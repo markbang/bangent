@@ -4,17 +4,28 @@ The Cohub Bot `cohubbot-bangent` owns this repository. Its chat runs on Cohub; *
 
 ## Dispatch
 
-From the Bot's Space:
-
 ```bash
-cohub -s 4c4f334d-eb55-4366-9ee2-042e2903ffc1 run --command "~/bin/cc-code '<task, in full detail>'"
+cohub -s 4c4f334d-eb55-4366-9ee2-042e2903ffc1 run --command "~/bin/cc-code --session <task-name> '<task, in full detail>'"
 ```
 
-`~/bin/cc-code` runs `claude -p --model opus --permission-mode acceptEdits` inside the repo and tees output to `~/.local/state/bangent/cc-<timestamp>.log`.
+One task is one session: the first call starts a Claude Code session, later calls resume it, so it still knows what it read, tried and decided.
+
+- `--session <task-name>` — name it after the task (`spike-1-ui`, `chat-wire`, `fix-double-send`) and reuse the name for every message in that task.
+- `--new-session` — start over. `--list` — show sessions and their ids.
+- `--worktree <name>` — run in a separate `~/bangent-wt/<name>` checkout when two tasks must not share a tree.
+- Logs: `~/.local/state/bangent/cc-<session>-<timestamp>.log`.
+- A lock per session serialises dispatches; a busy session waits up to two hours before failing.
+
+## Commands Claude Code may run
+
+Whitelisted: `bun`, `bunx`, `node`, `npx`, `git`, `ls`, `cat`, `rg`, `mkdir`, `sed`, `python3`, `echo`, `timeout`, `cp`, `mv`.
+Denied: `git push`, `git remote`, `git reset --hard`, `rm -rf`, `sudo`, `curl`, `wget`.
+
+Claude Code verifies its own work — install, build, test, typecheck. The Bot pushes.
 
 ## Rules
 
-1. The task text must be self-contained: what to change, where, acceptance criteria, and the commands to run. Claude Code cannot see the Cohub chat. Do not open a new session per message — that throws away everything the previous turn established.
-2. After every dispatch, the Bot reads `git -C ~/bangent diff` and the log, and reports what actually changed. A dispatch is not a result.
-3. The Bot commits and opens PRs; Claude Code edits and runs tests. Never let Claude Code push to a remote or publish.
+1. The task text must be self-contained: what to change, where, acceptance criteria, and the commands to run. Claude Code cannot see the Cohub chat, and a new session per message throws away everything the previous turn established.
+2. After every dispatch the Bot reads `git -C ~/bangent diff`, the log, and the test output, then reports what actually changed. A dispatch is not a result.
+3. The Bot commits and pushes; Claude Code edits and runs tests.
 4. Repository rules live in `AGENTS.md`; both the Bot and Claude Code read it.
