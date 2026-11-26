@@ -12,10 +12,29 @@ async function importsOf(relativePath: string): Promise<string[]> {
 const forbidden = (path: string) => path.startsWith('@base-ui/react') || path.startsWith('@ui-sdk/')
 
 describe('apps/web widget ownership', () => {
-  test('index route imports widgets only from @bangent/ui', async () => {
-    const imports = await importsOf('routes/index.tsx')
-    expect(imports.filter(forbidden)).toEqual([])
-    expect(imports).toContain('@bangent/ui')
+  for (const route of ['routes/index.tsx', 'routes/theme.tsx']) {
+    test(`${route} imports widgets only from @bangent/ui`, async () => {
+      const imports = await importsOf(route)
+      expect(imports.filter(forbidden)).toEqual([])
+      expect(imports).toContain('@bangent/ui')
+    })
+  }
+
+  test('/theme is a registered route', async () => {
+    const tree = await Bun.file(join(srcDir, 'routeTree.gen.ts')).text()
+    expect(tree).toContain("path: '/theme'")
+  })
+
+  test('route files render no native interactive widgets', async () => {
+    const files = await Array.fromAsync(new Bun.Glob('routes/**/*.tsx').scan(srcDir))
+    const offenders: string[] = []
+    for (const file of files) {
+      const source = await Bun.file(join(srcDir, file)).text()
+      for (const match of source.matchAll(/<(button|input|select|textarea|dialog)\b|role="(menu|listbox|dialog)"/g)) {
+        offenders.push(`${file}: ${match[0]}`)
+      }
+    }
+    expect(offenders).toEqual([])
   })
 
   test('no apps/web source imports Base UI or UI SDK directly', async () => {

@@ -1,7 +1,8 @@
 import { Combobox as BaseCombobox } from '@base-ui/react/combobox'
 import * as stylex from '@stylexjs/stylex'
 import { useId } from 'react'
-import { cx, surface } from './styles'
+import { cx, focusRing, surface } from './styles'
+import { color, space, type } from './tokens.stylex'
 
 export interface ComboboxOption {
   value: string
@@ -19,26 +20,30 @@ export interface ComboboxProps {
 
 const styles = stylex.create({
   field: {
+    width: '100%',
     display: 'flex',
     flexDirection: 'column',
-    gap: 6,
+    gap: space.xs,
   },
   inputGroup: {
     display: 'flex',
     alignItems: 'center',
-    gap: 4,
+    gap: space.xs,
   },
   list: {
-    maxHeight: 240,
+    maxHeight: 'var(--available-height)',
     overflowY: 'auto',
   },
   indicator: {
-    width: 12,
+    color: color.ink3,
   },
   empty: {
-    paddingBlock: 6,
-    paddingInline: 10,
-    color: '#7a6f63',
+    paddingBlock: space.sm,
+    paddingInline: space.sm,
+    fontSize: type.captionSize,
+    lineHeight: type.captionLineHeight,
+    color: color.ink2,
+    ':empty': { display: 'none' },
   },
 })
 
@@ -66,18 +71,18 @@ export function Combobox({
             id={inputId}
             placeholder={placeholder}
             data-testid={inputTestId}
-            {...stylex.props(surface.input)}
+            {...stylex.props(surface.input, focusRing.ring)}
           />
-          <BaseCombobox.Clear aria-label="Clear" {...stylex.props(surface.button)}>
+          <BaseCombobox.Clear aria-label="Clear" {...stylex.props(surface.iconButton, focusRing.ring)}>
             ×
           </BaseCombobox.Clear>
-          <BaseCombobox.Trigger aria-label="Show options" {...stylex.props(surface.button)}>
+          <BaseCombobox.Trigger aria-label="Show options" {...stylex.props(surface.iconButton, focusRing.ring)}>
             ▾
           </BaseCombobox.Trigger>
         </BaseCombobox.InputGroup>
       </div>
       <BaseCombobox.Portal>
-        <BaseCombobox.Positioner sideOffset={6} align="start">
+        <BaseCombobox.Positioner sideOffset={8} align="start">
           <BaseCombobox.Popup {...stylex.props(surface.popup)}>
             <BaseCombobox.Empty {...stylex.props(styles.empty)}>{emptyText}</BaseCombobox.Empty>
             <BaseCombobox.List {...stylex.props(styles.list)}>
@@ -93,10 +98,8 @@ export function Combobox({
                     )
                   }
                 >
-                  <BaseCombobox.ItemIndicator {...stylex.props(styles.indicator)}>
-                    ✓
-                  </BaseCombobox.ItemIndicator>
                   {option.label}
+                  <BaseCombobox.ItemIndicator {...stylex.props(styles.indicator)}>✓</BaseCombobox.ItemIndicator>
                 </BaseCombobox.Item>
               )}
             </BaseCombobox.List>

@@ -2,7 +2,8 @@ import * as stylex from '@stylexjs/stylex'
 import { resizable } from '@ui-sdk/core/resizable'
 import { createParts } from '@ui-sdk/react/primitive'
 import type { ReactNode } from 'react'
-import { cx } from './styles'
+import { cx, focusRing } from './styles'
+import { border, color, size, space } from './tokens.stylex'
 
 export interface SplitPaneProps {
   start: ReactNode
@@ -22,30 +23,22 @@ const styles = stylex.create({
   root: {
     display: 'flex',
     width: '100%',
-    minHeight: 180,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderStyle: 'solid',
-    borderColor: '#d9cfc0',
-    overflow: 'hidden',
-    backgroundColor: '#fffdf9',
+    minHeight: size.paneMinHeight,
   },
   panel: {
-    padding: 16,
+    padding: space.lg,
     overflow: 'auto',
   },
   handle: {
     flexShrink: 0,
-    width: 8,
-    backgroundColor: {
-      default: '#e6dccd',
-      ':focus-visible': '#2b2621',
-    },
+    width: size.splitHandle,
+    borderInlineStartWidth: border.hairline,
+    borderInlineStartStyle: 'solid',
+    borderInlineStartColor: color.hairline,
     cursor: 'col-resize',
-    outline: 'none',
   },
   handleActive: {
-    backgroundColor: '#cfc4b4',
+    borderInlineStartColor: color.ink3,
   },
 })
 
@@ -58,7 +51,9 @@ export function SplitPane({ start, end, handleLabel, onLayoutChange, handleTestI
       <SplitViewDivider
         aria-label={handleLabel}
         data-testid={handleTestId}
-        className={(state) => cx(styles.handle, (state.hovering || state.dragging) && styles.handleActive)}
+        className={(state) =>
+          cx(styles.handle, focusRing.ring, (state.hovering || state.dragging) && styles.handleActive)
+        }
       />
       <SplitViewPane defaultSize={50} minSize={20} className={cx(styles.panel)}>
         {end}

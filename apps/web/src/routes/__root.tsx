@@ -1,3 +1,4 @@
+import { color, type } from '@bangent/ui/tokens.stylex'
 import * as stylex from '@stylexjs/stylex'
 import { createRootRoute, HeadContent, Scripts } from '@tanstack/react-router'
 import type { ReactNode } from 'react'
@@ -9,7 +10,7 @@ export const Route = createRootRoute({
     meta: [
       { charSet: 'utf-8' },
       { name: 'viewport', content: 'width=device-width, initial-scale=1' },
-      { title: 'bangent · UI foundation' },
+      { title: 'bangent' },
     ],
     links: [
       { rel: 'stylesheet', href: appCss },
@@ -22,15 +23,18 @@ export const Route = createRootRoute({
 const styles = stylex.create({
   body: {
     margin: 0,
-    fontFamily: 'system-ui, -apple-system, "Segoe UI", sans-serif',
-    color: '#2b2621',
-    backgroundColor: '#f5efe6',
+    backgroundColor: color.paper,
+    color: color.ink,
+    fontFamily: type.font,
+    fontSize: type.bodySize,
+    lineHeight: type.bodyLineHeight,
+    WebkitFontSmoothing: 'antialiased',
   },
 })
 
 function RootDocument({ children }: { children: ReactNode }) {
   return (
-    <html lang="en">
+    <html lang="en" data-theme="light">
       <head>
         <HeadContent />
         {import.meta.env.DEV ? <link rel="stylesheet" href="/virtual:stylex.css" /> : null}

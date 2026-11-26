@@ -1,0 +1,55 @@
+import { border, color, size, space, type } from '@bangent/ui/tokens.stylex'
+import * as stylex from '@stylexjs/stylex'
+
+export const page = stylex.create({
+  main: {
+    maxWidth: size.pageMax,
+    marginInline: 'auto',
+    paddingInline: space.xl,
+    paddingBlock: space.x2l,
+  },
+  header: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: space.xl,
+    paddingBottom: space.x2l,
+  },
+  title: {
+    margin: 0,
+    marginInlineEnd: 'auto',
+    fontSize: type.titleSize,
+    lineHeight: type.titleLineHeight,
+    letterSpacing: type.titleTracking,
+    fontWeight: type.titleWeight,
+  },
+  link: {
+    fontSize: type.controlSize,
+    color: color.ink2,
+    textDecorationLine: 'underline',
+    textDecorationColor: 'currentColor',
+    textDecorationThickness: border.hairline,
+    textUnderlineOffset: space.xs,
+  },
+  section: {
+    display: 'flex',
+    flexDirection: 'column',
+    alignItems: 'flex-start',
+    gap: space.md,
+    paddingBlock: space.xl,
+    borderTopWidth: border.hairline,
+    borderTopStyle: 'solid',
+    borderTopColor: color.hairline,
+  },
+  heading: {
+    margin: 0,
+    fontSize: type.headingSize,
+    lineHeight: type.headingLineHeight,
+    letterSpacing: type.headingTracking,
+    fontWeight: type.headingWeight,
+  },
+  mono: {
+    fontFamily: type.monoFont,
+    fontSize: type.monoSize,
+    lineHeight: type.monoLineHeight,
+  },
+})

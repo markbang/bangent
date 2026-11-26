@@ -1,12 +1,14 @@
 import { Dialog as BaseDialog } from '@base-ui/react/dialog'
 import * as stylex from '@stylexjs/stylex'
 import type { ReactNode } from 'react'
-import { surface } from './styles'
+import { buttonStyles } from './button'
+import { cx, focusRing } from './styles'
+import { border, color, radius, shadow, size, space, type } from './tokens.stylex'
 
 export interface DialogProps {
   triggerLabel: string
   title: string
-  description: string
+  description?: string
   closeLabel: string
   children?: ReactNode
   testIds?: { trigger?: string; popup?: string; close?: string }
@@ -16,7 +18,7 @@ const styles = stylex.create({
   backdrop: {
     position: 'fixed',
     inset: 0,
-    backgroundColor: 'rgba(43, 38, 33, 0.35)',
+    backgroundColor: color.scrim,
   },
   viewport: {
     position: 'fixed',
@@ -24,28 +26,43 @@ const styles = stylex.create({
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'center',
-    padding: 16,
+    padding: space.lg,
   },
   popup: {
     display: 'flex',
     flexDirection: 'column',
-    gap: 12,
-    width: 'min(420px, 100%)',
-    padding: 20,
+    gap: space.lg,
+    width: `min(${size.dialogWidth}, 100%)`,
+    padding: space.xl,
+    borderWidth: border.hairline,
+    borderStyle: 'solid',
+    borderColor: color.hairline,
+    borderRadius: radius.lg,
+    backgroundColor: color.surface,
+    color: color.ink,
+    boxShadow: shadow.dialog,
+    outline: 'none',
   },
   title: {
     margin: 0,
-    fontSize: 18,
+    fontSize: type.headingSize,
+    lineHeight: type.headingLineHeight,
+    letterSpacing: type.headingTracking,
+    fontWeight: type.headingWeight,
   },
   description: {
     margin: 0,
-    color: '#5c5247',
+    fontSize: type.bodySize,
+    lineHeight: type.bodyLineHeight,
+    color: color.ink2,
   },
   actions: {
     display: 'flex',
     justifyContent: 'flex-end',
   },
 })
+
+const triggerClass = cx(buttonStyles.base, buttonStyles.line, focusRing.ring)
 
 export function Dialog({
   triggerLabel,
@@ -57,20 +74,20 @@ export function Dialog({
 }: DialogProps) {
   return (
     <BaseDialog.Root>
-      <BaseDialog.Trigger data-testid={testIds.trigger} {...stylex.props(surface.button)}>
+      <BaseDialog.Trigger data-testid={testIds.trigger} className={triggerClass}>
         {triggerLabel}
       </BaseDialog.Trigger>
       <BaseDialog.Portal>
         <BaseDialog.Backdrop {...stylex.props(styles.backdrop)} />
         <BaseDialog.Viewport {...stylex.props(styles.viewport)}>
-          <BaseDialog.Popup data-testid={testIds.popup} {...stylex.props(surface.popup, styles.popup)}>
+          <BaseDialog.Popup data-testid={testIds.popup} {...stylex.props(styles.popup)}>
             <BaseDialog.Title {...stylex.props(styles.title)}>{title}</BaseDialog.Title>
-            <BaseDialog.Description {...stylex.props(styles.description)}>
-              {description}
-            </BaseDialog.Description>
+            {description ? (
+              <BaseDialog.Description {...stylex.props(styles.description)}>{description}</BaseDialog.Description>
+            ) : null}
             {children}
             <div {...stylex.props(styles.actions)}>
-              <BaseDialog.Close data-testid={testIds.close} {...stylex.props(surface.button)}>
+              <BaseDialog.Close data-testid={testIds.close} className={triggerClass}>
                 {closeLabel}
               </BaseDialog.Close>
             </div>

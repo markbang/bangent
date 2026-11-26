@@ -1,7 +1,8 @@
-import { Combobox, type ComboboxOption, Dialog, Menu, SplitPane, TextInput } from '@bangent/ui'
+import { Button, Combobox, type ComboboxOption, Dialog, focusRing, Menu, SplitPane, TextInput } from '@bangent/ui'
 import * as stylex from '@stylexjs/stylex'
-import { createFileRoute } from '@tanstack/react-router'
-import { useState } from 'react'
+import { createFileRoute, Link } from '@tanstack/react-router'
+import { useEffect, useState } from 'react'
+import { page } from '../page-styles'
 
 export const Route = createFileRoute('/')({ component: Home })
 
@@ -15,42 +16,28 @@ const fruits: readonly ComboboxOption[] = [
   { value: 'pear', label: 'Pear' },
 ]
 
-const styles = stylex.create({
-  page: {
-    minHeight: '100vh',
-    boxSizing: 'border-box',
-    padding: 24,
-    backgroundColor: '#f5efe6',
-    display: 'flex',
-    flexDirection: 'column',
-    gap: 24,
-    maxWidth: 840,
-    marginInline: 'auto',
-  },
-  heading: {
-    margin: 0,
-    fontSize: 28,
-    letterSpacing: '-0.01em',
-  },
-  section: {
-    display: 'flex',
-    flexDirection: 'column',
-    alignItems: 'flex-start',
-    gap: 8,
-  },
-  sectionTitle: {
-    margin: 0,
-    fontSize: 15,
-    color: '#5c5247',
-  },
-  outcome: {
-    fontFamily: 'ui-monospace, monospace',
-    fontSize: 13,
-  },
-  stretch: {
-    alignSelf: 'stretch',
-  },
-})
+type Theme = 'light' | 'dark'
+
+function ThemeToggle() {
+  const [theme, setTheme] = useState<Theme>('light')
+  useEffect(() => {
+    if (document.documentElement.dataset.theme === 'dark') setTheme('dark')
+  }, [])
+  const next: Theme = theme === 'light' ? 'dark' : 'light'
+  return (
+    <Button
+      variant="quiet"
+      data-testid="theme-toggle"
+      aria-label={`Switch to ${next} theme`}
+      onClick={() => {
+        document.documentElement.dataset.theme = next
+        setTheme(next)
+      }}
+    >
+      {next === 'dark' ? 'Dark' : 'Light'}
+    </Button>
+  )
+}
 
 function Home() {
   const [menuOutcome, setMenuOutcome] = useState('none')
@@ -58,19 +45,25 @@ function Home() {
   const [layout, setLayout] = useState<number[]>([50, 50])
 
   return (
-    <main {...stylex.props(styles.page)}>
-      <h1 {...stylex.props(styles.heading)}>bangent UI foundation</h1>
+    <main {...stylex.props(page.main)}>
+      <header {...stylex.props(page.header)}>
+        <h1 {...stylex.props(page.title)}>bangent</h1>
+        <Link to="/theme" {...stylex.props(page.link, focusRing.ring)}>
+          Theme
+        </Link>
+        <ThemeToggle />
+      </header>
 
-      <section {...stylex.props(styles.section)}>
-        <h2 {...stylex.props(styles.sectionTitle)}>Menu</h2>
+      <section {...stylex.props(page.section)}>
+        <h2 {...stylex.props(page.heading)}>Menu</h2>
         <Menu label="Actions" items={actions} onSelect={setMenuOutcome} triggerTestId="menu-trigger" />
-        <output data-testid="menu-outcome" {...stylex.props(styles.outcome)}>
+        <output data-testid="menu-outcome" {...stylex.props(page.mono)}>
           {menuOutcome}
         </output>
       </section>
 
-      <section {...stylex.props(styles.section)}>
-        <h2 {...stylex.props(styles.sectionTitle)}>Combobox</h2>
+      <section {...stylex.props(page.section)}>
+        <h2 {...stylex.props(page.heading)}>Combobox</h2>
         <Combobox
           label="Fruit"
           placeholder="Pick a fruit"
@@ -79,17 +72,16 @@ function Home() {
           onValueChange={(option) => setFruit(option?.value ?? 'none')}
           inputTestId="combobox-input"
         />
-        <output data-testid="combobox-outcome" {...stylex.props(styles.outcome)}>
+        <output data-testid="combobox-outcome" {...stylex.props(page.mono)}>
           {fruit}
         </output>
       </section>
 
-      <section {...stylex.props(styles.section)}>
-        <h2 {...stylex.props(styles.sectionTitle)}>Dialog</h2>
+      <section {...stylex.props(page.section)}>
+        <h2 {...stylex.props(page.heading)}>Dialog</h2>
         <Dialog
           triggerLabel="Open dialog"
           title="Rename conversation"
-          description="Focus stays inside until you close it, then returns to the trigger."
           closeLabel="Close"
           testIds={{ trigger: 'dialog-trigger', popup: 'dialog-popup', close: 'dialog-close' }}
         >
@@ -97,8 +89,8 @@ function Home() {
         </Dialog>
       </section>
 
-      <section {...stylex.props(styles.section, styles.stretch)}>
-        <h2 {...stylex.props(styles.sectionTitle)}>Split pane</h2>
+      <section {...stylex.props(page.section)}>
+        <h2 {...stylex.props(page.heading)}>Split pane</h2>
         <SplitPane
           start="Conversation"
           end="Files"
@@ -106,7 +98,7 @@ function Home() {
           handleTestId="resizable-handle"
           onLayoutChange={setLayout}
         />
-        <output data-testid="resizable-outcome" {...stylex.props(styles.outcome)}>
+        <output data-testid="resizable-outcome" {...stylex.props(page.mono)}>
           {layout.map((size) => `${Math.round(size)}%`).join(' / ')}
         </output>
       </section>
