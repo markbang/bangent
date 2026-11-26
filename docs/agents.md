@@ -16,12 +16,11 @@ One task is one session: the first call starts a Claude Code session, later call
 - Logs: `~/.local/state/bangent/cc-<session>-<timestamp>.log`.
 - A lock per session serialises dispatches; a busy session waits up to two hours before failing.
 
-## Commands Claude Code may run
+## Permissions
 
-Whitelisted: `bun`, `bunx`, `node`, `npx`, `git`, `ls`, `cat`, `rg`, `mkdir`, `sed`, `python3`, `echo`, `timeout`, `cp`, `mv`.
-Denied: `git push`, `git remote`, `git reset --hard`, `rm -rf`, `sudo`, `curl`, `wget`.
+Claude Code runs with `--dangerously-skip-permissions` — no approval prompts, permanently. It may run any command in the repository: install, build, test, typecheck, and the `git` commands it needs to inspect state.
 
-Claude Code verifies its own work — install, build, test, typecheck. The Bot pushes.
+Convention, not enforcement: the Bot commits and pushes, and Claude Code does not publish or touch remotes. With approvals off, nothing stops it — review the diff before you push.
 
 ## Rules
 
