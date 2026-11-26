@@ -3,4 +3,7 @@ dist
 .data
 *.log
 .env
+.env.*
 .DS_Store
+*.tsbuildinfo
+docs/spikes/artifacts/

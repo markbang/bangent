@@ -1,0 +1,16 @@
+{
+  "name": "bangent",
+  "private": true,
+  "type": "module",
+  "workspaces": ["apps/web", "packages/ui"],
+  "scripts": {
+    "dev": "bun run --filter @bangent/web dev",
+    "build": "bun run --filter @bangent/web build",
+    "start": "bun run --filter @bangent/web start",
+    "typecheck": "tsc -p apps/web && tsc -p packages/ui"
+  },
+  "devDependencies": {
+    "@types/bun": "1.4.5",
+    "typescript": "7.0.2"
+  }
+}
