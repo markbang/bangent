@@ -14,7 +14,7 @@ cohub -s 4c4f334d-eb55-4366-9ee2-042e2903ffc1 run --command "~/bin/cc-code '<tas
 
 ## Rules
 
-1. The task text must be self-contained: what to change, where, acceptance criteria, and the commands to run. Claude Code cannot see the Cohub chat.
+1. The task text must be self-contained: what to change, where, acceptance criteria, and the commands to run. Claude Code cannot see the Cohub chat. Do not open a new session per message — that throws away everything the previous turn established.
 2. After every dispatch, the Bot reads `git -C ~/bangent diff` and the log, and reports what actually changed. A dispatch is not a result.
 3. The Bot commits and opens PRs; Claude Code edits and runs tests. Never let Claude Code push to a remote or publish.
 4. Repository rules live in `AGENTS.md`; both the Bot and Claude Code read it.
