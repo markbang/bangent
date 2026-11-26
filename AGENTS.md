@@ -13,7 +13,8 @@ Rules for any agent working in this repository.
 
 - TypeScript strict. Bun for scripts and tests.
 - Hono owns `/api`, SSE and auth. TanStack Start owns HTML and server routes. Do not move one into the other without an ADR.
-- Behavior comes from UI SDK primitives in `packages/ui`; page code never reimplements focus, keyboard navigation, popups or drag.
+- Standard widgets come from Base UI (`@base-ui/react`), wrapped once in `packages/ui`. Page code never reimplements focus, keyboard navigation, popups, menus or dialogs.
+- UI SDK primitives are for behavior Base UI does not ship (canvas selection, split-pane drag/resize, swipe sheets, focus recovery, agent-generated surfaces), and never for a widget Base UI already provides.
 - Styles are StyleX. No Tailwind classes, no inline style objects.
 - Dependency versions are pinned exactly. Beta upgrades (UI SDK, Start, StyleX) need a spike first.
 

@@ -4,9 +4,9 @@ Feature work starts after all three pass. Each spike reports pass or fail with e
 
 ## 1. UI foundation
 
-TanStack Start + StyleX + UI SDK (menu, combobox) on one page, rendered with SSR, under Vite 8 with React 19.
+TanStack Start + StyleX + Base UI (menu, combobox, dialog) + one UI SDK primitive on one page, rendered with SSR, under Vite 8 with React 19.
 
-Pass: `bun run build` succeeds, the page renders server-side with styles applied, the menu opens by keyboard and by pointer, no hydration warnings.
+Pass: `bun run build` succeeds, the page renders server-side with styles applied, the Base UI menu opens and selects by keyboard and by pointer, the dialog traps focus and restores it on close, the UI SDK primitive handles its own behaviour, no hydration warnings.
 
 Fail action: pin Vite 7, record the error and the version matrix that failed.
 
