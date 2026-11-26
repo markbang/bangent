@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { join, relative } from 'node:path'
+import { contrast, parseThemes } from '../../../scripts/check-contrast'
 
 const root = join(import.meta.dir, '..', '..', '..')
 const uiSrc = join(root, 'packages', 'ui', 'src')
@@ -65,6 +66,18 @@ describe('theme tokens', () => {
     const required = Object.keys(tokensJson.color.light).map(kebab)
     for (const theme of ['light', 'dark'] as const) {
       expect(Object.keys(themeBlock(theme)).sort()).toEqual([...required].sort())
+    }
+  })
+
+  test('13px label text meets 4.5:1', () => {
+    const themes = parseThemes(themesCss)
+    for (const theme of ['light', 'dark'] as const) {
+      for (const bg of ['paper', 'surface', 'surface-2']) {
+        const ink3 = themes[theme]['ink-3']
+        const background = themes[theme][bg]
+        if (!ink3 || !background) throw new Error(`themes.css is missing ink-3 or ${bg} in ${theme}`)
+        expect(contrast(ink3, background)).toBeGreaterThanOrEqual(4.5)
+      }
     }
   })
 

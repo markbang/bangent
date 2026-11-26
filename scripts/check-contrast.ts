@@ -37,8 +37,8 @@ const groups: Group[] = [
   },
   { name: 'focus ring', threshold: 3, gated: true, pairs: [['iris', 'paper']] },
   {
-    name: 'ink-3 non-text',
-    threshold: 3,
+    name: 'label text (13px)',
+    threshold: 4.5,
     gated: true,
     pairs: [
       ['ink-3', 'paper'],

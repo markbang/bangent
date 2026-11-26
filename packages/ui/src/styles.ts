@@ -53,7 +53,7 @@ export const surface = stylex.create({
   kbd: {
     fontFamily: type.monoFont,
     fontSize: type.captionSize,
-    color: color.ink2,
+    color: color.ink3,
   },
   separator: {
     height: border.hairline,
@@ -74,12 +74,12 @@ export const surface = stylex.create({
     fontFamily: type.font,
     fontSize: type.controlSize,
     lineHeight: type.controlLineHeight,
-    '::placeholder': { color: color.ink2 },
+    '::placeholder': { color: color.ink3 },
   },
   label: {
     fontSize: type.captionSize,
     lineHeight: type.captionLineHeight,
-    color: color.ink2,
+    color: color.ink3,
   },
   iconButton: {
     appearance: 'none',

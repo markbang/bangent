@@ -4,7 +4,7 @@ html[data-theme="light"] {
   color-scheme: light;
   --bangent-color-ink: #0E0E10;
   --bangent-color-ink-2: #3A3A40;
-  --bangent-color-ink-3: #75757D;
+  --bangent-color-ink-3: #6A6A72;
   --bangent-color-paper: #F7F6F3;
   --bangent-color-surface: #FFFFFF;
   --bangent-color-surface-2: #F1EFE9;
@@ -26,7 +26,7 @@ html[data-theme="dark"] {
   color-scheme: dark;
   --bangent-color-ink: #F7F6F3;
   --bangent-color-ink-2: #B9B8B2;
-  --bangent-color-ink-3: #7C7B76;
+  --bangent-color-ink-3: #8A8983;
   --bangent-color-paper: #0B0B0D;
   --bangent-color-surface: #131317;
   --bangent-color-surface-2: #1A1A20;

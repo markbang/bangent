@@ -42,7 +42,7 @@ const styles = stylex.create({
     paddingInline: space.sm,
     fontSize: type.captionSize,
     lineHeight: type.captionLineHeight,
-    color: color.ink2,
+    color: color.ink3,
     ':empty': { display: 'none' },
   },
 })

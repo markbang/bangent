@@ -3,6 +3,7 @@ import { border, breakpoint, color, radius, size, space, type } from '@bangent/u
 import * as stylex from '@stylexjs/stylex'
 import { createFileRoute, Link } from '@tanstack/react-router'
 import type { ReactNode } from 'react'
+import { BrandMark } from '../brand-mark'
 import { page } from '../page-styles'
 
 export const Route = createFileRoute('/theme')({ component: ThemePage })
@@ -73,7 +74,7 @@ const styles = stylex.create({
   caption: {
     fontSize: type.captionSize,
     lineHeight: type.captionLineHeight,
-    color: color.ink2,
+    color: color.ink3,
   },
   swatches: {
     display: 'grid',
@@ -177,7 +178,7 @@ const styles = stylex.create({
   kbd: {
     fontFamily: type.monoFont,
     fontSize: type.captionSize,
-    color: color.ink2,
+    color: color.ink3,
   },
   chat: {
     display: 'flex',
@@ -205,7 +206,7 @@ const styles = stylex.create({
     display: 'flex',
     flexWrap: 'wrap',
     gap: space.lg,
-    color: color.ink2,
+    color: color.ink3,
   },
   pre: {
     margin: 0,
@@ -225,7 +226,7 @@ const styles = stylex.create({
     color: color.bad,
   },
   mut: {
-    color: color.ink2,
+    color: color.ink3,
   },
   term: {
     margin: 0,
@@ -402,6 +403,7 @@ function ThemePage() {
   return (
     <main data-testid="theme-page" {...stylex.props(styles.main)}>
       <header {...stylex.props(styles.header)}>
+        <BrandMark />
         <h1 {...stylex.props(page.title)}>bangent</h1>
         <Link to="/" {...stylex.props(page.link, focusRing.ring)}>
           Components

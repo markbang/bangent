@@ -2,6 +2,7 @@ import { Button, Combobox, type ComboboxOption, Dialog, focusRing, Menu, SplitPa
 import * as stylex from '@stylexjs/stylex'
 import { createFileRoute, Link } from '@tanstack/react-router'
 import { useEffect, useState } from 'react'
+import { BrandMark } from '../brand-mark'
 import { page } from '../page-styles'
 
 export const Route = createFileRoute('/')({ component: Home })
@@ -47,6 +48,7 @@ function Home() {
   return (
     <main {...stylex.props(page.main)}>
       <header {...stylex.props(page.header)}>
+        <BrandMark />
         <h1 {...stylex.props(page.title)}>bangent</h1>
         <Link to="/theme" {...stylex.props(page.link, focusRing.ring)}>
           Theme
