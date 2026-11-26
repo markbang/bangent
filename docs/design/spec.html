@@ -1,0 +1,160 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>bangent</title>
+<style>
+:root{
+  --ink:#0E0E10; --ink-2:#3A3A40; --ink-3:#75757D;
+  --paper:#F7F6F3; --surface:#FFFFFF; --hairline:#E4E1DA;
+  --iris:#2F6FE4; --iris-wash:#E9F0FE; --ember:#E4552B; --ok:#2E7D5B; --bad:#B3402F;
+}
+[data-theme="dark"]{
+  --ink:#F7F6F3; --ink-2:#B9B8B2; --ink-3:#7C7B76;
+  --paper:#0B0B0D; --surface:#131317; --hairline:#26262C;
+  --iris:#5B8DF0; --iris-wash:#16213A; --ember:#F0703F; --ok:#5FAF86; --bad:#E0796A;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{font:15px/1.6 Inter,"Helvetica Neue",Arial,sans-serif;color:var(--ink);background:var(--paper);-webkit-font-smoothing:antialiased}
+.wrap{display:grid;grid-template-columns:1fr 1fr}
+.pane{padding:40px 48px 72px;background:var(--paper);color:var(--ink)}
+.pane+.pane{border-left:1px solid var(--hairline)}
+.mark{width:34px;height:34px;margin-bottom:28px}
+h1{font-size:26px;line-height:1.15;letter-spacing:-.03em;font-weight:640;margin:0 0 2px}
+h2{font-size:13px;font-weight:600;margin:36px 0 0;color:var(--ink);letter-spacing:-.01em}
+.rule{height:1px;background:var(--hairline);margin:14px 0 20px}
+.sw{display:grid;grid-template-columns:repeat(4,1fr);gap:0;border-top:1px solid var(--hairline)}
+.sw div{padding:0 0 14px}
+.sw i{display:block;height:64px}
+.sw span{display:block;font-size:12px;color:var(--ink-3);padding-top:8px}
+.t{display:grid;grid-template-columns:1fr auto;gap:24px;align-items:baseline;padding:12px 0;border-bottom:1px solid var(--hairline)}
+.t em{font-style:normal;font-size:11px;color:var(--ink-3);font-variant-numeric:tabular-nums}
+.d40{font-size:40px;letter-spacing:-.035em;font-weight:640;line-height:1.05}
+.d26{font-size:26px;letter-spacing:-.03em;font-weight:630;line-height:1.15}
+.d18{font-size:18px;letter-spacing:-.015em;font-weight:600}
+.d15{font-size:15px}
+.d13{font-size:13px;color:var(--ink-3)}
+.mono{font-family:ui-monospace,"SF Mono",Menlo,monospace;font-size:12.5px}
+.row{display:flex;align-items:center;gap:20px;flex-wrap:wrap;padding:6px 0}
+button{font:inherit;border:0;background:none;padding:0;cursor:pointer;color:var(--ink)}
+button.fill{background:var(--ink);color:var(--paper);height:34px;padding:0 14px;border-radius:8px;font-size:14px}
+button.iris{background:var(--iris);color:#fff;height:34px;padding:0 14px;border-radius:8px;font-size:14px}
+button.line{height:34px;padding:0 14px;border-radius:8px;border:1px solid var(--hairline);font-size:14px}
+button.quiet{color:var(--ink-2);font-size:14px}
+button:focus-visible,input:focus-visible{outline:2px solid var(--iris);outline-offset:2px}
+input{font:inherit;font-size:14px;border:0;border-bottom:1px solid var(--hairline);background:transparent;color:var(--ink);width:100%;padding:9px 0}
+input:focus{outline:none;border-bottom-color:var(--iris)}
+input::placeholder{color:var(--ink-3)}
+.list{border-top:1px solid var(--hairline)}
+.list div{display:flex;justify-content:space-between;padding:9px 0;font-size:14px;border-bottom:1px solid var(--hairline)}
+.list div[data-on]{color:var(--iris)}
+.list kbd{font-family:ui-monospace,monospace;font-size:11px;color:var(--ink-3)}
+.chat{display:flex;flex-direction:column;gap:16px;padding-top:4px}
+.me{align-self:flex-end;max-width:80%;color:var(--ink-2);text-align:right}
+.ai{max-width:88%}
+.tool{font-family:ui-monospace,monospace;font-size:12.5px;border-top:1px solid var(--hairline);padding-top:8px}
+.tool .h{color:var(--ink-3);display:flex;gap:16px}
+.tool pre{margin:6px 0 0;white-space:pre;overflow:hidden;font:inherit}
+.add{color:var(--ok)} .del{color:var(--bad)} .mut{color:var(--ink-3)}
+.term{background:#0B0B0D;color:#E8E7E2;padding:14px 16px;font-family:ui-monospace,monospace;font-size:12.5px;line-height:1.75}
+.term .caret{display:inline-block;width:6px;height:13px;background:#5B8DF0;vertical-align:-2px}
+.dot{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--iris);margin-right:8px;vertical-align:1px}
+.dot.warn{background:var(--ember)} .dot.ok{background:var(--ok)}
+.status{font-size:13px;color:var(--ink-2);display:flex;gap:24px;flex-wrap:wrap}
+</style></head><body>
+<div class="wrap">
+<section class="pane" data-theme="light">
+  <img class="mark" src="mark.svg">
+  <h1>bangent</h1>
+
+  <h2>Color</h2><div class="rule"></div>
+  <div class="sw">
+    <div><i style="background:#0E0E10"></i><span>ink</span></div>
+    <div><i style="background:#F7F6F3"></i><span>paper</span></div>
+    <div><i style="background:#2F6FE4"></i><span>iris</span></div>
+    <div><i style="background:#E4552B"></i><span>ember</span></div>
+    <div><i style="background:#FFFFFF"></i><span>surface</span></div>
+    <div><i style="background:#F1EFE9"></i><span>surface-2</span></div>
+    <div><i style="background:#E4E1DA"></i><span>hairline</span></div>
+    <div><i style="background:#E9F0FE"></i><span>iris-wash</span></div>
+  </div>
+
+  <h2>Type</h2><div class="rule"></div>
+  <div class="t"><span class="d40">Session is a sandbox</span><em>40</em></div>
+  <div class="t"><span class="d26">Tool calls read as evidence</span><em>26</em></div>
+  <div class="t"><span class="d18">Diff, terminal, files</span><em>18</em></div>
+  <div class="t"><span class="d15">Body text at 15 for phone-first reading.</span><em>15</em></div>
+  <div class="t"><span class="d13">Metadata sits one step back.</span><em>13</em></div>
+  <div class="t"><span class="mono">bun run build → 262.82 kB</span><em>mono</em></div>
+
+  <h2>Controls</h2><div class="rule"></div>
+  <div class="row"><button class="fill">Dispatch</button><button class="line">Review diff</button><button class="quiet">Cancel</button><button class="iris">Pause</button></div>
+  <input placeholder="Ask bangent, or type a command">
+  <div class="row status"><span><span class="dot"></span>sandbox awake</span><span><span class="dot warn"></span>needs input</span><span><span class="dot ok"></span>tests green</span></div>
+
+  <h2>Menu</h2><div class="rule"></div>
+  <div class="list">
+    <div data-on>Rename session <kbd>R</kbd></div>
+    <div>Duplicate <kbd>D</kbd></div>
+    <div>Pause sandbox <kbd>P</kbd></div>
+    <div style="color:var(--bad)">Delete session</div>
+  </div>
+
+  <h2>Conversation</h2><div class="rule"></div>
+  <div class="chat">
+    <div class="me">Restyle the spike page with the theme.</div>
+    <div class="ai">Porting the tokens into packages/ui, then repainting the page.</div>
+    <div class="tool"><div class="h"><span>edit</span><span>packages/ui/theme.ts</span><span>+18 −4</span></div>
+<pre>  iris: "#2F6FE4",
+<span class="add">+ ember: "#E4552B",</span></pre></div>
+    <div class="term">$ bun run build<br>✓ built in 1.42s <span class="caret"></span></div>
+  </div>
+</section>
+
+<section class="pane" data-theme="dark">
+  <img class="mark" src="mark-dark.svg">
+  <h1>bangent</h1>
+
+  <h2>Color</h2><div class="rule"></div>
+  <div class="sw">
+    <div><i style="background:#F7F6F3"></i><span>ink</span></div>
+    <div><i style="background:#0B0B0D"></i><span>paper</span></div>
+    <div><i style="background:#5B8DF0"></i><span>iris</span></div>
+    <div><i style="background:#F0703F"></i><span>ember</span></div>
+    <div><i style="background:#131317"></i><span>surface</span></div>
+    <div><i style="background:#1A1A20"></i><span>surface-2</span></div>
+    <div><i style="background:#26262C"></i><span>hairline</span></div>
+    <div><i style="background:#16213A"></i><span>iris-wash</span></div>
+  </div>
+
+  <h2>Type</h2><div class="rule"></div>
+  <div class="t"><span class="d40">Session is a sandbox</span><em>40</em></div>
+  <div class="t"><span class="d26">Tool calls read as evidence</span><em>26</em></div>
+  <div class="t"><span class="d18">Diff, terminal, files</span><em>18</em></div>
+  <div class="t"><span class="d15">Body text at 15 for phone-first reading.</span><em>15</em></div>
+  <div class="t"><span class="d13">Metadata sits one step back.</span><em>13</em></div>
+  <div class="t"><span class="mono">bun run build → 262.82 kB</span><em>mono</em></div>
+
+  <h2>Controls</h2><div class="rule"></div>
+  <div class="row"><button class="fill" style="background:var(--ink);color:var(--paper)">Dispatch</button><button class="line">Review diff</button><button class="quiet">Cancel</button><button class="iris">Pause</button></div>
+  <input placeholder="Ask bangent, or type a command">
+  <div class="row status"><span><span class="dot"></span>sandbox awake</span><span><span class="dot warn"></span>needs input</span><span><span class="dot ok"></span>tests green</span></div>
+
+  <h2>Menu</h2><div class="rule"></div>
+  <div class="list">
+    <div data-on>Rename session <kbd>R</kbd></div>
+    <div>Duplicate <kbd>D</kbd></div>
+    <div>Pause sandbox <kbd>P</kbd></div>
+    <div style="color:var(--bad)">Delete session</div>
+  </div>
+
+  <h2>Conversation</h2><div class="rule"></div>
+  <div class="chat">
+    <div class="me">Restyle the spike page with the theme.</div>
+    <div class="ai">Porting the tokens into packages/ui, then repainting the page.</div>
+    <div class="tool"><div class="h"><span>edit</span><span>packages/ui/theme.ts</span><span>+18 −4</span></div>
+<pre>  iris: "#5B8DF0",
+<span class="add">+ ember: "#F0703F",</span></pre></div>
+    <div class="term">$ bun run build<br>✓ built in 1.42s <span class="caret"></span></div>
+  </div>
+</section>
+</div>
+</body></html>

@@ -9,6 +9,15 @@ Rules for any agent working in this repository.
 - The host can restart at any time: sessions, event logs and cursors must survive it.
 - The browser talks to the Bun server; only the server talks to the sandbox.
 
+## Style
+
+The bar is Linear's site and Apple Notes: simple goal, simple architecture, simple design, simple implementation.
+
+- No cards. No bordered or tinted containers with radius and shadow. Hierarchy comes from type and whitespace; one hairline weight separates things. Elevation exists only for real layers (menu, dialog), and then it is one hairline, no shadow.
+- No slogans, no marketing copy, no helper text, no secondary labels. If a page needs explanation to be understood, change the layout.
+- Type carries the hierarchy: 15 px body, 13 px floor, one display size per page. Mono for anything the machine wrote.
+- Colour is ink, paper, iris, ember. Ember only for attention. Tokens live in `packages/ui` and in `docs/design/tokens.json`; no hex or magic px in components.
+
 ## Code
 
 - TypeScript strict. Bun for scripts and tests.
