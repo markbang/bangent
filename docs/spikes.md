@@ -1,6 +1,6 @@
 # Setup spikes
 
-Feature work starts after all three pass. Each spike reports pass or fail with evidence: the command, the log, and a screenshot where visual.
+v0 feature work starts after spikes 1 and 3 pass. Spike 2 belongs to the future isolated executor and does not gate v0 local mode (ADR 0001, amendment: local-first). Each spike reports pass or fail with evidence: the command, the log, and a screenshot where visual.
 
 ## 1. UI foundation
 
@@ -10,7 +10,9 @@ Pass: `bun run build` succeeds, the page renders server-side with styles applied
 
 Fail action: pin Vite 7, record the error and the version matrix that failed.
 
-## 2. Sandbox + Pi
+## 2. Sandbox + Pi (future isolated executor)
+
+Not a v0 gate. v0 runs Pi as a local process in the project directory and does not need this spike. It applies when an isolated executor (E2B or another) is added behind the Executor interface. The original definition is kept below.
 
 A sandbox created through the E2B SDK (Embed on a KVM host, or E2B Cloud), running `pi --mode rpc` inside it, answering one prompt through a stub model endpoint.
 

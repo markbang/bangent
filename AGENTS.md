@@ -4,10 +4,12 @@ Rules for any agent working in this repository.
 
 ## Product invariants
 
-- One conversation is one sandbox. Never execute agent tools on the host.
-- Secrets enter a sandbox at creation only; never into a template, an image, or a log.
+- Agent tools run in exactly two places: a trusted local workspace, or an isolated execution environment; never run untrusted code on an unisolated third-party machine.
+- The server starts commands in the local workspace, as the user, with the user's environment. v0 creates no sandbox, image, template or credential profile, and adds no credentials to a command.
+- Destructive commands start only after the user approves them inline. Approval is a guardrail, not isolation.
+- Secrets never go into a log.
 - The host can restart at any time: sessions, event logs and cursors must survive it.
-- The browser talks to the Bun server; only the server talks to the sandbox.
+- The browser talks to the Bun server; only the server starts commands.
 
 ## Style
 
@@ -32,9 +34,9 @@ The bar is Linear's site and Apple Notes: simple goal, simple architecture, simp
 Test observable behavior, not implementation details. Pick the cheapest check that catches the regression.
 
 1. Unit: event mapping (Pi JSON → UIMessage parts), cursor replay, SQL queries.
-2. Integration: call the Hono app directly with `app.fetch(new Request(...))`; fake sandbox provider, fake model. No ports, no Docker.
-3. Structural: lint/import guards — client code cannot import server-only modules; exactly one module imports the E2B SDK; routes and ownership come from one source.
-4. Nightly: one compose end-to-end with a stub model inside the sandbox; asserts a written file lands in the sandbox and a paused session resumes.
+2. Integration: call the Hono app directly with `app.fetch(new Request(...))`; a local workspace in a temporary directory, a fake executor, a fake model. No ports, no Docker.
+3. Structural: lint/import guards — client code cannot import server-only modules; no v0 module imports the E2B SDK, and only a future isolated executor may; routes and ownership come from one source.
+4. Nightly: one end-to-end run with a stub model and the local executor in a temporary project directory; asserts a written file lands in the project, a checkpoint rewinds it, and a session survives a server restart.
 
 Never: CSS snapshots, UI snapshot tests, assertions on React internals or on Pi's own parser.
 
