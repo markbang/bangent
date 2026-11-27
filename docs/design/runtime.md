@@ -1,7 +1,7 @@
 # Local runtime
 
 Date: 2026-11-27
-Status: proposed design for v0, local-first (ADR 0001, amendment of 2026-11-27). No implementation exists.
+Status: design for v0, local-first (ADR 0001, amendment of 2026-11-27). The Workspace (§3, §5) is implemented in `apps/web/server/workspace/`; the Executor is not.
 
 The runtime runs a personal agent's commands on the user's own computer, in the user's own project directory, as the user. It has two parts with one job each:
 
@@ -299,7 +299,7 @@ Layout: `<data>/store/<workspace>/<seq>/tree/` plus `<seq>/manifest.json`.
 The included tree is replaced as a whole, so an observer sees either the old tree or the new one. Excluded paths and every `.git` are not in any snapshot, so the switch carries them from the old tree into the new one by moving them, without copying or modifying them.
 
 1. Read the current exclusion policy (§3.4) and verify the target snapshot (§5.3).
-2. Checkpoint the current tree (`before-rewind`), so the rewind can itself be undone. Its walk produces the **carry list**: every top-most excluded path in the live tree, which always includes every `.git` entry at any depth.
+2. Checkpoint the current tree (`before-rewind`), so the rewind can itself be undone. Its snapshot is written now, but its history row is committed only together with the `rewind` row (step 9), so a failed rewind adds no history. Its walk produces the **carry list**: every top-most excluded path in the live tree, which always includes every `.git` entry at any depth.
 3. Materialise the target into a sibling of the root, `<parent>/.<name>.rewind-<seq>`, by reflink or copy. A sibling is needed because a rename only works within one filesystem. Entries of the target that the current policy excludes (a checkpoint taken under an older config) are not materialised and are counted in `notMaterialised`; the live versions of those paths are carried instead.
 4. Pre-check, before anything moves: for each carry path, every parent component that exists in the staging tree must be a directory. A file or symlink in its place fails the rewind with `carry_conflict`, naming the path; staging is deleted and the project is unchanged. Missing parent directories are allowed and will be created.
 5. Record an intent row in SQLite: `{workspace, root, staging, old, carry, carryList, phase: 'staged'}`, where `carry` is `<parent>/.<name>.carry-<seq>`.
@@ -309,7 +309,9 @@ The included tree is replaced as a whole, so an observer sees either the old tre
    - macOS: `renamex_np(RENAME_SWAP)` where the volume supports it [R12].
    - Otherwise, and always on Windows, where `MoveFileEx` cannot replace an existing directory [R19]: rename the root to `<parent>/.<name>.old-<seq>`, set `phase: 'moved-old'`, then rename staging to the root. If the first rename fails (`switch_failed`), move the carry paths back, delete staging, and stop; the project is unchanged.
 8. Move back (`phase: 'switched'`): rename each carry path from `carry` into the new root at its relative path, creating missing parent directories (mode 0755).
-9. Commit: append the `rewind` entry, delete the intent row, delete the old tree (which by now holds only included paths, all captured by the `before-rewind` checkpoint), remove the empty `carry` directory.
+9. Commit: one transaction appends the `before-rewind` and `rewind` entries and marks the intent `committed`; then delete the old tree (which by now holds only included paths, all captured by the `before-rewind` checkpoint), remove the empty `carry` directory and delete the intent row.
+
+**A live rewind that fails rolls back from any phase.** If any step before the commit fails while the caller is still waiting, including after the switch (steps 7–8), the rewind records `rollingBack` in the intent, moves the carried paths that are already back in the new tree into `carry`, switches the old tree back to the root (a second exchange, or two renames), moves every carried path back, restores the mtimes of the directories the moves touched, deletes staging, the `carry` directory and the `before-rewind` snapshot, and deletes the intent. The call rejects (`carry_failed`, `switch_failed`, or `rewind_failed` after the switch) and the project is exactly as before the call; only a failure of the rollback itself reports `rewind_incomplete` and leaves the intent for startup. Rolling forward (§9.2) is only for a process that died, which has no caller to report a failure to.
 
 Between steps 6 and 8 the project root has no `.git`, `node_modules` or other carried paths. Rewind requires that no session command runs (§9.3), but the user's own tools can observe this window; a `git` command run in it fails.
 
@@ -347,6 +349,16 @@ Checkpoint cost with and without the exclusion policy, p50 over 9 runs [M2]:
 | 10k project, default exclusions | 1,000 included, 9,000 skipped | 0.103 s |
 
 **Budget: a project of 10,000 total files with the default exclusions checkpoints in p50 ≤ 150 ms.** The measured 0.103 s meets it.
+
+The implementation, on the real checkpoint path (walk, SHA-256 of every included file, snapshot, stability pass, manifest, `syncfs`, history row), p50 over 9 runs [M3]:
+
+| Case | Included files | tmpfs, first | tmpfs, repeat | ext4, first | ext4, repeat |
+| --- | --- | --- | --- | --- | --- |
+| 1k project, all included | 1,000 | 0.103 s | 0.117 s | 0.178 s | 0.139 s |
+| 10k project, 9k in `node_modules`, no exclusions | 10,001 | 1.098 s | 0.779 s | 1.664 s | 1.197 s |
+| 10k project, default exclusions | 1,000 | 0.097 s | 0.066 s | 0.197 s | 0.111 s |
+
+"First" is a checkpoint into an empty store, so every file is copied; "repeat" follows an earlier checkpoint with one file changed, so unchanged files take the hardlink tier. The budget is met on tmpfs and, for repeat checkpoints, on ext4; a first checkpoint on ext4 misses it. On that ext4 host, creating 1,000 files costs 0.11–0.19 s whether the creates are sequential or 64-way concurrent, so the miss is inode creation, which the v1 reductions in §6.2 do not remove for a first checkpoint; the reflink tier does not remove it either.
 
 Why it holds: the 9,000 `node_modules` files are under one excluded directory, which is dropped by name and never walked, so the checkpoint pays for the 1,000 included files, not the 10,000 total. The 10k-with-exclusions case costs about the same as the 1k project (0.103 s against 0.099 s). The 1.081 s row is the same project without the policy; it is the reason the policy exists.
 
@@ -434,7 +446,9 @@ At startup, before any session opens:
 1. Take the runtime lock (§2).
 2. Delete `<data>/store/*/*.tmp/`: an unfinished checkpoint, never adopted. Its manifest row does not exist (§5.2).
 3. For each command record without an exit: if a process with the recorded pid and start time still exists, terminate its group (Linux, macOS); on Windows its job closed with the old server. Record `lost`. Commands are never resumed or replayed; the record holds no command text or environment.
-4. Resolve each rewind intent (§5.4). The rule is that no carried path, and in particular no `.git`, is ever deleted: the `carry` directory is removed only when it is empty.
+4. Resolve each rewind intent (§5.4), before deleting orphan snapshots, so that a `before-rewind` snapshot survives a roll-forward. The rule is that no carried path, and in particular no `.git`, is ever deleted: the `carry` directory is removed only when it is empty.
+   - `rollingBack` set: a live call had begun to roll back; finish rolling back, whatever the phase.
+   - `committed`: delete the old tree and the empty `carry` directory, then the intent.
    - `staged`: nothing moved; delete staging.
    - `carrying` or `carried` (switch not done): rename every carry path found in `carry` back into the old root; delete staging; the rewind failed and the project is as before.
    - `moved-old` (root renamed away, staging not yet in place): if the root path is absent and staging is complete, rename staging to the root and continue as `switched`; otherwise rename the old tree back and continue as `carried`.
@@ -570,5 +584,7 @@ Linux 6.12, x86_64, unprivileged user, in a fresh temporary directory.
 ### 14.3 Measurement
 
 M1: 1,000 and 10,000 files of 1 KiB on ext4, Linux 6.12; wall time of `cp -al` (hardlink tree) and `cp -a` (copy tree) into a new directory on the same filesystem. `cp --reflink=always` failed on that host with `Operation not supported`. Results in §6.1.
+
+M3: `bun run bench:workspace` (tmpfs at `/tmp`) and `bun run bench:workspace --dir <ext4 directory>`, 2026-11-27, Linux 6.12, x86_64, 4 vCPU, Bun 1.4.5, 1 KiB files, store on the same filesystem as the project, probed tier `hardlink` (reflink unsupported on both). Each "first" run opens a new data directory; each "repeat" run edits one file and checkpoints the same workspace. The host is a shared VM: an earlier run of the same command measured 0.127 s / 0.093 s (tmpfs) and 0.231 s / 0.132 s (ext4) for the 10k-with-exclusions case. Results in §6.1.
 
 M2: p50 of 9 runs, 1 KiB files, ext4, Linux 6.12, full-copy tier (`cp --reflink=always` reported `Operation not supported` on that host). Three projects: 1,000 files all included; 10,000 files with 9,000 under `node_modules` and no exclusions; the same 10,000 files with the default exclusions, so 1,000 included and 9,000 skipped. A first-checkpoint, full-copy proxy; it does not include hashing, manifest writing or the stability pass. Results in §6.1.

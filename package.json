@@ -10,6 +10,7 @@
     "test": "bun test && bun scripts/check-server-boundary.ts",
     "typecheck": "tsc -p apps/web && tsc -p packages/ui",
     "contrast": "bun scripts/check-contrast.ts",
+    "bench:workspace": "bun scripts/bench-workspace.ts",
     "test:e2e": "playwright test"
   },
   "devDependencies": {
