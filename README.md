@@ -57,9 +57,9 @@ Deliberate exclusions: Tailwind, Postgres, Redis, multi-tenancy.
    bun dev
    ```
 
-   Open http://localhost:3000. `bun dev` runs Vite with hot reload and the Bun API on :3001 (`BANGENT_API_PORT`), with `/api` proxied to it; Ctrl-C stops both. For production: `bun run build && bun start` (one server on `PORT`, default 3000). Workspaces live in `~/.local/share/bangent/workspaces` (macOS: `~/Library/Application Support/bangent/workspaces`); `BANGENT_WORKSPACE_ROOT` moves them, never into this repository.
+   Run it in the same shell as step 2, so it sees those variables. Open http://localhost:3000. The first line names the provider: `bangent provider: pi (model …) (requested=pi, effective=pi)`. With `BANGENT_PROVIDER=pi` and no credential it says `bangent provider: pi is unavailable: …` and every chat answers with that error; it never falls back to fake. `bun dev` runs Vite with hot reload and the Bun API on :3001 (`BANGENT_API_PORT`), with `/api` proxied to it; Ctrl-C stops both. For production: `bun run build && bun start` (one server on `PORT`, default 3000). Workspaces live in `~/.local/share/bangent/workspaces` (macOS: `~/Library/Application Support/bangent/workspaces`); `BANGENT_WORKSPACE_ROOT` moves them, never into this repository.
 
-**UI only.** Skip step 2: with no `BANGENT_PROVIDER`, replies are fake. No agent or model runs and nothing is sent anywhere.
+**UI only.** Skip step 2: with no `BANGENT_PROVIDER`, startup says `bangent provider: fake (requested=fake, effective=fake)` and replies are fake. No agent or model runs and nothing is sent anywhere.
 
 ## Layout
 

@@ -172,7 +172,14 @@ function describe(config: ServerConfig, model: string | undefined): string {
       : config.error === undefined
         ? `pi (model ${model}${config.credential === undefined ? '' : `, credential from ${config.credential}`})`
         : `pi is unavailable: ${config.error}; chat requests answer with this error`
-  return `bangent provider: ${active}; workspaces in ${config.workspaceRoot} (${config.workspaceRootSource})`
+  return `bangent provider: ${active} (requested=${config.requestedProvider}, effective=${config.provider}); workspaces in ${config.workspaceRoot} (${config.workspaceRootSource})`
+}
+
+/** An explicit `pi` is never served by another provider; there is no fallback. */
+function assertEffective(config: ServerConfig, effective: ProviderName): void {
+  if (config.requestedProvider !== effective || config.provider !== effective) {
+    throw new Error(`provider invariant broken: requested=${config.requestedProvider}, config=${config.provider}, effective=${effective}; an explicit pi must never fall back`)
+  }
 }
 
 /** A Pi that could not start: every run fails with the reason, and nothing else answers. */
@@ -190,11 +197,13 @@ export async function startLocalProvider({ env = process.env, cwd = process.cwd(
   const workspaces = workspaceRoot(env, cwd, { ...(platform && { platform }), ...(home !== undefined && { home }) })
   const config: ServerConfig = { provider: requested, requestedProvider: requested, workspaceRoot: workspaces.root, workspaceRootSource: workspaces.source }
   if (requested === 'fake') {
+    assertEffective(config, 'fake')
     log(describe(config, undefined))
     return { provider: createFakePiProvider({ delayMs: fakeDelayMs }), config, close: async () => {} }
   }
   const failed = (error: string): LocalProvider => {
     config.error = error
+    assertEffective(config, 'pi')
     log(describe(config, undefined))
     return { provider: unavailable(config), config, close: async () => {} }
   }
@@ -223,6 +232,7 @@ export async function startLocalProvider({ env = process.env, cwd = process.cwd(
       else config.error = error
     },
   })
+  assertEffective(config, 'pi')
   log(describe(config, chosen.provider.model))
   return {
     provider,

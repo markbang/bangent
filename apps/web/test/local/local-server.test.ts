@@ -169,9 +169,38 @@ describe('provider selection', () => {
     evidence('config', results)
     expect(results.default).toMatchObject({ status: 200, body: { provider: 'fake', requestedProvider: 'fake' }, reply: 'You said: hello config' })
     expect(results['pi-alias-with-key']).toMatchObject({ body: { provider: 'pi', requestedProvider: 'pi' } })
-    expect((results['pi-alias-with-key'] as { log: string[] }).log[0]).toStartWith('bangent provider: pi (model claude-sonnet-4-5, credential from ANTHROPIC_API_KEY);')
+    expect((results['pi-alias-with-key'] as { log: string[] }).log[0]).toStartWith('bangent provider: pi (model claude-sonnet-4-5, credential from ANTHROPIC_API_KEY) (requested=pi, effective=pi);')
     expect(defaults.local.config).toEqual({ provider: 'fake', requestedProvider: 'fake', workspaceRoot: join(base, 'home', '.local', 'share', 'bangent', 'workspaces'), workspaceRootSource: 'default' })
     await expect(boot(tempBase().base, { env: { BANGENT_PROVIDER: 'e2b' } })).rejects.toThrow('BANGENT_PROVIDER must be "fake" or "pi", got "e2b".')
+  })
+
+  test('the startup line names requested and effective provider: explicit pi without a credential stays pi, the default is fake', async () => {
+    const lines: Record<string, unknown> = {}
+    for (const [name, env] of [
+      ['BANGENT_PROVIDER=pi', { BANGENT_PROVIDER: 'pi' }],
+      ['BANGENT_PI=1', { BANGENT_PI: '1' }],
+    ] as const) {
+      const { base } = tempBase()
+      const server = await start(base, { env })
+      const config = server.local.config
+      const chat = await readChunks(await server.chat(server.sessions.create().id, 'hello'))
+      lines[name] = { log: server.logs, config, chat: chat.chunks }
+      expect(config).toMatchObject({ requestedProvider: 'pi', provider: 'pi' })
+      expect(config.error).toBe(noCredential)
+      expect(server.logs).toHaveLength(1)
+      expect(server.logs[0]).toContain(`bangent provider: pi is unavailable: ${noCredential}; chat requests answer with this error (requested=pi, effective=pi);`)
+      expect(server.logs[0]).not.toContain('effective=fake')
+      expect('waitForIdle' in server.local.provider).toBe(false)
+      expect(chat.chunks).toEqual([{ type: 'error', errorText: `Pi is unavailable: ${noCredential}` }])
+    }
+    const { base } = tempBase()
+    const fakeServer = await start(base)
+    const reply = await readChunks(await fakeServer.chat(fakeServer.sessions.create().id, 'hello default'))
+    lines.default = { log: fakeServer.logs, config: fakeServer.local.config }
+    evidence('requested-effective', lines)
+    expect(fakeServer.local.config).toMatchObject({ requestedProvider: 'fake', provider: 'fake' })
+    expect(fakeServer.logs).toEqual([expect.stringMatching(/^bangent provider: fake \(requested=fake, effective=fake\);/)])
+    expect(textOfChunks(reply.chunks)).toBe('You said: hello default')
   })
 
   test('explicit pi without a usable credential never becomes fake: /api/config names the error, and a chat streams it with no assistant text', async () => {
