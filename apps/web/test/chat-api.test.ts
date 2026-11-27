@@ -1,15 +1,35 @@
-import { describe, expect, test } from 'bun:test'
+import { afterEach, describe, expect, test } from 'bun:test'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { readUIMessageStream, type UIMessage, type UIMessageChunk } from 'ai'
 import { createChatApp } from '../server/app'
 import { createFakePiProvider } from '../server/chat/fake-pi'
+import { RunStore } from '../server/chat/run-store'
 
 type SseEvent = { id: string; chunk: UIMessageChunk }
 
 const userMessage = (text: string): UIMessage => ({ id: 'u1', role: 'user', parts: [{ type: 'text', text }] })
 
-function setup() {
-  const provider = createFakePiProvider({ delayMs: 5 })
-  const app = createChatApp({ provider })
+const stores: RunStore[] = []
+const tempDirs: string[] = []
+
+afterEach(() => {
+  for (const store of stores.splice(0)) store.close()
+  for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+})
+
+function tempDbPath(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'bangent-chat-'))
+  tempDirs.push(dir)
+  return join(dir, 'bangent.sqlite')
+}
+
+function setup({ path = ':memory:', delayMs = 5, heartbeatMs }: { path?: string; delayMs?: number; heartbeatMs?: number } = {}) {
+  const provider = createFakePiProvider({ delayMs })
+  const store = new RunStore({ path })
+  stores.push(store)
+  const app = createChatApp({ provider, store, heartbeatMs })
   const post = (body: unknown, headers: Record<string, string> = {}, query = '') =>
     app.fetch(
       new Request(`http://localhost/api/chat${query}`, {
@@ -20,7 +40,7 @@ function setup() {
     )
   const get = (path: string, headers: Record<string, string> = {}) =>
     app.fetch(new Request(`http://localhost${path}`, { headers }))
-  return { provider, post, get }
+  return { provider, store, post, get }
 }
 
 async function* sseEvents(response: Response): AsyncGenerator<SseEvent> {
@@ -35,6 +55,7 @@ async function* sseEvents(response: Response): AsyncGenerator<SseEvent> {
       while ((end = buffer.indexOf('\n\n')) !== -1) {
         const block = buffer.slice(0, end)
         buffer = buffer.slice(end + 2)
+        if (block.split('\n').every((line) => line.startsWith(':'))) continue
         const field = (name: string) =>
           block
             .split('\n')
@@ -154,5 +175,43 @@ describe('GET /api/chat/:runId', () => {
     const atEnd = await get(`/api/chat/${runId}`, { 'last-event-id': events.at(-1)!.id })
     expect(atEnd.status).toBe(200)
     expect(await collect(atEnd)).toEqual([])
+  })
+})
+
+describe('persistence', () => {
+  test('a run replays from its cursor after the store restarts, with equal parts', async () => {
+    const path = tempDbPath()
+    const before = setup({ path })
+    const events = await collect(await before.post({ messages: [userMessage('survive a restart')] }))
+    await before.provider.waitForIdle()
+    const full = await reconstruct(events)
+    const runId = events[0]!.id.split(':')[0]!
+    before.store.close()
+
+    const after = setup({ path })
+    const replay = await collect(await after.get(`/api/chat/${runId}?cursor=${runId}:0`))
+    expect(replay).toEqual(events)
+    expect((await reconstruct(replay)).parts).toEqual(full.parts)
+
+    const head = events.slice(0, 3)
+    const tail = await collect(await after.get(`/api/chat/${runId}`, { 'last-event-id': head.at(-1)!.id }))
+    expect((await reconstruct([...head, ...tail])).parts).toEqual(full.parts)
+  })
+})
+
+describe('SSE heartbeat', () => {
+  test('a slow run gets ping comments and still parses as the full answer', async () => {
+    const { post } = setup({ delayMs: 60, heartbeatMs: 10 })
+    const response = await post({ messages: [userMessage('slow and steady')] })
+    const body = await response.text()
+    expect(body).toContain(': ping\n\n')
+
+    const events = await collect(new Response(body))
+    expect(events.map((event) => seqOf(event.id))).toEqual(events.map((_, index) => index + 1))
+    const message = await reconstruct(events)
+    expect(message.parts.filter((part) => part.type === 'text')).toEqual([
+      expect.objectContaining({ type: 'text', text: 'You said: slow and steady', state: 'done' }),
+    ])
+    expect(body.slice(body.lastIndexOf('data: '))).not.toContain(': ping')
   })
 })

@@ -2,9 +2,8 @@ import { safeValidateUIMessages, UI_MESSAGE_STREAM_HEADERS, type UIMessage } fro
 import { Hono, type Context } from 'hono'
 import { streamSSE } from 'hono/streaming'
 import type { ContentfulStatusCode } from 'hono/utils/http-status'
-import { createFakePiProvider } from './chat/fake-pi'
 import { initialPiMapState, mapPiEvent } from './chat/map-pi-event'
-import { RunStore } from './chat/run-store'
+import type { RunStore } from './chat/run-store'
 import type { SandboxProvider } from './chat/types'
 
 type ErrorCode = 'invalid-cursor' | 'run-not-found' | 'cursor-out-of-range' | 'invalid-messages' | 'not-found' | 'internal'
@@ -50,7 +49,7 @@ function parseCursor(raw: string): Cursor {
 }
 
 function cursorFrom(c: Context): Cursor | undefined {
-  const raw = c.req.header('last-event-id') ?? c.req.query('lastEventId')
+  const raw = c.req.header('last-event-id') ?? c.req.query('lastEventId') ?? c.req.query('cursor')
   return raw === undefined ? undefined : parseCursor(raw)
 }
 
@@ -83,7 +82,14 @@ async function parseMessages(c: Context): Promise<UIMessage[]> {
   return result.data
 }
 
-export function createChatApp({ provider, store = new RunStore() }: { provider: SandboxProvider; store?: RunStore }) {
+export type ChatAppOptions = {
+  provider: SandboxProvider
+  store: RunStore
+  /** Interval of the `: ping` SSE comment that keeps idle proxies and Bun from closing a quiet stream. */
+  heartbeatMs?: number
+}
+
+export function createChatApp({ provider, store, heartbeatMs = 15_000 }: ChatAppOptions) {
   const app = new Hono()
 
   function startRun(messages: UIMessage[]): string {
@@ -108,7 +114,7 @@ export function createChatApp({ provider, store = new RunStore() }: { provider: 
   }
 
   function resolveCursor(cursor: Cursor): Cursor {
-    if (!store.has(cursor.runId)) throw new ApiError(404, 'run-not-found', `No run ${cursor.runId} in this process.`)
+    if (!store.has(cursor.runId)) throw new ApiError(404, 'run-not-found', `No run ${cursor.runId}.`)
     const lastSeq = store.lastSeq(cursor.runId)
     if (cursor.seq > lastSeq) {
       throw new ApiError(409, 'cursor-out-of-range', `Cursor seq ${cursor.seq} is past the last seq ${lastSeq} of run ${cursor.runId}.`)
@@ -121,8 +127,16 @@ export function createChatApp({ provider, store = new RunStore() }: { provider: 
     return streamSSE(c, async (sse) => {
       const abort = new AbortController()
       sse.onAbort(() => abort.abort())
-      for await (const { seq: next, chunk } of store.read(runId, seq, abort.signal)) {
-        await sse.writeSSE({ id: `${runId}:${next}`, data: JSON.stringify(chunk) })
+      const heartbeat = setInterval(() => {
+        if (!sse.closed && !abort.signal.aborted) void sse.write(': ping\n\n')
+      }, heartbeatMs)
+      heartbeat.unref()
+      try {
+        for await (const { seq: next, chunk } of store.read(runId, seq, abort.signal)) {
+          await sse.writeSSE({ id: `${runId}:${next}`, data: JSON.stringify(chunk) })
+        }
+      } finally {
+        clearInterval(heartbeat)
       }
     })
   }
@@ -153,6 +167,3 @@ export function createChatApp({ provider, store = new RunStore() }: { provider: 
 
   return app
 }
-
-// Spike 3 only: the fake provider stands in until the E2B sandbox provider replaces it.
-export default createChatApp({ provider: createFakePiProvider() })

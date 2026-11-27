@@ -7,6 +7,7 @@
     "dev": "bun run --filter @bangent/web dev",
     "build": "bun run --filter @bangent/web build",
     "start": "bun run --filter @bangent/web start",
+    "test": "bun test && bun scripts/check-server-boundary.ts",
     "typecheck": "tsc -p apps/web && tsc -p packages/ui",
     "contrast": "bun scripts/check-contrast.ts"
   },

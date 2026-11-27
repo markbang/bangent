@@ -1,5 +1,7 @@
 import { join, normalize, sep } from 'node:path'
-import chatApp from './server/app'
+import { createChatApp } from './server/app'
+import { createFakePiProvider } from './server/chat/fake-pi'
+import { RunStore } from './server/chat/run-store'
 
 type FetchHandler = { fetch(request: Request): Response | Promise<Response> }
 
@@ -24,11 +26,15 @@ async function staticFile(pathname: string): Promise<Response | undefined> {
   return new Response(file, { headers })
 }
 
+// Spike 3 only: the fake provider stands in until the E2B sandbox provider replaces it.
+const chatApp = createChatApp({ provider: createFakePiProvider(), store: new RunStore() })
+
 const server = Bun.serve({
   port: Number(process.env.PORT ?? 3000),
+  // Seconds. Bun's default of 10 closes an SSE stream before the 15 s heartbeat can keep it open.
+  idleTimeout: 30,
   async fetch(request) {
     const { pathname } = new URL(request.url)
-    // /api is Hono's; chatApp still runs the spike-3 fake provider until the sandbox provider lands.
     if (pathname === '/api' || pathname.startsWith('/api/')) return chatApp.fetch(request)
     return (await staticFile(pathname)) ?? app.fetch(request)
   },
