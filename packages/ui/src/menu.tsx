@@ -1,28 +1,36 @@
 import { Menu as BaseMenu } from '@base-ui/react/menu'
 import * as stylex from '@stylexjs/stylex'
+import type { ReactElement } from 'react'
 import { buttonStyles } from './button'
 import { cx, focusRing, surface } from './styles'
 
 export type MenuItem = string | { label: string; shortcut?: string; tone?: 'danger' } | { separator: true }
 
-export interface MenuProps {
-  label: string
+interface MenuBaseProps {
   items: readonly MenuItem[]
   onSelect: (item: string) => void
   triggerTestId?: string
+  align?: 'start' | 'end'
 }
 
-export function Menu({ label, items, onSelect, triggerTestId }: MenuProps) {
+/** A text trigger, or a caller-rendered element such as an `IconButton` that names itself. */
+export type MenuProps = MenuBaseProps & ({ label: string; trigger?: never } | { trigger: ReactElement; label?: never })
+
+export function Menu({ label, trigger, items, onSelect, triggerTestId, align = 'start' }: MenuProps) {
   return (
     <BaseMenu.Root>
-      <BaseMenu.Trigger
-        data-testid={triggerTestId}
-        className={cx(buttonStyles.base, buttonStyles.line, focusRing.ring)}
-      >
-        {label}
-      </BaseMenu.Trigger>
+      {trigger ? (
+        <BaseMenu.Trigger data-testid={triggerTestId} render={trigger} />
+      ) : (
+        <BaseMenu.Trigger
+          data-testid={triggerTestId}
+          className={cx(buttonStyles.base, buttonStyles.line, focusRing.ring)}
+        >
+          {label}
+        </BaseMenu.Trigger>
+      )}
       <BaseMenu.Portal>
-        <BaseMenu.Positioner sideOffset={8} align="start">
+        <BaseMenu.Positioner sideOffset={8} align={align}>
           <BaseMenu.Popup {...stylex.props(surface.popup)}>
             {items.map((item, index) => {
               if (typeof item !== 'string' && 'separator' in item) {

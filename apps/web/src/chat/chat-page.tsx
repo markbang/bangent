@@ -1,21 +1,21 @@
-import { Button, Icon, IconButton, Sheet, TextInput, visuallyHidden } from '@bangent/ui'
+import { Button, Icon, IconButton, Menu, Sheet, TextInput, visuallyHidden } from '@bangent/ui'
 import { border, breakpoint, color, size, space, type } from '@bangent/ui/tokens.stylex'
 import { useChat } from '@ai-sdk/react'
 import * as stylex from '@stylexjs/stylex'
 import { useNavigate } from '@tanstack/react-router'
 import { DefaultChatTransport, type FileUIPart } from 'ai'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { BrandMark } from '../brand-mark'
 import { AttachmentUploadError, oversizeMessage, uploadAttachment } from './attachments-client'
 import { ApprovalStack, type ApprovalResolution } from './approval-row'
 import { approvalForComposer, createApproval, enqueueApproval, resolveApproval, type ApprovalAction, type ApprovalQueue, type ApprovalRequest } from './approvals'
 import { Composer, type SandboxCommand } from './composer'
 import { defaultModel } from './composer-model'
-import { ConversationList, type SandboxState, type Session } from './conversation-list'
+import { ConversationList, sessionLabel, type SandboxState, type Session } from './conversation-list'
 import { MessageList } from './message-list'
 import { useSessionAutosave } from './session-autosave'
 import * as sessionsApi from './sessions-client'
-import { ThemeToggle } from './theme-toggle'
+import { themeActionLabel, ThemeToggle, useTheme } from './theme-toggle'
 
 const styles = stylex.create({
   shell: {
@@ -81,10 +81,10 @@ const styles = stylex.create({
   header: {
     display: 'flex',
     alignItems: 'center',
-    gap: space.lg,
+    gap: { default: space.lg, [breakpoint.stack]: space.sm },
     minWidth: 0,
     paddingBlock: space.md,
-    paddingInline: space.xl,
+    paddingInline: { default: space.xl, [breakpoint.stack]: space.lg },
     borderBottomWidth: border.hairline,
     borderBottomStyle: 'solid',
     borderBottomColor: color.hairline,
@@ -174,6 +174,23 @@ const styles = stylex.create({
 
 const stackQuery = breakpoint.stack.replace(/^@media\s+/, '')
 
+function subscribeStack(onChange: () => void): () => void {
+  const media = window.matchMedia(stackQuery)
+  media.addEventListener('change', onChange)
+  return () => media.removeEventListener('change', onChange)
+}
+
+/** Whether the layout is stacked (mobile); undefined while server-rendered and hydrating. */
+function useStacked(): boolean | undefined {
+  return useSyncExternalStore(
+    subscribeStack,
+    () => window.matchMedia(stackQuery).matches,
+    () => undefined,
+  )
+}
+
+const moreActions = { rename: 'Rename session', delete: 'Delete session' } as const
+
 function useRunTransport(model: string) {
   const runIdRef = useRef<string | undefined>(undefined)
   const modelRef = useRef(model)
@@ -237,6 +254,8 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
   const uploading = useRef(false)
   const { transport, runIdRef } = useRunTransport(model)
   const activeId = sessionId ?? ''
+  const theme = useTheme()
+  const stacked = useStacked()
 
   const chat = useChat({
     id: sessionId,
@@ -443,6 +462,8 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
     } else setRenameSignal((count) => count + 1)
   }
 
+  const askDelete = () => ask({ kind: 'delete-session', sessionId: activeId, title: activeTitle })
+
   const list = (filter: string, renameOnMount = false) => (
     <ConversationList
       sessions={sessions}
@@ -507,24 +528,21 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
               <IconButton label="Expand sidebar" name="panel-left" onClick={() => setCollapsed(false)} />
             </div>
           ) : null}
-          <h1 {...stylex.props(styles.title)}>{activeTitle}</h1>
-          <div {...stylex.props(styles.actions)}>
-            <IconButton
-              data-testid="rename-session"
-              label="Rename session"
-              name="pencil"
-              onClick={startRename}
-            />
-            <IconButton
-              data-testid="delete-session"
-              label="Delete session"
-              name="trash"
-              tone="danger"
-              onClick={() => ask({ kind: 'delete-session', sessionId: activeId, title: activeTitle })}
-            />
-            <ThemeToggle />
-          </div>
-          <div {...stylex.props(styles.mobileOnly)}>
+          <h1 {...stylex.props(styles.title)}>{sessionLabel(activeTitle)}</h1>
+          {stacked === true ? null : (
+            <div {...stylex.props(styles.actions, styles.desktopOnly)}>
+              <IconButton data-testid="rename-session" label={moreActions.rename} name="pencil" onClick={startRename} />
+              <IconButton
+                data-testid="delete-session"
+                label={moreActions.delete}
+                name="trash"
+                tone="danger"
+                onClick={askDelete}
+              />
+              <ThemeToggle {...theme} />
+            </div>
+          )}
+          <div {...stylex.props(styles.actions, styles.mobileOnly)}>
             <Sheet
               triggerLabel="Sessions"
               title="Sessions"
@@ -535,6 +553,19 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
             >
               {list('', sheetRename)}
             </Sheet>
+            {stacked === false ? null : (
+              <Menu
+                align="end"
+                triggerTestId="more-actions"
+                trigger={<IconButton label="More actions" name="more-horizontal" />}
+                items={[moreActions.rename, { label: moreActions.delete, tone: 'danger' }, themeActionLabel(theme.next)]}
+                onSelect={(item) => {
+                  if (item === moreActions.rename) startRename()
+                  else if (item === moreActions.delete) askDelete()
+                  else theme.toggle()
+                }}
+              />
+            )}
           </div>
         </header>
 

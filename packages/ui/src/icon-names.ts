@@ -21,6 +21,7 @@ export const iconNames = [
   'mic',
   'mic-off',
   'arrow-up',
+  'more-horizontal',
 ] as const
 
 export type IconName = (typeof iconNames)[number]
@@ -48,4 +49,5 @@ export const iconLabels: Record<IconName, string> = {
   mic: 'Dictate',
   'mic-off': 'Mute dictation',
   'arrow-up': 'Send',
+  'more-horizontal': 'More',
 }

@@ -9,6 +9,7 @@ const approvalScreenshotDir = process.env.CHAT_UI_SCREENSHOT_DIR ?? join(process
 const composerScreenshotDir = process.env.CHAT_UI_SCREENSHOT_DIR ?? join(process.cwd(), 'docs/spikes/artifacts/composer')
 const sessionScreenshotDir = process.env.CHAT_UI_SCREENSHOT_DIR ?? join(process.cwd(), 'docs/spikes/artifacts/sessions')
 const titleScreenshotDir = process.env.CHAT_UI_SCREENSHOT_DIR ?? join(process.cwd(), 'docs/spikes/artifacts/titles')
+const sendScreenshotDir = process.env.CHAT_UI_SCREENSHOT_DIR ?? join(process.cwd(), 'docs/spikes/artifacts/send')
 const iconScreenshotDir = process.env.CHAT_UI_SCREENSHOT_DIR ?? join(process.cwd(), 'docs/spikes/artifacts/icons')
 
 function ensureDir(dir: string) {
@@ -1116,15 +1117,19 @@ test('the send control is a square: ink when ready, ink-2 on hairline when not, 
       }
     })
 
+  ensureDir(sendScreenshotDir)
   const off = await look()
   expect(off).toMatchObject({ width: 30, height: 30, radius: '0px', shadow: 'none', opacity: '1' })
   expect(off.background).toBe(off.tokens.hairline)
   expect(off.color).toBe(off.tokens.ink2)
+  await page.screenshot({ path: join(sendScreenshotDir, 'send-disabled-1440.png'), fullPage: true })
 
   await input.fill('slow answer please')
   const on = await look()
+  expect(on).toMatchObject({ width: 30, height: 30, radius: '0px', shadow: 'none', opacity: '1' })
   expect(on.background).toBe(on.tokens.ink)
   expect(on.color).toBe(on.tokens.paper)
+  await page.screenshot({ path: join(sendScreenshotDir, 'send-enabled-1440.png'), fullPage: true })
 
   await page.keyboard.press('Enter')
   const stop = page.getByTestId('stop-button')
@@ -1198,12 +1203,24 @@ const currentRow = (page: Page) => sidebar(page).locator('[data-testid="session-
 const titleInput = (page: Page) => sidebar(page).getByTestId('session-title-input')
 const isPatch = (response: { request(): { method(): string } }) => response.request().method() === 'PATCH'
 
-test('the first message titles the session; rename in place with Enter, Escape and blur; duplicates get ordinals', async ({ page }) => {
+test('the first message titles the session; rename in place with Enter, Escape and blur; duplicates stay plain', async ({ page }) => {
   const errors = trackErrors(page)
   ensureDir(titleScreenshotDir)
   await page.setViewportSize({ width: 1440, height: 900 })
   await open(page)
   const id = await newChat(page)
+  await expect(currentRow(page)).toHaveText('New session')
+  await expect(currentRow(page)).toHaveAttribute('title', 'New session')
+  const empty = await currentRow(page).evaluate((node) => {
+    const probe = document.createElement('span')
+    probe.style.color = 'var(--bangent-color-ink-3)'
+    document.body.append(probe)
+    const ink3 = getComputedStyle(probe).color
+    probe.remove()
+    return { label: getComputedStyle(node.firstElementChild!).color, ink3 }
+  })
+  expect(empty.label).toBe(empty.ink3)
+  await expect(page.locator('main h1')).toHaveText('New session')
   const long = 'please refactor the session store so that titles persist across restarts'
   const auto = 'please refactor the session store so that titles…'
   await send(page, long)
@@ -1289,11 +1306,12 @@ test('the first message titles the session; rename in place with Enter, Escape a
     await page.keyboard.press('Enter')
     expect((await saved).status()).toBe(200)
   }
-  const twins = sessionRows(page).filter({ hasText: /^\d+ · Twin$/ })
-  await expect(twins).toHaveText(['1 · Twin', '2 · Twin'])
+  const twins = sessionRows(page).filter({ hasText: /^Twin$/ })
+  await expect(twins).toHaveText(['Twin', 'Twin'])
+  await expect(sessionRows(page).filter({ hasText: /·/ })).toHaveCount(0)
   await expect(twins.nth(0)).toHaveAttribute('title', 'Twin')
   await expect(twins.nth(1)).toHaveAttribute('title', 'Twin')
-  await expect(currentRow(page)).toHaveText('1 · Twin')
+  await expect(currentRow(page)).toHaveText('Twin')
   await currentRow(page).dblclick()
   await expect(titleInput(page)).toHaveValue('Twin')
   await page.keyboard.press('Escape')
@@ -1402,10 +1420,47 @@ test('icon-only buttons are labelled 28px targets with a focus ring; search, ren
   await expect(sidebar(page)).toBeVisible()
   await expect(page).toHaveURL(new RegExp(`/s/${id}$`))
 
+  await expect(page.getByTestId('more-actions')).toHaveCount(0)
+  for (const testId of ['rename-session', 'delete-session', 'theme-toggle']) await expect(page.getByTestId(testId)).toBeVisible()
+
   await page.getByTestId('tool-summary').evaluate((node) => node.scrollIntoView({ block: 'nearest' }))
   await page.screenshot({ path: join(iconScreenshotDir, 'icons-1440.png') })
   await page.setViewportSize({ width: 375, height: 812 })
   await expectNoHorizontalOverflow(page)
+
+  const more = page.getByTestId('more-actions')
+  await expect(more).toBeVisible()
+  for (const testId of ['rename-session', 'delete-session', 'theme-toggle']) await expect(page.getByTestId(testId)).toHaveCount(0)
+  await expect(more).toHaveAttribute('aria-label', 'More actions')
+  await expect(more).toHaveAttribute('aria-haspopup', 'menu')
+  const moreBox = (await more.boundingBox())!
+  expect([moreBox.width, moreBox.height]).toEqual([28, 28])
+  const sessionsBox = (await page.getByTestId('sessions-trigger').boundingBox())!
+  expect(sessionsBox.x + sessionsBox.width).toBeLessThanOrEqual(moreBox.x)
+  await more.focus()
+  await page.keyboard.press('Enter')
+  const menu = page.getByRole('menu')
+  await expect(menu).toBeVisible()
+  await expect(menu.getByRole('menuitem')).toHaveText(['Rename session', 'Delete session', /^Switch to (dark|light) theme$/])
+  const menuBox = (await menu.boundingBox())!
+  expect(menuBox.x).toBeGreaterThanOrEqual(0)
+  expect(menuBox.y).toBeGreaterThanOrEqual(0)
+  expect(menuBox.x + menuBox.width).toBeLessThanOrEqual(375)
+  expect(menuBox.y + menuBox.height).toBeLessThanOrEqual(812)
+  await page.screenshot({ path: join(iconScreenshotDir, 'overflow-375.png') })
+  await page.keyboard.press('Escape')
+  await expect(menu).toHaveCount(0)
+  await expect(more).toBeFocused()
+  for (const theme of ['dark', 'light'] as const) {
+    await more.click()
+    await page.getByRole('menuitem', { name: `Switch to ${theme} theme` }).click()
+    await expect.poll(() => page.evaluate(() => document.documentElement.dataset.theme ?? 'light')).toBe(theme)
+  }
+  await more.click()
+  await page.getByRole('menuitem', { name: 'Rename session' }).click()
+  await expect(page.getByTestId('sessions-sheet').getByTestId('session-title-input')).toBeFocused()
+  await page.keyboard.press('Escape')
+  await page.getByTestId('sessions-close').click()
   await page.screenshot({ path: join(iconScreenshotDir, 'icons-375.png') })
 
   expect((await page.goto('/', { waitUntil: 'networkidle' }))?.status()).toBe(200)

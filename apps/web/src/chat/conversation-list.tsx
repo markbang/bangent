@@ -27,18 +27,11 @@ const sandboxLabel: Record<SandboxState, string> = { running: 'Running', paused:
 
 export const maxTitleLength = 200
 
-/** Shared titles get their 1-based ordinal in list order, so equal names stay distinguishable. */
-export function displayTitles(sessions: readonly Session[]): string[] {
-  const counts = new Map<string, number>()
-  for (const session of sessions) counts.set(session.title, (counts.get(session.title) ?? 0) + 1)
-  const seen = new Map<string, number>()
-  return sessions.map(({ title }) => {
-    if (counts.get(title)! < 2) return title
-    const ordinal = (seen.get(title) ?? 0) + 1
-    seen.set(title, ordinal)
-    return `${ordinal} · ${title}`
-  })
-}
+/** The title the server stores until the first message or a rename names the session. */
+export const untitled = 'Untitled'
+export const newSessionLabel = 'New session'
+
+export const sessionLabel = (title: string) => (title === untitled ? newSessionLabel : title)
 
 const styles = stylex.create({
   root: {
@@ -84,6 +77,9 @@ const styles = stylex.create({
     overflow: 'hidden',
     textOverflow: 'ellipsis',
     whiteSpace: 'nowrap',
+  },
+  placeholder: {
+    color: color.ink3,
   },
   sandbox: {
     display: 'flex',
@@ -138,9 +134,8 @@ export function ConversationList({
   query = '',
 }: ConversationListProps) {
   const destroyed = sandboxState === 'destroyed'
-  const labels = displayTitles(sessions)
   const needle = query.trim().toLowerCase()
-  const [editing, setEditing] = useState<{ id: string; value: string } | null>(null)
+  const [editing, setEditing] = useState<{ id: string; value: string; initial: string } | null>(null)
   const settled = useRef(false)
   const inputRef = useRef<HTMLInputElement>(null)
   const rowRefs = useRef(new Map<string, HTMLButtonElement>())
@@ -156,7 +151,8 @@ export function ConversationList({
 
   const startEditing = (session: Session) => {
     settled.current = false
-    setEditing({ id: session.id, value: session.title })
+    const initial = session.title === untitled ? '' : session.title
+    setEditing({ id: session.id, value: initial, initial })
   }
 
   useEffect(() => {
@@ -169,8 +165,7 @@ export function ConversationList({
   const finish = (save: boolean, refocus: boolean) => {
     if (!editing || settled.current) return
     settled.current = true
-    const original = sessions.find((session) => session.id === editing.id)?.title
-    if (save && editing.value !== original) onRename(editing.id, editing.value)
+    if (save && editing.value !== editing.initial) onRename(editing.id, editing.value)
     setEditing(null)
     if (refocus) {
       const id = editing.id
@@ -203,8 +198,9 @@ export function ConversationList({
         New chat
       </Button>
       <ul {...stylex.props(styles.list)}>
-        {sessions.map((session, index) => {
-          if (needle && !session.title.toLowerCase().includes(needle)) return null
+        {sessions.map((session) => {
+          const label = sessionLabel(session.title)
+          if (needle && !label.toLowerCase().includes(needle)) return null
           const current = session.id === activeId
           return (
             <li key={session.id}>
@@ -214,11 +210,12 @@ export function ConversationList({
                     label="Session title"
                     hideLabel
                     testId="session-title-input"
+                    placeholder={newSessionLabel}
                     value={editing.value}
                     maxLength={maxTitleLength}
                     inputRef={inputRef}
                     style={styles.input}
-                    onChange={(event) => setEditing({ id: session.id, value: event.target.value })}
+                    onChange={(event) => setEditing({ ...editing, value: event.target.value })}
                     onKeyDown={onInputKeyDown}
                     onBlur={() => finish(true, false)}
                   />
@@ -228,7 +225,7 @@ export function ConversationList({
                   block
                   variant="quiet"
                   data-testid="session-row"
-                  title={session.title}
+                  title={label}
                   aria-current={current ? 'page' : undefined}
                   style={[styles.row, current && styles.current]}
                   ref={(node: HTMLButtonElement | null) => {
@@ -239,7 +236,7 @@ export function ConversationList({
                   onDoubleClick={() => startEditing(session)}
                   onKeyDown={(event) => onRowKeyDown(event, session)}
                 >
-                  <span {...stylex.props(styles.title)}>{labels[index]}</span>
+                  <span {...stylex.props(styles.title, session.title === untitled && styles.placeholder)}>{label}</span>
                 </Button>
               )}
             </li>

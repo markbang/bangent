@@ -52,6 +52,7 @@ const paths: Record<IconName, readonly string[]> = {
     'M12 18v3',
   ],
   'arrow-up': ['M12 19V5', 'M6 11l6-6 6 6'],
+  'more-horizontal': [circle(5, 12, 1), circle(12, 12, 1), circle(19, 12, 1)],
 }
 
 export type IconSize = 16 | 20
