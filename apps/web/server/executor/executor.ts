@@ -5,7 +5,7 @@ import { accessSync, constants, mkdirSync, realpathSync, statSync } from 'node:f
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { errnoOf, ExecutorError } from './errors'
 import { acquireLock, groupMembers, hardLimits, type Lock, procLimits, procStat } from './native'
-import { OutputCapture } from './output'
+import { OutputCapture, ProtocolReader } from './output'
 import { RunStore, type UnfinishedRun } from './store'
 import type { Readable, Writable } from 'node:stream'
 import type { Executor, ExecutorProbe, ExecutorStartup, Exit, Limits, Run, RunInfo, RunSpec, Termination, TerminationReason } from './types'
@@ -22,6 +22,7 @@ export interface ExecutorOptions {
 
 const defaultGraceMs = 2000
 const defaultOutputLimit = 1024 * 1024
+const defaultProtocolLimit = 64 * 1024 * 1024
 const toolPath = '/usr/bin:/bin:/usr/sbin:/sbin'
 /** Ended runs whose captured output stays queryable; older ones answer from the store without output. */
 const retainedEndedRuns = 100
@@ -171,9 +172,21 @@ function buildEnv(override: RunSpec['env']): Record<string, string> {
 
 function validateLimits(limits: Limits | undefined): Limits {
   if (!limits || !isCount(limits.timeoutMs, 0)) throw new ExecutorError('invalid_limits', 'limits.timeoutMs is required: a non-negative integer, 0 for none')
+  if (limits.idleTimeoutMs !== undefined && !isCount(limits.idleTimeoutMs, 0)) throw new ExecutorError('invalid_limits', `limits.idleTimeoutMs must be a non-negative integer, 0 for none, got ${limits.idleTimeoutMs}`)
   if (limits.cpuSeconds !== undefined && !isCount(limits.cpuSeconds, 1)) throw new ExecutorError('invalid_limits', `limits.cpuSeconds must be a positive integer, got ${limits.cpuSeconds}`)
   if (limits.memoryBytes !== undefined && !isCount(limits.memoryBytes, 1)) throw new ExecutorError('invalid_limits', `limits.memoryBytes must be a positive integer, got ${limits.memoryBytes}`)
   return limits
+}
+
+function validateStdio(spec: RunSpec): number {
+  if (spec.stdin !== undefined && spec.stdin !== 'pipe' && spec.stdin !== 'ignore') throw new ExecutorError('invalid_stdio', `stdin must be 'pipe' or 'ignore', got ${JSON.stringify(spec.stdin)}`)
+  const protocol = spec.protocol
+  if (protocol === undefined) return 0
+  if (protocol.stream !== 'stdout' && protocol.stream !== 'stderr') throw new ExecutorError('invalid_stdio', `protocol.stream must be 'stdout' or 'stderr', got ${JSON.stringify(protocol.stream)}`)
+  if (typeof protocol.onMessage !== 'function') throw new ExecutorError('invalid_stdio', 'protocol.onMessage must be a function')
+  const limit = protocol.limitBytes ?? defaultProtocolLimit
+  if (!isCount(limit, 1)) throw new ExecutorError('invalid_limits', `protocol.limitBytes must be a positive integer, got ${limit}`)
+  return limit
 }
 
 /** The canonical directory the run starts in; nothing outside the canonical project root is accepted. */
@@ -264,6 +277,7 @@ export class LocalExecutor implements Executor {
     const limits = validateLimits(spec.limits)
     const outputLimit = spec.outputLimitBytes ?? this.outputLimitBytes
     if (!isCount(outputLimit, 0)) throw new ExecutorError('invalid_limits', `outputLimitBytes must be a non-negative integer, got ${outputLimit}`)
+    const protocolLimit = validateStdio(spec)
     const env = buildEnv(spec.env)
     const cwd = resolveCwd(spec.projectRoot, spec.cwd)
     const executable = resolveExecutable(argv[0]!, cwd, env)
@@ -301,7 +315,7 @@ export class LocalExecutor implements Executor {
       env,
       detached: true,
       shell: false,
-      stdio: gated ? ['ignore', 'pipe', 'pipe', 'pipe', 'pipe'] : ['ignore', 'pipe', 'pipe'],
+      stdio: [spec.stdin === 'pipe' ? 'pipe' : 'ignore', 'pipe', 'pipe', ...(gated ? (['pipe', 'pipe'] as const) : [])],
     })
     if (child.pid === undefined) {
       const error = await new Promise<Error>((done) => child.once('error', done))
@@ -312,13 +326,14 @@ export class LocalExecutor implements Executor {
       try {
         await passLimitGate(child, requested)
       } catch (error) {
+        child.stdin?.destroy()
         if (groupMembers(child.pid).length === 0) this.watchdog.remove(child.pid)
         throw error
       }
     }
     let run: LocalRun
     try {
-      run = new LocalRun(randomUUID(), child, limits, outputLimit, spec, this.graceMs, this.store, () => {
+      run = new LocalRun(randomUUID(), child, limits, outputLimit, protocolLimit, spec, this.graceMs, this.store, () => {
         this.watchdog.remove(run.pid)
         this.runs.delete(run.id)
         this.ended.set(run.id, run)
@@ -355,9 +370,13 @@ class LocalRun implements Run {
   readonly pid: number
   readonly startedAt = Date.now()
   readonly exit: Promise<Exit>
+  readonly stdin: Writable | null
   private resolveExit!: (exit: Exit) => void
   private readonly stdout: OutputCapture
   private readonly stderr: OutputCapture
+  private readonly protocol: ProtocolReader | null
+  private lastActivity = Date.now()
+  private idleTimer: ReturnType<typeof setTimeout> | undefined
   private termination: Termination | null = null
   private leader: LeaderExit | null = null
   private ended: { at: number; exit: Exit } | null = null
@@ -368,6 +387,7 @@ class LocalRun implements Run {
     private readonly child: ChildProcess,
     private readonly limits: Limits,
     outputLimit: number,
+    protocolLimit: number,
     spec: RunSpec,
     private readonly graceMs: number,
     private readonly store: RunStore,
@@ -378,11 +398,30 @@ class LocalRun implements Run {
     this.stdout = new OutputCapture('stdout', outputLimit, spec.onChunk, spec.onLine)
     this.stderr = new OutputCapture('stderr', outputLimit, spec.onChunk, spec.onLine)
     store.insert(id, this.pid, procStat(this.pid)?.startTicks ?? null, this.startedAt)
-    child.stdout!.on('data', (data: Buffer) => this.stdout.push(data))
-    child.stderr!.on('data', (data: Buffer) => this.stderr.push(data))
+    this.protocol = spec.protocol ? new ProtocolReader(spec.protocol.stream, protocolLimit, spec.protocol.onMessage, spec.protocol.onError) : null
+    this.stdin = child.stdin ?? null
+    // A write after the process closed its stdin fails with EPIPE; the writer sees it in its callback, the server must not crash.
+    this.stdin?.on('error', () => {})
+    for (const stream of ['stdout', 'stderr'] as const) {
+      const display = stream === 'stdout' ? this.stdout : this.stderr
+      const protocol = this.protocol && spec.protocol!.stream === stream ? this.protocol : null
+      child[stream]!.on('data', (data: Buffer) => {
+        if (!protocol) {
+          this.lastActivity = Date.now()
+          display.push(data)
+        } else if (protocol.push(data) > 0) this.lastActivity = Date.now()
+      })
+    }
     child.on('exit', (code, signal) => this.onLeaderExit({ code, signal }))
     child.on('close', () => this.finish())
     if (limits.timeoutMs > 0) this.timers.push(setTimeout(() => void this.terminate('timeout'), limits.timeoutMs))
+    if (limits.idleTimeoutMs) this.watchIdle(limits.idleTimeoutMs)
+  }
+
+  private watchIdle(ms: number): void {
+    const wait = this.lastActivity + ms - Date.now()
+    if (wait <= 0) void this.terminate('idle-timeout')
+    else this.idleTimer = setTimeout(() => this.watchIdle(ms), wait)
   }
 
   cancel(): Promise<Exit> {
@@ -392,6 +431,7 @@ class LocalRun implements Run {
   /** The one path for timeout, cancel and close. Only the first call acts; a run whose leader has exited is left alone. */
   terminate(reason: TerminationReason): Promise<Exit> {
     if (this.termination || this.leader || this.ended) return this.exit
+    clearTimeout(this.idleTimer)
     this.termination = { reason, sigtermAt: Date.now(), sigkillAt: null }
     this.store.setTermination(this.id, this.termination)
     signalGroup(this.pid, 'SIGTERM')
@@ -410,6 +450,7 @@ class LocalRun implements Run {
       termination: this.termination ? { ...this.termination } : null,
       stdout: this.stdout.info(),
       stderr: this.stderr.info(),
+      protocol: this.protocol?.info() ?? null,
     }
   }
 
@@ -424,6 +465,7 @@ class LocalRun implements Run {
 
   private onLeaderExit(leader: LeaderExit): void {
     this.leader = leader
+    clearTimeout(this.idleTimer)
     // No process of the run outlives its leader: leftovers are killed now, or at the end of the grace period if terminating.
     if (!this.termination) this.kill()
     // A process that left the group can hold the pipes open; stop waiting for them after the grace period.
@@ -440,12 +482,16 @@ class LocalRun implements Run {
   private finish(): void {
     if (this.ended || !this.leader) return
     for (const timer of this.timers) clearTimeout(timer)
+    clearTimeout(this.idleTimer)
+    this.stdin?.destroy()
     this.stdout.end()
     this.stderr.end()
+    this.protocol?.end()
     const { code, signal } = this.leader
     let exit: Exit
     if (this.termination) {
-      exit = { kind: this.termination.reason === 'cancel' ? 'cancelled' : this.termination.reason === 'close' ? 'closed' : 'timeout', code, signal }
+      const kinds = { timeout: 'timeout', 'idle-timeout': 'timeout', cancel: 'cancelled', close: 'closed' } as const
+      exit = { kind: kinds[this.termination.reason], code, signal }
     } else if (signal === 'SIGXCPU' && this.limits.cpuSeconds !== undefined) {
       exit = { kind: 'limit', limit: 'cpuSeconds', signal }
     } else if (signal) {

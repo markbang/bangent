@@ -1,8 +1,12 @@
+import type { Writable } from 'node:stream'
+
 export type Stream = 'stdout' | 'stderr'
 
 export interface Limits {
   /** Wall-clock limit from start; 0 means none. */
   timeoutMs: number
+  /** Ends the run when it writes no display bytes and completes no protocol message for this long; input does not count. 0 or absent means none. */
+  idleTimeoutMs?: number
   /** `RLIMIT_CPU` soft limit (hard = soft + 1), per process and inherited by children: `SIGXCPU` at the limit, `SIGKILL` one second later. */
   cpuSeconds?: number
   /** `RLIMIT_AS`, soft = hard: caps virtual address space, which is stricter than resident memory. */
@@ -25,9 +29,23 @@ export interface RunSpec {
   onChunk?: (stream: Stream, data: Uint8Array) => void
   /** Called with each captured line (without its `\n`) as it completes; a final unterminated line is delivered at the end. */
   onLine?: (stream: Stream, line: string) => void
+  /** `pipe` makes `Run.stdin` writable; ending it is end of input, not termination. Default `ignore`. */
+  stdin?: 'pipe' | 'ignore'
+  /** Reads one stream as newline-framed messages instead of display output. */
+  protocol?: ProtocolSpec
 }
 
-export type TerminationReason = 'timeout' | 'cancel' | 'close'
+export interface ProtocolSpec {
+  stream: Stream
+  /** One call per message, in order, with its bytes and without the trailing `\n`. */
+  onMessage: (message: Uint8Array) => void
+  /** Total bytes the stream may carry over the run; default 64 MiB. Past it, nothing more is delivered. */
+  limitBytes?: number
+  /** Called once when the stream exceeds `limitBytes` or ends inside a message; the unfinished message is dropped, never delivered. */
+  onError?: (error: string) => void
+}
+
+export type TerminationReason = 'timeout' | 'idle-timeout' | 'cancel' | 'close'
 
 /** Group termination: `SIGTERM` at `sigtermAt`, then `SIGKILL` at `sigkillAt` if anything in the group outlived the grace period. */
 export interface Termination {
@@ -52,6 +70,15 @@ export interface OutputInfo {
   text: string | null
 }
 
+export interface ProtocolInfo {
+  stream: Stream
+  /** Bytes the process wrote on the stream, framing included. */
+  bytes: number
+  messages: number
+  truncated: boolean
+  error: string | null
+}
+
 export interface RunInfo {
   id: string
   status: 'running' | 'ended'
@@ -63,11 +90,14 @@ export interface RunInfo {
   termination: Termination | null
   stdout: OutputInfo
   stderr: OutputInfo
+  protocol: ProtocolInfo | null
 }
 
 export interface Run {
   readonly id: string
   readonly pid: number
+  /** The process's stdin with `stdin: 'pipe'`, else `null`. */
+  readonly stdin: Writable | null
   readonly exit: Promise<Exit>
   info(): RunInfo
   /** Terminates the group; idempotent. Resolves with the run's exit. */

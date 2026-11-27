@@ -236,10 +236,18 @@ interface RunSpec {
   outputLimitBytes?: number                  // per stream; defaults to the executor's
   onChunk?: (stream: 'stdout' | 'stderr', data: Uint8Array) => void
   onLine?: (stream: 'stdout' | 'stderr', line: string) => void
+  stdin?: 'pipe' | 'ignore'                  // default 'ignore'; 'pipe' makes Run.stdin writable
+  protocol?: {                               // one stream as newline-framed messages instead of display output
+    stream: 'stdout' | 'stderr'
+    onMessage: (message: Uint8Array) => void // one call per message, in order, without the trailing \n
+    limitBytes?: number                      // total over the run; default 64 MiB
+    onError?: (error: string) => void        // once: limit exceeded, or the stream ended inside a message
+  }
 }
 
 interface Limits {
   timeoutMs: number                          // required; 0 = none
+  idleTimeoutMs?: number                     // no display bytes and no protocol message for this long; 0 = none
   cpuSeconds?: number
   memoryBytes?: number
 }
@@ -247,6 +255,7 @@ interface Limits {
 interface Run {
   readonly id: string
   readonly pid: number                       // also the process group id
+  readonly stdin: Writable | null            // with stdin: 'pipe'; end() is end of input, not termination
   readonly exit: Promise<Exit>
   info(): RunInfo
   cancel(): Promise<Exit>                    // idempotent
@@ -259,9 +268,10 @@ interface RunInfo {
   startedAt: number
   endedAt: number | null
   exit: Exit | null
-  termination: { reason: 'timeout' | 'cancel' | 'close'; sigtermAt: number; sigkillAt: number | null } | null
-  stdout: { bytes: number; truncated: boolean; text: string | null }
+  termination: { reason: 'timeout' | 'idle-timeout' | 'cancel' | 'close'; sigtermAt: number; sigkillAt: number | null } | null
+  stdout: { bytes: number; truncated: boolean; text: string | null }   // display output only
   stderr: { bytes: number; truncated: boolean; text: string | null }
+  protocol: { stream; bytes: number; messages: number; truncated: boolean; error: string | null } | null
 }
 
 type Exit =
@@ -272,22 +282,27 @@ type Exit =
   | { kind: 'interrupted'; groupKilled: boolean }   // the runtime stopped while it ran (§9.2)
 ```
 
-There is no approval method and no credential parameter. The `env` override exists so the product can set or clear a variable for one run; the Executor itself adds nothing. stdin is the null device.
+There is no approval method and no credential parameter. The `env` override exists so the product can set or clear a variable for one run; the Executor itself adds nothing. stdin is the null device unless the run asks for `stdin: 'pipe'`.
 
 ### 4.2 Behaviour and failures
 
 - **Start** resolves once the process exists. Failures, before anything runs: `invalid_argv`, `invalid_env`, `invalid_limits`, `project_root_invalid`, `cwd_outside_project`, `cwd_missing`, `cwd_not_directory`, `command_not_found` (argv[0] not on the run's `PATH`, or not an executable file), `limit_unavailable` (names the limit), `spawn_failed`, `executor_unavailable` (orphan protection is down, §7.2), `executor_closed`.
 - **Working directory.** An absolute `cwd`, or `..` segments that leave the root, fail with `cwd_outside_project`. The resolved directory, after following symlinks, must lie inside the canonical project root, or the start fails with `cwd_outside_project`. This fixes where the command starts, not where it can go (§7.1).
 - **Streams.** stdout and stderr are separate. Each chunk is delivered to `onChunk`, and each completed line to `onLine`, as it arrives; nothing waits for the stream to end. Each stream is captured up to `outputLimitBytes`; later bytes are still read, so the command never blocks on a full pipe, but they are counted in `bytes`, dropped, and the stream is marked `truncated`.
+- **Input.** With `stdin: 'pipe'`, `Run.stdin` is the write end of the process's stdin; otherwise it is `null` and stdin is the null device. Ending it is end of input: a process that exits on EOF exits normally, one that ignores EOF keeps running. A write after the process closed its stdin fails in the writer's callback; it never crashes the server. The pipe is closed when the run ends.
+- **Protocol channel.** `protocol.stream` is read as newline-framed messages, not display output: each message goes to `onMessage` once, in order, as raw bytes without the `\n`, and the stream is not passed to `onChunk`/`onLine` nor captured (its display `bytes` stay 0). The other stream is display output as above. The display cap does not apply; `limitBytes` (default 64 MiB) bounds the whole stream. Past it, or when the stream ends inside a message, the unfinished message is dropped, never delivered as complete; `protocol.truncated` is set, `protocol.error` says what happened, `onError` is called once, and nothing more is delivered. `protocol.bytes` counts every byte the process wrote on the stream.
 - **Output retention.** Captured output lives in memory only, for running runs and the last 100 ended ones; after that, and after a restart, `text` is `null`. The run record on disk holds no argv, environment or output.
-- **Timeout.** Runs from start. At expiry the group is terminated (§7.2) and `exit` is `timeout`.
+- **Timeout.** Runs from start. At expiry the group is terminated (§7.2) and `exit` is `timeout`, termination reason `timeout`.
+- **Idle timeout.** `idleTimeoutMs` restarts on every display byte and every completed protocol message; input written to stdin does not count. At expiry the group is terminated the same way: `exit` is `timeout`, termination reason `idle-timeout`. Both limits may be set; the first expiry wins.
 - **Cancel.** Same termination path; `exit` is `cancelled`; further calls return the same exit and send nothing. Cancelling a run that has already exited changes nothing.
 - **Close.** Same termination path for every running run; `exit` is `closed`.
 - **Termination is reported.** `termination` records when `SIGTERM` was sent and, if the group outlived the grace period, when `SIGKILL` was; `exit.signal` is the signal that ended the leader (`null` if it exited with a code, e.g. from a trap).
 - **Limits.** A requested limit is set or the start fails with `limit_unavailable` (§7.3). A limit is never silently dropped.
 - **Leftovers.** No process of the group outlives the run: when the leader exits, anything left in its group is killed.
-- **Exit precedence.** The first of termination (timeout, cancel, close) and the leader's natural exit wins.
+- **Exit precedence.** The first of termination (timeout, idle timeout, cancel, close) and the leader's natural exit wins.
 - **One runtime per data directory.** A second `openExecutor` on the same `dataDir` fails with `runtime_busy`.
+- **Stdio settings.** An unknown `stdin` or `protocol.stream` fails the start with `invalid_stdio`; a bad `protocol.limitBytes` or `idleTimeoutMs` with `invalid_limits`.
+- **Schema.** `executor.sqlite` is at version 2 (version 1 plus a `protocol` column); a version 1 database is migrated in place on open.
 
 
 ---

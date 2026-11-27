@@ -2,6 +2,7 @@ export type ExecutorErrorCode =
   | 'invalid_argv'
   | 'invalid_env'
   | 'invalid_limits'
+  | 'invalid_stdio'
   | 'project_root_invalid'
   | 'cwd_outside_project'
   | 'cwd_missing'
