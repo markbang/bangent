@@ -82,6 +82,7 @@ export interface RuntimeRun {
 export interface Runtime {
   start(request: RuntimeStart): Promise<RuntimeRun>
   get(id: string): RuntimeRunInfo | undefined
+  children(parentRunId: string): RuntimeRunInfo[]
   lease(workspace: WorkspaceId): RuntimeLease | undefined
   rewind(id: string, to: 'before' | 'after'): Promise<HistoryEntry>
   close(): Promise<void>

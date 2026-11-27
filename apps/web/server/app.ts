@@ -29,6 +29,8 @@ type ErrorCode =
   | 'invalid-attachment'
   | 'attachment-too-large'
   | 'attachment-not-found'
+  | 'approval-not-found'
+  | 'invalid-answer'
   | 'unavailable'
   | 'not-found'
   | 'internal'
@@ -259,6 +261,21 @@ export function createChatApp({ provider, store, heartbeatMs = 15_000, sessions,
     }
     return stream(c, resolveCursor(cursor))
   }
+
+  app.post('/api/chat/:runId/approvals/:requestId', async (c) => {
+    const runId = c.req.param('runId')
+    const requestId = c.req.param('requestId')
+    if (!runIdPattern.test(runId) || !runIdPattern.test(requestId)) {
+      throw new ApiError(400, 'invalid-cursor', `Run ${JSON.stringify(runId)} and request ${JSON.stringify(requestId)} must match ${runIdPattern.source}.`)
+    }
+    const { confirmed } = await readJson(c, 'invalid-answer', '{ "confirmed": boolean }')
+    if (typeof confirmed !== 'boolean') throw new ApiError(400, 'invalid-answer', 'Body must be { "confirmed": boolean }.')
+    if (!provider.respond) throw new ApiError(503, 'unavailable', 'This sandbox provider asks for no approvals.')
+    if (!(await provider.respond({ runId, requestId, confirmed }))) {
+      throw new ApiError(404, 'approval-not-found', `Run ${runId} has no open approval ${requestId}; it was answered already or the run ended.`)
+    }
+    return c.json({ ok: true })
+  })
 
   app.get('/api/chat/:runId', (c) => resume(c, c.req.param('runId')))
   // The AI SDK's default reconnect URL is `${api}/${chatId}/stream`.

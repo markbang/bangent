@@ -2,9 +2,11 @@ export type ApprovalKind = 'delete-session' | 'run-command' | 'pause-sandbox' | 
 export type ApprovalStatus = 'pending' | 'approved' | 'cancelled'
 export type ApprovalAction =
   | { kind: 'delete-session'; sessionId: string; title: string }
-  | { kind: 'run-command'; sessionId: string; command: string }
+  | { kind: 'run-command'; sessionId: string; command: string; request?: AgentApprovalRef }
   | { kind: 'pause-sandbox'; sessionId: string; title: string }
   | { kind: 'destroy-sandbox'; sessionId: string; title: string }
+/** Where the agent's run waits for this answer: `POST /api/chat/<runId>/approvals/<requestId>`. */
+export type AgentApprovalRef = { runId: string; requestId: string }
 export type ApprovalRequest = { id: string; action: ApprovalAction; question: string; detail: string; status: ApprovalStatus }
 export type ApprovalQueue = readonly ApprovalRequest[]
 
@@ -63,4 +65,30 @@ export function approvalForComposer(text: string, sessionId: string, id: string)
   const command = trimmed.slice(2).trim()
   if (!command || !isNonReadonlyCommand(command)) return undefined
   return createApproval({ kind: 'run-command', sessionId, command }, id)
+}
+
+type PartLike = { type: string; id?: string; data?: unknown }
+type ApprovalPart = { runId: string; requestId: string; command: string }
+
+function approvalPart(part: PartLike): ApprovalPart | undefined {
+  if (part.type !== 'data-approval' || part.data === null || typeof part.data !== 'object') return undefined
+  const { runId, requestId, command } = part.data as Record<string, unknown>
+  return typeof runId === 'string' && typeof requestId === 'string' && typeof command === 'string' ? { runId, requestId, command } : undefined
+}
+
+/** The request ids of every `data-approval` part, to mark a loaded transcript's approvals as already answered. */
+export function approvalPartIds(messages: readonly { parts: readonly PartLike[] }[]): string[] {
+  return messages.flatMap((message) => message.parts.flatMap((part) => approvalPart(part)?.requestId ?? []))
+}
+
+/** An approval for each `data-approval` part the agent streamed whose request id is not in `seen`, in order. */
+export function approvalsFromMessages(messages: readonly { parts: readonly PartLike[] }[], sessionId: string, seen: ReadonlySet<string>): ApprovalRequest[] {
+  return messages.flatMap((message) =>
+    message.parts.flatMap((part) => {
+      const found = approvalPart(part)
+      if (!found || seen.has(found.requestId)) return []
+      const { runId, requestId, command } = found
+      return [createApproval({ kind: 'run-command', sessionId, command, request: { runId, requestId } }, requestId)]
+    }),
+  )
 }

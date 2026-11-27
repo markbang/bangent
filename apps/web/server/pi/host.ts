@@ -1,9 +1,11 @@
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import type { Writable } from 'node:stream'
+import type { PiEvent } from '../chat/types'
 import type { Exit } from '../executor'
-import type { Runtime, RuntimeRun } from '../runtime'
+import type { Runtime, RuntimeRun, ToolBridge } from '../runtime'
 import type { SessionId, WorkspaceId } from '../workspace'
+import { approvalIdOf, commandLine } from './approval-prompt'
 import { PiRpc, PiRpcError } from './rpc'
 
 export const piVersion = '1.6.1'
@@ -35,6 +37,12 @@ export interface PiHostStart {
 export interface PiHost {
   readonly run: RuntimeRun
   readonly rpc: PiRpc
+  /**
+   * The user's answer to a bridge approval Pi asked about (an `extension_ui_request` carrying `approval`): recorded in the
+   * run's tool bridge, then sent to Pi as the dialog's `extension_ui_response`. One answer per request; false if the request
+   * is not an open approval of this host, and then Pi is told nothing.
+   */
+  respond(requestId: string, confirmed: boolean): boolean
   /** Ends Pi's stdin, which Pi treats as orderly shutdown; cancels the run if it has not exited within `timeoutMs`. */
   close(options?: { timeoutMs?: number }): Promise<Exit>
   /** Terminates the run's process group. */
@@ -81,14 +89,22 @@ export function piEnv(stateDir: string, provider: PiProvider): Record<string, st
   }
 }
 
-/** No tools: built-ins and extension tools are off, as is discovery of extensions, skills, prompts, themes, MCP and project-local resources. */
+/** The extension that gives Pi its only tools, `bash`, `read`, `write` and `edit`, each a request to the run's tool bridge. */
+export const bridgeExtension = join(import.meta.dir, 'bridge-extension.ts')
+
+const dialogMethods = new Set(['select', 'confirm', 'input', 'editor'])
+
+/**
+ * Pi's tools are the bridge extension's alone: built-ins are off, and so is discovery of extensions, skills, prompts, themes,
+ * MCP and project-local resources. The provider's extensions register a provider, not tools.
+ */
 export function piArgv(cli: string, stateDir: string, provider: PiProvider, sessionId?: string): string[] {
   return [
     resolveNode(),
     cli,
     '--mode',
     'rpc',
-    '--no-tools',
+    '--no-builtin-tools',
     '--no-extensions',
     '--no-skills',
     '--no-prompt-templates',
@@ -99,6 +115,8 @@ export function piArgv(cli: string, stateDir: string, provider: PiProvider, sess
     '--session-dir',
     join(stateDir, 'sessions'),
     ...(sessionId === undefined ? [] : ['--session-id', sessionId]),
+    '-e',
+    bridgeExtension,
     ...provider.extensions.flatMap((path) => ['-e', path]),
     '--provider',
     provider.provider,
@@ -113,10 +131,29 @@ export async function startPiHost(start: PiHostStart): Promise<PiHost> {
   for (const dir of ['home', 'sessions', 'tmp']) mkdirSync(join(stateDir, dir), { recursive: true, mode: 0o700 })
   const argv = piArgv(resolvePiCli(), stateDir, start.provider, start.sessionId)
   let stdin: Writable | null = null
-  const rpc = new PiRpc((line) => {
-    if (!stdin?.writable) throw new Error("Pi's stdin is not open")
-    stdin.write(line)
-  })
+  let bridge: ToolBridge | null = null
+  /** Open approval dialogs: Pi's request id to the bridge's approval id. */
+  const open = new Map<string, string>()
+  const onEvent = (event: PiEvent): PiEvent => {
+    if (event.type !== 'extension_ui_request' || !dialogMethods.has(event.method)) return event
+    const approvalId = event.method === 'confirm' ? approvalIdOf(event.message) : undefined
+    const pending = approvalId === undefined ? undefined : bridge?.pending().find((p) => p.approvalId === approvalId && p.decision === null)
+    if (!pending || [...open.values()].includes(pending.approvalId)) {
+      // Only the bridge's own approvals reach the user; any other dialog is dismissed so Pi does not wait on it.
+      rpc.send({ type: 'extension_ui_response', id: event.id, cancelled: true })
+      return event
+    }
+    open.set(event.id, pending.approvalId)
+    const { argv, cwd, reason } = pending
+    return { ...event, approval: { approvalId: pending.approvalId, argv, cwd, ...(reason !== undefined && { reason }), command: commandLine(argv, cwd) } }
+  }
+  const rpc = new PiRpc(
+    (line) => {
+      if (!stdin?.writable) throw new Error("Pi's stdin is not open")
+      stdin.write(line)
+    },
+    { onEvent },
+  )
   const run = await start.runtime.start({
     workspace: start.workspace,
     projectRoot: start.projectRoot,
@@ -136,6 +173,7 @@ export async function startPiHost(start: PiHostStart): Promise<PiHost> {
     },
   })
   stdin = run.stdin
+  bridge = run.bridge
   void run.exit.then(
     (exit) => rpc.close(new PiRpcError('closed', `the Pi host run ${run.id} ended (${exit.kind})`)),
     (error) => rpc.close(new PiRpcError('closed', `the Pi host run ${run.id} failed: ${error}`)),
@@ -143,6 +181,14 @@ export async function startPiHost(start: PiHostStart): Promise<PiHost> {
   return {
     run,
     rpc,
+    respond(requestId, confirmed) {
+      const approvalId = open.get(requestId)
+      if (approvalId === undefined) return false
+      open.delete(requestId)
+      const recorded = bridge?.decide(approvalId, confirmed ? 'allow' : 'deny') ?? false
+      rpc.send({ type: 'extension_ui_response', id: requestId, confirmed: confirmed && recorded })
+      return recorded
+    },
     async close({ timeoutMs = 10_000 } = {}) {
       run.stdin?.end()
       let timer: ReturnType<typeof setTimeout> | undefined

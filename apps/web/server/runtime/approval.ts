@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto'
+
 export interface ApprovalRequest {
   runId: string
   tool: 'bash'
@@ -5,7 +7,7 @@ export interface ApprovalRequest {
   cwd: string
 }
 
-export type ApprovalDecision = { decision: 'allow' } | { decision: 'deny'; reason?: string } | { decision: 'pending'; approvalId: string }
+export type ApprovalDecision = { decision: 'allow' } | { decision: 'deny'; reason?: string } | { decision: 'pending'; approvalId: string; reason?: string }
 
 /** Decides a bash request before anything starts; may return `pending` instead of waiting for the user. */
 export type ApprovalHook = (request: ApprovalRequest) => ApprovalDecision | Promise<ApprovalDecision>
@@ -21,7 +23,7 @@ function deniedFlag(program: string, args: readonly string[]): string | undefine
 }
 
 /** Allows a read-only argv run by bare program name; everything else needs the user. */
-export const defaultApproval: ApprovalHook = ({ argv }) => {
+export const defaultApproval = ({ argv }: ApprovalRequest): ApprovalDecision => {
   const [program = '', ...args] = argv
   if (program.includes('/')) return { decision: 'deny', reason: `${program} is a path, not a read-only program name` }
   if (program === 'git') {
@@ -32,4 +34,11 @@ export const defaultApproval: ApprovalHook = ({ argv }) => {
   const flag = deniedFlag(program, args)
   if (flag !== undefined) return { decision: 'deny', reason: `${program} ${flag} can write files or run programs` }
   return { decision: 'allow' }
+}
+
+/** `defaultApproval`, except that a command it would deny waits for the user instead: the bridge holds it as a pending approval. */
+export const askApproval: ApprovalHook = (request) => {
+  const decision = defaultApproval(request)
+  if (decision.decision === 'allow') return decision
+  return { decision: 'pending', approvalId: randomUUID(), ...(decision.decision === 'deny' && decision.reason !== undefined && { reason: decision.reason }) }
 }

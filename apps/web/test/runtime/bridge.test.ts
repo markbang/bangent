@@ -568,3 +568,87 @@ describe('tool bridge resource limits', () => {
     evidence('limit-unavailable', { cpu, memory, both: { status: both.status, code: both.code, limit: both.limit, requested: both.requested, unavailable: both.unavailable }, within: { status: replies[3]!.status, limits: replies[3]!.body.result.limits }, ran, processesLeft: processes.length })
   })
 })
+
+describe('pending approvals', () => {
+  const ask: ApprovalHook = (request) => (request.argv[0] === 'printf' ? { decision: 'allow' } : { decision: 'pending', approvalId: `ap-${request.argv[1]!.split('.')[0]}` })
+  const answer = (bridge: ToolBridge, approvalId: string, body: unknown, token?: string | null) => call(bridge, body, { path: `/approvals/${approvalId}`, token })
+
+  test('approve: pending stores the spec and runs nothing; the host answer plus the agent confirmation run it once as a nested command', async () => {
+    const { project, runtime, audit } = await setup({ bridge: { approval: ask } })
+    const { agent, bridge } = await startAgent(runtime, project)
+    const before = await checkpoints(runtime)
+    const pending = await call(bridge, bash(['touch', 'a.txt']))
+    expect(pending.status).toBe(202)
+    expect(pending.body.error).toMatchObject({ code: 'approval_pending', approvalId: 'ap-a', argv: ['touch', 'a.txt'], cwd: '' })
+    expect(bridge.pending()).toMatchObject([{ approvalId: 'ap-a', argv: ['touch', 'a.txt'], decision: null }])
+    expect(existsSync(join(project, 'a.txt'))).toBe(false)
+    expect(await checkpoints(runtime)).toBe(before)
+    expect(runtime.children(agent.id)).toEqual([])
+
+    expect(bridge.decide('ap-a', 'allow')).toBe(true)
+    expect(bridge.decide('ap-a', 'deny')).toBe(false)
+    const ran = await answer(bridge, 'ap-a', { confirmed: true })
+    expect(ran.status).toBe(200)
+    expect(existsSync(join(project, 'a.txt'))).toBe(true)
+    const nested = runtime.get(ran.body.result.runId)!
+    expect(nested).toMatchObject({ mode: 'command', parentRunId: agent.id, status: 'ended', postTrusted: true })
+    expect(nested.preCheckpoint).not.toBeNull()
+    expect(nested.postCheckpoint).not.toBeNull()
+    expect(bridge.pending()).toEqual([])
+
+    const again = await answer(bridge, 'ap-a', { confirmed: true })
+    expect(rejected(again)).toMatchObject({ status: 404, code: 'approval_unknown' })
+    expect(runtime.children(agent.id)).toHaveLength(1)
+    await endAgent(agent)
+    evidence('approve', { pending: rejected(pending), runId: ran.body.result.runId, pre: nested.preCheckpoint, post: nested.postCheckpoint, replay: rejected(again), auditTail: tail(audit, 3) })
+  })
+
+  test('deny and self-approval: a declined answer, or a confirmation the host never gave, runs nothing and says so', async () => {
+    const { project, runtime } = await setup({ bridge: { approval: ask } })
+    const { agent, bridge } = await startAgent(runtime, project)
+    const before = await checkpoints(runtime)
+
+    await call(bridge, bash(['touch', 'declined.txt']))
+    expect(bridge.decide('ap-declined', 'deny')).toBe(true)
+    const declined = await answer(bridge, 'ap-declined', { confirmed: false })
+    expect(rejected(declined)).toEqual({ status: 403, code: 'approval_required', message: 'the user declined touch; nothing ran' })
+
+    await call(bridge, bash(['touch', 'self.txt']))
+    const self = await answer(bridge, 'ap-self', { confirmed: true })
+    expect(rejected(self)).toMatchObject({ status: 403, code: 'approval_required' })
+    expect(self.body.error!.message).toContain('no answer from the user through the host')
+    expect(bridge.decide('ap-self', 'allow')).toBe(false)
+
+    await call(bridge, bash(['touch', 'overruled.txt']))
+    bridge.decide('ap-overruled', 'deny')
+    const overruled = await answer(bridge, 'ap-overruled', { confirmed: true })
+    expect(rejected(overruled)).toMatchObject({ status: 403, code: 'approval_required' })
+
+    const flag = await call(bridge, bash(['touch', 'flag.txt'], { approved: true }))
+    expect(rejected(flag)).toMatchObject({ status: 400, code: 'invalid_request' })
+    await call(bridge, bash(['touch', 'body.txt']))
+    const extra = await answer(bridge, 'ap-body', { confirmed: true, approvalId: 'ap-body' })
+    expect(rejected(extra)).toMatchObject({ status: 400, code: 'invalid_request' })
+    const noToken = await answer(bridge, 'ap-body', { confirmed: true }, null)
+    expect(rejected(noToken)).toMatchObject({ status: 401, code: 'unauthorized' })
+
+    expect(readdirSync(project).sort()).toEqual(['README.md'])
+    expect(await checkpoints(runtime)).toBe(before)
+    expect(runtime.children(agent.id)).toEqual([])
+    await endAgent(agent)
+    evidence('deny', { declined: rejected(declined), selfApproved: rejected(self), overruled: rejected(overruled), flag: rejected(flag), nestedRuns: 0 })
+  })
+
+  test('close drops every pending approval: none is answerable, and the run left nothing', async () => {
+    const { project, runtime, audit } = await setup({ bridge: { approval: ask } })
+    const { agent, bridge } = await startAgent(runtime, project)
+    await call(bridge, bash(['touch', 'late.txt']))
+    expect(bridge.pending()).toHaveLength(1)
+    await endAgent(agent)
+    expect(bridge.pending()).toEqual([])
+    expect(bridge.decide('ap-late', 'allow')).toBe(false)
+    expect(existsSync(bridge.socketPath)).toBe(false)
+    expect(tail(audit, 1)).toEqual([{ event: 'closed', detail: 'agent run ended: exited; 1 pending approval dropped, nothing ran' }])
+    expect(existsSync(join(project, 'late.txt'))).toBe(false)
+  })
+})

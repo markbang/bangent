@@ -8,7 +8,18 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'reac
 import { BrandMark } from '../brand-mark'
 import { AttachmentUploadError, oversizeMessage, uploadAttachment } from './attachments-client'
 import { ApprovalStack, type ApprovalResolution } from './approval-row'
-import { approvalForComposer, createApproval, enqueueApproval, resolveApproval, type ApprovalAction, type ApprovalQueue, type ApprovalRequest } from './approvals'
+import {
+  approvalForComposer,
+  approvalPartIds,
+  approvalsFromMessages,
+  createApproval,
+  enqueueApproval,
+  resolveApproval,
+  type ApprovalAction,
+  type ApprovalQueue,
+  type ApprovalRequest,
+} from './approvals'
+import { answerApproval } from './approvals-client'
 import { Composer, type SandboxCommand } from './composer'
 import { defaultModel } from './composer-model'
 import { ConversationList, sessionLabel, type SandboxState, type Session } from './conversation-list'
@@ -269,6 +280,8 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
   })
   const chatRef = useRef(chat)
   chatRef.current = chat
+  /** Request ids of agent approvals already queued, or loaded with a saved transcript and so no longer waiting. */
+  const seenApprovals = useRef(new Set<string>())
 
   const streaming = chat.status === 'submitted' || chat.status === 'streaming'
   const failed = chat.status === 'error'
@@ -300,6 +313,7 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
         if (!cancelled) await goTo(fallback.id, true)
         return
       }
+      for (const id of approvalPartIds(state.messages)) seenApprovals.current.add(id)
       chatRef.current.setMessages(state.messages)
       autosave.markLoaded(sessionId, { messages: state.messages, draft: state.draft, model: state.model })
       setSessions(list)
@@ -335,6 +349,14 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
     setApprovals((current) => ({ ...current, [sessionId]: enqueueApproval(current[sessionId] ?? [], request) }))
   }
 
+  useEffect(() => {
+    if (!ready) return
+    for (const request of approvalsFromMessages(chat.messages, activeId, seenApprovals.current)) {
+      seenApprovals.current.add(request.id)
+      enqueue(request)
+    }
+  }, [chat.messages, ready, activeId])
+
   const ask = (action: ApprovalAction) => {
     setSheetOpen(false)
     enqueue(createApproval(action, crypto.randomUUID()))
@@ -364,16 +386,21 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
       case 'destroy-sandbox':
         return setSandboxes((current) => ({ ...current, [action.sessionId]: 'destroyed' }))
       case 'run-command':
-        // Simulated until Pi tool calls are wired; nothing runs on the host or in a sandbox.
+        // A `$ <command>` typed in the composer is not run; the agent's own commands are answered in `resolve`.
         return
     }
   }
 
   const resolve = (request: ApprovalRequest, status: ApprovalResolution) => {
-    const sessionId = request.action.sessionId
+    const { action } = request
+    const sessionId = action.sessionId
     setApprovals((current) => ({ ...current, [sessionId]: resolveApproval(current[sessionId] ?? [], request.id, status) }))
     setAnnouncement(`${status === 'approved' ? 'Approved' : 'Cancelled'}: ${request.detail}`)
-    if (status === 'approved') execute(request.action)
+    if (action.kind === 'run-command' && action.request) {
+      void answerApproval(action.request, status === 'approved').catch((error: unknown) => console.warn('Answering the approval failed', error))
+      return
+    }
+    if (status === 'approved') execute(action)
   }
 
   const replaceSession = (session: sessionsApi.SessionSummary) =>

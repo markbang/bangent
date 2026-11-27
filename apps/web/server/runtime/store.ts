@@ -137,6 +137,10 @@ export class RuntimeStore {
   get(id: string): RunRow | undefined {
     return this.db.query<RunRow, [string]>('SELECT * FROM runs WHERE id = ?').get(id) ?? undefined
   }
+
+  children(parentRunId: string): RunRow[] {
+    return this.db.query<RunRow, [string]>('SELECT * FROM runs WHERE parent_run_id = ? ORDER BY started_at').all(parentRunId)
+  }
 }
 
 type LeaseRow = { workspace: string; run_id: string; holder: string; project_root: string; acquired_at: number }

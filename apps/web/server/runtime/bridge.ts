@@ -26,7 +26,7 @@ export interface BridgeOptions {
 export interface BridgeAuditEntry {
   at: number
   runId: string
-  event: 'unauthorized' | 'denied' | 'pending' | 'closed'
+  event: 'unauthorized' | 'denied' | 'pending' | 'approved' | 'closed'
   detail: string
   approvalId?: string
 }
@@ -37,7 +37,25 @@ export interface ToolBridge {
   /** Bearer token for this run only; held in memory, never stored or logged. */
   readonly token: string
   readonly audit: readonly BridgeAuditEntry[]
+  /** Bash requests waiting for the user, oldest first. They live in memory only and end with the run. */
+  pending(): PendingApproval[]
+  /**
+   * The user's answer to a pending approval, recorded by the host, never over the socket. It runs nothing: the agent's
+   * `POST /approvals/<id>` then runs the command only if both it and this answer allow it. One answer per approval; false if
+   * there is no such pending approval or it was already answered.
+   */
+  decide(approvalId: string, decision: 'allow' | 'deny'): boolean
   close(): Promise<void>
+}
+
+export interface PendingApproval {
+  approvalId: string
+  argv: string[]
+  cwd: string
+  reason?: string
+  /** The host's answer, once given. */
+  decision: 'allow' | 'deny' | null
+  requestedAt: number
 }
 
 export type BashLimits = { timeoutMs: number; idleTimeoutMs: number; cpuSeconds?: number; memoryBytes?: number; memorySampleMs?: number }
@@ -57,6 +75,7 @@ const statusOf: Record<BridgeErrorCode, number> = {
   unknown_tool: 400,
   approval_required: 403,
   approval_pending: 202,
+  approval_unknown: 404,
   approval_failed: 500,
   limit_unavailable: 422,
   limit_exceeded: 422,
@@ -148,6 +167,7 @@ export class LocalToolBridge implements ToolBridge {
   #activate!: () => void
   readonly #active = new Promise<void>((resolve) => (this.#activate = resolve))
   #closing: Promise<void> | null = null
+  readonly #pending = new Map<string, { approval: PendingApproval; spec: BashSpec }>()
 
   constructor(
     readonly start: BridgeStart,
@@ -188,9 +208,22 @@ export class LocalToolBridge implements ToolBridge {
         rmSync(this.socketPath, { force: true })
       } catch {}
       this.start.retired.add(this.token, this.start.runId)
-      this.#record({ event: 'closed', detail: reason })
+      const dropped = this.#pending.size
+      this.#pending.clear()
+      this.#record({ event: 'closed', detail: dropped === 0 ? reason : `${reason}; ${dropped} pending approval${dropped === 1 ? '' : 's'} dropped, nothing ran` })
     })()
     return this.#closing
+  }
+
+  pending(): PendingApproval[] {
+    return [...this.#pending.values()].map(({ approval }) => ({ ...approval, argv: [...approval.argv] }))
+  }
+
+  decide(approvalId: string, decision: 'allow' | 'deny'): boolean {
+    const entry = this.#pending.get(approvalId)
+    if (this.#closing || !entry || entry.approval.decision !== null) return false
+    entry.approval.decision = decision
+    return true
   }
 
   #record(entry: Omit<BridgeAuditEntry, 'at' | 'runId'>): void {
@@ -210,8 +243,10 @@ export class LocalToolBridge implements ToolBridge {
     try {
       if (this.#closing) throw new BridgeError('bridge_closed', `agent run ${this.start.runId} has ended; its tool endpoint is closed`)
       this.#authorize(request.headers.get('authorization'))
-      if (new URL(request.url).pathname !== '/tools') throw new BridgeError('not_found', 'the tool endpoint is POST /tools')
-      if (request.method !== 'POST') throw new BridgeError('method_not_allowed', `the tool endpoint is POST /tools, not ${request.method}`)
+      const path = new URL(request.url).pathname
+      const approvalId = /^\/approvals\/([^/]+)$/.exec(path)?.[1]
+      if (path !== '/tools' && approvalId === undefined) throw new BridgeError('not_found', 'the tool endpoint is POST /tools; a pending approval is answered at POST /approvals/<id>')
+      if (request.method !== 'POST') throw new BridgeError('method_not_allowed', `the tool endpoint is POST ${path}, not ${request.method}`)
       let body: unknown
       try {
         body = JSON.parse(await request.text())
@@ -220,7 +255,7 @@ export class LocalToolBridge implements ToolBridge {
       }
       await this.#active
       if (this.#closing) throw new BridgeError('bridge_closed', `agent run ${this.start.runId} has ended; its tool endpoint is closed`)
-      return Response.json({ ok: true, result: await this.#dispatch(body) })
+      return Response.json({ ok: true, result: approvalId === undefined ? await this.#dispatch(body) : await this.#resolve(decodeURIComponent(approvalId), body) })
     } catch (error) {
       return failure(error)
     }
@@ -290,7 +325,6 @@ export class LocalToolBridge implements ToolBridge {
       if (spec.limits.memoryBytes === undefined) throw new BridgeError('invalid_request', 'bash.args.memorySampleMs needs bash.args.memoryBytes')
       spec.limits.memorySampleMs = value
     }
-    const requested = resourceLimits.filter((name) => spec.limits[name] !== undefined)
 
     let decision: ApprovalDecision
     try {
@@ -303,11 +337,51 @@ export class LocalToolBridge implements ToolBridge {
       throw new BridgeError('approval_required', `command requires approval${decision.reason ? `: ${decision.reason}` : ''}; nothing ran`)
     }
     if (decision?.decision === 'pending') {
-      this.#record({ event: 'pending', detail: spec.argv[0]!, approvalId: decision.approvalId })
-      throw new BridgeError('approval_pending', `command is waiting for approval ${decision.approvalId}; nothing ran`, { approvalId: decision.approvalId })
+      const { approvalId } = decision
+      if (typeof approvalId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(approvalId) || this.#pending.has(approvalId)) {
+        throw new BridgeError('approval_failed', `the approval hook returned approval id ${JSON.stringify(approvalId)}, which is not a fresh [A-Za-z0-9_-] id; nothing ran`)
+      }
+      const approval: PendingApproval = { approvalId, argv: [...spec.argv], cwd, ...(decision.reason !== undefined && { reason: decision.reason }), decision: null, requestedAt: Date.now() }
+      this.#pending.set(approvalId, { approval, spec })
+      this.#record({ event: 'pending', detail: spec.argv[0]!, approvalId })
+      throw new BridgeError('approval_pending', `command is waiting for approval ${approvalId}; nothing ran. Ask the user, then POST /approvals/${approvalId} with {"confirmed": <their answer>}`, {
+        approvalId,
+        argv: approval.argv,
+        cwd,
+        ...(approval.reason !== undefined && { reason: approval.reason }),
+      })
     }
     if (decision?.decision !== 'allow') throw new BridgeError('approval_failed', `the approval hook returned ${JSON.stringify(decision)}; nothing ran`)
+    return this.#run(spec)
+  }
 
+  /**
+   * Answers a pending approval once: it is gone after this call whatever the answer. The command runs only if the agent
+   * reports the user confirmed and the host recorded the same answer through `decide`; a claim alone runs nothing.
+   */
+  async #resolve(approvalId: string, body: unknown): Promise<unknown> {
+    if (!isObject(body) || typeof body.confirmed !== 'boolean' || Object.keys(body).length !== 1) {
+      throw new BridgeError('invalid_request', 'an approval answer is {"confirmed": true | false}')
+    }
+    const entry = this.#pending.get(approvalId)
+    if (!entry) throw new BridgeError('approval_unknown', `no pending approval ${approvalId} in agent run ${this.start.runId}; it was answered already or never existed, nothing ran`)
+    this.#pending.delete(approvalId)
+    const { approval, spec } = entry
+    const program = spec.argv[0]!
+    if (!body.confirmed || approval.decision === 'deny') {
+      this.#record({ event: 'denied', detail: `${program}: declined by the user`, approvalId })
+      throw new BridgeError('approval_required', `the user declined ${program}; nothing ran`, { approvalId, declined: true })
+    }
+    if (approval.decision !== 'allow') {
+      this.#record({ event: 'denied', detail: `${program}: confirmed without the host's approval`, approvalId })
+      throw new BridgeError('approval_required', `approval ${approvalId} has no answer from the user through the host; nothing ran`, { approvalId, declined: false })
+    }
+    this.#record({ event: 'approved', detail: program, approvalId })
+    return this.#run(spec)
+  }
+
+  async #run(spec: BashSpec): Promise<unknown> {
+    const requested = resourceLimits.filter((name) => spec.limits[name] !== undefined)
     let outcome: BashOutcome
     try {
       outcome = await this.start.bash(spec)

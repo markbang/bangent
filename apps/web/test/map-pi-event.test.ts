@@ -99,3 +99,19 @@ test('a failed tool becomes an output-error part with the tool text', async () =
     expect.objectContaining({ type: 'dynamic-tool', state: 'output-error', errorText: 'exit 1' }),
   )
 })
+
+test('a bridge approval dialog becomes one data-approval part with the run id; any other extension dialog maps to nothing', async () => {
+  const approval = { approvalId: 'ap-1', argv: ['touch', 'a.txt'], cwd: '', command: 'touch a.txt' }
+  const chunks = mapAll([
+    { type: 'message_start', message: assistant('pending') },
+    { type: 'message_end', message: assistant('toolUse') },
+    { type: 'extension_ui_request', id: 'other', method: 'confirm', title: 'Something else?', message: 'no approval' },
+    { type: 'extension_ui_request', id: 'ui-1', method: 'confirm', title: 'Run this command?', message: 'touch a.txt\napproval:ap-1', approval },
+    { type: 'tool_execution_end', toolCallId: 'call_1', toolName: 'bash', result: { content: [{ type: 'text', text: 'approval_required: the user declined touch; nothing ran' }] }, isError: true },
+    { type: 'agent_settled', aborted: false },
+  ])
+  const data = { runId: 'run', requestId: 'ui-1', approvalId: 'ap-1', question: 'Run this command?', command: 'touch a.txt' }
+  expect(chunks.filter((chunk) => chunk.type.startsWith('data-'))).toEqual([{ type: 'data-approval', id: 'ui-1', data }])
+  const message = await reconstruct(chunks.filter((chunk) => chunk.type !== 'tool-output-error'))
+  expect(message.parts.filter((part) => part.type === 'data-approval')).toEqual([{ type: 'data-approval', id: 'ui-1', data }])
+})

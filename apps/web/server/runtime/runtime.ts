@@ -351,6 +351,11 @@ export class LocalRuntime implements Runtime {
     return row ? this.#info(row) : undefined
   }
 
+  /** The nested commands of an agent-host run, oldest first. */
+  children(parentRunId: string): RuntimeRunInfo[] {
+    return this.store.children(parentRunId).map((row) => this.#info(row))
+  }
+
   lease(workspace: WorkspaceId): RuntimeLease | undefined {
     return this.store.lease(workspace)
   }

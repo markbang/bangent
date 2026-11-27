@@ -14,6 +14,9 @@ export function initialPiMapState(runId: string): PiMapState {
   return { runId, started: false, messageCount: 0, messageId: undefined, stopReason: undefined, toolInputs: {} }
 }
 
+/** The `data-approval` part: answer it at `POST /api/chat/<runId>/approvals/<requestId>`. */
+export type ApprovalPartData = { runId: string; requestId: string; approvalId: string; question: string; command: string }
+
 export type PiMapResult = { state: PiMapState; chunks: UIMessageChunk[] }
 
 const finishReasons: Record<PiStopReason, FinishReason> = {
@@ -67,6 +70,16 @@ export function mapPiEvent(state: PiMapState, event: PiEvent): PiMapResult {
             : { type: 'tool-output-available', toolCallId: event.toolCallId, output: event.result, dynamic: true },
         ],
       }
+
+    // Only a dialog the host linked to a pending bridge approval becomes a part; the host dismisses every other dialog.
+    case 'extension_ui_request': {
+      const { approval } = event
+      if (approval === undefined) return { state, chunks: [] }
+      const data: ApprovalPartData = { runId: state.runId, requestId: event.id, approvalId: approval.approvalId, question: event.title ?? 'Run this command?', command: approval.command }
+      const chunks: UIMessageChunk[] = state.started ? [] : [{ type: 'start' }]
+      chunks.push({ type: 'data-approval', id: event.id, data })
+      return { state: { ...state, started: true }, chunks }
+    }
 
     case 'agent_settled': {
       const reason: FinishReason = event.aborted ? 'interrupted' : finishReasons[state.stopReason ?? 'stop']

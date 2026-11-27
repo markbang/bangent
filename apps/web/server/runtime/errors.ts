@@ -31,6 +31,7 @@ export type BridgeErrorCode =
   | 'unknown_tool'
   | 'approval_required'
   | 'approval_pending'
+  | 'approval_unknown'
   | 'approval_failed'
   | 'limit_unavailable'
   | 'limit_exceeded'

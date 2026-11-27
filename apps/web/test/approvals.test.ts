@@ -2,7 +2,9 @@ import { describe, expect, test } from 'bun:test'
 import {
   activeApproval,
   approvalForComposer,
+  approvalPartIds,
   approvalPosition,
+  approvalsFromMessages,
   createApproval,
   enqueueApproval,
   isNonReadonlyCommand,
@@ -104,5 +106,25 @@ describe('command gate', () => {
     expect(approvalForComposer('ls -la', 's1', 'r2')).toBeUndefined()
     expect(approvalForComposer('$ ls -la', 's1', 'r3')).toBeUndefined()
     expect(approvalForComposer('rm -rf .data', 's1', 'r4')).toBeUndefined()
+  })
+})
+
+describe('agent approvals from message parts', () => {
+  const part = (requestId: string, command: string) => ({ type: 'data-approval', id: requestId, data: { runId: 'run-1', requestId, approvalId: `ap-${requestId}`, question: 'Run this command?', command } })
+  const messages = [
+    { parts: [{ type: 'text' }, part('ui-1', 'touch a.txt')] },
+    { parts: [part('ui-2', 'rm b.txt'), { type: 'data-approval', data: { runId: 'run-1' } }] },
+  ]
+
+  test('each unseen data-approval part becomes a pending run-command approval that knows where to answer', () => {
+    expect(approvalsFromMessages(messages, 's1', new Set(['ui-1']))).toEqual([
+      { id: 'ui-2', action: { kind: 'run-command', sessionId: 's1', command: 'rm b.txt', request: { runId: 'run-1', requestId: 'ui-2' } }, question: 'Run this command in the sandbox?', detail: 'rm b.txt', status: 'pending' },
+    ])
+  })
+
+  test('a loaded transcript marks its approvals as seen, so none is asked again', () => {
+    const seen = new Set(approvalPartIds(messages))
+    expect([...seen]).toEqual(['ui-1', 'ui-2'])
+    expect(approvalsFromMessages(messages, 's1', seen)).toEqual([])
   })
 })

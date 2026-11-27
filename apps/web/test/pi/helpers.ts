@@ -36,13 +36,18 @@ export const textOf = (message: UIMessage | undefined) =>
 
 const fixtures = join(import.meta.dir, '../../../../scripts/fixtures/pi-rpc')
 
-/** The deterministic local provider and the Pi extension that registers it; no key, no external network. */
-export function startFakeProvider(): { url: string; port: number; provider: PiProvider; stop: () => void } {
+export type ProviderRequest = { reply: number; tools: string[]; messages: { role: string; text: string; tool_call_id?: string; tool_calls?: string[] }[] }
+
+/** The deterministic local provider and the Pi extension that registers it; no key, no external network. `requests` is what Pi sent it. */
+export function startFakeProvider(): { url: string; port: number; provider: PiProvider; requests: ProviderRequest[]; stop: () => void } {
   const fake = new FakeProvider()
   const url = fake.start()
+  const requests: ProviderRequest[] = []
+  fake.attach({ add: (dir, raw) => dir === 'provider' && requests.push(raw as ProviderRequest) })
   return {
     url,
     port: Number(new URL(url).port),
+    requests,
     provider: { extensions: [join(fixtures, 'fake-provider.ts')], provider: 'fake', model: 'fake-1', env: { PI_RPC_FAKE_BASE_URL: url } },
     stop: () => fake.stop(),
   }

@@ -40,10 +40,12 @@ export class PiRpc {
   #closed: PiRpcError | null = null
   #prompting = false
   #nextId = 0
+  readonly #onEvent: (event: PiEvent) => PiEvent
 
-  /** `write` sends one framed line to Pi's stdin. */
-  constructor(write: (line: string) => void) {
+  /** `write` sends one framed line to Pi's stdin; `onEvent` sees every event first and returns the one to queue. */
+  constructor(write: (line: string) => void, { onEvent = (event) => event }: { onEvent?: (event: PiEvent) => PiEvent } = {}) {
     this.#write = write
+    this.#onEvent = onEvent
   }
 
   /** For `ProtocolSpec.onMessage`. */
@@ -66,7 +68,14 @@ export class PiRpc {
       else pending.reject(new PiRpcError('rejected', `Pi refused ${pending.command}: ${response.error ?? JSON.stringify(response)}`))
       return
     }
-    this.#events.push(record as PiEvent)
+    let event = record as PiEvent
+    try {
+      event = this.#onEvent(event)
+    } catch (error) {
+      this.close(new PiRpcError('protocol', `handling Pi's ${String(record.type)} event failed: ${error instanceof Error ? error.message : String(error)}`))
+      return
+    }
+    this.#events.push(event)
     this.#notify()
   }
 
@@ -104,6 +113,16 @@ export class PiRpc {
         reject(new PiRpcError('closed', `could not write ${command.type} to Pi: ${error instanceof Error ? error.message : String(error)}`))
       }
     })
+  }
+
+  /** Writes a record Pi answers with no response, such as `extension_ui_response`. */
+  send(record: PiCommand): void {
+    if (this.#closed) throw this.#closed
+    try {
+      this.#write(`${JSON.stringify(record)}\n`)
+    } catch (error) {
+      throw new PiRpcError('closed', `could not write ${record.type} to Pi: ${error instanceof Error ? error.message : String(error)}`)
+    }
   }
 
   async state(): Promise<PiState> {

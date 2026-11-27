@@ -20,6 +20,9 @@ const textOf = (content: unknown): string =>
  * Replies are chosen from the newest message:
  *   tool result            -> text "Tool said: <result>", stop
  *   [[bash: CMD]]          -> text then one `bash` tool call with CMD
+ *   [[argv: JSON]]         -> text then one `bash` tool call with argv JSON (the host bridge's bash)
+ *   [[read: PATH]]         -> text then one `read` tool call
+ *   [[edit: PATH|OLD|NEW]] -> text then one `edit` tool call
  *   [[write: PATH|TEXT]]   -> text then one `write` tool call
  *   [[http:N]]             -> HTTP N error body
  *   [[slow]]               -> 60 text deltas, 100 ms apart
@@ -69,7 +72,13 @@ export class FakeProvider {
     }
     const bash = /\[\[bash: (.+?)\]\]/.exec(text)
     const write = /\[\[write: (.+?)\|(.+?)\]\]/.exec(text)
+    const argv = /\[\[argv: (\[.*?\])\]\]/.exec(text)
+    const read = /\[\[read: (.+?)\]\]/.exec(text)
+    const edit = /\[\[edit: (.+?)\|(.*?)\|(.*?)\]\]/.exec(text)
     if (last.role === 'tool') return this.sse(reply, [`Tool said: ${text.trim()}`])
+    if (argv) return this.sse(reply, ['Running ', 'the program.'], { name: 'bash', arguments: JSON.stringify({ argv: JSON.parse(argv[1]!) }) })
+    if (edit) return this.sse(reply, ['Editing ', 'the file.'], { name: 'edit', arguments: JSON.stringify({ path: edit[1], oldText: edit[2], newText: edit[3] }) })
+    if (read) return this.sse(reply, ['Reading ', 'the file.'], { name: 'read', arguments: JSON.stringify({ path: read[1] }) })
     if (bash) return this.sse(reply, ['Running ', 'the command.'], { name: 'bash', arguments: JSON.stringify({ command: bash[1] }) })
     if (write) return this.sse(reply, ['Writing ', 'the file.'], { name: 'write', arguments: JSON.stringify({ path: write[1], content: write[2] }) })
     if (text.includes('[[slow]]')) return this.sse(reply, Array.from({ length: 60 }, (_, i) => `w${i} `), undefined, 100)

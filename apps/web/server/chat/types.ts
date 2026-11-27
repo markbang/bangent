@@ -58,6 +58,20 @@ export type PiEvent =
   | { type: 'tool_execution_start'; toolCallId: string; toolName: string; args: unknown }
   | { type: 'tool_execution_update'; toolCallId: string; toolName: string; args: unknown; partialResult: unknown }
   | { type: 'tool_execution_end'; toolCallId: string; toolName: string; result: unknown; isError: boolean }
+  | PiExtensionUIRequest
+
+/** A bash command the tool bridge holds until the user answers; attached by the host to the `confirm` Pi asks for it. */
+export type PiBridgeApproval = { approvalId: string; argv: string[]; cwd: string; reason?: string; command: string }
+
+export type PiExtensionUIRequest = {
+  type: 'extension_ui_request'
+  id: string
+  method: string
+  title?: string
+  message?: string
+  timeout?: number
+  approval?: PiBridgeApproval
+}
 
 export type SandboxRunInput = {
   runId: string
@@ -67,7 +81,11 @@ export type SandboxRunInput = {
   model?: string
 }
 
+export type ApprovalAnswer = { runId: string; requestId: string; confirmed: boolean }
+
 /** Runs one agent prompt inside the conversation's sandbox and yields Pi events. */
 export interface SandboxProvider {
   run(input: SandboxRunInput): AsyncIterable<PiEvent>
+  /** Answers a `data-approval` part of a live run; false if the run has no such open approval. */
+  respond?(answer: ApprovalAnswer): boolean | Promise<boolean>
 }
