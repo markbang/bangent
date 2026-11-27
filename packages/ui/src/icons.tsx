@@ -103,7 +103,7 @@ const styles = stylex.create({
     color: color.ink,
   },
   buttonDanger: {
-    color: color.bad,
+    color: { default: color.bad, ':hover': color.bad, ':focus-visible': color.bad },
   },
   disabled: {
     cursor: 'default',
