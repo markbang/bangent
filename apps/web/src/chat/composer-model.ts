@@ -16,24 +16,7 @@ export const defaultModel = models[0]!.id
 
 export const slashCommands: readonly SlashCommand[] = ['model', 'clear', 'pause', 'resume']
 
-/** Fake workspace listing until the sandbox file tree is wired. */
-export const workspaceFiles: readonly string[] = [
-  'AGENTS.md',
-  'README.md',
-  'apps/web/e2e/chat.e2e.ts',
-  'apps/web/server/app.ts',
-  'apps/web/server/chat/fake-pi.ts',
-  'apps/web/server/chat/map-pi-event.ts',
-  'apps/web/src/chat/chat-page.tsx',
-  'apps/web/src/chat/composer.tsx',
-  'apps/web/src/chat/message-list.tsx',
-  'apps/web/src/routes/index.tsx',
-  'docs/decisions/0001-stack.md',
-  'docs/design/tokens.json',
-  'packages/ui/src/combobox.tsx',
-  'packages/ui/src/composer-menu.tsx',
-  'packages/ui/src/tokens.stylex.ts',
-]
+export const maxMentionFiles = 50
 
 const triggerPattern = /(^|\s)([@/])([\w-]*)$/
 

@@ -2,6 +2,9 @@ import { join, normalize, sep } from 'node:path'
 import { createChatApp } from './server/app'
 import { createFakePiProvider } from './server/chat/fake-pi'
 import { RunStore } from './server/chat/run-store'
+import { defaultDatabasePath } from './server/db/database'
+import { defaultFilesRoot } from './server/files/list-files'
+import { SessionStore } from './server/sessions/session-store'
 
 type FetchHandler = { fetch(request: Request): Response | Promise<Response> }
 
@@ -31,7 +34,13 @@ const fakeDelayMs = process.env.FAKE_DELAY_MS === undefined ? undefined : Number
 if (fakeDelayMs !== undefined && !(Number.isFinite(fakeDelayMs) && fakeDelayMs >= 0)) {
   throw new Error(`FAKE_DELAY_MS must be a non-negative number of milliseconds, got "${process.env.FAKE_DELAY_MS}".`)
 }
-const chatApp = createChatApp({ provider: createFakePiProvider({ delayMs: fakeDelayMs }), store: new RunStore() })
+const databasePath = defaultDatabasePath()
+const chatApp = createChatApp({
+  provider: createFakePiProvider({ delayMs: fakeDelayMs }),
+  store: new RunStore({ path: databasePath }),
+  sessions: new SessionStore({ path: databasePath }),
+  filesRoot: defaultFilesRoot(),
+})
 
 const server = Bun.serve({
   port: Number(process.env.PORT ?? 3000),

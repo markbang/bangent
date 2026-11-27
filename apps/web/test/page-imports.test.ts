@@ -31,6 +31,12 @@ describe('apps/web widget ownership', () => {
     expect(tree).toContain("path: '/theme'")
   })
 
+  test('/s/$sessionId is a registered route that renders ChatPage', async () => {
+    const tree = await Bun.file(join(srcDir, 'routeTree.gen.ts')).text()
+    expect(tree).toContain("path: '/s/$sessionId'")
+    expect(await importsOf('routes/s.$sessionId.tsx')).toContain('../chat/chat-page')
+  })
+
   test('route and chat files render no native interactive widgets', async () => {
     const files = [
       ...(await Array.fromAsync(new Bun.Glob('routes/**/*.tsx').scan(srcDir))),

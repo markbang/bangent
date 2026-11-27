@@ -11,8 +11,15 @@ import {
   modelItems,
   moveIndex,
   removeTrigger,
-  workspaceFiles,
 } from '../src/chat/composer-model'
+
+const files = [
+  'AGENTS.md',
+  'apps/web/e2e/chat.e2e.ts',
+  'apps/web/server/chat/fake-pi.ts',
+  'apps/web/src/chat/chat-page.tsx',
+  'docs/design/tokens.json',
+]
 
 const sessions = [
   { id: 'session-editor', title: 'Editor route' },
@@ -29,16 +36,13 @@ describe('@ references', () => {
       'Editor route',
       'Chat wire',
     ])
-    expect(labels(mentionItems(workspaceFiles, sessions, 'CHAT'))).toEqual([
+    expect(labels(mentionItems(files, sessions, 'CHAT'))).toEqual([
       'apps/web/e2e/chat.e2e.ts',
       'apps/web/server/chat/fake-pi.ts',
-      'apps/web/server/chat/map-pi-event.ts',
       'apps/web/src/chat/chat-page.tsx',
-      'apps/web/src/chat/composer.tsx',
-      'apps/web/src/chat/message-list.tsx',
       'Chat wire',
     ])
-    expect(mentionItems(workspaceFiles, sessions, 'nothing-matches')).toEqual([])
+    expect(mentionItems(files, sessions, 'nothing-matches')).toEqual([])
   })
 
   test('files render mono; sessions insert @<title> unquoted', () => {

@@ -6,6 +6,7 @@ const screenshotDir = process.env.CHAT_UI_SCREENSHOT_DIR ?? join(process.cwd(), 
 const traceScreenshotDir = process.env.CHAT_UI_SCREENSHOT_DIR ?? join(process.cwd(), 'docs/spikes/artifacts/tool-trace')
 const approvalScreenshotDir = process.env.CHAT_UI_SCREENSHOT_DIR ?? join(process.cwd(), 'docs/spikes/artifacts/approval')
 const composerScreenshotDir = process.env.CHAT_UI_SCREENSHOT_DIR ?? join(process.cwd(), 'docs/spikes/artifacts/composer')
+const sessionScreenshotDir = process.env.CHAT_UI_SCREENSHOT_DIR ?? join(process.cwd(), 'docs/spikes/artifacts/sessions')
 
 function ensureDir(dir: string) {
   try {
@@ -24,9 +25,35 @@ function trackErrors(page: Page): string[] {
   return errors
 }
 
+const sessionUrl = /\/s\/session-[A-Za-z0-9_-]+$/
+
+/** Waits for a real `/s/<id>` URL whose session has loaded from the server. */
+async function sessionReady(page: Page): Promise<string> {
+  await expect(page).toHaveURL(sessionUrl)
+  await expect(page.getByTestId('chat-page')).toBeVisible()
+  await expect(page.locator('main')).toHaveAttribute('aria-busy', 'false')
+  return new URL(page.url()).pathname.split('/').at(-1)!
+}
+
 async function open(page: Page) {
   await page.goto('/', { waitUntil: 'networkidle' })
-  await expect(page.getByTestId('chat-page')).toBeVisible()
+  return sessionReady(page)
+}
+
+/** Creates a server session and waits until its empty route has loaded. */
+async function newChat(page: Page): Promise<string> {
+  const before = page.url()
+  await page.getByTestId('new-chat').click()
+  await expect(page).not.toHaveURL(before)
+  const id = await sessionReady(page)
+  await expect(page.getByTestId('empty-state')).toBeVisible()
+  return id
+}
+
+async function filesFor(page: Page, query: string): Promise<string[]> {
+  const response = await page.request.get(`/api/files?q=${encodeURIComponent(query)}`)
+  expect(response.status()).toBe(200)
+  return ((await response.json()) as { files: string[] }).files
 }
 
 /** Fills until React owns the input (hydrated), then sends with the button. */
@@ -67,8 +94,7 @@ test('tool, diff panel, stop/resume and error/retry at 1440x900', async ({ page 
   const errors = trackErrors(page)
   await page.setViewportSize({ width: 1440, height: 900 })
   await open(page)
-  await page.getByTestId('new-chat').click()
-  await expect(page.getByTestId('empty-state')).toBeVisible()
+  await newChat(page)
   await expectNoHorizontalOverflow(page)
 
   await send(page, 'diff: update the editor route')
@@ -165,7 +191,7 @@ test('no horizontal overflow at 1440, 768 and 375, with screenshots', async ({ p
 
   await page.setViewportSize({ width: 1440, height: 900 })
   await open(page)
-  await page.getByTestId('new-chat').click()
+  await newChat(page)
   await send(page, 'diff: update the editor route')
   await expect(lastAssistantText(page)).toHaveText('Updated the editor route.')
   await page.getByTestId('tool-summary').click()
@@ -232,8 +258,7 @@ const traceDone = 'Ran 4 tools.'
 const finishedSummary = /^4 calls · (\d+ms|\d+\.\ds)$/
 
 async function startTrace(page: Page) {
-  await page.getByTestId('new-chat').click()
-  await expect(page.getByTestId('empty-state')).toBeVisible()
+  await newChat(page)
   await send(page, tracePrompt)
   const group = page.getByTestId('tool-group').last()
   return { group, summary: group.getByTestId('tool-summary') }
@@ -409,15 +434,15 @@ test('deleting a session asks inline; Escape cancels and Enter approves', async 
   const errors = trackErrors(page)
   await page.setViewportSize({ width: 1440, height: 900 })
   await open(page)
-  await page.getByTestId('new-chat').click()
-  const untitled = sidebar(page).getByTestId('session-row').filter({ hasText: 'Untitled' })
-  await expect(untitled).toHaveCount(1)
-  await expect(untitled).toHaveAttribute('aria-current', 'page')
+  const id = await newChat(page)
+  const rows = sidebar(page).getByTestId('session-row')
+  const before = await rows.count()
+  await expect(sidebar(page).locator('[data-testid="session-row"][aria-current="page"]')).toHaveCount(1)
 
   await page.getByTestId('delete-session').click()
   const row = activeApprovalRow(page)
   await expect(row.getByTestId('approval-question')).toHaveText('Delete this session?')
-  await expect(row.getByTestId('approval-detail')).toHaveText(/^Untitled · session-/)
+  await expect(row.getByTestId('approval-detail')).toHaveText(`Untitled · ${id}`)
   await expect(page.getByTestId('approval-position')).toHaveCount(0)
   await expect(page.getByTestId('empty-state')).toHaveCount(0)
 
@@ -432,16 +457,19 @@ test('deleting a session asks inline; Escape cancels and Enter approves', async 
   await page.keyboard.press('Escape')
   await expect(page.getByTestId('approval-status')).toHaveText('Cancelled')
   await expect(approve).toHaveCount(0)
-  await expect(page.getByTestId('approval-live')).toHaveText(/^Cancelled: Untitled · session-/)
-  await expect(untitled).toHaveCount(1)
+  await expect(page.getByTestId('approval-live')).toHaveText(`Cancelled: Untitled · ${id}`)
+  await expect(rows).toHaveCount(before)
+  await expect(page).toHaveURL(new RegExp(`/s/${id}$`))
 
   await page.getByTestId('delete-session').click()
   await expect(activeApprovalRow(page).getByTestId('approval-question')).toHaveText('Delete this session?')
   await expect(approve).toBeFocused()
   await page.keyboard.press('Enter')
-  await expect(untitled).toHaveCount(0)
-  await expect(page.getByTestId('approval-live')).toHaveText(/^Approved: Untitled · session-/)
-  await expect(sidebar(page).getByTestId('session-row')).toHaveCount(3)
+  await expect(page.getByTestId('approval-live')).toHaveText(`Approved: Untitled · ${id}`)
+  await expect(page).not.toHaveURL(new RegExp(`/s/${id}$`))
+  await sessionReady(page)
+  await expect(rows).toHaveCount(Math.max(before - 1, 1))
+  expect((await page.request.get(`/api/sessions/${id}`)).status()).toBe(404)
   await expect(page.getByTestId('approval')).toHaveCount(0)
   await expectNoHorizontalOverflow(page)
 
@@ -452,7 +480,7 @@ test('a `$ ` command that writes is gated, queued one at a time, and never reach
   const errors = trackErrors(page)
   await page.setViewportSize({ width: 1440, height: 900 })
   await open(page)
-  await page.getByTestId('new-chat').click()
+  await newChat(page)
   let chatRequests = 0
   page.on('request', (request) => {
     if (new URL(request.url()).pathname.startsWith('/api/chat')) chatRequests++
@@ -487,7 +515,10 @@ test('a `$ ` command that writes is gated, queued one at a time, and never reach
   await expect(page.getByTestId('user-message')).toHaveCount(0)
   expect(chatRequests).toBe(0)
 
-  await page.locator('aside').getByTestId('session-row').filter({ hasText: 'Editor route' }).click()
+  const gatedUrl = page.url()
+  await page.locator('aside [data-testid="session-row"]:not([aria-current])').first().click()
+  await expect(page).not.toHaveURL(gatedUrl)
+  await sessionReady(page)
   await expect(page.getByTestId('approval')).toHaveCount(0)
 
   expect(errors).toEqual([])
@@ -498,7 +529,7 @@ test('pausing the sandbox: approval screenshots at 1440 and 375', async ({ page 
   ensureDir(approvalScreenshotDir)
   await page.setViewportSize({ width: 1440, height: 900 })
   await open(page)
-  await page.getByTestId('new-chat').click()
+  await newChat(page)
 
   const pause = sidebar(page).getByTestId('pause-sandbox')
   await expect(sidebar(page).getByTestId('sandbox-state')).toHaveText('Running')
@@ -569,21 +600,25 @@ test('@ lists files and sessions above the input; ArrowDown + Enter inserts a re
   const errors = trackErrors(page)
   await page.setViewportSize({ width: 1440, height: 900 })
   await open(page)
-  await page.getByTestId('new-chat').click()
+  await newChat(page)
   const input = await readyComposer(page)
+  const all = await filesFor(page, '')
+  const chat = await filesFor(page, 'CHAT')
+  expect(all.length).toBeGreaterThan(0)
+  expect(chat.length).toBeGreaterThan(1)
 
   await input.pressSequentially('see @')
   await expect(composerMenu(page)).toBeVisible()
-  await expect(composerOptions(page).filter({ hasText: 'apps/web/src/chat/chat-page.tsx' })).toHaveCount(1)
-  await expect(composerOptions(page).filter({ hasText: 'Editor route' })).toHaveCount(1)
-  const fileFont = await composerOptions(page).filter({ hasText: 'docs/design/tokens.json' }).evaluate((node) => getComputedStyle(node.firstElementChild!).fontFamily)
-  const sessionFont = await composerOptions(page).filter({ hasText: 'Editor route' }).evaluate((node) => getComputedStyle(node.firstElementChild!).fontFamily)
+  await expect(composerOptions(page).first()).toHaveText(`${all[0]}✓`)
+  const session = composerOptions(page).filter({ hasText: 'Untitled' }).first()
+  await expect(session).toBeVisible()
+  const fileFont = await composerOptions(page).first().evaluate((node) => getComputedStyle(node.firstElementChild!).fontFamily)
+  const sessionFont = await session.evaluate((node) => getComputedStyle(node.firstElementChild!).fontFamily)
   expect(fileFont).toContain('monospace')
   expect(sessionFont).not.toContain('monospace')
 
   await input.pressSequentially('CHAT')
-  await expect(composerOptions(page).first()).toHaveText('apps/web/e2e/chat.e2e.ts✓')
-  await expect(composerOptions(page).last()).toHaveText('Chat wire')
+  await expect(composerOptions(page)).toHaveText([`${chat[0]}✓`, ...chat.slice(1)])
   await expect(input).toHaveAttribute('aria-expanded', 'true')
   const listboxId = await input.getAttribute('aria-controls')
   expect(listboxId).toBeTruthy()
@@ -591,7 +626,7 @@ test('@ lists files and sessions above the input; ArrowDown + Enter inserts a re
 
   await page.keyboard.press('ArrowDown')
   const selected = page.locator('[data-testid="composer-option"][data-selected="true"]')
-  await expect(selected).toHaveText('apps/web/server/chat/fake-pi.ts✓')
+  await expect(selected).toHaveText(`${chat[1]}✓`)
   await expect(selected).toHaveAttribute('aria-selected', 'true')
   await expect(selected.getByTestId('composer-option-check')).toHaveText('✓')
   await expect(page.getByTestId('composer-option-check')).toHaveCount(1)
@@ -599,7 +634,7 @@ test('@ lists files and sessions above the input; ArrowDown + Enter inserts a re
   await expect(input).toBeFocused()
 
   await page.keyboard.press('Enter')
-  const inserted = 'see @apps/web/server/chat/fake-pi.ts '
+  const inserted = `see @${chat[1]} `
   await expect(input).toHaveValue(inserted)
   expect(await caretOf(input)).toBe(inserted.length)
   await expect(composerMenu(page)).toHaveCount(0)
@@ -612,14 +647,40 @@ test('@ lists files and sessions above the input; ArrowDown + Enter inserts a re
   await expect(composerMenu(page)).toHaveCount(0)
 
   await input.fill('ask ')
-  await input.pressSequentially('@EDIT')
-  await expect(composerOptions(page)).toHaveText(['Editor route✓'])
+  await input.pressSequentially('@UNTITL')
+  await expect(composerOptions(page).first()).toHaveText('Untitled✓')
   await page.keyboard.press('Tab')
-  await expect(input).toHaveValue('ask @Editor route ')
-  expect(await caretOf(input)).toBe('ask @Editor route '.length)
+  await expect(input).toHaveValue('ask @Untitled ')
+  expect(await caretOf(input)).toBe('ask @Untitled '.length)
   await expect(input).toBeFocused()
   await expect(composerMenu(page)).toHaveCount(0)
   await expect(page.getByTestId('user-message')).toHaveCount(0)
+
+  expect(errors).toEqual([])
+})
+
+test('@ queries the real file API: a root file is listed, nonsense shows No files', async ({ page }) => {
+  const errors = trackErrors(page)
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await open(page)
+  await newChat(page)
+  const input = await readyComposer(page)
+  const agents = await filesFor(page, 'AGENTS')
+  expect(agents).toContain('AGENTS.md')
+
+  const query = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/files' && new URL(response.url()).searchParams.get('q') === 'AGENTS')
+  await input.pressSequentially('@AGENTS')
+  expect((await query).status()).toBe(200)
+  await expect(composerOptions(page)).toHaveText([`${agents[0]}✓`, ...agents.slice(1)])
+  await expect(composerOptions(page).filter({ hasText: /^AGENTS\.md/ })).toHaveCount(1)
+
+  await input.fill('')
+  await input.pressSequentially('@zzqx-no-such-file')
+  await expect(page.getByTestId('composer-menu-empty')).toHaveText('No files')
+  await expect(composerOptions(page)).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await expect(composerMenu(page)).toHaveCount(0)
+  await expect(input).toBeFocused()
 
   expect(errors).toEqual([])
 })
@@ -628,7 +689,7 @@ test('/ lists commands; /clear clears, /pause asks inline, /resume runs the sand
   const errors = trackErrors(page)
   await page.setViewportSize({ width: 1440, height: 900 })
   await open(page)
-  await page.getByTestId('new-chat').click()
+  await newChat(page)
   const input = await readyComposer(page)
 
   await input.pressSequentially('/')
@@ -667,7 +728,7 @@ test('/model and the model button pick a model that is sent with the next messag
   const errors = trackErrors(page)
   await page.setViewportSize({ width: 1440, height: 900 })
   await open(page)
-  await page.getByTestId('new-chat').click()
+  await newChat(page)
   const input = await readyComposer(page)
   const button = page.getByTestId('model-button')
   await expect(button).toHaveText('Claude Sonnet 4.5↓')
@@ -715,8 +776,10 @@ test('Shift+Enter keeps a newline; past six lines the field scrolls and a long p
     [1440, 900],
     [375, 812],
   ] as const) {
-    await page.setViewportSize({ width, height })
+    await page.setViewportSize({ width: 1440, height: 900 })
     await open(page)
+    await newChat(page)
+    await page.setViewportSize({ width, height })
     const input = await readyComposer(page)
     const footerTop = async () => (await page.locator('footer').boundingBox())!.y
 
@@ -785,7 +848,7 @@ test('Enter during IME composition does not send', async ({ page }) => {
   const errors = trackErrors(page)
   await page.setViewportSize({ width: 1440, height: 900 })
   await open(page)
-  await page.getByTestId('new-chat').click()
+  await newChat(page)
   const input = await readyComposer(page)
   const compose = (type: 'compositionstart' | 'compositionend') =>
     input.evaluate((node, eventType) => node.dispatchEvent(new CompositionEvent(eventType, { bubbles: true, data: '你好' })), type)
@@ -927,7 +990,7 @@ test('attachments: pick or paste files, remove a chip, and send a file part with
   const errors = trackErrors(page)
   await page.setViewportSize({ width: 1440, height: 900 })
   await open(page)
-  await page.getByTestId('new-chat').click()
+  await newChat(page)
   const input = await readyComposer(page)
   await expect(page.getByTestId('send-button')).toBeDisabled()
 
@@ -969,7 +1032,7 @@ test('the send control is a square: ink when ready, ink-2 on hairline when not, 
   const errors = trackErrors(page)
   await page.setViewportSize({ width: 1440, height: 900 })
   await open(page)
-  await page.getByTestId('new-chat').click()
+  await newChat(page)
   const input = await readyComposer(page)
   const button = page.getByTestId('send-button')
   await expect(button).toHaveAttribute('aria-label', 'Send')
@@ -1019,10 +1082,75 @@ test('the send control is a square: ink when ready, ink-2 on hairline when not, 
   expect(errors).toEqual([])
 })
 
+test('a session lives at /s/<id> and keeps messages, draft and model across reloads', async ({ page }) => {
+  const errors = trackErrors(page)
+  ensureDir(sessionScreenshotDir)
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const landed = await open(page)
+  await page.reload({ waitUntil: 'networkidle' })
+  expect(await sessionReady(page)).toBe(landed)
+
+  const id = await newChat(page)
+  expect(id).not.toBe(landed)
+  await send(page, 'persist me')
+  await expect(lastAssistantText(page)).toHaveText('You said: persist me')
+  await page.getByTestId('model-button').click()
+  await composerOptions(page).filter({ hasText: 'GPT-5.1' }).click()
+  await expect(page.getByTestId('model-button')).toHaveText('GPT-5.1↓')
+
+  const draft = 'a draft that survives'
+  const saved = page.waitForResponse((response) => {
+    const request = response.request()
+    if (request.method() !== 'PUT' || new URL(response.url()).pathname !== `/api/sessions/${id}`) return false
+    return (request.postDataJSON() as { draft?: string }).draft === draft
+  })
+  await composerInput(page).fill(draft)
+  expect((await saved).status()).toBe(200)
+
+  await page.reload({ waitUntil: 'networkidle' })
+  expect(await sessionReady(page)).toBe(id)
+  await expect(page.getByTestId('user-message')).toHaveText(['persist me'])
+  await expect(lastAssistantText(page)).toHaveText('You said: persist me')
+  await expect(composerInput(page)).toHaveValue(draft)
+  await expect(page.getByTestId('model-button')).toHaveText('GPT-5.1↓')
+  await expect(sidebar(page).locator('[data-testid="session-row"][aria-current="page"]')).toHaveCount(1)
+
+  await page.goto('/', { waitUntil: 'networkidle' })
+  expect(await sessionReady(page)).toBe(id)
+  await expect(composerInput(page)).toHaveValue(draft)
+
+  const missing = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/sessions/session-does-not-exist')
+  await page.goto('/s/session-does-not-exist', { waitUntil: 'networkidle' })
+  expect((await missing).status()).toBe(404)
+  expect(await sessionReady(page)).toBe(id)
+  expect(errors.splice(0)).toEqual(['console: Failed to load resource: the server responded with a status of 404 (Not Found)'])
+
+  for (const [width, height] of [
+    [1440, 900],
+    [375, 812],
+  ] as const) {
+    await page.setViewportSize({ width, height })
+    await expectNoHorizontalOverflow(page)
+    await composerInput(page).blur()
+    await page.screenshot({ path: join(sessionScreenshotDir, `sessions-${width}.png`) })
+  }
+
+  expect(errors).toEqual([])
+})
+
 test('/theme still renders', async ({ page }) => {
   const errors = trackErrors(page)
   const home = await page.goto('/', { waitUntil: 'networkidle' })
   expect(home?.status()).toBe(200)
+  await sessionReady(page)
+  for (const [width, height] of [
+    [1440, 900],
+    [768, 1024],
+    [375, 812],
+  ] as const) {
+    await page.setViewportSize({ width, height })
+    await expectNoHorizontalOverflow(page)
+  }
   const response = await page.goto('/theme', { waitUntil: 'networkidle' })
   expect(response?.status()).toBe(200)
   await expect(page.getByTestId('theme-page')).toBeVisible()

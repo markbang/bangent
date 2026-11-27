@@ -2,6 +2,7 @@ import { Button, Sheet, visuallyHidden } from '@bangent/ui'
 import { border, breakpoint, color, size, space, type } from '@bangent/ui/tokens.stylex'
 import { useChat } from '@ai-sdk/react'
 import * as stylex from '@stylexjs/stylex'
+import { useNavigate } from '@tanstack/react-router'
 import { convertFileListToFileUIParts, DefaultChatTransport } from 'ai'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { BrandMark } from '../brand-mark'
@@ -11,13 +12,9 @@ import { Composer, type SandboxCommand } from './composer'
 import { defaultModel } from './composer-model'
 import { ConversationList, type SandboxState, type Session } from './conversation-list'
 import { MessageList } from './message-list'
+import { useSessionAutosave } from './session-autosave'
+import * as sessionsApi from './sessions-client'
 import { ThemeToggle } from './theme-toggle'
-
-const demoSessions: readonly Session[] = [
-  { id: 'session-editor', title: 'Editor route' },
-  { id: 'session-sandbox', title: 'Sandbox template' },
-  { id: 'session-wire', title: 'Chat wire' },
-]
 
 const styles = stylex.create({
   shell: {
@@ -200,9 +197,10 @@ function useStickToBottom(...dependencies: unknown[]) {
   return { ref, onScroll }
 }
 
-export function ChatPage() {
-  const [sessions, setSessions] = useState<readonly Session[]>(demoSessions)
-  const [activeId, setActiveId] = useState(demoSessions[0]!.id)
+export function ChatPage({ sessionId }: { sessionId?: string }) {
+  const navigate = useNavigate()
+  const [sessions, setSessions] = useState<readonly Session[]>([])
+  const [loadedId, setLoadedId] = useState<string | undefined>(undefined)
   const [sheetOpen, setSheetOpen] = useState(false)
   const [draft, setDraft] = useState('')
   const [interrupted, setInterrupted] = useState(false)
@@ -212,36 +210,71 @@ export function ChatPage() {
   const [model, setModel] = useState(defaultModel)
   const [attachments, setAttachments] = useState<readonly File[]>([])
   const { transport, runIdRef } = useRunTransport(model)
+  const activeId = sessionId ?? ''
 
   const chat = useChat({
-    id: activeId,
+    id: sessionId,
     transport,
     onFinish: ({ isAbort }) => {
       if (!isAbort) setInterrupted(false)
     },
   })
+  const chatRef = useRef(chat)
+  chatRef.current = chat
 
   const streaming = chat.status === 'submitted' || chat.status === 'streaming'
   const failed = chat.status === 'error'
+  const ready = sessionId !== undefined && loadedId === sessionId
+  const autosave = useSessionAutosave(sessionId, { messages: chat.messages, draft, model }, ready && !streaming)
   const queue = approvals[activeId] ?? []
   const scroll = useStickToBottom(chat.messages, queue)
   const activeTitle = sessions.find((session) => session.id === activeId)?.title ?? ''
   const sandboxState = sandboxes[activeId] ?? 'running'
 
+  const goTo = (id: string, replace = false) => navigate({ to: '/s/$sessionId', params: { sessionId: id }, replace })
+
+  useEffect(() => {
+    let cancelled = false
+    const load = async () => {
+      if (sessionId === undefined) {
+        const list = await sessionsApi.listSessions()
+        const target = list[0] ?? (await sessionsApi.createSession())
+        if (!cancelled) await goTo(target.id, true)
+        return
+      }
+      const [list, state] = await Promise.all([sessionsApi.listSessions(), sessionsApi.getSession(sessionId)])
+      if (cancelled) return
+      if (!state) {
+        const fallback = list[0] ?? (await sessionsApi.createSession())
+        if (!cancelled) await goTo(fallback.id, true)
+        return
+      }
+      chatRef.current.setMessages(state.messages)
+      autosave.markLoaded(sessionId, { messages: state.messages, draft: state.draft, model: state.model })
+      setSessions(list)
+      setDraft(state.draft)
+      setModel(state.model)
+      setLoadedId(sessionId)
+    }
+    load().catch((error: unknown) => console.warn('Loading sessions failed', error))
+    return () => {
+      cancelled = true
+    }
+  }, [sessionId])
+
   const selectSession = (id: string) => {
     if (id !== activeId) {
       runIdRef.current = undefined
       setInterrupted(false)
-      setActiveId(id)
+      setAttachments([])
+      void goTo(id)
     }
     setSheetOpen(false)
   }
 
-  const createSession = (): Session => ({ id: `session-${crypto.randomUUID()}`, title: 'Untitled' })
-
-  const newSession = () => {
-    const session = createSession()
-    setSessions((current) => [session, ...current])
+  const newSession = async () => {
+    const session = await sessionsApi.createSession()
+    setSessions((current) => [session, ...current.filter((entry) => entry.id !== session.id)])
     selectSession(session.id)
   }
 
@@ -255,21 +288,23 @@ export function ChatPage() {
     enqueue(createApproval(action, crypto.randomUUID()))
   }
 
-  const deleteSession = (id: string) => {
+  const deleteSession = async (id: string) => {
+    autosave.discard(id)
+    await sessionsApi.deleteSession(id)
     const index = sessions.findIndex((session) => session.id === id)
-    if (index === -1) return
     const remaining = sessions.filter((session) => session.id !== id)
-    const fallback = remaining.length === 0 ? createSession() : undefined
-    setSessions(fallback ? [fallback] : remaining)
+    setSessions(remaining)
     setApprovals(({ [id]: _removed, ...rest }) => rest)
     setSandboxes(({ [id]: _removed, ...rest }) => rest)
-    if (id === activeId) selectSession((fallback ?? remaining[Math.min(index, remaining.length - 1)])!.id)
+    if (id !== activeId) return
+    const next = remaining[Math.min(Math.max(index, 0), remaining.length - 1)] ?? (await sessionsApi.createSession())
+    selectSession(next.id)
   }
 
   const execute = (action: ApprovalAction) => {
     switch (action.kind) {
       case 'delete-session':
-        return deleteSession(action.sessionId)
+        return void deleteSession(action.sessionId).catch((error: unknown) => console.warn('Deleting the session failed', error))
       case 'pause-sandbox':
         return setSandboxes((current) => ({ ...current, [action.sessionId]: 'paused' }))
       case 'destroy-sandbox':
@@ -289,7 +324,7 @@ export function ChatPage() {
 
   const send = async () => {
     const text = draft.trim()
-    if ((!text && attachments.length === 0) || streaming) return
+    if ((!text && attachments.length === 0) || streaming || !ready) return
     const gated = attachments.length === 0 ? approvalForComposer(text, activeId, crypto.randomUUID()) : undefined
     if (gated) {
       setDraft('')
@@ -322,7 +357,7 @@ export function ChatPage() {
       sessions={sessions}
       activeId={activeId}
       onSelect={selectSession}
-      onNew={newSession}
+      onNew={() => void newSession().catch((error: unknown) => console.warn('Creating a session failed', error))}
       sandboxState={sandboxState}
       onPauseSandbox={() => ask({ kind: 'pause-sandbox', sessionId: activeId, title: activeTitle })}
       onDestroySandbox={() => ask({ kind: 'destroy-sandbox', sessionId: activeId, title: activeTitle })}
@@ -344,7 +379,7 @@ export function ChatPage() {
         </nav>
       </aside>
 
-      <main {...stylex.props(styles.main)}>
+      <main aria-busy={!ready} {...stylex.props(styles.main)}>
         <header {...stylex.props(styles.header)}>
           <h1 {...stylex.props(styles.title)}>{activeTitle}</h1>
           <Button

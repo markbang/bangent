@@ -1,17 +1,18 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { readUIMessageStream, type UIMessage, type UIMessageChunk } from 'ai'
 import { createChatApp } from '../server/app'
 import { createFakePiProvider } from '../server/chat/fake-pi'
 import { RunStore } from '../server/chat/run-store'
+import { SessionStore } from '../server/sessions/session-store'
 
 type SseEvent = { id: string; chunk: UIMessageChunk }
 
 const userMessage = (text: string): UIMessage => ({ id: 'u1', role: 'user', parts: [{ type: 'text', text }] })
 
-const stores: RunStore[] = []
+const stores: Array<RunStore | SessionStore> = []
 const tempDirs: string[] = []
 
 afterEach(() => {
@@ -303,5 +304,162 @@ describe('SSE heartbeat', () => {
       expect.objectContaining({ type: 'text', text: 'You said: slow and steady', state: 'done' }),
     ])
     expect(body.slice(body.lastIndexOf('data: '))).not.toContain(': ping')
+  })
+})
+
+type ErrorBody = { error: { code: string; message: string } }
+
+function setupSessions() {
+  const filesRoot = mkdtempSync(join(tmpdir(), 'bangent-api-files-'))
+  tempDirs.push(filesRoot)
+  for (const file of ['AGENTS.md', 'docs/agents.md', 'node_modules/x/index.js']) {
+    mkdirSync(join(filesRoot, file, '..'), { recursive: true })
+    writeFileSync(join(filesRoot, file), '')
+  }
+  const path = tempDbPath()
+  const store = new RunStore({ path })
+  const sessions = new SessionStore({ path })
+  stores.push(store, sessions)
+  const app = createChatApp({ provider: createFakePiProvider({ delayMs: 1 }), store, sessions, filesRoot })
+  const call = (method: string, path: string, body?: unknown) =>
+    app.fetch(
+      new Request(`http://localhost${path}`, {
+        method,
+        headers: body === undefined ? {} : { 'content-type': 'application/json' },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      }),
+    )
+  return { call }
+}
+
+describe('/api/sessions', () => {
+  const answered: UIMessage[] = [
+    userMessage('persist me'),
+    { id: 'a1', role: 'assistant', parts: [{ type: 'text', text: 'You said: persist me', state: 'done' }] },
+  ]
+
+  test('create, save state, read it back, list newest first, delete', async () => {
+    const { call } = setupSessions()
+    const created = await call('POST', '/api/sessions')
+    expect(created.status).toBe(201)
+    const { session } = (await created.json()) as { session: { id: string; title: string } }
+    expect(session.title).toBe('Untitled')
+
+    const fresh = (await (await call('GET', `/api/sessions/${session.id}`)).json()) as Record<string, unknown>
+    expect(fresh).toEqual({ session, messages: [], draft: '', model: 'claude-sonnet-4.5' })
+
+    const put = await call('PUT', `/api/sessions/${session.id}`, { messages: answered, draft: 'next question', model: 'gpt-5.1' })
+    expect(put.status).toBe(200)
+    const state = { session, messages: answered, draft: 'next question', model: 'gpt-5.1' }
+    expect(await put.json()).toEqual(state)
+    expect(await (await call('GET', `/api/sessions/${session.id}`)).json()).toEqual(state)
+
+    const second = ((await (await call('POST', '/api/sessions', { title: 'Second', model: 'deepseek-v3.2' })).json()) as { session: { id: string } }).session
+    expect(((await (await call('GET', '/api/sessions')).json()) as { sessions: { id: string }[] }).sessions.map((entry) => entry.id)).toEqual([
+      second.id,
+      session.id,
+    ])
+
+    expect(await (await call('DELETE', `/api/sessions/${session.id}`)).json()).toEqual({ ok: true })
+    const gone = await call('GET', `/api/sessions/${session.id}`)
+    expect(gone.status).toBe(404)
+    expect(((await gone.json()) as ErrorBody).error.code).toBe('session-not-found')
+    expect((await call('DELETE', `/api/sessions/${session.id}`)).status).toBe(404)
+  })
+
+  test('a session survives a restart of both stores and the app on the same database', async () => {
+    const path = tempDbPath()
+    const filesRoot = mkdtempSync(join(tmpdir(), 'bangent-api-files-'))
+    tempDirs.push(filesRoot)
+    const start = () => {
+      const store = new RunStore({ path })
+      const sessions = new SessionStore({ path })
+      stores.push(store, sessions)
+      const app = createChatApp({ provider: createFakePiProvider({ delayMs: 1 }), store, sessions, filesRoot })
+      const call = (method: string, url: string, body?: unknown) =>
+        app.fetch(
+          new Request(`http://localhost${url}`, {
+            method,
+            headers: body === undefined ? {} : { 'content-type': 'application/json' },
+            body: body === undefined ? undefined : JSON.stringify(body),
+          }),
+        )
+      return { store, sessions, call }
+    }
+
+    const before = start()
+    const { session } = (await (await before.call('POST', '/api/sessions')).json()) as { session: { id: string; title: string } }
+    const state = { messages: answered, draft: 'ask again after the restart', model: 'deepseek-v3.2' }
+    expect((await before.call('PUT', `/api/sessions/${session.id}`, state)).status).toBe(200)
+    before.store.close()
+    before.sessions.close()
+
+    const after = start()
+    const restored = await after.call('GET', `/api/sessions/${session.id}`)
+    expect(restored.status).toBe(200)
+    expect(await restored.json()).toEqual({ session, ...state })
+    const listed = (await (await after.call('GET', '/api/sessions')).json()) as { sessions: { id: string; title: string }[] }
+    expect(listed.sessions).toContainEqual(session)
+  })
+
+  test('unknown and malformed ids', async () => {
+    const { call } = setupSessions()
+    const unknown = await call('PUT', '/api/sessions/session-missing', { messages: [], draft: '', model: 'gpt-5.1' })
+    expect(unknown.status).toBe(404)
+    expect(((await unknown.json()) as ErrorBody).error.code).toBe('session-not-found')
+
+    const malformed = await call('GET', `/api/sessions/${'x'.repeat(81)}`)
+    expect(malformed.status).toBe(400)
+    expect(((await malformed.json()) as ErrorBody).error.code).toBe('invalid-session-id')
+    expect((await call('GET', '/api/sessions/bad.id')).status).toBe(400)
+  })
+
+  test('PUT validates model, draft and messages', async () => {
+    const { call } = setupSessions()
+    const { session } = (await (await call('POST', '/api/sessions')).json()) as { session: { id: string } }
+    const put = async (body: unknown) => {
+      const response = await call('PUT', `/api/sessions/${session.id}`, body)
+      return { status: response.status, code: response.ok ? undefined : ((await response.json()) as ErrorBody).error.code }
+    }
+    expect(await put({ messages: [], draft: '', model: 'not a model!' })).toEqual({ status: 400, code: 'invalid-model' })
+    expect(await put({ messages: [], model: 'gpt-5.1' })).toEqual({ status: 400, code: 'invalid-draft' })
+    expect(await put({ messages: [], draft: 'x'.repeat(100_001), model: 'gpt-5.1' })).toEqual({ status: 400, code: 'invalid-draft' })
+    expect(await put({ messages: 'nope', draft: '', model: 'gpt-5.1' })).toEqual({ status: 400, code: 'invalid-messages' })
+    expect(await put({ messages: [{ id: 'u', role: 'user', parts: [{ type: 'bogus' }] }], draft: '', model: 'gpt-5.1' })).toEqual({
+      status: 400,
+      code: 'invalid-messages',
+    })
+    expect(await put({ messages: [], draft: 'x'.repeat(100_000), model: 'gpt-5.1' })).toEqual({ status: 200, code: undefined })
+  })
+
+  test('an app without a session store answers 503 and still serves chat', async () => {
+    const { post, get } = setup()
+    const response = await get('/api/sessions')
+    expect(response.status).toBe(503)
+    expect(((await response.json()) as ErrorBody).error.code).toBe('unavailable')
+    expect((await get('/api/files')).status).toBe(503)
+
+    const message = await reconstruct(await collect(await post({ messages: [userMessage('no sessions here')] })))
+    expect(message.parts.filter((part) => part.type === 'text')).toEqual([
+      expect.objectContaining({ text: 'You said: no sessions here' }),
+    ])
+  })
+})
+
+describe('GET /api/files', () => {
+  test('lists and filters files under the root', async () => {
+    const { call } = setupSessions()
+    expect(await (await call('GET', '/api/files')).json()).toEqual({ files: ['AGENTS.md', 'docs/agents.md'] })
+    expect(await (await call('GET', '/api/files?q=docs')).json()).toEqual({ files: ['docs/agents.md'] })
+    expect(await (await call('GET', '/api/files?q=zzz-nothing')).json()).toEqual({ files: [] })
+  })
+
+  test('rejects traversal and absolute queries with 400 invalid-query', async () => {
+    const { call } = setupSessions()
+    for (const q of ['../', '/etc/passwd', 'docs/../..']) {
+      const response = await call('GET', `/api/files?q=${encodeURIComponent(q)}`)
+      expect(response.status).toBe(400)
+      expect(((await response.json()) as ErrorBody).error.code).toBe('invalid-query')
+    }
   })
 })

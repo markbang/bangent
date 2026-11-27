@@ -5,6 +5,8 @@ import type { ContentfulStatusCode } from 'hono/utils/http-status'
 import { initialPiMapState, mapPiEvent } from './chat/map-pi-event'
 import type { RunStore } from './chat/run-store'
 import type { SandboxProvider } from './chat/types'
+import { InvalidFileQueryError, listFiles } from './files/list-files'
+import type { SessionStore } from './sessions/session-store'
 
 type ErrorCode =
   | 'invalid-cursor'
@@ -12,6 +14,11 @@ type ErrorCode =
   | 'cursor-out-of-range'
   | 'invalid-messages'
   | 'invalid-model'
+  | 'invalid-draft'
+  | 'invalid-session-id'
+  | 'session-not-found'
+  | 'invalid-query'
+  | 'unavailable'
   | 'not-found'
   | 'internal'
 
@@ -43,6 +50,8 @@ const isKnownPartType = (type: unknown) =>
 
 const runIdPattern = /^[A-Za-z0-9_-]+$/
 const modelPattern = /^[A-Za-z0-9._:-]{1,64}$/
+const sessionIdPattern = /^[A-Za-z0-9_-]{1,80}$/
+const maxDraftLength = 100_000
 
 type Cursor = { runId: string; seq: number }
 
@@ -63,19 +72,25 @@ function cursorFrom(c: Context): Cursor | undefined {
 
 type ChatRequest = { chatId: string | undefined; messages: UIMessage[]; model: string | undefined }
 
-async function parseChatRequest(c: Context): Promise<ChatRequest> {
+async function readJson(c: Context, code: ErrorCode, shape: string): Promise<Record<string, unknown>> {
   let body: unknown
   try {
     body = await c.req.json()
   } catch {
-    throw new ApiError(400, 'invalid-messages', 'Body must be JSON: { "messages": UIMessage[] }.')
+    throw new ApiError(400, code, `Body must be JSON: ${shape}.`)
   }
-  const { messages, id, model } = (body as { messages?: unknown; id?: unknown; model?: unknown } | null) ?? {}
+  return body !== null && typeof body === 'object' ? (body as Record<string, unknown>) : {}
+}
+
+function assertModel(model: unknown): asserts model is string {
+  if (typeof model !== 'string' || !modelPattern.test(model)) {
+    throw new ApiError(400, 'invalid-model', `"model" must be a model id like "claude-sonnet-4.5", got ${JSON.stringify(model)}.`)
+  }
+}
+
+async function validateMessages(messages: unknown, { allowEmpty = false } = {}): Promise<UIMessage[]> {
   if (!Array.isArray(messages)) {
     throw new ApiError(400, 'invalid-messages', 'Body must contain "messages" as an array of UIMessage.')
-  }
-  if (model !== undefined && (typeof model !== 'string' || !modelPattern.test(model))) {
-    throw new ApiError(400, 'invalid-model', `"model" must be a model id like "claude-sonnet-4.5", got ${JSON.stringify(model)}.`)
   }
   messages.forEach((message, index) => {
     const parts = (message as { parts?: unknown } | null)?.parts
@@ -87,24 +102,63 @@ async function parseChatRequest(c: Context): Promise<ChatRequest> {
       }
     })
   })
+  if (allowEmpty && messages.length === 0) return []
   const result = await safeValidateUIMessages({ messages })
   if (!result.success) {
     const detail = result.error.message.split('\n')[0]
     throw new ApiError(400, 'invalid-messages', `messages are not valid UIMessage[]: ${detail}`)
   }
-  const chatId = typeof id === 'string' && runIdPattern.test(id) ? id : undefined
-  return { chatId, messages: result.data, model }
+  return result.data
 }
+
+async function parseChatRequest(c: Context): Promise<ChatRequest> {
+  const { messages, id, model } = await readJson(c, 'invalid-messages', '{ "messages": UIMessage[] }')
+  if (!Array.isArray(messages)) {
+    throw new ApiError(400, 'invalid-messages', 'Body must contain "messages" as an array of UIMessage.')
+  }
+  if (model !== undefined) assertModel(model)
+  const chatId = typeof id === 'string' && runIdPattern.test(id) ? id : undefined
+  return { chatId, messages: await validateMessages(messages), model }
+}
+
+type SessionBody = { messages: UIMessage[]; draft: string; model: string }
+
+async function parseSessionBody(c: Context): Promise<SessionBody> {
+  const { messages, draft, model } = await readJson(c, 'invalid-messages', '{ "messages": UIMessage[], "draft": string, "model": string }')
+  if (typeof draft !== 'string' || draft.length > maxDraftLength) {
+    throw new ApiError(400, 'invalid-draft', `"draft" must be a string of at most ${maxDraftLength} characters.`)
+  }
+  assertModel(model)
+  return { messages: await validateMessages(messages, { allowEmpty: true }), draft, model }
+}
+
+function sessionIdFrom(c: Context): string {
+  const id = c.req.param('id') ?? ''
+  if (!sessionIdPattern.test(id)) {
+    throw new ApiError(400, 'invalid-session-id', `Session id ${JSON.stringify(id)} must match ${sessionIdPattern.source}.`)
+  }
+  return id
+}
+
+const sessionNotFound = (id: string) => new ApiError(404, 'session-not-found', `No session ${id}.`)
 
 export type ChatAppOptions = {
   provider: SandboxProvider
   store: RunStore
   /** Interval of the `: ping` SSE comment that keeps idle proxies and Bun from closing a quiet stream. */
   heartbeatMs?: number
+  sessions?: SessionStore
+  /** Directory `/api/files` lists, read-only. */
+  filesRoot?: string
 }
 
-export function createChatApp({ provider, store, heartbeatMs = 15_000 }: ChatAppOptions) {
+export function createChatApp({ provider, store, heartbeatMs = 15_000, sessions, filesRoot }: ChatAppOptions) {
   const app = new Hono()
+
+  const sessionStore = (): SessionStore => {
+    if (!sessions) throw new ApiError(503, 'unavailable', 'Sessions are not configured on this server.')
+    return sessions
+  }
 
   function startRun({ chatId, messages, model }: ChatRequest): string {
     const runId = crypto.randomUUID()
@@ -174,6 +228,58 @@ export function createChatApp({ provider, store, heartbeatMs = 15_000 }: ChatApp
   app.get('/api/chat/:runId', (c) => resume(c, c.req.param('runId')))
   // The AI SDK's default reconnect URL is `${api}/${chatId}/stream`.
   app.get('/api/chat/:runId/stream', (c) => resume(c, c.req.param('runId')))
+
+  app.get('/api/sessions', (c) => c.json({ sessions: sessionStore().list() }))
+
+  app.post('/api/sessions', async (c) => {
+    const store = sessionStore()
+    const raw = await c.req.text()
+    let body: { title?: unknown; model?: unknown } = {}
+    if (raw.trim() !== '') {
+      try {
+        body = (JSON.parse(raw) as typeof body | null) ?? {}
+      } catch {
+        throw new ApiError(400, 'invalid-messages', 'Body must be empty or JSON: { "title"?: string, "model"?: string }.')
+      }
+    }
+    const { title, model } = body
+    if (title !== undefined && (typeof title !== 'string' || title.trim() === '' || title.length > 200)) {
+      throw new ApiError(400, 'invalid-messages', '"title" must be a non-empty string of at most 200 characters.')
+    }
+    if (model !== undefined) assertModel(model)
+    return c.json({ session: store.create({ title: title?.trim(), model }) }, 201)
+  })
+
+  app.get('/api/sessions/:id', (c) => {
+    const id = sessionIdFrom(c)
+    const state = sessionStore().get(id)
+    if (!state) throw sessionNotFound(id)
+    return c.json(state)
+  })
+
+  app.put('/api/sessions/:id', async (c) => {
+    const store = sessionStore()
+    const id = sessionIdFrom(c)
+    const body = await parseSessionBody(c)
+    if (!store.get(id)) throw sessionNotFound(id)
+    return c.json(store.save(id, body))
+  })
+
+  app.delete('/api/sessions/:id', (c) => {
+    const id = sessionIdFrom(c)
+    if (!sessionStore().delete(id)) throw sessionNotFound(id)
+    return c.json({ ok: true })
+  })
+
+  app.get('/api/files', (c) => {
+    if (filesRoot === undefined) throw new ApiError(503, 'unavailable', 'The file listing is not configured on this server.')
+    try {
+      return c.json({ files: listFiles(c.req.query('q') ?? '', { root: filesRoot }) })
+    } catch (error) {
+      if (error instanceof InvalidFileQueryError) throw new ApiError(400, 'invalid-query', error.message)
+      throw error
+    }
+  })
 
   app.notFound((c) => c.json({ error: { code: 'not-found', message: `No route for ${c.req.method} ${c.req.path}.` } }, 404))
 

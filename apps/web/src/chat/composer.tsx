@@ -8,12 +8,12 @@ import {
   createSendGuard,
   detectTrigger,
   insertReference,
+  maxMentionFiles,
   mentionItems,
   modelItems,
   models,
   moveIndex,
   removeTrigger,
-  workspaceFiles,
   type ComposerItem,
   type SlashCommand,
   type Trigger,
@@ -35,7 +35,6 @@ export interface ComposerProps {
   attachments: readonly File[]
   onAttach: (files: File[]) => void
   onRemoveAttachment: (index: number) => void
-  files?: readonly string[]
 }
 
 const styles = stylex.create({
@@ -101,6 +100,33 @@ const styles = stylex.create({
 
 type Menu = { kind: 'model' } | { kind: 'trigger' }
 
+const fileQueryDelayMs = 150
+
+/** Files under the server's root matching `query`; empty while closed and on any error. */
+function useWorkspaceFiles(query: string | null): readonly string[] {
+  const [files, setFiles] = useState<readonly string[]>([])
+  useEffect(() => {
+    if (query === null) return
+    const abort = new AbortController()
+    const timer = setTimeout(() => {
+      fetch(`/api/files?q=${encodeURIComponent(query)}`, { signal: abort.signal })
+        .then(async (response) => {
+          if (!response.ok) throw new Error(`GET /api/files failed with ${response.status}`)
+          return ((await response.json()) as { files: string[] }).files
+        })
+        .then((next) => setFiles(next.slice(0, maxMentionFiles)))
+        .catch(() => {
+          if (!abort.signal.aborted) setFiles([])
+        })
+    }, fileQueryDelayMs)
+    return () => {
+      clearTimeout(timer)
+      abort.abort()
+    }
+  }, [query])
+  return files
+}
+
 function useDictation(append: (text: string) => void) {
   const [supported, setSupported] = useState(false)
   const [recording, setRecording] = useState(false)
@@ -154,7 +180,6 @@ export function Composer({
   attachments,
   onAttach,
   onRemoveAttachment,
-  files = workspaceFiles,
 }: ComposerProps) {
   const menuId = useId()
   const fieldRef = useRef<HTMLDivElement>(null)
@@ -187,6 +212,7 @@ export function Composer({
 
   const trigger = modelOpen ? null : detectTrigger(value, caret)
   const menu: Menu | null = modelOpen ? { kind: 'model' } : trigger && trigger.start !== dismissedAt ? { kind: 'trigger' } : null
+  const files = useWorkspaceFiles(focused && menu?.kind === 'trigger' && trigger?.kind === 'mention' ? trigger.query : null)
   const items: ComposerItem[] = modelOpen
     ? modelItems(model)
     : trigger?.kind === 'mention'
@@ -391,7 +417,7 @@ export function Composer({
         anchor={fieldRef}
         options={items}
         activeIndex={activeIndex}
-        emptyText="No matches"
+        emptyText={modelOpen ? 'No models' : trigger?.kind === 'command' ? 'No commands' : 'No files'}
         onActiveChange={setActive}
         onSelect={choose}
         onClose={close}
