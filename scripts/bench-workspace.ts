@@ -97,10 +97,10 @@ const env = { os: `${process.platform} ${release()}`, filesystem: filesystemOf(p
 if (values.json) {
   console.log(JSON.stringify({ env, rows }, null, 2))
 } else {
-  console.log(`${env.os}, ${env.filesystem} at ${env.location}, bun ${env.bun}, p50 of ${runs} runs, 1 KiB files`)
-  console.log('| Case | Included files | First checkpoint p50 (every file copied) | Repeat checkpoint p50, one file changed (tier) |')
+  console.log(`${env.os}, ${env.filesystem} at ${env.location}, bun ${env.bun}, p50 of ${runs} runs, 1 KiB files (packed), tier for larger files: ${rows[0]?.tier}`)
+  console.log('| Case | Included files | First checkpoint p50 (empty store) | Repeat checkpoint p50 (one file changed) |')
   console.log('| --- | --- | --- | --- |')
   for (const r of rows) {
-    console.log(`| ${r.case} | ${r.included} | ${p50(r.first).toFixed(1)} ms | ${p50(r.steady).toFixed(1)} ms (${r.tier}) |`)
+    console.log(`| ${r.case} | ${r.included} | ${p50(r.first).toFixed(1)} ms | ${p50(r.steady).toFixed(1)} ms |`)
   }
 }

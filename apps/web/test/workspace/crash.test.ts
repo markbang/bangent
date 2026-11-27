@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { chmodSync, lstatSync, readdirSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, relative } from 'node:path'
 import { type HookPoint, WorkspaceError } from '../../server/workspace'
 import { cleanup, git, open, runChildUntilKilled, shellTreeHash, snapshotTree, storeEntries, tempBase, treeHash, write } from './helpers'
 
@@ -52,12 +52,13 @@ describe('killing the process during a checkpoint', () => {
     write(project, files)
     const child = await runChildUntilKilled({ data, project, op: 'checkpoint', point, index })
     expect(child.signal).toBe('SIGKILL')
-    expect(storeEntries(data, 'ws')).toEqual([point === 'checkpoint:file' ? '1.tmp' : '1'])
+    expect(storeEntries(data, 'ws')).toEqual([point === 'checkpoint:file' ? '1.tmp' : '1', 'packs/1'])
 
     const ws = await open(data)
     expect(await ws.history('ws')).toEqual([])
     expect(storeEntries(data, 'ws')).toEqual([])
-    expect(ws.startup.removedTemp.length + ws.startup.removedOrphans.length).toBe(1)
+    const removed = [...ws.startup.removedTemp, ...ws.startup.removedOrphans].map((path) => relative(join(data, 'store/ws'), path)).sort()
+    expect(removed).toEqual([point === 'checkpoint:file' ? '1.tmp' : '1', 'packs/1'])
 
     write(project, { 'f0.txt': 'changed after the crash' })
     const entry = await ws.checkpoint(await ws.bind('ws', project, 's1'), 'manual')
@@ -118,7 +119,7 @@ describe('killing the process during a rewind', () => {
     expect(readdirSync(f.base).sort()).toEqual(['data', 'project'])
     const kinds = (await ws.history('ws')).map((e) => e.kind)
     expect(kinds).toEqual(expected === 'before' ? ['checkpoint'] : ['checkpoint', 'checkpoint', 'rewind'])
-    expect(storeEntries(f.data, 'ws')).toEqual(expected === 'before' ? ['1'] : ['1', '2'])
+    expect(storeEntries(f.data, 'ws')).toEqual(expected === 'before' ? ['1', 'packs/1'] : ['1', '2', 'packs/1', 'packs/2'])
 
     const binding = await ws.bind('ws', f.project, 's1')
     await ws.rewind(binding, f.target.seq)
@@ -172,7 +173,7 @@ describe('failures during a live rewind', () => {
     expect(f.carriedState()).toEqual(f.carriedBefore)
     expect(await ws.history('ws')).toEqual(historyBefore)
     expect(readdirSync(f.base).sort()).toEqual(['data', 'project'])
-    expect(storeEntries(f.data, 'ws')).toEqual([String(f.target.seq)])
+    expect(storeEntries(f.data, 'ws')).toEqual([String(f.target.seq), `packs/${f.target.seq}`])
     expect(ws.store.intents()).toEqual([])
 
     armed = false

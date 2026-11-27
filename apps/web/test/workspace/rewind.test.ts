@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { WorkspaceError } from '../../server/workspace'
-import { cleanup, git, open, shellTreeHash, snapshotTree, tempBase, treeHash, write } from './helpers'
+import { cleanup, fileInodes, git, largeFile, manifestEntries, open, shellTreeHash, snapshotTree, storeEntries, tempBase, treeHash, write } from './helpers'
 
 afterEach(cleanup)
 
@@ -166,40 +166,57 @@ describe('rewind', () => {
 })
 
 describe('verify, restore and snapshot safety', () => {
-  test('an in-place append to a workspace file leaves every snapshot unchanged', async () => {
+  test('an in-place append to a workspace file leaves every snapshot unchanged; no store file shares an inode with the project', async () => {
     const { project, data } = tempBase()
     write(project, { 'a.txt': 'one\n', 'b.txt': 'same' })
+    writeFileSync(join(project, 'big.bin'), largeFile('x'))
     const ws = await open(data)
     const binding = await ws.bind('ws', project, 's1')
     const first = await ws.checkpoint(binding, 'manual')
     const second = await ws.checkpoint(binding, 'manual')
     expect(second.bytesCopied).toBe(0)
-    const snapshotFile = join(data, 'store/ws', String(second.seq), 'tree/a.txt')
-    expect(statSync(snapshotFile).ino).toBe(statSync(join(data, 'store/ws', String(first.seq), 'tree/a.txt')).ino)
-    expect(statSync(snapshotFile).ino).not.toBe(statSync(join(project, 'a.txt')).ino)
+
+    const store = join(data, 'store/ws')
+    const bigIn = (seq: number) => statSync(join(store, String(seq), 'tree/big.bin'))
+    expect(bigIn(second.seq).ino).toBe(bigIn(first.seq).ino)
+    const projectInodes = fileInodes(project)
+    const storeInodes = fileInodes(store)
+    expect([...storeInodes.keys()].filter((id) => projectInodes.has(id))).toEqual([])
+    for (const path of storeInodes.values()) expect(statSync(join(store, path)).mode & 0o222).toBe(0)
+
     appendFileSync(join(project, 'a.txt'), 'two\n')
-    expect(readFileSync(snapshotFile, 'utf8')).toBe('one\n')
+    appendFileSync(join(project, 'big.bin'), 'two\n')
     expect((await ws.verify('ws', first.seq)).ok).toBe(true)
     expect((await ws.verify('ws', second.seq)).ok).toBe(true)
+    await ws.rewind(binding, second.seq)
+    expect(readFileSync(join(project, 'a.txt'), 'utf8')).toBe('one\n')
+    expect(readFileSync(join(project, 'big.bin'))).toEqual(largeFile('x'))
   })
 
-  test('a changed snapshot file is reported by verify and makes rewind and restore fail with checkpoint_corrupt', async () => {
+  test('a changed pack byte or a missing stored file is reported by verify and makes rewind and restore fail with checkpoint_corrupt', async () => {
     const { project, data } = tempBase()
     write(project, { 'a.txt': 'one', 'b.txt': 'b' })
+    writeFileSync(join(project, 'big.bin'), largeFile('x'))
     const ws = await open(data)
     const binding = await ws.bind('ws', project, 's1')
     const target = await ws.checkpoint(binding, 'manual')
     write(project, { 'a.txt': 'two' })
-    const snapshotFile = join(data, 'store/ws', String(target.seq), 'tree/a.txt')
-    chmodSync(snapshotFile, 0o644)
-    writeFileSync(snapshotFile, 'tampered')
-    Bun.spawnSync(['rm', join(data, 'store/ws', String(target.seq), 'tree/b.txt')])
-    expect(await ws.verify('ws', target.seq)).toEqual({ seq: target.seq, ok: false, mismatched: ['a.txt'], missing: ['b.txt'] })
+    const a = manifestEntries(data, 'ws', target.seq).find((e) => e.path === 'a.txt')!
+    const packFile = join(data, 'store/ws/packs', String(a.blob!.pack))
+    chmodSync(packFile, 0o644)
+    const bytes = readFileSync(packFile)
+    bytes[a.blob!.offset] = 'X'.charCodeAt(0)
+    writeFileSync(packFile, bytes)
+    Bun.spawnSync(['rm', '-f', join(data, 'store/ws', String(target.seq), 'tree/big.bin')])
+    expect(await ws.verify('ws', target.seq)).toEqual({ seq: target.seq, ok: false, mismatched: ['a.txt'], missing: ['big.bin'] })
     const before = treeHash(project)
     await expectCode(ws.rewind(binding, target.seq), 'checkpoint_corrupt')
-    await expectCode(ws.restore(binding, target.seq, ['a.txt']), 'checkpoint_corrupt')
+    await expectCode(ws.restore(binding, target.seq, ['b.txt']), 'checkpoint_corrupt')
     expect(treeHash(project)).toBe(before)
     expect((await ws.history('ws')).length).toBe(1)
+
+    Bun.spawnSync(['rm', '-f', packFile])
+    expect(await ws.verify('ws', target.seq)).toMatchObject({ ok: false, missing: ['a.txt', 'b.txt', 'big.bin'] })
   })
 
   test('restore replaces listed paths, removes paths absent from the checkpoint, and refuses excluded or outside paths', async () => {
@@ -239,7 +256,7 @@ describe('verify, restore and snapshot safety', () => {
     await expectCode(ws.checkpoint(binding, 'manual'), 'workspace_unstable')
     expect(edits).toBe(6)
     expect(await ws.history('ws')).toEqual([])
-    expect(readdirSync(join(data, 'store/ws'))).toEqual([])
+    expect(storeEntries(data, 'ws')).toEqual([])
   })
 
   test('commands_running refuses checkpoint, restore and rewind', async () => {

@@ -1,10 +1,10 @@
-import { lstatSync, mkdirSync, renameSync, rmSync } from 'node:fs'
+import { lstatSync, mkdirSync, renameSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { describe, errnoOf, WorkspaceError } from './errors'
 import { ensureParent, fileId, lexists, pruneEmptyDirs, removeTreeExceptGit } from './fs-util'
 import { exchangePaths } from './native'
 import type { RewindIntent, RewindPhase, WorkspaceStore } from './store'
-import { setMtime } from './snapshot'
+import { discardSnapshot, setMtime } from './snapshot'
 import type { HistoryEntry } from './types'
 
 export type RewindHook = (phase: Exclude<RewindPhase, 'committed'> | 'moved-back' | 'before-commit' | 'rolling-back', index?: number) => Promise<void> | void
@@ -183,7 +183,7 @@ async function rollBack(ctx: Context, intent: RewindIntent): Promise<void> {
   }
   if (lexists(intent.staging)) removeTreeExceptGit(intent.staging)
   if (!pruneEmptyDirs(intent.carry)) throw new WorkspaceError('rewind_incomplete', `${intent.carry} is not empty; nothing was deleted`)
-  rmSync(intent.before.dir, { recursive: true, force: true })
+  discardSnapshot(intent.before.dir)
   ctx.store.dropIntent(intent.workspace)
 }
 

@@ -73,6 +73,7 @@ export interface GcReport {
   deleted: { workspace: WorkspaceId; seq: number }[]
   kept: number
   inUse: { workspace: WorkspaceId; seq: number }[]
+  /** Snapshot directories without a history row, and packs that no kept or in-use snapshot references. */
   orphansRemoved: number
 }
 

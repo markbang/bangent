@@ -5,7 +5,6 @@ import { WorkspaceError } from './errors'
 type Libc = {
   flock(fd: number, operation: number): number
   exchange: ((from: string, to: string) => boolean) | undefined
-  syncfs: ((fd: number) => boolean) | undefined
   utimensat: (path: string, times: BigInt64Array) => boolean
 }
 
@@ -20,7 +19,6 @@ function loadLibc(): Libc {
     const lib = dlopen('libc.so.6', {
       flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 },
       renameat2: { args: [FFIType.i32, FFIType.ptr, FFIType.i32, FFIType.ptr, FFIType.u32], returns: FFIType.i32 },
-      syncfs: { args: [FFIType.i32], returns: FFIType.i32 },
       utimensat: { args: [FFIType.i32, FFIType.ptr, FFIType.ptr, FFIType.i32], returns: FFIType.i32 },
     })
     const RENAME_EXCHANGE = 2
@@ -28,7 +26,6 @@ function loadLibc(): Libc {
     libc = {
       flock: (fd, op) => lib.symbols.flock(fd, op),
       exchange: (from, to) => lib.symbols.renameat2(AT_FDCWD, cstr(from), AT_FDCWD, cstr(to), RENAME_EXCHANGE) === 0,
-      syncfs: (fd) => lib.symbols.syncfs(fd) === 0,
       utimensat: (path, times) => lib.symbols.utimensat(AT_FDCWD, cstr(path), ptr(times), AT_SYMLINK_NOFOLLOW) === 0,
     }
   } else if (process.platform === 'darwin') {
@@ -42,7 +39,6 @@ function loadLibc(): Libc {
     libc = {
       flock: (fd, op) => lib.symbols.flock(fd, op),
       exchange: (from, to) => lib.symbols.renamex_np(cstr(from), cstr(to), RENAME_SWAP) === 0,
-      syncfs: undefined,
       utimensat: (path, times) => lib.symbols.utimensat(AT_FDCWD, cstr(path), ptr(times), AT_SYMLINK_NOFOLLOW) === 0,
     }
   } else {
@@ -95,10 +91,4 @@ export function setTimesNs(path: string, mtimeNs: bigint): void {
   if (loadLibc().utimensat(path, new BigInt64Array([sec, nsec, sec, nsec]))) return
   const seconds = Number(mtimeNs) / 1e9
   utimesSync(path, seconds, seconds)
-}
-
-/** Flushes the whole filesystem holding `fd`; false where unavailable, so the caller fsyncs per file. */
-export async function syncFilesystem(fd: number): Promise<boolean> {
-  const lib = loadLibc()
-  return lib.syncfs ? lib.syncfs(fd) : false
 }

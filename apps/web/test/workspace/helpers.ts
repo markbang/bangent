@@ -95,6 +95,32 @@ export function shellTreeHash(dir: string): string {
   return result.stdout.toString().trim()
 }
 
+export type StoredEntry = { path: string; type: string; size: number; sha256?: string; blob?: { pack: number; offset: number } }
+
+export function manifestEntries(data: string, workspace: string, seq: number): StoredEntry[] {
+  return (JSON.parse(readFileSync(join(data, 'store', workspace, String(seq), 'manifest.json'), 'utf8')) as { entries: StoredEntry[] }).entries
+}
+
+/** `dev:ino` of every regular file under `dir`, without following symlinks. */
+export function fileInodes(dir: string): Map<string, string> {
+  const out = new Map<string, string>()
+  const visit = (rel: string) => {
+    for (const entry of readdirSync(join(dir, rel), { withFileTypes: true })) {
+      const path = rel === '' ? entry.name : `${rel}/${entry.name}`
+      if (entry.isDirectory()) visit(path)
+      else if (entry.isFile()) {
+        const stat = lstatSync(join(dir, path))
+        out.set(`${stat.dev}:${stat.ino}`, path)
+      }
+    }
+  }
+  visit('')
+  return out
+}
+
+/** Above the pack limit, so it is stored as its own file under `tree/`. */
+export const largeFile = (fill: string) => Buffer.alloc(1536 * 1024, fill)
+
 export function manifestPaths(data: string, workspace: string, seq: number): string[] {
   const manifest = JSON.parse(readFileSync(join(data, 'store', workspace, String(seq), 'manifest.json'), 'utf8')) as { entries: { path: string }[] }
   return manifest.entries.map((e) => e.path)
@@ -109,12 +135,16 @@ export function git(cwd: string, ...args: string[]): string {
   return result.stdout.toString()
 }
 
+/** Snapshot directories and packs of a workspace, as `<seq>`, `<seq>.tmp` and `packs/<seq>`. */
 export function storeEntries(data: string, workspace: string): string[] {
+  const dir = join(data, 'store', workspace)
+  let names: string[]
   try {
-    return readdirSync(join(data, 'store', workspace)).sort()
+    names = readdirSync(dir)
   } catch {
     return []
   }
+  return names.flatMap((name) => (name === 'packs' ? readdirSync(join(dir, name)).map((p) => `packs/${p}`) : [name])).sort()
 }
 
 export const childScript = join(import.meta.dir, 'child.ts')

@@ -24,7 +24,8 @@ import type { GitignoreFile } from './gitignore'
 import { acquireRuntimeLock, exchangeSupported, type RuntimeLock } from './native'
 import { type CompiledPolicy, compilePolicy, readPolicy } from './policy'
 import { carryParents, findCarryConflict, finishCommitted, resolveIntent, runSwitch, siblingPaths } from './rewind'
-import { type ManifestEntry, materialise, materialiseFile, partitionEntries, readManifest, treeDir, UnstableError, verifySnapshot, writeSnapshot } from './snapshot'
+import { PackReader, referencedPacks, removeUnreferencedPacks } from './pack'
+import { discardSnapshot, fsyncPath, type ManifestEntry, materialise, materialiseFile, partitionEntries, readManifest, readSnapshotFile, UnstableError, verifySnapshot, writeSnapshot } from './snapshot'
 import { type RewindIntent, WorkspaceStore } from './store'
 import type {
   Binding,
@@ -194,11 +195,39 @@ export class LocalWorkspace implements Workspace {
       const live = new Set(this.store.snapshotSeqs(name).map(String))
       for (const entry of readdirSync(wsDir)) {
         const path = join(wsDir, entry)
-        if (live.has(entry) || pending.has(path)) continue
+        if (entry === 'packs' || live.has(entry) || pending.has(path)) continue
         rmSync(path, { recursive: true, force: true })
         ;(entry.endsWith('.tmp') ? this.startup.removedTemp : this.startup.removedOrphans).push(path)
       }
+      this.startup.removedOrphans.push(...this.#sweepPacks(name, [...pending].filter((dir) => dirname(dir) === wsDir)))
     }
+  }
+
+  /**
+   * Deletes the packs of a workspace that no snapshot can read: not referenced by a committed snapshot, a
+   * snapshot in use (pinned) or a pending `before-rewind` snapshot, and not being written. If a committed
+   * manifest cannot be read, nothing is deleted.
+   */
+  #sweepPacks(workspace: WorkspaceId, pendingDirs: string[]): string[] {
+    const wsDir = join(this.storeDir, workspace)
+    const pinned = new Set<number>()
+    const prefix = `${workspace}/`
+    for (const key of this.#pins.keys()) if (key.startsWith(prefix)) pinned.add(Number(key.slice(prefix.length)))
+    const referenced = new Set<number>()
+    const required = [...this.store.snapshotSeqs(workspace).map((seq) => join(wsDir, String(seq))), ...pendingDirs]
+    for (const dir of required) {
+      try {
+        referencedPacks(readManifest(dir).entries, referenced)
+      } catch (error) {
+        console.error(`workspace ${workspace}: kept every pack because ${dir} has no readable manifest: ${describe(error)}`)
+        return []
+      }
+    }
+    for (const seq of pinned) {
+      const dir = join(wsDir, String(seq))
+      if (existsSync(join(dir, 'manifest.json'))) referencedPacks(readManifest(dir).entries, referenced)
+    }
+    return removeUnreferencedPacks(wsDir, referenced, pinned)
   }
 
   async probe(projectRoot: string): Promise<WorkspaceProbe> {
@@ -322,7 +351,7 @@ export class LocalWorkspace implements Workspace {
         const before = await this.#checkpoint(binding, 'before-rewind', compiled, { deferCommit: true })
         unpinBefore = before.unpin
         const beforeDir = join(this.storeDir, binding.workspace, String(before.entry.seq))
-        const dropBefore = () => rmSync(beforeDir, { recursive: true, force: true })
+        const dropBefore = () => discardSnapshot(beforeDir)
         const started = Date.now()
         const rewindSeq = before.entry.seq + 1
         const { staging, old, carry } = siblingPaths(root, rewindSeq)
@@ -335,7 +364,14 @@ export class LocalWorkspace implements Workspace {
         const manifest = readManifest(snapshotDir)
         const notInTarget = partitionEntries(before.walk.entries, compilePolicy(manifest.policy), (path) => readFileSync(join(root, path), 'utf8')).topmost
         const carryList = [...new Set([...before.walk.carry, ...notInTarget])].sort()
-        const selected = partitionEntries(manifest.entries, compiled, (path) => readFileSync(join(treeDir(snapshotDir), path), 'utf8'), new Set(carryList))
+        const targetEntries = new Map(manifest.entries.map((e) => [e.path, e]))
+        const packs = new PackReader(join(this.storeDir, binding.workspace))
+        let selected
+        try {
+          selected = partitionEntries(manifest.entries, compiled, (path) => readSnapshotFile(snapshotDir, targetEntries.get(path)!, packs).toString('utf8'), new Set(carryList))
+        } finally {
+          packs.close()
+        }
         const keep = selected.keep
         const notMaterialised = selected.dropped
         const tier = materialiseTier(binding.tier)
@@ -436,10 +472,11 @@ export class LocalWorkspace implements Workspace {
       const live = new Set(this.store.snapshotSeqs(workspace).map(String))
       for (const entry of readdirSync(wsDir)) {
         const seq = Number.parseInt(entry, 10)
-        if (live.has(entry) || this.#pinned(workspace, seq)) continue
+        if (entry === 'packs' || live.has(entry) || this.#pinned(workspace, seq)) continue
         rmSync(join(wsDir, entry), { recursive: true, force: true })
         report.orphansRemoved++
       }
+      report.orphansRemoved += this.#sweepPacks(workspace, []).length
     }
     return report
   }
@@ -466,7 +503,10 @@ export class LocalWorkspace implements Workspace {
   ): Promise<{ entry: HistoryEntry; walk: WalkResult; unpin: () => void }> {
     const id = binding.workspace
     const wsDir = join(this.storeDir, id)
-    mkdirSync(wsDir, { recursive: true, mode: 0o700 })
+    if (!existsSync(wsDir)) {
+      mkdirSync(wsDir, { recursive: true, mode: 0o700 })
+      fsyncPath(this.storeDir)
+    }
     for (let attempt = 1; attempt <= stabilityAttempts; attempt++) {
       const started = performance.now()
       const seq = this.store.nextSeq(id)
@@ -484,7 +524,7 @@ export class LocalWorkspace implements Workspace {
       const unpinPrevious = previousSeq === undefined ? () => {} : this.#pin(id, previousSeq)
       try {
         let previous: { dir: string; manifest: Map<string, ManifestEntry> } | undefined
-        if (previousSeq !== undefined && binding.tier === 'hardlink') {
+        if (previousSeq !== undefined) {
           const dir = join(wsDir, String(previousSeq))
           try {
             previous = { dir, manifest: new Map(readManifest(dir).entries.map((e) => [e.path, e])) }
@@ -531,7 +571,7 @@ export class LocalWorkspace implements Workspace {
           await this.#point('checkpoint:before-commit', { workspace: id, seq })
           if (!deferCommit) this.store.append(entry, true)
         } catch (error) {
-          rmSync(finalDir, { recursive: true, force: true })
+          discardSnapshot(finalDir)
           throw new WorkspaceError('checkpoint_failed', `could not commit checkpoint ${seq}: ${describe(error)}`, { cause: error })
         }
         keepPinned = deferCommit

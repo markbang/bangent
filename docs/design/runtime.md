@@ -115,7 +115,7 @@ interface GcPolicy { keepPerWorkspace: number }            // default 20
 | `restore` | no command running; `seq` is a checkpoint | the listed paths replaced from that checkpoint, each by its own atomic rename; a `restore` entry appended | `commands_running`, `checkpoint_corrupt`, `path_outside_project`, `path_excluded` (the path is excluded by the current policy or lies in a `.git`) |
 | `rewind` | no command running; parent of the root writable | a `before-rewind` checkpoint, then the included tree switched to checkpoint `seq` while excluded paths and every `.git` are carried over untouched (§5.4); a `rewind` entry appended | `commands_running`, `checkpoint_corrupt`, `checkpoint_config_invalid`, `parent_not_writable`, `carry_conflict`, `carry_failed`, `switch_failed` (open handles on Windows) |
 | `verify` | — | every file in the snapshot re-hashed against its manifest | never modifies anything |
-| `gc` | — | deletes snapshots outside the policy | never deletes a snapshot that a running restore, rewind or verify uses |
+| `gc` | — | deletes snapshots outside the policy, then every pack (§5.2) that no remaining snapshot references | never deletes a snapshot, or a pack it reads, that a running checkpoint, restore, rewind or verify uses |
 | `forget` | not bound | history and snapshots deleted | `workspace_bound` |
 
 History is append-only. Rewind and restore never delete newer checkpoints.
@@ -266,7 +266,7 @@ There is no approval method, no environment parameter and no credential paramete
 
 ### 5.1 Tiers
 
-For every regular file, a checkpoint picks the first tier that is safe and available:
+Included regular files up to 1 MiB are not stored one file each: their bytes go into the checkpoint's pack (§5.2), and a file whose content is already in a pack is referenced, not stored again. For every larger regular file, a checkpoint picks the first tier that is safe and available:
 
 1. **Reflink.** A copy-on-write clone: the snapshot shares storage with the workspace file, and a later write to either stays private to the file written [R3] [R11] [R23]. Safe for writable files. Requires that the checkpoint store be on the same filesystem as the project [R3] [R11] [R23] and that the filesystem support it (Linux: `FICLONE`, `EOPNOTSUPP` where unsupported [R3]; macOS: `clonefile(2)` on APFS, files only [R11]; Windows: block cloning on ReFS, including Dev Drive, natively in copy operations from Windows 11 24H2 [R23] [R24]).
 2. **Hardlink, between snapshots only.** If the file is unchanged since the previous checkpoint (§5.2), the new snapshot links to the previous snapshot's inode. The workspace file is never linked.
@@ -274,25 +274,31 @@ For every regular file, a checkpoint picks the first tier that is safe and avail
 
 **A hardlink never connects a workspace inode to a snapshot.** A hard link is the same inode under two names, so an in-place write to the workspace file changes the snapshot too. Reproduced: after `cp -al ws snap` and `echo two >> ws/a`, `snap/a` contains `two` [L2]. Tools that save by writing a new file and renaming it would not show this, but in-place writers (shell `>>`, many build tools, databases) would, and the runtime cannot know which kind will touch a file. Links between two snapshots are safe because nothing writes snapshot files: they are created read-only, the store directory is private to the runtime (0700), and `verify` detects any change (§5.3). Windows supports hard links on NTFS but not on ReFS [R21], so on ReFS tier 2 is unavailable and tier 1 is used instead.
 
-**Restore and rewind never hardlink.** They materialise from a snapshot into the project by reflink, or by copy. A hardlink there would let the next workspace write change history.
+**Packs are never linked.** A pack is a new file the runtime writes with the bytes it read from the project, created read-only (0444) in the private store; no project inode is ever part of a pack, so the rule above holds for packed files by construction.
 
-Where reflink is unavailable, there is no block-level deduplication: each changed file is stored in full, and unchanged files are shared only through tier 2. Without tier 2 either (a store on a different filesystem from the project, or ReFS without reflink), every checkpoint is a full copy.
+**Restore and rewind never hardlink.** They materialise from a snapshot into the project by copy from a pack, or by reflink or copy from `tree/`. A hardlink there would let the next workspace write change history.
+
+Small files are deduplicated by content: a changed file is stored once in the pack of the checkpoint that first saw it, and later snapshots reference it. For larger files, where reflink is unavailable there is no block-level deduplication: each changed file is stored in full, and unchanged files are shared only through tier 2. Without tier 2 either (a store on a different filesystem from the project, or ReFS without reflink), every large file is copied at every checkpoint.
 
 ### 5.2 Checkpoint
 
-Layout: `<data>/store/<workspace>/<seq>/tree/` plus `<seq>/manifest.json`.
+Layout, under `<data>/store/<workspace>/` (ADR 0003):
+
+- `<seq>/manifest.json`: every included entry in byte order of path, with type, mode, size, times and file id; a file also has its SHA-256 and, if packed, `blob: { pack, offset }` (its length is its size).
+- `packs/<seq>`: the bytes of the small files first stored by checkpoint `seq`, back to back. A manifest may reference blobs in its own pack and in packs of earlier checkpoints.
+- `<seq>/tree/`: files above the pack limit, one file each, by tier (§5.1). Version 1 manifests, written before packs, have every file here and no `blob`; they are read the same way.
 
 1. The Session has confirmed no command is running and holds the workspace's operation lock; `Executor.start` for this session is refused with `checkpoint_in_progress` until the lock is released (§9.3).
 2. Read and validate the exclusion policy (§3.4). Walk the project root without following symlinks. For each directory, read its entries and drop every excluded name before anything is stat-ed: the entry type comes from the directory listing, and an `lstat` is made only where the filesystem reports an unknown type. A dropped directory is not descended into. For each remaining entry, record `path`, `type`, `mode`, `size`, `mtimeNs`, the change time (`st_ctime` on Linux and macOS, which changes on every write and metadata change [R4]; `ChangeTime` on Windows [R22]) and the file id. Record each dropped top-most path in the carry list used by rewind (§5.4).
-3. Into `<seq>.tmp/tree/`: for each included regular file, compute its SHA-256. If it equals the hash of the same path in the previous manifest, take tier 2 (link the previous snapshot's file) or tier 1 if that is the probed tier; otherwise tier 1 or 3. v0 hashes every included file at every checkpoint; skipping the hash on matching metadata is a v1 reduction (§6.2). Symlinks are recreated as links with their target text.
+3. For each included regular file, compute its SHA-256. A file up to 1 MiB whose hash is already referenced by the previous manifest, or already in this checkpoint's pack, reuses that blob; otherwise its bytes are appended to `packs/<seq>`. A larger file goes into `<seq>.tmp/tree/`: if it equals the same path in the previous manifest, tier 2 (link the previous snapshot's file) or tier 1 if that is the probed tier; otherwise tier 1 or 3. v0 hashes every included file at every checkpoint; skipping the hash on matching metadata is a v1 reduction (§6.2). Directories and symlinks (with their target text) are recorded in the manifest only.
 4. Stability pass (§5.3).
-5. Write `manifest.json` (entries in byte order of path, with hashes), `fsync` it and the tree files written by copy, rename `<seq>.tmp` to `<seq>`, `fsync` the store directory [R1] [R2]. On macOS use `F_FULLFSYNC`, because `fsync(2)` there does not ask the drive to flush its cache [R13]; on Windows `FlushFileBuffers` [R20].
+5. `fdatasync` the pack and `fsync` the `packs` directory; `fsync` the tree files written by copy and the tree directories that gained entries; write `manifest.json` and `fsync` it and `<seq>.tmp`; rename `<seq>.tmp` to `<seq>`; `fsync` the store directory [R1] [R2]. Each of these names exactly what the checkpoint wrote, so no unrelated data on the filesystem is flushed. On macOS use `F_FULLFSYNC`, because `fsync(2)` there does not ask the drive to flush its cache [R13]; on Windows `FlushFileBuffers` [R20].
 6. Commit: one SQLite transaction (WAL, `synchronous=FULL`) appends the history entry. A checkpoint exists if and only if this row exists.
 
 ### 5.3 Verification
 
 - **Stability.** Other programs can write the project while a checkpoint runs (the user's editor, a watcher, a sync client). After step 3, every entry is stat-ed again. If anything changed, the checkpoint is discarded and retried, up to three times, then fails with `workspace_unstable`. A change that is made and reverted between the two passes is not detected.
-- **Snapshot integrity.** `verify` re-hashes every file of a snapshot against its manifest and reports mismatches and missing files. It runs on demand and on the target snapshot before every rewind and restore; a mismatch fails the operation with `checkpoint_corrupt` and changes nothing.
+- **Snapshot integrity.** `verify` re-hashes every file of a snapshot against its manifest, reading packed files from their pack by offset, and reports mismatches and missing files (a missing pack makes every file in it missing). A pack shared by several snapshots is checked by each of them. It runs on demand and on the target snapshot before every rewind and restore; a mismatch fails the operation with `checkpoint_corrupt` and changes nothing.
 
 ### 5.4 Rewind: atomic directory switch
 
@@ -368,7 +374,34 @@ Limits of these numbers:
 - A product checkpoint does more than a copy: it hashes every included file, writes the manifest, and stats every entry twice (§5.3). The budget must be measured again in the implementation, on the real code path, and T29 records it.
 - The hardlink column is the cost of linking a tree; in this design hardlinks are used only between snapshots (§5.1), never for writable workspace files.
 
-Where reflink is unavailable, disk usage is not deduplicated at block level: unchanged files are shared between snapshots by hardlink, and every changed file is stored again in full.
+**Where the ext4 time goes** [M4]. 10k project with the default exclusions, 1,000 included files of 1 KiB, p50 per phase:
+
+| Phase | First | Repeat |
+| --- | --- | --- |
+| walk and `lstat` | 12 ms | 12 ms |
+| read and SHA-256 | 18 ms | 15 ms |
+| snapshot files: create (first) or hardlink (repeat) | 59 ms | 23 ms |
+| stability re-stat | 10 ms | 9 ms |
+| manifest | 2 ms | 2 ms |
+| `syncfs` | 28 ms | 10 ms |
+| rename, store-directory `fsync`, SQLite row | 4 ms | 4 ms |
+| total | 136 ms | 81 ms |
+
+In the per-file layout measured in [M4], each checkpoint made three durability calls: one `syncfs`, one `fsync` of the store directory and one `fsync` of the SQLite WAL. A snapshot file is created with `open(O_CREAT|O_EXCL, 0444)`, one `write` and `close`, and each included file is read with a single `read` of its walked size; this removed 3,000 of 11,114 syscalls per first checkpoint and 12–21 ms of its time in an interleaved comparison.
+
+The floor of this layout on that host is the cost of its primitives for 1,000 files: creating them and one `syncfs`, 124 ms; two `lstat` passes, 22 ms; read and hash, 15–35 ms. The first checkpoint therefore meets 150 ms only when the host is quiet (0.133 s), and misses it under I/O contention (0.152–0.200 s in the same hour). Flushing differently does not help: `fsync` of each file costs 2.9 s sequentially and 0.93 s 64-way concurrent. `syncfs` also flushes unrelated dirty data on the filesystem: in the first run after a project was written it took 0.22 s.
+
+On that host one 1,000 KiB pack file with `fdatasync` costs 16 ms against 124 ms, so small files are now packed (§5.2, ADR 0003). The `.tmp`, rename and SQLite commit sequence is unchanged, and `syncfs` is replaced by `fsync` of exactly what was written. Measured with the pack layout [M5]:
+
+| Case | Included files | ext4, first | ext4, repeat | tmpfs, first | tmpfs, repeat |
+| --- | --- | --- | --- | --- | --- |
+| 1k project, all included | 1,000 | 0.083–0.088 s | 0.061–0.087 s | 0.050 s | 0.049 s |
+| 10k project, 9k in `node_modules`, no exclusions | 10,001 | 0.454–0.594 s | 0.491–0.676 s | 0.452 s | 0.524 s |
+| 10k project, default exclusions | 1,000 | 0.083–0.093 s | 0.067–0.078 s | 0.038 s | 0.044 s |
+
+**The budget is met on ext4 for the first checkpoint and for a repeat.** In an interleaved comparison on one project (27 rounds each), the per-file layout measured p50 0.175 s first and 0.123 s repeat, the pack layout 0.085 s and 0.073 s. A first checkpoint of the 10k case now spends, at p50, 12–22 ms walking, 13–29 ms reading and hashing, 9–17 ms in the stability re-stat, about 1 ms appending to the pack and about 13 ms on the pack `fdatasync`, the manifest and its `fsync`, the directory `fsync`s and the SQLite row; a repeat writes no pack and reads the previous manifest (about 2 ms). What remains scales with the number of included files, which the v1 reductions in §6.2 address.
+
+Disk usage: a small file is stored once per distinct content in the packs that kept snapshots reference; a large file, where reflink is unavailable, is shared between snapshots by hardlink while unchanged and stored again in full when it changes. gc reclaims a pack only when no kept snapshot references any blob in it, so a pack that still holds one referenced file is kept whole; compacting packs is not in v0.
 
 Exclusion is not a security boundary; it only decides what a checkpoint copies. It also decides what a rewind can bring back. Excluded and `.gitignore`d files (a `dist` build, a `.cache`, generated sources, local `.env` files) are in no checkpoint: a rewind carries them over as they are, so they may no longer match the rewound sources, and if a command deletes or overwrites them, no rewind can recover them. Included files created since the last checkpoint are captured by the `before-rewind` checkpoint and stay recoverable from it until gc removes it. A user can therefore lose uncheckpointed generated files; the remedy is a config that includes them (§3.4), at their per-file cost.
 
@@ -444,7 +477,7 @@ There is no pause that freezes processes. A session left alone keeps its binding
 At startup, before any session opens:
 
 1. Take the runtime lock (§2).
-2. Delete `<data>/store/*/*.tmp/`: an unfinished checkpoint, never adopted. Its manifest row does not exist (§5.2).
+2. Delete `<data>/store/*/*.tmp/`, snapshot directories without a history row, and every pack in `<data>/store/*/packs/` that no committed or pending `before-rewind` snapshot references: an unfinished checkpoint, never adopted. Its manifest row does not exist (§5.2). If a committed manifest cannot be read, no pack of that workspace is deleted.
 3. For each command record without an exit: if a process with the recorded pid and start time still exists, terminate its group (Linux, macOS); on Windows its job closed with the old server. Record `lost`. Commands are never resumed or replayed; the record holds no command text or environment.
 4. Resolve each rewind intent (§5.4), before deleting orphan snapshots, so that a `before-rewind` snapshot survives a roll-forward. The rule is that no carried path, and in particular no `.git`, is ever deleted: the `carry` directory is removed only when it is empty.
    - `rollingBack` set: a live call had begun to roll back; finish rolling back, whatever the phase.
@@ -466,8 +499,8 @@ The project directory itself is never adopted from a half-finished operation: ei
 
 | Crash during | State after restart | Recovery |
 | --- | --- | --- |
-| snapshot written to `<seq>.tmp` | partial `.tmp` | deleted |
-| after the rename to `<seq>`, before the commit | complete directory, no history row | not adopted; deleted by gc |
+| snapshot written to `<seq>.tmp` and `packs/<seq>` | partial `.tmp`, partial or complete pack | both deleted |
+| after the rename to `<seq>`, before the commit | complete directory and pack, no history row | not adopted; both deleted at startup or by gc |
 | after the commit | committed | normal |
 | rewind, before moving anything aside | staging exists, project untouched | staging deleted |
 | rewind, while moving carry paths aside | some carried paths (possibly `.git`) in `carry`, root is the old tree | moved back into the old root; staging deleted; project as before |
@@ -584,6 +617,10 @@ Linux 6.12, x86_64, unprivileged user, in a fresh temporary directory.
 ### 14.3 Measurement
 
 M1: 1,000 and 10,000 files of 1 KiB on ext4, Linux 6.12; wall time of `cp -al` (hardlink tree) and `cp -a` (copy tree) into a new directory on the same filesystem. `cp --reflink=always` failed on that host with `Operation not supported`. Results in §6.1.
+
+M5: `bun run bench:workspace --dir ~/.cache` (ext4) three times and `bun run bench:workspace` (tmpfs) once, 2026-11-27, same host as M3 and M4, commit with the pack layout; ranges are over the three ext4 runs, each a p50 of 9. Per-phase times from an instrumented throwaway copy of the module run by the same script; the interleaved comparison alternated the per-file layout (commit `a3a4ab5`) and the pack layout run by run for 27 rounds on one project.
+
+M4: 2026-11-27, same host as M3 (ext4 at 96 % use, shared VM). Per-phase times from a throwaway instrumented copy of `apps/web/server/workspace` run by `scripts/bench-workspace.ts`; syscall counts from `strace -f -tt -T -y` around one first and one repeat checkpoint; primitive costs (create, link, `syncfs`, `fsync`, pack write) measured in the same session over 9 rounds; the before/after comparison alternated the two module versions run by run for 27 rounds on one project.
 
 M3: `bun run bench:workspace` (tmpfs at `/tmp`) and `bun run bench:workspace --dir <ext4 directory>`, 2026-11-27, Linux 6.12, x86_64, 4 vCPU, Bun 1.4.5, 1 KiB files, store on the same filesystem as the project, probed tier `hardlink` (reflink unsupported on both). Each "first" run opens a new data directory; each "repeat" run edits one file and checkpoints the same workspace. The host is a shared VM: an earlier run of the same command measured 0.127 s / 0.093 s (tmpfs) and 0.231 s / 0.132 s (ext4) for the 10k-with-exclusions case. Results in §6.1.
 
