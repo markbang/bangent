@@ -40,10 +40,11 @@ Never: CSS snapshots, UI snapshot tests, assertions on React internals or on Pi'
 
 ## Git
 
-- Code work is dispatched to Claude Code with one session per task (`--session <task-name>`); follow-ups resume that session, never a new one per message.
 - Conventional commits.
-- One change per PR; green CI before merge; at most two open PRs at a time.
-- Every PR states the blast radius and how to roll back, and attaches evidence: commands run, key output, screenshots for visual changes.
+- One change per PR; keep unrelated changes out.
+- CI must be green before merge.
+- Every PR states its blast radius and how to roll back.
+- Attach evidence: commands run, key output, and screenshots for visual changes.
 
 ## Docs
 

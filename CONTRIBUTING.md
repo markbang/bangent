@@ -1,0 +1,55 @@
+# Contributing
+
+Read [`AGENTS.md`](AGENTS.md) first. Its product invariants, style and test rules apply to every change.
+
+## Requirements
+
+- Bun 1.4.5 (1.4 line)
+- Node.js 22.19 or newer
+
+## Setup
+
+```bash
+bun install
+```
+
+## Commands
+
+```bash
+bun dev               # development server
+bun test              # unit, integration and structural checks
+bun run typecheck     # TypeScript, all workspaces
+bun run build         # production build
+bun run test:e2e      # Playwright end-to-end
+bun run contrast      # colour contrast check for design tokens
+```
+
+## Tests
+
+Test observable behavior, not implementation details. Pick the cheapest check that catches the regression.
+
+1. Unit: event mapping, cursor replay, SQL queries.
+2. Integration: call the Hono app directly with `app.fetch(new Request(...))`, with a fake sandbox provider and a fake model.
+3. Structural: lint and import guards, such as client code not importing server-only modules.
+4. Nightly: one end-to-end run with a stub model inside the sandbox.
+
+Do not write CSS snapshots or UI snapshot tests.
+
+## Commits and pull requests
+
+- [Conventional commits](https://www.conventionalcommits.org/en/v1.0.0/).
+- One change per PR; keep unrelated changes out.
+- CI must be green before merge.
+- State the blast radius and how to roll back.
+- Attach evidence: commands run, key output, and screenshots for visual changes.
+
+## Decisions
+
+Record decisions in `docs/decisions/NNNN-title.md`. Measured facts cite how they were measured.
+
+## Dependencies
+
+- Read [`docs/decisions/0001-stack.md`](docs/decisions/0001-stack.md) before adding one.
+- Do not add a dependency that duplicates a layer already chosen.
+- Pin exact versions.
+- Beta upgrades need a spike first (see [`docs/spikes.md`](docs/spikes.md)).
