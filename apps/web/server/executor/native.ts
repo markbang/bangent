@@ -1,0 +1,71 @@
+import { dlopen, FFIType } from 'bun:ffi'
+import { closeSync, ftruncateSync, openSync, readdirSync, readFileSync, writeSync } from 'node:fs'
+import { ExecutorError } from './errors'
+
+let flockFn: ((fd: number, op: number) => number) | undefined
+
+function flock(fd: number, op: number): number {
+  if (!flockFn) {
+    const lib = dlopen('libc.so.6', { flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 } })
+    flockFn = (f, o) => lib.symbols.flock(f, o)
+  }
+  return flockFn(fd, op)
+}
+
+export type Lock = { release(): void }
+
+/** Exclusive, non-blocking lock on `path`; the kernel drops it when the process dies. */
+export function acquireLock(path: string): Lock {
+  const LOCK_EX = 2
+  const LOCK_NB = 4
+  const LOCK_UN = 8
+  const fd = openSync(path, 'a+')
+  if (flock(fd, LOCK_EX | LOCK_NB) !== 0) {
+    const pid = readFileSync(path, 'utf8').trim() || 'unknown'
+    closeSync(fd)
+    throw new ExecutorError('runtime_busy', `an executor already runs on ${path} (pid ${pid}); one runtime process per data directory`)
+  }
+  ftruncateSync(fd, 0)
+  writeSync(fd, `${process.pid}\n`)
+  return {
+    release() {
+      flock(fd, LOCK_UN)
+      closeSync(fd)
+    },
+  }
+}
+
+export type ProcStat = { pid: number; state: string; pgrp: number; session: number; startTicks: number }
+
+export function procStat(pid: number): ProcStat | undefined {
+  let raw: string
+  try {
+    raw = readFileSync(`/proc/${pid}/stat`, 'utf8')
+  } catch {
+    return undefined
+  }
+  const fields = raw.slice(raw.lastIndexOf(')') + 2).split(' ')
+  return { pid, state: fields[0]!, pgrp: Number(fields[2]), session: Number(fields[3]), startTicks: Number(fields[19]) }
+}
+
+/** Live (non-zombie) processes whose process group is `pgid`. */
+export function groupMembers(pgid: number): ProcStat[] {
+  const members: ProcStat[] = []
+  for (const name of readdirSync('/proc')) {
+    if (!/^\d+$/.test(name)) continue
+    const stat = procStat(Number(name))
+    if (stat && stat.pgrp === pgid && stat.state !== 'Z' && stat.state !== 'X') members.push(stat)
+  }
+  return members
+}
+
+/** Hard limits this process passes on to its children; `null` is unlimited. */
+export function hardLimits(): { cpuSeconds: number | null; memoryBytes: number | null } {
+  const text = readFileSync('/proc/self/limits', 'utf8')
+  const hard = (label: string) => {
+    const match = text.match(new RegExp(`^${label}\\s+\\S+\\s+(\\S+)`, 'm'))
+    if (!match) throw new ExecutorError('executor_unavailable', `cannot read "${label}" from /proc/self/limits`)
+    return match[1] === 'unlimited' ? null : Number(match[1])
+  }
+  return { cpuSeconds: hard('Max cpu time'), memoryBytes: hard('Max address space') }
+}

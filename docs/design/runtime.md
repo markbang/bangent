@@ -1,12 +1,12 @@
 # Local runtime
 
 Date: 2026-11-27
-Status: design for v0, local-first (ADR 0001, amendment of 2026-11-27). The Workspace (§3, §5) is implemented in `apps/web/server/workspace/`; the Executor is not.
+Status: design for v0, local-first (ADR 0001, amendment of 2026-11-27). The Workspace (§3, §5) is implemented in `apps/web/server/workspace/`; the `local` Executor (§4, §7) in `apps/web/server/executor/`, Linux only.
 
 The runtime runs a personal agent's commands on the user's own computer, in the user's own project directory, as the user. It has two parts with one job each:
 
 - **Workspace**: state. It binds to the real project directory and owns checkpoint, restore, rewind, history, gc and snapshot verification.
-- **Executor**: execution. It starts a command, streams stdout and stderr, feeds stdin, cancels, enforces the timeout and resource limits, and validates the working directory.
+- **Executor**: execution. It starts a command from an argv, streams stdout and stderr, cancels, enforces the timeout and resource limits, and validates the working directory.
 
 Approval is neither. It belongs to the product and gates `Executor.start` (§8).
 
@@ -33,7 +33,7 @@ browser ── Bun server (Hono /api)
              └─ Session (one per conversation)
                   ├─ approval gate (product) ── decides whether start may be called
                   ├─ Workspace ── project directory + checkpoint store
-                  └─ Executor: local ── start(spec) → Command
+                  └─ Executor: local ── start(spec) → Run
 ```
 
 - The runtime is a library in the server process. It opens no listener.
@@ -199,66 +199,95 @@ Rewind restores files, not version-control state. After a rewind the working tre
 
 ## 4. Executor
 
+Implemented in `apps/web/server/executor/` (Linux). A command is an argv, never a shell string: the Executor passes `argv` to `execve` unchanged and never joins arguments, so quotes, spaces and shell metacharacters reach the program as written. A caller that wants a shell passes one explicitly, e.g. `['sh', '-c', script]`.
+
 ### 4.1 Interface
 
 ```ts
+openExecutor({ dataDir, graceMs?, outputLimitBytes? }): Promise<Executor>   // graceMs 2000, outputLimitBytes 1 MiB per stream
+
 interface Executor {
   readonly kind: 'local'                     // future isolated kinds: §10
+  readonly startup: { interrupted: { id: string; groupKilled: boolean }[] }
   probe(): Promise<ExecutorProbe>
-  start(spec: CommandSpec): Promise<Command>
+  start(spec: RunSpec): Promise<Run>
+  get(id: string): RunInfo | undefined
+  close(): Promise<void>                     // terminates running groups, records them `closed`
 }
 
 interface ExecutorProbe {
-  shell: string                              // what start will use (§7.1)
-  limits: { [K in keyof Limits]: 'enforced' | 'unavailable' }
+  kind: 'local'
+  platform: string
+  graceMs: number
+  outputLimitBytes: number
+  limits: {
+    cpuSeconds: { mechanism: 'RLIMIT_CPU'; max: number | null } | { unavailable: string }
+    memoryBytes: { mechanism: 'RLIMIT_AS'; max: number | null } | { unavailable: string }
+  }                                          // max: the hard limit the server passes on; null = unlimited
 }
 
-interface CommandSpec {
-  command: string                            // passed to the user's shell as one argument
-  projectRoot: string                        // from the Binding
+interface RunSpec {
+  argv: string[]                             // [executable, ...args]; non-empty, no NUL
+  projectRoot: string                        // absolute, from the Binding
   cwd: string                                // relative to projectRoot; '' is the root
-  stdin: 'pipe' | 'closed'
+  env?: Record<string, string | null>        // on top of the inherited environment: set, or null to remove
   limits: Limits
+  outputLimitBytes?: number                  // per stream; defaults to the executor's
+  onChunk?: (stream: 'stdout' | 'stderr', data: Uint8Array) => void
+  onLine?: (stream: 'stdout' | 'stderr', line: string) => void
 }
 
 interface Limits {
-  wallTimeoutMs: number                      // required; 0 = none
+  timeoutMs: number                          // required; 0 = none
   cpuSeconds?: number
   memoryBytes?: number
 }
 
-interface Command {
+interface Run {
   readonly id: string
-  readonly pid: number
-  readonly stdout: ReadableStream<Uint8Array>
-  readonly stderr: ReadableStream<Uint8Array>
-  writeStdin(data: Uint8Array): Promise<void>
-  closeStdin(): Promise<void>
-  cancel(): Promise<void>                    // idempotent
+  readonly pid: number                       // also the process group id
   readonly exit: Promise<Exit>
+  info(): RunInfo
+  cancel(): Promise<Exit>                    // idempotent
+}
+
+interface RunInfo {
+  id: string
+  status: 'running' | 'ended'
+  pid: number
+  startedAt: number
+  endedAt: number | null
+  exit: Exit | null
+  termination: { reason: 'timeout' | 'cancel' | 'close'; sigtermAt: number; sigkillAt: number | null } | null
+  stdout: { bytes: number; truncated: boolean; text: string | null }
+  stderr: { bytes: number; truncated: boolean; text: string | null }
 }
 
 type Exit =
   | { kind: 'exited'; code: number }
   | { kind: 'signaled'; signal: string }
-  | { kind: 'timeout' }
-  | { kind: 'cancelled' }
-  | { kind: 'limit'; limit: 'cpu' | 'memory' }
-  | { kind: 'lost' }                         // the server restarted while it ran (§9)
+  | { kind: 'limit'; limit: 'cpuSeconds'; signal: string }
+  | { kind: 'timeout' | 'cancelled' | 'closed'; code: number | null; signal: string | null }
+  | { kind: 'interrupted'; groupKilled: boolean }   // the runtime stopped while it ran (§9.2)
 ```
 
-There is no approval method, no environment parameter and no credential parameter.
+There is no approval method and no credential parameter. The `env` override exists so the product can set or clear a variable for one run; the Executor itself adds nothing. stdin is the null device.
 
 ### 4.2 Behaviour and failures
 
-- **Start** resolves once the process exists. Failures, before anything runs: `cwd_outside_project`, `cwd_not_directory`, `limit_unavailable` (names the limit), `spawn_failed` (errno or Win32 error).
-- **Working directory.** `cwd` is normalised. An absolute path, or `..` segments that leave the root, fail with `cwd_outside_project`. The resolved directory, after following symlinks, must lie inside the canonical project root. This fixes where the command starts, not where it can go (§7.1).
-- **Streams.** stdout and stderr are separate byte streams with back-pressure. A consumer that stops reading eventually blocks the command on a full pipe.
-- **stdin.** `'pipe'`: bytes in order, `closeStdin` sends EOF. `'closed'`: the null device.
-- **Timeout.** Runs from start. At expiry the tree is terminated (§7.2) and `exit` is `timeout`.
-- **Cancel.** Terminates the tree; `exit` is `cancelled`; a second call is a no-op.
-- **Limits.** A requested limit is enforced or the start fails with `limit_unavailable` (§7.3). A limit is never silently dropped.
-- **Exit precedence.** Cancel, then timeout, then limit, then natural exit; the first recorded wins.
+- **Start** resolves once the process exists. Failures, before anything runs: `invalid_argv`, `invalid_env`, `invalid_limits`, `project_root_invalid`, `cwd_outside_project`, `cwd_missing`, `cwd_not_directory`, `command_not_found` (argv[0] not on the run's `PATH`, or not an executable file), `limit_unavailable` (names the limit), `spawn_failed`, `executor_unavailable` (orphan protection is down, §7.2), `executor_closed`.
+- **Working directory.** An absolute `cwd`, or `..` segments that leave the root, fail with `cwd_outside_project`. The resolved directory, after following symlinks, must lie inside the canonical project root, or the start fails with `cwd_outside_project`. This fixes where the command starts, not where it can go (§7.1).
+- **Streams.** stdout and stderr are separate. Each chunk is delivered to `onChunk`, and each completed line to `onLine`, as it arrives; nothing waits for the stream to end. Each stream is captured up to `outputLimitBytes`; later bytes are still read, so the command never blocks on a full pipe, but they are counted in `bytes`, dropped, and the stream is marked `truncated`.
+- **Output retention.** Captured output lives in memory only, for running runs and the last 100 ended ones; after that, and after a restart, `text` is `null`. The run record on disk holds no argv, environment or output.
+- **Timeout.** Runs from start. At expiry the group is terminated (§7.2) and `exit` is `timeout`.
+- **Cancel.** Same termination path; `exit` is `cancelled`; further calls return the same exit and send nothing. Cancelling a run that has already exited changes nothing.
+- **Close.** Same termination path for every running run; `exit` is `closed`.
+- **Termination is reported.** `termination` records when `SIGTERM` was sent and, if the group outlived the grace period, when `SIGKILL` was; `exit.signal` is the signal that ended the leader (`null` if it exited with a code, e.g. from a trap).
+- **Limits.** A requested limit is set or the start fails with `limit_unavailable` (§7.3). A limit is never silently dropped.
+- **Leftovers.** No process of the group outlives the run: when the leader exits, anything left in its group is killed.
+- **Exit precedence.** The first of termination (timeout, cancel, close) and the leader's natural exit wins.
+- **One runtime per data directory.** A second `openExecutor` on the same `dataDir` fails with `runtime_busy`.
+
 
 ---
 
@@ -419,27 +448,27 @@ Not in v0. If a real project misses the budget, these are the next steps, in thi
 
 ### 7.1 Environment
 
-- The command runs as the user, with the server's environment unchanged: the user's `PATH`, `HOME`, user identity and logged-in state (agent sockets, keychains, CLI logins in the home directory). The runtime adds and removes nothing. If the server runs under a service manager instead of the user's session, whatever that session would have provided is missing; that is the user's setup.
-- Shell: on Linux and macOS, `$SHELL -l -c <command>` (the user's login shell; `/bin/sh` if `$SHELL` is unset); on Windows, `%ComSpec% /d /s /c <command>`.
+- The command runs as the user, with the server's environment: the user's `PATH`, `HOME`, user identity and logged-in state (agent sockets, keychains, CLI logins in the home directory). The runtime adds and removes nothing; only the run's own `env` override (§4.1) changes a variable. If the server runs under a service manager instead of the user's session, whatever that session would have provided is missing; that is the user's setup.
+- No shell: argv[0] is resolved on the run's `PATH` (or against `cwd` if it contains `/`) and executed directly with the remaining arguments.
 - The working directory starts at the project root, or at `cwd` inside it. There is no isolation: the command can `cd` anywhere and touch anything the user can.
 - Tool installation is the user's job. The runtime installs nothing and has no tool catalog.
 
 ### 7.2 Process tree termination
 
-- Linux: the command starts in a new session and process group through `setpriv --pdeathsig KILL` [R8], so it dies if the server dies. Termination sends `SIGTERM` to the group (`kill(2)` with `-pgid` [R9]), waits 2 s, then `SIGKILL`.
-- macOS: new process group; same signals [R15]. There is no parent-death signal; leftovers are terminated at the next start (§9).
-- Windows: the process is created suspended, assigned to a new Job Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, then resumed; termination is `TerminateJobObject`, and the job also ends if the server crashes [R16] [R17]. Children join the job by default; processes created through `Win32_Process.Create` or allowed to break away do not [R16].
-- A process that creates its own session or process group escapes group termination on Linux and macOS. On Linux, when the command runs in a delegated cgroup (§7.3), `cgroup.kill` ends the whole cgroup instead [R6].
+- Linux: each run starts in a new session and process group (`setsid`), through `setpriv --pdeathsig KILL` [R8] (then `prlimit` when limits are requested), which execs the command: the leader dies if the server dies. Termination sends `SIGTERM` to the group (`kill(2)` with `-pgid` [R9]), waits `graceMs` (2 s), then sends `SIGKILL` if any process of the group is still alive.
+- The parent-death signal reaches only the leader. For the rest of the tree, each Executor starts one watchdog: a fixed `/bin/sh` script whose stdin is a pipe held only by the server. The Executor registers each run's group with it and removes the group when the run ends. When the server process dies for any reason, including `SIGKILL`, the pipe reaches EOF and the watchdog sends `SIGKILL` to every group still registered. On normal process exit the Executor also kills its running groups synchronously. If the watchdog dies, `start` fails with `executor_unavailable` rather than run without the guarantee.
+- macOS and Windows: not implemented in v0; `openExecutor` fails with `unsupported_platform`.
+- A process that creates its own session or process group escapes group termination. The run still ends: once the leader has exited, the Executor stops waiting for pipes held open by such a process after the grace period plus one second.
 
 ### 7.3 Limits
 
-| Limit | Linux | macOS | Windows |
-| --- | --- | --- | --- |
-| `wallTimeoutMs` | timer + tree termination | same | same |
-| `cpuSeconds` | `RLIMIT_CPU`, soft = hard; per process, inherited by children, so a tree can exceed it in total [R5] | `RLIMIT_CPU` [R14], same caveat | `JOB_OBJECT_LIMIT_PROCESS_TIME`, user-mode time per process [R17] |
-| `memoryBytes` | `memory.max` in a cgroup delegated by systemd (`MemoryMax=`, `Delegate=`) [R6] [R7]; `unavailable` without one. Not `RLIMIT_AS`, which caps address space, not use [R5]. | `unavailable`: macOS documents no `RLIMIT_AS`, and `RLIMIT_RSS` is only a preference [R14] | `JobMemoryLimit` [R18] |
+| Limit | Linux |
+| --- | --- |
+| `timeoutMs` | timer + group termination |
+| `cpuSeconds` | `RLIMIT_CPU`, soft = N, hard = N + 1, set by `prlimit` before exec and inherited by children [R5]. Per process, so a tree can exceed it in total. At N s the kernel sends `SIGXCPU` (`exit` is `limit`); a process that catches or ignores it gets `SIGKILL` at N + 1 s, reported as `signaled`. |
+| `memoryBytes` | `RLIMIT_AS`, soft = hard, set by `prlimit` and inherited [R5]. It caps virtual address space, not resident use: allocations past it fail inside the program, which exits however it handles that (the Executor cannot attribute it to the limit). Runtimes that reserve large address space up front (JavaScript engines, Go) need a limit well above their actual use. |
 
-Delegated cgroups were not available in the shell used for the local checks [L3]; on such a host `memoryBytes` is reported `unavailable`.
+An unprivileged process can lower but not raise a hard limit. Before spawning, the Executor reads the hard limits it would pass on (`/proc/self/limits`); a request above them (for `cpuSeconds`, N + 1 above) fails with `limit_unavailable` naming the limit, as does any limit when `prlimit` is missing. `probe` reports the mechanism and these maxima. Delegated cgroups (`memory.max`) would cap resident memory instead, but were not available in the shell used for the local checks [L3]; v0 does not use them.
 
 ---
 
@@ -452,7 +481,7 @@ Approval belongs to the product and gates `start`. The Executor never sees it.
   - `rm -rf` (and `rm -r` / `-f` combinations) on any path;
   - `git push --force`, `git push -f`, `--force-with-lease`;
   - writes outside `$HOME`: `sudo`, redirections or copy/move targets that resolve outside `$HOME`, package-manager commands that write system locations.
-- Approval is per command: one approval covers one `start` with that exact command string and working directory, once. There is no "always allow" in v0.
+- Approval is per command: one approval covers one `start` with that exact argv and working directory, once. There is no "always allow" in v0.
 - Rejected: the command is not started. The agent receives a tool result saying the user rejected it.
 - Approved and the command affects the project: the Session takes a `before-approved-command` checkpoint first. Effects outside the project are not covered (§3.3).
 - **Static inspection has false negatives.** It cannot see through `bash -c "$(echo … | base64 -d)"`, variables, aliases and functions, scripts that run `rm` internally, `find … -delete`, `npm run clean`, `make`, or a program that deletes files itself. Approval is a guardrail against obvious mistakes, not security.
@@ -478,7 +507,7 @@ At startup, before any session opens:
 
 1. Take the runtime lock (§2).
 2. Delete `<data>/store/*/*.tmp/`, snapshot directories without a history row, and every pack in `<data>/store/*/packs/` that no committed or pending `before-rewind` snapshot references: an unfinished checkpoint, never adopted. Its manifest row does not exist (§5.2). If a committed manifest cannot be read, no pack of that workspace is deleted.
-3. For each command record without an exit: if a process with the recorded pid and start time still exists, terminate its group (Linux, macOS); on Windows its job closed with the old server. Record `lost`. Commands are never resumed or replayed; the record holds no command text or environment.
+3. For each run record without an exit (`openExecutor`, under its own lock `executor.lock`): the group is the old run's if its leader still has the recorded pid and start time, or if the leader is gone and members of its session remain (a pid is not reused while it names a live process group); then the group gets `SIGKILL`. Record `interrupted` with `groupKilled`. A run is never reported as running after a restart, and never resumed or replayed; the record holds no argv, environment or output.
 4. Resolve each rewind intent (§5.4), before deleting orphan snapshots, so that a `before-rewind` snapshot survives a roll-forward. The rule is that no carried path, and in particular no `.git`, is ever deleted: the `carry` directory is removed only when it is empty.
    - `rollingBack` set: a live call had begun to roll back; finish rolling back, whatever the phase.
    - `committed`: delete the old tree and the empty `carry` directory, then the intent.
@@ -527,6 +556,7 @@ Local mode trusts the user's environment and does not promise isolation from unt
 1. **Host execution is allowed, in two modes.** `local` is the trusted mode: the user's environment, the working directory in the project workspace, destructive actions through approval. `sandboxed` or `remote` is the mode for untrusted code and has no v0 implementation. `AGENTS.md` and ADR 0001 record this.
 2. **macOS `sandbox-exec` is not in v0.** Its manual page marks it deprecated [R25], and it cannot be verified in CI, so shipping it would give a false sense of safety. macOS provides `local` only in v0; `sandboxed` is absent on macOS for now.
 3. **No overlay, no namespace-only workspace.** The workspace is the real project directory, which the user can always see. Checkpoints are directory snapshots (reflink, then hardlink between snapshots, then copy); rewind is an atomic directory switch. This is the same on Linux, macOS and Windows. The cost is that snapshot time scales with file count, not change size (§6).
+4. **Commands are argv, not shell strings.** The Executor runs `execve(argv)` and never builds a shell string, so no argument is ever reinterpreted by a shell. This supersedes the earlier `CommandSpec.command` passed to `$SHELL -l -c`. A caller that needs shell syntax passes the shell in argv itself.
 
 ---
 
@@ -549,7 +579,7 @@ Following `AGENTS.md`: unit tests for manifests, tier choice, the intent state m
 | T11 | Destructive command rejected | Escape rejects; `start` is never called; the directory is unchanged; the agent receives the rejection |
 | T12 | Static-inspection caveat | `bash -c "$(printf 'rm -rf build')"` is documented as not flagged; the test asserts the current behaviour so a change is noticed, not that it is safe |
 | T13 | One writer | a second session binding the same workspace gets `workspace_busy`; two commands in one session run concurrently; a start during a checkpoint gets `checkpoint_in_progress` |
-| T14 | Crash recovery | killing the server mid-checkpoint leaves no history row and the `.tmp` is removed at startup; killed during a command, the tree is gone and the command is `lost` |
+| T14 | Crash recovery | killing the server mid-checkpoint leaves no history row and the `.tmp` is removed at startup; killed during a command, the tree is gone and the run is `interrupted` |
 | T15 | Rewind atomicity | crashes injected at each intent phase leave the root as exactly the old or the new tree, never absent, never mixed; on Windows an open file handle makes the rewind fail with `switch_failed` and the project unchanged |
 | T16 | Snapshot verification | changing a snapshot file makes `verify` report it and makes a rewind to that checkpoint fail with `checkpoint_corrupt`; a file edited between the two passes causes a retry, then `workspace_unstable` |
 | T17 | Hardlink safety | after a checkpoint, an in-place append to a workspace file leaves every snapshot unchanged on every tier |
