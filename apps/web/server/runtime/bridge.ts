@@ -99,7 +99,7 @@ const statusOf: Record<BridgeErrorCode, number> = {
 const runtimeConflicts = new Set(['invalid_start', 'workspace_busy', 'workspace_running', 'runtime_closed'])
 
 /** Longest `sun_path` on Linux, without its terminating NUL. */
-const maxSocketPath = 107
+export const maxSocketPath = 107
 const retainedTokens = 1024
 /** A bash request may outlast Bun's default 10 s idle timeout. bun-types 1.4.5 omits `idleTimeout` from unix-socket options; the server honours it. */
 const unixNoIdleTimeout: object = { idleTimeout: 0 }

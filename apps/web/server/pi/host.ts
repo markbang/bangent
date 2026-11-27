@@ -12,14 +12,15 @@ export const piVersion = '1.6.1'
 
 /**
  * The model provider Pi talks to: extensions that register it, its name and model, and the variables those extensions read.
- * Production wiring is intentionally unimplemented in this step: there is no default provider, no key name and no
- * credential path, so nothing a caller does not pass reaches Pi. Tests pass the local fake provider.
+ * Nothing a caller does not pass reaches Pi. `server/local/` builds the real Anthropic provider; tests pass the local fake one.
  */
 export interface PiProvider {
   extensions: string[]
   provider: string
   model: string
   env?: Record<string, string>
+  /** Turns off Pi's automatic network activity (`--offline`, `PI_OFFLINE`); default true. A remote model provider sets false. */
+  offline?: boolean
 }
 
 export interface PiHostStart {
@@ -73,7 +74,7 @@ function resolveNode(): string {
 
 /**
  * Pi's environment, built from an allowlist: every inherited variable is removed, so no provider key or login of the
- * server's user reaches it. HOME is private, network startup work is off.
+ * server's user reaches it. HOME is private; network startup work is off unless the provider is remote.
  */
 export function piEnv(stateDir: string, provider: PiProvider): Record<string, string | null> {
   return {
@@ -82,7 +83,7 @@ export function piEnv(stateDir: string, provider: PiProvider): Record<string, st
     HOME: join(stateDir, 'home'),
     TMPDIR: join(stateDir, 'tmp'),
     LANG: 'C.UTF-8',
-    PI_OFFLINE: '1',
+    ...(provider.offline !== false && { PI_OFFLINE: '1' }),
     PI_SKIP_VERSION_CHECK: '1',
     PI_TELEMETRY: '0',
     ...provider.env,
@@ -111,7 +112,7 @@ export function piArgv(cli: string, stateDir: string, provider: PiProvider, sess
     '--no-themes',
     '--no-mcp',
     '--no-approve',
-    '--offline',
+    ...(provider.offline === false ? [] : ['--offline']),
     '--session-dir',
     join(stateDir, 'sessions'),
     ...(sessionId === undefined ? [] : ['--session-id', sessionId]),

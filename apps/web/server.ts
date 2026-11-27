@@ -1,10 +1,10 @@
-import { join, normalize, sep } from 'node:path'
+import { dirname, join, normalize, resolve, sep } from 'node:path'
 import { createChatApp } from './server/app'
 import { AttachmentStore, defaultAttachmentsRoot } from './server/attachments/attachment-store'
-import { createFakePiProvider } from './server/chat/fake-pi'
 import { RunStore } from './server/chat/run-store'
 import { defaultDatabasePath } from './server/db/database'
 import { defaultFilesRoot } from './server/files/list-files'
+import { startLocalProvider } from './server/local/provider'
 import { SessionStore } from './server/sessions/session-store'
 
 type FetchHandler = { fetch(request: Request): Response | Promise<Response> }
@@ -30,14 +30,15 @@ async function staticFile(pathname: string): Promise<Response | undefined> {
   return new Response(file, { headers })
 }
 
-// Temporary: the fake provider stands in until the E2B sandbox provider replaces it.
 const fakeDelayMs = process.env.FAKE_DELAY_MS === undefined ? undefined : Number(process.env.FAKE_DELAY_MS)
 if (fakeDelayMs !== undefined && !(Number.isFinite(fakeDelayMs) && fakeDelayMs >= 0)) {
   throw new Error(`FAKE_DELAY_MS must be a non-negative number of milliseconds, got "${process.env.FAKE_DELAY_MS}".`)
 }
 const databasePath = defaultDatabasePath()
+const local = await startLocalProvider({ dataDir: dirname(resolve(databasePath)), databasePath, fakeDelayMs })
 const chatApp = createChatApp({
-  provider: createFakePiProvider({ delayMs: fakeDelayMs }),
+  provider: local.provider,
+  config: local.config,
   store: new RunStore({ path: databasePath }),
   sessions: new SessionStore({ path: databasePath }),
   filesRoot: defaultFilesRoot(),
@@ -56,3 +57,13 @@ const server = Bun.serve({
 })
 
 console.log(`bangent web listening on ${server.url}`)
+
+for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+  process.once(signal, () => {
+    void server
+      .stop(true)
+      .then(() => local.close())
+      .catch((error: unknown) => console.error('shutdown failed', error))
+      .finally(() => process.exit(0))
+  })
+}

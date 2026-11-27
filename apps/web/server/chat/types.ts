@@ -88,4 +88,8 @@ export interface SandboxProvider {
   run(input: SandboxRunInput): AsyncIterable<PiEvent>
   /** Answers a `data-approval` part of a live run; false if the run has no such open approval. */
   respond?(answer: ApprovalAnswer): boolean | Promise<boolean>
+  /** Ends a live run and everything it started; resolves once nothing of it is left running. False if the run is not live. */
+  stop?(runId: string): boolean | Promise<boolean>
+  /** The directory a chat session's tools work in, if the provider has one per session. */
+  workspaceOf?(chatId: string): string | undefined
 }

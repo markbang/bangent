@@ -1,7 +1,7 @@
 import type { ApprovalAnswer, SandboxProvider, SandboxRunInput } from '../chat/types'
 import type { PiHost } from './host'
 
-function lastUserText({ messages }: SandboxRunInput): string {
+export function lastUserText({ messages }: SandboxRunInput): string {
   const user = [...messages].reverse().find((message) => message.role === 'user')
   return (user?.parts ?? []).flatMap((part) => (part.type === 'text' ? [part.text] : [])).join('\n')
 }

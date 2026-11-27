@@ -12,6 +12,7 @@ import { initialPiMapState, mapPiEvent } from './chat/map-pi-event'
 import type { RunStore } from './chat/run-store'
 import type { SandboxProvider } from './chat/types'
 import { InvalidFileQueryError, listFiles } from './files/list-files'
+import type { ServerConfig } from './local/provider'
 import type { SessionStore } from './sessions/session-store'
 
 type ErrorCode =
@@ -167,7 +168,11 @@ export type ChatAppOptions = {
   /** Directory `/api/files` lists, read-only. */
   filesRoot?: string
   attachments?: AttachmentStore
+  /** What `GET /api/config` answers. */
+  config?: ServerConfig
 }
+
+type LiveRun = { stopping: Promise<boolean> | undefined; stopped: AbortController; done: Promise<void> }
 
 const attachmentUrl = (sessionId: string, attachmentId: string) =>
   `/api/sessions/${encodeURIComponent(sessionId)}/attachments/${encodeURIComponent(attachmentId)}`
@@ -184,8 +189,9 @@ function contentDisposition(filename: string): string {
   return `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(filename)}`
 }
 
-export function createChatApp({ provider, store, heartbeatMs = 15_000, sessions, filesRoot, attachments }: ChatAppOptions) {
+export function createChatApp({ provider, store, heartbeatMs = 15_000, sessions, filesRoot, attachments, config }: ChatAppOptions) {
   const app = new Hono()
+  const live = new Map<string, LiveRun>()
 
   const sessionStore = (): SessionStore => {
     if (!sessions) throw new ApiError(503, 'unavailable', 'Sessions are not configured on this server.')
@@ -200,22 +206,57 @@ export function createChatApp({ provider, store, heartbeatMs = 15_000, sessions,
   function startRun({ chatId, messages, model }: ChatRequest): string {
     const runId = crypto.randomUUID()
     store.create(runId)
-    void (async () => {
+    const stopped = new AbortController()
+    const whenStopped = new Promise<'stopped'>((resolve) => stopped.signal.addEventListener('abort', () => resolve('stopped'), { once: true }))
+    const done = (async () => {
       let state = initialPiMapState(runId)
+      let finished = false
       try {
-        for await (const event of provider.run({ runId, chatId, messages, ...(model === undefined ? {} : { model }) })) {
-          const result = mapPiEvent(state, event)
+        const events = provider.run({ runId, chatId, messages, ...(model === undefined ? {} : { model }) })[Symbol.asyncIterator]()
+        for (;;) {
+          const next = await Promise.race([events.next(), whenStopped])
+          if (next === 'stopped') {
+            void events.return?.(undefined)?.catch(() => {})
+            break
+          }
+          if (next.done) break
+          const result = mapPiEvent(state, next.value)
           state = result.state
-          for (const chunk of result.chunks) store.append(runId, chunk)
+          for (const chunk of result.chunks) {
+            store.append(runId, chunk)
+            if (chunk.type === 'finish') finished = true
+          }
         }
       } catch (error) {
-        console.error(`chat run ${runId} failed`, error)
-        store.append(runId, { type: 'error', errorText: 'The sandbox run failed.' })
+        if (!live.get(runId)?.stopping) {
+          console.error(`chat run ${runId} failed`, error)
+          store.append(runId, { type: 'error', errorText: 'The sandbox run failed.' })
+        }
       } finally {
+        if (live.get(runId)?.stopping && !finished) store.append(runId, { type: 'finish', finishReason: 'interrupted' })
+        live.delete(runId)
         store.finish(runId)
       }
     })()
+    live.set(runId, { stopping: undefined, stopped, done })
     return runId
+  }
+
+  /** Stops a live run: the provider ends what it started, then the run's stream is finished. False if the run is not live. */
+  function stopRun(runId: string): Promise<boolean> {
+    const run = live.get(runId)
+    if (!run) return Promise.resolve(false)
+    run.stopping ??= (async () => {
+      try {
+        await provider.stop?.(runId)
+      } catch (error) {
+        console.error(`stopping chat run ${runId} failed`, error)
+      }
+      run.stopped.abort()
+      await run.done
+      return true
+    })()
+    return run.stopping
   }
 
   function resolveCursor(cursor: Cursor): Cursor {
@@ -227,11 +268,15 @@ export function createChatApp({ provider, store, heartbeatMs = 15_000, sessions,
     return cursor
   }
 
-  function stream(c: Context, { runId, seq }: Cursor) {
+  /** `stopOnAbort`: the client dropping this stream stops the run, as `useChat().stop()` does by aborting its fetch. */
+  function stream(c: Context, { runId, seq }: Cursor, { stopOnAbort = false } = {}) {
     for (const [name, value] of Object.entries(UI_MESSAGE_STREAM_HEADERS)) c.header(name, value)
     return streamSSE(c, async (sse) => {
       const abort = new AbortController()
-      sse.onAbort(() => abort.abort())
+      sse.onAbort(() => {
+        abort.abort()
+        if (stopOnAbort) void stopRun(runId)
+      })
       const heartbeat = setInterval(() => {
         if (!sse.closed && !abort.signal.aborted) void sse.write(': ping\n\n')
       }, heartbeatMs)
@@ -249,9 +294,39 @@ export function createChatApp({ provider, store, heartbeatMs = 15_000, sessions,
   app.post('/api/chat', async (c) => {
     const cursor = cursorFrom(c)
     if (cursor) return stream(c, resolveCursor(cursor))
-    const runId = startRun(await parseChatRequest(c))
+    const request = await parseChatRequest(c)
+    const workspace = workspaceOf(request.chatId)
+    const runId = startRun(request)
     c.header('x-run-id', runId)
-    return stream(c, { runId, seq: 0 })
+    if (workspace !== undefined) c.header('x-workspace', workspace)
+    // A provider that can stop runs owns processes; a dropped first stream is the page's stop, so nothing keeps running unseen.
+    return stream(c, { runId, seq: 0 }, { stopOnAbort: provider.stop !== undefined })
+  })
+
+  /** A provider with a workspace per session needs the request's `id` to be an existing chat session. */
+  function workspaceOf(chatId: string | undefined): string | undefined {
+    if (!provider.workspaceOf) return undefined
+    if (chatId === undefined) throw new ApiError(400, 'invalid-session-id', 'Body must name the chat session as "id"; this provider runs each session in its own workspace.')
+    let workspace: string | undefined
+    try {
+      workspace = provider.workspaceOf(chatId)
+    } catch (error) {
+      throw new ApiError(400, 'invalid-session-id', error instanceof Error ? error.message : String(error))
+    }
+    if (sessions && !sessions.get(chatId)) throw sessionNotFound(chatId)
+    return workspace
+  }
+
+  app.post('/api/chat/:runId/stop', async (c) => {
+    const runId = c.req.param('runId')
+    if (!runIdPattern.test(runId)) throw new ApiError(400, 'invalid-cursor', `Run ${JSON.stringify(runId)} must match ${runIdPattern.source}.`)
+    if (!store.has(runId)) throw new ApiError(404, 'run-not-found', `No run ${runId}.`)
+    return c.json({ ok: true, stopped: await stopRun(runId) })
+  })
+
+  app.get('/api/config', (c) => {
+    if (!config) throw new ApiError(503, 'unavailable', 'This server reports no configuration.')
+    return c.json(config)
   })
 
   const resume = (c: Context, runId: string) => {
