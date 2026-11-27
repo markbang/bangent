@@ -3,9 +3,10 @@ import { border, breakpoint, color, size, space, type } from '@bangent/ui/tokens
 import { useChat } from '@ai-sdk/react'
 import * as stylex from '@stylexjs/stylex'
 import { useNavigate } from '@tanstack/react-router'
-import { convertFileListToFileUIParts, DefaultChatTransport } from 'ai'
+import { DefaultChatTransport, type FileUIPart } from 'ai'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { BrandMark } from '../brand-mark'
+import { AttachmentUploadError, oversizeMessage, uploadAttachment } from './attachments-client'
 import { ApprovalStack, type ApprovalResolution } from './approval-row'
 import { approvalForComposer, createApproval, enqueueApproval, resolveApproval, type ApprovalAction, type ApprovalQueue, type ApprovalRequest } from './approvals'
 import { Composer, type SandboxCommand } from './composer'
@@ -149,12 +150,6 @@ const styles = stylex.create({
   },
 })
 
-function toFileList(files: readonly File[]): FileList {
-  const transfer = new DataTransfer()
-  for (const file of files) transfer.items.add(file)
-  return transfer.files
-}
-
 function useRunTransport(model: string) {
   const runIdRef = useRef<string | undefined>(undefined)
   const modelRef = useRef(model)
@@ -209,6 +204,8 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
   const [announcement, setAnnouncement] = useState('')
   const [model, setModel] = useState(defaultModel)
   const [attachments, setAttachments] = useState<readonly File[]>([])
+  const [composerError, setComposerError] = useState<string | undefined>(undefined)
+  const uploading = useRef(false)
   const { transport, runIdRef } = useRunTransport(model)
   const activeId = sessionId ?? ''
 
@@ -267,6 +264,7 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
       runIdRef.current = undefined
       setInterrupted(false)
       setAttachments([])
+      setComposerError(undefined)
       void goTo(id)
     }
     setSheetOpen(false)
@@ -322,21 +320,69 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
     if (status === 'approved') execute(request.action)
   }
 
+  const replaceSession = (session: Session) =>
+    setSessions((current) => current.map((entry) => (entry.id === session.id ? session : entry)))
+
+  const titleFromMessage = (id: string, text: string) =>
+    sessionsApi
+      .autoTitleSession(id, text)
+      .then((session) => {
+        if (session) replaceSession(session)
+      })
+      .catch((error: unknown) => console.warn('Titling the session failed', error))
+
+  const renameSession = (id: string, title: string) =>
+    void sessionsApi
+      .renameSession(id, title)
+      .then(replaceSession)
+      .catch((error: unknown) => console.warn('Renaming the session failed', error))
+
+  /** Uploads every picked file; on failure shows why and returns undefined, leaving the draft as it was. */
+  const uploadAll = async (id: string, picked: readonly File[]): Promise<FileUIPart[] | undefined> => {
+    const oversize = picked.map(oversizeMessage).find((message) => message !== undefined)
+    if (oversize) {
+      setComposerError(oversize)
+      return undefined
+    }
+    try {
+      const references = await Promise.all(picked.map((file) => uploadAttachment(id, file)))
+      return references.map(({ mediaType, filename, url }) => ({ type: 'file', mediaType, filename, url }))
+    } catch (error) {
+      setComposerError(
+        error instanceof AttachmentUploadError ? error.message : 'Uploading the attachments failed; check the connection and send again.',
+      )
+      return undefined
+    }
+  }
+
   const send = async () => {
     const text = draft.trim()
-    if ((!text && attachments.length === 0) || streaming || !ready) return
+    if ((!text && attachments.length === 0) || streaming || !ready || uploading.current) return
     const gated = attachments.length === 0 ? approvalForComposer(text, activeId, crypto.randomUUID()) : undefined
     if (gated) {
       setDraft('')
       enqueue(gated)
       return
     }
+    const id = activeId
     const picked = attachments
+    let files: FileUIPart[] = []
+    if (picked.length > 0) {
+      uploading.current = true
+      try {
+        const uploaded = await uploadAll(id, picked)
+        if (!uploaded) return
+        files = uploaded
+      } finally {
+        uploading.current = false
+      }
+    }
+    setComposerError(undefined)
     setInterrupted(false)
     setDraft('')
     setAttachments([])
-    const files = picked.length > 0 ? await convertFileListToFileUIParts(toFileList(picked)) : undefined
-    await chat.sendMessage(files ? (text ? { text, files } : { files }) : { text })
+    if (text) void titleFromMessage(id, text)
+    await chat.sendMessage(files.length > 0 ? (text ? { text, files } : { files }) : { text })
   }
 
   const runSandboxCommand = (command: SandboxCommand) => {
@@ -357,6 +403,7 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
       sessions={sessions}
       activeId={activeId}
       onSelect={selectSession}
+      onRename={renameSession}
       onNew={() => void newSession().catch((error: unknown) => console.warn('Creating a session failed', error))}
       sandboxState={sandboxState}
       onPauseSandbox={() => ask({ kind: 'pause-sandbox', sessionId: activeId, title: activeTitle })}
@@ -439,8 +486,15 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
             </div>
             <Composer
               attachments={attachments}
-              onAttach={(files) => setAttachments((current) => [...current, ...files])}
-              onRemoveAttachment={(index) => setAttachments((current) => current.filter((_, at) => at !== index))}
+              error={composerError}
+              onAttach={(files) => {
+                setComposerError(undefined)
+                setAttachments((current) => [...current, ...files])
+              }}
+              onRemoveAttachment={(index) => {
+                setComposerError(undefined)
+                setAttachments((current) => current.filter((_, at) => at !== index))
+              }}
               value={draft}
               onChange={setDraft}
               onSend={() => void send()}

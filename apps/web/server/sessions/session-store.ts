@@ -1,6 +1,7 @@
 import type { Database } from 'bun:sqlite'
 import type { UIMessage } from 'ai'
 import { openDatabase } from '../db/database'
+import { makeSessionTitle } from './title'
 
 export type SessionSummary = { id: string; title: string }
 
@@ -15,6 +16,8 @@ export type SessionStoreOptions = {
 }
 
 export const defaultSessionModel = 'claude-sonnet-4.5'
+
+export const untitled = 'Untitled'
 
 type SessionRow = { session_id: string; title: string; messages: string; draft: string; model: string }
 
@@ -39,13 +42,42 @@ export class SessionStore {
       .map((row) => ({ id: row.session_id, title: row.title }))
   }
 
-  create({ title = 'Untitled', model = this.#defaultModel }: { title?: string; model?: string } = {}): SessionSummary {
+  /** A title given at creation counts as a manual one, so the first message does not replace it. */
+  create({ title, model = this.#defaultModel }: { title?: string; model?: string } = {}): SessionSummary {
     const id = `session-${crypto.randomUUID()}`
     const now = this.#now()
     this.#db
-      .query('INSERT INTO sessions (session_id, title, model, created_at, updated_at) VALUES (?, ?, ?, ?, ?)')
-      .run(id, title, model, now, now)
-    return { id, title }
+      .query('INSERT INTO sessions (session_id, title, title_manual, model, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(id, title ?? untitled, title === undefined ? 0 : 1, model, now, now)
+    return { id, title: title ?? untitled }
+  }
+
+  /** Titles the session from its first message, once; a manual title stays visible. */
+  autoTitle(id: string, text: string): SessionSummary | undefined {
+    const row = this.#titleRow(id)
+    if (!row) return undefined
+    const generated = makeSessionTitle(text)
+    if (generated !== null && row.auto_title === '') {
+      this.#db
+        .query('UPDATE sessions SET auto_title = ?1, title = CASE WHEN title_manual = 0 THEN ?1 ELSE title END, updated_at = ?2 WHERE session_id = ?3')
+        .run(generated, this.#now(), id)
+    }
+    return this.#summary(id)
+  }
+
+  /** A non-empty title is manual; an empty one falls back to the automatic title, else Untitled. */
+  rename(id: string, title: string): SessionSummary | undefined {
+    const row = this.#titleRow(id)
+    if (!row) return undefined
+    const trimmed = title.trim()
+    if (trimmed === '') {
+      this.#db
+        .query('UPDATE sessions SET title = ?, title_manual = 0, updated_at = ? WHERE session_id = ?')
+        .run(row.auto_title === '' ? untitled : row.auto_title, this.#now(), id)
+    } else {
+      this.#db.query('UPDATE sessions SET title = ?, title_manual = 1, updated_at = ? WHERE session_id = ?').run(trimmed, this.#now(), id)
+    }
+    return this.#summary(id)
   }
 
   get(id: string): SessionState | undefined {
@@ -71,6 +103,15 @@ export class SessionStore {
 
   delete(id: string): boolean {
     return this.#db.query('DELETE FROM sessions WHERE session_id = ?').run(id).changes > 0
+  }
+
+  #titleRow(id: string): { auto_title: string } | undefined {
+    return this.#db.query<{ auto_title: string }, [string]>('SELECT auto_title FROM sessions WHERE session_id = ?').get(id) ?? undefined
+  }
+
+  #summary(id: string): SessionSummary | undefined {
+    const row = this.#db.query<{ session_id: string; title: string }, [string]>('SELECT session_id, title FROM sessions WHERE session_id = ?').get(id)
+    return row ? { id: row.session_id, title: row.title } : undefined
   }
 
   close(): void {

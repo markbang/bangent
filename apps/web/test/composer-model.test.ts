@@ -33,14 +33,14 @@ describe('@ references', () => {
     expect(labels(mentionItems(['apps/web/src/chat/chat-page.tsx', 'docs/design/tokens.json'], sessions, ''))).toEqual([
       'apps/web/src/chat/chat-page.tsx',
       'docs/design/tokens.json',
-      'Editor route',
-      'Chat wire',
+      'Session · Editor route',
+      'Session · Chat wire',
     ])
     expect(labels(mentionItems(files, sessions, 'CHAT'))).toEqual([
       'apps/web/e2e/chat.e2e.ts',
       'apps/web/server/chat/fake-pi.ts',
       'apps/web/src/chat/chat-page.tsx',
-      'Chat wire',
+      'Session · Chat wire',
     ])
     expect(mentionItems(files, sessions, 'nothing-matches')).toEqual([])
   })
@@ -49,6 +49,18 @@ describe('@ references', () => {
     const [file, session] = mentionItems(['packages/ui/src/combobox.tsx'], sessions.slice(0, 1), '')
     expect(file).toMatchObject({ mono: true, insert: '@packages/ui/src/combobox.tsx' })
     expect(session).toMatchObject({ mono: false, insert: '@Editor route' })
+  })
+
+  test('sessions are labelled "Session · <title>", searched by raw title, and start their own group after files', () => {
+    const items = mentionItems(['docs/editor.md'], sessions, 'editor')
+    expect(items.map(({ label, separated }) => ({ label, separated }))).toEqual([
+      { label: 'docs/editor.md', separated: undefined },
+      { label: 'Session · Editor route', separated: true },
+    ])
+    expect(mentionItems([], sessions, 'session')).toEqual([])
+    const [onlySession] = mentionItems([], sessions, '')
+    expect(onlySession?.label).toBe('Session · Editor route')
+    expect(onlySession?.separated).toBeUndefined()
   })
 
   test('a token starts a line or follows whitespace, and its query is [\\w-]*', () => {

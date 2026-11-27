@@ -63,3 +63,18 @@ export async function saveSession(id: string, update: SessionUpdate, init?: Requ
 export async function deleteSession(id: string): Promise<void> {
   await request<{ ok: true }>(sessionPath(id), { method: 'DELETE' })
 }
+
+/** Titles the session from its first message; resolves undefined when the session is gone. */
+export async function autoTitleSession(id: string, text: string): Promise<SessionSummary | undefined> {
+  try {
+    return (await request<{ session: SessionSummary }>(`${sessionPath(id)}/auto-title`, json('POST', { text }))).session
+  } catch (error) {
+    if (error instanceof SessionApiError && error.status === 404) return undefined
+    throw error
+  }
+}
+
+/** An empty title falls back to the automatic title, else Untitled. */
+export async function renameSession(id: string, title: string): Promise<SessionSummary> {
+  return (await request<{ session: SessionSummary }>(sessionPath(id), json('PATCH', { title }))).session
+}

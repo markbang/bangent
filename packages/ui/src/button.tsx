@@ -1,5 +1,5 @@
 import * as stylex from '@stylexjs/stylex'
-import type { ButtonHTMLAttributes } from 'react'
+import type { ButtonHTMLAttributes, Ref } from 'react'
 import { focusRing } from './styles'
 import { border, color, radius, size, space, type } from './tokens.stylex'
 
@@ -9,6 +9,9 @@ export interface ButtonProps extends Omit<ButtonHTMLAttributes<HTMLButtonElement
   variant?: ButtonVariant
   /** Full-width row with start-aligned content, for lists. */
   block?: boolean
+  /** Page-level layout for this button, applied after the variant styles. */
+  style?: stylex.StyleXStyles
+  ref?: Ref<HTMLButtonElement>
   'data-testid'?: string
 }
 
@@ -65,7 +68,7 @@ export const buttonStyles = stylex.create({
   },
 })
 
-export function Button({ variant = 'line', block = false, type: buttonType = 'button', ...props }: ButtonProps) {
+export function Button({ variant = 'line', block = false, type: buttonType = 'button', style, ...props }: ButtonProps) {
   return (
     <button
       type={buttonType}
@@ -77,6 +80,7 @@ export function Button({ variant = 'line', block = false, type: buttonType = 'bu
         props['aria-current'] !== undefined && props['aria-current'] !== false && buttonStyles.current,
         props.disabled && buttonStyles.disabled,
         focusRing.ring,
+        style,
       )}
     />
   )

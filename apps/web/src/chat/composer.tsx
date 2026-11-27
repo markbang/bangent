@@ -35,6 +35,8 @@ export interface ComposerProps {
   attachments: readonly File[]
   onAttach: (files: File[]) => void
   onRemoveAttachment: (index: number) => void
+  /** Why the last send did not go out; shown above the input until the next attach or send. */
+  error?: string
 }
 
 const styles = stylex.create({
@@ -88,6 +90,14 @@ const styles = stylex.create({
     fontSize: type.captionSize,
     lineHeight: type.captionLineHeight,
     color: color.ink2,
+  },
+  error: {
+    margin: 0,
+    minWidth: 0,
+    overflowWrap: 'anywhere',
+    fontSize: type.captionSize,
+    lineHeight: type.captionLineHeight,
+    color: color.bad,
   },
   dot: {
     flexShrink: 0,
@@ -180,6 +190,7 @@ export function Composer({
   attachments,
   onAttach,
   onRemoveAttachment,
+  error,
 }: ComposerProps) {
   const menuId = useId()
   const fieldRef = useRef<HTMLDivElement>(null)
@@ -312,6 +323,11 @@ export function Composer({
         submit()
       }}
     >
+      {error ? (
+        <p data-testid="composer-error" role="alert" {...stylex.props(styles.error)}>
+          {error}
+        </p>
+      ) : null}
       {attachments.length > 0 ? (
         <ul aria-label="Attachments" {...stylex.props(styles.attachments)}>
           {attachments.map((file, index) => (

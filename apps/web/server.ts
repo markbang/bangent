@@ -1,5 +1,6 @@
 import { join, normalize, sep } from 'node:path'
 import { createChatApp } from './server/app'
+import { AttachmentStore, defaultAttachmentsRoot } from './server/attachments/attachment-store'
 import { createFakePiProvider } from './server/chat/fake-pi'
 import { RunStore } from './server/chat/run-store'
 import { defaultDatabasePath } from './server/db/database'
@@ -40,6 +41,7 @@ const chatApp = createChatApp({
   store: new RunStore({ path: databasePath }),
   sessions: new SessionStore({ path: databasePath }),
   filesRoot: defaultFilesRoot(),
+  attachments: new AttachmentStore({ path: databasePath, root: defaultAttachmentsRoot() }),
 })
 
 const server = Bun.serve({

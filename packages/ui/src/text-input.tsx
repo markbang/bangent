@@ -1,6 +1,6 @@
 import { Input } from '@base-ui/react/input'
 import * as stylex from '@stylexjs/stylex'
-import { useId } from 'react'
+import { useId, type ChangeEvent, type FocusEvent, type KeyboardEvent, type Ref } from 'react'
 import { focusRing, surface } from './styles'
 import { space } from './tokens.stylex'
 
@@ -9,6 +9,15 @@ export interface TextInputProps {
   placeholder?: string
   testId?: string
   hideLabel?: boolean
+  value?: string
+  onChange?: (event: ChangeEvent<HTMLInputElement>) => void
+  onKeyDown?: (event: KeyboardEvent<HTMLInputElement>) => void
+  onBlur?: (event: FocusEvent<HTMLInputElement>) => void
+  autoFocus?: boolean
+  maxLength?: number
+  inputRef?: Ref<HTMLInputElement>
+  /** Page-level layout for the input, applied after the surface styles. */
+  style?: stylex.StyleXStyles
 }
 
 const styles = stylex.create({
@@ -16,10 +25,24 @@ const styles = stylex.create({
     display: 'flex',
     flexDirection: 'column',
     gap: space.xs,
+    minWidth: 0,
   },
 })
 
-export function TextInput({ label, placeholder, testId, hideLabel = false }: TextInputProps) {
+export function TextInput({
+  label,
+  placeholder,
+  testId,
+  hideLabel = false,
+  value,
+  onChange,
+  onKeyDown,
+  onBlur,
+  autoFocus,
+  maxLength,
+  inputRef,
+  style,
+}: TextInputProps) {
   const id = useId()
   return (
     <div {...stylex.props(styles.field)}>
@@ -30,10 +53,17 @@ export function TextInput({ label, placeholder, testId, hideLabel = false }: Tex
       )}
       <Input
         id={id}
+        ref={inputRef}
         aria-label={hideLabel ? label : undefined}
         placeholder={placeholder}
         data-testid={testId}
-        {...stylex.props(surface.input, focusRing.ring)}
+        value={value}
+        onChange={onChange}
+        onKeyDown={onKeyDown}
+        onBlur={onBlur}
+        autoFocus={autoFocus}
+        maxLength={maxLength}
+        {...stylex.props(surface.input, focusRing.ring, style)}
       />
     </div>
   )

@@ -1,18 +1,19 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { readUIMessageStream, type UIMessage, type UIMessageChunk } from 'ai'
 import { createChatApp } from '../server/app'
 import { createFakePiProvider } from '../server/chat/fake-pi'
 import { RunStore } from '../server/chat/run-store'
+import { AttachmentStore, MAX_ATTACHMENT_BYTES } from '../server/attachments/attachment-store'
 import { SessionStore } from '../server/sessions/session-store'
 
 type SseEvent = { id: string; chunk: UIMessageChunk }
 
 const userMessage = (text: string): UIMessage => ({ id: 'u1', role: 'user', parts: [{ type: 'text', text }] })
 
-const stores: Array<RunStore | SessionStore> = []
+const stores: Array<RunStore | SessionStore | AttachmentStore> = []
 const tempDirs: string[] = []
 
 afterEach(() => {
@@ -317,20 +318,173 @@ function setupSessions() {
     writeFileSync(join(filesRoot, file), '')
   }
   const path = tempDbPath()
-  const store = new RunStore({ path })
-  const sessions = new SessionStore({ path })
-  stores.push(store, sessions)
-  const app = createChatApp({ provider: createFakePiProvider({ delayMs: 1 }), store, sessions, filesRoot })
-  const call = (method: string, path: string, body?: unknown) =>
-    app.fetch(
-      new Request(`http://localhost${path}`, {
-        method,
-        headers: body === undefined ? {} : { 'content-type': 'application/json' },
-        body: body === undefined ? undefined : JSON.stringify(body),
-      }),
-    )
-  return { call }
+  const attachmentsRoot = join(path, '..', 'attachments')
+  const start = () => {
+    const store = new RunStore({ path })
+    const sessions = new SessionStore({ path })
+    const attachments = new AttachmentStore({ path, root: attachmentsRoot })
+    stores.push(store, sessions, attachments)
+    const app = createChatApp({ provider: createFakePiProvider({ delayMs: 1 }), store, sessions, filesRoot, attachments })
+    const call = (method: string, path: string, body?: unknown) =>
+      app.fetch(
+        new Request(`http://localhost${path}`, {
+          method,
+          headers: body === undefined ? {} : { 'content-type': 'application/json' },
+          body: body === undefined ? undefined : JSON.stringify(body),
+        }),
+      )
+    const upload = (id: string, file: Blob | string, filename = 'notes.txt') => {
+      const form = new FormData()
+      if (typeof file === 'string') form.append('file', file)
+      else form.append('file', file, filename)
+      return app.fetch(new Request(`http://localhost/api/sessions/${id}/attachments`, { method: 'POST', body: form }))
+    }
+    const stop = () => {
+      store.close()
+      sessions.close()
+      attachments.close()
+    }
+    return { call, upload, stop }
+  }
+  return { ...start(), start, attachmentsRoot }
 }
+
+const codeOf = async (response: Response) => ((await response.json()) as ErrorBody).error.code
+
+async function createdSession(call: (method: string, path: string, body?: unknown) => Response | Promise<Response>) {
+  return ((await (await call('POST', '/api/sessions')).json()) as { session: { id: string; title: string } }).session
+}
+
+type AttachmentBody = { attachment: { id: string; filename: string; mediaType: string; size: number; url: string } }
+
+describe('session titles over the API', () => {
+  const first = 'please refactor the session store so that titles persist across restarts'
+  const firstTitle = 'please refactor the session store so that titles…'
+
+  test('auto-title sets the title once; PATCH renames; an empty title falls back to the automatic one', async () => {
+    const { call } = setupSessions()
+    const session = await createdSession(call)
+    const auto = await call('POST', `/api/sessions/${session.id}/auto-title`, { text: first })
+    expect(auto.status).toBe(200)
+    expect(await auto.json()).toEqual({ session: { id: session.id, title: firstTitle } })
+    expect(await (await call('POST', `/api/sessions/${session.id}/auto-title`, { text: 'second' })).json()).toEqual({
+      session: { id: session.id, title: firstTitle },
+    })
+
+    expect(await (await call('PATCH', `/api/sessions/${session.id}`, { title: 'Store refactor' })).json()).toEqual({
+      session: { id: session.id, title: 'Store refactor' },
+    })
+    expect(((await (await call('GET', '/api/sessions')).json()) as { sessions: unknown[] }).sessions).toContainEqual({
+      id: session.id,
+      title: 'Store refactor',
+    })
+    expect(await (await call('PATCH', `/api/sessions/${session.id}`, { title: '' })).json()).toEqual({
+      session: { id: session.id, title: firstTitle },
+    })
+  })
+
+  test('unknown sessions are 404 and bad titles are 400 invalid-title', async () => {
+    const { call } = setupSessions()
+    const session = await createdSession(call)
+    const missingPatch = await call('PATCH', '/api/sessions/session-missing', { title: 'x' })
+    expect([missingPatch.status, await codeOf(missingPatch)]).toEqual([404, 'session-not-found'])
+    const missingAuto = await call('POST', '/api/sessions/session-missing/auto-title', { text: 'x' })
+    expect([missingAuto.status, await codeOf(missingAuto)]).toEqual([404, 'session-not-found'])
+
+    for (const title of [42, null, 'x'.repeat(201)]) {
+      const response = await call('PATCH', `/api/sessions/${session.id}`, { title })
+      expect([response.status, await codeOf(response)]).toEqual([400, 'invalid-title'])
+    }
+    expect((await call('PATCH', `/api/sessions/${session.id}`, { title: 'x'.repeat(200) })).status).toBe(200)
+    expect((await call('POST', `/api/sessions/${session.id}/auto-title`, { text: 'x'.repeat(100_001) })).status).toBe(400)
+  })
+})
+
+describe('attachments over the API', () => {
+  test('upload returns a reference whose URL serves the same bytes, only under its own session', async () => {
+    const { call, upload } = setupSessions()
+    const session = await createdSession(call)
+    const other = await createdSession(call)
+    const response = await upload(session.id, new Blob(['hello from a file'], { type: 'text/plain' }), '../../notes.txt')
+    expect(response.status).toBe(201)
+    const { attachment } = (await response.json()) as AttachmentBody
+    expect(attachment).toEqual({
+      id: expect.stringMatching(/^[0-9a-f-]{36}$/),
+      filename: 'notes.txt',
+      mediaType: 'text/plain',
+      size: 17,
+      url: `/api/sessions/${session.id}/attachments/${attachment.id}`,
+    })
+
+    const fetched = await call('GET', attachment.url)
+    expect(fetched.status).toBe(200)
+    expect(fetched.headers.get('content-type')).toBe('text/plain')
+    expect(fetched.headers.get('content-disposition')).toStartWith('attachment; filename="notes.txt"')
+    expect(fetched.headers.get('x-content-type-options')).toBe('nosniff')
+    expect(await fetched.text()).toBe('hello from a file')
+
+    const wrong = await call('GET', `/api/sessions/${other.id}/attachments/${attachment.id}`)
+    expect([wrong.status, await codeOf(wrong)]).toEqual([404, 'attachment-not-found'])
+    expect((await call('GET', `/api/sessions/${session.id}/attachments/${crypto.randomUUID()}`)).status).toBe(404)
+  })
+
+  test('rejects a missing file, an unknown session and a file over 10 MB', async () => {
+    const { call, upload, attachmentsRoot } = setupSessions()
+    const session = await createdSession(call)
+    const notFile = await upload(session.id, 'just text')
+    expect([notFile.status, await codeOf(notFile)]).toEqual([400, 'invalid-attachment'])
+    const missing = await upload('session-missing', new Blob(['x']))
+    expect([missing.status, await codeOf(missing)]).toEqual([404, 'session-not-found'])
+
+    const oversize = await upload(session.id, new Blob([new Uint8Array(MAX_ATTACHMENT_BYTES + 1)]), 'big.bin')
+    expect(oversize.status).toBe(413)
+    const body = (await oversize.json()) as ErrorBody
+    expect(body.error).toEqual({ code: 'attachment-too-large', message: 'The file is 10.0 MB; the maximum is 10 MB.' })
+    expect(existsSync(join(attachmentsRoot, session.id))).toBe(false)
+  })
+
+  test('deleting a session removes its attachments', async () => {
+    const { call, upload, attachmentsRoot } = setupSessions()
+    const session = await createdSession(call)
+    const { attachment } = (await (await upload(session.id, new Blob(['bye']))).json()) as AttachmentBody
+    expect(existsSync(join(attachmentsRoot, session.id, attachment.id))).toBe(true)
+    expect((await call('DELETE', `/api/sessions/${session.id}`)).status).toBe(200)
+    expect(existsSync(join(attachmentsRoot, session.id))).toBe(false)
+    expect((await call('GET', attachment.url)).status).toBe(404)
+  })
+
+  test('an app without an attachment store answers 503', async () => {
+    const { get } = setup()
+    expect((await get('/api/sessions/session-x/attachments/abc')).status).toBe(503)
+  })
+
+  test('after a restart on the same database and root, title, messages and attachment bytes are intact', async () => {
+    const { call, upload, stop, start } = setupSessions()
+    const session = await createdSession(call)
+    await call('POST', `/api/sessions/${session.id}/auto-title`, { text: 'attach the release notes' })
+    const { attachment } = (await (await upload(session.id, new Blob(['v1 notes'], { type: 'text/markdown' }), 'notes.md')).json()) as AttachmentBody
+    const messages: UIMessage[] = [
+      {
+        id: 'u1',
+        role: 'user',
+        parts: [
+          { type: 'text', text: 'attach the release notes' },
+          { type: 'file', mediaType: attachment.mediaType, filename: attachment.filename, url: attachment.url },
+        ],
+      },
+    ]
+    expect((await call('PUT', `/api/sessions/${session.id}`, { messages, draft: '', model: 'gpt-5.1' })).status).toBe(200)
+    stop()
+
+    const after = start()
+    const state = (await (await after.call('GET', `/api/sessions/${session.id}`)).json()) as { session: unknown; messages: UIMessage[] }
+    expect(state.session).toEqual({ id: session.id, title: 'attach the release notes' })
+    expect(state.messages).toEqual(messages)
+    const fetched = await after.call('GET', attachment.url)
+    expect(fetched.headers.get('content-type')).toBe('text/markdown')
+    expect(await fetched.text()).toBe('v1 notes')
+  })
+})
 
 describe('/api/sessions', () => {
   const answered: UIMessage[] = [

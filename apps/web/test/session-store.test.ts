@@ -89,7 +89,60 @@ describe('SessionStore on SQLite', () => {
     expect(after.get(session.id)).toEqual({ session, messages, draft: 'still here', model: 'deepseek-v3.2' })
 
     const db = new Database(path, { readonly: true })
-    expect(db.query<{ user_version: number }, []>('PRAGMA user_version').get()!.user_version).toBe(2)
+    expect(db.query<{ user_version: number }, []>('PRAGMA user_version').get()!.user_version).toBe(3)
     db.close()
+  })
+})
+
+describe('session titles', () => {
+  const first = 'please refactor the session store so that titles persist across restarts'
+  const firstTitle = 'please refactor the session store so that titles…'
+
+  test('the first message titles the session once; later messages do not change it', () => {
+    const store = open(tempDbPath())
+    const { id } = store.create()
+    expect(store.autoTitle(id, '   ')).toEqual({ id, title: 'Untitled' })
+    expect(store.autoTitle(id, first)).toEqual({ id, title: firstTitle })
+    expect(store.autoTitle(id, 'a different second message')).toEqual({ id, title: firstTitle })
+    expect(store.list()).toEqual([{ id, title: firstTitle }])
+  })
+
+  test('a manual rename wins; renaming to empty falls back to the automatic title', () => {
+    const store = open(tempDbPath())
+    const { id } = store.create()
+    store.autoTitle(id, first)
+    expect(store.rename(id, '  Store refactor  ')).toEqual({ id, title: 'Store refactor' })
+    expect(store.rename(id, '')).toEqual({ id, title: firstTitle })
+  })
+
+  test('a manual title before the first message stays, and empty falls back to Untitled without an automatic title', () => {
+    const store = open(tempDbPath())
+    const { id } = store.create()
+    expect(store.rename(id, ' ')).toEqual({ id, title: 'Untitled' })
+    expect(store.rename(id, 'Mine')).toEqual({ id, title: 'Mine' })
+    expect(store.autoTitle(id, first)).toEqual({ id, title: 'Mine' })
+    expect(store.rename(id, '')).toEqual({ id, title: firstTitle })
+  })
+
+  test('unknown ids answer undefined', () => {
+    const store = open(tempDbPath())
+    expect(store.autoTitle('missing', first)).toBeUndefined()
+    expect(store.rename('missing', 'x')).toBeUndefined()
+  })
+
+  test('titles and the manual flag survive a reopen', () => {
+    const path = tempDbPath()
+    const before = open(path)
+    const auto = before.create()
+    const manual = before.create()
+    before.autoTitle(auto.id, first)
+    before.rename(manual.id, 'Pinned name')
+    before.save(auto.id, { messages, draft: '', model: 'gpt-5.1' })
+    before.close()
+
+    const after = open(path)
+    expect(after.get(auto.id)?.session).toEqual({ id: auto.id, title: firstTitle })
+    expect(after.autoTitle(manual.id, first)).toEqual({ id: manual.id, title: 'Pinned name' })
+    expect(after.rename(manual.id, '')).toEqual({ id: manual.id, title: firstTitle })
   })
 })

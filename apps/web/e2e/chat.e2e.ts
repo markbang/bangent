@@ -7,6 +7,7 @@ const traceScreenshotDir = process.env.CHAT_UI_SCREENSHOT_DIR ?? join(process.cw
 const approvalScreenshotDir = process.env.CHAT_UI_SCREENSHOT_DIR ?? join(process.cwd(), 'docs/spikes/artifacts/approval')
 const composerScreenshotDir = process.env.CHAT_UI_SCREENSHOT_DIR ?? join(process.cwd(), 'docs/spikes/artifacts/composer')
 const sessionScreenshotDir = process.env.CHAT_UI_SCREENSHOT_DIR ?? join(process.cwd(), 'docs/spikes/artifacts/sessions')
+const titleScreenshotDir = process.env.CHAT_UI_SCREENSHOT_DIR ?? join(process.cwd(), 'docs/spikes/artifacts/titles')
 
 function ensureDir(dir: string) {
   try {
@@ -648,7 +649,7 @@ test('@ lists files and sessions above the input; ArrowDown + Enter inserts a re
 
   await input.fill('ask ')
   await input.pressSequentially('@UNTITL')
-  await expect(composerOptions(page).first()).toHaveText('Untitled✓')
+  await expect(composerOptions(page).first()).toHaveText('Session · Untitled✓')
   await page.keyboard.press('Tab')
   await expect(input).toHaveValue('ask @Untitled ')
   expect(await caretOf(input)).toBe('ask @Untitled '.length)
@@ -938,7 +939,11 @@ test('the composer popup is a top-hairline paper panel above the input, with scr
     await input.pressSequentially('Look at @')
     const menu = composerMenu(page)
     await expect(menu).toBeVisible()
+    await expect(composerOptions(page).filter({ hasText: /^AGENTS\.md/ })).toHaveCount(1)
     await page.keyboard.press('ArrowDown')
+    const selected = page.locator('[data-testid="composer-option"][data-selected="true"]')
+    await expect(selected).toHaveText('AGENTS.md✓')
+    await expect(selected.getByTestId('composer-option-check')).toHaveText('✓')
 
     const style = await menu.evaluate((node) => {
       const computed = getComputedStyle(node)
@@ -974,7 +979,7 @@ test('the composer popup is a top-hairline paper panel above the input, with scr
     expect(menuBox.x + menuBox.width).toBeLessThanOrEqual(width)
     const sendBox = (await page.getByTestId('send-button').boundingBox())!
     expect(menuBox.x + menuBox.width, 'menu stays clear of the send button').toBeLessThanOrEqual(sendBox.x)
-    const row = await page.locator('[data-testid="composer-option"][data-selected="true"]').evaluate((node) => {
+    const row = await selected.evaluate((node) => {
       const label = node.firstElementChild as HTMLElement
       return { display: getComputedStyle(node).display, overflow: getComputedStyle(label).textOverflow, check: node.lastElementChild?.textContent }
     })
@@ -1013,17 +1018,57 @@ test('attachments: pick or paste files, remove a chip, and send a file part with
   await expect(page.getByTestId('attachment-name')).toHaveText(['notes.txt', 'pasted.txt'])
   await expect(input).toHaveValue('')
 
+  const id = new URL(page.url()).pathname.split('/').at(-1)!
   const request = page.waitForRequest((candidate) => candidate.method() === 'POST' && new URL(candidate.url()).pathname === '/api/chat')
   const response = page.waitForResponse((candidate) => new URL(candidate.url()).pathname === '/api/chat')
+  const saved = page.waitForResponse((candidate) => {
+    const sent = candidate.request()
+    if (sent.method() !== 'PUT' || new URL(candidate.url()).pathname !== `/api/sessions/${id}`) return false
+    return JSON.stringify(sent.postDataJSON()).includes('Nothing to answer.')
+  })
   await page.getByTestId('send-button').click()
   const body = (await request).postDataJSON() as { messages: { role: string; parts: { type: string; filename?: string; url?: string }[] }[] }
   const files = body.messages.at(-1)!.parts.filter((part) => part.type === 'file')
   expect(files.map((part) => part.filename)).toEqual(['notes.txt', 'pasted.txt'])
-  expect(files[0]!.url).toMatch(/^data:text\/plain/)
+  for (const file of files) expect(file.url).toMatch(new RegExp(`^/api/sessions/${id}/attachments/[0-9a-f-]{36}$`))
   expect((await response).status()).toBe(200)
   await expect(page.getByTestId('user-message').last().getByTestId('user-attachment')).toHaveText(['notes.txt', 'pasted.txt'])
   await expect(page.getByTestId('attachment-chip')).toHaveCount(0)
   await expect(lastAssistantText(page)).toHaveText('Nothing to answer.')
+  await expect(page.getByTestId('composer-error')).toHaveCount(0)
+  expect((await saved).status()).toBe(200)
+
+  await page.reload({ waitUntil: 'networkidle' })
+  expect(await sessionReady(page)).toBe(id)
+  await expect(page.getByTestId('user-message').last().getByTestId('user-attachment')).toHaveText(['notes.txt', 'pasted.txt'])
+  const served = await page.request.get(files[0]!.url!)
+  expect(served.status()).toBe(200)
+  expect(await served.text()).toBe('hello from a file')
+  expect(await (await page.request.get(files[1]!.url!)).text()).toBe('pasted')
+
+  expect(errors).toEqual([])
+})
+
+test('an attachment over 10 MB shows a composer error and sends nothing', async ({ page }) => {
+  const errors = trackErrors(page)
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await open(page)
+  await newChat(page)
+  const input = await readyComposer(page)
+  await input.fill('read this')
+  await page.getByTestId('attach-input').setInputFiles([
+    { name: 'big.bin', mimeType: 'application/octet-stream', buffer: Buffer.alloc(10 * 1024 * 1024 + 1) },
+  ])
+  await expect(page.getByTestId('attachment-name')).toHaveText(['big.bin'])
+  await page.getByTestId('send-button').click()
+  await expect(page.getByTestId('composer-error')).toHaveText('big.bin is 10.0 MB; the maximum is 10 MB.')
+  await expect(page.getByTestId('composer-error')).toHaveAttribute('role', 'alert')
+  await expect(page.getByTestId('user-message')).toHaveCount(0)
+  await expect(input).toHaveValue('read this')
+  await expect(page.getByTestId('attachment-chip')).toHaveCount(1)
+
+  await page.getByTestId('attachment-remove').click()
+  await expect(page.getByTestId('composer-error')).toHaveCount(0)
 
   expect(errors).toEqual([])
 })
@@ -1134,6 +1179,139 @@ test('a session lives at /s/<id> and keeps messages, draft and model across relo
     await composerInput(page).blur()
     await page.screenshot({ path: join(sessionScreenshotDir, `sessions-${width}.png`) })
   }
+
+  expect(errors).toEqual([])
+})
+
+const sessionRows = (page: Page) => sidebar(page).getByTestId('session-row')
+const currentRow = (page: Page) => sidebar(page).locator('[data-testid="session-row"][aria-current="page"]')
+const titleInput = (page: Page) => sidebar(page).getByTestId('session-title-input')
+const isPatch = (response: { request(): { method(): string } }) => response.request().method() === 'PATCH'
+
+test('the first message titles the session; rename in place with Enter, Escape and blur; duplicates get ordinals', async ({ page }) => {
+  const errors = trackErrors(page)
+  ensureDir(titleScreenshotDir)
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await open(page)
+  const id = await newChat(page)
+  const long = 'please refactor the session store so that titles persist across restarts'
+  const auto = 'please refactor the session store so that titles…'
+  await send(page, long)
+  await expect(currentRow(page)).toHaveText(auto)
+  await expect(page.locator('main h1')).toHaveText(auto)
+  await expect(currentRow(page)).toHaveAttribute('title', auto)
+  await expect(lastAssistantText(page)).toHaveText(`You said: ${long}`)
+
+  const look = (row: Locator) =>
+    row.evaluate((node) => {
+      const label = getComputedStyle(node.firstElementChild!)
+      const style = getComputedStyle(node)
+      const probe = document.createElement('span')
+      probe.style.color = 'var(--bangent-color-ink)'
+      document.body.append(probe)
+      const ink = getComputedStyle(probe).color
+      probe.remove()
+      return {
+        width: style.borderLeftWidth,
+        color: style.borderLeftColor,
+        weight: style.fontWeight,
+        background: style.backgroundColor,
+        label: { whiteSpace: label.whiteSpace, overflow: label.overflow, textOverflow: label.textOverflow },
+        ink,
+      }
+    })
+  const active = await look(currentRow(page))
+  expect(active).toMatchObject({ width: '2px', background: 'rgba(0, 0, 0, 0)' })
+  expect(active.color).toBe(active.ink)
+  expect(active.label).toEqual({ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' })
+  const other = await look(sidebar(page).locator('[data-testid="session-row"]:not([aria-current])').first())
+  expect(other).toMatchObject({ width: '2px', color: 'rgba(0, 0, 0, 0)', weight: active.weight })
+
+  await currentRow(page).dblclick()
+  await expect(titleInput(page)).toBeFocused()
+  await expect(titleInput(page)).toHaveValue(auto)
+  expect(await titleInput(page).evaluate((node: HTMLInputElement) => [node.selectionStart, node.selectionEnd])).toEqual([0, auto.length])
+  expect(await sidebar(page).getByTestId('session-row-editing').evaluate((node) => getComputedStyle(node).borderLeftWidth)).toBe('2px')
+  await titleInput(page).fill('Renamed by hand')
+  const renamed = page.waitForResponse(isPatch)
+  await page.keyboard.press('Enter')
+  expect((await renamed).status()).toBe(200)
+  await expect(currentRow(page)).toHaveText('Renamed by hand')
+  await expect(currentRow(page)).toBeFocused()
+  await expect(page.locator('main h1')).toHaveText('Renamed by hand')
+  await page.reload({ waitUntil: 'networkidle' })
+  expect(await sessionReady(page)).toBe(id)
+  await expect(currentRow(page)).toHaveText('Renamed by hand')
+
+  const patches: string[] = []
+  page.on('request', (sent) => {
+    if (sent.method() === 'PATCH') patches.push(sent.url())
+  })
+  await currentRow(page).focus()
+  await page.keyboard.press('r')
+  await expect(titleInput(page)).toBeFocused()
+  await titleInput(page).fill('not kept')
+  await page.keyboard.press('Escape')
+  await expect(titleInput(page)).toHaveCount(0)
+  await expect(currentRow(page)).toHaveText('Renamed by hand')
+  await page.waitForTimeout(200)
+  expect(patches).toEqual([])
+
+  await currentRow(page).dblclick()
+  await titleInput(page).fill('Blurred name')
+  const blurred = page.waitForResponse(isPatch)
+  await page.locator('main h1').click()
+  expect((await blurred).status()).toBe(200)
+  await expect(currentRow(page)).toHaveText('Blurred name')
+
+  await currentRow(page).dblclick()
+  await titleInput(page).fill('')
+  const cleared = page.waitForResponse(isPatch)
+  await page.keyboard.press('Enter')
+  expect((await cleared).status()).toBe(200)
+  await expect(currentRow(page)).toHaveText(auto)
+
+  for (let twin = 0; twin < 2; twin += 1) {
+    await newChat(page)
+    await currentRow(page).dblclick()
+    await titleInput(page).fill('Twin')
+    const saved = page.waitForResponse(isPatch)
+    await page.keyboard.press('Enter')
+    expect((await saved).status()).toBe(200)
+  }
+  const twins = sessionRows(page).filter({ hasText: /^\d+ · Twin$/ })
+  await expect(twins).toHaveText(['1 · Twin', '2 · Twin'])
+  await expect(twins.nth(0)).toHaveAttribute('title', 'Twin')
+  await expect(twins.nth(1)).toHaveAttribute('title', 'Twin')
+  await expect(currentRow(page)).toHaveText('1 · Twin')
+  await currentRow(page).dblclick()
+  await expect(titleInput(page)).toHaveValue('Twin')
+  await page.keyboard.press('Escape')
+
+  const input = await readyComposer(page)
+  await input.pressSequentially('@Twi')
+  await expect(composerOptions(page).filter({ hasText: 'Twin' })).toHaveText(['Session · Twin✓', 'Session · Twin'])
+  await page.keyboard.press('Enter')
+  await expect(input).toHaveValue('@Twin ')
+  await input.fill('')
+
+  await sessionRows(page).filter({ hasText: auto }).click()
+  await expect(currentRow(page)).toHaveText(auto)
+  await expect(lastAssistantText(page)).toHaveText(`You said: ${long}`)
+  for (const [width, height] of [
+    [1440, 900],
+    [375, 812],
+  ] as const) {
+    await page.setViewportSize({ width, height })
+    await expectNoHorizontalOverflow(page)
+    await composerInput(page).blur()
+    if (width === 375) {
+      await page.getByTestId('sessions-trigger').click()
+      await expect(page.getByTestId('sessions-sheet').locator('[data-testid="session-row"][aria-current="page"]')).toHaveText(auto)
+    }
+    await page.screenshot({ path: join(titleScreenshotDir, `titles-${width}.png`) })
+  }
+  await page.getByTestId('sessions-close').click()
 
   expect(errors).toEqual([])
 })

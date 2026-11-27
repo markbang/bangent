@@ -2,6 +2,12 @@ import { safeValidateUIMessages, UI_MESSAGE_STREAM_HEADERS, type UIMessage } fro
 import { Hono, type Context } from 'hono'
 import { streamSSE } from 'hono/streaming'
 import type { ContentfulStatusCode } from 'hono/utils/http-status'
+import {
+  AttachmentTooLargeError,
+  MAX_ATTACHMENT_BYTES,
+  UnknownAttachmentSessionError,
+  type AttachmentStore,
+} from './attachments/attachment-store'
 import { initialPiMapState, mapPiEvent } from './chat/map-pi-event'
 import type { RunStore } from './chat/run-store'
 import type { SandboxProvider } from './chat/types'
@@ -18,6 +24,11 @@ type ErrorCode =
   | 'invalid-session-id'
   | 'session-not-found'
   | 'invalid-query'
+  | 'invalid-title'
+  | 'invalid-text'
+  | 'invalid-attachment'
+  | 'attachment-too-large'
+  | 'attachment-not-found'
   | 'unavailable'
   | 'not-found'
   | 'internal'
@@ -52,6 +63,9 @@ const runIdPattern = /^[A-Za-z0-9_-]+$/
 const modelPattern = /^[A-Za-z0-9._:-]{1,64}$/
 const sessionIdPattern = /^[A-Za-z0-9_-]{1,80}$/
 const maxDraftLength = 100_000
+const maxTitleLength = 200
+/** Room for the multipart boundary and headers around a file at the size limit. */
+const multipartOverhead = 64 * 1024
 
 type Cursor = { runId: string; seq: number }
 
@@ -150,14 +164,35 @@ export type ChatAppOptions = {
   sessions?: SessionStore
   /** Directory `/api/files` lists, read-only. */
   filesRoot?: string
+  attachments?: AttachmentStore
 }
 
-export function createChatApp({ provider, store, heartbeatMs = 15_000, sessions, filesRoot }: ChatAppOptions) {
+const attachmentUrl = (sessionId: string, attachmentId: string) =>
+  `/api/sessions/${encodeURIComponent(sessionId)}/attachments/${encodeURIComponent(attachmentId)}`
+
+const tooLarge = (size: number) =>
+  new ApiError(
+    413,
+    'attachment-too-large',
+    `The file is ${(size / (1024 * 1024)).toFixed(1)} MB; the maximum is ${MAX_ATTACHMENT_BYTES / (1024 * 1024)} MB.`,
+  )
+
+function contentDisposition(filename: string): string {
+  const ascii = filename.replace(/[^\x20-\x7E]/g, '_').replace(/["\\]/g, '_')
+  return `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(filename)}`
+}
+
+export function createChatApp({ provider, store, heartbeatMs = 15_000, sessions, filesRoot, attachments }: ChatAppOptions) {
   const app = new Hono()
 
   const sessionStore = (): SessionStore => {
     if (!sessions) throw new ApiError(503, 'unavailable', 'Sessions are not configured on this server.')
     return sessions
+  }
+
+  const attachmentStore = (): AttachmentStore => {
+    if (!attachments) throw new ApiError(503, 'unavailable', 'Attachments are not configured on this server.')
+    return attachments
   }
 
   function startRun({ chatId, messages, model }: ChatRequest): string {
@@ -265,10 +300,87 @@ export function createChatApp({ provider, store, heartbeatMs = 15_000, sessions,
     return c.json(store.save(id, body))
   })
 
+  app.patch('/api/sessions/:id', async (c) => {
+    const store = sessionStore()
+    const id = sessionIdFrom(c)
+    const { title } = await readJson(c, 'invalid-title', '{ "title": string }')
+    if (typeof title !== 'string' || title.length > maxTitleLength) {
+      throw new ApiError(400, 'invalid-title', `"title" must be a string of at most ${maxTitleLength} characters; send "" to use the automatic title.`)
+    }
+    const session = store.rename(id, title)
+    if (!session) throw sessionNotFound(id)
+    return c.json({ session })
+  })
+
+  app.post('/api/sessions/:id/auto-title', async (c) => {
+    const store = sessionStore()
+    const id = sessionIdFrom(c)
+    const { text } = await readJson(c, 'invalid-text', '{ "text": string }')
+    if (typeof text !== 'string' || text.length > maxDraftLength) {
+      throw new ApiError(400, 'invalid-text', `"text" must be a string of at most ${maxDraftLength} characters.`)
+    }
+    const session = store.autoTitle(id, text)
+    if (!session) throw sessionNotFound(id)
+    return c.json({ session })
+  })
+
   app.delete('/api/sessions/:id', (c) => {
     const id = sessionIdFrom(c)
     if (!sessionStore().delete(id)) throw sessionNotFound(id)
+    try {
+      attachments?.removeSession(id)
+    } catch (error) {
+      console.error(`Removing attachments of deleted session ${id} failed`, error)
+    }
     return c.json({ ok: true })
+  })
+
+  app.post('/api/sessions/:id/attachments', async (c) => {
+    const files = attachmentStore()
+    const id = sessionIdFrom(c)
+    if (!sessionStore().get(id)) throw sessionNotFound(id)
+    const declared = Number(c.req.header('content-length') ?? 0)
+    if (declared > MAX_ATTACHMENT_BYTES + multipartOverhead) throw tooLarge(declared - multipartOverhead)
+    let file: unknown
+    try {
+      file = (await c.req.parseBody())['file']
+    } catch {
+      throw new ApiError(400, 'invalid-attachment', 'Body must be multipart/form-data with a "file" field.')
+    }
+    if (!(file instanceof File)) throw new ApiError(400, 'invalid-attachment', 'Body must be multipart/form-data with a "file" field.')
+    if (file.size > MAX_ATTACHMENT_BYTES) throw tooLarge(file.size)
+    try {
+      const saved = files.save({
+        sessionId: id,
+        filename: file.name,
+        mediaType: file.type,
+        size: file.size,
+        data: new Uint8Array(await file.arrayBuffer()),
+      })
+      const { id: attachmentId, filename, mediaType, size } = saved
+      return c.json({ attachment: { id: attachmentId, filename, mediaType, size, url: attachmentUrl(id, attachmentId) } }, 201)
+    } catch (error) {
+      if (error instanceof AttachmentTooLargeError) throw tooLarge(error.size)
+      if (error instanceof UnknownAttachmentSessionError) throw sessionNotFound(id)
+      throw error
+    }
+  })
+
+  app.get('/api/sessions/:id/attachments/:attachmentId', (c) => {
+    const files = attachmentStore()
+    const id = sessionIdFrom(c)
+    const attachmentId = c.req.param('attachmentId')
+    const stored = files.get(id, attachmentId)
+    if (!stored) throw new ApiError(404, 'attachment-not-found', `No attachment ${attachmentId} in session ${id}.`)
+    return new Response(Bun.file(stored.path), {
+      headers: {
+        'content-type': stored.mediaType,
+        'content-disposition': contentDisposition(stored.filename),
+        'x-content-type-options': 'nosniff',
+        'content-security-policy': "sandbox; default-src 'none'",
+        'cache-control': 'private, max-age=31536000, immutable',
+      },
+    })
   })
 
   app.get('/api/files', (c) => {

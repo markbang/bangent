@@ -1,6 +1,6 @@
 export type Trigger = { kind: 'mention' | 'command'; start: number; end: number; query: string }
 
-export type ComposerItem = { id: string; label: string; mono: boolean; insert: string; checked?: boolean }
+export type ComposerItem = { id: string; label: string; mono: boolean; insert: string; checked?: boolean; separated?: boolean }
 
 export type SlashCommand = 'model' | 'clear' | 'pause' | 'resume'
 
@@ -39,12 +39,21 @@ export function mentionItems(
   sessions: readonly { id: string; title: string }[],
   query: string,
 ): ComposerItem[] {
-  return [
-    ...files.filter((path) => matches(path, query)).map((path) => ({ id: `file:${path}`, label: path, mono: true, insert: `@${path}` })),
-    ...sessions
-      .filter((session) => matches(session.title, query))
-      .map((session) => ({ id: `session:${session.id}`, label: session.title, mono: false, insert: `@${session.title}` })),
-  ]
+  const fileItems = files
+    .filter((path) => matches(path, query))
+    .map((path): ComposerItem => ({ id: `file:${path}`, label: path, mono: true, insert: `@${path}` }))
+  const sessionItems = sessions
+    .filter((session) => matches(session.title, query))
+    .map(
+      (session, index): ComposerItem => ({
+        id: `session:${session.id}`,
+        label: `Session · ${session.title}`,
+        mono: false,
+        insert: `@${session.title}`,
+        ...(index === 0 && fileItems.length > 0 ? { separated: true } : {}),
+      }),
+    )
+  return [...fileItems, ...sessionItems]
 }
 
 export function commandItems(query: string): ComposerItem[] {

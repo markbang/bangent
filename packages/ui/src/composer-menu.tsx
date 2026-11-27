@@ -10,6 +10,8 @@ export interface ComposerMenuOption {
   mono?: boolean
   /** The option's current value, such as the model in use. */
   checked?: boolean
+  /** Starts a new group: one hairline above the option. */
+  separated?: boolean
 }
 
 export interface ComposerMenuProps {
@@ -82,6 +84,11 @@ const styles = stylex.create({
   check: {
     flexShrink: 0,
     color: color.ink,
+  },
+  separated: {
+    borderTopWidth: border.hairline,
+    borderTopStyle: 'solid',
+    borderTopColor: color.hairline,
   },
   active: {
     backgroundColor: color.surface2,
@@ -158,11 +165,12 @@ export function ComposerMenu({
                     aria-selected={index === activeIndex}
                     data-selected={index === activeIndex ? 'true' : undefined}
                     data-testid="composer-option"
+                    data-separated={option.separated ? 'true' : undefined}
                     onPointerMove={() => {
                       if (index !== activeIndex) onActiveChange(index)
                     }}
                     onClick={() => onSelect(index)}
-                    {...stylex.props(styles.option, index === activeIndex && styles.active)}
+                    {...stylex.props(styles.option, option.separated && styles.separated, index === activeIndex && styles.active)}
                   >
                     <span {...stylex.props(styles.label, option.mono && styles.mono)}>{option.label}</span>
                     {index === activeIndex || option.checked ? (
