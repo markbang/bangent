@@ -117,6 +117,11 @@ export const surface = stylex.create({
     lineHeight: type.bodyLineHeight,
     '::placeholder': { color: color.ink3 },
   },
+  /** Keeps the focus ring above a popup that sits on the textarea's top edge. */
+  textareaRaised: {
+    position: 'relative',
+    zIndex: 1,
+  },
   label: {
     fontSize: type.captionSize,
     lineHeight: type.captionLineHeight,

@@ -1,7 +1,26 @@
-import { Button, Textarea } from '@bangent/ui'
-import { space } from '@bangent/ui/tokens.stylex'
+import { Button, ComposerMenu, composerOptionId, FilePicker, SendButton, Textarea } from '@bangent/ui'
+import { color, radius, size, space, type } from '@bangent/ui/tokens.stylex'
 import * as stylex from '@stylexjs/stylex'
-import type { FormEvent, KeyboardEvent } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
+import {
+  appendTranscript,
+  commandItems,
+  createSendGuard,
+  detectTrigger,
+  insertReference,
+  mentionItems,
+  modelItems,
+  models,
+  moveIndex,
+  removeTrigger,
+  workspaceFiles,
+  type ComposerItem,
+  type SlashCommand,
+  type Trigger,
+} from './composer-model'
+import { finalTranscript, speechRecognition, type SpeechRecognitionLike } from './speech'
+
+export type SandboxCommand = Extract<SlashCommand, 'pause' | 'resume'>
 
 export interface ComposerProps {
   value: string
@@ -9,31 +28,255 @@ export interface ComposerProps {
   onSend: () => void
   onStop: () => void
   streaming: boolean
+  sessions: readonly { id: string; title: string }[]
+  model: string
+  onModelChange: (model: string) => void
+  onCommand: (command: SandboxCommand) => void
+  attachments: readonly File[]
+  onAttach: (files: File[]) => void
+  onRemoveAttachment: (index: number) => void
+  files?: readonly string[]
 }
 
 const styles = stylex.create({
   form: {
     display: 'flex',
+    flexDirection: 'column',
+    gap: space.xs,
+    minWidth: 0,
+    margin: 0,
+  },
+  row: {
+    display: 'flex',
     alignItems: 'flex-end',
     gap: space.md,
     minWidth: 0,
-    margin: 0,
   },
   field: {
     flexGrow: 1,
     minWidth: 0,
   },
+  tools: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: space.lg,
+    minWidth: 0,
+  },
+  model: {
+    marginInlineStart: 'auto',
+  },
+  arrow: {
+    color: color.ink3,
+  },
+  attachments: {
+    display: 'flex',
+    flexWrap: 'wrap',
+    columnGap: space.lg,
+    minWidth: 0,
+  },
+  chip: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: space.xs,
+    minWidth: 0,
+    maxWidth: '100%',
+  },
+  chipName: {
+    minWidth: 0,
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+    fontSize: type.captionSize,
+    lineHeight: type.captionLineHeight,
+    color: color.ink2,
+  },
+  dot: {
+    flexShrink: 0,
+    width: size.dot,
+    height: size.dot,
+    borderRadius: radius.pill,
+    backgroundColor: color.ember,
+  },
 })
 
-/** Enter sends; Shift+Enter and IME composition keep their native behaviour. */
-const isSendKey = (event: KeyboardEvent<HTMLTextAreaElement>) =>
-  event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229
+type Menu = { kind: 'model' } | { kind: 'trigger' }
 
-export function Composer({ value, onChange, onSend, onStop, streaming }: ComposerProps) {
-  const blank = value.trim() === ''
+function useDictation(append: (text: string) => void) {
+  const [supported, setSupported] = useState(false)
+  const [recording, setRecording] = useState(false)
+  const recognition = useRef<SpeechRecognitionLike | null>(null)
+  const appendRef = useRef(append)
+  appendRef.current = append
+
+  useEffect(() => {
+    setSupported(speechRecognition() !== undefined)
+    return () => recognition.current?.stop()
+  }, [])
+
+  const toggle = () => {
+    if (recognition.current) {
+      recognition.current.stop()
+      return
+    }
+    const Recognition = speechRecognition()
+    if (!Recognition) return
+    const next = new Recognition()
+    next.continuous = true
+    next.interimResults = false
+    next.lang = navigator.language
+    next.onresult = (event) => appendRef.current(finalTranscript(event))
+    next.onend = next.onerror = () => {
+      if (recognition.current === next) recognition.current = null
+      setRecording(false)
+    }
+    try {
+      next.start()
+      recognition.current = next
+      setRecording(true)
+    } catch (error) {
+      console.error('Dictation could not start', error)
+    }
+  }
+
+  return { supported, recording, toggle }
+}
+
+export function Composer({
+  value,
+  onChange,
+  onSend,
+  onStop,
+  streaming,
+  sessions,
+  model,
+  onModelChange,
+  onCommand,
+  attachments,
+  onAttach,
+  onRemoveAttachment,
+  files = workspaceFiles,
+}: ComposerProps) {
+  const menuId = useId()
+  const fieldRef = useRef<HTMLDivElement>(null)
+  const inputRef = useRef<HTMLTextAreaElement>(null)
+  const [guard] = useState(createSendGuard)
+  const pendingCaret = useRef<number | null>(null)
+  const [caret, setCaret] = useState(0)
+  const [modelOpen, setModelOpen] = useState(false)
+  const [dismissedAt, setDismissedAt] = useState<number | null>(null)
+  const [active, setActive] = useState(0)
+  const [focused, setFocused] = useState(false)
+  const valueRef = useRef(value)
+  valueRef.current = value
+
+  const dictation = useDictation((text) => {
+    const next = appendTranscript(valueRef.current, text)
+    if (next === valueRef.current) return
+    pendingCaret.current = next.length
+    setCaret(next.length)
+    onChange(next)
+  })
+
+  useLayoutEffect(() => {
+    const input = inputRef.current
+    if (input && pendingCaret.current !== null) {
+      input.setSelectionRange(pendingCaret.current, pendingCaret.current)
+      pendingCaret.current = null
+    }
+  }, [value])
+
+  const trigger = modelOpen ? null : detectTrigger(value, caret)
+  const menu: Menu | null = modelOpen ? { kind: 'model' } : trigger && trigger.start !== dismissedAt ? { kind: 'trigger' } : null
+  const items: ComposerItem[] = modelOpen
+    ? modelItems(model)
+    : trigger?.kind === 'mention'
+      ? mentionItems(files, sessions, trigger.query)
+      : trigger?.kind === 'command'
+        ? commandItems(trigger.query)
+        : []
+  const activeIndex = Math.min(active, Math.max(items.length - 1, 0))
+  const open = focused && menu !== null
+  const modelLabel = models.find((entry) => entry.id === model)?.label ?? model
+
+  const focusInput = () => inputRef.current?.focus()
+
+  const setDraft = (next: string, nextCaret: number) => {
+    pendingCaret.current = nextCaret
+    setCaret(nextCaret)
+    onChange(next)
+  }
+
+  const close = () => {
+    if (modelOpen) setModelOpen(false)
+    else if (trigger) setDismissedAt(trigger.start)
+    focusInput()
+  }
+
+  const openModels = () => {
+    setActive(Math.max(models.findIndex((entry) => entry.id === model), 0))
+    setModelOpen(true)
+    focusInput()
+  }
+
+  const runCommand = (command: SlashCommand, token: Trigger) => {
+    if (command === 'clear') setDraft('', 0)
+    else {
+      const next = removeTrigger(value, token)
+      setDraft(next.value, next.caret)
+    }
+    if (command === 'model') openModels()
+    else if (command !== 'clear') onCommand(command)
+    focusInput()
+  }
+
+  const choose = (index: number) => {
+    const item = items[index]
+    if (!item) return
+    if (modelOpen) {
+      onModelChange(item.insert)
+      setModelOpen(false)
+      focusInput()
+      return
+    }
+    if (!trigger) return
+    if (trigger.kind === 'command') {
+      runCommand(item.insert.slice(1) as SlashCommand, trigger)
+      return
+    }
+    const next = insertReference(value, trigger, item.insert)
+    setDraft(next.value, next.caret)
+    focusInput()
+  }
+
+  const blank = value.trim() === '' && attachments.length === 0
   const submit = () => {
     if (!streaming && !blank) onSend()
   }
+
+  const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    const key = { key: event.key, shiftKey: event.shiftKey, isComposing: event.nativeEvent.isComposing, keyCode: event.keyCode }
+    if (open && !guard.isComposing(key)) {
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        event.preventDefault()
+        setActive(moveIndex(activeIndex, event.key === 'ArrowDown' ? 1 : -1, items.length))
+        return
+      }
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        close()
+        return
+      }
+      if (((event.key === 'Enter' && !event.shiftKey) || event.key === 'Tab') && items.length > 0) {
+        event.preventDefault()
+        choose(activeIndex)
+        return
+      }
+    }
+    if (!guard.shouldSend(key)) return
+    event.preventDefault()
+    submit()
+  }
+
   return (
     <form
       data-testid="composer"
@@ -43,30 +286,116 @@ export function Composer({ value, onChange, onSend, onStop, streaming }: Compose
         submit()
       }}
     >
-      <div {...stylex.props(styles.field)}>
-        <Textarea
-          testId="composer-input"
-          aria-label="Message"
-          placeholder="Message"
-          rows={1}
-          value={value}
-          onChange={(event) => onChange(event.target.value)}
-          onKeyDown={(event) => {
-            if (!isSendKey(event)) return
-            event.preventDefault()
-            submit()
-          }}
-        />
+      {attachments.length > 0 ? (
+        <ul aria-label="Attachments" {...stylex.props(styles.attachments)}>
+          {attachments.map((file, index) => (
+            <li key={`${index}-${file.name}`} data-testid="attachment-chip" {...stylex.props(styles.chip)}>
+              <span data-testid="attachment-name" title={file.name} {...stylex.props(styles.chipName)}>
+                {file.name}
+              </span>
+              <Button
+                variant="quiet"
+                data-testid="attachment-remove"
+                aria-label={`Remove ${file.name}`}
+                onClick={() => {
+                  onRemoveAttachment(index)
+                  focusInput()
+                }}
+              >
+                ×
+              </Button>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      <div {...stylex.props(styles.row)}>
+        <div ref={fieldRef} {...stylex.props(styles.field)}>
+          <Textarea
+            ref={inputRef}
+            testId="composer-input"
+            aria-label="Message"
+            placeholder={dictation.recording ? 'Listening…' : 'Message'}
+            rows={1}
+            value={value}
+            popup={{ id: menuId, open, activeId: items.length > 0 ? composerOptionId(menuId, activeIndex) : undefined }}
+            onChange={(event) => {
+              const next = event.target.value
+              const nextCaret = event.target.selectionStart
+              const nextTrigger = detectTrigger(next, nextCaret)
+              if (!nextTrigger || nextTrigger.start !== dismissedAt) setDismissedAt(null)
+              setModelOpen(false)
+              setActive(0)
+              setCaret(nextCaret)
+              onChange(next)
+            }}
+            onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
+            onPaste={(event) => {
+              const pasted = Array.from(event.clipboardData.files)
+              if (pasted.length === 0) return
+              event.preventDefault()
+              onAttach(pasted)
+            }}
+            onCompositionStart={guard.compositionStart}
+            onCompositionEnd={guard.compositionEnd}
+            onKeyDown={onKeyDown}
+            onFocus={() => setFocused(true)}
+            onBlur={() => {
+              setFocused(false)
+              setModelOpen(false)
+            }}
+          />
+        </div>
+        {streaming ? (
+          <SendButton mode="stop" data-testid="stop-button" onClick={onStop} />
+        ) : (
+          <SendButton mode="send" data-testid="send-button" disabled={blank} />
+        )}
       </div>
-      {streaming ? (
-        <Button variant="line" data-testid="stop-button" onClick={onStop}>
-          Stop
-        </Button>
-      ) : (
-        <Button variant="fill" type="submit" data-testid="send-button" disabled={blank}>
-          Send
-        </Button>
-      )}
+      <div {...stylex.props(styles.tools)}>
+        <FilePicker onFiles={onAttach} testIds={{ button: 'attach-button', input: 'attach-input' }}>
+          Attach
+        </FilePicker>
+        {dictation.supported ? (
+          <Button variant="quiet" data-testid="dictate-button" aria-pressed={dictation.recording} onClick={dictation.toggle}>
+            {dictation.recording ? (
+              <>
+                <span data-testid="dictate-dot" aria-hidden="true" {...stylex.props(styles.dot)} />
+                Listening
+              </>
+            ) : (
+              'Dictate'
+            )}
+          </Button>
+        ) : null}
+        <div {...stylex.props(styles.model)}>
+          <Button
+            variant="quiet"
+            data-testid="model-button"
+            aria-label="Choose model"
+            aria-haspopup="listbox"
+            aria-expanded={open && modelOpen}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => (modelOpen ? close() : openModels())}
+          >
+            {modelLabel}
+            <span aria-hidden="true" {...stylex.props(styles.arrow)}>
+              ↓
+            </span>
+          </Button>
+        </div>
+      </div>
+      <ComposerMenu
+        id={menuId}
+        label={modelOpen ? 'Models' : trigger?.kind === 'command' ? 'Commands' : 'References'}
+        open={open}
+        anchor={fieldRef}
+        options={items}
+        activeIndex={activeIndex}
+        emptyText="No matches"
+        onActiveChange={setActive}
+        onSelect={choose}
+        onClose={close}
+      />
     </form>
   )
 }

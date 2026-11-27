@@ -2,12 +2,13 @@ import { Button, Sheet, visuallyHidden } from '@bangent/ui'
 import { border, breakpoint, color, size, space, type } from '@bangent/ui/tokens.stylex'
 import { useChat } from '@ai-sdk/react'
 import * as stylex from '@stylexjs/stylex'
-import { DefaultChatTransport } from 'ai'
+import { convertFileListToFileUIParts, DefaultChatTransport } from 'ai'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { BrandMark } from '../brand-mark'
 import { ApprovalStack, type ApprovalResolution } from './approval-row'
 import { approvalForComposer, createApproval, enqueueApproval, resolveApproval, type ApprovalAction, type ApprovalQueue, type ApprovalRequest } from './approvals'
-import { Composer } from './composer'
+import { Composer, type SandboxCommand } from './composer'
+import { defaultModel } from './composer-model'
 import { ConversationList, type SandboxState, type Session } from './conversation-list'
 import { MessageList } from './message-list'
 import { ThemeToggle } from './theme-toggle'
@@ -151,8 +152,16 @@ const styles = stylex.create({
   },
 })
 
-function useRunTransport() {
+function toFileList(files: readonly File[]): FileList {
+  const transfer = new DataTransfer()
+  for (const file of files) transfer.items.add(file)
+  return transfer.files
+}
+
+function useRunTransport(model: string) {
   const runIdRef = useRef<string | undefined>(undefined)
+  const modelRef = useRef(model)
+  modelRef.current = model
   const transport = useMemo(() => {
     const recordRunId = async (input: RequestInfo | URL, init?: RequestInit) => {
       const response = await fetch(input, init)
@@ -163,6 +172,7 @@ function useRunTransport() {
     return new DefaultChatTransport({
       api: '/api/chat',
       resumeStreamIsReplay: true,
+      body: () => ({ model: modelRef.current }),
       // Bun's global types add `fetch.preconnect`; the transport only ever calls it.
       fetch: recordRunId as typeof fetch,
       prepareReconnectToStreamRequest: () => {
@@ -199,7 +209,9 @@ export function ChatPage() {
   const [approvals, setApprovals] = useState<Readonly<Record<string, ApprovalQueue>>>({})
   const [sandboxes, setSandboxes] = useState<Readonly<Record<string, SandboxState>>>({})
   const [announcement, setAnnouncement] = useState('')
-  const { transport, runIdRef } = useRunTransport()
+  const [model, setModel] = useState(defaultModel)
+  const [attachments, setAttachments] = useState<readonly File[]>([])
+  const { transport, runIdRef } = useRunTransport(model)
 
   const chat = useChat({
     id: activeId,
@@ -275,18 +287,29 @@ export function ChatPage() {
     if (status === 'approved') execute(request.action)
   }
 
-  const send = () => {
+  const send = async () => {
     const text = draft.trim()
-    if (!text || streaming) return
-    const gated = approvalForComposer(text, activeId, crypto.randomUUID())
+    if ((!text && attachments.length === 0) || streaming) return
+    const gated = attachments.length === 0 ? approvalForComposer(text, activeId, crypto.randomUUID()) : undefined
     if (gated) {
       setDraft('')
       enqueue(gated)
       return
     }
+    const picked = attachments
     setInterrupted(false)
     setDraft('')
-    void chat.sendMessage({ text })
+    setAttachments([])
+    const files = picked.length > 0 ? await convertFileListToFileUIParts(toFileList(picked)) : undefined
+    await chat.sendMessage(files ? (text ? { text, files } : { files }) : { text })
+  }
+
+  const runSandboxCommand = (command: SandboxCommand) => {
+    if (command === 'pause') {
+      if (sandboxState === 'running') ask({ kind: 'pause-sandbox', sessionId: activeId, title: activeTitle })
+      return
+    }
+    if (sandboxState === 'paused') setSandboxes((current) => ({ ...current, [activeId]: 'running' }))
   }
 
   const stop = () => {
@@ -379,7 +402,20 @@ export function ChatPage() {
                 </Button>
               ) : null}
             </div>
-            <Composer value={draft} onChange={setDraft} onSend={send} onStop={stop} streaming={streaming} />
+            <Composer
+              attachments={attachments}
+              onAttach={(files) => setAttachments((current) => [...current, ...files])}
+              onRemoveAttachment={(index) => setAttachments((current) => current.filter((_, at) => at !== index))}
+              value={draft}
+              onChange={setDraft}
+              onSend={() => void send()}
+              onStop={stop}
+              streaming={streaming}
+              sessions={sessions}
+              model={model}
+              onModelChange={setModel}
+              onCommand={runSandboxCommand}
+            />
           </div>
         </footer>
       </main>

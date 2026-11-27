@@ -11,7 +11,7 @@ export type ToolGroupBlock = {
 }
 
 export type ConversationBlock =
-  | { kind: 'user'; id: string; text: string }
+  | { kind: 'user'; id: string; text: string; files: readonly string[] }
   | { kind: 'assistant-text'; id: string; text: string }
   | ToolGroupBlock
 
@@ -28,7 +28,8 @@ export function groupConversation(messages: readonly UIMessage[]): ConversationB
     if (message.role === 'user') {
       flush()
       const text = message.parts.flatMap((part) => (part.type === 'text' ? [part.text] : [])).join('\n')
-      blocks.push({ kind: 'user', id: message.id, text })
+      const files = message.parts.flatMap((part) => (part.type === 'file' ? [part.filename ?? part.mediaType] : []))
+      blocks.push({ kind: 'user', id: message.id, text, files })
       continue
     }
     if (message.role !== 'assistant') continue

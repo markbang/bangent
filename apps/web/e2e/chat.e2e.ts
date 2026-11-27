@@ -5,6 +5,7 @@ import { expect, test, type Locator, type Page } from '@playwright/test'
 const screenshotDir = process.env.CHAT_UI_SCREENSHOT_DIR ?? join(process.cwd(), 'docs/spikes/artifacts/chat-ui')
 const traceScreenshotDir = process.env.CHAT_UI_SCREENSHOT_DIR ?? join(process.cwd(), 'docs/spikes/artifacts/tool-trace')
 const approvalScreenshotDir = process.env.CHAT_UI_SCREENSHOT_DIR ?? join(process.cwd(), 'docs/spikes/artifacts/approval')
+const composerScreenshotDir = process.env.CHAT_UI_SCREENSHOT_DIR ?? join(process.cwd(), 'docs/spikes/artifacts/composer')
 
 function ensureDir(dir: string) {
   try {
@@ -544,6 +545,478 @@ test('reduced motion: the approval row has no transition', async ({ page }) => {
     })
     expect(motion).toEqual({ transition: '0s', animation: 'none' })
   }
+})
+
+const composerInput = (page: Page) => page.getByTestId('composer-input')
+const composerMenu = (page: Page) => page.getByTestId('composer-menu')
+const composerOptions = (page: Page) => page.getByTestId('composer-option')
+
+/** Waits until React owns the composer, then leaves it empty and focused. */
+async function readyComposer(page: Page) {
+  const input = composerInput(page)
+  await expect(async () => {
+    await input.fill('x')
+    await expect(page.getByTestId('send-button')).toBeEnabled({ timeout: 500 })
+  }).toPass()
+  await input.fill('')
+  await input.focus()
+  return input
+}
+
+const caretOf = (input: Locator) => input.evaluate((node: HTMLTextAreaElement) => node.selectionStart)
+
+test('@ lists files and sessions above the input; ArrowDown + Enter inserts a reference', async ({ page }) => {
+  const errors = trackErrors(page)
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await open(page)
+  await page.getByTestId('new-chat').click()
+  const input = await readyComposer(page)
+
+  await input.pressSequentially('see @')
+  await expect(composerMenu(page)).toBeVisible()
+  await expect(composerOptions(page).filter({ hasText: 'apps/web/src/chat/chat-page.tsx' })).toHaveCount(1)
+  await expect(composerOptions(page).filter({ hasText: 'Editor route' })).toHaveCount(1)
+  const fileFont = await composerOptions(page).filter({ hasText: 'docs/design/tokens.json' }).evaluate((node) => getComputedStyle(node.firstElementChild!).fontFamily)
+  const sessionFont = await composerOptions(page).filter({ hasText: 'Editor route' }).evaluate((node) => getComputedStyle(node.firstElementChild!).fontFamily)
+  expect(fileFont).toContain('monospace')
+  expect(sessionFont).not.toContain('monospace')
+
+  await input.pressSequentially('CHAT')
+  await expect(composerOptions(page).first()).toHaveText('apps/web/e2e/chat.e2e.ts✓')
+  await expect(composerOptions(page).last()).toHaveText('Chat wire')
+  await expect(input).toHaveAttribute('aria-expanded', 'true')
+  const listboxId = await input.getAttribute('aria-controls')
+  expect(listboxId).toBeTruthy()
+  await expect(page.locator(`[id="${listboxId}"]`)).toHaveAttribute('role', 'listbox')
+
+  await page.keyboard.press('ArrowDown')
+  const selected = page.locator('[data-testid="composer-option"][data-selected="true"]')
+  await expect(selected).toHaveText('apps/web/server/chat/fake-pi.ts✓')
+  await expect(selected).toHaveAttribute('aria-selected', 'true')
+  await expect(selected.getByTestId('composer-option-check')).toHaveText('✓')
+  await expect(page.getByTestId('composer-option-check')).toHaveCount(1)
+  expect(await input.getAttribute('aria-activedescendant')).toBe(await selected.getAttribute('id'))
+  await expect(input).toBeFocused()
+
+  await page.keyboard.press('Enter')
+  const inserted = 'see @apps/web/server/chat/fake-pi.ts '
+  await expect(input).toHaveValue(inserted)
+  expect(await caretOf(input)).toBe(inserted.length)
+  await expect(composerMenu(page)).toHaveCount(0)
+  await expect(input).toHaveAttribute('aria-expanded', 'false')
+  await expect(page.getByTestId('user-message')).toHaveCount(0)
+
+  await input.pressSequentially('and@')
+  await expect(composerMenu(page)).toHaveCount(0)
+  await input.pressSequentially(' @foo/')
+  await expect(composerMenu(page)).toHaveCount(0)
+
+  await input.fill('ask ')
+  await input.pressSequentially('@EDIT')
+  await expect(composerOptions(page)).toHaveText(['Editor route✓'])
+  await page.keyboard.press('Tab')
+  await expect(input).toHaveValue('ask @Editor route ')
+  expect(await caretOf(input)).toBe('ask @Editor route '.length)
+  await expect(input).toBeFocused()
+  await expect(composerMenu(page)).toHaveCount(0)
+  await expect(page.getByTestId('user-message')).toHaveCount(0)
+
+  expect(errors).toEqual([])
+})
+
+test('/ lists commands; /clear clears, /pause asks inline, /resume runs the sandbox again', async ({ page }) => {
+  const errors = trackErrors(page)
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await open(page)
+  await page.getByTestId('new-chat').click()
+  const input = await readyComposer(page)
+
+  await input.pressSequentially('/')
+  await expect(composerOptions(page)).toHaveText(['/model✓', '/clear', '/pause', '/resume'])
+  await input.pressSequentially('cl')
+  await expect(composerOptions(page)).toHaveText(['/clear✓'])
+  await page.keyboard.press('Tab')
+  await expect(input).toHaveValue('')
+  await expect(composerMenu(page)).toHaveCount(0)
+
+  await input.pressSequentially('/zz')
+  await expect(page.getByTestId('composer-menu-empty')).toBeVisible()
+  await input.fill('')
+
+  await input.pressSequentially('/pa')
+  await expect(composerOptions(page)).toHaveText(['/pause✓'])
+  await page.keyboard.press('Enter')
+  await expect(input).toHaveValue('')
+  await expect(activeApprovalRow(page).getByTestId('approval-question')).toHaveText('Pause this sandbox?')
+  await page.getByTestId('approval-approve').click()
+  await expect(sidebar(page).getByTestId('sandbox-state')).toHaveText('Paused')
+
+  await input.focus()
+  await input.pressSequentially('/re')
+  await page.keyboard.press('ArrowUp')
+  await expect(page.locator('[data-testid="composer-option"][data-selected="true"]')).toHaveText('/resume✓')
+  await page.keyboard.press('Enter')
+  await expect(composerMenu(page)).toHaveCount(0)
+  await expect(sidebar(page).getByTestId('sandbox-state')).toHaveText('Running')
+  await expect(page.getByTestId('user-message')).toHaveCount(0)
+
+  expect(errors).toEqual([])
+})
+
+test('/model and the model button pick a model that is sent with the next message', async ({ page }) => {
+  const errors = trackErrors(page)
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await open(page)
+  await page.getByTestId('new-chat').click()
+  const input = await readyComposer(page)
+  const button = page.getByTestId('model-button')
+  await expect(button).toHaveText('Claude Sonnet 4.5↓')
+  await expect(button).toHaveAttribute('aria-label', 'Choose model')
+  await expect(button).toHaveAttribute('aria-haspopup', 'listbox')
+  await expect(button).toHaveAttribute('aria-expanded', 'false')
+
+  await input.pressSequentially('/mo')
+  await expect(composerOptions(page)).toHaveText(['/model✓'])
+  await page.keyboard.press('Enter')
+  await expect(input).toHaveValue('')
+  await expect(button).toHaveAttribute('aria-expanded', 'true')
+  await expect(composerOptions(page)).toHaveText(['Claude Sonnet 4.5✓', 'GPT-5.1', 'DeepSeek V3.2'])
+  await page.keyboard.press('ArrowDown')
+  await expect(composerOptions(page)).toHaveText(['Claude Sonnet 4.5✓', 'GPT-5.1✓', 'DeepSeek V3.2'])
+  await page.keyboard.press('Enter')
+  await expect(button).toHaveText('GPT-5.1↓')
+  await expect(button).toHaveAttribute('aria-expanded', 'false')
+  await expect(composerMenu(page)).toHaveCount(0)
+  await expect(input).toBeFocused()
+
+  await button.click()
+  await expect(composerMenu(page)).toBeVisible()
+  await expect(page.locator('[data-testid="composer-option"][data-selected="true"]')).toHaveText('GPT-5.1✓')
+  await composerOptions(page).filter({ hasText: 'DeepSeek V3.2' }).click()
+  await expect(button).toHaveText('DeepSeek V3.2↓')
+  await expect(input).toBeFocused()
+  await button.click()
+  await page.keyboard.press('ArrowUp')
+  await page.keyboard.press('Tab')
+  await expect(button).toHaveText('GPT-5.1↓')
+  await expect(input).toBeFocused()
+
+  const request = page.waitForRequest((candidate) => candidate.method() === 'POST' && new URL(candidate.url()).pathname === '/api/chat')
+  await send(page, 'which model')
+  expect((await request).postDataJSON()).toMatchObject({ model: 'gpt-5.1' })
+  await expect(lastAssistantText(page)).toHaveText('You said: which model')
+
+  expect(errors).toEqual([])
+})
+
+test('Shift+Enter keeps a newline; past six lines the field scrolls and a long paste stays inside it', async ({ page }) => {
+  const errors = trackErrors(page)
+  for (const [width, height] of [
+    [1440, 900],
+    [375, 812],
+  ] as const) {
+    await page.setViewportSize({ width, height })
+    await open(page)
+    const input = await readyComposer(page)
+    const footerTop = async () => (await page.locator('footer').boundingBox())!.y
+
+    await input.pressSequentially('line 1')
+    await page.keyboard.press('Shift+Enter')
+    await input.pressSequentially('line 2')
+    await expect(input).toHaveValue('line 1\nline 2')
+    for (let line = 3; line <= 6; line++) {
+      await page.keyboard.press('Shift+Enter')
+      await input.pressSequentially(`line ${line}`)
+    }
+    const six = await input.evaluate((node) => ({ scroll: node.scrollHeight, client: node.clientHeight, offset: node.offsetHeight }))
+    expect(six.scroll).toBeLessThanOrEqual(six.client)
+    const sixLinesTop = await footerTop()
+
+    for (let line = 7; line <= 8; line++) {
+      await page.keyboard.press('Shift+Enter')
+      await input.pressSequentially(`line ${line}`)
+    }
+    const eight = await input.evaluate((node) => ({ scroll: node.scrollHeight, client: node.clientHeight, offset: node.offsetHeight }))
+    expect(eight.scroll).toBeGreaterThan(eight.client)
+    expect(eight.offset).toBe(six.offset)
+    expect(await footerTop()).toBe(sixLinesTop)
+    await expect(page.getByTestId('user-message')).toHaveCount(0)
+
+    await input.fill('')
+    await page.keyboard.insertText(`${'pasted-without-spaces-'.repeat(200)}\n${'word '.repeat(400)}`)
+    const pasted = await input.evaluate((node) => ({ scroll: node.scrollHeight, client: node.clientHeight, offset: node.offsetHeight, scrollWidth: node.scrollWidth, clientWidth: node.clientWidth }))
+    expect(pasted.offset).toBe(six.offset)
+    expect(pasted.scroll).toBeGreaterThan(pasted.client)
+    expect(pasted.scrollWidth).toBeLessThanOrEqual(pasted.clientWidth)
+    expect(await footerTop()).toBe(sixLinesTop)
+    expect(await page.evaluate(() => document.scrollingElement?.scrollTop ?? 0)).toBe(0)
+    await expectNoHorizontalOverflow(page)
+  }
+
+  expect(errors).toEqual([])
+})
+
+test('Escape closes the @ list and the model list and returns focus to the input', async ({ page }) => {
+  const errors = trackErrors(page)
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await open(page)
+  const input = await readyComposer(page)
+
+  await input.pressSequentially('@')
+  await expect(composerMenu(page)).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(composerMenu(page)).toHaveCount(0)
+  await expect(input).toBeFocused()
+  await expect(input).toHaveValue('@')
+  await input.pressSequentially('doc')
+  await expect(composerMenu(page)).toHaveCount(0)
+  await input.fill('')
+
+  await page.getByTestId('model-button').click()
+  await expect(composerMenu(page)).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(composerMenu(page)).toHaveCount(0)
+  await expect(input).toBeFocused()
+
+  expect(errors).toEqual([])
+})
+
+test('Enter during IME composition does not send', async ({ page }) => {
+  const errors = trackErrors(page)
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await open(page)
+  await page.getByTestId('new-chat').click()
+  const input = await readyComposer(page)
+  const compose = (type: 'compositionstart' | 'compositionend') =>
+    input.evaluate((node, eventType) => node.dispatchEvent(new CompositionEvent(eventType, { bubbles: true, data: '你好' })), type)
+
+  await input.pressSequentially('ni hao')
+  await compose('compositionstart')
+  await page.keyboard.press('Enter')
+  await expect(input).not.toHaveValue('')
+  await page.waitForTimeout(200)
+  await expect(page.getByTestId('user-message')).toHaveCount(0)
+
+  await compose('compositionend')
+  await page.keyboard.press('Enter')
+  await expect(page.getByTestId('user-message').last()).toContainText('ni hao')
+  await expect(input).toHaveValue('')
+
+  expect(errors).toEqual([])
+})
+
+test('dictation renders only when the browser has speech recognition, and records without motion', async ({ page }) => {
+  const errors = trackErrors(page)
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.addInitScript(() => {
+    const scope = window as unknown as Record<string, unknown>
+    delete scope.SpeechRecognition
+    delete scope.webkitSpeechRecognition
+  })
+  await open(page)
+  await readyComposer(page)
+  await expect(page.getByTestId('dictate-button')).toHaveCount(0)
+
+  await page.addInitScript(() => {
+    class FakeRecognition {
+      onend: (() => void) | null = null
+      start() {
+        ;(window as unknown as { dictation: FakeRecognition }).dictation = this
+      }
+      stop() {
+        this.onend?.()
+      }
+    }
+    ;(window as unknown as { SpeechRecognition: unknown }).SpeechRecognition = FakeRecognition
+  })
+  await open(page)
+  const input = await readyComposer(page)
+  const button = page.getByTestId('dictate-button')
+  await expect(button).toHaveText('Dictate')
+  await expect(button).toHaveAttribute('aria-pressed', 'false')
+  await expect(input).toHaveAttribute('placeholder', 'Message')
+  await input.fill('note')
+
+  await button.click()
+  await expect(button).toHaveText('Listening')
+  await expect(button).toHaveAttribute('aria-pressed', 'true')
+  await expect(input).toHaveAttribute('placeholder', 'Listening…')
+  const dot = button.getByTestId('dictate-dot')
+  await expect(dot).toBeVisible()
+  for (const node of [dot, button]) {
+    expect(await node.evaluate((element) => getComputedStyle(element).animationName)).toBe('none')
+  }
+
+  await page.evaluate(() => {
+    const recognition = (window as unknown as { dictation: { onresult: (event: unknown) => void } }).dictation
+    recognition.onresult({ resultIndex: 0, results: [{ isFinal: true, 0: { transcript: 'from my voice' } }] })
+  })
+  await expect(input).toHaveValue('note from my voice')
+
+  await button.click()
+  await expect(button).toHaveText('Dictate')
+  await expect(button).toHaveAttribute('aria-pressed', 'false')
+  await expect(input).toHaveAttribute('placeholder', 'Message')
+
+  expect(errors).toEqual([])
+})
+
+test('the composer popup is a top-hairline paper panel above the input, with screenshots', async ({ page }) => {
+  const errors = trackErrors(page)
+  ensureDir(composerScreenshotDir)
+
+  for (const [width, height] of [
+    [1440, 900],
+    [375, 812],
+  ] as const) {
+    await page.setViewportSize({ width, height })
+    await open(page)
+    const input = await readyComposer(page)
+    await input.pressSequentially('Look at @')
+    const menu = composerMenu(page)
+    await expect(menu).toBeVisible()
+    await page.keyboard.press('ArrowDown')
+
+    const style = await menu.evaluate((node) => {
+      const computed = getComputedStyle(node)
+      return {
+        radius: computed.borderRadius,
+        shadow: computed.boxShadow,
+        top: computed.borderTopWidth,
+        topStyle: computed.borderTopStyle,
+        bottom: computed.borderBottomWidth,
+        left: computed.borderLeftWidth,
+        right: computed.borderRightWidth,
+        transition: computed.transitionDuration,
+        animation: computed.animationName,
+      }
+    })
+    expect(style).toEqual({
+      radius: '0px',
+      shadow: 'none',
+      top: '1px',
+      topStyle: 'solid',
+      bottom: '0px',
+      left: '0px',
+      right: '0px',
+      transition: '0s',
+      animation: 'none',
+    })
+    const menuBox = (await menu.boundingBox())!
+    const inputBox = (await input.boundingBox())!
+    expect(Math.abs(menuBox.y + menuBox.height - inputBox.y), 'menu bottom meets input top').toBeLessThanOrEqual(1)
+    expect(Math.abs(menuBox.x - inputBox.x), 'menu aligns to the input').toBeLessThanOrEqual(1)
+    expect(menuBox.width).toBeGreaterThanOrEqual(176)
+    expect(menuBox.x).toBeGreaterThanOrEqual(0)
+    expect(menuBox.x + menuBox.width).toBeLessThanOrEqual(width)
+    const sendBox = (await page.getByTestId('send-button').boundingBox())!
+    expect(menuBox.x + menuBox.width, 'menu stays clear of the send button').toBeLessThanOrEqual(sendBox.x)
+    const row = await page.locator('[data-testid="composer-option"][data-selected="true"]').evaluate((node) => {
+      const label = node.firstElementChild as HTMLElement
+      return { display: getComputedStyle(node).display, overflow: getComputedStyle(label).textOverflow, check: node.lastElementChild?.textContent }
+    })
+    expect(row).toEqual({ display: 'flex', overflow: 'ellipsis', check: '✓' })
+    await expectNoHorizontalOverflow(page)
+    await page.screenshot({ path: join(composerScreenshotDir, `composer-${width}.png`) })
+  }
+
+  expect(errors).toEqual([])
+})
+
+test('attachments: pick or paste files, remove a chip, and send a file part with the message', async ({ page }) => {
+  const errors = trackErrors(page)
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await open(page)
+  await page.getByTestId('new-chat').click()
+  const input = await readyComposer(page)
+  await expect(page.getByTestId('send-button')).toBeDisabled()
+
+  await page.getByTestId('attach-input').setInputFiles([
+    { name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('hello from a file') },
+    { name: 'drop-me.txt', mimeType: 'text/plain', buffer: Buffer.from('gone') },
+  ])
+  await expect(page.getByTestId('attachment-name')).toHaveText(['notes.txt', 'drop-me.txt'])
+  const remove = page.getByTestId('attachment-remove').nth(1)
+  await expect(remove).toHaveAttribute('aria-label', 'Remove drop-me.txt')
+  await remove.click()
+  await expect(page.getByTestId('attachment-chip')).toHaveCount(1)
+  await expect(page.getByTestId('send-button')).toBeEnabled()
+
+  await input.evaluate((node) => {
+    const transfer = new DataTransfer()
+    transfer.items.add(new File(['pasted'], 'pasted.txt', { type: 'text/plain' }))
+    node.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }))
+  })
+  await expect(page.getByTestId('attachment-name')).toHaveText(['notes.txt', 'pasted.txt'])
+  await expect(input).toHaveValue('')
+
+  const request = page.waitForRequest((candidate) => candidate.method() === 'POST' && new URL(candidate.url()).pathname === '/api/chat')
+  const response = page.waitForResponse((candidate) => new URL(candidate.url()).pathname === '/api/chat')
+  await page.getByTestId('send-button').click()
+  const body = (await request).postDataJSON() as { messages: { role: string; parts: { type: string; filename?: string; url?: string }[] }[] }
+  const files = body.messages.at(-1)!.parts.filter((part) => part.type === 'file')
+  expect(files.map((part) => part.filename)).toEqual(['notes.txt', 'pasted.txt'])
+  expect(files[0]!.url).toMatch(/^data:text\/plain/)
+  expect((await response).status()).toBe(200)
+  await expect(page.getByTestId('user-message').last().getByTestId('user-attachment')).toHaveText(['notes.txt', 'pasted.txt'])
+  await expect(page.getByTestId('attachment-chip')).toHaveCount(0)
+  await expect(lastAssistantText(page)).toHaveText('Nothing to answer.')
+
+  expect(errors).toEqual([])
+})
+
+test('the send control is a square: ink when ready, ink-2 on hairline when not, Stop while streaming', async ({ page }) => {
+  const errors = trackErrors(page)
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await open(page)
+  await page.getByTestId('new-chat').click()
+  const input = await readyComposer(page)
+  const button = page.getByTestId('send-button')
+  await expect(button).toHaveAttribute('aria-label', 'Send')
+
+  const look = () =>
+    button.evaluate((node) => {
+      const style = getComputedStyle(node)
+      const probe = document.createElement('span')
+      document.body.append(probe)
+      const resolve = (name: string) => {
+        probe.style.color = `var(--bangent-color-${name})`
+        return getComputedStyle(probe).color
+      }
+      const tokens = { ink: resolve('ink'), ink2: resolve('ink-2'), paper: resolve('paper'), hairline: resolve('hairline') }
+      probe.remove()
+      const box = node.getBoundingClientRect()
+      return {
+        width: box.width,
+        height: box.height,
+        radius: style.borderRadius,
+        shadow: style.boxShadow,
+        opacity: style.opacity,
+        background: style.backgroundColor,
+        color: style.color,
+        tokens,
+      }
+    })
+
+  const off = await look()
+  expect(off).toMatchObject({ width: 30, height: 30, radius: '0px', shadow: 'none', opacity: '1' })
+  expect(off.background).toBe(off.tokens.hairline)
+  expect(off.color).toBe(off.tokens.ink2)
+
+  await input.fill('slow answer please')
+  const on = await look()
+  expect(on.background).toBe(on.tokens.ink)
+  expect(on.color).toBe(on.tokens.paper)
+
+  await page.keyboard.press('Enter')
+  const stop = page.getByTestId('stop-button')
+  await expect(stop).toHaveAttribute('aria-label', 'Stop')
+  const stopBox = (await stop.boundingBox())!
+  expect([stopBox.width, stopBox.height]).toEqual([30, 30])
+  await stop.click()
+  await expect(page.getByTestId('resume-button')).toBeVisible()
+
+  expect(errors).toEqual([])
 })
 
 test('/theme still renders', async ({ page }) => {

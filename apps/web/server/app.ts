@@ -6,7 +6,14 @@ import { initialPiMapState, mapPiEvent } from './chat/map-pi-event'
 import type { RunStore } from './chat/run-store'
 import type { SandboxProvider } from './chat/types'
 
-type ErrorCode = 'invalid-cursor' | 'run-not-found' | 'cursor-out-of-range' | 'invalid-messages' | 'not-found' | 'internal'
+type ErrorCode =
+  | 'invalid-cursor'
+  | 'run-not-found'
+  | 'cursor-out-of-range'
+  | 'invalid-messages'
+  | 'invalid-model'
+  | 'not-found'
+  | 'internal'
 
 class ApiError extends Error {
   constructor(
@@ -35,6 +42,7 @@ const isKnownPartType = (type: unknown) =>
   typeof type === 'string' && (knownPartTypes.has(type) || type.startsWith('data-') || type.startsWith('tool-'))
 
 const runIdPattern = /^[A-Za-z0-9_-]+$/
+const modelPattern = /^[A-Za-z0-9._:-]{1,64}$/
 
 type Cursor = { runId: string; seq: number }
 
@@ -53,7 +61,7 @@ function cursorFrom(c: Context): Cursor | undefined {
   return raw === undefined ? undefined : parseCursor(raw)
 }
 
-type ChatRequest = { chatId: string | undefined; messages: UIMessage[] }
+type ChatRequest = { chatId: string | undefined; messages: UIMessage[]; model: string | undefined }
 
 async function parseChatRequest(c: Context): Promise<ChatRequest> {
   let body: unknown
@@ -62,9 +70,12 @@ async function parseChatRequest(c: Context): Promise<ChatRequest> {
   } catch {
     throw new ApiError(400, 'invalid-messages', 'Body must be JSON: { "messages": UIMessage[] }.')
   }
-  const { messages, id } = (body as { messages?: unknown; id?: unknown } | null) ?? {}
+  const { messages, id, model } = (body as { messages?: unknown; id?: unknown; model?: unknown } | null) ?? {}
   if (!Array.isArray(messages)) {
     throw new ApiError(400, 'invalid-messages', 'Body must contain "messages" as an array of UIMessage.')
+  }
+  if (model !== undefined && (typeof model !== 'string' || !modelPattern.test(model))) {
+    throw new ApiError(400, 'invalid-model', `"model" must be a model id like "claude-sonnet-4.5", got ${JSON.stringify(model)}.`)
   }
   messages.forEach((message, index) => {
     const parts = (message as { parts?: unknown } | null)?.parts
@@ -82,7 +93,7 @@ async function parseChatRequest(c: Context): Promise<ChatRequest> {
     throw new ApiError(400, 'invalid-messages', `messages are not valid UIMessage[]: ${detail}`)
   }
   const chatId = typeof id === 'string' && runIdPattern.test(id) ? id : undefined
-  return { chatId, messages: result.data }
+  return { chatId, messages: result.data, model }
 }
 
 export type ChatAppOptions = {
@@ -95,13 +106,13 @@ export type ChatAppOptions = {
 export function createChatApp({ provider, store, heartbeatMs = 15_000 }: ChatAppOptions) {
   const app = new Hono()
 
-  function startRun({ chatId, messages }: ChatRequest): string {
+  function startRun({ chatId, messages, model }: ChatRequest): string {
     const runId = crypto.randomUUID()
     store.create(runId)
     void (async () => {
       let state = initialPiMapState(runId)
       try {
-        for await (const event of provider.run({ runId, chatId, messages })) {
+        for await (const event of provider.run({ runId, chatId, messages, ...(model === undefined ? {} : { model }) })) {
           const result = mapPiEvent(state, event)
           state = result.state
           for (const chunk of result.chunks) store.append(runId, chunk)

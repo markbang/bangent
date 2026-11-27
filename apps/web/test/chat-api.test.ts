@@ -160,6 +160,33 @@ describe('POST /api/chat', () => {
     expect(malformed.status).toBe(400)
     expect(((await malformed.json()) as { error: { code: string } }).error.code).toBe('invalid-cursor')
   })
+
+  test('passes the picked model to the sandbox run without changing the answer', async () => {
+    const fake = createFakePiProvider({ delayMs: 1 })
+    const models: (string | undefined)[] = []
+    const store = new RunStore({ path: ':memory:' })
+    stores.push(store)
+    const app = createChatApp({
+      store,
+      provider: {
+        run(input) {
+          models.push(input.model)
+          return fake.run(input)
+        },
+      },
+    })
+    const post = (body: unknown) =>
+      app.fetch(new Request('http://localhost/api/chat', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }))
+
+    const picked = await reconstruct(await collect(await post({ messages: [userMessage('which model')], model: 'gpt-5.1' })))
+    const unpicked = await reconstruct(await collect(await post({ messages: [userMessage('which model')] })))
+    expect(models).toEqual(['gpt-5.1', undefined])
+    expect(picked.parts).toEqual(unpicked.parts)
+
+    const invalid = await post({ messages: [userMessage('x')], model: 42 })
+    expect(invalid.status).toBe(400)
+    expect(((await invalid.json()) as { error: { code: string } }).error.code).toBe('invalid-model')
+  })
 })
 
 describe('fake scenarios', () => {

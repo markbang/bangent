@@ -88,7 +88,19 @@ describe('groupConversation', () => {
   test('a user message between tools splits groups', () => {
     const blocks = groupConversation([assistant('a1', [done('t1')]), user('u1', 'go on'), assistant('a2', [done('t2')])])
     expect(blocks.map((block) => block.kind)).toEqual(['tool-group', 'user', 'tool-group'])
-    expect(blocks[1]).toEqual({ kind: 'user', id: 'u1', text: 'go on' })
+    expect(blocks[1]).toEqual({ kind: 'user', id: 'u1', text: 'go on', files: [] })
+  })
+
+  test('a user message lists its attached file names', () => {
+    const message = {
+      id: 'u2',
+      role: 'user' as const,
+      parts: [
+        { type: 'text' as const, text: 'see attached' },
+        { type: 'file' as const, mediaType: 'text/plain', filename: 'notes.txt', url: 'data:text/plain;base64,aGk=' },
+      ],
+    }
+    expect(groupConversation([message])).toEqual([{ kind: 'user', id: 'u2', text: 'see attached', files: ['notes.txt'] }])
   })
 })
 

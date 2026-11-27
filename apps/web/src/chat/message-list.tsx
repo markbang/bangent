@@ -1,4 +1,4 @@
-import { space, type } from '@bangent/ui/tokens.stylex'
+import { color, space, type } from '@bangent/ui/tokens.stylex'
 import * as stylex from '@stylexjs/stylex'
 import type { UIMessage } from 'ai'
 import { useMemo } from 'react'
@@ -34,6 +34,13 @@ const styles = stylex.create({
     fontSize: type.bodySize,
     lineHeight: type.bodyLineHeight,
   },
+  file: {
+    margin: 0,
+    overflowWrap: 'anywhere',
+    fontSize: type.captionSize,
+    lineHeight: type.captionLineHeight,
+    color: color.ink2,
+  },
 })
 
 export function MessageList({ messages, streaming = false }: { messages: readonly UIMessage[]; streaming?: boolean }) {
@@ -46,7 +53,12 @@ export function MessageList({ messages, streaming = false }: { messages: readonl
           case 'user':
             return (
               <li key={block.id} data-testid="user-message" {...stylex.props(styles.user)}>
-                <p {...stylex.props(styles.text)}>{block.text}</p>
+                {block.text ? <p {...stylex.props(styles.text)}>{block.text}</p> : null}
+                {block.files.map((name, index) => (
+                  <p key={`${index}-${name}`} data-testid="user-attachment" {...stylex.props(styles.file)}>
+                    {name}
+                  </p>
+                ))}
               </li>
             )
           case 'assistant-text':

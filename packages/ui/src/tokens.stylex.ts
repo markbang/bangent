@@ -99,7 +99,8 @@ export const size = stylex.defineVars({
   dialogWidth: '420px',
   pageMax: '960px',
   swatch: '64px',
-  composerMax: '200px',
+  composerMax: '161px',
+  composerSend: '30px',
   sheetWidth: '320px',
 })
 

@@ -63,6 +63,8 @@ export type SandboxRunInput = {
   runId: string
   chatId?: string
   messages: UIMessage[]
+  /** Model id the browser picked; the provider decides how to honour it. */
+  model?: string
 }
 
 /** Runs one agent prompt inside the conversation's sandbox and yields Pi events. */

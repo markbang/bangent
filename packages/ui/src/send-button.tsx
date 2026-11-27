@@ -1,0 +1,53 @@
+import * as stylex from '@stylexjs/stylex'
+import { focusRing } from './styles'
+import { color, size, type } from './tokens.stylex'
+
+export interface SendButtonProps {
+  mode: 'send' | 'stop'
+  disabled?: boolean
+  onClick?: () => void
+  'data-testid'?: string
+}
+
+const styles = stylex.create({
+  base: {
+    appearance: 'none',
+    display: 'inline-flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+    boxSizing: 'border-box',
+    width: size.composerSend,
+    height: size.composerSend,
+    padding: 0,
+    margin: 0,
+    borderWidth: 0,
+    borderRadius: 0,
+    boxShadow: 'none',
+    backgroundColor: { default: color.ink, ':disabled': color.hairline },
+    color: { default: color.paper, ':disabled': color.ink2 },
+    fontFamily: type.font,
+    fontSize: type.controlSize,
+    lineHeight: 1,
+    cursor: { default: 'pointer', ':disabled': 'default' },
+  },
+})
+
+const symbol = { send: '↑', stop: '■' } as const
+const label = { send: 'Send', stop: 'Stop' } as const
+
+/** The composer's square action: submits the form to send, or stops the running reply. */
+export function SendButton({ mode, disabled = false, onClick, ...props }: SendButtonProps) {
+  return (
+    <button
+      type={mode === 'send' ? 'submit' : 'button'}
+      aria-label={label[mode]}
+      disabled={disabled}
+      onClick={onClick}
+      {...props}
+      {...stylex.props(styles.base, focusRing.ring)}
+    >
+      <span aria-hidden="true">{symbol[mode]}</span>
+    </button>
+  )
+}

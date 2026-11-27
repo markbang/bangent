@@ -1,0 +1,143 @@
+import { describe, expect, test } from 'bun:test'
+import { join } from 'node:path'
+import {
+  appendTranscript,
+  commandItems,
+  createSendGuard,
+  detectTrigger,
+  insertReference,
+  isSendKey,
+  mentionItems,
+  modelItems,
+  moveIndex,
+  removeTrigger,
+  workspaceFiles,
+} from '../src/chat/composer-model'
+
+const sessions = [
+  { id: 'session-editor', title: 'Editor route' },
+  { id: 'session-wire', title: 'Chat wire' },
+]
+
+const labels = (items: { label: string }[]) => items.map((item) => item.label)
+
+describe('@ references', () => {
+  test('list files then sessions, filtered case-insensitively', () => {
+    expect(labels(mentionItems(['apps/web/src/chat/chat-page.tsx', 'docs/design/tokens.json'], sessions, ''))).toEqual([
+      'apps/web/src/chat/chat-page.tsx',
+      'docs/design/tokens.json',
+      'Editor route',
+      'Chat wire',
+    ])
+    expect(labels(mentionItems(workspaceFiles, sessions, 'CHAT'))).toEqual([
+      'apps/web/e2e/chat.e2e.ts',
+      'apps/web/server/chat/fake-pi.ts',
+      'apps/web/server/chat/map-pi-event.ts',
+      'apps/web/src/chat/chat-page.tsx',
+      'apps/web/src/chat/composer.tsx',
+      'apps/web/src/chat/message-list.tsx',
+      'Chat wire',
+    ])
+    expect(mentionItems(workspaceFiles, sessions, 'nothing-matches')).toEqual([])
+  })
+
+  test('files render mono; sessions insert @<title> unquoted', () => {
+    const [file, session] = mentionItems(['packages/ui/src/combobox.tsx'], sessions.slice(0, 1), '')
+    expect(file).toMatchObject({ mono: true, insert: '@packages/ui/src/combobox.tsx' })
+    expect(session).toMatchObject({ mono: false, insert: '@Editor route' })
+  })
+
+  test('a token starts a line or follows whitespace, and its query is [\\w-]*', () => {
+    expect(detectTrigger('@', 1)).toEqual({ kind: 'mention', start: 0, end: 1, query: '' })
+    expect(detectTrigger('look at @app_web-2', 18)).toEqual({ kind: 'mention', start: 8, end: 18, query: 'app_web-2' })
+    expect(detectTrigger('first\n@doc', 10)).toEqual({ kind: 'mention', start: 6, end: 10, query: 'doc' })
+    expect(detectTrigger('mail me@example', 15)).toBeNull()
+    expect(detectTrigger('word@', 5)).toBeNull()
+    expect(detectTrigger('@done ', 6)).toBeNull()
+    expect(detectTrigger('@foo/bar', 8)).toBeNull()
+    expect(detectTrigger('@foo.ts', 7)).toBeNull()
+    expect(detectTrigger('@foo/bar @ba', 12)).toEqual({ kind: 'mention', start: 9, end: 12, query: 'ba' })
+    expect(detectTrigger('look @app later', 9)).toEqual({ kind: 'mention', start: 5, end: 9, query: 'app' })
+  })
+
+  test('insertion replaces the token with exactly one trailing space; the caret follows it', () => {
+    const value = 'see @cha and more'
+    const trigger = detectTrigger(value, 8)!
+    const next = insertReference(value, trigger, '@apps/web/src/chat/chat-page.tsx')
+    expect(next.value).toBe('see @apps/web/src/chat/chat-page.tsx and more')
+    expect(next.value.slice(0, next.caret)).toBe('see @apps/web/src/chat/chat-page.tsx ')
+
+    const end = insertReference('@ed', detectTrigger('@ed', 3)!, '@Editor route')
+    expect(end).toEqual({ value: '@Editor route ', caret: 14 })
+  })
+})
+
+describe('/ commands', () => {
+  test('open at the draft start or after whitespace, never inside a word', () => {
+    expect(detectTrigger('/', 1)).toEqual({ kind: 'command', start: 0, end: 1, query: '' })
+    expect(detectTrigger('/mo', 3)).toEqual({ kind: 'command', start: 0, end: 3, query: 'mo' })
+    expect(detectTrigger('a /model', 8)).toEqual({ kind: 'command', start: 2, end: 8, query: 'model' })
+    expect(detectTrigger('/model now', 10)).toBeNull()
+    expect(detectTrigger('src/app', 7)).toBeNull()
+  })
+
+  test('list every command and filter by prefix', () => {
+    expect(labels(commandItems(''))).toEqual(['/model', '/clear', '/pause', '/resume'])
+    expect(labels(commandItems('mo'))).toEqual(['/model'])
+    expect(labels(commandItems('RE'))).toEqual(['/resume'])
+    expect(commandItems('x')).toEqual([])
+  })
+
+  test('running a command removes only its token', () => {
+    expect(removeTrigger('fix this /pa', detectTrigger('fix this /pa', 12)!)).toEqual({ value: 'fix this ', caret: 9 })
+    expect(removeTrigger('/mo', detectTrigger('/mo', 3)!)).toEqual({ value: '', caret: 0 })
+  })
+})
+
+test('models carry their ids and check the current one', () => {
+  expect(modelItems('gpt-5.1').map(({ label, insert, checked }) => [label, insert, checked])).toEqual([
+    ['Claude Sonnet 4.5', 'claude-sonnet-4.5', false],
+    ['GPT-5.1', 'gpt-5.1', true],
+    ['DeepSeek V3.2', 'deepseek-v3.2', false],
+  ])
+})
+
+test('selection wraps both ways', () => {
+  expect(moveIndex(0, -1, 4)).toBe(3)
+  expect(moveIndex(3, 1, 4)).toBe(0)
+  expect(moveIndex(0, 1, 0)).toBe(0)
+})
+
+describe('send key guard', () => {
+  const enter = { key: 'Enter', shiftKey: false, isComposing: false, keyCode: 13 }
+
+  test('compositionstart → Enter does not send → compositionend → Enter sends', () => {
+    const guard = createSendGuard()
+    guard.compositionStart()
+    expect(guard.isComposing(enter)).toBe(true)
+    expect(guard.shouldSend(enter)).toBe(false)
+    guard.compositionEnd()
+    expect(guard.isComposing(enter)).toBe(false)
+    expect(guard.shouldSend(enter)).toBe(true)
+  })
+
+  test('Shift+Enter, native isComposing and keyCode 229 never send', () => {
+    expect(isSendKey({ ...enter, shiftKey: true }, false)).toBe(false)
+    expect(isSendKey({ ...enter, isComposing: true }, false)).toBe(false)
+    expect(isSendKey({ ...enter, keyCode: 229 }, false)).toBe(false)
+    expect(isSendKey({ ...enter, key: 'a' }, false)).toBe(false)
+  })
+})
+
+test('dictated text appends with one separating space', () => {
+  expect(appendTranscript('', ' hello ')).toBe('hello')
+  expect(appendTranscript('note', 'more')).toBe('note more')
+  expect(appendTranscript('note\n', 'more')).toBe('note\nmore')
+  expect(appendTranscript('note', '  ')).toBe('note')
+})
+
+test('composerMax fits exactly six body lines with padding and the hairline', async () => {
+  const tokens = await Bun.file(join(import.meta.dir, '..', '..', '..', 'docs', 'design', 'tokens.json')).json()
+  const lines = 6 * tokens.type.body.size * tokens.type.body.lineHeight
+  expect(tokens.size.composerMax).toBe(lines + 2 * tokens.space[1] + tokens.border.hairline)
+})
