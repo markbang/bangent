@@ -10,6 +10,20 @@ export const focusRing = stylex.create({
   },
 })
 
+export const visuallyHidden = stylex.create({
+  root: {
+    position: 'absolute',
+    width: border.hairline,
+    height: border.hairline,
+    padding: 0,
+    margin: 0,
+    overflow: 'hidden',
+    clipPath: 'inset(50%)',
+    whiteSpace: 'nowrap',
+    borderWidth: 0,
+  },
+})
+
 export const surface = stylex.create({
   popup: {
     minWidth: size.menuMinWidth,

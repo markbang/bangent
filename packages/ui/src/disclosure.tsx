@@ -9,6 +9,8 @@ export interface DisclosureProps {
   trigger: ReactNode
   children: ReactNode
   defaultOpen?: boolean
+  open?: boolean
+  onOpenChange?: (open: boolean) => void
   triggerTestId?: string
   panelTestId?: string
 }
@@ -32,9 +34,22 @@ const styles = stylex.create({
   },
 })
 
-export function Disclosure({ trigger, children, defaultOpen = false, triggerTestId, panelTestId }: DisclosureProps) {
+export function Disclosure({
+  trigger,
+  children,
+  defaultOpen = false,
+  open,
+  onOpenChange,
+  triggerTestId,
+  panelTestId,
+}: DisclosureProps) {
   return (
-    <Collapsible.Root defaultOpen={defaultOpen} {...stylex.props(styles.root)}>
+    <Collapsible.Root
+      defaultOpen={defaultOpen}
+      open={open}
+      onOpenChange={onOpenChange ? (next) => onOpenChange(next) : undefined}
+      {...stylex.props(styles.root)}
+    >
       <Collapsible.Trigger
         data-testid={triggerTestId}
         className={cx(buttonStyles.base, buttonStyles.block, styles.trigger, focusRing.ring)}

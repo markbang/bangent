@@ -2,22 +2,21 @@ import { Dialog } from '@bangent/ui'
 import { breakpoint, color, space, type } from '@bangent/ui/tokens.stylex'
 import * as stylex from '@stylexjs/stylex'
 import { useEffect, useState } from 'react'
-
-export const diffPreviewLines = { desktop: 30, compact: 8 } as const
+import { diffPreview, diffPreviewLimits, type DiffPreviewLimit } from './diff-preview'
 
 const compactQuery = breakpoint.compact.replace(/^@media\s+/, '')
 
 /** Preview length follows the viewport; SSR renders the desktop length. */
-function usePreviewLines(): number {
-  const [lines, setLines] = useState<number>(diffPreviewLines.desktop)
+function usePreviewLimit(): DiffPreviewLimit {
+  const [limit, setLimit] = useState<DiffPreviewLimit>(diffPreviewLimits.desktop)
   useEffect(() => {
     const media = window.matchMedia(compactQuery)
-    const update = () => setLines(media.matches ? diffPreviewLines.compact : diffPreviewLines.desktop)
+    const update = () => setLimit(media.matches ? diffPreviewLimits.compact : diffPreviewLimits.desktop)
     update()
     media.addEventListener('change', update)
     return () => media.removeEventListener('change', update)
   }, [])
-  return lines
+  return limit
 }
 
 export interface DiffViewProps {
@@ -53,7 +52,7 @@ const styles = stylex.create({
 })
 
 function lineStyle(line: string) {
-  if (line.startsWith('+++') || line.startsWith('---') || line.startsWith('@@') || line.startsWith('diff ')) return styles.meta
+  if (line.startsWith('+++') || line.startsWith('---') || line.startsWith('@@') || line.startsWith('diff ') || line.startsWith('index ')) return styles.meta
   if (line.startsWith('+')) return styles.added
   if (line.startsWith('-')) return styles.removed
   return null
@@ -72,12 +71,13 @@ function DiffLines({ lines, testId }: { lines: readonly string[]; testId?: strin
 }
 
 export function DiffView({ diff, title }: DiffViewProps) {
-  const previewLines = usePreviewLines()
+  const limit = usePreviewLimit()
   const lines = diff.split('\n')
-  const truncated = lines.length > previewLines
+  const preview = diffPreview(lines, limit)
+  const truncated = preview.truncated
   return (
     <div {...stylex.props(styles.root)}>
-      <DiffLines lines={truncated ? lines.slice(0, previewLines) : lines} testId="diff-preview" />
+      <DiffLines lines={preview.lines} testId="diff-preview" />
       {truncated ? (
         <Dialog
           wide

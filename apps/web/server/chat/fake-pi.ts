@@ -40,9 +40,54 @@ export function fakeDiff(): string {
   ].join('\n')
 }
 
-type Scenario = 'text' | 'slow' | 'tool' | 'fail'
+export const fakeTraceSummary = 'Ran 4 tools.'
+
+type FakeToolStep = {
+  name: string
+  arguments: Record<string, unknown>
+  progress: string
+  result: { content: PiTextContent[]; diff?: string }
+  isError: boolean
+}
+
+function editStep(): FakeToolStep {
+  return {
+    name: 'edit',
+    arguments: { command: 'apply_patch', path: fakeEditPath, additions: 18, deletions: 4 },
+    progress: 'Applying patch',
+    result: { content: [{ type: 'text', text: `Applied patch to ${fakeEditPath}` }], diff: fakeDiff() },
+    isError: false,
+  }
+}
+
+function traceSteps(): FakeToolStep[] {
+  const text = (value: string): PiTextContent[] => [{ type: 'text', text: value }]
+  return [
+    { name: 'bash', arguments: { command: 'bun test' }, progress: 'Running tests', result: { content: text('34 pass') }, isError: false },
+    {
+      name: 'read',
+      arguments: { path: 'apps/web/src/chat/diff-view.tsx' },
+      progress: 'Reading',
+      result: { content: text("import { Dialog } from '@bangent/ui'") },
+      isError: false,
+    },
+    editStep(),
+    {
+      name: 'bash',
+      arguments: { command: 'bun run lint' },
+      progress: 'Linting',
+      result: { content: text('lint: 1 problem in apps/web/src/routes/index.tsx') },
+      isError: true,
+    },
+  ]
+}
+
+const traceMinDelayMs = 120
+
+type Scenario = 'text' | 'slow' | 'tool' | 'trace' | 'fail'
 
 function scenarioOf(text: string): Scenario {
+  if (/trace/i.test(text)) return 'trace'
   if (/fail/i.test(text)) return 'fail'
   if (/interrupt|slow/i.test(text)) return 'slow'
   if (/diff|tool|edit/i.test(text)) return 'tool'
@@ -73,45 +118,63 @@ export function createFakePiProvider({ delayMs = 5 }: { delayMs?: number } = {})
     return final
   }
 
-  async function* toolTurn(runId: string): AsyncGenerator<PiEvent, PiAssistantMessage[]> {
-    const toolCall: PiToolCall = {
-      type: 'toolCall',
-      id: `${runId}-edit`,
-      name: 'edit',
-      arguments: { command: 'apply_patch', path: fakeEditPath, additions: 18, deletions: 4 },
-    }
+  async function* toolCallMessage(id: string, step: FakeToolStep, waitMs: number): AsyncGenerator<PiEvent> {
+    const toolCall: PiToolCall = { type: 'toolCall', id, name: step.name, arguments: step.arguments }
     const call: PiAssistantMessage = { ...pending, content: [toolCall], stopReason: 'toolUse' }
-    const diff = fakeDiff()
-    const content: PiTextContent[] = [{ type: 'text', text: `Applied patch to ${fakeEditPath}` }]
-    const result = { content, diff }
-
     yield { type: 'message_start', message: pending }
-    yield { type: 'message_update', assistantMessageEvent: { type: 'toolcall_start', contentIndex: 0, id: toolCall.id, toolName: toolCall.name } }
-    await Bun.sleep(delayMs)
-    yield { type: 'message_update', assistantMessageEvent: { type: 'toolcall_delta', contentIndex: 0, delta: JSON.stringify(toolCall.arguments) } }
+    yield { type: 'message_update', assistantMessageEvent: { type: 'toolcall_start', contentIndex: 0, id, toolName: step.name } }
+    await Bun.sleep(waitMs)
+    yield { type: 'message_update', assistantMessageEvent: { type: 'toolcall_delta', contentIndex: 0, delta: JSON.stringify(step.arguments) } }
     yield { type: 'message_update', assistantMessageEvent: { type: 'toolcall_end', contentIndex: 0, toolCall } }
     yield { type: 'message_end', message: call }
-    yield { type: 'tool_execution_start', toolCallId: toolCall.id, toolName: toolCall.name, args: toolCall.arguments }
-    await Bun.sleep(delayMs)
+    yield { type: 'tool_execution_start', toolCallId: id, toolName: step.name, args: step.arguments }
+    await Bun.sleep(waitMs)
     yield {
       type: 'tool_execution_update',
-      toolCallId: toolCall.id,
-      toolName: toolCall.name,
-      args: toolCall.arguments,
-      partialResult: { content: [{ type: 'text', text: 'Applying patch' }] },
+      toolCallId: id,
+      toolName: step.name,
+      args: step.arguments,
+      partialResult: { content: [{ type: 'text', text: step.progress }] },
     }
-    await Bun.sleep(delayMs)
-    yield { type: 'tool_execution_end', toolCallId: toolCall.id, toolName: toolCall.name, result, isError: false }
+    await Bun.sleep(waitMs)
+    yield { type: 'tool_execution_end', toolCallId: id, toolName: step.name, result: step.result, isError: step.isError }
     yield {
       type: 'turn_end',
       message: call,
       toolResults: [
-        { role: 'toolResult', toolCallId: toolCall.id, toolName: toolCall.name, content, isError: false, timestamp: 0 },
+        { role: 'toolResult', toolCallId: id, toolName: step.name, content: step.result.content, isError: step.isError, timestamp: 0 },
       ],
     }
     yield { type: 'turn_start' }
+  }
+
+  async function* toolTurn(runId: string): AsyncGenerator<PiEvent, PiAssistantMessage[]> {
+    const step = editStep()
+    const id = `${runId}-edit`
+    yield* toolCallMessage(id, step, delayMs)
+    const call: PiAssistantMessage = {
+      ...pending,
+      content: [{ type: 'toolCall', id, name: step.name, arguments: step.arguments }],
+      stopReason: 'toolUse',
+    }
     const final = yield* textMessage(fakeEditSummary, delayMs)
     return [call, final]
+  }
+
+  async function* traceTurn(runId: string): AsyncGenerator<PiEvent, PiAssistantMessage[]> {
+    const waitMs = Math.max(delayMs, traceMinDelayMs)
+    const produced: PiAssistantMessage[] = []
+    for (const [index, step] of traceSteps().entries()) {
+      const id = `${runId}-trace-${index + 1}`
+      yield* toolCallMessage(id, step, waitMs)
+      produced.push({
+        ...pending,
+        content: [{ type: 'toolCall', id, name: step.name, arguments: step.arguments }],
+        stopReason: 'toolUse',
+      })
+    }
+    produced.push(yield* textMessage(fakeTraceSummary, delayMs))
+    return produced
   }
 
   async function* failedTurn(): AsyncGenerator<PiEvent, PiAssistantMessage> {
@@ -139,6 +202,9 @@ export function createFakePiProvider({ delayMs = 5 }: { delayMs?: number } = {})
         break
       case 'tool':
         produced = yield* toolTurn(runId)
+        break
+      case 'trace':
+        produced = yield* traceTurn(runId)
         break
       default:
         produced = [yield* textMessage(stubModelAnswer(messages), scenario === 'slow' ? delayMs * slowFactor : delayMs)]

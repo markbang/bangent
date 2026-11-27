@@ -276,7 +276,7 @@ export function ChatPage() {
             </p>
           ) : (
             <div {...stylex.props(styles.column, styles.messages)}>
-              <MessageList messages={chat.messages} />
+              <MessageList messages={chat.messages} streaming={streaming} />
             </div>
           )}
         </div>

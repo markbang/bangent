@@ -180,6 +180,26 @@ describe('fake scenarios', () => {
     expect(message.parts.filter((part) => part.type === 'text').map((part) => part.text)).toEqual(['Updated the editor route.'])
   })
 
+  test('a trace prompt streams four tool parts in order, the last one failed, then the summary text', async () => {
+    const { post } = setup({ delayMs: 1 })
+    const message = await reconstruct(await collect(await post({ id: 'chat-trace', messages: [userMessage('trace: run the checks')] })))
+    const tools = message.parts.filter((part) => part.type === 'dynamic-tool')
+    expect(tools.map((tool) => [tool.toolName, tool.state])).toEqual([
+      ['bash', 'output-available'],
+      ['read', 'output-available'],
+      ['edit', 'output-available'],
+      ['bash', 'output-error'],
+    ])
+    expect(tools.map((tool) => tool.input)).toEqual([
+      { command: 'bun test' },
+      { path: 'apps/web/src/chat/diff-view.tsx' },
+      { command: 'apply_patch', path: 'apps/web/src/routes/index.tsx', additions: 18, deletions: 4 },
+      { command: 'bun run lint' },
+    ])
+    expect(typeof (tools[2]!.output as { diff?: unknown }).diff).toBe('string')
+    expect(message.parts.filter((part) => part.type === 'text').map((part) => part.text)).toEqual(['Ran 4 tools.'])
+  })
+
   test('a fail prompt errors on the first run for a chat and succeeds on retry', async () => {
     const { post } = setup({ delayMs: 1 })
     const body = { id: 'chat-fail', messages: [userMessage('fail this once')] }
