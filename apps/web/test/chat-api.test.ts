@@ -1,0 +1,158 @@
+import { describe, expect, test } from 'bun:test'
+import { readUIMessageStream, type UIMessage, type UIMessageChunk } from 'ai'
+import { createChatApp } from '../server/app'
+import { createFakePiProvider } from '../server/chat/fake-pi'
+
+type SseEvent = { id: string; chunk: UIMessageChunk }
+
+const userMessage = (text: string): UIMessage => ({ id: 'u1', role: 'user', parts: [{ type: 'text', text }] })
+
+function setup() {
+  const provider = createFakePiProvider({ delayMs: 5 })
+  const app = createChatApp({ provider })
+  const post = (body: unknown, headers: Record<string, string> = {}, query = '') =>
+    app.fetch(
+      new Request(`http://localhost/api/chat${query}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', ...headers },
+        body: typeof body === 'string' ? body : JSON.stringify(body),
+      }),
+    )
+  const get = (path: string, headers: Record<string, string> = {}) =>
+    app.fetch(new Request(`http://localhost${path}`, { headers }))
+  return { provider, post, get }
+}
+
+async function* sseEvents(response: Response): AsyncGenerator<SseEvent> {
+  const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader()
+  let buffer = ''
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) return
+      buffer += value
+      let end: number
+      while ((end = buffer.indexOf('\n\n')) !== -1) {
+        const block = buffer.slice(0, end)
+        buffer = buffer.slice(end + 2)
+        const field = (name: string) =>
+          block
+            .split('\n')
+            .filter((line) => line.startsWith(`${name}: `))
+            .map((line) => line.slice(name.length + 2))
+            .join('\n')
+        yield { id: field('id'), chunk: JSON.parse(field('data')) as UIMessageChunk }
+      }
+    }
+  } finally {
+    await reader.cancel()
+  }
+}
+
+async function collect(response: Response, limit = Infinity): Promise<SseEvent[]> {
+  const events: SseEvent[] = []
+  if (limit === 0) return events
+  for await (const event of sseEvents(response)) {
+    events.push(event)
+    if (events.length >= limit) break
+  }
+  return events
+}
+
+async function reconstruct(events: SseEvent[]): Promise<UIMessage> {
+  const stream = new ReadableStream<UIMessageChunk>({
+    start(controller) {
+      for (const { chunk } of events) controller.enqueue(chunk)
+      controller.close()
+    },
+  })
+  let last: UIMessage | undefined
+  for await (const message of readUIMessageStream({ stream, terminateOnError: true })) last = message
+  if (!last) throw new Error('stream produced no message')
+  return last
+}
+
+const seqOf = (id: string) => Number(id.split(':')[1])
+
+describe('POST /api/chat', () => {
+  test('streams a full answer as UIMessage chunks over SSE', async () => {
+    const { post } = setup()
+    const response = await post({ messages: [userMessage('hello wire')] })
+
+    expect(response.status).toBe(200)
+    expect(response.headers.get('content-type')).toStartWith('text/event-stream')
+    expect(response.headers.get('x-vercel-ai-ui-message-stream')).toBe('v1')
+
+    const events = await collect(response)
+    expect(events.map((event) => seqOf(event.id))).toEqual(events.map((_, index) => index + 1))
+
+    const message = await reconstruct(events)
+    expect(message.role).toBe('assistant')
+    expect(message.parts.filter((part) => part.type === 'text')).toEqual([
+      expect.objectContaining({ type: 'text', text: 'You said: hello wire', state: 'done' }),
+    ])
+  })
+
+  test('a dropped stream resumed from Last-Event-ID equals the uninterrupted stream', async () => {
+    const { provider, post } = setup()
+    const body = { messages: [userMessage('resume me without duplicates')] }
+
+    const full = await reconstruct(await collect(await post(body)))
+
+    const head = await collect(await post(body), 3)
+    expect(head).toHaveLength(3)
+    await provider.waitForIdle()
+
+    const lastId = head.at(-1)!.id
+    const tail = await collect(await post(body, { 'last-event-id': lastId }))
+    expect(tail.length).toBeGreaterThan(0)
+    expect(seqOf(tail[0]!.id)).toBe(seqOf(lastId) + 1)
+
+    const ids = [...head, ...tail].map((event) => event.id)
+    expect(new Set(ids).size).toBe(ids.length)
+
+    const resumed = await reconstruct([...head, ...tail])
+    expect(resumed.parts).toEqual(full.parts)
+  })
+
+  test('rejects an unknown part type', async () => {
+    const { post } = setup()
+    const response = await post({ messages: [{ id: 'u1', role: 'user', parts: [{ type: 'bogus', text: 'x' }] }] })
+
+    expect(response.status).toBe(400)
+    const body = (await response.json()) as { error: { code: string; message: string } }
+    expect(body.error.code).toBe('invalid-messages')
+    expect(body.error.message).toContain('bogus')
+  })
+
+  test('rejects a cursor past the run and a malformed cursor', async () => {
+    const { provider, post } = setup()
+    const events = await collect(await post({ messages: [userMessage('cursor')] }))
+    await provider.waitForIdle()
+    const [runId, lastSeq] = events.at(-1)!.id.split(':')
+
+    const outOfRange = await post({}, { 'last-event-id': `${runId}:${Number(lastSeq) + 1000}` })
+    expect(outOfRange.status).toBe(409)
+    expect(((await outOfRange.json()) as { error: { code: string } }).error.code).toBe('cursor-out-of-range')
+
+    const malformed = await post({}, {}, '?lastEventId=nope')
+    expect(malformed.status).toBe(400)
+    expect(((await malformed.json()) as { error: { code: string } }).error.code).toBe('invalid-cursor')
+  })
+})
+
+describe('GET /api/chat/:runId', () => {
+  test('replays only chunks after the cursor', async () => {
+    const { provider, post, get } = setup()
+    const events = await collect(await post({ messages: [userMessage('get resume')] }))
+    await provider.waitForIdle()
+    const runId = events[0]!.id.split(':')[0]
+
+    const replay = await collect(await get(`/api/chat/${runId}`, { 'last-event-id': `${runId}:4` }))
+    expect(replay).toEqual(events.slice(4))
+
+    const atEnd = await get(`/api/chat/${runId}`, { 'last-event-id': events.at(-1)!.id })
+    expect(atEnd.status).toBe(200)
+    expect(await collect(atEnd)).toEqual([])
+  })
+})

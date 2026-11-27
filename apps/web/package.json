@@ -12,6 +12,8 @@
     "@stylexjs/stylex": "0.19.2",
     "@tanstack/react-router": "1.170.46",
     "@tanstack/react-start": "1.169.7",
+    "ai": "7.0.183",
+    "hono": "4.13.23",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },

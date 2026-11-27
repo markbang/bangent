@@ -1,4 +1,5 @@
 import { join, normalize, sep } from 'node:path'
+import chatApp from './server/app'
 
 type FetchHandler = { fetch(request: Request): Response | Promise<Response> }
 
@@ -26,7 +27,10 @@ async function staticFile(pathname: string): Promise<Response | undefined> {
 const server = Bun.serve({
   port: Number(process.env.PORT ?? 3000),
   async fetch(request) {
-    return (await staticFile(new URL(request.url).pathname)) ?? app.fetch(request)
+    const { pathname } = new URL(request.url)
+    // /api is Hono's; chatApp still runs the spike-3 fake provider until the sandbox provider lands.
+    if (pathname === '/api' || pathname.startsWith('/api/')) return chatApp.fetch(request)
+    return (await staticFile(pathname)) ?? app.fetch(request)
   },
 })
 
