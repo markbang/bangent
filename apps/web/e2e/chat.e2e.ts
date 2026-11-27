@@ -395,9 +395,15 @@ test('reduced motion turns the running spinner into a static dot', async ({ page
   await open(page)
   const { group } = await startTrace(page)
 
-  const runningIcon = group.getByRole('img', { name: 'Running' })
-  await expect(runningIcon).toBeVisible()
-  expect(await runningIcon.evaluate((node) => getComputedStyle(node).animationName)).toBe('none')
+  await expect(group.getByRole('img', { name: 'Running' })).toBeVisible()
+  await expect
+    .poll(() =>
+      group.evaluate((root) => {
+        const icon = root.querySelector('[role="img"][aria-label="Running"]')
+        return icon ? getComputedStyle(icon).animationName : 'no running spinner'
+      }),
+    )
+    .toBe('none')
   await expect(lastAssistantText(page)).toHaveText(traceDone)
 
   expect(errors).toEqual([])

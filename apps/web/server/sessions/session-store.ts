@@ -1,7 +1,7 @@
 import type { Database } from 'bun:sqlite'
 import type { UIMessage } from 'ai'
 import { openDatabase } from '../db/database'
-import { makeSessionTitle } from './title'
+import { fallbackTitleFromJson, fallbackTitleFromMessages, makeSessionTitle } from './title'
 
 export type SessionSummary = { id: string; title: string }
 
@@ -58,24 +58,40 @@ export class SessionStore {
   autoTitle(id: string, text: string): SessionSummary | undefined {
     const row = this.#titleRow(id)
     if (!row) return undefined
-    const generated = makeSessionTitle(text)
-    if (generated !== null && row.auto_title === '') {
+    const fallback = fallbackTitleFromJson(row.messages)
+    const staleAuto = fallback !== null && row.auto_title === untitled
+    if (row.auto_title !== '' && !staleAuto) return this.#summary(id)
+    const made = makeSessionTitle(text)
+    const generated = made === untitled && fallback !== null ? fallback : made
+    if (generated !== null) {
       this.#db
         .query('UPDATE sessions SET auto_title = ?1, title = CASE WHEN title_manual = 0 THEN ?1 ELSE title END, updated_at = ?2 WHERE session_id = ?3')
         .run(generated, this.#now(), id)
+      return this.#summary(id)
+    }
+    if (fallback !== null) {
+      this.#db
+        .query(
+          "UPDATE sessions SET title = CASE WHEN title_manual = 0 THEN ?1 ELSE title END, auto_title = CASE WHEN auto_title = ?2 THEN '' ELSE auto_title END, updated_at = ?3 WHERE session_id = ?4 AND ((title_manual = 0 AND title <> ?1) OR auto_title = ?2)",
+        )
+        .run(fallback, untitled, this.#now(), id)
     }
     return this.#summary(id)
   }
 
-  /** A non-empty title is manual; an empty one falls back to the automatic title, else Untitled. */
+  /**
+   * A non-empty title is manual. An empty one, or `Untitled` once there are messages, falls back to
+   * the automatic title, else the first message, else Untitled.
+   */
   rename(id: string, title: string): SessionSummary | undefined {
     const row = this.#titleRow(id)
     if (!row) return undefined
     const trimmed = title.trim()
-    if (trimmed === '') {
+    const fromMessages = fallbackTitleFromJson(row.messages)
+    if (trimmed === '' || (trimmed === untitled && fromMessages !== null)) {
       this.#db
         .query('UPDATE sessions SET title = ?, title_manual = 0, updated_at = ? WHERE session_id = ?')
-        .run(row.auto_title === '' ? untitled : row.auto_title, this.#now(), id)
+        .run((fromMessages !== null && row.auto_title === untitled ? '' : row.auto_title) || fromMessages || untitled, this.#now(), id)
     } else {
       this.#db.query('UPDATE sessions SET title = ?, title_manual = 1, updated_at = ? WHERE session_id = ?').run(trimmed, this.#now(), id)
     }
@@ -95,10 +111,14 @@ export class SessionStore {
     }
   }
 
+  /** Saving the first messages of an Untitled session titles it from them until an automatic title exists. */
   save(id: string, { messages, draft, model }: SessionUpdate): SessionState {
+    const fallback = messages.length > 0 ? fallbackTitleFromMessages(messages) : null
     const updated = this.#db
-      .query('UPDATE sessions SET messages = ?, draft = ?, model = ?, updated_at = ? WHERE session_id = ?')
-      .run(JSON.stringify(messages), draft, model, this.#now(), id)
+      .query(
+        'UPDATE sessions SET messages = ?1, draft = ?2, model = ?3, updated_at = ?4, title = CASE WHEN ?5 IS NOT NULL AND title = ?6 THEN ?5 ELSE title END, auto_title = CASE WHEN ?5 IS NOT NULL AND auto_title = ?6 THEN ?5 ELSE auto_title END WHERE session_id = ?7',
+      )
+      .run(JSON.stringify(messages), draft, model, this.#now(), fallback, untitled, id)
     if (updated.changes === 0) throw new Error(`Unknown session ${id}`)
     return this.get(id)!
   }
@@ -107,8 +127,11 @@ export class SessionStore {
     return this.#db.query('DELETE FROM sessions WHERE session_id = ?').run(id).changes > 0
   }
 
-  #titleRow(id: string): { auto_title: string } | undefined {
-    return this.#db.query<{ auto_title: string }, [string]>('SELECT auto_title FROM sessions WHERE session_id = ?').get(id) ?? undefined
+  #titleRow(id: string): { auto_title: string; messages: string } | undefined {
+    return (
+      this.#db.query<{ auto_title: string; messages: string }, [string]>('SELECT auto_title, messages FROM sessions WHERE session_id = ?').get(id) ??
+      undefined
+    )
   }
 
   #summary(id: string): SessionSummary | undefined {

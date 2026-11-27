@@ -1,6 +1,7 @@
 import { Database } from 'bun:sqlite'
 import { mkdirSync, readdirSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
+import { fallbackTitleFromJson } from '../sessions/title'
 
 const migrationsDir = join(import.meta.dir, 'migrations')
 
@@ -36,6 +37,7 @@ function listMigrations(): Migration[] {
 
 /** Forward-only: applies every migration newer than PRAGMA user_version, each in its own transaction. */
 export function migrate(db: Database): void {
+  db.function('bangent_title_from_messages', { deterministic: true }, (raw: unknown) => fallbackTitleFromJson(raw))
   const migrations = listMigrations()
   const current = db.query<{ user_version: number }, []>('PRAGMA user_version').get()?.user_version ?? 0
   const latest = migrations.length

@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { makeSessionTitle } from '../server/sessions/title'
+import { fallbackSessionTitle, fallbackTitleFromMessages, makeSessionTitle } from '../server/sessions/title'
 
 describe('makeSessionTitle', () => {
   test('English past eight words is cut after the eighth with an ellipsis', () => {
@@ -43,5 +43,45 @@ describe('makeSessionTitle', () => {
     expect(makeSessionTitle("don't break e.g. v1.2.3 or src/app.ts, okay? more words here")).toBe(
       "don't break e.g. v1.2.3 or src/app.ts, okay? more…",
     )
+  })
+})
+
+describe('fallbackSessionTitle', () => {
+  test('keeps the first 40 code points without an ellipsis or word breaking', () => {
+    expect(fallbackSessionTitle('a'.repeat(39) + 'bcdef')).toBe('a'.repeat(39) + 'b')
+    expect(fallbackSessionTitle('short text')).toBe('short text')
+  })
+
+  test('normalizes whitespace first', () => {
+    expect(fallbackSessionTitle('  first line\n\nsecond\t\tline   ')).toBe('first line second line')
+  })
+
+  test('blank text has no title', () => {
+    expect(fallbackSessionTitle('')).toBeNull()
+    expect(fallbackSessionTitle(' \n\t ')).toBeNull()
+  })
+
+  test('counts CJK and astral characters as one code point each', () => {
+    expect(fallbackSessionTitle('帮'.repeat(45))).toBe('帮'.repeat(40))
+    expect(fallbackSessionTitle('😀'.repeat(41))).toBe('😀'.repeat(40))
+  })
+})
+
+describe('fallbackTitleFromMessages', () => {
+  test('uses the first user message text, then its file name, then Message', () => {
+    expect(
+      fallbackTitleFromMessages([
+        { role: 'assistant', parts: [{ type: 'text', text: 'hello' }] },
+        { role: 'user', parts: [{ type: 'text', text: 'one' }, { type: 'file', filename: 'a.md' }, { type: 'text', text: 'two' }] },
+      ]),
+    ).toBe('one two')
+    expect(fallbackTitleFromMessages([{ role: 'user', parts: [{ type: 'text', text: '  ' }, { type: 'file', filename: 'notes.md' }] }])).toBe('notes.md')
+    expect(fallbackTitleFromMessages([{ role: 'user', parts: [] }])).toBe('Message')
+  })
+
+  test('never answers the literal Untitled', () => {
+    expect(fallbackTitleFromMessages([{ role: 'user', parts: [{ type: 'text', text: ' Untitled ' }] }])).toBe('Message')
+    expect(fallbackTitleFromMessages([{ role: 'user', parts: [{ type: 'file', filename: 'Untitled' }] }])).toBe('Message')
+    expect(fallbackTitleFromMessages([{ role: 'user', parts: [{ type: 'text', text: 'Untitled draft' }] }])).toBe('Untitled draft')
   })
 })

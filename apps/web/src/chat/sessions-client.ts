@@ -76,7 +76,7 @@ export async function autoTitleSession(id: string, text: string): Promise<Sessio
   }
 }
 
-/** An empty title falls back to the automatic title, else Untitled. */
+/** An empty title falls back to the automatic title, else the first message, else Untitled. */
 export async function renameSession(id: string, title: string): Promise<SessionSummary> {
   return (await request<{ session: SessionSummary }>(sessionPath(id), json('PATCH', { title }))).session
 }

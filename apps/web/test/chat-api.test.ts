@@ -505,7 +505,7 @@ describe('/api/sessions', () => {
 
     const put = await call('PUT', `/api/sessions/${session.id}`, { messages: answered, draft: 'next question', model: 'gpt-5.1' })
     expect(put.status).toBe(200)
-    const state = { session, messages: answered, draft: 'next question', model: 'gpt-5.1' }
+    const state = { session: { ...session, title: 'persist me' }, messages: answered, draft: 'next question', model: 'gpt-5.1' }
     expect(await put.json()).toEqual(state)
     expect(await (await call('GET', `/api/sessions/${session.id}`)).json()).toEqual(state)
 
@@ -552,9 +552,9 @@ describe('/api/sessions', () => {
     const after = start()
     const restored = await after.call('GET', `/api/sessions/${session.id}`)
     expect(restored.status).toBe(200)
-    expect(await restored.json()).toEqual({ session, ...state })
+    expect(await restored.json()).toEqual({ session: { ...session, title: 'persist me' }, ...state })
     const listed = (await (await after.call('GET', '/api/sessions')).json()) as { sessions: { id: string; title: string; hasMessages: boolean }[] }
-    expect(listed.sessions).toContainEqual({ ...session, hasMessages: true })
+    expect(listed.sessions).toContainEqual({ id: session.id, title: 'persist me', hasMessages: true })
   })
 
   test('unknown and malformed ids', async () => {

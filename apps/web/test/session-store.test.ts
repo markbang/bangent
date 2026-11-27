@@ -49,7 +49,7 @@ describe('SessionStore on SQLite', () => {
     const store = open(tempDbPath())
     const { id } = store.create()
     expect(store.save(id, { messages, draft: 'half typed', model: 'gpt-5.1' })).toEqual({
-      session: { id, title: 'Untitled' },
+      session: { id, title: 'persist me' },
       messages,
       draft: 'half typed',
       model: 'gpt-5.1',
@@ -97,7 +97,7 @@ describe('SessionStore on SQLite', () => {
     expect(after.get(session.id)).toEqual({ session, messages, draft: 'still here', model: 'deepseek-v3.2' })
 
     const db = new Database(path, { readonly: true })
-    expect(db.query<{ user_version: number }, []>('PRAGMA user_version').get()!.user_version).toBe(3)
+    expect(db.query<{ user_version: number }, []>('PRAGMA user_version').get()!.user_version).toBe(4)
     db.close()
   })
 })
@@ -132,6 +132,54 @@ describe('session titles', () => {
     expect(store.rename(id, '')).toEqual({ id, title: firstTitle })
   })
 
+  test('saved messages title an Untitled session until the automatic title replaces it', () => {
+    const store = open(tempDbPath())
+    const { id } = store.create()
+    store.save(id, { messages, draft: '', model: 'gpt-5.1' })
+    expect(store.list()).toEqual([{ id, title: 'persist me', hasMessages: true }])
+    expect(store.autoTitle(id, first)).toEqual({ id, title: firstTitle })
+  })
+
+  test('without an automatic title, empty or Untitled renames fall back to the first message', () => {
+    const store = open(tempDbPath())
+    const { id } = store.create()
+    store.save(id, { messages, draft: '', model: 'gpt-5.1' })
+    expect(store.rename(id, 'Mine')).toEqual({ id, title: 'Mine' })
+    expect(store.rename(id, '')).toEqual({ id, title: 'persist me' })
+    expect(store.rename(id, 'Untitled')).toEqual({ id, title: 'persist me' })
+    expect(store.autoTitle(id, '  ')).toEqual({ id, title: 'persist me' })
+  })
+
+  test('a file-only first message is titled by its file name', () => {
+    const store = open(tempDbPath())
+    const { id } = store.create()
+    const file: UIMessage[] = [{ id: 'u1', role: 'user', parts: [{ type: 'file', mediaType: 'text/plain', filename: 'notes.txt', url: '/x' }] }]
+    expect(store.save(id, { messages: file, draft: '', model: 'gpt-5.1' }).session.title).toBe('notes.txt')
+  })
+
+  test('a first message of literally Untitled never leaves the session Untitled', () => {
+    const store = open(tempDbPath())
+    const { id } = store.create()
+    expect(store.autoTitle(id, 'Untitled')).toEqual({ id, title: 'Untitled' })
+    const literal: UIMessage[] = [{ id: 'u1', role: 'user', parts: [{ type: 'text', text: 'Untitled' }] }]
+    expect(store.save(id, { messages: literal, draft: '', model: 'gpt-5.1' }).session.title).toBe('Message')
+    expect(store.rename(id, '')).toEqual({ id, title: 'Message' })
+    expect(store.rename(id, 'Untitled')).toEqual({ id, title: 'Message' })
+    expect(store.autoTitle(id, 'Untitled')).toEqual({ id, title: 'Message' })
+
+    const later = store.create()
+    store.save(later.id, { messages: literal, draft: '', model: 'gpt-5.1' })
+    expect(store.autoTitle(later.id, 'Untitled')).toEqual({ id: later.id, title: 'Message' })
+    expect(store.rename(later.id, '')).toEqual({ id: later.id, title: 'Message' })
+  })
+
+  test('Untitled stays allowed as a manual title only without messages', () => {
+    const store = open(tempDbPath())
+    const { id } = store.create()
+    expect(store.rename(id, 'Untitled')).toEqual({ id, title: 'Untitled' })
+    expect(store.save(id, { messages, draft: '', model: 'gpt-5.1' }).session.title).toBe('persist me')
+  })
+
   test('unknown ids answer undefined', () => {
     const store = open(tempDbPath())
     expect(store.autoTitle('missing', first)).toBeUndefined()
@@ -152,5 +200,67 @@ describe('session titles', () => {
     expect(after.get(auto.id)?.session).toEqual({ id: auto.id, title: firstTitle })
     expect(after.autoTitle(manual.id, first)).toEqual({ id: manual.id, title: 'Pinned name' })
     expect(after.rename(manual.id, '')).toEqual({ id: manual.id, title: firstTitle })
+  })
+})
+
+describe('migration 0004', () => {
+  test('an old Untitled session with messages is backfilled once on the next open', () => {
+    const path = tempDbPath()
+    const before = open(path)
+    const { id } = before.create()
+    before.close()
+
+    const raw = new Database(path)
+    raw
+      .query("UPDATE sessions SET messages = ?, title = 'Untitled', auto_title = '' WHERE session_id = ?")
+      .run(JSON.stringify([{ id: 'u1', role: 'user', parts: [{ type: 'text', text: '  an  old\nconversation from before auto titles existed' }] }]), id)
+    raw.run('PRAGMA user_version = 3')
+    const updatedAt = raw.query<{ updated_at: number }, [string]>('SELECT updated_at FROM sessions WHERE session_id = ?').get(id)!.updated_at
+    raw.close()
+
+    const backfilled = 'an old conversation from before auto tit'
+    const after = open(path)
+    expect(after.get(id)?.session).toEqual({ id, title: backfilled })
+    expect(after.list()).toEqual([{ id, title: backfilled, hasMessages: true }])
+    after.close()
+
+    const check = new Database(path, { readonly: true })
+    expect(check.query('SELECT title, auto_title, title_manual, updated_at FROM sessions WHERE session_id = ?').get(id)).toEqual({
+      title: backfilled,
+      auto_title: '',
+      title_manual: 0,
+      updated_at: updatedAt,
+    })
+    expect(check.query<{ user_version: number }, []>('PRAGMA user_version').get()!.user_version).toBe(4)
+    check.close()
+
+    expect(open(path).get(id)?.session).toEqual({ id, title: backfilled })
+  })
+
+  test('a stale Untitled auto title is cleared by the migration and ignored afterwards', () => {
+    const path = tempDbPath()
+    const before = open(path)
+    const migrated = before.create()
+    const stale = before.create()
+    before.close()
+
+    const raw = new Database(path)
+    const old = JSON.stringify([{ id: 'u1', role: 'user', parts: [{ type: 'text', text: 'old question' }] }])
+    raw.query("UPDATE sessions SET messages = ?, title = 'Untitled', auto_title = 'Untitled'").run(old)
+    raw.query("UPDATE sessions SET title = 'Kept', title_manual = 1 WHERE session_id = ?").run(stale.id)
+    raw.run('PRAGMA user_version = 3')
+    raw.close()
+
+    const after = open(path)
+    expect(after.get(migrated.id)?.session).toEqual({ id: migrated.id, title: 'old question' })
+    expect(after.rename(migrated.id, '')).toEqual({ id: migrated.id, title: 'old question' })
+    expect(after.rename(stale.id, '')).toEqual({ id: stale.id, title: 'old question' })
+    expect(after.rename(stale.id, 'Pinned')).toEqual({ id: stale.id, title: 'Pinned' })
+    expect(after.autoTitle(stale.id, 'a better first title')).toEqual({ id: stale.id, title: 'Pinned' })
+    expect(after.rename(stale.id, '')).toEqual({ id: stale.id, title: 'a better first title' })
+
+    const check = new Database(path, { readonly: true })
+    expect(check.query('SELECT auto_title FROM sessions WHERE session_id = ?').get(migrated.id)).toEqual({ auto_title: '' })
+    check.close()
   })
 })

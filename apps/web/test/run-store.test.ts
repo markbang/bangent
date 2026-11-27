@@ -46,7 +46,7 @@ describe('RunStore on SQLite', () => {
     open({ path }).close()
     open({ path }).close()
     const db = new Database(path, { readonly: true })
-    expect(db.query<{ user_version: number }, []>('PRAGMA user_version').get()!.user_version).toBe(3)
+    expect(db.query<{ user_version: number }, []>('PRAGMA user_version').get()!.user_version).toBe(4)
     db.close()
   })
 

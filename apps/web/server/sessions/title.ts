@@ -1,4 +1,7 @@
 const maxWords = 8
+const fallbackLength = 40
+const lastResortTitle = 'Message'
+const untitledTitle = 'Untitled'
 
 const cjk = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u
 const cjkPunctuation = /[　-〿！-／：-＠［-｀｛-･…“”‘’]/u
@@ -8,7 +11,7 @@ const cjkPunctuation = /[　-〿！-／：-＠［-｀｛-･…“”‘’]/u
  * of other non-space characters; CJK punctuation separates words. Blank text has no title.
  */
 export function makeSessionTitle(text: string): string | null {
-  const normalized = text.replace(/\s+/g, ' ').trim()
+  const normalized = normalizeTitleText(text)
   if (normalized === '') return null
   let words = 0
   let inRun = false
@@ -27,4 +30,57 @@ export function makeSessionTitle(text: string): string | null {
     if (!separator) wordEnd = index
   }
   return normalized
+}
+
+function normalizeTitleText(text: string): string {
+  return text.replace(/\s+/g, ' ').trim()
+}
+
+/** The first 40 code points of `text` after whitespace normalization. Blank text has no title. */
+export function fallbackSessionTitle(text: string): string | null {
+  const normalized = normalizeTitleText(text)
+  if (normalized === '') return null
+  return Array.from(normalized).slice(0, fallbackLength).join('').trimEnd()
+}
+
+type TitleSourcePart = { type?: unknown; text?: unknown; filename?: unknown }
+type TitleSourceMessage = { role?: unknown; parts?: unknown }
+
+/**
+ * A title from the first user message (else the first message): its text, else its first file name,
+ * else `Message`. Never exactly `Untitled`, which is reserved for sessions without messages.
+ */
+export function fallbackTitleFromMessages(messages: readonly TitleSourceMessage[]): string {
+  const title = firstMessageTitle(messages)
+  return title === untitledTitle ? lastResortTitle : title
+}
+
+function firstMessageTitle(messages: readonly TitleSourceMessage[]): string {
+  const source = messages.find((message) => message.role === 'user') ?? messages[0]
+  const parts: TitleSourcePart[] = Array.isArray(source?.parts) ? (source.parts as TitleSourcePart[]) : []
+  const text = parts
+    .filter((part) => part?.type === 'text' && typeof part.text === 'string')
+    .map((part) => part.text as string)
+    .join(' ')
+  const fromText = fallbackSessionTitle(text)
+  if (fromText !== null) return fromText
+  for (const part of parts) {
+    if (part?.type !== 'file' || typeof part.filename !== 'string') continue
+    const fromFile = fallbackSessionTitle(part.filename)
+    if (fromFile !== null) return fromFile
+  }
+  return lastResortTitle
+}
+
+/** The fallback title for a stored `messages` JSON column; `null` when it is invalid or empty. */
+export function fallbackTitleFromJson(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null
+  let messages: unknown
+  try {
+    messages = JSON.parse(raw)
+  } catch {
+    return null
+  }
+  if (!Array.isArray(messages) || messages.length === 0) return null
+  return fallbackTitleFromMessages(messages.filter((message): message is TitleSourceMessage => typeof message === 'object' && message !== null))
 }
