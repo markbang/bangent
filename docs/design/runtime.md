@@ -1,7 +1,7 @@
 # Local runtime
 
 Date: 2026-11-27
-Status: design for v0, local-first (ADR 0001, amendment of 2026-11-27). The Workspace (§3, §5) is implemented in `apps/web/server/workspace/`; the `local` Executor (§4, §7) in `apps/web/server/executor/`, Linux only.
+Status: design for v0, local-first (ADR 0001, amendment of 2026-11-27). The Workspace (§3, §5) is implemented in `apps/web/server/workspace/`; the `local` Executor (§4, §7) in `apps/web/server/executor/`, Linux only; the runtime facade (§9.5) in `apps/web/server/runtime/`.
 
 The runtime runs a personal agent's commands on the user's own computer, in the user's own project directory, as the user. It has two parts with one job each:
 
@@ -536,6 +536,48 @@ The project directory itself is never adopted from a half-finished operation: ei
 | rewind, two-step, between the renames | root absent; carried paths in `carry` | finished from staging if complete, else rolled back; carried paths then follow the root |
 | rewind, after the switch, while moving carry paths back | new tree at the root, some carried paths still in `carry` | rolled forward: the rest are moved into the new root, then committed |
 | rewind, after the move back, before the commit | new tree with carried paths in place, no `rewind` row | completed: the row is appended, the old tree deleted |
+
+### 9.5 Runtime facade: one run
+
+Implemented in `apps/web/server/runtime/` (server only). It is the only code that calls both Workspace and Executor, and it makes one command run the smallest unit that can be rewound.
+
+```ts
+openRuntime({ dataDir, workspace?, executor? }): Promise<Runtime>   // one data directory: runtime.lock, workspace.sqlite, store/, executor.*, runtime.sqlite
+
+interface Runtime {
+  start(request: { workspace; projectRoot; holder?; spec: Omit<RunSpec, 'projectRoot'> }): Promise<RuntimeRun>
+  get(id: string): RuntimeRunInfo | undefined
+  rewind(id: string, to: 'before' | 'after'): Promise<HistoryEntry>
+  close(): Promise<void>
+}
+```
+
+`RuntimeRunInfo` holds the facade run id, the executor run id, the workspace, `status` (`running`, `posting`, `ended`, `interrupted`, `aborted`), the pre and post checkpoint seqs, `postTrusted`, `postError`, `startError`, `recovery`, the command's `exit`, stdout and stderr `bytes`/`truncated` read from the Executor's `RunInfo`, and `rewindable.before`/`after`. `runtime.sqlite` (WAL, `synchronous = FULL`) holds the link; it holds no argv, environment or output, and `get` answers from it while running, after the end and after a restart.
+
+**A run.** Claim the workspace → `bind` (one binding per workspace for the runtime's lifetime, holder default `runtime`; bindings survive close and restart as in §9.2) → `checkpoint('before-approved-command')` → insert the run row → `setCommandsRunning(true)` → `Executor.start` → record the executor run id → on exit `setCommandsRunning(false)`, status `posting` with the exit → post checkpoint → status `ended`. The post checkpoint uses reason `manual`, since `CheckpointReason` has no after-command reason. `exit` resolves after the post attempt, with the command's exit. If `Executor.start` fails, the run is `aborted` with `startError`; the pre checkpoint stays.
+
+**Failure semantics.**
+
+| Command ended with | Post checkpoint | `postTrusted` | `rewindable.after` |
+| --- | --- | --- | --- |
+| `exited` (any code), `timeout`, `cancelled`, `closed` | taken | `true` | `true` |
+| `signaled`, `limit` | taken | `false`, `postError` says why | `false`: `rewind('after')` fails with `not_rewindable` |
+| `interrupted` (the runtime died; found on reopen) | not taken | `false` | `false`; the project is rewound to the pre checkpoint |
+| any exit, post checkpoint failed | `null` | `false`, `postError` is the Workspace error | `false` |
+
+`timeout`, `cancelled` and `closed` are terminations the runtime ordered; the tree is what the command left at that moment, and the user asked for it. `signaled` and `limit` come from outside the runtime or from resource exhaustion, so the tree may be partly written. `rewindable.before` is true whenever the run has settled and has a pre checkpoint.
+
+**One operation per workspace.** A second `start`, or a `rewind`, in a workspace with a run or rewind in flight fails with `workspace_running`, before any bind or checkpoint. It is not queued, for the reason in §9.3. Runs in different workspaces run in parallel.
+
+**Recovery**, inside `openRuntime`, after the Workspace (§9.2) and Executor have recovered and before it returns. For each run row still `running` or `posting`:
+
+| Found | Status | Project |
+| --- | --- | --- |
+| `running`, executor exit `interrupted` | `interrupted`, exit from the Executor, no post, `recovery.reason` | rewound to the pre checkpoint (`recovery.rewindSeq`) |
+| `running`, no executor run id (died between spawn and recording it) | `interrupted`, exit `null` | rewound to the pre checkpoint |
+| `running` with a recorded executor exit, or `posting` | `ended`, the command's exit, no post, `postError` | left as the finished command wrote it |
+
+If a rewind fails, `openRuntime` fails with `recovery_failed`, naming the run, the project and the cause, and closes everything; the row stays unfinished and is retried on the next open. Rewinding twice to the same checkpoint gives the same tree, so a crash between the rewind and the row update is safe.
 
 ---
 
