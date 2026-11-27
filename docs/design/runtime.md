@@ -309,7 +309,7 @@ There is no approval method and no credential parameter. The `env` override exis
 - **Limits.** A requested limit is set or the start fails with `limit_unavailable` (§7.3). A limit is never silently dropped.
 - **Memory limit.** Every `memorySampleMs` the Executor sums the RSS of the group; past `memoryBytes` it terminates the group by the same path, with termination reason `memory-limit` and `exit` `limit` / `memoryBytes`. If it cannot sample a live run, it terminates the group with reason `limit-unavailable` and `exit` `limit-unavailable`, `reason` naming the failure. A leader that exits first keeps its own exit, and timeouts, cancel and close are unchanged: whichever termination comes first is the one reported.
 - **Leftovers.** No process of the group outlives the run: when the leader exits, anything left in its group is killed.
-- **Exit precedence.** The first of termination (timeout, idle timeout, cancel, close) and the leader's natural exit wins.
+- **Exit precedence.** The first of termination (timeout, idle timeout, cancel, close, memory limit, limit unavailable) and the leader's natural exit wins.
 - **One runtime per data directory.** A second `openExecutor` on the same `dataDir` fails with `runtime_busy`.
 - **Stdio settings.** An unknown `stdin` or `protocol.stream` fails the start with `invalid_stdio`; a bad `protocol.limitBytes` or `idleTimeoutMs` with `invalid_limits`.
 - **Schema.** `executor.sqlite` is at version 2 (version 1 plus a `protocol` column); a version 1 database is migrated in place on open.
@@ -775,7 +775,7 @@ Linux 6.12, x86_64, unprivileged user, in a fresh temporary directory.
 
 M1: 1,000 and 10,000 files of 1 KiB on ext4, Linux 6.12; wall time of `cp -al` (hardlink tree) and `cp -a` (copy tree) into a new directory on the same filesystem. `cp --reflink=always` failed on that host with `Operation not supported`. Results in §6.1.
 
-M6: `bun scripts/bench-memory-sampler.ts 60`, 2026-11-28, Linux 7.0, x86_64, 4 vCPU, Bun 1.4.5, 235 processes on the host, default 250 ms interval, `memoryBytes` 256 MiB. Server-process CPU (`process.cpuUsage`) over the life of one run, with and without sampling: `sleep 1`: 35.9 ms (3.58 %) with 3 samples, against 15.3 ms (1.53 %) without; `sleep 60`: 1,340.6 ms (2.23 %) with 235 samples (3.92/s), against 50.9 ms (0.08 %) without; no sample after either run ended, and the script exited on its own after `close`. About 5.5 ms of CPU per sample at this process count.
+M6: `bun scripts/bench-memory-sampler.ts 60`, 2026-11-27, Linux 6.12.117+deb13-cloud-amd64, x86_64, 4 vCPU, Bun 1.4.5, 235 processes on the host, default 250 ms interval, `memoryBytes` 256 MiB. Server-process CPU (`process.cpuUsage`) over the life of one run, with and without sampling: `sleep 1`: 35.9 ms (3.58 %) with 3 samples, against 15.3 ms (1.53 %) without; `sleep 60`: 1,340.6 ms (2.23 %) with 235 samples (3.92/s), against 50.9 ms (0.08 %) without; no sample after either run ended, and the script exited on its own after `close`. About 5.5 ms of CPU per sample at this process count.
 
 M5: `bun run bench:workspace --dir ~/.cache` (ext4) three times and `bun run bench:workspace` (tmpfs) once, 2026-11-27, same host as M3 and M4, commit with the pack layout; ranges are over the three ext4 runs, each a p50 of 9. Per-phase times from an instrumented throwaway copy of the module run by the same script; the interleaved comparison alternated the per-file layout (commit `a3a4ab5`) and the pack layout run by run for 27 rounds on one project.
 
