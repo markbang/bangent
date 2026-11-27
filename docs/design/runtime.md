@@ -449,13 +449,13 @@ Not in v0. If a real project misses the budget, these are the next steps, in thi
 ### 7.1 Environment
 
 - The command runs as the user, with the server's environment: the user's `PATH`, `HOME`, user identity and logged-in state (agent sockets, keychains, CLI logins in the home directory). The runtime adds and removes nothing; only the run's own `env` override (§4.1) changes a variable. If the server runs under a service manager instead of the user's session, whatever that session would have provided is missing; that is the user's setup.
-- No shell: argv[0] is resolved on the run's `PATH` (or against `cwd` if it contains `/`) and executed directly with the remaining arguments.
+- No shell interprets the command: argv[0] is resolved on the run's `PATH` (or against `cwd` if it contains `/`) and executed with the remaining arguments unchanged. When limits are requested, a fixed `/bin/sh` gate script runs between `prlimit` and the command; it receives argv as `"$@"` and execs it only after the Executor has read `/proc/<pid>/limits` and confirmed every requested limit is in place (§7.3).
 - The working directory starts at the project root, or at `cwd` inside it. There is no isolation: the command can `cd` anywhere and touch anything the user can.
 - Tool installation is the user's job. The runtime installs nothing and has no tool catalog.
 
 ### 7.2 Process tree termination
 
-- Linux: each run starts in a new session and process group (`setsid`), through `setpriv --pdeathsig KILL` [R8] (then `prlimit` when limits are requested), which execs the command: the leader dies if the server dies. Termination sends `SIGTERM` to the group (`kill(2)` with `-pgid` [R9]), waits `graceMs` (2 s), then sends `SIGKILL` if any process of the group is still alive.
+- Linux: each run starts in a new session and process group (`setsid`), through `setpriv --pdeathsig KILL` [R8] (then `prlimit` and the limit gate when limits are requested, §7.1), which execs the command: the leader dies if the server dies. Termination sends `SIGTERM` to the group (`kill(2)` with `-pgid` [R9]), waits `graceMs` (2 s), then sends `SIGKILL` if any process of the group is still alive.
 - The parent-death signal reaches only the leader. For the rest of the tree, each Executor starts one watchdog: a fixed `/bin/sh` script whose stdin is a pipe held only by the server. The Executor registers each run's group with it and removes the group when the run ends. When the server process dies for any reason, including `SIGKILL`, the pipe reaches EOF and the watchdog sends `SIGKILL` to every group still registered. On normal process exit the Executor also kills its running groups synchronously. If the watchdog dies, `start` fails with `executor_unavailable` rather than run without the guarantee.
 - macOS and Windows: not implemented in v0; `openExecutor` fails with `unsupported_platform`.
 - A process that creates its own session or process group escapes group termination. The run still ends: once the leader has exited, the Executor stops waiting for pipes held open by such a process after the grace period plus one second.

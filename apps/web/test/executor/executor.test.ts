@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { existsSync, mkdirSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { ExecutorError, type RunSpec, type Stream } from '../../server/executor'
+import { type Executor, ExecutorError, type RunSpec, type Stream } from '../../server/executor'
 import { alive, cleanup, groupPids, open, startHelper, tempBase, until } from './helpers'
 
 afterEach(cleanup)
@@ -307,6 +307,65 @@ describe('limits', () => {
   })
 })
 
+describe('limits that prlimit cannot apply', () => {
+  const stubs = {
+    failing: '#!/bin/sh\necho "prlimit: failed to set the CPU time resource limit: Operation not permitted" >&2\nexit 1\n',
+    dropping: '#!/bin/sh\nwhile [ "$1" != -- ]; do shift; done\nshift\nexec "$@"\n',
+    'cpu-only': '#!/bin/sh\ncpu=\nwhile [ "$1" != -- ]; do case $1 in --cpu=*) cpu=$1 ;; esac; shift; done\nshift\nexec /usr/bin/prlimit $cpu -- "$@"\n',
+  }
+
+  async function withStub(kind: keyof typeof stubs) {
+    const dirs = tempBase()
+    const bin = join(dirs.base, 'bin')
+    mkdirSync(bin)
+    writeFileSync(join(bin, 'prlimit'), stubs[kind])
+    chmodSync(join(bin, 'prlimit'), 0o755)
+    const path = process.env.PATH
+    process.env.PATH = `${bin}:${path}`
+    try {
+      return { ...dirs, executor: await open({ dataDir: dirs.data }) }
+    } finally {
+      process.env.PATH = path
+    }
+  }
+
+  const processesWith = (token: string) =>
+    readdirSync('/proc').filter((name) => {
+      if (!/^\d+$/.test(name)) return false
+      try {
+        return readFileSync(`/proc/${name}/cmdline`, 'utf8').includes(token)
+      } catch {
+        return false
+      }
+    })
+
+  const cases: [keyof typeof stubs, { cpuSeconds?: number; memoryBytes?: number }, string[], string[]][] = [
+    ['failing', { cpuSeconds: 5 }, ['cpuSeconds'], []],
+    ['failing', { memoryBytes: 1024 ** 3 }, ['memoryBytes'], []],
+    ['dropping', { cpuSeconds: 5 }, ['cpuSeconds'], []],
+    ['dropping', { cpuSeconds: 5, memoryBytes: 1024 ** 3 }, ['cpuSeconds', 'memoryBytes'], []],
+    ['cpu-only', { cpuSeconds: 5, memoryBytes: 1024 ** 3 }, ['memoryBytes'], ['cpuSeconds:']],
+  ]
+  for (const [kind, limits, named, notNamed] of cases) {
+    test(`${kind} prlimit, ${Object.keys(limits).join(' + ')}: the start fails with limit_unavailable and leaves no process`, async () => {
+      const { executor, project } = await withStub(kind)
+      const token = `bangent-gate-${crypto.randomUUID()}`
+      const marker = join(project, token)
+      const error = await rejection(executor.start({ argv: ['touch', marker], projectRoot: project, cwd: '', limits: { timeoutMs: 10_000, ...limits } }))
+      console.log(`limit-gate (${kind}):`, error.message)
+      expect(error.code).toBe('limit_unavailable')
+      for (const name of named) expect(error.message).toContain(name)
+      for (const name of notNamed) expect(error.message).not.toContain(name)
+      await Bun.sleep(200)
+      expect(existsSync(marker)).toBe(false)
+      expect(processesWith(token)).toEqual([])
+
+      const after = await executor.start({ argv: ['true'], projectRoot: project, cwd: '', limits: { timeoutMs: 10_000 } })
+      expect(await after.exit).toEqual({ kind: 'exited', code: 0 })
+    })
+  }
+})
+
 describe('observation and restart', () => {
   test('a run can be queried while running and after exit, and the record survives a reopen', async () => {
     const { executor, spec, data } = await setup()
@@ -358,7 +417,7 @@ describe('parent death', () => {
     expect(pgrep.exitCode).toBe(1)
     expect(alive(report.grandchild)).toBe(false)
 
-    const executor = await open({ dataDir: data })
+    const executor: Executor = await open({ dataDir: data })
     expect(executor.startup.interrupted).toEqual([{ id: report.id, groupKilled: false }])
     expect(executor.get(report.id)).toMatchObject({ status: 'ended', exit: { kind: 'interrupted', groupKilled: false }, stdout: { text: null } })
   })

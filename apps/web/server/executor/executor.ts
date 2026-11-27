@@ -1,12 +1,14 @@
 import { type ChildProcess, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
+import { once } from 'node:events'
 import { accessSync, constants, mkdirSync, realpathSync, statSync } from 'node:fs'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { errnoOf, ExecutorError } from './errors'
-import { acquireLock, groupMembers, hardLimits, type Lock, procStat } from './native'
+import { acquireLock, groupMembers, hardLimits, type Lock, procLimits, procStat } from './native'
 import { OutputCapture } from './output'
 import { RunStore, type UnfinishedRun } from './store'
-import type { Executor, ExecutorProbe, Exit, Limits, Run, RunInfo, RunSpec, Termination, TerminationReason } from './types'
+import type { Readable, Writable } from 'node:stream'
+import type { Executor, ExecutorProbe, ExecutorStartup, Exit, Limits, Run, RunInfo, RunSpec, Termination, TerminationReason } from './types'
 import { Watchdog } from './watchdog'
 
 export interface ExecutorOptions {
@@ -16,11 +18,6 @@ export interface ExecutorOptions {
   graceMs?: number
   /** Default per-stream cap on captured output. Default 1 MiB. */
   outputLimitBytes?: number
-}
-
-export interface ExecutorStartup {
-  /** Runs left unfinished by an earlier runtime, now recorded as `interrupted`. */
-  interrupted: { id: string; groupKilled: boolean }[]
 }
 
 const defaultGraceMs = 2000
@@ -90,6 +87,64 @@ function signalGroup(pgid: number, signal: NodeJS.Signals | 0): boolean {
     if (errnoOf(error) === 'ESRCH') return false
     throw error
   }
+}
+
+/**
+ * Sits between `prlimit` and the command when limits are requested: reports on fd 3, then waits on fd 4 while the
+ * Executor reads the limits the process actually has. argv arrives as `"$@"` and is exec'd unchanged; fds 3 and 4 are closed first.
+ */
+const limitGate = 'printf r >&3; read -r go <&4; exec 3>&- 4<&-; [ "$go" = go ] || exit 125; exec "$@"'
+const limitGateTimeoutMs = 5000
+
+type RequestedLimits = { cpuSeconds?: { soft: number; hard: number }; memoryBytes?: { soft: number; hard: number } }
+
+/** Lets the command start only if every requested limit is in place; otherwise kills the group and fails the start. */
+async function passLimitGate(child: ChildProcess, requested: RequestedLimits): Promise<void> {
+  const pid = child.pid!
+  const report = child.stdio[3] as Readable
+  const go = child.stdio[4] as Writable
+  go.on('error', () => {})
+  let stderr = ''
+  const collect = (data: Buffer) => (stderr += data.toString())
+  child.stderr!.on('data', collect)
+  const names = Object.keys(requested).join(', ')
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const outcome = await Promise.race([
+    once(report, 'data').then(() => 'ready' as const),
+    once(child, 'close').then(() => 'exited' as const),
+    new Promise<'timeout'>((done) => (timer = setTimeout(() => done('timeout'), limitGateTimeoutMs))),
+  ])
+  clearTimeout(timer)
+
+  let failure: string
+  if (outcome === 'ready') {
+    const actual = procLimits(pid)
+    const missing = (Object.keys(requested) as (keyof RequestedLimits)[]).filter((name) => {
+      const want = requested[name]!
+      const got = actual?.[name]
+      return !got || got.soft !== want.soft || got.hard !== want.hard
+    })
+    if (missing.length === 0) {
+      child.stderr!.off('data', collect)
+      go.end('go\n')
+      return
+    }
+    failure = missing
+      .map((name) => {
+        const got = actual?.[name]
+        const want = requested[name]!
+        return `${name}: requested soft ${want.soft} / hard ${want.hard}, the process has soft ${got?.soft ?? 'unlimited'} / hard ${got?.hard ?? 'unlimited'}`
+      })
+      .join('; ')
+  } else if (outcome === 'exited') {
+    failure = `${names}: prlimit exited without applying them${stderr.trim() ? ` (${stderr.trim()})` : ''}`
+  } else {
+    failure = `${names}: prlimit did not hand over to the command within ${limitGateTimeoutMs} ms`
+  }
+  signalGroup(pid, 'SIGKILL')
+  if (child.exitCode === null && child.signalCode === null) await once(child, 'exit')
+  for (let i = 0; i < 100 && groupMembers(pid).length > 0; i++) await Bun.sleep(20)
+  throw new ExecutorError('limit_unavailable', `${failure}; nothing ran`)
 }
 
 function validateArgv(argv: unknown): string[] {
@@ -214,6 +269,7 @@ export class LocalExecutor implements Executor {
     const executable = resolveExecutable(argv[0]!, cwd, env)
 
     const launcher = [this.tools.setpriv, '--pdeathsig', 'KILL', '--']
+    const requested: RequestedLimits = {}
     if (limits.cpuSeconds !== undefined || limits.memoryBytes !== undefined) {
       if (!this.tools.prlimit) {
         const names = [limits.cpuSeconds !== undefined && 'cpuSeconds', limits.memoryBytes !== undefined && 'memoryBytes'].filter(Boolean).join(', ')
@@ -227,28 +283,39 @@ export class LocalExecutor implements Executor {
         }
         // Soft N sends SIGXCPU at N s; hard N + 1 sends SIGKILL a second later if SIGXCPU is caught or ignored.
         launcher.push(`--cpu=${limits.cpuSeconds}:${limits.cpuSeconds + 1}`)
+        requested.cpuSeconds = { soft: limits.cpuSeconds, hard: limits.cpuSeconds + 1 }
       }
       if (limits.memoryBytes !== undefined) {
         if (hard.memoryBytes !== null && limits.memoryBytes > hard.memoryBytes) {
           throw new ExecutorError('limit_unavailable', `memoryBytes=${limits.memoryBytes} exceeds the hard RLIMIT_AS of ${hard.memoryBytes} bytes this server runs under`)
         }
         launcher.push(`--as=${limits.memoryBytes}:${limits.memoryBytes}`)
+        requested.memoryBytes = { soft: limits.memoryBytes, hard: limits.memoryBytes }
       }
-      launcher.push('--')
+      launcher.push('--', '/bin/sh', '-c', limitGate, 'bangent-limit-gate')
     }
 
+    const gated = Object.keys(requested).length > 0
     const child = spawn(launcher[0]!, [...launcher.slice(1), executable, ...argv.slice(1)], {
       cwd,
       env,
       detached: true,
       shell: false,
-      stdio: ['ignore', 'pipe', 'pipe'],
+      stdio: gated ? ['ignore', 'pipe', 'pipe', 'pipe', 'pipe'] : ['ignore', 'pipe', 'pipe'],
     })
     if (child.pid === undefined) {
       const error = await new Promise<Error>((done) => child.once('error', done))
       throw new ExecutorError('spawn_failed', `${executable}: ${error.message}`, { cause: error })
     }
     this.watchdog.add(child.pid)
+    if (gated) {
+      try {
+        await passLimitGate(child, requested)
+      } catch (error) {
+        if (groupMembers(child.pid).length === 0) this.watchdog.remove(child.pid)
+        throw error
+      }
+    }
     let run: LocalRun
     try {
       run = new LocalRun(randomUUID(), child, limits, outputLimit, spec, this.graceMs, this.store, () => {

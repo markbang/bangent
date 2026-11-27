@@ -84,8 +84,14 @@ export interface ExecutorProbe {
   limits: { cpuSeconds: LimitAvailability; memoryBytes: LimitAvailability }
 }
 
+export interface ExecutorStartup {
+  /** Runs left unfinished by an earlier runtime, now recorded as `interrupted`. */
+  interrupted: { id: string; groupKilled: boolean }[]
+}
+
 export interface Executor {
   readonly kind: 'local'
+  readonly startup: ExecutorStartup
   probe(): Promise<ExecutorProbe>
   start(spec: RunSpec): Promise<Run>
   get(id: string): RunInfo | undefined

@@ -69,3 +69,21 @@ export function hardLimits(): { cpuSeconds: number | null; memoryBytes: number |
   }
   return { cpuSeconds: hard('Max cpu time'), memoryBytes: hard('Max address space') }
 }
+
+export type ProcLimit = { soft: number | null; hard: number | null }
+
+/** The CPU and address-space limits a process actually runs under, or `undefined` if it is gone. */
+export function procLimits(pid: number): { cpuSeconds: ProcLimit; memoryBytes: ProcLimit } | undefined {
+  let text: string
+  try {
+    text = readFileSync(`/proc/${pid}/limits`, 'utf8')
+  } catch {
+    return undefined
+  }
+  const read = (label: string): ProcLimit => {
+    const match = text.match(new RegExp(`^${label}\\s+(\\S+)\\s+(\\S+)`, 'm'))
+    const value = (v: string | undefined) => (v === undefined || v === 'unlimited' ? null : Number(v))
+    return { soft: value(match?.[1]), hard: value(match?.[2]) }
+  }
+  return { cpuSeconds: read('Max cpu time'), memoryBytes: read('Max address space') }
+}
