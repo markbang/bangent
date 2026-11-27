@@ -553,22 +553,28 @@ The project directory itself is never adopted from a half-finished operation: ei
 | rewind, after the switch, while moving carry paths back | new tree at the root, some carried paths still in `carry` | rolled forward: the rest are moved into the new root, then committed |
 | rewind, after the move back, before the commit | new tree with carried paths in place, no `rewind` row | completed: the row is appended, the old tree deleted |
 
-### 9.5 Runtime facade: one run
+### 9.5 Runtime facade: runs, agent hosts and leases
 
-Implemented in `apps/web/server/runtime/` (server only). It is the only code that calls both Workspace and Executor, and it makes one command run the smallest unit that can be rewound.
+Implemented in `apps/web/server/runtime/` (server only). It is the only code that calls both Workspace and Executor, and it makes one command run the smallest unit that can be rewound. An agent host is a long-lived run that holds its workspace's lease; the commands it starts are nested runs under it.
 
 ```ts
 openRuntime({ dataDir, workspace?, executor? }): Promise<Runtime>   // one data directory: runtime.lock, workspace.sqlite, store/, executor.*, runtime.sqlite
 
 interface Runtime {
-  start(request: { workspace; projectRoot; holder?; spec: Omit<RunSpec, 'projectRoot'> }): Promise<RuntimeRun>
+  start(request: {
+    workspace; projectRoot; holder?
+    mode?: 'command' | 'agent-host'          // default 'command'
+    parentRunId?: string                     // a nested command: its running agent-host parent
+    spec: Omit<RunSpec, 'projectRoot'>
+  }): Promise<RuntimeRun>                     // RuntimeRun: id, exit, stdin (Writable | null), info(), cancel()
   get(id: string): RuntimeRunInfo | undefined
+  lease(workspace): { workspace; runId; holder; projectRoot; acquiredAt } | undefined
   rewind(id: string, to: 'before' | 'after'): Promise<HistoryEntry>
   close(): Promise<void>
 }
 ```
 
-`RuntimeRunInfo` holds the facade run id, the executor run id, the workspace, `status` (`running`, `posting`, `ended`, `interrupted`, `aborted`), the pre and post checkpoint seqs, `postTrusted`, `postError`, `startError`, `recovery`, the command's `exit`, stdout and stderr `bytes`/`truncated` read from the Executor's `RunInfo`, and `rewindable.before`/`after`. `runtime.sqlite` (WAL, `synchronous = FULL`) holds the link; it holds no argv, environment or output, and `get` answers from it while running, after the end and after a restart.
+`RuntimeRunInfo` holds the facade run id, the executor run id, the workspace, `mode`, `parentRunId` (or `null`), `status` (`running`, `posting`, `ended`, `interrupted`, `aborted`), the pre and post checkpoint seqs, `postTrusted`, `postError`, `startError`, `recovery`, the command's `exit`, stdout and stderr display `bytes`/`truncated` and the protocol stream's `bytes`/`messages`/`truncated`/`error` (or `null`) read from the Executor's `RunInfo`, and `rewindable.before`/`after`. `runtime.sqlite` (WAL, `synchronous = FULL`, schema version 2: version 1 plus `mode`, `parent_run_id` and a `leases` table, migrated in place) holds the link and the leases; it holds no argv, environment or output, and `get` answers from it while running, after the end and after a restart.
 
 **A run.** Claim the workspace → `bind` (one binding per workspace for the runtime's lifetime, holder default `runtime`; bindings survive close and restart as in §9.2) → `checkpoint('before-approved-command')` → insert the run row → `setCommandsRunning(true)` → `Executor.start` → record the executor run id → on exit `setCommandsRunning(false)`, status `posting` with the exit → post checkpoint → status `ended`. The post checkpoint uses reason `manual`, since `CheckpointReason` has no after-command reason. `exit` resolves after the post attempt, with the command's exit. If `Executor.start` fails, the run is `aborted` with `startError`; the pre checkpoint stays.
 
@@ -583,7 +589,22 @@ interface Runtime {
 
 `timeout`, `cancelled` and `closed` are terminations the runtime ordered; the tree is what the command left at that moment, and the user asked for it. `signaled` and `limit` come from outside the runtime or from resource exhaustion, so the tree may be partly written. `rewindable.before` is true whenever the run has settled and has a pre checkpoint.
 
-**One operation per workspace.** A second `start`, or a `rewind`, in a workspace with a run or rewind in flight fails with `workspace_running`, before any bind or checkpoint. It is not queued, for the reason in §9.3. Runs in different workspaces run in parallel.
+**One operation per workspace.** A second `start`, or a `rewind`, in a workspace with a run, a rewind or an agent host in flight fails with `workspace_running`, before any bind or checkpoint. It is not queued, for the reason in §9.3. Runs in different workspaces run in parallel. The one exception is a nested command of the agent host that holds the lease, below.
+
+**An agent host.** `mode: 'agent-host'` claims the workspace like a run, then takes a binding of its own (released when it ends, unlike a command's) → `checkpoint('before-approved-command')` → inserts its run row and the workspace's lease row in one transaction → `Executor.start`. It does not call `setCommandsRunning`: the agent host is not a running command, so the checkpoints of its nested commands can be taken. Its spec is an ordinary `RunSpec`, so it can use `stdin: 'pipe'`, a protocol channel and `idleTimeoutMs`; `RuntimeRun.stdin` is the Executor's stdin.
+
+**Nested commands.** While a lease is held, `start` in that workspace is decided by the lease before anything else:
+
+| Request | Result |
+| --- | --- |
+| a different holder, any mode | `workspace_busy`, naming the lease holder and the agent run, before any checkpoint |
+| the lease holder, without `parentRunId`, with another `parentRunId`, or `mode: 'agent-host'` | `workspace_busy`, naming the holder: it is not a nested command |
+| the lease holder, `parentRunId` = the agent run, a different project root | `invalid_start` |
+| the lease holder, `parentRunId` = the agent run | queued behind the agent's earlier nested commands, then run as a command on the agent's binding |
+
+A nested command runs exactly like a command: pre checkpoint → run row with `parent_run_id` → `setCommandsRunning(true)` for its own execution only → exit → `setCommandsRunning(false)` → post checkpoint. The next queued nested command starts after the previous one's post attempt, so nested commands started together all complete, one after another, with no `workspace_running`; `start` resolves when the command has actually started. A `parentRunId` that names no running agent host in that workspace fails with `invalid_start`.
+
+**End of the lease.** When the agent host exits, for any reason (natural exit, cancel, idle timeout, close): its running nested command is cancelled, queued ones fail with `invalid_start` without running, then the agent host's post checkpoint is taken as for a command, and finally, whether or not the post succeeded, the lease row is deleted and its binding released. `exit` resolves after that, so once it resolves `lease(workspace)` is `undefined` and another holder can bind.
 
 **Recovery**, inside `openRuntime`, after the Workspace (§9.2) and Executor have recovered and before it returns. For each run row still `running` or `posting`:
 
@@ -592,7 +613,9 @@ interface Runtime {
 | `running`, executor exit `interrupted` | `interrupted`, exit from the Executor, no post, `recovery.reason` | rewound to the pre checkpoint (`recovery.rewindSeq`) |
 | `running`, no executor run id (died between spawn and recording it) | `interrupted`, exit `null` | rewound to the pre checkpoint |
 | `running` with a recorded executor exit, or `posting` | `ended`, the command's exit, no post, `postError` | left as the finished command wrote it |
+| agent host, `running`, executor exit `interrupted` | `interrupted`, no post, `recovery.rewoundTo` `null` | not rewound: its nested commands carry their own checkpoints; `rewind(id, 'before')` stays available |
 
+A nested command is recovered like a command. Then every lease row left behind is released, with its binding, and listed in `releasedLeases`: a lease never outlives the runtime process that took it, so an abandoned lease is always found by the next open and cannot block the workspace.
 If a rewind fails, `openRuntime` fails with `recovery_failed`, naming the run, the project and the cause, and closes everything; the row stays unfinished and is retried on the next open. Rewinding twice to the same checkpoint gives the same tree, so a crash between the rewind and the row update is safe.
 
 ---
@@ -654,6 +677,11 @@ Following `AGENTS.md`: unit tests for manifests, tier choice, the intent state m
 | T28 | Working tree may differ from `HEAD` | commit, edit, checkpoint, commit again, rewind to the checkpoint: the files match the checkpoint, `git status` reports changes, `git log` is unchanged |
 | T29 | Checkpoint p50 | 9 runs each of the three §6.1 cases (1k all included; 10k with 9k in `node_modules` and no policy; 10k with default exclusions) on the real checkpoint path; p50 recorded with filesystem, OS and tier; the 10k-with-exclusions p50 is compared with the 150 ms budget |
 | T30 | Carry failure leaves the project unchanged | a carry path blocked by a file in the target (`carry_conflict`), and on Windows an open handle inside `.git` (`carry_failed`), both stop the rewind before the switch with the project and its `.git` unchanged; crashes injected at each carry phase never lose a `.git` |
+| T31 | Interactive run | a process answers two lines written to `Run.stdin` and exits normally after `stdin.end()`; a process that ignores EOF keeps running; `stdin` is `null` by default |
+| T32 | Idle timeout | a silent process is ended with exit `timeout`, reason `idle-timeout`, and no process of its group remains; output resets the clock, input does not; a wall-clock `timeoutMs` keeps reason `timeout` |
+| T33 | Protocol channel | a single 100 KB message arrives whole, `bytes` 102401, not truncated, while the other stream stays display output; a message past `limitBytes` is never delivered in part and sets `truncated` and `error` |
+| T34 | Agent-host lease | three nested commands started together complete one after another with their own pre and post checkpoints; another workspace runs in parallel; a different holder gets `workspace_busy` naming the holder with no checkpoint; after the agent ends the lease is gone |
+| T35 | Lease after a crash | `SIGKILL` with an agent host and a nested command running: on reopen both are `interrupted`, only the nested command is rewound, the lease is released and a new agent host acquires the workspace |
 
 ---
 

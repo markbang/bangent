@@ -1,4 +1,4 @@
-export type RuntimeErrorCode = 'workspace_running' | 'run_not_found' | 'not_rewindable' | 'runtime_closed' | 'recovery_failed'
+export type RuntimeErrorCode = 'workspace_running' | 'invalid_start' | 'run_not_found' | 'not_rewindable' | 'runtime_closed' | 'recovery_failed'
 
 export class RuntimeError extends Error {
   readonly code: RuntimeErrorCode

@@ -1,8 +1,9 @@
 import { Database } from 'bun:sqlite'
 import type { Exit } from '../executor'
-import type { RuntimeRunInfo, RuntimeRunStatus } from './types'
+import type { RuntimeLease, RuntimeMode, RuntimeRunInfo, RuntimeRunStatus } from './types'
 
-const schema = `
+/** `migrations[v]` takes the database from schema version v to v + 1. */
+const migrations = [`
 CREATE TABLE runs (
   id TEXT PRIMARY KEY,
   workspace TEXT NOT NULL,
@@ -21,13 +22,27 @@ CREATE TABLE runs (
   ended_at INTEGER
 );
 CREATE INDEX runs_unfinished ON runs (status) WHERE status IN ('running', 'posting');
-`
+`,
+  `
+ALTER TABLE runs ADD COLUMN mode TEXT NOT NULL DEFAULT 'command';
+ALTER TABLE runs ADD COLUMN parent_run_id TEXT;
+CREATE TABLE leases (
+  workspace TEXT PRIMARY KEY,
+  run_id TEXT NOT NULL,
+  holder TEXT NOT NULL,
+  project_root TEXT NOT NULL,
+  acquired_at INTEGER NOT NULL
+);
+`,
+]
 
 export type RunRow = {
   id: string
   workspace: string
   project_root: string
   holder: string
+  mode: RuntimeMode
+  parent_run_id: string | null
   executor_run_id: string | null
   status: RuntimeRunStatus
   pre_seq: number | null
@@ -51,23 +66,44 @@ export class RuntimeStore {
     this.db.run('PRAGMA synchronous = FULL')
     this.db.run('PRAGMA busy_timeout = 5000')
     const version = this.db.query<{ user_version: number }, []>('PRAGMA user_version').get()?.user_version ?? 0
-    if (version > 1) throw new Error(`Runtime database ${path} is at schema version ${version}, newer than this server supports (1). Upgrade the server.`)
-    if (version === 0) {
-      this.db.transaction(() => {
-        this.db.run(schema)
-        this.db.run('PRAGMA user_version = 1')
-      })()
+    if (version > migrations.length) {
+      throw new Error(`Runtime database ${path} is at schema version ${version}, newer than this server supports (${migrations.length}). Upgrade the server.`)
     }
+    this.db.transaction(() => {
+      for (const step of migrations.slice(version)) this.db.run(step)
+      this.db.run(`PRAGMA user_version = ${migrations.length}`)
+    })()
   }
 
   close(): void {
     this.db.close()
   }
 
-  insert(row: Pick<RunRow, 'id' | 'workspace' | 'project_root' | 'holder' | 'pre_seq' | 'started_at'>): void {
-    this.db
-      .query("INSERT INTO runs (id, workspace, project_root, holder, status, pre_seq, started_at) VALUES (?, ?, ?, ?, 'running', ?, ?)")
-      .run(row.id, row.workspace, row.project_root, row.holder, row.pre_seq, row.started_at)
+  /** Inserts the run row; an `agent-host` run takes the workspace's lease in the same transaction. */
+  insert(row: Pick<RunRow, 'id' | 'workspace' | 'project_root' | 'holder' | 'mode' | 'parent_run_id' | 'pre_seq' | 'started_at'>): void {
+    this.db.transaction(() => {
+      this.db
+        .query("INSERT INTO runs (id, workspace, project_root, holder, mode, parent_run_id, status, pre_seq, started_at) VALUES (?, ?, ?, ?, ?, ?, 'running', ?, ?)")
+        .run(row.id, row.workspace, row.project_root, row.holder, row.mode, row.parent_run_id, row.pre_seq, row.started_at)
+      if (row.mode === 'agent-host') {
+        this.db
+          .query('INSERT INTO leases (workspace, run_id, holder, project_root, acquired_at) VALUES (?, ?, ?, ?, ?)')
+          .run(row.workspace, row.id, row.holder, row.project_root, row.started_at)
+      }
+    })()
+  }
+
+  releaseLease(workspace: string, runId: string): void {
+    this.db.query('DELETE FROM leases WHERE workspace = ? AND run_id = ?').run(workspace, runId)
+  }
+
+  lease(workspace: string): RuntimeLease | undefined {
+    const row = this.db.query<LeaseRow, [string]>('SELECT * FROM leases WHERE workspace = ?').get(workspace)
+    return row ? leaseOf(row) : undefined
+  }
+
+  leases(): RuntimeLease[] {
+    return this.db.query<LeaseRow, []>('SELECT * FROM leases ORDER BY acquired_at').all().map(leaseOf)
   }
 
   setExecutorRun(id: string, executorRunId: string): void {
@@ -101,4 +137,10 @@ export class RuntimeStore {
   get(id: string): RunRow | undefined {
     return this.db.query<RunRow, [string]>('SELECT * FROM runs WHERE id = ?').get(id) ?? undefined
   }
+}
+
+type LeaseRow = { workspace: string; run_id: string; holder: string; project_root: string; acquired_at: number }
+
+function leaseOf(row: LeaseRow): RuntimeLease {
+  return { workspace: row.workspace, runId: row.run_id, holder: row.holder, projectRoot: row.project_root, acquiredAt: row.acquired_at }
 }
