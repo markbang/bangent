@@ -1,0 +1,5 @@
+{"seq":0,"ms":9,"dir":"harness","raw":{"scenario":"version-home","pi":"1.6.1","sandbox":"<sandbox>","home":"<sandbox>/home","cwd":"<sandbox>/workspace"}}
+{"seq":1,"ms":10,"dir":"harness","raw":{"homeBefore":[]}}
+{"seq":2,"ms":10,"dir":"harness","raw":{"run":"node <repo>/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js --version"}}
+{"seq":3,"ms":713,"dir":"harness","raw":{"stdout":"1.6.1"}}
+{"seq":4,"ms":714,"dir":"harness","raw":{"exit":0,"homeAfter":[],"homeFiles":[]}}
