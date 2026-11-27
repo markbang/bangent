@@ -377,6 +377,7 @@ describe('session titles over the API', () => {
     expect(((await (await call('GET', '/api/sessions')).json()) as { sessions: unknown[] }).sessions).toContainEqual({
       id: session.id,
       title: 'Store refactor',
+      hasMessages: false,
     })
     expect(await (await call('PATCH', `/api/sessions/${session.id}`, { title: '' })).json()).toEqual({
       session: { id: session.id, title: firstTitle },
@@ -552,8 +553,8 @@ describe('/api/sessions', () => {
     const restored = await after.call('GET', `/api/sessions/${session.id}`)
     expect(restored.status).toBe(200)
     expect(await restored.json()).toEqual({ session, ...state })
-    const listed = (await (await after.call('GET', '/api/sessions')).json()) as { sessions: { id: string; title: string }[] }
-    expect(listed.sessions).toContainEqual(session)
+    const listed = (await (await after.call('GET', '/api/sessions')).json()) as { sessions: { id: string; title: string; hasMessages: boolean }[] }
+    expect(listed.sessions).toContainEqual({ ...session, hasMessages: true })
   })
 
   test('unknown and malformed ids', async () => {

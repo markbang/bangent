@@ -65,6 +65,11 @@ describe('SessionStore on SQLite', () => {
     expect(store.list().map((session) => session.title)).toEqual(['second', 'first'])
     store.save(first.id, { messages: [], draft: 'x', model: 'gpt-5.1' })
     expect(store.list().map((session) => session.id)).toEqual([first.id, second.id])
+    store.save(second.id, { messages, draft: '', model: 'gpt-5.1' })
+    expect(store.list()).toEqual([
+      { ...second, hasMessages: true },
+      { ...first, hasMessages: false },
+    ])
   })
 
   test('delete removes only the named session', () => {
@@ -73,7 +78,7 @@ describe('SessionStore on SQLite', () => {
     const drop = store.create()
     expect(store.delete(drop.id)).toBe(true)
     expect(store.delete(drop.id)).toBe(false)
-    expect(store.list()).toEqual([keep])
+    expect(store.list()).toEqual([{ ...keep, hasMessages: false }])
   })
 
   test('a restart reopens the same file with title, messages, draft and model intact', () => {
@@ -85,7 +90,10 @@ describe('SessionStore on SQLite', () => {
     before.close()
 
     const after = open(path)
-    expect(after.list()).toEqual([session, older])
+    expect(after.list()).toEqual([
+      { ...session, hasMessages: true },
+      { ...older, hasMessages: false },
+    ])
     expect(after.get(session.id)).toEqual({ session, messages, draft: 'still here', model: 'deepseek-v3.2' })
 
     const db = new Database(path, { readonly: true })
@@ -104,7 +112,7 @@ describe('session titles', () => {
     expect(store.autoTitle(id, '   ')).toEqual({ id, title: 'Untitled' })
     expect(store.autoTitle(id, first)).toEqual({ id, title: firstTitle })
     expect(store.autoTitle(id, 'a different second message')).toEqual({ id, title: firstTitle })
-    expect(store.list()).toEqual([{ id, title: firstTitle }])
+    expect(store.list()).toEqual([{ id, title: firstTitle, hasMessages: false }])
   })
 
   test('a manual rename wins; renaming to empty falls back to the automatic title', () => {

@@ -2,6 +2,8 @@ import type { UIMessage } from 'ai'
 
 export type SessionSummary = { id: string; title: string }
 
+export type SessionListEntry = SessionSummary & { hasMessages: boolean }
+
 export type SessionState = { session: SessionSummary; messages: UIMessage[]; draft: string; model: string }
 
 export type SessionUpdate = Pick<SessionState, 'messages' | 'draft' | 'model'>
@@ -38,8 +40,8 @@ const json = (method: string, body: unknown, init?: RequestInit): RequestInit =>
 
 const sessionPath = (id: string) => `/api/sessions/${encodeURIComponent(id)}`
 
-export async function listSessions(): Promise<SessionSummary[]> {
-  return (await request<{ sessions: SessionSummary[] }>('/api/sessions')).sessions
+export async function listSessions(): Promise<SessionListEntry[]> {
+  return (await request<{ sessions: SessionListEntry[] }>('/api/sessions')).sessions
 }
 
 export async function createSession(options: { title?: string; model?: string } = {}): Promise<SessionSummary> {

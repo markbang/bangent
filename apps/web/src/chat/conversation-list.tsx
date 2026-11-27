@@ -3,7 +3,7 @@ import { border, color, radius, size, space, type } from '@bangent/ui/tokens.sty
 import * as stylex from '@stylexjs/stylex'
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 
-export type Session = { id: string; title: string }
+export type Session = { id: string; title: string; hasMessages: boolean }
 export type SandboxState = 'running' | 'paused' | 'destroyed'
 
 export interface ConversationListProps {
@@ -31,7 +31,7 @@ export const maxTitleLength = 200
 export const untitled = 'Untitled'
 export const newSessionLabel = 'New session'
 
-export const sessionLabel = (title: string) => (title === untitled ? newSessionLabel : title)
+export const sessionLabel = (title: string, hasMessages: boolean) => (title === untitled && !hasMessages ? newSessionLabel : title)
 
 const styles = stylex.create({
   root: {
@@ -151,7 +151,7 @@ export function ConversationList({
 
   const startEditing = (session: Session) => {
     settled.current = false
-    const initial = session.title === untitled ? '' : session.title
+    const initial = session.title === untitled && !session.hasMessages ? '' : session.title
     setEditing({ id: session.id, value: initial, initial })
   }
 
@@ -199,7 +199,7 @@ export function ConversationList({
       </Button>
       <ul {...stylex.props(styles.list)}>
         {sessions.map((session) => {
-          const label = sessionLabel(session.title)
+          const label = sessionLabel(session.title, session.hasMessages)
           if (needle && !label.toLowerCase().includes(needle)) return null
           const current = session.id === activeId
           return (
@@ -236,7 +236,7 @@ export function ConversationList({
                   onDoubleClick={() => startEditing(session)}
                   onKeyDown={(event) => onRowKeyDown(event, session)}
                 >
-                  <span {...stylex.props(styles.title, session.title === untitled && styles.placeholder)}>{label}</span>
+                  <span {...stylex.props(styles.title, !session.hasMessages && styles.placeholder)}>{label}</span>
                 </Button>
               )}
             </li>

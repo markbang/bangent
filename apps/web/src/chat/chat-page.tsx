@@ -101,6 +101,9 @@ const styles = stylex.create({
     letterSpacing: type.headingTracking,
     fontWeight: type.headingWeight,
   },
+  placeholder: {
+    color: color.ink3,
+  },
   mobileOnly: {
     display: { default: 'none', [breakpoint.stack]: 'flex' },
   },
@@ -273,7 +276,10 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
   const autosave = useSessionAutosave(sessionId, { messages: chat.messages, draft, model }, ready && !streaming)
   const queue = approvals[activeId] ?? []
   const scroll = useStickToBottom(chat.messages, queue)
-  const activeTitle = sessions.find((session) => session.id === activeId)?.title ?? ''
+  const visibleSessions = sessions.filter((session) => session.hasMessages || session.id === activeId)
+  const activeSession = sessions.find((session) => session.id === activeId)
+  const activeTitle = activeSession?.title ?? ''
+  const activeLabel = activeSession ? sessionLabel(activeSession.title, activeSession.hasMessages) : ''
   const sandboxState = sandboxes[activeId] ?? 'running'
 
   const goTo = (id: string, replace = false) => navigate({ to: '/s/$sessionId', params: { sessionId: id }, replace })
@@ -283,14 +289,14 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
     const load = async () => {
       if (sessionId === undefined) {
         const list = await sessionsApi.listSessions()
-        const target = list[0] ?? (await sessionsApi.createSession())
+        const target = list.find((entry) => entry.hasMessages) ?? (await sessionsApi.createSession())
         if (!cancelled) await goTo(target.id, true)
         return
       }
       const [list, state] = await Promise.all([sessionsApi.listSessions(), sessionsApi.getSession(sessionId)])
       if (cancelled) return
       if (!state) {
-        const fallback = list[0] ?? (await sessionsApi.createSession())
+        const fallback = list.find((entry) => entry.hasMessages) ?? (await sessionsApi.createSession())
         if (!cancelled) await goTo(fallback.id, true)
         return
       }
@@ -320,7 +326,7 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
 
   const newSession = async () => {
     const session = await sessionsApi.createSession()
-    setSessions((current) => [session, ...current.filter((entry) => entry.id !== session.id)])
+    setSessions((current) => [{ ...session, hasMessages: false }, ...current.filter((entry) => entry.id !== session.id)])
     selectSession(session.id)
   }
 
@@ -337,14 +343,16 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
   const deleteSession = async (id: string) => {
     autosave.discard(id)
     await sessionsApi.deleteSession(id)
-    const index = sessions.findIndex((session) => session.id === id)
     const remaining = sessions.filter((session) => session.id !== id)
     setSessions(remaining)
     setApprovals(({ [id]: _removed, ...rest }) => rest)
     setSandboxes(({ [id]: _removed, ...rest }) => rest)
     if (id !== activeId) return
-    const next = remaining[Math.min(Math.max(index, 0), remaining.length - 1)] ?? (await sessionsApi.createSession())
-    selectSession(next.id)
+    const next = remaining.find((session) => session.hasMessages)
+    if (next) return selectSession(next.id)
+    const created = await sessionsApi.createSession()
+    setSessions((current) => [{ ...created, hasMessages: false }, ...current])
+    selectSession(created.id)
   }
 
   const execute = (action: ApprovalAction) => {
@@ -368,8 +376,11 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
     if (status === 'approved') execute(request.action)
   }
 
-  const replaceSession = (session: Session) =>
-    setSessions((current) => current.map((entry) => (entry.id === session.id ? session : entry)))
+  const replaceSession = (session: sessionsApi.SessionSummary) =>
+    setSessions((current) => current.map((entry) => (entry.id === session.id ? { ...entry, ...session } : entry)))
+
+  const markHasMessages = (id: string) =>
+    setSessions((current) => current.map((entry) => (entry.id === id && !entry.hasMessages ? { ...entry, hasMessages: true } : entry)))
 
   const titleFromMessage = (id: string, text: string) =>
     sessionsApi
@@ -429,6 +440,7 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
     setInterrupted(false)
     setDraft('')
     setAttachments([])
+    markHasMessages(id)
     if (text) void titleFromMessage(id, text)
     await chat.sendMessage(files.length > 0 ? (text ? { text, files } : { files }) : { text })
   }
@@ -466,7 +478,7 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
 
   const list = (filter: string, renameOnMount = false) => (
     <ConversationList
-      sessions={sessions}
+      sessions={visibleSessions}
       query={filter}
       renameSignal={renameSignal}
       renameOnMount={renameOnMount}
@@ -528,7 +540,7 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
               <IconButton label="Expand sidebar" name="panel-left" onClick={() => setCollapsed(false)} />
             </div>
           ) : null}
-          <h1 {...stylex.props(styles.title)}>{sessionLabel(activeTitle)}</h1>
+          <h1 {...stylex.props(styles.title, activeSession?.hasMessages === false && styles.placeholder)}>{activeLabel}</h1>
           {stacked === true ? null : (
             <div {...stylex.props(styles.actions, styles.desktopOnly)}>
               <IconButton data-testid="rename-session" label={moreActions.rename} name="pencil" onClick={startRename} />
@@ -620,7 +632,7 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
               onSend={() => void send()}
               onStop={stop}
               streaming={streaming}
-              sessions={sessions}
+              sessions={visibleSessions}
               model={model}
               onModelChange={setModel}
               onCommand={runSandboxCommand}

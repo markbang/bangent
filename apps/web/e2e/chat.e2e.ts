@@ -442,6 +442,8 @@ test('deleting a session asks inline; Escape cancels and Enter approves', async 
   const rows = sidebar(page).getByTestId('session-row')
   const before = await rows.count()
   await expect(sidebar(page).locator('[data-testid="session-row"][aria-current="page"]')).toHaveCount(1)
+  const others = sidebar(page).locator('[data-testid="session-row"]:not([aria-current])')
+  const successor = (await others.count()) > 0 ? await others.first().textContent() : null
 
   await page.getByTestId('delete-session').click()
   const row = activeApprovalRow(page)
@@ -473,6 +475,8 @@ test('deleting a session asks inline; Escape cancels and Enter approves', async 
   await expect(page).not.toHaveURL(new RegExp(`/s/${id}$`))
   await sessionReady(page)
   await expect(rows).toHaveCount(Math.max(before - 1, 1))
+  if (successor === null) await expect(page.getByTestId('empty-state')).toBeVisible()
+  else await expect(sidebar(page).locator('[data-testid="session-row"][aria-current="page"]')).toHaveText(successor)
   expect((await page.request.get(`/api/sessions/${id}`)).status()).toBe(404)
   await expect(page.getByTestId('approval')).toHaveCount(0)
   await expectNoHorizontalOverflow(page)
@@ -1208,7 +1212,10 @@ test('the first message titles the session; rename in place with Enter, Escape a
   ensureDir(titleScreenshotDir)
   await page.setViewportSize({ width: 1440, height: 900 })
   await open(page)
+  await newChat(page)
+  const withEmpty = await sessionRows(page).count()
   const id = await newChat(page)
+  await expect(sessionRows(page)).toHaveCount(withEmpty)
   await expect(currentRow(page)).toHaveText('New session')
   await expect(currentRow(page)).toHaveAttribute('title', 'New session')
   const empty = await currentRow(page).evaluate((node) => {
@@ -1251,8 +1258,6 @@ test('the first message titles the session; rename in place with Enter, Escape a
   expect(active).toMatchObject({ width: '2px', background: 'rgba(0, 0, 0, 0)' })
   expect(active.color).toBe(active.ink)
   expect(active.label).toEqual({ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' })
-  const other = await look(sidebar(page).locator('[data-testid="session-row"]:not([aria-current])').first())
-  expect(other).toMatchObject({ width: '2px', color: 'rgba(0, 0, 0, 0)', weight: active.weight })
 
   await currentRow(page).dblclick()
   await expect(titleInput(page)).toBeFocused()
@@ -1300,6 +1305,10 @@ test('the first message titles the session; rename in place with Enter, Escape a
 
   for (let twin = 0; twin < 2; twin += 1) {
     await newChat(page)
+    if (twin === 0) await expect(sessionRows(page)).toHaveCount(withEmpty + 1)
+    await send(page, `twin ${twin}`)
+    await expect(lastAssistantText(page)).toHaveText(`You said: twin ${twin}`)
+    await expect(currentRow(page)).toHaveText(`twin ${twin}`)
     await currentRow(page).dblclick()
     await titleInput(page).fill('Twin')
     const saved = page.waitForResponse(isPatch)
@@ -1311,6 +1320,8 @@ test('the first message titles the session; rename in place with Enter, Escape a
   await expect(sessionRows(page).filter({ hasText: /·/ })).toHaveCount(0)
   await expect(twins.nth(0)).toHaveAttribute('title', 'Twin')
   await expect(twins.nth(1)).toHaveAttribute('title', 'Twin')
+  const other = await look(sidebar(page).locator('[data-testid="session-row"]:not([aria-current])').first())
+  expect(other).toMatchObject({ width: '2px', color: 'rgba(0, 0, 0, 0)', weight: active.weight })
   await expect(currentRow(page)).toHaveText('Twin')
   await currentRow(page).dblclick()
   await expect(titleInput(page)).toHaveValue('Twin')

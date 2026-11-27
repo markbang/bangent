@@ -5,6 +5,8 @@ import { makeSessionTitle } from './title'
 
 export type SessionSummary = { id: string; title: string }
 
+export type SessionListEntry = SessionSummary & { hasMessages: boolean }
+
 export type SessionState = { session: SessionSummary; messages: UIMessage[]; draft: string; model: string }
 
 export type SessionUpdate = { messages: UIMessage[]; draft: string; model: string }
@@ -33,13 +35,13 @@ export class SessionStore {
     this.#defaultModel = defaultModel
   }
 
-  list(): SessionSummary[] {
+  list(): SessionListEntry[] {
     return this.#db
-      .query<{ session_id: string; title: string }, []>(
-        'SELECT session_id, title FROM sessions ORDER BY updated_at DESC, created_at DESC, rowid DESC',
+      .query<{ session_id: string; title: string; has_messages: 0 | 1 }, []>(
+        "SELECT session_id, title, messages <> '[]' AS has_messages FROM sessions ORDER BY updated_at DESC, created_at DESC, rowid DESC",
       )
       .all()
-      .map((row) => ({ id: row.session_id, title: row.title }))
+      .map((row) => ({ id: row.session_id, title: row.title, hasMessages: row.has_messages === 1 }))
   }
 
   /** A title given at creation counts as a manual one, so the first message does not replace it. */
