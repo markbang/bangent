@@ -4,6 +4,18 @@ export { Combobox, type ComboboxOption, type ComboboxProps } from './combobox'
 export { Dialog, type DialogProps } from './dialog'
 export { Disclosure, type DisclosureProps } from './disclosure'
 export { FilePicker, type FilePickerProps } from './file-picker'
+export {
+  Icon,
+  IconButton,
+  iconLabels,
+  iconNames,
+  Spinner,
+  type IconButtonProps,
+  type IconName,
+  type IconProps,
+  type IconSize,
+  type IconTone,
+} from './icons'
 export { Menu, type MenuItem, type MenuProps } from './menu'
 export { SplitPane, type SplitPaneProps } from './resizable'
 export { SendButton, type SendButtonProps } from './send-button'

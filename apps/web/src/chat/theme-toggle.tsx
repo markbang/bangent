@@ -1,4 +1,4 @@
-import { Button } from '@bangent/ui'
+import { IconButton } from '@bangent/ui'
 import { useEffect, useState } from 'react'
 
 type Theme = 'light' | 'dark'
@@ -10,16 +10,14 @@ export function ThemeToggle() {
   }, [])
   const next: Theme = theme === 'light' ? 'dark' : 'light'
   return (
-    <Button
-      variant="quiet"
+    <IconButton
       data-testid="theme-toggle"
-      aria-label={`Switch to ${next} theme`}
+      label={`Switch to ${next} theme`}
+      name={theme === 'light' ? 'sun' : 'moon'}
       onClick={() => {
         document.documentElement.dataset.theme = next
         setTheme(next)
       }}
-    >
-      {next === 'dark' ? 'Dark' : 'Light'}
-    </Button>
+    />
   )
 }

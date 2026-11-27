@@ -1,5 +1,5 @@
-import { Disclosure, visuallyHidden } from '@bangent/ui'
-import { border, color, motion, radius, size, space, type } from '@bangent/ui/tokens.stylex'
+import { Disclosure, Icon, Spinner, visuallyHidden } from '@bangent/ui'
+import { border, color, motion, size, space, type } from '@bangent/ui/tokens.stylex'
 import * as stylex from '@stylexjs/stylex'
 import { useEffect, useRef, useState } from 'react'
 import {
@@ -25,11 +25,6 @@ import { ToolOutput } from './tool-output'
 const reducedMotion = '@media (prefers-reduced-motion: reduce)'
 const tickMs = 100
 
-const spin = stylex.keyframes({
-  from: { transform: 'rotate(0deg)' },
-  to: { transform: 'rotate(360deg)' },
-})
-
 const styles = stylex.create({
   root: {
     minWidth: 0,
@@ -43,7 +38,7 @@ const styles = stylex.create({
   row: {
     display: 'flex',
     alignItems: 'baseline',
-    gap: space.sm,
+    gap: size.iconGap,
     flexGrow: 1,
     minWidth: 0,
     fontFamily: type.monoFont,
@@ -69,43 +64,19 @@ const styles = stylex.create({
     justifyContent: 'center',
     alignSelf: 'center',
     flexShrink: 0,
-    width: space.lg,
+    width: size.icon,
     color: color.ink3,
   },
   chevron: {
-    boxSizing: 'border-box',
-    display: 'inline-block',
-    width: size.dot,
-    height: size.dot,
-    borderStyle: 'solid',
-    borderColor: color.ink2,
-    borderWidth: 0,
-    borderInlineEndWidth: border.rule,
-    borderBottomWidth: border.rule,
-    transform: 'rotate(-45deg)',
+    display: 'inline-flex',
     transitionProperty: 'transform',
     transitionDuration: { default: motion.fast, [reducedMotion]: '0s' },
     transitionTimingFunction: motion.ease,
   },
   chevronOpen: {
-    transform: 'rotate(45deg)',
+    transform: 'rotate(180deg)',
   },
-  spinner: {
-    boxSizing: 'border-box',
-    display: 'inline-block',
-    width: { default: space.md, [reducedMotion]: size.dot },
-    height: { default: space.md, [reducedMotion]: size.dot },
-    borderWidth: { default: border.rule, [reducedMotion]: 0 },
-    borderStyle: 'solid',
-    borderColor: color.ink3,
-    borderTopColor: { default: 'transparent', [reducedMotion]: color.ink3 },
-    borderRadius: radius.pill,
-    backgroundColor: { default: 'transparent', [reducedMotion]: color.ink3 },
-    animationName: { default: spin, [reducedMotion]: 'none' },
-    animationDuration: '800ms',
-    animationTimingFunction: 'linear',
-    animationIterationCount: 'infinite',
-  },
+  status: { display: 'inline-flex' },
   done: { color: color.ink3 },
   failed: { color: color.bad },
   text: {
@@ -232,10 +203,10 @@ function StatusIcon({ status }: { status: StepStatus }) {
   return (
     <span {...stylex.props(styles.cell)}>
       {status === 'running' ? (
-        <span role="img" aria-label={statusLabel.running} {...stylex.props(styles.spinner)} />
+        <Spinner label={statusLabel.running} />
       ) : (
-        <span role="img" aria-label={statusLabel[status]} {...stylex.props(status === 'failed' ? styles.failed : styles.done)}>
-          {status === 'failed' ? '✕' : '✓'}
+        <span role="img" aria-label={statusLabel[status]} {...stylex.props(styles.status, status === 'failed' ? styles.failed : styles.done)}>
+          <Icon name={status === 'failed' ? 'x' : 'check'} tone="inherit" />
         </span>
       )}
     </span>
@@ -310,7 +281,9 @@ export function ToolTrace({ block, pending = false }: ToolTraceProps) {
         trigger={
           <span {...stylex.props(styles.row, styles.summary)}>
             <span aria-hidden {...stylex.props(styles.cell)}>
-              <span {...stylex.props(styles.chevron, open && styles.chevronOpen)} />
+              <span {...stylex.props(styles.chevron, open && styles.chevronOpen)}>
+                <Icon name="chevron-down" tone="inherit" />
+              </span>
             </span>
             <span {...stylex.props(styles.text)}>{formatToolSummary(stats)}</span>
           </span>

@@ -1,4 +1,4 @@
-import { Button, Sheet, visuallyHidden } from '@bangent/ui'
+import { Button, Icon, IconButton, Sheet, TextInput, visuallyHidden } from '@bangent/ui'
 import { border, breakpoint, color, size, space, type } from '@bangent/ui/tokens.stylex'
 import { useChat } from '@ai-sdk/react'
 import * as stylex from '@stylexjs/stylex'
@@ -24,6 +24,9 @@ const styles = stylex.create({
     height: '100dvh',
     overflow: 'hidden',
   },
+  shellCollapsed: {
+    gridTemplateColumns: 'minmax(0, 1fr)',
+  },
   sidebar: {
     display: { default: 'flex', [breakpoint.stack]: 'none' },
     flexDirection: 'column',
@@ -37,10 +40,18 @@ const styles = stylex.create({
     borderInlineEndStyle: 'solid',
     borderInlineEndColor: color.hairline,
   },
+  sidebarHeader: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: space.xs,
+    minWidth: 0,
+  },
   brand: {
     display: 'flex',
     alignItems: 'center',
+    flexGrow: 1,
     gap: space.md,
+    minWidth: 0,
     margin: 0,
     fontSize: type.headingSize,
     lineHeight: type.headingLineHeight,
@@ -93,6 +104,15 @@ const styles = stylex.create({
   mobileOnly: {
     display: { default: 'none', [breakpoint.stack]: 'flex' },
   },
+  desktopOnly: {
+    display: { default: 'flex', [breakpoint.stack]: 'none' },
+  },
+  actions: {
+    display: 'flex',
+    alignItems: 'center',
+    flexShrink: 0,
+    gap: space.xs,
+  },
   scroll: {
     flexGrow: 1,
     minWidth: 0,
@@ -116,6 +136,8 @@ const styles = stylex.create({
   },
   empty: {
     display: 'flex',
+    flexDirection: 'column',
+    gap: size.iconGap,
     alignItems: 'center',
     justifyContent: 'center',
     height: '100%',
@@ -149,6 +171,8 @@ const styles = stylex.create({
     color: color.bad,
   },
 })
+
+const stackQuery = breakpoint.stack.replace(/^@media\s+/, '')
 
 function useRunTransport(model: string) {
   const runIdRef = useRef<string | undefined>(undefined)
@@ -197,6 +221,11 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
   const [sessions, setSessions] = useState<readonly Session[]>([])
   const [loadedId, setLoadedId] = useState<string | undefined>(undefined)
   const [sheetOpen, setSheetOpen] = useState(false)
+  const [collapsed, setCollapsed] = useState(false)
+  const [searchOpen, setSearchOpen] = useState(false)
+  const [query, setQuery] = useState('')
+  const [renameSignal, setRenameSignal] = useState(0)
+  const [sheetRename, setSheetRename] = useState(false)
   const [draft, setDraft] = useState('')
   const [interrupted, setInterrupted] = useState(false)
   const [approvals, setApprovals] = useState<Readonly<Record<string, ApprovalQueue>>>({})
@@ -398,9 +427,28 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
     void chat.stop()
   }
 
-  const list = (
+  useEffect(() => {
+    if (!sheetOpen) setSheetRename(false)
+  }, [sheetOpen])
+
+  const closeSearch = () => {
+    setSearchOpen(false)
+    setQuery('')
+  }
+
+  const startRename = () => {
+    if (window.matchMedia(stackQuery).matches) {
+      setSheetRename(true)
+      setSheetOpen(true)
+    } else setRenameSignal((count) => count + 1)
+  }
+
+  const list = (filter: string, renameOnMount = false) => (
     <ConversationList
       sessions={sessions}
+      query={filter}
+      renameSignal={renameSignal}
+      renameOnMount={renameOnMount}
       activeId={activeId}
       onSelect={selectSession}
       onRename={renameSession}
@@ -412,32 +460,70 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
   )
 
   return (
-    <div data-testid="chat-page" {...stylex.props(styles.shell)}>
-      <aside {...stylex.props(styles.sidebar)}>
-        <p {...stylex.props(styles.brand)}>
-          <BrandMark />
-          bangent
-        </p>
-        <nav aria-labelledby="sessions-heading" {...stylex.props(styles.sessions)}>
-          <h2 id="sessions-heading" {...stylex.props(styles.sessionsHeading)}>
-            Sessions
-          </h2>
-          {list}
-        </nav>
-      </aside>
+    <div data-testid="chat-page" {...stylex.props(styles.shell, collapsed && styles.shellCollapsed)}>
+      {collapsed ? null : (
+        <aside {...stylex.props(styles.sidebar)}>
+          <div {...stylex.props(styles.sidebarHeader)}>
+            <p {...stylex.props(styles.brand)}>
+              <BrandMark />
+              bangent
+            </p>
+            <IconButton
+              label="Search sessions"
+              name="search"
+              aria-pressed={searchOpen}
+              active={searchOpen}
+              onClick={() => (searchOpen ? closeSearch() : setSearchOpen(true))}
+            />
+            <IconButton label="Collapse sidebar" name="panel-left" onClick={() => setCollapsed(true)} />
+          </div>
+          <nav aria-labelledby="sessions-heading" {...stylex.props(styles.sessions)}>
+            <h2 id="sessions-heading" {...stylex.props(styles.sessionsHeading)}>
+              Sessions
+            </h2>
+            {searchOpen ? (
+              <TextInput
+                label="Search sessions"
+                hideLabel
+                placeholder="Search sessions"
+                testId="session-search"
+                autoFocus
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Escape') closeSearch()
+                }}
+              />
+            ) : null}
+            {list(query)}
+          </nav>
+        </aside>
+      )}
 
       <main aria-busy={!ready} {...stylex.props(styles.main)}>
         <header {...stylex.props(styles.header)}>
+          {collapsed ? (
+            <div {...stylex.props(styles.desktopOnly)}>
+              <IconButton label="Expand sidebar" name="panel-left" onClick={() => setCollapsed(false)} />
+            </div>
+          ) : null}
           <h1 {...stylex.props(styles.title)}>{activeTitle}</h1>
-          <Button
-            variant="quiet"
-            data-testid="delete-session"
-            aria-label="Delete session"
-            onClick={() => ask({ kind: 'delete-session', sessionId: activeId, title: activeTitle })}
-          >
-            Delete
-          </Button>
-          <ThemeToggle />
+          <div {...stylex.props(styles.actions)}>
+            <IconButton
+              data-testid="rename-session"
+              label="Rename session"
+              name="pencil"
+              onClick={startRename}
+            />
+            <IconButton
+              data-testid="delete-session"
+              label="Delete session"
+              name="trash"
+              tone="danger"
+              onClick={() => ask({ kind: 'delete-session', sessionId: activeId, title: activeTitle })}
+            />
+            <ThemeToggle />
+          </div>
           <div {...stylex.props(styles.mobileOnly)}>
             <Sheet
               triggerLabel="Sessions"
@@ -447,7 +533,7 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
               onOpenChange={setSheetOpen}
               testIds={{ trigger: 'sessions-trigger', popup: 'sessions-sheet', close: 'sessions-close' }}
             >
-              {list}
+              {list('', sheetRename)}
             </Sheet>
           </div>
         </header>
@@ -455,6 +541,7 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
         <div ref={scroll.ref} onScroll={scroll.onScroll} {...stylex.props(styles.scroll)}>
           {chat.messages.length === 0 && queue.length === 0 ? (
             <p data-testid="empty-state" {...stylex.props(styles.empty)}>
+              <BrandMark size="small" />
               New session
             </p>
           ) : (
@@ -475,11 +562,13 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
                 <>
                   <span {...stylex.props(styles.error)}>{chat.error?.message ?? 'The run failed.'}</span>
                   <Button data-testid="retry-button" onClick={() => void chat.regenerate()}>
+                    <Icon name="rotate-ccw" />
                     Retry
                   </Button>
                 </>
               ) : interrupted && !streaming ? (
                 <Button data-testid="resume-button" onClick={() => void chat.resumeStream()}>
+                  <Icon name="play" />
                   Resume
                 </Button>
               ) : null}

@@ -1,0 +1,41 @@
+import { describe, expect, test } from 'bun:test'
+import { iconLabels, iconNames } from '../../../packages/ui/src/icon-names'
+
+const expected = [
+  'plus',
+  'search',
+  'panel-left',
+  'pencil',
+  'trash',
+  'sun',
+  'moon',
+  'pause',
+  'square-x',
+  'loader',
+  'check',
+  'x',
+  'chevron-down',
+  'copy',
+  'rotate-ccw',
+  'play',
+  'arrow-up-right',
+  'square',
+  'paperclip',
+  'mic',
+  'mic-off',
+  'arrow-up',
+]
+
+describe('icon set', () => {
+  test('exports exactly the product icons, each once', () => {
+    expect<string[]>([...iconNames].sort()).toEqual([...expected].sort())
+    expect(new Set(iconNames).size).toBe(iconNames.length)
+  })
+
+  test('every icon has one short, unique label', () => {
+    expect<string[]>(Object.keys(iconLabels).sort()).toEqual([...iconNames].sort())
+    const labels = iconNames.map((name) => iconLabels[name].trim())
+    for (const label of labels) expect(label.length).toBeGreaterThan(0)
+    expect(new Set(labels).size).toBe(labels.length)
+  })
+})

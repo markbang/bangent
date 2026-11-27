@@ -1,4 +1,4 @@
-import { Button, focusRing, TextInput } from '@bangent/ui'
+import { Button, focusRing, Icon, iconLabels, iconNames, Spinner, TextInput } from '@bangent/ui'
 import { border, breakpoint, color, radius, size, space, type } from '@bangent/ui/tokens.stylex'
 import * as stylex from '@stylexjs/stylex'
 import { createFileRoute, Link } from '@tanstack/react-router'
@@ -238,6 +238,26 @@ const styles = stylex.create({
     fontSize: type.terminalSize,
     lineHeight: type.terminalLineHeight,
   },
+  icons: {
+    display: 'grid',
+    gridTemplateColumns: `repeat(auto-fill, minmax(${size.swatch}, 1fr))`,
+    gap: space.lg,
+    margin: 0,
+    padding: 0,
+    listStyle: 'none',
+  },
+  iconCell: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: space.sm,
+    minWidth: 0,
+  },
+  iconPair: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: space.md,
+    color: color.ink,
+  },
   caret: {
     display: 'inline-block',
     width: size.dot,
@@ -344,6 +364,24 @@ function Pane({ theme }: { theme: Theme }) {
             tests green
           </span>
         </div>
+      </Section>
+
+      <Section title="Icons" testId={`theme-${theme}-icons`}>
+        <ul {...stylex.props(styles.icons)}>
+          {iconNames.map((name) => (
+            <li key={name} data-icon={name} {...stylex.props(styles.iconCell)}>
+              <span {...stylex.props(styles.iconPair)}>
+                <Icon name={name} tone="inherit" />
+                <Icon name={name} size={20} tone="inherit" />
+              </span>
+              <span {...stylex.props(styles.caption)}>{iconLabels[name]}</span>
+            </li>
+          ))}
+        </ul>
+        <span {...stylex.props(styles.statusItem, styles.caption)}>
+          <Spinner />
+          Running
+        </span>
       </Section>
 
       <Section title="Menu" testId={`theme-${theme}-menu`}>

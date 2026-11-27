@@ -1,6 +1,7 @@
 import { Popover } from '@base-ui/react/popover'
 import * as stylex from '@stylexjs/stylex'
 import { useEffect, type RefObject } from 'react'
+import { Icon } from './icons'
 import { border, color, size, space, type } from './tokens.stylex'
 
 export interface ComposerMenuOption {
@@ -82,6 +83,7 @@ const styles = stylex.create({
     fontFamily: type.monoFont,
   },
   check: {
+    display: 'inline-flex',
     flexShrink: 0,
     color: color.ink,
   },
@@ -175,7 +177,7 @@ export function ComposerMenu({
                     <span {...stylex.props(styles.label, option.mono && styles.mono)}>{option.label}</span>
                     {index === activeIndex || option.checked ? (
                       <span data-testid="composer-option-check" aria-hidden="true" {...stylex.props(styles.check)}>
-                        ✓
+                        <Icon name="check" tone="inherit" />
                       </span>
                     ) : null}
                   </div>

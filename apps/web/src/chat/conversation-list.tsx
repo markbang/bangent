@@ -1,5 +1,5 @@
-import { Button, TextInput } from '@bangent/ui'
-import { border, color, size, space, type } from '@bangent/ui/tokens.stylex'
+import { Button, Icon, TextInput } from '@bangent/ui'
+import { border, color, radius, size, space, type } from '@bangent/ui/tokens.stylex'
 import * as stylex from '@stylexjs/stylex'
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 
@@ -15,6 +15,12 @@ export interface ConversationListProps {
   sandboxState: SandboxState
   onPauseSandbox: () => void
   onDestroySandbox: () => void
+  /** Increments to start renaming the active session. */
+  renameSignal?: number
+  /** Starts renaming the active session once, when the list mounts. */
+  renameOnMount?: boolean
+  /** Shows only sessions whose title contains this text, ignoring case. */
+  query?: string
 }
 
 const sandboxLabel: Record<SandboxState, string> = { running: 'Running', paused: 'Paused', destroyed: 'Destroyed' }
@@ -98,8 +104,20 @@ const styles = stylex.create({
     color: color.ink3,
   },
   state: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: size.iconGap,
     fontWeight: 'normal',
   },
+  dot: {
+    flexShrink: 0,
+    width: size.dot,
+    height: size.dot,
+    borderRadius: radius.pill,
+  },
+  running: { backgroundColor: color.ok },
+  paused: { backgroundColor: color.ember },
+  destroyed: { backgroundColor: color.bad },
   actions: {
     display: 'flex',
     gap: space.lg,
@@ -115,14 +133,19 @@ export function ConversationList({
   sandboxState,
   onPauseSandbox,
   onDestroySandbox,
+  renameSignal = 0,
+  renameOnMount = false,
+  query = '',
 }: ConversationListProps) {
   const destroyed = sandboxState === 'destroyed'
   const labels = displayTitles(sessions)
+  const needle = query.trim().toLowerCase()
   const [editing, setEditing] = useState<{ id: string; value: string } | null>(null)
   const settled = useRef(false)
   const inputRef = useRef<HTMLInputElement>(null)
   const rowRefs = useRef(new Map<string, HTMLButtonElement>())
   const editingId = editing?.id
+  const handledSignal = useRef(renameOnMount ? Number.NaN : renameSignal)
 
   useEffect(() => {
     const input = inputRef.current
@@ -135,6 +158,13 @@ export function ConversationList({
     settled.current = false
     setEditing({ id: session.id, value: session.title })
   }
+
+  useEffect(() => {
+    if (renameSignal === handledSignal.current) return
+    handledSignal.current = renameSignal
+    const session = sessions.find((entry) => entry.id === activeId)
+    if (session) startEditing(session)
+  }, [renameSignal, sessions, activeId])
 
   const finish = (save: boolean, refocus: boolean) => {
     if (!editing || settled.current) return
@@ -169,10 +199,12 @@ export function ConversationList({
   return (
     <div data-testid="conversation-list" {...stylex.props(styles.root)}>
       <Button block variant="quiet" data-testid="new-chat" onClick={onNew}>
+        <Icon name="plus" />
         New chat
       </Button>
       <ul {...stylex.props(styles.list)}>
         {sessions.map((session, index) => {
+          if (needle && !session.title.toLowerCase().includes(needle)) return null
           const current = session.id === activeId
           return (
             <li key={session.id}>
@@ -218,14 +250,17 @@ export function ConversationList({
         <h3 {...stylex.props(styles.heading)}>
           Sandbox
           <span data-testid="sandbox-state" {...stylex.props(styles.state)}>
+            <span aria-hidden="true" {...stylex.props(styles.dot, styles[sandboxState])} />
             {sandboxLabel[sandboxState]}
           </span>
         </h3>
         <div {...stylex.props(styles.actions)}>
           <Button variant="quiet" data-testid="pause-sandbox" disabled={sandboxState !== 'running'} onClick={onPauseSandbox}>
+            <Icon name="pause" />
             Pause
           </Button>
           <Button variant="quiet" data-testid="destroy-sandbox" disabled={destroyed} onClick={onDestroySandbox}>
+            <Icon name="square-x" />
             Destroy
           </Button>
         </div>

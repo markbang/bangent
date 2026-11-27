@@ -1,4 +1,4 @@
-import { Button, ComposerMenu, composerOptionId, FilePicker, SendButton, Textarea } from '@bangent/ui'
+import { Button, ComposerMenu, composerOptionId, FilePicker, Icon, SendButton, Textarea } from '@bangent/ui'
 import { color, radius, size, space, type } from '@bangent/ui/tokens.stylex'
 import * as stylex from '@stylexjs/stylex'
 import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
@@ -65,9 +65,6 @@ const styles = stylex.create({
   },
   model: {
     marginInlineStart: 'auto',
-  },
-  arrow: {
-    color: color.ink3,
   },
   attachments: {
     display: 'flex',
@@ -344,7 +341,7 @@ export function Composer({
                   focusInput()
                 }}
               >
-                ×
+                <Icon name="x" />
               </Button>
             </li>
           ))}
@@ -395,17 +392,22 @@ export function Composer({
       </div>
       <div {...stylex.props(styles.tools)}>
         <FilePicker onFiles={onAttach} testIds={{ button: 'attach-button', input: 'attach-input' }}>
+          <Icon name="paperclip" />
           Attach
         </FilePicker>
         {dictation.supported ? (
           <Button variant="quiet" data-testid="dictate-button" aria-pressed={dictation.recording} onClick={dictation.toggle}>
             {dictation.recording ? (
               <>
-                <span data-testid="dictate-dot" aria-hidden="true" {...stylex.props(styles.dot)} />
+                <Icon name="mic-off" tone="inherit" />
                 Listening
+                <span data-testid="dictate-dot" aria-hidden="true" {...stylex.props(styles.dot)} />
               </>
             ) : (
-              'Dictate'
+              <>
+                <Icon name="mic" />
+                Dictate
+              </>
             )}
           </Button>
         ) : null}
@@ -420,9 +422,7 @@ export function Composer({
             onClick={() => (modelOpen ? close() : openModels())}
           >
             {modelLabel}
-            <span aria-hidden="true" {...stylex.props(styles.arrow)}>
-              ↓
-            </span>
+            <Icon name="chevron-down" />
           </Button>
         </div>
       </div>

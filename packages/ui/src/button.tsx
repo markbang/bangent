@@ -21,7 +21,7 @@ export const buttonStyles = stylex.create({
     display: 'inline-flex',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: space.sm,
+    gap: size.iconGap,
     height: size.control,
     paddingInline: space.lg,
     margin: 0,
@@ -80,6 +80,7 @@ export function Button({ variant = 'line', block = false, type: buttonType = 'bu
         props['aria-current'] !== undefined && props['aria-current'] !== false && buttonStyles.current,
         props.disabled && buttonStyles.disabled,
         focusRing.ring,
+        stylex.defaultMarker(),
         style,
       )}
     />

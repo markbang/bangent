@@ -1,4 +1,5 @@
 import * as stylex from '@stylexjs/stylex'
+import { Icon } from './icons'
 import { focusRing } from './styles'
 import { color, size, type } from './tokens.stylex'
 
@@ -33,7 +34,7 @@ const styles = stylex.create({
   },
 })
 
-const symbol = { send: '↑', stop: '■' } as const
+const icon = { send: 'arrow-up', stop: 'square' } as const
 const label = { send: 'Send', stop: 'Stop' } as const
 
 /** The composer's square action: submits the form to send, or stops the running reply. */
@@ -47,7 +48,7 @@ export function SendButton({ mode, disabled = false, onClick, ...props }: SendBu
       {...props}
       {...stylex.props(styles.base, focusRing.ring)}
     >
-      <span aria-hidden="true">{symbol[mode]}</span>
+      <Icon name={icon[mode]} tone="inherit" />
     </button>
   )
 }

@@ -1,4 +1,4 @@
-import { Dialog } from '@bangent/ui'
+import { Dialog, Icon } from '@bangent/ui'
 import { breakpoint, color, space, type } from '@bangent/ui/tokens.stylex'
 import * as stylex from '@stylexjs/stylex'
 import { useEffect, useState } from 'react'
@@ -83,6 +83,12 @@ export function DiffView({ diff, title }: DiffViewProps) {
           wide
           triggerVariant="text"
           triggerLabel="Open panel"
+          trigger={
+            <>
+              <Icon name="arrow-up-right" />
+              Open panel
+            </>
+          }
           title={title}
           closeLabel="Close"
           testIds={{ trigger: 'diff-open', popup: 'diff-panel', close: 'diff-close' }}

@@ -1,6 +1,7 @@
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, test, type Locator, type Page } from '@playwright/test'
+import { iconNames } from '../../../packages/ui/src/icon-names'
 
 const screenshotDir = process.env.CHAT_UI_SCREENSHOT_DIR ?? join(process.cwd(), 'docs/spikes/artifacts/chat-ui')
 const traceScreenshotDir = process.env.CHAT_UI_SCREENSHOT_DIR ?? join(process.cwd(), 'docs/spikes/artifacts/tool-trace')
@@ -8,6 +9,7 @@ const approvalScreenshotDir = process.env.CHAT_UI_SCREENSHOT_DIR ?? join(process
 const composerScreenshotDir = process.env.CHAT_UI_SCREENSHOT_DIR ?? join(process.cwd(), 'docs/spikes/artifacts/composer')
 const sessionScreenshotDir = process.env.CHAT_UI_SCREENSHOT_DIR ?? join(process.cwd(), 'docs/spikes/artifacts/sessions')
 const titleScreenshotDir = process.env.CHAT_UI_SCREENSHOT_DIR ?? join(process.cwd(), 'docs/spikes/artifacts/titles')
+const iconScreenshotDir = process.env.CHAT_UI_SCREENSHOT_DIR ?? join(process.cwd(), 'docs/spikes/artifacts/icons')
 
 function ensureDir(dir: string) {
   try {
@@ -597,6 +599,14 @@ async function readyComposer(page: Page) {
 
 const caretOf = (input: Locator) => input.evaluate((node: HTMLTextAreaElement) => node.selectionStart)
 
+/** An option's text with `✓` appended where its check icon is drawn. */
+const optionText = (option: Locator) =>
+  option.evaluate((node) => `${node.textContent ?? ''}${node.querySelector('[data-testid="composer-option-check"] svg') ? '✓' : ''}`)
+const optionTexts = (options: Locator) =>
+  options.evaluateAll((nodes) =>
+    nodes.map((node) => `${node.textContent ?? ''}${node.querySelector('[data-testid="composer-option-check"] svg') ? '✓' : ''}`),
+  )
+
 test('@ lists files and sessions above the input; ArrowDown + Enter inserts a reference', async ({ page }) => {
   const errors = trackErrors(page)
   await page.setViewportSize({ width: 1440, height: 900 })
@@ -610,7 +620,7 @@ test('@ lists files and sessions above the input; ArrowDown + Enter inserts a re
 
   await input.pressSequentially('see @')
   await expect(composerMenu(page)).toBeVisible()
-  await expect(composerOptions(page).first()).toHaveText(`${all[0]}✓`)
+  await expect.poll(() => optionText(composerOptions(page).first())).toBe(`${all[0]}✓`)
   const session = composerOptions(page).filter({ hasText: 'Untitled' }).first()
   await expect(session).toBeVisible()
   const fileFont = await composerOptions(page).first().evaluate((node) => getComputedStyle(node.firstElementChild!).fontFamily)
@@ -619,7 +629,7 @@ test('@ lists files and sessions above the input; ArrowDown + Enter inserts a re
   expect(sessionFont).not.toContain('monospace')
 
   await input.pressSequentially('CHAT')
-  await expect(composerOptions(page)).toHaveText([`${chat[0]}✓`, ...chat.slice(1)])
+  await expect.poll(() => optionTexts(composerOptions(page))).toEqual([`${chat[0]}✓`, ...chat.slice(1)])
   await expect(input).toHaveAttribute('aria-expanded', 'true')
   const listboxId = await input.getAttribute('aria-controls')
   expect(listboxId).toBeTruthy()
@@ -627,9 +637,9 @@ test('@ lists files and sessions above the input; ArrowDown + Enter inserts a re
 
   await page.keyboard.press('ArrowDown')
   const selected = page.locator('[data-testid="composer-option"][data-selected="true"]')
-  await expect(selected).toHaveText(`${chat[1]}✓`)
+  await expect.poll(() => optionText(selected)).toBe(`${chat[1]}✓`)
   await expect(selected).toHaveAttribute('aria-selected', 'true')
-  await expect(selected.getByTestId('composer-option-check')).toHaveText('✓')
+  await expect(selected.getByTestId('composer-option-check').locator('svg')).toBeVisible()
   await expect(page.getByTestId('composer-option-check')).toHaveCount(1)
   expect(await input.getAttribute('aria-activedescendant')).toBe(await selected.getAttribute('id'))
   await expect(input).toBeFocused()
@@ -649,7 +659,7 @@ test('@ lists files and sessions above the input; ArrowDown + Enter inserts a re
 
   await input.fill('ask ')
   await input.pressSequentially('@UNTITL')
-  await expect(composerOptions(page).first()).toHaveText('Session · Untitled✓')
+  await expect.poll(() => optionText(composerOptions(page).first())).toBe('Session · Untitled✓')
   await page.keyboard.press('Tab')
   await expect(input).toHaveValue('ask @Untitled ')
   expect(await caretOf(input)).toBe('ask @Untitled '.length)
@@ -672,7 +682,7 @@ test('@ queries the real file API: a root file is listed, nonsense shows No file
   const query = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/files' && new URL(response.url()).searchParams.get('q') === 'AGENTS')
   await input.pressSequentially('@AGENTS')
   expect((await query).status()).toBe(200)
-  await expect(composerOptions(page)).toHaveText([`${agents[0]}✓`, ...agents.slice(1)])
+  await expect.poll(() => optionTexts(composerOptions(page))).toEqual([`${agents[0]}✓`, ...agents.slice(1)])
   await expect(composerOptions(page).filter({ hasText: /^AGENTS\.md/ })).toHaveCount(1)
 
   await input.fill('')
@@ -694,9 +704,9 @@ test('/ lists commands; /clear clears, /pause asks inline, /resume runs the sand
   const input = await readyComposer(page)
 
   await input.pressSequentially('/')
-  await expect(composerOptions(page)).toHaveText(['/model✓', '/clear', '/pause', '/resume'])
+  await expect.poll(() => optionTexts(composerOptions(page))).toEqual(['/model✓', '/clear', '/pause', '/resume'])
   await input.pressSequentially('cl')
-  await expect(composerOptions(page)).toHaveText(['/clear✓'])
+  await expect.poll(() => optionTexts(composerOptions(page))).toEqual(['/clear✓'])
   await page.keyboard.press('Tab')
   await expect(input).toHaveValue('')
   await expect(composerMenu(page)).toHaveCount(0)
@@ -706,7 +716,7 @@ test('/ lists commands; /clear clears, /pause asks inline, /resume runs the sand
   await input.fill('')
 
   await input.pressSequentially('/pa')
-  await expect(composerOptions(page)).toHaveText(['/pause✓'])
+  await expect.poll(() => optionTexts(composerOptions(page))).toEqual(['/pause✓'])
   await page.keyboard.press('Enter')
   await expect(input).toHaveValue('')
   await expect(activeApprovalRow(page).getByTestId('approval-question')).toHaveText('Pause this sandbox?')
@@ -716,7 +726,7 @@ test('/ lists commands; /clear clears, /pause asks inline, /resume runs the sand
   await input.focus()
   await input.pressSequentially('/re')
   await page.keyboard.press('ArrowUp')
-  await expect(page.locator('[data-testid="composer-option"][data-selected="true"]')).toHaveText('/resume✓')
+  await expect.poll(() => optionText(page.locator('[data-testid="composer-option"][data-selected="true"]'))).toBe('/resume✓')
   await page.keyboard.press('Enter')
   await expect(composerMenu(page)).toHaveCount(0)
   await expect(sidebar(page).getByTestId('sandbox-state')).toHaveText('Running')
@@ -732,35 +742,35 @@ test('/model and the model button pick a model that is sent with the next messag
   await newChat(page)
   const input = await readyComposer(page)
   const button = page.getByTestId('model-button')
-  await expect(button).toHaveText('Claude Sonnet 4.5↓')
+  await expect(button).toHaveText('Claude Sonnet 4.5')
   await expect(button).toHaveAttribute('aria-label', 'Choose model')
   await expect(button).toHaveAttribute('aria-haspopup', 'listbox')
   await expect(button).toHaveAttribute('aria-expanded', 'false')
 
   await input.pressSequentially('/mo')
-  await expect(composerOptions(page)).toHaveText(['/model✓'])
+  await expect.poll(() => optionTexts(composerOptions(page))).toEqual(['/model✓'])
   await page.keyboard.press('Enter')
   await expect(input).toHaveValue('')
   await expect(button).toHaveAttribute('aria-expanded', 'true')
-  await expect(composerOptions(page)).toHaveText(['Claude Sonnet 4.5✓', 'GPT-5.1', 'DeepSeek V3.2'])
+  await expect.poll(() => optionTexts(composerOptions(page))).toEqual(['Claude Sonnet 4.5✓', 'GPT-5.1', 'DeepSeek V3.2'])
   await page.keyboard.press('ArrowDown')
-  await expect(composerOptions(page)).toHaveText(['Claude Sonnet 4.5✓', 'GPT-5.1✓', 'DeepSeek V3.2'])
+  await expect.poll(() => optionTexts(composerOptions(page))).toEqual(['Claude Sonnet 4.5✓', 'GPT-5.1✓', 'DeepSeek V3.2'])
   await page.keyboard.press('Enter')
-  await expect(button).toHaveText('GPT-5.1↓')
+  await expect(button).toHaveText('GPT-5.1')
   await expect(button).toHaveAttribute('aria-expanded', 'false')
   await expect(composerMenu(page)).toHaveCount(0)
   await expect(input).toBeFocused()
 
   await button.click()
   await expect(composerMenu(page)).toBeVisible()
-  await expect(page.locator('[data-testid="composer-option"][data-selected="true"]')).toHaveText('GPT-5.1✓')
+  await expect.poll(() => optionText(page.locator('[data-testid="composer-option"][data-selected="true"]'))).toBe('GPT-5.1✓')
   await composerOptions(page).filter({ hasText: 'DeepSeek V3.2' }).click()
-  await expect(button).toHaveText('DeepSeek V3.2↓')
+  await expect(button).toHaveText('DeepSeek V3.2')
   await expect(input).toBeFocused()
   await button.click()
   await page.keyboard.press('ArrowUp')
   await page.keyboard.press('Tab')
-  await expect(button).toHaveText('GPT-5.1↓')
+  await expect(button).toHaveText('GPT-5.1')
   await expect(input).toBeFocused()
 
   const request = page.waitForRequest((candidate) => candidate.method() === 'POST' && new URL(candidate.url()).pathname === '/api/chat')
@@ -942,8 +952,8 @@ test('the composer popup is a top-hairline paper panel above the input, with scr
     await expect(composerOptions(page).filter({ hasText: /^AGENTS\.md/ })).toHaveCount(1)
     await page.keyboard.press('ArrowDown')
     const selected = page.locator('[data-testid="composer-option"][data-selected="true"]')
-    await expect(selected).toHaveText('AGENTS.md✓')
-    await expect(selected.getByTestId('composer-option-check')).toHaveText('✓')
+    await expect.poll(() => optionText(selected)).toBe('AGENTS.md✓')
+    await expect(selected.getByTestId('composer-option-check').locator('svg')).toBeVisible()
 
     const style = await menu.evaluate((node) => {
       const computed = getComputedStyle(node)
@@ -981,9 +991,9 @@ test('the composer popup is a top-hairline paper panel above the input, with scr
     expect(menuBox.x + menuBox.width, 'menu stays clear of the send button').toBeLessThanOrEqual(sendBox.x)
     const row = await selected.evaluate((node) => {
       const label = node.firstElementChild as HTMLElement
-      return { display: getComputedStyle(node).display, overflow: getComputedStyle(label).textOverflow, check: node.lastElementChild?.textContent }
+      return { display: getComputedStyle(node).display, overflow: getComputedStyle(label).textOverflow, check: node.lastElementChild?.getAttribute('data-testid') }
     })
-    expect(row).toEqual({ display: 'flex', overflow: 'ellipsis', check: '✓' })
+    expect(row).toEqual({ display: 'flex', overflow: 'ellipsis', check: 'composer-option-check' })
     await expectNoHorizontalOverflow(page)
     await page.screenshot({ path: join(composerScreenshotDir, `composer-${width}.png`) })
   }
@@ -1141,7 +1151,7 @@ test('a session lives at /s/<id> and keeps messages, draft and model across relo
   await expect(lastAssistantText(page)).toHaveText('You said: persist me')
   await page.getByTestId('model-button').click()
   await composerOptions(page).filter({ hasText: 'GPT-5.1' }).click()
-  await expect(page.getByTestId('model-button')).toHaveText('GPT-5.1↓')
+  await expect(page.getByTestId('model-button')).toHaveText('GPT-5.1')
 
   const draft = 'a draft that survives'
   const saved = page.waitForResponse((response) => {
@@ -1157,7 +1167,7 @@ test('a session lives at /s/<id> and keeps messages, draft and model across relo
   await expect(page.getByTestId('user-message')).toHaveText(['persist me'])
   await expect(lastAssistantText(page)).toHaveText('You said: persist me')
   await expect(composerInput(page)).toHaveValue(draft)
-  await expect(page.getByTestId('model-button')).toHaveText('GPT-5.1↓')
+  await expect(page.getByTestId('model-button')).toHaveText('GPT-5.1')
   await expect(sidebar(page).locator('[data-testid="session-row"][aria-current="page"]')).toHaveCount(1)
 
   await page.goto('/', { waitUntil: 'networkidle' })
@@ -1290,7 +1300,7 @@ test('the first message titles the session; rename in place with Enter, Escape a
 
   const input = await readyComposer(page)
   await input.pressSequentially('@Twi')
-  await expect(composerOptions(page).filter({ hasText: 'Twin' })).toHaveText(['Session · Twin✓', 'Session · Twin'])
+  await expect.poll(() => optionTexts(composerOptions(page).filter({ hasText: 'Twin' }))).toEqual(['Session · Twin✓', 'Session · Twin'])
   await page.keyboard.press('Enter')
   await expect(input).toHaveValue('@Twin ')
   await input.fill('')
@@ -1334,5 +1344,80 @@ test('/theme still renders', async ({ page }) => {
   await expect(page.getByTestId('theme-page')).toBeVisible()
   await expect(page.getByTestId('theme-light')).toBeVisible()
   await expect(page.getByTestId('theme-dark')).toBeVisible()
+  expect(errors).toEqual([])
+})
+
+test('icon-only buttons are labelled 28px targets with a focus ring; search, rename and collapse work; screenshots', async ({ page, context }) => {
+  const errors = trackErrors(page)
+  ensureDir(iconScreenshotDir)
+  await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await open(page)
+  const id = await newChat(page)
+  await send(page, 'diff: update the editor route')
+  await expect(lastAssistantText(page)).toHaveText('Updated the editor route.')
+  await page.getByTestId('tool-summary').click()
+  await page.getByTestId('tool-step-trigger').click()
+  const copy = page.getByTestId('tool-copy')
+  await expect(copy).toBeVisible()
+  await copy.click()
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toContain('diff --git a/apps/web/src/routes/index.tsx')
+
+  const iconButtons = page.locator('button[data-icon-only]:visible')
+  const count = await iconButtons.count()
+  expect(count).toBeGreaterThanOrEqual(6)
+  for (let index = 0; index < count; index += 1) {
+    const button = iconButtons.nth(index)
+    const label = await button.getAttribute('aria-label')
+    expect(label?.trim(), `icon button ${index} needs a label`).toBeTruthy()
+    const box = (await button.boundingBox())!
+    expect(box.width, `${label} width`).toBeGreaterThanOrEqual(28)
+    expect(box.height, `${label} height`).toBeGreaterThanOrEqual(28)
+    await page.keyboard.press('Shift')
+    await button.focus()
+    await expectFocusRing(button)
+  }
+
+  await expect(page.locator('main h1')).not.toHaveText('Untitled')
+  const title = (await page.locator('main h1').textContent()) ?? ''
+  await page.getByTestId('rename-session').click()
+  await expect(titleInput(page)).toBeFocused()
+  await expect(titleInput(page)).toHaveValue(title)
+  await page.keyboard.press('Escape')
+  await expect(titleInput(page)).toHaveCount(0)
+
+  await page.getByRole('button', { name: 'Search sessions' }).click()
+  const search = page.getByTestId('session-search')
+  await expect(search).toBeFocused()
+  await search.fill('no session has this title')
+  await expect(sessionRows(page)).toHaveCount(0)
+  await search.fill(title)
+  await expect(currentRow(page)).toContainText(title)
+  await page.getByRole('button', { name: 'Search sessions' }).click()
+  await expect(search).toHaveCount(0)
+
+  await page.getByRole('button', { name: 'Collapse sidebar' }).click()
+  await expect(page.locator('aside')).toHaveCount(0)
+  await page.getByRole('button', { name: 'Expand sidebar' }).click()
+  await expect(sidebar(page)).toBeVisible()
+  await expect(page).toHaveURL(new RegExp(`/s/${id}$`))
+
+  await page.getByTestId('tool-summary').evaluate((node) => node.scrollIntoView({ block: 'nearest' }))
+  await page.screenshot({ path: join(iconScreenshotDir, 'icons-1440.png') })
+  await page.setViewportSize({ width: 375, height: 812 })
+  await expectNoHorizontalOverflow(page)
+  await page.screenshot({ path: join(iconScreenshotDir, 'icons-375.png') })
+
+  expect((await page.goto('/', { waitUntil: 'networkidle' }))?.status()).toBe(200)
+  await sessionReady(page)
+  expect((await page.goto('/theme', { waitUntil: 'networkidle' }))?.status()).toBe(200)
+  for (const theme of ['light', 'dark'] as const) {
+    const section = page.getByTestId(`theme-${theme}-icons`)
+    await expect(section).toBeVisible()
+    expect(await section.evaluate((node) => node.closest('[data-theme]')?.getAttribute('data-theme'))).toBe(theme)
+    expect(await section.locator('svg').count()).toBeGreaterThanOrEqual(iconNames.length * 2)
+    for (const name of iconNames) await expect(section.locator(`[data-icon="${name}"] svg`)).toHaveCount(2)
+  }
+
   expect(errors).toEqual([])
 })

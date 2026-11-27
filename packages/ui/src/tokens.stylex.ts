@@ -102,6 +102,11 @@ export const size = stylex.defineVars({
   composerMax: '161px',
   composerSend: '30px',
   sheetWidth: '320px',
+  icon: '16px',
+  iconLarge: '20px',
+  iconButton: '28px',
+  iconGap: '6px',
+  markSmall: '20px',
 })
 
 export const breakpoint = stylex.defineConsts({

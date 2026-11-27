@@ -7,6 +7,8 @@ import { border, color, radius, shadow, size, space, type } from './tokens.style
 
 export interface DialogProps {
   triggerLabel: string
+  /** Trigger content, such as an icon with text; defaults to `triggerLabel`. */
+  trigger?: ReactNode
   title: string
   description?: string
   closeLabel: string
@@ -95,10 +97,12 @@ const styles = stylex.create({
   },
 })
 
-const triggerClass = cx(buttonStyles.base, buttonStyles.line, focusRing.ring)
+const triggerClass = cx(buttonStyles.base, buttonStyles.line, focusRing.ring, stylex.defaultMarker())
+const textTriggerClass = cx(buttonStyles.base, styles.textTrigger, focusRing.ring, stylex.defaultMarker())
 
 export function Dialog({
   triggerLabel,
+  trigger,
   title,
   description,
   closeLabel,
@@ -111,9 +115,10 @@ export function Dialog({
     <BaseDialog.Root>
       <BaseDialog.Trigger
         data-testid={testIds.trigger}
-        className={triggerVariant === 'text' ? cx(buttonStyles.base, styles.textTrigger, focusRing.ring) : triggerClass}
+        aria-label={trigger === undefined ? undefined : triggerLabel}
+        className={triggerVariant === 'text' ? textTriggerClass : triggerClass}
       >
-        {triggerLabel}
+        {trigger ?? triggerLabel}
       </BaseDialog.Trigger>
       <BaseDialog.Portal>
         <BaseDialog.Backdrop {...stylex.props(styles.backdrop)} />

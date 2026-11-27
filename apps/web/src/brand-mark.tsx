@@ -11,6 +11,10 @@ const styles = stylex.create({
     width: size.mark,
     height: size.mark,
   },
+  small: {
+    width: size.markSmall,
+    height: size.markSmall,
+  },
 })
 
 function subscribe(onChange: () => void): () => void {
@@ -22,7 +26,7 @@ function subscribe(onChange: () => void): () => void {
 const clientTheme = (): Theme => (document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light')
 const serverTheme = (): Theme => 'light'
 
-export function BrandMark() {
+export function BrandMark({ size: variant = 'default' }: { size?: 'default' | 'small' }) {
   const theme = useSyncExternalStore(subscribe, clientTheme, serverTheme)
-  return <img alt="" src={theme === 'dark' ? '/mark-dark.svg' : '/mark.svg'} {...stylex.props(styles.mark)} />
+  return <img alt="" src={theme === 'dark' ? '/mark-dark.svg' : '/mark.svg'} {...stylex.props(styles.mark, variant === 'small' && styles.small)} />
 }
