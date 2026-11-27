@@ -3,6 +3,7 @@ import { mkdirSync, realpathSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { type ExecutorOptions, type Exit, type LocalExecutor, openExecutor, type Run } from '../executor'
 import { type Binding, type HistoryEntry, type LocalWorkspace, openWorkspace, type SessionId, WorkspaceError, type WorkspaceId, type WorkspaceOptions } from '../workspace'
+import { type BashOutcome, type BashSpec, type BridgeOptions, bridgeSocketEnv, bridgeTokenEnv, type LocalToolBridge, openBridge, prepareBridgeDir, RetiredTokens } from './bridge'
 import { describe, RuntimeError } from './errors'
 import { type RunRow, RuntimeStore } from './store'
 import type { Runtime, RuntimeLease, RuntimeMode, RuntimeRun, RuntimeRunInfo, RuntimeStart } from './types'
@@ -12,6 +13,8 @@ export interface RuntimeOptions {
   dataDir: string
   workspace?: Omit<WorkspaceOptions, 'dataDir'>
   executor?: Omit<ExecutorOptions, 'dataDir'>
+  /** The tool endpoint of every agent-host run (`<dataDir>/bridge/`). */
+  bridge?: BridgeOptions
 }
 
 export type RecoveryReport = { id: string; workspace: WorkspaceId; status: 'ended' | 'interrupted'; rewoundTo: number | null }[]
@@ -33,21 +36,29 @@ type Lease = {
   tail: Promise<void>
   running: Set<Run>
   ending: boolean
+  bridge: LocalToolBridge
 }
 
 type Launch = { mode: RuntimeMode; parentRunId: string | null; commandsRunning: boolean }
+type Launched = { id: string; run: Run; bridge: LocalToolBridge | null }
 
 /** Opens Workspace, Executor and the run store on one data directory, and settles every run an earlier runtime left unfinished before returning. */
 export async function openRuntime(options: RuntimeOptions): Promise<LocalRuntime> {
   const dataDir = resolve(options.dataDir)
   mkdirSync(dataDir, { recursive: true, mode: 0o700 })
+  for (const key of ['fileLimitBytes', 'timeoutMs', 'outputLimitBytes'] as const) {
+    const value = options.bridge?.[key]
+    if (value !== undefined && !(Number.isSafeInteger(value) && value >= 0)) throw new RuntimeError('invalid_options', `bridge.${key} must be a non-negative integer, got ${value}`)
+  }
   const workspace = await openWorkspace({ ...options.workspace, dataDir })
   let executor: LocalExecutor | undefined
   let store: RuntimeStore | undefined
   try {
     executor = await openExecutor({ ...options.executor, dataDir })
     store = new RuntimeStore(join(dataDir, 'runtime.sqlite'))
-    const runtime = new LocalRuntime(workspace, executor, store)
+    const bridgeDir = prepareBridgeDir(dataDir)
+    const runtime = new LocalRuntime(workspace, executor, store, { dir: bridgeDir.dir, options: options.bridge ?? {} })
+    runtime.staleSockets = bridgeDir.removed
     await runtime.recover()
     return runtime
   } catch (error) {
@@ -64,15 +75,19 @@ export class LocalRuntime implements Runtime {
   readonly #bindings = new Map<WorkspaceId, Binding>()
   readonly #leases = new Map<WorkspaceId, Lease>()
   readonly #pending = new Set<Promise<unknown>>()
+  readonly #retiredTokens = new RetiredTokens()
   #closed = false
   recovered: RecoveryReport = []
   /** Leases an earlier runtime left behind, released during recovery. */
   releasedLeases: RuntimeLease[] = []
+  /** Tool sockets an earlier runtime left behind, removed at open. */
+  staleSockets: string[] = []
 
   constructor(
     readonly workspace: LocalWorkspace,
     readonly executor: LocalExecutor,
     readonly store: RuntimeStore,
+    readonly bridges: { dir: string; options: BridgeOptions },
   ) {}
 
   /**
@@ -157,7 +172,7 @@ export class LocalRuntime implements Runtime {
   async #startCommand(request: RuntimeStart, holder: SessionId): Promise<RuntimeRun> {
     const { workspace } = request
     this.#claim(workspace, 'run')
-    let started: { id: string; run: Run }
+    let started: Launched
     let binding: Binding
     try {
       binding = await this.#bind(workspace, request.projectRoot, holder)
@@ -167,14 +182,14 @@ export class LocalRuntime implements Runtime {
       throw error
     }
     const exit = this.#track(this.#finish(started.id, started.run, binding).finally(() => this.#busy.delete(workspace)))
-    return this.#handle(started.id, started.run, exit)
+    return this.#handle(started, exit)
   }
 
-  /** Takes the lease with a binding of its own, released when the run ends; the run itself is not a running command. */
+  /** Takes the lease with a binding of its own, released when the run ends; the run itself is not a running command. Its tool endpoint serves once the lease is in place. */
   async #startAgent(request: RuntimeStart, holder: SessionId): Promise<RuntimeRun> {
     const { workspace } = request
     this.#claim(workspace, 'agent')
-    let started: { id: string; run: Run }
+    let started: Launched
     let binding: Binding | undefined
     try {
       binding = await this.workspace.bind(workspace, request.projectRoot, holder)
@@ -184,10 +199,12 @@ export class LocalRuntime implements Runtime {
       this.#busy.delete(workspace)
       throw error
     }
-    const lease: Lease = { runId: started.id, holder, root: binding.root, binding, tail: Promise.resolve(), running: new Set(), ending: false }
+    const bridge = started.bridge!
+    const lease: Lease = { runId: started.id, holder, root: binding.root, binding, tail: Promise.resolve(), running: new Set(), ending: false, bridge }
     this.#leases.set(workspace, lease)
+    bridge.activate()
     const exit = this.#track(this.#finishAgent(workspace, started.id, started.run, lease))
-    return this.#handle(started.id, started.run, exit)
+    return this.#handle(started, exit)
   }
 
   /** A command of the lease holder naming its agent-host parent: waits for the previous nested command, then runs as an ordinary command. */
@@ -205,7 +222,7 @@ export class LocalRuntime implements Runtime {
     const previous = lease.tail
     lease.tail = new Promise((resolve) => (done = resolve))
     await previous
-    let started: { id: string; run: Run }
+    let started: Launched
     try {
       this.#open()
       if (lease.ending) throw new RuntimeError('invalid_start', `agent run ${lease.runId} ended before this command's turn; nothing ran`)
@@ -223,11 +240,14 @@ export class LocalRuntime implements Runtime {
         done()
       }),
     )
-    return this.#handle(id, run, exit)
+    return this.#handle(started, exit)
   }
 
-  /** Pre checkpoint, run row, then the executor start; a refused start is recorded `aborted` and rethrown. */
-  async #launch(request: RuntimeStart, holder: SessionId, binding: Binding, launch: Launch): Promise<{ id: string; run: Run }> {
+  /**
+   * Pre checkpoint, run row, the agent host's tool endpoint (its path and token go into the agent's environment), then the executor start.
+   * A refused start closes the endpoint, is recorded `aborted` and rethrown.
+   */
+  async #launch(request: RuntimeStart, holder: SessionId, binding: Binding, launch: Launch): Promise<Launched> {
     const pre = await this.workspace.checkpoint(binding, 'before-approved-command')
     const id = randomUUID()
     this.store.insert({
@@ -242,23 +262,41 @@ export class LocalRuntime implements Runtime {
     })
     if (launch.commandsRunning) binding.setCommandsRunning(true)
     let run: Run
+    let bridge: LocalToolBridge | null = null
     try {
-      run = await this.executor.start({ ...request.spec, projectRoot: binding.root })
+      let spec = request.spec
+      if (launch.mode === 'agent-host') {
+        bridge = this.#openBridge(id, request.workspace, holder, binding.root)
+        spec = { ...spec, env: { ...spec.env, [bridgeSocketEnv]: bridge.socketPath, [bridgeTokenEnv]: bridge.token } }
+      }
+      run = await this.executor.start({ ...spec, projectRoot: binding.root })
     } catch (error) {
+      await bridge?.close('the agent host did not start')
       if (launch.commandsRunning) binding.setCommandsRunning(false)
       this.store.abort(id, Date.now(), describe(error))
       if (launch.mode === 'agent-host') this.store.releaseLease(request.workspace, id)
       throw error
     }
     this.store.setExecutorRun(id, run.id)
-    return { id, run }
+    return { id, run, bridge }
   }
 
-  #handle(id: string, run: Run, exit: Promise<Exit>): RuntimeRun {
+  #openBridge(runId: string, workspace: WorkspaceId, holder: SessionId, root: string): LocalToolBridge {
+    const bash = async (spec: BashSpec): Promise<BashOutcome> => {
+      const nested = await this.start({ workspace, projectRoot: root, holder, parentRunId: runId, spec })
+      const exit = await nested.exit
+      const output = this.executor.get(nested.info().executorRunId!)!
+      return { runId: nested.id, exit, stdout: output.stdout, stderr: output.stderr }
+    }
+    return openBridge({ dir: this.bridges.dir, runId, root, options: this.bridges.options, retired: this.#retiredTokens, bash })
+  }
+
+  #handle({ id, run, bridge }: Launched, exit: Promise<Exit>): RuntimeRun {
     return {
       id,
       exit,
       stdin: run.stdin,
+      bridge,
       info: () => this.get(id)!,
       cancel: async () => {
         await run.cancel()
@@ -274,15 +312,17 @@ export class LocalRuntime implements Runtime {
     return exit
   }
 
-  /** After the agent host exits: cancel its running nested command, let the queue drain, post, then give the lease up whatever happened. */
+  /** After the agent host exits: close its tool endpoint, cancel its running nested command, let the queue drain, post, then give the lease up whatever happened. */
   async #finishAgent(workspace: WorkspaceId, id: string, run: Run, lease: Lease): Promise<Exit> {
     const exit = await run.exit
     lease.ending = true
+    const closed = lease.bridge.close(`agent run ended: ${exit.kind}`)
     try {
       for (const nested of lease.running) void nested.cancel()
       await lease.tail
       await this.#post(id, exit, lease.binding)
     } finally {
+      await closed
       this.store.releaseLease(workspace, id)
       this.#leases.delete(workspace)
       this.#busy.delete(workspace)

@@ -558,7 +558,7 @@ The project directory itself is never adopted from a half-finished operation: ei
 Implemented in `apps/web/server/runtime/` (server only). It is the only code that calls both Workspace and Executor, and it makes one command run the smallest unit that can be rewound. An agent host is a long-lived run that holds its workspace's lease; the commands it starts are nested runs under it.
 
 ```ts
-openRuntime({ dataDir, workspace?, executor? }): Promise<Runtime>   // one data directory: runtime.lock, workspace.sqlite, store/, executor.*, runtime.sqlite
+openRuntime({ dataDir, workspace?, executor?, bridge? }): Promise<Runtime>   // one data directory: runtime.lock, workspace.sqlite, store/, executor.*, runtime.sqlite, bridge/
 
 interface Runtime {
   start(request: {
@@ -566,7 +566,7 @@ interface Runtime {
     mode?: 'command' | 'agent-host'          // default 'command'
     parentRunId?: string                     // a nested command: its running agent-host parent
     spec: Omit<RunSpec, 'projectRoot'>
-  }): Promise<RuntimeRun>                     // RuntimeRun: id, exit, stdin (Writable | null), info(), cancel()
+  }): Promise<RuntimeRun>                     // RuntimeRun: id, exit, stdin (Writable | null), bridge (ToolBridge | null, §9.6), info(), cancel()
   get(id: string): RuntimeRunInfo | undefined
   lease(workspace): { workspace; runId; holder; projectRoot; acquiredAt } | undefined
   rewind(id: string, to: 'before' | 'after'): Promise<HistoryEntry>
@@ -617,6 +617,25 @@ A nested command runs exactly like a command: pre checkpoint → run row with `p
 
 A nested command is recovered like a command. Then every lease row left behind is released, with its binding, and listed in `releasedLeases`: a lease never outlives the runtime process that took it, so an abandoned lease is always found by the next open and cannot block the workspace.
 If a rewind fails, `openRuntime` fails with `recovery_failed`, naming the run, the project and the cause, and closes everything; the row stays unfinished and is retried on the next open. Rewinding twice to the same checkpoint gives the same tree, so a crash between the rewind and the row update is safe.
+
+### 9.6 Tool bridge
+
+Implemented in `apps/web/server/runtime/bridge.ts`, `files.ts` and `approval.ts`. Every agent-host run gets one HTTP endpoint on a Unix socket, `<dataDir>/bridge/<runId>.sock` (`0600`, directory `0700`), through which the agent calls its tools. The socket path and a run-scoped random bearer token go into the agent's environment as `BANGENT_TOOL_SOCKET` and `BANGENT_TOOL_TOKEN`; the token is held in memory only, never stored, logged or passed to nested commands (they inherit the server's environment, not the agent's).
+
+**Lifetime.** The endpoint opens after the agent's run row and before `Executor.start`, serves once the lease is in place, and closes when the run ends for any reason (exit, cancel, idle timeout, close, failed post) before its nested commands are cancelled. A refused start closes it. Closing stops the server, unlinks the socket (a request then fails with `ENOENT`) and records `closed`. A runtime killed with its endpoints open leaves socket files nobody answers (`ECONNREFUSED`); the next `openRuntime`, holding the data directory's lock, removes them and lists them in `staleSockets`. A path names its run id and listening on an existing path fails, so a path is never reused.
+
+**Requests.** `POST /tools` with `{tool, args}`; success is `200 {ok: true, result}`, failure is non-2xx `{ok: false, error: {code, message}}`. A missing, wrong or retired token is `401 unauthorized` and an audit entry (a retired one names its ended run). Audit entries carry the event, the run and a detail: never a token, argv beyond the program name, content or output; the default sink is one JSON `console.warn` line, `RuntimeOptions.bridge.onAudit` replaces it.
+
+| Tool | Args | Result |
+| --- | --- | --- |
+| `bash` | `argv` (required array), `cwd`, `timeoutMs` (default 30 s), `idleTimeoutMs`, `outputLimitBytes` (default 1 MiB) | `runId`, `exit`, `signal`, `stdout`, `stderr`, `truncated`, `bytes` |
+| `read` | `path` | `path`, `content`, `bytes` |
+| `write` | `path`, `content` | `path`, `bytes` |
+| `edit` | `path`, `oldText` (must occur exactly once), `newText` | `path`, `bytes` |
+
+**bash** never parses a shell string: a `command` field, a non-array `argv` or an `argv[0]` that looks like a command line is `invalid_request`. The approval hook (`RuntimeOptions.bridge.approval`) sees `{runId, tool, argv, cwd}` before anything starts and returns `allow`, `deny` (`403 approval_required`, "command requires approval") or `pending` (`202 approval_pending` with the approval id; the request returns at once and nothing runs). The default allows a bare read-only program (`cat`, `head`, `tail`, `ls`, `pwd`, `stat`, `wc`, `grep`, `rg` without `--pre`, `printf`, `echo`, `true`, `false`, `test`, `git status|diff|log|show` without `--output`/`--ext-diff`) and denies everything else, including shells and any path. An allowed command is a nested run of the agent (§9.5), queued like any other; its exit, signal, timeout and truncation are a normal `200` result, and a start failure answers with the Executor's or Runtime's own code.
+
+**Files** are relative to the workspace root and walked one component at a time with `lstat`: an absolute path is `path_absolute`, a `..` segment `path_escape`, a symbolic link as the file `path_symlink_file`, a link to or through a directory `path_symlink_dir`, empty or NUL `path_invalid`, and a write inside `.git` `path_protected` (§3.5). `write` and `edit` write a temporary file beside the target, fsync it, rename it over the target (keeping its mode) and fsync the directory; a failure removes the temporary file. Missing parents are created only as the walk validates them. A file over `fileLimitBytes` (default 1 MiB) is `file_too_large` naming the limit, for read, write and the result of an edit.
 
 ---
 
@@ -682,6 +701,9 @@ Following `AGENTS.md`: unit tests for manifests, tier choice, the intent state m
 | T33 | Protocol channel | a single 100 KB message arrives whole, `bytes` 102401, not truncated, while the other stream stays display output; a message past `limitBytes` is never delivered in part and sets `truncated` and `error` |
 | T34 | Agent-host lease | three nested commands started together complete one after another with their own pre and post checkpoints; another workspace runs in parallel; a different holder gets `workspace_busy` naming the holder with no checkpoint; after the agent ends the lease is gone |
 | T35 | Lease after a crash | `SIGKILL` with an agent host and a nested command running: on reopen both are `interrupted`, only the nested command is rewound, the lease is released and a new agent host acquires the workspace |
+| T36 | Tool bridge lifecycle | an agent reaches its endpoint through its environment; the socket is `0600` in a `0700` directory; after exit, cancel, a failed post or a failed start the socket is gone and `closed` is audited; an old token against a newer run is `401` and audited; after `SIGKILL` the socket refuses connections and the next open removes it |
+| T37 | Tool bridge bash | `printf hello` returns exit 0 and `hello`; `sh -c`, `rm`, `sed -i`, `find -exec` and a path get `approval_required` with no checkpoint; a `pending` hook gets `202` and nothing runs; a small output cap truncates; a short timeout ends with `SIGTERM` and no group member left; four requests in flight complete one after another |
+| T38 | Tool bridge files | write/read/edit round trip with no temporary file left; absolute, `..`, symlink file and symlink directory fail with distinct codes and touch nothing outside; a file over the limit is `file_too_large` |
 
 ---
 

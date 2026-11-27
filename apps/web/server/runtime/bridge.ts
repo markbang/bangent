@@ -1,0 +1,347 @@
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
+import { chmodSync, lstatSync, mkdirSync, readdirSync, rmSync } from 'node:fs'
+import { join } from 'node:path'
+import type { Exit, OutputInfo } from '../executor'
+import { type ApprovalDecision, type ApprovalHook, defaultApproval } from './approval'
+import { BridgeError, type BridgeErrorCode, describe, RuntimeError } from './errors'
+import { editFile, readFile, writeFile } from './files'
+
+export const bridgeSocketEnv = 'BANGENT_TOOL_SOCKET'
+export const bridgeTokenEnv = 'BANGENT_TOOL_TOKEN'
+
+export interface BridgeOptions {
+  /** Decides every bash request before it starts; default `defaultApproval`. */
+  approval?: ApprovalHook
+  /** Largest file `read` returns and `write`/`edit` produce; default 1 MiB. */
+  fileLimitBytes?: number
+  /** Wall-clock limit for a bash request that names none; default 30 s. */
+  timeoutMs?: number
+  /** Per-stream output cap for a bash request that names none; default 1 MiB. */
+  outputLimitBytes?: number
+  /** Receives every audit entry; without it each entry is a JSON `console.warn` line. */
+  onAudit?: (entry: BridgeAuditEntry) => void
+}
+
+/** Never holds a token, argv beyond the program name, file content or output. */
+export interface BridgeAuditEntry {
+  at: number
+  runId: string
+  event: 'unauthorized' | 'denied' | 'pending' | 'closed'
+  detail: string
+  approvalId?: string
+}
+
+export interface ToolBridge {
+  /** `0600` socket in a `0700` directory under the runtime data directory; exists only while the agent-host run is alive. */
+  readonly socketPath: string
+  /** Bearer token for this run only; held in memory, never stored or logged. */
+  readonly token: string
+  readonly audit: readonly BridgeAuditEntry[]
+  close(): Promise<void>
+}
+
+export type BashSpec = { argv: string[]; cwd: string; limits: { timeoutMs: number; idleTimeoutMs: number }; outputLimitBytes: number }
+export type BashOutcome = { runId: string; exit: Exit; stdout: OutputInfo; stderr: OutputInfo }
+
+export const bridgeDefaults = { fileLimitBytes: 1024 * 1024, timeoutMs: 30_000, outputLimitBytes: 1024 * 1024 }
+
+const statusOf: Record<BridgeErrorCode, number> = {
+  unauthorized: 401,
+  not_found: 404,
+  method_not_allowed: 405,
+  invalid_json: 400,
+  invalid_request: 400,
+  unknown_tool: 400,
+  approval_required: 403,
+  approval_pending: 202,
+  approval_failed: 500,
+  bridge_closed: 503,
+  path_invalid: 400,
+  path_absolute: 400,
+  path_escape: 400,
+  path_symlink_file: 400,
+  path_symlink_dir: 400,
+  path_protected: 403,
+  not_a_directory: 400,
+  not_a_file: 400,
+  file_not_found: 404,
+  file_too_large: 413,
+  edit_no_match: 409,
+  edit_ambiguous: 409,
+  io_failed: 500,
+}
+
+/** Errors of the runtime itself (the agent ended, the runtime closed) rather than of the command's spec. */
+const runtimeConflicts = new Set(['invalid_start', 'workspace_busy', 'workspace_running', 'runtime_closed'])
+
+/** Longest `sun_path` on Linux, without its terminating NUL. */
+const maxSocketPath = 107
+const retainedTokens = 1024
+/** A bash request may outlast Bun's default 10 s idle timeout. bun-types 1.4.5 omits `idleTimeout` from unix-socket options; the server honours it. */
+const unixNoIdleTimeout: object = { idleTimeout: 0 }
+
+const digest = (token: string) => createHash('sha256').update(token).digest()
+
+/** Hashes of the tokens of ended runs, kept in memory so a reused one is named in the audit log. */
+export class RetiredTokens {
+  readonly #runs = new Map<string, string>()
+
+  add(token: string, runId: string): void {
+    this.#runs.set(digest(token).toString('hex'), runId)
+    if (this.#runs.size > retainedTokens) this.#runs.delete(this.#runs.keys().next().value!)
+  }
+
+  find(token: string): string | undefined {
+    return this.#runs.get(digest(token).toString('hex'))
+  }
+}
+
+/** Makes `<dataDir>/bridge` a private directory and removes the sockets a crashed runtime left in it. Call it holding the data directory's lock, so no other runtime's run is alive. */
+export function prepareBridgeDir(dataDir: string): { dir: string; removed: string[] } {
+  const dir = join(dataDir, 'bridge')
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  const stats = lstatSync(dir)
+  if (!stats.isDirectory() || stats.uid !== process.getuid!()) {
+    throw new RuntimeError('bridge_failed', `${dir} must be a directory owned by this user, not a link or another user's file; remove it and start again`)
+  }
+  chmodSync(dir, 0o700)
+  const removed: string[] = []
+  for (const name of readdirSync(dir)) {
+    const path = join(dir, name)
+    if (name.endsWith('.sock') && lstatSync(path).isSocket()) {
+      rmSync(path, { force: true })
+      removed.push(path)
+    }
+  }
+  return { dir, removed }
+}
+
+type BridgeStart = {
+  dir: string
+  runId: string
+  root: string
+  options: BridgeOptions
+  retired: RetiredTokens
+  bash: (spec: BashSpec) => Promise<BashOutcome>
+}
+
+/** Listens on `<dir>/<runId>.sock`. Requests wait for `activate()` (the run's lease is in place) before they are served. */
+export function openBridge(start: BridgeStart): LocalToolBridge {
+  const socketPath = join(start.dir, `${start.runId}.sock`)
+  if (Buffer.byteLength(socketPath) > maxSocketPath) {
+    throw new RuntimeError('bridge_failed', `tool socket path ${socketPath} is longer than ${maxSocketPath} bytes; use a shorter runtime data directory`)
+  }
+  return new LocalToolBridge(start, socketPath)
+}
+
+export class LocalToolBridge implements ToolBridge {
+  readonly token = randomBytes(32).toString('base64url')
+  readonly audit: BridgeAuditEntry[] = []
+  readonly #digest = digest(this.token)
+  readonly #server: ReturnType<typeof Bun.serve>
+  readonly #fileLimit: number
+  #activate!: () => void
+  readonly #active = new Promise<void>((resolve) => (this.#activate = resolve))
+  #closing: Promise<void> | null = null
+
+  constructor(
+    readonly start: BridgeStart,
+    readonly socketPath: string,
+  ) {
+    this.#fileLimit = start.options.fileLimitBytes ?? bridgeDefaults.fileLimitBytes
+    try {
+      this.#server = Bun.serve({
+        unix: socketPath,
+        ...unixNoIdleTimeout,
+        maxRequestBodySize: this.#fileLimit * 6 + 64 * 1024,
+        fetch: (request) => this.#serve(request),
+      })
+    } catch (error) {
+      throw new RuntimeError('bridge_failed', `could not listen on tool socket ${socketPath}: ${describe(error)}`, { cause: error })
+    }
+    try {
+      chmodSync(socketPath, 0o600)
+    } catch (error) {
+      void this.#server.stop(true)
+      rmSync(socketPath, { force: true })
+      throw new RuntimeError('bridge_failed', `could not make tool socket ${socketPath} private: ${describe(error)}`, { cause: error })
+    }
+  }
+
+  activate(): void {
+    this.#activate()
+  }
+
+  /** Stops serving, unlinks the socket and retires the token; never rejects, so the run's lease is always released after it. */
+  close(reason = 'closed by the runtime'): Promise<void> {
+    this.#closing ??= (async () => {
+      this.#activate()
+      try {
+        await this.#server.stop(true)
+      } catch {}
+      try {
+        rmSync(this.socketPath, { force: true })
+      } catch {}
+      this.start.retired.add(this.token, this.start.runId)
+      this.#record({ event: 'closed', detail: reason })
+    })()
+    return this.#closing
+  }
+
+  #record(entry: Omit<BridgeAuditEntry, 'at' | 'runId'>): void {
+    const full: BridgeAuditEntry = { at: Date.now(), runId: this.start.runId, ...entry }
+    this.audit.push(full)
+    const sink = this.start.options.onAudit
+    if (sink) {
+      try {
+        sink(full)
+      } catch {}
+    } else {
+      console.warn(JSON.stringify({ toolBridgeAudit: full }))
+    }
+  }
+
+  async #serve(request: Request): Promise<Response> {
+    try {
+      if (this.#closing) throw new BridgeError('bridge_closed', `agent run ${this.start.runId} has ended; its tool endpoint is closed`)
+      this.#authorize(request.headers.get('authorization'))
+      if (new URL(request.url).pathname !== '/tools') throw new BridgeError('not_found', 'the tool endpoint is POST /tools')
+      if (request.method !== 'POST') throw new BridgeError('method_not_allowed', `the tool endpoint is POST /tools, not ${request.method}`)
+      let body: unknown
+      try {
+        body = JSON.parse(await request.text())
+      } catch (error) {
+        throw new BridgeError('invalid_json', `request body is not JSON: ${describe(error)}`)
+      }
+      await this.#active
+      if (this.#closing) throw new BridgeError('bridge_closed', `agent run ${this.start.runId} has ended; its tool endpoint is closed`)
+      return Response.json({ ok: true, result: await this.#dispatch(body) })
+    } catch (error) {
+      return failure(error)
+    }
+  }
+
+  #authorize(header: string | null): void {
+    const token = header?.startsWith('Bearer ') ? header.slice('Bearer '.length) : null
+    if (token !== null && timingSafeEqual(digest(token), this.#digest)) return
+    const ended = token === null ? undefined : this.start.retired.find(token)
+    const detail = token === null ? 'no bearer token' : ended ? `token of ended agent run ${ended}` : 'wrong token'
+    this.#record({ event: 'unauthorized', detail })
+    throw new BridgeError('unauthorized', `${detail}; send Authorization: Bearer <token> with the token of agent run ${this.start.runId}`)
+  }
+
+  async #dispatch(body: unknown): Promise<unknown> {
+    if (!isObject(body)) throw new BridgeError('invalid_request', 'request body must be an object {tool, args}')
+    const { tool, args } = body
+    if (typeof tool !== 'string') throw new BridgeError('invalid_request', 'tool must be a string: bash, read, write or edit')
+    if (!isObject(args)) throw new BridgeError('invalid_request', `${tool}.args must be an object`)
+    const root = this.start.root
+    switch (tool) {
+      case 'bash':
+        return this.#bash(args)
+      case 'read':
+        onlyKeys(tool, args, ['path'])
+        return readFile(root, args.path, this.#fileLimit)
+      case 'write':
+        onlyKeys(tool, args, ['path', 'content'])
+        return writeFile(root, args.path, args.content, this.#fileLimit)
+      case 'edit':
+        onlyKeys(tool, args, ['path', 'oldText', 'newText'])
+        return editFile(root, args.path, args.oldText, args.newText, this.#fileLimit)
+      default:
+        throw new BridgeError('unknown_tool', `unknown tool ${JSON.stringify(tool)}; the tools are bash, read, write and edit`)
+    }
+  }
+
+  async #bash(args: Record<string, unknown>): Promise<unknown> {
+    if ('command' in args) throw new BridgeError('invalid_request', 'bash takes argv, an array of program and arguments; a shell command string is not accepted')
+    onlyKeys('bash', args, ['argv', 'cwd', 'timeoutMs', 'idleTimeoutMs', 'outputLimitBytes'])
+    const { argv } = args
+    if (!Array.isArray(argv) || argv.length === 0 || !argv.every((a) => typeof a === 'string')) {
+      throw new BridgeError('invalid_request', 'bash.args.argv must be a non-empty array of strings')
+    }
+    if (argv.some((a: string) => a.includes('\0'))) throw new BridgeError('invalid_request', 'bash.args.argv must not contain NUL bytes')
+    if (/[\s|&;<>()$`\\"'*?[\]{}~]/.test(argv[0]!)) {
+      throw new BridgeError('invalid_request', `argv[0] ${JSON.stringify(argv[0])} looks like a shell command line; pass the program and each argument as separate argv items`)
+    }
+    const cwd = args.cwd ?? ''
+    if (typeof cwd !== 'string') throw new BridgeError('invalid_request', 'bash.args.cwd must be a string relative to the workspace root')
+    const { options } = this.start
+    const spec: BashSpec = {
+      argv: [...argv],
+      cwd,
+      limits: { timeoutMs: count(args, 'timeoutMs', options.timeoutMs ?? bridgeDefaults.timeoutMs), idleTimeoutMs: count(args, 'idleTimeoutMs', 0) },
+      outputLimitBytes: count(args, 'outputLimitBytes', options.outputLimitBytes ?? bridgeDefaults.outputLimitBytes),
+    }
+
+    let decision: ApprovalDecision
+    try {
+      decision = await (options.approval ?? defaultApproval)({ runId: this.start.runId, tool: 'bash', argv: [...spec.argv], cwd })
+    } catch (error) {
+      throw new BridgeError('approval_failed', `the approval hook failed, nothing ran: ${describe(error)}`)
+    }
+    if (decision?.decision === 'deny') {
+      this.#record({ event: 'denied', detail: spec.argv[0]! })
+      throw new BridgeError('approval_required', `command requires approval${decision.reason ? `: ${decision.reason}` : ''}; nothing ran`)
+    }
+    if (decision?.decision === 'pending') {
+      this.#record({ event: 'pending', detail: spec.argv[0]!, approvalId: decision.approvalId })
+      throw new BridgeError('approval_pending', `command is waiting for approval ${decision.approvalId}; nothing ran`, { approvalId: decision.approvalId })
+    }
+    if (decision?.decision !== 'allow') throw new BridgeError('approval_failed', `the approval hook returned ${JSON.stringify(decision)}; nothing ran`)
+
+    let outcome: BashOutcome
+    try {
+      outcome = await this.start.bash(spec)
+    } catch (error) {
+      const code = typeof (error as { code?: unknown })?.code === 'string' ? (error as { code: string }).code : 'start_failed'
+      const message = describe(error).replace(`${code}: `, '')
+      throw new StartFailure(code, message, runtimeConflicts.has(code) ? 409 : 422)
+    }
+    const { exit, stdout, stderr } = outcome
+    return {
+      runId: outcome.runId,
+      exit,
+      signal: 'signal' in exit ? (exit.signal ?? null) : null,
+      stdout: stdout.text ?? '',
+      stderr: stderr.text ?? '',
+      truncated: { stdout: stdout.truncated, stderr: stderr.truncated },
+      bytes: { stdout: stdout.bytes, stderr: stderr.bytes },
+    }
+  }
+}
+
+/** A nested command that did not start, with the Executor's or Runtime's own code. */
+class StartFailure extends Error {
+  constructor(
+    readonly code: string,
+    message: string,
+    readonly status: number,
+  ) {
+    super(message)
+  }
+}
+
+function failure(error: unknown): Response {
+  if (error instanceof BridgeError) {
+    return Response.json({ ok: false, error: { code: error.code, message: error.message, ...error.extra } }, { status: statusOf[error.code] })
+  }
+  if (error instanceof StartFailure) return Response.json({ ok: false, error: { code: error.code, message: error.message } }, { status: error.status })
+  return Response.json({ ok: false, error: { code: 'internal_error', message: describe(error) } }, { status: 500 })
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function onlyKeys(tool: string, args: Record<string, unknown>, allowed: string[]): void {
+  const extra = Object.keys(args).filter((key) => !allowed.includes(key))
+  if (extra.length > 0) throw new BridgeError('invalid_request', `${tool}.args has unknown field ${extra.join(', ')}; allowed: ${allowed.join(', ')}`)
+}
+
+function count(args: Record<string, unknown>, key: string, fallback: number): number {
+  const value = args[key]
+  if (value === undefined) return fallback
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) throw new BridgeError('invalid_request', `bash.args.${key} must be a non-negative integer`)
+  return value
+}

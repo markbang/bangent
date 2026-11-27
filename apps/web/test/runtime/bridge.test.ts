@@ -1,0 +1,412 @@
+import { afterEach, describe, expect, test } from 'bun:test'
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import type { ApprovalHook, BridgeAuditEntry, LocalRuntime, RuntimeOptions, RuntimeStart, ToolBridge } from '../../server/runtime'
+import { write } from '../workspace/helpers'
+import { cleanup, open, rejection, startChild, tempBase } from './helpers'
+
+afterEach(cleanup)
+
+type Reply = { status: number; body: { ok: boolean; result?: any; error?: { code: string; message: string; approvalId?: string } } }
+
+/** The stub tool client: one HTTP request over the run's Unix socket. */
+async function call(bridge: Pick<ToolBridge, 'socketPath' | 'token'>, body: unknown, init: { token?: string | null; method?: string; path?: string } = {}): Promise<Reply> {
+  const token = init.token === undefined ? bridge.token : init.token
+  const response = await fetch(`http://bridge${init.path ?? '/tools'}`, {
+    unix: bridge.socketPath,
+    method: init.method ?? 'POST',
+    headers: token === null ? {} : { authorization: `Bearer ${token}` },
+    ...(init.method === 'GET' ? {} : { body: typeof body === 'string' ? body : JSON.stringify(body) }),
+  })
+  return { status: response.status, body: await response.json() }
+}
+
+const bash = (argv: unknown, extra: Record<string, unknown> = {}) => ({ tool: 'bash', args: { argv, ...extra } })
+const rejected = (reply: Reply) => ({ status: reply.status, code: reply.body.error?.code, message: reply.body.error?.message })
+const allowAll: ApprovalHook = () => ({ decision: 'allow' })
+const tail = (audit: readonly BridgeAuditEntry[], n = 3) => audit.slice(-n).map(({ event, detail, approvalId }) => ({ event, detail, ...(approvalId && { approvalId }) }))
+const evidence = (group: string, data: unknown) => console.log(`bridge-${group}:`, JSON.stringify(data))
+
+const agentSpec: RuntimeStart['spec'] = { argv: ['sh', '-c', 'exec cat'], cwd: '', stdin: 'pipe', limits: { timeoutMs: 0 } }
+
+async function setup(options: Omit<RuntimeOptions, 'dataDir'> = {}) {
+  const dirs = tempBase()
+  write(dirs.project, { 'README.md': 'readme' })
+  const audit: BridgeAuditEntry[] = []
+  const runtime = await open(dirs.data, { ...options, bridge: { onAudit: (e) => audit.push(e), ...options.bridge } })
+  return { ...dirs, runtime, audit }
+}
+
+async function startAgent(runtime: LocalRuntime, project: string, spec = agentSpec) {
+  const agent = await runtime.start({ workspace: 'ws', projectRoot: project, holder: 'pi', mode: 'agent-host', spec })
+  return { agent, bridge: agent.bridge! }
+}
+
+async function endAgent(agent: { stdin: { end(): void } | null; exit: Promise<unknown> }) {
+  agent.stdin!.end()
+  await agent.exit
+}
+
+const checkpoints = async (runtime: LocalRuntime) => (await runtime.workspace.history('ws')).length
+const groupAlive = (pgid: number) => Bun.spawnSync(['pgrep', '-g', String(pgid)]).exitCode === 0
+
+function filesUnder(dir: string): string[] {
+  return readdirSync(dir, { recursive: true, withFileTypes: true })
+    .filter((e) => e.isFile())
+    .map((e) => join(e.parentPath, e.name))
+}
+
+describe('tool bridge', () => {
+  test('bash: the agent reaches its endpoint through its environment; printf runs nested with checkpoints; the token is stored nowhere', async () => {
+    const { project, data, runtime } = await setup()
+    const lines: string[] = []
+    const script = `const r = await fetch('http://bridge/tools', { unix: process.env.BANGENT_TOOL_SOCKET, method: 'POST', headers: { authorization: 'Bearer ' + process.env.BANGENT_TOOL_TOKEN }, body: JSON.stringify({ tool: 'bash', args: { argv: ['printf', 'from-agent'] } }) }); console.log(JSON.stringify({ status: r.status, body: await r.json() }))`
+    const { agent: selfCalling } = await startAgent(runtime, project, { argv: [process.execPath, '-e', script], cwd: '', limits: { timeoutMs: 20000 }, onLine: (_s, l) => lines.push(l) })
+    expect(await selfCalling.exit).toEqual({ kind: 'exited', code: 0 })
+    const fromAgent = JSON.parse(lines[0]!)
+    expect(fromAgent).toMatchObject({ status: 200, body: { ok: true, result: { stdout: 'from-agent', exit: { kind: 'exited', code: 0 } } } })
+
+    const { agent, bridge } = await startAgent(runtime, project)
+    const reply = await call(bridge, bash(['printf', 'hello']))
+    expect(reply.status).toBe(200)
+    expect(reply.body.ok).toBe(true)
+    const result = reply.body.result
+    expect(result).toMatchObject({ exit: { kind: 'exited', code: 0 }, signal: null, stdout: 'hello', stderr: '', truncated: { stdout: false, stderr: false }, bytes: { stdout: 5, stderr: 0 } })
+    const nested = runtime.get(result.runId)!
+    expect(nested).toMatchObject({ mode: 'command', parentRunId: agent.id, status: 'ended', postTrusted: true })
+    expect(nested.preCheckpoint).not.toBeNull()
+
+    const badCwd = await call(bridge, bash(['printf', 'x'], { cwd: 'missing-dir' }))
+    expect(rejected(badCwd)).toMatchObject({ status: 422, code: 'cwd_missing' })
+    expect(badCwd.body.error!.message).toContain('missing-dir')
+    expect(badCwd.body.error!.message).not.toStartWith('cwd_missing:')
+
+    await endAgent(agent)
+    const tokens = [bridge.token, selfCalling.bridge!.token]
+    const leaked = filesUnder(data).filter((f) => tokens.some((t) => readFileSync(f).includes(t)))
+    expect(leaked).toEqual([])
+    expect(JSON.stringify(runtime.get(agent.id))).not.toContain(bridge.token)
+    evidence('bash', { fromAgent: { status: fromAgent.status, stdout: fromAgent.body.result.stdout }, result, nested: { parent: nested.parentRunId === agent.id, pre: nested.preCheckpoint, post: nested.postCheckpoint }, startFailure: rejected(badCwd), tokenFilesFound: leaked.length })
+  })
+
+  test('denied bash: shell and writing commands get approval_required and nothing runs; read-only git passes', async () => {
+    const { project, runtime, audit } = await setup()
+    const { agent, bridge } = await startAgent(runtime, project)
+    const before = await checkpoints(runtime)
+    const denied = [
+      ['sh', '-c', 'printf x > denied.txt'],
+      ['bash', '-c', 'printf x > denied.txt'],
+      ['rm', '-rf', 'README.md'],
+      ['mv', 'README.md', 'denied.txt'],
+      ['cp', 'README.md', 'denied.txt'],
+      ['touch', 'denied.txt'],
+      ['sed', '-i', 's/readme/x/', 'README.md'],
+      ['find', '.', '-exec', 'touch', 'denied.txt', ';'],
+      ['/bin/cat', 'README.md'],
+      ['git', 'push', '--force'],
+      ['git', 'diff', '--output=denied.txt'],
+      ['rg', '--pre', 'touch', 'x'],
+    ]
+    const replies = await Promise.all(denied.map((argv) => call(bridge, bash(argv))))
+    for (const reply of replies) {
+      expect(reply.status).toBe(403)
+      expect(reply.body.error!.code).toBe('approval_required')
+      expect(reply.body.error!.message).toStartWith('command requires approval')
+    }
+    expect(existsSync(join(project, 'denied.txt'))).toBe(false)
+    expect(readFileSync(join(project, 'README.md'), 'utf8')).toBe('readme')
+    const checkpointsAdded = (await checkpoints(runtime)) - before
+    expect(checkpointsAdded).toBe(0)
+    expect(audit.filter((e) => e.event === 'denied').map((e) => e.detail)).toEqual(expect.arrayContaining(['sh', 'rm', '/bin/cat']))
+
+    const git = await call(bridge, bash(['git', 'status']))
+    expect(git.status).toBe(200)
+    await endAgent(agent)
+    evidence('denied', { first: rejected(replies[0]!), all: replies.map((r, i) => ({ argv0: denied[i]![0], ...rejected(r) })), checkpointsAdded, gitStatus: git.body.result.exit, auditTail: tail(audit) })
+  })
+
+  test('pending approval: 202 approval_pending with its id, the hook saw argv/cwd/run id, nothing started', async () => {
+    const seen: unknown[] = []
+    const { project, runtime, audit } = await setup({
+      bridge: {
+        approval: (request) => {
+          seen.push(request)
+          return { decision: 'pending', approvalId: 'approval-1' }
+        },
+      },
+    })
+    const { agent, bridge } = await startAgent(runtime, project)
+    const before = await checkpoints(runtime)
+    const reply = await call(bridge, bash(['touch', 'pending.txt'], { cwd: '' }))
+    expect(reply.status).toBe(202)
+    expect(reply.body).toMatchObject({ ok: false, error: { code: 'approval_pending', approvalId: 'approval-1' } })
+    expect(reply.body.error!.message).toContain('nothing ran')
+    expect(seen).toEqual([{ runId: agent.id, tool: 'bash', argv: ['touch', 'pending.txt'], cwd: '' }])
+    expect(existsSync(join(project, 'pending.txt'))).toBe(false)
+    expect(await checkpoints(runtime)).toBe(before)
+    expect(tail(audit, 1)).toEqual([{ event: 'pending', detail: 'touch', approvalId: 'approval-1' }])
+    await endAgent(agent)
+    evidence('pending', { ...rejected(reply), approvalId: reply.body.error!.approvalId, hookCalls: seen.length, auditTail: tail(audit, 2) })
+  })
+
+  test('path escapes: absolute, .., symlink file and symlink directory each fail with their own code and touch nothing outside', async () => {
+    const { project, base, runtime } = await setup()
+    const outside = join(base, 'outside')
+    mkdirSync(outside)
+    writeFileSync(join(outside, 'secret.txt'), 'secret')
+    symlinkSync(join(outside, 'secret.txt'), join(project, 'link.txt'))
+    symlinkSync(outside, join(project, 'linkdir'))
+    const { agent, bridge } = await startAgent(runtime, project)
+    const cases = {
+      absolute: { tool: 'read', args: { path: join(outside, 'secret.txt') } },
+      dotdot: { tool: 'read', args: { path: '../outside/secret.txt' } },
+      symlinkFile: { tool: 'read', args: { path: 'link.txt' } },
+      symlinkDir: { tool: 'read', args: { path: 'linkdir/secret.txt' } },
+      writeSymlinkFile: { tool: 'write', args: { path: 'link.txt', content: 'pwned' } },
+      writeSymlinkDir: { tool: 'write', args: { path: 'linkdir/new.txt', content: 'pwned' } },
+      editSymlinkFile: { tool: 'edit', args: { path: 'link.txt', oldText: 'secret', newText: 'pwned' } },
+      linkToDir: { tool: 'read', args: { path: 'linkdir' } },
+      empty: { tool: 'read', args: { path: '' } },
+      nul: { tool: 'read', args: { path: 'a\0b' } },
+      gitDir: { tool: 'write', args: { path: '.git/config', content: '[core]' } },
+    }
+    const out: Record<string, ReturnType<typeof rejected>> = {}
+    for (const [name, body] of Object.entries(cases)) out[name] = rejected(await call(bridge, body))
+    expect(out.absolute).toEqual({ status: 400, code: 'path_absolute', message: `path ${join(outside, 'secret.txt')} is absolute; use a path relative to the workspace root` })
+    expect(out.dotdot).toEqual({ status: 400, code: 'path_escape', message: "path ../outside/secret.txt has a '..' segment; paths must stay inside the workspace root" })
+    expect(out.symlinkFile).toEqual({ status: 400, code: 'path_symlink_file', message: 'link.txt is a symbolic link; links are not followed' })
+    expect(out.symlinkDir).toEqual({ status: 400, code: 'path_symlink_dir', message: 'path linkdir/secret.txt goes through linkdir, a symbolic link to a directory; links are not followed' })
+    expect(out.writeSymlinkFile!.code).toBe('path_symlink_file')
+    expect(out.writeSymlinkDir).toEqual({ status: 400, code: 'path_symlink_dir', message: 'path linkdir/new.txt goes through linkdir, a symbolic link to a directory; links are not followed' })
+    expect(out.editSymlinkFile!.code).toBe('path_symlink_file')
+    expect(out.linkToDir).toEqual({ status: 400, code: 'path_symlink_dir', message: 'linkdir is a symbolic link to a directory; links are not followed' })
+    expect(out.empty!.code).toBe('path_invalid')
+    expect(out.nul!.code).toBe('path_invalid')
+    expect(out.gitDir).toEqual({ status: 403, code: 'path_protected', message: 'path .git/config is inside .git, which tools do not write' })
+    expect(new Set([out.absolute, out.dotdot, out.symlinkFile, out.symlinkDir].map((o) => o!.code)).size).toBe(4)
+
+    expect(readFileSync(join(outside, 'secret.txt'), 'utf8')).toBe('secret')
+    expect(readdirSync(outside)).toEqual(['secret.txt'])
+    expect(lstatSync(join(project, 'link.txt')).isSymbolicLink()).toBe(true)
+    expect(existsSync(join(project, '.git'))).toBe(false)
+    await endAgent(agent)
+    evidence('paths', out)
+  })
+
+  test('file tools: write, read and edit round trip atomically, keep the mode, leave no temporary file, and enforce the file limit', async () => {
+    const { project, runtime } = await setup({ bridge: { fileLimitBytes: 16 } })
+    const { agent, bridge } = await startAgent(runtime, project)
+    const dir = join(project, 'notes')
+    const ok = async (body: unknown) => {
+      const reply = await call(bridge, body)
+      expect(reply.status).toBe(200)
+      return reply.body.result
+    }
+    const written = await ok({ tool: 'write', args: { path: 'notes/a.txt', content: 'hello' } })
+    expect(written).toEqual({ path: 'notes/a.txt', bytes: 5 })
+    expect(await ok({ tool: 'read', args: { path: './notes/a.txt' } })).toEqual({ path: 'notes/a.txt', content: 'hello', bytes: 5 })
+    chmodSync(join(dir, 'a.txt'), 0o640)
+    const edited = await ok({ tool: 'edit', args: { path: 'notes/a.txt', oldText: 'hello', newText: 'hi $&' } })
+    expect(edited).toEqual({ path: 'notes/a.txt', bytes: 5 })
+    expect(readFileSync(join(dir, 'a.txt'), 'utf8')).toBe('hi $&')
+    expect(statSync(join(dir, 'a.txt')).mode & 0o777).toBe(0o640)
+    expect(readdirSync(dir)).toEqual(['a.txt'])
+
+    writeFileSync(join(dir, 'twice.txt'), 'ab ab')
+    const noMatch = rejected(await call(bridge, { tool: 'edit', args: { path: 'notes/a.txt', oldText: 'absent', newText: 'x' } }))
+    const ambiguous = rejected(await call(bridge, { tool: 'edit', args: { path: 'notes/twice.txt', oldText: 'ab', newText: 'x' } }))
+    const missing = rejected(await call(bridge, { tool: 'read', args: { path: 'notes/none.txt' } }))
+    expect(noMatch).toMatchObject({ status: 409, code: 'edit_no_match' })
+    expect(ambiguous).toEqual({ status: 409, code: 'edit_ambiguous', message: 'oldText occurs 2 times in notes/twice.txt; include more context so it matches once' })
+    expect(missing).toMatchObject({ status: 404, code: 'file_not_found' })
+
+    chmodSync(dir, 0o500)
+    const failed = rejected(await call(bridge, { tool: 'write', args: { path: 'notes/a.txt', content: 'lost' } }))
+    chmodSync(dir, 0o700)
+    expect(failed.code).toBe('io_failed')
+    expect(readdirSync(dir).sort()).toEqual(['a.txt', 'twice.txt'])
+    expect(readFileSync(join(dir, 'a.txt'), 'utf8')).toBe('hi $&')
+
+    writeFileSync(join(project, 'big.txt'), 'x'.repeat(17))
+    const tooBig = {
+      write: rejected(await call(bridge, { tool: 'write', args: { path: 'notes/big.txt', content: 'y'.repeat(17) } })),
+      read: rejected(await call(bridge, { tool: 'read', args: { path: 'big.txt' } })),
+      edit: rejected(await call(bridge, { tool: 'edit', args: { path: 'notes/a.txt', oldText: 'hi', newText: 'h'.repeat(14) } })),
+    }
+    expect(tooBig.write).toEqual({ status: 413, code: 'file_too_large', message: 'notes/big.txt is 17 bytes, over the 16-byte file limit' })
+    expect(tooBig.read).toEqual({ status: 413, code: 'file_too_large', message: 'big.txt is 17 bytes, over the 16-byte file limit' })
+    expect(tooBig.edit).toEqual({ status: 413, code: 'file_too_large', message: 'notes/a.txt is 17 bytes, over the 16-byte file limit' })
+    expect(existsSync(join(dir, 'big.txt'))).toBe(false)
+    expect(readFileSync(join(dir, 'a.txt'), 'utf8')).toBe('hi $&')
+    expect(readdirSync(dir).sort()).toEqual(['a.txt', 'twice.txt'])
+    await endAgent(agent)
+    evidence('files', { written, edited, noMatch, ambiguous, missing, writeFailure: failed, tooBig, leftovers: readdirSync(dir).filter((n) => n.endsWith('.tmp')) })
+  })
+
+  test('bash output past outputLimitBytes is a normal result with truncated and capped text', async () => {
+    const { project, runtime } = await setup()
+    const { agent, bridge } = await startAgent(runtime, project)
+    const reply = await call(bridge, bash(['printf', 'x'.repeat(5000)], { outputLimitBytes: 100 }))
+    expect(reply.status).toBe(200)
+    const result = reply.body.result
+    expect(result).toMatchObject({ exit: { kind: 'exited', code: 0 }, truncated: { stdout: true, stderr: false }, bytes: { stdout: 5000, stderr: 0 } })
+    expect(result.stdout).toBe('x'.repeat(100))
+    await endAgent(agent)
+    evidence('output', { exit: result.exit, truncated: result.truncated, bytes: result.bytes, stdoutLength: result.stdout.length })
+  })
+
+  test('bash timeout is a normal result with exit timeout and its signal, and no process of the group remains', async () => {
+    const { project, runtime } = await setup({ executor: { graceMs: 200 } })
+    const { agent, bridge } = await startAgent(runtime, project)
+    const started = Date.now()
+    const reply = await call(bridge, bash(['tail', '-f', '/dev/null'], { timeoutMs: 300 }))
+    const elapsed = Date.now() - started
+    expect(reply.status).toBe(200)
+    const result = reply.body.result
+    expect(result).toMatchObject({ exit: { kind: 'timeout', signal: 'SIGTERM' }, signal: 'SIGTERM' })
+    const pgid = runtime.executor.get(runtime.get(result.runId)!.executorRunId!)!.pid
+    expect(groupAlive(pgid)).toBe(false)
+    await endAgent(agent)
+    evidence('timeout', { exit: result.exit, signal: result.signal, elapsedMs: elapsed, groupAlive: groupAlive(pgid) })
+  })
+
+  test('concurrent bash requests all complete, one nested command after another; a missing program is command_not_found', async () => {
+    const { project, runtime } = await setup({ bridge: { approval: allowAll } })
+    const { agent, bridge } = await startAgent(runtime, project)
+    const started = Date.now()
+    const replies = await Promise.all([1, 2, 3, 4].map((i) => call(bridge, bash(['sh', '-c', `sleep 0.2; printf ${i}`]))))
+    const elapsed = Date.now() - started
+    expect(replies.map((r) => [r.status, r.body.result.stdout])).toEqual([1, 2, 3, 4].map((i) => [200, String(i)]))
+    const intervals = replies.map((r) => runtime.get(r.body.result.runId)!).sort((a, b) => a.startedAt - b.startedAt)
+    for (let i = 1; i < intervals.length; i++) expect(intervals[i]!.startedAt).toBeGreaterThanOrEqual(intervals[i - 1]!.endedAt!)
+    expect(elapsed).toBeGreaterThanOrEqual(800)
+
+    const notFound = rejected(await call(bridge, bash(['no-such-program-xyz'])))
+    expect(notFound).toMatchObject({ status: 422, code: 'command_not_found' })
+    await endAgent(agent)
+    evidence('concurrency', { requests: replies.length, statuses: replies.map((r) => r.status), elapsedMs: elapsed, serialized: true, startFailure: notFound })
+  })
+
+  test('a wrong or missing token is 401 unauthorized and audited without the token', async () => {
+    const { project, runtime, audit } = await setup()
+    const { agent, bridge } = await startAgent(runtime, project)
+    const wrong = rejected(await call(bridge, bash(['printf', 'x']), { token: 'not-the-token' }))
+    const missing = rejected(await call(bridge, bash(['printf', 'x']), { token: null }))
+    expect(wrong).toEqual({ status: 401, code: 'unauthorized', message: `wrong token; send Authorization: Bearer <token> with the token of agent run ${agent.id}` })
+    expect(missing).toMatchObject({ status: 401, code: 'unauthorized' })
+    expect(tail(audit, 2)).toEqual([
+      { event: 'unauthorized', detail: 'wrong token' },
+      { event: 'unauthorized', detail: 'no bearer token' },
+    ])
+    expect(bridge.audit.length).toBe(2)
+    expect(JSON.stringify(audit)).not.toContain(bridge.token)
+    await endAgent(agent)
+    evidence('auth', { wrong, missing, auditTail: tail(audit, 3) })
+  })
+
+  test('the endpoint ends with its run (exit, cancel, failed post, failed start); an old token against a newer run is 401 and audited', async () => {
+    const { project, runtime, audit } = await setup()
+    const first = await startAgent(runtime, project)
+    const old = { socketPath: first.bridge.socketPath, token: first.bridge.token }
+    expect((await call(old, bash(['true']))).status).toBe(200)
+    await endAgent(first.agent)
+    expect(existsSync(old.socketPath)).toBe(false)
+    const refused = await rejection(call(old, bash(['true'])))
+    expect(refused.code).toBe('ENOENT')
+    expect(tail(first.bridge.audit, 1)).toEqual([{ event: 'closed', detail: 'agent run ended: exited' }])
+
+    const second = await startAgent(runtime, project)
+    expect(second.bridge.socketPath).not.toBe(old.socketPath)
+    const reused = rejected(await call(second.bridge, bash(['true']), { token: old.token }))
+    expect(reused).toEqual({ status: 401, code: 'unauthorized', message: `token of ended agent run ${first.agent.id}; send Authorization: Bearer <token> with the token of agent run ${second.agent.id}` })
+    expect(tail(second.bridge.audit, 1)).toEqual([{ event: 'unauthorized', detail: `token of ended agent run ${first.agent.id}` }])
+    await second.agent.cancel()
+    expect(existsSync(second.bridge.socketPath)).toBe(false)
+    expect(tail(second.bridge.audit, 1)).toEqual([{ event: 'closed', detail: 'agent run ended: cancelled' }])
+
+    write(project, { 'secret.txt': 's' })
+    const failedPost = await startAgent(runtime, project, { argv: ['sh', '-c', 'chmod 000 secret.txt'], cwd: '', limits: { timeoutMs: 0 } })
+    await failedPost.agent.exit
+    chmodSync(join(project, 'secret.txt'), 0o600)
+    expect(failedPost.agent.info().postCheckpoint).toBeNull()
+    expect(existsSync(failedPost.bridge.socketPath)).toBe(false)
+
+    const auditBefore = audit.length
+    const startFailure = await rejection(runtime.start({ workspace: 'ws', projectRoot: project, holder: 'pi', mode: 'agent-host', spec: { argv: ['no-such-agent-xyz'], cwd: '', limits: { timeoutMs: 0 } } }))
+    expect(startFailure.code).toBe('command_not_found')
+    expect(audit.slice(auditBefore).map((e) => [e.event, e.detail])).toEqual([['closed', 'the agent host did not start']])
+    expect(readdirSync(dirname(old.socketPath))).toEqual([])
+    expect(runtime.lease('ws')).toBeUndefined()
+    evidence('lifecycle', { closedRequest: { code: refused.code, socketExists: false }, oldTokenOnNewRun: reused, startFailure: startFailure.code, socketsLeft: 0, auditTail: tail(audit, 6) })
+  })
+
+  test('the socket is 0600 in a 0700 directory, even when the directory was left more open', async () => {
+    const { project, data } = tempBase()
+    mkdirSync(join(data, 'bridge'), { recursive: true, mode: 0o755 })
+    chmodSync(join(data, 'bridge'), 0o755)
+    const runtime = await open(data, { bridge: { onAudit: () => {} } })
+    const { agent, bridge } = await startAgent(runtime, project)
+    const socket = lstatSync(bridge.socketPath)
+    expect(socket.isSocket()).toBe(true)
+    expect(socket.mode & 0o777).toBe(0o600)
+    expect(statSync(dirname(bridge.socketPath)).mode & 0o777).toBe(0o700)
+    expect(dirname(bridge.socketPath)).toBe(join(data, 'bridge'))
+    await endAgent(agent)
+    evidence('mode', { socket: (socket.mode & 0o777).toString(8), dir: (statSync(dirname(bridge.socketPath)).mode & 0o777).toString(8) })
+  })
+
+  test('request validation: bad JSON, unknown tool, missing argv, a command string and other shapes are refused before anything runs', async () => {
+    const { project, runtime } = await setup({ bridge: { approval: allowAll } })
+    const { agent, bridge } = await startAgent(runtime, project)
+    const before = await checkpoints(runtime)
+    const out = {
+      malformedJson: rejected(await call(bridge, '{"tool":')),
+      unknownTool: rejected(await call(bridge, { tool: 'delete', args: {} })),
+      missingArgv: rejected(await call(bridge, { tool: 'bash', args: {} })),
+      commandString: rejected(await call(bridge, { tool: 'bash', args: { command: 'printf hi > cmd.txt' } })),
+      argvString: rejected(await call(bridge, bash('printf hi'))),
+      shellLine: rejected(await call(bridge, bash(['printf hi > cmd.txt']))),
+      extraField: rejected(await call(bridge, bash(['printf', 'hi'], { shell: true }))),
+      badLimit: rejected(await call(bridge, bash(['printf', 'hi'], { timeoutMs: -1 }))),
+      noArgs: rejected(await call(bridge, { tool: 'read' })),
+      get: rejected(await call(bridge, null, { method: 'GET' })),
+      otherPath: rejected(await call(bridge, bash(['true']), { path: '/other' })),
+    }
+    expect(out.malformedJson).toMatchObject({ status: 400, code: 'invalid_json' })
+    expect(out.unknownTool).toEqual({ status: 400, code: 'unknown_tool', message: 'unknown tool "delete"; the tools are bash, read, write and edit' })
+    expect(out.missingArgv).toEqual({ status: 400, code: 'invalid_request', message: 'bash.args.argv must be a non-empty array of strings' })
+    expect(out.commandString).toEqual({ status: 400, code: 'invalid_request', message: 'bash takes argv, an array of program and arguments; a shell command string is not accepted' })
+    expect(out.argvString!.code).toBe('invalid_request')
+    expect(out.shellLine!.code).toBe('invalid_request')
+    expect(out.extraField!.code).toBe('invalid_request')
+    expect(out.badLimit!.code).toBe('invalid_request')
+    expect(out.noArgs!.code).toBe('invalid_request')
+    expect(out.get).toMatchObject({ status: 405, code: 'method_not_allowed' })
+    expect(out.otherPath).toMatchObject({ status: 404, code: 'not_found' })
+    expect(existsSync(join(project, 'cmd.txt'))).toBe(false)
+    expect(await checkpoints(runtime)).toBe(before)
+    await endAgent(agent)
+    evidence('validation', out)
+  })
+})
+
+describe('tool bridge after a crash', () => {
+  test('SIGKILL leaves a socket nobody answers; the next open removes it', async () => {
+    const { project, data } = tempBase()
+    write(project, { 'a.txt': 'original' })
+    const { proc, report } = await startChild({ data, project, mode: 'agent' })
+    const socketPath = report!.socketPath as string
+    expect(lstatSync(socketPath).isSocket()).toBe(true)
+    proc.kill('SIGKILL')
+    await proc.exited
+    const refused = await rejection(call({ socketPath, token: 'any' }, bash(['true'])))
+    expect(refused.code).toBe('ECONNREFUSED')
+    const runtime = await open(data, { bridge: { onAudit: () => {} } })
+    expect(runtime.staleSockets).toEqual([socketPath])
+    expect(existsSync(socketPath)).toBe(false)
+    const { agent, bridge } = await startAgent(runtime, project)
+    expect(bridge.socketPath).not.toBe(socketPath)
+    await endAgent(agent)
+    evidence('crash', { afterKill: refused.code, staleSocketsRemoved: runtime.staleSockets.length, socketExists: existsSync(socketPath) })
+  })
+})

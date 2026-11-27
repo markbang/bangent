@@ -1,3 +1,5 @@
-export { RuntimeError, type RuntimeErrorCode } from './errors'
+export { type ApprovalDecision, type ApprovalHook, type ApprovalRequest, defaultApproval } from './approval'
+export { type BridgeAuditEntry, type BridgeOptions, bridgeSocketEnv, bridgeTokenEnv, type ToolBridge } from './bridge'
+export { BridgeError, type BridgeErrorCode, RuntimeError, type RuntimeErrorCode } from './errors'
 export { LocalRuntime, openRuntime, type RecoveryReport, type RuntimeOptions } from './runtime'
 export type { OutputCount, ProtocolCount, Runtime, RuntimeLease, RuntimeMode, RuntimeRun, RuntimeRunInfo, RuntimeRunStatus, RuntimeStart } from './types'

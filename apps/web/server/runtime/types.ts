@@ -1,6 +1,7 @@
 import type { Writable } from 'node:stream'
 import type { Exit, RunSpec } from '../executor'
 import type { HistoryEntry, SessionId, WorkspaceId } from '../workspace'
+import type { ToolBridge } from './bridge'
 
 export interface RuntimeStart {
   workspace: WorkspaceId
@@ -72,6 +73,8 @@ export interface RuntimeRun {
   readonly exit: Promise<Exit>
   /** The process's stdin with `spec.stdin: 'pipe'`, else `null`. */
   readonly stdin: Writable | null
+  /** The agent-host run's tool endpoint, closed when the run ends; `null` for a command. */
+  readonly bridge: ToolBridge | null
   info(): RuntimeRunInfo
   cancel(): Promise<Exit>
 }

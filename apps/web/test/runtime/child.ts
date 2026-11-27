@@ -35,7 +35,7 @@ if (args.mode === 'agent') {
     spec: { argv: ['sh', '-c', 'printf half-written > a.txt; echo ready; sleep 300'], cwd: '', limits: { timeoutMs: 0 }, onLine },
   })
   while (!ready) await Bun.sleep(10)
-  console.log(JSON.stringify({ agent: agent.info(), nested: nested.info(), pids: [pid(agent.id), pid(nested.id)], lease: runtime.lease('ws') }))
+  console.log(JSON.stringify({ agent: agent.info(), nested: nested.info(), pids: [pid(agent.id), pid(nested.id)], lease: runtime.lease('ws'), socketPath: agent.bridge!.socketPath }))
 } else {
   const script = args.mode === 'run' ? 'printf half-written > a.txt; echo ready; sleep 300' : 'printf finished > a.txt; exit 4'
   const run = await runtime.start({ workspace: 'ws', projectRoot: args.project, spec: { argv: ['sh', '-c', script], cwd: '', limits: { timeoutMs: 0 }, onLine } })
