@@ -2,7 +2,7 @@ import { afterAll, afterEach, describe, expect, test } from 'bun:test'
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { UIMessageChunk } from 'ai'
-import { anthropicProvider, defaultPiModel, requestedProvider, workspaceRoot } from '../../server/local/provider'
+import { anthropicProvider, defaultPiModel, noCredential, requestedProvider, workspaceRoot } from '../../server/local/provider'
 import { piArgv, piEnv, PiSessionStore, resolvePiCli } from '../../server/pi'
 import { cleanup, tempBase } from '../runtime/helpers'
 import { evidence, groupAlive, startFakeProvider, waitUntil, within } from '../pi/helpers'
@@ -85,9 +85,9 @@ describe('provider selection', () => {
   })
 
   test('the real provider is Anthropic with only its key, the default or chosen model, and Pi not offline', () => {
-    expect(anthropicProvider({})).toEqual({ error: 'ANTHROPIC_API_KEY is not set' })
+    expect(anthropicProvider({})).toEqual({ error: noCredential, missing: true })
     const chosen = anthropicProvider({ ANTHROPIC_API_KEY: 'test-not-a-key' })
-    expect(chosen).toEqual({ provider: { extensions: [], provider: 'anthropic', model: defaultPiModel, env: { ANTHROPIC_API_KEY: 'test-not-a-key' }, offline: false } })
+    expect(chosen).toEqual({ provider: { extensions: [], provider: 'anthropic', model: defaultPiModel, env: { ANTHROPIC_API_KEY: 'test-not-a-key' }, offline: false }, credential: 'ANTHROPIC_API_KEY' })
     expect(anthropicProvider({ ANTHROPIC_API_KEY: 'k', BANGENT_PI_MODEL: 'claude-opus-4-1' })).toMatchObject({ provider: { model: 'claude-opus-4-1' } })
     expect(anthropicProvider({ ANTHROPIC_API_KEY: 'k', BANGENT_PI_MODEL: 'bad model' })).toEqual({ error: expect.stringMatching(/^BANGENT_PI_MODEL must match/) })
     const provider = (chosen as { provider: Parameters<typeof piEnv>[1] }).provider
@@ -99,6 +99,49 @@ describe('provider selection', () => {
     expect(env.ANTHROPIC_API_KEY).toBe('test-not-a-key')
     expect(piArgv(resolvePiCli(), '/state', fake.provider)).toContain('--offline')
     expect(piEnv('/state', fake.provider).PI_OFFLINE).toBe('1')
+  })
+
+  test('credentials: API key, then OAuth token, then bearer token, else an existing Pi login through BANGENT_PI_AGENT_DIR; Pi gets exactly the one picked', () => {
+    const { base } = tempBase()
+    const agentDir = join(base, 'agent')
+    mkdirSync(agentDir)
+    writeFileSync(join(agentDir, 'auth.json'), '{}')
+    const all = { ANTHROPIC_API_KEY: 'test-key-aaaaaaaa', ANTHROPIC_OAUTH_TOKEN: 'test-oat-bbbbbbbb', ANTHROPIC_AUTH_TOKEN: 'test-bearer-cccccccc', BANGENT_PI_AGENT_DIR: agentDir }
+    const picked = (env: Record<string, string>) => {
+      const chosen = anthropicProvider(env)
+      if ('error' in chosen) return chosen
+      return { credential: chosen.credential, env: chosen.provider.env }
+    }
+    expect(picked(all)).toEqual({ credential: 'ANTHROPIC_API_KEY', env: { ANTHROPIC_API_KEY: 'test-key-aaaaaaaa' } })
+    expect(picked({ ...all, ANTHROPIC_API_KEY: '' })).toEqual({ credential: 'ANTHROPIC_OAUTH_TOKEN', env: { ANTHROPIC_OAUTH_TOKEN: 'test-oat-bbbbbbbb' } })
+    expect(picked({ ANTHROPIC_AUTH_TOKEN: 'test-bearer-cccccccc', BANGENT_PI_AGENT_DIR: agentDir })).toEqual({ credential: 'ANTHROPIC_AUTH_TOKEN', env: { ANTHROPIC_AUTH_TOKEN: 'test-bearer-cccccccc' } })
+    expect(picked({ BANGENT_PI_AGENT_DIR: agentDir })).toEqual({ credential: 'BANGENT_PI_AGENT_DIR', env: { PI_CODING_AGENT_DIR: agentDir } })
+    expect(picked({ BANGENT_PI_AGENT_DIR: 'agent' })).toEqual({ error: 'BANGENT_PI_AGENT_DIR must be an absolute path, got "agent"' })
+    expect(picked({ BANGENT_PI_AGENT_DIR: join(base, 'none') })).toEqual({ error: expect.stringContaining(`BANGENT_PI_AGENT_DIR ${join(base, 'none')} is not a directory`) })
+    mkdirSync(join(base, 'empty'))
+    expect(picked({ ANTHROPIC_API_KEY: 'k', BANGENT_PI_AGENT_DIR: join(base, 'empty') })).toEqual({ error: `BANGENT_PI_AGENT_DIR ${join(base, 'empty')} has no auth.json; run \`pi auth login anthropic\` first` })
+
+    const agent = anthropicProvider({ BANGENT_PI_AGENT_DIR: agentDir }) as { provider: Parameters<typeof piEnv>[1] }
+    const env = piEnv(join(base, 'state'), agent.provider)
+    expect(env.PI_CODING_AGENT_DIR).toBe(agentDir)
+    expect(env.HOME).toBe(join(base, 'state', 'home'))
+    for (const name of ['ANTHROPIC_API_KEY', 'ANTHROPIC_OAUTH_TOKEN', 'ANTHROPIC_AUTH_TOKEN']) expect(env[name] ?? null).toBeNull()
+    expect(readFileSync(join(agentDir, 'auth.json'), 'utf8')).toBe('{}')
+  })
+
+  test('GET /api/config names the credential source of an active pi and never its value', async () => {
+    const seen: Record<string, unknown> = {}
+    for (const [name, value] of [['ANTHROPIC_OAUTH_TOKEN', 'test-oat-not-a-token'], ['ANTHROPIC_AUTH_TOKEN', 'test-bearer-not-a-token']] as const) {
+      const { base } = tempBase()
+      const server = await start(base, { env: { BANGENT_PROVIDER: 'pi', [name]: value } })
+      const body = await (await server.app.fetch(new Request('http://localhost/api/config'))).json()
+      seen[name] = { body, log: server.logs }
+      expect(body).toMatchObject({ provider: 'pi', requestedProvider: 'pi', credential: name })
+      expect(body).not.toHaveProperty('error')
+      expect(server.logs).toEqual([expect.stringContaining(`bangent provider: pi (model claude-sonnet-4-5, credential from ${name})`)])
+      expect(JSON.stringify(seen[name])).not.toContain(value)
+    }
+    evidence('config-credentials', seen)
   })
 
   test('GET /api/config: default fake answers as before; pi with a key is active and the key is never logged', async () => {
@@ -126,15 +169,16 @@ describe('provider selection', () => {
     evidence('config', results)
     expect(results.default).toMatchObject({ status: 200, body: { provider: 'fake', requestedProvider: 'fake' }, reply: 'You said: hello config' })
     expect(results['pi-alias-with-key']).toMatchObject({ body: { provider: 'pi', requestedProvider: 'pi' } })
-    expect((results['pi-alias-with-key'] as { log: string[] }).log[0]).toStartWith('bangent provider: pi (model claude-sonnet-4-5)')
+    expect((results['pi-alias-with-key'] as { log: string[] }).log[0]).toStartWith('bangent provider: pi (model claude-sonnet-4-5, credential from ANTHROPIC_API_KEY);')
     expect(defaults.local.config).toEqual({ provider: 'fake', requestedProvider: 'fake', workspaceRoot: join(base, 'home', '.local', 'share', 'bangent', 'workspaces'), workspaceRootSource: 'default' })
     await expect(boot(tempBase().base, { env: { BANGENT_PROVIDER: 'e2b' } })).rejects.toThrow('BANGENT_PROVIDER must be "fake" or "pi", got "e2b".')
   })
 
-  test('explicit pi without a key never becomes fake: /api/config names the error, and a chat streams it with no assistant text', async () => {
+  test('explicit pi without a usable credential never becomes fake: /api/config names the error, and a chat streams it with no assistant text', async () => {
     const results: Record<string, unknown> = {}
     for (const [name, env, reason] of [
-      ['no-key', { BANGENT_PROVIDER: 'pi' }, 'ANTHROPIC_API_KEY is not set'],
+      ['no-credential', { BANGENT_PROVIDER: 'pi' }, noCredential],
+      ['bad-agent-dir', { BANGENT_PROVIDER: 'pi', BANGENT_PI_AGENT_DIR: '/nonexistent/bangent-agent' }, 'BANGENT_PI_AGENT_DIR /nonexistent/bangent-agent is not a directory'],
       ['bad-model', { BANGENT_PI: '1', ANTHROPIC_API_KEY: 'test-not-a-key', BANGENT_PI_MODEL: 'no such model' }, 'BANGENT_PI_MODEL must match'],
     ] as const) {
       const { base } = tempBase()
@@ -408,12 +452,13 @@ describe('one workspace per chat session, across a restart', () => {
 })
 
 describe('scripts/smoke-local.ts', () => {
-  test('without ANTHROPIC_API_KEY it says why it skips and exits 0', () => {
-    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => key !== 'ANTHROPIC_API_KEY'))
+  test('without any credential source it says why it skips and exits 0', () => {
+    const unset = new Set(['ANTHROPIC_API_KEY', 'ANTHROPIC_OAUTH_TOKEN', 'ANTHROPIC_AUTH_TOKEN', 'BANGENT_PI_AGENT_DIR'])
+    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !unset.has(key)))
     const run = Bun.spawnSync([process.execPath, join(import.meta.dir, '../../../../scripts/smoke-local.ts')], { env, stdout: 'pipe', stderr: 'pipe' })
     const stdout = run.stdout.toString()
     evidence('smoke-no-key', { exitCode: run.exitCode, stdout, stderr: run.stderr.toString() })
     expect(run.exitCode).toBe(0)
-    expect(stdout).toBe('smoke-local: skipped: ANTHROPIC_API_KEY is not set; the real-provider smoke needs it and makes no network call without it\n')
+    expect(stdout).toBe(`smoke-local: skipped: ${noCredential}; no network request was sent\n`)
   })
 })

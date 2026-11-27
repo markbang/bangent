@@ -1,10 +1,11 @@
 /**
- * Real-provider smoke: the chat app on the Pi provider with Pi's Anthropic provider and `ANTHROPIC_API_KEY`. The model is asked
+ * Real-provider smoke: the chat app on the Pi provider with Pi's Anthropic provider and the credential the server would pick
+ * (`ANTHROPIC_API_KEY`, `ANTHROPIC_OAUTH_TOKEN`, `ANTHROPIC_AUTH_TOKEN` or `BANGENT_PI_AGENT_DIR`). The model is asked
  * to write `hello.txt` with bash and read it back; the approval is answered through the HTTP endpoint. Asserts the file is in
- * the session workspace, a checkpoint exists and the approval was recorded, and prints that evidence. Without the key it
- * says so and exits 0, with no network call.
+ * the session workspace, a checkpoint exists and the approval was recorded, and prints that evidence. With no credential
+ * source it says so and exits 0, with no network call.
  *
- *   ANTHROPIC_API_KEY=... bun scripts/smoke-local.ts   (BANGENT_PI_MODEL picks the model)
+ *   bun scripts/smoke-local.ts   (BANGENT_PI_MODEL picks the model)
  */
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -12,12 +13,13 @@ import { join } from 'node:path'
 import type { UIMessageChunk } from 'ai'
 import { createChatApp } from '../apps/web/server/app'
 import { RunStore } from '../apps/web/server/chat/run-store'
-import { startLocalProvider } from '../apps/web/server/local/provider'
+import { anthropicProvider, startLocalProvider } from '../apps/web/server/local/provider'
 import type { BridgeAuditEntry } from '../apps/web/server/runtime'
 import { SessionStore } from '../apps/web/server/sessions/session-store'
 
-if (!process.env.ANTHROPIC_API_KEY) {
-  console.log('smoke-local: skipped: ANTHROPIC_API_KEY is not set; the real-provider smoke needs it and makes no network call without it')
+const selected = anthropicProvider(process.env)
+if ('missing' in selected) {
+  console.log(`smoke-local: skipped: ${selected.error}; no network request was sent`)
   process.exit(0)
 }
 

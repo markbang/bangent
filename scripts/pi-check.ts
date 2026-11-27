@@ -1,31 +1,34 @@
 /**
- * Real-key preflight: runs the pinned Pi once against Anthropic with `ANTHROPIC_API_KEY` and a one-word prompt, and reports
- * the model and how long it took. No tools, context files, extensions, skills, themes, MCP or approval; private state; the
- * key only in Pi's allowlisted environment. Without the key it says so and exits 0, with no network call.
+ * Real-credential preflight: runs the pinned Pi once against Anthropic with the credential the server would pick and a
+ * one-word prompt, and reports the model and how long it took. No tools, context files, extensions, skills, themes, MCP or
+ * approval; private state; the credential only in Pi's allowlisted environment. Prints whether each source is set, never a
+ * value. With no credential source it says so and exits 0 without sending a network request.
  *
- *   ANTHROPIC_API_KEY=... bun run pi:check   (BANGENT_PI_MODEL picks the model)
+ *   bun run pi:check   (ANTHROPIC_API_KEY, ANTHROPIC_OAUTH_TOKEN, ANTHROPIC_AUTH_TOKEN or BANGENT_PI_AGENT_DIR; BANGENT_PI_MODEL)
  */
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { anthropicProvider } from '../apps/web/server/local/provider'
+import { anthropicProvider, credentialVariables } from '../apps/web/server/local/provider'
 import { piEnv, resolvePiCli } from '../apps/web/server/pi'
 
-const key = process.env.ANTHROPIC_API_KEY ?? ''
-if (key === '') {
-  console.log('ANTHROPIC_API_KEY: missing')
-  console.log('Export ANTHROPIC_API_KEY and rerun `bun run pi:check`. No network call was made.')
-  process.exit(0)
-}
-console.log('ANTHROPIC_API_KEY: present')
+for (const name of credentialVariables) console.log(`${name}: ${process.env[name] ? 'present' : 'missing'}`)
+console.log(`BANGENT_PI_AGENT_DIR: ${process.env.BANGENT_PI_AGENT_DIR ? 'set' : 'unset'}`)
 
-const redact = (text: string) => text.split(key).join('[redacted]')
 const chosen = anthropicProvider(process.env)
 if ('error' in chosen) {
-  console.error(`pi:check: ${chosen.error}`)
+  if (chosen.missing) {
+    console.log(`pi:check: ${chosen.error}.`)
+    console.log('No network request was sent.')
+    process.exit(0)
+  }
+  console.error(`pi:check: ${chosen.error}. No network request was sent.`)
   process.exit(1)
 }
-const { provider } = chosen
+const { provider, credential } = chosen
+const secrets = credentialVariables.flatMap((name) => (process.env[name] ? [process.env[name]!] : []))
+const redact = (text: string) => secrets.reduce((out, secret) => out.split(secret).join('[redacted]'), text)
+console.log(`credential: ${credential}`)
 const node = Bun.which('node')
 if (!node) {
   console.error('pi:check: node is not on PATH; Pi runs with Node')

@@ -1,4 +1,4 @@
-import { existsSync, realpathSync } from 'node:fs'
+import { existsSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { createFakePiProvider } from '../chat/fake-pi'
@@ -15,6 +15,8 @@ export type ServerConfig = {
   requestedProvider: ProviderName
   /** Why Pi cannot run: it did not start, or its last run failed. Absent while all is well. */
   error?: string
+  /** Where Pi's Anthropic credential comes from, never its value; absent for `fake` and when none is configured. */
+  credential?: CredentialSource
   workspaceRoot: string
   workspaceRootSource: WorkspaceRootSource
 }
@@ -87,13 +89,40 @@ export function workspaceRoot(env: Env, cwd: string, { platform = process.platfo
   return { root, source }
 }
 
-/** Pi's built-in Anthropic provider with `ANTHROPIC_API_KEY`, or why it cannot be used. Model: `BANGENT_PI_MODEL`, default `claude-sonnet-4-5`. */
-export function anthropicProvider(env: Env): { provider: PiProvider } | { error: string } {
+export type CredentialSource = 'ANTHROPIC_API_KEY' | 'ANTHROPIC_OAUTH_TOKEN' | 'ANTHROPIC_AUTH_TOKEN' | 'BANGENT_PI_AGENT_DIR'
+
+/** Environment credentials Pi's Anthropic provider reads, in the order the server picks them. */
+export const credentialVariables = ['ANTHROPIC_API_KEY', 'ANTHROPIC_OAUTH_TOKEN', 'ANTHROPIC_AUTH_TOKEN'] as const
+
+export const noCredential =
+  'no Anthropic credential is configured: set ANTHROPIC_API_KEY, ANTHROPIC_OAUTH_TOKEN (from `claude setup-token`) or ANTHROPIC_AUTH_TOKEN, or set BANGENT_PI_AGENT_DIR to a Pi agent directory with a login (`pi auth login anthropic`)'
+
+/** Why `BANGENT_PI_AGENT_DIR` cannot be used; only existence is checked, its credentials are never read. */
+function agentDirProblem(dir: string): string | undefined {
+  if (!isAbsolute(dir)) return `BANGENT_PI_AGENT_DIR must be an absolute path, got ${JSON.stringify(dir)}`
+  if (!existsSync(dir) || !statSync(dir).isDirectory()) return `BANGENT_PI_AGENT_DIR ${dir} is not a directory; run \`pi auth login anthropic\` or point it at your Pi agent directory (default ~/.pi/agent)`
+  if (!existsSync(join(dir, 'auth.json'))) return `BANGENT_PI_AGENT_DIR ${dir} has no auth.json; run \`pi auth login anthropic\` first`
+  return undefined
+}
+
+/**
+ * Pi's built-in Anthropic provider, model `BANGENT_PI_MODEL` (default `claude-sonnet-4-5`), with exactly one credential source:
+ * the first of `ANTHROPIC_API_KEY`, `ANTHROPIC_OAUTH_TOKEN`, `ANTHROPIC_AUTH_TOKEN`, else an existing Pi login through
+ * `BANGENT_PI_AGENT_DIR` (passed as `PI_CODING_AGENT_DIR`). `missing` marks the case where nothing is configured at all.
+ */
+export function anthropicProvider(env: Env): { provider: PiProvider; credential: CredentialSource } | { error: string; missing?: true } {
   const model = env.BANGENT_PI_MODEL || defaultPiModel
   if (!modelPattern.test(model)) return { error: `BANGENT_PI_MODEL must match ${modelPattern.source}, got ${JSON.stringify(model)}` }
-  const key = env.ANTHROPIC_API_KEY ?? ''
-  if (key === '') return { error: 'ANTHROPIC_API_KEY is not set' }
-  return { provider: { extensions: [], provider: 'anthropic', model, env: { ANTHROPIC_API_KEY: key }, offline: false } }
+  const agentDir = env.BANGENT_PI_AGENT_DIR ?? ''
+  const agentProblem = agentDir === '' ? undefined : agentDirProblem(agentDir)
+  if (agentProblem !== undefined) return { error: agentProblem }
+  const base = { extensions: [], provider: 'anthropic', model, offline: false }
+  for (const name of credentialVariables) {
+    const value = env[name] ?? ''
+    if (value !== '') return { provider: { ...base, env: { [name]: value } }, credential: name }
+  }
+  if (agentDir !== '') return { provider: { ...base, env: { PI_CODING_AGENT_DIR: resolve(agentDir) } }, credential: 'BANGENT_PI_AGENT_DIR' }
+  return { error: noCredential, missing: true }
 }
 
 export interface LocalProviderStart {
@@ -137,7 +166,12 @@ function piStartProblem(runtimeDir: string): string | undefined {
 }
 
 function describe(config: ServerConfig, model: string | undefined): string {
-  const active = config.provider === 'fake' ? 'fake' : config.error === undefined ? `pi (model ${model})` : `pi is unavailable: ${config.error}; chat requests answer with this error`
+  const active =
+    config.provider === 'fake'
+      ? 'fake'
+      : config.error === undefined
+        ? `pi (model ${model}${config.credential === undefined ? '' : `, credential from ${config.credential}`})`
+        : `pi is unavailable: ${config.error}; chat requests answer with this error`
   return `bangent provider: ${active}; workspaces in ${config.workspaceRoot} (${config.workspaceRootSource})`
 }
 
@@ -167,6 +201,7 @@ export async function startLocalProvider({ env = process.env, cwd = process.cwd(
 
   const chosen = pi ? { provider: pi } : anthropicProvider(env)
   if ('error' in chosen) return failed(chosen.error)
+  if ('credential' in chosen) config.credential = chosen.credential
   const runtimeDir = join(dataDir, 'rt')
   const problem = piStartProblem(runtimeDir)
   if (problem !== undefined) return failed(problem)

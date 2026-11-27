@@ -24,13 +24,44 @@ Pre-alpha. v0 is local-first (`docs/decisions/0001-stack.md`, `docs/design/runti
 
 Deliberate exclusions: Tailwind, Postgres, Redis, multi-tenancy.
 
-## Run
+## Run it locally
 
-```bash
-bun install
-bun dev        # vite on :3000, proxies /api to bun on :3001
-bun start      # production: one bun server
-```
+1. Install:
+
+   ```bash
+   bun install
+   ```
+
+2. Choose the agent's credential. The real agent is Pi on Anthropic; pick one source (`docs/local-auth.md`):
+
+   ```bash
+   export BANGENT_PROVIDER=pi
+
+   # Claude Pro or Max subscription, no key in any file (recommended):
+   claude setup-token                    # prints a long-lived token
+   read -rs ANTHROPIC_OAUTH_TOKEN && export ANTHROPIC_OAUTH_TOKEN   # paste it; nothing is echoed or saved
+
+   # or an existing Pi login:
+   pi auth login anthropic
+   export BANGENT_PI_AGENT_DIR="$HOME/.pi/agent"
+
+   # or an API key:
+   read -rs ANTHROPIC_API_KEY && export ANTHROPIC_API_KEY
+   ```
+
+   `BANGENT_PI_MODEL` picks the model (default `claude-sonnet-4-5`). `bun run pi:check` sends one `Hi` with that credential and reports the model and latency.
+
+3. Build and start:
+
+   ```bash
+   bun run build && bun start
+   ```
+
+   Open http://localhost:3000 (`PORT` changes it). Workspaces live in `~/.local/share/bangent/workspaces` (macOS: `~/Library/Application Support/bangent/workspaces`); `BANGENT_WORKSPACE_ROOT` moves them, never into this repository.
+
+**UI only.** Skip step 2: with no `BANGENT_PROVIDER`, replies are fake. No agent or model runs and nothing is sent anywhere.
+
+`bun dev` serves the UI with hot reload but not `/api`, so chat needs `bun start`.
 
 ## Layout
 

@@ -42,7 +42,7 @@ export function createSessionPiProvider({ runtime, sessions, workspaceRoot, stat
   const hosts = new Map<string, Promise<PiSession>>()
   const live = new Map<string, Live>()
   const stopping = new Set<string>()
-  const secrets = Object.values(provider.env ?? {}).filter((value) => value.length >= 8)
+  const secrets = Object.entries(provider.env ?? {}).flatMap(([name, value]) => (/KEY|TOKEN|SECRET/.test(name) && value.length >= 8 ? [value] : []))
   const redact = (text: string) => secrets.reduce((out, secret) => out.split(secret).join('[redacted]'), text)
 
   const workspaceOf = (chatId: string) => {
