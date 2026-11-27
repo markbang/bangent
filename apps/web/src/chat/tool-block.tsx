@@ -10,12 +10,12 @@ export type ToolPart = DynamicToolUIPart | ToolUIPart
 const styles = stylex.create({
   root: {
     minWidth: 0,
-    borderWidth: border.hairline,
-    borderStyle: 'solid',
-    borderColor: color.hairline,
-    fontFamily: type.monoFont,
-    fontSize: type.monoSize,
-    lineHeight: type.monoLineHeight,
+    borderTopWidth: border.hairline,
+    borderTopStyle: 'solid',
+    borderTopColor: color.hairline,
+    borderBottomWidth: border.hairline,
+    borderBottomStyle: 'solid',
+    borderBottomColor: color.hairline,
   },
   header: {
     display: 'flex',
@@ -24,8 +24,8 @@ const styles = stylex.create({
     columnGap: space.md,
     minWidth: 0,
     fontFamily: type.monoFont,
-    fontSize: type.monoSize,
-    lineHeight: type.monoLineHeight,
+    fontSize: type.captionSize,
+    lineHeight: type.captionLineHeight,
     color: color.ink,
     overflowWrap: 'anywhere',
   },
@@ -36,7 +36,6 @@ const styles = stylex.create({
   panel: {
     minWidth: 0,
     paddingBlock: space.sm,
-    paddingInline: space.md,
     borderTopWidth: border.hairline,
     borderTopStyle: 'solid',
     borderTopColor: color.hairline,

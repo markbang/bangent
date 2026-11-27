@@ -106,7 +106,11 @@ describe('theme tokens', () => {
     }
     expect(tokenGroup('shadow')).toEqual(tokensJson.shadow)
     expect(tokenGroup('motion')).toEqual(tokensJson.motion)
-    expect(tokenGroup('breakpoint')).toEqual({ stack: `@media (max-width: ${px(tokensJson.breakpoint.stack - 1)})` })
+    expect(tokenGroup('breakpoint')).toEqual(
+      Object.fromEntries(
+        Object.entries(tokensJson.breakpoint as Record<string, number>).map(([k, v]) => [k, `@media (max-width: ${px(v - 1)})`]),
+      ),
+    )
     expect(tokenGroup('focus')).toEqual({ width: px(tokensJson.focus.width), offset: px(tokensJson.focus.offset) })
 
     const typeTokens = tokenGroup('type')

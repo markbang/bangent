@@ -21,8 +21,10 @@ const styles = stylex.create({
     height: 'auto',
     minHeight: size.control,
     paddingBlock: space.sm,
-    paddingInline: space.md,
+    paddingInline: 0,
+    borderWidth: 0,
     borderRadius: 0,
+    backgroundColor: 'transparent',
     whiteSpace: 'normal',
   },
   panel: {

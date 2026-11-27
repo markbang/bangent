@@ -12,8 +12,10 @@ export interface DialogProps {
   closeLabel: string
   children?: ReactNode
   testIds?: { trigger?: string; popup?: string; close?: string }
-  /** Wide panel for long content; the body scrolls inside it. */
+  /** Wide plain panel for long content: paper, top and bottom hairlines, the body scrolls inside it. */
   wide?: boolean
+  /** `text` renders the trigger as a text action with an inline-start hairline. */
+  triggerVariant?: 'button' | 'text'
 }
 
 const styles = stylex.create({
@@ -50,6 +52,24 @@ const styles = stylex.create({
     maxWidth: size.pageMax,
     maxHeight: '100%',
     boxSizing: 'border-box',
+    borderWidth: 0,
+    borderTopWidth: border.hairline,
+    borderBottomWidth: border.hairline,
+    borderRadius: 0,
+    backgroundColor: color.paper,
+    boxShadow: 'none',
+  },
+  textTrigger: {
+    height: 'auto',
+    paddingBlock: space.xs,
+    paddingInline: space.sm,
+    borderWidth: 0,
+    borderInlineStartWidth: border.hairline,
+    borderInlineStartStyle: 'solid',
+    borderInlineStartColor: color.hairline,
+    borderRadius: 0,
+    backgroundColor: 'transparent',
+    color: color.ink2,
   },
   body: {
     minHeight: 0,
@@ -85,10 +105,14 @@ export function Dialog({
   children,
   testIds = {},
   wide = false,
+  triggerVariant = 'button',
 }: DialogProps) {
   return (
     <BaseDialog.Root>
-      <BaseDialog.Trigger data-testid={testIds.trigger} className={triggerClass}>
+      <BaseDialog.Trigger
+        data-testid={testIds.trigger}
+        className={triggerVariant === 'text' ? cx(buttonStyles.base, styles.textTrigger, focusRing.ring) : triggerClass}
+      >
         {triggerLabel}
       </BaseDialog.Trigger>
       <BaseDialog.Portal>

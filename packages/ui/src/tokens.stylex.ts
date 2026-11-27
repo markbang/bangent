@@ -105,4 +105,5 @@ export const size = stylex.defineVars({
 
 export const breakpoint = stylex.defineConsts({
   stack: '@media (max-width: 899px)',
+  compact: '@media (max-width: 767px)',
 })

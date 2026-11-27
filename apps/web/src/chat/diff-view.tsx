@@ -1,8 +1,24 @@
 import { Dialog } from '@bangent/ui'
-import { color, space, type } from '@bangent/ui/tokens.stylex'
+import { breakpoint, color, space, type } from '@bangent/ui/tokens.stylex'
 import * as stylex from '@stylexjs/stylex'
+import { useEffect, useState } from 'react'
 
-export const diffPreviewLines = 30
+export const diffPreviewLines = { desktop: 30, compact: 8 } as const
+
+const compactQuery = breakpoint.compact.replace(/^@media\s+/, '')
+
+/** Preview length follows the viewport; SSR renders the desktop length. */
+function usePreviewLines(): number {
+  const [lines, setLines] = useState<number>(diffPreviewLines.desktop)
+  useEffect(() => {
+    const media = window.matchMedia(compactQuery)
+    const update = () => setLines(media.matches ? diffPreviewLines.compact : diffPreviewLines.desktop)
+    update()
+    media.addEventListener('change', update)
+    return () => media.removeEventListener('change', update)
+  }, [])
+  return lines
+}
 
 export interface DiffViewProps {
   diff: string
@@ -43,9 +59,9 @@ function lineStyle(line: string) {
   return null
 }
 
-function DiffLines({ lines }: { lines: readonly string[] }) {
+function DiffLines({ lines, testId }: { lines: readonly string[]; testId?: string }) {
   return (
-    <pre {...stylex.props(styles.pre)}>
+    <pre data-testid={testId} {...stylex.props(styles.pre)}>
       {lines.map((line, index) => (
         <span key={index} {...stylex.props(styles.line, lineStyle(line))}>
           {line || ' '}
@@ -56,14 +72,16 @@ function DiffLines({ lines }: { lines: readonly string[] }) {
 }
 
 export function DiffView({ diff, title }: DiffViewProps) {
+  const previewLines = usePreviewLines()
   const lines = diff.split('\n')
-  const truncated = lines.length > diffPreviewLines
+  const truncated = lines.length > previewLines
   return (
     <div {...stylex.props(styles.root)}>
-      <DiffLines lines={truncated ? lines.slice(0, diffPreviewLines) : lines} />
+      <DiffLines lines={truncated ? lines.slice(0, previewLines) : lines} testId="diff-preview" />
       {truncated ? (
         <Dialog
           wide
+          triggerVariant="text"
           triggerLabel="Open panel"
           title={title}
           closeLabel="Close"

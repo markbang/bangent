@@ -38,6 +38,15 @@ async function expectNoHorizontalOverflow(page: Page) {
   expect(scrollWidth, `scrollWidth ${scrollWidth} must fit innerWidth ${innerWidth}`).toBeLessThanOrEqual(innerWidth)
 }
 
+const previewLines = (page: Page) => page.getByTestId('diff-preview').locator(':scope > span')
+const panelLines = (page: Page) => page.getByTestId('diff-panel').locator('pre > span')
+
+async function expectFocusRing(page: Page, testId: string) {
+  const node = page.getByTestId(testId)
+  await expect(node).toBeFocused()
+  expect(await node.evaluate((element) => getComputedStyle(element).outlineStyle)).not.toBe('none')
+}
+
 const lastAssistantText = (page: Page) => page.getByTestId('assistant-message').last().getByTestId('assistant-text').last()
 
 test.describe.configure({ mode: 'serial' })
@@ -57,22 +66,28 @@ test('tool, diff panel, stop/resume and error/retry at 1440x900', async ({ page 
   await expect(tool).toContainText('+18')
   await expect(tool).toContainText('−4')
   await expect(page.getByTestId('diff-open')).toBeVisible()
+  await expect(previewLines(page)).toHaveCount(30)
   await expect(page.getByTestId('tool-panel')).not.toContainText('const added18 = 18')
 
   const trigger = page.getByTestId('tool-trigger')
   await expect(trigger).toHaveAttribute('aria-expanded', 'true')
-  await trigger.click()
+  await trigger.focus()
+  await page.keyboard.press('Enter')
   await expect(trigger).toHaveAttribute('aria-expanded', 'false')
   await expect(page.getByTestId('tool-panel')).toBeHidden()
-  await trigger.click()
+  await expectFocusRing(page, 'tool-trigger')
+  await page.keyboard.press('Space')
+  await expect(trigger).toHaveAttribute('aria-expanded', 'true')
   await expect(page.getByTestId('tool-panel')).toBeVisible()
+  await expect(previewLines(page)).toHaveCount(30)
+  await expectFocusRing(page, 'tool-trigger')
 
   await page.getByTestId('diff-open').click()
   const panel = page.getByTestId('diff-panel')
   await expect(panel).toBeVisible()
   await expect(panel).toContainText('diff --git a/apps/web/src/routes/index.tsx')
   await expect(panel).toContainText('const added18 = 18')
-  expect((await panel.locator('pre').innerText()).trimEnd().split('\n')).toHaveLength(40)
+  await expect(panelLines(page)).toHaveCount(40)
   await page.getByTestId('diff-close').click()
   await expect(panel).toBeHidden()
 
@@ -156,18 +171,39 @@ test('no horizontal overflow at 1440, 768 and 375, with screenshots', async ({ p
     await input.fill('')
 
     if (width === 375) {
+      await expect(previewLines(page)).toHaveCount(8)
+      await expect(page.getByTestId('diff-open')).toBeVisible()
+      await page.getByTestId('diff-open').click()
+      await expect(page.getByTestId('diff-panel')).toBeVisible()
+      await expect(panelLines(page)).toHaveCount(40)
+      await expectNoHorizontalOverflow(page)
+      await page.getByTestId('diff-close').click()
+      await expect(page.getByTestId('diff-panel')).toBeHidden()
+
+      const trigger = page.getByTestId('tool-trigger')
+      await trigger.click()
+      await expect(trigger).toHaveAttribute('aria-expanded', 'false')
+      await expect(page.getByTestId('tool-panel')).toBeHidden()
+      await trigger.click()
+      await expect(trigger).toHaveAttribute('aria-expanded', 'true')
+      await expect(previewLines(page)).toHaveCount(8)
+
       await expect(page.getByTestId('sessions-trigger')).toBeVisible()
       await page.getByTestId('sessions-trigger').click()
       await expect(page.getByTestId('sessions-sheet')).toBeVisible()
       await expectNoHorizontalOverflow(page)
       await page.getByTestId('sessions-close').click()
       await expect(page.getByTestId('sessions-sheet')).toBeHidden()
-    } else if (width === 1440) {
+    } else if (width === 768) {
+      await expect(previewLines(page)).toHaveCount(30)
+    } else {
+      await expect(previewLines(page)).toHaveCount(30)
       await expect(page.getByTestId('sessions-trigger')).toBeHidden()
       await expect(page.getByTestId('conversation-list')).toBeVisible()
     }
 
     await page.getByTestId('composer-input').blur()
+    await page.getByTestId('tool-trigger').evaluate((node) => node.scrollIntoView({ block: 'nearest' }))
     await page.screenshot({ path: join(screenshotDir, `chat-ui-${width}.png`) })
   }
 
