@@ -655,6 +655,16 @@ Implemented in `apps/web/server/runtime/bridge.ts`, `files.ts` and `approval.ts`
 
 **Files** are relative to the workspace root and walked one component at a time with `lstat`: an absolute path is `path_absolute`, a `..` segment `path_escape`, a symbolic link as the file `path_symlink_file`, a link to or through a directory `path_symlink_dir`, empty or NUL `path_invalid`, and a write inside `.git` `path_protected` (§3.5). `write` and `edit` write a temporary file beside the target, fsync it, rename it over the target (keeping its mode) and fsync the directory; a failure removes the temporary file. Missing parents are created only as the walk validates them. A file over `fileLimitBytes` (default 1 MiB) is `file_too_large` naming the limit, for read, write and the result of an edit.
 
+### 9.7 Pi host
+
+Implemented in `apps/web/server/pi/`. `startPiHost` runs `node <pinned Pi 1.6.1 cli.js> --mode rpc` as the workspace's agent-host run (§9.5): `stdin: 'pipe'`, stdout as the protocol stream, no wall-clock limit. `PiRpc` frames commands on stdin and settles each by its `response` id; every other record is an event of the current prompt, which ends only at `agent_settled` (an abort too, with `aborted: true`). Ending stdin is Pi's orderly shutdown.
+
+- **No tools.** `--no-tools`, and no discovery: `--no-extensions --no-skills --no-prompt-templates --no-themes --no-mcp --no-approve --offline`. Only the provider's own extensions are loaded with `-e`.
+- **Environment from an allowlist.** Every inherited variable is removed; `PATH`, a private `HOME`, `TMPDIR`, `LANG`, `PI_OFFLINE`, `PI_SKIP_VERSION_CHECK`, `PI_TELEMETRY` and the provider's own variables are set. Pi's state (`home/`, `sessions/` for `--session-dir`, `tmp/`) lives in the caller's `stateDir`, under the server's data directory.
+- **Provider.** The caller passes the provider's extensions, name, model and variables. Production provider and auth wiring is intentionally unimplemented: there is no default provider, key name or credential path. Tests use the local fake provider in `scripts/fixtures/pi-rpc/`.
+- **Session.** `startPiSession` keys Pi's `sessionId` (from `get_state`) by the chat session in the server database (`pi_sessions`, removed with its chat session) and reopens it with `--session-id`; Pi resumes through its last completed message, so a reply streaming at a crash is lost (`docs/spikes/pi-rpc.md` §3b).
+- **Crash.** A killed host leaves the Pi run `interrupted` on reopen, with no post checkpoint and no rewind (§9.5). Without tools Pi does not write to the project, so the project stays at the agent host's pre checkpoint.
+
 ---
 
 ## 10. Future: isolated executor

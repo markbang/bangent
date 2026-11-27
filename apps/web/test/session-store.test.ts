@@ -97,7 +97,7 @@ describe('SessionStore on SQLite', () => {
     expect(after.get(session.id)).toEqual({ session, messages, draft: 'still here', model: 'deepseek-v3.2' })
 
     const db = new Database(path, { readonly: true })
-    expect(db.query<{ user_version: number }, []>('PRAGMA user_version').get()!.user_version).toBe(4)
+    expect(db.query<{ user_version: number }, []>('PRAGMA user_version').get()!.user_version).toBe(5)
     db.close()
   })
 })
@@ -231,7 +231,7 @@ describe('migration 0004', () => {
       title_manual: 0,
       updated_at: updatedAt,
     })
-    expect(check.query<{ user_version: number }, []>('PRAGMA user_version').get()!.user_version).toBe(4)
+    expect(check.query<{ user_version: number }, []>('PRAGMA user_version').get()!.user_version).toBe(5)
     check.close()
 
     expect(open(path).get(id)?.session).toEqual({ id, title: backfilled })
