@@ -89,7 +89,17 @@ interface HistoryEntry {
   bytesCopied: number
   durationMs: number
   skipped: { path: string; kind: 'socket' | 'fifo' | 'device' | 'reparse-point' }[]
+  policy: ExclusionPolicy                    // the policy this entry was taken or applied with (§3.4)
+  pruned: number                             // top-most excluded entries, each counted once, not walked
+  notMaterialised?: number                   // rewind only: target entries the current policy excludes
   createdAt: string
+}
+
+interface ExclusionPolicy {
+  source: 'default' | 'config'
+  exclude: string[]                          // the effective list; never contains the .git rule
+  respectGitignore: boolean
+  configSha256?: string                      // of .bangent/checkpoint.json, when source is 'config'
 }
 
 interface VerifyReport { seq: number; ok: boolean; mismatched: string[]; missing: string[] }
@@ -101,9 +111,9 @@ interface GcPolicy { keepPerWorkspace: number }            // default 20
 | Operation | Precondition | Result | Failures |
 | --- | --- | --- | --- |
 | `bind` | project root exists, is a directory, is not inside the data directory, and no other session holds this workspace | a Binding; the workspace row records the canonical root | `not_a_directory`, `workspace_busy` (names the holder), `root_changed` (an existing workspace id bound to a different path) |
-| `checkpoint` | no command running in the session | new history entry with a snapshot and manifest | `commands_running`, `workspace_unstable` (§5.3), `checkpoint_failed` (disk, permissions) |
-| `restore` | no command running; `seq` is a checkpoint | the listed paths replaced from that checkpoint, each by its own atomic rename; a `restore` entry appended | `commands_running`, `checkpoint_corrupt`, `path_outside_project` |
-| `rewind` | no command running; parent of the root writable | a `before-rewind` checkpoint, then the whole tree switched to checkpoint `seq` (§5.4); a `rewind` entry appended | `commands_running`, `checkpoint_corrupt`, `parent_not_writable`, `switch_failed` (open handles on Windows) |
+| `checkpoint` | no command running in the session | new history entry with a snapshot and manifest of the included paths (§3.4) | `commands_running`, `checkpoint_config_invalid` (§3.4), `workspace_unstable` (§5.3), `checkpoint_failed` (disk, permissions) |
+| `restore` | no command running; `seq` is a checkpoint | the listed paths replaced from that checkpoint, each by its own atomic rename; a `restore` entry appended | `commands_running`, `checkpoint_corrupt`, `path_outside_project`, `path_excluded` (the path is excluded by the current policy or lies in a `.git`) |
+| `rewind` | no command running; parent of the root writable | a `before-rewind` checkpoint, then the included tree switched to checkpoint `seq` while excluded paths and every `.git` are carried over untouched (§5.4); a `rewind` entry appended | `commands_running`, `checkpoint_corrupt`, `checkpoint_config_invalid`, `parent_not_writable`, `carry_conflict`, `carry_failed`, `switch_failed` (open handles on Windows) |
 | `verify` | — | every file in the snapshot re-hashed against its manifest | never modifies anything |
 | `gc` | — | deletes snapshots outside the policy | never deletes a snapshot that a running restore, rewind or verify uses |
 | `forget` | not bound | history and snapshots deleted | `workspace_bound` |
@@ -116,7 +126,9 @@ A checkpoint contains only what is inside the project root:
 
 | Included | Not included |
 | --- | --- |
-| regular files (bytes), directories, symlinks (as links; targets are not followed) | `~/.npm`, `~/.cache`, `~/.cargo`, and every other cache outside the project |
+| regular files (bytes), directories, symlinks (as links; targets are not followed), except the paths below | `.git` at any depth (§3.5) |
+| | paths excluded by the checkpoint policy: by default `node_modules`, `dist`, `build`, `out`, `.cache` and everything the project's `.gitignore` files ignore (§3.4) |
+| | `~/.npm`, `~/.cache`, `~/.cargo`, and every other cache outside the project |
 | permission bits (`st_mode & 0o777`; on Windows the read-only attribute) | global installs (`npm -g`, `pip --user`, Homebrew, system packages) |
 | modification time | `~/.config`, dotfiles and credentials anywhere outside the project |
 | | shell history, environment variables, running processes, open ports, network state |
@@ -128,6 +140,60 @@ Sockets, FIFOs, devices and Windows reparse points other than symlinks are skipp
 A database file inside the project (SQLite, LevelDB, a data directory) is captured as bytes. Those bytes are consistent only if nothing had the database open for writing during the checkpoint. A checkpoint is never transactionally consistent with a database, and rewinding a database file does not undo anything the database already sent elsewhere.
 
 Restore and rewind change the project tree and nothing else. They never roll back the machine.
+
+### 3.4 Checkpoint exclusions
+
+Every checkpoint applies an exclusion policy before it walks or stats anything. An excluded path is not in the manifest, is not snapshotted, and is not restored. An excluded directory is not walked: its contents are never listed, stat-ed or read.
+
+**Default list.** Matched by name at any depth, whether the entry is a file or a directory:
+
+- `node_modules`
+- `dist`, `build`, `out`
+- `.cache`
+
+plus every path the project's `.gitignore` files ignore (`respectGitignore: true`).
+
+`.git` is not part of this list or of any policy; it is excluded by its own rule (§3.5).
+
+**Project config.** `<project>/.bangent/checkpoint.json`:
+
+```json
+{
+  "exclude": ["node_modules", "dist", "build", "out", ".cache"],
+  "respectGitignore": true
+}
+```
+
+- Both keys are optional. Absent file: the default list and `respectGitignore: true`. Absent `exclude`: the default list. Absent `respectGitignore`: `true`.
+- `exclude` replaces the default list; it does not extend it. To keep `node_modules` excluded while adding `coverage`, list both. To checkpoint `dist`, leave it out.
+- Entry grammar: a string without `/` matches every entry with that name at any depth; a string with `/` is a path relative to the project root and matches exactly that path. No globs, no leading `/`, no `.` or `..` segments, no empty strings.
+- `respectGitignore: false` stops applying `.gitignore`; paths it would ignore are included unless `exclude` lists them.
+- Unknown keys, wrong types or an invalid entry fail the checkpoint with `checkpoint_config_invalid` and the reason. There is no fallback to the default list on a broken file.
+- The config is read from the live tree at the start of every checkpoint and every rewind. It is a project file like any other and is itself checkpointed unless excluded.
+- A change applies to the next checkpoint only. A checkpoint taken before an override does not contain the newly included paths, and restoring or rewinding to it does not materialise them.
+
+**`.gitignore` semantics.** Patterns come from `.gitignore` files inside the project, at every depth, with gitignore precedence: a file's patterns apply relative to its directory, lower files override higher ones, and `!` negates an earlier pattern [R28]. As in git, a negation cannot re-include a path whose parent directory is excluded, because that directory is never walked [R28]. Other git ignore sources are not read: `.git/info/exclude` lies inside `.git` (§3.5), and `core.excludesFile` is user configuration outside the project [R28]. Files ignored only through those sources are checkpointed. Nested repositories are treated like any other directory: their `.gitignore` files apply, their `.git` is excluded.
+
+**Precedence.** A path is excluded if any rule matches, checked in this order:
+
+1. the `.git` rule (§3.5): always, cannot be changed by any config;
+2. the effective `exclude` list (config, or the default list);
+3. `.gitignore`, when `respectGitignore` is `true`.
+
+Rules form a union. A `.gitignore` negation only negates `.gitignore` patterns; it cannot re-include a path excluded by rule 1 or 2. A config that names `.git` in `exclude` is valid and changes nothing.
+
+Each history entry records the policy it used (`policy`) and how many top-most entries it pruned (`pruned`). Excluded contents are not counted, because they are not walked.
+
+Exclusion is a cost policy, not a security boundary. It decides what a checkpoint copies; it hides nothing from a command.
+
+### 3.5 `.git` is immutable
+
+- Every entry named `.git`, at any depth, whether a directory (a repository) or a file (a submodule or worktree link), is excluded from every checkpoint. Nested `.git` entries are covered by the same rule; they are excluded and carried over, never dropped.
+- Workspace never reads, writes, deletes or restores anything inside a `.git`. The only operation it performs on a `.git` entry is renaming the entry as a whole during a rewind (§5.4), which leaves its contents byte-identical.
+- Rewind never runs `git reset`, `git clean`, `git checkout` or any other git command, and never updates the index, `HEAD` or refs.
+- If a `.git` entry cannot be preserved through a rewind, the rewind fails before the switch and leaves the project unchanged (§5.4).
+
+Rewind restores files, not version-control state. After a rewind the working tree may differ from `HEAD`, and `git status` may show modified, deleted or untracked files. The user decides what to commit, restore or discard. A rewind does not roll back git history, and it does not clean a dirty working tree.
 
 ---
 
@@ -217,8 +283,8 @@ Where reflink is unavailable, there is no block-level deduplication: each change
 Layout: `<data>/store/<workspace>/<seq>/tree/` plus `<seq>/manifest.json`.
 
 1. The Session has confirmed no command is running and holds the workspace's operation lock; `Executor.start` for this session is refused with `checkpoint_in_progress` until the lock is released (§9.3).
-2. Walk the project root without following symlinks. For each entry, record `path`, `type`, `mode`, `size`, `mtimeNs`, the change time (`st_ctime` on Linux and macOS, which changes on every write and metadata change [R4]; `ChangeTime` on Windows [R22]) and the file id.
-3. Into `<seq>.tmp/tree/`: for each regular file, if size, modification time, change time and file id equal the previous manifest's entry, take tier 2 (or tier 1 if that is the probed tier); otherwise tier 1 or 3, and compute its SHA-256 while copying. Unchanged files inherit the previous hash. Symlinks are recreated as links with their target text.
+2. Read and validate the exclusion policy (§3.4). Walk the project root without following symlinks. For each directory, read its entries and drop every excluded name before anything is stat-ed: the entry type comes from the directory listing, and an `lstat` is made only where the filesystem reports an unknown type. A dropped directory is not descended into. For each remaining entry, record `path`, `type`, `mode`, `size`, `mtimeNs`, the change time (`st_ctime` on Linux and macOS, which changes on every write and metadata change [R4]; `ChangeTime` on Windows [R22]) and the file id. Record each dropped top-most path in the carry list used by rewind (§5.4).
+3. Into `<seq>.tmp/tree/`: for each included regular file, compute its SHA-256. If it equals the hash of the same path in the previous manifest, take tier 2 (link the previous snapshot's file) or tier 1 if that is the probed tier; otherwise tier 1 or 3. v0 hashes every included file at every checkpoint; skipping the hash on matching metadata is a v1 reduction (§6.2). Symlinks are recreated as links with their target text.
 4. Stability pass (§5.3).
 5. Write `manifest.json` (entries in byte order of path, with hashes), `fsync` it and the tree files written by copy, rename `<seq>.tmp` to `<seq>`, `fsync` the store directory [R1] [R2]. On macOS use `F_FULLFSYNC`, because `fsync(2)` there does not ask the drive to flush its cache [R13]; on Windows `FlushFileBuffers` [R20].
 6. Commit: one SQLite transaction (WAL, `synchronous=FULL`) appends the history entry. A checkpoint exists if and only if this row exists.
@@ -230,21 +296,26 @@ Layout: `<data>/store/<workspace>/<seq>/tree/` plus `<seq>/manifest.json`.
 
 ### 5.4 Rewind: atomic directory switch
 
-The project root is replaced as a whole, so that an observer sees either the old tree or the new one.
+The included tree is replaced as a whole, so an observer sees either the old tree or the new one. Excluded paths and every `.git` are not in any snapshot, so the switch carries them from the old tree into the new one by moving them, without copying or modifying them.
 
-1. Verify the target snapshot (§5.3).
-2. Checkpoint the current tree (`before-rewind`), so the rewind can itself be undone.
-3. Materialise the target into a sibling of the root, `<parent>/.<name>.rewind-<seq>`, by reflink or copy. A sibling is needed because a rename only works within one filesystem.
-4. Record an intent row in SQLite: `{workspace, root, staging, old, phase: 'staged'}`.
-5. Switch:
-   - Linux: `renameat2(RENAME_EXCHANGE)` swaps the two directories atomically [R1].
+1. Read the current exclusion policy (§3.4) and verify the target snapshot (§5.3).
+2. Checkpoint the current tree (`before-rewind`), so the rewind can itself be undone. Its walk produces the **carry list**: every top-most excluded path in the live tree, which always includes every `.git` entry at any depth.
+3. Materialise the target into a sibling of the root, `<parent>/.<name>.rewind-<seq>`, by reflink or copy. A sibling is needed because a rename only works within one filesystem. Entries of the target that the current policy excludes (a checkpoint taken under an older config) are not materialised and are counted in `notMaterialised`; the live versions of those paths are carried instead.
+4. Pre-check, before anything moves: for each carry path, every parent component that exists in the staging tree must be a directory. A file or symlink in its place fails the rewind with `carry_conflict`, naming the path; staging is deleted and the project is unchanged. Missing parent directories are allowed and will be created.
+5. Record an intent row in SQLite: `{workspace, root, staging, old, carry, carryList, phase: 'staged'}`, where `carry` is `<parent>/.<name>.carry-<seq>`.
+6. Move aside (`phase: 'carrying'`): rename each carry path from the root into `carry` at the same relative path. Each is one rename of the whole entry; its contents are not read. If any rename fails (on Windows, for example, a process holding a file inside `.git` or `node_modules` open), move back every entry already moved, delete staging, and fail with `carry_failed`. The project is unchanged.
+7. Switch (`phase: 'carried'`):
+   - Linux: `renameat2(RENAME_EXCHANGE)` swaps the root and staging directories atomically [R1].
    - macOS: `renamex_np(RENAME_SWAP)` where the volume supports it [R12].
-   - Otherwise, and always on Windows, where `MoveFileEx` cannot replace an existing directory [R19]: rename the root to `<parent>/.<name>.old-<seq>`, set the intent phase to `moved-old`, then rename the staging directory to the root.
-6. Commit: append the `rewind` entry, delete the intent row, delete the old tree.
+   - Otherwise, and always on Windows, where `MoveFileEx` cannot replace an existing directory [R19]: rename the root to `<parent>/.<name>.old-<seq>`, set `phase: 'moved-old'`, then rename staging to the root. If the first rename fails (`switch_failed`), move the carry paths back, delete staging, and stop; the project is unchanged.
+8. Move back (`phase: 'switched'`): rename each carry path from `carry` into the new root at its relative path, creating missing parent directories (mode 0755).
+9. Commit: append the `rewind` entry, delete the intent row, delete the old tree (which by now holds only included paths, all captured by the `before-rewind` checkpoint), remove the empty `carry` directory.
 
-Effects the user sees: programs with a working directory or open files in the old tree (shells, editors, dev servers) keep pointing at the old inodes and must reopen the project. On Windows, an open handle anywhere inside the root makes the rename fail; the rewind then stops with `switch_failed`, removes the staging directory, and leaves the project unchanged.
+Between steps 6 and 8 the project root has no `.git`, `node_modules` or other carried paths. Rewind requires that no session command runs (§9.3), but the user's own tools can observe this window; a `git` command run in it fails.
 
-`restore(seq, paths)` replaces individual paths instead: each is materialised next to its target and renamed over it. It is atomic per path, not across paths.
+Effects the user sees: programs with a working directory or open files in the old tree (shells, editors, dev servers) keep pointing at the old inodes and must reopen the project. On Windows, an open handle anywhere inside the root makes a rename fail; the rewind then stops before the switch as described and leaves the project unchanged. After a rewind, `git status` may show changes (§3.5).
+
+`restore(seq, paths)` replaces individual paths instead: each is materialised next to its target and renamed over it. It is atomic per path, not across paths. A path that the current policy excludes, or that lies in a `.git`, fails with `path_excluded`.
 
 ### 5.5 One writer
 
@@ -254,20 +325,48 @@ Effects the user sees: programs with a working directory or open files in the ol
 
 ---
 
-## 6. Trade-off: snapshot cost is per file
+## 6. Trade-off: snapshot cost is per included file
 
-A directory snapshot visits every file on every checkpoint, so its time grows with the number of files in the project, not with the size of the change. Reflink and hardlink make each file cheap, but not free; copy adds the bytes. A project with a large `node_modules` or `.git` pays for those files at every checkpoint, even when the agent changed one line.
+A directory snapshot visits every included file on every checkpoint, so its time grows with the number of included files, not with the size of the change. Reflink and hardlink make each file cheap, but not free; copy adds the bytes. Before the exclusion policy (§3.4), a project with a large `node_modules` paid for every one of those files at every checkpoint, even when the agent changed one line. With the default policy, `node_modules`, build output, caches, ignored files and `.git` are skipped at the directory level and cost one directory-listing entry each; the remaining cost is per included file.
 
-Measured [M1]:
+### 6.1 Measurements and budget
+
+Tree-copy cost by tier [M1]:
 
 | Files | Hardlink (`cp -al`) | Copy (`cp -a`) |
 | --- | --- | --- |
 | 1,000 | 0.050 s | 0.107 s |
 | 10,000 | 0.439 s | 0.972 s |
 
-1 KiB files, ext4, Linux 6.12. Both columns grow roughly tenfold with ten times the files. `cp --reflink=always` failed on this host with `Operation not supported` (also reproduced on tmpfs [L1]), so the reflink tier, which is the preferred one, has not been measured; it must be measured on APFS, on ReFS and on a reflink-capable Linux filesystem before the checkpoint cadence is fixed. The hardlink column is the cost of linking a tree; in this design it applies only between snapshots (§5.1), never to writable workspace files. A real checkpoint also stats every file twice (§5.3) and hashes every changed file.
+Checkpoint cost with and without the exclusion policy, p50 over 9 runs [M2]:
+
+| Case | Files | p50 |
+| --- | --- | --- |
+| 1k project, all included | 1,000 | 0.099 s |
+| 10k project, 9k in `node_modules` | 10,000 | 1.081 s |
+| 10k project, default exclusions | 1,000 included, 9,000 skipped | 0.103 s |
+
+**Budget: a project of 10,000 total files with the default exclusions checkpoints in p50 ≤ 150 ms.** The measured 0.103 s meets it.
+
+Why it holds: the 9,000 `node_modules` files are under one excluded directory, which is dropped by name and never walked, so the checkpoint pays for the 1,000 included files, not the 10,000 total. The 10k-with-exclusions case costs about the same as the 1k project (0.103 s against 0.099 s). The 1.081 s row is the same project without the policy; it is the reason the policy exists.
+
+Limits of these numbers:
+
+- They are a first-checkpoint, full-copy proxy: `cp --reflink=always` reported `Operation not supported` on the ext4 host (also reproduced on tmpfs [L1]), so every file was copied. The reflink tier, which is preferred, has not been measured; it must be measured on APFS, on ReFS and on a reflink-capable Linux filesystem.
+- A product checkpoint does more than a copy: it hashes every included file, writes the manifest, and stats every entry twice (§5.3). The budget must be measured again in the implementation, on the real code path, and T29 records it.
+- The hardlink column is the cost of linking a tree; in this design hardlinks are used only between snapshots (§5.1), never for writable workspace files.
 
 Where reflink is unavailable, disk usage is not deduplicated at block level: unchanged files are shared between snapshots by hardlink, and every changed file is stored again in full.
+
+Exclusion is not a security boundary; it only decides what a checkpoint copies. It also decides what a rewind can bring back. Excluded and `.gitignore`d files (a `dist` build, a `.cache`, generated sources, local `.env` files) are in no checkpoint: a rewind carries them over as they are, so they may no longer match the rewound sources, and if a command deletes or overwrites them, no rewind can recover them. Included files created since the last checkpoint are captured by the `before-rewind` checkpoint and stay recoverable from it until gc removes it. A user can therefore lose uncheckpointed generated files; the remedy is a config that includes them (§3.4), at their per-file cost.
+
+### 6.2 If the budget is missed: v1 reductions
+
+Not in v0. If a real project misses the budget, these are the next steps, in this order:
+
+1. **Incremental manifest.** Reuse the previous manifest and walk only directories whose own stat changed; copy the previous manifest's entries for the rest. Risk: a directory's modification time changes when entries are created or deleted in it [R4], not when a file inside it is rewritten, so this must still stat every file in unchanged directories, or it degrades into reduction 3.
+2. **Metadata-matched files.** Skip the hash, and link the previous snapshot's file, when size, modification time, change time and file id all equal the previous manifest's entry. Risk: a tool that rewrites a file and restores its size and modification time (`touch -r`, `rsync -t`, some build caches) is detected only by the change time and file id, which a copy to another filesystem or a coarse timestamp resolution can defeat; a stale snapshot would then record old bytes under the new state. Mitigation: `verify` before every rewind and restore (§5.3), and a periodic full-hash checkpoint.
+3. **Directory-level skip.** Skip a whole directory whose modification time, change time and file id are unchanged, without stat-ing its contents. Risk: a file rewritten in place inside an unchanged directory does not change the directory's timestamps [R4], so its new contents are missed until something else in that directory changes. Mitigation: the same `verify` and periodic full checkpoint; this reduction is opt-in per project.
 
 ---
 
@@ -335,17 +434,19 @@ At startup, before any session opens:
 1. Take the runtime lock (§2).
 2. Delete `<data>/store/*/*.tmp/`: an unfinished checkpoint, never adopted. Its manifest row does not exist (§5.2).
 3. For each command record without an exit: if a process with the recorded pid and start time still exists, terminate its group (Linux, macOS); on Windows its job closed with the old server. Record `lost`. Commands are never resumed or replayed; the record holds no command text or environment.
-4. Resolve each rewind intent:
-   - `staged` (switch not done): the project is untouched; delete the staging directory.
-   - `moved-old` (root renamed away, staging not yet in place): if the root path is absent and staging is complete, rename staging to the root; otherwise rename the old tree back. Then delete the leftover directory.
-   - After an exchange (Linux, macOS), a crash before the commit leaves either the old or the new tree at the root; the intent row records which by comparing the root's file id with the staging directory's.
+4. Resolve each rewind intent (§5.4). The rule is that no carried path, and in particular no `.git`, is ever deleted: the `carry` directory is removed only when it is empty.
+   - `staged`: nothing moved; delete staging.
+   - `carrying` or `carried` (switch not done): rename every carry path found in `carry` back into the old root; delete staging; the rewind failed and the project is as before.
+   - `moved-old` (root renamed away, staging not yet in place): if the root path is absent and staging is complete, rename staging to the root and continue as `switched`; otherwise rename the old tree back and continue as `carried`.
+   - After an exchange (Linux, macOS), the phase may still read `carried`: compare the root's file id with the recorded staging id. If the new tree is at the root, continue as `switched`; if not, as `carried`.
+   - `switched`: rename every carry path still in `carry` into the new root, creating missing parents; then commit as in step 9.
 5. Bindings survive; the session reopens on its project.
 
 The project directory itself is never adopted from a half-finished operation: either the commit row exists, or the intent is rolled forward or back to a complete tree.
 
 ### 9.3 Checkpoint versus new commands
 
-**Checkpoint rejects new commands; it does not queue them.** While a checkpoint, restore or rewind runs, `start` in that session fails with `checkpoint_in_progress`. A queue would hold commands behind a full-tree walk whose duration grows with file count (§6), and a caller that timed out would not know whether its command later ran. The caller retries.
+**Checkpoint rejects new commands; it does not queue them.** While a checkpoint, restore or rewind runs, `start` in that session fails with `checkpoint_in_progress`. A queue would hold commands behind a full-tree walk whose duration grows with the number of included files (§6), and a caller that timed out would not know whether its command later ran. The caller retries.
 
 ### 9.4 Crash windows
 
@@ -354,9 +455,11 @@ The project directory itself is never adopted from a half-finished operation: ei
 | snapshot written to `<seq>.tmp` | partial `.tmp` | deleted |
 | after the rename to `<seq>`, before the commit | complete directory, no history row | not adopted; deleted by gc |
 | after the commit | committed | normal |
-| rewind, before the switch | staging exists, project untouched | staging deleted |
-| rewind, two-step, between the renames | root absent | finished from staging if complete, else rolled back |
-| rewind, after the switch, before the commit | new tree in place, no `rewind` row | completed: the row is appended, the old tree deleted |
+| rewind, before moving anything aside | staging exists, project untouched | staging deleted |
+| rewind, while moving carry paths aside | some carried paths (possibly `.git`) in `carry`, root is the old tree | moved back into the old root; staging deleted; project as before |
+| rewind, two-step, between the renames | root absent; carried paths in `carry` | finished from staging if complete, else rolled back; carried paths then follow the root |
+| rewind, after the switch, while moving carry paths back | new tree at the root, some carried paths still in `carry` | rolled forward: the rest are moved into the new root, then committed |
+| rewind, after the move back, before the commit | new tree with carried paths in place, no `rewind` row | completed: the row is appended, the old tree deleted |
 
 ---
 
@@ -391,7 +494,7 @@ Following `AGENTS.md`: unit tests for manifests, tier choice, the intent state m
 | T3 | Timeout cleanup | a command that forks a grandchild and sleeps ends at `wallTimeoutMs`; no process of the tree remains; `exit` is `timeout` |
 | T4 | Cancel cleanup | same tree, `cancel()`; no process remains; a second cancel is a no-op; `exit` is `cancelled` |
 | T5 | Checkpoint project files | files, directories, modes and modification times are captured; a rewind restores them byte for byte |
-| T6 | Excluded paths unchanged | a command writes `~/.config/x`, `~/.npm/y` and exports a variable; after rewind all three are as the command left them |
+| T6 | Paths outside the project unchanged | a command writes `~/.config/x`, `~/.npm/y` and exports a variable; after rewind all three are as the command left them |
 | T7 | External database and global install unchanged | a row inserted into a database outside the project and a global package installed after a checkpoint are still present after rewind |
 | T8 | Symlinks | a link inside the project and a link pointing outside are restored as links with their targets; the outside target is not touched; on Windows without Developer Mode the expected privilege error is reported [R27] |
 | T9 | No whole-machine rollback | a file created outside the project after a checkpoint survives a rewind; no path outside the project root and its staging sibling is opened for writing during rewind |
@@ -403,7 +506,19 @@ Following `AGENTS.md`: unit tests for manifests, tier choice, the intent state m
 | T15 | Rewind atomicity | crashes injected at each intent phase leave the root as exactly the old or the new tree, never absent, never mixed; on Windows an open file handle makes the rewind fail with `switch_failed` and the project unchanged |
 | T16 | Snapshot verification | changing a snapshot file makes `verify` report it and makes a rewind to that checkpoint fail with `checkpoint_corrupt`; a file edited between the two passes causes a retry, then `workspace_unstable` |
 | T17 | Hardlink safety | after a checkpoint, an in-place append to a workspace file leaves every snapshot unchanged on every tier |
-| T18 | Snapshot timing | 1,000 and 10,000 files of 1 KiB per tier available on the host; results recorded with filesystem, OS and tier, and compared with §6 |
+| T18 | Snapshot tiers | 1,000 and 10,000 files of 1 KiB per tier available on the host; results recorded with filesystem, OS and tier, and compared with §6.1 |
+| T19 | Default exclusions | with no config, a checkpoint of a tree containing `node_modules`, `dist`, `build`, `out` and `.cache` at the root and in a nested package has none of them in its manifest, and `pruned` counts each once |
+| T20 | `.git` at root and nested | a root `.git` directory, a submodule `.git` file and a nested repository's `.git` directory are absent from the manifest; no file inside any of them is opened (asserted with an access-recording filesystem or by making them unreadable) |
+| T21 | `.gitignore` ignored path | `*.log` and `tmp/` in a root `.gitignore`, and a pattern in a nested `.gitignore`, keep the matching paths out of the manifest; `.gitignore` files themselves are included |
+| T22 | Negation | `*.log` with `!keep.log` includes `keep.log`; `logs/` with `!logs/keep.log` does not include it, because the parent is excluded |
+| T23 | Config override | `{"exclude": ["coverage"]}` includes `node_modules` and `dist` and excludes `coverage`; `{"respectGitignore": false}` includes `.gitignore`d files; an unknown key fails with `checkpoint_config_invalid` and no checkpoint is written |
+| T24 | Config cannot remove `.git` | `{"exclude": [], "respectGitignore": false}` and a config listing `.git` both leave every `.git` out of the manifest |
+| T25 | Not retroactive | a checkpoint taken with `dist` excluded, then a config that includes it: a rewind to the earlier checkpoint leaves the live `dist` as it is and does not materialise one |
+| T26 | Excluded paths through rewind | after a rewind, every excluded path (`node_modules`, a `.gitignore`d file, `.cache`) is byte-identical to before the rewind, with the same file ids |
+| T27 | `.git` byte-identical after rewind | `HEAD`, `index`, `refs/` and every other file under `.git` (root and nested) hash identically before and after a rewind; no git command is run (asserted by a `PATH` with a failing `git` shim) |
+| T28 | Working tree may differ from `HEAD` | commit, edit, checkpoint, commit again, rewind to the checkpoint: the files match the checkpoint, `git status` reports changes, `git log` is unchanged |
+| T29 | Checkpoint p50 | 9 runs each of the three §6.1 cases (1k all included; 10k with 9k in `node_modules` and no policy; 10k with default exclusions) on the real checkpoint path; p50 recorded with filesystem, OS and tier; the 10k-with-exclusions p50 is compared with the 150 ms budget |
+| T30 | Carry failure leaves the project unchanged | a carry path blocked by a file in the target (`carry_conflict`), and on Windows an open handle inside `.git` (`carry_failed`), both stop the rewind before the switch with the project and its `.git` unchanged; crashes injected at each carry phase never lose a `.git` |
 
 ---
 
@@ -440,6 +555,7 @@ Following `AGENTS.md`: unit tests for manifests, tier choice, the intent state m
 | R25 | Apple `sandbox-exec(1)`, marked DEPRECATED (Xcode man pages mirror): https://keith.github.io/xcode-man-pages/sandbox-exec.1.html |
 | R26 | Microsoft, `LockFileEx`: https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-lockfileex |
 | R27 | Microsoft, `CreateSymbolicLinkW`, unprivileged creation needs Developer Mode: https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-createsymboliclinkw |
+| R28 | git, `gitignore(5)`: pattern sources and precedence, `!` negation, no re-inclusion under an excluded parent, `info/exclude` and `core.excludesFile`: https://git-scm.com/docs/gitignore |
 
 ### 14.2 Local checks
 
@@ -453,4 +569,6 @@ Linux 6.12, x86_64, unprivileged user, in a fresh temporary directory.
 
 ### 14.3 Measurement
 
-M1: 1,000 and 10,000 files of 1 KiB on ext4, Linux 6.12; wall time of `cp -al` (hardlink tree) and `cp -a` (copy tree) into a new directory on the same filesystem. `cp --reflink=always` failed on that host with `Operation not supported`. Results in §6.
+M1: 1,000 and 10,000 files of 1 KiB on ext4, Linux 6.12; wall time of `cp -al` (hardlink tree) and `cp -a` (copy tree) into a new directory on the same filesystem. `cp --reflink=always` failed on that host with `Operation not supported`. Results in §6.1.
+
+M2: p50 of 9 runs, 1 KiB files, ext4, Linux 6.12, full-copy tier (`cp --reflink=always` reported `Operation not supported` on that host). Three projects: 1,000 files all included; 10,000 files with 9,000 under `node_modules` and no exclusions; the same 10,000 files with the default exclusions, so 1,000 included and 9,000 skipped. A first-checkpoint, full-copy proxy; it does not include hashing, manifest writing or the stability pass. Results in §6.1.
