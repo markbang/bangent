@@ -12,9 +12,15 @@ async function importsOf(relativePath: string): Promise<string[]> {
 const forbidden = (path: string) => path.startsWith('@base-ui/react') || path.startsWith('@ui-sdk/')
 
 describe('apps/web widget ownership', () => {
-  for (const route of ['routes/index.tsx', 'routes/theme.tsx']) {
-    test(`${route} imports widgets only from @bangent/ui`, async () => {
-      const imports = await importsOf(route)
+  test('routes/index.tsx renders the local ChatPage and no widget library', async () => {
+    const imports = await importsOf('routes/index.tsx')
+    expect(imports.filter(forbidden)).toEqual([])
+    expect(imports).toContain('../chat/chat-page')
+  })
+
+  for (const file of ['routes/theme.tsx', 'chat/chat-page.tsx']) {
+    test(`${file} imports widgets only from @bangent/ui`, async () => {
+      const imports = await importsOf(file)
       expect(imports.filter(forbidden)).toEqual([])
       expect(imports).toContain('@bangent/ui')
     })
@@ -25,8 +31,12 @@ describe('apps/web widget ownership', () => {
     expect(tree).toContain("path: '/theme'")
   })
 
-  test('route files render no native interactive widgets', async () => {
-    const files = await Array.fromAsync(new Bun.Glob('routes/**/*.tsx').scan(srcDir))
+  test('route and chat files render no native interactive widgets', async () => {
+    const files = [
+      ...(await Array.fromAsync(new Bun.Glob('routes/**/*.tsx').scan(srcDir))),
+      ...(await Array.fromAsync(new Bun.Glob('chat/**/*.tsx').scan(srcDir))),
+    ]
+    expect(files).toContain('chat/composer.tsx')
     const offenders: string[] = []
     for (const file of files) {
       const source = await Bun.file(join(srcDir, file)).text()

@@ -7,3 +7,5 @@ dist
 .DS_Store
 *.tsbuildinfo
 docs/spikes/artifacts/
+test-results
+playwright-report

@@ -8,6 +8,7 @@
     "start": "bun server.ts"
   },
   "dependencies": {
+    "@ai-sdk/react": "4.0.188",
     "@bangent/ui": "workspace:*",
     "@stylexjs/stylex": "0.19.2",
     "@tanstack/react-router": "1.170.46",

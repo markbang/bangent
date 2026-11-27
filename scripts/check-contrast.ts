@@ -20,6 +20,7 @@ const groups: Group[] = [
       ['on-iris', 'iris'],
       ['bad', 'paper'],
       ['bad', 'surface'],
+      ['ok', 'paper'],
       ['ok', 'surface'],
       ['ink-2', 'surface-2'],
       ['term-ink', 'term-bg'],

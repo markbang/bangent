@@ -53,14 +53,16 @@ function cursorFrom(c: Context): Cursor | undefined {
   return raw === undefined ? undefined : parseCursor(raw)
 }
 
-async function parseMessages(c: Context): Promise<UIMessage[]> {
+type ChatRequest = { chatId: string | undefined; messages: UIMessage[] }
+
+async function parseChatRequest(c: Context): Promise<ChatRequest> {
   let body: unknown
   try {
     body = await c.req.json()
   } catch {
     throw new ApiError(400, 'invalid-messages', 'Body must be JSON: { "messages": UIMessage[] }.')
   }
-  const messages = (body as { messages?: unknown } | null)?.messages
+  const { messages, id } = (body as { messages?: unknown; id?: unknown } | null) ?? {}
   if (!Array.isArray(messages)) {
     throw new ApiError(400, 'invalid-messages', 'Body must contain "messages" as an array of UIMessage.')
   }
@@ -79,7 +81,8 @@ async function parseMessages(c: Context): Promise<UIMessage[]> {
     const detail = result.error.message.split('\n')[0]
     throw new ApiError(400, 'invalid-messages', `messages are not valid UIMessage[]: ${detail}`)
   }
-  return result.data
+  const chatId = typeof id === 'string' && runIdPattern.test(id) ? id : undefined
+  return { chatId, messages: result.data }
 }
 
 export type ChatAppOptions = {
@@ -92,13 +95,13 @@ export type ChatAppOptions = {
 export function createChatApp({ provider, store, heartbeatMs = 15_000 }: ChatAppOptions) {
   const app = new Hono()
 
-  function startRun(messages: UIMessage[]): string {
+  function startRun({ chatId, messages }: ChatRequest): string {
     const runId = crypto.randomUUID()
     store.create(runId)
     void (async () => {
       let state = initialPiMapState(runId)
       try {
-        for await (const event of provider.run({ runId, messages })) {
+        for await (const event of provider.run({ runId, chatId, messages })) {
           const result = mapPiEvent(state, event)
           state = result.state
           for (const chunk of result.chunks) store.append(runId, chunk)
@@ -144,18 +147,22 @@ export function createChatApp({ provider, store, heartbeatMs = 15_000 }: ChatApp
   app.post('/api/chat', async (c) => {
     const cursor = cursorFrom(c)
     if (cursor) return stream(c, resolveCursor(cursor))
-    const messages = await parseMessages(c)
-    return stream(c, { runId: startRun(messages), seq: 0 })
+    const runId = startRun(await parseChatRequest(c))
+    c.header('x-run-id', runId)
+    return stream(c, { runId, seq: 0 })
   })
 
-  app.get('/api/chat/:runId', (c) => {
-    const runId = c.req.param('runId')
+  const resume = (c: Context, runId: string) => {
     const cursor = cursorFrom(c) ?? { runId, seq: 0 }
     if (cursor.runId !== runId) {
       throw new ApiError(400, 'invalid-cursor', `Cursor run ${cursor.runId} does not match path run ${runId}.`)
     }
     return stream(c, resolveCursor(cursor))
-  })
+  }
+
+  app.get('/api/chat/:runId', (c) => resume(c, c.req.param('runId')))
+  // The AI SDK's default reconnect URL is `${api}/${chatId}/stream`.
+  app.get('/api/chat/:runId/stream', (c) => resume(c, c.req.param('runId')))
 
   app.notFound((c) => c.json({ error: { code: 'not-found', message: `No route for ${c.req.method} ${c.req.path}.` } }, 404))
 

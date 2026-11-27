@@ -12,6 +12,8 @@ export interface DialogProps {
   closeLabel: string
   children?: ReactNode
   testIds?: { trigger?: string; popup?: string; close?: string }
+  /** Wide panel for long content; the body scrolls inside it. */
+  wide?: boolean
 }
 
 const styles = stylex.create({
@@ -43,6 +45,17 @@ const styles = stylex.create({
     boxShadow: shadow.dialog,
     outline: 'none',
   },
+  wide: {
+    width: 'min(90vw, 100%)',
+    maxWidth: size.pageMax,
+    maxHeight: '100%',
+    boxSizing: 'border-box',
+  },
+  body: {
+    minHeight: 0,
+    minWidth: 0,
+    overflow: 'auto',
+  },
   title: {
     margin: 0,
     fontSize: type.headingSize,
@@ -71,6 +84,7 @@ export function Dialog({
   closeLabel,
   children,
   testIds = {},
+  wide = false,
 }: DialogProps) {
   return (
     <BaseDialog.Root>
@@ -80,12 +94,12 @@ export function Dialog({
       <BaseDialog.Portal>
         <BaseDialog.Backdrop {...stylex.props(styles.backdrop)} />
         <BaseDialog.Viewport {...stylex.props(styles.viewport)}>
-          <BaseDialog.Popup data-testid={testIds.popup} {...stylex.props(styles.popup)}>
+          <BaseDialog.Popup data-testid={testIds.popup} {...stylex.props(styles.popup, wide && styles.wide)}>
             <BaseDialog.Title {...stylex.props(styles.title)}>{title}</BaseDialog.Title>
             {description ? (
               <BaseDialog.Description {...stylex.props(styles.description)}>{description}</BaseDialog.Description>
             ) : null}
-            {children}
+            {wide ? <div {...stylex.props(styles.body)}>{children}</div> : children}
             <div {...stylex.props(styles.actions)}>
               <BaseDialog.Close data-testid={testIds.close} className={triggerClass}>
                 {closeLabel}

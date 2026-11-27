@@ -162,6 +162,39 @@ describe('POST /api/chat', () => {
   })
 })
 
+describe('fake scenarios', () => {
+  test('a tool prompt streams one dynamic edit tool part with its diff, then the summary text', async () => {
+    const { post } = setup({ delayMs: 1 })
+    const response = await post({ id: 'chat-tool', messages: [userMessage('diff: update the editor route')] })
+    expect(response.headers.get('x-run-id')).toMatch(/^[A-Za-z0-9_-]+$/)
+
+    const message = await reconstruct(await collect(response))
+    const tools = message.parts.filter((part) => part.type === 'dynamic-tool')
+    expect(tools).toHaveLength(1)
+    const tool = tools[0]!
+    expect(tool).toMatchObject({ toolName: 'edit', state: 'output-available' })
+    expect(tool.input).toMatchObject({ command: 'apply_patch', path: 'apps/web/src/routes/index.tsx', additions: 18, deletions: 4 })
+    const diff = (tool.output as { diff?: unknown }).diff
+    expect(typeof diff).toBe('string')
+    expect((diff as string).split('\n')).toHaveLength(40)
+    expect(message.parts.filter((part) => part.type === 'text').map((part) => part.text)).toEqual(['Updated the editor route.'])
+  })
+
+  test('a fail prompt errors on the first run for a chat and succeeds on retry', async () => {
+    const { post } = setup({ delayMs: 1 })
+    const body = { id: 'chat-fail', messages: [userMessage('fail this once')] }
+
+    const first = await collect(await post(body))
+    expect(first.map((event) => event.chunk)).toContainEqual({ type: 'error', errorText: 'The stub model failed on purpose.' })
+    await expect(reconstruct(first)).rejects.toThrow('The stub model failed on purpose.')
+
+    const retry = await reconstruct(await collect(await post(body)))
+    expect(retry.parts.filter((part) => part.type === 'text')).toEqual([
+      expect.objectContaining({ text: 'You said: fail this once', state: 'done' }),
+    ])
+  })
+})
+
 describe('GET /api/chat/:runId', () => {
   test('replays only chunks after the cursor', async () => {
     const { provider, post, get } = setup()
@@ -175,6 +208,16 @@ describe('GET /api/chat/:runId', () => {
     const atEnd = await get(`/api/chat/${runId}`, { 'last-event-id': events.at(-1)!.id })
     expect(atEnd.status).toBe(200)
     expect(await collect(atEnd)).toEqual([])
+  })
+
+  test('/stream is an alias of the resume route', async () => {
+    const { provider, post, get } = setup()
+    const response = await post({ messages: [userMessage('alias')] })
+    const runId = response.headers.get('x-run-id')!
+    const events = await collect(response)
+    await provider.waitForIdle()
+
+    expect(await collect(await get(`/api/chat/${runId}/stream?cursor=${runId}:0`))).toEqual(events)
   })
 })
 

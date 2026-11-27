@@ -26,8 +26,12 @@ async function staticFile(pathname: string): Promise<Response | undefined> {
   return new Response(file, { headers })
 }
 
-// Spike 3 only: the fake provider stands in until the E2B sandbox provider replaces it.
-const chatApp = createChatApp({ provider: createFakePiProvider(), store: new RunStore() })
+// Temporary: the fake provider stands in until the E2B sandbox provider replaces it.
+const fakeDelayMs = process.env.FAKE_DELAY_MS === undefined ? undefined : Number(process.env.FAKE_DELAY_MS)
+if (fakeDelayMs !== undefined && !(Number.isFinite(fakeDelayMs) && fakeDelayMs >= 0)) {
+  throw new Error(`FAKE_DELAY_MS must be a non-negative number of milliseconds, got "${process.env.FAKE_DELAY_MS}".`)
+}
+const chatApp = createChatApp({ provider: createFakePiProvider({ delayMs: fakeDelayMs }), store: new RunStore() })
 
 const server = Bun.serve({
   port: Number(process.env.PORT ?? 3000),

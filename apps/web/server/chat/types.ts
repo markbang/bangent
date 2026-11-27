@@ -61,6 +61,7 @@ export type PiEvent =
 
 export type SandboxRunInput = {
   runId: string
+  chatId?: string
   messages: UIMessage[]
 }
 
