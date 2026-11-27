@@ -410,3 +410,115 @@ describe('tool bridge after a crash', () => {
     evidence('crash', { afterKill: refused.code, staleSocketsRemoved: runtime.staleSockets.length, socketExists: existsSync(socketPath) })
   })
 })
+
+describe('tool bridge resource limits', () => {
+  const busyLoop = ['sh', '-c', 'while :; do :; done']
+  const pgidOf = (runtime: LocalRuntime, runId: string) => runtime.executor.get(runtime.get(runId)!.executorRunId!)!.pid
+
+  test('cpuSeconds kills a busy loop with SIGXCPU: limit_exceeded naming the limit and value, distinct from a timeout, no process left', async () => {
+    const { project, runtime } = await setup({ bridge: { approval: allowAll }, executor: { graceMs: 200 } })
+    const { agent, bridge } = await startAgent(runtime, project)
+    const killed = await call(bridge, bash(busyLoop, { cpuSeconds: 1, timeoutMs: 20_000 }))
+    expect(killed.status).toBe(422)
+    const error = killed.body.error as Record<string, any>
+    expect(error).toMatchObject({
+      code: 'limit_exceeded',
+      message: 'command was killed by SIGXCPU for exceeding cpuSeconds=1; raise bash.args.cpuSeconds or make the command do less work',
+      limit: 'cpuSeconds',
+      requested: 1,
+      exit: { kind: 'limit', limit: 'cpuSeconds', signal: 'SIGXCPU' },
+      signal: 'SIGXCPU',
+      limits: { cpuSeconds: 1, timeoutMs: 20_000 },
+    })
+    const killedGroup = pgidOf(runtime, error.runId)
+    expect(groupAlive(killedGroup)).toBe(false)
+
+    const timedOut = await call(bridge, bash(busyLoop, { cpuSeconds: 30, timeoutMs: 300 }))
+    expect(timedOut.status).toBe(200)
+    expect(timedOut.body.result).toMatchObject({ exit: { kind: 'timeout', signal: 'SIGTERM' }, limits: { cpuSeconds: 30, timeoutMs: 300 } })
+    const timedOutGroup = pgidOf(runtime, timedOut.body.result.runId)
+    expect(groupAlive(timedOutGroup)).toBe(false)
+    await endAgent(agent)
+    evidence('cpu-limit', {
+      killed: { status: killed.status, code: error.code, message: error.message, limit: error.limit, requested: error.requested, exit: error.exit, signal: error.signal, groupAlive: groupAlive(killedGroup) },
+      timeout: { status: timedOut.status, exit: timedOut.body.result.exit, limits: timedOut.body.result.limits, groupAlive: groupAlive(timedOutGroup) },
+    })
+  })
+
+  test('memoryBytes is applied: an allocation past it fails inside the command, the same command without it succeeds, no process left', async () => {
+    const { project, runtime } = await setup({ bridge: { approval: allowAll } })
+    const { agent, bridge } = await startAgent(runtime, project)
+    const allocate = ['dd', 'if=/dev/zero', 'of=/dev/null', 'bs=256M', 'count=1']
+    const limited = await call(bridge, bash(allocate, { memoryBytes: 64 * 1024 * 1024 }))
+    const unlimited = await call(bridge, bash(allocate))
+    expect(limited.status).toBe(200)
+    expect(limited.body.result.exit.kind).toBe('exited')
+    expect(limited.body.result.exit.code).not.toBe(0)
+    expect(limited.body.result.stderr).toContain('memory exhausted')
+    expect(limited.body.result.limits).toMatchObject({ memoryBytes: 64 * 1024 * 1024 })
+    expect(unlimited.body.result).toMatchObject({ exit: { kind: 'exited', code: 0 } })
+    expect(unlimited.body.result.limits.memoryBytes).toBeUndefined()
+    const group = pgidOf(runtime, limited.body.result.runId)
+    expect(groupAlive(group)).toBe(false)
+    await endAgent(agent)
+    evidence('memory-limit', {
+      limited: { status: limited.status, exit: limited.body.result.exit, signal: limited.body.result.signal, stderr: limited.body.result.stderr.trim(), limits: limited.body.result.limits, groupAlive: groupAlive(group) },
+      unlimited: { status: unlimited.status, exit: unlimited.body.result.exit },
+    })
+  })
+
+  test('invalid cpuSeconds or memoryBytes is invalid_request before approval and before anything starts', async () => {
+    let hookCalls = 0
+    const { project, runtime } = await setup({ bridge: { approval: () => (hookCalls++, { decision: 'allow' }) } })
+    const { agent, bridge } = await startAgent(runtime, project)
+    const before = await checkpoints(runtime)
+    const values = { cpuSeconds: [0, -1, 1.5, '1', null], memoryBytes: [0, -5, 2.5, '64'] }
+    const out: { field: string; value: unknown; status: number; code?: string; message?: string }[] = []
+    for (const [field, list] of Object.entries(values)) {
+      for (const value of list) out.push({ field, value, ...rejected(await call(bridge, bash(['touch', 'limit.txt'], { [field]: value }))) })
+    }
+    for (const reply of out) expect(reply).toMatchObject({ status: 400, code: 'invalid_request', message: `bash.args.${reply.field} must be a positive integer` })
+    expect(hookCalls).toBe(0)
+    expect(existsSync(join(project, 'limit.txt'))).toBe(false)
+    expect(await checkpoints(runtime)).toBe(before)
+    await endAgent(agent)
+    evidence('limit-validation', { replies: out, hookCalls })
+  })
+
+  test('a limit above the server hard limit is limit_unavailable naming the limit and value, and nothing runs', async () => {
+    const { project, data } = tempBase()
+    const token = `bangent-limit-${crypto.randomUUID()}`
+    const marker = (name: string) => `${token}-${name}`
+    const requests = [
+      bash(['touch', marker('cpu')], { cpuSeconds: 2000 }),
+      bash(['touch', marker('memory')], { memoryBytes: 512 * 1024 ** 3 }),
+      bash(['touch', marker('both')], { cpuSeconds: 1000, memoryBytes: 512 * 1024 ** 3 }),
+      bash(['printf', 'within'], { cpuSeconds: 5, memoryBytes: 1024 ** 3 }),
+    ]
+    const proc = Bun.spawn([process.execPath, join(import.meta.dir, 'child.ts'), JSON.stringify({ data, project, mode: 'bridge-limits', cpuHard: 1000, asHard: 256 * 1024 ** 3, requests })], {
+      stdout: 'pipe',
+      stderr: 'inherit',
+    })
+    expect(await proc.exited).toBe(0)
+    const { replies } = JSON.parse(await new Response(proc.stdout as ReadableStream).text()) as { replies: Reply[] }
+    const [cpu, memory, both] = replies.map((r): Record<string, any> => ({ status: r.status, ...r.body.error }))
+    expect(cpu).toMatchObject({ status: 422, code: 'limit_unavailable', limit: 'cpuSeconds', requested: 2000, unavailable: [{ limit: 'cpuSeconds', requested: 2000 }] })
+    expect(cpu.message).toBe('cpuSeconds=2000 needs a hard RLIMIT_CPU of 2001 s; this server runs under 1000 s')
+    expect(memory).toMatchObject({ status: 422, code: 'limit_unavailable', limit: 'memoryBytes', requested: 512 * 1024 ** 3 })
+    expect(memory.message).toContain('memoryBytes=549755813888 exceeds the hard RLIMIT_AS')
+    expect(both).toMatchObject({ status: 422, code: 'limit_unavailable', limit: 'cpuSeconds', requested: 1000 })
+    expect(replies[3]).toMatchObject({ status: 200, body: { result: { stdout: 'within', exit: { kind: 'exited', code: 0 }, limits: { cpuSeconds: 5, memoryBytes: 1024 ** 3 } } } })
+    await Bun.sleep(200)
+    const ran = ['cpu', 'memory', 'both'].filter((name) => existsSync(join(project, marker(name))))
+    const processes = readdirSync('/proc').filter((pid) => {
+      try {
+        return /^\d+$/.test(pid) && readFileSync(`/proc/${pid}/cmdline`, 'utf8').includes(token)
+      } catch {
+        return false
+      }
+    })
+    expect(ran).toEqual([])
+    expect(processes).toEqual([])
+    evidence('limit-unavailable', { cpu, memory, both: { status: both.status, code: both.code, limit: both.limit, requested: both.requested, unavailable: both.unavailable }, within: { status: replies[3]!.status, limits: replies[3]!.body.result.limits }, ran, processesLeft: processes.length })
+  })
+})

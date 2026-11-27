@@ -32,6 +32,8 @@ export type BridgeErrorCode =
   | 'approval_required'
   | 'approval_pending'
   | 'approval_failed'
+  | 'limit_unavailable'
+  | 'limit_exceeded'
   | 'bridge_closed'
   | 'path_invalid'
   | 'path_absolute'

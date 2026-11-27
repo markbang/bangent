@@ -40,7 +40,10 @@ export interface ToolBridge {
   close(): Promise<void>
 }
 
-export type BashSpec = { argv: string[]; cwd: string; limits: { timeoutMs: number; idleTimeoutMs: number }; outputLimitBytes: number }
+export type BashLimits = { timeoutMs: number; idleTimeoutMs: number; cpuSeconds?: number; memoryBytes?: number }
+export type BashSpec = { argv: string[]; cwd: string; limits: BashLimits; outputLimitBytes: number }
+type ResourceLimit = 'cpuSeconds' | 'memoryBytes'
+const resourceLimits: readonly ResourceLimit[] = ['cpuSeconds', 'memoryBytes']
 export type BashOutcome = { runId: string; exit: Exit; stdout: OutputInfo; stderr: OutputInfo }
 
 export const bridgeDefaults = { fileLimitBytes: 1024 * 1024, timeoutMs: 30_000, outputLimitBytes: 1024 * 1024 }
@@ -55,6 +58,8 @@ const statusOf: Record<BridgeErrorCode, number> = {
   approval_required: 403,
   approval_pending: 202,
   approval_failed: 500,
+  limit_unavailable: 422,
+  limit_exceeded: 422,
   bridge_closed: 503,
   path_invalid: 400,
   path_absolute: 400,
@@ -255,7 +260,7 @@ export class LocalToolBridge implements ToolBridge {
 
   async #bash(args: Record<string, unknown>): Promise<unknown> {
     if ('command' in args) throw new BridgeError('invalid_request', 'bash takes argv, an array of program and arguments; a shell command string is not accepted')
-    onlyKeys('bash', args, ['argv', 'cwd', 'timeoutMs', 'idleTimeoutMs', 'outputLimitBytes'])
+    onlyKeys('bash', args, ['argv', 'cwd', 'timeoutMs', 'idleTimeoutMs', 'outputLimitBytes', ...resourceLimits])
     const { argv } = args
     if (!Array.isArray(argv) || argv.length === 0 || !argv.every((a) => typeof a === 'string')) {
       throw new BridgeError('invalid_request', 'bash.args.argv must be a non-empty array of strings')
@@ -273,6 +278,13 @@ export class LocalToolBridge implements ToolBridge {
       limits: { timeoutMs: count(args, 'timeoutMs', options.timeoutMs ?? bridgeDefaults.timeoutMs), idleTimeoutMs: count(args, 'idleTimeoutMs', 0) },
       outputLimitBytes: count(args, 'outputLimitBytes', options.outputLimitBytes ?? bridgeDefaults.outputLimitBytes),
     }
+    for (const name of resourceLimits) {
+      const value = args[name]
+      if (value === undefined) continue
+      if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1) throw new BridgeError('invalid_request', `bash.args.${name} must be a positive integer`)
+      spec.limits[name] = value
+    }
+    const requested = resourceLimits.filter((name) => spec.limits[name] !== undefined)
 
     let decision: ApprovalDecision
     try {
@@ -296,10 +308,15 @@ export class LocalToolBridge implements ToolBridge {
     } catch (error) {
       const code = typeof (error as { code?: unknown })?.code === 'string' ? (error as { code: string }).code : 'start_failed'
       const message = describe(error).replace(`${code}: `, '')
+      if (code === 'limit_unavailable') {
+        // The Executor's message names every limit it could not set.
+        const unavailable = requested.filter((name) => message.includes(name)).map((name) => ({ limit: name, requested: spec.limits[name]! }))
+        throw new BridgeError('limit_unavailable', message, { ...unavailable[0], unavailable })
+      }
       throw new StartFailure(code, message, runtimeConflicts.has(code) ? 409 : 422)
     }
     const { exit, stdout, stderr } = outcome
-    return {
+    const result = {
       runId: outcome.runId,
       exit,
       signal: 'signal' in exit ? (exit.signal ?? null) : null,
@@ -307,7 +324,17 @@ export class LocalToolBridge implements ToolBridge {
       stderr: stderr.text ?? '',
       truncated: { stdout: stdout.truncated, stderr: stderr.truncated },
       bytes: { stdout: stdout.bytes, stderr: stderr.bytes },
+      limits: { ...spec.limits, outputLimitBytes: spec.outputLimitBytes },
     }
+    if (exit.kind === 'limit') {
+      const value = spec.limits[exit.limit]
+      throw new BridgeError('limit_exceeded', `command was killed by ${exit.signal} for exceeding ${exit.limit}=${value}; raise bash.args.${exit.limit} or make the command do less work`, {
+        limit: exit.limit,
+        requested: value,
+        ...result,
+      })
+    }
+    return result
   }
 }
 
