@@ -32,13 +32,14 @@ Not in v0: an isolated executor of any kind, bwrap or `sandbox-exec` setup, cont
 browser ── Bun server (Hono /api)
              └─ Session (one per conversation)
                   ├─ approval gate (product) ── decides whether start may be called
-                  ├─ Workspace ── project directory + checkpoint store
-                  └─ Executor: local ── start(spec) → Run
+                  └─ Runtime facade ── start(request) → RuntimeRun, rewind (§9.5)
+                       ├─ Workspace ── project directory + checkpoint store
+                       └─ Executor: local ── start(spec) → Run
 ```
 
 - The runtime is a library in the server process. It opens no listener.
 - One runtime process owns one data directory, enforced by an exclusive lock on `<data>/runtime.lock`: `flock(2)` with `LOCK_EX|LOCK_NB` on Linux and macOS [R10], `LockFileEx` with `LOCKFILE_EXCLUSIVE_LOCK|LOCKFILE_FAIL_IMMEDIATELY` on Windows [R26]. A second process fails with `runtime already running (pid N)`.
-- The Session is the only code that calls both Workspace and Executor. It tells the Workspace when commands are running (§5.5). Neither interface refers to the other's types.
+- The Runtime facade (§9.5) is the only code that calls both Workspace and Executor; the Session calls the facade. The facade tells the Workspace when commands are running (§5.5). Neither interface refers to the other's types.
 
 ---
 
