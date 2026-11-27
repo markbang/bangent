@@ -4,6 +4,7 @@ import { expect, test, type Locator, type Page } from '@playwright/test'
 
 const screenshotDir = process.env.CHAT_UI_SCREENSHOT_DIR ?? join(process.cwd(), 'docs/spikes/artifacts/chat-ui')
 const traceScreenshotDir = process.env.CHAT_UI_SCREENSHOT_DIR ?? join(process.cwd(), 'docs/spikes/artifacts/tool-trace')
+const approvalScreenshotDir = process.env.CHAT_UI_SCREENSHOT_DIR ?? join(process.cwd(), 'docs/spikes/artifacts/approval')
 
 function ensureDir(dir: string) {
   try {
@@ -398,6 +399,151 @@ test('tool trace screenshots at 1440 and 375 with the summary focused', async ({
   }
 
   expect(errors).toEqual([])
+})
+
+const sidebar = (page: Page) => page.locator('aside').getByTestId('conversation-list')
+const activeApprovalRow = (page: Page) => page.locator('[data-testid="approval"][data-active]')
+
+test('deleting a session asks inline; Escape cancels and Enter approves', async ({ page }) => {
+  const errors = trackErrors(page)
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await open(page)
+  await page.getByTestId('new-chat').click()
+  const untitled = sidebar(page).getByTestId('session-row').filter({ hasText: 'Untitled' })
+  await expect(untitled).toHaveCount(1)
+  await expect(untitled).toHaveAttribute('aria-current', 'page')
+
+  await page.getByTestId('delete-session').click()
+  const row = activeApprovalRow(page)
+  await expect(row.getByTestId('approval-question')).toHaveText('Delete this session?')
+  await expect(row.getByTestId('approval-detail')).toHaveText(/^Untitled · session-/)
+  await expect(page.getByTestId('approval-position')).toHaveCount(0)
+  await expect(page.getByTestId('empty-state')).toHaveCount(0)
+
+  const approve = page.getByTestId('approval-approve')
+  const cancel = page.getByTestId('approval-cancel')
+  await expect(approve).toBeFocused()
+  await page.keyboard.press('Tab')
+  await expectFocusRing(cancel)
+  await page.keyboard.press('Shift+Tab')
+  await expectFocusRing(approve)
+
+  await page.keyboard.press('Escape')
+  await expect(page.getByTestId('approval-status')).toHaveText('Cancelled')
+  await expect(approve).toHaveCount(0)
+  await expect(page.getByTestId('approval-live')).toHaveText(/^Cancelled: Untitled · session-/)
+  await expect(untitled).toHaveCount(1)
+
+  await page.getByTestId('delete-session').click()
+  await expect(activeApprovalRow(page).getByTestId('approval-question')).toHaveText('Delete this session?')
+  await expect(approve).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(untitled).toHaveCount(0)
+  await expect(page.getByTestId('approval-live')).toHaveText(/^Approved: Untitled · session-/)
+  await expect(sidebar(page).getByTestId('session-row')).toHaveCount(3)
+  await expect(page.getByTestId('approval')).toHaveCount(0)
+  await expectNoHorizontalOverflow(page)
+
+  expect(errors).toEqual([])
+})
+
+test('a `$ ` command that writes is gated, queued one at a time, and never reaches the model', async ({ page }) => {
+  const errors = trackErrors(page)
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await open(page)
+  await page.getByTestId('new-chat').click()
+  let chatRequests = 0
+  page.on('request', (request) => {
+    if (new URL(request.url()).pathname.startsWith('/api/chat')) chatRequests++
+  })
+
+  const input = page.getByTestId('composer-input')
+  for (const command of ['rm -rf .data', 'git push origin main']) {
+    await expect(async () => {
+      await input.fill(`$ ${command}`)
+      await expect(page.getByTestId('send-button')).toBeEnabled({ timeout: 500 })
+    }).toPass()
+    await input.press('Enter')
+    await expect(input).toHaveValue('')
+  }
+
+  const row = activeApprovalRow(page)
+  await expect(row).toHaveCount(1)
+  await expect(page.getByTestId('approval-approve')).toHaveCount(1)
+  await expect(row.getByTestId('approval-question')).toHaveText('Run this command in the sandbox?')
+  await expect(row.getByTestId('approval-detail')).toHaveText('rm -rf .data')
+  expect(await row.getByTestId('approval-detail').evaluate((node) => getComputedStyle(node).fontFamily)).toContain('monospace')
+  await expect(row.getByTestId('approval-position')).toHaveText('1/2')
+
+  await page.getByTestId('approval-cancel').click()
+  await expect(page.getByTestId('approval-live')).toHaveText('Cancelled: rm -rf .data')
+  await expect(row.getByTestId('approval-detail')).toHaveText('git push origin main')
+  await expect(row.getByTestId('approval-position')).toHaveText('2/2')
+  await expect(page.getByTestId('approval-approve')).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(page.getByTestId('approval-live')).toHaveText('Approved: git push origin main')
+  await expect(page.getByTestId('approval-status')).toHaveText(['Cancelled', 'Approved'])
+  await expect(page.getByTestId('user-message')).toHaveCount(0)
+  expect(chatRequests).toBe(0)
+
+  await page.locator('aside').getByTestId('session-row').filter({ hasText: 'Editor route' }).click()
+  await expect(page.getByTestId('approval')).toHaveCount(0)
+
+  expect(errors).toEqual([])
+})
+
+test('pausing the sandbox: approval screenshots at 1440 and 375', async ({ page }) => {
+  const errors = trackErrors(page)
+  ensureDir(approvalScreenshotDir)
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await open(page)
+  await page.getByTestId('new-chat').click()
+
+  const pause = sidebar(page).getByTestId('pause-sandbox')
+  await expect(sidebar(page).getByTestId('sandbox-state')).toHaveText('Running')
+  await pause.focus()
+  await page.keyboard.press('Enter')
+  const row = activeApprovalRow(page)
+  await expect(row.getByTestId('approval-question')).toHaveText('Pause this sandbox?')
+  await expect(row.getByTestId('approval-detail')).toHaveText(/^Untitled · session-/)
+  const approve = page.getByTestId('approval-approve')
+  await expectFocusRing(approve)
+  await expectNoHorizontalOverflow(page)
+  await page.screenshot({ path: join(approvalScreenshotDir, 'approval-1440-pending.png') })
+
+  await page.setViewportSize({ width: 375, height: 812 })
+  await expectNoHorizontalOverflow(page)
+  await expectFocusRing(approve)
+  await page.screenshot({ path: join(approvalScreenshotDir, 'approval-375-pending.png') })
+
+  await page.keyboard.press('Enter')
+  await expect(page.getByTestId('approval-status')).toHaveText('Approved')
+  await expect(page.getByTestId('approval-live')).toHaveText(/^Approved: Untitled · session-/)
+  await expect(sidebar(page).getByTestId('sandbox-state')).toHaveText('Paused')
+  await expectNoHorizontalOverflow(page)
+  await page.screenshot({ path: join(approvalScreenshotDir, 'approval-375-approved.png') })
+
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await expectNoHorizontalOverflow(page)
+  await page.screenshot({ path: join(approvalScreenshotDir, 'approval-1440-approved.png') })
+
+  expect(errors).toEqual([])
+})
+
+test('reduced motion: the approval row has no transition', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await open(page)
+  await page.getByTestId('delete-session').click()
+  const row = activeApprovalRow(page)
+  await expect(row).toBeVisible()
+  for (const node of [row, page.getByTestId('approval-stack')]) {
+    const motion = await node.evaluate((element) => {
+      const style = getComputedStyle(element)
+      return { transition: style.transitionDuration, animation: style.animationName }
+    })
+    expect(motion).toEqual({ transition: '0s', animation: 'none' })
+  }
 })
 
 test('/theme still renders', async ({ page }) => {

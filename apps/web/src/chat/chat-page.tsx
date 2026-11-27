@@ -1,12 +1,14 @@
-import { Button, Sheet } from '@bangent/ui'
+import { Button, Sheet, visuallyHidden } from '@bangent/ui'
 import { border, breakpoint, color, size, space, type } from '@bangent/ui/tokens.stylex'
 import { useChat } from '@ai-sdk/react'
 import * as stylex from '@stylexjs/stylex'
 import { DefaultChatTransport } from 'ai'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { BrandMark } from '../brand-mark'
+import { ApprovalStack, type ApprovalResolution } from './approval-row'
+import { approvalForComposer, createApproval, enqueueApproval, resolveApproval, type ApprovalAction, type ApprovalQueue, type ApprovalRequest } from './approvals'
 import { Composer } from './composer'
-import { ConversationList, type Session } from './conversation-list'
+import { ConversationList, type SandboxState, type Session } from './conversation-list'
 import { MessageList } from './message-list'
 import { ThemeToggle } from './theme-toggle'
 
@@ -108,6 +110,9 @@ const styles = stylex.create({
     paddingInline: space.xl,
   },
   messages: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: space.xl,
     paddingBlock: space.xl,
   },
   empty: {
@@ -171,13 +176,13 @@ function useRunTransport() {
 }
 
 /** Keeps the scroll container pinned to the bottom while the reader is already there. */
-function useStickToBottom(dependency: unknown) {
+function useStickToBottom(...dependencies: unknown[]) {
   const ref = useRef<HTMLDivElement>(null)
   const pinned = useRef(true)
   useEffect(() => {
     const node = ref.current
     if (node && pinned.current) node.scrollTop = node.scrollHeight
-  }, [dependency])
+  }, dependencies)
   const onScroll = () => {
     const node = ref.current
     if (node) pinned.current = node.scrollHeight - node.scrollTop - node.clientHeight < node.clientHeight / 4
@@ -191,6 +196,9 @@ export function ChatPage() {
   const [sheetOpen, setSheetOpen] = useState(false)
   const [draft, setDraft] = useState('')
   const [interrupted, setInterrupted] = useState(false)
+  const [approvals, setApprovals] = useState<Readonly<Record<string, ApprovalQueue>>>({})
+  const [sandboxes, setSandboxes] = useState<Readonly<Record<string, SandboxState>>>({})
+  const [announcement, setAnnouncement] = useState('')
   const { transport, runIdRef } = useRunTransport()
 
   const chat = useChat({
@@ -203,8 +211,10 @@ export function ChatPage() {
 
   const streaming = chat.status === 'submitted' || chat.status === 'streaming'
   const failed = chat.status === 'error'
-  const scroll = useStickToBottom(chat.messages)
+  const queue = approvals[activeId] ?? []
+  const scroll = useStickToBottom(chat.messages, queue)
   const activeTitle = sessions.find((session) => session.id === activeId)?.title ?? ''
+  const sandboxState = sandboxes[activeId] ?? 'running'
 
   const selectSession = (id: string) => {
     if (id !== activeId) {
@@ -215,15 +225,65 @@ export function ChatPage() {
     setSheetOpen(false)
   }
 
+  const createSession = (): Session => ({ id: `session-${crypto.randomUUID()}`, title: 'Untitled' })
+
   const newSession = () => {
-    const session: Session = { id: `session-${crypto.randomUUID()}`, title: 'Untitled' }
+    const session = createSession()
     setSessions((current) => [session, ...current])
     selectSession(session.id)
+  }
+
+  const enqueue = (request: ApprovalRequest) => {
+    const sessionId = request.action.sessionId
+    setApprovals((current) => ({ ...current, [sessionId]: enqueueApproval(current[sessionId] ?? [], request) }))
+  }
+
+  const ask = (action: ApprovalAction) => {
+    setSheetOpen(false)
+    enqueue(createApproval(action, crypto.randomUUID()))
+  }
+
+  const deleteSession = (id: string) => {
+    const index = sessions.findIndex((session) => session.id === id)
+    if (index === -1) return
+    const remaining = sessions.filter((session) => session.id !== id)
+    const fallback = remaining.length === 0 ? createSession() : undefined
+    setSessions(fallback ? [fallback] : remaining)
+    setApprovals(({ [id]: _removed, ...rest }) => rest)
+    setSandboxes(({ [id]: _removed, ...rest }) => rest)
+    if (id === activeId) selectSession((fallback ?? remaining[Math.min(index, remaining.length - 1)])!.id)
+  }
+
+  const execute = (action: ApprovalAction) => {
+    switch (action.kind) {
+      case 'delete-session':
+        return deleteSession(action.sessionId)
+      case 'pause-sandbox':
+        return setSandboxes((current) => ({ ...current, [action.sessionId]: 'paused' }))
+      case 'destroy-sandbox':
+        return setSandboxes((current) => ({ ...current, [action.sessionId]: 'destroyed' }))
+      case 'run-command':
+        // Simulated until Pi tool calls are wired; nothing runs on the host or in a sandbox.
+        return
+    }
+  }
+
+  const resolve = (request: ApprovalRequest, status: ApprovalResolution) => {
+    const sessionId = request.action.sessionId
+    setApprovals((current) => ({ ...current, [sessionId]: resolveApproval(current[sessionId] ?? [], request.id, status) }))
+    setAnnouncement(`${status === 'approved' ? 'Approved' : 'Cancelled'}: ${request.detail}`)
+    if (status === 'approved') execute(request.action)
   }
 
   const send = () => {
     const text = draft.trim()
     if (!text || streaming) return
+    const gated = approvalForComposer(text, activeId, crypto.randomUUID())
+    if (gated) {
+      setDraft('')
+      enqueue(gated)
+      return
+    }
     setInterrupted(false)
     setDraft('')
     void chat.sendMessage({ text })
@@ -234,7 +294,17 @@ export function ChatPage() {
     void chat.stop()
   }
 
-  const list = <ConversationList sessions={sessions} activeId={activeId} onSelect={selectSession} onNew={newSession} />
+  const list = (
+    <ConversationList
+      sessions={sessions}
+      activeId={activeId}
+      onSelect={selectSession}
+      onNew={newSession}
+      sandboxState={sandboxState}
+      onPauseSandbox={() => ask({ kind: 'pause-sandbox', sessionId: activeId, title: activeTitle })}
+      onDestroySandbox={() => ask({ kind: 'destroy-sandbox', sessionId: activeId, title: activeTitle })}
+    />
+  )
 
   return (
     <div data-testid="chat-page" {...stylex.props(styles.shell)}>
@@ -254,6 +324,14 @@ export function ChatPage() {
       <main {...stylex.props(styles.main)}>
         <header {...stylex.props(styles.header)}>
           <h1 {...stylex.props(styles.title)}>{activeTitle}</h1>
+          <Button
+            variant="quiet"
+            data-testid="delete-session"
+            aria-label="Delete session"
+            onClick={() => ask({ kind: 'delete-session', sessionId: activeId, title: activeTitle })}
+          >
+            Delete
+          </Button>
           <ThemeToggle />
           <div {...stylex.props(styles.mobileOnly)}>
             <Sheet
@@ -270,16 +348,20 @@ export function ChatPage() {
         </header>
 
         <div ref={scroll.ref} onScroll={scroll.onScroll} {...stylex.props(styles.scroll)}>
-          {chat.messages.length === 0 ? (
+          {chat.messages.length === 0 && queue.length === 0 ? (
             <p data-testid="empty-state" {...stylex.props(styles.empty)}>
               New session
             </p>
           ) : (
             <div {...stylex.props(styles.column, styles.messages)}>
-              <MessageList messages={chat.messages} streaming={streaming} />
+              {chat.messages.length > 0 ? <MessageList messages={chat.messages} streaming={streaming} /> : null}
+              <ApprovalStack queue={queue} onResolve={resolve} />
             </div>
           )}
         </div>
+        <p data-testid="approval-live" role="status" aria-live="polite" {...stylex.props(visuallyHidden.root)}>
+          {announcement}
+        </p>
 
         <footer {...stylex.props(styles.footer)}>
           <div {...stylex.props(styles.column)}>
