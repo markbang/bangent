@@ -10,7 +10,7 @@ import {
 } from './attachments/attachment-store'
 import { initialPiMapState, mapPiEvent } from './chat/map-pi-event'
 import type { RunStore } from './chat/run-store'
-import type { SandboxProvider } from './chat/types'
+import { type SandboxProvider, SandboxRunError } from './chat/types'
 import { InvalidFileQueryError, listFiles } from './files/list-files'
 import type { ServerConfig } from './local/provider'
 import type { SessionStore } from './sessions/session-store'
@@ -229,8 +229,9 @@ export function createChatApp({ provider, store, heartbeatMs = 15_000, sessions,
         }
       } catch (error) {
         if (!live.get(runId)?.stopping) {
-          console.error(`chat run ${runId} failed`, error)
-          store.append(runId, { type: 'error', errorText: 'The sandbox run failed.' })
+          if (error instanceof SandboxRunError) console.error(`chat run ${runId} failed: ${error.message}`)
+          else console.error(`chat run ${runId} failed`, error)
+          store.append(runId, { type: 'error', errorText: error instanceof SandboxRunError ? error.message : 'The sandbox run failed.' })
         }
       } finally {
         if (live.get(runId)?.stopping && !finished) store.append(runId, { type: 'finish', finishReason: 'interrupted' })

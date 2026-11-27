@@ -83,6 +83,11 @@ export type SandboxRunInput = {
 
 export type ApprovalAnswer = { runId: string; requestId: string; confirmed: boolean }
 
+/** A run failure whose message is meant for the user: the chat shows it as the run's error. It never holds a secret. */
+export class SandboxRunError extends Error {
+  override name = 'SandboxRunError'
+}
+
 /** Runs one agent prompt inside the conversation's sandbox and yields Pi events. */
 export interface SandboxProvider {
   run(input: SandboxRunInput): AsyncIterable<PiEvent>

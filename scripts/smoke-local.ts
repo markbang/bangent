@@ -43,7 +43,7 @@ function fail(message: string): never {
 
 let exitCode = 0
 try {
-  if (local.config.provider !== 'pi') fail(`the Pi provider did not start: ${local.config.fallback}`)
+  if (local.config.error !== undefined) fail(`Pi is unavailable: ${local.config.error}`)
   const session = sessions.create()
   const prompt =
     'Use the bash tool with argv ["sh","-c","printf hello > hello.txt"] to write hello.txt, then use the bash tool with argv ["cat","hello.txt"] to read it back. Reply with exactly what cat printed.'

@@ -1,5 +1,5 @@
 import { afterAll, afterEach, describe, expect, test } from 'bun:test'
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { UIMessageChunk } from 'ai'
 import { anthropicProvider, defaultPiModel, requestedProvider, workspaceRoot } from '../../server/local/provider'
@@ -43,17 +43,53 @@ describe('provider selection', () => {
     expect(() => requestedProvider({ BANGENT_PROVIDER: 'anthropic' })).toThrow('BANGENT_PROVIDER must be "fake" or "pi", got "anthropic".')
     expect(() => requestedProvider({ BANGENT_PI: 'yes' })).toThrow('BANGENT_PI must be "1" or "0", got "yes".')
     expect(() => requestedProvider({ BANGENT_PROVIDER: 'fake', BANGENT_PI: '1' })).toThrow('contradicts')
-    expect(workspaceRoot({}, '/srv/app')).toEqual({ root: '/srv/app/.data/workspaces', source: 'default' })
-    expect(workspaceRoot({ BANGENT_WORKSPACE_ROOT: '/tmp/ws/' }, '/srv/app')).toEqual({ root: '/tmp/ws', source: 'env' })
-    expect(() => workspaceRoot({ BANGENT_WORKSPACE_ROOT: 'ws' }, '/srv/app')).toThrow('BANGENT_WORKSPACE_ROOT must be an absolute path, got "ws".')
+  })
+
+  test('the workspace root defaults to the user data directory of the platform; an explicit root must be absolute', () => {
+    const { base } = tempBase()
+    const opts = (platform: NodeJS.Platform) => ({ platform, home: '/home/u' })
+    expect(workspaceRoot({}, base, opts('linux'))).toEqual({ root: '/home/u/.local/share/bangent/workspaces', source: 'default' })
+    expect(workspaceRoot({}, base, opts('darwin'))).toEqual({ root: '/home/u/Library/Application Support/bangent/workspaces', source: 'default' })
+    expect(workspaceRoot({ LOCALAPPDATA: '/home/u/AppData/Local' }, base, opts('win32'))).toEqual({ root: '/home/u/AppData/Local/bangent/workspaces', source: 'default' })
+    expect(workspaceRoot({ BANGENT_WORKSPACE_ROOT: '/tmp/ws/' }, base, opts('linux'))).toEqual({ root: '/tmp/ws', source: 'env' })
+    expect(() => workspaceRoot({ BANGENT_WORKSPACE_ROOT: 'ws' }, base, opts('linux'))).toThrow('BANGENT_WORKSPACE_ROOT must be an absolute path, got "ws".')
+  })
+
+  test('the server refuses to start with a workspace root inside the Git repository that holds its working directory', async () => {
+    const { base } = tempBase()
+    const repo = join(base, 'repo')
+    mkdirSync(join(repo, '.git'), { recursive: true })
+    mkdirSync(join(repo, 'apps', 'web'), { recursive: true })
+    const worktree = join(base, 'worktree')
+    mkdirSync(worktree)
+    writeFileSync(join(worktree, '.git'), `gitdir: ${repo}/.git/worktrees/w\n`)
+    const errors: Record<string, string> = {}
+    for (const [name, options] of [
+      ['explicit', { cwd: join(repo, 'apps', 'web'), env: { BANGENT_WORKSPACE_ROOT: join(repo, '.data', 'workspaces') } }],
+      ['default-in-repo-home', { cwd: join(repo, 'apps', 'web'), home: join(repo, 'home'), env: { BANGENT_WORKSPACE_ROOT: '' } }],
+      ['worktree-file', { cwd: worktree, env: { BANGENT_WORKSPACE_ROOT: join(worktree, 'ws') } }],
+    ] as const) {
+      errors[name] = await boot(base, options).then(
+        () => 'started',
+        (error: Error) => error.message,
+      )
+    }
+    const outside = await start(base, { cwd: join(repo, 'apps', 'web'), env: { BANGENT_WORKSPACE_ROOT: join(base, 'workspaces') } })
+    evidence('workspace-inside-repo', errors)
+    expect(errors.explicit).toBe(
+      `The workspace root ${join(repo, '.data', 'workspaces')} (BANGENT_WORKSPACE_ROOT) is inside the Git repository ${repo}, which holds the server's working directory. Set BANGENT_WORKSPACE_ROOT to an absolute path outside it.`,
+    )
+    expect(errors['default-in-repo-home']).toStartWith(`The workspace root ${join(repo, 'home', '.local', 'share', 'bangent', 'workspaces')} (default) is inside the Git repository ${repo}`)
+    expect(errors['worktree-file']).toContain(`is inside the Git repository ${worktree}`)
+    expect(outside.local.config.workspaceRoot).toBe(join(base, 'workspaces'))
   })
 
   test('the real provider is Anthropic with only its key, the default or chosen model, and Pi not offline', () => {
-    expect(anthropicProvider({})).toEqual({ fallback: 'ANTHROPIC_API_KEY is not set' })
+    expect(anthropicProvider({})).toEqual({ error: 'ANTHROPIC_API_KEY is not set' })
     const chosen = anthropicProvider({ ANTHROPIC_API_KEY: 'test-not-a-key' })
     expect(chosen).toEqual({ provider: { extensions: [], provider: 'anthropic', model: defaultPiModel, env: { ANTHROPIC_API_KEY: 'test-not-a-key' }, offline: false } })
     expect(anthropicProvider({ ANTHROPIC_API_KEY: 'k', BANGENT_PI_MODEL: 'claude-opus-4-1' })).toMatchObject({ provider: { model: 'claude-opus-4-1' } })
-    expect(() => anthropicProvider({ BANGENT_PI_MODEL: 'bad model' })).toThrow('BANGENT_PI_MODEL must match')
+    expect(anthropicProvider({ ANTHROPIC_API_KEY: 'k', BANGENT_PI_MODEL: 'bad model' })).toEqual({ error: expect.stringMatching(/^BANGENT_PI_MODEL must match/) })
     const provider = (chosen as { provider: Parameters<typeof piEnv>[1] }).provider
     const argv = piArgv(resolvePiCli(), '/state', provider)
     const env = piEnv('/state', provider)
@@ -65,11 +101,10 @@ describe('provider selection', () => {
     expect(piEnv('/state', fake.provider).PI_OFFLINE).toBe('1')
   })
 
-  test('GET /api/config: default fake; pi without a key falls back to fake and says why; pi with a key is active and the key is never logged', async () => {
+  test('GET /api/config: default fake answers as before; pi with a key is active and the key is never logged', async () => {
     const results: Record<string, unknown> = {}
     for (const [name, env] of [
       ['default', {}],
-      ['pi-no-key', { BANGENT_PROVIDER: 'pi' }],
       ['pi-alias-with-key', { BANGENT_PI: '1', ANTHROPIC_API_KEY: 'test-not-a-key' }],
     ] as const) {
       const { base } = tempBase()
@@ -83,20 +118,77 @@ describe('provider selection', () => {
       expect(server.logs.join('')).not.toContain('test-not-a-key')
       expect(JSON.stringify(body)).not.toContain('test-not-a-key')
       expect(body).toMatchObject({ workspaceRoot: join(base, 'workspaces'), workspaceRootSource: 'env' })
+      expect(body).not.toHaveProperty('error')
     }
     const { base } = tempBase()
     const defaults = await start(base, { env: { BANGENT_WORKSPACE_ROOT: '' } })
     results['default-root'] = defaults.local.config
     evidence('config', results)
     expect(results.default).toMatchObject({ status: 200, body: { provider: 'fake', requestedProvider: 'fake' }, reply: 'You said: hello config' })
-    expect((results.default as { body: object }).body).not.toHaveProperty('fallback')
-    expect(results['pi-no-key']).toMatchObject({ body: { provider: 'fake', requestedProvider: 'pi', fallback: 'ANTHROPIC_API_KEY is not set' }, reply: 'You said: hello config' })
-    expect((results['pi-no-key'] as { log: string[] }).log[0]).toContain('pi was requested but ANTHROPIC_API_KEY is not set, so the fake provider runs')
     expect(results['pi-alias-with-key']).toMatchObject({ body: { provider: 'pi', requestedProvider: 'pi' } })
     expect((results['pi-alias-with-key'] as { log: string[] }).log[0]).toStartWith('bangent provider: pi (model claude-sonnet-4-5)')
-    expect(defaults.local.config).toEqual({ provider: 'fake', requestedProvider: 'fake', workspaceRoot: join(base, '.data', 'workspaces'), workspaceRootSource: 'default' })
+    expect(defaults.local.config).toEqual({ provider: 'fake', requestedProvider: 'fake', workspaceRoot: join(base, 'home', '.local', 'share', 'bangent', 'workspaces'), workspaceRootSource: 'default' })
     await expect(boot(tempBase().base, { env: { BANGENT_PROVIDER: 'e2b' } })).rejects.toThrow('BANGENT_PROVIDER must be "fake" or "pi", got "e2b".')
   })
+
+  test('explicit pi without a key never becomes fake: /api/config names the error, and a chat streams it with no assistant text', async () => {
+    const results: Record<string, unknown> = {}
+    for (const [name, env, reason] of [
+      ['no-key', { BANGENT_PROVIDER: 'pi' }, 'ANTHROPIC_API_KEY is not set'],
+      ['bad-model', { BANGENT_PI: '1', ANTHROPIC_API_KEY: 'test-not-a-key', BANGENT_PI_MODEL: 'no such model' }, 'BANGENT_PI_MODEL must match'],
+    ] as const) {
+      const { base } = tempBase()
+      const server = await start(base, { env })
+      const config = await server.app.fetch(new Request('http://localhost/api/config'))
+      const body = (await config.json()) as Record<string, unknown>
+      const error = body.error
+      const chat = await readChunks(await server.chat(server.sessions.create().id, 'hello'))
+      results[name] = structuredClone({ config: [config.status, body], log: server.logs, chat: { status: chat.status, chunks: chat.chunks } })
+      expect(body).toMatchObject({ provider: 'pi', requestedProvider: 'pi', error: expect.stringContaining(reason) })
+      expect(body).not.toHaveProperty('fallback')
+      expect(server.logs).toEqual([expect.stringContaining(`bangent provider: pi is unavailable: ${reason}`)])
+      expect(server.logs.join('')).not.toContain('test-not-a-key')
+      expect(chat.chunks.filter((c) => c.type === 'error')).toEqual([{ type: 'error', errorText: `Pi is unavailable: ${error}` }])
+      expect(textOfChunks(chat.chunks)).toBe('')
+      expect(chat.chunks.some((c) => c.type === 'text-start')).toBe(false)
+    }
+    evidence('pi-unavailable', results)
+  })
+
+  test("a Pi run that fails reaches the chat with Pi's own message, /api/config gains it, and a run that answers clears it", async () => {
+    const { base } = tempBase()
+    const noKey = { extensions: [], provider: 'anthropic', model: 'claude-sonnet-4-5' }
+    const refusing = await start(base, { env: { BANGENT_PROVIDER: 'pi' }, pi: noKey })
+    const session = refusing.sessions.create()
+    const refusedConfigBefore = refusing.local.config.error
+    const refused = await readChunks(await refusing.chat(session.id, 'Hi'))
+    const refusedConfig = await (await refusing.app.fetch(new Request('http://localhost/api/config'))).json()
+    await refusing.close()
+
+    const { base: other } = tempBase()
+    const server = await startPi(other)
+    const failing = server.sessions.create()
+    const modelError = await readChunks(await server.chat(failing.id, 'Fail. [[http:404]]'))
+    const afterError = await (await server.app.fetch(new Request('http://localhost/api/config'))).json()
+    const answered = await readChunks(await server.chat(failing.id, 'Say hello.'))
+    const afterAnswer = await (await server.app.fetch(new Request('http://localhost/api/config'))).json()
+
+    evidence('pi-run-failure', {
+      refused: { errors: refused.chunks.filter((c) => c.type === 'error'), config: refusedConfig },
+      modelError: { errors: modelError.chunks.filter((c) => c.type === 'error'), config: afterError },
+      afterAnswer,
+    })
+    expect(refusedConfigBefore).toBeUndefined()
+    const refusedError = refused.chunks.find((c) => c.type === 'error') as { errorText: string }
+    expect(refusedError.errorText).toStartWith('Pi failed: Pi refused prompt: No API key found for anthropic.')
+    expect(textOfChunks(refused.chunks)).toBe('')
+    expect(refusedConfig).toMatchObject({ provider: 'pi', error: refusedError.errorText })
+    const modelErrorText = (modelError.chunks.find((c) => c.type === 'error') as { errorText: string }).errorText
+    expect(modelErrorText).toContain('404')
+    expect(afterError).toMatchObject({ provider: 'pi', error: modelErrorText })
+    expect(textOfChunks(answered.chunks)).toBe('ack: Say hello.')
+    expect(afterAnswer).not.toHaveProperty('error')
+  }, 60_000)
 })
 
 describe('Pi through the chat app', () => {

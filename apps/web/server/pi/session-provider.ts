@@ -1,6 +1,6 @@
 import { mkdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import type { SandboxProvider, SandboxRunInput } from '../chat/types'
+import { type PiAssistantMessage, type SandboxProvider, SandboxRunError, type SandboxRunInput } from '../chat/types'
 import type { Runtime } from '../runtime'
 import type { PiProvider } from './host'
 import { lastUserText } from './sandbox-provider'
@@ -19,6 +19,8 @@ export interface SessionPiProviderOptions {
   provider: PiProvider
   /** How long `stop` waits for Pi to acknowledge an abort, and then for Pi to exit, before it kills the process group. */
   stopTimeoutMs?: number
+  /** Each run's outcome: Pi's own error text (secrets redacted) for a run that failed, `undefined` for one that answered. Not called for a stopped run. */
+  onOutcome?: (error: string | undefined) => void
 }
 
 export interface SessionPiProvider extends SandboxProvider {
@@ -35,10 +37,13 @@ type Live = { chatId: string; session: PiSession }
  * Pi per chat session: each session has its own workspace directory, its own Pi host (started on first use, resumed from the
  * stored Pi session after a restart) and runs one prompt at a time.
  */
-export function createSessionPiProvider({ runtime, sessions, workspaceRoot, stateRoot, provider, stopTimeoutMs = 5_000 }: SessionPiProviderOptions): SessionPiProvider {
+export function createSessionPiProvider({ runtime, sessions, workspaceRoot, stateRoot, provider, stopTimeoutMs = 5_000, onOutcome = () => {} }: SessionPiProviderOptions): SessionPiProvider {
   const root = resolve(workspaceRoot)
   const hosts = new Map<string, Promise<PiSession>>()
   const live = new Map<string, Live>()
+  const stopping = new Set<string>()
+  const secrets = Object.values(provider.env ?? {}).filter((value) => value.length >= 8)
+  const redact = (text: string) => secrets.reduce((out, secret) => out.split(secret).join('[redacted]'), text)
 
   const workspaceOf = (chatId: string) => {
     if (!chatIdPattern.test(chatId)) throw new Error(`chat session id ${JSON.stringify(chatId)} must match ${chatIdPattern.source} to name a workspace`)
@@ -77,19 +82,33 @@ export function createSessionPiProvider({ runtime, sessions, workspaceRoot, stat
   return {
     workspaceOf,
     async *run(input: SandboxRunInput) {
-      if (input.chatId === undefined) throw new Error('a Pi run needs the chat session id as the request "id"')
+      if (input.chatId === undefined) throw new SandboxRunError('a Pi run needs the chat session id as the request "id"')
       const chatId = input.chatId
-      let session = await hostFor(chatId)
-      if (session.host.rpc.closed) {
-        await end(chatId)
-        session = await hostFor(chatId)
-      }
-      live.set(input.runId, { chatId, session })
+      let failure: string | undefined
+      let stopped = false
       try {
-        yield* session.host.rpc.prompt(lastUserText(input))
+        let session = await hostFor(chatId)
+        if (session.host.rpc.closed) {
+          await end(chatId)
+          session = await hostFor(chatId)
+        }
+        live.set(input.runId, { chatId, session })
+        for await (const event of session.host.rpc.prompt(lastUserText(input))) {
+          if (event.type === 'message_end' && event.message.role === 'assistant') {
+            const message = event.message as PiAssistantMessage
+            if (message.stopReason === 'error') failure = redact(message.errorMessage ?? 'the model returned an error')
+          }
+          yield event
+        }
+      } catch (error) {
+        failure = redact(`Pi failed: ${error instanceof Error ? error.message : String(error)}`)
+        if (!stopping.has(input.runId)) onOutcome(failure)
+        throw new SandboxRunError(failure)
       } finally {
         live.delete(input.runId)
+        stopped = stopping.delete(input.runId)
       }
+      if (!stopped) onOutcome(failure)
     },
     respond({ runId, requestId, confirmed }) {
       return live.get(runId)?.session.host.respond(requestId, confirmed) ?? false
@@ -97,6 +116,7 @@ export function createSessionPiProvider({ runtime, sessions, workspaceRoot, stat
     async stop(runId) {
       const run = live.get(runId)
       if (!run) return false
+      stopping.add(runId)
       const { rpc } = run.session.host
       let timer: ReturnType<typeof setTimeout> | undefined
       const late = new Promise<void>((resolve) => (timer = setTimeout(resolve, stopTimeoutMs)))

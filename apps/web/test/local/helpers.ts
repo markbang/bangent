@@ -10,13 +10,14 @@ import { SessionStore } from '../../server/sessions/session-store'
 export type Chunks = { status: number; headers: Record<string, string>; chunks: UIMessageChunk[] }
 
 /** A server process's worth of state on one base directory: data, database and workspace root survive `close()`. */
-export async function boot(base: string, { env = {}, pi }: { env?: Record<string, string>; pi?: PiProvider } = {}) {
+export async function boot(base: string, { env = {}, pi, cwd = base, home = join(base, 'home') }: { env?: Record<string, string>; pi?: PiProvider; cwd?: string; home?: string } = {}) {
   const db = join(base, 'data', 'bangent.sqlite')
   const logs: string[] = []
   const audit: BridgeAuditEntry[] = []
   const local: LocalProvider = await startLocalProvider({
     env: { BANGENT_WORKSPACE_ROOT: join(base, 'workspaces'), ...env },
-    cwd: base,
+    cwd,
+    home,
     dataDir: join(base, 'data'),
     databasePath: db,
     ...(pi && { pi }),
