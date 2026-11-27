@@ -1,0 +1,20 @@
+import { closeOnSignal, isApi, startApiServer } from './server/main'
+
+/** `/api` alone, for `bun dev`: Vite serves the UI and proxies `/api` here. Port `BANGENT_API_PORT`, default 3001. */
+const port = Number(process.env.BANGENT_API_PORT ?? 3001)
+if (!Number.isSafeInteger(port) || port <= 0 || port > 65535) throw new Error(`BANGENT_API_PORT must be a TCP port, got "${process.env.BANGENT_API_PORT}".`)
+
+const api = await startApiServer()
+const server = Bun.serve({
+  port,
+  hostname: '127.0.0.1',
+  // Seconds. Bun's default of 10 closes an SSE stream before the 15 s heartbeat can keep it open.
+  idleTimeout: 30,
+  fetch(request) {
+    if (isApi(new URL(request.url).pathname)) return api.app.fetch(request)
+    return Response.json({ error: { code: 'not-found', message: 'The dev API serves /api only; open the Vite URL for the UI.' } }, { status: 404 })
+  },
+})
+
+console.log(`bangent api listening on ${server.url}`)
+closeOnSignal(server, api)

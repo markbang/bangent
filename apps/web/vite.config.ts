@@ -3,8 +3,11 @@ import { tanstackStart } from '@tanstack/react-start/plugin/vite'
 import viteReact from '@vitejs/plugin-react'
 import { defineConfig } from 'vite'
 
+const apiPort = process.env.BANGENT_API_PORT ?? '3001'
+
 export default defineConfig({
-  server: { port: 3000 },
+  // `/api` belongs to the Bun API process `bun dev` starts beside Vite (`apps/web/dev-api.ts`).
+  server: { port: 3000, proxy: { '/api': { target: `http://127.0.0.1:${apiPort}` } } },
   ssr: { noExternal: ['@bangent/ui'] },
   plugins: [stylex.vite(), tanstackStart(), viteReact()],
 })

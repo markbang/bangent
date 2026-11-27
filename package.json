@@ -4,7 +4,7 @@
   "type": "module",
   "workspaces": ["apps/web", "packages/ui"],
   "scripts": {
-    "dev": "bun run --filter @bangent/web dev",
+    "dev": "bun scripts/dev.ts",
     "build": "bun run --filter @bangent/web build",
     "start": "bun run --filter @bangent/web start",
     "test": "bun test && bun scripts/check-server-boundary.ts",

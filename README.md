@@ -51,17 +51,15 @@ Deliberate exclusions: Tailwind, Postgres, Redis, multi-tenancy.
 
    `BANGENT_PI_MODEL` picks the model (default `claude-sonnet-4-5`). `bun run pi:check` sends one `Hi` with that credential and reports the model and latency.
 
-3. Build and start:
+3. Start:
 
    ```bash
-   bun run build && bun start
+   bun dev
    ```
 
-   Open http://localhost:3000 (`PORT` changes it). Workspaces live in `~/.local/share/bangent/workspaces` (macOS: `~/Library/Application Support/bangent/workspaces`); `BANGENT_WORKSPACE_ROOT` moves them, never into this repository.
+   Open http://localhost:3000. `bun dev` runs Vite with hot reload and the Bun API on :3001 (`BANGENT_API_PORT`), with `/api` proxied to it; Ctrl-C stops both. For production: `bun run build && bun start` (one server on `PORT`, default 3000). Workspaces live in `~/.local/share/bangent/workspaces` (macOS: `~/Library/Application Support/bangent/workspaces`); `BANGENT_WORKSPACE_ROOT` moves them, never into this repository.
 
 **UI only.** Skip step 2: with no `BANGENT_PROVIDER`, replies are fake. No agent or model runs and nothing is sent anywhere.
-
-`bun dev` serves the UI with hot reload but not `/api`, so chat needs `bun start`.
 
 ## Layout
 
