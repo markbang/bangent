@@ -9,8 +9,13 @@ export interface Limits {
   idleTimeoutMs?: number
   /** `RLIMIT_CPU` soft limit (hard = soft + 1), per process and inherited by children: `SIGXCPU` at the limit, `SIGKILL` one second later. */
   cpuSeconds?: number
-  /** `RLIMIT_AS`, soft = hard: caps virtual address space, which is stricter than resident memory. */
+  /**
+   * Combined resident memory (`VmRSS`) of every process in the run's group, sampled every `memorySampleMs`: past it the group is
+   * terminated and the exit is `limit` / `memoryBytes`. `RLIMIT_AS` is set as a backstop above it (`memoryBackstopBytes`).
+   */
   memoryBytes?: number
+  /** Sampling interval for `memoryBytes`; default 250. A spike shorter than one interval can be missed. */
+  memorySampleMs?: number
 }
 
 export interface RunSpec {
@@ -45,19 +50,27 @@ export interface ProtocolSpec {
   onError?: (error: string) => void
 }
 
-export type TerminationReason = 'timeout' | 'idle-timeout' | 'cancel' | 'close'
+export type TerminationReason = 'timeout' | 'idle-timeout' | 'cancel' | 'close' | 'memory-limit' | 'limit-unavailable'
 
 /** Group termination: `SIGTERM` at `sigtermAt`, then `SIGKILL` at `sigkillAt` if anything in the group outlived the grace period. */
 export interface Termination {
   reason: TerminationReason
   sigtermAt: number
   sigkillAt: number | null
+  /** For `memory-limit`: the sample that crossed the limit. */
+  memory?: { limitBytes: number; rssBytes: number; members: number }
+  /** For `limit-unavailable`: why the limit could not be enforced. */
+  error?: string
 }
 
 export type Exit =
   | { kind: 'exited'; code: number }
   | { kind: 'signaled'; signal: string }
   | { kind: 'limit'; limit: 'cpuSeconds'; signal: string }
+  /** The group went past `memoryBytes` and was terminated; `signal` is how the leader ended, `null` if it exited with a code during the grace period. */
+  | { kind: 'limit'; limit: 'memoryBytes'; signal: string | null }
+  /** The run was stopped because a requested limit could not be enforced while it ran. */
+  | { kind: 'limit-unavailable'; limit: 'memoryBytes'; reason: string; code: number | null; signal: string | null }
   | { kind: 'timeout' | 'cancelled' | 'closed'; code: number | null; signal: string | null }
   /** The runtime stopped before the run's exit was recorded; found on reopen. */
   | { kind: 'interrupted'; groupKilled: boolean }
@@ -79,6 +92,15 @@ export interface ProtocolInfo {
   error: string | null
 }
 
+export interface MemoryInfo {
+  limitBytes: number
+  /** The `RLIMIT_AS` set on the run, above `limitBytes`. */
+  backstopBytes: number
+  sampleMs: number
+  samples: number
+  peakRssBytes: number
+}
+
 export interface RunInfo {
   id: string
   status: 'running' | 'ended'
@@ -91,6 +113,8 @@ export interface RunInfo {
   stdout: OutputInfo
   stderr: OutputInfo
   protocol: ProtocolInfo | null
+  /** The memory sampler of a run with `memoryBytes`; `null` otherwise, and for a run read back from the store. */
+  memory: MemoryInfo | null
 }
 
 export interface Run {

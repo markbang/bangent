@@ -4,11 +4,11 @@ import { once } from 'node:events'
 import { accessSync, constants, mkdirSync, realpathSync, statSync } from 'node:fs'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { errnoOf, ExecutorError } from './errors'
-import { acquireLock, groupMembers, hardLimits, type Lock, procLimits, procStat } from './native'
+import { acquireLock, groupMembers, groupRss, hardLimits, type Lock, procLimits, procStat } from './native'
 import { OutputCapture, ProtocolReader } from './output'
 import { RunStore, type UnfinishedRun } from './store'
 import type { Readable, Writable } from 'node:stream'
-import type { Executor, ExecutorProbe, ExecutorStartup, Exit, Limits, Run, RunInfo, RunSpec, Termination, TerminationReason } from './types'
+import type { Executor, ExecutorProbe, ExecutorStartup, Exit, Limits, MemoryInfo, Run, RunInfo, RunSpec, Termination, TerminationReason } from './types'
 import { Watchdog } from './watchdog'
 
 export interface ExecutorOptions {
@@ -18,12 +18,24 @@ export interface ExecutorOptions {
   graceMs?: number
   /** Default per-stream cap on captured output. Default 1 MiB. */
   outputLimitBytes?: number
+  /** Where the memory sampler reads process state. Default `/proc`. */
+  procRoot?: string
 }
 
 const defaultGraceMs = 2000
 const defaultOutputLimit = 1024 * 1024
 const defaultProtocolLimit = 64 * 1024 * 1024
 const toolPath = '/usr/bin:/bin:/usr/sbin:/sbin'
+/** One sample scans every process on the host: about 5.5 ms of CPU with 235 processes, 2.2 % of a core per sampled run (docs/design/runtime.md M6). */
+export const defaultMemorySampleMs = 250
+/** How long a group with no live member waits for its leader's exit before the sampler reports the group vanished. */
+const reapGraceMs = 200
+
+/** `RLIMIT_AS` for a run with `memoryBytes`: far enough above it that a group can be seen at twice the limit before the kernel refuses an allocation. */
+export function memoryBackstopBytes(memoryBytes: number): number {
+  return Math.max(4 * memoryBytes, memoryBytes + 1024 ** 3)
+}
+
 /** Ended runs whose captured output stays queryable; older ones answer from the store without output. */
 const retainedEndedRuns = 100
 
@@ -57,7 +69,7 @@ export async function openExecutor(options: ExecutorOptions): Promise<LocalExecu
       store.interrupt(run.id, Date.now(), { kind: 'interrupted', groupKilled })
       startup.interrupted.push({ id: run.id, groupKilled })
     }
-    return new LocalExecutor(store, lock, new Watchdog(), { setpriv, prlimit: findTool('prlimit') }, graceMs, outputLimitBytes, startup)
+    return new LocalExecutor(store, lock, new Watchdog(), { setpriv, prlimit: findTool('prlimit') }, graceMs, outputLimitBytes, startup, options.procRoot ?? '/proc')
   } catch (error) {
     store?.close()
     lock.release()
@@ -175,6 +187,10 @@ function validateLimits(limits: Limits | undefined): Limits {
   if (limits.idleTimeoutMs !== undefined && !isCount(limits.idleTimeoutMs, 0)) throw new ExecutorError('invalid_limits', `limits.idleTimeoutMs must be a non-negative integer, 0 for none, got ${limits.idleTimeoutMs}`)
   if (limits.cpuSeconds !== undefined && !isCount(limits.cpuSeconds, 1)) throw new ExecutorError('invalid_limits', `limits.cpuSeconds must be a positive integer, got ${limits.cpuSeconds}`)
   if (limits.memoryBytes !== undefined && !isCount(limits.memoryBytes, 1)) throw new ExecutorError('invalid_limits', `limits.memoryBytes must be a positive integer, got ${limits.memoryBytes}`)
+  if (limits.memorySampleMs !== undefined) {
+    if (!isCount(limits.memorySampleMs, 1)) throw new ExecutorError('invalid_limits', `limits.memorySampleMs must be a positive integer, got ${limits.memorySampleMs}`)
+    if (limits.memoryBytes === undefined) throw new ExecutorError('invalid_limits', 'limits.memorySampleMs needs limits.memoryBytes')
+  }
   return limits
 }
 
@@ -251,6 +267,7 @@ export class LocalExecutor implements Executor {
     readonly graceMs: number,
     readonly outputLimitBytes: number,
     readonly startup: ExecutorStartup,
+    private readonly procRoot: string,
   ) {
     process.on('exit', this.onProcessExit)
   }
@@ -300,11 +317,15 @@ export class LocalExecutor implements Executor {
         requested.cpuSeconds = { soft: limits.cpuSeconds, hard: limits.cpuSeconds + 1 }
       }
       if (limits.memoryBytes !== undefined) {
-        if (hard.memoryBytes !== null && limits.memoryBytes > hard.memoryBytes) {
-          throw new ExecutorError('limit_unavailable', `memoryBytes=${limits.memoryBytes} exceeds the hard RLIMIT_AS of ${hard.memoryBytes} bytes this server runs under`)
+        const backstop = memoryBackstopBytes(limits.memoryBytes)
+        if (hard.memoryBytes !== null && backstop > hard.memoryBytes) {
+          throw new ExecutorError(
+            'limit_unavailable',
+            `memoryBytes=${limits.memoryBytes} needs an RLIMIT_AS backstop of ${backstop} bytes, above the hard RLIMIT_AS of ${hard.memoryBytes} bytes this server runs under`,
+          )
         }
-        launcher.push(`--as=${limits.memoryBytes}:${limits.memoryBytes}`)
-        requested.memoryBytes = { soft: limits.memoryBytes, hard: limits.memoryBytes }
+        launcher.push(`--as=${backstop}:${backstop}`)
+        requested.memoryBytes = { soft: backstop, hard: backstop }
       }
       launcher.push('--', '/bin/sh', '-c', limitGate, 'bangent-limit-gate')
     }
@@ -333,7 +354,11 @@ export class LocalExecutor implements Executor {
     }
     let run: LocalRun
     try {
-      run = new LocalRun(randomUUID(), child, limits, outputLimit, protocolLimit, spec, this.graceMs, this.store, () => {
+      const memory =
+        limits.memoryBytes === undefined
+          ? null
+          : { limitBytes: limits.memoryBytes, backstopBytes: memoryBackstopBytes(limits.memoryBytes), sampleMs: limits.memorySampleMs ?? defaultMemorySampleMs, procRoot: this.procRoot }
+      run = new LocalRun(randomUUID(), child, limits, memory, outputLimit, protocolLimit, spec, this.graceMs, this.store, () => {
         this.watchdog.remove(run.pid)
         this.runs.delete(run.id)
         this.ended.set(run.id, run)
@@ -365,6 +390,7 @@ export class LocalExecutor implements Executor {
 }
 
 type LeaderExit = { code: number | null; signal: NodeJS.Signals | null }
+type MemoryWatch = { limitBytes: number; backstopBytes: number; sampleMs: number; procRoot: string }
 
 class LocalRun implements Run {
   readonly pid: number
@@ -381,11 +407,14 @@ class LocalRun implements Run {
   private leader: LeaderExit | null = null
   private ended: { at: number; exit: Exit } | null = null
   private readonly timers: ReturnType<typeof setTimeout>[] = []
+  private sampleTimer: ReturnType<typeof setTimeout> | undefined
+  private readonly memory: MemoryInfo | null
 
   constructor(
     readonly id: string,
     private readonly child: ChildProcess,
     private readonly limits: Limits,
+    private readonly memoryWatch: MemoryWatch | null,
     outputLimit: number,
     protocolLimit: number,
     spec: RunSpec,
@@ -416,6 +445,40 @@ class LocalRun implements Run {
     child.on('close', () => this.finish())
     if (limits.timeoutMs > 0) this.timers.push(setTimeout(() => void this.terminate('timeout'), limits.timeoutMs))
     if (limits.idleTimeoutMs) this.watchIdle(limits.idleTimeoutMs)
+    this.memory = memoryWatch && { limitBytes: memoryWatch.limitBytes, backstopBytes: memoryWatch.backstopBytes, sampleMs: memoryWatch.sampleMs, samples: 0, peakRssBytes: 0 }
+    if (memoryWatch) this.scheduleSample(memoryWatch.sampleMs)
+  }
+
+  /** One timer per run, unref'd so it never keeps the server alive, and stopped once the leader exits or the run is terminating. */
+  private scheduleSample(ms: number): void {
+    this.sampleTimer = setTimeout(() => this.sampleMemory(), ms)
+    this.sampleTimer.unref()
+  }
+
+  private sampleMemory(confirmingVanish = false): void {
+    const watch = this.memoryWatch!
+    const memory = this.memory!
+    if (this.leader || this.termination || this.ended) return
+    const sample = groupRss(this.pid, watch.procRoot)
+    if (!sample.ok) return this.unenforceable(`the memory sampler failed: ${sample.error}`)
+    if (sample.members === 0) {
+      // The leader may have exited and not been reaped yet; its exit, if any, arrives within the grace and wins.
+      if (confirmingVanish) return this.unenforceable(`process group ${this.pid} has no live member under ${watch.procRoot}, but its leader has not exited`)
+      this.sampleTimer = setTimeout(() => this.sampleMemory(true), reapGraceMs)
+      this.sampleTimer.unref()
+      return
+    }
+    memory.samples++
+    memory.peakRssBytes = Math.max(memory.peakRssBytes, sample.bytes)
+    if (sample.bytes > watch.limitBytes) {
+      void this.terminate('memory-limit', { memory: { limitBytes: watch.limitBytes, rssBytes: sample.bytes, members: sample.members } })
+      return
+    }
+    this.scheduleSample(watch.sampleMs)
+  }
+
+  private unenforceable(error: string): void {
+    void this.terminate('limit-unavailable', { error: `memoryBytes=${this.memoryWatch!.limitBytes}: ${error}` })
   }
 
   private watchIdle(ms: number): void {
@@ -429,10 +492,11 @@ class LocalRun implements Run {
   }
 
   /** The one path for timeout, cancel and close. Only the first call acts; a run whose leader has exited is left alone. */
-  terminate(reason: TerminationReason): Promise<Exit> {
+  terminate(reason: TerminationReason, detail: Pick<Termination, 'memory' | 'error'> = {}): Promise<Exit> {
     if (this.termination || this.leader || this.ended) return this.exit
     clearTimeout(this.idleTimer)
-    this.termination = { reason, sigtermAt: Date.now(), sigkillAt: null }
+    clearTimeout(this.sampleTimer)
+    this.termination = { reason, sigtermAt: Date.now(), sigkillAt: null, ...detail }
     this.store.setTermination(this.id, this.termination)
     signalGroup(this.pid, 'SIGTERM')
     this.timers.push(setTimeout(() => this.kill(), this.graceMs))
@@ -451,6 +515,7 @@ class LocalRun implements Run {
       stdout: this.stdout.info(),
       stderr: this.stderr.info(),
       protocol: this.protocol?.info() ?? null,
+      memory: this.memory ? { ...this.memory } : null,
     }
   }
 
@@ -466,6 +531,7 @@ class LocalRun implements Run {
   private onLeaderExit(leader: LeaderExit): void {
     this.leader = leader
     clearTimeout(this.idleTimer)
+    clearTimeout(this.sampleTimer)
     // No process of the run outlives its leader: leftovers are killed now, or at the end of the grace period if terminating.
     if (!this.termination) this.kill()
     // A process that left the group can hold the pipes open; stop waiting for them after the grace period.
@@ -483,15 +549,21 @@ class LocalRun implements Run {
     if (this.ended || !this.leader) return
     for (const timer of this.timers) clearTimeout(timer)
     clearTimeout(this.idleTimer)
+    clearTimeout(this.sampleTimer)
     this.stdin?.destroy()
     this.stdout.end()
     this.stderr.end()
     this.protocol?.end()
     const { code, signal } = this.leader
     let exit: Exit
-    if (this.termination) {
+    const reason = this.termination?.reason
+    if (reason === 'memory-limit') {
+      exit = { kind: 'limit', limit: 'memoryBytes', signal }
+    } else if (reason === 'limit-unavailable') {
+      exit = { kind: 'limit-unavailable', limit: 'memoryBytes', reason: this.termination!.error!, code, signal }
+    } else if (reason) {
       const kinds = { timeout: 'timeout', 'idle-timeout': 'timeout', cancel: 'cancelled', close: 'closed' } as const
-      exit = { kind: kinds[this.termination.reason], code, signal }
+      exit = { kind: kinds[reason], code, signal }
     } else if (signal === 'SIGXCPU' && this.limits.cpuSeconds !== undefined) {
       exit = { kind: 'limit', limit: 'cpuSeconds', signal }
     } else if (signal) {

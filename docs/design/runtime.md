@@ -249,7 +249,8 @@ interface Limits {
   timeoutMs: number                          // required; 0 = none
   idleTimeoutMs?: number                     // no display bytes and no protocol message for this long; 0 = none
   cpuSeconds?: number
-  memoryBytes?: number
+  memoryBytes?: number                       // sampled RSS of the whole group (§7.3)
+  memorySampleMs?: number                    // needs memoryBytes; default 250
 }
 
 interface Run {
@@ -268,16 +269,24 @@ interface RunInfo {
   startedAt: number
   endedAt: number | null
   exit: Exit | null
-  termination: { reason: 'timeout' | 'idle-timeout' | 'cancel' | 'close'; sigtermAt: number; sigkillAt: number | null } | null
+  termination: {
+    reason: 'timeout' | 'idle-timeout' | 'cancel' | 'close' | 'memory-limit' | 'limit-unavailable'
+    sigtermAt: number; sigkillAt: number | null
+    memory?: { limitBytes: number; rssBytes: number; members: number }   // memory-limit: the sample that crossed it
+    error?: string                                                       // limit-unavailable: why
+  } | null
   stdout: { bytes: number; truncated: boolean; text: string | null }   // display output only
   stderr: { bytes: number; truncated: boolean; text: string | null }
   protocol: { stream; bytes: number; messages: number; truncated: boolean; error: string | null } | null
+  memory: { limitBytes; backstopBytes; sampleMs; samples; peakRssBytes } | null   // with memoryBytes; null when read back from the store
 }
 
 type Exit =
   | { kind: 'exited'; code: number }
   | { kind: 'signaled'; signal: string }
   | { kind: 'limit'; limit: 'cpuSeconds'; signal: string }
+  | { kind: 'limit'; limit: 'memoryBytes'; signal: string | null }       // terminated by the memory sampler
+  | { kind: 'limit-unavailable'; limit: 'memoryBytes'; reason: string; code: number | null; signal: string | null }
   | { kind: 'timeout' | 'cancelled' | 'closed'; code: number | null; signal: string | null }
   | { kind: 'interrupted'; groupKilled: boolean }   // the runtime stopped while it ran (§9.2)
 ```
@@ -298,6 +307,7 @@ There is no approval method and no credential parameter. The `env` override exis
 - **Close.** Same termination path for every running run; `exit` is `closed`.
 - **Termination is reported.** `termination` records when `SIGTERM` was sent and, if the group outlived the grace period, when `SIGKILL` was; `exit.signal` is the signal that ended the leader (`null` if it exited with a code, e.g. from a trap).
 - **Limits.** A requested limit is set or the start fails with `limit_unavailable` (§7.3). A limit is never silently dropped.
+- **Memory limit.** Every `memorySampleMs` the Executor sums the RSS of the group; past `memoryBytes` it terminates the group by the same path, with termination reason `memory-limit` and `exit` `limit` / `memoryBytes`. If it cannot sample a live run, it terminates the group with reason `limit-unavailable` and `exit` `limit-unavailable`, `reason` naming the failure. A leader that exits first keeps its own exit, and timeouts, cancel and close are unchanged: whichever termination comes first is the one reported.
 - **Leftovers.** No process of the group outlives the run: when the leader exits, anything left in its group is killed.
 - **Exit precedence.** The first of termination (timeout, idle timeout, cancel, close) and the leader's natural exit wins.
 - **One runtime per data directory.** A second `openExecutor` on the same `dataDir` fails with `runtime_busy`.
@@ -482,9 +492,17 @@ Not in v0. If a real project misses the budget, these are the next steps, in thi
 | --- | --- |
 | `timeoutMs` | timer + group termination |
 | `cpuSeconds` | `RLIMIT_CPU`, soft = N, hard = N + 1, set by `prlimit` before exec and inherited by children [R5]. Per process, so a tree can exceed it in total. At N s the kernel sends `SIGXCPU` (`exit` is `limit`); a process that catches or ignores it gets `SIGKILL` at N + 1 s, reported as `signaled`. |
-| `memoryBytes` | `RLIMIT_AS`, soft = hard, set by `prlimit` and inherited [R5]. It caps virtual address space, not resident use: allocations past it fail inside the program, which exits however it handles that (the Executor cannot attribute it to the limit). Runtimes that reserve large address space up front (JavaScript engines, Go) need a limit well above their actual use. |
+| `memoryBytes` | Sampled resident memory: every `memorySampleMs` (default 250 ms) the Executor scans `/proc`, sums `VmRSS` over every live process whose process group is the run's (descendants included, wherever they were reparented) and, when the sum exceeds `memoryBytes`, terminates the group (§7.2): `exit` is `limit` / `memoryBytes`, termination reason `memory-limit` with the crossing sample. A backstop `RLIMIT_AS` is set too (below). |
 
-An unprivileged process can lower but not raise a hard limit. Before spawning, the Executor reads the hard limits it would pass on (`/proc/self/limits`); a request above them (for `cpuSeconds`, N + 1 above) fails with `limit_unavailable` naming the limit, as does any limit when `prlimit` is missing. `probe` reports the mechanism and these maxima. Delegated cgroups (`memory.max`) would cap resident memory instead, but were not available in the shell used for the local checks [L3]; v0 does not use them.
+**Sampling misses short spikes.** A group that goes over the limit and back down between two samples is not caught, and a group can run up to one interval past the limit before it is stopped; only the backstop bounds how far. A delegated cgroup v2 `memory.max` would be exact (the kernel charges every page as it is allocated), but delegated cgroups were not available in the shell used for the local checks [L3], and v0 does not implement them.
+
+**A sample that cannot be taken is not "under the limit".** If `/proc` cannot be listed, a process cannot be read for a reason other than having exited, or the group has no live member while its leader has not been reaped (re-checked after 200 ms, so a leader that just exited is not mistaken for this), the Executor terminates the group: `exit` is `limit-unavailable` with `reason`, termination reason `limit-unavailable`. A leader that exited before the sample keeps its real exit. `ExecutorOptions.procRoot` (default `/proc`) is where the sampler reads; the tests point it at an unreadable or empty directory to force each failure.
+
+**The `RLIMIT_AS` backstop is not the sampled limit.** It is set (soft = hard) to `max(4 × memoryBytes, memoryBytes + 1 GiB)`, so a group can be seen at twice the limit before the kernel refuses an allocation, and so a program's normal address-space reservation (shared libraries, allocator arenas) is not refused at the limit. It is a real kernel limit, checked on the process by the limit gate like every other; it caps virtual address space, not resident use. An allocation past the backstop fails inside the program, which exits however it handles that, for example Python's `MemoryError` and exit 1, or `dd: memory exhausted`. **That exit is not attributed to the limit:** it is `exited` with the program's code, so code 1 does not mean "no over-limit". Runtimes that reserve large address space up front (JavaScript engines, Go: Bun reserves about 6 GiB of address space at 27 MiB RSS) need a `memoryBytes` whose backstop covers that reservation.
+
+**Cost.** Each sample reads `stat` of every process on the host, so the cost grows with the host's process count, not the group's; it runs once per run with `memoryBytes`, from one unref'd timer that stops when the leader exits or the run is terminated, and never keeps the server alive. Measured (M6): 3.92 samples/s and 2.23 % of one core over a 60 s run, against 0.08 % without sampling; a 1 s run took 3 samples.
+
+An unprivileged process can lower but not raise a hard limit. Before spawning, the Executor reads the hard limits it would pass on (`/proc/self/limits`); a request above them (for `cpuSeconds`, N + 1 above; for `memoryBytes`, its backstop) fails with `limit_unavailable` naming the limit, as does any limit when `prlimit` is missing. `probe` reports the mechanism and these maxima; for `memoryBytes` the mechanism is the `RLIMIT_AS` backstop and `max` its ceiling.
 
 ---
 
@@ -583,7 +601,7 @@ interface Runtime {
 | Command ended with | Post checkpoint | `postTrusted` | `rewindable.after` |
 | --- | --- | --- | --- |
 | `exited` (any code), `timeout`, `cancelled`, `closed` | taken | `true` | `true` |
-| `signaled`, `limit` | taken | `false`, `postError` says why | `false`: `rewind('after')` fails with `not_rewindable` |
+| `signaled`, `limit`, `limit-unavailable` | taken | `false`, `postError` says why | `false`: `rewind('after')` fails with `not_rewindable` |
 | `interrupted` (the runtime died; found on reopen) | not taken | `false` | `false`; the project is rewound to the pre checkpoint |
 | any exit, post checkpoint failed | `null` | `false`, `postError` is the Workspace error | `false` |
 
@@ -628,12 +646,12 @@ Implemented in `apps/web/server/runtime/bridge.ts`, `files.ts` and `approval.ts`
 
 | Tool | Args | Result |
 | --- | --- | --- |
-| `bash` | `argv` (required array), `cwd`, `timeoutMs` (default 30 s), `idleTimeoutMs`, `outputLimitBytes` (default 1 MiB), `cpuSeconds`, `memoryBytes` (positive integers, none by default; §7.3) | `runId`, `exit`, `signal`, `stdout`, `stderr`, `truncated`, `bytes`, `limits` (the limits the run got) |
+| `bash` | `argv` (required array), `cwd`, `timeoutMs` (default 30 s), `idleTimeoutMs`, `outputLimitBytes` (default 1 MiB), `cpuSeconds`, `memoryBytes`, `memorySampleMs` (positive integers, none by default; `memorySampleMs` needs `memoryBytes`; §7.3) | `runId`, `exit`, `signal`, `stdout`, `stderr`, `truncated`, `bytes`, `limits` (the limits requested), `memory` (`limitBytes`, `backstopBytes`, `sampleMs`, `samples`, `peakRssBytes` as applied, or `null`) |
 | `read` | `path` | `path`, `content`, `bytes` |
 | `write` | `path`, `content` | `path`, `bytes` |
 | `edit` | `path`, `oldText` (must occur exactly once), `newText` | `path`, `bytes` |
 
-**bash** never parses a shell string: a `command` field, a non-array `argv` or an `argv[0]` that looks like a command line is `invalid_request`. The approval hook (`RuntimeOptions.bridge.approval`) sees `{runId, tool, argv, cwd}` before anything starts and returns `allow`, `deny` (`403 approval_required`, "command requires approval") or `pending` (`202 approval_pending` with the approval id; the request returns at once and nothing runs). The default allows a bare read-only program (`cat`, `head`, `tail`, `ls`, `pwd`, `stat`, `wc`, `grep`, `rg` without `--pre`, `printf`, `echo`, `true`, `false`, `test`, `git status|diff|log|show` without `--output`/`--ext-diff`) and denies everything else, including shells and any path. An allowed command is a nested run of the agent (§9.5), queued like any other; its exit, signal, timeout and truncation are a normal `200` result, and a start failure answers with the Executor's or Runtime's own code. `cpuSeconds` and `memoryBytes` are the Executor's limits, validated before approval (`invalid_request`). A limit the Executor cannot set is `422 limit_unavailable` with `limit`, `requested` and every unset limit in `unavailable`; nothing ran. A run ended by `cpuSeconds` (exit `limit`, `SIGXCPU`) is `422 limit_exceeded` with `limit`, `requested` and the whole result. `memoryBytes` has no such error: past it an allocation fails inside the command, which exits however it handles that (§7.3), so the result is a normal `200` with `limits.memoryBytes` set.
+**bash** never parses a shell string: a `command` field, a non-array `argv` or an `argv[0]` that looks like a command line is `invalid_request`. The approval hook (`RuntimeOptions.bridge.approval`) sees `{runId, tool, argv, cwd}` before anything starts and returns `allow`, `deny` (`403 approval_required`, "command requires approval") or `pending` (`202 approval_pending` with the approval id; the request returns at once and nothing runs). The default allows a bare read-only program (`cat`, `head`, `tail`, `ls`, `pwd`, `stat`, `wc`, `grep`, `rg` without `--pre`, `printf`, `echo`, `true`, `false`, `test`, `git status|diff|log|show` without `--output`/`--ext-diff`) and denies everything else, including shells and any path. An allowed command is a nested run of the agent (§9.5), queued like any other; its exit, signal, timeout and truncation are a normal `200` result, and a start failure answers with the Executor's or Runtime's own code. `cpuSeconds`, `memoryBytes` and `memorySampleMs` are the Executor's limits, validated before approval (`invalid_request`). A limit the Executor cannot set is `422 limit_unavailable` with `limit`, `requested` and every unset limit in `unavailable`; nothing ran. A memory sampler that fails mid-run is also `422 limit_unavailable`, with `reason`, the exit and the output; the command was stopped. A run ended by a limit (exit `limit`: `cpuSeconds` with `SIGXCPU`, or `memoryBytes` with the signal that ended the leader) is `422 limit_exceeded` with `limit`, `requested` and the whole result. An allocation refused by the `RLIMIT_AS` backstop is the command's own exit, a normal `200` (§7.3).
 
 **Files** are relative to the workspace root and walked one component at a time with `lstat`: an absolute path is `path_absolute`, a `..` segment `path_escape`, a symbolic link as the file `path_symlink_file`, a link to or through a directory `path_symlink_dir`, empty or NUL `path_invalid`, and a write inside `.git` `path_protected` (§3.5). `write` and `edit` write a temporary file beside the target, fsync it, rename it over the target (keeping its mode) and fsync the directory; a failure removes the temporary file. Missing parents are created only as the walk validates them. A file over `fileLimitBytes` (default 1 MiB) is `file_too_large` naming the limit, for read, write and the result of an edit.
 
@@ -702,8 +720,9 @@ Following `AGENTS.md`: unit tests for manifests, tier choice, the intent state m
 | T34 | Agent-host lease | three nested commands started together complete one after another with their own pre and post checkpoints; another workspace runs in parallel; a different holder gets `workspace_busy` naming the holder with no checkpoint; after the agent ends the lease is gone |
 | T35 | Lease after a crash | `SIGKILL` with an agent host and a nested command running: on reopen both are `interrupted`, only the nested command is rewound, the lease is released and a new agent host acquires the workspace |
 | T36 | Tool bridge lifecycle | an agent reaches its endpoint through its environment; the socket is `0600` in a `0700` directory; after exit, cancel, a failed post or a failed start the socket is gone and `closed` is audited; an old token against a newer run is `401` and audited; after `SIGKILL` the socket refuses connections and the next open removes it |
-| T37 | Tool bridge bash | `printf hello` returns exit 0 and `hello`; `sh -c`, `rm`, `sed -i`, `find -exec` and a path get `approval_required` with no checkpoint; a `pending` hook gets `202` and nothing runs; a small output cap truncates; a short timeout ends with `SIGTERM` and no group member left; four requests in flight complete one after another; `cpuSeconds: 1` on a busy loop is `limit_exceeded` with exit `limit`/`SIGXCPU`, distinct from a timeout, no group member left; `memoryBytes` makes a 256 MiB allocation fail that succeeds without it; a limit above the server's hard limit is `limit_unavailable` naming it, and nothing runs; a non-positive limit is `invalid_request` before approval |
+| T37 | Tool bridge bash | `printf hello` returns exit 0 and `hello`; `sh -c`, `rm`, `sed -i`, `find -exec` and a path get `approval_required` with no checkpoint; a `pending` hook gets `202` and nothing runs; a small output cap truncates; a short timeout ends with `SIGTERM` and no group member left; four requests in flight complete one after another; `cpuSeconds: 1` on a busy loop is `limit_exceeded` with exit `limit`/`SIGXCPU`, distinct from a timeout, no group member left; a group at 2× `memoryBytes` is `limit_exceeded` with exit `limit`/`memoryBytes` and the applied `memory`, and one at 0.8× completes with `200`; a memory sampler failure mid-run is `limit_unavailable` with its reason, no group member left; a limit above the server's hard limit is `limit_unavailable` naming it, and nothing runs; a non-positive limit is `invalid_request` before approval |
 | T38 | Tool bridge files | write/read/edit round trip with no temporary file left; absolute, `..`, symlink file and symlink directory fail with distinct codes and touch nothing outside; a file over the limit is `file_too_large` |
+| T39 | Memory watchdog | one process at 2× `memoryBytes` ends with exit `limit`/`memoryBytes`, termination `memory-limit` with the crossing sample; two children at 0.7× each are terminated together (3 members); a process at 0.8× exits 0 and sampling stops at its end; a timeout and a memory overrun started together each report their own; an allocation over the `RLIMIT_AS` backstop is `exited` code 1, not `limit`; an unreadable and an empty `procRoot` end a live run with `limit-unavailable` and its reason, while a run that exits before the first sample keeps its exit; no group member is left in any case |
 
 ---
 
@@ -755,6 +774,8 @@ Linux 6.12, x86_64, unprivileged user, in a fresh temporary directory.
 ### 14.3 Measurement
 
 M1: 1,000 and 10,000 files of 1 KiB on ext4, Linux 6.12; wall time of `cp -al` (hardlink tree) and `cp -a` (copy tree) into a new directory on the same filesystem. `cp --reflink=always` failed on that host with `Operation not supported`. Results in §6.1.
+
+M6: `bun scripts/bench-memory-sampler.ts 60`, 2026-11-28, Linux 7.0, x86_64, 4 vCPU, Bun 1.4.5, 235 processes on the host, default 250 ms interval, `memoryBytes` 256 MiB. Server-process CPU (`process.cpuUsage`) over the life of one run, with and without sampling: `sleep 1`: 35.9 ms (3.58 %) with 3 samples, against 15.3 ms (1.53 %) without; `sleep 60`: 1,340.6 ms (2.23 %) with 235 samples (3.92/s), against 50.9 ms (0.08 %) without; no sample after either run ended, and the script exited on its own after `close`. About 5.5 ms of CPU per sample at this process count.
 
 M5: `bun run bench:workspace --dir ~/.cache` (ext4) three times and `bun run bench:workspace` (tmpfs) once, 2026-11-27, same host as M3 and M4, commit with the pack layout; ranges are over the three ext4 runs, each a p50 of 9. Per-phase times from an instrumented throwaway copy of the module run by the same script; the interleaved comparison alternated the per-file layout (commit `a3a4ab5`) and the pack layout run by run for 27 rounds on one project.
 

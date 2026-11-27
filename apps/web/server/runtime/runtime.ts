@@ -21,8 +21,8 @@ export type RecoveryReport = { id: string; workspace: WorkspaceId; status: 'ende
 
 const defaultHolder = 'runtime'
 
-/** The post checkpoint is taken but does not describe a complete project: the group was killed from outside or by a resource limit. */
-const untrustedExits: ReadonlySet<Exit['kind']> = new Set(['signaled', 'limit'])
+/** The post checkpoint is taken but does not describe a complete project: the group was killed from outside, by a resource limit, or because a limit could not be enforced. */
+const untrustedExits: ReadonlySet<Exit['kind']> = new Set(['signaled', 'limit', 'limit-unavailable'])
 
 type Operation = 'run' | 'rewind' | 'agent'
 const operationNames: Record<Operation, string> = { run: 'a run', rewind: 'a rewind', agent: 'an agent-host run' }
@@ -286,7 +286,7 @@ export class LocalRuntime implements Runtime {
       const nested = await this.start({ workspace, projectRoot: root, holder, parentRunId: runId, spec })
       const exit = await nested.exit
       const output = this.executor.get(nested.info().executorRunId!)!
-      return { runId: nested.id, exit, stdout: output.stdout, stderr: output.stderr }
+      return { runId: nested.id, exit, stdout: output.stdout, stderr: output.stderr, memory: output.memory }
     }
     return openBridge({ dir: this.bridges.dir, runId, root, options: this.bridges.options, retired: this.#retiredTokens, bash })
   }

@@ -264,7 +264,8 @@ describe('limits', () => {
     const run = await executor.start(spec(['sh', '-c', 'cat /proc/self/limits'], { limits: { timeoutMs: 10_000, cpuSeconds: 7, memoryBytes: 512 * 1024 * 1024 } }))
     await run.exit
     expect(run.info().stdout.text).toMatch(/^Max cpu time\s+7\s+8\s+seconds/m)
-    expect(run.info().stdout.text).toMatch(/^Max address space\s+536870912\s+536870912\s+bytes/m)
+    // memoryBytes is sampled; RLIMIT_AS is its backstop, 4 × 512 MiB.
+    expect(run.info().stdout.text).toMatch(/^Max address space\s+2147483648\s+2147483648\s+bytes/m)
   })
 
   test('CPU limit ends a busy loop with SIGXCPU', async () => {
@@ -274,9 +275,9 @@ describe('limits', () => {
     expect(Date.now() - run.info().startedAt).toBeLessThan(10_000)
   })
 
-  test('memory limit makes a large allocation fail', async () => {
+  test('the RLIMIT_AS backstop of a memory limit makes an allocation above it fail inside the program, not attributed to the limit', async () => {
     const { executor, spec } = await setup()
-    const argv = ['dd', 'if=/dev/zero', 'of=/dev/null', 'bs=256M', 'count=1']
+    const argv = ['dd', 'if=/dev/zero', 'of=/dev/null', 'bs=1200M', 'count=1']
     const limited = await executor.start(spec(argv, { limits: { timeoutMs: 20_000, memoryBytes: 64 * 1024 * 1024 } }))
     expect((await limited.exit).kind).toBe('exited')
     expect((await limited.exit as { code: number }).code).not.toBe(0)

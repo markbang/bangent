@@ -1,7 +1,7 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import { chmodSync, lstatSync, mkdirSync, readdirSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
-import type { Exit, OutputInfo } from '../executor'
+import type { Exit, MemoryInfo, OutputInfo } from '../executor'
 import { type ApprovalDecision, type ApprovalHook, defaultApproval } from './approval'
 import { BridgeError, type BridgeErrorCode, describe, RuntimeError } from './errors'
 import { editFile, readFile, writeFile } from './files'
@@ -40,11 +40,11 @@ export interface ToolBridge {
   close(): Promise<void>
 }
 
-export type BashLimits = { timeoutMs: number; idleTimeoutMs: number; cpuSeconds?: number; memoryBytes?: number }
+export type BashLimits = { timeoutMs: number; idleTimeoutMs: number; cpuSeconds?: number; memoryBytes?: number; memorySampleMs?: number }
 export type BashSpec = { argv: string[]; cwd: string; limits: BashLimits; outputLimitBytes: number }
 type ResourceLimit = 'cpuSeconds' | 'memoryBytes'
 const resourceLimits: readonly ResourceLimit[] = ['cpuSeconds', 'memoryBytes']
-export type BashOutcome = { runId: string; exit: Exit; stdout: OutputInfo; stderr: OutputInfo }
+export type BashOutcome = { runId: string; exit: Exit; stdout: OutputInfo; stderr: OutputInfo; memory: MemoryInfo | null }
 
 export const bridgeDefaults = { fileLimitBytes: 1024 * 1024, timeoutMs: 30_000, outputLimitBytes: 1024 * 1024 }
 
@@ -260,7 +260,7 @@ export class LocalToolBridge implements ToolBridge {
 
   async #bash(args: Record<string, unknown>): Promise<unknown> {
     if ('command' in args) throw new BridgeError('invalid_request', 'bash takes argv, an array of program and arguments; a shell command string is not accepted')
-    onlyKeys('bash', args, ['argv', 'cwd', 'timeoutMs', 'idleTimeoutMs', 'outputLimitBytes', ...resourceLimits])
+    onlyKeys('bash', args, ['argv', 'cwd', 'timeoutMs', 'idleTimeoutMs', 'outputLimitBytes', ...resourceLimits, 'memorySampleMs'])
     const { argv } = args
     if (!Array.isArray(argv) || argv.length === 0 || !argv.every((a) => typeof a === 'string')) {
       throw new BridgeError('invalid_request', 'bash.args.argv must be a non-empty array of strings')
@@ -283,6 +283,12 @@ export class LocalToolBridge implements ToolBridge {
       if (value === undefined) continue
       if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1) throw new BridgeError('invalid_request', `bash.args.${name} must be a positive integer`)
       spec.limits[name] = value
+    }
+    if (args.memorySampleMs !== undefined) {
+      const value = args.memorySampleMs
+      if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1) throw new BridgeError('invalid_request', 'bash.args.memorySampleMs must be a positive integer')
+      if (spec.limits.memoryBytes === undefined) throw new BridgeError('invalid_request', 'bash.args.memorySampleMs needs bash.args.memoryBytes')
+      spec.limits.memorySampleMs = value
     }
     const requested = resourceLimits.filter((name) => spec.limits[name] !== undefined)
 
@@ -325,12 +331,24 @@ export class LocalToolBridge implements ToolBridge {
       truncated: { stdout: stdout.truncated, stderr: stderr.truncated },
       bytes: { stdout: stdout.bytes, stderr: stderr.bytes },
       limits: { ...spec.limits, outputLimitBytes: spec.outputLimitBytes },
+      memory: outcome.memory,
     }
     if (exit.kind === 'limit') {
       const value = spec.limits[exit.limit]
-      throw new BridgeError('limit_exceeded', `command was killed by ${exit.signal} for exceeding ${exit.limit}=${value}; raise bash.args.${exit.limit} or make the command do less work`, {
+      const how = exit.limit === 'memoryBytes' ? `stopped (${exit.signal ?? 'exited during the grace period'}) when its process group reached ${outcome.memory?.peakRssBytes} bytes RSS,` : `killed by ${exit.signal}`
+      throw new BridgeError('limit_exceeded', `command was ${how} for exceeding ${exit.limit}=${value}; raise bash.args.${exit.limit} or make the command do less work`, {
         limit: exit.limit,
         requested: value,
+        ...result,
+      })
+    }
+    if (exit.kind === 'limit-unavailable') {
+      const value = spec.limits[exit.limit]!
+      throw new BridgeError('limit_unavailable', `${exit.reason}; the command was stopped`, {
+        limit: exit.limit,
+        requested: value,
+        unavailable: [{ limit: exit.limit, requested: value }],
+        reason: exit.reason,
         ...result,
       })
     }

@@ -445,26 +445,69 @@ describe('tool bridge resource limits', () => {
     })
   })
 
-  test('memoryBytes is applied: an allocation past it fails inside the command, the same command without it succeeds, no process left', async () => {
-    const { project, runtime } = await setup({ bridge: { approval: allowAll } })
+  test('memoryBytes: a group at 2x the limit is limit_exceeded with the requested and applied limit; at 0.8x it completes; no process left', async () => {
+    const { project, runtime } = await setup({ bridge: { approval: allowAll }, executor: { graceMs: 200 } })
     const { agent, bridge } = await startAgent(runtime, project)
-    const allocate = ['dd', 'if=/dev/zero', 'of=/dev/null', 'bs=256M', 'count=1']
-    const limited = await call(bridge, bash(allocate, { memoryBytes: 64 * 1024 * 1024 }))
-    const unlimited = await call(bridge, bash(allocate))
-    expect(limited.status).toBe(200)
-    expect(limited.body.result.exit.kind).toBe('exited')
-    expect(limited.body.result.exit.code).not.toBe(0)
-    expect(limited.body.result.stderr).toContain('memory exhausted')
-    expect(limited.body.result.limits).toMatchObject({ memoryBytes: 64 * 1024 * 1024 })
-    expect(unlimited.body.result).toMatchObject({ exit: { kind: 'exited', code: 0 } })
-    expect(unlimited.body.result.limits.memoryBytes).toBeUndefined()
-    const group = pgidOf(runtime, limited.body.result.runId)
-    expect(groupAlive(group)).toBe(false)
+    const limit = 64 * 1024 * 1024
+    const hold = (mib: number, seconds: number) => ['python3', '-c', `import time\nb = b'\\x01' * (${mib} << 20)\ntime.sleep(${seconds})`]
+    const over = await call(bridge, bash(hold(128, 30), { memoryBytes: limit, memorySampleMs: 50, timeoutMs: 20_000 }))
+    expect(over.status).toBe(422)
+    const error = over.body.error as Record<string, any>
+    expect(error).toMatchObject({
+      code: 'limit_exceeded',
+      limit: 'memoryBytes',
+      requested: limit,
+      exit: { kind: 'limit', limit: 'memoryBytes', signal: 'SIGTERM' },
+      signal: 'SIGTERM',
+      limits: { memoryBytes: limit, memorySampleMs: 50, timeoutMs: 20_000 },
+      memory: { limitBytes: limit, backstopBytes: limit + 1024 ** 3, sampleMs: 50 },
+    })
+    expect(error.memory.peakRssBytes).toBeGreaterThan(limit)
+    expect(error.message).toStartWith('command was stopped (SIGTERM) when its process group reached ')
+    const overGroup = pgidOf(runtime, error.runId)
+    expect(groupAlive(overGroup)).toBe(false)
+
+    const under = await call(bridge, bash(hold(44, 1), { memoryBytes: limit, memorySampleMs: 50 }))
+    expect(under.status).toBe(200)
+    expect(under.body.result).toMatchObject({ exit: { kind: 'exited', code: 0 }, limits: { memoryBytes: limit } })
+    expect(under.body.result.memory.peakRssBytes).toBeLessThan(limit)
+    expect(under.body.result.memory.samples).toBeGreaterThan(5)
     await endAgent(agent)
     evidence('memory-limit', {
-      limited: { status: limited.status, exit: limited.body.result.exit, signal: limited.body.result.signal, stderr: limited.body.result.stderr.trim(), limits: limited.body.result.limits, groupAlive: groupAlive(group) },
-      unlimited: { status: unlimited.status, exit: unlimited.body.result.exit },
+      over: { status: over.status, code: error.code, message: error.message, limit: error.limit, requested: error.requested, exit: error.exit, signal: error.signal, memory: error.memory, groupAlive: groupAlive(overGroup) },
+      under: { status: under.status, exit: under.body.result.exit, memory: under.body.result.memory, ratio: +(under.body.result.memory.peakRssBytes / limit).toFixed(2) },
     })
+  })
+
+  test('a memory sampler failure mid-run is limit_unavailable with the reason, distinct from limit_exceeded and approval_required', async () => {
+    const { base } = tempBase()
+    const procRoot = join(base, 'proc-unreadable')
+    mkdirSync(procRoot)
+    chmodSync(procRoot, 0o000)
+    try {
+      const { project, runtime } = await setup({ bridge: { approval: allowAll }, executor: { graceMs: 200, procRoot } })
+      const { agent, bridge } = await startAgent(runtime, project)
+      const reply = await call(bridge, bash(['sleep', '30'], { memoryBytes: 64 * 1024 * 1024, memorySampleMs: 50 }))
+      expect(reply.status).toBe(422)
+      const error = reply.body.error as Record<string, any>
+      expect(error).toMatchObject({
+        code: 'limit_unavailable',
+        limit: 'memoryBytes',
+        requested: 64 * 1024 * 1024,
+        unavailable: [{ limit: 'memoryBytes', requested: 64 * 1024 * 1024 }],
+        exit: { kind: 'limit-unavailable', limit: 'memoryBytes', signal: 'SIGTERM' },
+        signal: 'SIGTERM',
+      })
+      expect(error.reason).toContain('the memory sampler failed: cannot list')
+      expect(error.message).toBe(`${error.reason}; the command was stopped`)
+      const group = pgidOf(runtime, error.runId)
+      expect(groupAlive(group)).toBe(false)
+      expect(runtime.get(error.runId)).toMatchObject({ postTrusted: false })
+      await endAgent(agent)
+      evidence('memory-sampler-failure', { status: reply.status, code: error.code, message: error.message, limit: error.limit, requested: error.requested, exit: error.exit, signal: error.signal, groupAlive: groupAlive(group) })
+    } finally {
+      chmodSync(procRoot, 0o700)
+    }
   })
 
   test('invalid cpuSeconds or memoryBytes is invalid_request before approval and before anything starts', async () => {
@@ -472,12 +515,15 @@ describe('tool bridge resource limits', () => {
     const { project, runtime } = await setup({ bridge: { approval: () => (hookCalls++, { decision: 'allow' }) } })
     const { agent, bridge } = await startAgent(runtime, project)
     const before = await checkpoints(runtime)
-    const values = { cpuSeconds: [0, -1, 1.5, '1', null], memoryBytes: [0, -5, 2.5, '64'] }
+    const values = { cpuSeconds: [0, -1, 1.5, '1', null], memoryBytes: [0, -5, 2.5, '64'], memorySampleMs: [0, 2.5] }
     const out: { field: string; value: unknown; status: number; code?: string; message?: string }[] = []
     for (const [field, list] of Object.entries(values)) {
       for (const value of list) out.push({ field, value, ...rejected(await call(bridge, bash(['touch', 'limit.txt'], { [field]: value }))) })
     }
     for (const reply of out) expect(reply).toMatchObject({ status: 400, code: 'invalid_request', message: `bash.args.${reply.field} must be a positive integer` })
+    const sampleAlone = rejected(await call(bridge, bash(['true'], { memorySampleMs: 100 })))
+    expect(sampleAlone).toEqual({ status: 400, code: 'invalid_request', message: 'bash.args.memorySampleMs needs bash.args.memoryBytes' })
+    out.push({ field: 'memorySampleMs without memoryBytes', value: 100, ...sampleAlone })
     expect(hookCalls).toBe(0)
     expect(existsSync(join(project, 'limit.txt'))).toBe(false)
     expect(await checkpoints(runtime)).toBe(before)
@@ -505,7 +551,7 @@ describe('tool bridge resource limits', () => {
     expect(cpu).toMatchObject({ status: 422, code: 'limit_unavailable', limit: 'cpuSeconds', requested: 2000, unavailable: [{ limit: 'cpuSeconds', requested: 2000 }] })
     expect(cpu.message).toBe('cpuSeconds=2000 needs a hard RLIMIT_CPU of 2001 s; this server runs under 1000 s')
     expect(memory).toMatchObject({ status: 422, code: 'limit_unavailable', limit: 'memoryBytes', requested: 512 * 1024 ** 3 })
-    expect(memory.message).toContain('memoryBytes=549755813888 exceeds the hard RLIMIT_AS')
+    expect(memory.message).toBe('memoryBytes=549755813888 needs an RLIMIT_AS backstop of 2199023255552 bytes, above the hard RLIMIT_AS of 274877906944 bytes this server runs under')
     expect(both).toMatchObject({ status: 422, code: 'limit_unavailable', limit: 'cpuSeconds', requested: 1000 })
     expect(replies[3]).toMatchObject({ status: 200, body: { result: { stdout: 'within', exit: { kind: 'exited', code: 0 }, limits: { cpuSeconds: 5, memoryBytes: 1024 ** 3 } } } })
     await Bun.sleep(200)

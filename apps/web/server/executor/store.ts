@@ -110,6 +110,7 @@ export class RunStore {
       stdout: { bytes: row.stdout_bytes, truncated: row.stdout_truncated === 1, text: null },
       stderr: { bytes: row.stderr_bytes, truncated: row.stderr_truncated === 1, text: null },
       protocol: row.protocol ? (JSON.parse(row.protocol) as ProtocolInfo) : null,
+      memory: null,
     }
   }
 }
