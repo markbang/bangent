@@ -10,7 +10,7 @@ import { SessionStore } from '../../server/sessions/session-store'
 export type Chunks = { status: number; headers: Record<string, string>; chunks: UIMessageChunk[] }
 
 /** A server process's worth of state on one base directory: data, database and workspace root survive `close()`. */
-export async function boot(base: string, { env = {}, pi, cwd = base, home = join(base, 'home') }: { env?: Record<string, string>; pi?: PiProvider; cwd?: string; home?: string } = {}) {
+export async function boot(base: string, { env = {}, pi, cwd = base, home = join(base, 'home') }: { env?: Record<string, string>; pi?: PiProvider | ((selected: PiProvider) => PiProvider); cwd?: string; home?: string } = {}) {
   const db = join(base, 'data', 'bangent.sqlite')
   const logs: string[] = []
   const audit: BridgeAuditEntry[] = []
@@ -26,7 +26,7 @@ export async function boot(base: string, { env = {}, pi, cwd = base, home = join
   })
   const store = new RunStore({ path: db })
   const sessions = new SessionStore({ path: db })
-  const app = createChatApp({ provider: local.provider, config: local.config, store, sessions })
+  const app = createChatApp({ provider: local.provider, config: local.config, settings: local.settings, store, sessions })
   const post = (path: string, body: unknown) =>
     app.fetch(new Request(`http://localhost${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }))
   const chat = (chatId: string, text: string) => post('/api/chat', { id: chatId, messages: [{ id: crypto.randomUUID(), role: 'user', parts: [{ type: 'text', text }] }] })

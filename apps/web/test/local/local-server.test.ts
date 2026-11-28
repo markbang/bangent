@@ -170,7 +170,7 @@ describe('provider selection', () => {
     expect(results.default).toMatchObject({ status: 200, body: { provider: 'fake', requestedProvider: 'fake' }, reply: 'You said: hello config' })
     expect(results['pi-alias-with-key']).toMatchObject({ body: { provider: 'pi', requestedProvider: 'pi' } })
     expect((results['pi-alias-with-key'] as { log: string[] }).log[0]).toStartWith('bangent provider: pi (model claude-sonnet-4-5, credential from ANTHROPIC_API_KEY) (requested=pi, effective=pi);')
-    expect(defaults.local.config).toEqual({ provider: 'fake', requestedProvider: 'fake', workspaceRoot: join(base, 'home', '.local', 'share', 'bangent', 'workspaces'), workspaceRootSource: 'default' })
+    expect(defaults.local.config).toEqual({ provider: 'fake', requestedProvider: 'fake', configured: true, workspaceRoot: join(base, 'home', '.local', 'share', 'bangent', 'workspaces'), workspaceRootSource: 'default' })
     await expect(boot(tempBase().base, { env: { BANGENT_PROVIDER: 'e2b' } })).rejects.toThrow('BANGENT_PROVIDER must be "fake" or "pi", got "e2b".')
   })
 

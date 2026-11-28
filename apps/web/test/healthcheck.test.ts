@@ -27,6 +27,18 @@ describe('deploy health probe on GET /api/config', () => {
     expect(health.line).not.toContain('test-oat-not-a-token')
   })
 
+  test('a credential saved in settings is healthy and named as settings, never by its value', async () => {
+    const server = await boot(tempBase().base, { env: { BANGENT_PROVIDER: 'pi' } })
+    booted.push(server)
+    const before = await probe('http://127.0.0.1:3000', (request) => server.app.fetch(request))
+    await server.app.fetch(
+      new Request('http://localhost/api/settings', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ provider: 'anthropic', auth: 'api-key', credential: 'test-settings-not-a-key' }) }),
+    )
+    const after = await probe('http://127.0.0.1:3000', (request) => server.app.fetch(request))
+    expect(before).toEqual({ healthy: false, line: `unhealthy: provider pi is unavailable: ${noCredential}` })
+    expect(after).toEqual({ healthy: true, line: 'healthy: provider pi, credential from settings' })
+  })
+
   test('pi without a credential is unhealthy with the reason', async () => {
     expect(await healthWith({ BANGENT_PROVIDER: 'pi' })).toEqual({ healthy: false, line: `unhealthy: provider pi is unavailable: ${noCredential}` })
   })

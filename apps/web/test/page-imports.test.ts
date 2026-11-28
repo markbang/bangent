@@ -31,6 +31,13 @@ describe('apps/web widget ownership', () => {
     expect(tree).toContain("path: '/theme'")
   })
 
+  test('/settings is a registered route whose page takes widgets only from @bangent/ui', async () => {
+    const tree = await Bun.file(join(srcDir, 'routeTree.gen.ts')).text()
+    expect(tree).toContain("path: '/settings'")
+    expect(await importsOf('routes/settings.tsx')).toContain('../settings/settings-page')
+    expect(await importsOf('settings/settings-page.tsx')).toContain('@bangent/ui')
+  })
+
   test('/s/$sessionId is a registered route that renders ChatPage', async () => {
     const tree = await Bun.file(join(srcDir, 'routeTree.gen.ts')).text()
     expect(tree).toContain("path: '/s/$sessionId'")
@@ -41,8 +48,10 @@ describe('apps/web widget ownership', () => {
     const files = [
       ...(await Array.fromAsync(new Bun.Glob('routes/**/*.tsx').scan(srcDir))),
       ...(await Array.fromAsync(new Bun.Glob('chat/**/*.tsx').scan(srcDir))),
+      ...(await Array.fromAsync(new Bun.Glob('settings/**/*.tsx').scan(srcDir))),
     ]
     expect(files).toContain('chat/composer.tsx')
+    expect(files).toContain('settings/settings-page.tsx')
     const offenders: string[] = []
     for (const file of files) {
       const source = await Bun.file(join(srcDir, file)).text()

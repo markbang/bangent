@@ -6,6 +6,7 @@ import { space } from './tokens.stylex'
 
 export interface TextInputProps {
   label: string
+  type?: 'text' | 'password'
   placeholder?: string
   testId?: string
   hideLabel?: boolean
@@ -31,6 +32,7 @@ const styles = stylex.create({
 
 export function TextInput({
   label,
+  type = 'text',
   placeholder,
   testId,
   hideLabel = false,
@@ -53,6 +55,7 @@ export function TextInput({
       )}
       <Input
         id={id}
+        type={type}
         ref={inputRef}
         aria-label={hideLabel ? label : undefined}
         placeholder={placeholder}

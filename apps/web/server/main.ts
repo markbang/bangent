@@ -28,7 +28,7 @@ export async function startApiServer(): Promise<ApiServer> {
   const store = new RunStore({ path: databasePath })
   const sessions = new SessionStore({ path: databasePath })
   const attachments = new AttachmentStore({ path: databasePath, root: defaultAttachmentsRoot() })
-  const app = createChatApp({ provider: local.provider, config: local.config, store, sessions, filesRoot: defaultFilesRoot(), attachments })
+  const app = createChatApp({ provider: local.provider, config: local.config, settings: local.settings, store, sessions, filesRoot: defaultFilesRoot(), attachments })
   return {
     app,
     async close() {

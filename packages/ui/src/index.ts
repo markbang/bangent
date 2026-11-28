@@ -1,4 +1,5 @@
 export { Button, type ButtonProps, type ButtonVariant } from './button'
+export { ChoiceList, type ChoiceListOption, type ChoiceListProps } from './choice-list'
 export { ComposerMenu, composerOptionId, type ComposerMenuOption, type ComposerMenuProps } from './composer-menu'
 export { Combobox, type ComboboxOption, type ComboboxProps } from './combobox'
 export { Dialog, type DialogProps } from './dialog'

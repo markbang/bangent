@@ -12,8 +12,9 @@ import { initialPiMapState, mapPiEvent } from './chat/map-pi-event'
 import type { RunStore } from './chat/run-store'
 import { type SandboxProvider, SandboxRunError } from './chat/types'
 import { InvalidFileQueryError, listFiles } from './files/list-files'
-import type { ServerConfig } from './local/provider'
+import type { LocalSettings, ServerConfig } from './local/provider'
 import type { SessionStore } from './sessions/session-store'
+import { SettingsInputError } from './settings/input'
 
 type ErrorCode =
   | 'invalid-cursor'
@@ -32,6 +33,7 @@ type ErrorCode =
   | 'attachment-not-found'
   | 'approval-not-found'
   | 'invalid-answer'
+  | 'invalid-settings'
   | 'unavailable'
   | 'not-found'
   | 'internal'
@@ -170,6 +172,8 @@ export type ChatAppOptions = {
   attachments?: AttachmentStore
   /** What `GET /api/config` answers. */
   config?: ServerConfig
+  /** Behind `/api/providers` and `/api/settings`. */
+  settings?: LocalSettings
 }
 
 type LiveRun = { stopping: Promise<boolean> | undefined; stopped: AbortController; done: Promise<void> }
@@ -189,7 +193,7 @@ function contentDisposition(filename: string): string {
   return `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(filename)}`
 }
 
-export function createChatApp({ provider, store, heartbeatMs = 15_000, sessions, filesRoot, attachments, config }: ChatAppOptions) {
+export function createChatApp({ provider, store, heartbeatMs = 15_000, sessions, filesRoot, attachments, config, settings }: ChatAppOptions) {
   const app = new Hono()
   const live = new Map<string, LiveRun>()
 
@@ -333,6 +337,35 @@ export function createChatApp({ provider, store, heartbeatMs = 15_000, sessions,
     if (!config) throw new ApiError(503, 'unavailable', 'This server reports no configuration.')
     return c.json(config)
   })
+
+  const settingsOf = (): LocalSettings => {
+    if (!settings) throw new ApiError(503, 'unavailable', 'Settings are not configured on this server.')
+    return settings
+  }
+
+  /** Settings errors are the user's to fix; their messages never quote a credential. */
+  const settingsChange = async (change: Promise<unknown>) => {
+    try {
+      return await change
+    } catch (error) {
+      if (error instanceof SettingsInputError) throw new ApiError(400, 'invalid-settings', error.message)
+      throw error
+    }
+  }
+
+  app.get('/api/providers', (c) => c.json({ providers: settingsOf().providers() }))
+
+  app.get('/api/settings', (c) => c.json(settingsOf().view()))
+
+  app.put('/api/settings', async (c) => {
+    const control = settingsOf()
+    const body = await readJson(c, 'invalid-settings', '{ "provider": string, "model"?: string, "auth"?: string, "credential"?: string }')
+    return c.json(await settingsChange(control.save(body)))
+  })
+
+  app.delete('/api/settings/credential', async (c) => c.json(await settingsChange(settingsOf().removeCredential())))
+
+  app.delete('/api/settings', async (c) => c.json(await settingsChange(settingsOf().reset())))
 
   const resume = (c: Context, runId: string) => {
     const cursor = cursorFrom(c) ?? { runId, seq: 0 }

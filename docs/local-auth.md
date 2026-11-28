@@ -12,6 +12,8 @@ How the local server gives Pi an Anthropic credential when `BANGENT_PROVIDER=pi`
 
 ## How the server picks a credential
 
+A credential saved on the `/settings` page wins over all of the below for its provider and applies to the next chat without a restart; see `docs/decisions/0006-settings.md`. Without a settings file the environment alone decides, as follows.
+
 `apps/web/server/local/provider.ts` (`anthropicProvider`) takes exactly one source, first match wins:
 
 | Order | Source | Passed to Pi as |

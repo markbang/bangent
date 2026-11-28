@@ -9,8 +9,9 @@ export type Health = { healthy: boolean; line: string }
  */
 export function healthOf(config: ServerConfig): Health {
   if (config.provider === 'fake') return { healthy: true, line: 'healthy: provider fake' }
-  if (config.credential === undefined) return { healthy: false, line: `unhealthy: provider pi is unavailable: ${config.error ?? 'no credential source'}` }
-  const active = `healthy: provider pi, credential from ${config.credential}`
+  const source = config.credentialSource === 'settings' ? 'settings' : config.credential
+  if (source === undefined) return { healthy: false, line: `unhealthy: provider pi is unavailable: ${config.error ?? 'no credential source'}` }
+  const active = `healthy: provider pi, credential from ${source}`
   return { healthy: true, line: config.error === undefined ? active : `${active}; last error: ${config.error}` }
 }
 

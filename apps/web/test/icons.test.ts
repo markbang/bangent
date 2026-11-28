@@ -25,6 +25,7 @@ const expected = [
   'mic-off',
   'arrow-up',
   'more-horizontal',
+  'sliders',
 ]
 
 describe('icon set', () => {

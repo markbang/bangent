@@ -203,7 +203,7 @@ function useStacked(): boolean | undefined {
   )
 }
 
-const moreActions = { rename: 'Rename session', delete: 'Delete session' } as const
+const moreActions = { rename: 'Rename session', delete: 'Delete session', settings: 'Settings' } as const
 
 function useRunTransport(model: string) {
   const runIdRef = useRef<string | undefined>(undefined)
@@ -501,6 +501,8 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
     } else setRenameSignal((count) => count + 1)
   }
 
+  const openSettings = () => void navigate({ to: '/settings' })
+
   const askDelete = () => ask({ kind: 'delete-session', sessionId: activeId, title: activeTitle })
 
   const list = (filter: string, renameOnMount = false) => (
@@ -579,6 +581,7 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
                 onClick={askDelete}
               />
               <ThemeToggle {...theme} />
+              <IconButton data-testid="open-settings" label={moreActions.settings} name="sliders" onClick={openSettings} />
             </div>
           )}
           <div {...stylex.props(styles.actions, styles.mobileOnly)}>
@@ -597,10 +600,11 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
                 align="end"
                 triggerTestId="more-actions"
                 trigger={<IconButton label="More actions" name="more-horizontal" />}
-                items={[moreActions.rename, { label: moreActions.delete, tone: 'danger' }, themeActionLabel(theme.next)]}
+                items={[moreActions.rename, { label: moreActions.delete, tone: 'danger' }, themeActionLabel(theme.next), moreActions.settings]}
                 onSelect={(item) => {
                   if (item === moreActions.rename) startRename()
                   else if (item === moreActions.delete) askDelete()
+                  else if (item === moreActions.settings) openSettings()
                   else theme.toggle()
                 }}
               />

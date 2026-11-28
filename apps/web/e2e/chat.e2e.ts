@@ -1438,7 +1438,7 @@ test('icon-only buttons are labelled 28px targets with a focus ring; search, ren
   await expect(page).toHaveURL(new RegExp(`/s/${id}$`))
 
   await expect(page.getByTestId('more-actions')).toHaveCount(0)
-  for (const testId of ['rename-session', 'delete-session', 'theme-toggle']) await expect(page.getByTestId(testId)).toBeVisible()
+  for (const testId of ['rename-session', 'delete-session', 'theme-toggle', 'open-settings']) await expect(page.getByTestId(testId)).toBeVisible()
 
   await page.getByTestId('tool-summary').evaluate((node) => node.scrollIntoView({ block: 'nearest' }))
   await page.screenshot({ path: join(iconScreenshotDir, 'icons-1440.png') })
@@ -1447,7 +1447,7 @@ test('icon-only buttons are labelled 28px targets with a focus ring; search, ren
 
   const more = page.getByTestId('more-actions')
   await expect(more).toBeVisible()
-  for (const testId of ['rename-session', 'delete-session', 'theme-toggle']) await expect(page.getByTestId(testId)).toHaveCount(0)
+  for (const testId of ['rename-session', 'delete-session', 'theme-toggle', 'open-settings']) await expect(page.getByTestId(testId)).toHaveCount(0)
   await expect(more).toHaveAttribute('aria-label', 'More actions')
   await expect(more).toHaveAttribute('aria-haspopup', 'menu')
   const moreBox = (await more.boundingBox())!
@@ -1458,7 +1458,7 @@ test('icon-only buttons are labelled 28px targets with a focus ring; search, ren
   await page.keyboard.press('Enter')
   const menu = page.getByRole('menu')
   await expect(menu).toBeVisible()
-  await expect(menu.getByRole('menuitem')).toHaveText(['Rename session', 'Delete session', /^Switch to (dark|light) theme$/])
+  await expect(menu.getByRole('menuitem')).toHaveText(['Rename session', 'Delete session', /^Switch to (dark|light) theme$/, 'Settings'])
   const menuBox = (await menu.boundingBox())!
   expect(menuBox.x).toBeGreaterThanOrEqual(0)
   expect(menuBox.y).toBeGreaterThanOrEqual(0)
