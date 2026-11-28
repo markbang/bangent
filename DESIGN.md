@@ -1,0 +1,100 @@
+# Bangent · 界面设计指南 / Design guide
+
+[页面规范 / Page rules](#page-rules) · [验收 / Acceptance](#acceptance)
+
+Bangent 是在自己电脑上运行的编码助手。最常见的动作是续写一段对话、读懂一次工具调用、决定要不要接受改动。它需要一张好用的工作台，不需要一个介绍 AI 的首页。
+
+Bangent is a phone-first workspace for a local coding agent. Design for three jobs: continue a conversation, inspect what ran, and decide what to change.
+
+## 10 个现场参考 / Field notes
+
+2026-11-28 · Chromium 156 · 1440 × 900 CSS px · 1×. These are viewport captures of ten **first-party public pages**, not generated mockups. OpenCode and v0 show signed-out interfaces; Pi is a public session viewer. The other captures are explicitly identified as documentation or product demonstrations, not authenticated sessions. Each number links to the **full-size local image**; each product name links to the source. Sizes cited for the sites come from `getBoundingClientRect()` or `getComputedStyle()` in the captured viewport, not estimates from the thumbnails. Recommendations are ours.
+
+截图均来自官网，在同一桌面视口实拍；有演示动画的页面只记录其中一帧。手机在 Happy 图中是官网的产品演示，不是我们的移动端实测。图片仅作设计评议，不用于应用内素材。
+
+![十个页面的截图索引，按编号从左到右 / Ten captured pages, numbered in reading order](docs/design/reference-index.webp)
+
+### [01 ↗](docs/design/references/01-opencode.webp) · [OpenCode](https://app.opencode.ai/) — 空工作区 / Empty workspace
+
+左列是项目和设置，右列以搜索框为轴；空状态在搜索下面，而不是占满整页。白底、灰色工具、13 px Inter 提示，不用插画也能分清操作区域。**取其对齐，不取其小字号**：空状态应该指出下一处能操作的地方。
+
+A short project list sits to the left of a much wider search line. The small dark title and grey sentence sit close together beneath search, with the generous space **after** the group. Borrow the proximity between an empty state and its action, not the outer frame.
+
+### [02 ↗](docs/design/references/02-v0.webp) · [v0](https://v0.app/) — 第一条消息 / First prompt
+
+32 px Geist 问句正下方就是可输入的白色编辑区；模型、语音和发送贴着输入区底边。黑白灰承载操作，模板图片隔了一大段留白才出现。**取标题和输入框的距离**，不要把推荐模板搬进私人工作区。
+
+The title, insertion point and send arrow read as one unit. The small model control does not compete with the question; the big gap is **between jobs** (writing and browsing), not between the question and the field. Bangent should keep one real composer here, not a second field that redirects into chat.
+
+### [03 ↗](docs/design/references/03-happy.webp) · [Happy](https://happy.engineering/) — 双设备演示 / Desktop and phone demo
+
+同一组会话在桌面是左侧列表，在手机上就是主画面，而不是把桌面缩小。浅紫背景衬出两个深色屏幕；IBM Plex Sans 标题远大于工作区文字。两台设备之间窄，设备组与外部文字之间宽，读者自然会比较两种布局。
+
+The phone retains one readable list rather than a miniature multi-pane desktop. Bright text and sparse coloured icons survive the dark background. Borrow the **one-region-at-a-time** phone layout; skip the device frames, ratings and download badges.
+
+### [04 ↗](docs/design/references/04-cursor.webp) · [Cursor](https://cursor.com/) — 首页桌面与 CLI 演示 / Desktop & CLI demo
+
+左侧是任务，中间是对话，右侧是预览；叠在右下方的 CLI 则用等宽字说明这是另一种输入。浅米灰面板之间只有很淡的分隔；组内行距紧，任务组之间留白大。短任务名无需卡片也能扫读。
+
+A pinned task stays near its neighbours; a much wider pane carries the work. Proportional UI labels and the monospaced foreground command line distinguish navigation from execution. Borrow the narrow index and open working surface, not the layered windows or scenic background.
+
+### [05 ↗](docs/design/references/05-amp.webp) · [Amp](https://ampcode.com/docs/threads) — Threads 文档 / Documentation
+
+目录、正文、页内索引各归一列。中央正文实测 **704 px**，15 px 系统字体；线程 URL 变为等宽字。浅底仅用微弱的灰绿选中行，大留白放在列间，而不是每行都画框。适合借到对话阅读列。
+
+The prose and embedded thread image share a left edge. A quieter right index does not push the paragraph out to the edge of a wide monitor. Use a bounded measure for the transcript **and** its reply field; a chat with two destinations does not need a third index.
+
+### [06 ↗](docs/design/references/06-pi.webp) · [Pi](https://pi.dev/session/#0ea51497613daf7e1de28ee99950b074) — 公开会话 / Public session viewer
+
+左侧树把 `user`、`read`、`bash` 密排在同一列，右侧留足行宽显示会话、系统提示与工具。等宽字让路径和字段对齐；黑底、灰白正文与少量橙色标题划分层次，段间空隙比树行之间大得多。
+
+The tree is for locating an event; the wider pane is for reading its contents. Tool names and paths are more informative than decorative avatars. Borrow that distinction in a **collapsible trace**; don't copy the tiny tree text or open every machine record by default.
+
+### [07 ↗](docs/design/references/07-cline.webp) · [Cline](https://cline.bot/) — “See Cline at work” 演示 / IDE demo
+
+“Understand” 的标题和说明在左，真正的编辑器在右；编辑器内又把对话和代码并排。外部标题是圆润的无衬线字，文件是密排等宽字。淡紫色只把当前演示从页面里划出来，内部靠分栏和留白，而非一组彩色按钮。
+
+The page devotes more area to evidence than to the explanation. The editor’s restrained colour and tighter line spacing distinguish source from UI copy. Borrow the adjacency of request and evidence: put a file path and its diff at the tool that produced them, not in a detached activity feed. Leave the pastel tabs on the marketing site.
+
+### [08 ↗](docs/design/references/08-aider.webp) · [Aider](https://aider.chat/#getting-started) — Getting Started
+
+单个深炭色命令区比标题更占地方。标题是无衬线，命令为 17.6 px 等宽字，灰色注释与浅色命令略有区分。命令顶格对齐，不同模型示例之间留整行，扫读时不必逐字判断哪里换了任务。
+
+One uninterrupted code sample, not a tile per command. Blank lines carry the grouping; the syntax colours do not have to. Preserve spaces, newlines and signs in Bangent output. Let a long line scroll **inside** its output; do not recolour the entire conversation like a terminal.
+
+### [09 ↗](docs/design/references/09-zed.webp) · [Zed](https://zed.dev/docs/ai/agent-panel#reviewing-changes) — 审阅改动文档 / Reviewing Changes docs
+
+正文约 **690 px** 宽；20 px IBM Plex Serif 节标题、16 px Quattro 正文与 14 px Lilex 命令各有职责。暖白底、浅蓝选中项、轻灰快捷键让操作可定位。段内行距比章节间隔小，不用卡片也能读出从审阅到终端的转换。
+
+The heading, explanatory paragraphs and inline command names occupy the same column. An outline stays at the edge rather than interrupting it. Borrow the **separation of type roles** and the spacing change at a section boundary, not a third font family.
+
+### [10 ↗](docs/design/references/10-conductor.webp) · [Conductor](https://www.conductor.build/) — 工作区演示 / Workspace demo
+
+左列定位工作区，中列读消息，右列逐行列出改动。中列的人类请求靠右，工具汇总很短；右列用最少的红绿和 `+` / `−` 标示文件变化。文件行紧凑，输入区与对话之间则有明显间隔。
+
+The paths share a starting edge and change counts sit beside them, so review does not require reading another paragraph. Borrow the signed, aligned rows, **not** the permanent third pane: on a phone changes belong just above the composer, and only when there are changes.
+
+<a id="page-rules"></a>
+## 页面规范 / Page rules
+
+These are Bangent decisions, not the competitors’ CSS. [Style tokens](docs/design/tokens.json) and their [StyleX bindings](packages/ui/src/tokens.stylex.ts) own values; [theme variables](packages/ui/src/themes.css) own the light/dark colours. Use the [shared widgets](packages/ui/src) for controls, focus and overlays.
+
+| 场景 / Surface | 规则 / Decision |
+| --- | --- |
+| 全局 / All pages | Paper for the frame, ink for content, iris for focus/selection. Ember means something needs attention; use `bad` for readable error text. Flat surfaces, one hairline, no shadows, cards or explanatory slogans. 色彩标示交互或状态，不作装饰；状态也要用文字或符号表达。 |
+| 字体 / Type | UI and human prompts: sans, 15 px body. Machine-written replies, paths, commands and output: mono; **13 px floor**, preserve whitespace. One leading title; use the caption role for metadata, not prose. 人写的消息和机器输出不用气泡或头像来区分。 |
+| 间距 / Spacing | Use 4–8 px inside small controls, 12–16 px within a task, 24–32 px between tasks. Put more space between jobs than between a label and its field. Desktop reading gutter 24 px; phone 16 px. 标签贴近字段，换任务才拉开距离。 |
+| `/`, `/s/:sessionId` | 256 px session rail on desktop; one reading column capped at 768 px **including gutters**, centred in the remaining pane. Below the 900 px split, open sessions and search in the sheet. 标题、调用记录与输入区共用对齐线，不让侧栏随宽屏无限变宽。 |
+| 空会话 / First prompt | Put the session title beside the first editable task, not alone in the middle of an empty canvas. Keep the same composer when the first reply arrives. On phones keep it within thumb reach. 不加示例消息，不重复标题，不抢移动端键盘焦点。 |
+| 进行中 / Running thread | A human prompt ends at the trailing edge but multi-line text reads from its start. Tool summaries expand in place; a diff keeps its signs. Approvals identify the action inline. Retry/Resume take space only when available. Never imply local execution is isolated. 先看到做了什么，再按需展开原文。 |
+| `/setup`, `/login` | One narrow column: mark, one title, labelled fields, one submit action, inline error. Keep labels visible after input. 注册与登录同构；手机上不压缩字号或点击区。 |
+| `/settings` | Same reading measure as chat. Put active configuration first, then provider rows and editable fields, then the filesystem path in mono. No settings cards; do not show a saved key. 保存按钮留在对应字段下方，不把路径排成副标题。 |
+| `/theme` | This is a specimen, not a product home: show both themes using the **actual** tokens and controls; stack the two at narrow widths. 样本页用于检查规则，不另造皮肤。 |
+
+<a id="acceptance"></a>
+## 验收 / Acceptance
+
+- Open an empty session and a populated one at 1440, 768 and 390 px. Sending the first message must not lose the draft before submission or duplicate the composer. 手机能找回已有会话，也能从空搜索结果恢复。
+- Inspect a long path, a multi-line prompt and mixed English/中文. Keep horizontal scrolling inside code. Expanded changes must leave their actions and the message field reachable. 工具输出不能挤出页面。
+- Tab to the composer, send, expand a tool, open/close a sheet or menu and return to its trigger. Frequent touch actions should offer at least **44 × 44 px** on compact screens; a small glyph does not require a small hit target.
+- Check light and dark in the rendered product. `bun run contrast` checks token pairs; `bun run typecheck`, `bun run build` and the chat browser tests check the running implementation. Screenshots are review evidence, not snapshot tests. 截图中只用测试数据，不能包含密钥。

@@ -13,6 +13,8 @@ Rules for any agent working in this repository.
 
 ## Style
 
+Before adding or changing a page or shared control, follow the [page rules and acceptance checks in DESIGN.md](DESIGN.md#page-rules).
+
 The bar is Linear's site and Apple Notes: simple goal, simple architecture, simple design, simple implementation.
 
 - No cards. No bordered or tinted containers with radius and shadow. Hierarchy comes from type and whitespace; one hairline weight separates things. Elevation exists only for real layers (menu, dialog), and then it is one hairline, no shadow.
