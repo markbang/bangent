@@ -21,7 +21,7 @@ import { dirname, join, posix, relative, resolve, sep } from 'node:path'
 import { describe, errnoOf, WorkspaceError } from './errors'
 import { ensureParent, fileId, lexists, removeTreeExceptGit } from './fs-util'
 import type { GitignoreFile } from './gitignore'
-import { acquireRuntimeLock, exchangeSupported, type RuntimeLock } from './native'
+import { acquireRuntimeLock, exchangeSupported, makeWhiteout, type RuntimeLock } from './native'
 import { type CompiledPolicy, compilePolicy, readPolicy } from './policy'
 import { carryParents, findCarryConflict, finishCommitted, resolveIntent, runSwitch, siblingPaths } from './rewind'
 import { PackReader, referencedPacks, removeUnreferencedPacks } from './pack'
@@ -312,6 +312,8 @@ export class LocalWorkspace implements Workspace {
             rmSync(temp, { force: true })
             if (entry.type === 'symlink') {
               symlinkSync(entry.target!, temp)
+            } else if (entry.type === 'whiteout') {
+              makeWhiteout(temp)
             } else {
               bytesCopied += materialiseFile(snapshotDir, entry, temp, materialiseTier(binding.tier))
             }

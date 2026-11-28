@@ -1,14 +1,16 @@
 import { type BigIntStats, type Dirent, lstatSync, readdirSync, readFileSync, readlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { type GitignoreFile, isGitignored, parseGitignore } from './gitignore'
+import { isOpaqueDir, isWhiteout } from './native'
 import type { CompiledPolicy } from './policy'
 import type { SkippedKind } from './types'
 
-export type EntryType = 'dir' | 'file' | 'symlink'
+/** `whiteout` and an `opaque` directory are the marks of an overlay upper directory (`native.ts`). */
+export type EntryType = 'dir' | 'file' | 'symlink' | 'whiteout'
 
 export type StatStamp = { mode: number; size: number; mtimeNs: string; ctimeNs: string; ino: string }
 
-export type WalkEntry = StatStamp & { path: string; type: EntryType; target?: string }
+export type WalkEntry = StatStamp & { path: string; type: EntryType; target?: string; opaque?: true }
 
 export type WalkResult = {
   root: StatStamp
@@ -105,12 +107,14 @@ export function walkProject(root: string, compiled: CompiledPolicy): WalkResult 
       }
       stat ??= lstatSync(full, { bigint: true })
       if (stat.isDirectory()) {
-        entries.push({ path, type: 'dir', ...stampOf(stat) })
+        entries.push({ path, type: 'dir', ...stampOf(stat), ...(isOpaqueDir(full) && { opaque: true as const }) })
         stack.push({ path, gitignores })
       } else if (stat.isFile()) {
         entries.push({ path, type: 'file', ...stampOf(stat) })
       } else if (stat.isSymbolicLink()) {
         entries.push({ path, type: 'symlink', target: readlinkSync(full), ...stampOf(stat) })
+      } else if (isWhiteout(stat)) {
+        entries.push({ path, type: 'whiteout', ...stampOf(stat) })
       } else {
         skipped.push({ path, kind: stat.isSocket() ? 'socket' : stat.isFIFO() ? 'fifo' : 'device' })
         carry.push(path)

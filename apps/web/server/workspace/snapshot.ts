@@ -19,7 +19,7 @@ import {
 import { basename, dirname, join } from 'node:path'
 import { errnoOf } from './errors'
 import type { GitignoreFile } from './gitignore'
-import { setTimesNs } from './native'
+import { makeWhiteout, setOpaqueDir, setTimesNs } from './native'
 import { type Blob, PackReader, PackWriter, packLimit, packPath, packsDir } from './pack'
 import type { CompiledPolicy } from './policy'
 import type { ExclusionPolicy, Tier, WorkspaceId } from './types'
@@ -28,8 +28,9 @@ import { isExcluded, sameStamp, type StatStamp, stampOf, type WalkEntry, withGit
 /** A file entry has `sha256`; a packed file also has `blob`, a large file (and every file of a version 1 manifest) is under `tree/`. */
 export type ManifestEntry = WalkEntry & { sha256?: string; blob?: Blob }
 
+/** Version 3 adds `whiteout` entries and `opaque` directories. */
 export type Manifest = {
-  version: 1 | 2
+  version: 1 | 2 | 3
   workspace: WorkspaceId
   seq: number
   root: StatStamp
@@ -208,7 +209,7 @@ export async function writeSnapshot(input: SnapshotInput): Promise<SnapshotOutpu
     for (const path of treeFiles) fsyncPath(path)
     for (const dir of [...treeDirs].sort((a, b) => b.length - a.length)) fsyncPath(dir)
     const manifest: Manifest = {
-      version: 2,
+      version: 3,
       workspace: input.workspace,
       seq: input.seq,
       root: input.walk.root,
@@ -349,9 +350,12 @@ export function materialise(
       const target = join(dest, entry.path)
       if (entry.type === 'dir') {
         mkdirSync(target, { mode: 0o700 })
+        if (entry.opaque) setOpaqueDir(target)
         dirs.push(entry)
       } else if (entry.type === 'symlink') {
         symlinkSync(entry.target!, target)
+      } else if (entry.type === 'whiteout') {
+        makeWhiteout(target)
       } else {
         bytesCopied += writeFileFromSnapshot(snapshotDir, entry, target, tier, packs)
         files++
