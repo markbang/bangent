@@ -1,7 +1,7 @@
 import * as stylex from '@stylexjs/stylex'
 import { Icon } from './icons'
 import { focusRing } from './styles'
-import { color, size, type } from './tokens.stylex'
+import { breakpoint, color, size, type } from './tokens.stylex'
 
 export interface SendButtonProps {
   mode: 'send' | 'stop'
@@ -18,8 +18,8 @@ const styles = stylex.create({
     justifyContent: 'center',
     flexShrink: 0,
     boxSizing: 'border-box',
-    width: size.composerSend,
-    height: size.composerSend,
+    width: { default: size.composerSend, [breakpoint.compact]: size.touchTarget },
+    height: { default: size.composerSend, [breakpoint.compact]: size.touchTarget },
     padding: 0,
     margin: 0,
     borderWidth: 0,

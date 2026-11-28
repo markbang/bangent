@@ -19,7 +19,7 @@ const styles = stylex.create({
     alignSelf: 'flex-end',
     maxWidth: '80%',
     minWidth: 0,
-    textAlign: 'end',
+    textAlign: 'start',
   },
   assistant: {
     display: 'flex',
@@ -33,6 +33,9 @@ const styles = stylex.create({
     overflowWrap: 'anywhere',
     fontSize: type.bodySize,
     lineHeight: type.bodyLineHeight,
+  },
+  reply: {
+    fontFamily: type.monoFont,
   },
   file: {
     margin: 0,
@@ -64,7 +67,7 @@ export function MessageList({ messages, streaming = false }: { messages: readonl
           case 'assistant-text':
             return (
               <li key={block.id} data-testid="assistant-message" {...stylex.props(styles.assistant)}>
-                <p data-testid="assistant-text" {...stylex.props(styles.text)}>
+                <p data-testid="assistant-text" {...stylex.props(styles.text, styles.reply)}>
                   {block.text}
                 </p>
               </li>

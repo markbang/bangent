@@ -961,9 +961,10 @@ test('the composer popup is a top-hairline paper panel above the input, with scr
     const menu = composerMenu(page)
     await expect(menu).toBeVisible()
     await expect(composerOptions(page).filter({ hasText: /^AGENTS\.md/ })).toHaveCount(1)
+    const nextLabel = await composerOptions(page).nth(1).innerText()
     await page.keyboard.press('ArrowDown')
     const selected = page.locator('[data-testid="composer-option"][data-selected="true"]')
-    await expect.poll(() => optionText(selected)).toBe('AGENTS.md✓')
+    await expect.poll(() => optionText(selected)).toBe(`${nextLabel}✓`)
     await expect(selected.getByTestId('composer-option-check').locator('svg')).toBeVisible()
 
     const style = await menu.evaluate((node) => {
@@ -1382,7 +1383,7 @@ test('/theme still renders', async ({ page }) => {
   expect(errors).toEqual([])
 })
 
-test('icon-only buttons are labelled 28px targets with a focus ring; search, rename and collapse work; screenshots', async ({ page, context }) => {
+test('icon actions have names, visible focus and input-appropriate targets; search, rename and collapse work', async ({ page, context }) => {
   const errors = trackErrors(page)
   ensureDir(iconScreenshotDir)
   await context.grantPermissions(['clipboard-read', 'clipboard-write'])
@@ -1451,7 +1452,10 @@ test('icon-only buttons are labelled 28px targets with a focus ring; search, ren
   await expect(more).toHaveAttribute('aria-label', 'More actions')
   await expect(more).toHaveAttribute('aria-haspopup', 'menu')
   const moreBox = (await more.boundingBox())!
-  expect([moreBox.width, moreBox.height]).toEqual([28, 28])
+  expect(moreBox.width).toBeGreaterThanOrEqual(44)
+  expect(moreBox.height).toBeGreaterThanOrEqual(44)
+  const sendBox = (await page.getByTestId('send-button').boundingBox())!
+  expect(Math.min(sendBox.width, sendBox.height)).toBeGreaterThanOrEqual(44)
   const sessionsBox = (await page.getByTestId('sessions-trigger').boundingBox())!
   expect(sessionsBox.x + sessionsBox.width).toBeLessThanOrEqual(moreBox.x)
   await more.focus()
@@ -1492,4 +1496,59 @@ test('icon-only buttons are labelled 28px targets with a focus ring; search, ren
   }
 
   expect(errors).toEqual([])
+})
+
+test('a phone can find and reopen a session; closing the sheet clears only its search', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await open(page)
+  const id = await newChat(page)
+  const title = 'Review 编辑器 routes'
+  const save = Promise.withResolvers<void>()
+  await page.route(`**/api/sessions/${id}`, async (route) => {
+    if (route.request().method() === 'PUT' && route.request().postDataJSON().messages.length > 0) await save.promise
+    await route.continue()
+  })
+  try {
+    await send(page, title)
+    await expect(lastAssistantText(page)).toHaveText(`You said: ${title}`)
+    await page.getByTestId('new-chat').click()
+    await expect(page).not.toHaveURL(new RegExp(`/s/${id}$`))
+  } finally {
+    save.resolve()
+  }
+  await sessionReady(page)
+
+  await page.setViewportSize({ width: 390, height: 844 })
+  const trigger = page.getByTestId('sessions-trigger')
+  const sheet = page.getByTestId('sessions-sheet')
+  const search = sheet.getByRole('textbox', { name: 'Search sessions' })
+  await trigger.click()
+  await search.fill('nothing by this name')
+  await expect(sheet.getByRole('status')).toHaveText('No matching sessions')
+  await expect(sheet.getByTestId('session-row')).toHaveCount(0)
+  await search.fill('REVIEW 编辑器')
+  await sheet.getByRole('button', { name: title, exact: true }).click()
+  await expect(sheet).toBeHidden()
+  await expect(page).toHaveURL(new RegExp(`/s/${id}$`))
+  await expect(lastAssistantText(page)).toHaveText(`You said: ${title}`)
+  await trigger.click()
+  await expect(search).toHaveValue('')
+  await page.keyboard.press('Escape')
+  await expect(trigger).toBeFocused()
+})
+
+test('a long change list leaves conflict decisions and the composer in reach on a phone', async ({ page }) => {
+  const changes = Array.from({ length: 60 }, (_, i) => ({ path: `src/编辑器/revision-${i}.ts`, kind: 'modified', dir: false, conflict: i === 0 }))
+  await page.route('**/api/sessions/*/changes', (route) => route.fulfill({ json: { changes } }))
+  await page.setViewportSize({ width: 375, height: 667 })
+  await open(page)
+  await page.getByTestId('changes-toggle').click()
+  const rows = page.getByTestId('change-row')
+  await expect(rows.first()).toContainText('(conflict)')
+  await rows.last().scrollIntoViewIfNeeded()
+  await expect(rows.last()).toBeInViewport()
+  for (const id of ['keep-mine', 'keep-main', 'composer-input', 'send-button']) {
+    await expect(page.getByTestId(id)).toBeInViewport({ ratio: 1 })
+  }
+  await expectNoHorizontalOverflow(page)
 })

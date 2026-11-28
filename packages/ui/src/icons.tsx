@@ -2,7 +2,7 @@ import * as stylex from '@stylexjs/stylex'
 import type { ButtonHTMLAttributes, Ref } from 'react'
 import { focusRing } from './styles'
 import { type IconName } from './icon-names'
-import { border, color, size } from './tokens.stylex'
+import { border, breakpoint, color, size } from './tokens.stylex'
 
 export { iconLabels, iconNames, type IconName } from './icon-names'
 
@@ -89,8 +89,8 @@ const styles = stylex.create({
     justifyContent: 'center',
     flexShrink: 0,
     boxSizing: 'border-box',
-    width: size.iconButton,
-    height: size.iconButton,
+    width: { default: size.iconButton, [breakpoint.compact]: size.touchTarget },
+    height: { default: size.iconButton, [breakpoint.compact]: size.touchTarget },
     padding: 0,
     margin: 0,
     borderWidth: 0,

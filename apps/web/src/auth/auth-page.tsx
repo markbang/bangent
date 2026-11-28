@@ -1,5 +1,5 @@
 import { Button } from '@bangent/ui'
-import { color, size, space, type } from '@bangent/ui/tokens.stylex'
+import { breakpoint, color, size, space, type } from '@bangent/ui/tokens.stylex'
 import * as stylex from '@stylexjs/stylex'
 import { useState, type FormEvent, type ReactNode } from 'react'
 import { BrandMark } from '../brand-mark'
@@ -8,9 +8,7 @@ import { page } from '../page-styles'
 const styles = stylex.create({
   main: {
     maxWidth: size.dialogWidth,
-    marginInline: 'auto',
-    paddingInline: space.xl,
-    paddingTop: space.x4l,
+    paddingBlock: { default: space.x4l, [breakpoint.compact]: space.x2l },
   },
   title: {
     margin: 0,
@@ -29,7 +27,7 @@ const styles = stylex.create({
     margin: 0,
     fontSize: type.captionSize,
     lineHeight: type.captionLineHeight,
-    color: color.ember,
+    color: color.bad,
   },
 })
 
@@ -48,7 +46,7 @@ export function AuthPage({ title, action, testId, onSubmit, children }: { title:
   }
 
   return (
-    <main data-testid={testId} {...stylex.props(styles.main)}>
+    <main data-testid={testId} {...stylex.props(page.column, styles.main)}>
       <BrandMark />
       <h1 {...stylex.props(page.title, styles.title)}>{title}</h1>
       <form onSubmit={submit} {...stylex.props(styles.form)}>

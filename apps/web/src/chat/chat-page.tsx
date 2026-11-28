@@ -7,6 +7,7 @@ import { useNavigate } from '@tanstack/react-router'
 import { DefaultChatTransport, type FileUIPart } from 'ai'
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { BrandMark } from '../brand-mark'
+import { page } from '../page-styles'
 import { AttachmentUploadError, oversizeMessage, uploadAttachment } from './attachments-client'
 import { ApprovalStack, type ApprovalResolution } from './approval-row'
 import { ChangesPanel } from './changes-panel'
@@ -35,7 +36,7 @@ import { signOut } from '../auth/auth-client'
 const styles = stylex.create({
   shell: {
     display: 'grid',
-    gridTemplateColumns: { default: 'minmax(0, 1fr) minmax(0, 3fr)', [breakpoint.stack]: 'minmax(0, 1fr)' },
+    gridTemplateColumns: { default: `${size.sessionRail} minmax(0, 1fr)`, [breakpoint.stack]: 'minmax(0, 1fr)' },
     height: '100dvh',
     overflow: 'hidden',
   },
@@ -50,7 +51,7 @@ const styles = stylex.create({
     minHeight: 0,
     overflowY: 'auto',
     paddingBlock: space.xl,
-    paddingInline: space.xl,
+    paddingInline: space.lg,
     borderInlineEndWidth: border.hairline,
     borderInlineEndStyle: 'solid',
     borderInlineEndColor: color.hairline,
@@ -83,6 +84,7 @@ const styles = stylex.create({
   sessions: {
     display: 'flex',
     flexDirection: 'column',
+    flexGrow: 1,
     gap: space.sm,
     minWidth: 0,
   },
@@ -91,18 +93,14 @@ const styles = stylex.create({
     flexDirection: 'column',
     minWidth: 0,
     minHeight: 0,
-    height: '100dvh',
+    backgroundColor: color.surface,
   },
   header: {
     display: 'flex',
     alignItems: 'center',
-    gap: { default: space.lg, [breakpoint.stack]: space.sm },
-    minWidth: 0,
-    paddingBlock: space.md,
-    paddingInline: { default: space.xl, [breakpoint.stack]: space.lg },
-    borderBottomWidth: border.hairline,
-    borderBottomStyle: 'solid',
-    borderBottomColor: color.hairline,
+    flexShrink: 0,
+    gap: space.sm,
+    paddingBlock: { default: space.lg, [breakpoint.compact]: space.sm },
   },
   title: {
     flexGrow: 1,
@@ -116,9 +114,6 @@ const styles = stylex.create({
     letterSpacing: type.headingTracking,
     fontWeight: type.headingWeight,
   },
-  placeholder: {
-    color: color.ink3,
-  },
   mobileOnly: {
     display: { default: 'none', [breakpoint.stack]: 'flex' },
   },
@@ -129,6 +124,7 @@ const styles = stylex.create({
     display: 'flex',
     alignItems: 'center',
     flexShrink: 0,
+    marginInlineStart: 'auto',
     gap: space.xs,
   },
   scroll: {
@@ -138,37 +134,40 @@ const styles = stylex.create({
     overflowX: 'hidden',
     overflowY: 'auto',
   },
-  column: {
-    boxSizing: 'border-box',
-    width: '100%',
-    maxWidth: size.pageMax,
-    minWidth: 0,
-    marginInline: 'auto',
-    paddingInline: space.xl,
-  },
+  emptyScroll: { display: 'none' },
   messages: {
     display: 'flex',
     flexDirection: 'column',
     gap: space.xl,
     paddingBlock: space.xl,
   },
-  empty: {
+  entryTitle: {
     display: 'flex',
-    flexDirection: 'column',
-    gap: size.iconGap,
     alignItems: 'center',
-    justifyContent: 'center',
-    height: '100%',
+    gap: space.md,
     margin: 0,
-    fontSize: type.titleSize,
-    lineHeight: type.titleLineHeight,
-    letterSpacing: type.titleTracking,
-    fontWeight: type.titleWeight,
-    color: color.ink3,
+    marginBlockEnd: space.xl,
+    fontSize: { default: type.displaySize, [breakpoint.compact]: type.titleSize },
+    lineHeight: type.displayLineHeight,
+    letterSpacing: type.displayTracking,
+    fontWeight: type.displayWeight,
+  },
+  entryLabel: {
+    minWidth: 0,
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+  },
+  entryFooter: {
+    marginBlockStart: 'auto',
+    marginBlockEnd: { default: 'auto', [breakpoint.stack]: 0 },
   },
   footer: {
     flexShrink: 0,
-    paddingBottom: space.lg,
+    paddingBottom: `max(${space.lg}, env(safe-area-inset-bottom))`,
+  },
+  writingArea: {
+    paddingBlockStart: space.md,
     borderTopWidth: border.hairline,
     borderTopStyle: 'solid',
     borderTopColor: color.hairline,
@@ -178,8 +177,7 @@ const styles = stylex.create({
     alignItems: 'center',
     gap: space.md,
     minWidth: 0,
-    minHeight: size.control,
-    paddingBlock: space.sm,
+    paddingBlock: { default: 0, ':not(:empty)': space.sm },
   },
   error: {
     minWidth: 0,
@@ -259,6 +257,7 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
   const [collapsed, setCollapsed] = useState(false)
   const [searchOpen, setSearchOpen] = useState(false)
   const [query, setQuery] = useState('')
+  const [sheetQuery, setSheetQuery] = useState('')
   const [renameSignal, setRenameSignal] = useState(0)
   const [sheetRename, setSheetRename] = useState(false)
   const [draft, setDraft] = useState('')
@@ -292,6 +291,7 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
   const ready = sessionId !== undefined && loadedId === sessionId
   const autosave = useSessionAutosave(sessionId, { messages: chat.messages, draft, model }, ready && !streaming)
   const queue = approvals[activeId] ?? []
+  const firstPrompt = ready && chat.messages.length === 0 && queue.length === 0
   const scroll = useStickToBottom(chat.messages, queue)
   const visibleSessions = sessions.filter((session) => session.hasMessages || session.id === activeId)
   const activeSession = sessions.find((session) => session.id === activeId)
@@ -304,6 +304,8 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
   useEffect(() => {
     let cancelled = false
     const load = async () => {
+      await autosave.flush()
+      if (cancelled) return
       if (sessionId === undefined) {
         const list = await sessionsApi.listSessions()
         const target = list.find((entry) => entry.hasMessages) ?? (await sessionsApi.createSession())
@@ -490,7 +492,10 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
   }
 
   useEffect(() => {
-    if (!sheetOpen) setSheetRename(false)
+    if (!sheetOpen) {
+      setSheetRename(false)
+      setSheetQuery('')
+    }
   }, [sheetOpen])
 
   const closeSearch = () => {
@@ -567,13 +572,20 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
       )}
 
       <main aria-busy={!ready} {...stylex.props(styles.main)}>
-        <header {...stylex.props(styles.header)}>
+        <header {...stylex.props(page.column, styles.header)}>
           {collapsed ? (
             <div {...stylex.props(styles.desktopOnly)}>
               <IconButton label="Expand sidebar" name="panel-left" onClick={() => setCollapsed(false)} />
             </div>
           ) : null}
-          <h1 {...stylex.props(styles.title, activeSession?.hasMessages === false && styles.placeholder)}>{activeLabel}</h1>
+          {firstPrompt ? (
+            <span {...stylex.props(styles.brand, !collapsed && styles.mobileOnly)}>
+              <BrandMark size="small" />
+              bangent
+            </span>
+          ) : (
+            <h1 title={activeLabel} {...stylex.props(styles.title)}>{activeLabel}</h1>
+          )}
           {stacked === true ? null : (
             <div {...stylex.props(styles.actions, styles.desktopOnly)}>
               <IconButton data-testid="rename-session" label={moreActions.rename} name="pencil" onClick={startRename} />
@@ -597,7 +609,8 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
               onOpenChange={setSheetOpen}
               testIds={{ trigger: 'sessions-trigger', popup: 'sessions-sheet', close: 'sessions-close' }}
             >
-              {list('', sheetRename)}
+              <TextInput label="Search sessions" hideLabel placeholder="Search sessions" value={sheetQuery} onChange={(event) => setSheetQuery(event.target.value)} />
+              {list(sheetQuery, sheetRename)}
             </Sheet>
             {stacked === false ? null : (
               <Menu
@@ -617,25 +630,26 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
           </div>
         </header>
 
-        <div ref={scroll.ref} onScroll={scroll.onScroll} {...stylex.props(styles.scroll)}>
-          {chat.messages.length === 0 && queue.length === 0 ? (
-            <p data-testid="empty-state" {...stylex.props(styles.empty)}>
-              <BrandMark size="small" />
-              New session
-            </p>
-          ) : (
-            <div {...stylex.props(styles.column, styles.messages)}>
+        <div ref={scroll.ref} onScroll={scroll.onScroll} {...stylex.props(styles.scroll, firstPrompt && styles.emptyScroll)}>
+          {chat.messages.length > 0 || queue.length > 0 ? (
+            <div {...stylex.props(page.column, styles.messages)}>
               {chat.messages.length > 0 ? <MessageList messages={chat.messages} streaming={streaming} /> : null}
               <ApprovalStack queue={queue} onResolve={resolve} />
             </div>
-          )}
+          ) : null}
         </div>
         <p data-testid="approval-live" role="status" aria-live="polite" {...stylex.props(visuallyHidden.root)}>
           {announcement}
         </p>
 
-        <footer {...stylex.props(styles.footer)}>
-          <div {...stylex.props(styles.column)}>
+        <footer {...stylex.props(page.column, styles.footer, firstPrompt && styles.entryFooter)}>
+          {firstPrompt ? (
+            <h1 data-testid="empty-state" {...stylex.props(styles.entryTitle)}>
+              <BrandMark />
+              <span title={activeLabel} {...stylex.props(styles.entryLabel)}>{activeLabel}</span>
+            </h1>
+          ) : null}
+          <div {...stylex.props(styles.writingArea)}>
             {sessionId !== undefined && ready ? <ChangesPanel sessionId={sessionId} idle={!streaming} /> : null}
             <div data-testid="chat-status" role={failed ? 'alert' : 'status'} {...stylex.props(styles.status)}>
               {failed ? (

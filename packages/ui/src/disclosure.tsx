@@ -3,7 +3,7 @@ import * as stylex from '@stylexjs/stylex'
 import type { ReactNode } from 'react'
 import { buttonStyles } from './button'
 import { cx, focusRing } from './styles'
-import { size, space } from './tokens.stylex'
+import { breakpoint, size, space } from './tokens.stylex'
 
 export interface DisclosureProps {
   trigger: ReactNode
@@ -21,7 +21,7 @@ const styles = stylex.create({
   },
   trigger: {
     height: 'auto',
-    minHeight: size.control,
+    minHeight: { default: size.control, [breakpoint.compact]: size.touchTarget },
     paddingBlock: space.sm,
     paddingInline: 0,
     borderWidth: 0,

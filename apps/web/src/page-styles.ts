@@ -1,18 +1,24 @@
-import { border, color, size, space, type } from '@bangent/ui/tokens.stylex'
+import { border, breakpoint, color, size, space, type } from '@bangent/ui/tokens.stylex'
 import * as stylex from '@stylexjs/stylex'
 
 export const page = stylex.create({
-  main: {
-    maxWidth: size.pageMax,
+  column: {
+    boxSizing: 'border-box',
+    width: '100%',
+    minWidth: 0,
+    maxWidth: size.readingMax,
     marginInline: 'auto',
-    paddingInline: space.xl,
-    paddingBlock: space.x2l,
+    paddingInline: { default: space.xl, [breakpoint.compact]: space.lg },
+  },
+  document: {
+    paddingBlock: { default: space.x3l, [breakpoint.compact]: space.xl },
   },
   header: {
     display: 'flex',
     alignItems: 'center',
-    gap: space.xl,
-    paddingBottom: space.x2l,
+    flexWrap: 'wrap',
+    gap: { default: space.xl, [breakpoint.compact]: space.lg },
+    paddingBottom: space.xl,
   },
   title: {
     margin: 0,

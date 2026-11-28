@@ -1,7 +1,7 @@
 import * as stylex from '@stylexjs/stylex'
 import type { ButtonHTMLAttributes, Ref } from 'react'
 import { focusRing } from './styles'
-import { border, color, radius, size, space, type } from './tokens.stylex'
+import { border, breakpoint, color, radius, size, space, type } from './tokens.stylex'
 
 export type ButtonVariant = 'fill' | 'line' | 'quiet' | 'iris'
 
@@ -22,7 +22,8 @@ export const buttonStyles = stylex.create({
     alignItems: 'center',
     justifyContent: 'center',
     gap: size.iconGap,
-    height: size.control,
+    minWidth: { default: 0, [breakpoint.compact]: size.touchTarget },
+    height: { default: size.control, [breakpoint.compact]: size.touchTarget },
     paddingInline: space.lg,
     margin: 0,
     borderWidth: border.hairline,

@@ -322,7 +322,7 @@ function Pane({ theme }: { theme: Theme }) {
       <Section title="Type" testId={`theme-${theme}-type`}>
         <div>
           <TypeRow sample={styles.display} label="40">
-            Session is a sandbox
+            Session history
           </TypeRow>
           <TypeRow sample={styles.title} label="26">
             Tool calls read as evidence
@@ -353,7 +353,7 @@ function Pane({ theme }: { theme: Theme }) {
         <div {...stylex.props(styles.status)}>
           <span {...stylex.props(styles.statusItem)}>
             <span {...stylex.props(styles.dot, fill.iris)} />
-            sandbox awake
+            run active
           </span>
           <span {...stylex.props(styles.statusItem)}>
             <span {...stylex.props(styles.dot, fill.ember)} />

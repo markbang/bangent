@@ -22,11 +22,13 @@ export function useSessionAutosave(id: string | undefined, update: SessionUpdate
     clearTimeout(timer.current)
     const next = pending.current
     pending.current = null
-    if (!next) return
-    const keepalive = next.body.length < keepaliveLimit
-    chain.current = chain.current
-      .then(() => saveSession(next.id, next.update, { keepalive }))
-      .catch((error: unknown) => console.warn(`Saving session ${next.id} failed`, error))
+    if (next) {
+      const keepalive = next.body.length < keepaliveLimit
+      chain.current = chain.current
+        .then(() => saveSession(next.id, next.update, { keepalive }))
+        .catch((error: unknown) => console.warn(`Saving session ${next.id} failed`, error))
+    }
+    return chain.current
   }, [])
 
   const body = JSON.stringify(update)
@@ -38,7 +40,7 @@ export function useSessionAutosave(id: string | undefined, update: SessionUpdate
     timer.current = setTimeout(flush, autosaveDelayMs)
   }, [id, body, enabled])
 
-  useEffect(() => flush, [id, flush])
+  useEffect(() => () => { void flush() }, [id, flush])
 
   useEffect(() => {
     window.addEventListener('pagehide', flush)

@@ -61,7 +61,9 @@ const styles = stylex.create({
   tools: {
     display: 'flex',
     alignItems: 'center',
-    gap: space.lg,
+    flexWrap: 'wrap',
+    columnGap: space.lg,
+    rowGap: space.xs,
     minWidth: 0,
   },
   model: {
@@ -72,6 +74,11 @@ const styles = stylex.create({
     flexWrap: 'wrap',
     columnGap: space.lg,
     minWidth: 0,
+    maxHeight: '20dvh',
+    overflowY: 'auto',
+    margin: 0,
+    padding: 0,
+    listStyle: 'none',
   },
   chip: {
     display: 'inline-flex',

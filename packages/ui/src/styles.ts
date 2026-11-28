@@ -1,5 +1,5 @@
 import * as stylex from '@stylexjs/stylex'
-import { border, color, focus, radius, shadow, size, space, type } from './tokens.stylex'
+import { border, breakpoint, color, focus, radius, shadow, size, space, type } from './tokens.stylex'
 
 export const focusRing = stylex.create({
   ring: {
@@ -42,6 +42,7 @@ export const surface = stylex.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: space.lg,
+    minHeight: { default: 0, [breakpoint.compact]: size.touchTarget },
     paddingBlock: space.sm,
     paddingInline: space.sm,
     fontFamily: type.font,
@@ -76,6 +77,7 @@ export const surface = stylex.create({
   },
   input: {
     width: '100%',
+    minHeight: { default: size.control, [breakpoint.compact]: size.touchTarget },
     paddingBlock: space.sm,
     paddingInline: 0,
     borderStyle: 'none',
@@ -95,7 +97,7 @@ export const surface = stylex.create({
     width: '100%',
     minWidth: 0,
     boxSizing: 'border-box',
-    minHeight: size.control,
+    minHeight: { default: size.control, [breakpoint.compact]: size.touchTarget },
     maxHeight: size.composerMax,
     fieldSizing: 'content',
     resize: 'none',

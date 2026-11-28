@@ -38,7 +38,8 @@ const styles = stylex.create({
     display: 'flex',
     flexDirection: 'column',
     alignItems: 'stretch',
-    gap: space.sm,
+    flexGrow: 1,
+    gap: space.md,
     minWidth: 0,
   },
   list: {
@@ -86,7 +87,16 @@ const styles = stylex.create({
     flexDirection: 'column',
     gap: space.xs,
     minWidth: 0,
-    marginTop: space.lg,
+    marginTop: 'auto',
+    paddingBlockStart: space.lg,
+    borderTopWidth: border.hairline,
+    borderTopStyle: 'solid',
+    borderTopColor: color.hairline,
+  },
+  noMatches: {
+    margin: 0,
+    fontSize: type.captionSize,
+    color: color.ink3,
   },
   heading: {
     display: 'flex',
@@ -135,6 +145,7 @@ export function ConversationList({
 }: ConversationListProps) {
   const destroyed = sandboxState === 'destroyed'
   const needle = query.trim().toLowerCase()
+  const matches = needle ? sessions.filter((session) => sessionLabel(session.title, session.hasMessages).toLowerCase().includes(needle)) : sessions
   const [editing, setEditing] = useState<{ id: string; value: string; initial: string } | null>(null)
   const settled = useRef(false)
   const inputRef = useRef<HTMLInputElement>(null)
@@ -193,14 +204,13 @@ export function ConversationList({
   }
   return (
     <div data-testid="conversation-list" {...stylex.props(styles.root)}>
-      <Button block variant="quiet" data-testid="new-chat" onClick={onNew}>
+      <Button block variant="line" data-testid="new-chat" onClick={onNew}>
         <Icon name="plus" />
         New chat
       </Button>
       <ul {...stylex.props(styles.list)}>
-        {sessions.map((session) => {
+        {matches.map((session) => {
           const label = sessionLabel(session.title, session.hasMessages)
-          if (needle && !label.toLowerCase().includes(needle)) return null
           const current = session.id === activeId
           return (
             <li key={session.id}>
@@ -243,9 +253,10 @@ export function ConversationList({
           )
         })}
       </ul>
-      <section aria-label="Sandbox" {...stylex.props(styles.sandbox)}>
+      {needle && matches.length === 0 ? <p role="status" {...stylex.props(styles.noMatches)}>No matching sessions</p> : null}
+      <section aria-label="Sandbox demo" {...stylex.props(styles.sandbox)}>
         <h3 {...stylex.props(styles.heading)}>
-          Sandbox
+          Sandbox demo
           <span data-testid="sandbox-state" {...stylex.props(styles.state)}>
             <span aria-hidden="true" {...stylex.props(styles.dot, styles[sandboxState])} />
             {sandboxLabel[sandboxState]}

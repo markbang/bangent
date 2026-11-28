@@ -15,11 +15,14 @@ const styles = stylex.create({
     color: color.ink2,
   },
   attention: {
-    color: color.ember,
+    color: color.bad,
   },
   list: {
     display: 'flex',
     flexDirection: 'column',
+    maxHeight: '24dvh',
+    overflowY: 'auto',
+    overscrollBehaviorY: 'contain',
     margin: 0,
     paddingBlock: space.xs,
     paddingInline: 0,
@@ -98,11 +101,11 @@ export function ChangesPanel({ sessionId, idle }: { sessionId: string; idle: boo
       <Disclosure triggerTestId="changes-toggle" trigger={<span {...stylex.props(styles.trigger, conflicts.length > 0 && styles.attention)}>{label}</span>}>
         <ul {...stylex.props(styles.list)}>
           {changes.map((change) => (
-            <li key={change.path} data-testid="change-row" aria-label={`${change.kind} ${change.path}`} {...stylex.props(styles.row, change.conflict && styles.attention)}>
+            <li key={change.path} data-testid="change-row" aria-label={`${change.kind} ${change.path}${change.conflict ? ' (conflict)' : ''}`} {...stylex.props(styles.row, change.conflict && styles.attention)}>
               <span aria-hidden {...stylex.props(styles.mark)}>
                 {marks[change.kind]}
               </span>
-              <span {...stylex.props(styles.path)}>{change.dir ? `${change.path}/` : change.path}</span>
+              <span {...stylex.props(styles.path)}>{change.dir ? `${change.path}/` : change.path}{change.conflict ? ' (conflict)' : ''}</span>
             </li>
           ))}
         </ul>

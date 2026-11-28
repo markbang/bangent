@@ -11,7 +11,7 @@ const styles = stylex.create({
   section: {
     display: 'flex',
     flexDirection: 'column',
-    paddingTop: space.xl,
+    paddingTop: space.x2l,
   },
   heading: {
     margin: 0,
@@ -19,10 +19,10 @@ const styles = stylex.create({
     borderBottomWidth: border.hairline,
     borderBottomStyle: 'solid',
     borderBottomColor: color.hairline,
-    fontSize: type.captionSize,
-    lineHeight: type.captionLineHeight,
+    fontSize: type.headingSize,
+    lineHeight: type.headingLineHeight,
     fontWeight: type.headingWeight,
-    color: color.ink3,
+    color: color.ink,
   },
   status: {
     margin: 0,
@@ -38,7 +38,7 @@ const styles = stylex.create({
     overflowWrap: 'anywhere',
   },
   attention: {
-    color: color.ember,
+    color: color.bad,
   },
   error: {
     margin: 0,
@@ -49,7 +49,7 @@ const styles = stylex.create({
     fontFamily: type.monoFont,
     fontSize: type.monoSize,
     lineHeight: type.monoLineHeight,
-    color: color.ember,
+    color: color.bad,
     overflowWrap: 'anywhere',
   },
   row: {
@@ -66,7 +66,7 @@ const styles = stylex.create({
     minWidth: 0,
   },
   field: {
-    paddingTop: space.md,
+    paddingTop: space.lg,
   },
   actions: {
     display: 'flex',
@@ -89,7 +89,7 @@ const styles = stylex.create({
     paddingTop: space.md,
     fontSize: type.captionSize,
     lineHeight: type.captionLineHeight,
-    color: color.ember,
+    color: color.bad,
   },
 })
 
@@ -153,7 +153,7 @@ export function SettingsPage() {
   }
 
   return (
-    <main data-testid="settings-page" aria-busy={view === undefined} {...stylex.props(page.main)}>
+    <main data-testid="settings-page" aria-busy={view === undefined} {...stylex.props(page.column, page.document)}>
       <header {...stylex.props(page.header)}>
         <h1 {...stylex.props(page.title)}>Settings</h1>
         <Link to="/" {...stylex.props(page.link, focusRing.ring)}>
