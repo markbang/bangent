@@ -197,3 +197,24 @@ describe('settings API', () => {
     expect(path.startsWith(join(base, 'workspaces'))).toBe(false)
   })
 })
+
+describe('no credential through the URL', () => {
+  test('PUT and both DELETE settings routes refuse a query string with 400 credentials-in-url, never echo it, and change nothing', async () => {
+    const server = await start(tempBase().base, { pi: (provider) => provider })
+    const saved = await call(server, 'PUT', '/api/settings', { provider: 'deepseek', model: 'deepseek-flash', credential: settingsKey })
+    const refused = {
+      put: await call(server, 'PUT', '/api/settings?credential=test-not-a-key', { provider: 'openai', credential: 'x-other-not-a-key' }),
+      removeCredential: await call(server, 'DELETE', '/api/settings/credential?credential=test-not-a-key'),
+      reset: await call(server, 'DELETE', '/api/settings?credential=test-not-a-key'),
+    }
+    const after = await call(server, 'GET', '/api/settings')
+    evidence('credentials-in-url', { refused, after })
+    const expected = { status: 400, body: { error: { code: 'credentials-in-url', message: 'Send credentials in the JSON body; this route takes no query string.' } } }
+    expect(refused).toEqual({ put: expected, removeCredential: expected, reset: expected })
+    expect(JSON.stringify(refused)).not.toContain('test-not-a-key')
+    expect(after).toEqual(saved)
+    expect(after.body).toEqual({ provider: 'deepseek', model: 'deepseek-flash', auth: 'api-key', configured: true, source: 'settings' })
+    expect((await call(server, 'DELETE', '/api/settings/credential')).body).toMatchObject({ provider: 'deepseek', source: 'none' })
+    expect((await call(server, 'DELETE', '/api/settings')).body).toMatchObject({ provider: 'fake', source: 'none' })
+  })
+})

@@ -431,9 +431,15 @@ export function createChatApp({ auth, provider, store, heartbeatMs = 15_000, ses
     return c.json(await settingsChange(control.save(body)))
   })
 
-  app.delete('/api/settings/credential', async (c) => c.json(await settingsChange(settingsOf().removeCredential())))
+  app.delete('/api/settings/credential', async (c) => {
+    assertNoQuery(c)
+    return c.json(await settingsChange(settingsOf().removeCredential()))
+  })
 
-  app.delete('/api/settings', async (c) => c.json(await settingsChange(settingsOf().reset())))
+  app.delete('/api/settings', async (c) => {
+    assertNoQuery(c)
+    return c.json(await settingsChange(settingsOf().reset()))
+  })
 
   const resume = (c: Context<AuthEnv>, runId: string) => {
     const cursor = cursorFrom(c) ?? { runId, seq: 0 }
