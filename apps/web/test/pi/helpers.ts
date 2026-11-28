@@ -1,4 +1,5 @@
 import { readUIMessageStream, type FinishReason, type UIMessage, type UIMessageChunk } from 'ai'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { FakeProvider } from '../../../../scripts/fixtures/pi-rpc/fake-openai'
 import { initialPiMapState, mapPiEvent } from '../../server/chat/map-pi-event'
@@ -36,7 +37,7 @@ export const textOf = (message: UIMessage | undefined) =>
 
 const fixtures = join(import.meta.dir, '../../../../scripts/fixtures/pi-rpc')
 
-export type ProviderRequest = { reply: number; tools: string[]; messages: { role: string; text: string; tool_call_id?: string; tool_calls?: string[] }[] }
+export type ProviderRequest = { reply: number; model: string; system: string; tools: string[]; messages: { role: string; text: string; tool_call_id?: string; tool_calls?: string[] }[] }
 
 /** The deterministic local provider and the Pi extension that registers it; no key, no external network. `requests` is what Pi sent it. */
 export function startFakeProvider(): { url: string; port: number; provider: PiProvider; requests: ProviderRequest[]; stop: () => void } {
@@ -51,6 +52,20 @@ export function startFakeProvider(): { url: string; port: number; provider: PiPr
     provider: { extensions: [join(fixtures, 'fake-provider.ts')], provider: 'fake', model: 'fake-1', env: { PI_RPC_FAKE_BASE_URL: url } },
     stop: () => fake.stop(),
   }
+}
+
+const fakeModel = (id: string) => ({ id, name: id, reasoning: false, input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 128000, maxTokens: 4096 })
+
+/** The local fake provider as a `models.json` entry, the way a user configures a compatible endpoint: no extension, no flag. */
+export const fakeModelsJson = (url: string, models = ['fake-1']) => ({
+  providers: { fake: { baseUrl: url, api: 'openai-completions', apiKey: 'local-fake-not-a-secret', models: models.map(fakeModel) } },
+})
+
+/** Pi's agent directory with the fake provider and `defaultModel`, as the settings page or the agent would leave it. */
+export function writeFakeAgent(agentDir: string, url: string, { models = ['fake-1'], defaultModel = models[0]! }: { models?: string[]; defaultModel?: string } = {}): void {
+  mkdirSync(agentDir, { recursive: true })
+  writeFileSync(join(agentDir, 'models.json'), JSON.stringify(fakeModelsJson(url, models)))
+  writeFileSync(join(agentDir, 'settings.json'), JSON.stringify({ defaultProvider: 'fake', defaultModel }))
 }
 
 export function groupAlive(pgid: number): boolean {

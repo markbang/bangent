@@ -21,11 +21,6 @@ export type AuthOptions = {
   absoluteMs?: number
   limits?: Partial<AuthLimits>
   now?: () => number
-  /**
-   * Runs inside the setup transaction once the owner row exists and holds every chat session, run and attachment made
-   * before it; hands the rest of the pre-account data (settings) to the owner. Returns work to do after commit, such as deleting a migrated file.
-   */
-  onOwnerCreated?: (db: Database, userId: string) => (() => void) | void
 }
 
 export type IssuedSession = { sessionId: string; csrfToken: string; user: AuthUser; maxAgeSeconds: number }
@@ -75,17 +70,15 @@ export class AuthService {
   readonly #absoluteMs: number
   readonly #limits: AuthLimits
   readonly #now: () => number
-  readonly #onOwnerCreated: AuthOptions['onOwnerCreated']
   #dummyHash: Promise<string> | undefined
   #closed = false
 
-  constructor({ path, idleMs = defaultIdleMs, absoluteMs = defaultAbsoluteMs, limits, now = Date.now, onOwnerCreated }: AuthOptions = {}) {
+  constructor({ path, idleMs = defaultIdleMs, absoluteMs = defaultAbsoluteMs, limits, now = Date.now }: AuthOptions = {}) {
     this.#db = openDatabase(path)
     this.#idleMs = idleMs
     this.#absoluteMs = absoluteMs
     this.#limits = { ...defaultLimits, ...limits }
     this.#now = now
-    this.#onOwnerCreated = onOwnerCreated
     void this.#dummy()
   }
 
@@ -120,15 +113,14 @@ export class AuthService {
     if (typeof password !== 'string' || password.length < minPasswordLength || password.length > maxPasswordLength) return { ok: false, reason: 'weak-password' }
     const passwordHash = await Bun.password.hash(password, { algorithm: 'argon2id' })
     const userId = `user-${crypto.randomUUID()}`
-    const created = this.#db.transaction((): { after: (() => void) | void } | undefined => {
-      if (!this.setupRequired() || !this.#tokenMatches(token)) return undefined
+    const created = this.#db.transaction((): boolean => {
+      if (!this.setupRequired() || !this.#tokenMatches(token)) return false
       this.#db.query('INSERT INTO users (user_id, email, password_hash, created_at) VALUES (?, ?, ?, ?)').run(userId, normalizeEmail(email), passwordHash, this.#now())
       this.#db.run('DELETE FROM setup_tokens')
       for (const table of ['sessions', 'runs', 'attachments']) this.#db.query(`UPDATE ${table} SET user_id = ? WHERE user_id IS NULL`).run(userId)
-      return { after: this.#onOwnerCreated?.(this.#db, userId) }
+      return true
     })()
     if (!created) return { ok: false, reason: this.setupRequired() ? 'invalid' : 'complete' }
-    created.after?.()
     this.#clear([`ip:${ip}`])
     return { ok: true, session: this.#issue({ id: userId, email: normalizeEmail(email) }) }
   }

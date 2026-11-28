@@ -1,4 +1,6 @@
-export { bridgeExtension, type PiHost, type PiHostStart, type PiProvider, piArgv, piEnv, piVersion, resolvePiCli, startPiHost } from './host'
+export { AgentDir, AgentFileError, fileStamp, type ModelsFile, type PiSettingsFile, writeJsonFile } from './agent-dir'
+export { bridgeExtension, makePiState, type PiHost, type PiHostStart, type PiProvider, piArgv, piEnv, piNoDiscovery, piStandard, piVersion, resolveNode, resolvePiCli, startPiHost } from './host'
+export { modelsWarnings, type PiModelRef, type PiProbe, probePi } from './probe'
 export { type PiCommand, type PiResponse, PiRpc, PiRpcError, type PiState } from './rpc'
 export { type PiSession, PiSessionStore, startPiSession } from './session'
 export { createPiSandboxProvider } from './sandbox-provider'

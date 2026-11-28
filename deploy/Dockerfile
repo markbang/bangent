@@ -28,9 +28,9 @@ ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     NODE_ENV=production \
     PORT=3000 \
     BANGENT_DB=/data/bangent.sqlite \
-    BANGENT_WORKSPACE_ROOT=/data/workspaces \
+    BANGENT_WORKSPACE_ROOT=/workspace \
     BANGENT_ATTACHMENTS_ROOT=/data/attachments \
-    BANGENT_FILES_ROOT=/data/workspaces
+    BANGENT_FILES_ROOT=/workspace
 WORKDIR /app
 COPY --from=prod-deps /app/node_modules node_modules
 COPY --from=prod-deps /app/apps/web/node_modules apps/web/node_modules
@@ -41,7 +41,7 @@ COPY apps/web/package.json apps/web/server.ts apps/web/
 COPY apps/web/server apps/web/server
 COPY scripts/healthcheck.ts scripts/
 COPY --from=build /app/apps/web/dist apps/web/dist
-RUN mkdir -p /data/workspaces /data/attachments && chown -R bun:bun /data && node --version && bun --version
+RUN mkdir -p /workspace /data/attachments && chown -R bun:bun /data /workspace && node --version && bun --version
 USER bun
 EXPOSE 3000
 HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --start-interval=2s --retries=3 CMD ["bun", "/app/scripts/healthcheck.ts"]

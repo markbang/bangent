@@ -51,6 +51,10 @@ export class FakeProvider {
       reply,
       path: new URL(request.url).pathname,
       model: body.model,
+      system: body.messages
+        .filter((message) => message.role === 'system' || message.role === 'developer')
+        .map((message) => textOf(message.content))
+        .join('\n'),
       tools: (body.tools ?? []).map((tool) => tool.function.name),
       messages: body.messages
         .filter((message) => message.role !== 'system')

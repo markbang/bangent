@@ -2,6 +2,7 @@ import type { Writable } from 'node:stream'
 import type { Exit, RunSpec } from '../executor'
 import type { HistoryEntry, SessionId, WorkspaceId } from '../workspace'
 import type { ToolBridge } from './bridge'
+import type { FileTree } from './files'
 
 export interface RuntimeStart {
   workspace: WorkspaceId
@@ -14,7 +15,28 @@ export interface RuntimeStart {
   mode?: RuntimeMode
   /** For a command started by a running agent-host run: its id. Same workspace, project root and holder. */
   parentRunId?: string
-  spec: Omit<RunSpec, 'projectRoot'>
+  /**
+   * The chat's layer over the main folder, which `projectRoot` holds and the checkpoints keep: an agent host runs in the main
+   * folder itself, a command sees the main folder with the layer on top, and the file tools read and write that same view.
+   */
+  layer?: RuntimeLayer
+  spec: Omit<RunSpec, 'projectRoot' | 'overlay'>
+}
+
+/** A chat's writable layer over the main folder (ADR 0010). */
+export interface RuntimeLayer {
+  /** The main folder. */
+  readonly main: string
+  /** The layer's changes, in overlayfs' upper-directory format. */
+  readonly upper: string
+  /** overlayfs' work directory, on the file system of `upper`. */
+  readonly work: string
+  /** The file tools' tree: the main folder through the layer. */
+  tree(readRoots: readonly string[]): FileTree
+  /** Held while a command has the layer mounted; the main folder is changed only while no command holds it. */
+  mounted(): Promise<() => void>
+  /** After a command exits and before its post checkpoint, so the checkpoint keeps what it records. */
+  afterCommand(startedAt: number): void
 }
 
 export type RuntimeMode = 'command' | 'agent-host'

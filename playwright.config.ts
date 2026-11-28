@@ -18,7 +18,7 @@ export default defineConfig({
   },
   webServer: {
     command:
-      'rm -rf /tmp/bangent-chat-ui.sqlite* /tmp/bangent-chat-ui-attachments && bun run build && PORT=3100 BANGENT_DB=/tmp/bangent-chat-ui.sqlite BANGENT_ATTACHMENTS_ROOT=/tmp/bangent-chat-ui-attachments FAKE_DELAY_MS=30 bun apps/web/server.ts',
+      'rm -rf /tmp/bangent-chat-ui && bun run build && PORT=3100 BANGENT_DB=/tmp/bangent-chat-ui/bangent.sqlite BANGENT_WORKSPACE_ROOT=/tmp/bangent-chat-ui/workspace BANGENT_ATTACHMENTS_ROOT=/tmp/bangent-chat-ui/attachments FAKE_DELAY_MS=30 bun apps/web/server.ts',
     url: 'http://127.0.0.1:3100/api/health',
     reuseExistingServer: false,
     timeout: 180_000,

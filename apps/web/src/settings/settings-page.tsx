@@ -1,20 +1,11 @@
-import { Button, ChoiceList, focusRing, TextInput } from '@bangent/ui'
+import { Button, Combobox, focusRing, TextInput } from '@bangent/ui'
 import { border, color, space, type } from '@bangent/ui/tokens.stylex'
 import * as stylex from '@stylexjs/stylex'
 import { Link } from '@tanstack/react-router'
 import { useEffect, useState, type ReactNode } from 'react'
 import { signOut } from '../auth/auth-client'
 import { page } from '../page-styles'
-import {
-  type AuthFormId,
-  getSettings,
-  listProviders,
-  type ProviderOption,
-  removeCredential,
-  saveSettings,
-  type SettingsSave,
-  type SettingsView,
-} from './settings-client'
+import { getSettings, type ModelRef, removeProvider, saveKey, saveModel, type SettingsView } from './settings-client'
 
 const styles = stylex.create({
   section: {
@@ -34,25 +25,17 @@ const styles = stylex.create({
     color: color.ink3,
   },
   status: {
-    display: 'flex',
-    flexWrap: 'wrap',
-    alignItems: 'baseline',
-    gap: space.lg,
+    margin: 0,
     paddingBlock: space.md,
     borderBottomWidth: border.hairline,
     borderBottomStyle: 'solid',
     borderBottomColor: color.hairline,
   },
-  model: {
+  mono: {
     fontFamily: type.monoFont,
     fontSize: type.monoSize,
     color: color.ink2,
-  },
-  source: {
-    marginInlineStart: 'auto',
-    fontSize: type.captionSize,
-    lineHeight: type.captionLineHeight,
-    color: color.ink3,
+    overflowWrap: 'anywhere',
   },
   attention: {
     color: color.ember,
@@ -69,6 +52,19 @@ const styles = stylex.create({
     color: color.ember,
     overflowWrap: 'anywhere',
   },
+  row: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: space.lg,
+    paddingBlock: space.sm,
+    borderBottomWidth: border.hairline,
+    borderBottomStyle: 'solid',
+    borderBottomColor: color.hairline,
+  },
+  rowName: {
+    flexGrow: 1,
+    minWidth: 0,
+  },
   field: {
     paddingTop: space.md,
   },
@@ -77,7 +73,16 @@ const styles = stylex.create({
     flexWrap: 'wrap',
     alignItems: 'center',
     gap: space.xl,
+    paddingTop: space.lg,
+  },
+  path: {
+    margin: 0,
     paddingTop: space.x2l,
+    fontFamily: type.monoFont,
+    fontSize: type.captionSize,
+    lineHeight: type.captionLineHeight,
+    color: color.ink3,
+    overflowWrap: 'anywhere',
   },
   notice: {
     margin: 0,
@@ -87,8 +92,6 @@ const styles = stylex.create({
     color: color.ember,
   },
 })
-
-const sourceLabel: Record<SettingsView['source'], string> = { settings: 'Settings', environment: 'Environment', none: '' }
 
 function Section({ id, title, children }: { id: string; title: string; children: ReactNode }) {
   return (
@@ -101,66 +104,52 @@ function Section({ id, title, children }: { id: string; title: string; children:
   )
 }
 
-type Draft = { provider: string | undefined; model: string | undefined; auth: AuthFormId | undefined; credential: string }
-
-/** The form for `provider`: the saved model and auth form when it is the saved provider, else the provider's first. */
-function draftFor(provider: ProviderOption | undefined, view: SettingsView | undefined): Draft {
-  if (!provider) return { provider: undefined, model: undefined, auth: undefined, credential: '' }
-  const current = view?.provider === provider.id
-  const model = current && view?.model ? view.model : provider.models[0]
-  const auth = current && view?.auth && provider.auth.some((form) => form.id === view.auth) ? view.auth : provider.auth[0]?.id
-  return { provider: provider.id, model, auth, credential: '' }
-}
-
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
+const modelName = (model: ModelRef) => `${model.provider}/${model.id}`
+
+function Status({ view }: { view: SettingsView }) {
+  if (view.provider === 'fake') return <p {...stylex.props(styles.status)}>Fake</p>
+  if (view.model !== null) return <p {...stylex.props(styles.status, styles.mono)}>{view.model}</p>
+  return <p {...stylex.props(styles.status, styles.attention)}>{view.status === 'unavailable' ? 'Unavailable' : 'No model'}</p>
+}
+
 export function SettingsPage() {
-  const [providers, setProviders] = useState<readonly ProviderOption[]>([])
   const [view, setView] = useState<SettingsView | undefined>(undefined)
-  const [draft, setDraft] = useState<Draft>(draftFor(undefined, undefined))
+  const [provider, setProvider] = useState('')
+  const [apiKey, setApiKey] = useState('')
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState<string | undefined>(undefined)
 
   useEffect(() => {
     let live = true
-    Promise.all([listProviders(), getSettings()])
-      .then(([list, current]) => {
-        if (!live) return
-        setProviders(list)
-        setView(current)
-        setDraft(draftFor(list.find((p) => p.id === current.provider), current))
-      })
+    getSettings()
+      .then((current) => live && setView(current))
       .catch((error: unknown) => live && setNotice(message(error)))
     return () => {
       live = false
     }
   }, [])
 
-  const selected = providers.find((p) => p.id === draft.provider)
-  const authForm = selected?.auth.find((form) => form.id === draft.auth)
-  const savedHere = view !== undefined && view.provider === draft.provider && view.source === 'settings'
-  const viewProvider = providers.find((p) => p.id === view?.provider)
-
   const apply = async (change: () => Promise<SettingsView>) => {
     setBusy(true)
     setNotice(undefined)
     try {
-      const next = await change()
-      setView(next)
-      setDraft((current) => ({ ...current, credential: '' }))
+      setView(await change())
+      return true
     } catch (error) {
       setNotice(message(error))
+      return false
     } finally {
       setBusy(false)
     }
   }
 
-  const save = () => {
-    if (!selected) return
-    const body: SettingsSave = { provider: selected.id }
-    if (draft.model !== undefined && selected.models.length > 0) body.model = draft.model
-    if (draft.credential !== '' && draft.auth !== undefined) Object.assign(body, { auth: draft.auth, credential: draft.credential })
-    void apply(() => saveSettings(body))
+  const save = async () => {
+    if (await apply(() => saveKey(provider, apiKey))) {
+      setProvider('')
+      setApiKey('')
+    }
   }
 
   return (
@@ -176,80 +165,62 @@ export function SettingsPage() {
       </header>
 
       {view === undefined ? null : (
-        <div data-testid="settings-status">
-          <p {...stylex.props(styles.status)}>
-            <span>{viewProvider?.label ?? view.provider}</span>
-            {view.model === null ? null : <span {...stylex.props(styles.model)}>{view.model}</span>}
-            <span data-testid="settings-source" {...stylex.props(styles.source, !view.configured && styles.attention)}>
-              {view.configured ? sourceLabel[view.source] : 'Not configured'}
-            </span>
-          </p>
-          {view.error === undefined ? null : (
-            <p data-testid="settings-error" {...stylex.props(styles.error)}>
-              {view.error}
-            </p>
-          )}
-        </div>
-      )}
-
-      <Section id="settings-provider" title="Provider">
-        <ChoiceList
-          labelledBy="settings-provider"
-          testId="settings-providers"
-          options={providers.map((p) => ({ value: p.id, label: p.label }))}
-          value={draft.provider}
-          onChange={(id) => setDraft(draftFor(providers.find((p) => p.id === id), view))}
-        />
-      </Section>
-
-      {selected && selected.auth.length > 0 ? (
-        <Section id="settings-credential" title="Credential">
-          {selected.auth.length > 1 ? (
-            <ChoiceList
-              labelledBy="settings-credential"
-              testId="settings-auth"
-              options={selected.auth.map((form) => ({ value: form.id, label: form.label }))}
-              value={draft.auth}
-              onChange={(auth) => setDraft((current) => ({ ...current, auth: auth as AuthFormId }))}
-            />
-          ) : null}
-          <div {...stylex.props(styles.field)}>
-            <TextInput
-              type="password"
-              label={authForm?.label ?? 'Credential'}
-              hideLabel={selected.auth.length > 1}
-              testId="settings-secret"
-              value={draft.credential}
-              maxLength={4096}
-              onChange={(event) => setDraft((current) => ({ ...current, credential: event.target.value.trim() }))}
-            />
+        <>
+          <div data-testid="settings-status">
+            <Status view={view} />
+            {view.error === undefined ? null : (
+              <p data-testid="settings-error" {...stylex.props(styles.error)}>
+                {view.error}
+              </p>
+            )}
           </div>
-        </Section>
-      ) : null}
 
-      {selected && selected.models.length > 0 ? (
-        <Section id="settings-model" title="Model">
-          <ChoiceList
-            labelledBy="settings-model"
-            testId="settings-models"
-            mono
-            options={selected.models.map((model) => ({ value: model, label: model }))}
-            value={draft.model}
-            onChange={(model) => setDraft((current) => ({ ...current, model }))}
-          />
-        </Section>
-      ) : null}
+          {view.models.length === 0 ? null : (
+            <div {...stylex.props(styles.field)}>
+              <Combobox
+                key={view.model ?? ''}
+                label="Model"
+                placeholder=""
+                emptyText="No model"
+                inputTestId="settings-model"
+                options={view.models.map((model) => ({ value: modelName(model), label: modelName(model) }))}
+                onValueChange={(option) => {
+                  const model = view.models.find((candidate) => modelName(candidate) === option?.value)
+                  if (model) void apply(() => saveModel(model))
+                }}
+              />
+            </div>
+          )}
 
-      <div {...stylex.props(styles.actions)}>
-        <Button variant="fill" data-testid="settings-save" disabled={busy || !selected} onClick={save}>
-          Save
-        </Button>
-        {savedHere ? (
-          <Button variant="quiet" data-testid="settings-remove" disabled={busy} onClick={() => void apply(removeCredential)}>
-            Remove credential
-          </Button>
-        ) : null}
-      </div>
+          <Section id="settings-providers" title="Providers">
+            <div data-testid="settings-providers">
+              {view.providers.map((entry) => (
+                <div key={entry.id} data-testid="settings-provider" {...stylex.props(styles.row)}>
+                  <span {...stylex.props(styles.rowName, styles.mono)}>{entry.id}</span>
+                  <Button variant="quiet" disabled={busy} onClick={() => void apply(() => removeProvider(entry.id))}>
+                    Remove
+                  </Button>
+                </div>
+              ))}
+            </div>
+            <div {...stylex.props(styles.field)}>
+              <TextInput label="Provider" testId="settings-provider-id" autoComplete="off" value={provider} maxLength={64} onChange={(event) => setProvider(event.target.value.trim())} />
+            </div>
+            <div {...stylex.props(styles.field)}>
+              <TextInput type="password" label="API key" testId="settings-secret" autoComplete="off" value={apiKey} maxLength={4096} onChange={(event) => setApiKey(event.target.value.trim())} />
+            </div>
+            <div {...stylex.props(styles.actions)}>
+              <Button variant="fill" data-testid="settings-save" disabled={busy || provider === '' || apiKey === ''} onClick={() => void save()}>
+                Save
+              </Button>
+            </div>
+          </Section>
+
+          <p data-testid="settings-agent-dir" {...stylex.props(styles.path)}>
+            {view.agentDir}
+          </p>
+        </>
+      )}
       {notice === undefined ? null : (
         <p role="alert" {...stylex.props(styles.notice)}>
           {notice}

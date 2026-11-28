@@ -4,35 +4,38 @@ import { createChatApp } from '../../server/app'
 import { AuthService } from '../../server/auth/auth'
 import { RunStore } from '../../server/chat/run-store'
 import { type LocalProvider, startLocalProvider } from '../../server/local/provider'
-import type { PiProvider } from '../../server/pi'
 import type { BridgeAuditEntry } from '../../server/runtime'
 import { SessionStore } from '../../server/sessions/session-store'
-import { OwnerSettingsStore } from '../../server/settings/owner-store'
 import { ownerEmail, ownerPassword, signedIn } from '../auth/helpers'
 
 export type Chunks = { status: number; headers: Record<string, string>; chunks: UIMessageChunk[] }
 
+/** Pi's agent directory of a server booted on `base`: `agent` in its data directory. */
+export const agentDirOf = (base: string) => join(base, 'data', 'agent')
+
+/** The main folder of a server booted on `base`, where every chat's Pi runs. */
+export const mainOf = (base: string) => join(base, 'workspaces')
+
 /**
- * A server process's worth of state on one base directory: data, database and workspace root survive `close()`. The first
- * boot sets up the owner account; every boot signs in as it, and `app` answers as the owner's browser.
+ * A server process's worth of state on one base directory: data, database, Pi's agent directory and workspace root survive
+ * `close()`. The first boot sets up the owner account; every boot signs in as it, and `app` answers as the owner's browser.
+ * Pi chats run `--offline`, as the local fake provider allows.
  */
-export async function boot(base: string, { env = {}, pi, cwd = base, home = join(base, 'home') }: { env?: Record<string, string>; pi?: PiProvider | ((selected: PiProvider) => PiProvider); cwd?: string; home?: string } = {}) {
+export async function boot(base: string, { env = {}, cwd = base, home = join(base, 'home') }: { env?: Record<string, string>; cwd?: string; home?: string } = {}) {
   const db = join(base, 'data', 'bangent.sqlite')
   const logs: string[] = []
   const audit: BridgeAuditEntry[] = []
-  const settingsStore = new OwnerSettingsStore({ path: db, legacyPath: join(base, 'data', 'settings.json') })
   const local: LocalProvider = await startLocalProvider({
     env: { BANGENT_WORKSPACE_ROOT: join(base, 'workspaces'), ...env },
     cwd,
     home,
     dataDir: join(base, 'data'),
     databasePath: db,
-    settingsSource: () => settingsStore,
-    ...(pi && { pi }),
+    piOffline: true,
     onAudit: (entry) => audit.push(entry),
     log: (line) => logs.push(line),
   })
-  const auth = new AuthService({ path: db, onOwnerCreated: (database, userId) => settingsStore.claim(database, userId) })
+  const auth = new AuthService({ path: db })
   const token = auth.rotateSetupToken()
   if (token !== undefined) await auth.setup({ token, email: ownerEmail, password: ownerPassword, ip: 'test' })
   const login = await auth.login({ email: ownerEmail, password: ownerPassword, ip: 'test' })
@@ -43,8 +46,8 @@ export async function boot(base: string, { env = {}, pi, cwd = base, home = join
   const sessions = sessionStore.forOwner(ownerId)
   const api = createChatApp({ auth, provider: local.provider, config: local.config, settings: local.settings, store, sessions: sessionStore })
   const app = signedIn(api, login.session)
-  /** A chat session's workspace directory: under the owner's directory of the workspace root. */
-  const workspace = (chatId: string) => join(base, 'workspaces', ownerId, chatId)
+  /** A chat session's own files: its layer's changes over the main folder. */
+  const workspace = (chatId: string) => join(base, 'data', 'layers', chatId, 'upper')
   const post = (path: string, body: unknown) =>
     app.fetch(new Request(`http://localhost${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }))
   const chat = (chatId: string, text: string) => post('/api/chat', { id: chatId, messages: [{ id: crypto.randomUUID(), role: 'user', parts: [{ type: 'text', text }] }] })
@@ -55,6 +58,7 @@ export async function boot(base: string, { env = {}, pi, cwd = base, home = join
     api,
     auth,
     ownerId,
+    main: mainOf(base),
     workspace,
     store,
     sessions,
@@ -69,7 +73,6 @@ export async function boot(base: string, { env = {}, pi, cwd = base, home = join
       store.close()
       sessionStore.close()
       auth.close()
-      settingsStore.close()
     },
   }
 }

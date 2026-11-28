@@ -8,6 +8,7 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'reac
 import { BrandMark } from '../brand-mark'
 import { AttachmentUploadError, oversizeMessage, uploadAttachment } from './attachments-client'
 import { ApprovalStack, type ApprovalResolution } from './approval-row'
+import { ChangesPanel } from './changes-panel'
 import {
   approvalForComposer,
   approvalPartIds,
@@ -634,6 +635,7 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
 
         <footer {...stylex.props(styles.footer)}>
           <div {...stylex.props(styles.column)}>
+            {sessionId !== undefined && ready ? <ChangesPanel sessionId={sessionId} idle={!streaming} /> : null}
             <div data-testid="chat-status" role={failed ? 'alert' : 'status'} {...stylex.props(styles.status)}>
               {failed ? (
                 <>

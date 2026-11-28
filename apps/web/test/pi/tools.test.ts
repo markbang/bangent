@@ -24,7 +24,7 @@ const bridgeTools = ['bash', 'edit', 'read', 'write']
 
 async function hostIn(project: string, data: string): Promise<{ runtime: LocalRuntime; host: PiHost }> {
   const runtime = await open(data, { bridge: { approval: askApproval, onAudit: () => {} } })
-  const host = await startPiHost({ runtime, workspace: 'ws', projectRoot: project, holder: 'chat', stateDir: join(data, 'pi'), provider: fake.provider })
+  const host = await startPiHost({ runtime, workspace: 'ws', projectRoot: project, holder: 'chat', agentDir: join(data, 'agent'), stateDir: join(data, 'pi'), provider: fake.provider })
   hosts.push(host)
   return { runtime, host }
 }

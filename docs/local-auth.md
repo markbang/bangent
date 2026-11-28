@@ -2,85 +2,90 @@
 
 Date: 2026-11-28
 
-How the local server gives Pi an Anthropic credential when `BANGENT_PROVIDER=pi`, and which source to use. Facts about Pi are from Pi 1.6.1 as installed by `bun install --frozen-lockfile`; doc paths are under `node_modules/@earendil-works/pi-coding-agent/docs/` (shown below as `pi docs/…`). No command below printed or stored a real secret.
+How Pi gets its model and key, and which key to use. Pi's own files configure it (`docs/decisions/0008-pi-agent-config.md`). Facts about Pi are from Pi 1.6.1 as installed by `bun install --frozen-lockfile`; doc paths are under `node_modules/@earendil-works/pi-coding-agent/docs/` (shown below as `pi docs/…`). No command below printed or stored a real secret.
 
-## Recommendation
+## Where
 
-1. **Claude Pro or Max token in `ANTHROPIC_OAUTH_TOKEN`**, from `claude setup-token`. No key in any file, and it uses the subscription.
-2. **An existing Pi login** through `BANGENT_PI_AGENT_DIR`. Pi keeps it in its own `auth.json` and refreshes it.
-3. **An API key** in `ANTHROPIC_API_KEY`. Billed to the API account, and easy to leave in a shell profile.
+Pi's agent directory is `agent` in the server's data directory, beside the database (`BANGENT_DB`): `.data/agent` under the directory the server starts from by default, `/data/agent` in the container. It is not the main folder's `.pi/`, which Pi reads as the project's own settings (`docs/decisions/0009-main-folder.md`). The settings page shows its path.
 
-## How the server picks a credential
-
-A credential saved on the `/settings` page wins over all of the below for its provider and applies to the next chat without a restart; see `docs/decisions/0006-settings.md`. Without a settings file the environment alone decides, as follows.
-
-`apps/web/server/local/provider.ts` (`anthropicProvider`) takes exactly one source, first match wins:
-
-| Order | Source | Passed to Pi as |
+| File | Holds | Written by |
 |---|---|---|
-| 1 | `ANTHROPIC_API_KEY` | `ANTHROPIC_API_KEY` |
-| 2 | `ANTHROPIC_OAUTH_TOKEN` | `ANTHROPIC_OAUTH_TOKEN` |
-| 3 | `ANTHROPIC_AUTH_TOKEN` | `ANTHROPIC_AUTH_TOKEN` |
-| 4 | `BANGENT_PI_AGENT_DIR` (absolute; must be a directory with an `auth.json`) | `PI_CODING_AGENT_DIR` |
+| `models.json` | Providers and their keys (`pi docs/models-configuration.md`) | The settings page, you, or the agent |
+| `settings.json` | `defaultProvider`, `defaultModel` and Pi's other settings (`pi docs/settings.md`) | The settings page, you, or the agent |
+| `auth.json` | Logins from `pi auth login` | Pi |
 
-Pi's environment is otherwise an allowlist with a private `HOME` (`docs/design/runtime.md` §9.7), so nothing else of the server's environment or home reaches it. The server never reads, copies or writes a credential; it checks only that `<agent-dir>/auth.json` exists. `/api/config` and the startup line name the source (`credential`), never its value. A `BANGENT_PI_AGENT_DIR` that is set but unusable is an error even when an environment credential is also set.
+The server reads no key from its environment, and Pi's environment is an allowlist with a private `HOME` (`docs/design/runtime.md` §9.7): a key in your shell, or a cloud login under your home, never configures Pi. A change to `models.json` or `settings.json` applies from the next prompt; a running prompt is not cut.
 
-## Sources in Pi 1.6.1
+## A built-in provider
 
-**Environment.** `pi docs/providers.md` lines 20–33: "Use an API key from the environment", the table row `| Anthropic | ANTHROPIC_API_KEY |`. Line 69: "Anthropic also recognizes `ANTHROPIC_OAUTH_TOKEN` as an API credential and `ANTHROPIC_AUTH_TOKEN` as bearer authentication." A credential containing `sk-ant-oat` is sent as `Authorization: Bearer` with Claude Code identity headers (`node_modules/@earendil-works/pi-ai/dist/api/anthropic-messages.js` lines 874–908).
+One entry: the provider's Pi id and its key.
 
-**Claude Pro or Max token.** `pi docs/containerization.md` lines 88–98: "Use a Claude Pro or Max token … Generate the token with `claude setup-token` on a machine with Claude Code", then supplied as `ANTHROPIC_OAUTH_TOKEN`. Claude Code here:
-
-```
-$ claude --version
-2.1.331 (Claude Code)
-$ claude --help
-  setup-token                           Set up a long-lived authentication token
-                                        (requires Claude subscription)
+```json
+{ "providers": { "anthropic": { "apiKey": "sk-ant-…" } } }
 ```
 
-`claude setup-token` is interactive and was not run here. Paste its token with `read -rs ANTHROPIC_OAUTH_TOKEN && export ANTHROPIC_OAUTH_TOKEN`, which neither echoes it nor puts it in shell history.
+The ids are Pi's (`anthropic`, `openai`, `google`, `openrouter`, `deepseek`, … ; `pi docs/providers.md`). Measured with `pi --list-models`, `PI_OFFLINE=1` and an empty `HOME`: with that file and nothing else, Pi lists Anthropic's models; without it, none.
 
-**Pi login.** `pi docs/providers.md` lines 5–18: `/login` signs in by OAuth or API key and "saves the resulting credential in `auth.json`"; line 18: "`auth.json` can contain API keys and OAuth tokens. Keep it private and do not commit it." `pi docs/cli.md` lines 305–314: `pi auth login <provider>` logs in from the terminal ("It requires an interactive terminal"); `pi auth logout <provider>` removes it. `pi docs/configuration.md` line 9: the agent directory is set with `PI_CODING_AGENT_DIR`; line 17: `<agent-dir>/auth.json` holds "Saved API keys and OAuth credentials". `pi docs/environment-variables.md` line 81: the default is `~/.pi/agent`. The credential stays in the user's own agent directory, outside the repository.
+For Anthropic, the recommended key is a Claude Pro or Max token from `claude setup-token`. Pi sends a key containing `sk-ant-oat` as a subscription token, with Claude Code identity headers (`node_modules/@earendil-works/pi-ai/dist/api/anthropic-messages.js`, `isOAuthToken`). An API key works the same way and is billed to the API account.
 
-**Reusing it.** The server runs Pi with a private `HOME`, so Pi would not find `~/.pi/agent` on its own. `BANGENT_PI_AGENT_DIR="$HOME/.pi/agent"` points Pi at it. Pi then reads `auth.json` and writes its own files there; with an agent directory holding only `auth.json`, a run left `auth.json` unchanged and added `models-store.json`. The agent directory also holds user-level `settings.json`, `AGENTS.md` and `SYSTEM.md`, which Pi applies (`pi docs/configuration.md` lines 13–20); point at a separate directory to keep them out.
+## A compatible endpoint
 
-**Secret manager.** `pi docs/providers.md` lines 73–86: a key in `auth.json` may be `"!command"`, for example `"!security find-generic-password -ws 'anthropic'"`, which Pi runs when the key is first needed, so the resolved key is never written to disk. This works with `BANGENT_PI_AGENT_DIR`.
+Ollama, LM Studio, vLLM and proxies are entries with `baseUrl`, `api` and `models` (`pi docs/models.md`):
+
+```json
+{
+  "providers": {
+    "ollama": { "baseUrl": "http://localhost:11434/v1", "api": "openai-completions", "apiKey": "ollama", "models": [{ "id": "qwen2.5-coder:7b" }] }
+  }
+}
+```
+
+Pi counts a provider as usable only with an `apiKey`; a dummy one is fine for an endpoint that ignores it. A proxy for Pi's own requests is `httpProxy` in `settings.json`.
+
+## Key forms
+
+`apiKey` is a literal, `$NAME` or `!command`. Pi runs with the allowlisted environment, so `$NAME` resolves only `PATH`, `HOME`, `TMPDIR` and `LANG`, and a `!command` runs with `PATH` and an empty private `HOME`. Use a literal key. The server writes `models.json` 0600 in a 0700 directory and never shows a key: not in an answer, a log line or an error.
+
+## A Pi login
+
+`pi auth login <provider>` keeps a login in `auth.json`; it needs an interactive terminal (`pi docs/cli.md`). Run it against the agent directory, then restart the server:
+
+```bash
+PI_CODING_AGENT_DIR="$PWD/.data/agent" node node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js auth login anthropic
+docker compose -f deploy/docker-compose.yml exec bangent sh -c 'PI_CODING_AGENT_DIR=/data/agent node /app/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js auth login anthropic'
+```
 
 ## Checks
 
-```
-$ node <pi>/dist/bundle/cli.js --version            # private empty HOME
-1.6.1
-$ pi auth check --provider anthropic --json          # nothing configured
-{"status":"not_ready","provider":"anthropic","reason":"credentials_not_configured"}
-exit 1
-$ ANTHROPIC_OAUTH_TOKEN=<placeholder> pi auth check --provider anthropic --json
-{"status":"ready","provider":"anthropic","authType":"api_key"}
-exit 0
-```
-
-`pi auth check` only looks at configuration; `ready` does not mean the credential is valid. `bun run pi:check` sends one real prompt:
+`bun run pi:check` asks Pi which model it starts on, then sends one `Hi` on it. With no model it sends nothing:
 
 ```
-$ bun run pi:check                                   # no source set
-ANTHROPIC_API_KEY: missing
-ANTHROPIC_OAUTH_TOKEN: missing
-ANTHROPIC_AUTH_TOKEN: missing
-BANGENT_PI_AGENT_DIR: unset
-pi:check: no Anthropic credential is configured: set ANTHROPIC_API_KEY, ANTHROPIC_OAUTH_TOKEN (from `claude setup-token`) or ANTHROPIC_AUTH_TOKEN, or set BANGENT_PI_AGENT_DIR to a Pi agent directory with a login (`pi auth login anthropic`).
+$ bun run pi:check
+agent directory: <data dir>/agent
+providers in models.json: none
+pi:check: no model is available: add a provider and its key in Settings or in <data dir>/agent/models.json.
 No network request was sent.
 exit 0
+```
+
+With the local fake provider from `scripts/fixtures/pi-rpc/fake-openai.ts` as a `models.json` entry:
+
+```
+agent directory: <data dir>/agent
+providers in models.json: fake
+model: fake/fake-1
+elapsed: 656 ms
+reply: "ack: Hi"
+pi:check: ok
 ```
 
 ## Failure modes
 
 | Case | What you see | Fix |
 |---|---|---|
-| No source set | Startup: `bangent provider: pi is unavailable: no Anthropic credential is configured: …`; `/api/config` `error` the same; each chat streams `Pi is unavailable: …` and no reply. Never the fake provider. | Set one source, restart. |
-| Invalid API key, or an invalid or expired OAuth token | The request reaches Anthropic and fails: `401 {"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}, …}` (observed with a fake key and a fake `sk-ant-oat01-…` token through `pi:check`). In the chat: the error part carries that text; `/api/config` `error` shows it until a run answers. | New key, or rerun `claude setup-token`. |
-| Pi login absent or expired | `No API key found for anthropic. Use /login …` (observed with an agent directory whose `auth.json` is `{}`): chat error and `/api/config` `error`. | `pi auth login anthropic`. |
-| `BANGENT_PI_AGENT_DIR` relative, missing, or without `auth.json` | Startup: `pi is unavailable: BANGENT_PI_AGENT_DIR … is not a directory` / `has no auth.json`; same in `/api/config` and the chat. Checked before Pi starts, because Pi would otherwise create the directory and an empty `auth.json` silently. | Fix the path or log in. |
-| `claude setup-token` unavailable | No Claude Code, or no Pro or Max subscription (`--help`: "requires Claude subscription"). | Use a Pi login or an API key. |
-
-`bun run pi:check` reports the same failures with Pi's stderr and a non-zero exit, before you start the server.
+| No usable model | Startup: `bangent provider: pi has no model: no model is available: add a provider and its key in Settings or in <data dir>/agent/models.json`; the same in `/api/config` and in every chat. Never the fake provider. | Enter a provider and its key in Settings. |
+| `models.json` is not JSON | `<path> is not valid JSON; fix it or remove it`, never its content. The settings page will not write over it (409). | Fix or remove the file. |
+| A broken entry | Pi's own words, such as `models.json: Provider "mine": … no "api" specified. Set at provider or model level`. Other providers still work. | Fix the entry. |
+| `settings.json` names a model Pi cannot use | `<path> names x/y, which Pi cannot use; it starts on …` | Choose a model in Settings. |
+| Invalid or expired key | The request reaches the provider and fails, such as `401 {"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}, …}`. The chat's error part and `/api/config` `error` show it until a run answers or the files change. | A new key, or rerun `claude setup-token`. |
+| `BANGENT_PI_MODEL`, `BANGENT_PI_AGENT_DIR` or `BANGENT_PI` set | The server stops at start and names what replaces it. | Unset it. |

@@ -7,7 +7,7 @@ const args = JSON.parse(process.argv[2]!) as { data: string; project: string; db
 
 const runtime = await openRuntime({ dataDir: args.data, bridge: { approval: askApproval, onAudit: () => {} } })
 const store = new PiSessionStore({ path: args.db })
-const { host, state } = await startPiSession(store, args.chat, { runtime, workspace: 'ws', projectRoot: args.project, holder: args.chat, stateDir: join(args.data, 'pi'), provider: args.provider })
+const { host, state } = await startPiSession(store, args.chat, { runtime, workspace: 'ws', projectRoot: args.project, holder: args.chat, agentDir: join(args.data, 'agent'), stateDir: join(args.data, 'pi'), provider: args.provider })
 for await (const event of host.rpc.prompt('Write it. [[argv: ["sh","-c","printf crash > crash.txt"]]]')) {
   if (event.type !== 'extension_ui_request' || !event.approval) continue
   const info = host.run.info()

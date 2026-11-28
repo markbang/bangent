@@ -1,13 +1,13 @@
 import { afterAll, afterEach, describe, expect, test } from 'bun:test'
 import { Database } from 'bun:sqlite'
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import type { UIMessageChunk } from 'ai'
-import { anthropicProvider, defaultPiModel, noCredential, requestedProvider, workspaceRoot } from '../../server/local/provider'
+import { requestedProvider, workspaceRoot } from '../../server/local/provider'
 import { piArgv, piEnv, PiSessionStore, resolvePiCli } from '../../server/pi'
 import { cleanup, tempBase } from '../runtime/helpers'
-import { evidence, groupAlive, startFakeProvider, waitUntil, within } from '../pi/helpers'
-import { boot, type Booted, chunkTypes, readChunks, textOfChunks } from './helpers'
+import { evidence, groupAlive, startFakeProvider, waitUntil, within, writeFakeAgent } from '../pi/helpers'
+import { agentDirOf, boot, type Booted, chunkTypes, readChunks, textOfChunks } from './helpers'
 
 const fake = startFakeProvider()
 const booted: Booted[] = []
@@ -23,7 +23,13 @@ async function start(base: string, options: Parameters<typeof boot>[1] = {}): Pr
   return server
 }
 
-const startPi = (base: string) => start(base, { env: { BANGENT_PROVIDER: 'pi' }, pi: fake.provider })
+/** A pi server whose agent directory has the fake provider in `models.json` and its model as the default. */
+const startPi = (base: string) => {
+  writeFakeAgent(agentDirOf(base), fake.url)
+  return start(base, { env: { BANGENT_PROVIDER: 'pi' } })
+}
+
+const noModel = (base: string) => `no model is available: add a provider and its key in Settings or in ${join(agentDirOf(base), 'models.json')}`
 
 type DataApproval = { type: 'data-approval'; data: { runId: string; requestId: string; approvalId: string; command: string } }
 const isApproval = (chunk: UIMessageChunk): chunk is UIMessageChunk & DataApproval => chunk.type === 'data-approval'
@@ -35,15 +41,34 @@ async function hostPid(server: Booted, chatId: string): Promise<number> {
 }
 
 describe('provider selection', () => {
-  test('BANGENT_PROVIDER is fake by default, pi when asked or with BANGENT_PI=1, and anything else fails clearly', () => {
+  test('BANGENT_PROVIDER is fake by default or pi, anything else fails clearly, and a variable that Pi\'s files replaced stops the start naming them', async () => {
     expect(requestedProvider({})).toBe('fake')
     expect(requestedProvider({ BANGENT_PROVIDER: 'fake' })).toBe('fake')
     expect(requestedProvider({ BANGENT_PROVIDER: 'pi' })).toBe('pi')
-    expect(requestedProvider({ BANGENT_PI: '1' })).toBe('pi')
-    expect(requestedProvider({ BANGENT_PI: '0' })).toBe('fake')
     expect(() => requestedProvider({ BANGENT_PROVIDER: 'anthropic' })).toThrow('BANGENT_PROVIDER must be "fake" or "pi", got "anthropic".')
-    expect(() => requestedProvider({ BANGENT_PI: 'yes' })).toThrow('BANGENT_PI must be "1" or "0", got "yes".')
-    expect(() => requestedProvider({ BANGENT_PROVIDER: 'fake', BANGENT_PI: '1' })).toThrow('contradicts')
+    const refused: Record<string, string> = {}
+    for (const [name, value] of [
+      ['BANGENT_PI', '1'],
+      ['BANGENT_PI_MODEL', 'claude-opus-4-1'],
+      ['BANGENT_PI_AGENT_DIR', '/home/u/.pi/agent'],
+      ['BANGENT_PI_MODEL-empty', ''],
+    ] as const) {
+      const { base } = tempBase()
+      refused[name] = await boot(base, { env: { BANGENT_PROVIDER: 'pi', [name.replace('-empty', '')]: value } }).then(
+        async (server) => {
+          await server.close()
+          return 'started'
+        },
+        (error: Error) => error.message.replace(base, '<base>'),
+      )
+    }
+    evidence('removed-variables', refused)
+    expect(refused).toEqual({
+      BANGENT_PI: 'BANGENT_PI is no longer read: use BANGENT_PROVIDER=fake|pi, then unset BANGENT_PI.',
+      BANGENT_PI_MODEL: 'BANGENT_PI_MODEL is no longer read: choose the model in Settings, or set defaultProvider and defaultModel in <base>/data/agent/settings.json, then unset BANGENT_PI_MODEL.',
+      BANGENT_PI_AGENT_DIR: "BANGENT_PI_AGENT_DIR is no longer read: Pi's agent directory is <base>/data/agent; copy the login's auth.json there, then unset BANGENT_PI_AGENT_DIR.",
+      'BANGENT_PI_MODEL-empty': 'started',
+    })
   })
 
   test('the workspace root defaults to the user data directory of the platform; an explicit root must be absolute', () => {
@@ -85,181 +110,109 @@ describe('provider selection', () => {
     expect(outside.local.config.workspaceRoot).toBe(join(base, 'workspaces'))
   })
 
-  test('the real provider is Anthropic with only its key, the default or chosen model, and Pi not offline', () => {
-    expect(anthropicProvider({})).toEqual({ error: noCredential, missing: true })
-    const chosen = anthropicProvider({ ANTHROPIC_API_KEY: 'test-not-a-key' })
-    expect(chosen).toEqual({ provider: { extensions: [], provider: 'anthropic', model: defaultPiModel, env: { ANTHROPIC_API_KEY: 'test-not-a-key' }, offline: false }, credential: 'ANTHROPIC_API_KEY' })
-    expect(anthropicProvider({ ANTHROPIC_API_KEY: 'k', BANGENT_PI_MODEL: 'claude-opus-4-1' })).toMatchObject({ provider: { model: 'claude-opus-4-1' } })
-    expect(anthropicProvider({ ANTHROPIC_API_KEY: 'k', BANGENT_PI_MODEL: 'bad model' })).toEqual({ error: expect.stringMatching(/^BANGENT_PI_MODEL must match/) })
-    const provider = (chosen as { provider: Parameters<typeof piEnv>[1] }).provider
-    const argv = piArgv(resolvePiCli(), '/state', provider)
-    const env = piEnv('/state', provider)
+  test("Pi starts on the agent directory with no provider or model flag, reads the standard files trusted but loads no extension or MCP, and its environment is the allowlist plus that directory", () => {
+    const real = { extensions: [], offline: false }
+    const argv = piArgv(resolvePiCli(), '/state', real, undefined, ['/workspace/.agents/skills'])
     expect(argv).not.toContain('--offline')
-    expect(argv.slice(argv.indexOf('--provider'))).toEqual(['--provider', 'anthropic', '--model', 'claude-sonnet-4-5'])
-    expect(env.PI_OFFLINE).toBeUndefined()
-    expect(env.ANTHROPIC_API_KEY).toBe('test-not-a-key')
+    expect(argv).not.toContain('--provider')
+    expect(argv).not.toContain('--model')
+    expect(argv).toEqual(expect.arrayContaining(['--approve', '--no-builtin-tools', '--no-extensions', '--no-mcp']))
+    expect(argv).not.toContain('--no-skills')
+    expect(argv).not.toContain('--no-context-files')
+    expect(argv.slice(argv.indexOf('--skill'), argv.indexOf('--skill') + 2)).toEqual(['--skill', '/workspace/.agents/skills'])
+    const env = piEnv('/state', '/data/agent', real)
+    expect(Object.fromEntries(Object.entries(env).filter(([, value]) => value !== null))).toEqual({
+      PATH: process.env.PATH ?? '/usr/bin:/bin',
+      HOME: '/state/home',
+      TMPDIR: '/state/tmp',
+      LANG: 'C.UTF-8',
+      PI_CODING_AGENT_DIR: '/data/agent',
+      PI_SKIP_VERSION_CHECK: '1',
+      PI_TELEMETRY: '0',
+    })
+    for (const name of Object.keys(process.env).filter((key) => !['PATH', 'HOME', 'TMPDIR', 'LANG'].includes(key))) expect(env[name]).toBeNull()
     expect(piArgv(resolvePiCli(), '/state', fake.provider)).toContain('--offline')
-    expect(piEnv('/state', fake.provider).PI_OFFLINE).toBe('1')
+    expect(piEnv('/state', '/data/agent', fake.provider).PI_OFFLINE).toBe('1')
   })
 
-  test('credentials: API key, then OAuth token, then bearer token, else an existing Pi login through BANGENT_PI_AGENT_DIR; Pi gets exactly the one picked', () => {
-    const { base } = tempBase()
-    const agentDir = join(base, 'agent')
-    mkdirSync(agentDir)
-    writeFileSync(join(agentDir, 'auth.json'), '{}')
-    const all = { ANTHROPIC_API_KEY: 'test-key-aaaaaaaa', ANTHROPIC_OAUTH_TOKEN: 'test-oat-bbbbbbbb', ANTHROPIC_AUTH_TOKEN: 'test-bearer-cccccccc', BANGENT_PI_AGENT_DIR: agentDir }
-    const picked = (env: Record<string, string>) => {
-      const chosen = anthropicProvider(env)
-      if ('error' in chosen) return chosen
-      return { credential: chosen.credential, env: chosen.provider.env }
-    }
-    expect(picked(all)).toEqual({ credential: 'ANTHROPIC_API_KEY', env: { ANTHROPIC_API_KEY: 'test-key-aaaaaaaa' } })
-    expect(picked({ ...all, ANTHROPIC_API_KEY: '' })).toEqual({ credential: 'ANTHROPIC_OAUTH_TOKEN', env: { ANTHROPIC_OAUTH_TOKEN: 'test-oat-bbbbbbbb' } })
-    expect(picked({ ANTHROPIC_AUTH_TOKEN: 'test-bearer-cccccccc', BANGENT_PI_AGENT_DIR: agentDir })).toEqual({ credential: 'ANTHROPIC_AUTH_TOKEN', env: { ANTHROPIC_AUTH_TOKEN: 'test-bearer-cccccccc' } })
-    expect(picked({ BANGENT_PI_AGENT_DIR: agentDir })).toEqual({ credential: 'BANGENT_PI_AGENT_DIR', env: { PI_CODING_AGENT_DIR: agentDir } })
-    expect(picked({ BANGENT_PI_AGENT_DIR: 'agent' })).toEqual({ error: 'BANGENT_PI_AGENT_DIR must be an absolute path, got "agent"' })
-    expect(picked({ BANGENT_PI_AGENT_DIR: join(base, 'none') })).toEqual({ error: expect.stringContaining(`BANGENT_PI_AGENT_DIR ${join(base, 'none')} is not a directory`) })
-    mkdirSync(join(base, 'empty'))
-    expect(picked({ ANTHROPIC_API_KEY: 'k', BANGENT_PI_AGENT_DIR: join(base, 'empty') })).toEqual({ error: `BANGENT_PI_AGENT_DIR ${join(base, 'empty')} has no auth.json; run \`pi auth login anthropic\` first` })
-
-    const agent = anthropicProvider({ BANGENT_PI_AGENT_DIR: agentDir }) as { provider: Parameters<typeof piEnv>[1] }
-    const env = piEnv(join(base, 'state'), agent.provider)
-    expect(env.PI_CODING_AGENT_DIR).toBe(agentDir)
-    expect(env.HOME).toBe(join(base, 'state', 'home'))
-    for (const name of ['ANTHROPIC_API_KEY', 'ANTHROPIC_OAUTH_TOKEN', 'ANTHROPIC_AUTH_TOKEN']) expect(env[name] ?? null).toBeNull()
-    expect(readFileSync(join(agentDir, 'auth.json'), 'utf8')).toBe('{}')
-  })
-
-  test('GET /api/config names the credential source of an active pi and never its value', async () => {
-    const seen: Record<string, unknown> = {}
-    for (const [name, value] of [['ANTHROPIC_OAUTH_TOKEN', 'test-oat-not-a-token'], ['ANTHROPIC_AUTH_TOKEN', 'test-bearer-not-a-token']] as const) {
-      const { base } = tempBase()
-      const server = await start(base, { env: { BANGENT_PROVIDER: 'pi', [name]: value } })
-      const body = await (await server.app.fetch(new Request('http://localhost/api/config'))).json()
-      seen[name] = { body, log: server.logs }
-      expect(body).toMatchObject({ provider: 'pi', requestedProvider: 'pi', credential: name })
-      expect(body).not.toHaveProperty('error')
-      expect(server.logs).toEqual([expect.stringContaining(`bangent provider: pi (model claude-sonnet-4-5, credential from ${name})`)])
-      expect(JSON.stringify(seen[name])).not.toContain(value)
-    }
-    evidence('config-credentials', seen)
-  })
-
-  test('GET /api/config: default fake answers as before; pi with a key is active and the key is never logged', async () => {
+  test("GET /api/config: the default is fake; pi names the model Pi starts on and its files, and never a key", async () => {
     const results: Record<string, unknown> = {}
-    for (const [name, env] of [
-      ['default', {}],
-      ['pi-alias-with-key', { BANGENT_PI: '1', ANTHROPIC_API_KEY: 'test-not-a-key' }],
-    ] as const) {
-      const { base } = tempBase()
-      const server = await start(base, { env })
-      const config = await server.app.fetch(new Request('http://localhost/api/config'))
-      const body = await config.json()
-      // The real model is never called: no network in tests.
-      const reply = server.local.config.provider === 'fake' ? textOfChunks((await readChunks(await server.chat(server.sessions.create().id, 'hello config'))).chunks) : '(not run)'
-      results[name] = { status: config.status, body, log: server.logs, reply }
-      expect(server.logs).toHaveLength(1)
-      expect(server.logs.join('')).not.toContain('test-not-a-key')
-      expect(JSON.stringify(body)).not.toContain('test-not-a-key')
-      expect(body).toMatchObject({ workspaceRoot: join(base, 'workspaces'), workspaceRootSource: 'env' })
-      expect(body).not.toHaveProperty('error')
-    }
+    const { base: fakeBase } = tempBase()
+    const fakeServer = await start(fakeBase)
+    const fakeConfig = await fakeServer.app.fetch(new Request('http://localhost/api/config'))
+    const reply = await readChunks(await fakeServer.chat(fakeServer.sessions.create().id, 'hello config'))
+    results.fake = { status: fakeConfig.status, body: await fakeConfig.json(), log: fakeServer.logs, reply: textOfChunks(reply.chunks) }
+
     const { base } = tempBase()
-    const defaults = await start(base, { env: { BANGENT_WORKSPACE_ROOT: '' } })
+    const server = await startPi(base)
+    const config = await server.app.fetch(new Request('http://localhost/api/config'))
+    const body = await config.json()
+    results.pi = { status: config.status, body, log: server.logs }
+
+    const { base: rootBase } = tempBase()
+    const defaults = await start(rootBase, { env: { BANGENT_WORKSPACE_ROOT: '' } })
     results['default-root'] = defaults.local.config
     evidence('config', results)
-    expect(results.default).toMatchObject({ status: 200, body: { provider: 'fake', requestedProvider: 'fake' }, reply: 'You said: hello config' })
-    expect(results['pi-alias-with-key']).toMatchObject({ body: { provider: 'pi', requestedProvider: 'pi' } })
-    expect((results['pi-alias-with-key'] as { log: string[] }).log[0]).toStartWith('bangent provider: pi (model claude-sonnet-4-5, credential from ANTHROPIC_API_KEY) (requested=pi, effective=pi);')
-    expect(defaults.local.config).toEqual({ provider: 'fake', requestedProvider: 'fake', configured: true, workspaceRoot: join(base, 'home', '.local', 'share', 'bangent', 'workspaces'), workspaceRootSource: 'default' })
+    expect(results.fake).toMatchObject({ status: 200, body: { provider: 'fake', requestedProvider: 'fake', status: 'ready' }, reply: 'You said: hello config' })
+    expect(fakeServer.logs).toEqual([expect.stringMatching(/^bangent provider: fake \(requested=fake, effective=fake\); workspaces in /)])
+    expect(body).toEqual({
+      provider: 'pi',
+      requestedProvider: 'pi',
+      status: 'ready',
+      model: 'fake/fake-1',
+      agentDir: agentDirOf(base),
+      workspaceRoot: join(base, 'workspaces'),
+      workspaceRootSource: 'env',
+    })
+    expect(server.logs).toEqual([`bangent provider: pi (fake/fake-1) (requested=pi, effective=pi); Pi's files in ${agentDirOf(base)}; workspaces in ${join(base, 'workspaces')} (env)`])
+    expect(JSON.stringify(results)).not.toContain('local-fake-not-a-secret')
+    expect(defaults.local.config).toEqual({ provider: 'fake', requestedProvider: 'fake', status: 'ready', workspaceRoot: join(rootBase, 'home', '.local', 'share', 'bangent', 'workspaces'), workspaceRootSource: 'default' })
     await expect(boot(tempBase().base, { env: { BANGENT_PROVIDER: 'e2b' } })).rejects.toThrow('BANGENT_PROVIDER must be "fake" or "pi", got "e2b".')
   })
 
-  test('the startup line names requested and effective provider: explicit pi without a credential stays pi, the default is fake', async () => {
-    const lines: Record<string, unknown> = {}
-    for (const [name, env] of [
-      ['BANGENT_PROVIDER=pi', { BANGENT_PROVIDER: 'pi' }],
-      ['BANGENT_PI=1', { BANGENT_PI: '1' }],
-    ] as const) {
-      const { base } = tempBase()
-      const server = await start(base, { env })
-      const config = server.local.config
-      const chat = await readChunks(await server.chat(server.sessions.create().id, 'hello'))
-      lines[name] = { log: server.logs, config, chat: chat.chunks }
-      expect(config).toMatchObject({ requestedProvider: 'pi', provider: 'pi' })
-      expect(config.error).toBe(noCredential)
-      expect(server.logs).toHaveLength(1)
-      expect(server.logs[0]).toContain(`bangent provider: pi is unavailable: ${noCredential}; chat requests answer with this error (requested=pi, effective=pi);`)
-      expect(server.logs[0]).not.toContain('effective=fake')
-      expect('waitForIdle' in server.local.provider).toBe(false)
-      expect(chat.chunks).toEqual([{ type: 'error', errorText: `Pi is unavailable: ${noCredential}` }])
-    }
-    const { base } = tempBase()
-    const fakeServer = await start(base)
-    const reply = await readChunks(await fakeServer.chat(fakeServer.sessions.create().id, 'hello default'))
-    lines.default = { log: fakeServer.logs, config: fakeServer.local.config }
-    evidence('requested-effective', lines)
-    expect(fakeServer.local.config).toMatchObject({ requestedProvider: 'fake', provider: 'fake' })
-    expect(fakeServer.logs).toEqual([expect.stringMatching(/^bangent provider: fake \(requested=fake, effective=fake\);/)])
-    expect(textOfChunks(reply.chunks)).toBe('You said: hello default')
-  })
-
-  test('explicit pi without a usable credential never becomes fake: /api/config names the error, and a chat streams it with no assistant text', async () => {
+  test('explicit pi with no usable model never becomes fake: /api/config and the startup line say why, naming the file, and a chat streams it with no assistant text', async () => {
     const results: Record<string, unknown> = {}
-    for (const [name, env, reason] of [
-      ['no-credential', { BANGENT_PROVIDER: 'pi' }, noCredential],
-      ['bad-agent-dir', { BANGENT_PROVIDER: 'pi', BANGENT_PI_AGENT_DIR: '/nonexistent/bangent-agent' }, 'BANGENT_PI_AGENT_DIR /nonexistent/bangent-agent is not a directory'],
-      ['bad-model', { BANGENT_PI: '1', ANTHROPIC_API_KEY: 'test-not-a-key', BANGENT_PI_MODEL: 'no such model' }, 'BANGENT_PI_MODEL must match'],
+    const secret = '[redacted]'
+    for (const [name, files, reason] of [
+      ['empty', {}, (base: string) => noModel(base)],
+      ['not-json', { 'models.json': `{"providers": {"anthropic": {"apiKey": "${secret}"` }, (base: string) => `${join(agentDirOf(base), 'models.json')} is not valid JSON; fix it or remove it; ${noModel(base)}`],
+      [
+        'broken-entry',
+        { 'models.json': JSON.stringify({ providers: { mine: { baseUrl: 'http://127.0.0.1:9/v1', apiKey: secret, models: [{ id: 'm1' }] } } }) },
+        (base: string) => `models.json: Provider "mine": Provider mine, model m1: no "api" specified. Set at provider or model level; ${noModel(base)}`,
+      ],
     ] as const) {
       const { base } = tempBase()
-      const server = await start(base, { env })
+      mkdirSync(agentDirOf(base), { recursive: true })
+      for (const [file, content] of Object.entries(files)) writeFileSync(join(agentDirOf(base), file), content)
+      const server = await start(base, { env: { BANGENT_PROVIDER: 'pi' } })
       const config = await server.app.fetch(new Request('http://localhost/api/config'))
       const body = (await config.json()) as Record<string, unknown>
-      const error = body.error
       const chat = await readChunks(await server.chat(server.sessions.create().id, 'hello'))
       results[name] = structuredClone({ config: [config.status, body], log: server.logs, chat: { status: chat.status, chunks: chat.chunks } })
-      expect(body).toMatchObject({ provider: 'pi', requestedProvider: 'pi', error: expect.stringContaining(reason) })
-      expect(body).not.toHaveProperty('fallback')
-      expect(server.logs).toEqual([expect.stringContaining(`bangent provider: pi is unavailable: ${reason}`)])
-      expect(server.logs.join('')).not.toContain('test-not-a-key')
-      expect(chat.chunks.filter((c) => c.type === 'error')).toEqual([{ type: 'error', errorText: `Pi is unavailable: ${error}` }])
-      expect(textOfChunks(chat.chunks)).toBe('')
-      expect(chat.chunks.some((c) => c.type === 'text-start')).toBe(false)
+      expect(body).toMatchObject({ provider: 'pi', requestedProvider: 'pi', status: 'needs-setup', error: reason(base) })
+      expect(body).not.toHaveProperty('model')
+      expect(server.logs).toHaveLength(1)
+      expect(server.logs[0]).toStartWith(`bangent provider: pi has no model: ${reason(base)}; chat requests answer with this error (requested=pi, effective=pi);`)
+      expect(chat.chunks).toEqual([{ type: 'error', errorText: `Pi has no model: ${reason(base)}` }])
     }
-    evidence('pi-unavailable', results)
+    evidence('pi-no-model', results)
+    expect(JSON.stringify(results)).not.toContain(secret)
   })
 
   test("a Pi run that fails reaches the chat with Pi's own message, /api/config gains it, and a run that answers clears it", async () => {
     const { base } = tempBase()
-    const noKey = { extensions: [], provider: 'anthropic', model: 'claude-sonnet-4-5' }
-    const refusing = await start(base, { env: { BANGENT_PROVIDER: 'pi' }, pi: noKey })
-    const session = refusing.sessions.create()
-    const refusedConfigBefore = refusing.local.config.error
-    const refused = await readChunks(await refusing.chat(session.id, 'Hi'))
-    const refusedConfig = await (await refusing.app.fetch(new Request('http://localhost/api/config'))).json()
-    await refusing.close()
-
-    const { base: other } = tempBase()
-    const server = await startPi(other)
+    const server = await startPi(base)
     const failing = server.sessions.create()
     const modelError = await readChunks(await server.chat(failing.id, 'Fail. [[http:404]]'))
     const afterError = await (await server.app.fetch(new Request('http://localhost/api/config'))).json()
     const answered = await readChunks(await server.chat(failing.id, 'Say hello.'))
     const afterAnswer = await (await server.app.fetch(new Request('http://localhost/api/config'))).json()
 
-    evidence('pi-run-failure', {
-      refused: { errors: refused.chunks.filter((c) => c.type === 'error'), config: refusedConfig },
-      modelError: { errors: modelError.chunks.filter((c) => c.type === 'error'), config: afterError },
-      afterAnswer,
-    })
-    expect(refusedConfigBefore).toBeUndefined()
-    const refusedError = refused.chunks.find((c) => c.type === 'error') as { errorText: string }
-    expect(refusedError.errorText).toStartWith('Pi failed: Pi refused prompt: No API key found for anthropic.')
-    expect(textOfChunks(refused.chunks)).toBe('')
-    expect(refusedConfig).toMatchObject({ provider: 'pi', error: refusedError.errorText })
+    evidence('pi-run-failure', { modelError: { errors: modelError.chunks.filter((c) => c.type === 'error'), config: afterError }, afterAnswer })
     const modelErrorText = (modelError.chunks.find((c) => c.type === 'error') as { errorText: string }).errorText
     expect(modelErrorText).toContain('404')
-    expect(afterError).toMatchObject({ provider: 'pi', error: modelErrorText })
+    expect(afterError).toMatchObject({ provider: 'pi', status: 'ready', error: modelErrorText })
     expect(textOfChunks(answered.chunks)).toBe('ack: Say hello.')
     expect(afterAnswer).not.toHaveProperty('error')
   }, 60_000)
@@ -273,7 +226,7 @@ describe('Pi through the chat app', () => {
     const hello = await readChunks(await server.chat(session.id, 'Say hello.'))
     const wrote = await readChunks(await server.chat(session.id, 'Save it. [[write: notes/hello.txt|hello from http]]'))
     const read = await readChunks(await server.chat(session.id, 'Read it back. [[read: notes/hello.txt]]'))
-    const workspace = join(base, 'workspaces', server.ownerId, session.id)
+    const workspace = server.workspace(session.id)
     const message = [{ id: 'u1', role: 'user', parts: [{ type: 'text', text: 'hi' }] }]
     const refused = await Promise.all([
       server.post('/api/chat', { messages: message }),
@@ -332,7 +285,7 @@ describe('Pi through the chat app', () => {
       output: toolOutputs(streamed.chunks),
       audit: server.audit.map((e) => ({ event: e.event, detail: e.detail })),
       checkpoints: history.map((h) => [h.seq, h.kind, h.reason]),
-      file: readFileSync(join(base, 'workspaces', server.ownerId, session.id, 'approved.txt'), 'utf8'),
+      file: readFileSync(join(server.workspace(session.id), 'approved.txt'), 'utf8'),
     })
     expect(approval.data).toMatchObject({ runId, command: "sh -c 'printf approved > approved.txt'" })
     expect(answers).toEqual([
@@ -342,7 +295,7 @@ describe('Pi through the chat app', () => {
     expect(toolOutputs(streamed.chunks)).toMatchObject([{ type: 'tool-output-available' }])
     expect(server.audit.map((e) => e.event)).toEqual(['pending', 'approved'])
     expect(history.filter((h) => h.kind === 'checkpoint').length).toBeGreaterThanOrEqual(3)
-    expect(readFileSync(join(base, 'workspaces', server.ownerId, session.id, 'approved.txt'), 'utf8')).toBe('approved')
+    expect(readFileSync(join(server.workspace(session.id), 'approved.txt'), 'utf8')).toBe('approved')
   }, 60_000)
 
   test('POST /api/chat/:runId/stop ends the run, finishes its stream and leaves no Pi process; the next prompt resumes the same Pi session', async () => {
@@ -418,9 +371,9 @@ describe('Pi through the chat app', () => {
       expect(replay.chunks.at(-1)).toEqual({ type: 'finish', finishReason: 'interrupted' })
     }
     results.audit = server.audit.map((e) => ({ event: e.event, detail: e.detail }))
-    results.workspace = readdirSync(join(base, 'workspaces', server.ownerId, session.id))
+    results.workspace = readdirSync(server.workspace(session.id))
     evidence('http-abort', results)
-    expect(existsSync(join(base, 'workspaces', server.ownerId, session.id, 'never.txt'))).toBe(false)
+    expect(existsSync(join(server.workspace(session.id), 'never.txt'))).toBe(false)
     expect(server.audit.map((e) => e.event)).not.toContain('approved')
   }, 60_000)
 })
@@ -446,7 +399,9 @@ describe('one workspace per chat session, across a restart', () => {
     const c = second.sessions.create()
     const wroteC = await readChunks(await second.chat(c.id, 'Hi.'))
     const piC = (await second.local.pi!.session(c.id))!.state.sessionId
-    const workspaces = readdirSync(join(base, 'workspaces', second.ownerId)).sort()
+    const layersDir = join(base, 'data', 'layers')
+    const workspaces = readdirSync(layersDir).filter((name) => existsSync(join(layersDir, name, 'upper'))).sort()
+    const mainEntries = readdirSync(second.main)
 
     evidence('http-restart', {
       before: { a: { workspace: wroteA.headers['x-workspace'], pi: piA }, b: { workspace: wroteB.headers['x-workspace'], pi: piB }, pidAAliveAfterClose: aliveAfterClose },
@@ -461,35 +416,37 @@ describe('one workspace per chat session, across a restart', () => {
       },
       newSession: { workspace: wroteC.headers['x-workspace'], pi: piC },
       workspaces,
-      files: { a: readFileSync(join(base, 'workspaces', first.ownerId, a.id, 'notes.txt'), 'utf8'), b: readFileSync(join(base, 'workspaces', first.ownerId, b.id, 'notes.txt'), 'utf8') },
+      mainEntries,
+      files: { a: readFileSync(join(first.workspace(a.id), 'notes.txt'), 'utf8'), b: readFileSync(join(first.workspace(b.id), 'notes.txt'), 'utf8') },
     })
-    expect(wroteA.headers['x-workspace']).toBe(join(base, 'workspaces', first.ownerId, a.id))
-    expect(wroteB.headers['x-workspace']).toBe(join(base, 'workspaces', first.ownerId, b.id))
+    expect(wroteA.headers['x-workspace']).toBe(first.workspace(a.id))
+    expect(wroteB.headers['x-workspace']).toBe(first.workspace(b.id))
     expect(piA).not.toBe(piB)
     expect(aliveAfterClose).toBe(false)
     expect(read.status).toBe(200)
-    expect(read.headers['x-workspace']).toBe(join(base, 'workspaces', first.ownerId, a.id))
+    expect(read.headers['x-workspace']).toBe(first.workspace(a.id))
     expect(JSON.stringify(toolOutputs(read.chunks))).toContain('from session a')
     expect(textOfChunks(read.chunks)).toContain('Tool said: from session a')
     expect(reopened.resumed).toBe(true)
     expect(reopened.state.sessionId).toBe(piA)
     expect(transcript.filter((m) => m.role === 'user')).toHaveLength(2)
-    expect(wroteC.headers['x-workspace']).toBe(join(base, 'workspaces', first.ownerId, c.id))
+    expect(wroteC.headers['x-workspace']).toBe(first.workspace(c.id))
     expect(piC).not.toBe(piA)
     expect(workspaces).toEqual([a.id, b.id, c.id].sort())
-    expect(readFileSync(join(base, 'workspaces', first.ownerId, b.id, 'notes.txt'), 'utf8')).toBe('from session b')
+    expect(mainEntries).toEqual([])
+    expect(readFileSync(join(first.workspace(b.id), 'notes.txt'), 'utf8')).toBe('from session b')
   }, 90_000)
 })
 
 describe('scripts/smoke-local.ts', () => {
-  test('without any credential source it says why it skips and exits 0', () => {
-    const unset = new Set(['ANTHROPIC_API_KEY', 'ANTHROPIC_OAUTH_TOKEN', 'ANTHROPIC_AUTH_TOKEN', 'BANGENT_PI_AGENT_DIR'])
-    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !unset.has(key)))
+  test("with no model in the server's agent directory it says why it skips and exits 0, whatever keys the environment holds", () => {
+    const { base } = tempBase()
+    const env = { ...process.env, BANGENT_DB: join(base, 'data', 'bangent.sqlite'), BANGENT_WORKSPACE_ROOT: join(base, 'workspaces'), ANTHROPIC_API_KEY: 'test-not-a-key-0123' }
     const run = Bun.spawnSync([process.execPath, join(import.meta.dir, '../../../../scripts/smoke-local.ts')], { env, stdout: 'pipe', stderr: 'pipe' })
     const stdout = run.stdout.toString()
-    evidence('smoke-no-key', { exitCode: run.exitCode, stdout, stderr: run.stderr.toString() })
+    evidence('smoke-no-model', { exitCode: run.exitCode, stdout, stderr: run.stderr.toString() })
     expect(run.exitCode).toBe(0)
-    expect(stdout).toBe(`smoke-local: skipped: ${noCredential}; no network request was sent\n`)
+    expect(stdout).toBe(`smoke-local: skipped: ${noModel(base)}; no network request was sent\n`)
   })
 })
 
@@ -504,6 +461,6 @@ describe('workspace owner', () => {
     db.close()
     evidence('workspace-owner', { workspace: reply.headers['x-workspace'], rows })
     expect(textOfChunks(reply.chunks)).toBe('ack: Say hello.')
-    expect(rows).toEqual([{ workspace: session.id, root: realpathSync(server.workspace(session.id)), user_id: server.ownerId }])
+    expect(rows).toEqual([{ workspace: session.id, root: realpathSync(dirname(server.workspace(session.id))), user_id: server.ownerId }])
   }, 60_000)
 })

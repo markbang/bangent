@@ -1,19 +1,17 @@
 import { apiFetch } from '../api-fetch'
 
-export type AuthFormId = 'api-key' | 'subscription-token'
+export type ModelRef = { provider: string; id: string }
 
-export type ProviderOption = { id: string; label: string; auth: { id: AuthFormId; label: string }[]; models: string[] }
-
+/** `GET /api/settings`: what Pi makes of its agent directory. Never a key. */
 export type SettingsView = {
-  provider: string
+  provider: 'fake' | 'pi'
+  status: 'ready' | 'needs-setup' | 'unavailable'
   model: string | null
-  auth: AuthFormId | null
-  configured: boolean
-  source: 'settings' | 'environment' | 'none'
+  providers: { id: string; key: boolean }[]
+  models: ModelRef[]
+  agentDir: string
   error?: string
 }
-
-export type SettingsSave = { provider: string; model?: string; auth?: AuthFormId; credential?: string }
 
 export class SettingsApiError extends Error {}
 
@@ -26,13 +24,14 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return (await response.json()) as T
 }
 
-export async function listProviders(): Promise<ProviderOption[]> {
-  return (await request<{ providers: ProviderOption[] }>('/api/providers')).providers
-}
+const json = (method: string, body: unknown): RequestInit => ({ method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+
+const providerPath = (id: string) => `/api/settings/providers/${encodeURIComponent(id)}`
 
 export const getSettings = () => request<SettingsView>('/api/settings')
 
-export const saveSettings = (body: SettingsSave) =>
-  request<SettingsView>('/api/settings', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+export const saveKey = (provider: string, apiKey: string) => request<SettingsView>(providerPath(provider), json('PUT', { apiKey }))
 
-export const removeCredential = () => request<SettingsView>('/api/settings/credential', { method: 'DELETE' })
+export const removeProvider = (provider: string) => request<SettingsView>(providerPath(provider), { method: 'DELETE' })
+
+export const saveModel = (model: ModelRef) => request<SettingsView>('/api/settings/model', json('PUT', { provider: model.provider, model: model.id }))

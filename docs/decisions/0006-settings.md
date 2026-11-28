@@ -1,7 +1,7 @@
 # 0006 — Settings: provider, model and credential without a restart
 
 Date: 2026-11-28
-Status: accepted
+Status: superseded by 0008
 
 ## Context
 

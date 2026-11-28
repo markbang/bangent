@@ -57,8 +57,8 @@ export default function (pi: ExtensionAPI) {
   pi.registerTool({
     name: 'read',
     label: 'read',
-    description: 'Read a UTF-8 file in the workspace. path is relative to the workspace root.',
-    parameters: { type: 'object', properties: { path: stringParam('File path relative to the workspace root') }, required: ['path'], additionalProperties: false } as never,
+    description: 'Read a UTF-8 file in the workspace, or a skill file at the path the skills list gives. path is relative to the workspace root, or absolute.',
+    parameters: { type: 'object', properties: { path: stringParam('File path relative to the workspace root, or absolute') }, required: ['path'], additionalProperties: false } as never,
     async execute(_id, params, signal) {
       const result = await tool('read', { path: (params as { path: unknown }).path }, signal)
       return { content: text(result.content), details: { path: result.path, bytes: result.bytes } }
@@ -68,10 +68,10 @@ export default function (pi: ExtensionAPI) {
   pi.registerTool({
     name: 'write',
     label: 'write',
-    description: 'Create or replace a file in the workspace with content. path is relative to the workspace root.',
+    description: 'Create or replace a file in the workspace with content. path is relative to the workspace root, or absolute inside it.',
     parameters: {
       type: 'object',
-      properties: { path: stringParam('File path relative to the workspace root'), content: stringParam('The whole new content') },
+      properties: { path: stringParam('File path relative to the workspace root, or absolute inside it'), content: stringParam('The whole new content') },
       required: ['path', 'content'],
       additionalProperties: false,
     } as never,
@@ -88,7 +88,7 @@ export default function (pi: ExtensionAPI) {
     description: 'Replace the one occurrence of oldText with newText in a workspace file.',
     parameters: {
       type: 'object',
-      properties: { path: stringParam('File path relative to the workspace root'), oldText: stringParam('Exact text to replace; must occur once'), newText: stringParam('Replacement text') },
+      properties: { path: stringParam('File path relative to the workspace root, or absolute inside it'), oldText: stringParam('Exact text to replace; must occur once'), newText: stringParam('Replacement text') },
       required: ['path', 'oldText', 'newText'],
       additionalProperties: false,
     } as never,

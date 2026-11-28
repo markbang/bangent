@@ -6,6 +6,8 @@ import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { errnoOf, ExecutorError } from './errors'
 import { acquireLock, groupMembers, groupRss, hardLimits, type Lock, procLimits, procStat } from './native'
 import { OutputCapture, ProtocolReader } from './output'
+import { overlayArgv, overlayPathProblem } from './overlay'
+import { lookup } from '../layer/view'
 import { RunStore, type UnfinishedRun } from './store'
 import type { Readable, Writable } from 'node:stream'
 import type { Executor, ExecutorProbe, ExecutorStartup, Exit, Limits, MemoryInfo, Run, RunInfo, RunSpec, Termination, TerminationReason } from './types'
@@ -69,7 +71,8 @@ export async function openExecutor(options: ExecutorOptions): Promise<LocalExecu
       store.interrupt(run.id, Date.now(), { kind: 'interrupted', groupKilled })
       startup.interrupted.push({ id: run.id, groupKilled })
     }
-    return new LocalExecutor(store, lock, new Watchdog(), { setpriv, prlimit: findTool('prlimit') }, graceMs, outputLimitBytes, startup, options.procRoot ?? '/proc')
+    const tools = { setpriv, prlimit: findTool('prlimit'), unshare: findTool('unshare'), mount: findTool('mount') }
+    return new LocalExecutor(store, lock, new Watchdog(), tools, graceMs, outputLimitBytes, startup, options.procRoot ?? '/proc')
   } catch (error) {
     store?.close()
     lock.release()
@@ -263,7 +266,7 @@ export class LocalExecutor implements Executor {
     private readonly store: RunStore,
     private readonly lock: Lock,
     private readonly watchdog: Watchdog,
-    private readonly tools: { setpriv: string; prlimit: string | undefined },
+    private readonly tools: { setpriv: string; prlimit: string | undefined; unshare: string | undefined; mount: string | undefined },
     readonly graceMs: number,
     readonly outputLimitBytes: number,
     readonly startup: ExecutorStartup,
@@ -296,8 +299,10 @@ export class LocalExecutor implements Executor {
     if (!isCount(outputLimit, 0)) throw new ExecutorError('invalid_limits', `outputLimitBytes must be a non-negative integer, got ${outputLimit}`)
     const protocolLimit = validateStdio(spec)
     const env = buildEnv(spec.env)
-    const cwd = resolveCwd(spec.projectRoot, spec.cwd)
-    const executable = resolveExecutable(argv[0]!, cwd, env)
+    const overlay = spec.overlay && this.overlayOf(spec)
+    const cwd = overlay ? overlay.lower : resolveCwd(spec.projectRoot, spec.cwd)
+    // On a layer, a program named by a path is found in the chat's view, where the command starts.
+    const executable = overlay && argv[0]!.includes('/') ? argv[0]! : resolveExecutable(argv[0]!, cwd, env)
 
     const launcher = [this.tools.setpriv, '--pdeathsig', 'KILL', '--']
     const requested: RequestedLimits = {}
@@ -331,7 +336,12 @@ export class LocalExecutor implements Executor {
     }
 
     const gated = Object.keys(requested).length > 0
-    const child = spawn(launcher[0]!, [...launcher.slice(1), executable, ...argv.slice(1)], {
+    const command = [executable, ...argv.slice(1)]
+    if (overlay) {
+      const { unshare, mount } = this.tools
+      launcher.push(...overlayArgv({ unshare: unshare!, mount: mount!, setpriv: this.tools.setpriv }, overlay, overlay.cwd, []))
+    }
+    const child = spawn(launcher[0]!, [...launcher.slice(1), ...command], {
       cwd,
       env,
       detached: true,
@@ -370,6 +380,32 @@ export class LocalExecutor implements Executor {
     }
     this.runs.set(run.id, run)
     return run
+  }
+
+  /** The overlay of a run on a chat's layer, with its `cwd` checked in the chat's view. */
+  private overlayOf(spec: RunSpec): { lower: string; upper: string; work: string; cwd: string } {
+    const { unshare, mount } = this.tools
+    if (!unshare || !mount) throw new ExecutorError('executor_unavailable', 'unshare and mount (util-linux) are required to run a command on a chat\'s layer and were not found on PATH')
+    if (typeof spec.projectRoot !== 'string' || !isAbsolute(spec.projectRoot)) throw new ExecutorError('project_root_invalid', `projectRoot must be an absolute path, got ${JSON.stringify(spec.projectRoot)}`)
+    let lower: string
+    try {
+      lower = realpathSync(spec.projectRoot)
+    } catch (error) {
+      throw new ExecutorError('project_root_invalid', `projectRoot ${spec.projectRoot} is not an existing directory`, { cause: error })
+    }
+    const { upper, work } = spec.overlay!
+    for (const path of [lower, upper, work]) {
+      const problem = overlayPathProblem(path)
+      if (problem) throw new ExecutorError('project_root_invalid', problem)
+    }
+    if (typeof spec.cwd !== 'string' || isAbsolute(spec.cwd)) throw new ExecutorError('cwd_outside_project', `cwd ${JSON.stringify(spec.cwd)} must be relative to projectRoot`)
+    const parts = spec.cwd.split('/').filter((part) => part !== '' && part !== '.')
+    if (parts.includes('..')) throw new ExecutorError('cwd_outside_project', `cwd ${JSON.stringify(spec.cwd)} has a '..' segment`)
+    const cwd = parts.join('/')
+    const node = lookup({ lower, upper }, cwd)
+    if (node.kind === 'absent') throw new ExecutorError('cwd_missing', `cwd ${JSON.stringify(spec.cwd)} does not exist in the chat's view of ${lower}`)
+    if (node.kind !== 'dir') throw new ExecutorError('cwd_not_directory', `cwd ${JSON.stringify(spec.cwd)} is not a directory${node.kind === 'symlink' ? ' (a symbolic link, which is not followed)' : ''}`)
+    return { lower, upper, work, cwd }
   }
 
   get(id: string): RunInfo | undefined {

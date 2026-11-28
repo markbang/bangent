@@ -38,6 +38,12 @@ export interface RunSpec {
   stdin?: 'pipe' | 'ignore'
   /** Reads one stream as newline-framed messages instead of display output. */
   protocol?: ProtocolSpec
+  /**
+   * Runs the command on a chat's layer: in its own mount namespace, `projectRoot` shows `upper`'s entries on top of its own
+   * (an overlay mounted on `projectRoot`, gone when the command ends), and every write lands in `upper`. `cwd` is a directory
+   * of that view. `work` is overlayfs' work directory, on the file system of `upper`.
+   */
+  overlay?: { upper: string; work: string }
 }
 
 export interface ProtocolSpec {

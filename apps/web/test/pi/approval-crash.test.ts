@@ -64,7 +64,7 @@ test('SIGKILL of the host while Pi waits for approval: the run is interrupted wi
   const history = await runtime.workspace.history('ws')
 
   const store = new PiSessionStore({ path: db })
-  const reopened = await startPiSession(store, chat, { runtime, workspace: 'ws', projectRoot: project, holder: chat, stateDir: join(data, 'pi'), provider: fake.provider })
+  const reopened = await startPiSession(store, chat, { runtime, workspace: 'ws', projectRoot: project, holder: chat, agentDir: join(data, 'agent'), stateDir: join(data, 'pi'), provider: fake.provider })
   hosts.push(reopened.host)
   const answeredOld = reopened.host.respond(report.requestId, true)
   const followUp = await within('agent_settled', 20_000, collect(reopened.host.rpc.prompt('Say hello.')))

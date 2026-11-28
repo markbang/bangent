@@ -15,7 +15,10 @@ import type { AuthService } from './auth/auth'
 import { type AuthEnv, clearCookies, clientIp, currentSession, issueCookies, requireOwner } from './auth/http'
 import { InvalidFileQueryError, listFiles } from './files/list-files'
 import { healthOf } from './health'
+import { LayerError } from './layer/layer'
 import type { LocalSettings, ServerConfig } from './local/provider'
+import { AgentFileError } from './pi/agent-dir'
+import { LayerRequestError } from './pi/session-provider'
 import type { OwnerSessions, SessionStore } from './sessions/session-store'
 import { SettingsInputError } from './settings/input'
 
@@ -37,6 +40,7 @@ type ErrorCode =
   | 'approval-not-found'
   | 'invalid-answer'
   | 'invalid-settings'
+  | 'invalid-settings-file'
   | 'invalid-credentials'
   | 'invalid-setup'
   | 'setup-complete'
@@ -44,6 +48,11 @@ type ErrorCode =
   | 'credentials-in-url'
   | 'unavailable'
   | 'not-found'
+  | 'invalid-changes'
+  | 'no-layer'
+  | 'chat-running'
+  | 'unknown-change'
+  | 'apply-failed'
   | 'internal'
 
 class ApiError extends Error {
@@ -98,6 +107,20 @@ function cursorFrom(c: Context<AuthEnv>): Cursor | undefined {
 }
 
 type ChatRequest = { chatId: string | undefined; messages: UIMessage[]; model: string | undefined }
+
+/** `{ paths?, overwrite? }` of an apply or a discard; `paths` names changes as `GET /api/sessions/:id/changes` lists them. */
+async function changeRequest(c: Context<AuthEnv>, allowed: readonly ('paths' | 'overwrite')[]): Promise<{ paths?: string[]; overwrite: boolean }> {
+  const shape = `{ "paths"?: string[]${allowed.includes('overwrite') ? ', "overwrite"?: boolean' : ''} }`
+  const body = await readJson(c, 'invalid-changes', shape)
+  const extra = Object.keys(body).filter((key) => !(allowed as readonly string[]).includes(key))
+  if (extra.length > 0) throw new ApiError(400, 'invalid-changes', `Unknown field ${extra.join(', ')}; the body is ${shape}.`)
+  const { paths, overwrite } = body
+  if (paths !== undefined && !(Array.isArray(paths) && paths.length <= 10_000 && paths.every((path) => typeof path === 'string' && path !== '' && path.length <= 4096 && !path.includes('\0')))) {
+    throw new ApiError(400, 'invalid-changes', '"paths" must be an array of the paths the changes list names.')
+  }
+  if (overwrite !== undefined && typeof overwrite !== 'boolean') throw new ApiError(400, 'invalid-changes', '"overwrite" must be true or false.')
+  return { ...(paths !== undefined && { paths: paths as string[] }), overwrite: overwrite === true }
+}
 
 async function readJson(c: Context<AuthEnv>, code: ErrorCode, shape: string): Promise<Record<string, unknown>> {
   let body: unknown
@@ -180,9 +203,9 @@ export type ChatAppOptions = {
   /** Directory `/api/files` lists, read-only. */
   filesRoot?: string
   attachments?: AttachmentStore
-  /** What `GET /api/config` answers. */
+  /** What `GET /api/health` decides from, and `GET /api/config` answers. */
   config?: ServerConfig
-  /** Behind `/api/providers` and `/api/settings`. */
+  /** Behind `/api/settings`; refreshes `config` when Pi's files change. */
   settings?: LocalSettings
 }
 
@@ -400,9 +423,9 @@ export function createChatApp({ auth, provider, store, heartbeatMs = 15_000, ses
     return c.json({ ok: true, stopped: await stopRun(runId) })
   })
 
-  app.get('/api/config', (c) => {
+  app.get('/api/config', async (c) => {
     if (!config) throw new ApiError(503, 'unavailable', 'This server reports no configuration.')
-    return c.json(config)
+    return c.json(settings ? await settings.config() : config)
   })
 
   const settingsOf = (): LocalSettings => {
@@ -410,35 +433,35 @@ export function createChatApp({ auth, provider, store, heartbeatMs = 15_000, ses
     return settings
   }
 
-  /** Settings errors are the user's to fix; their messages never quote a credential. */
+  /** Settings errors are the user's to fix: bad input, or a file of Pi's the server will not rewrite. Neither quotes a key. */
   const settingsChange = async (change: Promise<unknown>) => {
     try {
       return await change
     } catch (error) {
       if (error instanceof SettingsInputError) throw new ApiError(400, 'invalid-settings', error.message)
+      if (error instanceof AgentFileError) throw new ApiError(409, 'invalid-settings-file', error.message)
       throw error
     }
   }
 
-  app.get('/api/providers', (c) => c.json({ providers: settingsOf().providers() }))
+  app.get('/api/settings', async (c) => c.json(await settingsOf().view()))
 
-  app.get('/api/settings', (c) => c.json(settingsOf().view()))
-
-  app.put('/api/settings', async (c) => {
+  app.put('/api/settings/providers/:id', async (c) => {
     assertNoQuery(c)
     const control = settingsOf()
-    const body = await readJson(c, 'invalid-settings', '{ "provider": string, "model"?: string, "auth"?: string, "credential"?: string }')
-    return c.json(await settingsChange(control.save(body)))
+    const body = await readJson(c, 'invalid-settings', '{ "apiKey": string }')
+    return c.json(await settingsChange(control.setKey(c.req.param('id'), body)))
   })
 
-  app.delete('/api/settings/credential', async (c) => {
+  app.delete('/api/settings/providers/:id', async (c) => {
     assertNoQuery(c)
-    return c.json(await settingsChange(settingsOf().removeCredential()))
+    return c.json(await settingsChange(settingsOf().removeProvider(c.req.param('id'))))
   })
 
-  app.delete('/api/settings', async (c) => {
-    assertNoQuery(c)
-    return c.json(await settingsChange(settingsOf().reset()))
+  app.put('/api/settings/model', async (c) => {
+    const control = settingsOf()
+    const body = await readJson(c, 'invalid-settings', '{ "provider": string, "model": string }')
+    return c.json(await settingsChange(control.setModel(body)))
   })
 
   const resume = (c: Context<AuthEnv>, runId: string) => {
@@ -586,6 +609,41 @@ export function createChatApp({ auth, provider, store, heartbeatMs = 15_000, ses
         'cache-control': 'private, max-age=31536000, immutable',
       },
     })
+  })
+
+  /**
+   * A chat session's changes against the main folder (ADR 0010), after `change` if there is one: the provider runs the session
+   * on a layer over the main folder. A conflict answers 409 with the conflicting changes; nothing was applied.
+   */
+  const layerChanges = async (c: Context<AuthEnv>, change?: (id: string, userId: string) => Promise<unknown>) => {
+    const id = sessionIdFrom(c)
+    if (sessions && !sessionStore(c).get(id)) throw sessionNotFound(id)
+    const { changes } = provider
+    if (!changes) {
+      if (change) throw new ApiError(503, 'unavailable', 'This server runs no chat on a layer over the main folder.')
+      return c.json({ changes: [] })
+    }
+    try {
+      if (change) await change(id, userOf(c))
+      return c.json({ changes: await changes(id, userOf(c)) })
+    } catch (error) {
+      if (error instanceof LayerRequestError) throw new ApiError(error.status, error.code, error.message)
+      if (error instanceof LayerError && error.code === 'layer_conflict') return c.json({ error: { code: 'layer-conflict', message: error.message, conflicts: error.conflicts } }, 409)
+      if (error instanceof LayerError) throw new ApiError(error.code === 'layer_unknown_path' ? 400 : 409, error.code === 'layer_unknown_path' ? 'unknown-change' : 'apply-failed', error.message)
+      throw error
+    }
+  }
+
+  app.get('/api/sessions/:id/changes', (c) => layerChanges(c))
+
+  app.post('/api/sessions/:id/changes/apply', async (c) => {
+    const { paths, overwrite } = await changeRequest(c, ['paths', 'overwrite'])
+    return layerChanges(c, (id, userId) => provider.apply!(id, userId, { ...(paths && { paths }), overwrite }))
+  })
+
+  app.post('/api/sessions/:id/changes/discard', async (c) => {
+    const { paths } = await changeRequest(c, ['paths'])
+    return layerChanges(c, (id, userId) => provider.discard!(id, userId, { ...(paths && { paths }) }))
   })
 
   app.get('/api/files', (c) => {

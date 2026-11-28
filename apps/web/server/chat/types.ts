@@ -99,4 +99,13 @@ export interface SandboxProvider {
   stop?(runId: string): boolean | Promise<boolean>
   /** The directory a chat session's tools work in, if the provider has one per session. */
   workspaceOf?(chatId: string, userId?: string): string | undefined
+  /** The chat session's changes against the main folder (ADR 0010); none for a session that runs on no layer. */
+  changes?(chatId: string, userId?: string): Promise<LayerChange[]>
+  /** Lands the named changes (default: all) in the main folder; `overwrite` keeps the chat's version where main changed too. */
+  apply?(chatId: string, userId: string | undefined, request: { paths?: string[]; overwrite?: boolean }): Promise<LayerChange[]>
+  /** Takes the named changes (default: all) out of the chat's layer; the main folder is not touched. */
+  discard?(chatId: string, userId: string | undefined, request: { paths?: string[] }): Promise<LayerChange[]>
 }
+
+/** A path the chat added, changed or deleted against the main folder; `conflict`: main changed it too since the chat did. */
+export type LayerChange = { path: string; kind: 'added' | 'modified' | 'deleted'; dir: boolean; conflict: boolean }

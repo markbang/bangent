@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import type { ApprovalHook, BridgeAuditEntry, LocalRuntime, RuntimeOptions, RuntimeStart, ToolBridge } from '../../server/runtime'
 import { write } from '../workspace/helpers'
@@ -149,6 +149,36 @@ describe('tool bridge', () => {
     evidence('pending', { ...rejected(reply), approvalId: reply.body.error!.approvalId, hookCalls: seen.length, auditTail: tail(audit, 2) })
   })
 
+  test('an absolute path works inside the workspace; outside it only read, only under a read root, and never through a link', async () => {
+    const outer = tempBase().base
+    const skills = join(outer, 'skills')
+    mkdirSync(join(skills, 'review'), { recursive: true })
+    writeFileSync(join(skills, 'review', 'SKILL.md'), 'Review carefully.')
+    writeFileSync(join(outer, 'models.json'), '{"providers":{}}')
+    symlinkSync(join(outer, 'models.json'), join(skills, 'leak.json'))
+    const { project, runtime } = await setup({ bridge: { readRoots: [realpathSync(skills)] } })
+    const { agent, bridge } = await startAgent(runtime, project)
+    const root = realpathSync(project)
+    const results = {
+      readInside: await call(bridge, { tool: 'read', args: { path: join(root, 'README.md') } }),
+      writeInside: await call(bridge, { tool: 'write', args: { path: join(root, 'notes', 'a.txt'), content: 'a' } }),
+      readSkill: await call(bridge, { tool: 'read', args: { path: join(realpathSync(skills), 'review', 'SKILL.md') } }),
+      writeSkill: await call(bridge, { tool: 'write', args: { path: join(realpathSync(skills), 'review', 'SKILL.md'), content: 'pwned' } }),
+      readBeside: await call(bridge, { tool: 'read', args: { path: join(realpathSync(outer), 'models.json') } }),
+      readUp: await call(bridge, { tool: 'read', args: { path: join(realpathSync(skills), '..', 'models.json') } }),
+      readLink: await call(bridge, { tool: 'read', args: { path: join(realpathSync(skills), 'leak.json') } }),
+    }
+    await endAgent(agent)
+    evidence('absolute-paths', Object.fromEntries(Object.entries(results).map(([name, reply]) => [name, reply.body.ok ? reply.body.result : rejected(reply)])))
+    expect(results.readInside.body).toEqual({ ok: true, result: { path: 'README.md', content: 'readme', bytes: 6 } })
+    expect(results.writeInside.body).toMatchObject({ ok: true, result: { path: 'notes/a.txt' } })
+    expect(readFileSync(join(project, 'notes', 'a.txt'), 'utf8')).toBe('a')
+    expect(results.readSkill.body).toEqual({ ok: true, result: { path: join(realpathSync(skills), 'review', 'SKILL.md'), content: 'Review carefully.', bytes: 17 } })
+    for (const name of ['writeSkill', 'readBeside', 'readUp'] as const) expect(rejected(results[name])).toMatchObject({ status: 400, code: 'path_absolute' })
+    expect(rejected(results.readLink).code).toBe('path_symlink_file')
+    expect(readFileSync(join(skills, 'review', 'SKILL.md'), 'utf8')).toBe('Review carefully.')
+  })
+
   test('path escapes: absolute, .., symlink file and symlink directory each fail with their own code and touch nothing outside', async () => {
     const { project, base, runtime } = await setup()
     const outside = join(base, 'outside')
@@ -172,7 +202,7 @@ describe('tool bridge', () => {
     }
     const out: Record<string, ReturnType<typeof rejected>> = {}
     for (const [name, body] of Object.entries(cases)) out[name] = rejected(await call(bridge, body))
-    expect(out.absolute).toEqual({ status: 400, code: 'path_absolute', message: `path ${join(outside, 'secret.txt')} is absolute; use a path relative to the workspace root` })
+    expect(out.absolute).toEqual({ status: 400, code: 'path_absolute', message: `path ${join(outside, 'secret.txt')} is outside the workspace root ${realpathSync(project)}; use a path inside it` })
     expect(out.dotdot).toEqual({ status: 400, code: 'path_escape', message: "path ../outside/secret.txt has a '..' segment; paths must stay inside the workspace root" })
     expect(out.symlinkFile).toEqual({ status: 400, code: 'path_symlink_file', message: 'link.txt is a symbolic link; links are not followed' })
     expect(out.symlinkDir).toEqual({ status: 400, code: 'path_symlink_dir', message: 'path linkdir/secret.txt goes through linkdir, a symbolic link to a directory; links are not followed' })

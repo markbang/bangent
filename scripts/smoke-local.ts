@@ -1,28 +1,23 @@
 /**
- * Real-provider smoke: the chat app on the Pi provider with Pi's Anthropic provider and the credential the server would pick
- * (`ANTHROPIC_API_KEY`, `ANTHROPIC_OAUTH_TOKEN`, `ANTHROPIC_AUTH_TOKEN` or `BANGENT_PI_AGENT_DIR`). The model is asked
- * to write `hello.txt` with bash and read it back; the approval is answered through the HTTP endpoint. Asserts the file is in
- * the session workspace, a checkpoint exists and the approval was recorded, and prints that evidence. With no credential
- * source it says so and exits 0, with no network call.
+ * Real-model smoke: the chat app on Pi with the server's own agent directory (`agent` in its data directory, beside `BANGENT_DB`),
+ * so the model and key are what its `models.json` and `settings.json` say; the main folder's chats and the database are scratch. The model is
+ * asked to write `hello.txt` with bash and read it back; the approval is answered through the HTTP endpoint. Asserts the file
+ * is in the session workspace, a checkpoint exists and the approval was recorded, and prints that evidence. With no model it
+ * says so and exits 0, with no network call.
  *
- *   bun scripts/smoke-local.ts   (BANGENT_PI_MODEL picks the model)
+ *   bun scripts/smoke-local.ts
  */
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import type { UIMessageChunk } from 'ai'
 import { createChatApp } from '../apps/web/server/app'
 import { AuthService } from '../apps/web/server/auth/auth'
 import { RunStore } from '../apps/web/server/chat/run-store'
-import { anthropicProvider, startLocalProvider } from '../apps/web/server/local/provider'
+import { defaultDatabasePath } from '../apps/web/server/db/database'
+import { startLocalProvider } from '../apps/web/server/local/provider'
 import type { BridgeAuditEntry } from '../apps/web/server/runtime'
 import { SessionStore } from '../apps/web/server/sessions/session-store'
-
-const selected = anthropicProvider(process.env)
-if ('missing' in selected) {
-  console.log(`smoke-local: skipped: ${selected.error}; no network request was sent`)
-  process.exit(0)
-}
 
 const base = mkdtempSync(join(tmpdir(), 'bangent-smoke-'))
 const db = join(base, 'data', 'bangent.sqlite')
@@ -32,8 +27,17 @@ const local = await startLocalProvider({
   cwd: base,
   dataDir: join(base, 'data'),
   databasePath: db,
+  agentDir: join(dirname(resolve(defaultDatabasePath())), 'agent'),
   onAudit: (entry) => audit.push(entry),
+  log: () => {},
 })
+if (local.config.status !== 'ready') {
+  console.log(`smoke-local: skipped: ${local.config.error}; no network request was sent`)
+  await local.close()
+  rmSync(base, { recursive: true, force: true })
+  process.exit(0)
+}
+console.log(`model: ${local.config.model}`)
 const store = new RunStore({ path: db })
 const sessionStore = new SessionStore({ path: db })
 const auth = new AuthService({ path: db })
@@ -51,7 +55,6 @@ function fail(message: string): never {
 
 let exitCode = 0
 try {
-  if (local.config.error !== undefined) fail(`Pi is unavailable: ${local.config.error}`)
   const session = sessions.create()
   const prompt =
     'Use the bash tool with argv ["sh","-c","printf hello > hello.txt"] to write hello.txt, then use the bash tool with argv ["cat","hello.txt"] to read it back. Reply with exactly what cat printed.'

@@ -1,50 +1,54 @@
-import { existsSync, realpathSync, statSync } from 'node:fs'
+import { existsSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { createFakePiProvider } from '../chat/fake-pi'
-import { type ApprovalAnswer, type SandboxProvider, SandboxRunError } from '../chat/types'
-import { createSessionPiProvider, type PiProvider, PiSessionStore, resolvePiCli, type SessionPiProvider } from '../pi'
+import { type SandboxProvider, SandboxRunError } from '../chat/types'
+import { Layers } from '../layer'
+import { AgentDir, createSessionPiProvider, fileStamp, type PiModelRef, type PiProbe, PiSessionStore, probePi, resolvePiCli, type SessionPiProvider } from '../pi'
 import { askApproval, type BridgeAuditEntry, type LocalRuntime, maxSocketPath, openRuntime } from '../runtime'
-import { type AuthFormId, catalogue, catalogueEntry, fakeProviderId } from '../settings/catalogue'
-import { nextSettings, withoutCredential } from '../settings/input'
-import { type Settings, type SettingsSource, SettingsStore } from '../settings/store'
+import { apiKeyOf, modelOf, providerIdOf, SettingsInputError } from '../settings/input'
+import { moveSavedSettings } from '../settings/legacy'
 
 export type ProviderName = 'fake' | 'pi'
 export type WorkspaceRootSource = 'env' | 'default'
+
+/** `ready`: chats run. `needs-setup`: Pi has no model, which Settings or `models.json` fixes. `unavailable`: Pi cannot start at all. */
+export type ProviderStatus = 'ready' | 'needs-setup' | 'unavailable'
 
 /** What `GET /api/config` answers. Never a key. */
 export type ServerConfig = {
   provider: ProviderName
   requestedProvider: ProviderName
-  /** Why Pi cannot run: it did not start, or its last run failed. Absent while all is well. */
-  error?: string
-  /** The environment variable an active Pi's credential comes from, never its value; absent for `fake`, for settings and when none is configured. */
-  credential?: CredentialSource
-  /** Whether the credential was saved in settings or comes from the environment; absent for `fake` and when none is configured. */
-  credentialSource?: CredentialOrigin
-  /** False only when the selected provider has no credential at all: the server needs setup. True for `fake`, and for a credential with an unusable setting. */
-  configured: boolean
-  /** Pi's provider id and model, when Pi is selected. */
-  piProvider?: string
+  status: ProviderStatus
+  /** `provider/id` of the model a new Pi chat starts on. */
   model?: string
+  /** Pi's agent directory, whose `models.json` and `settings.json` configure it (ADR 0008). */
+  agentDir?: string
+  /** Why chats fail, or may: Pi cannot start, has no model, one of its files is unusable, or the last run failed. */
+  error?: string
   workspaceRoot: string
   workspaceRootSource: WorkspaceRootSource
 }
 
 type Env = Record<string, string | undefined>
 
-export const defaultPiModel = 'claude-sonnet-4-5'
-const modelPattern = /^[A-Za-z0-9._:-]{1,64}$/
-
-/** `BANGENT_PROVIDER=fake|pi`, default `fake`; `BANGENT_PI=1` is an alias for `pi`. Anything else throws. */
+/** `BANGENT_PROVIDER=fake|pi`, default `fake`. Anything else throws. */
 export function requestedProvider(env: Env): ProviderName {
   const raw = env.BANGENT_PROVIDER ?? ''
-  const alias = env.BANGENT_PI ?? ''
-  if (alias !== '' && alias !== '0' && alias !== '1') throw new Error(`BANGENT_PI must be "1" or "0", got ${JSON.stringify(alias)}.`)
   if (raw !== '' && raw !== 'fake' && raw !== 'pi') throw new Error(`BANGENT_PROVIDER must be "fake" or "pi", got ${JSON.stringify(raw)}.`)
-  if (raw === 'fake' && alias === '1') throw new Error('BANGENT_PROVIDER=fake contradicts BANGENT_PI=1; unset one of them.')
-  if (raw !== '') return raw
-  return alias === '1' ? 'pi' : 'fake'
+  return raw === 'pi' ? 'pi' : 'fake'
+}
+
+/** Variables an earlier server read, and what replaces each: Pi's own files (ADR 0008). */
+function assertNoRemovedVariables(env: Env, agent: AgentDir): void {
+  const replaced: Record<string, string> = {
+    BANGENT_PI: 'use BANGENT_PROVIDER=fake|pi',
+    BANGENT_PI_MODEL: `choose the model in Settings, or set defaultProvider and defaultModel in ${agent.settingsPath}`,
+    BANGENT_PI_AGENT_DIR: `Pi's agent directory is ${agent.path}; copy the login's auth.json there`,
+  }
+  for (const [name, instead] of Object.entries(replaced)) {
+    if ((env[name] ?? '') !== '') throw new Error(`${name} is no longer read: ${instead}, then unset ${name}.`)
+  }
 }
 
 export type Platform = { platform: NodeJS.Platform; home: string; env: Env }
@@ -99,145 +103,43 @@ export function workspaceRoot(env: Env, cwd: string, { platform = process.platfo
   return { root, source }
 }
 
-/** Where an active Pi's credential comes from: the environment variable (or `BANGENT_PI_AGENT_DIR`) that holds it. */
-export type CredentialSource = string
-
-export type CredentialOrigin = 'settings' | 'environment'
-
-/** Environment credentials Pi's Anthropic provider reads, in the order the server picks them. */
-export const credentialVariables = ['ANTHROPIC_API_KEY', 'ANTHROPIC_OAUTH_TOKEN', 'ANTHROPIC_AUTH_TOKEN'] as const
-
-export const noCredential =
-  'no Anthropic credential is configured: set ANTHROPIC_API_KEY, ANTHROPIC_OAUTH_TOKEN (from `claude setup-token`) or ANTHROPIC_AUTH_TOKEN, or set BANGENT_PI_AGENT_DIR to a Pi agent directory with a login (`pi auth login anthropic`)'
-
-/** Why `BANGENT_PI_AGENT_DIR` cannot be used; only existence is checked, its credentials are never read. */
-function agentDirProblem(dir: string): string | undefined {
-  if (!isAbsolute(dir)) return `BANGENT_PI_AGENT_DIR must be an absolute path, got ${JSON.stringify(dir)}`
-  if (!existsSync(dir) || !statSync(dir).isDirectory()) return `BANGENT_PI_AGENT_DIR ${dir} is not a directory; run \`pi auth login anthropic\` or point it at your Pi agent directory (default ~/.pi/agent)`
-  if (!existsSync(join(dir, 'auth.json'))) return `BANGENT_PI_AGENT_DIR ${dir} has no auth.json; run \`pi auth login anthropic\` first`
-  return undefined
-}
-
-type Chosen = { provider: PiProvider; credential: CredentialSource } | { error: string; missing?: true }
-
-function anthropicFromEnv(env: Env, model: string): Chosen {
-  const agentDir = env.BANGENT_PI_AGENT_DIR ?? ''
-  const agentProblem = agentDir === '' ? undefined : agentDirProblem(agentDir)
-  if (agentProblem !== undefined) return { error: agentProblem }
-  const base = { extensions: [], provider: 'anthropic', model, offline: false }
-  for (const name of credentialVariables) {
-    const value = env[name] ?? ''
-    if (value !== '') return { provider: { ...base, env: { [name]: value } }, credential: name }
-  }
-  if (agentDir !== '') return { provider: { ...base, env: { PI_CODING_AGENT_DIR: resolve(agentDir) } }, credential: 'BANGENT_PI_AGENT_DIR' }
-  return { error: noCredential, missing: true }
-}
-
-/**
- * Pi's built-in Anthropic provider, model `BANGENT_PI_MODEL` (default `claude-sonnet-4-5`), with exactly one credential source:
- * the first of `ANTHROPIC_API_KEY`, `ANTHROPIC_OAUTH_TOKEN`, `ANTHROPIC_AUTH_TOKEN`, else an existing Pi login through
- * `BANGENT_PI_AGENT_DIR` (passed as `PI_CODING_AGENT_DIR`). `missing` marks the case where nothing is configured at all.
- */
-export function anthropicProvider(env: Env): Chosen {
-  const model = env.BANGENT_PI_MODEL || defaultPiModel
-  if (!modelPattern.test(model)) return { error: `BANGENT_PI_MODEL must match ${modelPattern.source}, got ${JSON.stringify(model)}` }
-  return anthropicFromEnv(env, model)
-}
-
-/** The chat provider the settings file, else the environment, selects. A Pi selection without `provider` carries `error`. */
-export type Selection =
-  | { kind: 'fake' }
-  | {
-      kind: 'pi'
-      id: string
-      model: string
-      auth: AuthFormId | null
-      source: CredentialOrigin | 'none'
-      credential?: CredentialSource
-      provider?: PiProvider
-      error?: string
-      /** No credential for the selected provider anywhere. */
-      missing?: true
-    }
-
-const authOfVariable = (variable: string): AuthFormId | null =>
-  catalogue.flatMap((entry) => entry.auth).find((form) => form.variable === variable)?.id ?? null
-
-/**
- * Settings win: their provider and model, their credential for that provider, else the provider's environment credential.
- * Without settings, `BANGENT_PROVIDER` and the Anthropic environment decide, as before. A selected Pi with no credential is
- * an error, never the fake provider.
- */
-export function selectProvider(env: Env, settings: Settings | undefined): Selection {
-  if (settings === undefined) {
-    if (requestedProvider(env) === 'fake') return { kind: 'fake' }
-    const model = env.BANGENT_PI_MODEL || defaultPiModel
-    const chosen = anthropicProvider(env)
-    if ('error' in chosen) return { kind: 'pi', id: 'anthropic', model, auth: null, source: 'none', error: chosen.error, ...(chosen.missing && { missing: true as const }) }
-    return { kind: 'pi', id: 'anthropic', model, auth: authOfVariable(chosen.credential), source: 'environment', credential: chosen.credential, provider: chosen.provider }
-  }
-  if (settings.provider === fakeProviderId) return { kind: 'fake' }
-  const entry = catalogueEntry(settings.provider)
-  const unusable = (id: string, model: string, error: string): Selection => ({ kind: 'pi', id, model, auth: null, source: 'none', error })
-  if (!entry) return unusable(settings.provider, settings.model ?? '', `the saved provider "${settings.provider}" is not offered; choose one in Settings`)
-  const model = settings.model ?? (entry.models[0] as string)
-  if (!entry.models.includes(model)) return unusable(entry.id, model, `the saved model "${model}" is not offered for ${entry.label}; choose one in Settings`)
-  const base = { extensions: [], provider: entry.id, model, offline: false }
-  const stored = settings.credentials[entry.id]
-  const form = stored && entry.auth.find((candidate) => candidate.id === stored.auth)
-  if (stored && form) return { kind: 'pi', id: entry.id, model, auth: form.id, source: 'settings', provider: { ...base, env: { [form.variable]: stored.value } } }
-  if (entry.id === 'anthropic') {
-    const chosen = anthropicFromEnv(env, model)
-    if (!('error' in chosen)) return { kind: 'pi', id: entry.id, model, auth: authOfVariable(chosen.credential), source: 'environment', credential: chosen.credential, provider: chosen.provider }
-    if (!chosen.missing) return unusable(entry.id, model, chosen.error)
-  } else {
-    for (const candidate of entry.auth) {
-      const value = env[candidate.variable] ?? ''
-      if (value !== '') return { kind: 'pi', id: entry.id, model, auth: candidate.id, source: 'environment', credential: candidate.variable, provider: { ...base, env: { [candidate.variable]: value } } }
-    }
-  }
-  const variables = entry.id === 'anthropic' ? 'ANTHROPIC_API_KEY or ANTHROPIC_OAUTH_TOKEN' : entry.auth.map((candidate) => candidate.variable).join(' or ')
-  return { ...unusable(entry.id, model, `no ${entry.label} credential is configured: paste one in Settings or set ${variables}`), missing: true } as Selection
-}
-
-/** `GET /api/providers`: what the settings page offers. */
-export type ProviderInfo = { id: string; label: string; auth: { id: AuthFormId; label: string }[]; models: string[] }
-
-/** `GET /api/settings`. Never a credential, nor anything derived from one. */
+/** `GET /api/settings`. Never a key. */
 export type SettingsView = {
-  provider: string
+  provider: ProviderName
+  status: ProviderStatus
+  /** `provider/id` a new Pi chat starts on, when Pi has one. */
   model: string | null
-  auth: AuthFormId | null
-  configured: boolean
-  source: CredentialOrigin | 'none'
+  /** The entries of `models.json`, and whether each has an `apiKey`. */
+  providers: { id: string; key: boolean }[]
+  /** The models Pi can use. */
+  models: PiModelRef[]
+  agentDir: string
   error?: string
 }
 
 export interface LocalSettings {
-  providers(): ProviderInfo[]
-  view(): SettingsView
-  /** Validates `{ provider, model?, auth?, credential? }`, writes the settings file and switches the chat provider; throws `SettingsInputError`. */
-  save(body: Record<string, unknown>): Promise<SettingsView>
-  /** Forgets the selected provider's saved credential; the environment's, if any, applies again. */
-  removeCredential(): Promise<SettingsView>
-  /** Deletes the settings file: the environment alone configures the server again. */
-  reset(): Promise<SettingsView>
+  /** The configuration, after Pi's files are read again if they changed. */
+  config(): Promise<ServerConfig>
+  view(): Promise<SettingsView>
+  /** Sets `providers.<id>.apiKey` in `models.json` from `{ apiKey }`; throws `SettingsInputError`. */
+  setKey(provider: string, body: Record<string, unknown>): Promise<SettingsView>
+  /** Removes `providers.<id>` from `models.json`. */
+  removeProvider(provider: string): Promise<SettingsView>
+  /** Sets `defaultProvider` and `defaultModel` in `settings.json` from `{ provider, model }`, a model Pi can use. */
+  setModel(body: Record<string, unknown>): Promise<SettingsView>
 }
 
 export interface LocalProviderStart {
   env?: Env
   cwd?: string
-  /** The server's data directory: Pi's runtime goes to `<dataDir>/rt`, its private state to `<dataDir>/pi`, settings to `<dataDir>/settings.json`. */
+  /** The server's data directory: Pi's runtime is `<dataDir>/rt`, its chat state `<dataDir>/pi`, its agent directory `<dataDir>/agent` and the chats' layers `<dataDir>/layers`. */
   dataDir: string
   /** The server's SQLite file; Pi session ids are kept there by chat session. */
   databasePath: string
-  /** Where saved settings live, given the settings file path. Default: that file alone. */
-  settingsSource?: (settingsPath: string) => SettingsSource
-  /**
-   * Tests only. A provider replaces whatever Pi the settings or environment select, credential or not. A function receives
-   * the selected provider, credential included, and is called only when one resolved.
-   */
-  pi?: PiProvider | ((selected: PiProvider) => PiProvider)
+  /** Pi's agent directory; default `<dataDir>/agent`. `scripts/smoke-local.ts` runs a scratch server on the real one. */
+  agentDir?: string
+  /** Tests only: chats run Pi `--offline`, which the local fake provider allows. */
+  piOffline?: boolean
   /** For the default workspace root; default the running platform and the user's home. */
   platform?: NodeJS.Platform
   home?: string
@@ -247,11 +149,10 @@ export interface LocalProviderStart {
 }
 
 export interface LocalProvider {
-  /** Stable for the server's life; it runs each chat on the provider selected when the chat starts. */
   provider: SandboxProvider
-  /** Updated in place when the settings change. */
+  /** Updated in place when Pi's files or the last run change it. */
   config: ServerConfig
-  /** The runtime Pi runs under and the per-session Pi provider, when Pi is active. */
+  /** The runtime Pi runs under and the per-session Pi provider, when Pi can start. */
   readonly runtime?: LocalRuntime
   readonly pi?: SessionPiProvider
   settings: LocalSettings
@@ -262,7 +163,7 @@ function piStartProblem(runtimeDir: string): string | undefined {
   try {
     resolvePiCli()
   } catch (error) {
-    return error instanceof Error ? error.message : String(error)
+    return message(error)
   }
   if (!Bun.which('node')) return 'node is not on PATH; Pi runs with Node'
   const socket = join(resolve(runtimeDir), 'bridge', `${crypto.randomUUID()}.sock`)
@@ -272,196 +173,275 @@ function piStartProblem(runtimeDir: string): string | undefined {
   return undefined
 }
 
+const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
+
+/** Reasons as one line: `a; b`, without the sentence stops that would read `a.; b`. */
+const joined = (reasons: (string | undefined)[]) =>
+  reasons
+    .filter((reason): reason is string => reason !== undefined)
+    .map((reason) => reason.replace(/\.$/, ''))
+    .join('; ')
+
 function describe(config: ServerConfig): string {
-  const credential = config.credentialSource === 'settings' ? 'settings' : config.credential
-  const model = config.piProvider === undefined || config.piProvider === 'anthropic' ? `model ${config.model}` : `${config.piProvider} model ${config.model}`
   const active =
     config.provider === 'fake'
       ? 'fake'
-      : config.error === undefined
-        ? `pi (${model}${credential === undefined ? '' : `, credential from ${credential}`})`
-        : `pi is unavailable: ${config.error}; chat requests answer with this error`
-  return `bangent provider: ${active} (requested=${config.requestedProvider}, effective=${config.provider}); workspaces in ${config.workspaceRoot} (${config.workspaceRootSource})`
+      : config.status === 'ready'
+        ? `pi (${config.model}${config.error === undefined ? '' : `; ${config.error}`})`
+        : `pi ${config.status === 'unavailable' ? 'is unavailable' : 'has no model'}: ${config.error}; chat requests answer with this error`
+  const files = config.agentDir === undefined ? '' : `; Pi's files in ${config.agentDir}`
+  return `bangent provider: ${active} (requested=${config.requestedProvider}, effective=${config.provider})${files}; workspaces in ${config.workspaceRoot} (${config.workspaceRootSource})`
 }
 
-/** An explicit `pi` is never served by another provider; there is no fallback. */
-function assertEffective(config: ServerConfig, effective: ProviderName): void {
-  if (config.requestedProvider !== effective || config.provider !== effective) {
-    throw new Error(`provider invariant broken: requested=${config.requestedProvider}, config=${config.provider}, effective=${effective}; an explicit pi must never fall back`)
-  }
-}
-
-/** A Pi that could not start: every run fails with the reason, and nothing else answers. */
-function unavailable(reason: string): SandboxProvider {
-  return {
-    async *run() {
-      throw new SandboxRunError(`Pi is unavailable: ${reason}`)
-    },
-  }
-}
-
-type Active = { provider: SandboxProvider; pi?: SessionPiProvider }
+type Probed = { version: string; model?: PiModelRef; models: PiModelRef[]; problem?: string }
 
 /**
- * Picks the chat provider from the settings file, else the environment, and logs one line naming it; saving settings picks
- * again without a restart, closing the running Pi hosts. A Pi that cannot run stays `pi` and reports why; it never becomes `fake`.
+ * The chat provider `BANGENT_PROVIDER` names. `pi` runs every chat in the main folder, on a layer of its own over it (ADR 0010),
+ * with Pi's agent directory `<dataDir>/agent`: its files say which models exist, with which keys, and which one a chat starts
+ * on. The server asks Pi what it makes of them at start and whenever they change, and logs one line naming the result. A Pi
+ * with no model, or one that cannot start, stays `pi` and answers every chat with the reason; it never becomes `fake`.
  */
-export async function startLocalProvider({ env = process.env, cwd = process.cwd(), dataDir, databasePath, settingsSource, pi, platform, home, fakeDelayMs, onAudit, log = console.log }: LocalProviderStart): Promise<LocalProvider> {
-  requestedProvider(env)
+export async function startLocalProvider({ env = process.env, cwd = process.cwd(), dataDir, databasePath, agentDir, piOffline = false, platform, home, fakeDelayMs, onAudit, log = console.log }: LocalProviderStart): Promise<LocalProvider> {
+  const requested = requestedProvider(env)
   const workspaces = workspaceRoot(env, cwd, { ...(platform && { platform }), ...(home !== undefined && { home }) })
-  const settingsPath = join(resolve(dataDir), 'settings.json')
-  if (inside(canonical(settingsPath), canonical(workspaces.root))) {
-    throw new Error(`The settings file ${settingsPath} would be inside the workspace root ${workspaces.root}, where agent tools can read it. Set BANGENT_DB to a path outside the workspace root.`)
-  }
-  const store = settingsSource ? settingsSource(settingsPath) : new SettingsStore({ path: settingsPath })
-  const config: ServerConfig = { provider: 'fake', requestedProvider: 'fake', configured: true, workspaceRoot: workspaces.root, workspaceRootSource: workspaces.source }
-  const fake = createFakePiProvider({ delayMs: fakeDelayMs })
+  const main = workspaces.root
+  const agent = new AgentDir(resolve(agentDir ?? join(dataDir, 'agent')))
+  const mainSkills = join(main, '.agents', 'skills')
+  /** Where the skills Pi lists live outside the main folder, and for a chat in a folder of its own, outside it; `read` opens them by absolute path, read-only. */
+  const readRoots = [...new Set([join(agent.path, 'skills'), mainSkills].flatMap((dir) => [resolve(dir), canonical(dir)]))]
+  /**
+   * What a Pi reads only when it starts, besides its settings: context and system prompt files and the skill and prompt lists,
+   * of its agent directory and of the main folder, where it runs (`pi docs/configuration.md`).
+   */
+  const contextFiles = ['AGENTS.override.md', 'AGENTS.md', 'AGENTS.MD', 'CLAUDE.md', 'CLAUDE.MD']
+  const startFiles = [
+    ...contextFiles.map((name) => join(main, name)),
+    ...['settings.json', 'SYSTEM.md', 'APPEND_SYSTEM.md', 'skills', 'prompts'].map((name) => join(main, '.pi', name)),
+    mainSkills,
+    ...[...contextFiles, 'SYSTEM.md', 'APPEND_SYSTEM.md', 'skills', 'prompts'].map((name) => join(agent.path, name)),
+  ]
+  assertNoRemovedVariables(env, agent)
+  const moved = moveSavedSettings({ databasePath, dataDir, agent })
+  if (moved !== undefined) log(moved)
+
+  const config: ServerConfig = { provider: requested, requestedProvider: requested, status: 'ready', workspaceRoot: workspaces.root, workspaceRootSource: workspaces.source }
   const runtimeDir = join(dataDir, 'rt')
   let runtime: LocalRuntime | undefined
   let piSessions: PiSessionStore | undefined
-  let selection: Selection = { kind: 'fake' }
-  let active: Active = { provider: fake }
-  let generation = 0
-  let switching: Promise<unknown> = Promise.resolve()
-  const owners = new Map<string, SandboxProvider>()
+  let pi: SessionPiProvider | undefined
+  let startProblem: string | undefined
+  let probed: Probed | undefined
+  let probing: Promise<void> | undefined
+  let lastRunError: string | undefined
+  let lastLine: string | undefined
+  let writes: Promise<unknown> = Promise.resolve()
 
-  async function openPiRuntime(): Promise<string | undefined> {
-    if (runtime) return undefined
-    const problem = piStartProblem(runtimeDir)
-    if (problem !== undefined) return problem
+  const noModel = () => `no model is available: add a provider and its key in Settings or in ${agent.modelsPath}`
+  const redact = (text: string) => agent.secrets().reduce((out, secret) => out.split(secret).join('[redacted]'), text)
+
+  function publish(): void {
+    delete config.model
+    delete config.error
+    if (startProblem !== undefined) {
+      config.status = 'unavailable'
+      config.error = startProblem
+    } else if (probed?.model === undefined) {
+      config.status = 'needs-setup'
+      config.error = joined([probed?.problem, noModel()])
+    } else {
+      config.status = 'ready'
+      config.model = `${probed.model.provider}/${probed.model.id}`
+      const error = lastRunError ?? probed.problem
+      if (error !== undefined) config.error = error
+    }
+  }
+
+  /** Reads Pi's files and asks Pi about them; a file the server cannot parse is named by the server, never quoted by Pi. */
+  async function probeOnce(): Promise<void> {
+    const version = agent.version()
+    const problems: string[] = []
+    let modelsParsed = true
     try {
-      runtime = await openRuntime({ dataDir: runtimeDir, bridge: { approval: askApproval, ...(onAudit && { onAudit }) } })
+      agent.models()
     } catch (error) {
-      return `the runtime at ${runtimeDir} did not open: ${error instanceof Error ? error.message : String(error)}`
+      modelsParsed = false
+      problems.push(message(error))
     }
-    piSessions = new PiSessionStore({ path: databasePath })
-    return undefined
+    let settings: Record<string, unknown> = {}
+    try {
+      settings = agent.settings()
+    } catch (error) {
+      problems.push(message(error))
+    }
+    let probe: PiProbe | undefined
+    try {
+      probe = await probePi({ agentDir: agent.path, stateDir: join(dataDir, 'pi', 'probe'), cwd: main })
+      if (modelsParsed) problems.push(...probe.warnings)
+    } catch (error) {
+      problems.push(`Pi did not start on ${agent.path}: ${message(error)}`)
+    }
+    const { defaultProvider, defaultModel } = settings
+    if (probe?.model && typeof defaultProvider === 'string' && typeof defaultModel === 'string' && !probe.models.some((m) => m.provider === defaultProvider && m.id === defaultModel)) {
+      problems.push(`${agent.settingsPath} names ${defaultProvider}/${defaultModel}, which Pi cannot use; it starts on ${probe.model.provider}/${probe.model.id}`)
+    }
+    if (probed !== undefined) lastRunError = undefined
+    probed = { version, ...(probe?.model && { model: probe.model }), models: probe?.models ?? [], ...(problems.length > 0 && { problem: redact(joined(problems)) }) }
+    publish()
+    const line = describe(config)
+    if (line !== lastLine) log((lastLine = line))
   }
 
-  async function activate(): Promise<void> {
-    const current = ++generation
-    const previous = active
-    active = { provider: fake }
-    await previous.pi?.close()
-    selection = selectProvider(env, store.get())
-    for (const key of ['error', 'credential', 'credentialSource', 'piProvider', 'model'] as const) delete config[key]
-    if (selection.kind === 'fake') {
-      Object.assign(config, { provider: 'fake', requestedProvider: 'fake', configured: true })
-      assertEffective(config, 'fake')
-      log(describe(config))
-      return
+  /** Probes again while Pi's files differ from the ones last probed. */
+  async function refresh(): Promise<void> {
+    if (pi === undefined) return
+    for (let round = 0; round < 3 && probed?.version !== agent.version(); round++) {
+      probing ??= probeOnce().finally(() => {
+        probing = undefined
+      })
+      await probing
     }
-    Object.assign(config, { provider: 'pi', requestedProvider: 'pi', piProvider: selection.id, model: selection.model, configured: selection.provider !== undefined || selection.missing !== true })
-    if (selection.source !== 'none') config.credentialSource = selection.source
-    if (selection.credential !== undefined) config.credential = selection.credential
-    const failed = (error: string) => {
-      config.error = error
-      assertEffective(config, 'pi')
-      log(describe(config))
-      active = { provider: unavailable(error) }
+  }
+
+  let layers: Layers | undefined
+  if (requested === 'pi') {
+    config.agentDir = agent.path
+    startProblem = piStartProblem(runtimeDir)
+    if (startProblem === undefined) {
+      try {
+        layers = new Layers(main, join(dataDir, 'layers'))
+        layers.sweep()
+        startProblem = await layers.probe()
+      } catch (error) {
+        startProblem = `the chats' layers under ${join(dataDir, 'layers')} could not be prepared: ${message(error)}`
+      }
     }
-    let chosen: PiProvider
-    if (typeof pi === 'object') {
-      chosen = pi
-      Object.assign(config, { piProvider: pi.provider, model: pi.model, configured: true })
-      delete config.credential
-      delete config.credentialSource
-    } else if (selection.provider === undefined) return failed(selection.error ?? noCredential)
-    else chosen = typeof pi === 'function' ? pi(selection.provider) : selection.provider
-    const problem = await openPiRuntime()
-    if (problem !== undefined) return failed(problem)
-    const provider = createSessionPiProvider({
-      runtime: runtime!,
-      sessions: piSessions!,
-      workspaceRoot: workspaces.root,
-      stateRoot: join(dataDir, 'pi'),
-      provider: chosen,
-      onOutcome: (error) => {
-        if (current !== generation) return
-        if (error === undefined) delete config.error
-        else config.error = error
-      },
-    })
-    assertEffective(config, 'pi')
+    if (startProblem === undefined) {
+      try {
+        runtime = await openRuntime({ dataDir: runtimeDir, bridge: { approval: askApproval, readRoots, ...(onAudit && { onAudit }) } })
+      } catch (error) {
+        startProblem = `the runtime at ${runtimeDir} did not open: ${message(error)}`
+      }
+    }
+    if (runtime) {
+      piSessions = new PiSessionStore({ path: databasePath })
+      pi = createSessionPiProvider({
+        runtime,
+        sessions: piSessions,
+        workspaceRoot: workspaces.root,
+        stateRoot: join(dataDir, 'pi'),
+        agentDir: agent.path,
+        provider: { extensions: [], offline: piOffline },
+        recordedRoot: (chatId) => runtime?.workspace.store.workspaceRoot(chatId),
+        ...(layers && { layers }),
+        skills: () => (existsSync(mainSkills) ? [mainSkills] : []),
+        version: () => [agent.version(), ...startFiles.map(fileStamp)].join('|'),
+        secrets: () => agent.secrets(),
+        onOutcome: (error) => {
+          lastRunError = error
+          publish()
+        },
+      })
+      await refresh()
+    } else {
+      publish()
+      log(describe(config))
+    }
+  } else {
     log(describe(config))
-    active = { provider, pi: provider }
   }
 
-  /** Runs `change` and the switch after every earlier one; a failed change leaves the provider as it was. */
-  function switchAfter(change: () => void): Promise<SettingsView> {
-    const next = switching.then(async () => {
-      change()
-      await activate()
-      return view()
-    })
-    switching = next.catch(() => {})
-    return next
+  const fake = requested === 'fake' ? createFakePiProvider({ delayMs: fakeDelayMs }) : undefined
+  const session = pi
+  const provider: SandboxProvider = fake ?? {
+    async *run(input) {
+      await refresh()
+      if (session === undefined || config.status !== 'ready') {
+        throw new SandboxRunError(`Pi ${config.status === 'unavailable' ? 'is unavailable' : 'has no model'}: ${config.error}`)
+      }
+      yield* session.run(input)
+    },
+    ...(session && {
+      respond: (answer) => session.respond(answer),
+      stop: (runId) => session.stop(runId),
+      workspaceOf: (chatId, userId) => session.workspaceOf(chatId, userId),
+      changes: (chatId, userId) => session.changes(chatId, userId),
+      apply: (chatId, userId, request) => session.apply(chatId, userId, request),
+      discard: (chatId, userId, request) => session.discard(chatId, userId, request),
+    }),
   }
 
   function view(): SettingsView {
-    const base = { configured: config.configured, ...(config.error !== undefined && { error: config.error }) }
-    if (selection.kind === 'fake') return { provider: fakeProviderId, model: null, auth: null, source: 'none', ...base }
-    return { provider: selection.id, model: selection.model, auth: selection.auth, source: selection.source, ...base }
+    let providers: SettingsView['providers'] = []
+    let fileError: string | undefined
+    try {
+      providers = Object.entries(agent.models().providers).map(([id, entry]) => ({ id, key: entry.apiKey !== undefined }))
+    } catch (error) {
+      fileError = message(error)
+    }
+    const error = config.error ?? fileError
+    return {
+      provider: config.provider,
+      status: config.status,
+      model: config.model ?? null,
+      providers,
+      models: probed?.models ?? [],
+      agentDir: agent.path,
+      ...(error !== undefined && { error }),
+    }
   }
 
-  await activate()
-
-  const ownerOf = (runId: string) => owners.get(runId) ?? active.provider
-  const facade: SandboxProvider = {
-    async *run(input) {
-      await switching
-      const provider = active.provider
-      owners.set(input.runId, provider)
-      try {
-        yield* provider.run(input)
-      } finally {
-        owners.delete(input.runId)
-      }
-    },
-    get respond() {
-      if (!active.provider.respond) return undefined
-      return (answer: ApprovalAnswer) => ownerOf(answer.runId).respond?.(answer) ?? false
-    },
-    get stop() {
-      if (!active.provider.stop) return undefined
-      return (runId: string) => ownerOf(runId).stop?.(runId) ?? false
-    },
-    get workspaceOf() {
-      const provider = active.provider
-      if (!provider.workspaceOf) return undefined
-      return (chatId: string, userId?: string) => provider.workspaceOf!(chatId, userId)
-    },
+  /** One change to Pi's files at a time, each followed by a probe of the result. */
+  function change(apply: () => void | Promise<void>): Promise<SettingsView> {
+    const next = writes.then(async () => {
+      await apply()
+      await refresh()
+      return view()
+    })
+    writes = next.catch(() => {})
+    return next
   }
 
   return {
-    provider: facade,
+    provider,
     config,
     get runtime() {
-      return active.pi ? runtime : undefined
+      return runtime
     },
     get pi() {
-      return active.pi
+      return pi
     },
     settings: {
-      providers: () => catalogue.map(({ id, label, auth, models }) => ({ id, label, auth: auth.map((form) => ({ id: form.id, label: form.label })), models: [...models] })),
-      view,
-      save: (body) => switchAfter(() => store.save(nextSettings(store.get(), body))),
-      removeCredential: () =>
-        switchAfter(() => {
-          const settings = store.get()
-          if (settings) store.save(withoutCredential(settings, settings.provider))
+      config: async () => {
+        await refresh()
+        return config
+      },
+      view: async () => {
+        await refresh()
+        return view()
+      },
+      setKey: (id, body) =>
+        change(() => {
+          const provider = providerIdOf(id)
+          agent.setApiKey(provider, apiKeyOf(body))
         }),
-      reset: () => switchAfter(() => store.delete()),
+      removeProvider: (id) =>
+        change(() => {
+          const provider = providerIdOf(id)
+          if (!agent.removeProvider(provider)) throw new SettingsInputError(`${agent.modelsPath} has no provider ${provider}.`)
+        }),
+      setModel: (body) =>
+        change(async () => {
+          await refresh()
+          const model = modelOf(body, probed?.models ?? [])
+          agent.setDefaultModel(model.provider, model.id)
+        }),
     },
     async close() {
-      await switching
-      generation++
-      await active.pi?.close()
-      active = { provider: fake }
+      await writes
+      await probing?.catch(() => {})
+      await pi?.close()
       await runtime?.close()
       piSessions?.close()
-      runtime = undefined
-      piSessions = undefined
     },
   }
 }

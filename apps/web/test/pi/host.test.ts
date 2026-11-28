@@ -21,7 +21,7 @@ const pidOf = (runtime: Awaited<ReturnType<typeof open>>, host: PiHost) => runti
 
 async function hostIn(project: string, data: string) {
   const runtime = await open(data)
-  const host = await startPiHost({ runtime, workspace: 'ws', projectRoot: project, holder: 'chat', stateDir: join(data, 'pi'), provider: fake.provider })
+  const host = await startPiHost({ runtime, workspace: 'ws', projectRoot: project, holder: 'chat', agentDir: join(data, 'agent'), stateDir: join(data, 'pi'), provider: fake.provider })
   hosts.push(host)
   return { runtime, host }
 }
@@ -117,7 +117,7 @@ describe('Pi session persistence', () => {
 
     const firstStore = new PiSessionStore({ path: dbPath })
     const firstRuntime = await open(data)
-    const first = await startPiSession(firstStore, chat, { runtime: firstRuntime, workspace: 'ws', projectRoot: project, holder: chat, stateDir: join(data, 'pi'), provider: fake.provider })
+    const first = await startPiSession(firstStore, chat, { runtime: firstRuntime, workspace: 'ws', projectRoot: project, holder: chat, agentDir: join(data, 'agent'), stateDir: join(data, 'pi'), provider: fake.provider })
     hosts.push(first.host)
     const prompt = 'Remember the word heron.'
     const events = await within('agent_settled', 20_000, collect(first.host.rpc.prompt(prompt)))
@@ -129,7 +129,7 @@ describe('Pi session persistence', () => {
     const secondStore = new PiSessionStore({ path: dbPath })
     const storedId = secondStore.get(chat)
     const secondRuntime = await open(data)
-    const second = await startPiSession(secondStore, chat, { runtime: secondRuntime, workspace: 'ws', projectRoot: project, holder: chat, stateDir: join(data, 'pi'), provider: fake.provider })
+    const second = await startPiSession(secondStore, chat, { runtime: secondRuntime, workspace: 'ws', projectRoot: project, holder: chat, agentDir: join(data, 'agent'), stateDir: join(data, 'pi'), provider: fake.provider })
     hosts.push(second.host)
     const messages = await second.host.rpc.messages()
     const recovered = messages

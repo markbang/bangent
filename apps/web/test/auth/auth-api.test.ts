@@ -11,7 +11,6 @@ import { RunStore } from '../../server/chat/run-store'
 import { clientIpOf } from '../../server/forwarded'
 import { createSessionPiProvider } from '../../server/pi'
 import { SessionStore } from '../../server/sessions/session-store'
-import { OwnerSettingsStore } from '../../server/settings/owner-store'
 import { sessionHeaders } from './helpers'
 
 const email = 'Owner@Example.test'
@@ -25,22 +24,19 @@ afterEach(() => {
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
 })
 
-function server(options: Omit<AuthOptions, 'path'> = {}, { legacySettings }: { legacySettings?: object } = {}) {
+function server(options: Omit<AuthOptions, 'path'> = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'bangent-auth-'))
   dirs.push(dir)
   const path = join(dir, 'bangent.sqlite')
-  const legacyPath = join(dir, 'settings.json')
-  if (legacySettings) writeFileSync(legacyPath, JSON.stringify(legacySettings), { mode: 0o600 })
-  const settings = new OwnerSettingsStore({ path, legacyPath })
-  const auth = new AuthService({ path, ...options, onOwnerCreated: (db, userId) => settings.claim(db, userId) })
+  const auth = new AuthService({ path, ...options })
   const store = new RunStore({ path })
   const sessions = new SessionStore({ path })
-  closers.push(() => settings.close(), () => auth.close(), () => store.close(), () => sessions.close())
+  closers.push(() => auth.close(), () => store.close(), () => sessions.close())
   const app = createChatApp({ auth, provider: createFakePiProvider({ delayMs: 1 }), store, sessions })
   const fetch = (path: string, init: RequestInit & { ip?: string } = {}) => app.fetch(new Request(`${origin}${path}`, init), { ip: init.ip ?? '203.0.113.7' })
   const json = (method: string, path: string, body: unknown, headers: Record<string, string> = {}, ip?: string) =>
     fetch(path, { method, headers: { 'content-type': 'application/json', origin, ...headers }, body: JSON.stringify(body), ...(ip && { ip }) })
-  return { dir, path, legacyPath, auth, store, sessions, settings, app, fetch, json }
+  return { dir, path, auth, store, sessions, app, fetch, json }
 }
 
 type Server = ReturnType<typeof server>
@@ -70,10 +66,10 @@ const body = async (response: Response) => ({ status: response.status, body: awa
 
 const protectedRoutes: [string, string][] = [
   ['GET', '/api/config'],
-  ['GET', '/api/providers'],
   ['GET', '/api/settings'],
-  ['PUT', '/api/settings'],
-  ['DELETE', '/api/settings/credential'],
+  ['PUT', '/api/settings/providers/anthropic'],
+  ['DELETE', '/api/settings/providers/anthropic'],
+  ['PUT', '/api/settings/model'],
   ['GET', '/api/sessions'],
   ['POST', '/api/sessions'],
   ['GET', '/api/sessions/session-x'],
@@ -142,23 +138,18 @@ describe('setup', () => {
     expect((await s.json('POST', '/api/auth/setup', { token, email, password })).status).toBe(201)
   })
 
-  test('data made before the account belongs to the owner, and the legacy settings file moves into the database', async () => {
-    const legacySettings = { version: 1, provider: 'deepseek', model: 'deepseek-flash', credentials: { deepseek: { auth: 'api-key', value: 'test-legacy-not-a-key-0123' } } }
-    const s = server({}, { legacySettings })
+  test('data made before the account belongs to the owner', async () => {
+    const s = server()
     const raw = new Database(s.path)
     raw.run("INSERT INTO sessions (session_id, title, model, created_at, updated_at) VALUES ('session-legacy', 'Old chat', 'm', 1, 1)")
     raw.close()
     s.store.create('run-legacy')
-    expect(s.settings.get()?.provider).toBe('deepseek')
     const { session } = await setUp(s)
     const listed = await body(await as(s, session, '/api/sessions'))
     expect(listed).toEqual({ status: 200, body: { sessions: [{ id: 'session-legacy', title: 'Old chat', hasMessages: false }] } })
-    expect(existsSync(s.legacyPath)).toBe(false)
     const db = new Database(s.path, { readonly: true })
-    const owner = s.auth.ownerId()
-    expect(db.query('SELECT user_id FROM user_settings').all()).toEqual([{ user_id: owner }])
-    expect(db.query("SELECT user_id FROM runs WHERE run_id = 'run-legacy'").get()).toEqual({ user_id: owner })
-    expect(s.settings.get()).toEqual({ provider: 'deepseek', model: 'deepseek-flash', credentials: { deepseek: { auth: 'api-key', value: 'test-legacy-not-a-key-0123' } } })
+    expect(db.query("SELECT user_id FROM runs WHERE run_id = 'run-legacy'").get()).toEqual({ user_id: s.auth.ownerId() })
+    db.close()
     expect(statSync(s.path).mode & 0o777).toBe(0o600)
   })
 })
@@ -277,7 +268,7 @@ describe('CSRF', () => {
   test('settings take no credential through the URL', async () => {
     const s = server()
     const { session } = await setUp(s)
-    const response = await as(s, session, '/api/settings?credential=test-not-a-key', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: '{}' })
+    const response = await as(s, session, '/api/settings/providers/anthropic?apiKey=test-not-a-key', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: '{}' })
     expect(response.status).toBe(400)
     expect(await response.text()).not.toContain('test-not-a-key')
   })
@@ -290,7 +281,6 @@ describe('ownership', () => {
     const other = new Database(s.path)
     other.run("INSERT INTO users (user_id, email, password_hash, created_at) VALUES ('user-other', 'other@example.test', 'x', 9999999999999)")
     other.run("INSERT INTO sessions (session_id, user_id, title, model, created_at, updated_at) VALUES ('session-other', 'user-other', 'Theirs', 'm', 1, 1)")
-    other.run(`INSERT INTO user_settings (user_id, body, updated_at) VALUES ('user-other', '{"version":1,"provider":"openai","credentials":{}}', 1)`)
     other.close()
     s.store.create('run-other', 'user-other')
     s.store.append('run-other', { type: 'start' })
@@ -300,7 +290,6 @@ describe('ownership', () => {
     expect((await as(s, session, '/api/chat/run-other/stream')).status).toBe(404)
     expect((await as(s, session, '/api/chat/run-other/stop', { method: 'POST' })).status).toBe(404)
     expect((await as(s, session, '/api/chat', { method: 'POST', headers: { 'last-event-id': 'run-other:0' } })).status).toBe(404)
-    expect(s.settings.get()).toBeUndefined()
 
     const otherLogin = new Database(s.path)
     const forged = { sessionId: 'forged-session-of-other', csrfToken: 'c' }
@@ -328,13 +317,15 @@ describe('ownership', () => {
     expect(new Database(s.path, { readonly: true }).query('SELECT user_id FROM runs WHERE run_id = ?').get(runId)).toEqual({ user_id: s.auth.ownerId() })
   })
 
-  test('workspaces live under the account directory; a pre-account workspace stays where its checkpoints are bound', () => {
+  test('workspaces live under the account directory; an earlier workspace stays where its checkpoints are bound', () => {
     const dir = mkdtempSync(join(tmpdir(), 'bangent-ws-'))
     dirs.push(dir)
-    const provider = createSessionPiProvider({ runtime: {} as never, sessions: {} as never, workspaceRoot: dir, stateRoot: join(dir, 'state'), provider: {} as never })
+    const recorded = (chatId: string) => (chatId === 'session-recorded' ? '/elsewhere/session-recorded' : undefined)
+    const provider = createSessionPiProvider({ runtime: {} as never, sessions: {} as never, workspaceRoot: dir, stateRoot: join(dir, 'state'), agentDir: join(dir, '.pi'), provider: {} as never, recordedRoot: recorded })
     expect(provider.workspaceOf('session-new', 'user-abc')).toBe(join(dir, 'user-abc', 'session-new'))
     mkdirSync(join(dir, 'session-old'))
     expect(provider.workspaceOf('session-old', 'user-abc')).toBe(join(dir, 'session-old'))
+    expect(provider.workspaceOf('session-recorded', 'user-abc')).toBe('/elsewhere/session-recorded')
     expect(() => provider.workspaceOf('session-new', '../escape')).toThrow()
   })
 })

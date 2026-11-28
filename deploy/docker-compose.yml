@@ -13,6 +13,11 @@ services:
       - "127.0.0.1:${PORT:-3000}:${PORT:-3000}"
     volumes:
       - data:/data
+      - workspace:/workspace
+    # Each chat's commands mount an overlay of /workspace in a user namespace of their own (docs/decisions/0010-chat-layers.md).
+    security_opt:
+      - seccomp=unconfined
+      - apparmor=unconfined
     networks:
       - default
       - traefik
@@ -27,6 +32,7 @@ services:
 
 volumes:
   data:
+  workspace:
 
 networks:
   traefik:

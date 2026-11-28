@@ -1,4 +1,4 @@
-import { dirname, join, resolve } from 'node:path'
+import { dirname, resolve } from 'node:path'
 import { createChatApp } from './app'
 import { AttachmentStore, defaultAttachmentsRoot } from './attachments/attachment-store'
 import { AuthService, parsePositiveMs, setupTokenLine } from './auth/auth'
@@ -7,7 +7,6 @@ import { defaultDatabasePath } from './db/database'
 import { defaultFilesRoot } from './files/list-files'
 import { startLocalProvider } from './local/provider'
 import { SessionStore } from './sessions/session-store'
-import { OwnerSettingsStore } from './settings/owner-store'
 
 export type ApiServer = {
   /** The Hono app that owns `/api`. */
@@ -24,7 +23,6 @@ function fakeDelayMs(raw: string | undefined): number | undefined {
   return value
 }
 
-/** The server's `/api`, configured from the environment: one database, its stores, the files root and the local provider. Shared by `server.ts` and `dev-api.ts`. */
 /** `BANGENT_SESSION_IDLE_MS` and `BANGENT_SESSION_ABSOLUTE_MS`, defaults 12 hours and 30 days. */
 export function authTimeouts(env: Record<string, string | undefined> = process.env): { idleMs?: number; absoluteMs?: number } {
   const idleMs = parsePositiveMs('BANGENT_SESSION_IDLE_MS', env.BANGENT_SESSION_IDLE_MS)
@@ -36,9 +34,8 @@ export function authTimeouts(env: Record<string, string | undefined> = process.e
 export async function startApiServer(): Promise<ApiServer> {
   const databasePath = defaultDatabasePath()
   const dataDir = dirname(resolve(databasePath))
-  const settingsStore = new OwnerSettingsStore({ path: databasePath, legacyPath: join(dataDir, 'settings.json') })
-  const local = await startLocalProvider({ dataDir, databasePath, settingsSource: () => settingsStore, fakeDelayMs: fakeDelayMs(process.env.FAKE_DELAY_MS) })
-  const auth = new AuthService({ path: databasePath, ...authTimeouts(), onOwnerCreated: (db, userId) => settingsStore.claim(db, userId) })
+  const local = await startLocalProvider({ dataDir, databasePath, fakeDelayMs: fakeDelayMs(process.env.FAKE_DELAY_MS) })
+  const auth = new AuthService({ path: databasePath, ...authTimeouts() })
   const store = new RunStore({ path: databasePath })
   const sessions = new SessionStore({ path: databasePath })
   const attachments = new AttachmentStore({ path: databasePath, root: defaultAttachmentsRoot() })
@@ -54,7 +51,6 @@ export async function startApiServer(): Promise<ApiServer> {
       sessions.close()
       attachments.close()
       auth.close()
-      settingsStore.close()
     },
   }
 }

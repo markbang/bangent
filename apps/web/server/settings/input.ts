@@ -1,49 +1,36 @@
-import { type AuthFormId, catalogue, catalogueEntry, fakeProviderId } from './catalogue'
-import type { Settings } from './store'
-
-/** A request the settings API refuses; its message never quotes a credential. */
+/** A request the settings API refuses; its message never quotes a key. */
 export class SettingsInputError extends Error {
   override name = 'SettingsInputError'
 }
 
-const maxCredentialLength = 4096
-const credentialPattern = /^[\x21-\x7E]+$/
+const providerPattern = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
+const maxKeyLength = 4096
+const keyPattern = /^[\x21-\x7E](?:[\x20-\x7E]*[\x21-\x7E])?$/
+const modelPattern = /^[\x21-\x7E]{1,200}$/
 
-export type SettingsInput = { provider: string; model?: string; auth?: AuthFormId; credential?: string }
-
-/**
- * The settings after a save of `{ provider, model?, auth?, credential? }`. A credential is kept for its provider; without
- * one the provider's saved credential, if any, stays. The model defaults to the provider's first.
- */
-export function nextSettings(current: Settings | undefined, body: Record<string, unknown>): Settings {
-  const { provider, model, auth, credential } = body
-  const ids = catalogue.map((entry) => entry.id)
-  const entry = typeof provider === 'string' ? catalogueEntry(provider) : undefined
-  if (!entry) throw new SettingsInputError(`"provider" must be one of ${ids.join(', ')}.`)
-  const credentials = { ...current?.credentials }
-  if (entry.id === fakeProviderId) {
-    if (model !== undefined) throw new SettingsInputError('The fake provider has no models; send no "model".')
-    if (credential !== undefined && credential !== '') throw new SettingsInputError('The fake provider takes no credential.')
-    return { provider: entry.id, credentials }
-  }
-  if (model !== undefined && (typeof model !== 'string' || !entry.models.includes(model))) {
-    throw new SettingsInputError(`"model" must be one of ${entry.models.join(', ')} for ${entry.label}.`)
-  }
-  if (credential !== undefined && typeof credential !== 'string') throw new SettingsInputError('"credential" must be a string.')
-  if (credential !== undefined && credential !== '') {
-    if (credential.length > maxCredentialLength || !credentialPattern.test(credential)) {
-      throw new SettingsInputError(`"credential" must be at most ${maxCredentialLength} printable characters with no spaces.`)
-    }
-    const forms = entry.auth.map((form) => form.id)
-    const form = auth === undefined && forms.length === 1 ? forms[0] : forms.find((id) => id === auth)
-    if (form === undefined) throw new SettingsInputError(`"auth" must be one of ${forms.join(', ')} for ${entry.label}.`)
-    credentials[entry.id] = { auth: form, value: credential }
-  }
-  return { provider: entry.id, model: typeof model === 'string' ? model : (entry.models[0] as string), credentials }
+/** A `models.json` provider id the settings page may write: a Pi provider id, or a new one for a compatible endpoint. */
+export function providerIdOf(raw: unknown): string {
+  if (typeof raw !== 'string' || !providerPattern.test(raw)) throw new SettingsInputError(`The provider id must match ${providerPattern.source}.`)
+  return raw
 }
 
-/** The settings without the given provider's credential. */
-export function withoutCredential(current: Settings, provider: string): Settings {
-  const { [provider]: _removed, ...credentials } = current.credentials
-  return { ...current, credentials }
+/** `{ "apiKey": string }`: a literal key, `$NAME` or `!command`, as Pi reads `apiKey`. */
+export function apiKeyOf(body: Record<string, unknown>): string {
+  const { apiKey } = body
+  if (typeof apiKey !== 'string' || apiKey.length > maxKeyLength || !keyPattern.test(apiKey)) {
+    throw new SettingsInputError(`"apiKey" must be 1 to ${maxKeyLength} printable characters, with no space at either end.`)
+  }
+  return apiKey
+}
+
+/** `{ "provider": string, "model": string }`, which must be one of `models`, the models Pi can use. */
+export function modelOf(body: Record<string, unknown>, models: readonly { provider: string; id: string }[]): { provider: string; id: string } {
+  const { provider, model } = body
+  if (typeof provider !== 'string' || typeof model !== 'string' || !providerPattern.test(provider) || !modelPattern.test(model)) {
+    throw new SettingsInputError('Send { "provider": string, "model": string }.')
+  }
+  if (!models.some((candidate) => candidate.provider === provider && candidate.id === model)) {
+    throw new SettingsInputError(`Pi cannot use ${provider}/${model}; choose one of the models it lists.`)
+  }
+  return { provider, id: model }
 }

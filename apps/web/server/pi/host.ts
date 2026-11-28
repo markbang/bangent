@@ -3,7 +3,7 @@ import { dirname, join, resolve } from 'node:path'
 import type { Writable } from 'node:stream'
 import type { PiEvent } from '../chat/types'
 import type { Exit } from '../executor'
-import type { Runtime, RuntimeRun, ToolBridge } from '../runtime'
+import type { Runtime, RuntimeLayer, RuntimeRun, ToolBridge } from '../runtime'
 import type { SessionId, WorkspaceId } from '../workspace'
 import { approvalIdOf, commandLine } from './approval-prompt'
 import { PiRpc, PiRpcError } from './rpc'
@@ -11,15 +11,15 @@ import { PiRpc, PiRpcError } from './rpc'
 export const piVersion = '1.6.1'
 
 /**
- * The model provider Pi talks to: extensions that register it, its name and model, and the variables those extensions read.
- * Nothing a caller does not pass reaches Pi. `server/local/` builds the real Anthropic provider; tests pass the local fake one.
+ * How Pi picks its model on top of its agent directory. The server passes nothing here, so Pi starts on the default in the
+ * agent directory's `settings.json` (ADR 0008); tests pass the local fake provider's extension, name, model and variables.
  */
 export interface PiProvider {
   extensions: string[]
-  provider: string
-  model: string
+  provider?: string
+  model?: string
   env?: Record<string, string>
-  /** Turns off Pi's automatic network activity (`--offline`, `PI_OFFLINE`); default true. A remote model provider sets false. */
+  /** Turns off Pi's automatic network activity (`--offline`, `PI_OFFLINE`); default true. The server sets false. */
   offline?: boolean
 }
 
@@ -30,9 +30,15 @@ export interface PiHostStart {
   holder: SessionId
   /** The account the workspace belongs to, recorded on its workspace row. */
   owner?: string
-  /** Pi's private state: `home/` (its HOME), `sessions/` (`--session-dir`) and `tmp/`. Keep it under the server's data directory. */
+  /** Pi's agent directory (`PI_CODING_AGENT_DIR`): its `models.json`, `settings.json` and `auth.json`, shared by every chat. */
+  agentDir: string
+  /** This chat's Pi state: `home/` (its HOME), `sessions/` (`--session-dir`) and `tmp/`. Keep it under the server's data directory. */
   stateDir: string
   provider: PiProvider
+  /** Skill directories loaded with `--skill` besides Pi's own discovery. */
+  skills?: readonly string[]
+  /** The chat's layer: Pi runs in the main folder, and its tools see the main folder through the layer (ADR 0010). */
+  layer?: RuntimeLayer
   /** Reopen this Pi session; without it Pi creates one and `get_state` names it. */
   sessionId?: string
 }
@@ -68,23 +74,25 @@ export function resolvePiCli(): string {
   return cli
 }
 
-function resolveNode(): string {
+export function resolveNode(): string {
   const node = Bun.which('node')
   if (!node) throw new Error('node is not on PATH; the Pi host runs Pi with Node')
   return node
 }
 
 /**
- * Pi's environment, built from an allowlist: every inherited variable is removed, so no provider key or login of the
- * server's user reaches it. HOME is private; network startup work is off unless the provider is remote.
+ * Pi's environment, built from an allowlist so that its agent directory is its only configuration: every inherited variable
+ * is removed, so no key or base URL of the server's environment reaches it, and HOME is private, so no cloud login under the
+ * user's home does either (ADR 0008). Network startup work is off unless the provider is remote.
  */
-export function piEnv(stateDir: string, provider: PiProvider): Record<string, string | null> {
+export function piEnv(stateDir: string, agentDir: string, provider: PiProvider): Record<string, string | null> {
   return {
     ...Object.fromEntries(Object.keys(process.env).map((key) => [key, null])),
     PATH: process.env.PATH ?? '/usr/bin:/bin',
     HOME: join(stateDir, 'home'),
     TMPDIR: join(stateDir, 'tmp'),
     LANG: 'C.UTF-8',
+    PI_CODING_AGENT_DIR: agentDir,
     ...(provider.offline !== false && { PI_OFFLINE: '1' }),
     PI_SKIP_VERSION_CHECK: '1',
     PI_TELEMETRY: '0',
@@ -92,28 +100,35 @@ export function piEnv(stateDir: string, provider: PiProvider): Record<string, st
   }
 }
 
+/** Creates Pi's private state directories: `home/`, `sessions/` and `tmp/`. */
+export function makePiState(stateDir: string): void {
+  for (const dir of ['home', 'sessions', 'tmp']) mkdirSync(join(stateDir, dir), { recursive: true, mode: 0o700 })
+}
+
+/** No tools and no discovery at all: for a Pi that only answers questions about its configuration, such as the probe. */
+export const piNoDiscovery = ['--no-builtin-tools', '--no-extensions', '--no-skills', '--no-prompt-templates', '--no-themes', '--no-mcp', '--no-approve'] as const
+
+/**
+ * A chat's Pi reads what the `pi` CLI reads in the same folder: `AGENTS.md`, its agent directory, the project's `.pi/` and
+ * `.agents/skills`, trusted (`--approve`). What would run tools outside the tool bridge and its approval stays off: built-in
+ * tools, extensions (project ones included) and MCP (ADR 0009).
+ */
+export const piStandard = ['--no-builtin-tools', '--no-extensions', '--no-mcp', '--no-themes', '--approve'] as const
+
 /** The extension that gives Pi its only tools, `bash`, `read`, `write` and `edit`, each a request to the run's tool bridge. */
 export const bridgeExtension = join(import.meta.dir, 'bridge-extension.ts')
 
 const dialogMethods = new Set(['select', 'confirm', 'input', 'editor'])
 
-/**
- * Pi's tools are the bridge extension's alone: built-ins are off, and so is discovery of extensions, skills, prompts, themes,
- * MCP and project-local resources. The provider's extensions register a provider, not tools.
- */
-export function piArgv(cli: string, stateDir: string, provider: PiProvider, sessionId?: string): string[] {
+/** Pi's tools are the bridge extension's alone (`piStandard`). The provider's extensions register a provider, not tools. */
+export function piArgv(cli: string, stateDir: string, provider: PiProvider, sessionId?: string, skills: readonly string[] = []): string[] {
   return [
     resolveNode(),
     cli,
     '--mode',
     'rpc',
-    '--no-builtin-tools',
-    '--no-extensions',
-    '--no-skills',
-    '--no-prompt-templates',
-    '--no-themes',
-    '--no-mcp',
-    '--no-approve',
+    ...piStandard,
+    ...skills.flatMap((path) => ['--skill', path]),
     ...(provider.offline === false ? [] : ['--offline']),
     '--session-dir',
     join(stateDir, 'sessions'),
@@ -121,18 +136,17 @@ export function piArgv(cli: string, stateDir: string, provider: PiProvider, sess
     '-e',
     bridgeExtension,
     ...provider.extensions.flatMap((path) => ['-e', path]),
-    '--provider',
-    provider.provider,
-    '--model',
-    provider.model,
+    ...(provider.provider === undefined ? [] : ['--provider', provider.provider]),
+    ...(provider.model === undefined ? [] : ['--model', provider.model]),
   ]
 }
 
 /** Starts `node <pi cli> --mode rpc` as the workspace's agent-host run: stdin piped, stdout read as Pi's protocol, no wall-clock limit. */
 export async function startPiHost(start: PiHostStart): Promise<PiHost> {
   const stateDir = resolve(start.stateDir)
-  for (const dir of ['home', 'sessions', 'tmp']) mkdirSync(join(stateDir, dir), { recursive: true, mode: 0o700 })
-  const argv = piArgv(resolvePiCli(), stateDir, start.provider, start.sessionId)
+  makePiState(stateDir)
+  mkdirSync(start.agentDir, { recursive: true, mode: 0o700 })
+  const argv = piArgv(resolvePiCli(), stateDir, start.provider, start.sessionId, start.skills)
   let stdin: Writable | null = null
   let bridge: ToolBridge | null = null
   /** Open approval dialogs: Pi's request id to the bridge's approval id. */
@@ -162,11 +176,12 @@ export async function startPiHost(start: PiHostStart): Promise<PiHost> {
     projectRoot: start.projectRoot,
     holder: start.holder,
     ...(start.owner !== undefined && { owner: start.owner }),
+    ...(start.layer !== undefined && { layer: start.layer }),
     mode: 'agent-host',
     spec: {
       argv,
       cwd: '',
-      env: piEnv(stateDir, start.provider),
+      env: piEnv(stateDir, resolve(start.agentDir), start.provider),
       stdin: 'pipe',
       limits: { timeoutMs: 0 },
       protocol: {

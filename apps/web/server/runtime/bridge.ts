@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import type { Exit, MemoryInfo, OutputInfo } from '../executor'
 import { type ApprovalDecision, type ApprovalHook, defaultApproval } from './approval'
 import { BridgeError, type BridgeErrorCode, describe, RuntimeError } from './errors'
-import { editFile, readFile, writeFile } from './files'
+import { editFile, type FileTree, readFile, writeFile } from './files'
 
 export const bridgeSocketEnv = 'BANGENT_TOOL_SOCKET'
 export const bridgeTokenEnv = 'BANGENT_TOOL_TOKEN'
@@ -20,6 +20,8 @@ export interface BridgeOptions {
   outputLimitBytes?: number
   /** Receives every audit entry; without it each entry is a JSON `console.warn` line. */
   onAudit?: (entry: BridgeAuditEntry) => void
+  /** Directories outside the workspace that `read` may open by absolute path, read-only: the skill directories Pi lists. */
+  readRoots?: readonly string[]
 }
 
 /** Never holds a token, argv beyond the program name, file content or output. */
@@ -143,10 +145,13 @@ export function prepareBridgeDir(dataDir: string): { dir: string; removed: strin
 type BridgeStart = {
   dir: string
   runId: string
-  root: string
+  /** Where `read`, `write` and `edit` resolve paths; `options.readRoots` are already part of it. */
+  tree: FileTree
   options: BridgeOptions
   retired: RetiredTokens
   bash: (spec: BashSpec) => Promise<BashOutcome>
+  /** Runs a `write` or `edit` in its turn among the run's commands, where one may not overlap a command. */
+  serial?: <T>(change: () => T) => Promise<T>
 }
 
 /** Listens on `<dir>/<runId>.sock`. Requests wait for `activate()` (the run's lease is in place) before they are served. */
@@ -275,19 +280,19 @@ export class LocalToolBridge implements ToolBridge {
     const { tool, args } = body
     if (typeof tool !== 'string') throw new BridgeError('invalid_request', 'tool must be a string: bash, read, write or edit')
     if (!isObject(args)) throw new BridgeError('invalid_request', `${tool}.args must be an object`)
-    const root = this.start.root
+    const { tree, serial = async (change) => change() } = this.start
     switch (tool) {
       case 'bash':
         return this.#bash(args)
       case 'read':
         onlyKeys(tool, args, ['path'])
-        return readFile(root, args.path, this.#fileLimit)
+        return readFile(tree, args.path, this.#fileLimit)
       case 'write':
         onlyKeys(tool, args, ['path', 'content'])
-        return writeFile(root, args.path, args.content, this.#fileLimit)
+        return serial(() => writeFile(tree, args.path, args.content, this.#fileLimit))
       case 'edit':
         onlyKeys(tool, args, ['path', 'oldText', 'newText'])
-        return editFile(root, args.path, args.oldText, args.newText, this.#fileLimit)
+        return serial(() => editFile(tree, args.path, args.oldText, args.newText, this.#fileLimit))
       default:
         throw new BridgeError('unknown_tool', `unknown tool ${JSON.stringify(tool)}; the tools are bash, read, write and edit`)
     }
