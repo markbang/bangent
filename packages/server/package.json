@@ -1,0 +1,20 @@
+{
+  "name": "@bangent/server",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "start": "bun src/serve.ts"
+  },
+  "dependencies": {
+    "@bangent/protocol": "workspace:*",
+    "@earendil-works/pi-coding-agent": "1.6.1",
+    "ai": "7.0.183",
+    "hono": "4.13.23"
+  },
+  "devDependencies": {
+    "@bangent/sdk": "workspace:*"
+  }
+}

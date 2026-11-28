@@ -1,3 +1,4 @@
+import { defaultModel } from '@bangent/protocol'
 import { describe, expect, test } from 'bun:test'
 import { join } from 'node:path'
 import {
@@ -9,6 +10,7 @@ import {
   isSendKey,
   mentionItems,
   modelItems,
+  models,
   moveIndex,
   removeTrigger,
 } from '../src/chat/composer-model'
@@ -116,6 +118,10 @@ test('models carry their ids and check the current one', () => {
     ['GPT-5.1', 'gpt-5.1', true],
     ['DeepSeek V3.2', 'deepseek-v3.2', false],
   ])
+})
+
+test('the model a new session starts on is offered first', () => {
+  expect(models[0]!.id).toBe(defaultModel)
 })
 
 test('selection wraps both ways', () => {

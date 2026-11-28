@@ -4,10 +4,13 @@ import { dirname, extname, join, relative, resolve, sep } from 'node:path'
 export type Violation = { file: string; specifier: string; reason: string }
 
 const sourceGlob = '**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}'
-const clientRoots = ['apps/web/src', 'packages/ui/src']
-const serverRoot = 'apps/web/server'
+const clientRoots = ['apps/web/src', 'packages/ui/src', 'packages/sdk/src', 'packages/protocol/src']
+const serverRoot = 'packages/server/src'
 const serverEntry = 'apps/web/server.ts'
-const e2bProvider = 'apps/web/server/chat/e2b-provider.ts'
+const e2bProvider = 'packages/server/src/chat/e2b-provider.ts'
+/** Code every client runs, web, desktop, mobile or CLI: at run time it imports only its own files and the protocol. */
+const portableRoots = ['packages/protocol/src', 'packages/sdk/src']
+const portablePackages = new Set(['@bangent/protocol'])
 
 const isE2b = (specifier: string) => specifier === 'e2b' || specifier.startsWith('e2b/') || specifier.startsWith('@e2b/')
 
@@ -36,7 +39,7 @@ function filesUnder(root: string, dir: string): string[] {
     .map((file) => join(abs, file))
 }
 
-/** Client code must not import server modules; only the E2B provider may import the E2B SDK. */
+/** Client code must not import server modules; the protocol and SDK import nothing else at run time; only the E2B provider may import the E2B SDK. */
 export function checkServerBoundary(root: string = resolve(import.meta.dir, '..')): Violation[] {
   root = real(root)
   const serverDir = join(root, serverRoot)
@@ -59,6 +62,20 @@ export function checkServerBoundary(root: string = resolve(import.meta.dir, '..'
           reason: `resolves to server-only ${rel(target)}; call the API over /api instead, or move shared code out of ${serverRoot}/`,
         })
       }
+    }
+  }
+
+  const portableDirs = portableRoots.map((dir) => join(root, dir))
+  const isPortable = (path: string) => portableDirs.some((dir) => path.startsWith(dir + sep))
+  for (const file of portableRoots.flatMap((dir) => filesUnder(root, dir))) {
+    for (const specifier of scanImports(file)) {
+      const relative = specifier.startsWith('.')
+      if (relative ? isPortable(resolve(dirname(file), specifier)) : portablePackages.has(specifier)) continue
+      violations.push({
+        file: rel(file),
+        specifier,
+        reason: `the protocol and SDK run in every client; at run time they import only ${portableRoots.join(', ')} and ${[...portablePackages].join(', ')}`,
+      })
     }
   }
 

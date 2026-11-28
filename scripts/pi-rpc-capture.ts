@@ -14,7 +14,7 @@ import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, relative, resolve } from 'node:path'
-import { openExecutor } from '../apps/web/server/executor'
+import { openExecutor } from '../packages/server/src/executor'
 import { FakeProvider } from './fixtures/pi-rpc/fake-openai'
 
 const PI_VERSION = '1.6.1'
@@ -301,7 +301,7 @@ const scenarios: Record<string, () => Promise<void>> = {
     })
   },
 
-  /** Q1/option 1: Pi under the real LocalExecutor (apps/web/server/executor), unmodified. */
+  /** Q1/option 1: Pi under the real LocalExecutor (packages/server/src/executor), unmodified. */
   async executor() {
     await withScenario('executor', async ({ timeline, box, providerUrl }) => {
       const executor = await openExecutor({ dataDir: join(box.data, 'executor') })

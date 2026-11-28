@@ -1,40 +1,32 @@
-import { apiFetch } from '../api-fetch'
+import { ApiError, createClient } from '@bangent/sdk'
+import { api } from '../api'
 
-export class AuthApiError extends Error {
-  constructor(
-    readonly status: number,
-    message: string,
-  ) {
-    super(message)
-  }
-}
+/** Plain `fetch`: login answers 401 for a wrong password, which is the form's error, not a lost session. */
+const { auth } = createClient()
 
-/** Login answers 401 for a wrong password: that is the form's error, not a lost session. */
-async function post(path: string, body: unknown): Promise<void> {
-  const response = await fetch(path, { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
-  if (response.ok) return
-  const error = (await response.json().catch(() => null)) as { error?: { message?: string } } | null
-  throw new AuthApiError(response.status, error?.error?.message ?? `The server answered ${response.status}.`)
-}
+export const login = async (email: string, password: string) => void (await auth.login({ email, password }))
 
-export const login = (email: string, password: string) => post('/api/auth/login', { email, password })
-
-export const setup = (email: string, password: string) => post('/api/auth/setup', { email, password })
+export const setup = async (email: string, password: string) => void (await auth.setup({ email, password }))
 
 /** Ends the session on the server, then leaves for the sign-in page. */
 export async function signOut(): Promise<void> {
-  await apiFetch('/api/auth/logout', { method: 'POST' })
+  await api.auth.logout().catch((error: unknown) => {
+    if (!(error instanceof ApiError)) throw error
+  })
   window.location.replace('/login')
 }
 
-export async function setupRequired(): Promise<boolean> {
-  const response = await fetch('/api/auth/state', { credentials: 'same-origin' })
-  return ((await response.json()) as { setupRequired: boolean }).setupRequired
-}
+export const setupRequired = async () => (await auth.state()).setupRequired
 
 /** Whether this browser has a live session, without leaving the page when it has none. */
 export async function signedIn(): Promise<boolean> {
-  return (await fetch('/api/auth/me', { credentials: 'same-origin' })).ok
+  try {
+    await auth.me()
+    return true
+  } catch (error) {
+    if (error instanceof ApiError) return false
+    throw error
+  }
 }
 
 /** `next` from the URL when it is a path on this origin; else the app. */

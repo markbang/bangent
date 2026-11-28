@@ -6,9 +6,12 @@ WORKDIR /app
 COPY package.json bun.lock ./
 COPY apps/web/package.json apps/web/
 COPY packages/ui/package.json packages/ui/
+COPY packages/protocol/package.json packages/protocol/
+COPY packages/sdk/package.json packages/sdk/
+COPY packages/server/package.json packages/server/
 RUN bun install --frozen-lockfile
 COPY apps/web apps/web
-COPY packages/ui packages/ui
+COPY packages packages
 RUN bun run build
 
 FROM oven/bun:1.4.5-slim AS prod-deps
@@ -16,6 +19,9 @@ WORKDIR /app
 COPY package.json bun.lock ./
 COPY apps/web/package.json apps/web/
 COPY packages/ui/package.json packages/ui/
+COPY packages/protocol/package.json packages/protocol/
+COPY packages/sdk/package.json packages/sdk/
+COPY packages/server/package.json packages/server/
 RUN bun install --frozen-lockfile --production
 
 FROM node:24.22.3-trixie-slim AS node
@@ -35,10 +41,15 @@ WORKDIR /app
 COPY --from=prod-deps /app/node_modules node_modules
 COPY --from=prod-deps /app/apps/web/node_modules apps/web/node_modules
 COPY --from=prod-deps /app/packages/ui/node_modules packages/ui/node_modules
+COPY --from=prod-deps /app/packages/protocol/node_modules packages/protocol/node_modules
+COPY --from=prod-deps /app/packages/server/node_modules packages/server/node_modules
 COPY package.json bun.lock ./
 COPY packages/ui/package.json packages/ui/
+COPY packages/protocol/package.json packages/protocol/
+COPY packages/protocol/src packages/protocol/src
+COPY packages/server/package.json packages/server/
+COPY packages/server/src packages/server/src
 COPY apps/web/package.json apps/web/server.ts apps/web/
-COPY apps/web/server apps/web/server
 COPY scripts/healthcheck.ts scripts/
 COPY --from=build /app/apps/web/dist apps/web/dist
 RUN mkdir -p /workspace /data/attachments && chown -R bun:bun /data /workspace && node --version && bun --version

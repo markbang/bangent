@@ -2,7 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { release, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { parseArgs } from 'node:util'
-import { openWorkspace } from '../apps/web/server/workspace'
+import { openWorkspace } from '../packages/server/src/workspace'
 
 const { values } = parseArgs({
   options: {

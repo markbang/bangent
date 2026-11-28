@@ -1,7 +1,5 @@
 import { join, normalize, sep } from 'node:path'
-import { guardPage } from './server/auth/pages'
-import { clientIpOf, publicRequest } from './server/forwarded'
-import { closeOnSignal, isApi, startApiServer } from './server/main'
+import { clientIpOf, closeOnSignal, guardPage, isApi, publicRequest, startApiServer } from '@bangent/server'
 
 type FetchHandler = { fetch(request: Request): Response | Promise<Response> }
 

@@ -1,3 +1,5 @@
+import type { ApprovalPartData } from '@bangent/sdk'
+
 export type ApprovalKind = 'delete-session' | 'run-command' | 'pause-sandbox' | 'destroy-sandbox'
 export type ApprovalStatus = 'pending' | 'approved' | 'cancelled'
 export type ApprovalAction =
@@ -68,7 +70,7 @@ export function approvalForComposer(text: string, sessionId: string, id: string)
 }
 
 type PartLike = { type: string; id?: string; data?: unknown }
-type ApprovalPart = { runId: string; requestId: string; command: string }
+type ApprovalPart = Pick<ApprovalPartData, 'runId' | 'requestId' | 'command'>
 
 function approvalPart(part: PartLike): ApprovalPart | undefined {
   if (part.type !== 'data-approval' || part.data === null || typeof part.data !== 'object') return undefined

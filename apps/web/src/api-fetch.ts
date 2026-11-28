@@ -1,4 +1,5 @@
-const csrfCookie = 'bangent_csrf'
+import { csrfCookie, csrfHeader } from '@bangent/protocol'
+
 const stateChanging = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
 const authPages = new Set(['/login', '/setup'])
 
@@ -26,7 +27,7 @@ export async function apiFetch(input: RequestInfo | URL, init: RequestInit = {})
   const headers = new Headers(init.headers ?? (input instanceof Request ? input.headers : undefined))
   if (stateChanging.has(method)) {
     const token = readCookie(csrfCookie)
-    if (token !== undefined) headers.set('x-csrf-token', token)
+    if (token !== undefined) headers.set(csrfHeader, token)
   }
   const response = await fetch(input, { ...init, headers, credentials: 'same-origin' })
   if (response.status === 401) goToLogin()

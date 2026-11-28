@@ -1,5 +1,5 @@
 /**
- * `bun dev`: the Bun API (`apps/web/dev-api.ts`, port `BANGENT_API_PORT`, default 3001) and Vite (port 3000, `/api` proxied
+ * `bun dev`: the Bun API (`packages/server/src/serve.ts`, port `BANGENT_API_PORT`, default 3001) and Vite (port 3000, `/api` proxied
  * to the API) as one command. Arguments go to Vite, e.g. `bun dev --port 3100`. Ctrl-C or SIGTERM stops both; if either
  * exits, the other is stopped and `bun dev` exits with its status.
  */
@@ -7,6 +7,7 @@ import { type ChildProcess, spawn } from 'node:child_process'
 import { join } from 'node:path'
 
 const web = join(import.meta.dir, '..', 'apps', 'web')
+const serve = join(import.meta.dir, '..', 'packages', 'server', 'src', 'serve.ts')
 const env = { ...process.env, BANGENT_API_PORT: process.env.BANGENT_API_PORT || '3001' }
 
 /** Each child leads its own process group, so stopping it also stops what it started (Vite's workers, Bun's script runner). */
@@ -16,7 +17,7 @@ const start = (name: string, argv: string[]): ChildProcess => spawn(argv[0]!, ar
 })
 
 const children: [string, ChildProcess][] = [
-  ['api', start('api', [process.execPath, 'dev-api.ts'])],
+  ['api', start('api', [process.execPath, serve])],
   ['vite', start('vite', [process.execPath, 'run', 'dev', ...process.argv.slice(2)])],
 ]
 

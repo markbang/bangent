@@ -19,7 +19,7 @@ import {
   type Trigger,
 } from './composer-model'
 import { finalTranscript, speechRecognition, type SpeechRecognitionLike } from './speech'
-import { apiFetch } from '../api-fetch'
+import { api } from '../api'
 
 export type SandboxCommand = Extract<SlashCommand, 'pause' | 'resume'>
 
@@ -117,11 +117,8 @@ function useWorkspaceFiles(query: string | null): readonly string[] {
     if (query === null) return
     const abort = new AbortController()
     const timer = setTimeout(() => {
-      apiFetch(`/api/files?q=${encodeURIComponent(query)}`, { signal: abort.signal })
-        .then(async (response) => {
-          if (!response.ok) throw new Error(`GET /api/files failed with ${response.status}`)
-          return ((await response.json()) as { files: string[] }).files
-        })
+      api.files
+        .search(query, { signal: abort.signal })
         .then((next) => setFiles(next.slice(0, maxMentionFiles)))
         .catch(() => {
           if (!abort.signal.aborted) setFiles([])

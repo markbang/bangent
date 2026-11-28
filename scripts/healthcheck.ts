@@ -1,4 +1,4 @@
-import { type Health, healthOf } from '../apps/web/server/health'
+import { type Health, healthOf } from '../packages/server/src/health'
 
 export { type Health, healthOf }
 

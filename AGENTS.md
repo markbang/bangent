@@ -23,7 +23,8 @@ The bar is Linear's site and Apple Notes: simple goal, simple architecture, simp
 ## Code
 
 - TypeScript strict. Bun for scripts and tests.
-- Hono owns `/api`, SSE and auth. TanStack Start owns HTML and server routes. Do not move one into the other without an ADR.
+- Hono owns `/api`, SSE and auth, in `packages/server`. TanStack Start owns HTML and server routes, in `apps/web`. Do not move one into the other without an ADR.
+- The API contract lives in `packages/protocol`; clients call the API through `packages/sdk`. Neither imports anything else at run time.
 - Standard widgets come from Base UI (`@base-ui/react`), wrapped once in `packages/ui`. Page code never reimplements focus, keyboard navigation, popups, menus or dialogs.
 - UI SDK primitives are for behavior Base UI does not ship (canvas selection, split-pane drag/resize, swipe sheets, focus recovery, agent-generated surfaces), and never for a widget Base UI already provides.
 - Styles are StyleX. No Tailwind classes, no inline style objects.
@@ -35,7 +36,7 @@ Test observable behavior, not implementation details. Pick the cheapest check th
 
 1. Unit: event mapping (Pi JSON → UIMessage parts), cursor replay, SQL queries.
 2. Integration: call the Hono app directly with `app.fetch(new Request(...))`; a local workspace in a temporary directory, a fake executor, a fake model. No ports, no Docker.
-3. Structural: lint/import guards — client code cannot import server-only modules; no v0 module imports the E2B SDK, and only a future isolated executor may; routes and ownership come from one source.
+3. Structural: lint/import guards — client code cannot import server-only modules; the protocol and SDK import only each other at run time; no v0 module imports the E2B SDK, and only a future isolated executor may; routes and ownership come from one source.
 4. Nightly: one end-to-end run with a stub model and the local executor in a temporary project directory; asserts a written file lands in the project, a checkpoint rewinds it, and a session survives a server restart.
 
 Never: CSS snapshots, UI snapshot tests, assertions on React internals or on Pi's own parser.

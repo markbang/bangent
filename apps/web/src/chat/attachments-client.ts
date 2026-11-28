@@ -1,8 +1,8 @@
-import { apiFetch } from '../api-fetch'
+import { ApiError, type AttachmentReference, maxAttachmentBytes } from '@bangent/sdk'
+import { api } from '../api'
 
-export const maxAttachmentBytes = 10 * 1024 * 1024
-
-export type AttachmentReference = { id: string; filename: string; mediaType: string; size: number; url: string }
+export { maxAttachmentBytes }
+export type { AttachmentReference }
 
 export class AttachmentUploadError extends Error {
   constructor(
@@ -23,17 +23,15 @@ export function oversizeMessage(file: { name: string; size: number }): string | 
 }
 
 export async function uploadAttachment(sessionId: string, file: File): Promise<AttachmentReference> {
-  const body = new FormData()
-  body.append('file', file, file.name)
-  const response = await apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}/attachments`, { method: 'POST', body })
-  if (!response.ok) {
-    const error = (await response.json().catch(() => null)) as { error?: { code?: string; message?: string } } | null
-    const code = error?.error?.code ?? (response.status === 413 ? 'attachment-too-large' : 'unknown')
+  try {
+    return await api.attachments.upload(sessionId, file, file.name)
+  } catch (error) {
+    if (!(error instanceof ApiError)) throw error
+    const code = error.body ? error.code : error.status === 413 ? 'attachment-too-large' : 'unknown'
     const detail =
-      response.status === 413
+      error.status === 413
         ? (oversizeMessage(file) ?? `${file.name} is larger than the ${maxAttachmentBytes / (1024 * 1024)} MB limit.`)
-        : `Uploading ${file.name} failed: ${error?.error?.message ?? `the server answered ${response.status}`}`
-    throw new AttachmentUploadError(response.status, code, detail)
+        : `Uploading ${file.name} failed: ${error.body?.error.message ?? `the server answered ${error.status}`}`
+    throw new AttachmentUploadError(error.status, code, detail)
   }
-  return ((await response.json()) as { attachment: AttachmentReference }).attachment
 }

@@ -17,12 +17,14 @@
       "name": "@bangent/web",
       "dependencies": {
         "@ai-sdk/react": "4.0.188",
+        "@bangent/protocol": "workspace:*",
+        "@bangent/sdk": "workspace:*",
+        "@bangent/server": "workspace:*",
         "@bangent/ui": "workspace:*",
         "@stylexjs/stylex": "0.19.2",
         "@tanstack/react-router": "1.170.46",
         "@tanstack/react-start": "1.169.7",
         "ai": "7.0.183",
-        "hono": "4.13.23",
         "react": "19.3.1",
         "react-dom": "19.3.1",
       },
@@ -34,6 +36,30 @@
         "@vitejs/plugin-react": "6.3.0",
         "unplugin": "2.3.11",
         "vite": "8.4.0",
+      },
+    },
+    "packages/protocol": {
+      "name": "@bangent/protocol",
+      "dependencies": {
+        "ai": "7.0.183",
+      },
+    },
+    "packages/sdk": {
+      "name": "@bangent/sdk",
+      "dependencies": {
+        "@bangent/protocol": "workspace:*",
+      },
+    },
+    "packages/server": {
+      "name": "@bangent/server",
+      "dependencies": {
+        "@bangent/protocol": "workspace:*",
+        "@earendil-works/pi-coding-agent": "1.6.1",
+        "ai": "7.0.183",
+        "hono": "4.13.23",
+      },
+      "devDependencies": {
+        "@bangent/sdk": "workspace:*",
       },
     },
     "packages/ui": {
@@ -146,6 +172,12 @@
     "@babel/traverse": ["@babel/traverse@7.29.15", "", { "dependencies": { "@babel/code-frame": "^7.29.7", "@babel/generator": "^7.29.15", "@babel/helper-globals": "^7.29.7", "@babel/parser": "^7.29.15", "@babel/template": "^7.29.7", "@babel/types": "^7.29.15", "debug": "^4.3.1" } }, "sha512-ZfawBo2i8vvt+BTt37dWDKBPjUfm/H+bw+ltwsCRhW7gPtyNVwUXuNo54eO2Xo+P4VXpalPFfFISbBTRKC8SOQ=="],
 
     "@babel/types": ["@babel/types@7.29.15", "", { "dependencies": { "@babel/helper-string-parser": "^7.29.15", "@babel/helper-validator-identifier": "^7.29.7" } }, "sha512-/XKpKDakL//LZ66bq1XsZOswuqeI5MZqPLDu18o3XdkU1fNJ7bdPtzgnc4ZNS+bBGHV0FJG8jjb8SwcC3nNVQQ=="],
+
+    "@bangent/protocol": ["@bangent/protocol@workspace:packages/protocol"],
+
+    "@bangent/sdk": ["@bangent/sdk@workspace:packages/sdk"],
+
+    "@bangent/server": ["@bangent/server@workspace:packages/server"],
 
     "@bangent/ui": ["@bangent/ui@workspace:packages/ui"],
 

@@ -1,6 +1,7 @@
 import { Button, Icon, IconButton, Menu, Sheet, TextInput, visuallyHidden } from '@bangent/ui'
 import { border, breakpoint, color, size, space, type } from '@bangent/ui/tokens.stylex'
 import { useChat } from '@ai-sdk/react'
+import { formatCursor, paths, runIdHeader } from '@bangent/sdk'
 import * as stylex from '@stylexjs/stylex'
 import { useNavigate } from '@tanstack/react-router'
 import { DefaultChatTransport, type FileUIPart } from 'ai'
@@ -215,12 +216,12 @@ function useRunTransport(model: string) {
   const transport = useMemo(() => {
     const recordRunId = async (input: RequestInfo | URL, init?: RequestInit) => {
       const response = await apiFetch(input, init)
-      const runId = response.headers.get('x-run-id')
+      const runId = response.headers.get(runIdHeader)
       if (runId) runIdRef.current = runId
       return response
     }
     return new DefaultChatTransport({
-      api: '/api/chat',
+      api: paths.chat,
       resumeStreamIsReplay: true,
       body: () => ({ model: modelRef.current }),
       // Bun's global types add `fetch.preconnect`; the transport only ever calls it.
@@ -228,7 +229,7 @@ function useRunTransport(model: string) {
       prepareReconnectToStreamRequest: () => {
         const runId = runIdRef.current
         if (!runId) throw new Error('There is no run to resume in this conversation.')
-        return { api: `/api/chat/${runId}?cursor=${encodeURIComponent(`${runId}:0`)}` }
+        return { api: `${paths.run(runId)}?cursor=${encodeURIComponent(formatCursor({ runId, seq: 0 }))}` }
       },
     })
   }, [])

@@ -1,3 +1,5 @@
+import { defaultModel } from '@bangent/protocol'
+
 export type Trigger = { kind: 'mention' | 'command'; start: number; end: number; query: string }
 
 export type ComposerItem = { id: string; label: string; mono: boolean; insert: string; checked?: boolean; separated?: boolean }
@@ -12,7 +14,7 @@ export const models: readonly Model[] = [
   { id: 'deepseek-v3.2', label: 'DeepSeek V3.2' },
 ]
 
-export const defaultModel = models[0]!.id
+export { defaultModel }
 
 export const slashCommands: readonly SlashCommand[] = ['model', 'clear', 'pause', 'resume']
 

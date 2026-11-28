@@ -1,7 +1,7 @@
 import { mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { defaultMemorySampleMs, type Limits, openExecutor } from '../apps/web/server/executor'
+import { defaultMemorySampleMs, type Limits, openExecutor } from '../packages/server/src/executor'
 
 /**
  * Server-process CPU spent while one run is live, with and without the memory sampler, at the default interval.

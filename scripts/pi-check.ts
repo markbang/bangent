@@ -9,8 +9,8 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
-import { defaultDatabasePath } from '../apps/web/server/db/database'
-import { AgentDir, makePiState, piEnv, piNoDiscovery, probePi, resolveNode, resolvePiCli } from '../apps/web/server/pi'
+import { defaultDatabasePath } from '../packages/server/src/db/database'
+import { AgentDir, makePiState, piEnv, piNoDiscovery, probePi, resolveNode, resolvePiCli } from '../packages/server/src/pi'
 
 const agent = new AgentDir(join(dirname(resolve(defaultDatabasePath())), 'agent'))
 console.log(`agent directory: ${agent.path}`)

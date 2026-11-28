@@ -143,7 +143,10 @@ The app has one account: the admin, made on the first visit to `/setup`. The age
 ## Layout
 
 ```
-apps/web        Bun server + TanStack Start app
-packages/ui     Base UI widget wrappers and UI SDK behaviors, StyleX styles
-docs            decisions, spikes, notes
+apps/web           TanStack Start app, and the Bun entry that serves it with the API
+packages/server    the API: Hono app, stores, Pi runtime; runs alone with `bun packages/server/src/serve.ts`
+packages/protocol  the API contract: paths, request and answer types, error codes
+packages/sdk       typed client of the API, for every client
+packages/ui        Base UI widget wrappers and UI SDK behaviors, StyleX styles
+docs               decisions, spikes, notes
 ```

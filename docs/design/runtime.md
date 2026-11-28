@@ -1,7 +1,7 @@
 # Local runtime
 
 Date: 2026-11-27
-Status: design for v0, local-first (ADR 0001, amendment of 2026-11-27). The Workspace (§3, §5) is implemented in `apps/web/server/workspace/`; the `local` Executor (§4, §7) in `apps/web/server/executor/`, Linux only; the runtime facade (§9.5) in `apps/web/server/runtime/`.
+Status: design for v0, local-first (ADR 0001, amendment of 2026-11-27). The Workspace (§3, §5) is implemented in `packages/server/src/workspace/`; the `local` Executor (§4, §7) in `packages/server/src/executor/`, Linux only; the runtime facade (§9.5) in `packages/server/src/runtime/`.
 
 The runtime runs a personal agent's commands on the user's own computer, in the user's own project directory, as the user. It has two parts with one job each:
 
@@ -201,7 +201,7 @@ Rewind restores files, not version-control state. After a rewind the working tre
 
 ## 4. Executor
 
-Implemented in `apps/web/server/executor/` (Linux). A command is an argv, never a shell string: the Executor passes `argv` to `execve` unchanged and never joins arguments, so quotes, spaces and shell metacharacters reach the program as written. A caller that wants a shell passes one explicitly, e.g. `['sh', '-c', script]`.
+Implemented in `packages/server/src/executor/` (Linux). A command is an argv, never a shell string: the Executor passes `argv` to `execve` unchanged and never joins arguments, so quotes, spaces and shell metacharacters reach the program as written. A caller that wants a shell passes one explicitly, e.g. `['sh', '-c', script]`.
 
 ### 4.1 Interface
 
@@ -575,7 +575,7 @@ The project directory itself is never adopted from a half-finished operation: ei
 
 ### 9.5 Runtime facade: runs, agent hosts and leases
 
-Implemented in `apps/web/server/runtime/` (server only). It is the only code that calls both Workspace and Executor, and it makes one command run the smallest unit that can be rewound. An agent host is a long-lived run that holds its workspace's lease; the commands it starts are nested runs under it.
+Implemented in `packages/server/src/runtime/` (server only). It is the only code that calls both Workspace and Executor, and it makes one command run the smallest unit that can be rewound. An agent host is a long-lived run that holds its workspace's lease; the commands it starts are nested runs under it.
 
 ```ts
 openRuntime({ dataDir, workspace?, executor?, bridge? }): Promise<Runtime>   // one data directory: runtime.lock, workspace.sqlite, store/, executor.*, runtime.sqlite, bridge/
@@ -640,7 +640,7 @@ If a rewind fails, `openRuntime` fails with `recovery_failed`, naming the run, t
 
 ### 9.6 Tool bridge
 
-Implemented in `apps/web/server/runtime/bridge.ts`, `files.ts` and `approval.ts`. Every agent-host run gets one HTTP endpoint on a Unix socket, `<dataDir>/bridge/<runId>.sock` (`0600`, directory `0700`), through which the agent calls its tools. The socket path and a run-scoped random bearer token go into the agent's environment as `BANGENT_TOOL_SOCKET` and `BANGENT_TOOL_TOKEN`; the token is held in memory only, never stored, logged or passed to nested commands (they inherit the server's environment, not the agent's).
+Implemented in `packages/server/src/runtime/bridge.ts`, `files.ts` and `approval.ts`. Every agent-host run gets one HTTP endpoint on a Unix socket, `<dataDir>/bridge/<runId>.sock` (`0600`, directory `0700`), through which the agent calls its tools. The socket path and a run-scoped random bearer token go into the agent's environment as `BANGENT_TOOL_SOCKET` and `BANGENT_TOOL_TOKEN`; the token is held in memory only, never stored, logged or passed to nested commands (they inherit the server's environment, not the agent's).
 
 **Lifetime.** The endpoint opens after the agent's run row and before `Executor.start`, serves once the lease is in place, and closes when the run ends for any reason (exit, cancel, idle timeout, close, failed post) before its nested commands are cancelled. A refused start closes it. Closing stops the server, unlinks the socket (a request then fails with `ENOENT`) and records `closed`. A runtime killed with its endpoints open leaves socket files nobody answers (`ECONNREFUSED`); the next `openRuntime`, holding the data directory's lock, removes them and lists them in `staleSockets`. A path names its run id and listening on an existing path fails, so a path is never reused.
 
@@ -661,7 +661,7 @@ Implemented in `apps/web/server/runtime/bridge.ts`, `files.ts` and `approval.ts`
 
 ### 9.7 Pi host
 
-Implemented in `apps/web/server/pi/`. `startPiHost` runs `node <pinned Pi 1.6.1 cli.js> --mode rpc` as the workspace's agent-host run (§9.5): `stdin: 'pipe'`, stdout as the protocol stream, no wall-clock limit. `PiRpc` frames commands on stdin and settles each by its `response` id; every other record is an event of the current prompt, which ends only at `agent_settled` (an abort too, with `aborted: true`). Ending stdin is Pi's orderly shutdown.
+Implemented in `packages/server/src/pi/`. `startPiHost` runs `node <pinned Pi 1.6.1 cli.js> --mode rpc` as the workspace's agent-host run (§9.5): `stdin: 'pipe'`, stdout as the protocol stream, no wall-clock limit. `PiRpc` frames commands on stdin and settles each by its `response` id; every other record is an event of the current prompt, which ends only at `agent_settled` (an abort too, with `aborted: true`). Ending stdin is Pi's orderly shutdown.
 
 - **Bridge tools only.** `--no-builtin-tools --no-extensions --no-mcp --no-themes`, so no tool runs outside the bridge, and `--approve` with skills, prompt templates and context files on, so Pi reads `AGENTS.md`, its agent directory and the project's `.pi/` and `.agents/skills` as the CLI does (ADR 0009). On a layer Pi's working directory is the main folder; for a chat with a folder of its own the server adds the main folder's `.agents/skills` with `--skill`. The only extensions are `bridge-extension.ts` and the provider's own, each with `-e`. The bridge extension registers `bash` (`argv`, `cwd`, `timeoutMs`; no shell string), `read`, `write` and `edit`, each one request to the run's tool bridge (§9.6); the provider is offered exactly those four. A bridge error is the tool's error, `<code>: <message>`, so the model sees the bridge's own words. A bash result ends with `[run <runId>: exit N]` and carries `runId` in `details`; a non-zero exit is a tool error.
 - **Approval.** For a `202 approval_pending` the extension calls `ctx.ui.confirm("Run this command?", <command line>\napproval:<id>)`, which RPC mode emits as `extension_ui_request`. The host links the request to the bridge's pending approval and attaches `approval` (`approvalId`, `argv`, `cwd`, `reason`, `command`, all from the bridge, not from Pi) to the event; any other dialog is dismissed with `cancelled`. `PiHost.respond(requestId, confirmed)` records the answer with `decide`, then sends `extension_ui_response`; the extension posts the answer to `/approvals/<id>`. `mapPiEvent` turns the linked request into a `data-approval` part (`runId`, `requestId`, `approvalId`, `question`, `command`); the chat page queues it in the existing `ApprovalStack` and answers at `POST /api/chat/<runId>/approvals/<requestId>`, which reaches `SandboxProvider.respond` (`createPiSandboxProvider` for a Pi host).
@@ -672,7 +672,7 @@ Implemented in `apps/web/server/pi/`. `startPiHost` runs `node <pinned Pi 1.6.1 
 
 ### 9.8 Local server: provider selection and workspace binding
 
-Implemented in `apps/web/server/local/provider.ts`, `apps/web/server/pi/session-provider.ts`, `apps/web/server/pi/agent-dir.ts` and `apps/web/server/pi/probe.ts`; ADR 0004 and ADR 0008 record the choices.
+Implemented in `packages/server/src/local/provider.ts`, `packages/server/src/pi/session-provider.ts`, `packages/server/src/pi/agent-dir.ts` and `packages/server/src/pi/probe.ts`; ADR 0004 and ADR 0008 record the choices.
 
 **Provider selection.** `BANGENT_PROVIDER=fake|pi` picks the chat provider; unset is `fake`, the stub that runs nothing; any other value stops the server with the reason. `pi` runs every chat on Pi's agent directory, `<dataDir>/agent` (ADR 0008): `models.json` says which providers exist and holds their keys, `settings.json` names the default model, as in `pi docs/configuration.md`. The server reads no provider variable; `BANGENT_PI`, `BANGENT_PI_MODEL` or `BANGENT_PI_AGENT_DIR` set stops it at start, naming what replaces each. `docs/local-auth.md` covers keys. At start, and whenever `models.json` or `settings.json` change (size, mtime or inode), the server asks Pi what it makes of them: `pi --mode rpc --offline --no-session` with no tools answers `get_state` (the model a new session starts on; provider `unknown` when there is none) and `get_available_models`, while `pi --list-models` beside it reports broken `models.json` entries. `/api/config` answers `{provider, requestedProvider, status, model?, agentDir?, error?, workspaceRoot, workspaceRootSource}`, `status` being `ready`, `needs-setup` (no usable model) or `unavailable` (the pinned Pi or `node` is missing, the tool socket path would be too long, a chat layer cannot be mounted (ADR 0010), or the runtime does not open). An explicit `pi` never becomes `fake`: when Pi has no model or cannot start, every chat run streams one `error` part, `Pi has no model: <reason>` or `Pi is unavailable: <reason>`, with no assistant text. A run that fails later streams Pi's own error text, literal keys of `models.json` redacted, and `/api/config` reports it as `error` until a run answers or the files change. The server logs one line at start, and again when the files change what it says, naming the model or why there is none; never a key.
 
@@ -813,7 +813,7 @@ M6: `bun scripts/bench-memory-sampler.ts 60`, 2026-11-27, Linux 6.12.117+deb13-c
 
 M5: `bun run bench:workspace --dir ~/.cache` (ext4) three times and `bun run bench:workspace` (tmpfs) once, 2026-11-27, same host as M3 and M4, commit with the pack layout; ranges are over the three ext4 runs, each a p50 of 9. Per-phase times from an instrumented throwaway copy of the module run by the same script; the interleaved comparison alternated the per-file layout (commit `a3a4ab5`) and the pack layout run by run for 27 rounds on one project.
 
-M4: 2026-11-27, same host as M3 (ext4 at 96 % use, shared VM). Per-phase times from a throwaway instrumented copy of `apps/web/server/workspace` run by `scripts/bench-workspace.ts`; syscall counts from `strace -f -tt -T -y` around one first and one repeat checkpoint; primitive costs (create, link, `syncfs`, `fsync`, pack write) measured in the same session over 9 rounds; the before/after comparison alternated the two module versions run by run for 27 rounds on one project.
+M4: 2026-11-27, same host as M3 (ext4 at 96 % use, shared VM). Per-phase times from a throwaway instrumented copy of `packages/server/src/workspace` run by `scripts/bench-workspace.ts`; syscall counts from `strace -f -tt -T -y` around one first and one repeat checkpoint; primitive costs (create, link, `syncfs`, `fsync`, pack write) measured in the same session over 9 rounds; the before/after comparison alternated the two module versions run by run for 27 rounds on one project.
 
 M3: `bun run bench:workspace` (tmpfs at `/tmp`) and `bun run bench:workspace --dir <ext4 directory>`, 2026-11-27, Linux 6.12, x86_64, 4 vCPU, Bun 1.4.5, 1 KiB files, store on the same filesystem as the project, probed tier `hardlink` (reflink unsupported on both). Each "first" run opens a new data directory; each "repeat" run edits one file and checkpoints the same workspace. The host is a shared VM: an earlier run of the same command measured 0.127 s / 0.093 s (tmpfs) and 0.231 s / 0.132 s (ext4) for the 10k-with-exclusions case. Results in §6.1.
 
