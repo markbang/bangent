@@ -61,6 +61,100 @@ Deliberate exclusions: Tailwind, Postgres, Redis, multi-tenancy.
 
 **UI only.** Skip step 2: with no `BANGENT_PROVIDER`, startup says `bangent provider: fake (requested=fake, effective=fake)` and replies are fake. No agent or model runs and nothing is sent anywhere.
 
+## Deploy
+
+On an amd64 Linux VPS with Docker Engine 25+ and Compose v2, where Traefik v3 already serves 80/443 through its Docker provider, optionally behind Cloudflare. No KVM is needed. Commands run from the repository root; compose reads `deploy/.env`. Choices and measurements: `docs/decisions/0005-vps-deploy.md`.
+
+The app has no login, and the agent runs commands in the container. Put Cloudflare Access or a Traefik auth middleware in front of the host name.
+
+1. Configure:
+
+   ```bash
+   cp deploy/.env.example deploy/.env && chmod 600 deploy/.env
+   ```
+
+   Set one credential (`docs/local-auth.md`): `ANTHROPIC_OAUTH_TOKEN` from `claude setup-token` (recommended), or `ANTHROPIC_API_KEY`. `BANGENT_PROVIDER=fake` runs the UI with stub replies and no credential. To use a Pi login instead, set `BANGENT_PI_AGENT_DIR=/data/pi-agent` and, after step 2, log in once:
+
+   ```bash
+   docker compose -f deploy/docker-compose.yml exec bangent sh -c 'mkdir -p /data/pi-agent && PI_CODING_AGENT_DIR=/data/pi-agent node /app/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js auth login anthropic'
+   docker compose -f deploy/docker-compose.yml restart
+   ```
+
+   Set `BANGENT_HOST` to the public host name and `TRAEFIK_NETWORK` to the external Docker network Traefik watches (`docker network ls`). `TRAEFIK_ENTRYPOINT` is Traefik's HTTPS entrypoint (default `websecure`). `TRAEFIK_CERTRESOLVER` is its certificate resolver; leave it empty when Traefik's default certificate covers the host, such as a Cloudflare origin certificate.
+
+2. Build and start:
+
+   ```bash
+   docker compose -f deploy/docker-compose.yml up -d --build
+   ```
+
+   The container serves the UI and `/api` over plain HTTP on `PORT` (default 3000), published on `127.0.0.1` only. Traefik reaches it over `TRAEFIK_NETWORK` through the labels in `deploy/docker-compose.yml` and terminates TLS. With Cloudflare, use SSL mode Full (strict). Traefik's `X-Forwarded-Proto`, `X-Forwarded-Host` and `X-Forwarded-Port` give the server its public URL. Chat streams are sent with `Cache-Control: no-cache, no-transform` and `X-Accel-Buffering: no`; do not add a compress middleware to this router.
+
+3. Check:
+
+   ```bash
+   docker compose -f deploy/docker-compose.yml ps
+   docker compose -f deploy/docker-compose.yml exec bangent bun /app/scripts/healthcheck.ts
+   docker compose -f deploy/docker-compose.yml logs -f
+   ```
+
+   The health check reads `/api/config`. `healthy: provider fake` and `healthy: provider pi, credential from …` are healthy. `unhealthy: provider pi is unavailable: …` means `pi` has no usable credential, and the rest of the line says why. Traefik routes only to a healthy container. A healthy line ending in `last error: …` is the last failed run, for example a rejected token. The first log line names the provider; no output shows a credential's value.
+
+4. Keep the data: sessions, workspaces, attachments and Pi state live in the volume `bangent_data` at `/data`, and survive `down`, `up --build` and host restarts (not `down -v`). Back it up while stopped:
+
+   ```bash
+   docker compose -f deploy/docker-compose.yml stop
+   docker run --rm -v bangent_data:/data:ro -v "$PWD":/backup debian:trixie-slim tar czf /backup/bangent-data.tgz -C /data .
+   docker compose -f deploy/docker-compose.yml start
+   ```
+
+## 部署
+
+适用于 amd64 Linux VPS：Docker Engine 25+ 与 Compose v2，Traefik v3 已通过 Docker provider 占用 80/443，前面可以有 Cloudflare。不需要 KVM。命令在仓库根目录执行；compose 读取 `deploy/.env`。取舍与实测见 `docs/decisions/0005-vps-deploy.md`。
+
+应用没有登录，agent 会在容器内执行命令。请在域名前加 Cloudflare Access 或 Traefik 认证中间件。
+
+1. 配置：
+
+   ```bash
+   cp deploy/.env.example deploy/.env && chmod 600 deploy/.env
+   ```
+
+   设置一种凭据（见 `docs/local-auth.md`）：`ANTHROPIC_OAUTH_TOKEN`，由 `claude setup-token` 生成（推荐）；或 `ANTHROPIC_API_KEY`。`BANGENT_PROVIDER=fake` 只运行界面，回复为占位文本，不需要凭据。若用 Pi 登录，设置 `BANGENT_PI_AGENT_DIR=/data/pi-agent`，完成第 2 步后登录一次：
+
+   ```bash
+   docker compose -f deploy/docker-compose.yml exec bangent sh -c 'mkdir -p /data/pi-agent && PI_CODING_AGENT_DIR=/data/pi-agent node /app/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js auth login anthropic'
+   docker compose -f deploy/docker-compose.yml restart
+   ```
+
+   `BANGENT_HOST` 设为公开域名，`TRAEFIK_NETWORK` 设为 Traefik 监听的外部 Docker 网络（`docker network ls`）。`TRAEFIK_ENTRYPOINT` 是 Traefik 的 HTTPS 入口（默认 `websecure`）。`TRAEFIK_CERTRESOLVER` 是证书解析器；若 Traefik 的默认证书已覆盖该域名（例如 Cloudflare 源站证书），留空。
+
+2. 构建并启动：
+
+   ```bash
+   docker compose -f deploy/docker-compose.yml up -d --build
+   ```
+
+   容器在 `PORT`（默认 3000）上以纯 HTTP 提供界面和 `/api`，只发布到 `127.0.0.1`。Traefik 按 `deploy/docker-compose.yml` 中的 labels 经 `TRAEFIK_NETWORK` 访问容器，并终止 TLS。使用 Cloudflare 时，SSL 模式选 Full (strict)。服务器根据 Traefik 的 `X-Forwarded-Proto`、`X-Forwarded-Host`、`X-Forwarded-Port` 还原公开 URL。聊天流带 `Cache-Control: no-cache, no-transform` 与 `X-Accel-Buffering: no`；不要给这个路由加压缩中间件。
+
+3. 检查：
+
+   ```bash
+   docker compose -f deploy/docker-compose.yml ps
+   docker compose -f deploy/docker-compose.yml exec bangent bun /app/scripts/healthcheck.ts
+   docker compose -f deploy/docker-compose.yml logs -f
+   ```
+
+   健康检查读取 `/api/config`。`healthy: provider fake` 与 `healthy: provider pi, credential from …` 为健康。`unhealthy: provider pi is unavailable: …` 表示 `pi` 没有可用凭据，后半句给出原因。Traefik 只把流量转给健康的容器。健康行末尾的 `last error: …` 是最近一次失败的运行，例如令牌被拒。日志第一行写明 provider；任何输出都不含凭据的值。
+
+4. 保留数据：会话、工作区、附件和 Pi 状态都在卷 `bangent_data`（挂载于 `/data`），`down`、`up --build` 和主机重启后都在（`down -v` 除外）。停止后备份：
+
+   ```bash
+   docker compose -f deploy/docker-compose.yml stop
+   docker run --rm -v bangent_data:/data:ro -v "$PWD":/backup debian:trixie-slim tar czf /backup/bangent-data.tgz -C /data .
+   docker compose -f deploy/docker-compose.yml start
+   ```
+
 ## Layout
 
 ```

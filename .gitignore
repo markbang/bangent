@@ -4,6 +4,7 @@ dist
 *.log
 .env
 .env.*
+!/deploy/.env.example
 .DS_Store
 *.tsbuildinfo
 docs/spikes/artifacts/
