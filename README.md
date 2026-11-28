@@ -98,7 +98,7 @@ The app has no login, and the agent runs commands in the container. Put Cloudfla
    docker compose -f deploy/docker-compose.yml logs -f
    ```
 
-   The health check reads `/api/config`. `healthy: provider fake` and `healthy: provider pi, credential from …` are healthy. `unhealthy: provider pi is unavailable: …` means `pi` has no usable credential, and the rest of the line says why. Traefik routes only to a healthy container. A healthy line ending in `last error: …` is the last failed run, for example a rejected token. The first log line names the provider; no output shows a credential's value.
+   The health check reads `/api/config`. `healthy: provider fake` and `healthy: provider pi, credential from …` are healthy. `needs-setup: provider pi has no credential: …` is healthy too, so the proxy still serves the page: open `/settings` and save a credential. `unhealthy: provider pi is unavailable: …` means a credential is set but a setting is unusable, and the rest of the line says why. Traefik routes only to a healthy container. A healthy line ending in `last error: …` is the last failed run, for example a rejected token. The first log line names the provider; no output shows a credential's value.
 
 4. Keep the data: sessions, workspaces, attachments and Pi state live in the volume `bangent_data` at `/data`, and survive `down`, `up --build` and host restarts (not `down -v`). Back it up while stopped:
 
@@ -145,7 +145,7 @@ The app has no login, and the agent runs commands in the container. Put Cloudfla
    docker compose -f deploy/docker-compose.yml logs -f
    ```
 
-   健康检查读取 `/api/config`。`healthy: provider fake` 与 `healthy: provider pi, credential from …` 为健康。`unhealthy: provider pi is unavailable: …` 表示 `pi` 没有可用凭据，后半句给出原因。Traefik 只把流量转给健康的容器。健康行末尾的 `last error: …` 是最近一次失败的运行，例如令牌被拒。日志第一行写明 provider；任何输出都不含凭据的值。
+   健康检查读取 `/api/config`。`healthy: provider fake` 与 `healthy: provider pi, credential from …` 为健康。`needs-setup: provider pi has no credential: …` 也算健康，代理仍会转发页面：打开 `/settings` 保存凭据即可。`unhealthy: provider pi is unavailable: …` 表示已有凭据但某项设置不可用，后半句给出原因。Traefik 只把流量转给健康的容器。健康行末尾的 `last error: …` 是最近一次失败的运行，例如令牌被拒。日志第一行写明 provider；任何输出都不含凭据的值。
 
 4. 保留数据：会话、工作区、附件和 Pi 状态都在卷 `bangent_data`（挂载于 `/data`），`down`、`up --build` 和主机重启后都在（`down -v` 除外）。停止后备份：
 

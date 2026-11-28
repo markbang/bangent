@@ -1,4 +1,4 @@
-import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeSync } from 'node:fs'
+import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeSync } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import type { AuthFormId } from './catalogue'
 
@@ -52,7 +52,16 @@ export class SettingsStore {
 
   constructor({ path }: { path: string }) {
     this.path = path
-    this.#settings = existsSync(path) ? parse(path, readFileSync(path, 'utf8')) : undefined
+    if (!existsSync(path)) return
+    const mode = statSync(path).mode & 0o777
+    if (mode !== 0o600) {
+      try {
+        chmodSync(path, 0o600)
+      } catch {
+        throw new SettingsFileError(`The settings file ${path} has mode ${mode.toString(8)} and could not be made owner-only (0600); fix its owner or mode.`)
+      }
+    }
+    this.#settings = parse(path, readFileSync(path, 'utf8'))
   }
 
   get(): Settings | undefined {

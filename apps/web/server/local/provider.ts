@@ -22,7 +22,7 @@ export type ServerConfig = {
   credential?: CredentialSource
   /** Whether the credential was saved in settings or comes from the environment; absent for `fake` and when none is configured. */
   credentialSource?: CredentialOrigin
-  /** Whether the selected provider has a credential; always true for `fake`. */
+  /** False only when the selected provider has no credential at all: the server needs setup. True for `fake`, and for a credential with an unusable setting. */
   configured: boolean
   /** Pi's provider id and model, when Pi is selected. */
   piProvider?: string
@@ -156,6 +156,8 @@ export type Selection =
       credential?: CredentialSource
       provider?: PiProvider
       error?: string
+      /** No credential for the selected provider anywhere. */
+      missing?: true
     }
 
 const authOfVariable = (variable: string): AuthFormId | null =>
@@ -171,7 +173,7 @@ export function selectProvider(env: Env, settings: Settings | undefined): Select
     if (requestedProvider(env) === 'fake') return { kind: 'fake' }
     const model = env.BANGENT_PI_MODEL || defaultPiModel
     const chosen = anthropicProvider(env)
-    if ('error' in chosen) return { kind: 'pi', id: 'anthropic', model, auth: null, source: 'none', error: chosen.error }
+    if ('error' in chosen) return { kind: 'pi', id: 'anthropic', model, auth: null, source: 'none', error: chosen.error, ...(chosen.missing && { missing: true as const }) }
     return { kind: 'pi', id: 'anthropic', model, auth: authOfVariable(chosen.credential), source: 'environment', credential: chosen.credential, provider: chosen.provider }
   }
   if (settings.provider === fakeProviderId) return { kind: 'fake' }
@@ -195,7 +197,7 @@ export function selectProvider(env: Env, settings: Settings | undefined): Select
     }
   }
   const variables = entry.id === 'anthropic' ? 'ANTHROPIC_API_KEY or ANTHROPIC_OAUTH_TOKEN' : entry.auth.map((candidate) => candidate.variable).join(' or ')
-  return unusable(entry.id, model, `no ${entry.label} credential is configured: paste one in Settings or set ${variables}`)
+  return { ...unusable(entry.id, model, `no ${entry.label} credential is configured: paste one in Settings or set ${variables}`), missing: true } as Selection
 }
 
 /** `GET /api/providers`: what the settings page offers. */
@@ -347,7 +349,7 @@ export async function startLocalProvider({ env = process.env, cwd = process.cwd(
       log(describe(config))
       return
     }
-    Object.assign(config, { provider: 'pi', requestedProvider: 'pi', piProvider: selection.id, model: selection.model, configured: selection.provider !== undefined })
+    Object.assign(config, { provider: 'pi', requestedProvider: 'pi', piProvider: selection.id, model: selection.model, configured: selection.provider !== undefined || selection.missing !== true })
     if (selection.source !== 'none') config.credentialSource = selection.source
     if (selection.credential !== undefined) config.credential = selection.credential
     const failed = (error: string) => {

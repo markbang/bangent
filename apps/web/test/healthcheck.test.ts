@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { probe } from '../../../scripts/healthcheck'
+import { healthOf, probe } from '../../../scripts/healthcheck'
 import { noCredential } from '../server/local/provider'
 import { boot, type Booted } from './local/helpers'
 import { cleanup, tempBase } from './runtime/helpers'
@@ -35,12 +35,17 @@ describe('deploy health probe on GET /api/config', () => {
       new Request('http://localhost/api/settings', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ provider: 'anthropic', auth: 'api-key', credential: 'test-settings-not-a-key' }) }),
     )
     const after = await probe('http://127.0.0.1:3000', (request) => server.app.fetch(request))
-    expect(before).toEqual({ healthy: false, line: `unhealthy: provider pi is unavailable: ${noCredential}` })
+    expect(before).toEqual({ healthy: true, line: `needs-setup: provider pi has no credential: ${noCredential}` })
     expect(after).toEqual({ healthy: true, line: 'healthy: provider pi, credential from settings' })
   })
 
-  test('pi without a credential is unhealthy with the reason', async () => {
-    expect(await healthWith({ BANGENT_PROVIDER: 'pi' })).toEqual({ healthy: false, line: `unhealthy: provider pi is unavailable: ${noCredential}` })
+  test('pi without any credential is healthy as needs-setup with the reason, so /settings stays reachable', async () => {
+    expect(await healthWith({ BANGENT_PROVIDER: 'pi' })).toEqual({ healthy: true, line: `needs-setup: provider pi has no credential: ${noCredential}` })
+  })
+
+  test('a failed run of a configured pi stays healthy and names the last error', () => {
+    const config = { provider: 'pi', requestedProvider: 'pi', configured: true, credential: 'ANTHROPIC_API_KEY', credentialSource: 'environment', error: '401 invalid x-api-key', workspaceRoot: '/w', workspaceRootSource: 'env' } as const
+    expect(healthOf(config)).toEqual({ healthy: true, line: 'healthy: provider pi, credential from ANTHROPIC_API_KEY; last error: 401 invalid x-api-key' })
   })
 
   test('pi with an unusable setting is unhealthy even when a key is set, and the key is not printed', async () => {

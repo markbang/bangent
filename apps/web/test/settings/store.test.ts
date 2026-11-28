@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, test } from 'bun:test'
+import { afterEach, describe, expect, spyOn, test } from 'bun:test'
+import * as fs from 'node:fs'
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { nextSettings, SettingsInputError, withoutCredential } from '../../server/settings/input'
@@ -99,5 +100,33 @@ describe('settings input', () => {
       'The fake provider takes no credential.',
     ])
     expect(refused.join('')).not.toContain(dummy)
+  })
+})
+
+describe('settings file mode at load', () => {
+  test('an existing file with broader bits is made 0600 before it is read; a failed chmod stops with the path only', () => {
+    const { data } = tempBase()
+    mkdirSync(data, { recursive: true })
+    const path = join(data, 'settings.json')
+    writeFileSync(path, JSON.stringify({ version: 1, provider: 'anthropic', credentials: { anthropic: { auth: 'api-key', value: dummy } } }))
+    chmodSync(path, 0o644)
+    expect(new SettingsStore({ path }).get()?.provider).toBe('anthropic')
+    expect(mode(path)).toBe(0o600)
+
+    chmodSync(path, 0o640)
+    const chmod = spyOn(fs, 'chmodSync').mockImplementation(() => {
+      throw new Error('EPERM')
+    })
+    let message = ''
+    try {
+      new SettingsStore({ path })
+    } catch (error) {
+      expect(error).toBeInstanceOf(SettingsFileError)
+      message = (error as Error).message
+    } finally {
+      chmod.mockRestore()
+    }
+    console.log(`settings-evidence chmod-failed: ${JSON.stringify(message)}`)
+    expect(message).toBe(`The settings file ${path} has mode 640 and could not be made owner-only (0600); fix its owner or mode.`)
   })
 })

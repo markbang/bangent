@@ -22,8 +22,9 @@ The owner's VPS is amd64 Linux with root and Docker, already runs Traefik v3 on 
   | `/api/config` | Exit | Output |
   |---|---|---|
   | `provider: fake` | 0 | `healthy: provider fake` |
-  | `provider: pi`, `credential` set | 0 | `healthy: provider pi, credential from ANTHROPIC_OAUTH_TOKEN` (plus `; last error: …` after a failed run) |
-  | `provider: pi`, no `credential` | 1 | `unhealthy: provider pi is unavailable: no Anthropic credential is configured: set ANTHROPIC_API_KEY, …` (the server's reason) |
+  | `provider: pi`, `credential` set (or `credentialSource: settings`) | 0 | `healthy: provider pi, credential from ANTHROPIC_OAUTH_TOKEN` (or `from settings`; plus `; last error: …` after a failed run) |
+  | `provider: pi`, `configured: false` (no credential anywhere) | 0 | `needs-setup: provider pi has no credential: no Anthropic credential is configured: set ANTHROPIC_API_KEY, …` (the server's reason) |
+  | `provider: pi`, a credential but an unusable setting (invalid `BANGENT_PI_MODEL`, unusable `BANGENT_PI_AGENT_DIR`) | 1 | `unhealthy: provider pi is unavailable: …` (the server's reason) |
   | no answer, or not 200 | 1 | `unhealthy: GET http://127.0.0.1:3000/api/config failed: …` |
 
   The output names the credential source, never its value. `--start-interval` needs Docker Engine 25 or later; older engines ignore it and probe every 15 s from the start.
@@ -31,7 +32,7 @@ The owner's VPS is amd64 Linux with root and Docker, already runs Traefik v3 on 
 ## Consequences
 
 - `docker compose -f deploy/docker-compose.yml up -d --build` from the repository root builds and starts it; `docker build -f deploy/Dockerfile -t bangent:local .` builds the image alone. No KVM, Postgres, Redis or overlayfs.
-- Traefik routes only to healthy containers, so a `pi` without a credential serves nothing through the proxy; the health output and the startup log name the reason.
+- Traefik routes only to healthy containers. A `pi` with no credential is healthy as `needs-setup` (amended by 0006), so `/settings` stays reachable to enter the first one; its chats answer with the reason until then. A credential with an unusable setting is unhealthy and serves nothing through the proxy; the health output and the startup log name the reason.
 - A failed run of a configured Pi (a 401, an overload) stays healthy and is named in the output. Marking it unhealthy would remove the container from Traefik, and only a later run can clear the error. A Pi start failure with a credential set (Node or Pi missing, runtime directory unwritable) is also reported as healthy with the reason; the image ships Node and Pi, so in practice only an unwritable `/data` leads there.
 - The container is not isolation. Agent commands run as `bun` in `/data/workspaces` with the container's network, as `local` does on a laptop. Whoever reaches the host name can run them, so access control (Cloudflare Access, or a Traefik middleware) belongs in front.
 - Pi logins through `BANGENT_PI_AGENT_DIR` work if the directory is on the volume (`/data/pi-agent`); the environment tokens are the documented path.
