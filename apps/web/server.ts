@@ -1,4 +1,5 @@
 import { join, normalize, sep } from 'node:path'
+import { publicRequest } from './server/forwarded'
 import { closeOnSignal, isApi, startApiServer } from './server/main'
 
 type FetchHandler = { fetch(request: Request): Response | Promise<Response> }
@@ -30,7 +31,8 @@ const server = Bun.serve({
   port: Number(process.env.PORT ?? 3000),
   // Seconds. Bun's default of 10 closes an SSE stream before the 15 s heartbeat can keep it open.
   idleTimeout: 30,
-  async fetch(request) {
+  async fetch(incoming) {
+    const request = publicRequest(incoming)
     const { pathname } = new URL(request.url)
     if (isApi(pathname)) return api.app.fetch(request)
     return (await staticFile(pathname)) ?? app.fetch(request)

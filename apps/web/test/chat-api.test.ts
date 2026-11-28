@@ -105,6 +105,9 @@ describe('POST /api/chat', () => {
     expect(response.status).toBe(200)
     expect(response.headers.get('content-type')).toStartWith('text/event-stream')
     expect(response.headers.get('x-vercel-ai-ui-message-stream')).toBe('v1')
+    expect(response.headers.get('cache-control')).toBe('no-cache, no-transform')
+    expect(response.headers.get('x-accel-buffering')).toBe('no')
+    expect(response.headers.get('content-encoding')).toBeNull()
 
     const events = await collect(response)
     expect(events.map((event) => seqOf(event.id))).toEqual(events.map((_, index) => index + 1))

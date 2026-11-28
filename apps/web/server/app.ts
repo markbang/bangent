@@ -272,7 +272,7 @@ export function createChatApp({ provider, store, heartbeatMs = 15_000, sessions,
   /** `stopOnAbort`: the client dropping this stream stops the run, as `useChat().stop()` does by aborting its fetch. */
   function stream(c: Context, { runId, seq }: Cursor, { stopOnAbort = false } = {}) {
     for (const [name, value] of Object.entries(UI_MESSAGE_STREAM_HEADERS)) c.header(name, value)
-    return streamSSE(c, async (sse) => {
+    const response = streamSSE(c, async (sse) => {
       const abort = new AbortController()
       sse.onAbort(() => {
         abort.abort()
@@ -290,6 +290,10 @@ export function createChatApp({ provider, store, heartbeatMs = 15_000, sessions,
         clearInterval(heartbeat)
       }
     })
+    // After streamSSE, which sets its own `no-cache`: proxies and CDNs must neither compress nor buffer the stream.
+    response.headers.set('cache-control', 'no-cache, no-transform')
+    response.headers.set('x-accel-buffering', 'no')
+    return response
   }
 
   app.post('/api/chat', async (c) => {
