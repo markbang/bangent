@@ -8,6 +8,8 @@ export interface RuntimeStart {
   projectRoot: string
   /** Passed to `Workspace.bind`; default `'runtime'`. */
   holder?: SessionId
+  /** The account the workspace belongs to, passed to `Workspace.bind`; unset when the caller knows none. */
+  owner?: string
   /** `agent-host` is a long-lived run that holds the workspace's lease; default `command`. */
   mode?: RuntimeMode
   /** For a command started by a running agent-host run: its id. Same workspace, project root and holder. */

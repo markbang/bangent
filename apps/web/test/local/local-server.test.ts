@@ -1,5 +1,6 @@
 import { afterAll, afterEach, describe, expect, test } from 'bun:test'
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { Database } from 'bun:sqlite'
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { UIMessageChunk } from 'ai'
 import { anthropicProvider, defaultPiModel, noCredential, requestedProvider, workspaceRoot } from '../../server/local/provider'
@@ -490,4 +491,19 @@ describe('scripts/smoke-local.ts', () => {
     expect(run.exitCode).toBe(0)
     expect(stdout).toBe(`smoke-local: skipped: ${noCredential}; no network request was sent\n`)
   })
+})
+
+describe('workspace owner', () => {
+  test("a Pi chat's workspace row records the signed-in owner", async () => {
+    const { base } = tempBase()
+    const server = await startPi(base)
+    const session = server.sessions.create()
+    const reply = await readChunks(await server.chat(session.id, 'Say hello.'))
+    const db = new Database(join(base, 'data', 'rt', 'workspace.sqlite'), { readonly: true })
+    const rows = db.query<{ workspace: string; root: string; user_id: string | null }, []>('SELECT workspace, root, user_id FROM workspaces').all()
+    db.close()
+    evidence('workspace-owner', { workspace: reply.headers['x-workspace'], rows })
+    expect(textOfChunks(reply.chunks)).toBe('ack: Say hello.')
+    expect(rows).toEqual([{ workspace: session.id, root: realpathSync(server.workspace(session.id)), user_id: server.ownerId }])
+  }, 60_000)
 })

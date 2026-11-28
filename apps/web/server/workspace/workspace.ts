@@ -240,7 +240,7 @@ export class LocalWorkspace implements Workspace {
     }
   }
 
-  async bind(id: WorkspaceId, projectRoot: string, holder: SessionId): Promise<Binding> {
+  async bind(id: WorkspaceId, projectRoot: string, holder: SessionId, owner?: string): Promise<Binding> {
     this.#open()
     if (!idPattern.test(id)) throw new WorkspaceError('invalid_workspace_id', `"${id}" must match [a-z0-9-]{1,63}`)
     const root = canonicalRoot(projectRoot)
@@ -248,14 +248,21 @@ export class LocalWorkspace implements Workspace {
     if (within(this.dataDir, root)) {
       throw new WorkspaceError('root_contains_data', `the runtime data directory ${this.dataDir} is inside ${root}; move the data directory out of the project`)
     }
-    const result = this.store.bind(id, root, holder)
+    const result = this.store.bind(id, root, holder, owner)
     if (!result.ok) {
+      if (result.owner !== undefined) throw new WorkspaceError('owner_mismatch', `workspace ${id} belongs to another account`)
       if (result.root !== undefined) throw new WorkspaceError('root_changed', `workspace ${id} is bound to ${result.root}, not ${root}`)
       throw new WorkspaceError('workspace_busy', `workspace ${id} is held by session ${result.holder}`)
     }
     const binding = new LocalBinding(id, root, holder, this.#tierFor(root), this, (b) => this.#release(b))
     this.#bindings.add(binding)
     return binding
+  }
+
+  /** Records `owner` on a workspace that has none; throws `owner_mismatch` if another account owns it. */
+  claim(id: WorkspaceId, owner: string): void {
+    this.#open()
+    if (!this.store.claim(id, owner)) throw new WorkspaceError('owner_mismatch', `workspace ${id} belongs to another account`)
   }
 
   checkpoint(b: Binding, reason: CheckpointReason): Promise<HistoryEntry> {

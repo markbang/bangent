@@ -28,6 +28,8 @@ export interface PiHostStart {
   workspace: WorkspaceId
   projectRoot: string
   holder: SessionId
+  /** The account the workspace belongs to, recorded on its workspace row. */
+  owner?: string
   /** Pi's private state: `home/` (its HOME), `sessions/` (`--session-dir`) and `tmp/`. Keep it under the server's data directory. */
   stateDir: string
   provider: PiProvider
@@ -159,6 +161,7 @@ export async function startPiHost(start: PiHostStart): Promise<PiHost> {
     workspace: start.workspace,
     projectRoot: start.projectRoot,
     holder: start.holder,
+    ...(start.owner !== undefined && { owner: start.owner }),
     mode: 'agent-host',
     spec: {
       argv,

@@ -5,6 +5,7 @@ export type WorkspaceErrorCode =
   | 'root_contains_data'
   | 'workspace_busy'
   | 'root_changed'
+  | 'owner_mismatch'
   | 'not_bound'
   | 'workspace_bound'
   | 'commands_running'

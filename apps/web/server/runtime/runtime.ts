@@ -175,7 +175,7 @@ export class LocalRuntime implements Runtime {
     let started: Launched
     let binding: Binding
     try {
-      binding = await this.#bind(workspace, request.projectRoot, holder)
+      binding = await this.#bind(workspace, request.projectRoot, holder, request.owner)
       started = await this.#launch(request, holder, binding, { mode: 'command', parentRunId: null, commandsRunning: true })
     } catch (error) {
       this.#busy.delete(workspace)
@@ -192,7 +192,7 @@ export class LocalRuntime implements Runtime {
     let started: Launched
     let binding: Binding | undefined
     try {
-      binding = await this.workspace.bind(workspace, request.projectRoot, holder)
+      binding = await this.workspace.bind(workspace, request.projectRoot, holder, request.owner)
       started = await this.#launch(request, holder, binding, { mode: 'agent-host', parentRunId: null, commandsRunning: false })
     } catch (error) {
       await binding?.release()
@@ -417,11 +417,14 @@ export class LocalRuntime implements Runtime {
     }
   }
 
-  /** One binding per workspace for the runtime's lifetime; a different holder or root gets the Workspace's own error. */
-  async #bind(workspace: WorkspaceId, projectRoot: string, holder: SessionId): Promise<Binding> {
+  /** One binding per workspace for the runtime's lifetime; a different holder, root or owner gets the Workspace's own error. */
+  async #bind(workspace: WorkspaceId, projectRoot: string, holder: SessionId, owner?: string): Promise<Binding> {
     const cached = this.#bindings.get(workspace)
-    if (cached && cached.holder === holder && cached.root === canonical(projectRoot)) return cached
-    const binding = await this.workspace.bind(workspace, projectRoot, holder)
+    if (cached && cached.holder === holder && cached.root === canonical(projectRoot)) {
+      if (owner !== undefined) this.workspace.claim(workspace, owner)
+      return cached
+    }
+    const binding = await this.workspace.bind(workspace, projectRoot, holder, owner)
     if (!cached) this.#bindings.set(workspace, binding)
     return binding
   }

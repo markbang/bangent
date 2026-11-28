@@ -26,6 +26,15 @@ CREATE TABLE rewind_intents (
 );
 `
 
+/** Version 2: the account a workspace belongs to; NULL for a workspace made before accounts, until a bind names its owner. */
+const ownerColumn = `
+ALTER TABLE workspaces ADD COLUMN user_id TEXT;
+CREATE INDEX workspaces_user ON workspaces(user_id);
+`
+
+const migrations = [schema, ownerColumn]
+const latestVersion = migrations.length
+
 export type RewindPhase = 'staged' | 'carrying' | 'carried' | 'moved-old' | 'switched' | 'committed'
 
 export type RewindIntent = {
@@ -59,11 +68,13 @@ export class WorkspaceStore {
     this.db.run('PRAGMA busy_timeout = 5000')
     this.db.run('PRAGMA foreign_keys = ON')
     const version = this.db.query<{ user_version: number }, []>('PRAGMA user_version').get()?.user_version ?? 0
-    if (version > 1) throw new Error(`Workspace database ${path} is at schema version ${version}, newer than this server supports (1). Upgrade the server.`)
-    if (version === 0) {
+    if (version > latestVersion) {
+      throw new Error(`Workspace database ${path} is at schema version ${version}, newer than this server supports (${latestVersion}). Upgrade the server.`)
+    }
+    for (const [index, migration] of migrations.slice(version).entries()) {
       this.db.transaction(() => {
-        this.db.run(schema)
-        this.db.run('PRAGMA user_version = 1')
+        this.db.run(migration)
+        this.db.run(`PRAGMA user_version = ${version + index + 1}`)
       })()
     }
   }
@@ -80,19 +91,35 @@ export class WorkspaceStore {
     return this.db.query<{ workspace: string }, []>('SELECT workspace FROM workspaces ORDER BY workspace').all().map((r) => r.workspace)
   }
 
+  owner(id: WorkspaceId): string | undefined {
+    return this.db.query<{ user_id: string | null }, [string]>('SELECT user_id FROM workspaces WHERE workspace = ?').get(id)?.user_id ?? undefined
+  }
+
+  /** Records `owner` on a row without one; false if another account owns the row. A missing row is left alone. */
+  claim(id: WorkspaceId, owner: string): boolean {
+    const existing = this.owner(id)
+    if (existing !== undefined) return existing === owner
+    this.db.query('UPDATE workspaces SET user_id = ? WHERE workspace = ? AND user_id IS NULL').run(owner, id)
+    return true
+  }
+
   holder(id: WorkspaceId): SessionId | undefined {
     return this.db.query<{ session: string }, [string]>('SELECT session FROM workspace_bindings WHERE workspace = ?').get(id)?.session
   }
 
-  /** Creates the workspace row if needed and takes the binding; returns the existing holder instead when busy. */
-  bind(id: WorkspaceId, root: string, holder: SessionId): { ok: true } | { ok: false; holder?: SessionId; root?: string } {
+  /**
+   * Creates the workspace row if needed and takes the binding; returns the existing holder instead when busy. With `owner`, a
+   * new row records it and a row without one takes it; a row owned by another account is refused.
+   */
+  bind(id: WorkspaceId, root: string, holder: SessionId, owner?: string): { ok: true } | { ok: false; holder?: SessionId; root?: string; owner?: string } {
     return this.db.transaction(() => {
       const existingRoot = this.workspaceRoot(id)
       if (existingRoot !== undefined && existingRoot !== root) return { ok: false as const, root: existingRoot }
       const current = this.holder(id)
       if (current !== undefined && current !== holder) return { ok: false as const, holder: current }
+      if (owner !== undefined && existingRoot !== undefined && !this.claim(id, owner)) return { ok: false as const, owner: this.owner(id) }
       const now = new Date().toISOString()
-      if (existingRoot === undefined) this.db.query('INSERT INTO workspaces (workspace, root, created_at) VALUES (?, ?, ?)').run(id, root, now)
+      if (existingRoot === undefined) this.db.query('INSERT INTO workspaces (workspace, root, created_at, user_id) VALUES (?, ?, ?, ?)').run(id, root, now, owner ?? null)
       if (current === undefined) this.db.query('INSERT INTO workspace_bindings (workspace, session, bound_at) VALUES (?, ?, ?)').run(id, holder, now)
       return { ok: true as const }
     })()

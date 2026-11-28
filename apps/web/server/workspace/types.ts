@@ -5,7 +5,8 @@ export type Tier = 'reflink' | 'hardlink' | 'copy'
 
 export interface Workspace {
   probe(projectRoot: string): Promise<WorkspaceProbe>
-  bind(id: WorkspaceId, projectRoot: string, holder: SessionId): Promise<Binding>
+  /** `owner`: the account the workspace belongs to, when known; recorded on first bind, refused if another account owns it. */
+  bind(id: WorkspaceId, projectRoot: string, holder: SessionId, owner?: string): Promise<Binding>
   checkpoint(b: Binding, reason: CheckpointReason): Promise<HistoryEntry>
   restore(b: Binding, seq: number, paths: string[]): Promise<HistoryEntry>
   rewind(b: Binding, seq: number): Promise<HistoryEntry>

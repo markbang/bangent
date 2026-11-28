@@ -69,6 +69,7 @@ export function createSessionPiProvider({ runtime, sessions, workspaceRoot, stat
       workspace: chatId,
       projectRoot,
       holder: chatId,
+      ...(userId !== undefined && { owner: userId }),
       stateDir: join(stateRoot, chatId),
       provider,
     })
