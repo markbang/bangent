@@ -1,6 +1,6 @@
 # Bangent · 界面设计指南 / Design guide
 
-[页面规范 / Page rules](#page-rules) · [验收 / Acceptance](#acceptance)
+[页面规范 / Page rules](#page-rules) · [验收 / Acceptance](#acceptance) · [改版实测 / Product evidence](#product-evidence)
 
 Bangent 是在自己电脑上运行的编码助手。最常见的动作是续写一段对话、读懂一次工具调用、决定要不要接受改动。它需要一张好用的工作台，不需要一个介绍 AI 的首页。
 
@@ -98,3 +98,19 @@ These are Bangent decisions, not the competitors’ CSS. [Style tokens](docs/des
 - Inspect a long path, a multi-line prompt and mixed English/中文. Keep horizontal scrolling inside code. Expanded changes must leave their actions and the message field reachable. 工具输出不能挤出页面。
 - Tab to the composer, send, expand a tool, open/close a sheet or menu and return to its trigger. Frequent touch actions should offer at least **44 × 44 px** on compact screens; a small glyph does not require a small hit target.
 - Check light and dark in the rendered product. `bun run contrast` checks token pairs; `bun run typecheck`, `bun run build` and the chat browser tests check the running implementation. Screenshots are review evidence, not snapshot tests. 截图中只用测试数据，不能包含密钥。
+
+<a id="product-evidence"></a>
+## 改版实测 / Product evidence
+
+[空会话改前 / 改后 · First prompt](docs/design/evidence/first-prompt.webp) · [桌面 / Desktop](docs/design/evidence/thread-desktop.webp) · [手机 / Phone](docs/design/evidence/thread-phone.webp) · [暗色 / Dark](docs/design/evidence/thread-dark.webp) · [会话搜索 / Session search](docs/design/evidence/session-search.webp) · [注册、登录与设置 / Account pages](docs/design/evidence/account.webp)
+
+| 浏览器实测 / Rendered measurement | Before | After |
+| --- | ---: | ---: |
+| Desktop session rail at 1440 px | 360 px | 256 px |
+| Desktop composer content at 1440 px | 912 px | 720 px |
+| Idle status row above the composer | 34 px | 0 px |
+| Send touch target at 390 px | 30 × 30 px | 44 × 44 px |
+
+Measured in Chromium on the built app on 2026-11-28, via `getBoundingClientRect()` on the sidebar, composer, status row and Send button. Before: `481ec43`; after: `ecac5dc`, including the concurrent server/SDK refactor. The final transcript and screenshots use the fake provider and a temporary local account; they are not a live agent run. The document did not scroll sideways at 320, 390, 768 or 1440 px (`documentElement.scrollWidth === innerWidth`). 这些是浏览器视口实测，不是真机软键盘测试。
+
+Validation at `ecac5dc`: `bun run test` (441 passed); `CHROMIUM_PATH=/usr/bin/chromium bun run test:e2e` (30 passed, including a delayed autosave followed by phone search and a 60-file conflict list); `bun run typecheck`, `bun run build` and `bun run contrast` (38/38 gated pairs) passed. The browser suite used a private `/tmp` and loopback so its test database could not touch another checkout’s fixtures.
