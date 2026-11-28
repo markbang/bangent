@@ -19,10 +19,10 @@ function setup() {
   const path = join(dir, 'bangent.sqlite')
   const root = join(dir, 'attachments')
   const start = () => {
-    const sessions = new SessionStore({ path })
+    const sessionStore = new SessionStore({ path })
     const attachments = new AttachmentStore({ path, root })
-    stores.push(sessions, attachments)
-    return { sessions, attachments }
+    stores.push(sessionStore, attachments)
+    return { sessions: Object.assign(sessionStore.forOwner('user-a'), { close: () => sessionStore.close() }), attachments }
   }
   return { root, start, ...start() }
 }

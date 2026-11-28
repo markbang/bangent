@@ -1,0 +1,34 @@
+const csrfCookie = 'bangent_csrf'
+const stateChanging = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
+const authPages = new Set(['/login', '/setup'])
+
+function readCookie(name: string): string | undefined {
+  for (const part of document.cookie.split(';')) {
+    const at = part.indexOf('=')
+    if (at !== -1 && part.slice(0, at).trim() === name) return decodeURIComponent(part.slice(at + 1).trim())
+  }
+  return undefined
+}
+
+/** Leaves the app for the sign-in page, keeping the current page as `next`. */
+export function goToLogin(): void {
+  if (authPages.has(window.location.pathname)) return
+  const next = `${window.location.pathname}${window.location.search}`
+  window.location.assign(`/login?next=${encodeURIComponent(next)}`)
+}
+
+/**
+ * `fetch` for `/api`: a state-changing request carries the session's CSRF token in `x-csrf-token`, and an answer of 401 means
+ * the session is gone, so the page goes to sign-in.
+ */
+export async function apiFetch(input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> {
+  const method = (init.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase()
+  const headers = new Headers(init.headers ?? (input instanceof Request ? input.headers : undefined))
+  if (stateChanging.has(method)) {
+    const token = readCookie(csrfCookie)
+    if (token !== undefined) headers.set('x-csrf-token', token)
+  }
+  const response = await fetch(input, { ...init, headers, credentials: 'same-origin' })
+  if (response.status === 401) goToLogin()
+  return response
+}

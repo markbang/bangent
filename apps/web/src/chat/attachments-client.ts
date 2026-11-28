@@ -1,3 +1,5 @@
+import { apiFetch } from '../api-fetch'
+
 export const maxAttachmentBytes = 10 * 1024 * 1024
 
 export type AttachmentReference = { id: string; filename: string; mediaType: string; size: number; url: string }
@@ -23,7 +25,7 @@ export function oversizeMessage(file: { name: string; size: number }): string | 
 export async function uploadAttachment(sessionId: string, file: File): Promise<AttachmentReference> {
   const body = new FormData()
   body.append('file', file, file.name)
-  const response = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/attachments`, { method: 'POST', body })
+  const response = await apiFetch(`/api/sessions/${encodeURIComponent(sessionId)}/attachments`, { method: 'POST', body })
   if (!response.ok) {
     const error = (await response.json().catch(() => null)) as { error?: { code?: string; message?: string } } | null
     const code = error?.error?.code ?? (response.status === 413 ? 'attachment-too-large' : 'unknown')

@@ -108,8 +108,10 @@ export class AttachmentStore {
     writeFileSync(file, data, { flag: 'wx', mode: 0o600 })
     try {
       this.#db
-        .query('INSERT INTO attachments (attachment_id, session_id, filename, media_type, size, created_at) VALUES (?, ?, ?, ?, ?, ?)')
-        .run(attachment.id, sessionId, attachment.filename, attachment.mediaType, attachment.size, attachment.createdAt)
+        .query(
+          'INSERT INTO attachments (attachment_id, session_id, user_id, filename, media_type, size, created_at) SELECT ?, session_id, user_id, ?, ?, ?, ? FROM sessions WHERE session_id = ?',
+        )
+        .run(attachment.id, attachment.filename, attachment.mediaType, attachment.size, attachment.createdAt, sessionId)
     } catch (error) {
       unlinkSync(file)
       throw error

@@ -112,7 +112,7 @@ describe('Pi session persistence', () => {
     write(project, { 'a.txt': 'original' })
     const dbPath = join(base, 'bangent.sqlite')
     const sessions = new SessionStore({ path: dbPath })
-    const chat = sessions.create().id
+    const chat = sessions.forOwner('user-test').create().id
     sessions.close()
 
     const firstStore = new PiSessionStore({ path: dbPath })

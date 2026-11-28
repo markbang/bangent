@@ -57,7 +57,7 @@ Deliberate exclusions: Tailwind, Postgres, Redis, multi-tenancy.
    bun dev
    ```
 
-   Run it in the same shell as step 2, so it sees those variables. Open http://localhost:3000. The first line names the provider: `bangent provider: pi (model …) (requested=pi, effective=pi)`. With `BANGENT_PROVIDER=pi` and no credential it says `bangent provider: pi is unavailable: …` and every chat answers with that error; it never falls back to fake. `bun dev` runs Vite with hot reload and the Bun API on :3001 (`BANGENT_API_PORT`), with `/api` proxied to it; Ctrl-C stops both. For production: `bun run build && bun start` (one server on `PORT`, default 3000). Workspaces live in `~/.local/share/bangent/workspaces` (macOS: `~/Library/Application Support/bangent/workspaces`); `BANGENT_WORKSPACE_ROOT` moves them, never into this repository.
+   Run it in the same shell as step 2, so it sees those variables. Open http://localhost:3000. Until the one account exists, every page goes to `/setup`, and the log prints `bangent setup token: <token>` once per start; enter it there with an email and a password (at least 8 characters). After that the server has its account and registration is closed; `bun apps/web/server/auth/setup-token.ts` prints a fresh token if you missed the line and no account exists yet. Sessions last 12 hours idle and 30 days at most (`BANGENT_SESSION_IDLE_MS`, `BANGENT_SESSION_ABSOLUTE_MS`). The first line names the provider: `bangent provider: pi (model …) (requested=pi, effective=pi)`. With `BANGENT_PROVIDER=pi` and no credential it says `bangent provider: pi is unavailable: …` and every chat answers with that error; it never falls back to fake. `bun dev` runs Vite with hot reload and the Bun API on :3001 (`BANGENT_API_PORT`), with `/api` proxied to it; Ctrl-C stops both. For production: `bun run build && bun start` (one server on `PORT`, default 3000). Workspaces live in `~/.local/share/bangent/workspaces` (macOS: `~/Library/Application Support/bangent/workspaces`); `BANGENT_WORKSPACE_ROOT` moves them, never into this repository.
 
 **UI only.** Skip step 2: with no `BANGENT_PROVIDER`, startup says `bangent provider: fake (requested=fake, effective=fake)` and replies are fake. No agent or model runs and nothing is sent anywhere.
 
@@ -65,7 +65,7 @@ Deliberate exclusions: Tailwind, Postgres, Redis, multi-tenancy.
 
 On an amd64 Linux VPS with Docker Engine 25+ and Compose v2, where Traefik v3 already serves 80/443 through its Docker provider, optionally behind Cloudflare. No KVM is needed. Commands run from the repository root; compose reads `deploy/.env`. Choices and measurements: `docs/decisions/0005-vps-deploy.md`.
 
-The app has no login, and the agent runs commands in the container. Put Cloudflare Access or a Traefik auth middleware in front of the host name.
+The app has one account, made with a one-time setup token on first start. The agent runs commands in the container as that account. See `docs/decisions/0007-owner-account.md`.
 
 1. Configure:
 
@@ -88,6 +88,8 @@ The app has no login, and the agent runs commands in the container. Put Cloudfla
    docker compose -f deploy/docker-compose.yml up -d --build
    ```
 
+   The first start with no account logs `bangent setup token: <token>`. Open `https://<BANGENT_HOST>/setup`, enter the token, an email and a password; you are signed in and the token is gone. Missed the line? `docker compose -f deploy/docker-compose.yml exec bangent bun /app/apps/web/server/auth/setup-token.ts` prints a new one while no account exists. Settings and sessions made before setup belong to the account afterwards.
+
    The container serves the UI and `/api` over plain HTTP on `PORT` (default 3000), published on `127.0.0.1` only. Traefik reaches it over `TRAEFIK_NETWORK` through the labels in `deploy/docker-compose.yml` and terminates TLS. With Cloudflare, use SSL mode Full (strict). Traefik's `X-Forwarded-Proto`, `X-Forwarded-Host` and `X-Forwarded-Port` give the server its public URL. Chat streams are sent with `Cache-Control: no-cache, no-transform` and `X-Accel-Buffering: no`; do not add a compress middleware to this router.
 
 3. Check:
@@ -98,7 +100,7 @@ The app has no login, and the agent runs commands in the container. Put Cloudfla
    docker compose -f deploy/docker-compose.yml logs -f
    ```
 
-   The health check reads `/api/config`. `healthy: provider fake` and `healthy: provider pi, credential from …` are healthy. `needs-setup: provider pi has no credential: …` is healthy too, so the proxy still serves the page: open `/settings` and save a credential. `unhealthy: provider pi is unavailable: …` means a credential is set but a setting is unusable, and the rest of the line says why. Traefik routes only to a healthy container. A healthy line ending in `last error: …` is the last failed run, for example a rejected token. The first log line names the provider; no output shows a credential's value.
+   The health check reads the public `GET /api/health`, which answers only `{"ok":true}` (200) or `{"ok":false}` (503) and prints `healthy` or `unhealthy: …`. A container with no account, or with `pi` and no credential yet, is healthy, so the proxy serves `/setup` and `/settings`. `pi` with a credential but an unusable setting is unhealthy; the startup log line `bangent provider: …` says why. Traefik routes only to a healthy container. Signed in, `/api/config` and `/settings` show the provider and the last error. No output shows a credential's value.
 
 4. Keep the data: sessions, workspaces, attachments and Pi state live in the volume `bangent_data` at `/data`, and survive `down`, `up --build` and host restarts (not `down -v`). Back it up while stopped:
 
@@ -112,7 +114,7 @@ The app has no login, and the agent runs commands in the container. Put Cloudfla
 
 适用于 amd64 Linux VPS：Docker Engine 25+ 与 Compose v2，Traefik v3 已通过 Docker provider 占用 80/443，前面可以有 Cloudflare。不需要 KVM。命令在仓库根目录执行；compose 读取 `deploy/.env`。取舍与实测见 `docs/decisions/0005-vps-deploy.md`。
 
-应用没有登录，agent 会在容器内执行命令。请在域名前加 Cloudflare Access 或 Traefik 认证中间件。
+应用只有一个账户，首次启动时用一次性设置令牌创建。agent 以该账户的名义在容器内执行命令。见 `docs/decisions/0007-owner-account.md`。
 
 1. 配置：
 
@@ -135,6 +137,8 @@ The app has no login, and the agent runs commands in the container. Put Cloudfla
    docker compose -f deploy/docker-compose.yml up -d --build
    ```
 
+   没有账户时首次启动会在日志中打印 `bangent setup token: <token>`。打开 `https://<BANGENT_HOST>/setup`，填入令牌、邮箱和密码；提交后即登录，令牌随即失效。错过了这一行？在尚无账户时运行 `docker compose -f deploy/docker-compose.yml exec bangent bun /app/apps/web/server/auth/setup-token.ts` 会打印新令牌。设置完成前已有的设置和会话归该账户所有。
+
    容器在 `PORT`（默认 3000）上以纯 HTTP 提供界面和 `/api`，只发布到 `127.0.0.1`。Traefik 按 `deploy/docker-compose.yml` 中的 labels 经 `TRAEFIK_NETWORK` 访问容器，并终止 TLS。使用 Cloudflare 时，SSL 模式选 Full (strict)。服务器根据 Traefik 的 `X-Forwarded-Proto`、`X-Forwarded-Host`、`X-Forwarded-Port` 还原公开 URL。聊天流带 `Cache-Control: no-cache, no-transform` 与 `X-Accel-Buffering: no`；不要给这个路由加压缩中间件。
 
 3. 检查：
@@ -145,7 +149,7 @@ The app has no login, and the agent runs commands in the container. Put Cloudfla
    docker compose -f deploy/docker-compose.yml logs -f
    ```
 
-   健康检查读取 `/api/config`。`healthy: provider fake` 与 `healthy: provider pi, credential from …` 为健康。`needs-setup: provider pi has no credential: …` 也算健康，代理仍会转发页面：打开 `/settings` 保存凭据即可。`unhealthy: provider pi is unavailable: …` 表示已有凭据但某项设置不可用，后半句给出原因。Traefik 只把流量转给健康的容器。健康行末尾的 `last error: …` 是最近一次失败的运行，例如令牌被拒。日志第一行写明 provider；任何输出都不含凭据的值。
+   健康检查读取公开的 `GET /api/health`，它只返回 `{"ok":true}`（200）或 `{"ok":false}`（503），并打印 `healthy` 或 `unhealthy: …`。尚无账户、或 `pi` 还没有凭据的容器都算健康，代理仍会转发 `/setup` 与 `/settings`。`pi` 已有凭据但某项设置不可用时为不健康，启动日志中的 `bangent provider: …` 一行给出原因。Traefik 只把流量转给健康的容器。登录后，`/api/config` 与 `/settings` 显示 provider 和最近的错误。任何输出都不含凭据的值。
 
 4. 保留数据：会话、工作区、附件和 Pi 状态都在卷 `bangent_data`（挂载于 `/data`），`down`、`up --build` 和主机重启后都在（`down -v` 除外）。停止后备份：
 

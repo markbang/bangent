@@ -7,15 +7,19 @@ export default defineConfig({
   workers: 1,
   forbidOnly: true,
   reporter: 'list',
+  globalSetup: './apps/web/e2e/global-setup.ts',
   use: {
     ...devices['Desktop Chrome'],
     baseURL: 'http://127.0.0.1:3100',
+    storageState: './test-results/owner-state.json',
+    // A system Chromium, e.g. CHROMIUM_PATH=/usr/bin/chromium, when Playwright's own browser is not installed.
+    ...(process.env.CHROMIUM_PATH && { launchOptions: { executablePath: process.env.CHROMIUM_PATH } }),
     trace: 'retain-on-failure',
   },
   webServer: {
     command:
-      'rm -rf /tmp/bangent-chat-ui.sqlite /tmp/bangent-chat-ui-attachments && bun run build && PORT=3100 BANGENT_DB=/tmp/bangent-chat-ui.sqlite BANGENT_ATTACHMENTS_ROOT=/tmp/bangent-chat-ui-attachments FAKE_DELAY_MS=30 bun apps/web/server.ts',
-    url: 'http://127.0.0.1:3100',
+      'rm -rf /tmp/bangent-chat-ui.sqlite* /tmp/bangent-chat-ui-attachments && bun run build && PORT=3100 BANGENT_DB=/tmp/bangent-chat-ui.sqlite BANGENT_ATTACHMENTS_ROOT=/tmp/bangent-chat-ui-attachments FAKE_DELAY_MS=30 bun apps/web/server.ts',
+    url: 'http://127.0.0.1:3100/api/health',
     reuseExistingServer: false,
     timeout: 180_000,
   },

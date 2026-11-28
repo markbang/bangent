@@ -33,14 +33,20 @@ export class RunStore {
     this.#evict()
   }
 
-  create(id: string): void {
+  /** `owner` is the account the run belongs to; a run without one is visible to no account. */
+  create(id: string, owner?: string): void {
     if (this.#row(id)) throw new Error(`Run ${id} already exists`)
-    this.#db.query('INSERT INTO runs (run_id, created_at) VALUES (?, ?)').run(id, Date.now())
+    this.#db.query('INSERT INTO runs (run_id, user_id, created_at) VALUES (?, ?, ?)').run(id, owner ?? null, Date.now())
     this.#evict()
   }
 
   has(id: string): boolean {
     return this.#row(id) !== undefined
+  }
+
+  /** Whether the run exists and belongs to `owner`. */
+  ownedBy(id: string, owner: string): boolean {
+    return this.#db.query('SELECT 1 FROM runs WHERE run_id = ? AND user_id = ?').get(id, owner) !== null
   }
 
   lastSeq(id: string): number {

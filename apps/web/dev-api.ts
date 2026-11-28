@@ -1,3 +1,4 @@
+import { clientIpOf } from './server/forwarded'
 import { closeOnSignal, isApi, startApiServer } from './server/main'
 
 /** `/api` alone, for `bun dev`: Vite serves the UI and proxies `/api` here. Port `BANGENT_API_PORT`, default 3001. */
@@ -10,8 +11,8 @@ const server = Bun.serve({
   hostname: '127.0.0.1',
   // Seconds. Bun's default of 10 closes an SSE stream before the 15 s heartbeat can keep it open.
   idleTimeout: 30,
-  fetch(request) {
-    if (isApi(new URL(request.url).pathname)) return api.app.fetch(request)
+  fetch(request, server) {
+    if (isApi(new URL(request.url).pathname)) return api.app.fetch(request, { ip: clientIpOf(request, server.requestIP(request)?.address) })
     return Response.json({ error: { code: 'not-found', message: 'The dev API serves /api only; open the Vite URL for the UI.' } }, { status: 404 })
   },
 })

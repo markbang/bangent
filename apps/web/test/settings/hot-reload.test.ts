@@ -1,4 +1,5 @@
 import { afterAll, afterEach, describe, expect, test } from 'bun:test'
+import { Database } from 'bun:sqlite'
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import type { PiProvider } from '../../server/pi'
@@ -51,7 +52,7 @@ describe('settings apply without a restart', () => {
     const unconfigured = await chat(server, session.id, 'Before.')
     const saved = await call(server, 'PUT', '/api/settings', { provider: 'anthropic', model: 'claude-sonnet-5-5', auth: 'subscription-token', credential: dummy })
     const answered = await chat(server, session.id, 'After saving.')
-    const workspace = join(base, 'workspaces', session.id)
+    const workspace = server.workspace(session.id)
     const switched = await call(server, 'PUT', '/api/settings', { provider: 'openrouter', model: 'openai/gpt-5.5', credential: dummy })
     const answeredAgain = await chat(server, session.id, 'After switching.')
     const removed = await call(server, 'DELETE', '/api/settings/credential')
@@ -62,8 +63,9 @@ describe('settings apply without a restart', () => {
     const restarted = await start(base, onFakeModel(selected))
     const afterRestart = await call(restarted, 'GET', '/api/settings')
     const resumed = await chat(restarted, session.id, 'After restart.')
-    const path = join(base, 'data', 'settings.json')
-    const file = { mode: (statSync(path).mode & 0o777).toString(8), keys: Object.keys(JSON.parse(readFileSync(path, 'utf8'))) }
+    const path = join(base, 'data', 'bangent.sqlite')
+    const row = new Database(path, { readonly: true }).query<{ body: string }, [string]>('SELECT body FROM user_settings WHERE user_id = ?').get(restarted.ownerId)!
+    const file = { mode: (statSync(path).mode & 0o777).toString(8), keys: Object.keys(JSON.parse(row.body)) }
 
     await restarted.close()
     const files = readdirSync(base, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => join(entry.parentPath, entry.name))

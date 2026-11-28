@@ -3,6 +3,7 @@ import { border, color, space, type } from '@bangent/ui/tokens.stylex'
 import * as stylex from '@stylexjs/stylex'
 import { Link } from '@tanstack/react-router'
 import { useEffect, useState, type ReactNode } from 'react'
+import { signOut } from '../auth/auth-client'
 import { page } from '../page-styles'
 import {
   type AuthFormId,
@@ -169,6 +170,9 @@ export function SettingsPage() {
         <Link to="/" {...stylex.props(page.link, focusRing.ring)}>
           Back to chat
         </Link>
+        <Button variant="quiet" data-testid="sign-out" onClick={() => void signOut()}>
+          Sign out
+        </Button>
       </header>
 
       {view === undefined ? null : (

@@ -19,8 +19,19 @@ export class SettingsFileError extends Error {
   override name = 'SettingsFileError'
 }
 
-function parse(path: string, raw: string): Settings {
-  const invalid = (why: string) => new SettingsFileError(`The settings file ${path} is not valid (${why}); fix it or delete it to use the environment only.`)
+/** Where saved settings live: the legacy file, or the owner's row in SQLite. */
+export interface SettingsSource {
+  get(): Settings | undefined
+  save(settings: Settings): void
+  delete(): void
+}
+
+export function serializeSettings(settings: Settings): string {
+  return JSON.stringify({ version, ...settings })
+}
+
+export function parseSettings(where: string, raw: string, fix = 'fix it or delete it to use the environment only'): Settings {
+  const invalid = (why: string) => new SettingsFileError(`The settings ${where} is not valid (${why}); ${fix}.`)
   let body: unknown
   try {
     body = JSON.parse(raw)
@@ -46,7 +57,7 @@ function parse(path: string, raw: string): Settings {
  * The settings file, `settings.json` in the server's data directory: owner-only (0600), replaced atomically, read once at start.
  * Absent means the environment alone configures the server.
  */
-export class SettingsStore {
+export class SettingsStore implements SettingsSource {
   readonly path: string
   #settings: Settings | undefined
 
@@ -61,7 +72,7 @@ export class SettingsStore {
         throw new SettingsFileError(`The settings file ${path} has mode ${mode.toString(8)} and could not be made owner-only (0600); fix its owner or mode.`)
       }
     }
-    this.#settings = parse(path, readFileSync(path, 'utf8'))
+    this.#settings = parseSettings(`file ${path}`, readFileSync(path, 'utf8'))
   }
 
   get(): Settings | undefined {

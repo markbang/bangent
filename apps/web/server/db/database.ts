@@ -1,5 +1,5 @@
 import { Database } from 'bun:sqlite'
-import { mkdirSync, readdirSync, readFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fallbackTitleFromJson } from '../sessions/title'
 
@@ -16,8 +16,16 @@ export function openDatabase(path: string = defaultDatabasePath()): Database {
   db.run('PRAGMA journal_mode = WAL')
   db.run('PRAGMA busy_timeout = 5000')
   db.run('PRAGMA foreign_keys = ON')
+  if (path !== ':memory:') ownerOnly(path)
   migrate(db)
   return db
+}
+
+/** The database holds password hashes and saved credentials: owner-only, with its WAL and shared-memory files. */
+function ownerOnly(path: string): void {
+  for (const file of [path, `${path}-wal`, `${path}-shm`]) {
+    if (existsSync(file)) chmodSync(file, 0o600)
+  }
 }
 
 type Migration = { version: number; file: string }

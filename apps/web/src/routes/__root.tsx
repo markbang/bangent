@@ -1,8 +1,10 @@
 import { color, type } from '@bangent/ui/tokens.stylex'
 import * as stylex from '@stylexjs/stylex'
-import { createRootRoute, HeadContent, Scripts } from '@tanstack/react-router'
-import type { ReactNode } from 'react'
+import { createRootRoute, HeadContent, Outlet, Scripts, useLocation } from '@tanstack/react-router'
+import { useEffect, useState, type ReactNode } from 'react'
 import appCss from '../app.css?url'
+import { goToLogin } from '../api-fetch'
+import { setupRequired, signedIn } from '../auth/auth-client'
 import { StylexDevRuntime } from '../stylex-dev-runtime'
 
 export const Route = createRootRoute({
@@ -18,7 +20,32 @@ export const Route = createRootRoute({
     ],
   }),
   shellComponent: RootDocument,
+  component: AuthGate,
 })
+
+const openPages = new Set(['/login', '/setup'])
+
+/**
+ * The server answers an unauthenticated page with a redirect before any app HTML. Under Vite the pages come from Vite
+ * instead, so in development the app renders nothing until the API confirms the session.
+ */
+function AuthGate() {
+  const { pathname } = useLocation()
+  const [ready, setReady] = useState(!import.meta.env.DEV || openPages.has(pathname))
+  useEffect(() => {
+    if (ready) return
+    let live = true
+    void (async () => {
+      if (await setupRequired()) return window.location.replace('/setup')
+      if (await signedIn()) return live && setReady(true)
+      goToLogin()
+    })()
+    return () => {
+      live = false
+    }
+  }, [ready])
+  return ready ? <Outlet /> : null
+}
 
 const styles = stylex.create({
   body: {

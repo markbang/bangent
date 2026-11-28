@@ -11,9 +11,12 @@ import {
 import { initialPiMapState, mapPiEvent } from './chat/map-pi-event'
 import type { RunStore } from './chat/run-store'
 import { type SandboxProvider, SandboxRunError } from './chat/types'
+import type { AuthService } from './auth/auth'
+import { type AuthEnv, clearCookies, clientIp, currentSession, issueCookies, requireOwner } from './auth/http'
 import { InvalidFileQueryError, listFiles } from './files/list-files'
+import { healthOf } from './health'
 import type { LocalSettings, ServerConfig } from './local/provider'
-import type { SessionStore } from './sessions/session-store'
+import type { OwnerSessions, SessionStore } from './sessions/session-store'
 import { SettingsInputError } from './settings/input'
 
 type ErrorCode =
@@ -34,6 +37,11 @@ type ErrorCode =
   | 'approval-not-found'
   | 'invalid-answer'
   | 'invalid-settings'
+  | 'invalid-credentials'
+  | 'invalid-setup'
+  | 'setup-complete'
+  | 'rate-limited'
+  | 'credentials-in-url'
   | 'unavailable'
   | 'not-found'
   | 'internal'
@@ -84,14 +92,14 @@ function parseCursor(raw: string): Cursor {
   return { runId, seq: Number(seqText) }
 }
 
-function cursorFrom(c: Context): Cursor | undefined {
+function cursorFrom(c: Context<AuthEnv>): Cursor | undefined {
   const raw = c.req.header('last-event-id') ?? c.req.query('lastEventId') ?? c.req.query('cursor')
   return raw === undefined ? undefined : parseCursor(raw)
 }
 
 type ChatRequest = { chatId: string | undefined; messages: UIMessage[]; model: string | undefined }
 
-async function readJson(c: Context, code: ErrorCode, shape: string): Promise<Record<string, unknown>> {
+async function readJson(c: Context<AuthEnv>, code: ErrorCode, shape: string): Promise<Record<string, unknown>> {
   let body: unknown
   try {
     body = await c.req.json()
@@ -130,7 +138,7 @@ async function validateMessages(messages: unknown, { allowEmpty = false } = {}):
   return result.data
 }
 
-async function parseChatRequest(c: Context): Promise<ChatRequest> {
+async function parseChatRequest(c: Context<AuthEnv>): Promise<ChatRequest> {
   const { messages, id, model } = await readJson(c, 'invalid-messages', '{ "messages": UIMessage[] }')
   if (!Array.isArray(messages)) {
     throw new ApiError(400, 'invalid-messages', 'Body must contain "messages" as an array of UIMessage.')
@@ -142,7 +150,7 @@ async function parseChatRequest(c: Context): Promise<ChatRequest> {
 
 type SessionBody = { messages: UIMessage[]; draft: string; model: string }
 
-async function parseSessionBody(c: Context): Promise<SessionBody> {
+async function parseSessionBody(c: Context<AuthEnv>): Promise<SessionBody> {
   const { messages, draft, model } = await readJson(c, 'invalid-messages', '{ "messages": UIMessage[], "draft": string, "model": string }')
   if (typeof draft !== 'string' || draft.length > maxDraftLength) {
     throw new ApiError(400, 'invalid-draft', `"draft" must be a string of at most ${maxDraftLength} characters.`)
@@ -151,7 +159,7 @@ async function parseSessionBody(c: Context): Promise<SessionBody> {
   return { messages: await validateMessages(messages, { allowEmpty: true }), draft, model }
 }
 
-function sessionIdFrom(c: Context): string {
+function sessionIdFrom(c: Context<AuthEnv>): string {
   const id = c.req.param('id') ?? ''
   if (!sessionIdPattern.test(id)) {
     throw new ApiError(400, 'invalid-session-id', `Session id ${JSON.stringify(id)} must match ${sessionIdPattern.source}.`)
@@ -162,6 +170,8 @@ function sessionIdFrom(c: Context): string {
 const sessionNotFound = (id: string) => new ApiError(404, 'session-not-found', `No session ${id}.`)
 
 export type ChatAppOptions = {
+  /** The owner account: every route but health, auth state, login and setup requires its session. */
+  auth: AuthService
   provider: SandboxProvider
   store: RunStore
   /** Interval of the `: ping` SSE comment that keeps idle proxies and Bun from closing a quiet stream. */
@@ -193,13 +203,68 @@ function contentDisposition(filename: string): string {
   return `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(filename)}`
 }
 
-export function createChatApp({ provider, store, heartbeatMs = 15_000, sessions, filesRoot, attachments, config, settings }: ChatAppOptions) {
-  const app = new Hono()
+/** Credentials travel in the JSON body only; a query string on a credential route is refused before it is read. */
+function assertNoQuery(c: Context<AuthEnv>): void {
+  if (new URL(c.req.url).search !== '') throw new ApiError(400, 'credentials-in-url', 'Send credentials in the JSON body; this route takes no query string.')
+}
+
+const userOf = (c: Context<AuthEnv>) => c.get('user').id
+
+export function createChatApp({ auth, provider, store, heartbeatMs = 15_000, sessions, filesRoot, attachments, config, settings }: ChatAppOptions) {
+  const app = new Hono<AuthEnv>()
   const live = new Map<string, LiveRun>()
 
-  const sessionStore = (): SessionStore => {
+  app.use('*', requireOwner(auth))
+
+  app.get('/api/health', (c) => {
+    const ok = config === undefined || healthOf(config).healthy
+    return c.json({ ok }, ok ? 200 : 503)
+  })
+
+  app.get('/api/auth/state', (c) => c.json({ setupRequired: auth.setupRequired() }))
+
+  const tooMany = () => new ApiError(429, 'rate-limited', 'Too many attempts. Try again later.')
+
+  app.post('/api/auth/setup', async (c) => {
+    assertNoQuery(c)
+    const { token, email, password } = await readJson(c, 'invalid-setup', '{ "token": string, "email": string, "password": string }')
+    const result = await auth.setup({ token, email, password, ip: clientIp(c) })
+    if (!result.ok) {
+      if (result.reason === 'limited') throw tooMany()
+      if (result.reason === 'complete') throw new ApiError(409, 'setup-complete', 'This server already has its account. Sign in instead.')
+      if (result.reason === 'invalid-email') throw new ApiError(400, 'invalid-setup', 'Enter an email address.')
+      if (result.reason === 'weak-password') throw new ApiError(400, 'invalid-setup', 'Use a password of at least 8 characters.')
+      throw new ApiError(401, 'invalid-setup', 'The setup token is not valid.')
+    }
+    issueCookies(c, result.session)
+    return c.json({ user: { email: result.session.user.email } }, 201)
+  })
+
+  app.post('/api/auth/login', async (c) => {
+    assertNoQuery(c)
+    const { email, password } = await readJson(c, 'invalid-credentials', '{ "email": string, "password": string }')
+    const previous = currentSession(c)
+    const result = await auth.login({ email, password, ip: clientIp(c), ...(previous !== undefined && { previous }) })
+    if (!result.ok) {
+      if (result.reason === 'limited') throw tooMany()
+      throw new ApiError(401, 'invalid-credentials', 'The email or password is incorrect.')
+    }
+    issueCookies(c, result.session)
+    return c.json({ user: { email: result.session.user.email } })
+  })
+
+  app.post('/api/auth/logout', (c) => {
+    const session = currentSession(c)
+    if (session !== undefined) auth.logout(session)
+    clearCookies(c)
+    return c.json({ ok: true })
+  })
+
+  app.get('/api/auth/me', (c) => c.json({ user: { email: c.get('user').email } }))
+
+  const sessionStore = (c: Context<AuthEnv>): OwnerSessions => {
     if (!sessions) throw new ApiError(503, 'unavailable', 'Sessions are not configured on this server.')
-    return sessions
+    return sessions.forOwner(userOf(c))
   }
 
   const attachmentStore = (): AttachmentStore => {
@@ -207,16 +272,16 @@ export function createChatApp({ provider, store, heartbeatMs = 15_000, sessions,
     return attachments
   }
 
-  function startRun({ chatId, messages, model }: ChatRequest): string {
+  function startRun({ chatId, messages, model }: ChatRequest, userId: string): string {
     const runId = crypto.randomUUID()
-    store.create(runId)
+    store.create(runId, userId)
     const stopped = new AbortController()
     const whenStopped = new Promise<'stopped'>((resolve) => stopped.signal.addEventListener('abort', () => resolve('stopped'), { once: true }))
     const done = (async () => {
       let state = initialPiMapState(runId)
       let finished = false
       try {
-        const events = provider.run({ runId, chatId, messages, ...(model === undefined ? {} : { model }) })[Symbol.asyncIterator]()
+        const events = provider.run({ runId, chatId, userId, messages, ...(model === undefined ? {} : { model }) })[Symbol.asyncIterator]()
         for (;;) {
           const next = await Promise.race([events.next(), whenStopped])
           if (next === 'stopped') {
@@ -264,8 +329,10 @@ export function createChatApp({ provider, store, heartbeatMs = 15_000, sessions,
     return run.stopping
   }
 
-  function resolveCursor(cursor: Cursor): Cursor {
-    if (!store.has(cursor.runId)) throw new ApiError(404, 'run-not-found', `No run ${cursor.runId}.`)
+  const runNotFound = (runId: string) => new ApiError(404, 'run-not-found', `No run ${runId}.`)
+
+  function resolveCursor(cursor: Cursor, userId: string): Cursor {
+    if (!store.ownedBy(cursor.runId, userId)) throw runNotFound(cursor.runId)
     const lastSeq = store.lastSeq(cursor.runId)
     if (cursor.seq > lastSeq) {
       throw new ApiError(409, 'cursor-out-of-range', `Cursor seq ${cursor.seq} is past the last seq ${lastSeq} of run ${cursor.runId}.`)
@@ -274,7 +341,7 @@ export function createChatApp({ provider, store, heartbeatMs = 15_000, sessions,
   }
 
   /** `stopOnAbort`: the client dropping this stream stops the run, as `useChat().stop()` does by aborting its fetch. */
-  function stream(c: Context, { runId, seq }: Cursor, { stopOnAbort = false } = {}) {
+  function stream(c: Context<AuthEnv>, { runId, seq }: Cursor, { stopOnAbort = false } = {}) {
     for (const [name, value] of Object.entries(UI_MESSAGE_STREAM_HEADERS)) c.header(name, value)
     const response = streamSSE(c, async (sse) => {
       const abort = new AbortController()
@@ -302,10 +369,10 @@ export function createChatApp({ provider, store, heartbeatMs = 15_000, sessions,
 
   app.post('/api/chat', async (c) => {
     const cursor = cursorFrom(c)
-    if (cursor) return stream(c, resolveCursor(cursor))
+    if (cursor) return stream(c, resolveCursor(cursor, userOf(c)))
     const request = await parseChatRequest(c)
-    const workspace = workspaceOf(request.chatId)
-    const runId = startRun(request)
+    const workspace = workspaceOf(c, request.chatId)
+    const runId = startRun(request, userOf(c))
     c.header('x-run-id', runId)
     if (workspace !== undefined) c.header('x-workspace', workspace)
     // A provider that can stop runs owns processes; a dropped first stream is the page's stop, so nothing keeps running unseen.
@@ -313,23 +380,23 @@ export function createChatApp({ provider, store, heartbeatMs = 15_000, sessions,
   })
 
   /** A provider with a workspace per session needs the request's `id` to be an existing chat session. */
-  function workspaceOf(chatId: string | undefined): string | undefined {
+  function workspaceOf(c: Context<AuthEnv>, chatId: string | undefined): string | undefined {
     if (!provider.workspaceOf) return undefined
     if (chatId === undefined) throw new ApiError(400, 'invalid-session-id', 'Body must name the chat session as "id"; this provider runs each session in its own workspace.')
     let workspace: string | undefined
     try {
-      workspace = provider.workspaceOf(chatId)
+      workspace = provider.workspaceOf(chatId, userOf(c))
     } catch (error) {
       throw new ApiError(400, 'invalid-session-id', error instanceof Error ? error.message : String(error))
     }
-    if (sessions && !sessions.get(chatId)) throw sessionNotFound(chatId)
+    if (sessions && !sessions.forOwner(userOf(c)).get(chatId)) throw sessionNotFound(chatId)
     return workspace
   }
 
   app.post('/api/chat/:runId/stop', async (c) => {
     const runId = c.req.param('runId')
     if (!runIdPattern.test(runId)) throw new ApiError(400, 'invalid-cursor', `Run ${JSON.stringify(runId)} must match ${runIdPattern.source}.`)
-    if (!store.has(runId)) throw new ApiError(404, 'run-not-found', `No run ${runId}.`)
+    if (!store.ownedBy(runId, userOf(c))) throw runNotFound(runId)
     return c.json({ ok: true, stopped: await stopRun(runId) })
   })
 
@@ -358,6 +425,7 @@ export function createChatApp({ provider, store, heartbeatMs = 15_000, sessions,
   app.get('/api/settings', (c) => c.json(settingsOf().view()))
 
   app.put('/api/settings', async (c) => {
+    assertNoQuery(c)
     const control = settingsOf()
     const body = await readJson(c, 'invalid-settings', '{ "provider": string, "model"?: string, "auth"?: string, "credential"?: string }')
     return c.json(await settingsChange(control.save(body)))
@@ -367,12 +435,12 @@ export function createChatApp({ provider, store, heartbeatMs = 15_000, sessions,
 
   app.delete('/api/settings', async (c) => c.json(await settingsChange(settingsOf().reset())))
 
-  const resume = (c: Context, runId: string) => {
+  const resume = (c: Context<AuthEnv>, runId: string) => {
     const cursor = cursorFrom(c) ?? { runId, seq: 0 }
     if (cursor.runId !== runId) {
       throw new ApiError(400, 'invalid-cursor', `Cursor run ${cursor.runId} does not match path run ${runId}.`)
     }
-    return stream(c, resolveCursor(cursor))
+    return stream(c, resolveCursor(cursor, userOf(c)))
   }
 
   app.post('/api/chat/:runId/approvals/:requestId', async (c) => {
@@ -384,7 +452,7 @@ export function createChatApp({ provider, store, heartbeatMs = 15_000, sessions,
     const { confirmed } = await readJson(c, 'invalid-answer', '{ "confirmed": boolean }')
     if (typeof confirmed !== 'boolean') throw new ApiError(400, 'invalid-answer', 'Body must be { "confirmed": boolean }.')
     if (!provider.respond) throw new ApiError(503, 'unavailable', 'This sandbox provider asks for no approvals.')
-    if (!(await provider.respond({ runId, requestId, confirmed }))) {
+    if (!store.ownedBy(runId, userOf(c)) || !(await provider.respond({ runId, requestId, confirmed }))) {
       throw new ApiError(404, 'approval-not-found', `Run ${runId} has no open approval ${requestId}; it was answered already or the run ended.`)
     }
     return c.json({ ok: true })
@@ -394,10 +462,10 @@ export function createChatApp({ provider, store, heartbeatMs = 15_000, sessions,
   // The AI SDK's default reconnect URL is `${api}/${chatId}/stream`.
   app.get('/api/chat/:runId/stream', (c) => resume(c, c.req.param('runId')))
 
-  app.get('/api/sessions', (c) => c.json({ sessions: sessionStore().list() }))
+  app.get('/api/sessions', (c) => c.json({ sessions: sessionStore(c).list() }))
 
   app.post('/api/sessions', async (c) => {
-    const store = sessionStore()
+    const store = sessionStore(c)
     const raw = await c.req.text()
     let body: { title?: unknown; model?: unknown } = {}
     if (raw.trim() !== '') {
@@ -417,13 +485,13 @@ export function createChatApp({ provider, store, heartbeatMs = 15_000, sessions,
 
   app.get('/api/sessions/:id', (c) => {
     const id = sessionIdFrom(c)
-    const state = sessionStore().get(id)
+    const state = sessionStore(c).get(id)
     if (!state) throw sessionNotFound(id)
     return c.json(state)
   })
 
   app.put('/api/sessions/:id', async (c) => {
-    const store = sessionStore()
+    const store = sessionStore(c)
     const id = sessionIdFrom(c)
     const body = await parseSessionBody(c)
     if (!store.get(id)) throw sessionNotFound(id)
@@ -431,7 +499,7 @@ export function createChatApp({ provider, store, heartbeatMs = 15_000, sessions,
   })
 
   app.patch('/api/sessions/:id', async (c) => {
-    const store = sessionStore()
+    const store = sessionStore(c)
     const id = sessionIdFrom(c)
     const { title } = await readJson(c, 'invalid-title', '{ "title": string }')
     if (typeof title !== 'string' || title.length > maxTitleLength) {
@@ -443,7 +511,7 @@ export function createChatApp({ provider, store, heartbeatMs = 15_000, sessions,
   })
 
   app.post('/api/sessions/:id/auto-title', async (c) => {
-    const store = sessionStore()
+    const store = sessionStore(c)
     const id = sessionIdFrom(c)
     const { text } = await readJson(c, 'invalid-text', '{ "text": string }')
     if (typeof text !== 'string' || text.length > maxDraftLength) {
@@ -456,7 +524,7 @@ export function createChatApp({ provider, store, heartbeatMs = 15_000, sessions,
 
   app.delete('/api/sessions/:id', (c) => {
     const id = sessionIdFrom(c)
-    if (!sessionStore().delete(id)) throw sessionNotFound(id)
+    if (!sessionStore(c).delete(id)) throw sessionNotFound(id)
     try {
       attachments?.removeSession(id)
     } catch (error) {
@@ -468,7 +536,7 @@ export function createChatApp({ provider, store, heartbeatMs = 15_000, sessions,
   app.post('/api/sessions/:id/attachments', async (c) => {
     const files = attachmentStore()
     const id = sessionIdFrom(c)
-    if (!sessionStore().get(id)) throw sessionNotFound(id)
+    if (!sessionStore(c).get(id)) throw sessionNotFound(id)
     const declared = Number(c.req.header('content-length') ?? 0)
     if (declared > MAX_ATTACHMENT_BYTES + multipartOverhead) throw tooLarge(declared - multipartOverhead)
     let file: unknown
@@ -500,6 +568,7 @@ export function createChatApp({ provider, store, heartbeatMs = 15_000, sessions,
     const files = attachmentStore()
     const id = sessionIdFrom(c)
     const attachmentId = c.req.param('attachmentId')
+    if (!sessionStore(c).get(id)) throw new ApiError(404, 'attachment-not-found', `No attachment ${attachmentId} in session ${id}.`)
     const stored = files.get(id, attachmentId)
     if (!stored) throw new ApiError(404, 'attachment-not-found', `No attachment ${attachmentId} in session ${id}.`)
     return new Response(Bun.file(stored.path), {

@@ -1,4 +1,5 @@
 import type { UIMessage } from 'ai'
+import { apiFetch } from '../api-fetch'
 
 export type SessionSummary = { id: string; title: string }
 
@@ -19,7 +20,7 @@ export class SessionApiError extends Error {
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(path, init)
+  const response = await apiFetch(path, init)
   if (!response.ok) {
     const body = (await response.json().catch(() => null)) as { error?: { code?: string; message?: string } } | null
     throw new SessionApiError(

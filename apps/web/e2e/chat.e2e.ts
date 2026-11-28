@@ -1458,7 +1458,7 @@ test('icon-only buttons are labelled 28px targets with a focus ring; search, ren
   await page.keyboard.press('Enter')
   const menu = page.getByRole('menu')
   await expect(menu).toBeVisible()
-  await expect(menu.getByRole('menuitem')).toHaveText(['Rename session', 'Delete session', /^Switch to (dark|light) theme$/, 'Settings'])
+  await expect(menu.getByRole('menuitem')).toHaveText(['Rename session', 'Delete session', /^Switch to (dark|light) theme$/, 'Settings', 'Sign out'])
   const menuBox = (await menu.boundingBox())!
   expect(menuBox.x).toBeGreaterThanOrEqual(0)
   expect(menuBox.y).toBeGreaterThanOrEqual(0)

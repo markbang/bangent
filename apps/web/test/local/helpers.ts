@@ -1,32 +1,50 @@
 import { join } from 'node:path'
 import type { UIMessageChunk } from 'ai'
 import { createChatApp } from '../../server/app'
+import { AuthService } from '../../server/auth/auth'
 import { RunStore } from '../../server/chat/run-store'
 import { type LocalProvider, startLocalProvider } from '../../server/local/provider'
 import type { PiProvider } from '../../server/pi'
 import type { BridgeAuditEntry } from '../../server/runtime'
 import { SessionStore } from '../../server/sessions/session-store'
+import { OwnerSettingsStore } from '../../server/settings/owner-store'
+import { ownerEmail, ownerPassword, signedIn } from '../auth/helpers'
 
 export type Chunks = { status: number; headers: Record<string, string>; chunks: UIMessageChunk[] }
 
-/** A server process's worth of state on one base directory: data, database and workspace root survive `close()`. */
+/**
+ * A server process's worth of state on one base directory: data, database and workspace root survive `close()`. The first
+ * boot sets up the owner account; every boot signs in as it, and `app` answers as the owner's browser.
+ */
 export async function boot(base: string, { env = {}, pi, cwd = base, home = join(base, 'home') }: { env?: Record<string, string>; pi?: PiProvider | ((selected: PiProvider) => PiProvider); cwd?: string; home?: string } = {}) {
   const db = join(base, 'data', 'bangent.sqlite')
   const logs: string[] = []
   const audit: BridgeAuditEntry[] = []
+  const settingsStore = new OwnerSettingsStore({ path: db, legacyPath: join(base, 'data', 'settings.json') })
   const local: LocalProvider = await startLocalProvider({
     env: { BANGENT_WORKSPACE_ROOT: join(base, 'workspaces'), ...env },
     cwd,
     home,
     dataDir: join(base, 'data'),
     databasePath: db,
+    settingsSource: () => settingsStore,
     ...(pi && { pi }),
     onAudit: (entry) => audit.push(entry),
     log: (line) => logs.push(line),
   })
+  const auth = new AuthService({ path: db, onOwnerCreated: (database, userId) => settingsStore.claim(database, userId) })
+  const token = auth.rotateSetupToken()
+  if (token !== undefined) await auth.setup({ token, email: ownerEmail, password: ownerPassword, ip: 'test' })
+  const login = await auth.login({ email: ownerEmail, password: ownerPassword, ip: 'test' })
+  if (!login.ok) throw new Error(`boot: signing in failed (${login.reason})`)
+  const ownerId = login.session.user.id
   const store = new RunStore({ path: db })
-  const sessions = new SessionStore({ path: db })
-  const app = createChatApp({ provider: local.provider, config: local.config, settings: local.settings, store, sessions })
+  const sessionStore = new SessionStore({ path: db })
+  const sessions = sessionStore.forOwner(ownerId)
+  const api = createChatApp({ auth, provider: local.provider, config: local.config, settings: local.settings, store, sessions: sessionStore })
+  const app = signedIn(api, login.session)
+  /** A chat session's workspace directory: under the owner's directory of the workspace root. */
+  const workspace = (chatId: string) => join(base, 'workspaces', ownerId, chatId)
   const post = (path: string, body: unknown) =>
     app.fetch(new Request(`http://localhost${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }))
   const chat = (chatId: string, text: string) => post('/api/chat', { id: chatId, messages: [{ id: crypto.randomUUID(), role: 'user', parts: [{ type: 'text', text }] }] })
@@ -34,6 +52,10 @@ export async function boot(base: string, { env = {}, pi, cwd = base, home = join
   return {
     local,
     app,
+    api,
+    auth,
+    ownerId,
+    workspace,
     store,
     sessions,
     logs,
@@ -45,7 +67,9 @@ export async function boot(base: string, { env = {}, pi, cwd = base, home = join
       closed = true
       await local.close()
       store.close()
-      sessions.close()
+      sessionStore.close()
+      auth.close()
+      settingsStore.close()
     },
   }
 }

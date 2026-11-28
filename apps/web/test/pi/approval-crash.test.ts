@@ -21,7 +21,7 @@ test('SIGKILL of the host while Pi waits for approval: the run is interrupted wi
   write(project, { 'a.txt': 'checkpoint content' })
   const db = join(base, 'bangent.sqlite')
   const sessions = new SessionStore({ path: db })
-  const chat = sessions.create().id
+  const chat = sessions.forOwner('user-test').create().id
   sessions.close()
 
   const child = Bun.spawn([process.execPath, join(import.meta.dir, 'approval-child.ts'), JSON.stringify({ data, project, db, chat, provider: fake.provider })], { stdout: 'pipe', stderr: 'inherit' })

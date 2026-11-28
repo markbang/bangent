@@ -10,6 +10,7 @@ import { askApproval, type LocalRuntime } from '../../server/runtime'
 import { cleanup, open, tempBase } from '../runtime/helpers'
 import { write } from '../workspace/helpers'
 import { collect, evidence, mapPrompt, startFakeProvider, within } from './helpers'
+import { signedIn, testOwner } from '../auth/helpers'
 
 const fake = startFakeProvider()
 const hosts: PiHost[] = []
@@ -260,7 +261,8 @@ describe('the chat app answers a bridge approval', () => {
     const { project, data } = tempBase()
     const { runtime, host } = await hostIn(project, data)
     const store = new RunStore({ path: ':memory:' })
-    const app = createChatApp({ provider: createPiSandboxProvider(host), store })
+    const owner = await testOwner()
+    const app = signedIn(createChatApp({ auth: owner.auth, provider: createPiSandboxProvider(host), store }), owner.session)
     const response = await app.fetch(
       new Request('http://localhost/api/chat', {
         method: 'POST',

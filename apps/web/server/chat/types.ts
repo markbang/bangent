@@ -76,6 +76,8 @@ export type PiExtensionUIRequest = {
 export type SandboxRunInput = {
   runId: string
   chatId?: string
+  /** The account the run is for; a provider with workspaces keeps each account's under its own directory. */
+  userId?: string
   messages: UIMessage[]
   /** Model id the browser picked; the provider decides how to honour it. */
   model?: string
@@ -96,5 +98,5 @@ export interface SandboxProvider {
   /** Ends a live run and everything it started; resolves once nothing of it is left running. False if the run is not live. */
   stop?(runId: string): boolean | Promise<boolean>
   /** The directory a chat session's tools work in, if the provider has one per session. */
-  workspaceOf?(chatId: string): string | undefined
+  workspaceOf?(chatId: string, userId?: string): string | undefined
 }

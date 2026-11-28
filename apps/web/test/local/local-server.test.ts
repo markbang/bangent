@@ -272,7 +272,7 @@ describe('Pi through the chat app', () => {
     const hello = await readChunks(await server.chat(session.id, 'Say hello.'))
     const wrote = await readChunks(await server.chat(session.id, 'Save it. [[write: notes/hello.txt|hello from http]]'))
     const read = await readChunks(await server.chat(session.id, 'Read it back. [[read: notes/hello.txt]]'))
-    const workspace = join(base, 'workspaces', session.id)
+    const workspace = join(base, 'workspaces', server.ownerId, session.id)
     const message = [{ id: 'u1', role: 'user', parts: [{ type: 'text', text: 'hi' }] }]
     const refused = await Promise.all([
       server.post('/api/chat', { messages: message }),
@@ -331,7 +331,7 @@ describe('Pi through the chat app', () => {
       output: toolOutputs(streamed.chunks),
       audit: server.audit.map((e) => ({ event: e.event, detail: e.detail })),
       checkpoints: history.map((h) => [h.seq, h.kind, h.reason]),
-      file: readFileSync(join(base, 'workspaces', session.id, 'approved.txt'), 'utf8'),
+      file: readFileSync(join(base, 'workspaces', server.ownerId, session.id, 'approved.txt'), 'utf8'),
     })
     expect(approval.data).toMatchObject({ runId, command: "sh -c 'printf approved > approved.txt'" })
     expect(answers).toEqual([
@@ -341,7 +341,7 @@ describe('Pi through the chat app', () => {
     expect(toolOutputs(streamed.chunks)).toMatchObject([{ type: 'tool-output-available' }])
     expect(server.audit.map((e) => e.event)).toEqual(['pending', 'approved'])
     expect(history.filter((h) => h.kind === 'checkpoint').length).toBeGreaterThanOrEqual(3)
-    expect(readFileSync(join(base, 'workspaces', session.id, 'approved.txt'), 'utf8')).toBe('approved')
+    expect(readFileSync(join(base, 'workspaces', server.ownerId, session.id, 'approved.txt'), 'utf8')).toBe('approved')
   }, 60_000)
 
   test('POST /api/chat/:runId/stop ends the run, finishes its stream and leaves no Pi process; the next prompt resumes the same Pi session', async () => {
@@ -417,9 +417,9 @@ describe('Pi through the chat app', () => {
       expect(replay.chunks.at(-1)).toEqual({ type: 'finish', finishReason: 'interrupted' })
     }
     results.audit = server.audit.map((e) => ({ event: e.event, detail: e.detail }))
-    results.workspace = readdirSync(join(base, 'workspaces', session.id))
+    results.workspace = readdirSync(join(base, 'workspaces', server.ownerId, session.id))
     evidence('http-abort', results)
-    expect(existsSync(join(base, 'workspaces', session.id, 'never.txt'))).toBe(false)
+    expect(existsSync(join(base, 'workspaces', server.ownerId, session.id, 'never.txt'))).toBe(false)
     expect(server.audit.map((e) => e.event)).not.toContain('approved')
   }, 60_000)
 })
@@ -445,7 +445,7 @@ describe('one workspace per chat session, across a restart', () => {
     const c = second.sessions.create()
     const wroteC = await readChunks(await second.chat(c.id, 'Hi.'))
     const piC = (await second.local.pi!.session(c.id))!.state.sessionId
-    const workspaces = readdirSync(join(base, 'workspaces')).sort()
+    const workspaces = readdirSync(join(base, 'workspaces', second.ownerId)).sort()
 
     evidence('http-restart', {
       before: { a: { workspace: wroteA.headers['x-workspace'], pi: piA }, b: { workspace: wroteB.headers['x-workspace'], pi: piB }, pidAAliveAfterClose: aliveAfterClose },
@@ -460,23 +460,23 @@ describe('one workspace per chat session, across a restart', () => {
       },
       newSession: { workspace: wroteC.headers['x-workspace'], pi: piC },
       workspaces,
-      files: { a: readFileSync(join(base, 'workspaces', a.id, 'notes.txt'), 'utf8'), b: readFileSync(join(base, 'workspaces', b.id, 'notes.txt'), 'utf8') },
+      files: { a: readFileSync(join(base, 'workspaces', first.ownerId, a.id, 'notes.txt'), 'utf8'), b: readFileSync(join(base, 'workspaces', first.ownerId, b.id, 'notes.txt'), 'utf8') },
     })
-    expect(wroteA.headers['x-workspace']).toBe(join(base, 'workspaces', a.id))
-    expect(wroteB.headers['x-workspace']).toBe(join(base, 'workspaces', b.id))
+    expect(wroteA.headers['x-workspace']).toBe(join(base, 'workspaces', first.ownerId, a.id))
+    expect(wroteB.headers['x-workspace']).toBe(join(base, 'workspaces', first.ownerId, b.id))
     expect(piA).not.toBe(piB)
     expect(aliveAfterClose).toBe(false)
     expect(read.status).toBe(200)
-    expect(read.headers['x-workspace']).toBe(join(base, 'workspaces', a.id))
+    expect(read.headers['x-workspace']).toBe(join(base, 'workspaces', first.ownerId, a.id))
     expect(JSON.stringify(toolOutputs(read.chunks))).toContain('from session a')
     expect(textOfChunks(read.chunks)).toContain('Tool said: from session a')
     expect(reopened.resumed).toBe(true)
     expect(reopened.state.sessionId).toBe(piA)
     expect(transcript.filter((m) => m.role === 'user')).toHaveLength(2)
-    expect(wroteC.headers['x-workspace']).toBe(join(base, 'workspaces', c.id))
+    expect(wroteC.headers['x-workspace']).toBe(join(base, 'workspaces', first.ownerId, c.id))
     expect(piC).not.toBe(piA)
     expect(workspaces).toEqual([a.id, b.id, c.id].sort())
-    expect(readFileSync(join(base, 'workspaces', b.id, 'notes.txt'), 'utf8')).toBe('from session b')
+    expect(readFileSync(join(base, 'workspaces', first.ownerId, b.id, 'notes.txt'), 'utf8')).toBe('from session b')
   }, 90_000)
 })
 

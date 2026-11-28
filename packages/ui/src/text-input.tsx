@@ -6,7 +6,10 @@ import { space } from './tokens.stylex'
 
 export interface TextInputProps {
   label: string
-  type?: 'text' | 'password'
+  type?: 'text' | 'password' | 'email'
+  name?: string
+  autoComplete?: string
+  required?: boolean
   placeholder?: string
   testId?: string
   hideLabel?: boolean
@@ -33,6 +36,9 @@ const styles = stylex.create({
 export function TextInput({
   label,
   type = 'text',
+  name,
+  autoComplete,
+  required,
   placeholder,
   testId,
   hideLabel = false,
@@ -56,6 +62,9 @@ export function TextInput({
       <Input
         id={id}
         type={type}
+        name={name}
+        autoComplete={autoComplete}
+        required={required}
         ref={inputRef}
         aria-label={hideLabel ? label : undefined}
         placeholder={placeholder}

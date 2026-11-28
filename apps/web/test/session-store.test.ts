@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { UIMessage } from 'ai'
-import { defaultSessionModel, SessionStore } from '../server/sessions/session-store'
+import { defaultSessionModel, type OwnerSessions, SessionStore } from '../server/sessions/session-store'
 import { defaultModel } from '../src/chat/composer-model'
 
 const tempDirs: string[] = []
@@ -21,10 +21,11 @@ function tempDbPath(): string {
   return join(dir, 'nested', 'bangent.sqlite')
 }
 
-function open(path: string): SessionStore {
+/** One account's sessions; `close` closes the whole store, as a restart does. */
+function open(path: string, owner = 'user-a'): OwnerSessions & { close(): void } {
   const store = new SessionStore({ path })
   stores.push(store)
-  return store
+  return Object.assign(store.forOwner(owner), { close: () => store.close() })
 }
 
 const messages: UIMessage[] = [
@@ -97,7 +98,7 @@ describe('SessionStore on SQLite', () => {
     expect(after.get(session.id)).toEqual({ session, messages, draft: 'still here', model: 'deepseek-v3.2' })
 
     const db = new Database(path, { readonly: true })
-    expect(db.query<{ user_version: number }, []>('PRAGMA user_version').get()!.user_version).toBe(5)
+    expect(db.query<{ user_version: number }, []>('PRAGMA user_version').get()!.user_version).toBe(6)
     db.close()
   })
 })
@@ -203,6 +204,23 @@ describe('session titles', () => {
   })
 })
 
+/** A database as migration 0003 left it: version 3, without the account columns of 0006. */
+function rewindToVersion3(raw: Database): void {
+  for (const table of ['sessions', 'runs', 'attachments']) {
+    raw.run(`DROP INDEX IF EXISTS ${table}_user`)
+    raw.run(`ALTER TABLE ${table} DROP COLUMN user_id`)
+  }
+  raw.run('PRAGMA user_version = 3')
+}
+
+/** Migrates the file to the latest version, then hands its unowned sessions to `user-a`, as setup does. */
+function migrateAndClaim(path: string): void {
+  new SessionStore({ path }).close()
+  const raw = new Database(path)
+  raw.run("UPDATE sessions SET user_id = 'user-a' WHERE user_id IS NULL")
+  raw.close()
+}
+
 describe('migration 0004', () => {
   test('an old Untitled session with messages is backfilled once on the next open', () => {
     const path = tempDbPath()
@@ -214,11 +232,12 @@ describe('migration 0004', () => {
     raw
       .query("UPDATE sessions SET messages = ?, title = 'Untitled', auto_title = '' WHERE session_id = ?")
       .run(JSON.stringify([{ id: 'u1', role: 'user', parts: [{ type: 'text', text: '  an  old\nconversation from before auto titles existed' }] }]), id)
-    raw.run('PRAGMA user_version = 3')
+    rewindToVersion3(raw)
     const updatedAt = raw.query<{ updated_at: number }, [string]>('SELECT updated_at FROM sessions WHERE session_id = ?').get(id)!.updated_at
     raw.close()
 
     const backfilled = 'an old conversation from before auto tit'
+    migrateAndClaim(path)
     const after = open(path)
     expect(after.get(id)?.session).toEqual({ id, title: backfilled })
     expect(after.list()).toEqual([{ id, title: backfilled, hasMessages: true }])
@@ -231,7 +250,7 @@ describe('migration 0004', () => {
       title_manual: 0,
       updated_at: updatedAt,
     })
-    expect(check.query<{ user_version: number }, []>('PRAGMA user_version').get()!.user_version).toBe(5)
+    expect(check.query<{ user_version: number }, []>('PRAGMA user_version').get()!.user_version).toBe(6)
     check.close()
 
     expect(open(path).get(id)?.session).toEqual({ id, title: backfilled })
@@ -248,9 +267,10 @@ describe('migration 0004', () => {
     const old = JSON.stringify([{ id: 'u1', role: 'user', parts: [{ type: 'text', text: 'old question' }] }])
     raw.query("UPDATE sessions SET messages = ?, title = 'Untitled', auto_title = 'Untitled'").run(old)
     raw.query("UPDATE sessions SET title = 'Kept', title_manual = 1 WHERE session_id = ?").run(stale.id)
-    raw.run('PRAGMA user_version = 3')
+    rewindToVersion3(raw)
     raw.close()
 
+    migrateAndClaim(path)
     const after = open(path)
     expect(after.get(migrated.id)?.session).toEqual({ id: migrated.id, title: 'old question' })
     expect(after.rename(migrated.id, '')).toEqual({ id: migrated.id, title: 'old question' })

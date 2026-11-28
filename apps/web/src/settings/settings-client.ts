@@ -1,3 +1,5 @@
+import { apiFetch } from '../api-fetch'
+
 export type AuthFormId = 'api-key' | 'subscription-token'
 
 export type ProviderOption = { id: string; label: string; auth: { id: AuthFormId; label: string }[]; models: string[] }
@@ -16,7 +18,7 @@ export type SettingsSave = { provider: string; model?: string; auth?: AuthFormId
 export class SettingsApiError extends Error {}
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(path, init)
+  const response = await apiFetch(path, init)
   if (!response.ok) {
     const body = (await response.json().catch(() => null)) as { error?: { message?: string } } | null
     throw new SettingsApiError(body?.error?.message ?? `${init?.method ?? 'GET'} ${path} failed with ${response.status}.`)

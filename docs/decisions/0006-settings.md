@@ -20,4 +20,4 @@ The provider, model and Anthropic credential came only from the environment (000
 - The health probe treats a settings credential like an environment one. A selected provider with no credential at all is healthy with `needs-setup: provider pi has no credential: <reason>` (exit 0), so a proxy that routes only to healthy containers still serves `/settings` for the first credential; chats answer with the reason until one is saved. `/api/config` `configured` is false exactly in that case.
 - An existing `settings.json` with broader bits than 0600 is made 0600 when the server loads it; if that fails the server stops and names the path.
 - The settings page cannot see a credential once saved; replacing it means pasting a new one.
-- Anyone who can reach the server can change its credential. The server has no authentication yet; it must stay behind a trusted proxy or on localhost.
+- Anyone who can reach the server can change its credential. The server has no authentication yet; it must stay behind a trusted proxy or on localhost. (Superseded by 0007: settings belong to the owner account, live in SQLite, and need its session.)

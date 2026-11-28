@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { UIMessageChunk } from 'ai'
 import { createChatApp } from '../apps/web/server/app'
+import { AuthService } from '../apps/web/server/auth/auth'
 import { RunStore } from '../apps/web/server/chat/run-store'
 import { anthropicProvider, startLocalProvider } from '../apps/web/server/local/provider'
 import type { BridgeAuditEntry } from '../apps/web/server/runtime'
@@ -34,10 +35,15 @@ const local = await startLocalProvider({
   onAudit: (entry) => audit.push(entry),
 })
 const store = new RunStore({ path: db })
-const sessions = new SessionStore({ path: db })
-const app = createChatApp({ provider: local.provider, config: local.config, store, sessions })
+const sessionStore = new SessionStore({ path: db })
+const auth = new AuthService({ path: db })
+const setup = await auth.setup({ token: auth.rotateSetupToken(), email: 'smoke@example.test', password: crypto.randomUUID(), ip: 'smoke' })
+if (!setup.ok) throw new Error(`smoke-local: setting up the account failed (${setup.reason})`)
+const sessions = sessionStore.forOwner(setup.session.user.id)
+const app = createChatApp({ auth, provider: local.provider, config: local.config, store, sessions: sessionStore })
+const signedIn = { origin: 'http://localhost', cookie: `bangent_session=${setup.session.sessionId}; bangent_csrf=${setup.session.csrfToken}`, 'x-csrf-token': setup.session.csrfToken }
 const post = (path: string, body: unknown) =>
-  app.fetch(new Request(`http://localhost${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }))
+  app.fetch(new Request(`http://localhost${path}`, { method: 'POST', headers: { 'content-type': 'application/json', ...signedIn }, body: JSON.stringify(body) }))
 
 function fail(message: string): never {
   throw new Error(`smoke-local: ${message}`)
@@ -109,7 +115,8 @@ try {
 } finally {
   await local.close()
   store.close()
-  sessions.close()
+  sessionStore.close()
+  auth.close()
   rmSync(base, { recursive: true, force: true })
 }
 process.exit(exitCode)

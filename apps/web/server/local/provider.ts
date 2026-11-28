@@ -7,7 +7,7 @@ import { createSessionPiProvider, type PiProvider, PiSessionStore, resolvePiCli,
 import { askApproval, type BridgeAuditEntry, type LocalRuntime, maxSocketPath, openRuntime } from '../runtime'
 import { type AuthFormId, catalogue, catalogueEntry, fakeProviderId } from '../settings/catalogue'
 import { nextSettings, withoutCredential } from '../settings/input'
-import { type Settings, SettingsStore } from '../settings/store'
+import { type Settings, type SettingsSource, SettingsStore } from '../settings/store'
 
 export type ProviderName = 'fake' | 'pi'
 export type WorkspaceRootSource = 'env' | 'default'
@@ -231,6 +231,8 @@ export interface LocalProviderStart {
   dataDir: string
   /** The server's SQLite file; Pi session ids are kept there by chat session. */
   databasePath: string
+  /** Where saved settings live, given the settings file path. Default: that file alone. */
+  settingsSource?: (settingsPath: string) => SettingsSource
   /**
    * Tests only. A provider replaces whatever Pi the settings or environment select, credential or not. A function receives
    * the selected provider, credential included, and is called only when one resolved.
@@ -304,14 +306,14 @@ type Active = { provider: SandboxProvider; pi?: SessionPiProvider }
  * Picks the chat provider from the settings file, else the environment, and logs one line naming it; saving settings picks
  * again without a restart, closing the running Pi hosts. A Pi that cannot run stays `pi` and reports why; it never becomes `fake`.
  */
-export async function startLocalProvider({ env = process.env, cwd = process.cwd(), dataDir, databasePath, pi, platform, home, fakeDelayMs, onAudit, log = console.log }: LocalProviderStart): Promise<LocalProvider> {
+export async function startLocalProvider({ env = process.env, cwd = process.cwd(), dataDir, databasePath, settingsSource, pi, platform, home, fakeDelayMs, onAudit, log = console.log }: LocalProviderStart): Promise<LocalProvider> {
   requestedProvider(env)
   const workspaces = workspaceRoot(env, cwd, { ...(platform && { platform }), ...(home !== undefined && { home }) })
   const settingsPath = join(resolve(dataDir), 'settings.json')
   if (inside(canonical(settingsPath), canonical(workspaces.root))) {
     throw new Error(`The settings file ${settingsPath} would be inside the workspace root ${workspaces.root}, where agent tools can read it. Set BANGENT_DB to a path outside the workspace root.`)
   }
-  const store = new SettingsStore({ path: settingsPath })
+  const store = settingsSource ? settingsSource(settingsPath) : new SettingsStore({ path: settingsPath })
   const config: ServerConfig = { provider: 'fake', requestedProvider: 'fake', configured: true, workspaceRoot: workspaces.root, workspaceRootSource: workspaces.source }
   const fake = createFakePiProvider({ delayMs: fakeDelayMs })
   const runtimeDir = join(dataDir, 'rt')
@@ -427,7 +429,7 @@ export async function startLocalProvider({ env = process.env, cwd = process.cwd(
     get workspaceOf() {
       const provider = active.provider
       if (!provider.workspaceOf) return undefined
-      return (chatId: string) => provider.workspaceOf!(chatId)
+      return (chatId: string, userId?: string) => provider.workspaceOf!(chatId, userId)
     },
   }
 

@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test'
+import { Database } from 'bun:sqlite'
+import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { noCredential } from '../../server/local/provider'
 import type { PiProvider } from '../../server/pi'
@@ -175,7 +177,7 @@ describe('settings API', () => {
     expect(await call(server, 'GET', '/api/settings')).toEqual(before)
   })
 
-  test('a saved setting stays after a restart on the same data directory, and the file is owner-only outside every workspace', async () => {
+  test('a saved setting stays after a restart on the same data directory, in the owner-only database outside every workspace', async () => {
     const { base } = tempBase()
     const first = await start(base, { pi: (provider) => provider })
     await call(first, 'PUT', '/api/settings', { provider: 'deepseek', model: 'deepseek-flash', credential: settingsKey })
@@ -183,9 +185,12 @@ describe('settings API', () => {
     const second = await start(base, { pi: (provider) => provider })
     const view = await call(second, 'GET', '/api/settings')
     const config = await call(second, 'GET', '/api/config')
-    const path = join(base, 'data', 'settings.json')
+    const path = join(base, 'data', 'bangent.sqlite')
     const stat = await Bun.file(path).stat()
-    evidence('restart', { view, config, path, mode: (stat.mode & 0o777).toString(8) })
+    const rows = new Database(path, { readonly: true }).query<{ user_id: string }, []>('SELECT user_id FROM user_settings').all()
+    evidence('restart', { view, config, path, mode: (stat.mode & 0o777).toString(8), rows })
+    expect(rows).toEqual([{ user_id: second.ownerId }])
+    expect(existsSync(join(base, 'data', 'settings.json'))).toBe(false)
     expect(view.body).toEqual({ provider: 'deepseek', model: 'deepseek-flash', auth: 'api-key', configured: true, source: 'settings' })
     expect(config.body).toMatchObject({ provider: 'pi', piProvider: 'deepseek', model: 'deepseek-flash', credentialSource: 'settings' })
     expect(stat.mode & 0o777).toBe(0o600)

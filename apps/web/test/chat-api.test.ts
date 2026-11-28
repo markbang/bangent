@@ -8,6 +8,9 @@ import { createFakePiProvider } from '../server/chat/fake-pi'
 import { RunStore } from '../server/chat/run-store'
 import { AttachmentStore, MAX_ATTACHMENT_BYTES } from '../server/attachments/attachment-store'
 import { SessionStore } from '../server/sessions/session-store'
+import { signedIn, testOwner } from './auth/helpers'
+
+const owner = await testOwner()
 
 type SseEvent = { id: string; chunk: UIMessageChunk }
 
@@ -31,7 +34,7 @@ function setup({ path = ':memory:', delayMs = 5, heartbeatMs }: { path?: string;
   const provider = createFakePiProvider({ delayMs })
   const store = new RunStore({ path })
   stores.push(store)
-  const app = createChatApp({ provider, store, heartbeatMs })
+  const app = signedIn(createChatApp({ auth: owner.auth, provider, store, heartbeatMs }), owner.session)
   const post = (body: unknown, headers: Record<string, string> = {}, query = '') =>
     app.fetch(
       new Request(`http://localhost/api/chat${query}`, {
@@ -171,15 +174,19 @@ describe('POST /api/chat', () => {
     const models: (string | undefined)[] = []
     const store = new RunStore({ path: ':memory:' })
     stores.push(store)
-    const app = createChatApp({
-      store,
-      provider: {
-        run(input) {
-          models.push(input.model)
-          return fake.run(input)
+    const app = signedIn(
+      createChatApp({
+        auth: owner.auth,
+        store,
+        provider: {
+          run(input) {
+            models.push(input.model)
+            return fake.run(input)
+          },
         },
-      },
-    })
+      }),
+      owner.session,
+    )
     const post = (body: unknown) =>
       app.fetch(new Request('http://localhost/api/chat', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }))
 
@@ -327,7 +334,7 @@ function setupSessions() {
     const sessions = new SessionStore({ path })
     const attachments = new AttachmentStore({ path, root: attachmentsRoot })
     stores.push(store, sessions, attachments)
-    const app = createChatApp({ provider: createFakePiProvider({ delayMs: 1 }), store, sessions, filesRoot, attachments })
+    const app = signedIn(createChatApp({ auth: owner.auth, provider: createFakePiProvider({ delayMs: 1 }), store, sessions, filesRoot, attachments }), owner.session)
     const call = (method: string, path: string, body?: unknown) =>
       app.fetch(
         new Request(`http://localhost${path}`, {
@@ -533,7 +540,7 @@ describe('/api/sessions', () => {
       const store = new RunStore({ path })
       const sessions = new SessionStore({ path })
       stores.push(store, sessions)
-      const app = createChatApp({ provider: createFakePiProvider({ delayMs: 1 }), store, sessions, filesRoot })
+      const app = signedIn(createChatApp({ auth: owner.auth, provider: createFakePiProvider({ delayMs: 1 }), store, sessions, filesRoot }), owner.session)
       const call = (method: string, url: string, body?: unknown) =>
         app.fetch(
           new Request(`http://localhost${url}`, {

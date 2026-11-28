@@ -27,6 +27,8 @@ import { MessageList } from './message-list'
 import { useSessionAutosave } from './session-autosave'
 import * as sessionsApi from './sessions-client'
 import { themeActionLabel, ThemeToggle, useTheme } from './theme-toggle'
+import { apiFetch } from '../api-fetch'
+import { signOut } from '../auth/auth-client'
 
 const styles = stylex.create({
   shell: {
@@ -203,7 +205,7 @@ function useStacked(): boolean | undefined {
   )
 }
 
-const moreActions = { rename: 'Rename session', delete: 'Delete session', settings: 'Settings' } as const
+const moreActions = { rename: 'Rename session', delete: 'Delete session', settings: 'Settings', signOut: 'Sign out' } as const
 
 function useRunTransport(model: string) {
   const runIdRef = useRef<string | undefined>(undefined)
@@ -211,7 +213,7 @@ function useRunTransport(model: string) {
   modelRef.current = model
   const transport = useMemo(() => {
     const recordRunId = async (input: RequestInfo | URL, init?: RequestInit) => {
-      const response = await fetch(input, init)
+      const response = await apiFetch(input, init)
       const runId = response.headers.get('x-run-id')
       if (runId) runIdRef.current = runId
       return response
@@ -600,11 +602,12 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
                 align="end"
                 triggerTestId="more-actions"
                 trigger={<IconButton label="More actions" name="more-horizontal" />}
-                items={[moreActions.rename, { label: moreActions.delete, tone: 'danger' }, themeActionLabel(theme.next), moreActions.settings]}
+                items={[moreActions.rename, { label: moreActions.delete, tone: 'danger' }, themeActionLabel(theme.next), moreActions.settings, moreActions.signOut]}
                 onSelect={(item) => {
                   if (item === moreActions.rename) startRename()
                   else if (item === moreActions.delete) askDelete()
                   else if (item === moreActions.settings) openSettings()
+                  else if (item === moreActions.signOut) void signOut()
                   else theme.toggle()
                 }}
               />

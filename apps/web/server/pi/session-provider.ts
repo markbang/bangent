@@ -1,4 +1,4 @@
-import { mkdirSync } from 'node:fs'
+import { existsSync, mkdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { type PiAssistantMessage, type SandboxProvider, SandboxRunError, type SandboxRunInput } from '../chat/types'
 import type { Runtime } from '../runtime'
@@ -8,11 +8,16 @@ import { type PiSession, type PiSessionStore, startPiSession } from './session'
 
 /** A chat session id that can also name its workspace: the Workspace's id pattern. Session ids from `SessionStore` match it. */
 const chatIdPattern = /^[a-z0-9-]{1,63}$/
+/** An account id from `AuthService`, used as the directory that holds the account's workspaces. */
+const userIdPattern = /^user-[a-z0-9-]{1,63}$/
 
 export interface SessionPiProviderOptions {
   runtime: Runtime
   sessions: PiSessionStore
-  /** One directory per chat session, `<workspaceRoot>/<chat session id>`, created on its first run. */
+  /**
+   * One directory per chat session, `<workspaceRoot>/<account id>/<chat session id>`, created on its first run. A workspace made
+   * before accounts existed stays at `<workspaceRoot>/<chat session id>`, where its checkpoints are bound.
+   */
   workspaceRoot: string
   /** Pi's private state per chat session, `<stateRoot>/<chat session id>`. Outside every workspace. */
   stateRoot: string
@@ -24,7 +29,7 @@ export interface SessionPiProviderOptions {
 }
 
 export interface SessionPiProvider extends SandboxProvider {
-  workspaceOf(chatId: string): string
+  workspaceOf(chatId: string, userId?: string): string
   /** The chat session's running Pi host, if one is up. */
   session(chatId: string): Promise<PiSession | undefined>
   /** Stops every Pi host; the provider can still start new ones. */
@@ -45,15 +50,19 @@ export function createSessionPiProvider({ runtime, sessions, workspaceRoot, stat
   const secrets = Object.entries(provider.env ?? {}).flatMap(([name, value]) => (/KEY|TOKEN|SECRET/.test(name) && value.length >= 8 ? [value] : []))
   const redact = (text: string) => secrets.reduce((out, secret) => out.split(secret).join('[redacted]'), text)
 
-  const workspaceOf = (chatId: string) => {
+  const workspaceOf = (chatId: string, userId?: string) => {
     if (!chatIdPattern.test(chatId)) throw new Error(`chat session id ${JSON.stringify(chatId)} must match ${chatIdPattern.source} to name a workspace`)
-    return join(root, chatId)
+    const legacy = join(root, chatId)
+    if (userId === undefined) return legacy
+    if (!userIdPattern.test(userId)) throw new Error(`account id ${JSON.stringify(userId)} must match ${userIdPattern.source} to name a workspace directory`)
+    const owned = join(root, userId, chatId)
+    return !existsSync(owned) && existsSync(legacy) ? legacy : owned
   }
 
-  function hostFor(chatId: string): Promise<PiSession> {
+  function hostFor(chatId: string, userId: string | undefined): Promise<PiSession> {
     const existing = hosts.get(chatId)
     if (existing) return existing
-    const projectRoot = workspaceOf(chatId)
+    const projectRoot = workspaceOf(chatId, userId)
     mkdirSync(projectRoot, { recursive: true })
     const started = startPiSession(sessions, chatId, {
       runtime,
@@ -87,10 +96,10 @@ export function createSessionPiProvider({ runtime, sessions, workspaceRoot, stat
       let failure: string | undefined
       let stopped = false
       try {
-        let session = await hostFor(chatId)
+        let session = await hostFor(chatId, input.userId)
         if (session.host.rpc.closed) {
           await end(chatId)
-          session = await hostFor(chatId)
+          session = await hostFor(chatId, input.userId)
         }
         live.set(input.runId, { chatId, session })
         for await (const event of session.host.rpc.prompt(lastUserText(input))) {
