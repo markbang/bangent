@@ -38,7 +38,7 @@ Deliberate exclusions: Tailwind, Postgres, Redis, multi-tenancy.
    BANGENT_PROVIDER=pi bun dev
    ```
 
-   Open http://localhost:3000. Until the one account exists, every page goes to `/setup`, and the log prints `bangent setup token: <token>` once per start; enter it there with an email and a password (at least 8 characters). After that the server has its account and registration is closed; `bun apps/web/server/auth/setup-token.ts` prints a fresh token if you missed the line and no account exists yet. Sessions last 12 hours idle and 30 days at most (`BANGENT_SESSION_IDLE_MS`, `BANGENT_SESSION_ABSOLUTE_MS`).
+   Open http://localhost:3000. Until the one account exists, every page goes to `/setup`; the first email and password (at least 8 characters) entered there become the admin account and close registration. Sessions last 12 hours idle and 30 days at most (`BANGENT_SESSION_IDLE_MS`, `BANGENT_SESSION_ABSOLUTE_MS`).
 
 3. Give Pi a model. Pi's own files configure it, in its agent directory beside the database (`.data/agent` here; `docs/local-auth.md`, `docs/decisions/0008-pi-agent-config.md`): `models.json` holds providers and their keys, `settings.json` the default model. The settings page edits both: enter a Pi provider id (`anthropic`, `openai`, `google`, `openrouter`, `deepseek`, …) and its key, then choose the model. A Claude Pro or Max token from `claude setup-token` is a valid `anthropic` key. You can also edit the files, or ask the agent to; a change applies from the next prompt:
 
@@ -56,7 +56,7 @@ The first log line names the provider: `bangent provider: pi (anthropic/claude-s
 
 On an amd64 Linux VPS with Docker Engine 25+ and Compose v2, where Traefik v3 already serves 80/443 through its Docker provider, optionally behind Cloudflare. No KVM is needed. Each conversation's commands mount an overlay in a user namespace of their own, so the compose file runs the container with `seccomp=unconfined` and `apparmor=unconfined`; on an Ubuntu 23.10 or later host, also run `sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0`. Commands run from the repository root; compose reads `deploy/.env`. Choices and measurements: `docs/decisions/0005-vps-deploy.md`.
 
-The app has one account, made with a one-time setup token on first start. The agent runs commands in the container as that account. See `docs/decisions/0007-owner-account.md`.
+The app has one account: the admin, made on the first visit to `/setup`. The agent runs commands in the container as that account. See `docs/decisions/0007-owner-account.md`.
 
 1. Configure:
 
@@ -72,7 +72,7 @@ The app has one account, made with a one-time setup token on first start. The ag
    docker compose -f deploy/docker-compose.yml up -d --build
    ```
 
-   The first start with no account logs `bangent setup token: <token>`. Open `https://<BANGENT_HOST>/setup`, enter the token, an email and a password; you are signed in and the token is gone. Missed the line? `docker compose -f deploy/docker-compose.yml exec bangent bun /app/apps/web/server/auth/setup-token.ts` prints a new one while no account exists. Sessions made before setup belong to the account afterwards. Then open `/settings`, enter a provider and its key, and choose the model; the next chat uses them.
+   Open `https://<BANGENT_HOST>/setup` as soon as the container is up and enter an email and a password; that account is the admin, you are signed in, and registration is closed. Until then, whoever reaches the page first becomes the admin. Sessions made before setup belong to the account afterwards. Then open `/settings`, enter a provider and its key, and choose the model; the next chat uses them.
 
    Upgrading from a version that took keys from `.env`: a key saved on the settings page moves to `/data/agent` on the first start and the log says so; conversations made before keep their folders under `/data/workspaces`. A key in `deploy/.env` (`ANTHROPIC_OAUTH_TOKEN`, `ANTHROPIC_API_KEY`) is no longer read: enter it on the settings page, then delete it from `.env`. `BANGENT_PI_MODEL` or `BANGENT_PI_AGENT_DIR` in `.env` stops the start and names what replaces it.
 
@@ -100,7 +100,7 @@ The app has one account, made with a one-time setup token on first start. The ag
 
 适用于 amd64 Linux VPS：Docker Engine 25+ 与 Compose v2，Traefik v3 已通过 Docker provider 占用 80/443，前面可以有 Cloudflare。不需要 KVM。每个对话的命令都在自己的用户命名空间里挂载 overlay，所以 compose 文件以 `seccomp=unconfined` 和 `apparmor=unconfined` 运行容器；主机是 Ubuntu 23.10 或更新版本时，还要执行 `sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0`。命令在仓库根目录执行；compose 读取 `deploy/.env`。取舍与实测见 `docs/decisions/0005-vps-deploy.md`。
 
-应用只有一个账户，首次启动时用一次性设置令牌创建。agent 以该账户的名义在容器内执行命令。见 `docs/decisions/0007-owner-account.md`。
+应用只有一个账户：首次访问 `/setup` 时创建的管理员。agent 以该账户的名义在容器内执行命令。见 `docs/decisions/0007-owner-account.md`。
 
 1. 配置：
 
@@ -116,7 +116,7 @@ The app has one account, made with a one-time setup token on first start. The ag
    docker compose -f deploy/docker-compose.yml up -d --build
    ```
 
-   没有账户时首次启动会在日志中打印 `bangent setup token: <token>`。打开 `https://<BANGENT_HOST>/setup`，填入令牌、邮箱和密码；提交后即登录，令牌随即失效。错过了这一行？在尚无账户时运行 `docker compose -f deploy/docker-compose.yml exec bangent bun /app/apps/web/server/auth/setup-token.ts` 会打印新令牌。设置完成前已有的会话归该账户所有。之后打开 `/settings`，填入 provider 和它的密钥，再选模型；下一次对话就会用上。
+   容器启动后立即打开 `https://<BANGENT_HOST>/setup`，填入邮箱和密码；该账户即管理员，提交后即登录，注册随即关闭。在此之前，谁先打开这个页面谁就成为管理员。设置完成前已有的会话归该账户所有。之后打开 `/settings`，填入 provider 和它的密钥，再选模型；下一次对话就会用上。
 
    从 `.env` 读密钥的旧版本升级：在设置页保存过的密钥会在首次启动时移到 `/data/agent`，日志会说明；之前的对话仍用 `/data/workspaces` 下原来的文件夹。`deploy/.env` 里的密钥（`ANTHROPIC_OAUTH_TOKEN`、`ANTHROPIC_API_KEY`）不再读取：请在设置页重新填写，然后从 `.env` 删除。`.env` 里若还有 `BANGENT_PI_MODEL` 或 `BANGENT_PI_AGENT_DIR`，服务会拒绝启动，并说明用什么代替。
 

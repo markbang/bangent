@@ -1,7 +1,7 @@
 import { dirname, resolve } from 'node:path'
 import { createChatApp } from './app'
 import { AttachmentStore, defaultAttachmentsRoot } from './attachments/attachment-store'
-import { AuthService, parsePositiveMs, setupTokenLine } from './auth/auth'
+import { AuthService, parsePositiveMs } from './auth/auth'
 import { RunStore } from './chat/run-store'
 import { defaultDatabasePath } from './db/database'
 import { defaultFilesRoot } from './files/list-files'
@@ -40,8 +40,7 @@ export async function startApiServer(): Promise<ApiServer> {
   const sessions = new SessionStore({ path: databasePath })
   const attachments = new AttachmentStore({ path: databasePath, root: defaultAttachmentsRoot() })
   const app = createChatApp({ auth, provider: local.provider, config: local.config, settings: local.settings, store, sessions, filesRoot: defaultFilesRoot(), attachments })
-  const token = auth.rotateSetupToken()
-  if (token !== undefined) console.log(setupTokenLine(token))
+  if (auth.setupRequired()) console.log('bangent: no account yet; the first visit to /setup creates the admin account and closes registration.')
   return {
     app,
     auth,

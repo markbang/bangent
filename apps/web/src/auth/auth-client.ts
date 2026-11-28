@@ -9,7 +9,7 @@ export class AuthApiError extends Error {
   }
 }
 
-/** Login and setup answer 401 for a wrong password or token: that is the form's error, not a lost session. */
+/** Login answers 401 for a wrong password: that is the form's error, not a lost session. */
 async function post(path: string, body: unknown): Promise<void> {
   const response = await fetch(path, { method: 'POST', credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
   if (response.ok) return
@@ -19,7 +19,7 @@ async function post(path: string, body: unknown): Promise<void> {
 
 export const login = (email: string, password: string) => post('/api/auth/login', { email, password })
 
-export const setup = (token: string, email: string, password: string) => post('/api/auth/setup', { token, email, password })
+export const setup = (email: string, password: string) => post('/api/auth/setup', { email, password })
 
 /** Ends the session on the server, then leaves for the sign-in page. */
 export async function signOut(): Promise<void> {

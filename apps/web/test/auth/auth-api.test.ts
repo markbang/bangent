@@ -49,10 +49,9 @@ const cookieOf = (response: Response, name: string) =>
     .slice(name.length + 1)
 
 async function setUp(s: Server) {
-  const token = s.auth.rotateSetupToken()!
-  const response = await s.json('POST', '/api/auth/setup', { token, email, password })
+  const response = await s.json('POST', '/api/auth/setup', { email, password })
   expect(response.status).toBe(201)
-  return { token, response, session: { sessionId: cookieOf(response, 'bangent_session')!, csrfToken: cookieOf(response, 'bangent_csrf')! } }
+  return { response, session: { sessionId: cookieOf(response, 'bangent_session')!, csrfToken: cookieOf(response, 'bangent_csrf')! } }
 }
 
 type Session = { sessionId: string; csrfToken: string }
@@ -103,19 +102,13 @@ describe('fresh database', () => {
 })
 
 describe('setup', () => {
-  test('the token works once, makes one argon2id account and signs it in; the token is gone', async () => {
+  test('the first account made is the argon2id owner and is signed in; registration is then closed', async () => {
     const s = server()
-    const first = s.auth.rotateSetupToken()!
-    const token = s.auth.rotateSetupToken()!
-    expect(token).not.toBe(first)
-    expect((await s.json('POST', '/api/auth/setup', { token: first, email, password })).status).toBe(401)
-    const { response } = await (async () => {
-      const response = await s.json('POST', '/api/auth/setup', { token, email, password })
-      return { response }
-    })()
+    const response = await s.json('POST', '/api/auth/setup', { email, password })
     expect(await body(response.clone())).toEqual({ status: 201, body: { user: { email: 'owner@example.test' } } })
     expect(cookieOf(response, 'bangent_session')).toBeString()
-    expect(await body(await s.json('POST', '/api/auth/setup', { token, email: 'other@example.test', password }))).toEqual({
+    expect(s.auth.ownerId()).toStartWith('user-')
+    expect(await body(await s.json('POST', '/api/auth/setup', { email: 'other@example.test', password }))).toEqual({
       status: 409,
       body: { error: { code: 'setup-complete', message: 'This server already has its account. Sign in instead.' } },
     })
@@ -125,17 +118,27 @@ describe('setup', () => {
     expect(users[0]!.email).toBe('owner@example.test')
     expect(users[0]!.password_hash).toStartWith('$argon2id$')
     expect(users[0]!.password_hash).not.toContain(password)
-    expect(db.query('SELECT count(*) AS n FROM setup_tokens').get()).toEqual({ n: 0 })
-    expect(s.auth.rotateSetupToken()).toBeUndefined()
     expect(await body(await s.fetch('/api/auth/state'))).toEqual({ status: 200, body: { setupRequired: false } })
   })
 
-  test('a short password and a missing email are refused and keep the token', async () => {
+  test('a short password and a missing email are refused and leave registration open', async () => {
     const s = server()
-    const token = s.auth.rotateSetupToken()!
-    expect((await s.json('POST', '/api/auth/setup', { token, email, password: 'short' })).status).toBe(400)
-    expect((await s.json('POST', '/api/auth/setup', { token, email: 'nobody', password })).status).toBe(400)
-    expect((await s.json('POST', '/api/auth/setup', { token, email, password })).status).toBe(201)
+    expect((await s.json('POST', '/api/auth/setup', { email, password: 'short' })).status).toBe(400)
+    expect((await s.json('POST', '/api/auth/setup', { email: 'nobody', password })).status).toBe(400)
+    expect((await s.json('POST', '/api/auth/setup', { email, password })).status).toBe(201)
+  })
+
+  test('two setups at once make one account', async () => {
+    const s = server()
+    const answers = await Promise.all(['a@example.test', 'b@example.test'].map((address) => s.json('POST', '/api/auth/setup', { email: address, password })))
+    expect(answers.map((answer) => answer.status).sort()).toEqual([201, 409])
+    expect(new Database(s.path, { readonly: true }).query('SELECT count(*) AS n FROM users').get()).toEqual({ n: 1 })
+  })
+
+  test('setup from another origin is refused', async () => {
+    const s = server()
+    expect((await s.json('POST', '/api/auth/setup', { email, password }, { origin: 'https://evil.example' })).status).toBe(403)
+    expect(s.auth.setupRequired()).toBe(true)
   })
 
   test('data made before the account belongs to the owner', async () => {

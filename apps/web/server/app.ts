@@ -250,14 +250,12 @@ export function createChatApp({ auth, provider, store, heartbeatMs = 15_000, ses
 
   app.post('/api/auth/setup', async (c) => {
     assertNoQuery(c)
-    const { token, email, password } = await readJson(c, 'invalid-setup', '{ "token": string, "email": string, "password": string }')
-    const result = await auth.setup({ token, email, password, ip: clientIp(c) })
+    const { email, password } = await readJson(c, 'invalid-setup', '{ "email": string, "password": string }')
+    const result = await auth.setup({ email, password })
     if (!result.ok) {
-      if (result.reason === 'limited') throw tooMany()
       if (result.reason === 'complete') throw new ApiError(409, 'setup-complete', 'This server already has its account. Sign in instead.')
       if (result.reason === 'invalid-email') throw new ApiError(400, 'invalid-setup', 'Enter an email address.')
-      if (result.reason === 'weak-password') throw new ApiError(400, 'invalid-setup', 'Use a password of at least 8 characters.')
-      throw new ApiError(401, 'invalid-setup', 'The setup token is not valid.')
+      throw new ApiError(400, 'invalid-setup', 'Use a password of at least 8 characters.')
     }
     issueCookies(c, result.session)
     return c.json({ user: { email: result.session.user.email } }, 201)

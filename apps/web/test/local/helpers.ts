@@ -36,8 +36,7 @@ export async function boot(base: string, { env = {}, cwd = base, home = join(bas
     log: (line) => logs.push(line),
   })
   const auth = new AuthService({ path: db })
-  const token = auth.rotateSetupToken()
-  if (token !== undefined) await auth.setup({ token, email: ownerEmail, password: ownerPassword, ip: 'test' })
+  if (auth.setupRequired()) await auth.setup({ email: ownerEmail, password: ownerPassword })
   const login = await auth.login({ email: ownerEmail, password: ownerPassword, ip: 'test' })
   if (!login.ok) throw new Error(`boot: signing in failed (${login.reason})`)
   const ownerId = login.session.user.id

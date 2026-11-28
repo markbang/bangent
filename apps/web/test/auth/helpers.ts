@@ -9,9 +9,7 @@ export type TestOwner = { auth: AuthService; userId: string; session: IssuedSess
 /** An `AuthService` whose account is set up and signed in once. */
 export async function testOwner(options: AuthOptions = {}): Promise<TestOwner> {
   const auth = new AuthService({ path: ':memory:', ...options })
-  const token = auth.rotateSetupToken()
-  if (token === undefined) throw new Error('testOwner: the database already has an account')
-  const result = await auth.setup({ token, email: ownerEmail, password: ownerPassword, ip: 'test' })
+  const result = await auth.setup({ email: ownerEmail, password: ownerPassword })
   if (!result.ok) throw new Error(`testOwner: setup failed (${result.reason})`)
   return { auth, userId: result.session.user.id, session: result.session }
 }
