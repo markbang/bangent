@@ -54,6 +54,15 @@ async function newChat(page: Page): Promise<string> {
   return id
 }
 
+async function modelCatalog(page: Page) {
+  const view = {
+    provider: 'pi', status: 'ready', model: 'alpha/family/one', agentDir: '/data/agent', providers: [],
+    models: [{ provider: 'alpha', id: 'family/one' }, { provider: 'beta', id: 'family/one' }],
+  }
+  await page.route('**/api/settings', (route) => route.fulfill({ json: view }))
+  return view
+}
+
 async function filesFor(page: Page, query: string): Promise<string[]> {
   const response = await page.request.get(`/api/files?q=${encodeURIComponent(query)}`)
   expect(response.status()).toBe(200)
@@ -748,15 +757,16 @@ test('/ lists commands; /clear clears, /pause asks inline, /resume runs the sand
   expect(errors).toEqual([])
 })
 
-test('/model and the model button pick a model that is sent with the next message', async ({ page }) => {
+test('/model and the model button use the settings catalog and send this chat’s selection', async ({ page }) => {
   const errors = trackErrors(page)
+  const view = await modelCatalog(page)
   await page.setViewportSize({ width: 1440, height: 900 })
   await open(page)
   await newChat(page)
   const input = await readyComposer(page)
   const button = page.getByTestId('model-button')
-  await expect(button).toHaveText('Claude Sonnet 4.5')
-  await expect(button).toHaveAccessibleName('Choose model: Claude Sonnet 4.5')
+  await expect(button).toHaveText('alpha/family/one')
+  await expect(button).toHaveAccessibleName('Choose model: alpha/family/one')
   await expect(button).toHaveAttribute('aria-haspopup', 'listbox')
   await expect(button).toHaveAttribute('aria-expanded', 'false')
 
@@ -765,33 +775,48 @@ test('/model and the model button pick a model that is sent with the next messag
   await page.keyboard.press('Enter')
   await expect(input).toHaveValue('')
   await expect(button).toHaveAttribute('aria-expanded', 'true')
-  await expect.poll(() => optionTexts(composerOptions(page))).toEqual(['Claude Sonnet 4.5✓', 'GPT-5.1', 'DeepSeek V3.2'])
-  await page.keyboard.press('ArrowDown')
-  await expect.poll(() => optionTexts(composerOptions(page))).toEqual(['Claude Sonnet 4.5✓', 'GPT-5.1✓', 'DeepSeek V3.2'])
-  await page.keyboard.press('Enter')
-  await expect(button).toHaveText('GPT-5.1')
-  await expect(button).toHaveAttribute('aria-expanded', 'false')
-  await expect(composerMenu(page)).toHaveCount(0)
-  await expect(input).toBeFocused()
-
-  await button.click()
-  await expect(composerMenu(page)).toBeVisible()
-  await expect.poll(() => optionText(page.locator('[data-testid="composer-option"][data-selected="true"]'))).toBe('GPT-5.1✓')
-  await composerOptions(page).filter({ hasText: 'DeepSeek V3.2' }).click()
-  await expect(button).toHaveText('DeepSeek V3.2')
-  await expect(input).toBeFocused()
-  await button.click()
+  const list = page.getByRole('listbox', { name: 'Models' })
+  await expect(list.getByRole('option')).toHaveText(['Default · alpha/family/one', 'alpha/family/one', 'beta/family/one'])
   await page.keyboard.press('ArrowUp')
-  await page.keyboard.press('Tab')
-  await expect(button).toHaveText('GPT-5.1')
+  await expect(list.getByRole('option', { selected: true })).toHaveText('Default · alpha/family/one')
+  await page.keyboard.press('Enter')
+  await expect(button).toHaveText('beta/family/one')
+  await expect(button).toHaveAttribute('aria-expanded', 'false')
   await expect(input).toBeFocused()
 
   const request = page.waitForRequest((candidate) => candidate.method() === 'POST' && new URL(candidate.url()).pathname === '/api/chat')
   await send(page, 'which model')
-  expect((await request).postDataJSON()).toMatchObject({ model: 'gpt-5.1' })
+  expect((await request).postDataJSON()).toMatchObject({ model: 'beta/family/one' })
   await expect(lastAssistantText(page)).toHaveText('You said: which model')
 
+  view.models.push({ provider: 'beta', id: 'new' })
+  view.model = 'beta/new'
+  await button.click()
+  await expect(list.getByRole('option', { selected: true })).toHaveText('beta/family/one')
+  await list.getByRole('option', { name: 'Default · beta/new', exact: true }).click()
+  await expect(button).toHaveText('beta/new')
+  await expect(input).toBeFocused()
+  view.model = 'alpha/family/one'
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await expect(button).toHaveText('alpha/family/one')
+
   expect(errors).toEqual([])
+})
+
+test('an older chat follows the platform default without losing its draft', async ({ page, baseURL }) => {
+  const view = await modelCatalog(page)
+  const csrf = (await page.context().cookies()).find((cookie) => cookie.name === 'bangent_csrf')!
+  const headers = { origin: new URL(baseURL!).origin, 'x-csrf-token': csrf.value }
+  const create = await page.request.post('/api/sessions', { headers })
+  expect(create.status()).toBe(201)
+  const { session } = await create.json()
+  const legacy = { messages: [], model: 'gpt-5.1', draft: 'keep my draft' }
+  expect((await page.request.put(`/api/sessions/${session.id}`, { headers, data: legacy })).ok()).toBe(true)
+  await page.goto(`/s/${session.id}`)
+  await expect(page.getByTestId('model-button')).toHaveText(view.model)
+  await expect(composerInput(page)).toHaveValue(legacy.draft)
+  await page.goto('/settings')
+  await expect(page.getByTestId('settings-model')).toHaveValue(view.model)
 })
 
 test('Shift+Enter keeps a newline; past six lines the field scrolls and a long paste stays inside it', async ({ page }) => {
@@ -859,9 +884,14 @@ test('Escape closes the @ list and the model list and returns focus to the input
   await expect(composerMenu(page)).toHaveCount(0)
   await input.fill('')
 
+  await input.fill('keep this draft')
   await page.getByTestId('model-button').click()
   await expect(composerMenu(page)).toBeVisible()
+  await expect(page.getByRole('option', { name: 'No models configured' })).toBeDisabled()
+  await page.keyboard.press('Enter')
+  await expect(input).toHaveValue('keep this draft')
   await page.keyboard.press('Escape')
+  await input.fill('')
   await expect(composerMenu(page)).toHaveCount(0)
   await expect(input).toBeFocused()
 
@@ -1097,6 +1127,7 @@ test('the editor offers Send for a nonempty draft and Stop in its place while st
 test('a session lives at /s/<id> and keeps messages, draft and model across reloads', async ({ page }) => {
   const errors = trackErrors(page)
   ensureDir(sessionScreenshotDir)
+  await modelCatalog(page)
   await page.setViewportSize({ width: 1440, height: 900 })
   const landed = await open(page)
   await page.reload({ waitUntil: 'networkidle' })
@@ -1107,8 +1138,8 @@ test('a session lives at /s/<id> and keeps messages, draft and model across relo
   await send(page, 'persist me')
   await expect(lastAssistantText(page)).toHaveText('You said: persist me')
   await page.getByTestId('model-button').click()
-  await composerOptions(page).filter({ hasText: 'GPT-5.1' }).click()
-  await expect(page.getByTestId('model-button')).toHaveText('GPT-5.1')
+  await composerOptions(page).filter({ hasText: 'beta/family/one' }).click()
+  await expect(page.getByTestId('model-button')).toHaveText('beta/family/one')
 
   const draft = 'a draft that survives'
   const saved = page.waitForResponse((response) => {
@@ -1124,7 +1155,7 @@ test('a session lives at /s/<id> and keeps messages, draft and model across relo
   await expect(page.getByTestId('user-message')).toHaveText(['persist me'])
   await expect(lastAssistantText(page)).toHaveText('You said: persist me')
   await expect(composerInput(page)).toHaveValue(draft)
-  await expect(page.getByTestId('model-button')).toHaveText('GPT-5.1')
+  await expect(page.getByTestId('model-button')).toHaveText('beta/family/one')
   await expect(sidebar(page).locator('[data-testid="session-row"][aria-current="page"]')).toHaveCount(1)
 
   await page.goto('/', { waitUntil: 'networkidle' })

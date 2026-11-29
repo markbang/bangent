@@ -37,7 +37,7 @@ describe('SessionStore on SQLite', () => {
     const store = open(tempDbPath())
     const session = store.create()
     expect(session).toEqual({ id: expect.stringMatching(/^[A-Za-z0-9_-]{1,80}$/), title: 'Untitled' })
-    expect(store.get(session.id)).toEqual({ session, messages: [], draft: '', model: 'claude-sonnet-4.5' })
+    expect(store.get(session.id)).toEqual({ session, messages: [], draft: '', model: 'default' })
     expect(store.create({ title: 'Named', model: 'gpt-5.1' })).toMatchObject({ title: 'Named' })
   })
 

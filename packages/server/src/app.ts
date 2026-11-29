@@ -21,7 +21,7 @@ import type { LocalSettings, ServerConfig } from './local/provider'
 import { AgentFileError } from './pi/agent-dir'
 import { LayerRequestError } from './pi/session-provider'
 import type { OwnerSessions, SessionStore } from './sessions/session-store'
-import { SettingsInputError } from './settings/input'
+import { isModelKey, SettingsInputError } from './settings/input'
 
 type ErrorCode = ApiErrorCode
 
@@ -52,7 +52,7 @@ const isKnownPartType = (type: unknown) =>
   typeof type === 'string' && (knownPartTypes.has(type) || type.startsWith('data-') || type.startsWith('tool-'))
 
 const runIdPattern = /^[A-Za-z0-9_-]+$/
-const modelPattern = /^[A-Za-z0-9._:-]{1,64}$/
+const legacyModelPattern = /^[A-Za-z0-9._:-]{1,64}$/
 const sessionIdPattern = /^[A-Za-z0-9_-]{1,80}$/
 const maxDraftLength = 100_000
 const maxTitleLength = 200
@@ -103,8 +103,8 @@ async function readJson(c: Context<AuthEnv>, code: ErrorCode, shape: string): Pr
 }
 
 function assertModel(model: unknown): asserts model is string {
-  if (typeof model !== 'string' || !modelPattern.test(model)) {
-    throw new ApiError(400, 'invalid-model', `"model" must be a model id like "claude-sonnet-4.5", got ${JSON.stringify(model)}.`)
+  if (typeof model !== 'string' || !(isModelKey(model) || legacyModelPattern.test(model))) {
+    throw new ApiError(400, 'invalid-model', 'Send a model as "provider/id" or "default".')
   }
 }
 

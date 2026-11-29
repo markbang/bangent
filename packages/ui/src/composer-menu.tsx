@@ -153,7 +153,7 @@ export function ComposerMenu({
                   key={option.id}
                   id={composerOptionId(id, index)}
                   role="option"
-                  aria-selected={index === activeIndex}
+                  aria-selected={option.checked ?? (index === activeIndex)}
                   data-selected={index === activeIndex ? 'true' : undefined}
                   data-testid="composer-option"
                   data-separated={option.separated ? 'true' : undefined}
@@ -164,7 +164,7 @@ export function ComposerMenu({
                   {...stylex.props(styles.option, option.separated && styles.separated, index === activeIndex && surface.itemHighlighted)}
                 >
                   <span {...stylex.props(styles.label, option.mono && styles.mono)}>{option.label}</span>
-                  {index === activeIndex || option.checked ? (
+                  {(option.checked ?? (index === activeIndex)) ? (
                     <span data-testid="composer-option-check" aria-hidden="true" {...stylex.props(styles.check)}>
                       <Icon name="check" tone="inherit" />
                     </span>

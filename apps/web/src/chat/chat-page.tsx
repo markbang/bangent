@@ -318,10 +318,12 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
       }
       for (const id of approvalPartIds(state.messages)) seenApprovals.current.add(id)
       chatRef.current.setMessages(state.messages)
-      autosave.markLoaded(sessionId, { messages: state.messages, draft: state.draft, model: state.model })
+      // Unqualified ids saved by the demo picker never selected a Pi model.
+      const selection = state.model.includes('/') ? state.model : defaultModel
+      autosave.markLoaded(sessionId, { messages: state.messages, draft: state.draft, model: selection })
       setSessions(list)
       setDraft(state.draft)
-      setModel(state.model)
+      setModel(selection)
       setLoadedId(sessionId)
     }
     load().catch((error: unknown) => console.warn('Loading sessions failed', error))

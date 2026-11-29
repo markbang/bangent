@@ -1,3 +1,4 @@
+import { modelKey } from '@bangent/sdk'
 import { Button, Combobox, focusRing, TextInput } from '@bangent/ui'
 import { border, color, space, type } from '@bangent/ui/tokens.stylex'
 import * as stylex from '@stylexjs/stylex'
@@ -5,7 +6,7 @@ import { Link } from '@tanstack/react-router'
 import { useEffect, useState, type ReactNode } from 'react'
 import { signOut } from '../auth/auth-client'
 import { page } from '../page-styles'
-import { getSettings, type ModelRef, removeProvider, saveKey, saveModel, type SettingsView } from './settings-client'
+import { getSettings, removeProvider, saveKey, saveModel, type SettingsView } from './settings-client'
 
 const styles = stylex.create({
   section: {
@@ -77,6 +78,8 @@ const styles = stylex.create({
   },
   path: {
     margin: 0,
+    paddingInlineStart: 0,
+    listStyle: 'none',
     paddingTop: space.x2l,
     fontFamily: type.monoFont,
     fontSize: type.captionSize,
@@ -105,8 +108,6 @@ function Section({ id, title, children }: { id: string; title: string; children:
 }
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
-
-const modelName = (model: ModelRef) => `${model.provider}/${model.id}`
 
 function Status({ view }: { view: SettingsView }) {
   if (view.provider === 'fake') return <p {...stylex.props(styles.status)}>Fake</p>
@@ -152,6 +153,8 @@ export function SettingsPage() {
     }
   }
 
+  const options = view?.models.map(modelKey).map((value) => ({ value, label: value })) ?? []
+
   return (
     <main data-testid="settings-page" aria-busy={view === undefined} {...stylex.props(page.column, page.document)}>
       <header {...stylex.props(page.header)}>
@@ -183,9 +186,10 @@ export function SettingsPage() {
                 placeholder=""
                 emptyText="No model"
                 inputTestId="settings-model"
-                options={view.models.map((model) => ({ value: modelName(model), label: modelName(model) }))}
+                options={options}
+                defaultValue={options.find((option) => option.value === view.model)}
                 onValueChange={(option) => {
-                  const model = view.models.find((candidate) => modelName(candidate) === option?.value)
+                  const model = view.models.find((candidate) => modelKey(candidate) === option?.value)
                   if (model) void apply(() => saveModel(model))
                 }}
               />
@@ -216,9 +220,10 @@ export function SettingsPage() {
             </div>
           </Section>
 
-          <p data-testid="settings-agent-dir" {...stylex.props(styles.path)}>
-            {view.agentDir}
-          </p>
+          <ul role="list" aria-label="Configuration files" {...stylex.props(styles.path)}>
+            <li>{view.agentDir}/models.json</li>
+            <li>{view.agentDir}/settings.json</li>
+          </ul>
         </>
       )}
       {notice === undefined ? null : (

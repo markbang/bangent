@@ -1,7 +1,7 @@
 import type { UIMessage } from 'ai'
 
-/** The model a session starts on when it names none. */
-export const defaultModel = 'claude-sonnet-4.5'
+/** Follow the configured model for each prompt instead of pinning this chat to a provider/id. */
+export const defaultModel = 'default'
 
 export type SessionSummary = { id: string; title: string }
 

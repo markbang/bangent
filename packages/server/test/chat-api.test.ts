@@ -511,7 +511,7 @@ describe('/api/sessions', () => {
     expect(session.title).toBe('Untitled')
 
     const fresh = (await (await call('GET', `/api/sessions/${session.id}`)).json()) as Record<string, unknown>
-    expect(fresh).toEqual({ session, messages: [], draft: '', model: 'claude-sonnet-4.5' })
+    expect(fresh).toEqual({ session, messages: [], draft: '', model: 'default' })
 
     const put = await call('PUT', `/api/sessions/${session.id}`, { messages: answered, draft: 'next question', model: 'gpt-5.1' })
     expect(put.status).toBe(200)

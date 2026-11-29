@@ -1,6 +1,7 @@
+import type { ModelRef } from '@bangent/protocol'
 import { existsSync, mkdirSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import { type ApprovalAnswer, type LayerChange, type PiAssistantMessage, type SandboxProvider, SandboxRunError, type SandboxRunInput } from '../chat/types'
+import { type ApprovalAnswer, type LayerChange, type PiAssistantMessage, type PiEvent, type SandboxProvider, SandboxRunError, type SandboxRunInput } from '../chat/types'
 import type { Layer, Layers } from '../layer'
 import type { Runtime } from '../runtime'
 import type { PiProvider } from './host'
@@ -45,6 +46,7 @@ export interface SessionPiProviderOptions {
 }
 
 export interface SessionPiProvider extends SandboxProvider {
+  run(input: SandboxRunInput, selected?: ModelRef): AsyncIterable<PiEvent>
   respond(answer: ApprovalAnswer): boolean
   stop(runId: string): Promise<boolean>
   workspaceOf(chatId: string, userId?: string): string
@@ -208,7 +210,7 @@ export function createSessionPiProvider({
     },
     apply: (chatId, userId, { paths, overwrite }) => changeLayer(chatId, userId, (layer) => layer.apply(paths, { overwrite: overwrite === true })),
     discard: (chatId, userId, { paths }) => changeLayer(chatId, userId, (layer) => layer.discard(paths)),
-    async *run(input: SandboxRunInput) {
+    async *run(input, selected) {
       if (input.chatId === undefined) throw new SandboxRunError('a Pi run needs the chat session id as the request "id"')
       const chatId = input.chatId
       if (changing.has(chatId)) throw new SandboxRunError("this chat's changes are being applied or discarded; send again once that is done")
@@ -223,7 +225,7 @@ export function createSessionPiProvider({
           session = await hostFor(chatId, input.userId)
         }
         live.set(input.runId, { chatId, session })
-        for await (const event of session.host.rpc.prompt(lastUserText(input))) {
+        for await (const event of session.host.rpc.prompt(lastUserText(input), selected)) {
           if (event.type === 'message_end' && event.message.role === 'assistant') {
             const message = event.message as PiAssistantMessage
             if (message.stopReason === 'error') failure = redact(message.errorMessage ?? 'the model returned an error')

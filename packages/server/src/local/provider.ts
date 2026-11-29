@@ -1,4 +1,4 @@
-import type { ProviderName, ProviderStatus, ServerConfig, SettingsView, WorkspaceRootSource } from '@bangent/protocol'
+import { defaultModel, modelKey, type ProviderName, type ProviderStatus, type ServerConfig, type SettingsView, type WorkspaceRootSource } from '@bangent/protocol'
 import { existsSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
@@ -218,7 +218,7 @@ export async function startLocalProvider({ env = process.env, cwd = process.cwd(
       config.error = joined([probed?.problem, noModel()])
     } else {
       config.status = 'ready'
-      config.model = `${probed.model.provider}/${probed.model.id}`
+      config.model = modelKey(probed.model)
       const error = lastRunError ?? probed.problem
       if (error !== undefined) config.error = error
     }
@@ -326,7 +326,9 @@ export async function startLocalProvider({ env = process.env, cwd = process.cwd(
       if (session === undefined || config.status !== 'ready') {
         throw new SandboxRunError(`Pi ${config.status === 'unavailable' ? 'is unavailable' : 'has no model'}: ${config.error}`)
       }
-      yield* session.run(input)
+      const selected = input.model === defaultModel ? probed?.model : probed?.models.find((entry) => modelKey(entry) === input.model)
+      if (input.model !== undefined && !selected) throw new SandboxRunError('The selected model is no longer available. Choose a model from the composer or use the default from Settings.')
+      yield* session.run(input, selected)
     },
     ...(session && {
       respond: (answer) => session.respond(answer),

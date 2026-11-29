@@ -1,18 +1,10 @@
-import { defaultModel } from '@bangent/protocol'
+import { defaultModel, modelKey, type SettingsView } from '@bangent/sdk'
 
 export type Trigger = { kind: 'mention' | 'command'; start: number; end: number; query: string }
 
 export type ComposerItem = { id: string; label: string; mono: boolean; insert: string; checked?: boolean; separated?: boolean }
 
 export type SlashCommand = 'model' | 'clear' | 'pause' | 'resume'
-
-export type Model = { id: string; label: string }
-
-export const models: readonly Model[] = [
-  { id: 'claude-sonnet-4.5', label: 'Claude Sonnet 4.5' },
-  { id: 'gpt-5.1', label: 'GPT-5.1' },
-  { id: 'deepseek-v3.2', label: 'DeepSeek V3.2' },
-]
 
 export { defaultModel }
 
@@ -64,14 +56,13 @@ export function commandItems(query: string): ComposerItem[] {
     .map((command) => ({ id: `command:${command}`, label: `/${command}`, mono: true, insert: `/${command}` }))
 }
 
-export function modelItems(current: string): ComposerItem[] {
-  return models.map((model) => ({
-    id: `model:${model.id}`,
-    label: model.label,
-    mono: false,
-    insert: model.id,
-    checked: model.id === current,
-  }))
+export function modelItems(view: Pick<SettingsView, 'models' | 'model'> | undefined, current: string): ComposerItem[] {
+  if (!view || view.models.length === 0) return []
+  const option = (key: string, label: string): ComposerItem => ({ id: `model:${key}`, label, mono: true, insert: key, checked: key === current })
+  return [
+    ...(view.model ? [option(defaultModel, `Default · ${view.model}`)] : []),
+    ...view.models.map(modelKey).map((key) => option(key, key)),
+  ]
 }
 
 /** Replaces the trigger token with `insert` plus exactly one space; the caret lands after the space. */

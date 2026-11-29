@@ -10,7 +10,7 @@ export type Cursor = { runId: string; seq: number }
 
 export const formatCursor = ({ runId, seq }: Cursor) => `${runId}:${seq}`
 
-/** `id` names the chat session; a server with a workspace per session requires it. */
+/** `model` is `provider/id` for a per-chat choice, `default` to follow Settings, or omitted to let Pi resume its session as-is. */
 export type ChatRequestBody = { id?: string; messages: UIMessage[]; model?: string }
 
 /** The `data-approval` part: answer it at `paths.approval(runId, requestId)`. */

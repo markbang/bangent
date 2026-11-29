@@ -16,6 +16,20 @@ Pi's agent directory is `agent` in the server's data directory, beside the datab
 
 The server reads no key from its environment, and Pi's environment is an allowlist with a private `HOME` (`docs/design/runtime.md` §9.7): a key in your shell, or a cloud login under your home, never configures Pi. A change to `models.json` or `settings.json` applies from the next prompt; a running prompt is not cut.
 
+## Edit the platform configuration / 修改平台配置
+
+Settings changes the default model and provider keys. The composer reads the same Pi catalog. **Default** follows Settings on the next prompt; selecting `provider/id` pins that chat only. Reopen the picker after editing the files. An unavailable pin is not silently replaced. 设置页改全局默认值；输入框切换只影响当前会话。选「Default」恢复跟随。配置变更不打断正在生成的回复。
+
+For a custom endpoint or a model list, edit the persistent files on the Docker host, not the checkout or `deploy/.env`. From the repository root (or use your active Compose wrapper):
+
+```sh
+container=$(docker compose -f deploy/docker-compose.yml ps -q bangent)
+data=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Source}}{{end}}{{end}}' "$container")
+test -n "$data" && sudoedit "$data/agent/models.json"
+```
+
+`models.json` 管端点、模型列表和 key；同目录的 `settings.json` 管 `defaultProvider` / `defaultModel`。保留文件原属主和 `0600` 权限，不要把 `models.json` 贴到聊天或工单。The workspace's `.pi/` is project configuration, not this platform-wide provider store.
+
 ## A built-in provider
 
 One entry: the provider's Pi id and its key.

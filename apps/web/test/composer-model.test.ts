@@ -10,7 +10,6 @@ import {
   isSendKey,
   mentionItems,
   modelItems,
-  models,
   moveIndex,
   removeTrigger,
 } from '../src/chat/composer-model'
@@ -112,16 +111,14 @@ describe('/ commands', () => {
   })
 })
 
-test('models carry their ids and check the current one', () => {
-  expect(modelItems('gpt-5.1').map(({ label, insert, checked }) => [label, insert, checked])).toEqual([
-    ['Claude Sonnet 4.5', 'claude-sonnet-4.5', false],
-    ['GPT-5.1', 'gpt-5.1', true],
-    ['DeepSeek V3.2', 'deepseek-v3.2', false],
+test('model choices come from Pi, distinguish providers and can follow the configured default', () => {
+  const models = [{ provider: 'local', id: 'a/b' }, { provider: 'remote', id: 'a/b' }]
+  const catalog = { models, model: 'local/a/b' }
+  expect(modelItems(catalog, 'remote/a/b').map(({ insert, checked }) => [insert, checked])).toEqual([
+    [defaultModel, false], ['local/a/b', false], ['remote/a/b', true],
   ])
-})
-
-test('the model a new session starts on is offered first', () => {
-  expect(models[0]!.id).toBe(defaultModel)
+  expect(modelItems(catalog, defaultModel).filter((item) => item.checked).map((item) => item.insert)).toEqual([defaultModel])
+  expect(modelItems({ models: [], model: null }, defaultModel)).toEqual([])
 })
 
 test('selection wraps both ways', () => {

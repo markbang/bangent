@@ -7,6 +7,8 @@ export type WorkspaceRootSource = 'env' | 'default'
 
 export type ModelRef = { provider: string; id: string }
 
+export const modelKey = ({ provider, id }: ModelRef): string => `${provider}/${id}`
+
 /** `GET /api/settings`: what Pi makes of its agent directory. Never a key. */
 export type SettingsView = {
   provider: ProviderName

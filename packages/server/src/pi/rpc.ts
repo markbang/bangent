@@ -1,9 +1,11 @@
+import type { ModelRef } from '@bangent/protocol'
 import type { PiAgentMessage, PiEvent } from '../chat/types'
 
 /** `get_state` data as Pi 1.6.1 sends it (`docs/spikes/pi-rpc.md` §1). */
 export type PiState = {
   sessionId: string
   sessionFile?: string
+  model?: ModelRef
   isStreaming: boolean
   messageCount: number
   pendingMessageCount: number
@@ -142,11 +144,17 @@ export class PiRpc {
    * Sends one prompt and yields its events, `agent_settled` included, then stops. A settled prompt is only ever ended by
    * `agent_settled`: an abort arrives there too, with `aborted: true`. One prompt at a time.
    */
-  async *prompt(message: string): AsyncGenerator<PiEvent> {
+  async *prompt(message: string, model?: ModelRef): AsyncGenerator<PiEvent> {
     if (this.#prompting) throw new PiRpcError('busy', 'a prompt is already streaming; wait for its agent_settled or abort it')
     this.#prompting = true
     try {
       this.#events.length = 0
+      if (model) {
+        const current = (await this.state()).model
+        if (model.provider !== current?.provider || model.id !== current.id) {
+          await this.request({ type: 'set_model', provider: model.provider, modelId: model.id })
+        }
+      }
       await this.request({ type: 'prompt', message })
       for (;;) {
         const event = this.#events.shift()

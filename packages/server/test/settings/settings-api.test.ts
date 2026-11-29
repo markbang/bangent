@@ -129,6 +129,29 @@ describe('settings API on Pi files', () => {
     expect(used).toBe('fake-2')
   }, 60_000)
 
+  test('the composer switches the actual upstream model for one chat; a missing model never sends a prompt', async () => {
+    const { base } = tempBase()
+    const ids = ['family/one', 'family/two']
+    writeAgentFile(base, 'models.json', fakeModelsJson(fake.url, ids))
+    writeAgentFile(base, 'settings.json', { defaultProvider: 'fake', defaultModel: ids[0] })
+    const server = await start(base)
+    const a = server.sessions.create().id
+    const b = server.sessions.create().id
+    const send = async (id: string, model: string) => {
+      const res = await server.post('/api/chat', { id, model, messages: [{ id: crypto.randomUUID(), role: 'user', parts: [{ type: 'text', text: 'Hello.' }] }] })
+      expect(res.status).toBe(200)
+      return (await readChunks(res)).chunks
+    }
+    for (const [id, choice, upstream] of [[a, 'default', 'family/one'], [a, 'fake/family/two', 'family/two'], [b, 'default', 'family/one'], [a, 'default', 'family/one']] as const) {
+      expect(textOfChunks(await send(id, choice))).toBe('ack: Hello.')
+      expect(fake.requests.at(-1)?.model).toBe(upstream)
+    }
+    expect(readAgentFile(base, 'settings.json')).toMatchObject({ defaultModel: 'family/one' })
+    const before = fake.requests.length
+    expect(await send(a, 'fake/gone')).toContainEqual({ type: 'error', errorText: expect.stringMatching(/no longer available/i) })
+    expect(fake.requests.length).toBe(before)
+  }, 60_000)
+
   test('bad input answers 400 without echoing a key; a models.json the server cannot parse answers 409 and stays as it is', async () => {
     const { base } = tempBase()
     const server = await start(base)

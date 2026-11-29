@@ -10,14 +10,13 @@ import {
   insertReference,
   maxMentionFiles,
   mentionItems,
-  modelItems,
-  models,
   moveIndex,
   removeTrigger,
   type ComposerItem,
   type SlashCommand,
   type Trigger,
 } from './composer-model'
+import { useModelCatalog } from './model-catalog'
 import { finalTranscript, speechRecognition, type SpeechRecognitionLike } from './speech'
 import { api } from '../api'
 
@@ -230,8 +229,9 @@ export function Composer({
   const trigger = modelOpen ? null : detectTrigger(value, caret)
   const menu: Menu | null = modelOpen ? { kind: 'model' } : trigger && trigger.start !== dismissedAt ? { kind: 'trigger' } : null
   const files = useWorkspaceFiles(focused && menu?.kind === 'trigger' && trigger?.kind === 'mention' ? trigger.query : null)
+  const { choices, label: modelLabel, emptyText: emptyModels, refresh } = useModelCatalog(model)
   const items: ComposerItem[] = modelOpen
-    ? modelItems(model)
+    ? choices
     : trigger?.kind === 'mention'
       ? mentionItems(files, sessions, trigger.query)
       : trigger?.kind === 'command'
@@ -239,7 +239,6 @@ export function Composer({
         : []
   const activeIndex = Math.min(active, Math.max(items.length - 1, 0))
   const open = focused && menu !== null
-  const modelLabel = models.find((entry) => entry.id === model)?.label ?? model
 
   const focusInput = () => inputRef.current?.focus()
 
@@ -256,7 +255,8 @@ export function Composer({
   }
 
   const openModels = () => {
-    setActive(Math.max(models.findIndex((entry) => entry.id === model), 0))
+    refresh()
+    setActive(Math.max(choices.findIndex((item) => item.checked), 0))
     setModelOpen(true)
     focusInput()
   }
@@ -307,6 +307,10 @@ export function Composer({
       if (event.key === 'Escape') {
         event.preventDefault()
         close()
+        return
+      }
+      if (event.key === 'Enter' && !event.shiftKey && modelOpen && items.length === 0) {
+        event.preventDefault()
         return
       }
       if (((event.key === 'Enter' && !event.shiftKey) || event.key === 'Tab') && items.length > 0) {
@@ -439,7 +443,7 @@ export function Composer({
         anchor={formRef}
         options={items}
         activeIndex={activeIndex}
-        emptyText={modelOpen ? 'No models' : trigger?.kind === 'command' ? 'No commands' : 'No files'}
+        emptyText={modelOpen ? emptyModels : trigger?.kind === 'command' ? 'No commands' : 'No files'}
         onActiveChange={setActive}
         onSelect={choose}
         onClose={close}
