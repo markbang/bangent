@@ -2,7 +2,7 @@
 
 Pi on your own server, from your phone.
 
-bangent runs [Pi](https://pi.dev) the way the `pi` CLI runs it (`docs/decisions/0013-pi-as-the-cli-runs-it.md`): in a project directory, as the server's user, with its environment and Pi's own agent directory, every built-in tool, extension, skill, prompt template and MCP server on. The web app is a window on that Pi: its replies, tool calls and diffs, `/` commands, `!` commands, model and thinking level, extension dialogs, fork and clone. A run belongs to Pi, not to the page: lock the phone and it keeps going; open the page again and it picks the stream back up. Pi's session files are the conversations.
+bangent runs [Pi](https://pi.dev) inside its server, through Pi's SDK, put together the way the `pi` CLI puts it together (`docs/decisions/0013-pi-in-the-server.md`): in a project directory, with every built-in tool, extension, skill, prompt template and MCP server on, so a Pi extension works unchanged. Its configuration is the platform's: an agent directory beside the server's data, never your `~/.pi/agent`. The server holds no state of its own; Pi's session files are the conversations. The web app is a window on that Pi: its replies, tool calls and diffs, `/` commands, `!` commands, model and thinking level, extension dialogs, fork and clone. A run belongs to Pi, not to the page: lock the phone and it keeps going; open the page again and it picks the stream back up.
 
 bangent adds no sandbox and no approval. Isolation is the environment it runs in: on a VPS, the container. An owner who wants approvals installs an extension that asks; its dialog appears above the composer.
 
@@ -14,7 +14,7 @@ Pre-alpha. One owner, one server (`docs/decisions/0005-vps-deploy.md`, `docs/dec
 
 | Layer | Choice |
 |---|---|
-| Agent | [Pi](https://pi.dev) 1.6.1, `pi --mode rpc`, one process per session in use |
+| Agent | [Pi](https://pi.dev) 1.6.1 SDK in the server process, one `AgentSessionRuntime` per session in use |
 | Server | Bun + Hono for `/api` and SSE; TanStack Start for SSR |
 | Wire | Pi's own RPC records, folded into one view by a reducer the server and the page share (`packages/protocol`) |
 | Widgets | Base UI (`@base-ui/react`) |
@@ -40,17 +40,17 @@ Deliberate exclusions: Tailwind, Postgres, Redis, multi-tenancy.
 
    Open http://localhost:3000. Until the one account exists, every page goes to `/setup`; the first email and password (at least 8 characters) entered there become the admin account and close registration. Sessions last 12 hours idle and 30 days at most (`BANGENT_SESSION_IDLE_MS`, `BANGENT_SESSION_ABSOLUTE_MS`).
 
-3. Give Pi a model. bangent uses Pi's agent directory where the CLI finds it, `PI_CODING_AGENT_DIR` or else `~/.pi/agent`, so a key, login, extension or skill you set up for `pi` works here too (`docs/local-auth.md`). The settings page edits `models.json` and `settings.json` there: enter a Pi provider id (`anthropic`, `openai`, `google`, `openrouter`, `deepseek`, …) and its key, then choose the model. A Claude Pro or Max token from `claude setup-token` is a valid `anthropic` key. `bun run pi:check` sends one `Hi` on that model and reports the model and latency.
+3. Give Pi a model. Pi's agent directory is `agent` beside the database (`.data/agent`), or `PI_CODING_AGENT_DIR` when you set it (`docs/local-auth.md`). Extensions, skills and prompt templates go in it as they would in `~/.pi/agent`. Pi also reads the server's environment, as the CLI reads a shell's. The settings page edits `models.json` and `settings.json` there: enter a Pi provider id (`anthropic`, `openai`, `google`, `openrouter`, `deepseek`, …) and its key, then choose the model. A Claude Pro or Max token from `claude setup-token` is a valid `anthropic` key. `bun run pi:check` sends one `Hi` on that model and reports the model and latency.
 
 Projects are the workspace root and each directory directly in it: `BANGENT_WORKSPACE_ROOT`, by default `~/.local/share/bangent/workspaces` (macOS: `~/Library/Application Support/bangent/workspaces`), never inside this repository. New chat asks which one when there is more than one. A project with its own `.pi/` or `.agents/skills` is asked about first, with the CLI's trust choices, and the answer is saved in Pi's `trust.json`.
 
-The first log line names what Pi starts on: `bangent provider: pi (anthropic/claude-sonnet-4-5) …`, or why there is none. `bun dev` runs Vite with hot reload and the Bun API on :3001 (`BANGENT_API_PORT`), with `/api` proxied to it; Ctrl-C stops both. For production: `bun run build && bun start` (one server on `PORT`, default 3000). An unwatched, idle Pi closes after 10 minutes (`BANGENT_PI_IDLE_MS`); each one takes about 150 MB.
+The first log line names what Pi starts on: `bangent provider: pi (anthropic/claude-sonnet-4-5) …`, or why there is none. `bun dev` runs Vite with hot reload and the Bun API on :3001 (`BANGENT_API_PORT`), with `/api` proxied to it; Ctrl-C stops both. For production: `bun run build && bun start` (one server on `PORT`, default 3000). An unwatched, idle session closes after 10 minutes (`BANGENT_PI_IDLE_MS`); an open one takes about 1 MB.
 
-**UI only.** Without `BANGENT_PROVIDER`, the same Pi runs on a local stub model, offline: `bangent provider: fake (fake/fake-1)`. Its tools are real and work in the project; its agent directory is `agent` beside the database unless `PI_CODING_AGENT_DIR` says otherwise, so stub sessions stay out of your own Pi.
+**UI only.** Without `BANGENT_PROVIDER`, the same Pi runs on a local stub model, offline: `bangent provider: fake (fake/fake-1)`. Its tools and extensions are real and work in the project.
 
 ## Deploy
 
-On an amd64 Linux VPS with Docker Engine 25+ and Compose v2, where Traefik v3 already serves 80/443 through its Docker provider, optionally behind Cloudflare. No KVM is needed. The container is Pi's boundary: Pi and its commands run in it as its user, with git, ripgrep, fd, ssh and curl, and reach the network. Commands run from the repository root; compose reads `deploy/.env`. Choices and measurements: `docs/decisions/0005-vps-deploy.md`.
+On an amd64 Linux VPS with Docker Engine 25+ and Compose v2, where Traefik v3 already serves 80/443 through its Docker provider, optionally behind Cloudflare. No KVM is needed. The container is Pi's boundary: Pi runs in the server, and its commands run in the container as its user, with git, ripgrep, fd, ssh, curl, Node and npm, and reach the network. `/data/agent` is the platform's configuration of Pi: put extensions, skills and prompt templates there. Commands run from the repository root; compose reads `deploy/.env`. Choices and measurements: `docs/decisions/0005-vps-deploy.md`.
 
 The app has one account: the admin, made on the first visit to `/setup`. See `docs/decisions/0007-owner-account.md`.
 
@@ -96,7 +96,7 @@ The app has one account: the admin, made on the first visit to `/setup`. See `do
 
 ## 部署
 
-适用于 amd64 Linux VPS：Docker Engine 25+ 与 Compose v2，Traefik v3 已通过 Docker provider 占用 80/443，前面可以有 Cloudflare。不需要 KVM。容器就是 Pi 的边界：Pi 和它执行的命令以容器用户身份在容器内运行，自带 git、ripgrep、fd、ssh 和 curl，可以访问网络。命令在仓库根目录执行；compose 读取 `deploy/.env`。取舍与实测见 `docs/decisions/0005-vps-deploy.md`。
+适用于 amd64 Linux VPS：Docker Engine 25+ 与 Compose v2，Traefik v3 已通过 Docker provider 占用 80/443，前面可以有 Cloudflare。不需要 KVM。容器就是 Pi 的边界：Pi 运行在服务端进程里，它执行的命令以容器用户身份在容器内运行，自带 git、ripgrep、fd、ssh、curl、Node 和 npm，可以访问网络。`/data/agent` 是平台为 Pi 提供的配置：扩展、skills 和 prompt 模板放在那里。命令在仓库根目录执行；compose 读取 `deploy/.env`。取舍与实测见 `docs/decisions/0005-vps-deploy.md`。
 
 应用只有一个账户：首次访问 `/setup` 时创建的管理员。见 `docs/decisions/0007-owner-account.md`。
 

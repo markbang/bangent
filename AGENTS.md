@@ -4,10 +4,10 @@ Rules for any agent working in this repository.
 
 ## Product invariants
 
-- bangent runs Pi as the `pi` CLI runs it: in the session's project directory, as the server's user, with its environment and Pi's own agent directory, every tool, extension and skill on. bangent adds no tool and changes none of Pi's ([ADR 0013](docs/decisions/0013-pi-as-the-cli-runs-it.md)).
+- bangent runs Pi in the server through Pi's SDK, composed as the `pi` CLI composes it: in the session's project directory, with the platform's agent directory (never the server user's `~/.pi/agent`) and the server's environment, every tool, extension, skill and prompt template on. A Pi extension works unchanged. bangent adds no tool and changes none of Pi's ([ADR 0013](docs/decisions/0013-pi-in-the-server.md)).
 - Isolation is the environment bangent runs in, the container on a VPS. bangent confines nothing and says so. Approval is an extension's job; bangent renders its dialog.
 - A run belongs to Pi, not to a connection: only Stop ends it.
-- Pi's session file is the conversation; bangent stores no transcript. The host can restart at any time: sessions survive in Pi's files, and a client whose cursor is gone starts again from a snapshot.
+- The server process is stateless. Pi's session file is the conversation; bangent stores no transcript. The host can restart at any time: sessions survive in Pi's files, and a client whose cursor is gone starts again from a snapshot.
 - Secrets never go into a log.
 - The browser talks to the Bun server; only the server starts Pi.
 
