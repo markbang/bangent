@@ -121,3 +121,7 @@ export const breakpoint = stylex.defineConsts({
   stack: '@media (max-width: 899px)',
   compact: '@media (max-width: 767px)',
 })
+
+export const pointer = stylex.defineConsts({
+  coarse: '@media (pointer: coarse)',
+})

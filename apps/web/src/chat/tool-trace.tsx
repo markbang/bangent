@@ -216,7 +216,7 @@ export function ToolTrace({ steps, pending = false }: ToolTraceProps) {
         panelTestId="tool-panel"
         trigger={
           <span {...stylex.props(styles.row, styles.summary)}>
-            <span>{formatToolSummary(stats)}</span>
+            <span>{formatToolSummary(stats, steps)}</span>
             {stats.failures > 0 && <span {...stylex.props(styles.failed)}> · {stats.failures} failed</span>}
             <span aria-hidden {...stylex.props(styles.cell)}>
               <span {...stylex.props(styles.chevron, open && styles.chevronOpen)}>

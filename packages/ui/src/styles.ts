@@ -1,5 +1,5 @@
 import * as stylex from '@stylexjs/stylex'
-import { border, breakpoint, color, focus, radius, shadow, size, space, type } from './tokens.stylex'
+import { border, breakpoint, color, focus, pointer, radius, shadow, size, space, type } from './tokens.stylex'
 
 export const focusRing = stylex.create({
   ring: {
@@ -48,7 +48,7 @@ export const surface = stylex.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: space.lg,
-    minHeight: { default: 0, [breakpoint.compact]: size.touchTarget },
+    minHeight: { default: 0, [breakpoint.compact]: size.touchTarget, [breakpoint.stack]: size.touchTarget, [pointer.coarse]: size.touchTarget },
     paddingBlock: space.sm,
     paddingInline: space.sm,
     fontFamily: type.font,
@@ -90,12 +90,12 @@ export const surface = stylex.create({
   input: {
     width: '100%',
     minWidth: 0,
-    minHeight: { default: size.control, [breakpoint.compact]: size.touchTarget },
+    minHeight: { default: size.control, [breakpoint.compact]: size.touchTarget, [breakpoint.stack]: size.touchTarget, [pointer.coarse]: size.touchTarget },
     paddingBlock: space.sm,
     paddingInline: space.md,
     color: color.ink,
     fontFamily: type.font,
-    fontSize: { default: type.controlSize, [breakpoint.compact]: 'max(1rem, 1em)' },
+    fontSize: { default: type.controlSize, [breakpoint.compact]: 'max(1rem, 1em)', [breakpoint.stack]: 'max(1rem, 1em)' },
     lineHeight: type.controlLineHeight,
     '::placeholder': { color: color.ink3 },
   },
@@ -104,7 +104,7 @@ export const surface = stylex.create({
     width: '100%',
     minWidth: 0,
     boxSizing: 'border-box',
-    minHeight: { default: size.control, [breakpoint.compact]: size.touchTarget },
+    minHeight: { default: size.control, [breakpoint.compact]: size.touchTarget, [breakpoint.stack]: size.touchTarget, [pointer.coarse]: size.touchTarget },
     maxHeight: size.composerMax,
     fieldSizing: 'content',
     resize: 'none',
@@ -126,7 +126,7 @@ export const surface = stylex.create({
     outlineStyle: 'none',
   },
   embeddedTextarea: {
-    minHeight: { default: `calc(1lh + ${space.sm})`, [breakpoint.compact]: size.touchTarget },
+    minHeight: { default: `calc(1lh + ${space.sm})`, [breakpoint.compact]: size.touchTarget, [breakpoint.stack]: size.touchTarget, [pointer.coarse]: size.touchTarget },
     alignContent: { default: 'start', ':placeholder-shown': 'center' },
     maxHeight: `min(calc(6lh + ${space.sm}), 24dvh)`,
     paddingInline: space.xs,
@@ -149,8 +149,8 @@ export const surface = stylex.create({
     alignItems: 'center',
     justifyContent: 'center',
     flexShrink: 0,
-    width: { default: size.iconButton, [breakpoint.compact]: size.touchTarget },
-    height: { default: size.iconButton, [breakpoint.compact]: size.touchTarget },
+    width: { default: size.iconButton, [breakpoint.compact]: size.touchTarget, [breakpoint.stack]: size.touchTarget, [pointer.coarse]: size.touchTarget },
+    height: { default: size.iconButton, [breakpoint.compact]: size.touchTarget, [breakpoint.stack]: size.touchTarget, [pointer.coarse]: size.touchTarget },
     padding: 0,
     margin: 0,
     borderWidth: 0,

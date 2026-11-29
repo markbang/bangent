@@ -1,7 +1,7 @@
 import { IconButton } from '@bangent/ui'
 import { color, space, type } from '@bangent/ui/tokens.stylex'
 import * as stylex from '@stylexjs/stylex'
-import type { ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { DiffView } from './diff-view'
 import { stepDiff, stepOutputText, stepTarget, type ToolStep } from './transcript'
 
@@ -25,19 +25,26 @@ const styles = stylex.create({
   error: { color: color.bad },
 })
 
-function copy(text: string) {
-  try {
-    void navigator.clipboard.writeText(text).catch((error: unknown) => console.warn('Copying the output failed', error))
-  } catch (error) {
-    console.warn('The clipboard is unavailable', error)
-  }
-}
-
 function Copyable({ text, children }: { text: string; children: ReactNode }) {
+  const [copied, setCopied] = useState(false)
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  useEffect(() => () => clearTimeout(timer.current), [])
+  const copy = () => {
+    const settle = () => {
+      setCopied(true)
+      clearTimeout(timer.current)
+      timer.current = setTimeout(() => setCopied(false), 1500)
+    }
+    try {
+      void navigator.clipboard.writeText(text).then(settle).catch((error: unknown) => console.warn('Copying the output failed', error))
+    } catch (error) {
+      console.warn('The clipboard is unavailable', error)
+    }
+  }
   return (
     <div {...stylex.props(styles.root)}>
       {children}
-      <IconButton data-testid="tool-copy" label="Copy output" name="copy" onClick={() => copy(text)} />
+      <IconButton data-testid="tool-copy" active={copied} label={copied ? 'Copied' : 'Copy output'} name={copied ? 'check' : 'copy'} onClick={copy} />
     </div>
   )
 }

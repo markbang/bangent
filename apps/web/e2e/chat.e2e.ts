@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import { iconNames } from '../../../packages/ui/src/icon-names'
 import { e2eWorkspace } from './owner'
@@ -36,7 +36,7 @@ async function open(page: Page) {
 }
 
 /** Starts a session in `project` (the workspace root by default) from the New chat menu. */
-async function newChat(page: Page, project = e2eWorkspace): Promise<string> {
+async function newChat(page: Page, project = basename(e2eWorkspace)): Promise<string> {
   const before = page.url()
   await sidebarOrSheet(page).getByTestId('new-chat').click()
   await page.getByRole('menuitem', { name: project, exact: true }).click()
@@ -92,7 +92,7 @@ test('the first prompt: Pi answers, the session is titled, and a tool runs in th
   await expect(lastAssistantText(page)).toHaveText('Tool said: wrote')
   expect(readFileSync(join(e2eWorkspace, 'browser.txt'), 'utf8')).toBe('from the browser')
   const summary = page.getByTestId('tool-summary').last()
-  await expect(summary).toHaveText(/^1 tool call( · (\d+ms|\d+\.\ds))?$/)
+  await expect(summary).toHaveText(/^bash( · (\d+ms|\d+\.\ds))?$/)
   await summary.focus()
   await page.keyboard.press('Enter')
   await expect(summary).toHaveAttribute('aria-expanded', 'true')
@@ -271,10 +271,17 @@ test('the empty writing line opens above its tools without replacing the focused
     await expect(draft).toHaveValue('')
     const line = (await draft.boundingBox())!
     const action = (await sendButton.boundingBox())!
-    expect(line.y).toBeLessThan(action.y + action.height)
-    expect(line.y + line.height).toBeGreaterThan(action.y)
     const attachBox = (await attach.boundingBox())!
-    expect(line.x + line.width).toBeLessThanOrEqual(attachBox.x)
+    const inline = width >= 390
+    if (inline) {
+      expect(line.y).toBeLessThan(action.y + action.height)
+      expect(line.y + line.height).toBeGreaterThan(action.y)
+      expect(line.x + line.width).toBeLessThanOrEqual(attachBox.x)
+    } else {
+      expect(line.y + line.height).toBeLessThanOrEqual(action.y)
+      expect(line.x + line.width).toBeGreaterThan(attachBox.x)
+      expect(line.height).toBeLessThan(50)
+    }
     if (width < 768) {
       for (const target of [action, attachBox, (await model.boundingBox())!]) expect(Math.min(target.width, target.height)).toBeGreaterThanOrEqual(44)
     }
@@ -282,7 +289,8 @@ test('the empty writing line opens above its tools without replacing the focused
     await expect(draft).toBeFocused()
     await expect(sendButton).toBeEnabled()
     const writing = (await draft.boundingBox())!
-    expect(writing.width).toBeGreaterThan(line.width)
+    if (inline) expect(writing.width).toBeGreaterThan(line.width)
+    else expect(writing.width).toBeGreaterThan(line.width * 0.9)
     expect(writing.y + writing.height).toBeLessThanOrEqual((await attach.boundingBox())!.y + 1)
     await draft.press('Tab')
     await expect(attach).toBeFocused()
@@ -345,11 +353,27 @@ test('fork starts a new session from an earlier prompt, with that prompt to edit
   await expect(page.getByTestId('user-message')).toHaveText(['first prompt'])
 })
 
+test('a phone can start a session in another project from inside the sessions sheet', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await open(page)
+  await page.getByTestId('sessions-trigger').click()
+  const sheet = page.getByTestId('sessions-sheet')
+  await expect(sheet).toBeVisible()
+  await sheet.getByTestId('new-chat').click()
+  const projects = page.getByRole('menuitem')
+  await expect(projects).toHaveText([basename(e2eWorkspace), 'app', 'trusty'])
+  await page.getByRole('menuitem', { name: 'app', exact: true }).click()
+  await expect(page).toHaveURL(sessionUrl)
+  await expect(sheet).toHaveCount(0)
+  await expect(page.getByTestId('empty-state')).toBeVisible()
+  await expect(page.locator('main > header h1')).toHaveCount(0)
+})
+
 test('projects: a new session can start in any project; one with Pi files of its own asks for trust first', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   await open(page)
   await sidebar(page).getByTestId('new-chat').click()
-  await expect(page.getByRole('menuitem')).toHaveText([e2eWorkspace, 'app', 'trusty'])
+  await expect(page.getByRole('menuitem')).toHaveText([basename(e2eWorkspace), 'app', 'trusty'])
   await page.keyboard.press('Escape')
   await newChat(page, 'app')
   await send(page, "Where am I? [[bash: pwd]]")
@@ -486,12 +510,19 @@ test('no horizontal overflow at 1440, 768 and 375; the phone opens sessions from
     await composerInput(page).fill('x'.repeat(2000))
     await expectNoHorizontalOverflow(page)
     await composerInput(page).fill('')
+    if (width === 768) {
+      const triggerBox = (await page.getByTestId('sessions-trigger').boundingBox())!
+      const sendBox = (await page.getByTestId('send-button').boundingBox())!
+      expect(Math.min(triggerBox.width, triggerBox.height)).toBeGreaterThanOrEqual(44)
+      expect(Math.min(sendBox.width, sendBox.height)).toBeGreaterThanOrEqual(44)
+    }
     if (width === 375) {
       await page.getByTestId('sessions-trigger').click()
       await expect(page.getByTestId('sessions-sheet')).toBeVisible()
       await expectNoHorizontalOverflow(page)
       await page.getByTestId('sessions-close').click()
       await expect(page.getByTestId('sessions-sheet')).toBeHidden()
+      await expect(page.getByTestId('sessions-trigger')).toBeFocused()
     }
     await composerInput(page).blur()
     await shot(page, `chat-${width}`)
@@ -542,6 +573,7 @@ test('a phone reads structured replies without loading embedded media; prompts s
   await open(page)
   await newChat(page)
   await page.setViewportSize({ width: 320, height: 568 })
+  expect((await composerInput(page).boundingBox())!.height).toBeLessThan(50)
   const media: string[] = []
   await page.route('**/review-image.png', async (route) => {
     media.push(route.request().url())
@@ -555,6 +587,7 @@ test('a phone reads structured replies without loading embedded media; prompts s
     const reply = lastAssistantText(page)
     await expect(reply.getByRole('heading', { name: 'Files' })).toBeVisible()
     await expect(reply.getByRole('listitem')).toHaveCount(2)
+    await expect(reply).toHaveCSS('font-family', /^Geist,/)
     await expect(reply.locator('pre code')).toHaveText(code)
     await expect(reply.locator('pre code')).toHaveCSS('font-family', /^"Geist Mono",/)
     await expect(reply.getByRole('link', { name: 'Manual' })).toHaveAttribute('href', 'https://example.test/manual')

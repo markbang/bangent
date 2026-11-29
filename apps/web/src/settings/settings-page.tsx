@@ -26,11 +26,29 @@ const styles = stylex.create({
     color: color.ink,
   },
   status: {
+    display: 'flex',
+    alignItems: 'baseline',
+    flexWrap: 'wrap',
+    gap: space.md,
     margin: 0,
     paddingBlock: space.md,
     borderBottomWidth: border.hairline,
     borderBottomStyle: 'solid',
     borderBottomColor: color.hairline,
+  },
+  statusLabel: {
+    flexShrink: 0,
+    fontSize: type.captionSize,
+    lineHeight: type.captionLineHeight,
+    color: color.ink3,
+  },
+  statusValue: {
+    minWidth: 0,
+    overflowWrap: 'anywhere',
+    fontFamily: type.monoFont,
+    fontSize: type.monoSize,
+    lineHeight: type.monoLineHeight,
+    color: color.ink,
   },
   mono: {
     fontFamily: type.monoFont,
@@ -110,9 +128,14 @@ function Section({ id, title, children }: { id: string; title: string; children:
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
 function Status({ view }: { view: SettingsView }) {
-  if (view.provider === 'fake') return <p {...stylex.props(styles.status)}>Fake</p>
-  if (view.model !== null) return <p {...stylex.props(styles.status, styles.mono)}>{view.model}</p>
-  return <p {...stylex.props(styles.status, styles.attention)}>{view.status === 'unavailable' ? 'Unavailable' : 'No model'}</p>
+  const value = view.model ?? (view.provider === 'fake' ? 'Fake' : view.status === 'unavailable' ? 'Unavailable' : 'No model')
+  const attention = view.model === null && view.provider !== 'fake'
+  return (
+    <p {...stylex.props(styles.status)}>
+      <span {...stylex.props(styles.statusLabel)}>Current model</span>
+      <span {...stylex.props(styles.statusValue, attention && styles.attention)}>{value}</span>
+    </p>
+  )
 }
 
 export function SettingsPage() {
@@ -208,7 +231,7 @@ export function SettingsPage() {
               ))}
             </div>
             <div {...stylex.props(styles.field)}>
-              <TextInput label="Provider" testId="settings-provider-id" autoComplete="off" value={provider} maxLength={64} onChange={(event) => setProvider(event.target.value.trim())} />
+              <TextInput label="Provider" testId="settings-provider-id" autoComplete="off" placeholder="anthropic" value={provider} maxLength={64} onChange={(event) => setProvider(event.target.value.trim())} />
             </div>
             <div {...stylex.props(styles.field)}>
               <TextInput type="password" label="API key" testId="settings-secret" autoComplete="off" value={apiKey} maxLength={4096} onChange={(event) => setApiKey(event.target.value.trim())} />

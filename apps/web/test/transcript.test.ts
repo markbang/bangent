@@ -58,5 +58,6 @@ test("an edit shows Pi's unified patch; a group sums its durations and names the
     { id: 'b', name: 'bash', args: { command: 'bun test' }, status: 'running' as const },
   ]
   expect(stepDiff(steps[0]!)).toStartWith('--- x.ts')
-  expect(formatToolSummary(toolGroupStats(steps))).toBe('2 tool calls · 300ms · bash')
+  expect(formatToolSummary(toolGroupStats(steps), steps)).toBe('2 tool calls · 300ms · bash')
+  expect(formatToolSummary(toolGroupStats([steps[0]!]), [steps[0]!])).toBe('edit x.ts · 300ms')
 })

@@ -171,10 +171,12 @@ export function formatDuration(ms: number | undefined): string {
 
 const calls = (count: number) => `${count} tool ${count === 1 ? 'call' : 'calls'}`
 
-export function formatToolSummary({ count, durationMs, current }: Pick<ToolGroupStats, 'count' | 'durationMs' | 'current'>): string {
-  const parts = [calls(count)]
+export function formatToolSummary({ count, durationMs, current }: Pick<ToolGroupStats, 'count' | 'durationMs' | 'current'>, steps: readonly ToolStep[]): string {
+  const only = steps.length === 1 ? steps[0] : undefined
+  const single = only ? stepText(only) : undefined
+  const parts = [single && single.length <= 40 ? single : only ? only.name : calls(count)]
   if (durationMs !== undefined) parts.push(formatDuration(durationMs))
-  if (current) parts.push(current.name)
+  if (current && count > 1) parts.push(current.name)
   return parts.join(' · ')
 }
 

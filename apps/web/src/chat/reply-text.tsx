@@ -8,7 +8,7 @@ const styles = stylex.create({
     display: 'grid',
     gap: space.md,
     minWidth: 0,
-    fontFamily: type.monoFont,
+    fontFamily: type.font,
     fontSize: type.bodySize,
     lineHeight: type.bodyLineHeight,
     overflowWrap: 'anywhere',

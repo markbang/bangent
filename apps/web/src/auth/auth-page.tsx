@@ -49,7 +49,7 @@ export function AuthPage({ title, action, testId, onSubmit, children }: { title:
     <main data-testid={testId} {...stylex.props(page.column, styles.main)}>
       <BrandMark />
       <h1 {...stylex.props(page.title, styles.title)}>{title}</h1>
-      <form onSubmit={submit} {...stylex.props(styles.form)}>
+      <form method="post" onSubmit={submit} {...stylex.props(styles.form)}>
         {children}
         <div {...stylex.props(styles.actions)}>
           <Button type="submit" variant="fill" data-testid={`${testId}-submit`} disabled={busy}>

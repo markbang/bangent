@@ -2,7 +2,7 @@ import * as stylex from '@stylexjs/stylex'
 import { buttonStyles } from './button'
 import { Icon } from './icons'
 import { focusRing } from './styles'
-import { border, breakpoint, radius, size, space } from './tokens.stylex'
+import { border, breakpoint, pointer, radius, size, space } from './tokens.stylex'
 
 export interface SendButtonProps {
   mode: 'send' | 'stop'
@@ -20,8 +20,8 @@ const styles = stylex.create({
     justifyContent: 'center',
     flexShrink: 0,
     boxSizing: 'border-box',
-    width: { default: size.composerSend, [breakpoint.compact]: size.touchTarget },
-    height: { default: size.composerSend, [breakpoint.compact]: size.touchTarget },
+    width: { default: size.composerSend, [breakpoint.compact]: size.touchTarget, [breakpoint.stack]: size.touchTarget, [pointer.coarse]: size.touchTarget },
+    height: { default: size.composerSend, [breakpoint.compact]: size.touchTarget, [breakpoint.stack]: size.touchTarget, [pointer.coarse]: size.touchTarget },
     padding: 0,
     margin: 0,
     backgroundClip: 'padding-box',
@@ -41,6 +41,7 @@ export function SendButton({ mode, label, disabled = false, onClick, ...props }:
     <button
       type={mode === 'send' ? 'submit' : 'button'}
       aria-label={label}
+      title={label}
       disabled={disabled}
       onClick={onClick}
       {...props}

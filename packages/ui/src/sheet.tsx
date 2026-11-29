@@ -1,8 +1,15 @@
-import { Dialog as BaseDialog } from '@base-ui/react/dialog'
+import {
+  Drawer,
+  DrawerBackdrop,
+  DrawerClose,
+  DrawerContent,
+  DrawerTitle,
+  DrawerTrigger,
+} from '@ui-sdk/react/drawer'
 import * as stylex from '@stylexjs/stylex'
-import type { ReactElement, ReactNode } from 'react'
-import { usePortalHost } from './theme-scope'
+import { createContext, useContext, useRef, type ReactElement, type ReactNode, type RefObject } from 'react'
 import { Button } from './button'
+import { cx } from './styles'
 import { border, color, size, space, type } from './tokens.stylex'
 
 interface SheetBaseProps {
@@ -17,23 +24,25 @@ interface SheetBaseProps {
 
 export type SheetProps = SheetBaseProps & ({ triggerLabel: string; trigger?: never } | { trigger: ReactElement; triggerLabel?: never })
 
+const SheetHost = createContext<RefObject<HTMLDivElement | null> | undefined>(undefined)
+
+/** The element a popup opened inside a sheet should portal into, so the sheet's top layer cannot cover it. */
+export const useSheetHost = () => useContext(SheetHost)
+
 const styles = stylex.create({
   backdrop: {
-    position: 'fixed',
-    inset: 0,
     backgroundColor: color.scrim,
   },
   popup: {
-    position: 'fixed',
-    insetBlock: 0,
+    boxSizing: 'border-box',
     display: 'flex',
     flexDirection: 'column',
     gap: space.lg,
     width: `min(${size.sheetWidth}, 100%)`,
     height: '100dvh',
-    boxSizing: 'border-box',
+    maxHeight: '100dvh',
     padding: space.xl,
-    overflowY: 'auto',
+    overflow: 'hidden',
     borderWidth: 0,
     borderStyle: 'solid',
     borderColor: color.hairline,
@@ -41,8 +50,8 @@ const styles = stylex.create({
     color: color.ink,
     outline: 'none',
   },
-  start: { insetInlineStart: 0, borderInlineEndWidth: border.hairline },
-  end: { insetInlineEnd: 0, borderInlineStartWidth: border.hairline },
+  start: { borderInlineEndWidth: border.hairline },
+  end: { borderInlineStartWidth: border.hairline },
   header: {
     display: 'flex',
     alignItems: 'center',
@@ -56,23 +65,42 @@ const styles = stylex.create({
     letterSpacing: type.headingTracking,
     fontWeight: type.headingWeight,
   },
+  content: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: space.lg,
+    flexGrow: 1,
+    minHeight: 0,
+  },
+  body: {
+    display: 'flex',
+    flexDirection: 'column',
+    flexGrow: 1,
+    minHeight: 0,
+    overflowY: 'auto',
+    overscrollBehavior: 'contain',
+  },
 })
 
 export function Sheet({ trigger, triggerLabel, side = 'end', title, closeLabel, children, open, onOpenChange, testIds = {} }: SheetProps) {
-  const host = usePortalHost()
+  const host = useRef<HTMLDivElement>(null)
   return (
-    <BaseDialog.Root open={open} onOpenChange={onOpenChange ? (next) => onOpenChange(next) : undefined}>
-      <BaseDialog.Trigger data-testid={testIds.trigger} render={trigger ?? <Button>{triggerLabel}</Button>} />
-      <BaseDialog.Portal container={host}>
-        <BaseDialog.Backdrop {...stylex.props(styles.backdrop)} />
-        <BaseDialog.Popup data-testid={testIds.popup} {...stylex.props(styles.popup, side === 'start' ? styles.start : styles.end)}>
-          <div {...stylex.props(styles.header)}>
-            <BaseDialog.Title {...stylex.props(styles.title)}>{title}</BaseDialog.Title>
-            <BaseDialog.Close render={<Button variant="quiet" data-testid={testIds.close} />}>{closeLabel}</BaseDialog.Close>
+    <Drawer side={side} open={open} onOpenChange={onOpenChange ? (next) => onOpenChange(next) : undefined} preventEdgeSwipe>
+      <DrawerTrigger data-testid={testIds.trigger} render={trigger ?? <Button>{triggerLabel}</Button>} />
+      <DrawerBackdrop className={cx(styles.backdrop)} />
+      <DrawerContent data-testid={testIds.popup} className={cx(styles.popup, side === 'start' ? styles.start : styles.end)}>
+        <SheetHost value={host}>
+          <div ref={host} className={cx(styles.content)}>
+            <div className={cx(styles.header)}>
+              <DrawerTitle className={cx(styles.title)}>{title}</DrawerTitle>
+              <DrawerClose data-testid={testIds.close} render={<Button variant="quiet" />}>
+                {closeLabel}
+              </DrawerClose>
+            </div>
+            <div className={cx(styles.body)}>{children}</div>
           </div>
-          {children}
-        </BaseDialog.Popup>
-      </BaseDialog.Portal>
-    </BaseDialog.Root>
+        </SheetHost>
+      </DrawerContent>
+    </Drawer>
   )
 }

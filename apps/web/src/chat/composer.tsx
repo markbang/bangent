@@ -1,5 +1,5 @@
 import { Button, ComposerMenu, composerOptionId, FilePicker, Icon, SearchPicker, SendButton, Textarea } from '@bangent/ui'
-import { border, breakpoint, color, focus, radius, size, space, type } from '@bangent/ui/tokens.stylex'
+import { border, breakpoint, color, focus, pointer, radius, size, space, type } from '@bangent/ui/tokens.stylex'
 import * as stylex from '@stylexjs/stylex'
 import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
 import { type CatalogModel, type ModelRef, modelKey } from '@bangent/sdk'
@@ -51,7 +51,7 @@ export interface ComposerProps {
   error?: string
 }
 
-const narrowWritingLine = '@container (max-width: 18em)'
+const narrowWritingLine = '@container (max-width: 20em)'
 
 const styles = stylex.create({
   form: {
@@ -107,7 +107,7 @@ const styles = stylex.create({
     marginInlineEnd: 'auto',
   },
   model: {
-    minWidth: { default: 0, [breakpoint.compact]: size.touchTarget },
+    minWidth: { default: 0, [breakpoint.compact]: size.touchTarget, [breakpoint.stack]: size.touchTarget, [pointer.coarse]: size.touchTarget },
     paddingInline: space.xs,
     color: color.ink2,
     backgroundColor: { default: 'transparent', ':enabled:hover': { default: 'transparent', '@media (hover: hover)': color.surface2 }, ':enabled:active': color.surfacePressed },
@@ -121,7 +121,7 @@ const styles = stylex.create({
   voice: {
     position: 'relative',
     flexShrink: 0,
-    width: { default: size.control, [breakpoint.compact]: size.touchTarget },
+    width: { default: size.control, [breakpoint.compact]: size.touchTarget, [breakpoint.stack]: size.touchTarget, [pointer.coarse]: size.touchTarget },
     paddingInline: 0,
   },
   attachments: {
@@ -359,10 +359,9 @@ export function Composer({
 
   const blank = value.trim() === '' && attachments.length === 0
   const inline = value === '' && attachments.length === 0 && !error && !running && !dictation.recording
-  const zh = catalog.lang === 'zh'
-  const messageLabel = zh ? '消息' : 'Message'
-  const voiceLabel = dictation.recording ? (zh ? '停止听写' : 'Stop dictation') : (zh ? '听写' : 'Dictate')
-  const thinkingLabel = zh ? `思考：${thinkingLevel}` : `Thinking: ${thinkingLevel}`
+  const messageLabel = 'Message'
+  const voiceLabel = dictation.recording ? 'Stop dictation' : 'Dictate'
+  const thinkingLabel = `Thinking: ${thinkingLevel}`
   const submit = (behavior?: 'followUp') => {
     if (!blank) onSend(behavior)
   }
@@ -394,7 +393,7 @@ export function Composer({
   return (
     <form
       ref={formRef}
-      aria-label={zh ? '编写消息' : 'Compose message'}
+      aria-label="Compose message"
       lang={catalog.lang}
       data-testid="composer"
       {...stylex.props(styles.form, inline && styles.inline)}
@@ -436,7 +435,7 @@ export function Composer({
           ref={inputRef}
           testId="composer-input"
           aria-label={messageLabel}
-          placeholder={dictation.recording ? (zh ? '正在听写…' : 'Listening…') : messageLabel}
+          placeholder={dictation.recording ? 'Listening…' : messageLabel}
           rows={1}
           value={value}
           popup={{ id: menuId, open, activeId: items.length > 0 ? composerOptionId(menuId, activeIndex) : undefined }}
@@ -469,7 +468,7 @@ export function Composer({
       </div>
       <div {...stylex.props(styles.tools, inline && styles.inlineTools)}>
         <div {...stylex.props(styles.context)}>
-          <FilePicker label={zh ? '添加附件' : 'Attach files'} onFiles={onAttach} testIds={{ button: 'attach-button', input: 'attach-input' }} />
+          <FilePicker label="Attach files" onFiles={onAttach} testIds={{ button: 'attach-button', input: 'attach-input' }} />
           <SearchPicker
             align={inline ? 'end' : 'start'}
             lang={catalog.lang}
@@ -527,8 +526,8 @@ export function Composer({
             {dictation.recording ? <span data-testid="dictate-dot" aria-hidden="true" {...stylex.props(styles.dot)} /> : null}
           </Button>
         ) : null}
-        {running ? <SendButton mode="stop" label={zh ? '停止' : 'Stop'} data-testid="stop-button" onClick={onStop} /> : null}
-        {!running || !blank ? <SendButton mode="send" label={zh ? '发送' : 'Send'} data-testid="send-button" disabled={blank} /> : null}
+        {running ? <SendButton mode="stop" label="Stop" data-testid="stop-button" onClick={onStop} /> : null}
+        {!running || !blank ? <SendButton mode="send" label="Send" data-testid="send-button" disabled={blank} /> : null}
       </div>
       <ComposerMenu
         id={menuId}

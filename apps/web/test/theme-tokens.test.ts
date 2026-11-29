@@ -105,6 +105,7 @@ describe('theme tokens', () => {
         Object.entries(tokensJson.breakpoint as Record<string, number>).map(([k, v]) => [k, `@media (max-width: ${px(v - 1)})`]),
       ),
     )
+    expect(tokenGroup('pointer')).toEqual(tokensJson.pointer)
     expect(tokenGroup('focus')).toEqual({ width: px(tokensJson.focus.width), offset: px(tokensJson.focus.offset) })
 
     const typeTokens = tokenGroup('type')

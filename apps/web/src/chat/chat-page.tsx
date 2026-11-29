@@ -58,6 +58,12 @@ const styles = stylex.create({
     letterSpacing: type.headingTracking,
     fontWeight: type.headingWeight,
   },
+  brandName: {
+    minWidth: 0,
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+  },
   sessionsHeading: {
     margin: 0,
     fontSize: type.captionSize,
@@ -236,6 +242,15 @@ function useStickToBottom(...dependencies: unknown[]) {
     const node = ref.current
     if (node) pinned.current = node.scrollHeight - node.scrollTop - node.clientHeight < node.clientHeight / 4
   }
+  useEffect(() => {
+    const node = ref.current
+    if (!node) return
+    const observer = new ResizeObserver(() => {
+      if (pinned.current) node.scrollTop = node.scrollHeight
+    })
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [])
   return { ref, onScroll }
 }
 
@@ -267,7 +282,7 @@ function useDraftSave(sessionId: string | undefined, draft: string, loaded: bool
   return { flush }
 }
 
-const toSession = (entry: SessionListEntry): Session => ({ id: entry.id, title: entry.title, hasMessages: entry.hasMessages, project: entry.project, running: entry.running })
+const toSession = (entry: SessionListEntry): Session => ({ id: entry.id, title: entry.title, hasMessages: entry.hasMessages, project: entry.project, running: entry.running, updatedAt: entry.updatedAt })
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
@@ -383,6 +398,7 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
   const activeTitle = activeSession?.title ?? snapshot?.session.title ?? ''
   const activeLabel = activeSession ? sessionLabel(activeSession.title, activeSession.hasMessages) : snapshot ? sessionLabel(snapshot.session.title, hasMessages) : ''
   const currentProject = snapshot?.session.project ?? '.'
+  const activeProject = projects.find((project) => project.id === currentProject)
 
   const selectSession = (id: string) => {
     if (id !== activeId) {
@@ -394,7 +410,7 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
 
   const newSession = async (project = currentProject) => {
     const session = await api.sessions.create(project === '.' ? {} : { project })
-    setSessions((current) => [{ ...session, hasMessages: false, running: false }, ...current.filter((entry) => entry.id !== session.id)])
+    setSessions((current) => [{ ...session, hasMessages: false, running: false, updatedAt: Date.now() }, ...current.filter((entry) => entry.id !== session.id)])
     selectSession(session.id)
   }
 
@@ -441,7 +457,7 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
       void api.sessions
         .fork(id, reply.value)
         .then((session) => {
-          setSessions((current) => [{ ...session, hasMessages: true, running: false }, ...current])
+          setSessions((current) => [{ ...session, hasMessages: true, running: false, updatedAt: Date.now() }, ...current])
           void goTo(session.id)
         })
         .catch((error: unknown) => setComposerError(message(error)))
@@ -583,7 +599,7 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
       New chat
     </Button>
   )
-  const projectLabel = (project: Project) => (project.id === '.' ? project.path : project.name)
+  const projectLabel = (project: Project) => (projects.some((other) => other.id !== project.id && other.name === project.name) ? project.path : project.name)
   const newSessionControl =
     projects.length > 1 ? (
       <Menu
@@ -682,9 +698,10 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
             </div>
           ) : null}
           {firstPrompt ? (
-            <span {...stylex.props(styles.brand, !collapsed && styles.mobileOnly)}>
-              <BrandMark size="small" />
-              bangent
+            <span {...stylex.props(styles.brand)}>
+              <span title={activeProject?.path ?? activeLabel} {...stylex.props(styles.brandName)}>
+                {activeProject?.name ?? 'bangent'}
+              </span>
             </span>
           ) : (
             <h1 title={activeLabel} {...stylex.props(styles.title)}>

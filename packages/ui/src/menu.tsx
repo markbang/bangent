@@ -2,6 +2,7 @@ import { Menu as BaseMenu } from '@base-ui/react/menu'
 import * as stylex from '@stylexjs/stylex'
 import type { ReactElement } from 'react'
 import { buttonStyles } from './button'
+import { useSheetHost } from './sheet'
 import { usePortalHost } from './theme-scope'
 import { cx, focusRing, surface } from './styles'
 
@@ -18,7 +19,7 @@ interface MenuBaseProps {
 export type MenuProps = MenuBaseProps & ({ label: string; trigger?: never } | { trigger: ReactElement; label?: never })
 
 export function Menu({ label, trigger, items, onSelect, triggerTestId, align = 'start' }: MenuProps) {
-  const host = usePortalHost()
+  const host = useSheetHost() ?? usePortalHost()
   return (
     <BaseMenu.Root>
       {trigger ? (

@@ -1,9 +1,10 @@
 import { Button, TextInput } from '@bangent/ui'
-import { border, color, radius, size, space, type } from '@bangent/ui/tokens.stylex'
+import { border, breakpoint, color, pointer, radius, size, space, type } from '@bangent/ui/tokens.stylex'
 import * as stylex from '@stylexjs/stylex'
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { relativeSessionTime } from './session-time'
 
-export type Session = { id: string; title: string; hasMessages: boolean; project: string; running: boolean }
+export type Session = { id: string; title: string; hasMessages: boolean; project: string; running: boolean; updatedAt: number }
 
 export interface ConversationListProps {
   sessions: readonly Session[]
@@ -54,24 +55,27 @@ const styles = stylex.create({
     borderLeftWidth: border.rule,
     borderLeftStyle: 'solid',
     borderLeftColor: 'transparent',
+    backgroundColor: 'transparent',
   },
   current: {
     borderLeftColor: color.ink,
+    backgroundColor: color.surface2,
   },
   editing: {
     display: 'flex',
     alignItems: 'center',
-    height: size.control,
+    height: { default: size.control, [breakpoint.compact]: size.touchTarget, [breakpoint.stack]: size.touchTarget, [pointer.coarse]: size.touchTarget },
   },
   input: {
     boxSizing: 'border-box',
-    height: size.control,
+    height: { default: size.control, [breakpoint.compact]: size.touchTarget, [breakpoint.stack]: size.touchTarget, [pointer.coarse]: size.touchTarget },
     paddingBlock: 0,
     paddingInline: 0,
     backgroundColor: 'transparent',
     borderWidth: 0,
   },
   title: {
+    flexGrow: 1,
     minWidth: 0,
     overflow: 'hidden',
     textOverflow: 'ellipsis',
@@ -85,19 +89,34 @@ const styles = stylex.create({
     fontSize: type.captionSize,
     color: color.ink3,
   },
+  meta: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    flexShrink: 0,
+    gap: space.sm,
+    marginInlineStart: space.sm,
+  },
   project: {
     flexShrink: 0,
-    marginInlineStart: 'auto',
-    paddingInlineStart: space.sm,
+    maxWidth: '10ch',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
     fontFamily: type.monoFont,
     fontSize: type.captionSize,
+    color: color.ink3,
+  },
+  time: {
+    flexShrink: 0,
+    fontVariantNumeric: 'tabular-nums',
+    fontSize: type.captionSize,
+    lineHeight: type.captionLineHeight,
     color: color.ink3,
   },
   live: {
     flexShrink: 0,
     width: size.dot,
     height: size.dot,
-    marginInlineStart: space.sm,
     borderRadius: radius.pill,
     backgroundColor: color.iris,
   },
@@ -213,8 +232,17 @@ export function ConversationList({
                   onKeyDown={(event) => onRowKeyDown(event, session)}
                 >
                   <span {...stylex.props(styles.title, !session.hasMessages && styles.placeholder)}>{label}</span>
-                  {session.project !== '.' ? <span data-testid="session-project" {...stylex.props(styles.project)}>{session.project}</span> : null}
-                  {session.running ? <span aria-label="Running" role="img" {...stylex.props(styles.live)} /> : null}
+                  {session.project !== '.' || session.hasMessages || session.running ? (
+                    <span {...stylex.props(styles.meta)}>
+                      {session.project !== '.' ? <span data-testid="session-project" title={session.project} {...stylex.props(styles.project)}>{session.project}</span> : null}
+                      {session.hasMessages ? (
+                        <span data-testid="session-time" title={new Date(session.updatedAt).toLocaleString()} {...stylex.props(styles.time)}>
+                          {relativeSessionTime(session.updatedAt)}
+                        </span>
+                      ) : null}
+                      {session.running ? <span aria-label="Running" role="img" {...stylex.props(styles.live)} /> : null}
+                    </span>
+                  ) : null}
                 </Button>
               )}
             </li>

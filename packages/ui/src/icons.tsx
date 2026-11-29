@@ -151,6 +151,7 @@ export function IconButton({ label, name, size: pixels = 16, tone = 'muted', act
       type="button"
       {...props}
       aria-label={label}
+      title={props.title ?? label}
       data-icon-only=""
       {...stylex.props(surface.iconButton, active && styles.buttonActive, tone === 'danger' && styles.buttonDanger, props.disabled && styles.disabled, focusRing.ring)}
     >
