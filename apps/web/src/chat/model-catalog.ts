@@ -1,7 +1,25 @@
 import { defaultModel, type SettingsView } from '@bangent/sdk'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { api } from '../api'
-import { modelItems } from './composer-model'
+import { modelOptionLabel, modelOptions } from './composer-model'
+
+const labels = {
+  en: {
+    list: 'Models', choose: 'Choose model', search: 'Search models', noMatch: 'No matching models', follow: 'Follow default',
+    empty: 'No models configured', loading: 'Loading models…', retry: 'Could not load models. Reopen to retry.',
+    model: 'Model', none: 'No model', failed: 'Models unavailable', missing: 'Unavailable',
+  },
+  zh: {
+    list: '模型', choose: '选择模型', search: '搜索模型', noMatch: '没有匹配的模型', follow: '跟随平台默认',
+    empty: '尚未配置模型', loading: '正在加载模型…', retry: '模型加载失败，重新打开可重试。',
+    model: '模型', none: '无模型', failed: '模型列表不可用', missing: '不可用',
+  },
+}
+
+function onLanguageChange(notify: () => void) {
+  window.addEventListener('languagechange', notify)
+  return () => window.removeEventListener('languagechange', notify)
+}
 
 export function useModelCatalog(selection: string) {
   const [view, setView] = useState<SettingsView | null>()
@@ -23,12 +41,14 @@ export function useModelCatalog(selection: string) {
       window.removeEventListener('focus', refresh)
     }
   }, [refresh])
-  const choices = useMemo(() => modelItems(view ?? undefined, selection), [view, selection])
-  if (view === undefined) return { choices, refresh, label: 'Model', emptyText: 'Loading models…' }
-  if (view === null) return { choices, refresh, label: 'Models unavailable', emptyText: 'Could not load models. Reopen to retry.' }
-  let label = view.model ?? (view.provider === 'fake' ? 'Fake' : 'No model')
-  if (selection !== defaultModel && view.provider === 'pi') {
-    label = choices.some((choice) => choice.checked) ? selection : `Unavailable: ${selection}`
-  }
-  return { choices, refresh, label, emptyText: 'No models configured' }
+  const zh = useSyncExternalStore(onLanguageChange, () => /^zh\b/i.test(navigator.language), () => false)
+  const lang = zh ? 'zh' : 'en'
+  const copy = labels[lang]
+  const { choices, scope } = useMemo(() => modelOptions(view ?? undefined, copy.follow), [view, copy])
+  const current = choices.find((option) => option.value === selection)
+  const label = !view ? (view === null ? copy.failed : copy.model) : view.provider === 'fake' ? 'Fake' : selection === defaultModel
+    ? current?.detail ?? copy.none
+    : current ? modelOptionLabel(current) : `${copy.missing}: ${selection}`
+  const emptyText = view === undefined ? copy.loading : view === null ? copy.retry : copy.empty
+  return { choices, refresh, label, scope, emptyText, copy, lang }
 }

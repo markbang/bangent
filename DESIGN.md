@@ -77,7 +77,7 @@ The paths share a starting edge and change counts sit beside them, so review doe
 <a id="page-rules"></a>
 ## 页面规范 / Page rules
 
-These are Bangent decisions, not the competitors’ CSS. Base UI supplies behaviour, not a skin. Production pages and `/theme` use the same [shared widgets](packages/ui/src); the [original static study](docs/design/spec.html) is not the current theme. Do not add page-local copies or another theme provider.
+These are Bangent decisions, not the competitors’ CSS. For the composer’s density and interaction states, refer to [Beautiful UI’s Prompt Bar](https://www.beautifului.dev/#prompt-bar) and the [observed examples](docs/design/model-picker-study.md). [UI SDK](https://ui-sdk.dev/) supplies missing behaviours, not a second widget or theme. Production pages and `/theme` use the same [shared widgets](packages/ui/src); the [original static study](docs/design/spec.html) is not the current theme. Do not add page-local copies or another theme provider.
 
 **纸白 / Paper · 石墨 / Graphite.** 纸白把浅暖灰留给工作台，正文用更亮的纸面；石墨用相邻的炭灰区分同样的两层。两者都用鸢尾蓝表示主操作、选项高亮与键盘焦点，不用阴影。A neutral hover, an iris selection wash with a check, and an outside focus ring mean different things. Keep `hairline` for separators and `fieldEdge` for a field boundary; never use the attention colour for decoration.
 

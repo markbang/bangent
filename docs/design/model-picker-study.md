@@ -15,6 +15,16 @@
 | **Cursor** · [切换模型](https://cursor.com/help/models-and-usage/available-models#how-do-i-switch-models) · [模型规格示例](https://cursor.com/docs/models/claude-sonnet-5-5) | 在聊天或 agent 面板选择；帮助文档明确说明选择可延续到之后的对话，和 Bangent 的“在输入框只改当前会话”不是同一种默认行为。 | 官方 Sonnet 5.5 规格页把 `Context window 200k` 和 `Max context 1M` 分列。[Max Mode 文档](https://cursor.com/help/ai-features/max-mode)限定为旧请求计费方案。**当前有效窗口、模型理论上限、思考强度不是同一个开关。** |
 | **Claude Code CLI** · [Set the effort level](https://code.claude.com/docs/en/model-config#set-the-effort-level) · [命令表](https://code.claude.com/docs/en/commands) | `/model` 内用左右键调 effort，也能用 `/effort` 直接改，不必先换模型。 | 文档区分本次会话与保存默认值。`/context` 看的是这段对话的占用构成，而不是模型规格。这里参考键盘流程，不把终端命令当作手机的唯一入口。 |
 
+## 组件参考：Beautiful UI 与 UI SDK / Component references
+
+[Beautiful UI · Prompt Bar](https://www.beautifului.dev/#prompt-bar) 是输入框的视觉参考。实测 Rounded 样式：空闲时只有一行；写入多行文字后，文字在上、工具在下，仍共用一个边界。打开 `Choose model`，从 `Vanilla 1` 切到 `Sprinkles 5` 再切回，模型名立即更新，草稿保留。它只有三个演示模型；可搜索、无结果时有反馈的控件是另一个 [Search 示例](https://www.beautifului.dev/#search)。[Thinking](https://www.beautifului.dev/#thinking-state) 展开的是示例执行过程，不是设置要发送的思考档位。[官网实拍](references/model-picker/beautiful-ui-prompt.webp) · [Shane Levine / Turbo，许可](https://www.beautifului.dev/license)。未复制组件源码或样式。
+
+**已落地的一步（UI worktree，未部署）**：模型选择器有独立搜索框。只接一个 provider 时在搜索栏标一次；有多个时在结果右侧区分来源。输入 `g62a` 能找到 `gpt-6.2-astra`；加粗的字是匹配，勾才是当前选择。`/model` 和按钮打开同一个选择器。中文和英文提示随浏览器语言变化。
+
+The picker uses [UI SDK text matching](https://ui-sdk.dev/docs/react/components/command#highlight-matches) (`@ui-sdk/core/text-match`, pinned `0.1.0-beta.17`) for fuzzy ranking and highlighted ranges. [Base UI Combobox](https://base-ui.com/react/components/combobox#input-inside-popup) owns the popup, focus and selection; the SDK does not add a second combobox, drawer or theme. This does not change Pi’s model capabilities.
+
+[纸白 / Paper](evidence/model-search-zh.webp) · [石墨 / Graphite](evidence/model-search-dark.webp)。来自本地生产构建、模拟的 16 个 CPA 目录项和测试草稿，不是线上会话。Chromium 390 × 844 触摸模拟：打开后焦点在面板，不会先聚焦搜索框；另验 320 / 768 / 1440 宽度，无横向溢出。浏览器测试覆盖 `/model`、缩写搜索、IME Enter、无匹配不发送、Esc 和草稿选区；未将桌面模拟当作手机软键盘实测。
+
 ## 对 Bangent 的取舍 / Proposed design
 
 1. **输入框只回答“下一条怎么发”。** 两个相邻的文字入口：可读模型名，以及可调时的当前思考档位。常调强度不用重选模型。保持原来的附件和发送位置，不加第三排参数按钮。

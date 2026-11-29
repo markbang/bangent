@@ -1,4 +1,5 @@
 import { defaultModel, modelKey, type SettingsView } from '@bangent/sdk'
+import type { ComboboxOption } from '@bangent/ui'
 
 export type Trigger = { kind: 'mention' | 'command'; start: number; end: number; query: string }
 
@@ -56,13 +57,18 @@ export function commandItems(query: string): ComposerItem[] {
     .map((command) => ({ id: `command:${command}`, label: `/${command}`, mono: true, insert: `/${command}` }))
 }
 
-export function modelItems(view: Pick<SettingsView, 'models' | 'model'> | undefined, current: string): ComposerItem[] {
-  if (!view || view.models.length === 0) return []
-  const option = (key: string, label: string): ComposerItem => ({ id: `model:${key}`, label, mono: true, insert: key, checked: key === current })
-  return [
-    ...(view.model ? [option(defaultModel, `Default · ${view.model}`)] : []),
-    ...view.models.map(modelKey).map((key) => option(key, key)),
-  ]
+export const modelOptionLabel = (option: ComboboxOption) => option.detail ? `${option.label} · ${option.detail}` : option.label
+
+export function modelOptions(view: Pick<SettingsView, 'models' | 'model'> | undefined, defaultLabel: string) {
+  const models = view?.models ?? []
+  const first = models[0]?.provider
+  const scope = models.every(({ provider }) => provider === first) ? first : undefined
+  const choices: ComboboxOption[] = models.map((model) => ({
+    value: modelKey(model), label: model.id, detail: scope ? undefined : model.provider,
+  }))
+  const current = choices.find((option) => option.value === view?.model)
+  if (current) choices.unshift({ value: defaultModel, label: defaultLabel, detail: modelOptionLabel(current) })
+  return { choices, scope }
 }
 
 /** Replaces the trigger token with `insert` plus exactly one space; the caret lands after the space. */

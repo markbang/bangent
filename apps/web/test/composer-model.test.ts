@@ -9,7 +9,7 @@ import {
   insertReference,
   isSendKey,
   mentionItems,
-  modelItems,
+  modelOptions,
   moveIndex,
   removeTrigger,
 } from '../src/chat/composer-model'
@@ -111,14 +111,20 @@ describe('/ commands', () => {
   })
 })
 
-test('model choices come from Pi, distinguish providers and can follow the configured default', () => {
+test('model choices keep canonical IDs, distinguish providers and name the configured default', () => {
   const models = [{ provider: 'local', id: 'a/b' }, { provider: 'remote', id: 'a/b' }]
   const catalog = { models, model: 'local/a/b' }
-  expect(modelItems(catalog, 'remote/a/b').map(({ insert, checked }) => [insert, checked])).toEqual([
-    [defaultModel, false], ['local/a/b', false], ['remote/a/b', true],
-  ])
-  expect(modelItems(catalog, defaultModel).filter((item) => item.checked).map((item) => item.insert)).toEqual([defaultModel])
-  expect(modelItems({ models: [], model: null }, defaultModel)).toEqual([])
+  expect(modelOptions(catalog, 'Default')).toEqual({
+    scope: undefined,
+    choices: [
+      { value: defaultModel, label: 'Default', detail: 'a/b · local' },
+      { value: 'local/a/b', label: 'a/b', detail: 'local' }, { value: 'remote/a/b', label: 'a/b', detail: 'remote' },
+    ],
+  })
+  const single = modelOptions({ models: models.slice(0, 1), model: 'local/a/b' }, '默认')
+  expect(single.scope).toBe('local')
+  expect(single.choices[0]).toEqual({ value: defaultModel, label: '默认', detail: 'a/b' })
+  expect(modelOptions({ models: [], model: null }, 'Default').choices).toEqual([])
 })
 
 test('selection wraps both ways', () => {

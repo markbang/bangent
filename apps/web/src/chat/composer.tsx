@@ -1,4 +1,4 @@
-import { Button, ComposerMenu, composerOptionId, FilePicker, focusRing, Icon, SendButton, Textarea } from '@bangent/ui'
+import { Button, ComposerMenu, composerOptionId, FilePicker, focusRing, Icon, SearchPicker, SendButton, Textarea } from '@bangent/ui'
 import { border, breakpoint, color, radius, size, space, type } from '@bangent/ui/tokens.stylex'
 import * as stylex from '@stylexjs/stylex'
 import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
@@ -116,8 +116,6 @@ const styles = stylex.create({
   },
 })
 
-type Menu = { kind: 'model' } | { kind: 'trigger' }
-
 const fileQueryDelayMs = 150
 
 /** Files under the server's root matching `query`; empty while closed and on any error. */
@@ -226,19 +224,14 @@ export function Composer({
     }
   }, [value])
 
+  const catalog = useModelCatalog(model)
   const trigger = modelOpen ? null : detectTrigger(value, caret)
-  const menu: Menu | null = modelOpen ? { kind: 'model' } : trigger && trigger.start !== dismissedAt ? { kind: 'trigger' } : null
-  const files = useWorkspaceFiles(focused && menu?.kind === 'trigger' && trigger?.kind === 'mention' ? trigger.query : null)
-  const { choices, label: modelLabel, emptyText: emptyModels, refresh } = useModelCatalog(model)
-  const items: ComposerItem[] = modelOpen
-    ? choices
-    : trigger?.kind === 'mention'
-      ? mentionItems(files, sessions, trigger.query)
-      : trigger?.kind === 'command'
-        ? commandItems(trigger.query)
-        : []
+  const open = focused && trigger !== null && trigger.start !== dismissedAt
+  const files = useWorkspaceFiles(open && trigger?.kind === 'mention' ? trigger.query : null)
+  const items: ComposerItem[] = trigger?.kind === 'mention'
+    ? mentionItems(files, sessions, trigger.query)
+    : trigger?.kind === 'command' ? commandItems(trigger.query) : []
   const activeIndex = Math.min(active, Math.max(items.length - 1, 0))
-  const open = focused && menu !== null
 
   const focusInput = () => inputRef.current?.focus()
 
@@ -249,16 +242,13 @@ export function Composer({
   }
 
   const close = () => {
-    if (modelOpen) setModelOpen(false)
-    else if (trigger) setDismissedAt(trigger.start)
+    if (trigger) setDismissedAt(trigger.start)
     focusInput()
   }
 
-  const openModels = () => {
-    refresh()
-    setActive(Math.max(choices.findIndex((item) => item.checked), 0))
-    setModelOpen(true)
-    focusInput()
+  const showModels = (next: boolean) => {
+    if (next) catalog.refresh()
+    setModelOpen(next)
   }
 
   const runCommand = (command: SlashCommand, token: Trigger) => {
@@ -267,21 +257,14 @@ export function Composer({
       const next = removeTrigger(value, token)
       setDraft(next.value, next.caret)
     }
-    if (command === 'model') openModels()
-    else if (command !== 'clear') onCommand(command)
+    if (command === 'model') return showModels(true)
+    if (command !== 'clear') onCommand(command)
     focusInput()
   }
 
   const choose = (index: number) => {
     const item = items[index]
-    if (!item) return
-    if (modelOpen) {
-      onModelChange(item.insert)
-      setModelOpen(false)
-      focusInput()
-      return
-    }
-    if (!trigger) return
+    if (!item || !trigger) return
     if (trigger.kind === 'command') {
       runCommand(item.insert.slice(1) as SlashCommand, trigger)
       return
@@ -307,10 +290,6 @@ export function Composer({
       if (event.key === 'Escape') {
         event.preventDefault()
         close()
-        return
-      }
-      if (event.key === 'Enter' && !event.shiftKey && modelOpen && items.length === 0) {
-        event.preventDefault()
         return
       }
       if (((event.key === 'Enter' && !event.shiftKey) || event.key === 'Tab') && items.length > 0) {
@@ -376,7 +355,6 @@ export function Composer({
           const nextCaret = event.target.selectionStart
           const nextTrigger = detectTrigger(next, nextCaret)
           if (!nextTrigger || nextTrigger.start !== dismissedAt) setDismissedAt(null)
-          setModelOpen(false)
           setActive(0)
           setCaret(nextCaret)
           onChange(next)
@@ -392,26 +370,30 @@ export function Composer({
         onCompositionEnd={guard.compositionEnd}
         onKeyDown={onKeyDown}
         onFocus={() => setFocused(true)}
-        onBlur={() => {
-          setFocused(false)
-          setModelOpen(false)
-        }}
+        onBlur={() => setFocused(false)}
       />
       <div {...stylex.props(styles.tools)}>
-        <Button
-          variant="quiet"
-          style={styles.model}
-          data-testid="model-button"
-          aria-label={`Choose model: ${modelLabel}`}
-          title={modelLabel}
-          aria-haspopup="listbox"
-          aria-expanded={open && modelOpen}
-          onMouseDown={(event) => event.preventDefault()}
-          onClick={() => (modelOpen ? close() : openModels())}
-        >
-          <span {...stylex.props(styles.modelLabel)}>{modelLabel}</span>
-          <Icon name="chevron-down" />
-        </Button>
+        <SearchPicker
+          lang={catalog.lang}
+          label={catalog.copy.list}
+          searchLabel={catalog.copy.search}
+          noMatchText={catalog.copy.noMatch}
+          emptyText={catalog.emptyText}
+          scope={catalog.scope}
+          anchor={formRef}
+          returnFocus={inputRef}
+          open={modelOpen}
+          onOpenChange={showModels}
+          options={catalog.choices}
+          value={model}
+          onValueChange={onModelChange}
+          trigger={
+            <Button variant="quiet" style={styles.model} data-testid="model-button" aria-label={`${catalog.copy.choose}: ${catalog.label}`} title={catalog.label}>
+              <span {...stylex.props(styles.modelLabel)}>{catalog.label}</span>
+              <Icon name="chevron-down" />
+            </Button>
+          }
+        />
         <FilePicker label="Attach files" onFiles={onAttach} testIds={{ button: 'attach-button', input: 'attach-input' }}>
           <Icon name="paperclip" />
           <span {...stylex.props(styles.actionLabel)}>Attach</span>
@@ -438,12 +420,12 @@ export function Composer({
       </div>
       <ComposerMenu
         id={menuId}
-        label={modelOpen ? 'Models' : trigger?.kind === 'command' ? 'Commands' : 'References'}
+        label={trigger?.kind === 'command' ? 'Commands' : 'References'}
         open={open}
         anchor={formRef}
         options={items}
         activeIndex={activeIndex}
-        emptyText={modelOpen ? emptyModels : trigger?.kind === 'command' ? 'No commands' : 'No files'}
+        emptyText={trigger?.kind === 'command' ? 'No commands' : 'No files'}
         onActiveChange={setActive}
         onSelect={choose}
         onClose={close}
