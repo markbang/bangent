@@ -93,7 +93,7 @@ export class AuthService {
     const created = this.#db.transaction((): boolean => {
       if (!this.setupRequired()) return false
       this.#db.query('INSERT INTO users (user_id, email, password_hash, created_at) VALUES (?, ?, ?, ?)').run(userId, normalizeEmail(email), passwordHash, this.#now())
-      for (const table of ['sessions', 'runs', 'attachments']) this.#db.query(`UPDATE ${table} SET user_id = ? WHERE user_id IS NULL`).run(userId)
+      for (const table of ['sessions', 'attachments']) this.#db.query(`UPDATE ${table} SET user_id = ? WHERE user_id IS NULL`).run(userId)
       return true
     })()
     if (!created) return { ok: false, reason: 'complete' }

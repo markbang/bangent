@@ -1,7 +1,7 @@
 # 0001 — Stack
 
 Date: 2026-11-26
-Status: accepted, with amendments below
+Status: accepted, with amendments below; the executor, approval and AI SDK UI parts are superseded by 0013
 
 ## Context
 

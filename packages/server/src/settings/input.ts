@@ -8,11 +8,6 @@ const maxKeyLength = 4096
 const keyPattern = /^[\x21-\x7E](?:[\x20-\x7E]*[\x21-\x7E])?$/
 const modelPattern = /^[\x21-\x7E]{1,200}$/
 
-export function isModelKey(value: string): boolean {
-  const slash = value.indexOf('/')
-  return slash > 0 && providerPattern.test(value.slice(0, slash)) && modelPattern.test(value.slice(slash + 1))
-}
-
 /** A `models.json` provider id the settings page may write: a Pi provider id, or a new one for a compatible endpoint. */
 export function providerIdOf(raw: unknown): string {
   if (typeof raw !== 'string' || !providerPattern.test(raw)) throw new SettingsInputError(`The provider id must match ${providerPattern.source}.`)

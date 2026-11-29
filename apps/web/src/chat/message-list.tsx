@@ -1,12 +1,12 @@
-import { Icon } from '@bangent/ui'
+import { Disclosure } from '@bangent/ui'
 import { breakpoint, color, radius, size, space, type } from '@bangent/ui/tokens.stylex'
+import type { SessionView } from '@bangent/sdk'
 import * as stylex from '@stylexjs/stylex'
-import type { UIMessage } from 'ai'
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import { BrandMark } from '../brand-mark'
 import { ReplyText } from './reply-text'
-import { groupConversation } from './tool-groups'
 import { ToolTrace } from './tool-trace'
+import { type Block, blocksOf } from './transcript'
 
 const styles = stylex.create({
   list: {
@@ -48,45 +48,107 @@ const styles = stylex.create({
     fontSize: type.bodySize,
     lineHeight: type.bodyLineHeight,
   },
-  file: {
-    display: 'flex',
-    alignItems: 'center',
-    gap: space.xs,
+  images: { display: 'flex', flexWrap: 'wrap', gap: space.sm, marginBlockStart: space.sm },
+  image: { display: 'block', maxWidth: '12rem', maxHeight: '8rem', borderRadius: radius.sm, objectFit: 'contain' },
+  mono: {
     margin: 0,
-    fontFamily: type.monoFont,
+    minWidth: 0,
+    maxHeight: '40dvh',
+    overflow: 'auto',
+    whiteSpace: 'pre-wrap',
     overflowWrap: 'anywhere',
+    fontFamily: type.monoFont,
+    fontSize: type.monoSize,
+    lineHeight: type.monoLineHeight,
+    color: color.ink2,
+  },
+  command: { color: color.ink },
+  caption: {
+    margin: 0,
     fontSize: type.captionSize,
     lineHeight: type.captionLineHeight,
-    color: color.ink2,
+    color: color.ink3,
+    overflowWrap: 'anywhere',
+  },
+  error: { color: color.bad },
+  summary: {
+    fontSize: type.captionSize,
+    lineHeight: type.captionLineHeight,
+    color: color.ink3,
   },
 })
 
-export function MessageList({ messages, streaming = false }: { messages: readonly UIMessage[]; streaming?: boolean }) {
-  const blocks = useMemo(() => groupConversation(messages), [messages])
-  const last = blocks[blocks.length - 1]
+function Collapsed({ label, text, testId }: { label: string; text: string; testId: string }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <div data-testid={testId}>
+      <Disclosure open={open} onOpenChange={setOpen} trigger={<span {...stylex.props(styles.summary)}>{label}</span>}>
+        <pre {...stylex.props(styles.mono)}>{text}</pre>
+      </Disclosure>
+    </div>
+  )
+}
+
+function AssistantBlock({ block, last, running }: { block: Exclude<Block, { kind: 'user' }>; last: boolean; running: boolean }) {
+  switch (block.kind) {
+    case 'text':
+      return <ReplyText text={block.text} streaming={block.streaming} />
+    case 'thinking':
+      return <Collapsed testId="thinking" label={block.streaming ? 'Thinking…' : 'Thought'} text={block.text} />
+    case 'tools':
+      return <ToolTrace steps={block.steps} pending={running && last} />
+    case 'bash':
+      return (
+        <div data-testid="bash-run">
+          <pre {...stylex.props(styles.mono)}>
+            <span {...stylex.props(styles.command)}>$ {block.command}</span>
+            {block.output ? `\n${block.output.replace(/\n$/, '')}` : ''}
+          </pre>
+          {block.running ? null : block.cancelled || (block.exitCode !== undefined && block.exitCode !== 0) ? (
+            <p {...stylex.props(styles.caption, styles.error)}>{block.cancelled ? 'Cancelled' : `Exit ${block.exitCode}`}</p>
+          ) : null}
+        </div>
+      )
+    case 'summary':
+      return <Collapsed testId="summary" label={block.title} text={block.text} />
+    case 'note':
+      return (
+        <p data-testid={block.tone === 'error' ? 'reply-error' : 'reply-note'} {...stylex.props(styles.caption, block.tone === 'error' && styles.error)}>
+          {block.text}
+        </p>
+      )
+  }
+}
+
+export function MessageList({ view }: { view: SessionView }) {
+  const blocks = useMemo(() => blocksOf(view), [view.messages, view.streaming, view.tools, view.bash, view.partialArgs, view.running])
   return (
     <ol data-testid="message-list" aria-live="polite" {...stylex.props(styles.list)}>
       {blocks.map((block, index) => {
-        if (block.kind === 'user') return (
-          <li key={block.id} aria-label="You" data-testid="user-message" {...stylex.props(styles.user)}>
-            {block.text ? <p {...stylex.props(styles.text)}>{block.text}</p> : null}
-            {block.files.map((name, index) => (
-              <p key={`${index}-${name}`} data-testid="user-attachment" {...stylex.props(styles.file)}>
-                <Icon name="paperclip" />{name}
-              </p>
-            ))}
-          </li>
-        )
-        const isTrace = block.kind === 'tool-group'
+        if (block.kind === 'user') {
+          return (
+            <li key={block.id} aria-label="You" data-testid="user-message" {...stylex.props(styles.user)}>
+              {block.text ? <p {...stylex.props(styles.text)}>{block.text}</p> : null}
+              {block.images.length > 0 ? (
+                <div {...stylex.props(styles.images)}>
+                  {block.images.map((image, at) => (
+                    <img key={at} data-testid="user-image" alt="" src={`data:${image.mimeType};base64,${image.data}`} {...stylex.props(styles.image)} />
+                  ))}
+                </div>
+              ) : null}
+            </li>
+          )
+        }
+        const first = index === 0 || blocks[index - 1]?.kind === 'user'
         return (
-          <li key={block.id} aria-label="Bangent" data-testid={isTrace ? undefined : 'assistant-message'} {...stylex.props(styles.assistant)}>
-            {(!index || blocks[index - 1]?.kind === 'user') && (
-              <span {...stylex.props(styles.mark, isTrace && styles.markAtSummary)}><BrandMark size="small" /></span>
-            )}
+          <li key={block.id} aria-label="Bangent" data-testid={block.kind === 'text' ? 'assistant-message' : undefined} {...stylex.props(styles.assistant)}>
+            {first ? (
+              <span {...stylex.props(styles.mark, block.kind === 'tools' && styles.markAtSummary)}>
+                <BrandMark size="small" />
+              </span>
+            ) : null}
             <div {...stylex.props(styles.content)}>
-              {isTrace
-                ? <ToolTrace block={block} pending={streaming && block === last} />
-                : <ReplyText text={block.text} streaming={streaming && block === last} />}
+              <AssistantBlock block={block} last={index === blocks.length - 1} running={view.running} />
             </div>
           </li>
         )

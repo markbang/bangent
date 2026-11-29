@@ -1,7 +1,7 @@
 # 0010 — A layer per chat over the main folder
 
 Date: 2026-11-29
-Status: accepted
+Status: superseded by 0013
 
 ## Context
 

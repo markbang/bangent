@@ -1,0 +1,187 @@
+import type { AgentMessage, AssistantMessage, ImageContent, SessionView, TextContent, ToolResult, ToolResultMessage } from '@bangent/sdk'
+
+export type StepStatus = 'streaming' | 'running' | 'done' | 'failed'
+
+/** One tool call and what became of it. */
+export type ToolStep = {
+  id: string
+  name: string
+  args: Record<string, unknown>
+  status: StepStatus
+  output?: ToolResult
+  durationMs?: number
+}
+
+export type Block =
+  | { kind: 'user'; id: string; text: string; images: ImageContent[] }
+  | { kind: 'text'; id: string; text: string; streaming: boolean }
+  | { kind: 'thinking'; id: string; text: string; streaming: boolean }
+  | { kind: 'tools'; id: string; steps: ToolStep[] }
+  | { kind: 'bash'; id: string; command: string; output: string; exitCode?: number; running: boolean; cancelled: boolean }
+  | { kind: 'summary'; id: string; title: string; text: string }
+  | { kind: 'note'; id: string; text: string; tone: 'muted' | 'error' }
+
+const textOf = (content: string | (TextContent | ImageContent)[]): string =>
+  typeof content === 'string' ? content : content.flatMap((block) => (block.type === 'text' ? [block.text] : [])).join('\n')
+
+const imagesOf = (content: string | (TextContent | ImageContent)[]): ImageContent[] => (typeof content === 'string' ? [] : content.filter((block): block is ImageContent => block.type === 'image'))
+
+function parsedArgs(raw: string | undefined): Record<string, unknown> {
+  if (!raw) return {}
+  try {
+    const value = JSON.parse(raw)
+    return value !== null && typeof value === 'object' ? value : {}
+  } catch {
+    return {}
+  }
+}
+
+/**
+ * The conversation as the page shows it: prompts, replies, thinking, runs of tool calls with their results, `!` commands and
+ * summaries, in order. Tool calls between two pieces of text form one group. System messages and other roles are left out.
+ */
+export function blocksOf(view: SessionView): Block[] {
+  const results = new Map<string, ToolResultMessage>()
+  for (const message of view.messages) if (message.role === 'toolResult') results.set(message.toolCallId, message)
+  const blocks: Block[] = []
+  let open: ToolStep[] = []
+  const flush = () => {
+    if (open.length > 0) blocks.push({ kind: 'tools', id: `tools-${open[0]!.id}`, steps: open })
+    open = []
+  }
+
+  const assistant = (message: AssistantMessage, id: string, streaming: boolean) => {
+    message.content.forEach((block, index) => {
+      if (block.type === 'text') {
+        if (block.text === '') return
+        flush()
+        blocks.push({ kind: 'text', id: `${id}:${index}`, text: block.text, streaming })
+      } else if (block.type === 'thinking') {
+        if (block.thinking.trim() === '') return
+        flush()
+        blocks.push({ kind: 'thinking', id: `${id}:${index}`, text: block.thinking, streaming })
+      } else {
+        const result = results.get(block.id)
+        const run = view.tools[block.id]
+        const args = streaming && Object.keys(block.arguments).length === 0 ? parsedArgs(view.partialArgs[index]) : block.arguments
+        const status: StepStatus = result ? (result.isError ? 'failed' : 'done') : run ? (run.running ? 'running' : run.isError ? 'failed' : 'done') : streaming ? 'streaming' : view.running ? 'running' : 'failed'
+        const output = result ? { content: result.content, details: result.details } : (run?.result ?? run?.partialResult)
+        open.push({ id: block.id, name: block.name, args, status, ...(output && { output }), ...(run?.durationMs !== undefined && { durationMs: run.durationMs }) })
+      }
+    })
+    if (message.stopReason === 'error') {
+      flush()
+      blocks.push({ kind: 'note', id: `${id}:error`, text: message.errorMessage ?? 'The model returned an error.', tone: 'error' })
+    } else if (message.stopReason === 'aborted') {
+      flush()
+      blocks.push({ kind: 'note', id: `${id}:aborted`, text: 'Stopped.', tone: 'muted' })
+    }
+  }
+
+  view.messages.forEach((message: AgentMessage, index) => {
+    const id = `m${index}`
+    switch (message.role) {
+      case 'user':
+        flush()
+        blocks.push({ kind: 'user', id, text: textOf(message.content), images: imagesOf(message.content) })
+        return
+      case 'assistant':
+        return assistant(message, id, false)
+      case 'bashExecution':
+        flush()
+        blocks.push({
+          kind: 'bash',
+          id,
+          command: message.command,
+          output: message.output,
+          ...(message.exitCode !== undefined && { exitCode: message.exitCode }),
+          running: false,
+          cancelled: message.cancelled,
+        })
+        return
+      case 'custom':
+        if (!message.display) return
+        flush()
+        blocks.push({ kind: 'note', id, text: textOf(message.content), tone: 'muted' })
+        return
+      case 'compactionSummary':
+        flush()
+        blocks.push({ kind: 'summary', id, title: 'Earlier messages compacted', text: message.summary })
+        return
+      case 'branchSummary':
+        flush()
+        blocks.push({ kind: 'summary', id, title: 'Summary of another branch', text: message.summary })
+        return
+      default:
+        return
+    }
+  })
+  if (view.streaming) assistant(view.streaming, 'streaming', true)
+  flush()
+  if (view.bash) blocks.push({ kind: 'bash', id: `bash-${view.bash.id}`, command: view.bash.command, output: view.bash.output, running: true, cancelled: false })
+  return blocks
+}
+
+const asString = (value: unknown) => (typeof value === 'string' && value !== '' ? value : undefined)
+
+/** What a step worked on: the file it touched, else the command or pattern it ran. */
+export function stepTarget(step: ToolStep): string | undefined {
+  const { args } = step
+  return asString(args.path) ?? asString(args.file_path) ?? asString(args.command) ?? asString(args.pattern)
+}
+
+export function stepText(step: ToolStep): string {
+  const target = stepTarget(step)
+  return target ? `${step.name} ${target}` : step.name
+}
+
+/** The unified diff an edit produced, from Pi's `edit` result. */
+export function stepDiff(step: ToolStep): string | undefined {
+  const details = step.output?.details
+  if (details === null || typeof details !== 'object') return undefined
+  const { patch } = details as { patch?: unknown }
+  return typeof patch === 'string' && patch !== '' ? patch : undefined
+}
+
+export function stepOutputText(step: ToolStep): string {
+  return (step.output?.content ?? []).flatMap((block) => (block.type === 'text' ? [block.text] : [])).join('\n')
+}
+
+export const isStepLive = (step: ToolStep) => step.status === 'running' || step.status === 'streaming'
+
+export type ToolGroupStats = { count: number; running: boolean; failures: number; durationMs?: number; current?: ToolStep }
+
+export function toolGroupStats(steps: readonly ToolStep[]): ToolGroupStats {
+  const live = steps.filter(isStepLive)
+  const timed = steps.filter((step) => step.durationMs !== undefined)
+  return {
+    count: steps.length,
+    running: live.length > 0,
+    failures: live.length > 0 ? 0 : steps.filter((step) => step.status === 'failed').length,
+    ...(timed.length > 0 && { durationMs: timed.reduce((sum, step) => sum + step.durationMs!, 0) }),
+    ...(live.length > 0 && { current: live.at(-1)! }),
+  }
+}
+
+export function formatDuration(ms: number | undefined): string {
+  if (ms === undefined) return ''
+  if (ms < 1000) return `${Math.round(ms)}ms`
+  return `${(ms / 1000).toFixed(1)}s`
+}
+
+const calls = (count: number) => `${count} tool ${count === 1 ? 'call' : 'calls'}`
+
+export function formatToolSummary({ count, durationMs, current }: Pick<ToolGroupStats, 'count' | 'durationMs' | 'current'>): string {
+  const parts = [calls(count)]
+  if (durationMs !== undefined) parts.push(formatDuration(durationMs))
+  if (current) parts.push(current.name)
+  return parts.join(' · ')
+}
+
+/** Screen-reader copy for a status change. */
+export function formatToolAnnouncement(stats: ToolGroupStats): string {
+  if (stats.running) return stats.current ? `Running ${stepText(stats.current)}` : 'Running'
+  const duration = stats.durationMs !== undefined ? ` in ${formatDuration(stats.durationMs)}` : ''
+  const failures = stats.failures > 0 ? ` with ${stats.failures} ${stats.failures === 1 ? 'failure' : 'failures'}` : ''
+  return `${calls(stats.count)} finished${duration}${failures}`
+}

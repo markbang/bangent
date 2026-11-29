@@ -1,38 +1,57 @@
 import type { Database } from 'bun:sqlite'
-import { defaultModel, type SessionListEntry, type SessionState, type SessionSummary, type SessionUpdate } from '@bangent/protocol'
-import type { UIMessage } from 'ai'
 import { openDatabase } from '../db/database'
-import { fallbackTitleFromJson, fallbackTitleFromMessages, makeSessionTitle } from './title'
-
-export type { SessionListEntry, SessionState, SessionSummary, SessionUpdate }
-
-export type SessionStoreOptions = {
-  /** SQLite file, or `:memory:`. Defaults to `BANGENT_DB` or `<cwd>/.data/bangent.sqlite`. */
-  path?: string
-  defaultModel?: string
-}
-
-export const defaultSessionModel = defaultModel
+import { makeSessionTitle } from './title'
 
 export const untitled = 'Untitled'
 
-type SessionRow = { session_id: string; title: string; messages: string; draft: string; model: string }
+export type SessionRow = {
+  id: string
+  title: string
+  cwd: string
+  piSessionFile: string | undefined
+  draft: string
+  hasMessages: boolean
+  updatedAt: number
+}
 
-/** Durable sessions in SQLite, each owned by one account: the conversation, the unsent draft and the picked model. */
+type Row = { session_id: string; title: string; cwd: string | null; pi_session_file: string | null; draft: string; prompted: 0 | 1; updated_at: number }
+
+const columns = 'session_id, title, cwd, pi_session_file, draft, prompted, updated_at'
+
+/** Durable sessions in SQLite, each owned by one account. Pi keeps the conversation; a row names its file and directory. */
 export class SessionStore {
   readonly #db: Database
-  readonly #defaultModel: string
   readonly #clock = { last: 0 }
   #closed = false
 
-  constructor({ path, defaultModel = defaultSessionModel }: SessionStoreOptions = {}) {
+  /** `path`: the SQLite file, or `:memory:`. Defaults to `BANGENT_DB` or `<cwd>/.data/bangent.sqlite`. */
+  constructor({ path }: { path?: string } = {}) {
     this.#db = openDatabase(path)
-    this.#defaultModel = defaultModel
   }
 
   /** The sessions of one account; every query is limited to its rows. */
   forOwner(userId: string): OwnerSessions {
-    return new OwnerSessions(this.#db, userId, this.#defaultModel, this.#clock)
+    return new OwnerSessions(this.#db, userId, this.#clock)
+  }
+
+  /** Rows from before a session had a directory, with the Pi session id each had then: the caller decides where they ran. */
+  withoutDirectory(): { id: string; userId: string | undefined; piSessionId: string | undefined }[] {
+    return this.#db
+      .query<{ session_id: string; user_id: string | null; pi_session_id: string | null }, []>(
+        'SELECT s.session_id, s.user_id, p.pi_session_id FROM sessions s LEFT JOIN pi_sessions p ON p.session_id = s.session_id WHERE s.cwd IS NULL',
+      )
+      .all()
+      .map((row) => ({ id: row.session_id, userId: row.user_id ?? undefined, piSessionId: row.pi_session_id ?? undefined }))
+  }
+
+  /** Sets where a session from before ADR 0013 ran, and its Pi session file if it had one. */
+  adopt(id: string, cwd: string, piSessionFile: string | undefined): void {
+    this.#db.query('UPDATE sessions SET cwd = ?, pi_session_file = ? WHERE session_id = ? AND cwd IS NULL').run(cwd, piSessionFile ?? null, id)
+  }
+
+  /** The file Pi keeps the session's conversation in, once Pi has named it. */
+  setPiSessionFile(id: string, file: string): void {
+    this.#db.query('UPDATE sessions SET pi_session_file = ? WHERE session_id = ?').run(file, id)
   }
 
   close(): void {
@@ -44,124 +63,81 @@ export class SessionStore {
 
 export class OwnerSessions {
   readonly #db: Database
-  readonly #defaultModel: string
   readonly #clock: { last: number }
   readonly userId: string
 
-  constructor(db: Database, userId: string, defaultModel: string, clock: { last: number }) {
+  constructor(db: Database, userId: string, clock: { last: number }) {
     this.#db = db
     this.userId = userId
-    this.#defaultModel = defaultModel
     this.#clock = clock
   }
 
-  list(): SessionListEntry[] {
+  list(): SessionRow[] {
     return this.#db
-      .query<{ session_id: string; title: string; has_messages: 0 | 1 }, [string]>(
-        "SELECT session_id, title, messages <> '[]' AS has_messages FROM sessions WHERE user_id = ? ORDER BY updated_at DESC, created_at DESC, rowid DESC",
-      )
+      .query<Row, [string]>(`SELECT ${columns} FROM sessions WHERE user_id = ? AND cwd IS NOT NULL ORDER BY updated_at DESC, created_at DESC, rowid DESC`)
       .all(this.userId)
-      .map((row) => ({ id: row.session_id, title: row.title, hasMessages: row.has_messages === 1 }))
+      .map(toSession)
   }
 
-  /** A title given at creation counts as a manual one, so the first message does not replace it. */
-  create({ title, model = this.#defaultModel }: { title?: string; model?: string } = {}): SessionSummary {
+  /** A title given at creation counts as a manual one, so the first prompt does not replace it. */
+  create({ cwd, title, piSessionFile }: { cwd: string; title?: string; piSessionFile?: string }): SessionRow {
     const id = `session-${crypto.randomUUID()}`
     const now = this.#now()
     this.#db
-      .query('INSERT INTO sessions (session_id, user_id, title, title_manual, model, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
-      .run(id, this.userId, title ?? untitled, title === undefined ? 0 : 1, model, now, now)
-    return { id, title: title ?? untitled }
-  }
-
-  /** Titles the session from its first message, once; a manual title stays visible. */
-  autoTitle(id: string, text: string): SessionSummary | undefined {
-    const row = this.#titleRow(id)
-    if (!row) return undefined
-    const fallback = fallbackTitleFromJson(row.messages)
-    const staleAuto = fallback !== null && row.auto_title === untitled
-    if (row.auto_title !== '' && !staleAuto) return this.#summary(id)
-    const made = makeSessionTitle(text)
-    const generated = made === untitled && fallback !== null ? fallback : made
-    if (generated !== null) {
-      this.#db
-        .query('UPDATE sessions SET auto_title = ?1, title = CASE WHEN title_manual = 0 THEN ?1 ELSE title END, updated_at = ?2 WHERE session_id = ?3 AND user_id = ?4')
-        .run(generated, this.#now(), id, this.userId)
-      return this.#summary(id)
-    }
-    if (fallback !== null) {
-      this.#db
-        .query(
-          "UPDATE sessions SET title = CASE WHEN title_manual = 0 THEN ?1 ELSE title END, auto_title = CASE WHEN auto_title = ?2 THEN '' ELSE auto_title END, updated_at = ?3 WHERE session_id = ?4 AND user_id = ?5 AND ((title_manual = 0 AND title <> ?1) OR auto_title = ?2)",
-        )
-        .run(fallback, untitled, this.#now(), id, this.userId)
-    }
-    return this.#summary(id)
-  }
-
-  /**
-   * A non-empty title is manual. An empty one, or `Untitled` once there are messages, falls back to
-   * the automatic title, else the first message, else Untitled.
-   */
-  rename(id: string, title: string): SessionSummary | undefined {
-    const row = this.#titleRow(id)
-    if (!row) return undefined
-    const trimmed = title.trim()
-    const fromMessages = fallbackTitleFromJson(row.messages)
-    if (trimmed === '' || (trimmed === untitled && fromMessages !== null)) {
-      this.#db
-        .query('UPDATE sessions SET title = ?, title_manual = 0, updated_at = ? WHERE session_id = ? AND user_id = ?')
-        .run((fromMessages !== null && row.auto_title === untitled ? '' : row.auto_title) || fromMessages || untitled, this.#now(), id, this.userId)
-    } else {
-      this.#db.query('UPDATE sessions SET title = ?, title_manual = 1, updated_at = ? WHERE session_id = ? AND user_id = ?').run(trimmed, this.#now(), id, this.userId)
-    }
-    return this.#summary(id)
-  }
-
-  get(id: string): SessionState | undefined {
-    const row = this.#db
-      .query<SessionRow, [string, string]>('SELECT session_id, title, messages, draft, model FROM sessions WHERE session_id = ? AND user_id = ?')
-      .get(id, this.userId)
-    if (!row) return undefined
-    return {
-      session: { id: row.session_id, title: row.title },
-      messages: JSON.parse(row.messages) as UIMessage[],
-      draft: row.draft,
-      model: row.model,
-    }
-  }
-
-  /** Saving the first messages of an Untitled session titles it from them until an automatic title exists. */
-  save(id: string, { messages, draft, model }: SessionUpdate): SessionState {
-    const fallback = messages.length > 0 ? fallbackTitleFromMessages(messages) : null
-    const updated = this.#db
-      .query(
-        'UPDATE sessions SET messages = ?1, draft = ?2, model = ?3, updated_at = ?4, title = CASE WHEN ?5 IS NOT NULL AND title = ?6 THEN ?5 ELSE title END, auto_title = CASE WHEN ?5 IS NOT NULL AND auto_title = ?6 THEN ?5 ELSE auto_title END WHERE session_id = ?7 AND user_id = ?8',
-      )
-      .run(JSON.stringify(messages), draft, model, this.#now(), fallback, untitled, id, this.userId)
-    if (updated.changes === 0) throw new Error(`Unknown session ${id}`)
+      .query('INSERT INTO sessions (session_id, user_id, title, title_manual, cwd, pi_session_file, prompted, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(id, this.userId, title ?? untitled, title === undefined ? 0 : 1, cwd, piSessionFile ?? null, piSessionFile === undefined ? 0 : 1, now, now)
     return this.get(id)!
+  }
+
+  get(id: string): SessionRow | undefined {
+    const row = this.#db.query<Row, [string, string]>(`SELECT ${columns} FROM sessions WHERE session_id = ? AND user_id = ? AND cwd IS NOT NULL`).get(id, this.userId)
+    return row ? toSession(row) : undefined
+  }
+
+  /** A prompt was sent: the session has messages, moves to the top, and is titled from its first prompt unless renamed. */
+  prompted(id: string, text: string): void {
+    const generated = makeSessionTitle(text) ?? 'Message'
+    this.#db
+      .query(
+        "UPDATE sessions SET prompted = 1, updated_at = ?1, auto_title = CASE WHEN auto_title = '' THEN ?2 ELSE auto_title END, title = CASE WHEN title_manual = 0 AND auto_title = '' THEN ?2 ELSE title END WHERE session_id = ?3 AND user_id = ?4",
+      )
+      .run(this.#now(), generated, id, this.userId)
+  }
+
+  /** A non-empty title is manual; an empty one goes back to the automatic title, else Untitled. */
+  rename(id: string, title: string): SessionRow | undefined {
+    const trimmed = title.trim()
+    if (trimmed === '') {
+      this.#db.query("UPDATE sessions SET title = CASE WHEN auto_title = '' THEN ?1 ELSE auto_title END, title_manual = 0 WHERE session_id = ?2 AND user_id = ?3").run(untitled, id, this.userId)
+    } else {
+      this.#db.query('UPDATE sessions SET title = ?, title_manual = 1 WHERE session_id = ? AND user_id = ?').run(trimmed, id, this.userId)
+    }
+    return this.get(id)
+  }
+
+  saveDraft(id: string, draft: string): boolean {
+    return this.#db.query('UPDATE sessions SET draft = ? WHERE session_id = ? AND user_id = ?').run(draft, id, this.userId).changes > 0
   }
 
   delete(id: string): boolean {
     return this.#db.query('DELETE FROM sessions WHERE session_id = ? AND user_id = ?').run(id, this.userId).changes > 0
   }
 
-  #titleRow(id: string): { auto_title: string; messages: string } | undefined {
-    return (
-      this.#db.query<{ auto_title: string; messages: string }, [string, string]>('SELECT auto_title, messages FROM sessions WHERE session_id = ? AND user_id = ?').get(id, this.userId) ??
-      undefined
-    )
-  }
-
-  #summary(id: string): SessionSummary | undefined {
-    const row = this.#db.query<{ session_id: string; title: string }, [string, string]>('SELECT session_id, title FROM sessions WHERE session_id = ? AND user_id = ?').get(id, this.userId)
-    return row ? { id: row.session_id, title: row.title } : undefined
-  }
-
   /** Strictly increasing milliseconds, so two writes in the same millisecond still order. */
   #now(): number {
     this.#clock.last = Math.max(Date.now(), this.#clock.last + 1)
     return this.#clock.last
+  }
+}
+
+function toSession(row: Row): SessionRow {
+  return {
+    id: row.session_id,
+    title: row.title,
+    cwd: row.cwd ?? '',
+    piSessionFile: row.pi_session_file ?? undefined,
+    draft: row.draft,
+    hasMessages: row.prompted === 1,
+    updatedAt: row.updated_at,
   }
 }

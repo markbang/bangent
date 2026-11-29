@@ -1,0 +1,111 @@
+import { LiveSession, type LiveSessionStart } from './live-session'
+
+export type HostSpec = { cwd: string; sessionFile?: string }
+
+export interface SessionHostsOptions {
+  /** The parts of a start every session shares: the agent directory, the host's extensions and model, redaction. */
+  start: (spec: HostSpec) => Omit<LiveSessionStart, 'cwd' | 'sessionFile'>
+  /**
+   * The state of the files Pi reads only when it starts, for a session in `cwd`. A session whose idle Pi started on other
+   * files gets a new Pi, on the same session file, the next time it is used: a running Pi does not read them again.
+   */
+  version?: (cwd: string) => string
+  /** A Pi that nobody watches and that does nothing is closed after this long. */
+  idleMs?: number
+  log?: (line: string) => void
+}
+
+type Host = { live: LiveSession; version: string }
+
+/** One Pi per bangent session that is in use, started on demand and closed when idle. */
+export class SessionHosts {
+  readonly #options: SessionHostsOptions
+  readonly #hosts = new Map<string, Host>()
+  readonly #starting = new Map<string, Promise<LiveSession>>()
+  readonly #sweeper: ReturnType<typeof setInterval>
+  #closed = false
+
+  constructor(options: SessionHostsOptions) {
+    this.#options = options
+    const idleMs = options.idleMs ?? 10 * 60_000
+    this.#sweeper = setInterval(() => void this.sweep(), Math.min(idleMs, 60_000))
+    this.#sweeper.unref()
+  }
+
+  /** The session's Pi, if one is up. */
+  get(id: string): LiveSession | undefined {
+    const host = this.#hosts.get(id)
+    return host && !host.live.exited ? host.live : undefined
+  }
+
+  /** The session's Pi, started if it is not up, or started again if it is idle on configuration files that changed since. */
+  async ensure(id: string, spec: HostSpec): Promise<LiveSession> {
+    if (this.#closed) throw new Error('the server is shutting down')
+    const starting = this.#starting.get(id)
+    if (starting) return starting
+    const host = this.#hosts.get(id)
+    if (host && !host.live.exited) {
+      if (host.live.busy || this.#version(host.live.cwd) === host.version) return host.live
+      this.#options.log?.(`bangent: Pi's files changed; restarting the idle Pi of session ${id}`)
+    }
+    const next = this.#start(id, spec, host?.live)
+    this.#starting.set(id, next)
+    try {
+      return await next
+    } finally {
+      this.#starting.delete(id)
+    }
+  }
+
+  /** The Pi of `from` now runs `to`'s session, as after a fork; `from` gets a new Pi when it is next used. */
+  move(from: string, to: string): void {
+    const host = this.#hosts.get(from)
+    if (!host) return
+    this.#hosts.delete(from)
+    this.#hosts.set(to, host)
+    host.live.moved(to)
+  }
+
+  async stop(id: string): Promise<void> {
+    const host = this.#hosts.get(id)
+    this.#hosts.delete(id)
+    await host?.live.close()
+  }
+
+  /** Closes every Pi that has been idle for `idleMs`. */
+  async sweep(now = Date.now()): Promise<void> {
+    const idleMs = this.#options.idleMs ?? 10 * 60_000
+    const idle = [...this.#hosts].filter(([id, host]) => host.live.exited || (!this.#starting.has(id) && host.live.idleFor(now) >= idleMs))
+    await Promise.all(idle.map(([id]) => this.stop(id)))
+  }
+
+  get running(): string[] {
+    return [...this.#hosts].filter(([, host]) => host.live.view.running).map(([id]) => id)
+  }
+
+  async close(): Promise<void> {
+    this.#closed = true
+    clearInterval(this.#sweeper)
+    await Promise.allSettled(this.#starting.values())
+    await Promise.all([...this.#hosts.keys()].map((id) => this.stop(id)))
+  }
+
+  #version(cwd: string): string {
+    return this.#options.version?.(cwd) ?? ''
+  }
+
+  async #start(id: string, spec: HostSpec, previous: LiveSession | undefined): Promise<LiveSession> {
+    if (previous) {
+      this.#hosts.delete(id)
+      await previous.close()
+    }
+    const version = this.#version(spec.cwd)
+    const sessionFile = previous?.sessionFile || spec.sessionFile
+    const live = await LiveSession.start({ ...this.#options.start(spec), cwd: spec.cwd, ...(sessionFile && { sessionFile }) })
+    this.#hosts.set(id, { live, version })
+    void live.ended.then(() => {
+      if (this.#hosts.get(id)?.live === live && !this.#starting.has(id)) this.#hosts.delete(id)
+    })
+    return live
+  }
+}

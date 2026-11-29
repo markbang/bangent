@@ -6,7 +6,7 @@ How Pi gets its model and key, and which key to use. Pi's own files configure it
 
 ## Where
 
-Pi's agent directory is `agent` in the server's data directory, beside the database (`BANGENT_DB`): `.data/agent` under the directory the server starts from by default, `/data/agent` in the container. It is not the main folder's `.pi/`, which Pi reads as the project's own settings (`docs/decisions/0009-main-folder.md`). The settings page shows its path.
+Pi's agent directory is the platform's (`docs/decisions/0013-pi-in-the-server.md`): `PI_CODING_AGENT_DIR` when the deployment sets it, else `agent` in the server's data directory, beside the database (`BANGENT_DB`): `.data/agent` under the directory the server starts from by default, `/data/agent` in the container. It is never the server user's own `~/.pi/agent`, and not a project's `.pi/`, which Pi reads as that project's settings. The settings page shows its path.
 
 | File | Holds | Written by |
 |---|---|---|
@@ -14,11 +14,11 @@ Pi's agent directory is `agent` in the server's data directory, beside the datab
 | `settings.json` | `defaultProvider`, `defaultModel` and Pi's other settings (`pi docs/settings.md`) | The settings page, you, or the agent |
 | `auth.json` | Logins from `pi auth login` | Pi |
 
-The server reads no key from its environment, and Pi's environment is an allowlist with a private `HOME` (`docs/design/runtime.md` §9.7): a key in your shell, or a cloud login under your home, never configures Pi. A change to `models.json` or `settings.json` applies from the next prompt; a running prompt is not cut.
+Pi runs in the server and reads its environment, as the CLI reads a shell's (ADR 0013): a key Pi reads from the environment (`ANTHROPIC_API_KEY`, …) counts. A change to `models.json` or `settings.json` applies from the next prompt; a running prompt is not cut.
 
 ## Edit the platform configuration / 修改平台配置
 
-Settings changes the default model and provider keys. The composer reads the same Pi catalog. **Default** follows Settings on the next prompt; selecting `provider/id` pins that chat only. Reopen the picker after editing the files. An unavailable pin is not silently replaced. 设置页改全局默认值；输入框切换只影响当前会话。选「Default」恢复跟随。配置变更不打断正在生成的回复。
+Settings sets the model a new session starts on, and the provider keys. The composer lists the models Pi offers in the session; choosing one switches that session, as `/model` does in the CLI, and leaves the default and other sessions as they are. A session reopens on its own model. Reopen the picker after editing the files. 设置页决定新会话的默认模型和各提供方的 key；输入框切换模型只影响当前会话，和 CLI 的 `/model` 一样，不改默认值。配置变更不打断正在生成的回复。
 
 For a custom endpoint or a model list, edit the persistent files on the Docker host, not the checkout or `deploy/.env`. From the repository root (or use your active Compose wrapper):
 
@@ -58,7 +58,7 @@ Pi counts a provider as usable only with an `apiKey`; a dummy one is fine for an
 
 ## Key forms
 
-`apiKey` is a literal, `$NAME` or `!command`. Pi runs with the allowlisted environment, so `$NAME` resolves only `PATH`, `HOME`, `TMPDIR` and `LANG`, and a `!command` runs with `PATH` and an empty private `HOME`. Use a literal key. The server writes `models.json` 0600 in a 0700 directory and never shows a key: not in an answer, a log line or an error.
+`apiKey` is a literal, `$NAME` or `!command`, resolved in the server's environment as in a shell. The server writes `models.json` 0600 in a 0700 directory and never shows a key: not in an answer, a log line or an error.
 
 ## A Pi login
 
@@ -97,7 +97,7 @@ pi:check: ok
 
 | Case | What you see | Fix |
 |---|---|---|
-| No usable model | Startup: `bangent provider: pi has no model: no model is available: add a provider and its key in Settings or in <data dir>/agent/models.json`; the same in `/api/config` and in every chat. Never the fake provider. | Enter a provider and its key in Settings. |
+| No usable model | Startup: `bangent provider: pi has no model: no model is available: add a provider and its key in Settings or in <data dir>/agent/models.json`; the same in `/api/config` and in every chat. Never the stub model. | Enter a provider and its key in Settings. |
 | `models.json` is not JSON | `<path> is not valid JSON; fix it or remove it`, never its content. The settings page will not write over it (409). | Fix or remove the file. |
 | A broken entry | Pi's own words, such as `models.json: Provider "mine": … no "api" specified. Set at provider or model level`. Other providers still work. | Fix the entry. |
 | `settings.json` names a model Pi cannot use | `<path> names x/y, which Pi cannot use; it starts on …` | Choose a model in Settings. |

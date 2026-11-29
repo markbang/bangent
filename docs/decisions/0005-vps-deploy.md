@@ -1,7 +1,7 @@
 # 0005 — One image and one compose file for a Linux VPS
 
 Date: 2026-11-28
-Status: accepted
+Status: accepted; "Why Node" is superseded by 0013: Pi runs in the server, on Bun
 
 ## Context
 

@@ -2,8 +2,12 @@ import { Button, ComposerMenu, composerOptionId, FilePicker, Icon, SearchPicker,
 import { border, breakpoint, color, focus, radius, size, space, type } from '@bangent/ui/tokens.stylex'
 import * as stylex from '@stylexjs/stylex'
 import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
+import { type CatalogModel, type ModelRef, modelKey } from '@bangent/sdk'
 import {
   appendTranscript,
+  type BuiltinCommand,
+  builtinCommands,
+  choiceItems,
   commandItems,
   createSendGuard,
   detectTrigger,
@@ -13,25 +17,33 @@ import {
   moveIndex,
   removeTrigger,
   type ComposerItem,
-  type SlashCommand,
   type Trigger,
 } from './composer-model'
 import { useModelCatalog } from './model-catalog'
 import { finalTranscript, speechRecognition, type SpeechRecognitionLike } from './speech'
 import { api } from '../api'
 
-export type SandboxCommand = Extract<SlashCommand, 'pause' | 'resume'>
+/** What Pi offers in this session: its models, the current model's thinking levels and its `/` commands. */
+export type PiChoices = { models: readonly CatalogModel[]; thinkingLevels: readonly string[]; commands: readonly string[] }
 
 export interface ComposerProps {
+  sessionId: string | undefined
   value: string
   onChange: (value: string) => void
-  onSend: () => void
+  /** `followUp`: Alt+Enter while Pi answers, to wait until it is done instead of steering it. */
+  onSend: (behavior?: 'followUp') => void
   onStop: () => void
-  streaming: boolean
-  sessions: readonly { id: string; title: string }[]
-  model: string
-  onModelChange: (model: string) => void
-  onCommand: (command: SandboxCommand) => void
+  /** Pi is answering: Stop is offered, and a message sent now steers it. */
+  running: boolean
+  model: ModelRef | undefined
+  thinkingLevel: string | undefined
+  /** Undefined until Pi has answered, null when asking it failed. */
+  choices: PiChoices | null | undefined
+  /** Asks Pi for its choices again, when a menu opens. */
+  onLoadChoices: () => void
+  onModelChange: (model: ModelRef) => void
+  onThinkingChange: (level: string) => void
+  onCommand: (command: BuiltinCommand) => void
   attachments: readonly File[]
   onAttach: (files: File[]) => void
   onRemoveAttachment: (index: number) => void
@@ -163,15 +175,15 @@ const styles = stylex.create({
 
 const fileQueryDelayMs = 150
 
-/** Files under the server's root matching `query`; empty while closed and on any error. */
-function useWorkspaceFiles(query: string | null): readonly string[] {
+/** Files in the session's directory matching `query`; empty while closed and on any error. */
+function useProjectFiles(sessionId: string | undefined, query: string | null): readonly string[] {
   const [files, setFiles] = useState<readonly string[]>([])
   useEffect(() => {
-    if (query === null) return
+    if (query === null || sessionId === undefined) return
     const abort = new AbortController()
     const timer = setTimeout(() => {
-      api.files
-        .search(query, { signal: abort.signal })
+      api.sessions
+        .files(sessionId, query, { signal: abort.signal })
         .then((next) => setFiles(next.slice(0, maxMentionFiles)))
         .catch(() => {
           if (!abort.signal.aborted) setFiles([])
@@ -181,7 +193,7 @@ function useWorkspaceFiles(query: string | null): readonly string[] {
       clearTimeout(timer)
       abort.abort()
     }
-  }, [query])
+  }, [sessionId, query])
   return files
 }
 
@@ -226,14 +238,18 @@ function useDictation(append: (text: string) => void) {
 }
 
 export function Composer({
+  sessionId,
   value,
   onChange,
   onSend,
   onStop,
-  streaming,
-  sessions,
+  running,
   model,
+  thinkingLevel,
+  choices,
+  onLoadChoices,
   onModelChange,
+  onThinkingChange,
   onCommand,
   attachments,
   onAttach,
@@ -247,6 +263,7 @@ export function Composer({
   const pendingCaret = useRef<number | null>(null)
   const [caret, setCaret] = useState(0)
   const [modelOpen, setModelOpen] = useState(false)
+  const [thinkingOpen, setThinkingOpen] = useState(false)
   const [dismissedAt, setDismissedAt] = useState<number | null>(null)
   const [active, setActive] = useState(0)
   const [focused, setFocused] = useState(false)
@@ -269,14 +286,21 @@ export function Composer({
     }
   }, [value])
 
-  const catalog = useModelCatalog(model)
-  const trigger = modelOpen ? null : detectTrigger(value, caret)
-  const open = focused && trigger !== null && trigger.start !== dismissedAt
-  const files = useWorkspaceFiles(open && trigger?.kind === 'mention' ? trigger.query : null)
-  const items: ComposerItem[] = trigger?.kind === 'mention'
-    ? mentionItems(files, sessions, trigger.query)
-    : trigger?.kind === 'command' ? commandItems(trigger.query) : []
+  const catalog = useModelCatalog(choices === null ? null : choices?.models, model)
+  const trigger = modelOpen || thinkingOpen ? null : detectTrigger(value, caret)
+  const open = focused && (thinkingOpen || (trigger !== null && trigger.start !== dismissedAt))
+  const files = useProjectFiles(sessionId, open && trigger?.kind === 'mention' ? trigger.query : null)
+  const commandsWanted = focused && trigger?.kind === 'command'
+  useEffect(() => {
+    if (commandsWanted) onLoadChoices()
+  }, [commandsWanted])
+  const items: ComposerItem[] = thinkingOpen
+    ? choiceItems('thinking', choices?.thinkingLevels ?? [], thinkingLevel)
+    : trigger?.kind === 'mention'
+      ? mentionItems(files, trigger.query)
+      : trigger?.kind === 'command' ? commandItems(choices?.commands ?? [], trigger.query) : []
   const activeIndex = Math.min(active, Math.max(items.length - 1, 0))
+  const thinkingShown = thinkingLevel !== undefined && (choices?.thinkingLevels.length ?? 0) > 1
 
   const focusInput = () => inputRef.current?.focus()
 
@@ -287,31 +311,45 @@ export function Composer({
   }
 
   const close = () => {
-    if (trigger) setDismissedAt(trigger.start)
+    if (thinkingOpen) setThinkingOpen(false)
+    else if (trigger) setDismissedAt(trigger.start)
     focusInput()
   }
 
   const showModels = (next: boolean) => {
-    if (next) catalog.refresh()
+    if (next) onLoadChoices()
     setModelOpen(next)
   }
 
-  const runCommand = (command: SlashCommand, token: Trigger) => {
-    if (command === 'clear') setDraft('', 0)
-    else {
-      const next = removeTrigger(value, token)
-      setDraft(next.value, next.caret)
-    }
+  const showThinking = () => {
+    onLoadChoices()
+    setActive(0)
+    setThinkingOpen(true)
+    focusInput()
+  }
+
+  const runCommand = (command: BuiltinCommand, token: Trigger) => {
+    const next = removeTrigger(value, token)
+    setDraft(next.value, next.caret)
     if (command === 'model') return showModels(true)
-    if (command !== 'clear') onCommand(command)
+    if (command === 'thinking') return showThinking()
+    onCommand(command)
     focusInput()
   }
 
   const choose = (index: number) => {
     const item = items[index]
-    if (!item || !trigger) return
-    if (trigger.kind === 'command') {
-      runCommand(item.insert.slice(1) as SlashCommand, trigger)
+    if (!item) return
+    if (thinkingOpen) {
+      onThinkingChange(item.insert)
+      setThinkingOpen(false)
+      focusInput()
+      return
+    }
+    if (!trigger) return
+    const name = item.insert.slice(1)
+    if (trigger.kind === 'command' && item.id.startsWith('builtin:') && (builtinCommands as readonly string[]).includes(name)) {
+      runCommand(name as BuiltinCommand, trigger)
       return
     }
     const next = insertReference(value, trigger, item.insert)
@@ -320,12 +358,13 @@ export function Composer({
   }
 
   const blank = value.trim() === '' && attachments.length === 0
-  const inline = value === '' && attachments.length === 0 && !error && !streaming && !dictation.recording
+  const inline = value === '' && attachments.length === 0 && !error && !running && !dictation.recording
   const zh = catalog.lang === 'zh'
   const messageLabel = zh ? '消息' : 'Message'
   const voiceLabel = dictation.recording ? (zh ? '停止听写' : 'Stop dictation') : (zh ? '听写' : 'Dictate')
-  const submit = () => {
-    if (!streaming && !blank) onSend()
+  const thinkingLabel = zh ? `思考：${thinkingLevel}` : `Thinking: ${thinkingLevel}`
+  const submit = (behavior?: 'followUp') => {
+    if (!blank) onSend(behavior)
   }
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -349,7 +388,7 @@ export function Composer({
     }
     if (!guard.shouldSend(key)) return
     event.preventDefault()
-    submit()
+    submit(running && event.altKey ? 'followUp' : undefined)
   }
 
   return (
@@ -406,6 +445,7 @@ export function Composer({
             const nextCaret = event.target.selectionStart
             const nextTrigger = detectTrigger(next, nextCaret)
             if (!nextTrigger || nextTrigger.start !== dismissedAt) setDismissedAt(null)
+            setThinkingOpen(false)
             setActive(0)
             setCaret(nextCaret)
             onChange(next)
@@ -421,7 +461,10 @@ export function Composer({
           onCompositionEnd={guard.compositionEnd}
           onKeyDown={onKeyDown}
           onFocus={() => setFocused(true)}
-          onBlur={() => setFocused(false)}
+          onBlur={() => {
+            setFocused(false)
+            setThinkingOpen(false)
+          }}
         />
       </div>
       <div {...stylex.props(styles.tools, inline && styles.inlineTools)}>
@@ -441,8 +484,11 @@ export function Composer({
             open={modelOpen}
             onOpenChange={showModels}
             options={catalog.choices}
-            value={model}
-            onValueChange={onModelChange}
+            value={catalog.value ?? ''}
+            onValueChange={(key) => {
+              const chosen = choices?.models.find((entry) => modelKey(entry) === key)
+              if (chosen) onModelChange(chosen)
+            }}
             trigger={
               <Button variant="quiet" style={styles.model} data-testid="model-button" aria-label={`${catalog.copy.choose}: ${catalog.label}`} title={catalog.label}>
                 <span {...stylex.props(styles.modelLabel)}>{catalog.label}</span>
@@ -450,6 +496,21 @@ export function Composer({
               </Button>
             }
           />
+          {thinkingShown ? (
+            <Button
+              variant="quiet"
+              style={styles.model}
+              data-testid="thinking-button"
+              aria-label={thinkingLabel}
+              title={thinkingLabel}
+              aria-haspopup="listbox"
+              aria-expanded={open && thinkingOpen}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => (thinkingOpen ? close() : showThinking())}
+            >
+              {thinkingLevel}
+            </Button>
+          ) : null}
         </div>
         {dictation.supported ? (
           <Button
@@ -466,20 +527,17 @@ export function Composer({
             {dictation.recording ? <span data-testid="dictate-dot" aria-hidden="true" {...stylex.props(styles.dot)} /> : null}
           </Button>
         ) : null}
-        {streaming ? (
-          <SendButton mode="stop" label={zh ? '停止' : 'Stop'} data-testid="stop-button" onClick={onStop} />
-        ) : (
-          <SendButton mode="send" label={zh ? '发送' : 'Send'} data-testid="send-button" disabled={blank} />
-        )}
+        {running ? <SendButton mode="stop" label={zh ? '停止' : 'Stop'} data-testid="stop-button" onClick={onStop} /> : null}
+        {!running || !blank ? <SendButton mode="send" label={zh ? '发送' : 'Send'} data-testid="send-button" disabled={blank} /> : null}
       </div>
       <ComposerMenu
         id={menuId}
-        label={trigger?.kind === 'command' ? 'Commands' : 'References'}
+        label={thinkingOpen ? 'Thinking' : trigger?.kind === 'command' ? 'Commands' : 'Files'}
         open={open}
         anchor={formRef}
         options={items}
         activeIndex={activeIndex}
-        emptyText={trigger?.kind === 'command' ? 'No commands' : 'No files'}
+        emptyText={thinkingOpen ? 'No levels' : trigger?.kind === 'command' ? 'No commands' : 'No files'}
         onActiveChange={setActive}
         onSelect={choose}
         onClose={close}

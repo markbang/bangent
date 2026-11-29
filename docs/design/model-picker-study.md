@@ -29,7 +29,7 @@ The picker uses [UI SDK text matching](https://ui-sdk.dev/docs/react/components/
 
 1. **输入框只回答“下一条怎么发”。** 两个相邻的文字入口：可读模型名，以及可调时的当前思考档位。常调强度不用重选模型。保持原来的附件和发送位置，不加第三排参数按钮。
 2. **模型列表用于比较。** 顶部搜索名称、ID 或 provider；同一来源只标一次，同名跨来源仍须能区分。模型名左对齐；若有可信容量，右侧用一列 `272K` / `1M` 简写并标明是上下文。点进详情能看精确 token 数、最大输出和原始 ID；不靠 hover 才能读到。在手机上用可滚动抽屉，不让键盘先遮掉一半模型。
-3. **配置与作用范围说清楚。** 单独保留“跟随平台默认”，不叫 `Auto`（没有自动路由）。仅列当前模型和传输协议确实接受的档位，只改当前会话，从下一条消息开始生效。高亮不是已选中；退出时保留草稿。
+3. **配置与作用范围说清楚。** 新会话从平台默认模型开始；会话的模型归 Pi（ADR 0013），切换后会话留在所选模型上，和 CLI 的 `/model` 一样，不另设“跟随默认”。仅列当前模型和传输协议确实接受的档位，只改当前会话，从下一条消息开始生效。高亮不是已选中；退出时保留草稿。
 4. **窗口、输出、占用分开。** `contextWindow` 是当前配置的容量，`maxTokens` 是输出上限，都以 token 为单位。第三个数是本次会话实际用了多少：有可靠计数才显示，不用字符数估算或画一个假的 `0%`。网关没给规格时，标明“运行时配置 / 未报告”，不要把回退值写成厂商承诺。
 
 **English summary.** Use two adjacent composer controls: model and, when adjustable, effort. Search and compare model capacity in the picker; show exact effective limits in details. Keep measured session usage separate. Borrow OpenCode’s conditional variant control, Codex’s visible applied choice, and VS Code’s distinction between capacity and consumption. These are recommendations, not claims that Bangent already implements them.

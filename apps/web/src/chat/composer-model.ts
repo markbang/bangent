@@ -1,60 +1,44 @@
-import { defaultModel, modelKey, type CatalogModel, type SettingsView } from '@bangent/sdk'
+import { type CatalogModel, modelKey } from '@bangent/sdk'
 import type { ComboboxOption } from '@bangent/ui'
 
 export type Trigger = { kind: 'mention' | 'command'; start: number; end: number; query: string }
 
 export type ComposerItem = { id: string; label: string; mono: boolean; insert: string; checked?: boolean; separated?: boolean }
 
-export type SlashCommand = 'model' | 'clear' | 'pause' | 'resume'
+/** Commands bangent runs itself, as the CLI's TUI does; every other `/` command is Pi's and goes to Pi as a prompt. */
+export type BuiltinCommand = 'model' | 'thinking' | 'compact' | 'fork' | 'clone' | 'new'
 
-export { defaultModel }
-
-export const slashCommands: readonly SlashCommand[] = ['model', 'clear', 'pause', 'resume']
+export const builtinCommands: readonly BuiltinCommand[] = ['model', 'thinking', 'compact', 'fork', 'clone', 'new']
 
 export const maxMentionFiles = 50
 
-const triggerPattern = /(^|\s)([@/])([\w-]*)$/
+const mentionPattern = /(^|\s)@([\w./-]*)$/
+const commandPattern = /^\/([\w:.-]*)$/
 
-/** The open `@` or `/` token ending at the caret; it starts a line or follows whitespace. */
+/** The open `@` token ending at the caret, after whitespace or at the start; or a `/` command, which only starts a draft. */
 export function detectTrigger(value: string, caret: number): Trigger | null {
-  const match = triggerPattern.exec(value.slice(0, caret))
-  if (!match) return null
-  return {
-    kind: match[2] === '@' ? 'mention' : 'command',
-    start: match.index + match[1]!.length,
-    end: caret,
-    query: match[3]!,
-  }
+  const before = value.slice(0, caret)
+  const command = commandPattern.exec(before)
+  if (command) return { kind: 'command', start: 0, end: caret, query: command[1]! }
+  const mention = mentionPattern.exec(before)
+  if (!mention) return null
+  return { kind: 'mention', start: mention.index + mention[1]!.length, end: caret, query: mention[2]! }
 }
 
 const matches = (text: string, query: string) => text.toLowerCase().includes(query.toLowerCase())
 
-export function mentionItems(
-  files: readonly string[],
-  sessions: readonly { id: string; title: string }[],
-  query: string,
-): ComposerItem[] {
-  const fileItems = files
-    .filter((path) => matches(path, query))
-    .map((path): ComposerItem => ({ id: `file:${path}`, label: path, mono: true, insert: `@${path}` }))
-  const sessionItems = sessions
-    .filter((session) => matches(session.title, query))
-    .map(
-      (session, index): ComposerItem => ({
-        id: `session:${session.id}`,
-        label: `Session · ${session.title}`,
-        mono: false,
-        insert: `@${session.title}`,
-        ...(index === 0 && fileItems.length > 0 ? { separated: true } : {}),
-      }),
-    )
-  return [...fileItems, ...sessionItems]
+export function mentionItems(files: readonly string[], query: string): ComposerItem[] {
+  return files.filter((path) => matches(path, query)).map((path) => ({ id: `file:${path}`, label: path, mono: true, insert: `@${path}` }))
 }
 
-export function commandItems(query: string): ComposerItem[] {
-  return slashCommands
-    .filter((command) => command.startsWith(query.toLowerCase()))
-    .map((command) => ({ id: `command:${command}`, label: `/${command}`, mono: true, insert: `/${command}` }))
+/** bangent's own commands, then Pi's: its extensions' commands, prompt templates and skills. */
+export function commandItems(piCommands: readonly string[], query: string): ComposerItem[] {
+  const needle = query.toLowerCase()
+  const own = builtinCommands.filter((name) => name.startsWith(needle)).map((name): ComposerItem => ({ id: `builtin:${name}`, label: `/${name}`, mono: true, insert: `/${name}` }))
+  const pi = piCommands
+    .filter((name) => !(builtinCommands as readonly string[]).includes(name) && name.toLowerCase().includes(needle))
+    .map((name, index): ComposerItem => ({ id: `pi:${name}`, label: `/${name}`, mono: true, insert: `/${name}`, ...(index === 0 && own.length > 0 && { separated: true }) }))
+  return [...own, ...pi]
 }
 
 export const modelOptionLabel = (option: ComboboxOption) => option.detail ? `${option.label} · ${option.detail}` : option.label
@@ -67,8 +51,9 @@ function displayModelName({ id, name }: CatalogModel): string {
   return words.map((word) => word === 'gpt' ? 'GPT' : word === 'deepseek' ? 'DeepSeek' : word[0]!.toUpperCase() + word.slice(1)).join(' ')
 }
 
-export function modelOptions(view: Pick<SettingsView, 'models' | 'model'> | undefined, defaultLabel: string, lang: 'en' | 'zh' = 'en') {
-  const models = (view?.models ?? []).map((model) => ({ ...model, label: displayModelName(model) }))
+/** Pi's models as picker options: a readable name, the provider when there is more than one, and each context window. */
+export function modelOptions(catalog: readonly CatalogModel[], lang: 'en' | 'zh' = 'en') {
+  const models = catalog.map((model) => ({ ...model, label: displayModelName(model) }))
   const first = models[0]?.provider
   const scope = models.every(({ provider }) => provider === first) ? first : undefined
   const seen = new Set<string>()
@@ -91,9 +76,20 @@ export function modelOptions(view: Pick<SettingsView, 'models' | 'model'> | unde
       } }),
     }
   })
-  const current = choices.find((option) => option.value === view?.model)
-  if (current) choices.unshift({ value: defaultModel, label: defaultLabel, detail: modelOptionLabel(current) })
   return { choices, scope }
+}
+
+export function choiceItems(kind: string, values: readonly string[], current: string | undefined): ComposerItem[] {
+  return values.map((value) => ({ id: `${kind}:${value}`, label: value, mono: true, insert: value, checked: value === current }))
+}
+
+/** A `!` draft is a command for the project's shell; `!!` keeps its output out of the model's context, as in the CLI. */
+export function shellCommand(draft: string): { command: string; excludeFromContext: boolean } | undefined {
+  const trimmed = draft.trim()
+  if (!trimmed.startsWith('!')) return undefined
+  const excludeFromContext = trimmed.startsWith('!!')
+  const command = trimmed.slice(excludeFromContext ? 2 : 1).trim()
+  return command ? { command, excludeFromContext } : undefined
 }
 
 /** Replaces the trigger token with `insert` plus exactly one space; the caret lands after the space. */

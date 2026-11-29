@@ -8,19 +8,11 @@ export const ignoredDirectories: ReadonlySet<string> = new Set(['node_modules', 
 export class InvalidFileQueryError extends Error {}
 
 export type ListFilesOptions = {
-  /** Directory the listing is relative to. Defaults to `BANGENT_FILES_ROOT`, else the repository root. */
-  root?: string
+  /** Directory the listing is relative to: the session's. */
+  root: string
   limit?: number
   /** Files and directories visited before the walk stops; ignored directories are neither entered nor counted. */
   scanLimit?: number
-}
-
-/** This file's directory is `packages/server/src/files`, so the repository root is four levels up. */
-export const repositoryRoot = join(import.meta.dir, '..', '..', '..', '..')
-
-/** `BANGENT_FILES_ROOT`, else the repository root, wherever the server was launched from. */
-export function defaultFilesRoot(): string {
-  return process.env.BANGENT_FILES_ROOT ?? repositoryRoot
 }
 
 /** A query is a search string, never a path: absolute paths and `..` segments are refused. */
@@ -42,7 +34,7 @@ const byLengthThenPath = (a: string, b: string) => a.length - b.length || (a < b
  * Results are the shortest paths first, capped at `limit`.
  * A missing or unreadable root lists nothing.
  */
-export function listFiles(query = '', { root = defaultFilesRoot(), limit = maxFiles, scanLimit = maxScannedEntries }: ListFilesOptions = {}): string[] {
+export function listFiles(query: string, { root, limit = maxFiles, scanLimit = maxScannedEntries }: ListFilesOptions): string[] {
   assertSafeQuery(query)
   let base: string
   try {

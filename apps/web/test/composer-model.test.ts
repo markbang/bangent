@@ -1,8 +1,8 @@
-import { defaultModel } from '@bangent/protocol'
 import { describe, expect, test } from 'bun:test'
 import { join } from 'node:path'
 import {
   appendTranscript,
+  choiceItems,
   commandItems,
   createSendGuard,
   detectTrigger,
@@ -12,68 +12,28 @@ import {
   modelOptions,
   moveIndex,
   removeTrigger,
+  shellCommand,
 } from '../src/chat/composer-model'
 
-const files = [
-  'AGENTS.md',
-  'apps/web/e2e/chat.e2e.ts',
-  'apps/web/server/chat/fake-pi.ts',
-  'apps/web/src/chat/chat-page.tsx',
-  'docs/design/tokens.json',
-]
-
-const sessions = [
-  { id: 'session-editor', title: 'Editor route' },
-  { id: 'session-wire', title: 'Chat wire' },
-]
+const files = ['AGENTS.md', 'apps/web/e2e/chat.e2e.ts', 'apps/web/src/chat/chat-page.tsx', 'docs/design/tokens.json']
 
 const labels = (items: { label: string }[]) => items.map((item) => item.label)
 
 describe('@ references', () => {
-  test('list files then sessions, filtered case-insensitively', () => {
-    expect(labels(mentionItems(['apps/web/src/chat/chat-page.tsx', 'docs/design/tokens.json'], sessions, ''))).toEqual([
-      'apps/web/src/chat/chat-page.tsx',
-      'docs/design/tokens.json',
-      'Session · Editor route',
-      'Session · Chat wire',
-    ])
-    expect(labels(mentionItems(files, sessions, 'CHAT'))).toEqual([
-      'apps/web/e2e/chat.e2e.ts',
-      'apps/web/server/chat/fake-pi.ts',
-      'apps/web/src/chat/chat-page.tsx',
-      'Session · Chat wire',
-    ])
-    expect(mentionItems(files, sessions, 'nothing-matches')).toEqual([])
+  test('list the project files that match, case-insensitively, in mono', () => {
+    expect(labels(mentionItems(files, 'CHAT'))).toEqual(['apps/web/e2e/chat.e2e.ts', 'apps/web/src/chat/chat-page.tsx'])
+    expect(mentionItems(files, 'nothing-matches')).toEqual([])
+    expect(mentionItems(['packages/ui/src/combobox.tsx'], '')[0]).toMatchObject({ mono: true, insert: '@packages/ui/src/combobox.tsx' })
   })
 
-  test('files render mono; sessions insert @<title> unquoted', () => {
-    const [file, session] = mentionItems(['packages/ui/src/combobox.tsx'], sessions.slice(0, 1), '')
-    expect(file).toMatchObject({ mono: true, insert: '@packages/ui/src/combobox.tsx' })
-    expect(session).toMatchObject({ mono: false, insert: '@Editor route' })
-  })
-
-  test('sessions are labelled "Session · <title>", searched by raw title, and start their own group after files', () => {
-    const items = mentionItems(['docs/editor.md'], sessions, 'editor')
-    expect(items.map(({ label, separated }) => ({ label, separated }))).toEqual([
-      { label: 'docs/editor.md', separated: undefined },
-      { label: 'Session · Editor route', separated: true },
-    ])
-    expect(mentionItems([], sessions, 'session')).toEqual([])
-    const [onlySession] = mentionItems([], sessions, '')
-    expect(onlySession?.label).toBe('Session · Editor route')
-    expect(onlySession?.separated).toBeUndefined()
-  })
-
-  test('a token starts a line or follows whitespace, and its query is [\\w-]*', () => {
+  test('a token starts a line or follows whitespace, and its query may be a path', () => {
     expect(detectTrigger('@', 1)).toEqual({ kind: 'mention', start: 0, end: 1, query: '' })
     expect(detectTrigger('look at @app_web-2', 18)).toEqual({ kind: 'mention', start: 8, end: 18, query: 'app_web-2' })
     expect(detectTrigger('first\n@doc', 10)).toEqual({ kind: 'mention', start: 6, end: 10, query: 'doc' })
+    expect(detectTrigger('@foo/bar.ts', 11)).toEqual({ kind: 'mention', start: 0, end: 11, query: 'foo/bar.ts' })
     expect(detectTrigger('mail me@example', 15)).toBeNull()
     expect(detectTrigger('word@', 5)).toBeNull()
     expect(detectTrigger('@done ', 6)).toBeNull()
-    expect(detectTrigger('@foo/bar', 8)).toBeNull()
-    expect(detectTrigger('@foo.ts', 7)).toBeNull()
-    expect(detectTrigger('@foo/bar @ba', 12)).toEqual({ kind: 'mention', start: 9, end: 12, query: 'ba' })
     expect(detectTrigger('look @app later', 9)).toEqual({ kind: 'mention', start: 5, end: 9, query: 'app' })
   })
 
@@ -83,58 +43,61 @@ describe('@ references', () => {
     const next = insertReference(value, trigger, '@apps/web/src/chat/chat-page.tsx')
     expect(next.value).toBe('see @apps/web/src/chat/chat-page.tsx and more')
     expect(next.value.slice(0, next.caret)).toBe('see @apps/web/src/chat/chat-page.tsx ')
-
-    const end = insertReference('@ed', detectTrigger('@ed', 3)!, '@Editor route')
-    expect(end).toEqual({ value: '@Editor route ', caret: 14 })
   })
 })
 
 describe('/ commands', () => {
-  test('open at the draft start or after whitespace, never inside a word', () => {
+  test('open only at the start of the draft, as Pi expands them only there', () => {
     expect(detectTrigger('/', 1)).toEqual({ kind: 'command', start: 0, end: 1, query: '' })
-    expect(detectTrigger('/mo', 3)).toEqual({ kind: 'command', start: 0, end: 3, query: 'mo' })
-    expect(detectTrigger('a /model', 8)).toEqual({ kind: 'command', start: 2, end: 8, query: 'model' })
+    expect(detectTrigger('/skill:re', 9)).toEqual({ kind: 'command', start: 0, end: 9, query: 'skill:re' })
+    expect(detectTrigger('a /model', 8)).toBeNull()
     expect(detectTrigger('/model now', 10)).toBeNull()
     expect(detectTrigger('src/app', 7)).toBeNull()
   })
 
-  test('list every command and filter by prefix', () => {
-    expect(labels(commandItems(''))).toEqual(['/model', '/clear', '/pause', '/resume'])
-    expect(labels(commandItems('mo'))).toEqual(['/model'])
-    expect(labels(commandItems('RE'))).toEqual(['/resume'])
-    expect(commandItems('x')).toEqual([])
+  test("bangent's own commands come first, then Pi's, which never shadow them", () => {
+    const pi = ['review', 'skill:release', 'model']
+    expect(labels(commandItems(pi, ''))).toEqual(['/model', '/thinking', '/compact', '/fork', '/clone', '/new', '/review', '/skill:release'])
+    expect(commandItems(pi, '').find((item) => item.label === '/review')?.separated).toBe(true)
+    expect(labels(commandItems(pi, 're'))).toEqual(['/review', '/skill:release'])
+    expect(labels(commandItems(pi, 'co'))).toEqual(['/compact'])
+    expect(commandItems(pi, 'xyz')).toEqual([])
   })
 
   test('running a command removes only its token', () => {
-    expect(removeTrigger('fix this /pa', detectTrigger('fix this /pa', 12)!)).toEqual({ value: 'fix this ', caret: 9 })
     expect(removeTrigger('/mo', detectTrigger('/mo', 3)!)).toEqual({ value: '', caret: 0 })
   })
 })
 
-test('model choices keep canonical IDs, distinguish providers and name the configured default', () => {
+test("model choices keep Pi's provider/id, name the provider only when there is more than one, and show context windows", () => {
   const models = [{ provider: 'local', id: 'a/b' }, { provider: 'remote', id: 'a/b' }]
-  const catalog = { models, model: 'local/a/b' }
-  expect(modelOptions(catalog, 'Default')).toEqual({
+  expect(modelOptions(models)).toEqual({
     scope: undefined,
-    choices: [
-      { value: defaultModel, label: 'Default', detail: 'a/b · local' },
-      { value: 'local/a/b', label: 'a/b', detail: 'local' }, { value: 'remote/a/b', label: 'a/b', detail: 'remote' },
-    ],
+    choices: [{ value: 'local/a/b', label: 'a/b', detail: 'local' }, { value: 'remote/a/b', label: 'a/b', detail: 'remote' }],
   })
-  const single = modelOptions({ models: models.slice(0, 1), model: 'local/a/b' }, '默认')
-  expect(single.scope).toBe('local')
-  expect(single.choices[0]).toEqual({ value: defaultModel, label: '默认', detail: 'a/b' })
-  expect(modelOptions({ models: [], model: null }, 'Default').choices).toEqual([])
-  const named = { models: [{ provider: 'local', id: 'a/b', name: 'Editor One', contextWindow: 96000 }], model: 'local/a/b' }
-  expect(modelOptions(named, 'Default').choices[1]).toMatchObject({ value: 'local/a/b', label: 'Editor One', figure: { text: '96,000', description: 'Effective context: 96,000 tokens' } })
+  expect(modelOptions(models.slice(0, 1))).toEqual({ scope: 'local', choices: [{ value: 'local/a/b', label: 'a/b', detail: undefined }] })
+  expect(modelOptions([]).choices).toEqual([])
+  const named = [{ provider: 'local', id: 'a/b', name: 'Editor One', contextWindow: 96000 }]
+  expect(modelOptions(named).choices[0]).toMatchObject({ value: 'local/a/b', label: 'Editor One', figure: { text: '96,000', description: 'Effective context: 96,000 tokens' } })
+  expect(modelOptions(named, 'zh').choices[0]?.figure?.description).toBe('有效上下文：96,000 tokens')
 })
 
 test('display names distinguish two routes with the same name from one provider', () => {
   const models = ['stable', 'staging'].map((id) => ({ provider: 'local', id, name: 'Editor' }))
-  const rows = modelOptions({ model: null, models }, 'Default').choices
-  expect(rows.map(({ label, detail, value }) => [label, detail, value])).toEqual([
+  expect(modelOptions(models).choices.map(({ label, detail, value }) => [label, detail, value])).toEqual([
     ['Editor', 'stable', 'local/stable'], ['Editor', 'staging', 'local/staging'],
   ])
+})
+
+test('thinking levels check the current one', () => {
+  expect(choiceItems('thinking', ['off', 'low', 'high'], 'low').map((item) => item.checked)).toEqual([false, true, false])
+})
+
+test('a `!` draft is a shell command; `!!` keeps its output out of the context', () => {
+  expect(shellCommand('!ls -la')).toEqual({ command: 'ls -la', excludeFromContext: false })
+  expect(shellCommand('  !! git status ')).toEqual({ command: 'git status', excludeFromContext: true })
+  expect(shellCommand('!')).toBeUndefined()
+  expect(shellCommand('say !hi')).toBeUndefined()
 })
 
 test('selection wraps both ways', () => {

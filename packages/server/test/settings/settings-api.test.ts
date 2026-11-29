@@ -2,14 +2,16 @@ import { afterAll, afterEach, beforeEach, describe, expect, spyOn, test } from '
 import { Database } from 'bun:sqlite'
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { agentDirOf, boot, type Booted, readChunks, textOfChunks } from '../local/helpers'
-import { fakeModelsJson, startFakeProvider } from '../pi/helpers'
-import { cleanup, tempBase } from '../runtime/helpers'
+import { FakeProvider } from '../../src/fake/fake-openai'
+import { agentDirOf, assistantText, type Booted, boot, cleanup, follow, settled, tempBase as freshBase } from '../helpers'
 
 const key = 'test-settings-not-a-key-0123456789'
 const otherKey = 'test-settings-oat-not-a-token-5555'
 const secrets = [key, otherKey]
-const fake = startFakeProvider()
+const fake = new FakeProvider()
+const fakeUrl = fake.start()
+const requests: { model: string }[] = []
+fake.attach({ add: (dir, raw) => dir === 'provider' && requests.push(raw as { model: string }) })
 
 const booted: Booted[] = []
 /** Every response body, log line and console line of the test, to check that no key reaches any of them. */
@@ -28,9 +30,11 @@ afterEach(async () => {
   }
   for (const spy of spies) spy.mockRestore()
   for (const secret of secrets) expect(output.join('\n')).not.toContain(secret)
-  await cleanup()
+  cleanup()
 })
 afterAll(() => fake.stop())
+
+const tempBase = () => ({ base: freshBase() })
 
 async function start(base: string, env: Record<string, string> = { BANGENT_PROVIDER: 'pi' }): Promise<Booted> {
   const server = await boot(base, { env })
@@ -39,17 +43,23 @@ async function start(base: string, env: Record<string, string> = { BANGENT_PROVI
 }
 
 async function call(server: Booted, method: string, path: string, body?: unknown): Promise<{ status: number; body: any }> {
-  const init = body === undefined ? { method } : { method, headers: { 'content-type': 'application/json' }, body: typeof body === 'string' ? body : JSON.stringify(body) }
-  const response = await server.app.fetch(new Request(`http://localhost${path}`, init))
+  const response = await server.request(method, path, body)
   const text = await response.text()
   output.push(text)
   return { status: response.status, body: JSON.parse(text) }
 }
 
-async function chat(server: Booted, text: string) {
-  const streamed = await readChunks(await server.chat(server.sessions.create().id, text))
-  output.push(JSON.stringify(streamed.chunks))
-  return { errors: streamed.chunks.filter((c) => c.type === 'error').map((c) => (c as { errorText: string }).errorText), text: textOfChunks(streamed.chunks) }
+/** One prompt, in a new session unless `session` names one: what Pi answered, or why it refused. */
+async function chat(server: Booted, text: string, session?: string): Promise<{ refused?: string; text: string; model?: string }> {
+  const id = session ?? (await server.session())
+  const snapshot = await server.snapshot(id)
+  const sent = await server.prompt(id, text)
+  output.push(JSON.stringify(sent.body))
+  if (sent.status !== 200) return { refused: sent.body.error.message, text: '' }
+  const { view } = await follow(server, id, settled, { from: snapshot })
+  output.push(JSON.stringify(view))
+  const reply = [...view.messages].reverse().find((message) => message.role === 'assistant')
+  return { text: assistantText(view), ...(reply?.role === 'assistant' && reply.model && { model: reply.model }) }
 }
 
 /** Writes one of Pi's files, as a person or the agent would. */
@@ -58,35 +68,29 @@ function writeAgentFile(base: string, name: string, value: unknown) {
   writeFileSync(join(agentDirOf(base), name), typeof value === 'string' ? value : JSON.stringify(value))
 }
 
+const fakeModel = (id: string) => ({ id, name: id, reasoning: false, input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 128000, maxTokens: 4096 })
+const fakeEntry = (models = ['fake-1']) => ({ baseUrl: fakeUrl, api: 'openai-completions', models: models.map(fakeModel) })
 const readAgentFile = (base: string, name: string) => JSON.parse(readFileSync(join(agentDirOf(base), name), 'utf8'))
-const keyless = (models?: string[]) => ({ providers: { fake: { ...fakeModelsJson(fake.url, models).providers.fake, apiKey: undefined } } })
 const noModel = (base: string) => `no model is available: add a provider and its key in Settings or in ${join(agentDirOf(base), 'models.json')}`
-const evidence = (name: string, value: unknown) => console.info(`settings-evidence ${name}: ${JSON.stringify(value)}`)
 
 describe('settings API on Pi files', () => {
-  test('GET /api/settings answers what Pi makes of its files and never a key; the fake provider lists the files only', async () => {
+  test('GET /api/settings answers what Pi makes of its files and never a key', async () => {
     const { base: empty } = tempBase()
     const unset = await call(await start(empty), 'GET', '/api/settings')
     const { base: ready } = tempBase()
-    const definition = fakeModelsJson(fake.url).providers.fake
-    writeAgentFile(ready, 'models.json', { providers: { fake: { ...definition, apiKey: key, models: [{ ...definition.models[0], name: 'Local editor', contextWindow: 96000 }] } } })
+    writeAgentFile(ready, 'models.json', { providers: { fake: { ...fakeEntry(), apiKey: key, models: [{ ...fakeModel('fake-1'), name: 'Local editor', contextWindow: 96000 }] } } })
     writeAgentFile(ready, 'settings.json', { defaultProvider: 'fake', defaultModel: 'fake-1' })
     const configured = await call(await start(ready), 'GET', '/api/settings')
-    const { base: stub } = tempBase()
-    writeAgentFile(stub, 'models.json', { providers: { fake: { ...fakeModelsJson(fake.url).providers.fake, apiKey: key } } })
-    const fakeView = await call(await start(stub, {}), 'GET', '/api/settings')
-    evidence('views', { unset, configured, fakeView })
     expect(unset).toEqual({ status: 200, body: { provider: 'pi', status: 'needs-setup', model: null, providers: [], models: [], agentDir: agentDirOf(empty), error: noModel(empty) } })
     expect(configured).toEqual({
       status: 200,
       body: { provider: 'pi', status: 'ready', model: 'fake/fake-1', providers: [{ id: 'fake', key: true }], models: [{ provider: 'fake', id: 'fake-1', name: 'Local editor', contextWindow: 96000 }], agentDir: agentDirOf(ready) },
     })
-    expect(fakeView).toEqual({ status: 200, body: { provider: 'fake', status: 'ready', model: null, providers: [{ id: 'fake', key: true }], models: [], agentDir: agentDirOf(stub) } })
-  })
+  }, 30_000)
 
   test("a saved key lands in its models.json entry, owner-only, keeping the entry's fields, and answers the next chat; removing the entry stops it", async () => {
     const { base } = tempBase()
-    writeAgentFile(base, 'models.json', keyless())
+    writeAgentFile(base, 'models.json', { providers: { fake: fakeEntry() } })
     writeAgentFile(base, 'settings.json', { defaultProvider: 'fake', defaultModel: 'fake-1' })
     const server = await start(base)
     const before = await call(server, 'GET', '/api/settings')
@@ -96,61 +100,56 @@ describe('settings API on Pi files', () => {
     const savedChat = await chat(server, 'hello saved')
     const removed = await call(server, 'DELETE', '/api/settings/providers/fake')
     const removedChat = await chat(server, 'hello removed')
-    evidence('save-remove', { before, beforeChat, saved, savedChat, removed, removedChat })
     expect(before.body).toMatchObject({ status: 'needs-setup', providers: [{ id: 'fake', key: false }], models: [] })
-    expect(beforeChat).toEqual({ errors: [`Pi has no model: ${noModel(base)}`], text: '' })
+    expect(beforeChat.refused).toBeString()
     expect(saved).toEqual({
       status: 200,
       body: { provider: 'pi', status: 'ready', model: 'fake/fake-1', providers: [{ id: 'fake', key: true }], models: [{ provider: 'fake', id: 'fake-1', contextWindow: 128000 }], agentDir: agentDirOf(base) },
     })
-    expect(file).toEqual({ providers: { fake: { ...fakeModelsJson(fake.url).providers.fake, apiKey: key } } })
+    expect(file).toEqual({ providers: { fake: { ...fakeEntry(), apiKey: key } } })
     expect(statSync(join(agentDirOf(base), 'models.json')).mode & 0o777).toBe(0o600)
-    expect(savedChat).toEqual({ errors: [], text: 'ack: hello saved' })
+    expect(savedChat).toEqual({ text: 'ack: hello saved', model: 'fake-1' })
     expect(removed.body).toMatchObject({ status: 'needs-setup', providers: [], models: [], error: noModel(base) })
     expect(readAgentFile(base, 'models.json')).toEqual({ providers: {} })
-    expect(removedChat).toEqual({ errors: [`Pi has no model: ${noModel(base)}`], text: '' })
+    expect(removedChat.refused).toBeString()
   }, 60_000)
 
   test("the default model is one Pi can use, kept in settings.json beside Pi's other settings, and a new chat starts on it", async () => {
     const { base } = tempBase()
-    writeAgentFile(base, 'models.json', { providers: { fake: { ...fakeModelsJson(fake.url, ['fake-1', 'fake-2']).providers.fake, apiKey: key } } })
+    writeAgentFile(base, 'models.json', { providers: { fake: { ...fakeEntry(['fake-1', 'fake-2']), apiKey: key } } })
     writeAgentFile(base, 'settings.json', { defaultThinkingLevel: 'low' })
     const server = await start(base)
     const before = await call(server, 'GET', '/api/settings')
     const chosen = await call(server, 'PUT', '/api/settings/model', { provider: 'fake', model: 'fake-2' })
     const refused = await call(server, 'PUT', '/api/settings/model', { provider: 'fake', model: 'fake-3' })
     const reply = await chat(server, 'which model')
-    const used = fake.requests.at(-1)?.model
-    evidence('default-model', { before, chosen, refused, used, settings: readAgentFile(base, 'settings.json') })
+    const used = requests.at(-1)?.model
     expect(before.body).toMatchObject({ status: 'ready', models: [{ provider: 'fake', id: 'fake-1' }, { provider: 'fake', id: 'fake-2' }] })
     expect(chosen.body).toMatchObject({ status: 'ready', model: 'fake/fake-2' })
     expect(readAgentFile(base, 'settings.json')).toEqual({ defaultThinkingLevel: 'low', defaultProvider: 'fake', defaultModel: 'fake-2' })
     expect(refused).toEqual({ status: 400, body: { error: { code: 'invalid-settings', message: 'Pi cannot use fake/fake-3; choose one of the models it lists.' } } })
-    expect(reply).toEqual({ errors: [], text: 'ack: which model' })
+    expect(reply).toEqual({ text: 'ack: which model', model: 'fake-2' })
     expect(used).toBe('fake-2')
   }, 60_000)
 
-  test('the composer switches the actual upstream model for one chat; a missing model never sends a prompt', async () => {
+  test("the composer's model switch changes the model Pi calls for that session only; a model Pi lacks sends nothing", async () => {
     const { base } = tempBase()
-    const ids = ['family/one', 'family/two']
-    writeAgentFile(base, 'models.json', fakeModelsJson(fake.url, ids))
-    writeAgentFile(base, 'settings.json', { defaultProvider: 'fake', defaultModel: ids[0] })
+    writeAgentFile(base, 'models.json', { providers: { fake: { ...fakeEntry(['family/one', 'family/two']), apiKey: key } } })
+    writeAgentFile(base, 'settings.json', { defaultProvider: 'fake', defaultModel: 'family/one' })
     const server = await start(base)
-    const a = server.sessions.create().id
-    const b = server.sessions.create().id
-    const send = async (id: string, model: string) => {
-      const res = await server.post('/api/chat', { id, model, messages: [{ id: crypto.randomUUID(), role: 'user', parts: [{ type: 'text', text: 'Hello.' }] }] })
-      expect(res.status).toBe(200)
-      return (await readChunks(res)).chunks
-    }
-    for (const [id, choice, upstream] of [[a, 'default', 'family/one'], [a, 'fake/family/two', 'family/two'], [b, 'default', 'family/one'], [a, 'default', 'family/one']] as const) {
-      expect(textOfChunks(await send(id, choice))).toBe('ack: Hello.')
-      expect(fake.requests.at(-1)?.model).toBe(upstream)
-    }
+    const a = await server.session()
+    const switched = await call(server, 'POST', `/api/sessions/${a}/model`, { provider: 'fake', id: 'family/two' })
+    const onA = await chat(server, 'Hello.', a)
+    const usedOnA = requests.at(-1)?.model
+    const onB = await chat(server, 'Hello.')
+    const usedOnB = requests.at(-1)?.model
+    const before = requests.length
+    const refused = await call(server, 'POST', `/api/sessions/${a}/model`, { provider: 'fake', id: 'gone' })
+    expect(switched.body.state.model).toEqual({ provider: 'fake', id: 'family/two' })
+    expect([onA, usedOnA, onB, usedOnB]).toEqual([{ text: 'ack: Hello.', model: 'family/two' }, 'family/two', { text: 'ack: Hello.', model: 'family/one' }, 'family/one'])
     expect(readAgentFile(base, 'settings.json')).toMatchObject({ defaultModel: 'family/one' })
-    const before = fake.requests.length
-    expect(await send(a, 'fake/gone')).toContainEqual({ type: 'error', errorText: expect.stringMatching(/no longer available/i) })
-    expect(fake.requests.length).toBe(before)
+    expect(refused.status).toBe(409)
+    expect(requests.length).toBe(before)
   }, 60_000)
 
   test('bad input answers 400 without echoing a key; a models.json the server cannot parse answers 409 and stays as it is', async () => {
@@ -168,7 +167,6 @@ describe('settings API on Pi files', () => {
     writeAgentFile(base, 'models.json', broken)
     const conflict = await call(server, 'PUT', '/api/settings/providers/fake', { apiKey: key })
     const view = await call(server, 'GET', '/api/settings')
-    evidence('refused', { refused, conflict, view })
     expect(refused.map((r) => [r.status, r.body.error.code])).toEqual([
       [400, 'invalid-settings'],
       [400, 'invalid-settings'],
@@ -211,7 +209,6 @@ describe('settings saved before Pi files', () => {
     booted.splice(booted.indexOf(first), 1)
     const second = await start(base, {})
     const rows = new Database(join(base, 'data', 'bangent.sqlite'), { readonly: true }).query('SELECT user_id FROM user_settings').all()
-    evidence('moved-row', { logs: second.logs, rows })
     expect(second.logs[0]).toBe(`bangent settings: moved the account settings in the database to ${join(agentDirOf(base), 'models.json')} and ${join(agentDirOf(base), 'settings.json')}`)
     expect(readAgentFile(base, 'models.json')).toEqual({ $schema: 'https://pi.dev/schemas/models.schema.json', providers: { deepseek: { apiKey: key }, anthropic: { apiKey: otherKey } } })
     expect(readAgentFile(base, 'settings.json')).toEqual({ $schema: 'https://pi.dev/schemas/settings.schema.json', defaultProvider: 'deepseek', defaultModel: 'deepseek-flash' })

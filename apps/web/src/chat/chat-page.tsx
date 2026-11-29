@@ -1,37 +1,21 @@
 import { Button, Icon, IconButton, Menu, Sheet, TextInput, visuallyHidden } from '@bangent/ui'
 import { border, breakpoint, color, size, space, type } from '@bangent/ui/tokens.stylex'
-import { useChat } from '@ai-sdk/react'
-import { formatCursor, paths, runIdHeader } from '@bangent/sdk'
+import { ApiError, type ModelRef, type Project, type SessionListEntry } from '@bangent/sdk'
 import * as stylex from '@stylexjs/stylex'
 import { useNavigate } from '@tanstack/react-router'
-import { DefaultChatTransport, type FileUIPart } from 'ai'
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { api } from '../api'
+import { signOut } from '../auth/auth-client'
 import { BrandMark } from '../brand-mark'
 import { page } from '../page-styles'
+import { type Ask, type AskAnswer, askId, AskStack } from './asks'
 import { AttachmentUploadError, oversizeMessage, uploadAttachment } from './attachments-client'
-import { ApprovalStack, type ApprovalResolution } from './approval-row'
-import { ChangesPanel } from './changes-panel'
-import {
-  approvalForComposer,
-  approvalPartIds,
-  approvalsFromMessages,
-  createApproval,
-  enqueueApproval,
-  resolveApproval,
-  type ApprovalAction,
-  type ApprovalQueue,
-  type ApprovalRequest,
-} from './approvals'
-import { answerApproval } from './approvals-client'
-import { Composer, type SandboxCommand } from './composer'
-import { defaultModel } from './composer-model'
-import { ConversationList, sessionLabel, type SandboxState, type Session } from './conversation-list'
+import { Composer, type PiChoices } from './composer'
+import { type BuiltinCommand, shellCommand } from './composer-model'
+import { ConversationList, sessionLabel, type Session } from './conversation-list'
 import { MessageList } from './message-list'
-import { useSessionAutosave } from './session-autosave'
-import * as sessionsApi from './sessions-client'
 import { themeActionLabel, ThemeToggle, useTheme } from './theme-toggle'
-import { apiFetch } from '../api-fetch'
-import { signOut } from '../auth/auth-client'
+import { useSession } from './use-session'
 
 const styles = stylex.create({
   shell: {
@@ -183,7 +167,43 @@ const styles = stylex.create({
     lineHeight: type.captionLineHeight,
     color: color.bad,
   },
+  notice: {
+    minWidth: 0,
+    margin: 0,
+    overflowWrap: 'anywhere',
+    fontSize: type.captionSize,
+    lineHeight: type.captionLineHeight,
+    color: color.ink2,
+  },
+  footerLines: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: space.xs,
+    minWidth: 0,
+    paddingBlock: { default: 0, ':not(:empty)': space.sm },
+  },
+  widget: {
+    margin: 0,
+    minWidth: 0,
+    whiteSpace: 'pre-wrap',
+    overflowWrap: 'anywhere',
+    fontFamily: type.monoFont,
+    fontSize: type.monoSize,
+    lineHeight: type.monoLineHeight,
+    color: color.ink2,
+  },
+  statuses: {
+    display: 'flex',
+    flexWrap: 'wrap',
+    gap: space.md,
+    minWidth: 0,
+    fontFamily: type.monoFont,
+    fontSize: type.captionSize,
+    lineHeight: type.captionLineHeight,
+    color: color.ink3,
+  },
 })
+
 
 const stackQuery = breakpoint.stack.replace(/^@media\s+/, '')
 
@@ -204,33 +224,6 @@ function useStacked(): boolean | undefined {
 
 const moreActions = { rename: 'Rename session', delete: 'Delete session', settings: 'Settings', signOut: 'Sign out' } as const
 
-function useRunTransport(model: string) {
-  const runIdRef = useRef<string | undefined>(undefined)
-  const modelRef = useRef(model)
-  modelRef.current = model
-  const transport = useMemo(() => {
-    const recordRunId = async (input: RequestInfo | URL, init?: RequestInit) => {
-      const response = await apiFetch(input, init)
-      const runId = response.headers.get(runIdHeader)
-      if (runId) runIdRef.current = runId
-      return response
-    }
-    return new DefaultChatTransport({
-      api: paths.chat,
-      resumeStreamIsReplay: true,
-      body: () => ({ model: modelRef.current }),
-      // Bun's global types add `fetch.preconnect`; the transport only ever calls it.
-      fetch: recordRunId as typeof fetch,
-      prepareReconnectToStreamRequest: () => {
-        const runId = runIdRef.current
-        if (!runId) throw new Error('There is no run to resume in this conversation.')
-        return { api: `${paths.run(runId)}?cursor=${encodeURIComponent(formatCursor({ runId, seq: 0 }))}` }
-      },
-    })
-  }, [])
-  return { transport, runIdRef }
-}
-
 /** Keeps the scroll container pinned to the bottom while the reader is already there. */
 function useStickToBottom(...dependencies: unknown[]) {
   const ref = useRef<HTMLDivElement>(null)
@@ -246,10 +239,42 @@ function useStickToBottom(...dependencies: unknown[]) {
   return { ref, onScroll }
 }
 
+/** Saves the draft a moment after it changes, and at once when the page goes away. */
+function useDraftSave(sessionId: string | undefined, draft: string, loaded: boolean) {
+  const saved = useRef<{ id: string; draft: string } | undefined>(undefined)
+  const latest = useRef({ sessionId, draft, loaded })
+  latest.current = { sessionId, draft, loaded }
+  const flush = (keepalive = false) => {
+    const { sessionId: id, draft: text, loaded: ready } = latest.current
+    if (!ready || id === undefined || (saved.current?.id === id && saved.current.draft === text)) return
+    saved.current = { id, draft: text }
+    void api.sessions.saveDraft(id, text, { keepalive }).catch((error: unknown) => console.warn('Saving the draft failed', error))
+  }
+  useEffect(() => {
+    if (!loaded || sessionId === undefined) return
+    if (saved.current === undefined || saved.current.id !== sessionId) {
+      saved.current = { id: sessionId, draft }
+      return
+    }
+    const timer = setTimeout(() => flush(), 400)
+    return () => clearTimeout(timer)
+  }, [sessionId, draft, loaded])
+  useEffect(() => {
+    const onHide = () => flush(true)
+    window.addEventListener('pagehide', onHide)
+    return () => window.removeEventListener('pagehide', onHide)
+  }, [])
+  return { flush }
+}
+
+const toSession = (entry: SessionListEntry): Session => ({ id: entry.id, title: entry.title, hasMessages: entry.hasMessages, project: entry.project, running: entry.running })
+
+const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
+
 export function ChatPage({ sessionId }: { sessionId?: string }) {
   const navigate = useNavigate()
   const [sessions, setSessions] = useState<readonly Session[]>([])
-  const [loadedId, setLoadedId] = useState<string | undefined>(undefined)
+  const [projects, setProjects] = useState<readonly Project[]>([])
   const [sheetOpen, setSheetOpen] = useState(false)
   const [collapsed, setCollapsed] = useState(false)
   const [searchOpen, setSearchOpen] = useState(false)
@@ -258,236 +283,271 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
   const [renameSignal, setRenameSignal] = useState(0)
   const [sheetRename, setSheetRename] = useState(false)
   const [draft, setDraft] = useState('')
-  const [interrupted, setInterrupted] = useState(false)
-  const [approvals, setApprovals] = useState<Readonly<Record<string, ApprovalQueue>>>({})
-  const [sandboxes, setSandboxes] = useState<Readonly<Record<string, SandboxState>>>({})
+  const [draftFor, setDraftFor] = useState<string | undefined>(undefined)
+  const [localAsks, setLocalAsks] = useState<readonly Ask[]>([])
   const [announcement, setAnnouncement] = useState('')
-  const [model, setModel] = useState(defaultModel)
   const [attachments, setAttachments] = useState<readonly File[]>([])
   const [composerError, setComposerError] = useState<string | undefined>(undefined)
-  const uploading = useRef(false)
-  const { transport, runIdRef } = useRunTransport(model)
-  const activeId = sessionId ?? ''
+  const [choices, setChoices] = useState<PiChoices | null | undefined>(undefined)
+  const [hiddenNotices, setHiddenNotices] = useState<ReadonlySet<string>>(new Set())
+  const sending = useRef(false)
   const theme = useTheme()
   const stacked = useStacked()
-
-  const chat = useChat({
-    id: sessionId,
-    transport,
-    onFinish: ({ isAbort }) => {
-      if (!isAbort) setInterrupted(false)
-    },
-  })
-  const chatRef = useRef(chat)
-  chatRef.current = chat
-  /** Request ids of agent approvals already queued, or loaded with a saved transcript and so no longer waiting. */
-  const seenApprovals = useRef(new Set<string>())
-
-  const streaming = chat.status === 'submitted' || chat.status === 'streaming'
-  const failed = chat.status === 'error'
-  const ready = sessionId !== undefined && loadedId === sessionId
-  const autosave = useSessionAutosave(sessionId, { messages: chat.messages, draft, model }, ready && !streaming)
-  const queue = approvals[activeId] ?? []
-  const firstPrompt = ready && chat.messages.length === 0 && queue.length === 0
-  const scroll = useStickToBottom(chat.messages, queue)
-  const visibleSessions = sessions.filter((session) => session.hasMessages || session.id === activeId)
-  const activeSession = sessions.find((session) => session.id === activeId)
-  const activeTitle = activeSession?.title ?? ''
-  const activeLabel = activeSession ? sessionLabel(activeSession.title, activeSession.hasMessages) : ''
-  const sandboxState = sandboxes[activeId] ?? 'running'
+  const activeId = sessionId ?? ''
 
   const goTo = (id: string, replace = false) => navigate({ to: '/s/$sessionId', params: { sessionId: id }, replace })
 
+  const { load, reload } = useSession(sessionId, { onMoved: (id) => void goTo(id, true) })
+  const ready = load.status === 'ready' && load.snapshot.session.id === sessionId
+  const view = ready ? load.view : undefined
+  const snapshot = ready ? load.snapshot : undefined
+  const loaded = ready && draftFor === sessionId
+  const draftSave = useDraftSave(sessionId, draft, loaded)
+
+  const refreshSessions = () =>
+    api.sessions
+      .list()
+      .then((list) => setSessions(list.map(toSession)))
+      .catch((error: unknown) => console.warn('Listing sessions failed', error))
+
+  useEffect(() => {
+    void api
+      .projects()
+      .then((list) => setProjects(list.projects))
+      .catch((error: unknown) => console.warn('Listing projects failed', error))
+  }, [])
+
   useEffect(() => {
     let cancelled = false
-    const load = async () => {
-      await autosave.flush()
+    void (async () => {
+      const list = await api.sessions.list()
       if (cancelled) return
+      setSessions(list.map(toSession))
       if (sessionId === undefined) {
-        const list = await sessionsApi.listSessions()
-        const target = list.find((entry) => entry.hasMessages) ?? (await sessionsApi.createSession())
+        const target = list.find((entry) => entry.hasMessages) ?? (await api.sessions.create())
         if (!cancelled) await goTo(target.id, true)
-        return
       }
-      const [list, state] = await Promise.all([sessionsApi.listSessions(), sessionsApi.getSession(sessionId)])
-      if (cancelled) return
-      if (!state) {
-        const fallback = list.find((entry) => entry.hasMessages) ?? (await sessionsApi.createSession())
-        if (!cancelled) await goTo(fallback.id, true)
-        return
-      }
-      for (const id of approvalPartIds(state.messages)) seenApprovals.current.add(id)
-      chatRef.current.setMessages(state.messages)
-      // Unqualified ids saved by the demo picker never selected a Pi model.
-      const selection = state.model.includes('/') ? state.model : defaultModel
-      autosave.markLoaded(sessionId, { messages: state.messages, draft: state.draft, model: selection })
-      setSessions(list)
-      setDraft(state.draft)
-      setModel(selection)
-      setLoadedId(sessionId)
-    }
-    load().catch((error: unknown) => console.warn('Loading sessions failed', error))
+    })().catch((error: unknown) => console.warn('Loading sessions failed', error))
+    setChoices(undefined)
+    setAttachments([])
+    setComposerError(undefined)
     return () => {
       cancelled = true
     }
   }, [sessionId])
 
+  useEffect(() => {
+    if (load.status !== 'missing') return
+    void (async () => {
+      const list = await api.sessions.list()
+      const fallback = list.find((entry) => entry.hasMessages && entry.id !== sessionId) ?? (await api.sessions.create())
+      await goTo(fallback.id, true)
+    })().catch((error: unknown) => console.warn('Opening another session failed', error))
+  }, [load.status])
+
+  useEffect(() => {
+    if (!snapshot || draftFor === snapshot.session.id) return
+    setDraft(snapshot.draft)
+    setDraftFor(snapshot.session.id)
+    setHiddenNotices(new Set(snapshot.view.notices.map((notice) => notice.id)))
+  }, [snapshot])
+
+  const piUp = ready && snapshot?.cursor !== null
+  useEffect(() => {
+    if (piUp) loadChoices()
+  }, [piUp, sessionId])
+
+  const editorText = view?.editorText
+  useEffect(() => {
+    if (editorText) setDraft(editorText.text)
+  }, [editorText?.id])
+
+  const running = view?.running ?? false
+  useEffect(() => {
+    if (sessionId !== undefined) void refreshSessions()
+  }, [running])
+
+  const asks: Ask[] = useMemo(
+    () => [
+      ...(snapshot?.trust ? [{ kind: 'trust' as const, question: snapshot.trust }] : []),
+      ...(view?.dialogs ?? []).map((dialog) => ({ kind: 'dialog' as const, dialog })),
+      ...localAsks,
+    ],
+    [snapshot?.trust, view?.dialogs, localAsks],
+  )
+  const scroll = useStickToBottom(view?.messages, view?.streaming, view?.bash, asks.length)
+  const hasMessages = (view?.messages.some((entry) => entry.role !== 'system') ?? false) || view?.streaming != null || view?.bash != null
+  const firstPrompt = ready && !hasMessages && asks.length === 0
+  const visibleSessions = sessions.filter((session) => session.hasMessages || session.id === activeId)
+  const activeSession = sessions.find((session) => session.id === activeId)
+  const activeTitle = activeSession?.title ?? snapshot?.session.title ?? ''
+  const activeLabel = activeSession ? sessionLabel(activeSession.title, activeSession.hasMessages) : snapshot ? sessionLabel(snapshot.session.title, hasMessages) : ''
+  const currentProject = snapshot?.session.project ?? '.'
+
   const selectSession = (id: string) => {
     if (id !== activeId) {
-      runIdRef.current = undefined
-      setInterrupted(false)
-      setAttachments([])
-      setComposerError(undefined)
+      draftSave.flush()
       void goTo(id)
     }
     setSheetOpen(false)
   }
 
-  const newSession = async () => {
-    const session = await sessionsApi.createSession()
-    setSessions((current) => [{ ...session, hasMessages: false }, ...current.filter((entry) => entry.id !== session.id)])
+  const newSession = async (project = currentProject) => {
+    const session = await api.sessions.create(project === '.' ? {} : { project })
+    setSessions((current) => [{ ...session, hasMessages: false, running: false }, ...current.filter((entry) => entry.id !== session.id)])
     selectSession(session.id)
   }
 
-  const enqueue = (request: ApprovalRequest) => {
-    const sessionId = request.action.sessionId
-    setApprovals((current) => ({ ...current, [sessionId]: enqueueApproval(current[sessionId] ?? [], request) }))
-  }
-
-  useEffect(() => {
-    if (!ready) return
-    for (const request of approvalsFromMessages(chat.messages, activeId, seenApprovals.current)) {
-      seenApprovals.current.add(request.id)
-      enqueue(request)
-    }
-  }, [chat.messages, ready, activeId])
-
-  const ask = (action: ApprovalAction) => {
-    setSheetOpen(false)
-    enqueue(createApproval(action, crypto.randomUUID()))
-  }
-
   const deleteSession = async (id: string) => {
-    autosave.discard(id)
-    await sessionsApi.deleteSession(id)
+    await api.sessions.delete(id)
     const remaining = sessions.filter((session) => session.id !== id)
     setSessions(remaining)
-    setApprovals(({ [id]: _removed, ...rest }) => rest)
-    setSandboxes(({ [id]: _removed, ...rest }) => rest)
     if (id !== activeId) return
     const next = remaining.find((session) => session.hasMessages)
     if (next) return selectSession(next.id)
-    const created = await sessionsApi.createSession()
-    setSessions((current) => [{ ...created, hasMessages: false }, ...current])
-    selectSession(created.id)
+    await newSession('.')
   }
 
-  const execute = (action: ApprovalAction) => {
-    switch (action.kind) {
-      case 'delete-session':
-        return void deleteSession(action.sessionId).catch((error: unknown) => console.warn('Deleting the session failed', error))
-      case 'pause-sandbox':
-        return setSandboxes((current) => ({ ...current, [action.sessionId]: 'paused' }))
-      case 'destroy-sandbox':
-        return setSandboxes((current) => ({ ...current, [action.sessionId]: 'destroyed' }))
-      case 'run-command':
-        // A `$ <command>` typed in the composer is not run; the agent's own commands are answered in `resolve`.
+  const loadChoices = () => {
+    if (sessionId === undefined || !ready || snapshot?.cursor === null) return
+    void Promise.all([api.sessions.models(sessionId), api.sessions.commands(sessionId)])
+      .then(([models, commands]) => setChoices({ models: models.models, thinkingLevels: models.thinkingLevels, commands: commands.map((command) => command.name) }))
+      .catch((error: unknown) => {
+        console.warn('Asking Pi for its models and commands failed', error)
+        setChoices(null)
+      })
+  }
+
+  const answer = (ask: Ask, reply: AskAnswer) => {
+    if (sessionId === undefined) return
+    const id = sessionId
+    setAnnouncement(reply.kind === 'confirm' ? (reply.confirmed ? 'Confirmed' : 'Cancelled') : 'Answered')
+    if (ask.kind === 'dialog' && reply.kind === 'dialog') {
+      void api.sessions.answer(id, ask.dialog.id, reply.answer).catch((error: unknown) => console.warn('Answering the dialog failed', error))
+      return
+    }
+    if (ask.kind === 'trust' && reply.kind === 'trust') {
+      void api.sessions
+        .trust(id, reply.choice)
+        .then(reload)
+        .catch((error: unknown) => setComposerError(message(error)))
+      return
+    }
+    setLocalAsks((current) => current.filter((entry) => askId(entry) !== askId(ask)))
+    if (ask.kind === 'confirm' && reply.kind === 'confirm' && reply.confirmed && ask.id.startsWith('delete:')) {
+      void deleteSession(ask.id.slice('delete:'.length)).catch((error: unknown) => console.warn('Deleting the session failed', error))
+    }
+    if (ask.kind === 'pick' && reply.kind === 'pick' && reply.value !== undefined) {
+      void api.sessions
+        .fork(id, reply.value)
+        .then((session) => {
+          setSessions((current) => [{ ...session, hasMessages: true, running: false }, ...current])
+          void goTo(session.id)
+        })
+        .catch((error: unknown) => setComposerError(message(error)))
+    }
+  }
+
+  const ask = (next: Ask) => {
+    setSheetOpen(false)
+    setLocalAsks((current) => [...current.filter((entry) => askId(entry) !== askId(next)), next])
+  }
+
+  const askDelete = () => ask({ kind: 'confirm', id: `delete:${activeId}`, question: 'Delete this session?', detail: activeTitle, confirm: 'Delete' })
+
+  const runCommand = (command: BuiltinCommand) => {
+    if (sessionId === undefined) return
+    const id = sessionId
+    const failed = (error: unknown) => setComposerError(message(error))
+    switch (command) {
+      case 'compact':
+        return void api.sessions.compact(id).catch(failed)
+      case 'clone':
+        return void api.sessions
+          .clone(id)
+          .then((session) => void goTo(session.id))
+          .catch(failed)
+      case 'new':
+        return void newSession().catch(failed)
+      case 'fork':
+        return void api.sessions
+          .forkPoints(id)
+          .then((points) => {
+            if (points.length === 0) return setComposerError('There is no earlier prompt to fork from.')
+            ask({ kind: 'pick', id: `fork:${id}`, question: 'Fork from which prompt?', options: points.map((point) => ({ value: point.entryId, label: point.text.split('\n')[0]!.slice(0, 120) })) })
+          })
+          .catch(failed)
+      case 'model':
+      case 'thinking':
         return
     }
   }
 
-  const resolve = (request: ApprovalRequest, status: ApprovalResolution) => {
-    const { action } = request
-    const sessionId = action.sessionId
-    setApprovals((current) => ({ ...current, [sessionId]: resolveApproval(current[sessionId] ?? [], request.id, status) }))
-    setAnnouncement(`${status === 'approved' ? 'Approved' : 'Cancelled'}: ${request.detail}`)
-    if (action.kind === 'run-command' && action.request) {
-      void answerApproval(action.request, status === 'approved').catch((error: unknown) => console.warn('Answering the approval failed', error))
-      return
-    }
-    if (status === 'approved') execute(action)
+  const changeModel = (model: ModelRef) => {
+    if (sessionId === undefined) return
+    void api.sessions
+      .setModel(sessionId, model)
+      .then(loadChoices)
+      .catch((error: unknown) => setComposerError(message(error)))
   }
 
-  const replaceSession = (session: sessionsApi.SessionSummary) =>
-    setSessions((current) => current.map((entry) => (entry.id === session.id ? { ...entry, ...session } : entry)))
-
-  const markHasMessages = (id: string) =>
-    setSessions((current) => current.map((entry) => (entry.id === id && !entry.hasMessages ? { ...entry, hasMessages: true } : entry)))
-
-  const titleFromMessage = (id: string, text: string) =>
-    sessionsApi
-      .autoTitleSession(id, text)
-      .then((session) => {
-        if (session) replaceSession(session)
-      })
-      .catch((error: unknown) => console.warn('Titling the session failed', error))
-
-  const renameSession = (id: string, title: string) =>
-    void sessionsApi
-      .renameSession(id, title)
-      .then(replaceSession)
-      .catch((error: unknown) => console.warn('Renaming the session failed', error))
+  const changeThinking = (level: string) => {
+    if (sessionId === undefined) return
+    void api.sessions.setThinkingLevel(sessionId, level).catch((error: unknown) => setComposerError(message(error)))
+  }
 
   /** Uploads every picked file; on failure shows why and returns undefined, leaving the draft as it was. */
-  const uploadAll = async (id: string, picked: readonly File[]): Promise<FileUIPart[] | undefined> => {
-    const oversize = picked.map(oversizeMessage).find((message) => message !== undefined)
+  const uploadAll = async (id: string, picked: readonly File[]): Promise<string[] | undefined> => {
+    const oversize = picked.map(oversizeMessage).find((text) => text !== undefined)
     if (oversize) {
       setComposerError(oversize)
       return undefined
     }
     try {
-      const references = await Promise.all(picked.map((file) => uploadAttachment(id, file)))
-      return references.map(({ mediaType, filename, url }) => ({ type: 'file', mediaType, filename, url }))
+      return (await Promise.all(picked.map((file) => uploadAttachment(id, file)))).map((reference) => reference.id)
     } catch (error) {
-      setComposerError(
-        error instanceof AttachmentUploadError ? error.message : 'Uploading the attachments failed; check the connection and send again.',
-      )
+      setComposerError(error instanceof AttachmentUploadError ? error.message : 'Uploading the attachments failed; check the connection and send again.')
       return undefined
     }
   }
 
-  const send = async () => {
+  const send = async (behavior?: 'followUp') => {
     const text = draft.trim()
-    if ((!text && attachments.length === 0) || streaming || !ready || uploading.current) return
-    const gated = attachments.length === 0 ? approvalForComposer(text, activeId, crypto.randomUUID()) : undefined
-    if (gated) {
-      setDraft('')
-      enqueue(gated)
-      return
-    }
-    const id = activeId
-    const picked = attachments
-    let files: FileUIPart[] = []
-    if (picked.length > 0) {
-      uploading.current = true
-      try {
-        const uploaded = await uploadAll(id, picked)
+    if ((!text && attachments.length === 0) || !ready || sessionId === undefined || sending.current) return
+    const id = sessionId
+    sending.current = true
+    try {
+      setHiddenNotices(new Set(view?.notices.map((notice) => notice.id)))
+      setComposerError(undefined)
+      const shell = attachments.length === 0 ? shellCommand(text) : undefined
+      let ids: string[] = []
+      if (!shell && attachments.length > 0) {
+        const uploaded = await uploadAll(id, attachments)
         if (!uploaded) return
-        files = uploaded
-      } finally {
-        uploading.current = false
+        ids = uploaded
       }
+      const sent = draft
+      setDraft('')
+      setAttachments([])
+      setSessions((current) => current.map((entry) => (entry.id === id ? { ...entry, hasMessages: true } : entry)))
+      try {
+        if (shell) await api.sessions.bash(id, shell.command, shell.excludeFromContext)
+        else await api.sessions.prompt(id, { text, attachments: ids, ...(behavior && { behavior }) })
+      } catch (error) {
+        if (error instanceof ApiError && error.code === 'trust-required') reload()
+        setDraft((current) => (current === '' ? sent : current))
+        setComposerError(message(error))
+        return
+      }
+      if (snapshot?.cursor === null) reload()
+      void refreshSessions()
+    } finally {
+      sending.current = false
     }
-    setComposerError(undefined)
-    setInterrupted(false)
-    setDraft('')
-    setAttachments([])
-    markHasMessages(id)
-    if (text) void titleFromMessage(id, text)
-    await chat.sendMessage(files.length > 0 ? (text ? { text, files } : { files }) : { text })
-  }
-
-  const runSandboxCommand = (command: SandboxCommand) => {
-    if (command === 'pause') {
-      if (sandboxState === 'running') ask({ kind: 'pause-sandbox', sessionId: activeId, title: activeTitle })
-      return
-    }
-    if (sandboxState === 'paused') setSandboxes((current) => ({ ...current, [activeId]: 'running' }))
   }
 
   const stop = () => {
-    setInterrupted(true)
-    void chat.stop()
+    if (sessionId !== undefined) void api.sessions.abort(sessionId).catch((error: unknown) => console.warn('Stopping failed', error))
   }
 
   useEffect(() => {
@@ -509,9 +569,37 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
     } else setRenameSignal((count) => count + 1)
   }
 
+  const renameSession = (id: string, title: string) =>
+    void api.sessions
+      .rename(id, title)
+      .then((session) => setSessions((current) => current.map((entry) => (entry.id === session.id ? { ...entry, ...session } : entry))))
+      .catch((error: unknown) => console.warn('Renaming the session failed', error))
+
   const openSettings = () => void navigate({ to: '/settings' })
 
-  const askDelete = () => ask({ kind: 'delete-session', sessionId: activeId, title: activeTitle })
+  const newButton = (
+    <Button block variant="line" data-testid="new-chat">
+      <Icon name="plus" />
+      New chat
+    </Button>
+  )
+  const projectLabel = (project: Project) => (project.id === '.' ? project.path : project.name)
+  const newSessionControl =
+    projects.length > 1 ? (
+      <Menu
+        trigger={newButton}
+        items={projects.map(projectLabel)}
+        onSelect={(label) => {
+          const project = projects.find((entry) => projectLabel(entry) === label)
+          if (project) void newSession(project.id).catch((error: unknown) => console.warn('Creating a session failed', error))
+        }}
+      />
+    ) : (
+      <Button block variant="line" data-testid="new-chat" onClick={() => void newSession('.').catch((error: unknown) => console.warn('Creating a session failed', error))}>
+        <Icon name="plus" />
+        New chat
+      </Button>
+    )
 
   const list = (filter: string, renameOnMount = false) => (
     <ConversationList
@@ -522,12 +610,14 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
       activeId={activeId}
       onSelect={selectSession}
       onRename={renameSession}
-      onNew={() => void newSession().catch((error: unknown) => console.warn('Creating a session failed', error))}
-      sandboxState={sandboxState}
-      onPauseSandbox={() => ask({ kind: 'pause-sandbox', sessionId: activeId, title: activeTitle })}
-      onDestroySandbox={() => ask({ kind: 'destroy-sandbox', sessionId: activeId, title: activeTitle })}
+      newSession={newSessionControl}
     />
   )
+
+  const notices = (view?.notices ?? []).filter((notice) => !hiddenNotices.has(notice.id))
+  const hostError = view?.host.status === 'exited' ? view.host.error : undefined
+  const widgets = Object.entries(view?.widgets ?? {})
+  const statuses = Object.entries(view?.statuses ?? {})
 
   return (
     <div data-testid="chat-page" {...stylex.props(styles.shell, collapsed && styles.shellCollapsed)}>
@@ -597,18 +687,14 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
               bangent
             </span>
           ) : (
-            <h1 title={activeLabel} {...stylex.props(styles.title)}>{activeLabel}</h1>
+            <h1 title={activeLabel} {...stylex.props(styles.title)}>
+              {activeLabel}
+            </h1>
           )}
           {stacked === true ? null : (
             <div {...stylex.props(styles.actions, styles.desktopOnly)}>
               <IconButton data-testid="rename-session" label={moreActions.rename} name="pencil" onClick={startRename} />
-              <IconButton
-                data-testid="delete-session"
-                label={moreActions.delete}
-                name="trash"
-                tone="danger"
-                onClick={askDelete}
-              />
+              <IconButton data-testid="delete-session" label={moreActions.delete} name="trash" tone="danger" onClick={askDelete} />
               <ThemeToggle {...theme} />
               <IconButton data-testid="open-settings" label={moreActions.settings} name="sliders" onClick={openSettings} />
             </div>
@@ -633,14 +719,13 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
         </header>
 
         <div ref={scroll.ref} onScroll={scroll.onScroll} {...stylex.props(styles.scroll, firstPrompt && styles.emptyScroll)}>
-          {chat.messages.length > 0 || queue.length > 0 ? (
+          {view && hasMessages ? (
             <div {...stylex.props(page.column, styles.messages)}>
-              {chat.messages.length > 0 ? <MessageList messages={chat.messages} streaming={streaming} /> : null}
-              <ApprovalStack queue={queue} onResolve={resolve} />
+              <MessageList view={view} />
             </div>
           ) : null}
         </div>
-        <p data-testid="approval-live" role="status" aria-live="polite" {...stylex.props(visuallyHidden.root)}>
+        <p data-testid="ask-live" role="status" aria-live="polite" {...stylex.props(visuallyHidden.root)}>
           {announcement}
         </p>
 
@@ -648,28 +733,49 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
           {firstPrompt ? (
             <h1 data-testid="empty-state" {...stylex.props(styles.entryTitle)}>
               <BrandMark />
-              <span title={activeLabel} {...stylex.props(styles.entryLabel)}>{activeLabel}</span>
+              <span title={activeLabel} {...stylex.props(styles.entryLabel)}>
+                {activeLabel}
+              </span>
             </h1>
           ) : null}
           <div {...stylex.props(styles.writingArea)}>
-            {sessionId !== undefined && ready ? <ChangesPanel sessionId={sessionId} idle={!streaming} /> : null}
-            <div data-testid="chat-status" role={failed ? 'alert' : 'status'} {...stylex.props(styles.status)}>
-              {failed ? (
-                <>
-                  <span {...stylex.props(styles.error)}>{chat.error?.message ?? 'The run failed.'}</span>
-                  <Button data-testid="retry-button" onClick={() => void chat.regenerate()}>
+            <AskStack asks={asks} onAnswer={answer} />
+            <div data-testid="chat-status" role={hostError || notices.some((notice) => notice.kind === 'error') ? 'alert' : 'status'} {...stylex.props(styles.footerLines)}>
+              {hostError ? (
+                <div {...stylex.props(styles.status)}>
+                  <span {...stylex.props(styles.error)}>{hostError}</span>
+                  <Button data-testid="restart-pi" onClick={reload}>
                     <Icon name="rotate-ccw" />
-                    Retry
+                    Restart
                   </Button>
-                </>
-              ) : interrupted && !streaming ? (
-                <Button data-testid="resume-button" onClick={() => void chat.resumeStream()}>
-                  <Icon name="play" />
-                  Resume
-                </Button>
+                </div>
               ) : null}
+              {view?.retry ? (
+                <p {...stylex.props(styles.notice)}>
+                  Retrying {view.retry.attempt}/{view.retry.maxAttempts}: {view.retry.errorMessage}
+                </p>
+              ) : null}
+              {view?.compacting ? <p {...stylex.props(styles.notice)}>Compacting…</p> : null}
+              {view && view.queue.steering.length + view.queue.followUp.length > 0 ? (
+                <p data-testid="queued" {...stylex.props(styles.notice)}>
+                  Queued: {[...view.queue.steering, ...view.queue.followUp].join(' · ')}
+                </p>
+              ) : null}
+              {notices.map((notice) => (
+                <p key={notice.id} data-testid="notice" {...stylex.props(notice.kind === 'error' ? styles.error : styles.notice)}>
+                  {notice.message}
+                </p>
+              ))}
+              {widgets
+                .filter(([, widget]) => widget.placement === 'aboveEditor')
+                .map(([key, widget]) => (
+                  <pre key={key} data-testid="widget" {...stylex.props(styles.widget)}>
+                    {widget.lines.join('\n')}
+                  </pre>
+                ))}
             </div>
             <Composer
+              sessionId={sessionId}
               attachments={attachments}
               error={composerError}
               onAttach={(files) => {
@@ -682,14 +788,35 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
               }}
               value={draft}
               onChange={setDraft}
-              onSend={() => void send()}
+              onSend={(behavior) => void send(behavior)}
               onStop={stop}
-              streaming={streaming}
-              sessions={visibleSessions}
-              model={model}
-              onModelChange={setModel}
-              onCommand={runSandboxCommand}
+              running={running || view?.bash != null}
+              model={view?.state.model}
+              thinkingLevel={view?.state.thinkingLevel}
+              choices={choices}
+              onLoadChoices={loadChoices}
+              onModelChange={changeModel}
+              onThinkingChange={changeThinking}
+              onCommand={runCommand}
             />
+            {widgets.some(([, widget]) => widget.placement === 'belowEditor') || statuses.length > 0 ? (
+              <div {...stylex.props(styles.footerLines)}>
+                {widgets
+                  .filter(([, widget]) => widget.placement === 'belowEditor')
+                  .map(([key, widget]) => (
+                    <pre key={key} data-testid="widget" {...stylex.props(styles.widget)}>
+                      {widget.lines.join('\n')}
+                    </pre>
+                  ))}
+                {statuses.length > 0 ? (
+                  <div data-testid="statuses" {...stylex.props(styles.statuses)}>
+                    {statuses.map(([key, text]) => (
+                      <span key={key}>{text}</span>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
           </div>
         </footer>
       </main>

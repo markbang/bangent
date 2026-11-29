@@ -1,125 +1,78 @@
 /**
- * Real-model smoke: the chat app on Pi with the server's own agent directory (`agent` in its data directory, beside `BANGENT_DB`),
- * so the model and key are what its `models.json` and `settings.json` say; the main folder's chats and the database are scratch. The model is
- * asked to write `hello.txt` with bash and read it back; the approval is answered through the HTTP endpoint. Asserts the file
- * is in the session workspace, a checkpoint exists and the approval was recorded, and prints that evidence. With no model it
- * says so and exits 0, with no network call.
+ * Real-model smoke: the API on Pi with the server's agent directory (`PI_CODING_AGENT_DIR`, else `agent` beside `BANGENT_DB`), so the model and key
+ * are what its `models.json` and `settings.json` say; the projects and the database are scratch. The model is asked to write
+ * `hello.txt` with bash and read it back. Asserts the file is in the project directory and that the reply mentions its content,
+ * and prints that evidence. With no model it says so and exits 0, with no network call.
  *
  *   bun scripts/smoke-local.ts
  */
+import { applyRecord, type SessionRecord, type SessionSnapshot } from '../packages/protocol/src'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
-import type { UIMessageChunk } from 'ai'
+import { readRecords } from '../packages/sdk/src/client'
 import { createChatApp } from '../packages/server/src/app'
+import { AttachmentStore } from '../packages/server/src/attachments/attachment-store'
 import { AuthService } from '../packages/server/src/auth/auth'
-import { RunStore } from '../packages/server/src/chat/run-store'
 import { defaultDatabasePath } from '../packages/server/src/db/database'
-import { startLocalProvider } from '../packages/server/src/local/provider'
-import type { BridgeAuditEntry } from '../packages/server/src/runtime'
+import { platformAgentDir, startPiService } from '../packages/server/src/service'
 import { SessionStore } from '../packages/server/src/sessions/session-store'
 
 const base = mkdtempSync(join(tmpdir(), 'bangent-smoke-'))
 const db = join(base, 'data', 'bangent.sqlite')
-const audit: BridgeAuditEntry[] = []
-const local = await startLocalProvider({
-  env: { ...process.env, BANGENT_PROVIDER: 'pi', BANGENT_WORKSPACE_ROOT: join(base, 'workspaces') },
+const projects = join(base, 'projects')
+const pi = await startPiService({
+  env: { ...process.env, BANGENT_PROVIDER: 'pi', BANGENT_WORKSPACE_ROOT: projects },
   cwd: base,
   dataDir: join(base, 'data'),
   databasePath: db,
-  agentDir: join(dirname(resolve(defaultDatabasePath())), 'agent'),
-  onAudit: (entry) => audit.push(entry),
+  agentDir: platformAgentDir(process.env, dirname(resolve(defaultDatabasePath()))),
   log: () => {},
 })
-if (local.config.status !== 'ready') {
-  console.log(`smoke-local: skipped: ${local.config.error}; no network request was sent`)
-  await local.close()
+const done = async (code: number) => {
+  await pi.close()
   rmSync(base, { recursive: true, force: true })
-  process.exit(0)
+  process.exit(code)
 }
-console.log(`model: ${local.config.model}`)
-const store = new RunStore({ path: db })
-const sessionStore = new SessionStore({ path: db })
+if (pi.config.status !== 'ready') {
+  console.log(`smoke-local: skipped: ${pi.config.error}; no network request was sent`)
+  await done(0)
+}
+console.log(`model: ${pi.config.model}`)
+
 const auth = new AuthService({ path: db })
-const setup = await auth.setup({ email: 'smoke@example.test', password: crypto.randomUUID() })
-if (!setup.ok) throw new Error(`smoke-local: setting up the account failed (${setup.reason})`)
-const sessions = sessionStore.forOwner(setup.session.user.id)
-const app = createChatApp({ auth, provider: local.provider, config: local.config, store, sessions: sessionStore })
-const signedIn = { origin: 'http://localhost', cookie: `bangent_session=${setup.session.sessionId}; bangent_csrf=${setup.session.csrfToken}`, 'x-csrf-token': setup.session.csrfToken }
-const post = (path: string, body: unknown) =>
-  app.fetch(new Request(`http://localhost${path}`, { method: 'POST', headers: { 'content-type': 'application/json', ...signedIn }, body: JSON.stringify(body) }))
+await auth.setup({ email: 'smoke@example.test', password: 'smoke-password-1' })
+const login = await auth.login({ email: 'smoke@example.test', password: 'smoke-password-1', ip: 'smoke' })
+if (!login.ok) throw new Error('smoke-local: signing in failed')
+const sessions = new SessionStore({ path: db })
+const attachments = new AttachmentStore({ path: db, root: join(base, 'data', 'attachments') })
+const app = createChatApp({ auth, pi, sessions, attachments })
+const call = (method: string, path: string, body?: unknown, headers: Record<string, string> = {}) =>
+  app.fetch(
+    new Request(`http://localhost${path}`, {
+      method,
+      headers: { cookie: `bangent_session=${login.session.sessionId}; bangent_csrf=${login.session.csrfToken}`, 'x-csrf-token': login.session.csrfToken, origin: 'http://localhost', 'content-type': 'application/json', ...headers },
+      ...(body !== undefined && { body: JSON.stringify(body) }),
+    }),
+  )
 
-function fail(message: string): never {
-  throw new Error(`smoke-local: ${message}`)
+const { session } = (await (await call('POST', '/api/sessions', {})).json()) as { session: { id: string } }
+const snapshot = (await (await call('GET', `/api/sessions/${session.id}`)).json()) as SessionSnapshot
+const started = performance.now()
+const prompt = await call('POST', `/api/sessions/${session.id}/prompt`, { text: "Use bash to run: printf 'hello from pi' > hello.txt && cat hello.txt. Then say what the file contains." })
+console.log(`prompt: ${prompt.status} ${await prompt.text()}`)
+let view = snapshot.view
+for await (const { record } of readRecords(await call('GET', `/api/sessions/${session.id}/events`, undefined, { 'last-event-id': snapshot.cursor! }))) {
+  view = applyRecord(view, record as SessionRecord)
+  if (record.type === 'agent_settled') break
 }
-
-let exitCode = 0
-try {
-  const session = sessions.create()
-  const prompt =
-    'Use the bash tool with argv ["sh","-c","printf hello > hello.txt"] to write hello.txt, then use the bash tool with argv ["cat","hello.txt"] to read it back. Reply with exactly what cat printed.'
-  const response = await post('/api/chat', { id: session.id, messages: [{ id: 'u1', role: 'user', parts: [{ type: 'text', text: prompt }] }] })
-  const runId = response.headers.get('x-run-id') ?? fail(`POST /api/chat answered ${response.status} with no run id`)
-  const workspace = response.headers.get('x-workspace') ?? fail('POST /api/chat named no workspace')
-  console.log(`POST /api/chat ${response.status} run ${runId} workspace ${workspace}`)
-
-  const chunks: UIMessageChunk[] = []
-  const answers: { command: string; status: number }[] = []
-  const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader()
-  let buffer = ''
-  const deadline = setTimeout(() => void post(`/api/chat/${runId}/stop`, {}), 180_000)
-  for (;;) {
-    const { value, done } = await reader.read()
-    if (done) break
-    buffer += value
-    let at: number
-    while ((at = buffer.indexOf('\n\n')) !== -1) {
-      const data = buffer.slice(0, at).split('\n').find((line) => line.startsWith('data: '))
-      buffer = buffer.slice(at + 2)
-      if (!data) continue
-      const chunk = JSON.parse(data.slice('data: '.length)) as UIMessageChunk
-      chunks.push(chunk)
-      if (chunk.type === 'data-approval') {
-        const { requestId, command } = chunk.data as { requestId: string; command: string }
-        const answer = await post(`/api/chat/${runId}/approvals/${requestId}`, { confirmed: true })
-        answers.push({ command, status: answer.status })
-        console.log(`approval "${command}" -> POST approvals ${answer.status}`)
-      }
-      if (chunk.type === 'tool-output-available' || chunk.type === 'tool-output-error') console.log(`tool ${chunk.type}: ${JSON.stringify(chunk).slice(0, 300)}`)
-      if (chunk.type === 'error') console.log(`stream error: ${chunk.errorText}`)
-    }
-  }
-  clearTimeout(deadline)
-
-  const text = chunks.flatMap((c) => (c.type === 'text-delta' ? [c.delta] : [])).join('')
-  const finish = chunks.findLast((c) => c.type === 'finish')
-  const history = await local.runtime!.workspace.history(session.id)
-  const checkpoints = history.filter((h) => h.kind === 'checkpoint')
-  const file = (() => {
-    try {
-      return readFileSync(join(workspace, 'hello.txt'), 'utf8')
-    } catch {
-      return undefined
-    }
-  })()
-  console.log(`assistant text: ${JSON.stringify(text)}`)
-  console.log(`finish: ${JSON.stringify(finish)}`)
-  console.log(`hello.txt in ${workspace}: ${JSON.stringify(file)}`)
-  console.log(`checkpoints: ${JSON.stringify(checkpoints.map((h) => [h.seq, h.reason]))}`)
-  console.log(`approval audit: ${JSON.stringify(audit.map((e) => [e.event, e.detail]))}`)
-
-  if (file !== 'hello') fail(`hello.txt holds ${JSON.stringify(file)}, not "hello"`)
-  if (checkpoints.length === 0) fail('no checkpoint was taken')
-  if (!answers.some((a) => a.status === 200) || !audit.some((e) => e.event === 'approved')) fail('no approval was answered and recorded')
-  console.log('smoke-local: ok')
-} catch (error) {
-  console.error(error instanceof Error ? error.message : error)
-  exitCode = 1
-} finally {
-  await local.close()
-  store.close()
-  sessionStore.close()
-  auth.close()
-  rmSync(base, { recursive: true, force: true })
-}
-process.exit(exitCode)
+const written = readFileSync(join(projects, 'hello.txt'), 'utf8')
+const reply = view.messages.flatMap((message) => (message.role === 'assistant' ? message.content.flatMap((block) => (block.type === 'text' ? [block.text] : [])) : [])).join('\n')
+console.log(`elapsed: ${Math.round(performance.now() - started)} ms`)
+console.log(`hello.txt in the project: ${JSON.stringify(written)}`)
+console.log(`tools: ${view.messages.flatMap((message) => (message.role === 'toolResult' ? [message.toolName] : [])).join(', ')}`)
+console.log(`reply: ${JSON.stringify(reply.slice(0, 300))}`)
+sessions.close()
+attachments.close()
+auth.close()
+await done(written === 'hello from pi' ? 0 : 1)

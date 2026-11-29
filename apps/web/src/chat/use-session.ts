@@ -1,0 +1,142 @@
+import { ApiError, applyRecord, createSessionView, type SessionRecord, type SessionSnapshot, type SessionView } from '@bangent/sdk'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { api } from '../api'
+
+export type SessionLoad =
+  | { status: 'loading' }
+  | { status: 'missing' }
+  | { status: 'ready'; snapshot: SessionSnapshot; view: SessionView; connected: boolean }
+
+const retryMs = 1_000
+
+/**
+ * A session as the server keeps it: the snapshot, then every record after its cursor folded into the view. A dropped stream
+ * reconnects from the last record it got; a cursor the server cannot continue, or a new Pi, starts again from a snapshot.
+ * Updates reach React at most once a frame.
+ */
+export function useSession(sessionId: string | undefined, { onMoved }: { onMoved: (sessionId: string) => void }) {
+  const [load, setLoad] = useState<SessionLoad>({ status: 'loading' })
+  const generation = useRef(0)
+  const onMovedRef = useRef(onMoved)
+  onMovedRef.current = onMoved
+  const restart = useRef<() => void>(() => {})
+
+  useEffect(() => {
+    if (sessionId === undefined) return
+    const run = ++generation.current
+    const abort = new AbortController()
+    const live = () => run === generation.current && !abort.signal.aborted
+    let view: SessionView = createSessionView()
+    let snapshot: SessionSnapshot | undefined
+    let cursor: string | null = null
+    let connected = false
+    let frame = 0
+    let wake: (() => void) | undefined
+
+    const publish = () => {
+      if (!live() || !snapshot) return
+      setLoad({ status: 'ready', snapshot, view, connected })
+    }
+    const schedule = () => {
+      if (frame !== 0) return
+      frame = requestAnimationFrame(() => {
+        frame = 0
+        publish()
+      })
+    }
+
+    const fetchSnapshot = async () => {
+      try {
+        snapshot = await api.sessions.get(sessionId, { signal: abort.signal })
+      } catch (error) {
+        if (error instanceof ApiError && (error.status === 404 || error.status === 400)) {
+          if (live()) setLoad({ status: 'missing' })
+          return false
+        }
+        throw error
+      }
+      view = snapshot.view
+      cursor = snapshot.cursor
+      publish()
+      return true
+    }
+
+    const follow = async (): Promise<'reset' | 'moved' | 'dropped'> => {
+      if (cursor === null) return 'dropped'
+      for await (const { cursor: next, record } of api.sessions.events(sessionId, cursor, { signal: abort.signal })) {
+        if (!connected) {
+          connected = true
+          schedule()
+        }
+        if (record.type === 'bangent_reset') return 'reset'
+        if (record.type === 'bangent_moved') {
+          onMovedRef.current(record.sessionId)
+          return 'moved'
+        }
+        view = applyRecord(view, record as SessionRecord)
+        if (next !== undefined) cursor = next
+        schedule()
+      }
+      return 'dropped'
+    }
+
+    const pause = (ms: number) =>
+      new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, ms)
+        wake = () => {
+          clearTimeout(timer)
+          resolve()
+        }
+      })
+
+    restart.current = () => {
+      cursor = null
+      wake?.()
+    }
+
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') wake?.()
+    }
+    document.addEventListener('visibilitychange', onVisible)
+    window.addEventListener('online', onVisible)
+
+    void (async () => {
+      setLoad({ status: 'loading' })
+      let fresh = true
+      while (live()) {
+        try {
+          if (fresh || cursor === null) {
+            if (!(await fetchSnapshot())) return
+            fresh = false
+          }
+          const ended = await follow()
+          if (ended === 'moved') return
+          connected = false
+          schedule()
+          if (ended === 'reset') cursor = null
+          else if (snapshot?.cursor === null) await pause(60_000)
+          else await pause(retryMs)
+        } catch (error) {
+          if (!live()) return
+          connected = false
+          schedule()
+          if (error instanceof ApiError && error.status === 404) return setLoad({ status: 'missing' })
+          await pause(retryMs)
+        }
+      }
+    })()
+
+    return () => {
+      abort.abort()
+      cancelAnimationFrame(frame)
+      wake?.()
+      document.removeEventListener('visibilitychange', onVisible)
+      window.removeEventListener('online', onVisible)
+    }
+  }, [sessionId])
+
+  /** Reads the session again from a snapshot: after a trust decision, or a prompt that started its Pi. */
+  const reload = useCallback(() => restart.current(), [])
+
+  return { load, reload }
+}

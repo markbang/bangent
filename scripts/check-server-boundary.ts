@@ -7,12 +7,9 @@ const sourceGlob = '**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}'
 const clientRoots = ['apps/web/src', 'packages/ui/src', 'packages/sdk/src', 'packages/protocol/src']
 const serverRoot = 'packages/server/src'
 const serverEntry = 'apps/web/server.ts'
-const e2bProvider = 'packages/server/src/chat/e2b-provider.ts'
 /** Code every client runs, web, desktop, mobile or CLI: at run time it imports only its own files and the protocol. */
 const portableRoots = ['packages/protocol/src', 'packages/sdk/src']
 const portablePackages = new Set(['@bangent/protocol'])
-
-const isE2b = (specifier: string) => specifier === 'e2b' || specifier.startsWith('e2b/') || specifier.startsWith('@e2b/')
 
 const real = (path: string) => (existsSync(path) ? realpathSync(path) : path)
 
@@ -39,7 +36,7 @@ function filesUnder(root: string, dir: string): string[] {
     .map((file) => join(abs, file))
 }
 
-/** Client code must not import server modules; the protocol and SDK import nothing else at run time; only the E2B provider may import the E2B SDK. */
+/** Client code must not import server modules; the protocol and SDK import nothing else at run time. */
 export function checkServerBoundary(root: string = resolve(import.meta.dir, '..')): Violation[] {
   root = real(root)
   const serverDir = join(root, serverRoot)
@@ -50,7 +47,6 @@ export function checkServerBoundary(root: string = resolve(import.meta.dir, '..'
   const violations: Violation[] = []
 
   const clientFiles = clientRoots.flatMap((dir) => filesUnder(root, dir))
-  const serverFiles = [...filesUnder(root, serverRoot), ...(existsSync(serverEntryPath) ? [serverEntryPath] : [])]
 
   for (const file of clientFiles) {
     for (const specifier of scanImports(file)) {
@@ -76,19 +72,6 @@ export function checkServerBoundary(root: string = resolve(import.meta.dir, '..'
         specifier,
         reason: `the protocol and SDK run in every client; at run time they import only ${portableRoots.join(', ')} and ${[...portablePackages].join(', ')}`,
       })
-    }
-  }
-
-  for (const file of [...clientFiles, ...serverFiles]) {
-    if (rel(file) === e2bProvider) continue
-    for (const specifier of scanImports(file)) {
-      if (isE2b(specifier)) {
-        violations.push({
-          file: rel(file),
-          specifier,
-          reason: `only ${e2bProvider} may import the E2B SDK; go through the SandboxProvider interface`,
-        })
-      }
     }
   }
 
