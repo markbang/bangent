@@ -570,6 +570,20 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
 
       <main aria-busy={!ready} {...stylex.props(styles.main)}>
         <header {...stylex.props(page.column, styles.header)}>
+          <div {...stylex.props(styles.mobileOnly)}>
+            <Sheet
+              side="start"
+              trigger={<IconButton name="panel-left" size={20} label="Open sessions" />}
+              title="Sessions"
+              closeLabel="Close"
+              open={sheetOpen}
+              onOpenChange={setSheetOpen}
+              testIds={{ trigger: 'sessions-trigger', popup: 'sessions-sheet', close: 'sessions-close' }}
+            >
+              <TextInput label="Search sessions" hideLabel placeholder="Search sessions" value={sheetQuery} onChange={(event) => setSheetQuery(event.target.value)} />
+              {list(sheetQuery, sheetRename)}
+            </Sheet>
+          </div>
           {collapsed ? (
             <div {...stylex.props(styles.desktopOnly)}>
               <IconButton label="Expand sidebar" name="panel-left" onClick={() => setCollapsed(false)} />
@@ -598,17 +612,6 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
             </div>
           )}
           <div {...stylex.props(styles.actions, styles.mobileOnly)}>
-            <Sheet
-              triggerLabel="Sessions"
-              title="Sessions"
-              closeLabel="Close"
-              open={sheetOpen}
-              onOpenChange={setSheetOpen}
-              testIds={{ trigger: 'sessions-trigger', popup: 'sessions-sheet', close: 'sessions-close' }}
-            >
-              <TextInput label="Search sessions" hideLabel placeholder="Search sessions" value={sheetQuery} onChange={(event) => setSheetQuery(event.target.value)} />
-              {list(sheetQuery, sheetRename)}
-            </Sheet>
             {stacked === false ? null : (
               <Menu
                 align="end"

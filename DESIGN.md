@@ -84,7 +84,7 @@ These are Bangent decisions, not the competitors’ CSS. [Style tokens](docs/des
 | 全局 / All pages | Paper for the frame, ink for content, iris for focus and the primary action. Use `bad` for readable error text. Let space separate tasks. Draw a boundary once around a compound control, not between each of its parts. 不以卡片或横线作页面骨架；状态也要用文字或符号表达。 |
 | 字体 / Type | UI and human prompts: sans, 15 px body. Assistant text is mono with semantic headings, paragraphs and lists. Preserve whitespace in prompts and code; code scrolls locally. **13 px floor.** 人的原话原样保留，回复按内容排版，不加一排角色或时间标签。 |
 | 间距 / Spacing | Use 4–8 px inside small controls, 12–16 px within a task, 24–32 px between tasks. Put more space between jobs than between a label and its field. Desktop reading gutter 24 px; phone 16 px. 标签贴近字段，换任务才拉开距离。 |
-| `/`, `/s/:sessionId` | 256 px session rail on desktop; one reading column capped at 768 px **including gutters**, centred in the remaining pane. Below the 900 px split, open sessions and search in the sheet. 标题、调用记录与输入区共用对齐线，不让侧栏随宽屏无限变宽。 |
+| `/`, `/s/:sessionId` | 256 px session rail on desktop; one reading column capped at 768 px **including gutters**, centred in the remaining pane. Below 900 px, the sidebar icon before the title opens sessions and search from the same edge. 标题左侧是导航，右侧的「…」只放操作；不再并排放一个 Sessions 文字按钮。 |
 | 空会话 / First prompt | Put the session title beside the first editable task, not alone in the middle of an empty canvas. Keep the same composer when the first reply arrives. On phones keep it within thumb reach. 不加示例消息，不重复标题，不抢移动端键盘焦点。 |
 | 输入区 / Composer | One editing surface and one tab order: write, choose a model, attach, dictate when available, send or stop. Keep the action visible as the draft grows. The outline belongs to the whole editor; each toolbar button retains its own keyboard focus. 输入区不要横线；窄屏收起附件和语音的文字，不丢失按钮名称和状态。 |
 | 进行中 / Running thread | A soft, content-width tint identifies the original prompt. Leave the reply open on the page; one small Bangent mark starts the turn. Tools expand in place without rules before and after each call; a collapsed failed run still shows the failure count. A diff keeps its signs. Keep approvals inline, retry/resume only when available. 主次靠位置、字形和段距，不靠重复标题。 |
@@ -103,13 +103,15 @@ These are Bangent decisions, not the competitors’ CSS. [Style tokens](docs/des
 <a id="product-evidence"></a>
 ## 改版实测 / Product evidence
 
+**手机导航 / Phone navigation.** [顶栏 / Header](docs/design/evidence/session-header.webp) · [会话列表 / Sessions](docs/design/evidence/session-search.webp). Same 390 × 844 viewport with the sheet closed and open. 搜索、打开已有会话、按 Esc 返回入口均经过浏览器验证。
+
 **2026-11-29 · 对话与输入 / Conversation and composer.** [同一段对话，改前 → 改后 / Before → after on phone](docs/design/evidence/composer-comparison.webp) · [桌面 / Desktop](docs/design/evidence/thread-desktop.webp) · [手机 / Phone](docs/design/evidence/thread-phone.webp) · [暗色 / Dark](docs/design/evidence/thread-dark.webp)
 
 两张对比图使用同一条本地测试会话、同一份草稿、同一台 Chromium 的 390 × 844 视口；不是设计稿或生产数据。`e01f2f6` shows the previous renderer. In the revised build the browser and accessibility tree expose headings, lists and code in replies, one named composer form and its available actions. Drafts, message storage and the API contract are unchanged.
 
 Checked via `bun run test` (441 passed), `bun run test:e2e` with system Chromium (31 passed), `bun run typecheck`, `bun run build` and `bun run contrast` (38/38). The phone browser test covers streaming then reopening a mixed-language Markdown reply, literal user input, long code lines and no embedded image request. No on-device keyboard claim.
 
-**2026-11-28 · 阅读宽度与导航 / Reading width and navigation.** [空会话改前 / 改后 · First prompt](docs/design/evidence/first-prompt.webp) · [会话搜索 / Session search](docs/design/evidence/session-search.webp) · [注册、登录与设置 / Account pages](docs/design/evidence/account.webp)
+**2026-11-28 · 阅读宽度与导航 / Reading width and navigation.** [空会话改前 / 改后 · First prompt](docs/design/evidence/first-prompt.webp) · [注册、登录与设置 / Account pages](docs/design/evidence/account.webp)
 
 | 浏览器实测 / Rendered measurement | Before | After |
 | --- | ---: | ---: |

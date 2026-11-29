@@ -1397,8 +1397,13 @@ test('icon actions have names, visible focus and input-appropriate targets; sear
   expect(moreBox.height).toBeGreaterThanOrEqual(44)
   const sendBox = (await page.getByTestId('send-button').boundingBox())!
   expect(Math.min(sendBox.width, sendBox.height)).toBeGreaterThanOrEqual(44)
-  const sessionsBox = (await page.getByTestId('sessions-trigger').boundingBox())!
-  expect(sessionsBox.x + sessionsBox.width).toBeLessThanOrEqual(moreBox.x)
+  const sessions = page.getByRole('button', { name: 'Open sessions' })
+  await expect(sessions).toHaveText('')
+  const sessionsBox = (await sessions.boundingBox())!
+  const titleBox = (await page.locator('main h1').boundingBox())!
+  expect(Math.min(sessionsBox.width, sessionsBox.height)).toBeGreaterThanOrEqual(44)
+  expect(sessionsBox.x + sessionsBox.width).toBeLessThanOrEqual(titleBox.x)
+  expect(titleBox.x + titleBox.width).toBeLessThanOrEqual(moreBox.x)
   await more.focus()
   await page.keyboard.press('Enter')
   const menu = page.getByRole('menu')
@@ -1460,10 +1465,12 @@ test('a phone can find and reopen a session; closing the sheet clears only its s
   await sessionReady(page)
 
   await page.setViewportSize({ width: 390, height: 844 })
-  const trigger = page.getByTestId('sessions-trigger')
-  const sheet = page.getByTestId('sessions-sheet')
+  const trigger = page.getByRole('button', { name: 'Open sessions' })
+  const sheet = page.getByRole('dialog', { name: 'Sessions' })
   const search = sheet.getByRole('textbox', { name: 'Search sessions' })
   await trigger.click()
+  await expect(sheet).toBeVisible()
+  expect((await sheet.boundingBox())!.x).toBe(0)
   await search.fill('nothing by this name')
   await expect(sheet.getByRole('status')).toHaveText('No matching sessions')
   await expect(sheet.getByTestId('session-row')).toHaveCount(0)
