@@ -39,8 +39,11 @@ export interface ComposerProps {
   error?: string
 }
 
+const narrowWritingLine = '@container (max-width: 18em)'
+
 const styles = stylex.create({
   form: {
+    containerType: 'inline-size',
     display: 'flex',
     flexDirection: 'column',
     gap: 0,
@@ -60,6 +63,7 @@ const styles = stylex.create({
   },
   inline: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
     alignItems: 'center',
   },
   writing: {
@@ -71,7 +75,7 @@ const styles = stylex.create({
   },
   inlineWriting: {
     flexGrow: 1,
-    flexBasis: 0,
+    flexBasis: { default: 0, [narrowWritingLine]: '100%' },
     paddingBlockStart: 0,
     paddingInlineEnd: 0,
   },
@@ -81,7 +85,8 @@ const styles = stylex.create({
     minWidth: 0,
   },
   inlineTools: {
-    maxWidth: `calc(100% - max(7ch, ${size.touchTarget}))`,
+    maxWidth: { default: `calc(100% - max(7ch, ${size.touchTarget}))`, [narrowWritingLine]: '100%' },
+    flexGrow: { default: 0, [narrowWritingLine]: 1 },
   },
   context: {
     display: 'flex',
@@ -93,7 +98,7 @@ const styles = stylex.create({
     minWidth: { default: 0, [breakpoint.compact]: size.touchTarget },
     paddingInline: space.xs,
     color: color.ink2,
-    backgroundColor: { default: 'transparent', ':enabled:hover': { default: 'transparent', '@media (hover: hover)': color.paper }, ':enabled:active': color.surface2 },
+    backgroundColor: { default: 'transparent', ':enabled:hover': { default: 'transparent', '@media (hover: hover)': color.surface2 }, ':enabled:active': color.surfacePressed },
   },
   caret: { display: 'inline-flex' },
   caretOpen: { transform: 'rotate(180deg)' },

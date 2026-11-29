@@ -23,7 +23,8 @@ export const buttonStyles = stylex.create({
     justifyContent: 'center',
     gap: size.iconGap,
     minWidth: { default: 0, [breakpoint.compact]: size.touchTarget },
-    height: { default: size.control, [breakpoint.compact]: size.touchTarget },
+    minHeight: { default: size.control, [breakpoint.compact]: size.touchTarget },
+    paddingBlock: space.xs,
     paddingInline: space.lg,
     margin: 0,
     borderWidth: border.hairline,
@@ -39,17 +40,17 @@ export const buttonStyles = stylex.create({
     cursor: 'pointer',
   },
   fill: {
-    backgroundColor: { default: color.ink, ':enabled:hover': color.ink2, ':enabled:active': color.ink2 },
-    color: color.paper,
+    backgroundColor: { default: color.ink, ':enabled:hover': color.inkHover, ':enabled:active': color.ink },
+    color: color.surface,
   },
   line: {
-    backgroundColor: { default: color.surface, ':enabled:hover': color.surface2, ':enabled:active': color.hairline },
+    backgroundColor: { default: color.surface, ':enabled:hover': color.surface2, ':enabled:active': color.surfacePressed },
     borderColor: color.hairline,
     color: color.ink,
   },
   quiet: {
     paddingInline: space.sm,
-    backgroundColor: { default: 'transparent', ':enabled:hover': color.surface2, ':enabled:active': color.hairline },
+    backgroundColor: { default: 'transparent', ':enabled:hover': color.surface2, ':enabled:active': color.surfacePressed },
     color: color.ink2,
   },
   iris: {

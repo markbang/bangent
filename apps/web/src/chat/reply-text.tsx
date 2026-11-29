@@ -37,6 +37,7 @@ const styles = stylex.create({
     lineHeight: type.terminalLineHeight,
     borderRadius: radius.sm,
   },
+  blockCode: { fontFamily: 'inherit' },
   quote: { margin: 0, paddingInlineStart: space.lg, color: color.ink2 },
   link: { color: color.iris, textUnderlineOffset: '0.16em' },
   tableScroll: { minWidth: 0, overflowX: 'auto' },
@@ -49,7 +50,7 @@ const options: MarkdownToJSX.Options = {
   preserveFrontmatter: true,
   wrapper: null,
   renderRule(next, node, _renderChildren, state) {
-    if (node.type === RuleType.codeBlock) return <pre key={state.key} {...stylex.props(styles.block)}><code>{node.text}</code></pre>
+    if (node.type === RuleType.codeBlock) return <pre key={state.key} {...stylex.props(styles.block)}><code {...stylex.props(styles.blockCode)}>{node.text}</code></pre>
     return next()
   },
   overrides: {

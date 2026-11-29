@@ -18,7 +18,7 @@ Pre-alpha. v0 is local-first (`docs/decisions/0001-stack.md`, `docs/design/runti
 | Chat UI | AI SDK UI (`ai` 7, `@ai-sdk/react` 4) |
 | Widgets | Base UI (`@base-ui/react`) |
 | Behaviors | UI SDK (`@ui-sdk/core`, `@ui-sdk/react`), only what Base UI does not ship |
-| Styling | StyleX |
+| Visual design / 视觉基准 | [Vercel Geist](https://vercel.com/geist/introduction), applied through [Bangent's StyleX tokens and shared controls](DESIGN.md#page-rules) |
 | Diffs and files | `@pierre/diffs`, `@pierre/trees` |
 | Data | `bun:sqlite` + files on disk |
 

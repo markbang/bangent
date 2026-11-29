@@ -112,7 +112,7 @@ describe('theme tokens', () => {
     expect(typeTokens.monoFont).toBe(tokensJson.type.font.mono)
     for (const [step, spec] of Object.entries(tokensJson.type as Record<string, Record<string, number | string>>)) {
       if (step === 'font') continue
-      expect(typeTokens[`${step}Size`]).toBe(px(spec.size as number))
+      expect(typeTokens[`${step}Size`]).toBe(`${Number(spec.size) / 16}rem`)
       expect(typeTokens[`${step}LineHeight`]).toBe(String(spec.lineHeight))
       if (spec.tracking !== undefined) expect(typeTokens[`${step}Tracking`]).toBe(String(spec.tracking))
       if (spec.weight !== undefined) expect(typeTokens[`${step}Weight`]).toBe(String(spec.weight))

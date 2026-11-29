@@ -54,6 +54,7 @@ const styles = stylex.create({
     backgroundColor: color.paper,
     color: color.ink,
     fontFamily: type.font,
+    fontSizeAdjust: 'from-font',
     fontSize: type.bodySize,
     lineHeight: type.bodyLineHeight,
     WebkitFontSmoothing: 'antialiased',

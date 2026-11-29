@@ -920,6 +920,22 @@ test('the empty writing line opens above its tools without replacing the focused
   }
 })
 
+test('a reader using double-size text can pick a model at 320px without losing the writing line', async ({ page }) => {
+  await modelCatalog(page)
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await open(page)
+  await newChat(page)
+  await page.setViewportSize({ width: 320, height: 844 })
+  await page.evaluate(() => { document.documentElement.style.fontSize = '200%' })
+  const picker = page.getByTestId('model-button')
+  await picker.click()
+  await page.getByRole('option', { name: 'family/one beta', exact: true }).click()
+  await expect(picker).toHaveText('family/one · beta')
+  await composerInput(page).fill('large text works')
+  await expect(page.getByTestId('send-button')).toBeEnabled()
+  await expectNoHorizontalOverflow(page)
+})
+
 test('Shift+Enter keeps a newline; past six lines the field scrolls and a long paste stays inside it', async ({ page }) => {
   const errors = trackErrors(page)
   for (const [width, height] of [
@@ -1644,6 +1660,7 @@ test('a phone reads structured replies without loading embedded media; prompts s
     await expect(reply.getByRole('heading', { name: 'Files' })).toBeVisible()
     await expect(reply.getByRole('listitem')).toHaveCount(2)
     await expect(reply.locator('pre code')).toHaveText(code)
+    await expect(reply.locator('pre code')).toHaveCSS('font-family', /^"Geist Mono",/)
     await expect(reply.getByText('<kbd>Esc</kbd>', { exact: true })).toBeVisible()
     await expect(reply.getByRole('link', { name: 'Manual' })).toHaveAttribute('href', 'https://example.test/manual')
     await expect(reply.locator('kbd, img')).toHaveCount(0)

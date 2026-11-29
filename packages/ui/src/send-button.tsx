@@ -28,7 +28,7 @@ const styles = stylex.create({
     borderStyle: 'solid',
     borderColor: 'transparent',
     borderWidth: { default: border.rule, [breakpoint.compact]: space.sm },
-    borderRadius: { default: radius.md, [breakpoint.compact]: radius.lg },
+    borderRadius: { default: `calc(${radius.sm} + ${border.rule})`, [breakpoint.compact]: `calc(${radius.sm} + ${space.sm})` },
     boxShadow: 'none',
     lineHeight: 1,
     cursor: { default: 'pointer', ':disabled': 'default' },

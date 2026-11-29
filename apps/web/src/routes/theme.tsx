@@ -200,7 +200,7 @@ function TypeRow({ sample, label, children }: { sample: stylex.StyleXStyles; lab
 }
 
 function Pane({ theme, copy }: { theme: Theme; copy: SpecimenCopy }) {
-  const name = theme === 'light' ? copy.paper : copy.graphite
+  const name = copy[theme]
   const [file, setFile] = useState<SpecimenFile | undefined>(specimenFiles[0])
   const [applied, setApplied] = useState(false)
   const [terminal, setTerminal] = useState(false)
@@ -226,7 +226,7 @@ function Pane({ theme, copy }: { theme: Theme; copy: SpecimenCopy }) {
           }}
         />
         <div {...stylex.props(styles.row)}>
-          <Button variant="iris" disabled={!file || applied} onClick={() => setApplied(true)}>
+          <Button variant="fill" disabled={!file || applied} onClick={() => setApplied(true)}>
             {applied && <Icon name="check" tone="inherit" />}{applied ? copy.applied : copy.apply}
           </Button>
           {file ? (
@@ -259,11 +259,11 @@ function Pane({ theme, copy }: { theme: Theme; copy: SpecimenCopy }) {
 
       <Section title={copy.type} testId={`theme-${theme}-type`}>
         <div>
-          <TypeRow sample={styles.title} label="26">{copy.session}</TypeRow>
-          <TypeRow sample={styles.heading} label="18">{copy.title}</TypeRow>
-          <TypeRow sample={styles.body} label="15">{copy.reply}</TypeRow>
-          <TypeRow sample={styles.caption} label="13">{copy.ready}</TypeRow>
-          <TypeRow sample={styles.mono} label="mono">bun run build</TypeRow>
+          <TypeRow sample={styles.title} label={copy.typeRoles.title}>{copy.session}</TypeRow>
+          <TypeRow sample={styles.heading} label={copy.typeRoles.heading}>{copy.title}</TypeRow>
+          <TypeRow sample={styles.body} label={copy.typeRoles.body}>{copy.reply}</TypeRow>
+          <TypeRow sample={styles.caption} label={copy.typeRoles.label}>{copy.ready}</TypeRow>
+          <TypeRow sample={styles.mono} label="Geist Mono">bun run build</TypeRow>
         </div>
       </Section>
 

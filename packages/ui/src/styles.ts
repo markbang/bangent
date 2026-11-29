@@ -34,7 +34,7 @@ export const surface = stylex.create({
   popup: {
     minWidth: size.menuMinWidth,
     padding: space.xs,
-    borderRadius: radius.md,
+    borderRadius: radius.lg,
     borderWidth: border.hairline,
     borderStyle: 'solid',
     borderColor: color.hairline,
@@ -60,7 +60,7 @@ export const surface = stylex.create({
     userSelect: 'none',
   },
   itemHighlighted: {
-    backgroundColor: color.irisWash,
+    backgroundColor: color.surface2,
     color: color.ink,
     borderInlineStartWidth: { default: 0, '@media (forced-colors: active)': border.rule },
     borderInlineStartStyle: 'solid',
@@ -155,7 +155,7 @@ export const surface = stylex.create({
     margin: 0,
     borderWidth: 0,
     borderRadius: radius.sm,
-    backgroundColor: { default: 'transparent', ':not(:disabled):hover': color.surface2 },
+    backgroundColor: { default: 'transparent', ':not(:disabled):hover': color.surface2, ':not(:disabled):active': color.surfacePressed },
     color: { default: color.ink3, ':hover': color.ink, ':focus-visible': color.ink },
     fontFamily: type.font,
     fontSize: type.controlSize,

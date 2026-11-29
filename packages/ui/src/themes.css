@@ -1,5 +1,21 @@
 @import './palette.css';
 
+@font-face {
+  font-family: Geist;
+  src: url('/assets/geist-1.9.2/Geist.woff2') format('woff2');
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Geist Mono';
+  src: url('/assets/geist-1.9.2/GeistMono.woff2') format('woff2');
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
 :root:not([data-theme]) {
   color-scheme: light dark;
 }

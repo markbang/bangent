@@ -41,8 +41,8 @@ test('a scoped preview keeps its palette in lists, menus and dialogs; sample cha
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.emulateMedia({ colorScheme: 'light' })
   await page.goto('/theme')
-  const dark = page.getByRole('region', { name: 'Graphite', exact: true })
-  const light = page.getByRole('region', { name: 'Paper', exact: true })
+  const dark = page.getByRole('region', { name: 'Dark', exact: true })
+  const light = page.getByRole('region', { name: 'Light', exact: true })
   const ink = await dark.evaluate((node) => getComputedStyle(node).color)
   expect(await light.evaluate((node) => getComputedStyle(node).color)).not.toBe(ink)
   await dark.getByRole('button', { name: 'Show options' }).click()
@@ -67,11 +67,44 @@ test('a scoped preview keeps its palette in lists, menus and dialogs; sample cha
   await dark.getByRole('button', { name: 'Undo' }).click()
   await expect(dark.locator('pre').first()).toContainText('history.clear()')
   await page.getByRole('button', { name: '中文' }).click()
-  await expect(page.getByRole('region', { name: '石墨' }).getByRole('combobox', { name: '文件' })).toBeVisible()
+  await expect(page.getByRole('region', { name: '深色' }).getByRole('combobox', { name: '文件' })).toBeVisible()
   for (const width of [320, 768, 1440]) {
     await page.setViewportSize({ width, height: 844 })
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width)
   }
+})
+
+test('the app loads Geist Sans and Geist Mono from its own origin', async ({ page, baseURL }) => {
+  const fonts: { origin: string; status: number }[] = []
+  page.on('response', (r) => {
+    if (r.request().resourceType() === 'font') fonts.push({ origin: new URL(r.url()).origin, status: r.status() })
+  })
+  await page.goto('/theme')
+  await page.evaluate(() => document.fonts.ready.then(() => {}))
+  const loaded = await page.evaluate(() => [...document.fonts].filter((f) => f.status === 'loaded').map((f) => f.family.replaceAll('"', '')))
+  expect(loaded).toEqual(expect.arrayContaining(['Geist', 'Geist Mono']))
+  expect(fonts.length).toBeGreaterThanOrEqual(2)
+  expect(fonts.every((f) => f.origin === new URL(baseURL!).origin && f.status === 200)).toBe(true)
+  await expect(page.getByRole('heading', { name: 'Appearance' })).toHaveCSS('font-family', /^Geist,/)
+  await expect(page.getByText('bun run build', { exact: true }).first()).toHaveCSS('font-family', /^"Geist Mono",/)
+})
+
+test('blocked fonts do not prevent picking a file or reading Chinese on a narrow screen', async ({ page }) => {
+  let blocked = 0
+  await page.route('**/*.woff2', (route) => { blocked++; return route.abort() })
+  await page.setViewportSize({ width: 320, height: 740 })
+  await page.goto('/theme')
+  await page.getByRole('button', { name: '中文' }).click()
+  const pane = page.getByTestId('theme-light')
+  const field = pane.getByRole('combobox', { name: '文件' })
+  await pane.getByRole('button', { name: '显示选项' }).click()
+  await page.getByRole('option', { name: 'src/editor/history.ts' }).click()
+  await expect(field).toHaveValue('src/editor/history.ts')
+  await pane.getByRole('button', { name: '查看差异' }).click()
+  await expect(page.getByRole('dialog')).toContainText('history.restore(path)')
+  await page.keyboard.press('Escape')
+  expect(blocked).toBeGreaterThan(0)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320)
 })
 
 test.describe('without JavaScript', () => {
