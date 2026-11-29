@@ -68,7 +68,8 @@ describe('settings API on Pi files', () => {
     const { base: empty } = tempBase()
     const unset = await call(await start(empty), 'GET', '/api/settings')
     const { base: ready } = tempBase()
-    writeAgentFile(ready, 'models.json', { providers: { fake: { ...fakeModelsJson(fake.url).providers.fake, apiKey: key } } })
+    const definition = fakeModelsJson(fake.url).providers.fake
+    writeAgentFile(ready, 'models.json', { providers: { fake: { ...definition, apiKey: key, models: [{ ...definition.models[0], name: 'Local editor', contextWindow: 96000 }] } } })
     writeAgentFile(ready, 'settings.json', { defaultProvider: 'fake', defaultModel: 'fake-1' })
     const configured = await call(await start(ready), 'GET', '/api/settings')
     const { base: stub } = tempBase()
@@ -78,7 +79,7 @@ describe('settings API on Pi files', () => {
     expect(unset).toEqual({ status: 200, body: { provider: 'pi', status: 'needs-setup', model: null, providers: [], models: [], agentDir: agentDirOf(empty), error: noModel(empty) } })
     expect(configured).toEqual({
       status: 200,
-      body: { provider: 'pi', status: 'ready', model: 'fake/fake-1', providers: [{ id: 'fake', key: true }], models: [{ provider: 'fake', id: 'fake-1' }], agentDir: agentDirOf(ready) },
+      body: { provider: 'pi', status: 'ready', model: 'fake/fake-1', providers: [{ id: 'fake', key: true }], models: [{ provider: 'fake', id: 'fake-1', name: 'Local editor', contextWindow: 96000 }], agentDir: agentDirOf(ready) },
     })
     expect(fakeView).toEqual({ status: 200, body: { provider: 'fake', status: 'ready', model: null, providers: [{ id: 'fake', key: true }], models: [], agentDir: agentDirOf(stub) } })
   })
@@ -100,7 +101,7 @@ describe('settings API on Pi files', () => {
     expect(beforeChat).toEqual({ errors: [`Pi has no model: ${noModel(base)}`], text: '' })
     expect(saved).toEqual({
       status: 200,
-      body: { provider: 'pi', status: 'ready', model: 'fake/fake-1', providers: [{ id: 'fake', key: true }], models: [{ provider: 'fake', id: 'fake-1' }], agentDir: agentDirOf(base) },
+      body: { provider: 'pi', status: 'ready', model: 'fake/fake-1', providers: [{ id: 'fake', key: true }], models: [{ provider: 'fake', id: 'fake-1', contextWindow: 128000 }], agentDir: agentDirOf(base) },
     })
     expect(file).toEqual({ providers: { fake: { ...fakeModelsJson(fake.url).providers.fake, apiKey: key } } })
     expect(statSync(join(agentDirOf(base), 'models.json')).mode & 0o777).toBe(0o600)

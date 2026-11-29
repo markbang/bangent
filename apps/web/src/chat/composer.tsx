@@ -1,5 +1,5 @@
-import { Button, ComposerMenu, composerOptionId, FilePicker, focusRing, Icon, SearchPicker, SendButton, Textarea } from '@bangent/ui'
-import { border, breakpoint, color, radius, size, space, type } from '@bangent/ui/tokens.stylex'
+import { Button, ComposerMenu, composerOptionId, FilePicker, Icon, SearchPicker, SendButton, Textarea } from '@bangent/ui'
+import { border, breakpoint, color, focus, radius, size, space, type } from '@bangent/ui/tokens.stylex'
 import * as stylex from '@stylexjs/stylex'
 import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
 import {
@@ -43,34 +43,69 @@ const styles = stylex.create({
   form: {
     display: 'flex',
     flexDirection: 'column',
-    gap: space.sm,
+    gap: 0,
     minWidth: 0,
     margin: 0,
-    padding: space.sm,
-    paddingBlockStart: space.md,
-    backgroundColor: color.paper,
+    padding: space.xs,
+    backgroundColor: color.surface,
     borderWidth: border.hairline,
     borderStyle: 'solid',
     borderColor: color.fieldEdge,
     borderRadius: radius.lg,
+    WebkitTapHighlightColor: 'transparent',
+    outlineOffset: `calc(-1 * ${focus.width})`,
+    outlineColor: color.ink2,
+    outlineWidth: focus.width,
+    outlineStyle: { default: 'none', ':has(textarea:focus-visible)': 'solid' },
+  },
+  inline: {
+    flexDirection: 'row',
+    alignItems: 'center',
+  },
+  writing: {
+    display: 'flex',
+    alignItems: 'center',
+    minWidth: 0,
+    paddingInline: space.sm,
+    paddingBlockStart: space.sm,
+  },
+  inlineWriting: {
+    flexGrow: 1,
+    flexBasis: 0,
+    paddingBlockStart: 0,
+    paddingInlineEnd: 0,
   },
   tools: {
     display: 'flex',
     alignItems: 'center',
-    gap: { default: space.lg, [breakpoint.compact]: space.xs },
     minWidth: 0,
   },
-  model: {
+  inlineTools: {
+    maxWidth: `calc(100% - max(7ch, ${size.touchTarget}))`,
+  },
+  context: {
+    display: 'flex',
+    alignItems: 'center',
     minWidth: 0,
     marginInlineEnd: 'auto',
-    paddingInline: space.sm,
   },
+  model: {
+    minWidth: { default: 0, [breakpoint.compact]: size.touchTarget },
+    paddingInline: space.xs,
+    color: color.ink2,
+    backgroundColor: { default: 'transparent', ':enabled:hover': { default: 'transparent', '@media (hover: hover)': color.paper }, ':enabled:active': color.surface2 },
+  },
+  caret: { display: 'inline-flex' },
+  caretOpen: { transform: 'rotate(180deg)' },
   modelLabel: {
     overflow: 'hidden',
     textOverflow: 'ellipsis',
   },
-  actionLabel: {
-    display: { default: 'inline', [breakpoint.compact]: 'none' },
+  voice: {
+    position: 'relative',
+    flexShrink: 0,
+    width: { default: size.control, [breakpoint.compact]: size.touchTarget },
+    paddingInline: 0,
   },
   attachments: {
     display: 'flex',
@@ -80,7 +115,8 @@ const styles = stylex.create({
     maxHeight: '20dvh',
     overflowY: 'auto',
     margin: 0,
-    padding: 0,
+    paddingBlockStart: space.sm,
+    paddingInline: space.md,
     listStyle: 'none',
   },
   chip: {
@@ -100,6 +136,8 @@ const styles = stylex.create({
     color: color.ink2,
   },
   error: {
+    paddingBlockStart: space.sm,
+    paddingInline: space.md,
     margin: 0,
     minWidth: 0,
     overflowWrap: 'anywhere',
@@ -108,7 +146,9 @@ const styles = stylex.create({
     color: color.bad,
   },
   dot: {
-    flexShrink: 0,
+    position: 'absolute',
+    insetInlineEnd: space.xs,
+    insetBlockStart: space.xs,
     width: size.dot,
     height: size.dot,
     borderRadius: radius.pill,
@@ -275,6 +315,10 @@ export function Composer({
   }
 
   const blank = value.trim() === '' && attachments.length === 0
+  const inline = value === '' && attachments.length === 0 && !error && !streaming && !dictation.recording
+  const zh = catalog.lang === 'zh'
+  const messageLabel = zh ? '消息' : 'Message'
+  const voiceLabel = dictation.recording ? (zh ? '停止听写' : 'Stop dictation') : (zh ? '听写' : 'Dictate')
   const submit = () => {
     if (!streaming && !blank) onSend()
   }
@@ -306,9 +350,10 @@ export function Composer({
   return (
     <form
       ref={formRef}
-      aria-label="Compose message"
+      aria-label={zh ? '编写消息' : 'Compose message'}
+      lang={catalog.lang}
       data-testid="composer"
-      {...stylex.props(styles.form, focusRing.field)}
+      {...stylex.props(styles.form, inline && styles.inline)}
       onSubmit={(event: FormEvent) => {
         event.preventDefault()
         submit()
@@ -341,81 +386,85 @@ export function Composer({
           ))}
         </ul>
       ) : null}
-      <Textarea
-        embedded
-        ref={inputRef}
-        testId="composer-input"
-        aria-label="Message"
-        placeholder={dictation.recording ? 'Listening…' : 'Message'}
-        rows={2}
-        value={value}
-        popup={{ id: menuId, open, activeId: items.length > 0 ? composerOptionId(menuId, activeIndex) : undefined }}
-        onChange={(event) => {
-          const next = event.target.value
-          const nextCaret = event.target.selectionStart
-          const nextTrigger = detectTrigger(next, nextCaret)
-          if (!nextTrigger || nextTrigger.start !== dismissedAt) setDismissedAt(null)
-          setActive(0)
-          setCaret(nextCaret)
-          onChange(next)
-        }}
-        onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
-        onPaste={(event) => {
-          const pasted = Array.from(event.clipboardData.files)
-          if (pasted.length === 0) return
-          event.preventDefault()
-          onAttach(pasted)
-        }}
-        onCompositionStart={guard.compositionStart}
-        onCompositionEnd={guard.compositionEnd}
-        onKeyDown={onKeyDown}
-        onFocus={() => setFocused(true)}
-        onBlur={() => setFocused(false)}
-      />
-      <div {...stylex.props(styles.tools)}>
-        <SearchPicker
-          lang={catalog.lang}
-          label={catalog.copy.list}
-          searchLabel={catalog.copy.search}
-          noMatchText={catalog.copy.noMatch}
-          emptyText={catalog.emptyText}
-          scope={catalog.scope}
-          anchor={formRef}
-          returnFocus={inputRef}
-          open={modelOpen}
-          onOpenChange={showModels}
-          options={catalog.choices}
-          value={model}
-          onValueChange={onModelChange}
-          trigger={
-            <Button variant="quiet" style={styles.model} data-testid="model-button" aria-label={`${catalog.copy.choose}: ${catalog.label}`} title={catalog.label}>
-              <span {...stylex.props(styles.modelLabel)}>{catalog.label}</span>
-              <Icon name="chevron-down" />
-            </Button>
-          }
+      <div {...stylex.props(styles.writing, inline && styles.inlineWriting)}>
+        <Textarea
+          embedded
+          ref={inputRef}
+          testId="composer-input"
+          aria-label={messageLabel}
+          placeholder={dictation.recording ? (zh ? '正在听写…' : 'Listening…') : messageLabel}
+          rows={1}
+          value={value}
+          popup={{ id: menuId, open, activeId: items.length > 0 ? composerOptionId(menuId, activeIndex) : undefined }}
+          onChange={(event) => {
+            const next = event.target.value
+            const nextCaret = event.target.selectionStart
+            const nextTrigger = detectTrigger(next, nextCaret)
+            if (!nextTrigger || nextTrigger.start !== dismissedAt) setDismissedAt(null)
+            setActive(0)
+            setCaret(nextCaret)
+            onChange(next)
+          }}
+          onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
+          onPaste={(event) => {
+            const pasted = Array.from(event.clipboardData.files)
+            if (pasted.length === 0) return
+            event.preventDefault()
+            onAttach(pasted)
+          }}
+          onCompositionStart={guard.compositionStart}
+          onCompositionEnd={guard.compositionEnd}
+          onKeyDown={onKeyDown}
+          onFocus={() => setFocused(true)}
+          onBlur={() => setFocused(false)}
         />
-        <FilePicker label="Attach files" onFiles={onAttach} testIds={{ button: 'attach-button', input: 'attach-input' }}>
-          <Icon name="paperclip" />
-          <span {...stylex.props(styles.actionLabel)}>Attach</span>
-        </FilePicker>
+      </div>
+      <div {...stylex.props(styles.tools, inline && styles.inlineTools)}>
+        <div {...stylex.props(styles.context)}>
+          <FilePicker label={zh ? '添加附件' : 'Attach files'} onFiles={onAttach} testIds={{ button: 'attach-button', input: 'attach-input' }} />
+          <SearchPicker
+            align={inline ? 'end' : 'start'}
+            lang={catalog.lang}
+            label={catalog.copy.list}
+            searchLabel={catalog.copy.search}
+            noMatchText={catalog.copy.noMatch}
+            emptyText={catalog.emptyText}
+            scope={catalog.scope}
+            figureLabel={catalog.choices.some((option) => option.figure) ? catalog.copy.context : undefined}
+            anchor={formRef}
+            returnFocus={inputRef}
+            open={modelOpen}
+            onOpenChange={showModels}
+            options={catalog.choices}
+            value={model}
+            onValueChange={onModelChange}
+            trigger={
+              <Button variant="quiet" style={styles.model} data-testid="model-button" aria-label={`${catalog.copy.choose}: ${catalog.label}`} title={catalog.label}>
+                <span {...stylex.props(styles.modelLabel)}>{catalog.label}</span>
+                <span {...stylex.props(styles.caret, modelOpen && styles.caretOpen)}><Icon name="chevron-down" /></span>
+              </Button>
+            }
+          />
+        </div>
         {dictation.supported ? (
           <Button
             variant="quiet"
+            style={styles.voice}
+            data-icon-only=""
             data-testid="dictate-button"
-            aria-label={dictation.recording ? 'Stop dictation' : 'Dictate'}
-            title={dictation.recording ? 'Stop dictation' : 'Dictate'}
+            aria-label={voiceLabel}
+            title={voiceLabel}
             aria-pressed={dictation.recording}
             onClick={dictation.toggle}
           >
-            <Icon name={dictation.recording ? 'mic-off' : 'mic'} />
-            <span {...stylex.props(styles.actionLabel)}>{dictation.recording ? 'Listening' : 'Dictate'}</span>
+            <Icon name={dictation.recording ? 'mic-off' : 'mic'} size={20} />
             {dictation.recording ? <span data-testid="dictate-dot" aria-hidden="true" {...stylex.props(styles.dot)} /> : null}
           </Button>
         ) : null}
         {streaming ? (
-          <SendButton mode="stop" data-testid="stop-button" onClick={onStop} />
+          <SendButton mode="stop" label={zh ? '停止' : 'Stop'} data-testid="stop-button" onClick={onStop} />
         ) : (
-          <SendButton mode="send" data-testid="send-button" disabled={blank} />
+          <SendButton mode="send" label={zh ? '发送' : 'Send'} data-testid="send-button" disabled={blank} />
         )}
       </div>
       <ComposerMenu

@@ -125,6 +125,16 @@ test('model choices keep canonical IDs, distinguish providers and name the confi
   expect(single.scope).toBe('local')
   expect(single.choices[0]).toEqual({ value: defaultModel, label: '默认', detail: 'a/b' })
   expect(modelOptions({ models: [], model: null }, 'Default').choices).toEqual([])
+  const named = { models: [{ provider: 'local', id: 'a/b', name: 'Editor One', contextWindow: 96000 }], model: 'local/a/b' }
+  expect(modelOptions(named, 'Default').choices[1]).toMatchObject({ value: 'local/a/b', label: 'Editor One', figure: { text: '96,000', description: 'Effective context: 96,000 tokens' } })
+})
+
+test('display names distinguish two routes with the same name from one provider', () => {
+  const models = ['stable', 'staging'].map((id) => ({ provider: 'local', id, name: 'Editor' }))
+  const rows = modelOptions({ model: null, models }, 'Default').choices
+  expect(rows.map(({ label, detail, value }) => [label, detail, value])).toEqual([
+    ['Editor', 'stable', 'local/stable'], ['Editor', 'staging', 'local/staging'],
+  ])
 })
 
 test('selection wraps both ways', () => {

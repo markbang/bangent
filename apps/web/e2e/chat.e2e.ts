@@ -827,20 +827,20 @@ test('model search matches abbreviated IDs without sending or editing the messag
   const search = page.getByRole('combobox', { name: 'Search models' })
   await search.fill('g62a')
   const list = page.getByRole('listbox', { name: 'Models' })
-  await expect(list.getByRole('option', { name: 'gpt-6.2-astra', exact: true })).toBeVisible()
+  await expect(list.getByRole('option', { name: 'GPT 6.2 Astra', exact: true })).toBeVisible()
   await expect(list.getByRole('option')).toHaveCount(1)
   await search.dispatchEvent('keydown', { key: 'Enter', keyCode: 229, isComposing: true })
   await expect(search).toBeFocused()
-  await expect(trigger).toHaveText('gpt-6.2-sol')
+  await expect(trigger).toHaveText('GPT 6.2 Sol')
   await search.press('Enter')
-  await expect(trigger).toHaveText('gpt-6.2-astra')
+  await expect(trigger).toHaveText('GPT 6.2 Astra')
   await expect(draft).toHaveValue(text)
   await trigger.click()
   await expect(search).toHaveValue('')
   await search.fill('no-such-model')
   await expect(page.getByText('No matching models', { exact: true })).toBeVisible()
   await search.press('Enter')
-  await expect(trigger).toHaveText('gpt-6.2-astra')
+  await expect(trigger).toHaveText('GPT 6.2 Astra')
   await search.press('Escape')
   await expect(search).toBeHidden()
   await expect(draft).toHaveValue(text)
@@ -863,6 +863,61 @@ test('an older chat follows the platform default without losing its draft', asyn
   await expect(composerInput(page)).toHaveValue(legacy.draft)
   await page.goto('/settings')
   await expect(page.getByTestId('settings-model')).toHaveValue(view.model)
+})
+
+test('the picker shows the reported model name and effective token window but sends the canonical key', async ({ page }) => {
+  const models = [{ provider: 'lab', id: 'editor-v1', name: 'Editor One', contextWindow: 96000 }, { provider: 'lab', id: 'unknown' }]
+  await page.route('**/api/settings', (route) => route.fulfill({ json: { provider: 'pi', status: 'ready', model: 'lab/unknown', models, providers: [], agentDir: '/data/agent' } }))
+  await open(page)
+  await newChat(page)
+  const button = page.getByTestId('model-button')
+  await button.click()
+  const list = page.getByRole('listbox', { name: 'Models' })
+  const known = list.getByRole('option', { name: 'Editor One', exact: true })
+  await expect(known).toHaveAccessibleDescription('Effective context: 96,000 tokens')
+  await expect(known.getByText('96,000', { exact: true })).toBeVisible()
+  await expect(list.getByRole('option', { name: 'unknown', exact: true })).toHaveAccessibleDescription('Context window not reported')
+  await known.click()
+  await expect(button).toHaveText('Editor One')
+  const request = page.waitForRequest((r) => r.method() === 'POST' && new URL(r.url()).pathname === '/api/chat')
+  await send(page, 'Name and ID are different')
+  expect((await request).postDataJSON().model).toBe('lab/editor-v1')
+})
+
+test('the empty writing line opens above its tools without replacing the focused draft', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await open(page)
+  await newChat(page)
+  const draft = composerInput(page)
+  const attach = page.getByTestId('attach-button')
+  const model = page.getByTestId('model-button')
+  const send = page.getByTestId('send-button')
+  for (const width of [320, 390, 1440]) {
+    await page.setViewportSize({ width, height: 844 })
+    await expect(draft).toHaveValue('')
+    const line = (await draft.boundingBox())!
+    const action = (await send.boundingBox())!
+    expect(line.y).toBeLessThan(action.y + action.height)
+    expect(line.y + line.height).toBeGreaterThan(action.y)
+    const attachBox = (await attach.boundingBox())!
+    expect(line.x + line.width).toBeLessThanOrEqual(attachBox.x)
+    if (width < 768) {
+      for (const target of [action, attachBox, (await model.boundingBox())!]) expect(Math.min(target.width, target.height)).toBeGreaterThanOrEqual(44)
+    }
+    await draft.pressSequentially('a')
+    await expect(draft).toBeFocused()
+    await expect(send).toBeEnabled()
+    const writing = (await draft.boundingBox())!
+    expect(writing.width).toBeGreaterThan(line.width)
+    expect(writing.y + writing.height).toBeLessThanOrEqual((await attach.boundingBox())!.y + 1)
+    await draft.press('Tab')
+    await expect(attach).toBeFocused()
+    await page.keyboard.press('Tab')
+    await expect(model).toBeFocused()
+    await draft.fill('')
+    await expect(send).toBeDisabled()
+    await expectNoHorizontalOverflow(page)
+  }
 })
 
 test('Shift+Enter keeps a newline; past six lines the field scrolls and a long paste stays inside it', async ({ page }) => {
@@ -996,13 +1051,13 @@ test('dictation renders only when the browser has speech recognition, and record
   await open(page)
   const input = await readyComposer(page)
   const button = page.getByTestId('dictate-button')
-  await expect(button).toHaveText('Dictate')
+  await expect(button).toHaveAccessibleName('Dictate')
   await expect(button).toHaveAttribute('aria-pressed', 'false')
   await expect(input).toHaveAttribute('placeholder', 'Message')
   await input.fill('note')
 
   await button.click()
-  await expect(button).toHaveText('Listening')
+  await expect(button).toHaveAccessibleName('Stop dictation')
   await expect(button).toHaveAttribute('aria-pressed', 'true')
   await expect(input).toHaveAttribute('placeholder', 'Listening…')
   const dot = button.getByTestId('dictate-dot')
@@ -1018,7 +1073,7 @@ test('dictation renders only when the browser has speech recognition, and record
   await expect(input).toHaveValue('note from my voice')
 
   await button.click()
-  await expect(button).toHaveText('Dictate')
+  await expect(button).toHaveAccessibleName('Dictate')
   await expect(button).toHaveAttribute('aria-pressed', 'false')
   await expect(input).toHaveAttribute('placeholder', 'Message')
 

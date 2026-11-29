@@ -5,12 +5,13 @@ import { useId, useMemo, useRef, useState, type ReactElement, type RefObject } f
 import { Icon } from './icons'
 import { cx, focusRing, surface } from './styles'
 import { usePortalHost } from './theme-scope'
-import { color, radius, size, space, type } from './tokens.stylex'
+import { border, color, focus, radius, size, space, type } from './tokens.stylex'
 
 export interface ComboboxOption {
   value: string
   label: string
   detail?: string
+  figure?: { text: string; description: string }
 }
 
 export interface ComboboxProps {
@@ -43,9 +44,9 @@ const styles = stylex.create({
     overflowY: 'auto',
   },
   positioner: {
-    width: `min(${size.sheetWidth}, calc(100vw - ${space.lg} * 2), var(--available-width))`,
+    width: `min(${size.modelPicker}, calc(100vw - ${space.lg} * 2), var(--available-width))`,
     zIndex: 1,
-    paddingBottom: space.xs,
+    paddingBlock: space.xs,
   },
   picker: {
     display: 'flex',
@@ -53,21 +54,39 @@ const styles = stylex.create({
     minWidth: 0,
     maxHeight: `min(55dvh, calc(${size.touchTarget} * 7 + ${space.sm}), calc(var(--available-height) - ${space.xs}))`,
     boxSizing: 'border-box',
+    padding: space.xs,
   },
   search: {
     display: 'flex',
     alignItems: 'center',
     gap: space.sm,
-    margin: space.xs,
+    flexShrink: 0,
+    marginInline: space.xs,
     paddingInline: space.sm,
-    borderRadius: radius.sm,
-    backgroundColor: color.paper,
+    borderBlockEndWidth: focus.width,
+    borderBlockEndStyle: 'solid',
+    borderBlockEndColor: { default: 'transparent', ':has(input:focus-visible)': color.ink3 },
   },
   searchInput: { flex: 1, paddingInline: 0 },
   caption: { flexShrink: 0, maxWidth: '45%', overflow: 'hidden', textOverflow: 'ellipsis', fontSize: type.captionSize, color: color.ink3, whiteSpace: 'nowrap' },
-  pickerList: { minHeight: 0, overflowY: 'auto', overscrollBehavior: 'contain' },
+  pickerList: { minHeight: 0, overflowY: 'auto', overscrollBehavior: 'contain', paddingBlockStart: space.xs },
+  pickerRow: {
+    justifyContent: 'flex-start',
+    gap: space.sm,
+    paddingInlineEnd: space.md,
+    borderRadius: radius.sm,
+  },
+  cursor: {
+    backgroundColor: color.surface2,
+    outlineStyle: { default: 'none', '@media (forced-colors: active)': 'solid' },
+    outlineWidth: border.rule,
+    outlineColor: 'Highlight',
+    outlineOffset: `calc(-1 * ${border.rule})`,
+  },
+  tick: { width: size.icon, flexShrink: 0, display: 'flex', alignItems: 'center', color: color.iris },
+  figure: { flexShrink: 0, color: color.ink3, fontFamily: type.monoFont, fontSize: type.captionSize, fontVariantNumeric: 'tabular-nums' },
   name: { flexGrow: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
-  match: { color: color.iris, backgroundColor: 'transparent', fontWeight: type.headingWeight },
+  match: { color: color.ink, backgroundColor: 'transparent', fontWeight: type.headingWeight },
   indicator: {
     display: 'inline-flex',
     color: color.iris,
@@ -138,18 +157,24 @@ export function Combobox({
   )
 }
 
-function OptionRow({ option, query = '' }: { option: ComboboxOption; query?: string }) {
+function OptionRow({ option, query, picker = false }: { option: ComboboxOption; query?: string; picker?: boolean }) {
+  const descriptionId = useId()
   const parts = query ? matchSegments(option.label, matchRanges(option.label, query, 'fuzzy')) : null
+  const check = <BaseCombobox.ItemIndicator {...stylex.props(styles.indicator)}><Icon name="check" tone="inherit" /></BaseCombobox.ItemIndicator>
   return (
     <BaseCombobox.Item
       value={option}
-      className={(state) => cx(surface.item, state.highlighted && surface.itemHighlighted, state.disabled && surface.itemDisabled)}
+      aria-describedby={option.figure ? descriptionId : undefined}
+      className={(state) => cx(surface.item, picker && styles.pickerRow, state.highlighted && (picker ? styles.cursor : surface.itemHighlighted), state.disabled && surface.itemDisabled)}
     >
-      <span {...stylex.props(styles.name)} title={option.label}>
+      {picker && <span aria-hidden="true" {...stylex.props(styles.tick)}>{check}</span>}
+      <span {...stylex.props(styles.name)} title={picker && option.figure ? `${option.value} · ${option.figure.description}` : picker ? option.value : option.label}>
         {parts?.map((part, i) => part.match ? <mark key={i} {...stylex.props(styles.match)}>{part.text}</mark> : part.text) ?? option.label}
       </span>
       {option.detail && <span {...stylex.props(styles.caption)}>{option.detail}</span>}
-      <BaseCombobox.ItemIndicator {...stylex.props(styles.indicator)}><Icon name="check" tone="inherit" /></BaseCombobox.ItemIndicator>
+      {option.figure && <span aria-hidden="true" title={option.figure.description} {...stylex.props(styles.figure)}>{option.figure.text}</span>}
+      {option.figure && <span id={descriptionId} hidden>{option.figure.description}</span>}
+      {!picker && check}
     </BaseCombobox.Item>
   )
 }
@@ -167,12 +192,14 @@ export interface SearchPickerProps {
   lang?: string
   searchLabel: string
   scope?: string
+  align?: 'start' | 'end'
+  figureLabel?: string
   emptyText: string
   noMatchText: string
 }
 
 export function SearchPicker({
-  trigger, anchor, returnFocus, open, onOpenChange, options, value, onValueChange, label, lang, searchLabel, scope, emptyText, noMatchText,
+  trigger, anchor, returnFocus, open, onOpenChange, options, value, onValueChange, label, lang, searchLabel, scope, align = 'start', figureLabel, emptyText, noMatchText,
 }: SearchPickerProps) {
   const host = usePortalHost()
   const input = useRef<HTMLInputElement>(null)
@@ -206,7 +233,7 @@ export function SearchPicker({
     >
       <BaseCombobox.Trigger lang={lang} render={trigger} />
       <BaseCombobox.Portal container={host}>
-        <BaseCombobox.Positioner anchor={anchor} side="top" align="start" {...stylex.props(styles.positioner)}>
+        <BaseCombobox.Positioner anchor={anchor} side="top" align={align} {...stylex.props(styles.positioner)}>
           <BaseCombobox.Popup
             ref={popup}
             lang={lang}
@@ -215,12 +242,12 @@ export function SearchPicker({
             finalFocus={(kind) => kind === 'touch' ? true : returnFocus.current}
             {...stylex.props(surface.popup, styles.picker)}
           >
-            <div {...stylex.props(styles.search, focusRing.field)}>
+            <div {...stylex.props(styles.search)}>
               <Icon name="search" />
               <BaseCombobox.Input
                 ref={input}
                 aria-label={searchLabel}
-                placeholder={searchLabel}
+                placeholder={scope && figureLabel ? `${searchLabel} · ${scope}` : searchLabel}
                 autoComplete="off"
                 spellCheck={false}
                 onKeyDown={(event) => {
@@ -233,11 +260,11 @@ export function SearchPicker({
                 }}
                 {...stylex.props(surface.input, surface.embedded, styles.searchInput)}
               />
-              {scope && <span {...stylex.props(styles.caption)}>{scope}</span>}
+              {(figureLabel || scope) && <span {...stylex.props(styles.caption)}>{figureLabel || scope}</span>}
             </div>
             <BaseCombobox.Empty {...stylex.props(styles.empty)}>{options.length ? noMatchText : emptyText}</BaseCombobox.Empty>
             <BaseCombobox.List aria-label={label} {...stylex.props(styles.pickerList)}>
-              {(option: ComboboxOption) => <OptionRow key={option.value} option={option} query={query} />}
+              {(option: ComboboxOption) => <OptionRow key={option.value} option={option} picker query={query} />}
             </BaseCombobox.List>
           </BaseCombobox.Popup>
         </BaseCombobox.Positioner>

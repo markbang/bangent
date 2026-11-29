@@ -7,6 +7,12 @@ export type WorkspaceRootSource = 'env' | 'default'
 
 export type ModelRef = { provider: string; id: string }
 
+export type CatalogModel = ModelRef & {
+  name?: string
+  /** Effective token capacity reported by this Pi runtime, not usage or the manufacturer's maximum. */
+  contextWindow?: number
+}
+
 export const modelKey = ({ provider, id }: ModelRef): string => `${provider}/${id}`
 
 /** `GET /api/settings`: what Pi makes of its agent directory. Never a key. */
@@ -18,7 +24,7 @@ export type SettingsView = {
   /** The entries of `models.json`, and whether each has an `apiKey`. */
   providers: { id: string; key: boolean }[]
   /** The models Pi can use. */
-  models: ModelRef[]
+  models: CatalogModel[]
   agentDir: string
   error?: string
 }

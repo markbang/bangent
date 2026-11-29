@@ -126,9 +126,10 @@ export const surface = stylex.create({
     outlineStyle: 'none',
   },
   embeddedTextarea: {
-    minHeight: { default: '2lh', [breakpoint.compact]: size.touchTarget },
+    minHeight: { default: `calc(1lh + ${space.sm})`, [breakpoint.compact]: size.touchTarget },
+    alignContent: { default: 'start', ':placeholder-shown': 'center' },
     maxHeight: `min(calc(6lh + ${space.sm}), 24dvh)`,
-    paddingInline: space.sm,
+    paddingInline: space.xs,
     paddingBlock: space.xs,
     fontSize: `max(1rem, ${type.bodySize})`,
   },

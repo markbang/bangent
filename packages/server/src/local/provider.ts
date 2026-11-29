@@ -161,7 +161,7 @@ function describe(config: ServerConfig): string {
   return `bangent provider: ${active} (requested=${config.requestedProvider}, effective=${config.provider})${files}; workspaces in ${config.workspaceRoot} (${config.workspaceRootSource})`
 }
 
-type Probed = { version: string; model?: PiModelRef; models: PiModelRef[]; problem?: string }
+type Probed = { version: string; model?: PiModelRef; models: PiProbe['models']; problem?: string }
 
 /**
  * The chat provider `BANGENT_PROVIDER` names. `pi` runs every chat in the main folder, on a layer of its own over it (ADR 0010),

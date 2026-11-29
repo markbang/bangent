@@ -106,6 +106,7 @@ export const size = stylex.defineVars({
   swatch: '64px',
   composerMax: '161px',
   composerSend: '36px',
+  modelPicker: '288px',
   sheetWidth: '320px',
   icon: '16px',
   iconLarge: '20px',

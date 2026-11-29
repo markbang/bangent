@@ -1,4 +1,4 @@
-import type { ModelRef } from '@bangent/protocol'
+import type { CatalogModel, ModelRef } from '@bangent/protocol'
 import { join } from 'node:path'
 import { makePiState, piEnv, piNoDiscovery, resolveNode, resolvePiCli } from './host'
 import { PiRpc, PiRpcError } from './rpc'
@@ -6,7 +6,7 @@ import { PiRpc, PiRpcError } from './rpc'
 export type PiModelRef = ModelRef
 
 /** What Pi makes of its agent directory: the model a new session starts on, the models it can use, and its own warnings. */
-export type PiProbe = { model?: PiModelRef; models: PiModelRef[]; warnings: string[] }
+export type PiProbe = { model?: PiModelRef; models: CatalogModel[]; warnings: string[] }
 
 const encoder = new TextEncoder()
 
@@ -15,6 +15,17 @@ function refOf(value: unknown): PiModelRef | undefined {
   const { provider, id } = value as Record<string, unknown>
   if (typeof provider !== 'string' || typeof id !== 'string' || provider === 'unknown' || provider === '' || id === '') return undefined
   return { provider, id }
+}
+
+function catalogEntry(value: unknown): CatalogModel[] {
+  const ref = refOf(value)
+  if (!ref) return []
+  const { name, contextWindow } = value as Record<string, unknown>
+  return [{
+    ...ref,
+    ...(typeof name === 'string' && name.trim() !== '' && name !== ref.id && { name }),
+    ...(typeof contextWindow === 'number' && Number.isSafeInteger(contextWindow) && contextWindow > 0 && { contextWindow }),
+  }]
 }
 
 /**
@@ -80,7 +91,7 @@ export async function probePi({ agentDir, stateDir, cwd, timeoutMs = 20_000 }: {
   try {
     const state = await rpc.state()
     const available = (await rpc.request({ type: 'get_available_models' })).data as { models?: unknown[] } | undefined
-    const models = (available?.models ?? []).flatMap((model) => refOf(model) ?? [])
+    const models = (available?.models ?? []).flatMap(catalogEntry)
     proc.stdin.end()
     await proc.exited
     const model = refOf(state.model)
