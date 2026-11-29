@@ -28,10 +28,10 @@ bun run contrast      # colour contrast check for design tokens
 
 Test observable behavior, not implementation details. Pick the cheapest check that catches the regression.
 
-1. Unit: event mapping, cursor replay, SQL queries.
-2. Integration: call the Hono app directly with `app.fetch(new Request(...))`, with a local workspace in a temporary directory, a fake executor and a fake model.
+1. Unit: the session reducer over captured Pi runs, transcript blocks, SQL queries.
+2. Integration: call the Hono app directly with `app.fetch(new Request(...))`, with real Pi on the stub model and projects in a temporary directory.
 3. Structural: lint and import guards, such as client code not importing server-only modules.
-4. Nightly: one end-to-end run with a stub model and the local executor in a temporary project directory.
+4. Nightly: one end-to-end run with a stub model in a temporary project directory.
 
 Do not write CSS snapshots or UI snapshot tests.
 

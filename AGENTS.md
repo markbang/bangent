@@ -4,12 +4,12 @@ Rules for any agent working in this repository.
 
 ## Product invariants
 
-- Agent tools run in exactly two places: a trusted local workspace, or an isolated execution environment; never run untrusted code on an unisolated third-party machine.
-- The server starts commands in the local workspace, as the user, with the user's environment. v0 creates no sandbox, image, template or credential profile, and adds no credentials to a command.
-- Destructive commands start only after the user approves them inline. Approval is a guardrail, not isolation.
+- bangent runs Pi as the `pi` CLI runs it: in the session's project directory, as the server's user, with its environment and Pi's own agent directory, every tool, extension and skill on. bangent adds no tool and changes none of Pi's ([ADR 0013](docs/decisions/0013-pi-as-the-cli-runs-it.md)).
+- Isolation is the environment bangent runs in, the container on a VPS. bangent confines nothing and says so. Approval is an extension's job; bangent renders its dialog.
+- A run belongs to Pi, not to a connection: only Stop ends it.
+- Pi's session file is the conversation; bangent stores no transcript. The host can restart at any time: sessions survive in Pi's files, and a client whose cursor is gone starts again from a snapshot.
 - Secrets never go into a log.
-- The host can restart at any time: sessions, event logs and cursors must survive it.
-- The browser talks to the Bun server; only the server starts commands.
+- The browser talks to the Bun server; only the server starts Pi.
 
 ## Style
 
@@ -37,10 +37,10 @@ The bar is Linear's site and Apple Notes: simple goal, simple architecture, simp
 
 Test observable behavior, not implementation details. Pick the cheapest check that catches the regression.
 
-1. Unit: event mapping (Pi JSON → UIMessage parts), cursor replay, SQL queries.
-2. Integration: call the Hono app directly with `app.fetch(new Request(...))`; a local workspace in a temporary directory, a fake executor, a fake model. No ports, no Docker.
-3. Structural: lint/import guards — client code cannot import server-only modules; the protocol and SDK import only each other at run time; no v0 module imports the E2B SDK, and only a future isolated executor may; routes and ownership come from one source.
-4. Nightly: one end-to-end run with a stub model and the local executor in a temporary project directory; asserts a written file lands in the project, a checkpoint rewinds it, and a session survives a server restart.
+1. Unit: the session reducer (Pi records → `SessionView`) on captured Pi runs, transcript blocks, SQL queries.
+2. Integration: call the Hono app directly with `app.fetch(new Request(...))`; real Pi on the stub model (`BANGENT_PROVIDER=fake`), projects in a temporary directory. No ports, no Docker.
+3. Structural: lint/import guards — client code cannot import server-only modules; the protocol and SDK import only each other at run time; routes and ownership come from one source.
+4. Nightly: one end-to-end run with a stub model in a temporary project directory; asserts a written file lands in the project and a session survives a server restart.
 
 Never: CSS snapshots, UI snapshot tests, assertions on React internals or on Pi's own parser.
 

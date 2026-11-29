@@ -1,7 +1,7 @@
 # 0008 — Pi's own files configure the model
 
 Date: 2026-11-28
-Status: accepted
+Status: accepted; its environment allowlist and private HOME are superseded by 0013
 
 ## Context
 

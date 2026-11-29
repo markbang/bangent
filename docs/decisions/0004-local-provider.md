@@ -1,7 +1,7 @@
 # 0004 — Local provider: fake by default, Pi on request
 
 Date: 2026-11-28
-Status: accepted; the model and credential parts are superseded by 0008
+Status: superseded: the model and credential parts by 0008, the workspace per session and the stop over HTTP by 0013
 
 ## Context
 

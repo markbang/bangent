@@ -1,7 +1,7 @@
 # 0009 — One main folder; Pi reads its standard files
 
 Date: 2026-11-28
-Status: accepted
+Status: accepted; the tools that stay off and the single main folder are superseded by 0013
 
 ## Context
 

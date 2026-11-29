@@ -1,7 +1,7 @@
 # Local runtime
 
 Date: 2026-11-27
-Status: design for v0, local-first (ADR 0001, amendment of 2026-11-27). The Workspace (§3, §5) is implemented in `packages/server/src/workspace/`; the `local` Executor (§4, §7) in `packages/server/src/executor/`, Linux only; the runtime facade (§9.5) in `packages/server/src/runtime/`.
+Status: superseded by ADR 0013. The Workspace, Executor, runtime facade, tool bridge and chat layers it describes were removed; this stays as the record of what was built and measured.
 
 The runtime runs a personal agent's commands on the user's own computer, in the user's own project directory, as the user. It has two parts with one job each:
 

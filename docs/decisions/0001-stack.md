@@ -1,7 +1,7 @@
 # 0001 — Stack
 
 Date: 2026-11-26
-Status: accepted, with the local-first amendment of 2026-11-27
+Status: accepted, with the local-first amendment of 2026-11-27; the executor, approval and AI SDK UI parts are superseded by 0013
 
 ## Context
 

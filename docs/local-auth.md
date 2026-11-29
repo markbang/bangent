@@ -6,7 +6,7 @@ How Pi gets its model and key, and which key to use. Pi's own files configure it
 
 ## Where
 
-Pi's agent directory is `agent` in the server's data directory, beside the database (`BANGENT_DB`): `.data/agent` under the directory the server starts from by default, `/data/agent` in the container. It is not the main folder's `.pi/`, which Pi reads as the project's own settings (`docs/decisions/0009-main-folder.md`). The settings page shows its path.
+Pi's agent directory is where the `pi` CLI finds it: `PI_CODING_AGENT_DIR`, else `~/.pi/agent` (`docs/decisions/0013-pi-as-the-cli-runs-it.md`); `/data/agent` in the container. A local server and the owner's own `pi` share it. It is not a project's `.pi/`, which Pi reads as that project's settings. The settings page shows its path.
 
 | File | Holds | Written by |
 |---|---|---|
@@ -14,7 +14,7 @@ Pi's agent directory is `agent` in the server's data directory, beside the datab
 | `settings.json` | `defaultProvider`, `defaultModel` and Pi's other settings (`pi docs/settings.md`) | The settings page, you, or the agent |
 | `auth.json` | Logins from `pi auth login` | Pi |
 
-The server reads no key from its environment, and Pi's environment is an allowlist with a private `HOME` (`docs/design/runtime.md` §9.7): a key in your shell, or a cloud login under your home, never configures Pi. A change to `models.json` or `settings.json` applies from the next prompt; a running prompt is not cut.
+Pi runs with the server's environment, as it would in your shell (ADR 0013): a key Pi reads from the environment (`ANTHROPIC_API_KEY`, …) counts, and so does a login under your home. A change to `models.json` or `settings.json` applies from the next prompt; a running prompt is not cut.
 
 ## A built-in provider
 
@@ -44,14 +44,14 @@ Pi counts a provider as usable only with an `apiKey`; a dummy one is fine for an
 
 ## Key forms
 
-`apiKey` is a literal, `$NAME` or `!command`. Pi runs with the allowlisted environment, so `$NAME` resolves only `PATH`, `HOME`, `TMPDIR` and `LANG`, and a `!command` runs with `PATH` and an empty private `HOME`. Use a literal key. The server writes `models.json` 0600 in a 0700 directory and never shows a key: not in an answer, a log line or an error.
+`apiKey` is a literal, `$NAME` or `!command`, resolved in the server's environment as in a shell. The server writes `models.json` 0600 in a 0700 directory and never shows a key: not in an answer, a log line or an error.
 
 ## A Pi login
 
 `pi auth login <provider>` keeps a login in `auth.json`; it needs an interactive terminal (`pi docs/cli.md`). Run it against the agent directory, then restart the server:
 
 ```bash
-PI_CODING_AGENT_DIR="$PWD/.data/agent" node node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js auth login anthropic
+node node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js auth login anthropic
 docker compose -f deploy/docker-compose.yml exec bangent sh -c 'PI_CODING_AGENT_DIR=/data/agent node /app/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js auth login anthropic'
 ```
 
@@ -61,9 +61,9 @@ docker compose -f deploy/docker-compose.yml exec bangent sh -c 'PI_CODING_AGENT_
 
 ```
 $ bun run pi:check
-agent directory: <data dir>/agent
+agent directory: ~/.pi/agent
 providers in models.json: none
-pi:check: no model is available: add a provider and its key in Settings or in <data dir>/agent/models.json.
+pi:check: no model is available: add a provider and its key in Settings or in ~/.pi/agent/models.json.
 No network request was sent.
 exit 0
 ```
@@ -71,7 +71,7 @@ exit 0
 With the local fake provider from `scripts/fixtures/pi-rpc/fake-openai.ts` as a `models.json` entry:
 
 ```
-agent directory: <data dir>/agent
+agent directory: ~/.pi/agent
 providers in models.json: fake
 model: fake/fake-1
 elapsed: 656 ms
@@ -83,7 +83,7 @@ pi:check: ok
 
 | Case | What you see | Fix |
 |---|---|---|
-| No usable model | Startup: `bangent provider: pi has no model: no model is available: add a provider and its key in Settings or in <data dir>/agent/models.json`; the same in `/api/config` and in every chat. Never the fake provider. | Enter a provider and its key in Settings. |
+| No usable model | Startup: `bangent provider: pi has no model: no model is available: add a provider and its key in Settings or in ~/.pi/agent/models.json`; the same in `/api/config` and in every chat. Never the stub model. | Enter a provider and its key in Settings. |
 | `models.json` is not JSON | `<path> is not valid JSON; fix it or remove it`, never its content. The settings page will not write over it (409). | Fix or remove the file. |
 | A broken entry | Pi's own words, such as `models.json: Provider "mine": … no "api" specified. Set at provider or model level`. Other providers still work. | Fix the entry. |
 | `settings.json` names a model Pi cannot use | `<path> names x/y, which Pi cannot use; it starts on …` | Choose a model in Settings. |

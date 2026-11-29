@@ -4,7 +4,7 @@
 
 Bangent 是在自己电脑上运行的编码助手。最常见的动作是续写一段对话、读懂一次工具调用、决定要不要接受改动。它需要一张好用的工作台，不需要一个介绍 AI 的首页。
 
-Bangent is a phone-first workspace for a local coding agent. Design for three jobs: continue a conversation, inspect what ran, and decide what to change.
+Bangent is a phone-first window on Pi, the coding agent, running on the owner's server. Design for three jobs: continue a conversation, inspect what ran, and answer what Pi asks.
 
 ## 10 个现场参考 / Field notes
 
@@ -92,7 +92,7 @@ These are Bangent decisions, not the competitors’ CSS. Base UI supplies behavi
 | `/`, `/s/:sessionId` | 256 px session rail on desktop; one reading column capped at 768 px **including gutters**, centred in the remaining pane. Below 900 px, the sidebar icon before the title opens sessions and search from the same edge. 标题左侧是导航，右侧的「…」只放操作；不再并排放一个 Sessions 文字按钮。 |
 | 空会话 / First prompt | Put the session title beside the first editable task, not alone in the middle of an empty canvas. Keep the same composer when the first reply arrives. On phones keep it within thumb reach. 不加示例消息，不重复标题，不抢移动端键盘焦点。 |
 | 输入区 / Composer | One editing surface and one tab order: write, choose a model, attach, dictate when available, send or stop. Keep the action visible as the draft grows. The outline belongs to the whole editor; each toolbar button retains its own keyboard focus. 输入区不要横线；窄屏收起附件和语音的文字，不丢失按钮名称和状态。 |
-| 进行中 / Running thread | A soft, content-width tint identifies the original prompt. Leave the reply open on the page; one small Bangent mark starts the turn. Tools expand in place without rules before and after each call; a collapsed failed run still shows the failure count. A diff keeps its signs. Keep approvals inline, retry/resume only when available. 主次靠位置、字形和段距，不靠重复标题。 |
+| 进行中 / Running thread | A soft, content-width tint identifies the original prompt. Leave the reply open on the page; one small Bangent mark starts the turn. Tools expand in place without rules before and after each call; a collapsed failed run still shows the failure count. A diff keeps its signs. Pi's questions (extension dialogs, project trust) sit inline above the composer, one at a time; Stop only while Pi works. 主次靠位置、字形和段距，不靠重复标题。 |
 | `/setup`, `/login` | One narrow column: mark, one title, labelled fields, one submit action, inline error. Keep labels visible after input. 注册与登录同构；手机上不压缩字号或点击区。 |
 | `/settings` | Same reading measure as chat. Put active configuration first, then provider rows and editable fields, then the filesystem path in mono. No settings cards; do not show a saved key. 保存按钮留在对应字段下方，不把路径排成副标题。 |
 | `/theme` | This is a specimen, not a product home: show both themes using the **actual** tokens and controls; stack the two at narrow widths. 样本页用于检查规则，不另造皮肤。 |

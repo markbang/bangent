@@ -1,7 +1,7 @@
 # 0003 — Snapshot packs
 
 Date: 2026-11-27
-Status: accepted
+Status: superseded by 0013
 
 ## Context
 
