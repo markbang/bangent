@@ -8,6 +8,14 @@ export type ProviderStatus = 'ready' | 'needs-setup' | 'unavailable'
 
 export type WorkspaceRootSource = 'env' | 'default'
 
+export type CatalogModel = ModelRef & {
+  name?: string
+  /** Effective token capacity reported by this Pi runtime, not usage or the manufacturer's maximum. */
+  contextWindow?: number
+}
+
+export const modelKey = ({ provider, id }: ModelRef): string => `${provider}/${id}`
+
 /** `GET /api/settings`: what Pi makes of its agent directory. Never a key. */
 export type SettingsView = {
   provider: ProviderName
@@ -17,7 +25,7 @@ export type SettingsView = {
   /** The entries of `models.json`, and whether each has an `apiKey`. */
   providers: { id: string; key: boolean }[]
   /** The models Pi can use. */
-  models: ModelRef[]
+  models: CatalogModel[]
   agentDir: string
   error?: string
 }
@@ -33,7 +41,7 @@ export type ServerConfig = {
   status: ProviderStatus
   /** `provider/id` of the model a new session starts on. */
   model?: string
-  /** Pi's agent directory, as the `pi` CLI resolves it: `PI_CODING_AGENT_DIR`, else `~/.pi/agent` (ADR 0013). */
+  /** The platform's agent directory for Pi: `PI_CODING_AGENT_DIR`, else `agent` beside the database (ADR 0013). */
   agentDir: string
   /** Why sessions fail, or may: Pi cannot start, has no model, or one of its files is unusable. */
   error?: string

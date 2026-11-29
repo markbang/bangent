@@ -63,7 +63,7 @@ const styles = stylex.create({
     boxShadow: 'none',
   },
   textTrigger: {
-    height: 'auto',
+    minHeight: 0,
     paddingBlock: space.xs,
     paddingInline: space.sm,
     borderWidth: 0,

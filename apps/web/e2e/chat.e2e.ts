@@ -175,7 +175,7 @@ test("an extension's question appears above the composer; the answer reaches it;
   await expect(page.getByTestId('notice').last()).toHaveText('picked undefined')
 })
 
-test("/ lists bangent's commands and Pi's own; a prompt template runs as Pi expands it; /model shows Pi's models", async ({ page }) => {
+test("/ lists bangent's commands and Pi's own; a prompt template runs as Pi expands it", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   await open(page)
   await newChat(page)
@@ -191,14 +191,124 @@ test("/ lists bangent's commands and Pi's own; a prompt template runs as Pi expa
   await expect(input).toHaveValue('/review ')
   await page.keyboard.press('Enter')
   await expect(lastAssistantText(page)).toHaveText('Review the current diff.')
+})
 
-  await page.getByTestId('model-button').click()
-  const models = page.getByRole('listbox', { name: 'Models' }).getByRole('option')
-  await expect(models.filter({ hasText: 'fake/fake-1' })).toHaveAttribute('aria-selected', /true|false/)
-  await expect(page.getByTestId('model-button')).toHaveText(/fake-1/)
-  await page.keyboard.press('Escape')
-  await expect(page.getByRole('listbox')).toHaveCount(0)
+test("/model and the model button list Pi's models with their context windows; choosing one switches Pi's model", async ({ page }) => {
+  const errors = trackErrors(page)
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await open(page)
+  await newChat(page)
+  const input = composerInput(page)
+  const button = page.getByTestId('model-button')
+  await expect(button).toHaveText('Fake 1 · fake')
+  await expect(button).toHaveAccessibleName('Choose model: Fake 1 · fake')
+  await expect(button).toHaveAttribute('aria-haspopup', 'dialog')
+
+  await input.pressSequentially('/mo')
+  await page.keyboard.press('Enter')
+  await expect(input).toHaveValue('')
+  await expect(button).toHaveAttribute('aria-expanded', 'true')
+  const list = page.getByRole('listbox', { name: 'Models' })
+  const search = page.getByRole('combobox', { name: 'Search models' })
+  await expect(search).toBeFocused()
+  await expect(list.getByRole('option')).toHaveCount(3)
+  await expect(list.getByRole('option', { selected: true })).toHaveAccessibleName('Fake 1 fake')
+  const editor = list.getByRole('option', { name: 'Editor One lab', exact: true })
+  await expect(editor).toHaveAccessibleDescription('Effective context: 96,000 tokens')
+  await expect(editor.getByText('96,000', { exact: true })).toBeVisible()
+  await search.fill('g62a')
+  await expect(list.getByRole('option')).toHaveCount(1)
+  await search.press('Enter')
+  await expect(button).toHaveText('GPT 6.2 Astra · lab')
   await expect(input).toBeFocused()
+
+  await button.click()
+  await list.getByRole('option', { name: 'Fake 1 fake', exact: true }).click()
+  await expect(button).toHaveText('Fake 1 · fake')
+  await send(page, 'which model')
+  await expect(lastAssistantText(page)).toHaveText('ack: which model')
+  expect(errors).toEqual([])
+})
+
+test('model search keeps the draft and its selection, and sends nothing', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await open(page)
+  await newChat(page)
+  await page.setViewportSize({ width: 390, height: 844 })
+  const draft = composerInput(page)
+  const text = '保留草稿，including its selection.'
+  await draft.fill(text)
+  await draft.evaluate((input: HTMLTextAreaElement) => input.setSelectionRange(2, 5))
+  const posts: string[] = []
+  page.on('request', (request) => {
+    if (request.method() === 'POST' && /\/api\/sessions\/[^/]+\/(prompt|model)$/.test(new URL(request.url()).pathname)) posts.push(request.url())
+  })
+  const trigger = page.getByTestId('model-button')
+  await trigger.click()
+  const search = page.getByRole('combobox', { name: 'Search models' })
+  await search.fill('no-such-model')
+  await expect(page.getByText('No matching models', { exact: true })).toBeVisible()
+  await search.press('Enter')
+  await expect(trigger).toHaveText('Fake 1 · fake')
+  await search.press('Escape')
+  await expect(search).toBeHidden()
+  await expect(draft).toHaveValue(text)
+  expect(await draft.evaluate((input: HTMLTextAreaElement) => [input.selectionStart, input.selectionEnd])).toEqual([2, 5])
+  expect(posts).toEqual([])
+  await expectNoHorizontalOverflow(page)
+})
+
+test('the empty writing line opens above its tools without replacing the focused draft', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await open(page)
+  await newChat(page)
+  const draft = composerInput(page)
+  const attach = page.getByTestId('attach-button')
+  const model = page.getByTestId('model-button')
+  const sendButton = page.getByTestId('send-button')
+  for (const width of [320, 390, 1440]) {
+    await page.setViewportSize({ width, height: 844 })
+    await expect(draft).toHaveValue('')
+    const line = (await draft.boundingBox())!
+    const action = (await sendButton.boundingBox())!
+    expect(line.y).toBeLessThan(action.y + action.height)
+    expect(line.y + line.height).toBeGreaterThan(action.y)
+    const attachBox = (await attach.boundingBox())!
+    expect(line.x + line.width).toBeLessThanOrEqual(attachBox.x)
+    if (width < 768) {
+      for (const target of [action, attachBox, (await model.boundingBox())!]) expect(Math.min(target.width, target.height)).toBeGreaterThanOrEqual(44)
+    }
+    await draft.pressSequentially('a')
+    await expect(draft).toBeFocused()
+    await expect(sendButton).toBeEnabled()
+    const writing = (await draft.boundingBox())!
+    expect(writing.width).toBeGreaterThan(line.width)
+    expect(writing.y + writing.height).toBeLessThanOrEqual((await attach.boundingBox())!.y + 1)
+    await draft.press('Tab')
+    await expect(attach).toBeFocused()
+    await page.keyboard.press('Tab')
+    await expect(model).toBeFocused()
+    await draft.fill('')
+    await expect(sendButton).toBeDisabled()
+    await expectNoHorizontalOverflow(page)
+  }
+})
+
+test('a reader using double-size text can pick a model at 320px without losing the writing line', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await open(page)
+  await newChat(page)
+  await page.setViewportSize({ width: 320, height: 844 })
+  await page.evaluate(() => {
+    document.documentElement.style.fontSize = '200%'
+  })
+  const picker = page.getByTestId('model-button')
+  await picker.click()
+  await page.getByRole('option', { name: 'Editor One lab', exact: true }).click()
+  await expect(picker).toHaveText('Editor One · lab')
+  await composerInput(page).fill('large text works')
+  await expect(page.getByTestId('send-button')).toBeEnabled()
+  await expectNoHorizontalOverflow(page)
 })
 
 test('a `!` command runs in the project and shows its output; @ lists project files', async ({ page }) => {
@@ -446,6 +556,7 @@ test('a phone reads structured replies without loading embedded media; prompts s
     await expect(reply.getByRole('heading', { name: 'Files' })).toBeVisible()
     await expect(reply.getByRole('listitem')).toHaveCount(2)
     await expect(reply.locator('pre code')).toHaveText(code)
+    await expect(reply.locator('pre code')).toHaveCSS('font-family', /^"Geist Mono",/)
     await expect(reply.getByRole('link', { name: 'Manual' })).toHaveAttribute('href', 'https://example.test/manual')
     await expect(reply.locator('kbd, img')).toHaveCount(0)
     await expectNoHorizontalOverflow(page)

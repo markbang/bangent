@@ -13,15 +13,15 @@ Rules for any agent working in this repository.
 
 ## Style
 
-Before adding or changing a page or shared control, follow the [page rules and acceptance checks in DESIGN.md](DESIGN.md#page-rules).
+Before adding or changing a page or shared control, use the [Geist foundations and acceptance checks in DESIGN.md](DESIGN.md#page-rules).
 
 The bar is Linear's site and Apple Notes: simple goal, simple architecture, simple design, simple implementation.
 
 - Accept a change only when it makes the task clearer to the user (UX), the implementation easier to maintain (DX), and the action and state easier for an agent to discover (AX). Verify the existing workflow still works.
 - Group by task, not by cards or ruled rows. A composer and its toolbar are one input with one boundary. Use type and whitespace between messages. Elevation is only for real layers (menu, dialog): one hairline, no shadow.
 - No slogans, no marketing copy, no helper text, no secondary labels. If a page needs explanation to be understood, change the layout.
-- Type carries the hierarchy: 15 px body, 13 px floor, one display size per page. Mono for anything the machine wrote.
-- Colour is ink, paper, iris, ember. Ember only for attention. Tokens live in `packages/ui` and in `docs/design/tokens.json`; no hex or magic px in components.
+- Use Geist Sans for the interface and Geist Mono for machine output. Keep the 15 px nominal body, 13 px floor and one display size per page.
+- Use the shared Geist light/dark roles in `packages/ui` and `docs/design/tokens.json`. Primary actions invert foreground and surface; reserve colour for focus, links and meaning. No hex or magic px in components.
 
 ## Code
 

@@ -19,7 +19,7 @@ Pre-alpha. One owner, one server (`docs/decisions/0005-vps-deploy.md`, `docs/dec
 | Wire | Pi's own RPC records, folded into one view by a reducer the server and the page share (`packages/protocol`) |
 | Widgets | Base UI (`@base-ui/react`) |
 | Behaviors | UI SDK (`@ui-sdk/core`, `@ui-sdk/react`), only what Base UI does not ship |
-| Styling | StyleX |
+| Visual design / 视觉基准 | [Vercel Geist](https://vercel.com/geist/introduction), applied through [Bangent's StyleX tokens and shared controls](DESIGN.md#page-rules) |
 | Data | `bun:sqlite` for accounts and the session index; Pi's session files for conversations |
 
 Deliberate exclusions: Tailwind, Postgres, Redis, multi-tenancy.

@@ -1,8 +1,8 @@
-import { Button, ComposerMenu, composerOptionId, FilePicker, focusRing, Icon, SendButton, Textarea } from '@bangent/ui'
-import { border, breakpoint, color, radius, size, space, type } from '@bangent/ui/tokens.stylex'
+import { Button, ComposerMenu, composerOptionId, FilePicker, Icon, SearchPicker, SendButton, Textarea } from '@bangent/ui'
+import { border, breakpoint, color, focus, radius, size, space, type } from '@bangent/ui/tokens.stylex'
 import * as stylex from '@stylexjs/stylex'
 import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
-import type { ModelRef } from '@bangent/sdk'
+import { type CatalogModel, type ModelRef, modelKey } from '@bangent/sdk'
 import {
   appendTranscript,
   type BuiltinCommand,
@@ -14,17 +14,17 @@ import {
   insertReference,
   maxMentionFiles,
   mentionItems,
-  modelItems,
   moveIndex,
   removeTrigger,
   type ComposerItem,
   type Trigger,
 } from './composer-model'
+import { useModelCatalog } from './model-catalog'
 import { finalTranscript, speechRecognition, type SpeechRecognitionLike } from './speech'
 import { api } from '../api'
 
 /** What Pi offers in this session: its models, the current model's thinking levels and its `/` commands. */
-export type PiChoices = { models: readonly ModelRef[]; thinkingLevels: readonly string[]; commands: readonly string[] }
+export type PiChoices = { models: readonly CatalogModel[]; thinkingLevels: readonly string[]; commands: readonly string[] }
 
 export interface ComposerProps {
   sessionId: string | undefined
@@ -37,7 +37,8 @@ export interface ComposerProps {
   running: boolean
   model: ModelRef | undefined
   thinkingLevel: string | undefined
-  choices: PiChoices | undefined
+  /** Undefined until Pi has answered, null when asking it failed. */
+  choices: PiChoices | null | undefined
   /** Asks Pi for its choices again, when a menu opens. */
   onLoadChoices: () => void
   onModelChange: (model: ModelRef) => void
@@ -50,38 +51,78 @@ export interface ComposerProps {
   error?: string
 }
 
+const narrowWritingLine = '@container (max-width: 18em)'
+
 const styles = stylex.create({
   form: {
+    containerType: 'inline-size',
     display: 'flex',
     flexDirection: 'column',
-    gap: space.sm,
+    gap: 0,
     minWidth: 0,
     margin: 0,
-    padding: space.sm,
-    paddingBlockStart: space.md,
-    backgroundColor: color.paper,
+    padding: space.xs,
+    backgroundColor: color.surface,
     borderWidth: border.hairline,
     borderStyle: 'solid',
     borderColor: color.fieldEdge,
     borderRadius: radius.lg,
+    WebkitTapHighlightColor: 'transparent',
+    outlineOffset: `calc(-1 * ${focus.width})`,
+    outlineColor: color.ink2,
+    outlineWidth: focus.width,
+    outlineStyle: { default: 'none', ':has(textarea:focus-visible)': 'solid' },
+  },
+  inline: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+  },
+  writing: {
+    display: 'flex',
+    alignItems: 'center',
+    minWidth: 0,
+    paddingInline: space.sm,
+    paddingBlockStart: space.sm,
+  },
+  inlineWriting: {
+    flexGrow: 1,
+    flexBasis: { default: 0, [narrowWritingLine]: '100%' },
+    paddingBlockStart: 0,
+    paddingInlineEnd: 0,
   },
   tools: {
     display: 'flex',
     alignItems: 'center',
-    gap: { default: space.lg, [breakpoint.compact]: space.xs },
     minWidth: 0,
   },
-  model: {
+  inlineTools: {
+    maxWidth: { default: `calc(100% - max(7ch, ${size.touchTarget}))`, [narrowWritingLine]: '100%' },
+    flexGrow: { default: 0, [narrowWritingLine]: 1 },
+  },
+  context: {
+    display: 'flex',
+    alignItems: 'center',
     minWidth: 0,
     marginInlineEnd: 'auto',
-    paddingInline: space.sm,
   },
+  model: {
+    minWidth: { default: 0, [breakpoint.compact]: size.touchTarget },
+    paddingInline: space.xs,
+    color: color.ink2,
+    backgroundColor: { default: 'transparent', ':enabled:hover': { default: 'transparent', '@media (hover: hover)': color.surface2 }, ':enabled:active': color.surfacePressed },
+  },
+  caret: { display: 'inline-flex' },
+  caretOpen: { transform: 'rotate(180deg)' },
   modelLabel: {
     overflow: 'hidden',
     textOverflow: 'ellipsis',
   },
-  actionLabel: {
-    display: { default: 'inline', [breakpoint.compact]: 'none' },
+  voice: {
+    position: 'relative',
+    flexShrink: 0,
+    width: { default: size.control, [breakpoint.compact]: size.touchTarget },
+    paddingInline: 0,
   },
   attachments: {
     display: 'flex',
@@ -91,7 +132,8 @@ const styles = stylex.create({
     maxHeight: '20dvh',
     overflowY: 'auto',
     margin: 0,
-    padding: 0,
+    paddingBlockStart: space.sm,
+    paddingInline: space.md,
     listStyle: 'none',
   },
   chip: {
@@ -111,6 +153,8 @@ const styles = stylex.create({
     color: color.ink2,
   },
   error: {
+    paddingBlockStart: space.sm,
+    paddingInline: space.md,
     margin: 0,
     minWidth: 0,
     overflowWrap: 'anywhere',
@@ -119,15 +163,15 @@ const styles = stylex.create({
     color: color.bad,
   },
   dot: {
-    flexShrink: 0,
+    position: 'absolute',
+    insetInlineEnd: space.xs,
+    insetBlockStart: space.xs,
     width: size.dot,
     height: size.dot,
     borderRadius: radius.pill,
     backgroundColor: color.ember,
   },
 })
-
-type Menu = { kind: 'model' | 'thinking' } | { kind: 'trigger' }
 
 const fileQueryDelayMs = 150
 
@@ -218,8 +262,8 @@ export function Composer({
   const [guard] = useState(createSendGuard)
   const pendingCaret = useRef<number | null>(null)
   const [caret, setCaret] = useState(0)
-  const [picker, setPicker] = useState<'model' | 'thinking' | null>(null)
-  const modelOpen = picker !== null
+  const [modelOpen, setModelOpen] = useState(false)
+  const [thinkingOpen, setThinkingOpen] = useState(false)
   const [dismissedAt, setDismissedAt] = useState<number | null>(null)
   const [active, setActive] = useState(0)
   const [focused, setFocused] = useState(false)
@@ -242,26 +286,20 @@ export function Composer({
     }
   }, [value])
 
-  const trigger = modelOpen ? null : detectTrigger(value, caret)
-  const menu: Menu | null = picker ? { kind: picker } : trigger && trigger.start !== dismissedAt ? { kind: 'trigger' } : null
-  const files = useProjectFiles(sessionId, focused && menu?.kind === 'trigger' && trigger?.kind === 'mention' ? trigger.query : null)
+  const catalog = useModelCatalog(choices === null ? null : choices?.models, model)
+  const trigger = modelOpen || thinkingOpen ? null : detectTrigger(value, caret)
+  const open = focused && (thinkingOpen || (trigger !== null && trigger.start !== dismissedAt))
+  const files = useProjectFiles(sessionId, open && trigger?.kind === 'mention' ? trigger.query : null)
   const commandsWanted = focused && trigger?.kind === 'command'
   useEffect(() => {
     if (commandsWanted) onLoadChoices()
   }, [commandsWanted])
-  const items: ComposerItem[] =
-    picker === 'model'
-      ? modelItems(choices?.models ?? (model ? [model] : []), model)
-      : picker === 'thinking'
-        ? choiceItems('thinking', choices?.thinkingLevels ?? [], thinkingLevel)
-        : trigger?.kind === 'mention'
-          ? mentionItems(files, trigger.query)
-          : trigger?.kind === 'command'
-            ? commandItems(choices?.commands ?? [], trigger.query)
-            : []
+  const items: ComposerItem[] = thinkingOpen
+    ? choiceItems('thinking', choices?.thinkingLevels ?? [], thinkingLevel)
+    : trigger?.kind === 'mention'
+      ? mentionItems(files, trigger.query)
+      : trigger?.kind === 'command' ? commandItems(choices?.commands ?? [], trigger.query) : []
   const activeIndex = Math.min(active, Math.max(items.length - 1, 0))
-  const open = focused && menu !== null
-  const modelLabel = model ? model.id : 'No model'
   const thinkingShown = thinkingLevel !== undefined && (choices?.thinkingLevels.length ?? 0) > 1
 
   const focusInput = () => inputRef.current?.focus()
@@ -273,39 +311,38 @@ export function Composer({
   }
 
   const close = () => {
-    if (picker) setPicker(null)
+    if (thinkingOpen) setThinkingOpen(false)
     else if (trigger) setDismissedAt(trigger.start)
     focusInput()
   }
 
-  const openPicker = (kind: 'model' | 'thinking') => {
+  const showModels = (next: boolean) => {
+    if (next) onLoadChoices()
+    setModelOpen(next)
+  }
+
+  const showThinking = () => {
     onLoadChoices()
     setActive(0)
-    setPicker(kind)
+    setThinkingOpen(true)
     focusInput()
   }
 
   const runCommand = (command: BuiltinCommand, token: Trigger) => {
     const next = removeTrigger(value, token)
     setDraft(next.value, next.caret)
-    if (command === 'model' || command === 'thinking') openPicker(command)
-    else onCommand(command)
+    if (command === 'model') return showModels(true)
+    if (command === 'thinking') return showThinking()
+    onCommand(command)
     focusInput()
   }
 
   const choose = (index: number) => {
     const item = items[index]
     if (!item) return
-    if (picker === 'model') {
-      const chosen = (choices?.models ?? []).find((entry) => `${entry.provider}/${entry.id}` === item.insert)
-      if (chosen) onModelChange(chosen)
-      setPicker(null)
-      focusInput()
-      return
-    }
-    if (picker === 'thinking') {
+    if (thinkingOpen) {
       onThinkingChange(item.insert)
-      setPicker(null)
+      setThinkingOpen(false)
       focusInput()
       return
     }
@@ -321,6 +358,11 @@ export function Composer({
   }
 
   const blank = value.trim() === '' && attachments.length === 0
+  const inline = value === '' && attachments.length === 0 && !error && !running && !dictation.recording
+  const zh = catalog.lang === 'zh'
+  const messageLabel = zh ? '消息' : 'Message'
+  const voiceLabel = dictation.recording ? (zh ? '停止听写' : 'Stop dictation') : (zh ? '听写' : 'Dictate')
+  const thinkingLabel = zh ? `思考：${thinkingLevel}` : `Thinking: ${thinkingLevel}`
   const submit = (behavior?: 'followUp') => {
     if (!blank) onSend(behavior)
   }
@@ -352,9 +394,10 @@ export function Composer({
   return (
     <form
       ref={formRef}
-      aria-label="Compose message"
+      aria-label={zh ? '编写消息' : 'Compose message'}
+      lang={catalog.lang}
       data-testid="composer"
-      {...stylex.props(styles.form, focusRing.field)}
+      {...stylex.props(styles.form, inline && styles.inline)}
       onSubmit={(event: FormEvent) => {
         event.preventDefault()
         submit()
@@ -387,98 +430,114 @@ export function Composer({
           ))}
         </ul>
       ) : null}
-      <Textarea
-        embedded
-        ref={inputRef}
-        testId="composer-input"
-        aria-label="Message"
-        placeholder={dictation.recording ? 'Listening…' : 'Message'}
-        rows={2}
-        value={value}
-        popup={{ id: menuId, open, activeId: items.length > 0 ? composerOptionId(menuId, activeIndex) : undefined }}
-        onChange={(event) => {
-          const next = event.target.value
-          const nextCaret = event.target.selectionStart
-          const nextTrigger = detectTrigger(next, nextCaret)
-          if (!nextTrigger || nextTrigger.start !== dismissedAt) setDismissedAt(null)
-          setPicker(null)
-          setActive(0)
-          setCaret(nextCaret)
-          onChange(next)
-        }}
-        onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
-        onPaste={(event) => {
-          const pasted = Array.from(event.clipboardData.files)
-          if (pasted.length === 0) return
-          event.preventDefault()
-          onAttach(pasted)
-        }}
-        onCompositionStart={guard.compositionStart}
-        onCompositionEnd={guard.compositionEnd}
-        onKeyDown={onKeyDown}
-        onFocus={() => setFocused(true)}
-        onBlur={() => {
-          setFocused(false)
-          setPicker(null)
-        }}
-      />
-      <div {...stylex.props(styles.tools)}>
-        <Button
-          variant="quiet"
-          style={styles.model}
-          data-testid="model-button"
-          aria-label={`Choose model: ${modelLabel}`}
-          title={model ? `${model.provider}/${model.id}` : modelLabel}
-          aria-haspopup="listbox"
-          aria-expanded={open && picker === 'model'}
-          onMouseDown={(event) => event.preventDefault()}
-          onClick={() => (picker === 'model' ? close() : openPicker('model'))}
-        >
-          <span {...stylex.props(styles.modelLabel)}>{modelLabel}</span>
-          <Icon name="chevron-down" />
-        </Button>
-        {thinkingShown ? (
-          <Button
-            variant="quiet"
-            data-testid="thinking-button"
-            aria-label={`Thinking: ${thinkingLevel}`}
-            aria-haspopup="listbox"
-            aria-expanded={open && picker === 'thinking'}
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={() => (picker === 'thinking' ? close() : openPicker('thinking'))}
-          >
-            {thinkingLevel}
-          </Button>
-        ) : null}
-        <FilePicker label="Attach files" onFiles={onAttach} testIds={{ button: 'attach-button', input: 'attach-input' }}>
-          <Icon name="paperclip" />
-          <span {...stylex.props(styles.actionLabel)}>Attach</span>
-        </FilePicker>
+      <div {...stylex.props(styles.writing, inline && styles.inlineWriting)}>
+        <Textarea
+          embedded
+          ref={inputRef}
+          testId="composer-input"
+          aria-label={messageLabel}
+          placeholder={dictation.recording ? (zh ? '正在听写…' : 'Listening…') : messageLabel}
+          rows={1}
+          value={value}
+          popup={{ id: menuId, open, activeId: items.length > 0 ? composerOptionId(menuId, activeIndex) : undefined }}
+          onChange={(event) => {
+            const next = event.target.value
+            const nextCaret = event.target.selectionStart
+            const nextTrigger = detectTrigger(next, nextCaret)
+            if (!nextTrigger || nextTrigger.start !== dismissedAt) setDismissedAt(null)
+            setThinkingOpen(false)
+            setActive(0)
+            setCaret(nextCaret)
+            onChange(next)
+          }}
+          onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
+          onPaste={(event) => {
+            const pasted = Array.from(event.clipboardData.files)
+            if (pasted.length === 0) return
+            event.preventDefault()
+            onAttach(pasted)
+          }}
+          onCompositionStart={guard.compositionStart}
+          onCompositionEnd={guard.compositionEnd}
+          onKeyDown={onKeyDown}
+          onFocus={() => setFocused(true)}
+          onBlur={() => {
+            setFocused(false)
+            setThinkingOpen(false)
+          }}
+        />
+      </div>
+      <div {...stylex.props(styles.tools, inline && styles.inlineTools)}>
+        <div {...stylex.props(styles.context)}>
+          <FilePicker label={zh ? '添加附件' : 'Attach files'} onFiles={onAttach} testIds={{ button: 'attach-button', input: 'attach-input' }} />
+          <SearchPicker
+            align={inline ? 'end' : 'start'}
+            lang={catalog.lang}
+            label={catalog.copy.list}
+            searchLabel={catalog.copy.search}
+            noMatchText={catalog.copy.noMatch}
+            emptyText={catalog.emptyText}
+            scope={catalog.scope}
+            figureLabel={catalog.choices.some((option) => option.figure) ? catalog.copy.context : undefined}
+            anchor={formRef}
+            returnFocus={inputRef}
+            open={modelOpen}
+            onOpenChange={showModels}
+            options={catalog.choices}
+            value={catalog.value ?? ''}
+            onValueChange={(key) => {
+              const chosen = choices?.models.find((entry) => modelKey(entry) === key)
+              if (chosen) onModelChange(chosen)
+            }}
+            trigger={
+              <Button variant="quiet" style={styles.model} data-testid="model-button" aria-label={`${catalog.copy.choose}: ${catalog.label}`} title={catalog.label}>
+                <span {...stylex.props(styles.modelLabel)}>{catalog.label}</span>
+                <span {...stylex.props(styles.caret, modelOpen && styles.caretOpen)}><Icon name="chevron-down" /></span>
+              </Button>
+            }
+          />
+          {thinkingShown ? (
+            <Button
+              variant="quiet"
+              style={styles.model}
+              data-testid="thinking-button"
+              aria-label={thinkingLabel}
+              title={thinkingLabel}
+              aria-haspopup="listbox"
+              aria-expanded={open && thinkingOpen}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => (thinkingOpen ? close() : showThinking())}
+            >
+              {thinkingLevel}
+            </Button>
+          ) : null}
+        </div>
         {dictation.supported ? (
           <Button
             variant="quiet"
+            style={styles.voice}
+            data-icon-only=""
             data-testid="dictate-button"
-            aria-label={dictation.recording ? 'Stop dictation' : 'Dictate'}
-            title={dictation.recording ? 'Stop dictation' : 'Dictate'}
+            aria-label={voiceLabel}
+            title={voiceLabel}
             aria-pressed={dictation.recording}
             onClick={dictation.toggle}
           >
-            <Icon name={dictation.recording ? 'mic-off' : 'mic'} />
-            <span {...stylex.props(styles.actionLabel)}>{dictation.recording ? 'Listening' : 'Dictate'}</span>
+            <Icon name={dictation.recording ? 'mic-off' : 'mic'} size={20} />
             {dictation.recording ? <span data-testid="dictate-dot" aria-hidden="true" {...stylex.props(styles.dot)} /> : null}
           </Button>
         ) : null}
-        {running ? <SendButton mode="stop" data-testid="stop-button" onClick={onStop} /> : null}
-        {!running || !blank ? <SendButton mode="send" data-testid="send-button" disabled={blank} /> : null}
+        {running ? <SendButton mode="stop" label={zh ? '停止' : 'Stop'} data-testid="stop-button" onClick={onStop} /> : null}
+        {!running || !blank ? <SendButton mode="send" label={zh ? '发送' : 'Send'} data-testid="send-button" disabled={blank} /> : null}
       </div>
       <ComposerMenu
         id={menuId}
-        label={picker === 'model' ? 'Models' : picker === 'thinking' ? 'Thinking' : trigger?.kind === 'command' ? 'Commands' : 'Files'}
+        label={thinkingOpen ? 'Thinking' : trigger?.kind === 'command' ? 'Commands' : 'Files'}
         open={open}
         anchor={formRef}
         options={items}
         activeIndex={activeIndex}
-        emptyText={picker === 'model' ? 'No models' : picker === 'thinking' ? 'No levels' : trigger?.kind === 'command' ? 'No commands' : 'No files'}
+        emptyText={thinkingOpen ? 'No levels' : trigger?.kind === 'command' ? 'No commands' : 'No files'}
         onActiveChange={setActive}
         onSelect={choose}
         onClose={close}

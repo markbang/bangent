@@ -16,6 +16,20 @@ Pi's agent directory is the platform's (`docs/decisions/0013-pi-in-the-server.md
 
 Pi runs in the server and reads its environment, as the CLI reads a shell's (ADR 0013): a key Pi reads from the environment (`ANTHROPIC_API_KEY`, …) counts. A change to `models.json` or `settings.json` applies from the next prompt; a running prompt is not cut.
 
+## Edit the platform configuration / 修改平台配置
+
+Settings sets the model a new session starts on, and the provider keys. The composer lists the models Pi offers in the session; choosing one switches that session, as `/model` does in the CLI, and leaves the default and other sessions as they are. A session reopens on its own model. Reopen the picker after editing the files. 设置页决定新会话的默认模型和各提供方的 key；输入框切换模型只影响当前会话，和 CLI 的 `/model` 一样，不改默认值。配置变更不打断正在生成的回复。
+
+For a custom endpoint or a model list, edit the persistent files on the Docker host, not the checkout or `deploy/.env`. From the repository root (or use your active Compose wrapper):
+
+```sh
+container=$(docker compose -f deploy/docker-compose.yml ps -q bangent)
+data=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Source}}{{end}}{{end}}' "$container")
+test -n "$data" && sudoedit "$data/agent/models.json"
+```
+
+`models.json` 管端点、模型列表和 key；同目录的 `settings.json` 管 `defaultProvider` / `defaultModel`。保留文件原属主和 `0600` 权限，不要把 `models.json` 贴到聊天或工单。The workspace's `.pi/` is project configuration, not this platform-wide provider store.
+
 ## A built-in provider
 
 One entry: the provider's Pi id and its key.

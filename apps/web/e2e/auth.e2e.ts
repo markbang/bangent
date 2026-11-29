@@ -54,7 +54,9 @@ test('signed out, / lands on /login without app HTML; sign in, chat, settings, s
   await page.goto('/settings')
   await expect(page.getByTestId('settings-page')).toHaveAttribute('aria-busy', 'false')
   await expect(page.getByTestId('settings-status')).toHaveText('Fake')
-  await expect(page.getByTestId('settings-agent-dir')).toHaveText('/tmp/bangent-chat-ui/agent')
+  await expect(page.getByRole('list', { name: 'Configuration files' }).getByRole('listitem')).toHaveText([
+    '/tmp/bangent-chat-ui/agent/models.json', '/tmp/bangent-chat-ui/agent/settings.json',
+  ])
   await expect(page.getByTestId('settings-save')).toBeDisabled()
   await page.getByTestId('settings-provider-id').fill('deepseek')
   await page.getByTestId('settings-secret').fill(secret)

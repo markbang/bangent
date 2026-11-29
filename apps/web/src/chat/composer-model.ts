@@ -1,4 +1,5 @@
-import type { ModelRef } from '@bangent/sdk'
+import { type CatalogModel, modelKey } from '@bangent/sdk'
+import type { ComboboxOption } from '@bangent/ui'
 
 export type Trigger = { kind: 'mention' | 'command'; start: number; end: number; query: string }
 
@@ -40,16 +41,42 @@ export function commandItems(piCommands: readonly string[], query: string): Comp
   return [...own, ...pi]
 }
 
-export const modelName = (model: ModelRef) => `${model.provider}/${model.id}`
+export const modelOptionLabel = (option: ComboboxOption) => option.detail ? `${option.label} · ${option.detail}` : option.label
 
-export function modelItems(models: readonly ModelRef[], current: ModelRef | undefined): ComposerItem[] {
-  return models.map((model) => ({
-    id: `model:${modelName(model)}`,
-    label: modelName(model),
-    mono: true,
-    insert: modelName(model),
-    checked: current !== undefined && model.provider === current.provider && model.id === current.id,
-  }))
+function displayModelName({ id, name }: CatalogModel): string {
+  if (name && name !== id) return name
+  if (!/^[a-z]+(?:-[a-z\d.]+)+$/.test(id)) return id
+  // Keep numeric runs such as a date or version intact, and never rewrite a namespaced ID.
+  const words = id.split(/(?<=[a-z])-|-(?=[a-z])/)
+  return words.map((word) => word === 'gpt' ? 'GPT' : word === 'deepseek' ? 'DeepSeek' : word[0]!.toUpperCase() + word.slice(1)).join(' ')
+}
+
+/** Pi's models as picker options: a readable name, the provider when there is more than one, and each context window. */
+export function modelOptions(catalog: readonly CatalogModel[], lang: 'en' | 'zh' = 'en') {
+  const models = catalog.map((model) => ({ ...model, label: displayModelName(model) }))
+  const first = models[0]?.provider
+  const scope = models.every(({ provider }) => provider === first) ? first : undefined
+  const seen = new Set<string>()
+  const collisions = new Set<string>()
+  for (const { provider, label } of models) {
+    const key = `${provider}/${label}`
+    if (seen.has(key)) collisions.add(key)
+    seen.add(key)
+  }
+  const numbers = new Intl.NumberFormat(lang)
+  const hasWindows = models.some(({ contextWindow }) => contextWindow !== undefined && contextWindow > 0)
+  const choices: ComboboxOption[] = models.map((model) => {
+    const count = model.contextWindow ? numbers.format(model.contextWindow) : undefined
+    const detail = [!scope && model.provider, collisions.has(`${model.provider}/${model.label}`) && model.id].filter(Boolean).join(' · ')
+    return {
+      value: modelKey(model), label: model.label, detail: detail || undefined,
+      ...(hasWindows && { figure: {
+        text: count ?? '—',
+        description: count ? (lang === 'zh' ? `有效上下文：${count} tokens` : `Effective context: ${count} tokens`) : (lang === 'zh' ? '未报告上下文' : 'Context window not reported'),
+      } }),
+    }
+  })
+  return { choices, scope }
 }
 
 export function choiceItems(kind: string, values: readonly string[], current: string | undefined): ComposerItem[] {

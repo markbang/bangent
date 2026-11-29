@@ -1,10 +1,12 @@
 # Bangent · 界面设计指南 / Design guide
 
-[页面规范 / Page rules](#page-rules) · [验收 / Acceptance](#acceptance) · [改版实测 / Product evidence](#product-evidence)
+[页面规范 / Page rules](#page-rules) · [验收 / Acceptance](#acceptance) · [改版实测 / Product evidence](#product-evidence) · [输入框与模型选择器 / Model picker study](docs/design/model-picker-study.md)
 
 Bangent 是在自己电脑上运行的编码助手。最常见的动作是续写一段对话、读懂一次工具调用、决定要不要接受改动。它需要一张好用的工作台，不需要一个介绍 AI 的首页。
 
 Bangent is a phone-first window on Pi, the coding agent, running on the owner's server. Design for three jobs: continue a conversation, inspect what ran, and answer what Pi asks.
+
+**视觉基准 / Visual system: [Vercel Geist](https://vercel.com/geist/introduction).** Colors, type, materials and shared controls follow Geist. The field notes below inform workflows, not a competing skin. 保留 Bangent 的标记、会话布局和中英文阅读体验。
 
 ## 10 个现场参考 / Field notes
 
@@ -77,21 +79,23 @@ The paths share a starting edge and change counts sit beside them, so review doe
 <a id="page-rules"></a>
 ## 页面规范 / Page rules
 
-These are Bangent decisions, not the competitors’ CSS. Base UI supplies behaviour, not a skin. Production pages and `/theme` use the same [shared widgets](packages/ui/src); the [original static study](docs/design/spec.html) is not the current theme. Do not add page-local copies or another theme provider.
+### Geist foundations / 视觉基准
 
-**纸白 / Paper · 石墨 / Graphite.** 纸白把浅暖灰留给工作台，正文用更亮的纸面；石墨用相邻的炭灰区分同样的两层。两者都用鸢尾蓝表示主操作、选项高亮与键盘焦点，不用阴影。A neutral hover, an iris selection wash with a check, and an outside focus ring mean different things. Keep `hairline` for separators and `fieldEdge` for a field boundary; never use the attention colour for decoration.
+Use Vercel’s [Colors](https://vercel.com/geist/colors), [Typography](https://vercel.com/geist/typography), [Materials](https://vercel.com/geist/materials) and [Button](https://vercel.com/geist/button) as the visual source of truth. [Beautiful UI’s Prompt Bar](https://www.beautifului.dev/#prompt-bar) and the [model picker study](docs/design/model-picker-study.md) are interaction references. 不照搬 Vercel 品牌标记或营销页；Base UI 管标准控件，UI SDK 补行为，StyleX 管外观。`/theme` renders the [production widgets](packages/ui/src), not copies.
 
-- **换色 / Edit colours:** change the two palettes in [`docs/design/tokens.json`](docs/design/tokens.json), then run `bun run theme:colors` and `bun run contrast`. The shipped CSS is generated; CI checks for drift. [StyleX tokens](packages/ui/src/tokens.stylex.ts) bind the roles and own component dimensions and type. Use the local system sans/mono stacks (English and Chinese); no web-font fetch.
-- **模式 / Mode:** the document follows the OS, including without JavaScript. The chat toggle remembers a browser-local override; switching back to the OS colour resumes following it. For side-by-side previews only, `ThemeScope` keeps Base UI portals with their trigger. 普通页面直接继承主题，不在组件里判断明暗。
+- **颜色 / Colour.** `surface` and `paper` map to Geist Background 1 and 2 (white / near-white in light mode, near-black / black in dark mode). Use Gray 100/200 for hover/press, Gray 400 for separators and Gray 1000 for ink. Ink is the primary button fill and the surface colour is its label, so their polarity reverses in dark mode. Blue is for links, checks and focus; amber for attention, red/green for errors and diffs. 保留 `fieldEdge` 和可读的低强调文字，不把装饰分隔线当表单边界。
+- **字体 / Type.** Geist Sans for UI and human text; Geist Mono for model output, code, paths and numeric columns. At a 16 px browser root: 32/40 display, 24/32 page titles, 16/24 headings, 14/20 buttons. Body is Bangent’s 15/24 and small text stays at least 13. Rem sizes respect reader preferences; PingFang, YaHei and Noto cover Chinese. Two unmodified variable WOFF2 files from [Geist Font v1.9.2](https://github.com/vercel/geist-font/tree/v1.9.2/fonts) are [served locally with their OFL notice](apps/web/public/assets/geist-1.9.2/OFL.txt); no font CDN.
+- **控件 / Materials.** One 6 px corner for standard controls; 12 px for a menu or dialog. 默认主按钮是反色实心，次按钮是描边，悬停和按下用不同灰阶。Bangent keeps a single hairline and no shadow for floating layers, and 44 px touch targets even when the glyph is smaller. Use [Combobox](https://vercel.com/geist/combobox) for a searchable catalog; use a short choice list for a few fixed options.
+- **维护 / Maintenance.** Change the shared [manifest](docs/design/tokens.json) and [StyleX bindings](packages/ui/src/tokens.stylex.ts); run `bun run theme:colors` for palette changes and `bun run contrast`. No page-local palettes or second theme provider. The document follows the OS without JavaScript, a manual override is browser-local, and `ThemeScope` keeps specimen portals in their originating theme.
 
 | 场景 / Surface | 规则 / Decision |
 | --- | --- |
-| 全局 / All pages | Paper for the frame, ink for content, iris for focus and the primary action. Use `bad` for readable error text. Let space separate tasks. Draw a boundary once around a compound control, not between each of its parts. 不以卡片或横线作页面骨架；状态也要用文字或符号表达。 |
+| 全局 / All pages | Neutral surfaces and a single inverted primary action. Use `bad` for readable error text. Let space separate tasks. Draw a boundary once around a compound control. 不以卡片或横线作页面骨架；状态也要用文字或符号表达。 |
 | 字体 / Type | UI and human prompts: sans, 15 px body. Assistant text is mono with semantic headings, paragraphs and lists. Preserve whitespace in prompts and code; code scrolls locally. **13 px floor.** 人的原话原样保留，回复按内容排版，不加一排角色或时间标签。 |
 | 间距 / Spacing | Use 4–8 px inside small controls, 12–16 px within a task, 24–32 px between tasks. Put more space between jobs than between a label and its field. Desktop reading gutter 24 px; phone 16 px. 标签贴近字段，换任务才拉开距离。 |
 | `/`, `/s/:sessionId` | 256 px session rail on desktop; one reading column capped at 768 px **including gutters**, centred in the remaining pane. Below 900 px, the sidebar icon before the title opens sessions and search from the same edge. 标题左侧是导航，右侧的「…」只放操作；不再并排放一个 Sessions 文字按钮。 |
 | 空会话 / First prompt | Put the session title beside the first editable task, not alone in the middle of an empty canvas. Keep the same composer when the first reply arrives. On phones keep it within thumb reach. 不加示例消息，不重复标题，不抢移动端键盘焦点。 |
-| 输入区 / Composer | One editing surface and one tab order: write, choose a model, attach, dictate when available, send or stop. Keep the action visible as the draft grows. The outline belongs to the whole editor; each toolbar button retains its own keyboard focus. 输入区不要横线；窄屏收起附件和语音的文字，不丢失按钮名称和状态。 |
+| 输入区 / Composer | One editing surface and tab order: write, attach, choose a model and thinking level, dictate when available, send or stop. The empty editor is one line when space allows; a draft, attachments or large text get a full writing row. Keep send reachable as the draft grows; while Pi works, a message steers it and Stop stays. 输入区不画工具栏分隔线，缩窄时不丢失操作名称和状态。 |
 | 进行中 / Running thread | A soft, content-width tint identifies the original prompt. Leave the reply open on the page; one small Bangent mark starts the turn. Tools expand in place without rules before and after each call; a collapsed failed run still shows the failure count. A diff keeps its signs. Pi's questions (extension dialogs, project trust) sit inline above the composer, one at a time; Stop only while Pi works. 主次靠位置、字形和段距，不靠重复标题。 |
 | `/setup`, `/login` | One narrow column: mark, one title, labelled fields, one submit action, inline error. Keep labels visible after input. 注册与登录同构；手机上不压缩字号或点击区。 |
 | `/settings` | Same reading measure as chat. Put active configuration first, then provider rows and editable fields, then the filesystem path in mono. No settings cards; do not show a saved key. 保存按钮留在对应字段下方，不把路径排成副标题。 |
@@ -108,7 +112,9 @@ These are Bangent decisions, not the competitors’ CSS. Base UI supplies behavi
 <a id="product-evidence"></a>
 ## 改版实测 / Product evidence
 
-**纸白与石墨 / Paper and Graphite.** [交互组件 / Live component specimens](docs/design/evidence/theme-components.webp) · [手机对话 / Phone conversation](docs/design/evidence/theme-chat.webp) · [深色弹窗 / Scoped dialog](docs/design/evidence/theme-dialog.webp). Chromium captures of the production build with fixture data. `/theme` lets you select a file, review its diff, apply/undo in the preview and switch between English and Chinese. These controls never write a workspace file. `bun run contrast`: 62/62 gated token pairs, including field boundaries, highlighted options and accent text. `bun run typecheck` and the production build passed; Chromium passed all 34 e2e tests. `bun run test`: 442/442 in a separate run. An unchanged server settings test timed out at 5 s once while both suites were running concurrently; it passed three isolated repeats (2.69–2.88 s) without a timeout change.
+**2026-11-29 · Geist.** [同一对话的浅色和深色 / Chat, light and dark](docs/design/evidence/geist-chat.webp) · [改前 → 改后 / Before → after](docs/design/evidence/geist-comparison.webp) · [桌面 / Desktop](docs/design/evidence/geist-desktop.webp) · [组件 / Shared controls](docs/design/evidence/geist-components.webp). Local production build, fixture account and model list, Chromium at 320/390/768/1440 CSS px. The official colour samples were read from resolved `--ds-*` CSS variables in both modes (sRGB); type and corners from `getComputedStyle` on the official specimen rows and default button. DevTools `CSS.getPlatformFontsForNode` on mixed-language chat confirmed Geist + Noto Sans CJK SC for the user prompt, and Geist Mono for fenced code. The blocked-font and double-size-text checks run in `apps/web/e2e`. 验证：`bun run test` 443 项、`bun run test:e2e` 41 项、`bun run contrast` 72/72；`bun run typecheck` 和生产构建通过。
+
+**历史版本：纸白与石墨 / Previous theme: Paper and Graphite.** [交互组件 / Live component specimens](docs/design/evidence/theme-components.webp) · [手机对话 / Phone conversation](docs/design/evidence/theme-chat.webp) · [深色弹窗 / Scoped dialog](docs/design/evidence/theme-dialog.webp). Chromium captures of the production build with fixture data. `/theme` lets you select a file, review its diff, apply/undo in the preview and switch between English and Chinese. These controls never write a workspace file. `bun run contrast`: 62/62 gated token pairs, including field boundaries, highlighted options and accent text. `bun run typecheck` and the production build passed; Chromium passed all 34 e2e tests. `bun run test`: 442/442 in a separate run. An unchanged server settings test timed out at 5 s once while both suites were running concurrently; it passed three isolated repeats (2.69–2.88 s) without a timeout change.
 
 **手机导航 / Phone navigation.** [顶栏 / Header](docs/design/evidence/session-header.webp) · [会话列表 / Sessions](docs/design/evidence/session-search.webp). Same 390 × 844 viewport with the sheet closed and open. 搜索、打开已有会话、按 Esc 返回入口均经过浏览器验证。
 

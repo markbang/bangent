@@ -1,7 +1,7 @@
 # 0001 — Stack
 
 Date: 2026-11-26
-Status: accepted, with the local-first amendment of 2026-11-27; the executor, approval and AI SDK UI parts are superseded by 0013
+Status: accepted, with amendments below; the executor, approval and AI SDK UI parts are superseded by 0013
 
 ## Context
 
@@ -52,3 +52,9 @@ The decisions above stay as history. Where they conflict with this amendment, th
 - A paused session no longer freezes the agent; a server restart ends running commands.
 - Untrusted code has no place to run in v0. It needs the future isolated executor or E2B.
 - Spike 2 in `docs/spikes.md` (sandbox + Pi) tests the E2B path; it now applies to the future isolated executor, not to v0.
+
+## Amendment: Geist as the visual system
+
+Date: 2026-11-29
+
+Use [Vercel Geist](https://vercel.com/geist/introduction) for typography, colours, control states and materials, through Bangent’s existing StyleX tokens. It is a visual reference, not a second widget runtime. Base UI and UI SDK retain the ownership above. Ship the two licensed WOFF2 files with the app instead of introducing a Next.js or external font-service dependency. [Page rules and adaptations](../../DESIGN.md#page-rules).

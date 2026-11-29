@@ -1,22 +1,18 @@
-import { useRef, type ReactNode } from 'react'
-import { Button } from './button'
+import { useRef } from 'react'
+import { IconButton } from './icons'
 
 export interface FilePickerProps {
-  children: ReactNode
-  label?: string
+  label: string
   onFiles: (files: File[]) => void
   multiple?: boolean
   testIds?: { button?: string; input?: string }
 }
 
-/** A text action that opens the system file picker; the native input stays hidden. */
-export function FilePicker({ children, label, onFiles, multiple = true, testIds = {} }: FilePickerProps) {
+export function FilePicker({ label, onFiles, multiple = true, testIds = {} }: FilePickerProps) {
   const input = useRef<HTMLInputElement>(null)
   return (
     <>
-      <Button variant="quiet" aria-label={label} title={label} data-testid={testIds.button} onClick={() => input.current?.click()}>
-        {children}
-      </Button>
+      <IconButton name="paperclip" size={20} label={label} title={label} data-testid={testIds.button} onClick={() => input.current?.click()} />
       <input
         ref={input}
         type="file"

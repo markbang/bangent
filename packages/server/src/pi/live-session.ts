@@ -5,6 +5,7 @@ import {
   formatCursor,
   type ImageContent,
   type ModelRef,
+  type ModelsAnswer,
   type PiCommandInfo,
   type PiStateInfo,
   type SessionRecord,
@@ -12,6 +13,7 @@ import {
   type UiAnswer,
 } from '@bangent/protocol'
 import { type AgentSession, type AgentSessionEvent, type AgentSessionRuntime, initTheme } from '@earendil-works/pi-coding-agent'
+import { catalogModel } from './probe'
 import { type HostExtension, openPiRuntime } from './runtime'
 import { PiUi } from './ui'
 
@@ -231,9 +233,9 @@ export class LiveSession {
     return this.#pushState()
   }
 
-  async models(): Promise<{ models: ModelRef[]; thinkingLevels: string[] }> {
+  async models(): Promise<ModelsAnswer> {
     const session = this.#session
-    return { models: session.modelRuntime.getAvailableSnapshot().map(({ provider, id }) => ({ provider, id })), thinkingLevels: session.getAvailableThinkingLevels() }
+    return { models: session.modelRuntime.getAvailableSnapshot().map(catalogModel), thinkingLevels: session.getAvailableThinkingLevels() }
   }
 
   /** Extension commands, prompt templates and skills, as `get_commands` lists them. */

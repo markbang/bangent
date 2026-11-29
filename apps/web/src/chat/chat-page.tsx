@@ -288,7 +288,7 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
   const [announcement, setAnnouncement] = useState('')
   const [attachments, setAttachments] = useState<readonly File[]>([])
   const [composerError, setComposerError] = useState<string | undefined>(undefined)
-  const [choices, setChoices] = useState<PiChoices | undefined>(undefined)
+  const [choices, setChoices] = useState<PiChoices | null | undefined>(undefined)
   const [hiddenNotices, setHiddenNotices] = useState<ReadonlySet<string>>(new Set())
   const sending = useRef(false)
   const theme = useTheme()
@@ -412,7 +412,10 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
     if (sessionId === undefined || !ready || snapshot?.cursor === null) return
     void Promise.all([api.sessions.models(sessionId), api.sessions.commands(sessionId)])
       .then(([models, commands]) => setChoices({ models: models.models, thinkingLevels: models.thinkingLevels, commands: commands.map((command) => command.name) }))
-      .catch((error: unknown) => console.warn('Asking Pi for its models and commands failed', error))
+      .catch((error: unknown) => {
+        console.warn('Asking Pi for its models and commands failed', error)
+        setChoices(null)
+      })
   }
 
   const answer = (ask: Ask, reply: AskAnswer) => {

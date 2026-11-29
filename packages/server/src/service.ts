@@ -1,4 +1,4 @@
-import type { ModelRef, ProviderName, ServerConfig, SettingsView, WorkspaceRootSource } from '@bangent/protocol'
+import { type CatalogModel, type ModelRef, modelKey, type ProviderName, type ServerConfig, type SettingsView, type WorkspaceRootSource } from '@bangent/protocol'
 import { existsSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
@@ -154,7 +154,7 @@ function describe(config: ServerConfig): string {
 const agentStartFiles = ['AGENTS.md', 'SYSTEM.md', 'APPEND_SYSTEM.md', 'extensions', 'skills', 'prompts']
 const projectStartFiles = ['AGENTS.override.md', 'AGENTS.md', 'CLAUDE.md', '.pi', '.pi/settings.json', '.pi/extensions', '.pi/skills', '.pi/prompts', '.agents/skills']
 
-type Probed = { version: string; model?: ModelRef; models: ModelRef[]; problem?: string }
+type Probed = { version: string; model?: ModelRef; models: CatalogModel[]; problem?: string }
 
 /**
  * Pi in the server, through its SDK, composed as the `pi` CLI composes it: in the session's project directory, with the
@@ -200,7 +200,7 @@ export async function startPiService({ env = process.env, cwd = process.cwd(), d
       config.error = joined([probed?.problem, noModel()])
     } else {
       config.status = 'ready'
-      config.model = `${probed.model.provider}/${probed.model.id}`
+      config.model = modelKey(probed.model)
       if (probed.problem !== undefined) config.error = probed.problem
     }
   }

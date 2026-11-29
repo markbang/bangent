@@ -49,9 +49,9 @@ async function call(server: Booted, method: string, path: string, body?: unknown
   return { status: response.status, body: JSON.parse(text) }
 }
 
-/** One prompt in a new session: what Pi answered, or why it refused. */
-async function chat(server: Booted, text: string): Promise<{ refused?: string; text: string; model?: string }> {
-  const id = await server.session()
+/** One prompt, in a new session unless `session` names one: what Pi answered, or why it refused. */
+async function chat(server: Booted, text: string, session?: string): Promise<{ refused?: string; text: string; model?: string }> {
+  const id = session ?? (await server.session())
   const snapshot = await server.snapshot(id)
   const sent = await server.prompt(id, text)
   output.push(JSON.stringify(sent.body))
@@ -78,13 +78,13 @@ describe('settings API on Pi files', () => {
     const { base: empty } = tempBase()
     const unset = await call(await start(empty), 'GET', '/api/settings')
     const { base: ready } = tempBase()
-    writeAgentFile(ready, 'models.json', { providers: { fake: { ...fakeEntry(), apiKey: key } } })
+    writeAgentFile(ready, 'models.json', { providers: { fake: { ...fakeEntry(), apiKey: key, models: [{ ...fakeModel('fake-1'), name: 'Local editor', contextWindow: 96000 }] } } })
     writeAgentFile(ready, 'settings.json', { defaultProvider: 'fake', defaultModel: 'fake-1' })
     const configured = await call(await start(ready), 'GET', '/api/settings')
     expect(unset).toEqual({ status: 200, body: { provider: 'pi', status: 'needs-setup', model: null, providers: [], models: [], agentDir: agentDirOf(empty), error: noModel(empty) } })
     expect(configured).toEqual({
       status: 200,
-      body: { provider: 'pi', status: 'ready', model: 'fake/fake-1', providers: [{ id: 'fake', key: true }], models: [{ provider: 'fake', id: 'fake-1' }], agentDir: agentDirOf(ready) },
+      body: { provider: 'pi', status: 'ready', model: 'fake/fake-1', providers: [{ id: 'fake', key: true }], models: [{ provider: 'fake', id: 'fake-1', name: 'Local editor', contextWindow: 96000 }], agentDir: agentDirOf(ready) },
     })
   }, 30_000)
 
@@ -104,7 +104,7 @@ describe('settings API on Pi files', () => {
     expect(beforeChat.refused).toBeString()
     expect(saved).toEqual({
       status: 200,
-      body: { provider: 'pi', status: 'ready', model: 'fake/fake-1', providers: [{ id: 'fake', key: true }], models: [{ provider: 'fake', id: 'fake-1' }], agentDir: agentDirOf(base) },
+      body: { provider: 'pi', status: 'ready', model: 'fake/fake-1', providers: [{ id: 'fake', key: true }], models: [{ provider: 'fake', id: 'fake-1', contextWindow: 128000 }], agentDir: agentDirOf(base) },
     })
     expect(file).toEqual({ providers: { fake: { ...fakeEntry(), apiKey: key } } })
     expect(statSync(join(agentDirOf(base), 'models.json')).mode & 0o777).toBe(0o600)
@@ -130,6 +130,26 @@ describe('settings API on Pi files', () => {
     expect(refused).toEqual({ status: 400, body: { error: { code: 'invalid-settings', message: 'Pi cannot use fake/fake-3; choose one of the models it lists.' } } })
     expect(reply).toEqual({ text: 'ack: which model', model: 'fake-2' })
     expect(used).toBe('fake-2')
+  }, 60_000)
+
+  test("the composer's model switch changes the model Pi calls for that session only; a model Pi lacks sends nothing", async () => {
+    const { base } = tempBase()
+    writeAgentFile(base, 'models.json', { providers: { fake: { ...fakeEntry(['family/one', 'family/two']), apiKey: key } } })
+    writeAgentFile(base, 'settings.json', { defaultProvider: 'fake', defaultModel: 'family/one' })
+    const server = await start(base)
+    const a = await server.session()
+    const switched = await call(server, 'POST', `/api/sessions/${a}/model`, { provider: 'fake', id: 'family/two' })
+    const onA = await chat(server, 'Hello.', a)
+    const usedOnA = requests.at(-1)?.model
+    const onB = await chat(server, 'Hello.')
+    const usedOnB = requests.at(-1)?.model
+    const before = requests.length
+    const refused = await call(server, 'POST', `/api/sessions/${a}/model`, { provider: 'fake', id: 'gone' })
+    expect(switched.body.state.model).toEqual({ provider: 'fake', id: 'family/two' })
+    expect([onA, usedOnA, onB, usedOnB]).toEqual([{ text: 'ack: Hello.', model: 'family/two' }, 'family/two', { text: 'ack: Hello.', model: 'family/one' }, 'family/one'])
+    expect(readAgentFile(base, 'settings.json')).toMatchObject({ defaultModel: 'family/one' })
+    expect(refused.status).toBe(409)
+    expect(requests.length).toBe(before)
   }, 60_000)
 
   test('bad input answers 400 without echoing a key; a models.json the server cannot parse answers 409 and stays as it is', async () => {

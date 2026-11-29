@@ -1,5 +1,6 @@
 import type { ModelRef, PiCommandInfo, UiAnswer } from './pi'
 import type { SessionView } from './session-view'
+import type { CatalogModel } from './settings'
 
 /** A directory a session can work in: the workspace root (`id` `.`) or one of its directories. */
 export type Project = { id: string; name: string; path: string }
@@ -56,7 +57,7 @@ export type ModelBody = ModelRef
 
 export type ThinkingBody = { level: string }
 
-export type ModelsAnswer = { models: ModelRef[]; thinkingLevels: string[] }
+export type ModelsAnswer = { models: CatalogModel[]; thinkingLevels: string[] }
 
 export type CommandsAnswer = { commands: PiCommandInfo[] }
 

@@ -17,8 +17,9 @@ export default defineConfig({
     trace: 'retain-on-failure',
   },
   webServer: {
+    // `env -i`: Pi reads the server's environment, so the server gets only what the tests set up, and an empty HOME.
     command:
-      'bun run build && bun apps/web/e2e/prepare.ts && PORT=3100 BANGENT_DB=/tmp/bangent-chat-ui/bangent.sqlite BANGENT_WORKSPACE_ROOT=/tmp/bangent-chat-ui/workspace BANGENT_ATTACHMENTS_ROOT=/tmp/bangent-chat-ui/attachments PI_CODING_AGENT_DIR=/tmp/bangent-chat-ui/agent bun apps/web/server.ts',
+      'bun run build && bun apps/web/e2e/prepare.ts && env -i PATH="$PATH" HOME=/tmp/bangent-chat-ui/home PORT=3100 BANGENT_DB=/tmp/bangent-chat-ui/bangent.sqlite BANGENT_WORKSPACE_ROOT=/tmp/bangent-chat-ui/workspace BANGENT_ATTACHMENTS_ROOT=/tmp/bangent-chat-ui/attachments PI_CODING_AGENT_DIR=/tmp/bangent-chat-ui/agent bun apps/web/server.ts',
     url: 'http://127.0.0.1:3100/api/health',
     reuseExistingServer: false,
     timeout: 180_000,

@@ -9,7 +9,7 @@ import {
   insertReference,
   isSendKey,
   mentionItems,
-  modelItems,
+  modelOptions,
   moveIndex,
   removeTrigger,
   shellCommand,
@@ -69,15 +69,27 @@ describe('/ commands', () => {
   })
 })
 
-test("models are Pi's provider/id, and the current one is checked", () => {
-  const models = [
-    { provider: 'anthropic', id: 'claude-sonnet-4-5' },
-    { provider: 'openai', id: 'gpt-5.1' },
-  ]
-  expect(modelItems(models, models[1]).map(({ label, checked }) => [label, checked])).toEqual([
-    ['anthropic/claude-sonnet-4-5', false],
-    ['openai/gpt-5.1', true],
+test("model choices keep Pi's provider/id, name the provider only when there is more than one, and show context windows", () => {
+  const models = [{ provider: 'local', id: 'a/b' }, { provider: 'remote', id: 'a/b' }]
+  expect(modelOptions(models)).toEqual({
+    scope: undefined,
+    choices: [{ value: 'local/a/b', label: 'a/b', detail: 'local' }, { value: 'remote/a/b', label: 'a/b', detail: 'remote' }],
+  })
+  expect(modelOptions(models.slice(0, 1))).toEqual({ scope: 'local', choices: [{ value: 'local/a/b', label: 'a/b', detail: undefined }] })
+  expect(modelOptions([]).choices).toEqual([])
+  const named = [{ provider: 'local', id: 'a/b', name: 'Editor One', contextWindow: 96000 }]
+  expect(modelOptions(named).choices[0]).toMatchObject({ value: 'local/a/b', label: 'Editor One', figure: { text: '96,000', description: 'Effective context: 96,000 tokens' } })
+  expect(modelOptions(named, 'zh').choices[0]?.figure?.description).toBe('有效上下文：96,000 tokens')
+})
+
+test('display names distinguish two routes with the same name from one provider', () => {
+  const models = ['stable', 'staging'].map((id) => ({ provider: 'local', id, name: 'Editor' }))
+  expect(modelOptions(models).choices.map(({ label, detail, value }) => [label, detail, value])).toEqual([
+    ['Editor', 'stable', 'local/stable'], ['Editor', 'staging', 'local/staging'],
   ])
+})
+
+test('thinking levels check the current one', () => {
   expect(choiceItems('thinking', ['off', 'low', 'high'], 'low').map((item) => item.checked)).toEqual([false, true, false])
 })
 
