@@ -3,7 +3,7 @@ import { LiveSession, type LiveSessionStart } from './live-session'
 export type HostSpec = { cwd: string; sessionFile?: string }
 
 export interface SessionHostsOptions {
-  /** The parts of a start every session shares: how Pi is launched, its environment, redaction. */
+  /** The parts of a start every session shares: the agent directory, the host's extensions and model, redaction. */
   start: (spec: HostSpec) => Omit<LiveSessionStart, 'cwd' | 'sessionFile'>
   /**
    * The state of the files Pi reads only when it starts, for a session in `cwd`. A session whose idle Pi started on other

@@ -1,18 +1,20 @@
 /**
- * Real-model preflight: runs the pinned Pi once on its agent directory, as the server and the `pi` CLI find it
- * (`PI_CODING_AGENT_DIR`, else `~/.pi/agent`), on the model a new session starts on, with a one-word prompt, and reports the
- * model and how long it took. No tools, context files or resources. Prints the providers in `models.json`, never a key. With
- * no model it says so and exits 0 without sending a network request.
+ * Real-model preflight: runs the pinned Pi once on the server's agent directory (`PI_CODING_AGENT_DIR`, else `agent` beside
+ * `BANGENT_DB`), on the model a new session starts on, with a one-word prompt, and reports the model and how long it took. No
+ * tools, context files or resources. Prints the providers in `models.json`, never a key. With no model it says so and exits 0
+ * without sending a network request.
  *
  *   bun run pi:check
  */
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { AgentDir, probePi, resolveNode, resolvePiCli } from '../packages/server/src/pi'
-import { piAgentDir } from '../packages/server/src/service'
+import { dirname, join, resolve } from 'node:path'
+import { createAgentSessionFromServices, createAgentSessionServices, SessionManager, SettingsManager } from '@earendil-works/pi-coding-agent'
+import { defaultDatabasePath } from '../packages/server/src/db/database'
+import { AgentDir, probePi } from '../packages/server/src/pi'
+import { platformAgentDir } from '../packages/server/src/service'
 
-const agent = new AgentDir(piAgentDir(process.env))
+const agent = new AgentDir(platformAgentDir(process.env, dirname(resolve(defaultDatabasePath()))))
 console.log(`agent directory: ${agent.path}`)
 let providers: string[]
 try {
@@ -23,34 +25,38 @@ try {
 }
 console.log(`providers in models.json: ${providers.length === 0 ? 'none' : providers.join(', ')}`)
 
-const env = Object.fromEntries(Object.entries({ ...process.env, PI_CODING_AGENT_DIR: agent.path, PI_SKIP_VERSION_CHECK: '1' }).filter((entry): entry is [string, string] => typeof entry[1] === 'string'))
+const redact = (text: string) => agent.secrets().reduce((out, secret) => out.split(secret).join('[redacted]'), text)
 const scratch = mkdtempSync(join(tmpdir(), 'bangent-pi-check-'))
 let exitCode = 1
 try {
-  const probe = await probePi({ cwd: scratch, args: [], env })
-  for (const warning of probe.warnings) console.log(warning)
+  const probe = await probePi({ cwd: scratch, agentDir: agent.path })
+  for (const warning of probe.warnings) console.log(redact(warning))
   if (probe.model === undefined) {
     console.log(`pi:check: no model is available: add a provider and its key in Settings or in ${agent.modelsPath}.`)
     console.log('No network request was sent.')
     exitCode = 0
   } else {
-    const argv = [resolveNode(), resolvePiCli(), '--print', '--no-session', '--no-tools', '--no-context-files', '--no-skills', '--no-prompt-templates', '--no-themes', '--no-mcp', '--no-approve', 'Hi']
-    const redact = (text: string) => agent.secrets().reduce((out, secret) => out.split(secret).join('[redacted]'), text)
+    const services = await createAgentSessionServices({
+      cwd: scratch,
+      agentDir: agent.path,
+      settingsManager: SettingsManager.create(scratch, agent.path, { projectTrusted: false }),
+      resourceLoaderOptions: { noExtensions: true, noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true },
+    })
+    const { session } = await createAgentSessionFromServices({ services, sessionManager: SessionManager.inMemory(scratch), noTools: 'all' })
     const started = performance.now()
-    const pi = Bun.spawn(argv, { cwd: scratch, env, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' })
-    const timer = setTimeout(() => pi.kill('SIGKILL'), 120_000)
-    const [stdout, stderr, code] = await Promise.all([new Response(pi.stdout).text(), new Response(pi.stderr).text(), pi.exited])
-    clearTimeout(timer)
+    await Promise.race([session.prompt('Hi'), Bun.sleep(120_000).then(() => session.abort())])
     console.log(`model: ${probe.model.provider}/${probe.model.id}`)
     console.log(`elapsed: ${Math.round(performance.now() - started)} ms`)
-    if (code !== 0) {
-      console.error(`pi:check: Pi exited with ${pi.signalCode ?? `code ${code}`}`)
-      if (stderr.trim() !== '') console.error(redact(stderr.trim()))
-    } else {
-      console.log(`reply: ${JSON.stringify(redact(stdout.trim()).slice(0, 200))}`)
+    const last = session.messages.at(-1)
+    if (last?.role === 'assistant' && last.stopReason !== 'error' && last.stopReason !== 'aborted') {
+      console.log(`reply: ${JSON.stringify(redact(session.getLastAssistantText() ?? '').slice(0, 200))}`)
       console.log('pi:check: ok')
       exitCode = 0
+    } else {
+      const reason = last?.role === 'assistant' ? (last.errorMessage ?? last.stopReason) : 'no reply'
+      console.error(`pi:check: ${redact(String(reason))}`)
     }
+    session.dispose()
   }
 } finally {
   rmSync(scratch, { recursive: true, force: true })

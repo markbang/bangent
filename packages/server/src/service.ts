@@ -4,10 +4,9 @@ import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { startFakeModel } from './fake'
 import { AgentDir, fileStamp } from './pi/agent-dir'
-import { resolveNode, resolvePiCli } from './pi/cli'
+import { assertPiVersion } from './pi/cli'
 import { SessionHosts } from './pi/hosts'
 import { type PiProbe, probePi } from './pi/probe'
-import type { PiLaunch } from './pi/process'
 import { ProjectTrust } from './pi/trust'
 import { Projects } from './projects/projects'
 import { apiKeyOf, modelOf, providerIdOf, SettingsInputError } from './settings/input'
@@ -34,10 +33,13 @@ function assertNoRemovedVariables(env: Env, agent: AgentDir): void {
   }
 }
 
-/** Pi's agent directory as the `pi` CLI finds it: `PI_CODING_AGENT_DIR` (`~` expanded), else `~/.pi/agent`. */
-export function piAgentDir(env: Env, home = homedir()): string {
+/**
+ * Pi's agent directory, the platform's configuration of Pi: `PI_CODING_AGENT_DIR` when the deployment names one (`~`
+ * expanded), else `agent` in the server's data directory. Never the server user's own `~/.pi/agent`.
+ */
+export function platformAgentDir(env: Env, dataDir: string, home = homedir()): string {
   const raw = env.PI_CODING_AGENT_DIR ?? ''
-  if (raw === '') return join(home, '.pi', 'agent')
+  if (raw === '') return resolve(dataDir, 'agent')
   return resolve(raw === '~' ? home : raw.startsWith('~/') ? join(home, raw.slice(2)) : raw)
 }
 
@@ -111,7 +113,7 @@ export interface PiServiceStart {
   /** The server's data directory, beside the database. */
   dataDir: string
   databasePath: string
-  /** Pi's agent directory; default as the CLI finds it (`piAgentDir`), or `<dataDir>/agent` for the stub model. */
+  /** Pi's agent directory; default `platformAgentDir`. */
   agentDir?: string
   /** For the default workspace root; default the running platform and the user's home. */
   platform?: NodeJS.Platform
@@ -155,38 +157,27 @@ const projectStartFiles = ['AGENTS.override.md', 'AGENTS.md', 'CLAUDE.md', '.pi'
 type Probed = { version: string; model?: ModelRef; models: ModelRef[]; problem?: string }
 
 /**
- * Pi, the way the `pi` CLI runs it: in the session's project directory, as the user, with the user's environment and Pi's own
- * agent directory, every built-in tool, extension and skill on. `BANGENT_PROVIDER=fake` runs the same Pi on a local stub model.
- * The server asks Pi which model it starts on at start and whenever its files change, and logs one line naming the result.
+ * Pi in the server, through its SDK, composed as the `pi` CLI composes it: in the session's project directory, with the
+ * platform's agent directory and the server's environment, every built-in tool, extension, skill and prompt template on.
+ * `BANGENT_PROVIDER=fake` runs the same Pi on a local stub model. The server asks Pi which model it starts on at start and
+ * whenever its files change, and logs one line naming the result.
  */
 export async function startPiService({ env = process.env, cwd = process.cwd(), dataDir, databasePath, agentDir: agentDirOption, platform, home, idleMs, log = console.log }: PiServiceStart): Promise<PiService> {
   const requested = requestedProvider(env)
   const workspaces = workspaceRoot(env, cwd, { ...(platform && { platform }), ...(home !== undefined && { home }) })
   const projects = new Projects(workspaces.root)
-  const legacyAgent = resolve(dataDir, 'agent')
-  // The stub model keeps its sessions out of the owner's own Pi unless told where to put them.
-  const agent = new AgentDir(agentDirOption ?? (requested === 'fake' && !env.PI_CODING_AGENT_DIR ? legacyAgent : piAgentDir(env, home)))
+  const agent = new AgentDir(agentDirOption ?? platformAgentDir(env, dataDir, home))
   assertNoRemovedVariables(env, agent)
-  if (legacyAgent !== agent.path && existsSync(join(legacyAgent, 'models.json'))) {
-    log(`bangent: ${legacyAgent} holds Pi files from an earlier bangent; Pi now reads ${agent.path}, as the CLI does. Move them there, or set PI_CODING_AGENT_DIR=${legacyAgent}.`)
-  }
   const moved = moveSavedSettings({ databasePath, dataDir, agent })
   if (moved !== undefined) log(moved)
 
   const fake = requested === 'fake' ? startFakeModel() : undefined
-  const launch: PiLaunch = fake?.launch ?? { args: [], env: {} }
-  const piEnv: Record<string, string> = {
-    ...Object.fromEntries(Object.entries(env).filter((entry): entry is [string, string] => typeof entry[1] === 'string')),
-    PI_SKIP_VERSION_CHECK: env.PI_SKIP_VERSION_CHECK ?? '1',
-    ...launch.env,
-    PI_CODING_AGENT_DIR: agent.path,
-  }
+  const host = { extensions: fake ? [fake.extension] : [], ...(fake && { model: fake.model }) }
 
   const config: ServerConfig = { provider: requested, requestedProvider: requested, status: 'ready', agentDir: agent.path, workspaceRoot: projects.root, workspaceRootSource: workspaces.source }
   let startProblem: string | undefined
   try {
-    resolvePiCli()
-    resolveNode()
+    assertPiVersion()
   } catch (error) {
     startProblem = message(error)
   }
@@ -233,7 +224,7 @@ export async function startPiService({ env = process.env, cwd = process.cwd(), d
     }
     let probe: PiProbe | undefined
     try {
-      probe = await probePi({ cwd: projects.root, args: launch.args, env: piEnv })
+      probe = await probePi({ cwd: projects.root, agentDir: agent.path, ...host })
       if (modelsParsed) problems.push(...probe.warnings)
     } catch (error) {
       problems.push(`Pi did not start on ${agent.path}: ${message(error)}`)
@@ -266,7 +257,7 @@ export async function startPiService({ env = process.env, cwd = process.cwd(), d
   }
 
   const hosts = new SessionHosts({
-    start: () => ({ launch, env: piEnv, redact }),
+    start: () => ({ agentDir: agent.path, ...host, redact }),
     version: (sessionCwd) => [agent.version(), ...agentStartFiles.map((name) => fileStamp(join(agent.path, name))), ...projectStartFiles.map((name) => fileStamp(join(sessionCwd, name)))].join('|'),
     idleMs: idleMs ?? (Number(env.BANGENT_PI_IDLE_MS) || 10 * 60_000),
     log,

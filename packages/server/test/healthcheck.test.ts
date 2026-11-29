@@ -54,8 +54,8 @@ describe('deploy health probe on the public GET /api/health', () => {
   })
 
   test('Pi that cannot start at all is unhealthy, with the reason', () => {
-    const config = { provider: 'pi', requestedProvider: 'pi', status: 'unavailable', error: 'node is not on PATH; Pi runs with Node', agentDir: '/a', workspaceRoot: '/w', workspaceRootSource: 'env' } as const
-    expect(healthOf(config)).toEqual({ healthy: false, line: 'unhealthy: Pi is unavailable: node is not on PATH; Pi runs with Node' })
+    const config = { provider: 'pi', requestedProvider: 'pi', status: 'unavailable', error: 'installed Pi is 1.7.0; bangent is pinned to 1.6.1', agentDir: '/a', workspaceRoot: '/w', workspaceRootSource: 'env' } as const
+    expect(healthOf(config)).toEqual({ healthy: false, line: 'unhealthy: Pi is unavailable: installed Pi is 1.7.0; bangent is pinned to 1.6.1' })
   })
 
   test('a server that does not answer is unhealthy', async () => {

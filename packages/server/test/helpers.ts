@@ -175,7 +175,7 @@ export const assistantText = (view: SessionView) =>
 /** A `PiService` that never starts Pi, for routes that do not need one. */
 export function idlePi(root: string, agentDir: string): PiService {
   const projects = new Projects(root)
-  const hosts = new SessionHosts({ start: () => ({ launch: { args: [], env: {} }, env: {} }) })
+  const hosts = new SessionHosts({ start: () => ({ agentDir }) })
   const config = { provider: 'fake', requestedProvider: 'fake', status: 'ready', model: 'fake/fake-1', agentDir, workspaceRoot: projects.root, workspaceRootSource: 'env' } as const
   const view = async () => ({ provider: 'fake' as const, status: 'ready' as const, model: 'fake/fake-1', providers: [], models: [], agentDir })
   return {

@@ -4,7 +4,6 @@ import {
   createSessionView,
   formatCursor,
   type ImageContent,
-  isDialog,
   type ModelRef,
   type PiCommandInfo,
   type PiStateInfo,
@@ -12,19 +11,9 @@ import {
   type SessionView,
   type UiAnswer,
 } from '@bangent/protocol'
-import type { PiLaunch, PiProcess } from './process'
-import { spawnPi } from './process'
-import type { PiRecord } from './rpc'
-
-/** `get_state` data, as much of it as bangent reads (`pi docs/rpc-commands.md` §get_state). */
-type PiState = {
-  model?: { provider: string; id: string }
-  thinkingLevel?: string
-  sessionName?: string
-  sessionFile?: string
-  sessionId: string
-  autoCompactionEnabled?: boolean
-}
+import { type AgentSession, type AgentSessionEvent, type AgentSessionRuntime, initTheme } from '@earendil-works/pi-coding-agent'
+import { type HostExtension, openPiRuntime } from './runtime'
+import { PiUi } from './ui'
 
 export type BufferedRecord = { seq: number; record: SessionRecord }
 
@@ -32,25 +21,39 @@ export type Listener = (entry: BufferedRecord) => void
 
 export interface LiveSessionStart {
   cwd: string
-  /** The Pi session to resume (`--session`); Pi creates it there when the file does not exist yet. None starts a new one. */
+  /** Pi's agent directory: the platform's configuration. */
+  agentDir: string
+  /** The Pi session to resume; a new one when absent. */
   sessionFile?: string
-  launch: PiLaunch
-  env: Record<string, string>
-  /** Removes secrets from text bangent composes from Pi's stderr. */
+  extensions?: readonly HostExtension[]
+  /** The model every session runs on, as `--model` in the CLI. */
+  model?: ModelRef
+  /** Removes secrets from text bangent composes from Pi's diagnostics. */
   redact?: (text: string) => string
-  startTimeoutMs?: number
 }
 
 const bufferLimit = 5_000
 
-const stateInfo = (state: PiState): PiStateInfo => ({
-  ...(state.model && { model: { provider: state.model.provider, id: state.model.id } }),
-  ...(state.thinkingLevel !== undefined && { thinkingLevel: state.thinkingLevel }),
-  ...(state.sessionName !== undefined && { sessionName: state.sessionName }),
-  ...(state.autoCompactionEnabled !== undefined && { autoCompactionEnabled: state.autoCompactionEnabled }),
-})
-
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
+
+/** What crosses to a page: the event as `pi --mode rpc` writes it, without the partial message a delta carries, taken now. */
+function toRecord(event: AgentSessionEvent): SessionRecord {
+  let out: unknown = event
+  if (event.type === 'message_update' && event.message.role === 'assistant') {
+    const delta = event.assistantMessageEvent as Record<string, unknown> & { type: string; contentIndex?: number; partial?: { content: { type: string; id?: string; name?: string }[] } }
+    const { partial, ...rest } = delta
+    const call = delta.type === 'toolcall_start' && partial ? partial.content[delta.contentIndex ?? -1] : undefined
+    out = { type: 'message_update', usage: event.message.usage, assistantMessageEvent: call?.type === 'toolCall' ? { ...rest, id: call.id, toolName: call.name } : rest }
+  }
+  return JSON.parse(JSON.stringify(out)) as SessionRecord
+}
+
+const stateOf = (session: AgentSession): PiStateInfo => ({
+  ...(session.model && { model: { provider: session.model.provider, id: session.model.id } }),
+  thinkingLevel: session.thinkingLevel,
+  ...(session.sessionName !== undefined && { sessionName: session.sessionName }),
+  autoCompactionEnabled: session.autoCompactionEnabled,
+})
 
 export class LiveSessionError extends Error {
   constructor(
@@ -61,60 +64,64 @@ export class LiveSessionError extends Error {
   }
 }
 
+let themed = false
+
 /**
- * One `pi --mode rpc` process and what its records add up to. Every record gets a sequence number; the view folded from them
- * and the last `bufferLimit` records let a client start at any point and follow on without a gap. A run belongs to Pi, not to
- * a request: it goes on whether or not anyone is watching.
+ * One Pi session in the server, through Pi's SDK, and what its events add up to. Every record gets a sequence number; the view
+ * folded from them and the last `bufferLimit` records let a client start at any point and follow on without a gap. A run
+ * belongs to Pi, not to a request: it goes on whether or not anyone is watching.
  */
 export class LiveSession {
   readonly epoch = crypto.randomUUID().replaceAll('-', '')
   readonly cwd: string
   readonly ended: Promise<void>
-  sessionFile: string
-  sessionId: string
+  sessionFile = ''
+  sessionId = ''
   #view: SessionView = createSessionView({ host: { status: 'starting' } })
   #seq = 0
   #buffer: BufferedRecord[] = []
   readonly #listeners = new Set<Listener>()
-  readonly #process: PiProcess
+  readonly #ui = new PiUi((record) => this.#push(record))
   readonly #redact: (text: string) => string
-  readonly #dialogTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  #runtime!: AgentSessionRuntime
+  #unsubscribe: (() => void) | undefined
+  #end!: () => void
   #bash = false
   #closing = false
+  #shutdownRequested = false
   #lastActive = Date.now()
 
-  private constructor({ cwd, sessionFile, launch, env, redact = (text) => text }: LiveSessionStart) {
+  private constructor({ cwd, redact = (text) => text }: LiveSessionStart) {
     this.cwd = cwd
-    this.sessionFile = sessionFile ?? ''
-    this.sessionId = ''
     this.#redact = redact
-    const args = [...launch.args, ...(sessionFile ? ['--session', sessionFile] : [])]
-    this.#process = spawnPi({ cwd, args, env, onRecord: (record) => this.#receive(record) })
-    this.ended = this.#process.exited.then((how) => {
-      for (const timer of this.#dialogTimers.values()) clearTimeout(timer)
-      const error = this.#closing ? undefined : this.#redact(`Pi exited (${how})${this.#stderrTail() ? `: ${this.#stderrTail()}` : ''}`)
-      this.#push({ type: 'bangent_host', status: 'exited', ...(error !== undefined && { error }) })
+    this.ended = new Promise((resolve) => {
+      this.#end = resolve
     })
   }
 
-  /** Starts Pi in `cwd` and waits until it has answered `get_state` and `get_messages`. */
+  /** Opens the session in `cwd`, binds its extensions to the page, and reads what it holds. */
   static async start(start: LiveSessionStart): Promise<LiveSession> {
+    if (!themed) {
+      initTheme()
+      themed = true
+    }
     const live = new LiveSession(start)
     try {
-      const state = await live.#process.rpc.request<PiState>({ type: 'get_state' }, { timeoutMs: start.startTimeoutMs ?? 60_000 })
-      const { messages } = await live.#process.rpc.request<{ messages: AgentMessage[] }>({ type: 'get_messages' })
-      live.sessionFile = state.sessionFile ?? live.sessionFile
-      live.sessionId = state.sessionId
-      live.#push({ type: 'bangent_state', state: stateInfo(state) })
-      live.#push({ type: 'bangent_messages', messages })
-      live.#push({ type: 'bangent_host', status: 'running' })
-      return live
+      const { cwd, agentDir, sessionFile, extensions, model } = start
+      live.#runtime = await openPiRuntime({ cwd, agentDir, ...(sessionFile && { sessionFile }), ...(extensions && { extensions }), ...(model && { model }) })
     } catch (error) {
-      live.#closing = true
-      await live.#process.close(1_000)
-      const tail = live.#stderrTail()
-      throw new Error(live.#redact(`Pi did not start in ${start.cwd}: ${message(error)}${tail && !message(error).includes(tail) ? `: ${tail}` : ''}`))
+      throw new Error(live.#redact(`Pi did not start in ${start.cwd}: ${message(error)}`))
     }
+    live.#runtime.setRebindSession(async () => {
+      await live.#bind()
+      live.#pushState()
+      live.#refreshMessages()
+    })
+    await live.#bind()
+    live.#pushState()
+    live.#refreshMessages()
+    live.#push({ type: 'bangent_host', status: 'running' })
+    return live
   }
 
   get view(): SessionView {
@@ -156,14 +163,32 @@ export class LiveSession {
     }
   }
 
-  /** `behavior` defaults to `steer` while Pi is answering, as Enter does in the CLI. */
-  async prompt(text: string, images: ImageContent[] = [], behavior?: 'steer' | 'followUp'): Promise<'started' | 'queued' | 'handled'> {
+  get #session(): AgentSession {
+    return this.#runtime.session
+  }
+
+  /** `behavior` defaults to `steer` while Pi is answering, as Enter does in the CLI. Resolves once Pi has taken the prompt. */
+  prompt(text: string, images: ImageContent[] = [], behavior?: 'steer' | 'followUp'): Promise<'started' | 'queued' | 'handled'> {
     const streamingBehavior = behavior ?? (this.#view.running ? 'steer' : undefined)
-    const data = await this.#request<{ disposition: 'started' | 'queued' | 'handled' }>(
-      { type: 'prompt', message: text, ...(images.length > 0 && { images }), ...(streamingBehavior && { streamingBehavior }) },
-      0,
-    )
-    return data.disposition
+    return new Promise((resolve, reject) => {
+      let taken = false
+      this.#session
+        .prompt(text, {
+          ...(images.length > 0 && { images }),
+          ...(streamingBehavior && { streamingBehavior }),
+          source: 'rpc',
+          preflightResult: (disposition) => {
+            taken = true
+            resolve(disposition)
+          },
+        })
+        .then(() => {
+          if (!taken) resolve('handled')
+        })
+        .catch((error: unknown) => {
+          if (!taken) reject(new LiveSessionError('refused', message(error)))
+        })
+    })
   }
 
   /** Starts a `!` command; its output streams as records and lands in the conversation when it ends. */
@@ -172,8 +197,12 @@ export class LiveSession {
     this.#bash = true
     const id = crypto.randomUUID()
     this.#push({ type: 'bangent_bash', id, command, done: false })
-    void this.#process.rpc
-      .request({ type: 'bash', command, ...(excludeFromContext && { excludeFromContext }) }, { timeoutMs: 0 })
+    const session = this.#session
+    void (async () => {
+      const handled = await session.extensionRunner.emitUserBash({ type: 'user_bash', command, excludeFromContext, cwd: session.sessionManager.getCwd() })
+      if (handled?.result) session.recordBashResult(command, handled.result, { excludeFromContext })
+      else await session.executeBash(command, undefined, { excludeFromContext, id, ...(handled?.operations && { operations: handled.operations }) })
+    })()
       .then(() => this.#refreshMessages())
       .catch((error: unknown) => this.#push({ type: 'bangent_error', message: `! ${command}: ${message(error)}` }))
       .finally(() => {
@@ -182,69 +211,73 @@ export class LiveSession {
       })
   }
 
-  /** Stops the running answer, retry or `!` command. Pi acknowledges an abort once the run has settled. */
+  /** Stops the running answer, retry or `!` command, and waits until Pi is idle. */
   async abort(): Promise<void> {
-    const rpc = this.#process.rpc
-    const stops = [rpc.request({ type: 'abort' }, { timeoutMs: 10_000 }), ...(this.#bash ? [rpc.request({ type: 'abort_bash' })] : []), ...(this.#view.retry ? [rpc.request({ type: 'abort_retry' })] : [])]
-    await Promise.allSettled(stops)
+    const session = this.#session
+    if (this.#bash) session.abortBash()
+    if (this.#view.retry) session.abortRetry()
+    await session.abort()
   }
 
-  async setModel(model: ModelRef): Promise<PiStateInfo> {
-    await this.#request({ type: 'set_model', provider: model.provider, modelId: model.id })
-    return this.#refreshState()
+  async setModel(ref: ModelRef): Promise<PiStateInfo> {
+    const model = this.#session.modelRuntime.getAvailableSnapshot().find((m) => m.provider === ref.provider && m.id === ref.id)
+    if (!model) throw new LiveSessionError('refused', `Model not found: ${ref.provider}/${ref.id}`)
+    await this.#session.setModel(model)
+    return this.#pushState()
   }
 
   async setThinkingLevel(level: string): Promise<PiStateInfo> {
-    await this.#request({ type: 'set_thinking_level', level })
-    return this.#refreshState()
+    this.#session.setThinkingLevel(level as Parameters<AgentSession['setThinkingLevel']>[0])
+    return this.#pushState()
   }
 
   async models(): Promise<{ models: ModelRef[]; thinkingLevels: string[] }> {
-    const [{ models }, { levels }] = await Promise.all([
-      this.#request<{ models: { provider: string; id: string }[] }>({ type: 'get_available_models' }),
-      this.#request<{ levels: string[] }>({ type: 'get_available_thinking_levels' }),
-    ])
-    return { models: models.map(({ provider, id }) => ({ provider, id })), thinkingLevels: levels }
+    const session = this.#session
+    return { models: session.modelRuntime.getAvailableSnapshot().map(({ provider, id }) => ({ provider, id })), thinkingLevels: session.getAvailableThinkingLevels() }
   }
 
+  /** Extension commands, prompt templates and skills, as `get_commands` lists them. */
   async commands(): Promise<PiCommandInfo[]> {
-    const { commands } = await this.#request<{ commands: PiCommandInfo[] }>({ type: 'get_commands' })
-    return commands.map(({ name, description, source }) => ({ name, source, ...(description !== undefined && { description }) }))
+    const session = this.#session
+    const described = (description: string | undefined) => (description !== undefined ? { description } : {})
+    return [
+      ...session.extensionRunner.getRegisteredCommands().map((command) => ({ name: command.invocationName, source: 'extension' as const, ...described(command.description) })),
+      ...session.promptTemplates.map((template) => ({ name: template.name, source: 'prompt' as const, ...described(template.description) })),
+      ...session.resourceLoader.getSkills().skills.map((skill) => ({ name: `skill:${skill.name}`, source: 'skill' as const, ...described(skill.description) })),
+    ]
   }
 
   /** Compacts in the background; its records say when it is done, and the conversation is read again then. */
   compact(instructions?: string): void {
-    void this.#process.rpc
-      .request({ type: 'compact', ...(instructions && { customInstructions: instructions }) }, { timeoutMs: 0 })
-      .catch((error: unknown) => this.#push({ type: 'bangent_error', message: `Compaction failed: ${message(error)}` }))
+    void this.#session.compact(instructions).catch((error: unknown) => this.#push({ type: 'bangent_error', message: `Compaction failed: ${message(error)}` }))
   }
 
   async forkPoints(): Promise<{ entryId: string; text: string }[]> {
-    return (await this.#request<{ messages: { entryId: string; text: string }[] }>({ type: 'get_fork_messages' })).messages
+    return this.#session.getUserMessagesForForking().map(({ entryId, text }) => ({ entryId, text }))
   }
 
   /**
-   * Pi's `fork` and `clone` move this process to a new session file, as `/fork` and `/clone` do in the CLI; the old file stays
-   * as it was. Resolves with the new file, and the forked prompt's text for `fork`; undefined if an extension cancelled it.
+   * Pi's fork and clone move this session to a new session file, as `/fork` and `/clone` do in the CLI; the old file stays as
+   * it was. Resolves with the new file, and the forked prompt's text for `fork`; undefined if an extension cancelled it.
    */
   async branch(how: { fork: string } | 'clone'): Promise<{ sessionFile: string; text?: string } | undefined> {
     if (this.busy) throw new LiveSessionError('busy', 'Pi is busy in this session; wait for it or stop it first.')
-    const answer = await this.#request<{ cancelled: boolean; text?: string }>(how === 'clone' ? { type: 'clone' } : { type: 'fork', entryId: how.fork })
-    if (answer.cancelled) return undefined
-    const state = await this.#request<PiState>({ type: 'get_state' })
-    this.sessionFile = state.sessionFile ?? this.sessionFile
-    this.sessionId = state.sessionId
-    this.#push({ type: 'bangent_state', state: stateInfo(state) })
-    await this.#refreshMessages()
-    return { sessionFile: this.sessionFile, ...(answer.text !== undefined && { text: answer.text }) }
+    let entryId: string
+    if (how === 'clone') {
+      const leaf = this.#session.sessionManager.getLeafId()
+      if (!leaf) throw new LiveSessionError('refused', 'Cannot clone session: no current entry selected')
+      entryId = leaf
+    } else entryId = how.fork
+    const result = await this.#runtime.fork(entryId, how === 'clone' ? { position: 'at' } : undefined).catch((error: unknown) => {
+      throw new LiveSessionError('refused', message(error))
+    })
+    if (result.cancelled) return undefined
+    return { sessionFile: this.sessionFile, ...(result.selectedText !== undefined && { text: result.selectedText }) }
   }
 
   /** Answers an open dialog. False if no such dialog is open: it was answered already or ran out of time. */
   answer(id: string, answer: UiAnswer): boolean {
-    if (!this.#view.dialogs.some((dialog) => dialog.id === id)) return false
-    this.#process.rpc.send({ type: 'extension_ui_response', id, ...answer })
-    this.#closeDialog(id)
-    return true
+    return this.#ui.answer(id, answer)
   }
 
   /** Tells every follower the session moved, as after a fork. */
@@ -252,52 +285,67 @@ export class LiveSession {
     this.#push({ type: 'bangent_moved', sessionId })
   }
 
-  async close(timeoutMs?: number): Promise<void> {
+  /** Disposes of the session, as quitting the CLI does: a running answer or command is stopped. */
+  async close(): Promise<void> {
+    if (this.#closing) return this.ended
     this.#closing = true
-    await this.#process.close(timeoutMs)
-    await this.ended
+    this.#ui.cancelAll()
+    try {
+      await this.#runtime.dispose()
+    } finally {
+      this.#unsubscribe?.()
+      this.#push({ type: 'bangent_host', status: 'exited' })
+      this.#end()
+    }
   }
 
-  #stderrTail(): string {
-    return this.#process.stderr().trim().split('\n').slice(-3).join(' ').trim()
-  }
-
-  #request<T = unknown>(command: { type: string; [key: string]: unknown }, timeoutMs = 30_000): Promise<T> {
-    return this.#process.rpc.request<T>(command, { timeoutMs }).catch((error: unknown) => {
-      throw new LiveSessionError('refused', message(error))
+  /** Subscribes to the current session and binds its extensions to the page, as RPC mode does after every replacement. */
+  async #bind(): Promise<void> {
+    const session = this.#session
+    this.sessionFile = session.sessionFile ?? this.sessionFile
+    this.sessionId = session.sessionId
+    this.#unsubscribe?.()
+    this.#unsubscribe = session.subscribe((event) => this.#receive(toRecord(event)))
+    await session.bindExtensions({
+      uiContext: this.#ui.context,
+      mode: 'rpc',
+      commandContextActions: {
+        waitForIdle: () => session.waitForIdle(),
+        newSession: (options) => this.#runtime.newSession(options),
+        fork: async (entryId, options) => ({ cancelled: (await this.#runtime.fork(entryId, options)).cancelled }),
+        navigateTree: async (targetId, options) => ({ cancelled: (await session.navigateTree(targetId, options)).cancelled }),
+        switchSession: (path, options) => this.#runtime.switchSession(path, options),
+        reload: () => session.reload(),
+      },
+      shutdownHandler: () => {
+        this.#shutdownRequested = true
+        setImmediate(() => this.#shutdownIfIdle())
+      },
+      onError: (error) => this.#push({ type: 'extension_error', extensionPath: error.extensionPath, event: error.event, error: error.error }),
     })
+    for (const diagnostic of this.#runtime.takeUnreportedDiagnostics()) {
+      if (diagnostic.type === 'error') this.#push({ type: 'bangent_error', message: this.#redact(diagnostic.message) })
+    }
   }
 
-  async #refreshState(): Promise<PiStateInfo> {
-    const state = stateInfo(await this.#request<PiState>({ type: 'get_state' }))
-    this.#push({ type: 'bangent_state', state })
+  /** An extension asked to quit (`ctx.shutdown()`): the session closes once Pi is idle, as the CLI exits. */
+  #shutdownIfIdle(): void {
+    if (this.#shutdownRequested && !this.#closing && this.#session.isIdle && !this.#bash) void this.close()
+  }
+
+  #pushState(): PiStateInfo {
+    this.#push({ type: 'bangent_state', state: stateOf(this.#session) })
     return this.#view.state
   }
 
-  async #refreshMessages(): Promise<void> {
-    const { messages } = await this.#request<{ messages: AgentMessage[] }>({ type: 'get_messages' })
-    this.#push({ type: 'bangent_messages', messages })
+  #refreshMessages(): void {
+    this.#push({ type: 'bangent_messages', messages: JSON.parse(JSON.stringify(this.#session.messages)) as AgentMessage[] })
   }
 
-  #closeDialog(id: string): void {
-    clearTimeout(this.#dialogTimers.get(id))
-    this.#dialogTimers.delete(id)
-    this.#push({ type: 'bangent_ui_closed', id })
-  }
-
-  #receive(raw: PiRecord): void {
-    const record = raw as SessionRecord
+  #receive(record: SessionRecord): void {
     this.#push(record)
-    if (record.type === 'extension_ui_request' && isDialog(record) && record.timeout !== undefined && record.timeout > 0) {
-      // Pi answers a dialog itself when its time is up; bangent only closes it for the clients.
-      this.#dialogTimers.set(
-        record.id,
-        setTimeout(() => {
-          if (this.#view.dialogs.some((dialog) => dialog.id === record.id)) this.#closeDialog(record.id)
-        }, record.timeout),
-      )
-    }
-    if (record.type === 'compaction_end') void this.#refreshMessages().catch(() => {})
+    if (record.type === 'compaction_end') this.#refreshMessages()
+    if (record.type === 'agent_settled') this.#shutdownIfIdle()
   }
 
   #push(record: SessionRecord): void {

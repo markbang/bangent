@@ -1,20 +1,21 @@
 /**
- * Real-model smoke: the API on Pi with its own agent directory (`PI_CODING_AGENT_DIR`, else `~/.pi/agent`), so the model and key
+ * Real-model smoke: the API on Pi with the server's agent directory (`PI_CODING_AGENT_DIR`, else `agent` beside `BANGENT_DB`), so the model and key
  * are what its `models.json` and `settings.json` say; the projects and the database are scratch. The model is asked to write
  * `hello.txt` with bash and read it back. Asserts the file is in the project directory and that the reply mentions its content,
  * and prints that evidence. With no model it says so and exits 0, with no network call.
  *
  *   bun scripts/smoke-local.ts
  */
-import { applyRecord, type SessionRecord, type SessionSnapshot } from '@bangent/protocol'
+import { applyRecord, type SessionRecord, type SessionSnapshot } from '../packages/protocol/src'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { readRecords } from '../packages/sdk/src/client'
 import { createChatApp } from '../packages/server/src/app'
 import { AttachmentStore } from '../packages/server/src/attachments/attachment-store'
 import { AuthService } from '../packages/server/src/auth/auth'
-import { piAgentDir, startPiService } from '../packages/server/src/service'
+import { defaultDatabasePath } from '../packages/server/src/db/database'
+import { platformAgentDir, startPiService } from '../packages/server/src/service'
 import { SessionStore } from '../packages/server/src/sessions/session-store'
 
 const base = mkdtempSync(join(tmpdir(), 'bangent-smoke-'))
@@ -25,7 +26,7 @@ const pi = await startPiService({
   cwd: base,
   dataDir: join(base, 'data'),
   databasePath: db,
-  agentDir: piAgentDir(process.env),
+  agentDir: platformAgentDir(process.env, dirname(resolve(defaultDatabasePath()))),
   log: () => {},
 })
 const done = async (code: number) => {

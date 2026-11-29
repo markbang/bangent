@@ -1,26 +1,8 @@
-import { existsSync, readFileSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
+import { VERSION } from '@earendil-works/pi-coding-agent'
 
 export const piVersion = '1.6.1'
 
-/** The pinned Pi CLI bundle, run with Node (`docs/spikes/pi-rpc.md` §5). */
-export function resolvePiCli(): string {
-  let entry: string
-  try {
-    entry = Bun.resolveSync('@earendil-works/pi-coding-agent', import.meta.dir)
-  } catch (error) {
-    throw new Error(`@earendil-works/pi-coding-agent@${piVersion} is not installed; run \`bun install --frozen-lockfile\``, { cause: error })
-  }
-  const root = resolve(dirname(entry), '..')
-  const version = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version
-  if (version !== piVersion) throw new Error(`installed Pi is ${version} at ${root}; bangent is pinned to ${piVersion}`)
-  const cli = join(root, 'dist/bundle/cli.js')
-  if (!existsSync(cli)) throw new Error(`Pi ${piVersion} at ${root} has no ${cli}; reinstall it`)
-  return cli
-}
-
-export function resolveNode(): string {
-  const node = Bun.which('node')
-  if (!node) throw new Error('node is not on PATH; Pi runs with Node')
-  return node
+/** The Pi SDK in the server is the pinned one: what the docs, the record format and the tests describe. */
+export function assertPiVersion(): void {
+  if (VERSION !== piVersion) throw new Error(`installed Pi is ${VERSION}; bangent is pinned to ${piVersion}. Run \`bun install --frozen-lockfile\`.`)
 }
