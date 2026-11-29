@@ -2,7 +2,8 @@ import { Popover } from '@base-ui/react/popover'
 import * as stylex from '@stylexjs/stylex'
 import { useEffect, type RefObject } from 'react'
 import { Icon } from './icons'
-import { border, color, size, space, type } from './tokens.stylex'
+import { surface } from './styles'
+import { border, breakpoint, color, radius, size, space, type } from './tokens.stylex'
 
 export interface ComposerMenuOption {
   id: string
@@ -19,7 +20,7 @@ export interface ComposerMenuProps {
   id: string
   label: string
   open: boolean
-  /** The popup aligns to this element's start edge and its bottom meets the element's top. */
+  /** The editor the popup sits above, aligned to its start edge. */
   anchor: RefObject<HTMLElement | null>
   options: readonly ComposerMenuOption[]
   activeIndex: number
@@ -29,39 +30,31 @@ export interface ComposerMenuProps {
   onClose: () => void
 }
 
-/** Rows have a fixed height, so the list always ends on a whole row. */
 const visibleRows = 8
 
 export const composerOptionId = (menuId: string, index: number) => `${menuId}-option-${index}`
 
 const styles = stylex.create({
   positioner: {
-    width: `max(${size.menuMinWidth}, var(--anchor-width))`,
+    width: `min(${size.dialogWidth}, var(--anchor-width))`,
     maxWidth: 'var(--available-width)',
+    paddingBottom: space.xs,
+    zIndex: 1,
   },
   popup: {
     boxSizing: 'border-box',
     width: '100%',
-    maxHeight: `min(calc(${size.control} * ${visibleRows} + ${border.hairline}), var(--available-height))`,
+    minWidth: 0,
+    maxHeight: `min(calc(${size.control} * ${visibleRows} + ${space.md}), var(--available-height) - ${space.xs})`,
     overflowY: 'auto',
-    margin: 0,
-    padding: 0,
-    borderWidth: 0,
-    borderStyle: 'solid',
-    borderTopWidth: border.hairline,
-    borderTopColor: color.hairline,
-    borderRadius: 0,
-    backgroundColor: color.paper,
-    color: color.ink,
-    boxShadow: 'none',
-    outline: 'none',
   },
   option: {
     display: 'flex',
     alignItems: 'center',
     gap: space.sm,
     boxSizing: 'border-box',
-    height: size.control,
+    height: { default: size.control, [breakpoint.compact]: size.touchTarget },
+    borderRadius: radius.sm,
     minWidth: 0,
     paddingBlock: 0,
     paddingInline: space.sm,
@@ -151,39 +144,36 @@ export function ComposerMenu({
             initialFocus={false}
             finalFocus={false}
             onMouseDown={(event) => event.preventDefault()}
-            {...stylex.props(styles.popup)}
+            {...stylex.props(surface.popup, styles.popup)}
           >
-            {options.length === 0 ? (
-              <p data-testid="composer-menu-empty" {...stylex.props(styles.empty)}>
-                {emptyText}
-              </p>
-            ) : (
-              <div role="listbox" id={id} aria-label={label}>
-                {options.map((option, index) => (
-                  <div
-                    key={option.id}
-                    id={composerOptionId(id, index)}
-                    role="option"
-                    aria-selected={index === activeIndex}
-                    data-selected={index === activeIndex ? 'true' : undefined}
-                    data-testid="composer-option"
-                    data-separated={option.separated ? 'true' : undefined}
-                    onPointerMove={() => {
-                      if (index !== activeIndex) onActiveChange(index)
-                    }}
-                    onClick={() => onSelect(index)}
-                    {...stylex.props(styles.option, option.separated && styles.separated, index === activeIndex && styles.active)}
-                  >
-                    <span {...stylex.props(styles.label, option.mono && styles.mono)}>{option.label}</span>
-                    {index === activeIndex || option.checked ? (
-                      <span data-testid="composer-option-check" aria-hidden="true" {...stylex.props(styles.check)}>
-                        <Icon name="check" tone="inherit" />
-                      </span>
-                    ) : null}
-                  </div>
-                ))}
-              </div>
-            )}
+            <div role="listbox" id={id} aria-label={label}>
+              {options.length === 0 && (
+                <p role="option" aria-disabled="true" data-testid="composer-menu-empty" {...stylex.props(styles.empty)}>{emptyText}</p>
+              )}
+              {options.map((option, index) => (
+                <div
+                  key={option.id}
+                  id={composerOptionId(id, index)}
+                  role="option"
+                  aria-selected={index === activeIndex}
+                  data-selected={index === activeIndex ? 'true' : undefined}
+                  data-testid="composer-option"
+                  data-separated={option.separated ? 'true' : undefined}
+                  onPointerMove={() => {
+                    if (index !== activeIndex) onActiveChange(index)
+                  }}
+                  onClick={() => onSelect(index)}
+                  {...stylex.props(styles.option, option.separated && styles.separated, index === activeIndex && styles.active)}
+                >
+                  <span {...stylex.props(styles.label, option.mono && styles.mono)}>{option.label}</span>
+                  {index === activeIndex || option.checked ? (
+                    <span data-testid="composer-option-check" aria-hidden="true" {...stylex.props(styles.check)}>
+                      <Icon name="check" tone="inherit" />
+                    </span>
+                  ) : null}
+                </div>
+              ))}
+            </div>
           </Popover.Popup>
         </Popover.Positioner>
       </Popover.Portal>

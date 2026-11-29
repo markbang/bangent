@@ -150,10 +150,10 @@ describe('formatting', () => {
   })
 
   test('formatToolSummary', () => {
-    expect(formatToolSummary({ count: 4, durationMs: 1800 })).toBe('4 calls · 1.8s')
-    expect(formatToolSummary({ count: 1, durationMs: 320 })).toBe('1 call · 320ms')
-    expect(formatToolSummary({ count: 4, durationMs: 1800, currentStep: running('t4') })).toBe('4 calls · 1.8s · edit')
-    expect(formatToolSummary({ count: 4 })).toBe('4 calls')
+    expect(formatToolSummary({ count: 4, durationMs: 1800 })).toBe('4 tool calls · 1.8s')
+    expect(formatToolSummary({ count: 1, durationMs: 320 })).toBe('1 tool call · 320ms')
+    expect(formatToolSummary({ count: 4, durationMs: 1800, currentStep: running('t4') })).toBe('4 tool calls · 1.8s · edit')
+    expect(formatToolSummary({ count: 4 })).toBe('4 tool calls')
   })
 
   test('formatToolAnnouncement', () => {
@@ -165,10 +165,10 @@ describe('formatting', () => {
       'Running edit apps/web/src/routes/index.tsx',
     )
     expect(formatToolAnnouncement({ count: 4, running: false, failed: false, failures: 0, durationMs: 1800 })).toBe(
-      '4 calls finished in 1.8s',
+      '4 tool calls finished in 1.8s',
     )
     expect(formatToolAnnouncement({ count: 4, running: false, failed: true, failures: 1, durationMs: 1800 })).toBe(
-      '4 calls finished in 1.8s with 1 failure',
+      '4 tool calls finished in 1.8s with 1 failure',
     )
   })
 

@@ -106,7 +106,7 @@ export function formatDuration(ms: number | undefined): string {
   return `${(ms / 1000).toFixed(1)}s`
 }
 
-const calls = (count: number) => `${count} ${count === 1 ? 'call' : 'calls'}`
+const calls = (count: number) => `${count} tool ${count === 1 ? 'call' : 'calls'}`
 
 export function formatToolSummary({
   count,

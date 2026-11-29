@@ -1,6 +1,7 @@
 :root,
 [data-theme="light"],
 html[data-theme="light"] {
+  --bangent-mark: url('/mark.svg');
   color-scheme: light;
   --bangent-color-ink: #0E0E10;
   --bangent-color-ink-2: #3A3A40;
@@ -23,6 +24,7 @@ html[data-theme="light"] {
 
 [data-theme="dark"],
 html[data-theme="dark"] {
+  --bangent-mark: url('/mark-dark.svg');
   color-scheme: dark;
   --bangent-color-ink: #F7F6F3;
   --bangent-color-ink-2: #B9B8B2;

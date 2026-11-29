@@ -119,6 +119,15 @@ export const surface = stylex.create({
     lineHeight: type.bodyLineHeight,
     '::placeholder': { color: color.ink3 },
   },
+  embeddedTextarea: {
+    minHeight: { default: '2lh', [breakpoint.compact]: size.touchTarget },
+    maxHeight: `min(calc(6lh + ${space.sm}), 24dvh)`,
+    paddingInline: space.sm,
+    paddingBlock: space.xs,
+    borderBottomWidth: 0,
+    outlineStyle: 'none',
+    fontSize: `max(1rem, ${type.bodySize})`,
+  },
   /** Keeps the focus ring above a popup that sits on the textarea's top edge. */
   textareaRaised: {
     position: 'relative',

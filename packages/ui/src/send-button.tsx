@@ -1,7 +1,7 @@
 import * as stylex from '@stylexjs/stylex'
 import { Icon } from './icons'
 import { focusRing } from './styles'
-import { breakpoint, color, size, type } from './tokens.stylex'
+import { breakpoint, color, radius, size, type } from './tokens.stylex'
 
 export interface SendButtonProps {
   mode: 'send' | 'stop'
@@ -23,21 +23,21 @@ const styles = stylex.create({
     padding: 0,
     margin: 0,
     borderWidth: 0,
-    borderRadius: 0,
+    borderRadius: radius.pill,
     boxShadow: 'none',
-    backgroundColor: { default: color.ink, ':disabled': color.hairline },
-    color: { default: color.paper, ':disabled': color.ink2 },
+    backgroundColor: { default: color.iris, ':disabled': color.hairline },
+    color: { default: color.onIris, ':disabled': color.ink3 },
     fontFamily: type.font,
     fontSize: type.controlSize,
     lineHeight: 1,
     cursor: { default: 'pointer', ':disabled': 'default' },
   },
+  stop: { backgroundColor: color.ink, color: color.paper },
 })
 
 const icon = { send: 'arrow-up', stop: 'square' } as const
 const label = { send: 'Send', stop: 'Stop' } as const
 
-/** The composer's square action: submits the form to send, or stops the running reply. */
 export function SendButton({ mode, disabled = false, onClick, ...props }: SendButtonProps) {
   return (
     <button
@@ -46,9 +46,9 @@ export function SendButton({ mode, disabled = false, onClick, ...props }: SendBu
       disabled={disabled}
       onClick={onClick}
       {...props}
-      {...stylex.props(styles.base, focusRing.ring)}
+      {...stylex.props(styles.base, mode === 'stop' && styles.stop, focusRing.ring)}
     >
-      <Icon name={icon[mode]} tone="inherit" />
+      <Icon name={icon[mode]} size={20} tone="inherit" />
     </button>
   )
 }

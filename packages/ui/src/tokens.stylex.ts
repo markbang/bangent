@@ -103,7 +103,7 @@ export const size = stylex.defineVars({
   touchTarget: '44px',
   swatch: '64px',
   composerMax: '161px',
-  composerSend: '30px',
+  composerSend: '36px',
   sheetWidth: '320px',
   icon: '16px',
   iconLarge: '20px',

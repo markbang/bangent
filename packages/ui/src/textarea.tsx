@@ -21,6 +21,8 @@ export interface TextareaProps {
   onBlur?: FocusEventHandler<HTMLTextAreaElement>
   onCompositionStart?: CompositionEventHandler<HTMLTextAreaElement>
   onCompositionEnd?: CompositionEventHandler<HTMLTextAreaElement>
+  /** The containing editor supplies the frame and focus ring. */
+  embedded?: boolean
   placeholder?: string
   rows?: number
   testId?: string
@@ -29,7 +31,7 @@ export interface TextareaProps {
   popup?: { id: string; open: boolean; activeId: string | undefined }
 }
 
-export function Textarea({ testId, rows = 1, popup, ...props }: TextareaProps) {
+export function Textarea({ testId, rows = 1, popup, embedded = false, ...props }: TextareaProps) {
   const combobox = popup
     ? {
         role: 'combobox',
@@ -47,7 +49,7 @@ export function Textarea({ testId, rows = 1, popup, ...props }: TextareaProps) {
       data-testid={testId}
       {...combobox}
       {...props}
-      {...stylex.props(surface.textarea, focusRing.ring, popup?.open && surface.textareaRaised)}
+      {...stylex.props(surface.textarea, embedded ? surface.embeddedTextarea : focusRing.ring, popup?.open && surface.textareaRaised)}
     />
   )
 }

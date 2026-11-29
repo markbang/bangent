@@ -167,10 +167,7 @@ const styles = stylex.create({
     paddingBottom: `max(${space.lg}, env(safe-area-inset-bottom))`,
   },
   writingArea: {
-    paddingBlockStart: space.md,
-    borderTopWidth: border.hairline,
-    borderTopStyle: 'solid',
-    borderTopColor: color.hairline,
+    paddingBlockStart: space.sm,
   },
   status: {
     display: 'flex',

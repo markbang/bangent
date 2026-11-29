@@ -3,17 +3,18 @@ import { Button } from './button'
 
 export interface FilePickerProps {
   children: ReactNode
+  label?: string
   onFiles: (files: File[]) => void
   multiple?: boolean
   testIds?: { button?: string; input?: string }
 }
 
 /** A text action that opens the system file picker; the native input stays hidden. */
-export function FilePicker({ children, onFiles, multiple = true, testIds = {} }: FilePickerProps) {
+export function FilePicker({ children, label, onFiles, multiple = true, testIds = {} }: FilePickerProps) {
   const input = useRef<HTMLInputElement>(null)
   return (
     <>
-      <Button variant="quiet" data-testid={testIds.button} onClick={() => input.current?.click()}>
+      <Button variant="quiet" aria-label={label} title={label} data-testid={testIds.button} onClick={() => input.current?.click()}>
         {children}
       </Button>
       <input

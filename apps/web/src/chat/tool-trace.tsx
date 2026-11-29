@@ -1,5 +1,5 @@
 import { Disclosure, Icon, Spinner, visuallyHidden } from '@bangent/ui'
-import { border, color, motion, size, space, type } from '@bangent/ui/tokens.stylex'
+import { color, motion, size, space, type } from '@bangent/ui/tokens.stylex'
 import * as stylex from '@stylexjs/stylex'
 import { useEffect, useRef, useState } from 'react'
 import {
@@ -26,15 +26,7 @@ const reducedMotion = '@media (prefers-reduced-motion: reduce)'
 const tickMs = 100
 
 const styles = stylex.create({
-  root: {
-    minWidth: 0,
-    borderTopWidth: border.hairline,
-    borderTopStyle: 'solid',
-    borderTopColor: color.hairline,
-    borderBottomWidth: border.hairline,
-    borderBottomStyle: 'solid',
-    borderBottomColor: color.hairline,
-  },
+  root: { minWidth: 0 },
   row: {
     display: 'flex',
     alignItems: 'baseline',
@@ -48,6 +40,11 @@ const styles = stylex.create({
     color: color.ink,
   },
   summary: {
+    alignItems: 'center',
+    justifyContent: 'flex-start',
+    flexWrap: 'wrap',
+    color: color.ink3,
+    fontFamily: type.font,
     fontSize: type.captionSize,
     lineHeight: type.captionLineHeight,
   },
@@ -97,12 +94,10 @@ const styles = stylex.create({
   },
   steps: {
     margin: 0,
-    padding: 0,
+    paddingBlock: space.xs,
+    paddingInlineStart: space.md,
     listStyle: 'none',
     minWidth: 0,
-    borderTopWidth: border.hairline,
-    borderTopStyle: 'solid',
-    borderTopColor: color.hairline,
   },
   step: { minWidth: 0 },
   stepPanel: {
@@ -272,7 +267,7 @@ export function ToolTrace({ block, pending = false }: ToolTraceProps) {
   const announcement = useAnnouncement(stats, live)
 
   return (
-    <li data-testid="tool-group" aria-live="off" {...stylex.props(styles.root)}>
+    <div data-testid="tool-group" aria-live="off" {...stylex.props(styles.root)}>
       <Disclosure
         open={open}
         onOpenChange={setManualOpen}
@@ -280,12 +275,13 @@ export function ToolTrace({ block, pending = false }: ToolTraceProps) {
         panelTestId="tool-panel"
         trigger={
           <span {...stylex.props(styles.row, styles.summary)}>
+            <span>{formatToolSummary(stats)}</span>
+            {stats.failures > 0 && <span {...stylex.props(styles.failed)}> · {stats.failures} failed</span>}
             <span aria-hidden {...stylex.props(styles.cell)}>
               <span {...stylex.props(styles.chevron, open && styles.chevronOpen)}>
                 <Icon name="chevron-down" tone="inherit" />
               </span>
             </span>
-            <span {...stylex.props(styles.text)}>{formatToolSummary(stats)}</span>
           </span>
         }
       >
@@ -298,6 +294,6 @@ export function ToolTrace({ block, pending = false }: ToolTraceProps) {
       <span data-testid="tool-live" role="status" aria-live="polite" aria-atomic="true" {...stylex.props(visuallyHidden.root)}>
         {announcement}
       </span>
-    </li>
+    </div>
   )
 }

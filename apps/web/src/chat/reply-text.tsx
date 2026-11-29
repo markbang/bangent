@@ -1,0 +1,86 @@
+import { color, radius, space, type } from '@bangent/ui/tokens.stylex'
+import * as stylex from '@stylexjs/stylex'
+import Markdown, { RuleType, type MarkdownToJSX } from 'markdown-to-jsx/react'
+import { memo, type PropsWithChildren } from 'react'
+
+const styles = stylex.create({
+  body: {
+    display: 'grid',
+    gap: space.md,
+    minWidth: 0,
+    fontFamily: type.monoFont,
+    fontSize: type.bodySize,
+    lineHeight: type.bodyLineHeight,
+    overflowWrap: 'anywhere',
+  },
+  paragraph: { margin: 0, maxWidth: '72ch', whiteSpace: 'pre-wrap' },
+  heading: { margin: 0, fontSize: type.headingSize, lineHeight: type.headingLineHeight, fontWeight: type.headingWeight },
+  subheading: { margin: 0, fontSize: type.bodySize, fontWeight: type.headingWeight },
+  list: { margin: 0, paddingInlineStart: '2ch' },
+  code: {
+    paddingInline: space.xs,
+    borderRadius: space.xs,
+    backgroundColor: color.surface2,
+    fontFamily: type.monoFont,
+    fontSize: type.monoSize,
+  },
+  block: {
+    minWidth: 0,
+    margin: 0,
+    paddingBlock: space.md,
+    paddingInline: space.lg,
+    overflowX: 'auto',
+    backgroundColor: color.paper,
+    color: color.ink2,
+    fontFamily: type.monoFont,
+    fontSize: type.monoSize,
+    lineHeight: type.terminalLineHeight,
+    borderRadius: radius.sm,
+  },
+  quote: { margin: 0, paddingInlineStart: space.lg, color: color.ink2 },
+  link: { color: color.iris, textUnderlineOffset: '0.16em' },
+  tableScroll: { minWidth: 0, overflowX: 'auto' },
+  cell: { paddingInlineEnd: space.lg, paddingBlock: space.xs, textAlign: 'start', verticalAlign: 'top' },
+})
+
+const options: MarkdownToJSX.Options = {
+  forceBlock: true,
+  disableParsingRawHTML: true,
+  preserveFrontmatter: true,
+  wrapper: null,
+  renderRule(next, node, _renderChildren, state) {
+    if (node.type === RuleType.codeBlock) return <pre key={state.key} {...stylex.props(styles.block)}><code>{node.text}</code></pre>
+    return next()
+  },
+  overrides: {
+    p: { props: stylex.props(styles.paragraph) },
+    h1: { component: 'h2', props: stylex.props(styles.heading) },
+    h2: { props: stylex.props(styles.heading) },
+    h3: { props: stylex.props(styles.heading) },
+    h4: { props: stylex.props(styles.subheading) },
+    h5: { props: stylex.props(styles.subheading) },
+    h6: { props: stylex.props(styles.subheading) },
+    ul: { props: stylex.props(styles.list) },
+    ol: { props: stylex.props(styles.list) },
+    code: { props: stylex.props(styles.code) },
+    blockquote: { props: stylex.props(styles.quote) },
+    a: ({ href, children }: PropsWithChildren<{ href?: string }>) => href && /^https?:\/\//i.test(href)
+      ? <a href={href} target="_blank" rel="noreferrer" {...stylex.props(styles.link)}>{children}</a>
+      : <span title={href}>{children}</span>,
+    // Opening saved replies must not make requests on the user's behalf.
+    img: ({ alt, src }: { alt?: string; src?: string }) => <span title={src}>{alt || src}</span>,
+    table: ({ children }: PropsWithChildren) => <div {...stylex.props(styles.tableScroll)}><table>{children}</table></div>,
+    th: ({ children }: PropsWithChildren) => <th {...stylex.props(styles.cell)}>{children}</th>,
+    td: ({ children }: PropsWithChildren) => <td {...stylex.props(styles.cell)}>{children}</td>,
+  },
+}
+
+const liveOptions = { ...options, optimizeForStreaming: true }
+
+export const ReplyText = memo(function ReplyText({ text, streaming }: { text: string; streaming: boolean }) {
+  return (
+    <div data-testid="assistant-text" {...stylex.props(styles.body)}>
+      <Markdown options={streaming ? liveOptions : options}>{text}</Markdown>
+    </div>
+  )
+})

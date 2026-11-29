@@ -106,7 +106,7 @@ test('tool, diff panel, stop/resume and error/retry at 1440x900', async ({ page 
   const group = page.getByTestId('tool-group')
   const summary = group.getByTestId('tool-summary')
   await expect(summary).toHaveAttribute('aria-expanded', 'false')
-  await expect(summary).toHaveText(/^1 call( · (\d+ms|\d+\.\ds))?$/)
+  await expect(summary).toHaveText(/^1 tool call( · (\d+ms|\d+\.\ds))?$/)
   await summary.focus()
   await page.keyboard.press('Enter')
   await expect(summary).toHaveAttribute('aria-expanded', 'true')
@@ -175,7 +175,7 @@ test('keyboard reaches the composer with a visible focus ring', async ({ page })
   }
   const input = page.getByTestId('composer-input')
   await expect(input).toBeFocused()
-  expect(await input.evaluate((node) => getComputedStyle(node).outlineStyle)).not.toBe('none')
+  expect(await page.getByRole('form', { name: 'Compose message' }).evaluate((node) => getComputedStyle(node).outlineStyle)).not.toBe('none')
 
   await page.keyboard.type('first line')
   await page.keyboard.press('Shift+Enter')
@@ -259,7 +259,7 @@ test('no horizontal overflow at 1440, 768 and 375, with screenshots', async ({ p
 
 const tracePrompt = 'trace: run the checks'
 const traceDone = 'Ran 4 tools.'
-const finishedSummary = /^4 calls · (\d+ms|\d+\.\ds)$/
+const finishedSummary = /^4 tool calls · (\d+ms|\d+\.\ds) · 1 failed$/
 
 async function startTrace(page: Page) {
   await newChat(page)
@@ -298,15 +298,15 @@ test('a tool trace auto-expands while running, collapses when done, and opens by
   const runningIcon = group.getByRole('img', { name: 'Running' })
   await expect(runningIcon).toBeVisible()
   expect(await runningIcon.evaluate((node) => getComputedStyle(node).animationName)).not.toBe('none')
-  await expect(summary).toHaveText(/^\d+ calls? · (\d+ms|\d+\.\ds) · (bash|read|edit)$/)
+  await expect(summary).toHaveText(/^\d+ tool calls? · (\d+ms|\d+\.\ds) · (bash|read|edit)$/)
   await expect(group.getByTestId('tool-live')).toHaveText(/^Running (bash( bun test| bun run lint)?|read( apps\/web\/src\/chat\/diff-view\.tsx)?|edit( apps\/web\/src\/routes\/index\.tsx)?)$/)
-  await waitForSummary(summary, /^4 calls · (\d+ms|\d+\.\ds) · bash$/)
+  await waitForSummary(summary, /^4 tool calls · (\d+ms|\d+\.\ds) · bash$/)
 
   await expect(lastAssistantText(page)).toHaveText(traceDone)
   await expect(summary).toHaveAttribute('aria-expanded', 'false')
   await expect(group.getByTestId('tool-panel')).toBeHidden()
   await expect(summary).toHaveText(finishedSummary)
-  await expect(group.getByTestId('tool-live')).toHaveText(/^4 calls finished in (\d+ms|\d+\.\ds) with 1 failure$/)
+  await expect(group.getByTestId('tool-live')).toHaveText(/^4 tool calls finished in (\d+ms|\d+\.\ds) with 1 failure$/)
   await expect(group.getByRole('img', { name: 'Running' })).toHaveCount(0)
 
   await summary.click()
@@ -698,7 +698,9 @@ test('@ queries the real file API: a root file is listed, nonsense shows No file
 
   await input.fill('')
   await input.pressSequentially('@zzqx-no-such-file')
-  await expect(page.getByTestId('composer-menu-empty')).toHaveText('No files')
+  const empty = page.getByRole('listbox', { name: 'References' })
+  await expect(empty.getByRole('option', { name: 'No files' })).toBeDisabled()
+  await expect(input).toHaveAttribute('aria-controls', (await empty.getAttribute('id'))!)
   await expect(composerOptions(page)).toHaveCount(0)
   await page.keyboard.press('Escape')
   await expect(composerMenu(page)).toHaveCount(0)
@@ -754,7 +756,7 @@ test('/model and the model button pick a model that is sent with the next messag
   const input = await readyComposer(page)
   const button = page.getByTestId('model-button')
   await expect(button).toHaveText('Claude Sonnet 4.5')
-  await expect(button).toHaveAttribute('aria-label', 'Choose model')
+  await expect(button).toHaveAccessibleName('Choose model: Claude Sonnet 4.5')
   await expect(button).toHaveAttribute('aria-haspopup', 'listbox')
   await expect(button).toHaveAttribute('aria-expanded', 'false')
 
@@ -946,7 +948,7 @@ test('dictation renders only when the browser has speech recognition, and record
   expect(errors).toEqual([])
 })
 
-test('the composer popup is a top-hairline paper panel above the input, with screenshots', async ({ page }) => {
+test('reference suggestions stay above the editor without covering the writing or its controls', async ({ page }) => {
   const errors = trackErrors(page)
   ensureDir(composerScreenshotDir)
 
@@ -967,45 +969,14 @@ test('the composer popup is a top-hairline paper panel above the input, with scr
     await expect.poll(() => optionText(selected)).toBe(`${nextLabel}✓`)
     await expect(selected.getByTestId('composer-option-check').locator('svg')).toBeVisible()
 
-    const style = await menu.evaluate((node) => {
-      const computed = getComputedStyle(node)
-      return {
-        radius: computed.borderRadius,
-        shadow: computed.boxShadow,
-        top: computed.borderTopWidth,
-        topStyle: computed.borderTopStyle,
-        bottom: computed.borderBottomWidth,
-        left: computed.borderLeftWidth,
-        right: computed.borderRightWidth,
-        transition: computed.transitionDuration,
-        animation: computed.animationName,
-      }
-    })
-    expect(style).toEqual({
-      radius: '0px',
-      shadow: 'none',
-      top: '1px',
-      topStyle: 'solid',
-      bottom: '0px',
-      left: '0px',
-      right: '0px',
-      transition: '0s',
-      animation: 'none',
-    })
     const menuBox = (await menu.boundingBox())!
-    const inputBox = (await input.boundingBox())!
-    expect(Math.abs(menuBox.y + menuBox.height - inputBox.y), 'menu bottom meets input top').toBeLessThanOrEqual(1)
-    expect(Math.abs(menuBox.x - inputBox.x), 'menu aligns to the input').toBeLessThanOrEqual(1)
-    expect(menuBox.width).toBeGreaterThanOrEqual(176)
-    expect(menuBox.x).toBeGreaterThanOrEqual(0)
-    expect(menuBox.x + menuBox.width).toBeLessThanOrEqual(width)
-    const sendBox = (await page.getByTestId('send-button').boundingBox())!
-    expect(menuBox.x + menuBox.width, 'menu stays clear of the send button').toBeLessThanOrEqual(sendBox.x)
-    const row = await selected.evaluate((node) => {
-      const label = node.firstElementChild as HTMLElement
-      return { display: getComputedStyle(node).display, overflow: getComputedStyle(label).textOverflow, check: node.lastElementChild?.getAttribute('data-testid') }
-    })
-    expect(row).toEqual({ display: 'flex', overflow: 'ellipsis', check: 'composer-option-check' })
+    const editor = page.getByRole('form', { name: 'Compose message' })
+    const editorBox = (await editor.boundingBox())!
+    expect(menuBox.y + menuBox.height).toBeLessThanOrEqual(editorBox.y)
+    expect(Math.abs(menuBox.x - editorBox.x)).toBeLessThanOrEqual(1)
+    await expect(selected).toBeInViewport()
+    await expect(editor.getByRole('button', { name: 'Send' })).toBeInViewport({ ratio: 1 })
+    await expect(input).toBeFocused()
     await expectNoHorizontalOverflow(page)
     await page.screenshot({ path: join(composerScreenshotDir, `composer-${width}.png`) })
   }
@@ -1095,58 +1066,28 @@ test('an attachment over 10 MB shows a composer error and sends nothing', async 
   expect(errors).toEqual([])
 })
 
-test('the send control is a square: ink when ready, ink-2 on hairline when not, Stop while streaming', async ({ page }) => {
+test('the editor offers Send for a nonempty draft and Stop in its place while streaming', async ({ page }) => {
   const errors = trackErrors(page)
   await page.setViewportSize({ width: 1440, height: 900 })
   await open(page)
   await newChat(page)
   const input = await readyComposer(page)
-  const button = page.getByTestId('send-button')
-  await expect(button).toHaveAttribute('aria-label', 'Send')
-
-  const look = () =>
-    button.evaluate((node) => {
-      const style = getComputedStyle(node)
-      const probe = document.createElement('span')
-      document.body.append(probe)
-      const resolve = (name: string) => {
-        probe.style.color = `var(--bangent-color-${name})`
-        return getComputedStyle(probe).color
-      }
-      const tokens = { ink: resolve('ink'), ink2: resolve('ink-2'), paper: resolve('paper'), hairline: resolve('hairline') }
-      probe.remove()
-      const box = node.getBoundingClientRect()
-      return {
-        width: box.width,
-        height: box.height,
-        radius: style.borderRadius,
-        shadow: style.boxShadow,
-        opacity: style.opacity,
-        background: style.backgroundColor,
-        color: style.color,
-        tokens,
-      }
-    })
-
+  const editor = page.getByRole('form', { name: 'Compose message' })
+  const button = editor.getByRole('button', { name: 'Send', exact: true })
+  await expect(button).toBeDisabled()
   ensureDir(sendScreenshotDir)
-  const off = await look()
-  expect(off).toMatchObject({ width: 30, height: 30, radius: '0px', shadow: 'none', opacity: '1' })
-  expect(off.background).toBe(off.tokens.hairline)
-  expect(off.color).toBe(off.tokens.ink2)
   await page.screenshot({ path: join(sendScreenshotDir, 'send-disabled-1440.png'), fullPage: true })
 
   await input.fill('slow answer please')
-  const on = await look()
-  expect(on).toMatchObject({ width: 30, height: 30, radius: '0px', shadow: 'none', opacity: '1' })
-  expect(on.background).toBe(on.tokens.ink)
-  expect(on.color).toBe(on.tokens.paper)
+  await expect(button).toBeEnabled()
+  const sendBox = (await button.boundingBox())!
   await page.screenshot({ path: join(sendScreenshotDir, 'send-enabled-1440.png'), fullPage: true })
 
   await page.keyboard.press('Enter')
-  const stop = page.getByTestId('stop-button')
-  await expect(stop).toHaveAttribute('aria-label', 'Stop')
+  const stop = editor.getByRole('button', { name: 'Stop', exact: true })
+  await expect(stop).toBeVisible()
   const stopBox = (await stop.boundingBox())!
-  expect([stopBox.width, stopBox.height]).toEqual([30, 30])
+  expect([stopBox.width, stopBox.height]).toEqual([sendBox.width, sendBox.height])
   await stop.click()
   await expect(page.getByTestId('resume-button')).toBeVisible()
 
@@ -1535,6 +1476,45 @@ test('a phone can find and reopen a session; closing the sheet clears only its s
   await expect(search).toHaveValue('')
   await page.keyboard.press('Escape')
   await expect(trigger).toBeFocused()
+})
+
+test('a phone reads structured replies without loading embedded media; prompts stay literal', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await open(page)
+  const id = await newChat(page)
+  await page.setViewportSize({ width: 320, height: 568 })
+  const media: string[] = []
+  await page.route('**/review-image.png', async (route) => {
+    media.push(route.request().url())
+    await route.abort()
+  })
+  const code = 'const names = ' + 'files.'.repeat(32) + 'keys()'
+  const raw = [
+    '检查一下。', '## Files', '- 保留 `index.ts`\n- Keep notes', `\`\`\`ts\n${code}\n\`\`\``,
+    '<kbd>Esc</kbd>', '![diagram](/review-image.png)', '[Manual](https://example.test/manual)',
+  ].join('\n\n')
+  const saved = page.waitForResponse((r) => r.request().method() === 'PUT' && r.url().endsWith(`/api/sessions/${id}`)
+    && r.request().postDataJSON().messages.some((m: { role: string }) => m.role === 'assistant'))
+  await send(page, raw)
+  await expect(page.getByTestId('stop-button')).toHaveCount(0)
+  expect((await saved).ok()).toBe(true)
+  for (const reload of [false, true]) {
+    if (reload) await page.reload()
+    const reply = lastAssistantText(page)
+    await expect(reply.getByRole('heading', { name: 'Files' })).toBeVisible()
+    await expect(reply.getByRole('listitem')).toHaveCount(2)
+    await expect(reply.locator('pre code')).toHaveText(code)
+    await expect(reply.getByText('<kbd>Esc</kbd>', { exact: true })).toBeVisible()
+    await expect(reply.getByRole('link', { name: 'Manual' })).toHaveAttribute('href', 'https://example.test/manual')
+    await expect(reply.locator('kbd, img')).toHaveCount(0)
+    await expect(reply.getByText('diagram', { exact: true })).toBeVisible()
+    await expect(page.getByTestId('user-message')).toHaveText(raw)
+    await expectNoHorizontalOverflow(page)
+    const pre = reply.locator('pre')
+    expect(await pre.evaluate((node) => node.scrollWidth > node.clientWidth)).toBe(true)
+    await expect(page.getByRole('form', { name: 'Compose message' }).getByRole('button', { name: 'Attach files' })).toBeInViewport()
+  }
+  expect(media).toEqual([])
 })
 
 test('a long change list leaves conflict decisions and the composer in reach on a phone', async ({ page }) => {

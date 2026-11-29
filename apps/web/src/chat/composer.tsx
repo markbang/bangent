@@ -1,5 +1,5 @@
 import { Button, ComposerMenu, composerOptionId, FilePicker, Icon, SendButton, Textarea } from '@bangent/ui'
-import { color, radius, size, space, type } from '@bangent/ui/tokens.stylex'
+import { border, breakpoint, color, focus, radius, size, space, type } from '@bangent/ui/tokens.stylex'
 import * as stylex from '@stylexjs/stylex'
 import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
 import {
@@ -44,30 +44,38 @@ const styles = stylex.create({
   form: {
     display: 'flex',
     flexDirection: 'column',
-    gap: space.xs,
+    gap: space.sm,
     minWidth: 0,
     margin: 0,
-  },
-  row: {
-    display: 'flex',
-    alignItems: 'flex-end',
-    gap: space.md,
-    minWidth: 0,
-  },
-  field: {
-    flexGrow: 1,
-    minWidth: 0,
+    padding: space.sm,
+    paddingBlockStart: space.md,
+    backgroundColor: color.paper,
+    borderWidth: border.hairline,
+    borderStyle: 'solid',
+    borderColor: color.hairline,
+    borderRadius: radius.lg,
+    outlineWidth: focus.width,
+    outlineStyle: { default: 'none', ':has(textarea:focus-visible)': 'solid' },
+    outlineOffset: 0,
+    outlineColor: color.iris,
   },
   tools: {
     display: 'flex',
     alignItems: 'center',
-    flexWrap: 'wrap',
-    columnGap: space.lg,
-    rowGap: space.xs,
+    gap: { default: space.lg, [breakpoint.compact]: space.xs },
     minWidth: 0,
   },
   model: {
-    marginInlineStart: 'auto',
+    minWidth: 0,
+    marginInlineEnd: 'auto',
+    paddingInline: space.sm,
+  },
+  modelLabel: {
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+  },
+  actionLabel: {
+    display: { default: 'inline', [breakpoint.compact]: 'none' },
   },
   attachments: {
     display: 'flex',
@@ -195,7 +203,7 @@ export function Composer({
   error,
 }: ComposerProps) {
   const menuId = useId()
-  const fieldRef = useRef<HTMLDivElement>(null)
+  const formRef = useRef<HTMLFormElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const [guard] = useState(createSendGuard)
   const pendingCaret = useRef<number | null>(null)
@@ -318,6 +326,8 @@ export function Composer({
 
   return (
     <form
+      ref={formRef}
+      aria-label="Compose message"
       data-testid="composer"
       {...stylex.props(styles.form)}
       onSubmit={(event: FormEvent) => {
@@ -352,90 +362,85 @@ export function Composer({
           ))}
         </ul>
       ) : null}
-      <div {...stylex.props(styles.row)}>
-        <div ref={fieldRef} {...stylex.props(styles.field)}>
-          <Textarea
-            ref={inputRef}
-            testId="composer-input"
-            aria-label="Message"
-            placeholder={dictation.recording ? 'Listening…' : 'Message'}
-            rows={1}
-            value={value}
-            popup={{ id: menuId, open, activeId: items.length > 0 ? composerOptionId(menuId, activeIndex) : undefined }}
-            onChange={(event) => {
-              const next = event.target.value
-              const nextCaret = event.target.selectionStart
-              const nextTrigger = detectTrigger(next, nextCaret)
-              if (!nextTrigger || nextTrigger.start !== dismissedAt) setDismissedAt(null)
-              setModelOpen(false)
-              setActive(0)
-              setCaret(nextCaret)
-              onChange(next)
-            }}
-            onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
-            onPaste={(event) => {
-              const pasted = Array.from(event.clipboardData.files)
-              if (pasted.length === 0) return
-              event.preventDefault()
-              onAttach(pasted)
-            }}
-            onCompositionStart={guard.compositionStart}
-            onCompositionEnd={guard.compositionEnd}
-            onKeyDown={onKeyDown}
-            onFocus={() => setFocused(true)}
-            onBlur={() => {
-              setFocused(false)
-              setModelOpen(false)
-            }}
-          />
-        </div>
+      <Textarea
+        embedded
+        ref={inputRef}
+        testId="composer-input"
+        aria-label="Message"
+        placeholder={dictation.recording ? 'Listening…' : 'Message'}
+        rows={2}
+        value={value}
+        popup={{ id: menuId, open, activeId: items.length > 0 ? composerOptionId(menuId, activeIndex) : undefined }}
+        onChange={(event) => {
+          const next = event.target.value
+          const nextCaret = event.target.selectionStart
+          const nextTrigger = detectTrigger(next, nextCaret)
+          if (!nextTrigger || nextTrigger.start !== dismissedAt) setDismissedAt(null)
+          setModelOpen(false)
+          setActive(0)
+          setCaret(nextCaret)
+          onChange(next)
+        }}
+        onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
+        onPaste={(event) => {
+          const pasted = Array.from(event.clipboardData.files)
+          if (pasted.length === 0) return
+          event.preventDefault()
+          onAttach(pasted)
+        }}
+        onCompositionStart={guard.compositionStart}
+        onCompositionEnd={guard.compositionEnd}
+        onKeyDown={onKeyDown}
+        onFocus={() => setFocused(true)}
+        onBlur={() => {
+          setFocused(false)
+          setModelOpen(false)
+        }}
+      />
+      <div {...stylex.props(styles.tools)}>
+        <Button
+          variant="quiet"
+          style={styles.model}
+          data-testid="model-button"
+          aria-label={`Choose model: ${modelLabel}`}
+          title={modelLabel}
+          aria-haspopup="listbox"
+          aria-expanded={open && modelOpen}
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={() => (modelOpen ? close() : openModels())}
+        >
+          <span {...stylex.props(styles.modelLabel)}>{modelLabel}</span>
+          <Icon name="chevron-down" />
+        </Button>
+        <FilePicker label="Attach files" onFiles={onAttach} testIds={{ button: 'attach-button', input: 'attach-input' }}>
+          <Icon name="paperclip" />
+          <span {...stylex.props(styles.actionLabel)}>Attach</span>
+        </FilePicker>
+        {dictation.supported ? (
+          <Button
+            variant="quiet"
+            data-testid="dictate-button"
+            aria-label={dictation.recording ? 'Stop dictation' : 'Dictate'}
+            title={dictation.recording ? 'Stop dictation' : 'Dictate'}
+            aria-pressed={dictation.recording}
+            onClick={dictation.toggle}
+          >
+            <Icon name={dictation.recording ? 'mic-off' : 'mic'} />
+            <span {...stylex.props(styles.actionLabel)}>{dictation.recording ? 'Listening' : 'Dictate'}</span>
+            {dictation.recording ? <span data-testid="dictate-dot" aria-hidden="true" {...stylex.props(styles.dot)} /> : null}
+          </Button>
+        ) : null}
         {streaming ? (
           <SendButton mode="stop" data-testid="stop-button" onClick={onStop} />
         ) : (
           <SendButton mode="send" data-testid="send-button" disabled={blank} />
         )}
       </div>
-      <div {...stylex.props(styles.tools)}>
-        <FilePicker onFiles={onAttach} testIds={{ button: 'attach-button', input: 'attach-input' }}>
-          <Icon name="paperclip" />
-          Attach
-        </FilePicker>
-        {dictation.supported ? (
-          <Button variant="quiet" data-testid="dictate-button" aria-pressed={dictation.recording} onClick={dictation.toggle}>
-            {dictation.recording ? (
-              <>
-                <Icon name="mic-off" tone="inherit" />
-                Listening
-                <span data-testid="dictate-dot" aria-hidden="true" {...stylex.props(styles.dot)} />
-              </>
-            ) : (
-              <>
-                <Icon name="mic" />
-                Dictate
-              </>
-            )}
-          </Button>
-        ) : null}
-        <div {...stylex.props(styles.model)}>
-          <Button
-            variant="quiet"
-            data-testid="model-button"
-            aria-label="Choose model"
-            aria-haspopup="listbox"
-            aria-expanded={open && modelOpen}
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={() => (modelOpen ? close() : openModels())}
-          >
-            {modelLabel}
-            <Icon name="chevron-down" />
-          </Button>
-        </div>
-      </div>
       <ComposerMenu
         id={menuId}
         label={modelOpen ? 'Models' : trigger?.kind === 'command' ? 'Commands' : 'References'}
         open={open}
-        anchor={fieldRef}
+        anchor={formRef}
         options={items}
         activeIndex={activeIndex}
         emptyText={modelOpen ? 'No models' : trigger?.kind === 'command' ? 'No commands' : 'No files'}
