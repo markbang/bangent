@@ -1,6 +1,6 @@
 # Bangent · 界面设计指南 / Design guide
 
-[页面规范 / Page rules](#page-rules) · [验收 / Acceptance](#acceptance) · [改版实测 / Product evidence](#product-evidence)
+[页面规范 / Page rules](#page-rules) · [验收 / Acceptance](#acceptance) · [改版实测 / Product evidence](#product-evidence) · [输入框与模型选择器 / Model picker study](docs/design/model-picker-study.md)
 
 Bangent 是在自己电脑上运行的编码助手。最常见的动作是续写一段对话、读懂一次工具调用、决定要不要接受改动。它需要一张好用的工作台，不需要一个介绍 AI 的首页。
 
