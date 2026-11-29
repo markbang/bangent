@@ -1,8 +1,8 @@
 import * as stylex from '@stylexjs/stylex'
 import type { ButtonHTMLAttributes, Ref } from 'react'
-import { focusRing } from './styles'
+import { focusRing, surface } from './styles'
 import { type IconName } from './icon-names'
-import { border, breakpoint, color, size } from './tokens.stylex'
+import { border, color, size } from './tokens.stylex'
 
 export { iconLabels, iconNames, type IconName } from './icon-names'
 
@@ -82,27 +82,9 @@ const styles = stylex.create({
     },
   },
   danger: { color: color.bad },
-  button: {
-    appearance: 'none',
-    display: 'inline-flex',
-    alignItems: 'center',
-    justifyContent: 'center',
-    flexShrink: 0,
-    boxSizing: 'border-box',
-    width: { default: size.iconButton, [breakpoint.compact]: size.touchTarget },
-    height: { default: size.iconButton, [breakpoint.compact]: size.touchTarget },
-    padding: 0,
-    margin: 0,
-    borderWidth: 0,
-    borderStyle: 'none',
-    borderRadius: 0,
-    boxShadow: 'none',
-    backgroundColor: 'transparent',
-    color: { default: color.ink3, ':hover': color.ink, ':focus-visible': color.ink },
-    cursor: 'pointer',
-  },
   buttonActive: {
-    color: color.ink,
+    color: color.iris,
+    backgroundColor: color.irisWash,
   },
   buttonDanger: {
     color: { default: color.bad, ':hover': color.bad, ':focus-visible': color.bad },
@@ -172,7 +154,7 @@ export function IconButton({ label, name, size: pixels = 16, tone = 'muted', act
       {...props}
       aria-label={label}
       data-icon-only=""
-      {...stylex.props(styles.button, active && styles.buttonActive, tone === 'danger' && styles.buttonDanger, props.disabled && styles.disabled, focusRing.ring)}
+      {...stylex.props(surface.iconButton, active && styles.buttonActive, tone === 'danger' && styles.buttonDanger, props.disabled && styles.disabled, focusRing.ring)}
     >
       <Icon name={name} size={pixels} tone="inherit" />
     </button>

@@ -77,7 +77,12 @@ The paths share a starting edge and change counts sit beside them, so review doe
 <a id="page-rules"></a>
 ## 页面规范 / Page rules
 
-These are Bangent decisions, not the competitors’ CSS. [Style tokens](docs/design/tokens.json) and their [StyleX bindings](packages/ui/src/tokens.stylex.ts) own values; [theme variables](packages/ui/src/themes.css) own the light/dark colours. Use the [shared widgets](packages/ui/src) for controls, focus and overlays.
+These are Bangent decisions, not the competitors’ CSS. Base UI supplies behaviour, not a skin. Production pages and `/theme` use the same [shared widgets](packages/ui/src); the [original static study](docs/design/spec.html) is not the current theme. Do not add page-local copies or another theme provider.
+
+**纸白 / Paper · 石墨 / Graphite.** 纸白把浅暖灰留给工作台，正文用更亮的纸面；石墨用相邻的炭灰区分同样的两层。两者都用鸢尾蓝表示主操作、选项高亮与键盘焦点，不用阴影。A neutral hover, an iris selection wash with a check, and an outside focus ring mean different things. Keep `hairline` for separators and `fieldEdge` for a field boundary; never use the attention colour for decoration.
+
+- **换色 / Edit colours:** change the two palettes in [`docs/design/tokens.json`](docs/design/tokens.json), then run `bun run theme:colors` and `bun run contrast`. The shipped CSS is generated; CI checks for drift. [StyleX tokens](packages/ui/src/tokens.stylex.ts) bind the roles and own component dimensions and type. Use the local system sans/mono stacks (English and Chinese); no web-font fetch.
+- **模式 / Mode:** the document follows the OS, including without JavaScript. The chat toggle remembers a browser-local override; switching back to the OS colour resumes following it. For side-by-side previews only, `ThemeScope` keeps Base UI portals with their trigger. 普通页面直接继承主题，不在组件里判断明暗。
 
 | 场景 / Surface | 规则 / Decision |
 | --- | --- |
@@ -102,6 +107,8 @@ These are Bangent decisions, not the competitors’ CSS. [Style tokens](docs/des
 
 <a id="product-evidence"></a>
 ## 改版实测 / Product evidence
+
+**纸白与石墨 / Paper and Graphite.** [交互组件 / Live component specimens](docs/design/evidence/theme-components.webp) · [手机对话 / Phone conversation](docs/design/evidence/theme-chat.webp) · [深色弹窗 / Scoped dialog](docs/design/evidence/theme-dialog.webp). Chromium captures of the production build with fixture data. `/theme` lets you select a file, review its diff, apply/undo in the preview and switch between English and Chinese. These controls never write a workspace file. `bun run contrast`: 62/62 gated token pairs, including field boundaries, highlighted options and accent text. `bun run typecheck` and the production build passed; Chromium passed all 34 e2e tests. `bun run test`: 442/442 in a separate run. An unchanged server settings test timed out at 5 s once while both suites were running concurrently; it passed three isolated repeats (2.69–2.88 s) without a timeout change.
 
 **手机导航 / Phone navigation.** [顶栏 / Header](docs/design/evidence/session-header.webp) · [会话列表 / Sessions](docs/design/evidence/session-search.webp). Same 390 × 844 viewport with the sheet closed and open. 搜索、打开已有会话、按 Esc 返回入口均经过浏览器验证。
 

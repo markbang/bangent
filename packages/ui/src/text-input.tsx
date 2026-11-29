@@ -75,7 +75,7 @@ export function TextInput({
         onBlur={onBlur}
         autoFocus={autoFocus}
         maxLength={maxLength}
-        {...stylex.props(surface.input, focusRing.ring, style)}
+        {...stylex.props(surface.field, surface.input, focusRing.ring, style)}
       />
     </div>
   )

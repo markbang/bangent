@@ -9,7 +9,9 @@ export const color = stylex.defineConsts({
   surface: 'var(--bangent-color-surface)',
   surface2: 'var(--bangent-color-surface-2)',
   hairline: 'var(--bangent-color-hairline)',
+  fieldEdge: 'var(--bangent-color-field-edge)',
   iris: 'var(--bangent-color-iris)',
+  irisPressed: 'var(--bangent-color-iris-pressed)',
   irisWash: 'var(--bangent-color-iris-wash)',
   ember: 'var(--bangent-color-ember)',
   ok: 'var(--bangent-color-ok)',
@@ -41,8 +43,8 @@ export const radius = stylex.defineVars({
 })
 
 export const type = stylex.defineVars({
-  font: 'Inter, "Helvetica Neue", Arial, sans-serif',
-  monoFont: 'ui-monospace, "SF Mono", Menlo, Consolas, monospace',
+  font: 'system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif',
+  monoFont: 'ui-monospace, "SF Mono", Menlo, Consolas, "Noto Sans Mono CJK SC", monospace',
   displaySize: '40px',
   displayLineHeight: '1.05',
   displayTracking: '-0.035em',

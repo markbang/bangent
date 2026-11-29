@@ -49,7 +49,7 @@ export function Textarea({ testId, rows = 1, popup, embedded = false, ...props }
       data-testid={testId}
       {...combobox}
       {...props}
-      {...stylex.props(surface.textarea, embedded ? surface.embeddedTextarea : focusRing.ring, popup?.open && surface.textareaRaised)}
+      {...stylex.props(surface.textarea, embedded ? [surface.embedded, surface.embeddedTextarea] : [surface.field, focusRing.ring], popup?.open && surface.textareaRaised)}
     />
   )
 }

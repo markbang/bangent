@@ -4,7 +4,7 @@ type Theme = 'light' | 'dark'
 type Pair = [fg: string, bg: string]
 type Group = { name: string; threshold: number; gated: boolean; pairs: Pair[] }
 
-const themesPath = join(import.meta.dir, '..', 'packages', 'ui', 'src', 'themes.css')
+const themesPath = join(import.meta.dir, '..', 'packages', 'ui', 'src', 'palette.css')
 
 const groups: Group[] = [
   {
@@ -18,6 +18,13 @@ const groups: Group[] = [
       ['ink-2', 'surface'],
       ['paper', 'ink'],
       ['on-iris', 'iris'],
+      ['on-iris', 'iris-pressed'],
+      ['iris', 'paper'],
+      ['iris', 'surface'],
+      ['iris', 'iris-wash'],
+      ['ink', 'iris-wash'],
+      ['ink-3', 'iris-wash'],
+      ['bad', 'iris-wash'],
       ['bad', 'paper'],
       ['bad', 'surface'],
       ['ok', 'paper'],
@@ -36,7 +43,8 @@ const groups: Group[] = [
       ['paper', 'ink'],
     ],
   },
-  { name: 'focus ring', threshold: 3, gated: true, pairs: [['iris', 'paper']] },
+  { name: 'focus ring', threshold: 3, gated: true, pairs: [['iris', 'paper'], ['iris', 'surface'], ['iris', 'surface-2']] },
+  { name: 'field boundary', threshold: 3, gated: true, pairs: [['field-edge', 'paper'], ['field-edge', 'surface'], ['field-edge', 'surface-2']] },
   {
     name: 'label text (13px)',
     threshold: 4.5,

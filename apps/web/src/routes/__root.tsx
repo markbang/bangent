@@ -2,6 +2,7 @@ import { color, type } from '@bangent/ui/tokens.stylex'
 import * as stylex from '@stylexjs/stylex'
 import { createRootRoute, HeadContent, Outlet, Scripts, useLocation } from '@tanstack/react-router'
 import { useEffect, useState, type ReactNode } from 'react'
+import { restoreThemeScript, syncThemeTabs } from '../appearance'
 import appCss from '../app.css?url'
 import { goToLogin } from '../api-fetch'
 import { setupRequired, signedIn } from '../auth/auth-client'
@@ -60,9 +61,12 @@ const styles = stylex.create({
 })
 
 function RootDocument({ children }: { children: ReactNode }) {
+  useEffect(syncThemeTabs, [])
   return (
-    <html lang="en" data-theme="light">
+    <html lang="en" suppressHydrationWarning>
       <head>
+        <meta name="color-scheme" content="light dark" />
+        <script dangerouslySetInnerHTML={{ __html: restoreThemeScript }} />
         <HeadContent />
         {import.meta.env.DEV ? <link rel="stylesheet" href="/virtual:stylex.css" /> : null}
       </head>

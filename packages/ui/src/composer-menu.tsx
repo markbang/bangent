@@ -2,6 +2,7 @@ import { Popover } from '@base-ui/react/popover'
 import * as stylex from '@stylexjs/stylex'
 import { useEffect, type RefObject } from 'react'
 import { Icon } from './icons'
+import { usePortalHost } from './theme-scope'
 import { surface } from './styles'
 import { border, breakpoint, color, radius, size, space, type } from './tokens.stylex'
 
@@ -78,16 +79,12 @@ const styles = stylex.create({
   check: {
     display: 'inline-flex',
     flexShrink: 0,
-    color: color.ink,
+    color: color.iris,
   },
   separated: {
     borderTopWidth: border.hairline,
     borderTopStyle: 'solid',
     borderTopColor: color.hairline,
-  },
-  active: {
-    backgroundColor: color.surface2,
-    color: color.ink,
   },
   empty: {
     margin: 0,
@@ -115,6 +112,7 @@ export function ComposerMenu({
   onSelect,
   onClose,
 }: ComposerMenuProps) {
+  const host = usePortalHost()
   useEffect(() => {
     if (open) document.getElementById(composerOptionId(id, activeIndex))?.scrollIntoView({ block: 'nearest' })
   }, [open, id, activeIndex])
@@ -129,7 +127,7 @@ export function ComposerMenu({
         onClose()
       }}
     >
-      <Popover.Portal>
+      <Popover.Portal container={host}>
         <Popover.Positioner
           anchor={anchor}
           side="top"
@@ -163,7 +161,7 @@ export function ComposerMenu({
                     if (index !== activeIndex) onActiveChange(index)
                   }}
                   onClick={() => onSelect(index)}
-                  {...stylex.props(styles.option, option.separated && styles.separated, index === activeIndex && styles.active)}
+                  {...stylex.props(styles.option, option.separated && styles.separated, index === activeIndex && surface.itemHighlighted)}
                 >
                   <span {...stylex.props(styles.label, option.mono && styles.mono)}>{option.label}</span>
                   {index === activeIndex || option.checked ? (

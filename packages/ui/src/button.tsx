@@ -39,19 +39,21 @@ export const buttonStyles = stylex.create({
     cursor: 'pointer',
   },
   fill: {
-    backgroundColor: color.ink,
+    backgroundColor: { default: color.ink, ':enabled:hover': color.ink2, ':enabled:active': color.ink2 },
     color: color.paper,
   },
   line: {
+    backgroundColor: { default: color.surface, ':enabled:hover': color.surface2, ':enabled:active': color.hairline },
     borderColor: color.hairline,
     color: color.ink,
   },
   quiet: {
-    paddingInline: 0,
+    paddingInline: space.sm,
+    backgroundColor: { default: 'transparent', ':enabled:hover': color.surface2, ':enabled:active': color.hairline },
     color: color.ink2,
   },
   iris: {
-    backgroundColor: color.iris,
+    backgroundColor: { default: color.iris, ':enabled:hover': color.irisPressed, ':enabled:active': color.irisPressed },
     color: color.onIris,
   },
   block: {
@@ -65,7 +67,8 @@ export const buttonStyles = stylex.create({
   },
   disabled: {
     cursor: 'default',
-    opacity: 0.5,
+    backgroundColor: color.surface2,
+    color: color.ink3,
   },
 })
 

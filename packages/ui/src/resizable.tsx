@@ -38,7 +38,7 @@ const styles = stylex.create({
     cursor: 'col-resize',
   },
   handleActive: {
-    borderInlineStartColor: color.ink3,
+    borderInlineStartColor: color.iris,
   },
 })
 

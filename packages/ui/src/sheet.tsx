@@ -1,6 +1,7 @@
 import { Dialog as BaseDialog } from '@base-ui/react/dialog'
 import * as stylex from '@stylexjs/stylex'
 import type { ReactElement, ReactNode } from 'react'
+import { usePortalHost } from './theme-scope'
 import { Button } from './button'
 import { border, color, size, space, type } from './tokens.stylex'
 
@@ -58,10 +59,11 @@ const styles = stylex.create({
 })
 
 export function Sheet({ trigger, triggerLabel, side = 'end', title, closeLabel, children, open, onOpenChange, testIds = {} }: SheetProps) {
+  const host = usePortalHost()
   return (
     <BaseDialog.Root open={open} onOpenChange={onOpenChange ? (next) => onOpenChange(next) : undefined}>
       <BaseDialog.Trigger data-testid={testIds.trigger} render={trigger ?? <Button>{triggerLabel}</Button>} />
-      <BaseDialog.Portal>
+      <BaseDialog.Portal container={host}>
         <BaseDialog.Backdrop {...stylex.props(styles.backdrop)} />
         <BaseDialog.Popup data-testid={testIds.popup} {...stylex.props(styles.popup, side === 'start' ? styles.start : styles.end)}>
           <div {...stylex.props(styles.header)}>

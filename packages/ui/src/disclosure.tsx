@@ -3,7 +3,7 @@ import * as stylex from '@stylexjs/stylex'
 import type { ReactNode } from 'react'
 import { buttonStyles } from './button'
 import { cx, focusRing } from './styles'
-import { breakpoint, size, space } from './tokens.stylex'
+import { breakpoint, color, radius, size, space } from './tokens.stylex'
 
 export interface DisclosureProps {
   trigger: ReactNode
@@ -25,8 +25,8 @@ const styles = stylex.create({
     paddingBlock: space.sm,
     paddingInline: 0,
     borderWidth: 0,
-    borderRadius: 0,
-    backgroundColor: 'transparent',
+    borderRadius: radius.sm,
+    backgroundColor: { default: 'transparent', ':hover': color.surface2 },
     whiteSpace: 'normal',
   },
   panel: {

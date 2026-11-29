@@ -71,7 +71,9 @@ const styles = stylex.create({
     boxSizing: 'border-box',
     height: size.control,
     paddingBlock: 0,
-    borderBottomWidth: 0,
+    paddingInline: 0,
+    backgroundColor: 'transparent',
+    borderWidth: 0,
   },
   title: {
     minWidth: 0,

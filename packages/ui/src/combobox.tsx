@@ -3,7 +3,8 @@ import * as stylex from '@stylexjs/stylex'
 import { useId } from 'react'
 import { Icon } from './icons'
 import { cx, focusRing, surface } from './styles'
-import { color, size, space, type } from './tokens.stylex'
+import { usePortalHost } from './theme-scope'
+import { color, space, type } from './tokens.stylex'
 
 export interface ComboboxOption {
   value: string
@@ -16,6 +17,9 @@ export interface ComboboxProps {
   options: readonly ComboboxOption[]
   emptyText: string
   onValueChange: (option: ComboboxOption | null) => void
+  defaultValue?: ComboboxOption
+  clearLabel?: string
+  showOptionsLabel?: string
   inputTestId?: string
 }
 
@@ -30,6 +34,7 @@ const styles = stylex.create({
     display: 'flex',
     alignItems: 'center',
     gap: space.xs,
+    paddingInlineEnd: space.xs,
   },
   list: {
     maxHeight: 'var(--available-height)',
@@ -37,14 +42,7 @@ const styles = stylex.create({
   },
   indicator: {
     display: 'inline-flex',
-    color: color.ink3,
-  },
-  iconButton: {
-    boxSizing: 'border-box',
-    width: size.iconButton,
-    height: size.iconButton,
-    borderRadius: 0,
-    color: { default: color.ink3, ':hover': color.ink, ':focus-visible': color.ink },
+    color: color.iris,
   },
   empty: {
     paddingBlock: space.sm,
@@ -62,12 +60,17 @@ export function Combobox({
   options,
   emptyText,
   onValueChange,
+  defaultValue,
+  clearLabel = 'Clear',
+  showOptionsLabel = 'Show options',
   inputTestId,
 }: ComboboxProps) {
   const inputId = useId()
+  const host = usePortalHost()
   return (
     <BaseCombobox.Root
       items={options}
+      defaultValue={defaultValue}
       itemToStringLabel={(option: ComboboxOption) => option.label}
       onValueChange={(option: ComboboxOption | null) => onValueChange(option)}
     >
@@ -75,26 +78,26 @@ export function Combobox({
         <label htmlFor={inputId} {...stylex.props(surface.label)}>
           {label}
         </label>
-        <BaseCombobox.InputGroup {...stylex.props(styles.inputGroup)}>
+        <BaseCombobox.InputGroup {...stylex.props(surface.field, styles.inputGroup, focusRing.field)}>
           <BaseCombobox.Input
             id={inputId}
             placeholder={placeholder}
             data-testid={inputTestId}
-            {...stylex.props(surface.input, focusRing.ring)}
+            {...stylex.props(surface.input, surface.embedded)}
           />
-          <BaseCombobox.Clear aria-label="Clear" data-icon-only="" {...stylex.props(surface.iconButton, styles.iconButton, focusRing.ring)}>
+          <BaseCombobox.Clear aria-label={clearLabel} data-icon-only="" {...stylex.props(surface.iconButton, focusRing.ring)}>
             <Icon name="x" tone="inherit" />
           </BaseCombobox.Clear>
           <BaseCombobox.Trigger
-            aria-label="Show options"
+            aria-label={showOptionsLabel}
             data-icon-only=""
-            {...stylex.props(surface.iconButton, styles.iconButton, focusRing.ring)}
+            {...stylex.props(surface.iconButton, focusRing.ring)}
           >
             <Icon name="chevron-down" tone="inherit" />
           </BaseCombobox.Trigger>
         </BaseCombobox.InputGroup>
       </div>
-      <BaseCombobox.Portal>
+      <BaseCombobox.Portal container={host}>
         <BaseCombobox.Positioner sideOffset={8} align="start">
           <BaseCombobox.Popup {...stylex.props(surface.popup)}>
             <BaseCombobox.Empty {...stylex.props(styles.empty)}>{emptyText}</BaseCombobox.Empty>

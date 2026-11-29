@@ -1,7 +1,8 @@
 import * as stylex from '@stylexjs/stylex'
+import { buttonStyles } from './button'
 import { Icon } from './icons'
 import { focusRing } from './styles'
-import { breakpoint, color, radius, size, type } from './tokens.stylex'
+import { breakpoint, radius, size } from './tokens.stylex'
 
 export interface SendButtonProps {
   mode: 'send' | 'stop'
@@ -25,14 +26,9 @@ const styles = stylex.create({
     borderWidth: 0,
     borderRadius: radius.pill,
     boxShadow: 'none',
-    backgroundColor: { default: color.iris, ':disabled': color.hairline },
-    color: { default: color.onIris, ':disabled': color.ink3 },
-    fontFamily: type.font,
-    fontSize: type.controlSize,
     lineHeight: 1,
     cursor: { default: 'pointer', ':disabled': 'default' },
   },
-  stop: { backgroundColor: color.ink, color: color.paper },
 })
 
 const icon = { send: 'arrow-up', stop: 'square' } as const
@@ -46,7 +42,7 @@ export function SendButton({ mode, disabled = false, onClick, ...props }: SendBu
       disabled={disabled}
       onClick={onClick}
       {...props}
-      {...stylex.props(styles.base, mode === 'stop' && styles.stop, focusRing.ring)}
+      {...stylex.props(styles.base, mode === 'stop' ? buttonStyles.fill : buttonStyles.iris, disabled && buttonStyles.disabled, focusRing.ring)}
     >
       <Icon name={icon[mode]} size={20} tone="inherit" />
     </button>

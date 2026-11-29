@@ -1,12 +1,14 @@
 import { describe, expect, test } from 'bun:test'
 import { join, relative } from 'node:path'
 import { contrast, parseThemes } from '../../../scripts/check-contrast'
+import { paletteCss } from '../../../scripts/theme-colors'
 
 const root = join(import.meta.dir, '..', '..', '..')
 const uiSrc = join(root, 'packages', 'ui', 'src')
 const webSrc = join(root, 'apps', 'web', 'src')
-const themesCss = await Bun.file(join(uiSrc, 'themes.css')).text()
+const themesCss = await Bun.file(join(uiSrc, 'palette.css')).text()
 const tokensTs = await Bun.file(join(uiSrc, 'tokens.stylex.ts')).text()
+const themes = parseThemes(themesCss)
 const tokensJson = await Bun.file(join(root, 'docs', 'design', 'tokens.json')).json()
 
 async function sources(): Promise<{ path: string; text: string }[]> {
@@ -28,17 +30,6 @@ function offenders(files: { path: string; text: string }[], pattern: RegExp): st
 
 const kebab = (name: string) => name.replace(/([A-Z])/g, '-$1').replace(/(\d+)/g, '-$1').toLowerCase()
 
-function themeBlock(theme: 'light' | 'dark'): Record<string, string> {
-  const vars: Record<string, string> = {}
-  for (const block of themesCss.matchAll(/([^{}]+)\{([^}]*)\}/g)) {
-    if (!(block[1] ?? '').includes(`[data-theme="${theme}"]`)) continue
-    for (const decl of (block[2] ?? '').matchAll(/--bangent-color-([a-z0-9-]+)\s*:\s*([^;]+);/g)) {
-      vars[decl[1] as string] = (decl[2] as string).trim()
-    }
-  }
-  return vars
-}
-
 function tokenGroup(name: string): Record<string, string> {
   const match = new RegExp(`export const ${name} = stylex\\.define(?:Vars|Consts)\\(\\{([^}]*)\\}\\)`).exec(tokensTs)
   if (!match) throw new Error(`tokens.stylex.ts has no export "${name}"`)
@@ -51,7 +42,11 @@ const normalize = (value: string) => value.replace(/\s+/g, '').toUpperCase()
 const px = (value: number) => `${value}px`
 
 describe('theme tokens', () => {
-  test('no colour literals in ts/tsx; themes.css is the only palette source', async () => {
+  test('the shipped palette includes every theme mode from the manifest (bun run theme:colors)', () => {
+    expect(themesCss).toBe(paletteCss())
+  })
+
+  test('components use colour tokens instead of colour literals', async () => {
     expect(offenders(await sources(), /(^|[^\w&])#[0-9a-f]{3,8}\b|\b(rgba?|hsla?)\(/i)).toEqual([])
   })
 
@@ -60,30 +55,29 @@ describe('theme tokens', () => {
     expect(offenders(files, /\b\d+(\.\d+)?px\b/)).toEqual([])
   })
 
-  test('themes.css defines every stable variable for light and dark', () => {
+  test('the palette defines every stable variable for light and dark', () => {
     expect(themesCss).toContain('[data-theme="light"]')
     expect(themesCss).toContain('[data-theme="dark"]')
     const required = Object.keys(tokensJson.color.light).map(kebab)
     for (const theme of ['light', 'dark'] as const) {
-      expect(Object.keys(themeBlock(theme)).sort()).toEqual([...required].sort())
+      expect(Object.keys(themes[theme]).sort()).toEqual([...required].sort())
     }
   })
 
   test('13px label text meets 4.5:1', () => {
-    const themes = parseThemes(themesCss)
     for (const theme of ['light', 'dark'] as const) {
       for (const bg of ['paper', 'surface', 'surface-2']) {
         const ink3 = themes[theme]['ink-3']
         const background = themes[theme][bg]
-        if (!ink3 || !background) throw new Error(`themes.css is missing ink-3 or ${bg} in ${theme}`)
+        if (!ink3 || !background) throw new Error(`palette.css is missing ink-3 or ${bg} in ${theme}`)
         expect(contrast(ink3, background)).toBeGreaterThanOrEqual(4.5)
       }
     }
   })
 
-  test('tokens.json colours match themes.css', () => {
+  test('tokens.json colours match the generated CSS variables', () => {
     for (const theme of ['light', 'dark'] as const) {
-      const css = themeBlock(theme)
+      const css = themes[theme]
       for (const [name, value] of Object.entries(tokensJson.color[theme] as Record<string, string>)) {
         expect(`${name}=${normalize(css[kebab(name)] ?? 'missing')}`).toBe(`${name}=${normalize(value)}`)
       }

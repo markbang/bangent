@@ -2,6 +2,7 @@ import { Dialog as BaseDialog } from '@base-ui/react/dialog'
 import * as stylex from '@stylexjs/stylex'
 import type { ReactNode } from 'react'
 import { buttonStyles } from './button'
+import { usePortalHost } from './theme-scope'
 import { cx, focusRing } from './styles'
 import { border, color, radius, shadow, size, space, type } from './tokens.stylex'
 
@@ -111,6 +112,7 @@ export function Dialog({
   wide = false,
   triggerVariant = 'button',
 }: DialogProps) {
+  const host = usePortalHost()
   return (
     <BaseDialog.Root>
       <BaseDialog.Trigger
@@ -120,7 +122,7 @@ export function Dialog({
       >
         {trigger ?? triggerLabel}
       </BaseDialog.Trigger>
-      <BaseDialog.Portal>
+      <BaseDialog.Portal container={host}>
         <BaseDialog.Backdrop {...stylex.props(styles.backdrop)} />
         <BaseDialog.Viewport {...stylex.props(styles.viewport)}>
           <BaseDialog.Popup data-testid={testIds.popup} {...stylex.props(styles.popup, wide && styles.wide)}>

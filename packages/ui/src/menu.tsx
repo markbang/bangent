@@ -2,6 +2,7 @@ import { Menu as BaseMenu } from '@base-ui/react/menu'
 import * as stylex from '@stylexjs/stylex'
 import type { ReactElement } from 'react'
 import { buttonStyles } from './button'
+import { usePortalHost } from './theme-scope'
 import { cx, focusRing, surface } from './styles'
 
 export type MenuItem = string | { label: string; shortcut?: string; tone?: 'danger' } | { separator: true }
@@ -17,6 +18,7 @@ interface MenuBaseProps {
 export type MenuProps = MenuBaseProps & ({ label: string; trigger?: never } | { trigger: ReactElement; label?: never })
 
 export function Menu({ label, trigger, items, onSelect, triggerTestId, align = 'start' }: MenuProps) {
+  const host = usePortalHost()
   return (
     <BaseMenu.Root>
       {trigger ? (
@@ -29,7 +31,7 @@ export function Menu({ label, trigger, items, onSelect, triggerTestId, align = '
           {label}
         </BaseMenu.Trigger>
       )}
-      <BaseMenu.Portal>
+      <BaseMenu.Portal container={host}>
         <BaseMenu.Positioner sideOffset={8} align={align}>
           <BaseMenu.Popup {...stylex.props(surface.popup)}>
             {items.map((item, index) => {

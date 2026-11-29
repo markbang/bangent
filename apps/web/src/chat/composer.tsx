@@ -1,5 +1,5 @@
-import { Button, ComposerMenu, composerOptionId, FilePicker, Icon, SendButton, Textarea } from '@bangent/ui'
-import { border, breakpoint, color, focus, radius, size, space, type } from '@bangent/ui/tokens.stylex'
+import { Button, ComposerMenu, composerOptionId, FilePicker, focusRing, Icon, SendButton, Textarea } from '@bangent/ui'
+import { border, breakpoint, color, radius, size, space, type } from '@bangent/ui/tokens.stylex'
 import * as stylex from '@stylexjs/stylex'
 import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
 import {
@@ -52,12 +52,8 @@ const styles = stylex.create({
     backgroundColor: color.paper,
     borderWidth: border.hairline,
     borderStyle: 'solid',
-    borderColor: color.hairline,
+    borderColor: color.fieldEdge,
     borderRadius: radius.lg,
-    outlineWidth: focus.width,
-    outlineStyle: { default: 'none', ':has(textarea:focus-visible)': 'solid' },
-    outlineOffset: 0,
-    outlineColor: color.iris,
   },
   tools: {
     display: 'flex',
@@ -329,7 +325,7 @@ export function Composer({
       ref={formRef}
       aria-label="Compose message"
       data-testid="composer"
-      {...stylex.props(styles.form)}
+      {...stylex.props(styles.form, focusRing.field)}
       onSubmit={(event: FormEvent) => {
         event.preventDefault()
         submit()
