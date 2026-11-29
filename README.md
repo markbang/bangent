@@ -19,7 +19,7 @@ Pre-alpha. One owner, one server (`docs/decisions/0005-vps-deploy.md`, `docs/dec
 | Wire | Pi's own RPC records, folded into one view by a reducer the server and the page share (`packages/protocol`) |
 | Widgets | Base UI (`@base-ui/react`) |
 | Behaviors | UI SDK (`@ui-sdk/core`, `@ui-sdk/react`), only what Base UI does not ship |
-| Visual design / 视觉基准 | [Vercel Geist](https://vercel.com/geist/introduction), applied through [Bangent's StyleX tokens and shared controls](DESIGN.md#page-rules) |
+| Visual design | [Vercel Geist](https://vercel.com/geist/introduction), applied through [Bangent's StyleX tokens and shared controls](DESIGN.md#page-rules) |
 | Data | `bun:sqlite` for accounts and the session index; Pi's session files for conversations |
 
 Deliberate exclusions: Tailwind, Postgres, Redis, multi-tenancy.
@@ -87,52 +87,6 @@ The app has one account: the admin, made on the first visit to `/setup`. See `do
    The health check reads the public `GET /api/health`, which answers only `{"ok":true}` (200) or `{"ok":false}` (503) and prints `healthy` or `unhealthy: …`. A container with no account, or with `pi` and no model yet, is healthy, so the proxy serves `/setup` and `/settings`. Only a Pi that cannot start at all is unhealthy; the startup log line `bangent provider: …` says why. Traefik routes only to a healthy container. Signed in, `/api/config` and `/settings` show the model and any problem with Pi's files. No output shows a key.
 
 4. Keep the data: accounts and the session index, attachments, Pi's agent directory (`/data/agent`: `models.json` with the keys, and `sessions/` with every conversation) and `HOME` live in the volume `bangent_data` at `/data`; the projects in the volume `bangent_workspace` at `/workspace`. Both survive `down`, `up --build` and host restarts (not `down -v`). Back them up while stopped, and keep the backup as private as the keys:
-
-   ```bash
-   docker compose -f deploy/docker-compose.yml stop
-   docker run --rm -v bangent_data:/data:ro -v bangent_workspace:/workspace:ro -v "$PWD":/backup debian:trixie-slim tar czf /backup/bangent.tgz /data /workspace
-   docker compose -f deploy/docker-compose.yml start
-   ```
-
-## 部署
-
-适用于 amd64 Linux VPS：Docker Engine 25+ 与 Compose v2，Traefik v3 已通过 Docker provider 占用 80/443，前面可以有 Cloudflare。不需要 KVM。容器就是 Pi 的边界：Pi 运行在服务端进程里，它执行的命令以容器用户身份在容器内运行，自带 git、ripgrep、fd、ssh、curl、Node 和 npm，可以访问网络。`/data/agent` 是平台为 Pi 提供的配置：扩展、skills 和 prompt 模板放在那里。命令在仓库根目录执行；compose 读取 `deploy/.env`。取舍与实测见 `docs/decisions/0005-vps-deploy.md`。
-
-应用只有一个账户：首次访问 `/setup` 时创建的管理员。见 `docs/decisions/0007-owner-account.md`。
-
-1. 配置：
-
-   ```bash
-   cp deploy/.env.example deploy/.env && chmod 600 deploy/.env
-   ```
-
-   Pi 的密钥在数据卷上的 `/data/agent/models.json`，完成第 2 步后在设置页填写（见 `docs/local-auth.md`）；这个文件里的变量也会传给 Pi，就像在 shell 里一样。`BANGENT_PROVIDER=fake` 让 Pi 跑在本地的占位模型上。`BANGENT_HOST` 设为公开域名，`TRAEFIK_NETWORK` 设为 Traefik 监听的外部 Docker 网络（`docker network ls`）。`TRAEFIK_ENTRYPOINT` 是 Traefik 的 HTTPS 入口（默认 `websecure`）。`TRAEFIK_CERTRESOLVER` 是证书解析器；若 Traefik 的默认证书已覆盖该域名（例如 Cloudflare 源站证书），留空。
-
-2. 构建并启动：
-
-   ```bash
-   docker compose -f deploy/docker-compose.yml up -d --build
-   ```
-
-   容器启动后立即打开 `https://<BANGENT_HOST>/setup`，填入邮箱和密码；该账户即管理员，提交后即登录，注册随即关闭。在此之前，谁先打开这个页面谁就成为管理员。设置完成前已有的会话归该账户所有。之后打开 `/settings`，填入 provider 和它的密钥，再选模型；下一次对话就会用上。
-
-   把项目 clone 到 `/workspace` 下，每个项目一个目录（`docker compose -f deploy/docker-compose.yml exec bangent git clone … /workspace/<name>`），也可以在根目录的会话里让 Pi 去 clone。`HOME` 是 `/data/home`，在那里配置的 git 和 ssh 升级后仍在。
-
-   从带对话 layer 的旧版本升级：先备份 `/data`，迁移 0008 会删掉旧的对话副本。之前的会话保留各自的 Pi 会话文件，仍在原来的目录里运行；layer 里从未应用的改动留在 `/data/layers/<session>/upper`，日志会说明。`.env` 里若还有 `BANGENT_PI_MODEL` 或 `BANGENT_PI_AGENT_DIR`，服务会拒绝启动，并说明用什么代替。
-
-   容器在 `PORT`（默认 3000）上以纯 HTTP 提供界面和 `/api`，只发布到 `127.0.0.1`。Traefik 按 `deploy/docker-compose.yml` 中的 labels 经 `TRAEFIK_NETWORK` 访问容器，并终止 TLS。使用 Cloudflare 时，SSL 模式选 Full (strict)。服务器根据 Traefik 的 `X-Forwarded-Proto`、`X-Forwarded-Host`、`X-Forwarded-Port` 还原公开 URL。聊天流带 `Cache-Control: no-cache, no-transform` 与 `X-Accel-Buffering: no`；不要给这个路由加压缩中间件。
-
-3. 检查：
-
-   ```bash
-   docker compose -f deploy/docker-compose.yml ps
-   docker compose -f deploy/docker-compose.yml exec bangent bun /app/scripts/healthcheck.ts
-   docker compose -f deploy/docker-compose.yml logs -f
-   ```
-
-   健康检查读取公开的 `GET /api/health`，它只返回 `{"ok":true}`（200）或 `{"ok":false}`（503），并打印 `healthy` 或 `unhealthy: …`。尚无账户、或 `pi` 还没有模型的容器都算健康，代理仍会转发 `/setup` 与 `/settings`。只有 Pi 根本无法启动时才算不健康，启动日志中的 `bangent provider: …` 一行给出原因。Traefik 只把流量转给健康的容器。登录后，`/api/config` 与 `/settings` 显示模型以及 Pi 配置文件的问题。任何输出都不含密钥。
-
-4. 保留数据：账户与会话索引、附件、Pi 的 agent 目录（`/data/agent`：`models.json` 存有密钥，`sessions/` 存着全部对话）和 `HOME` 在卷 `bangent_data`（挂载于 `/data`）；项目在卷 `bangent_workspace`（挂载于 `/workspace`）。两者在 `down`、`up --build` 和主机重启后都在（`down -v` 除外）。停止后备份，备份要和密钥一样妥善保管：
 
    ```bash
    docker compose -f deploy/docker-compose.yml stop
