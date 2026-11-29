@@ -1,27 +1,33 @@
 import {
   type ApiErrorBody,
-  type ApplyChangesBody,
   type AttachmentAnswer,
   type AttachmentReference,
   type AuthState,
-  type Change,
-  type ChangeList,
+  type CommandsAnswer,
   type CreateSessionBody,
   type Credentials,
   type FileList,
+  type ForkPoints,
   type HealthStatus,
   type ModelRef,
+  type ModelsAnswer,
+  type Ok,
   paths,
+  type PiStateInfo,
+  type ProjectList,
+  type PromptAnswer,
+  type PromptBody,
   type ServerConfig,
   type SessionAnswer,
   type SessionList,
   type SessionListEntry,
-  type SessionState,
+  type SessionRecord,
+  type SessionSnapshot,
   type SessionSummary,
-  type SessionUpdate,
   type SettingsView,
   type SignedIn,
-  type StopAnswer,
+  type TrustChoice,
+  type UiAnswer,
 } from '@bangent/protocol'
 
 /** A non-2xx answer: its status, the server's error code (`unknown` when the body has none) and the server's message. */
@@ -48,6 +54,9 @@ export type ClientOptions = {
 /** Per call: an `AbortSignal`, and `keepalive` for a request that must outlive the page. */
 export type CallOptions = Pick<RequestInit, 'signal' | 'keepalive'>
 
+/** One record of a session's stream and the cursor after it; records without an id (`bangent_reset`) carry none. */
+export type StreamedRecord = { cursor?: string; record: SessionRecord }
+
 const jsonBody = (method: string, body: unknown, options?: CallOptions): RequestInit => ({
   ...options,
   method,
@@ -60,6 +69,33 @@ async function errorOf(response: Response, method: string, path: string): Promis
   const error = body?.error
   const message = error?.message ?? `${method} ${path} failed with ${response.status}.`
   return new ApiError(response.status, error?.code ?? 'unknown', message, error ? (body as ApiErrorBody) : undefined)
+}
+
+/** The records of an SSE response from `/api/sessions/:id/events`, as they arrive; heartbeat comments are skipped. */
+export async function* readRecords(response: Response): AsyncGenerator<StreamedRecord> {
+  if (!response.body) return
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
+  let buffer = ''
+  try {
+    for (;;) {
+      const { value, done } = await reader.read()
+      if (done) return
+      buffer += value.replace(/\r\n?/g, '\n')
+      for (let at = buffer.indexOf('\n\n'); at !== -1; at = buffer.indexOf('\n\n')) {
+        const block = buffer.slice(0, at)
+        buffer = buffer.slice(at + 2)
+        let cursor: string | undefined
+        const data: string[] = []
+        for (const line of block.split('\n')) {
+          if (line.startsWith('id:')) cursor = line.slice(3).trim()
+          else if (line.startsWith('data:')) data.push(line.slice(5).replace(/^ /, ''))
+        }
+        if (data.length > 0) yield { ...(cursor !== undefined && { cursor }), record: JSON.parse(data.join('\n')) as SessionRecord }
+      }
+    }
+  } finally {
+    await reader.cancel().catch(() => {})
+  }
 }
 
 export function createClient({ baseUrl = '', fetch: send = (input, init) => globalThis.fetch(input, init) }: ClientOptions = {}) {
@@ -99,15 +135,35 @@ export function createClient({ baseUrl = '', fetch: send = (input, init) => glob
       saveModel: (model: ModelRef) => read<SettingsView>(paths.settingsModel, jsonBody('PUT', { provider: model.provider, model: model.id })),
     },
 
+    projects: (options?: CallOptions) => read<ProjectList>(paths.projects, { ...options }),
+
     sessions: {
       list: async (options?: CallOptions): Promise<SessionListEntry[]> => (await read<SessionList>(paths.sessions, { ...options })).sessions,
       create: async (body: CreateSessionBody = {}): Promise<SessionSummary> => (await read<SessionAnswer>(paths.sessions, jsonBody('POST', body))).session,
-      get: (sessionId: string, options?: CallOptions) => read<SessionState>(paths.session(sessionId), { ...options }),
-      save: (sessionId: string, update: SessionUpdate, options?: CallOptions) => read<SessionState>(paths.session(sessionId), jsonBody('PUT', update, options)),
+      /** The session's view and the cursor to follow it from; starts its Pi unless the project's trust is undecided. */
+      get: (sessionId: string, options?: CallOptions) => read<SessionSnapshot>(paths.session(sessionId), { ...options }),
+      /** The session's records after `cursor`; ends with `bangent_reset` when the cursor cannot be continued. */
+      async *events(sessionId: string, cursor: string, options?: CallOptions): AsyncGenerator<StreamedRecord> {
+        yield* readRecords(await call(paths.events(sessionId), { ...options, headers: { accept: 'text/event-stream', 'last-event-id': cursor } }))
+      },
+      prompt: (sessionId: string, body: PromptBody) => read<PromptAnswer>(paths.prompt(sessionId), jsonBody('POST', body)),
+      bash: (sessionId: string, command: string, excludeFromContext = false) => read<Ok>(paths.bash(sessionId), jsonBody('POST', { command, ...(excludeFromContext && { excludeFromContext }) })),
+      abort: (sessionId: string) => read<Ok>(paths.abort(sessionId), { method: 'POST' }),
+      models: (sessionId: string, options?: CallOptions) => read<ModelsAnswer>(paths.models(sessionId), { ...options }),
+      setModel: async (sessionId: string, model: ModelRef): Promise<PiStateInfo> => (await read<{ state: PiStateInfo }>(paths.model(sessionId), jsonBody('POST', model))).state,
+      setThinkingLevel: async (sessionId: string, level: string): Promise<PiStateInfo> => (await read<{ state: PiStateInfo }>(paths.thinking(sessionId), jsonBody('POST', { level }))).state,
+      commands: async (sessionId: string, options?: CallOptions) => (await read<CommandsAnswer>(paths.commands(sessionId), { ...options })).commands,
+      compact: (sessionId: string, instructions?: string) => read<Ok>(paths.compact(sessionId), jsonBody('POST', instructions ? { instructions } : {})),
+      forkPoints: async (sessionId: string) => (await read<ForkPoints>(paths.forkPoints(sessionId))).messages,
+      fork: async (sessionId: string, entryId: string): Promise<SessionSummary> => (await read<SessionAnswer>(paths.fork(sessionId), jsonBody('POST', { entryId }))).session,
+      clone: async (sessionId: string): Promise<SessionSummary> => (await read<SessionAnswer>(paths.clone(sessionId), { method: 'POST' })).session,
+      answer: (sessionId: string, requestId: string, answer: UiAnswer) => read<Ok>(paths.ui(sessionId, requestId), jsonBody('POST', answer)),
+      trust: (sessionId: string, choice: TrustChoice) => read<Ok>(paths.trust(sessionId), jsonBody('POST', { choice })),
+      saveDraft: (sessionId: string, draft: string, options?: CallOptions) => read<Ok>(paths.draft(sessionId), jsonBody('PUT', { draft }, options)),
       rename: async (sessionId: string, title: string): Promise<SessionSummary> => (await read<SessionAnswer>(paths.session(sessionId), jsonBody('PATCH', { title }))).session,
-      autoTitle: async (sessionId: string, text: string): Promise<SessionSummary> =>
-        (await read<SessionAnswer>(paths.autoTitle(sessionId), jsonBody('POST', { text }))).session,
       delete: async (sessionId: string) => void (await call(paths.session(sessionId), { method: 'DELETE' })),
+      files: async (sessionId: string, query: string, options?: CallOptions): Promise<string[]> =>
+        (await read<FileList>(`${paths.files(sessionId)}?q=${encodeURIComponent(query)}`, { ...options })).files,
     },
 
     attachments: {
@@ -116,24 +172,6 @@ export function createClient({ baseUrl = '', fetch: send = (input, init) => glob
         body.append('file', file, filename)
         return (await read<AttachmentAnswer>(paths.attachments(sessionId), { method: 'POST', body })).attachment
       },
-    },
-
-    changes: {
-      list: async (sessionId: string): Promise<Change[]> => (await read<ChangeList>(paths.changes(sessionId))).changes,
-      apply: async (sessionId: string, body: ApplyChangesBody = {}): Promise<Change[]> =>
-        (await read<ChangeList>(paths.applyChanges(sessionId), jsonBody('POST', body))).changes,
-      discard: async (sessionId: string, changePaths?: string[]): Promise<Change[]> =>
-        (await read<ChangeList>(paths.discardChanges(sessionId), jsonBody('POST', changePaths ? { paths: changePaths } : {}))).changes,
-    },
-
-    chat: {
-      stop: (runId: string) => read<StopAnswer>(paths.stopRun(runId), { method: 'POST' }),
-      answerApproval: async (runId: string, requestId: string, confirmed: boolean) => void (await call(paths.approval(runId, requestId), jsonBody('POST', { confirmed }))),
-    },
-
-    files: {
-      search: async (query: string, options?: CallOptions): Promise<string[]> =>
-        (await read<FileList>(`${paths.files}?q=${encodeURIComponent(query)}`, { ...options })).files,
     },
   }
 }

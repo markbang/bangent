@@ -30,8 +30,6 @@ const paths: Record<IconName, readonly string[]> = {
     'M17.66 6.34l1.41-1.41',
   ],
   moon: ['M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z'],
-  pause: ['M9 5v14', 'M15 5v14'],
-  'square-x': [rect(4, 4, 16, 16, 2), 'M9 9l6 6', 'M15 9l-6 6'],
   loader: ['M12 3a9 9 0 1 0 9 9'],
   check: ['M5 12.5l4.5 4.5L19 7'],
   x: ['M6 6l12 12', 'M18 6L6 18'],

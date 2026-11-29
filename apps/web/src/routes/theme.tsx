@@ -7,7 +7,7 @@ import type { Theme } from '../appearance'
 import { BrandMark } from '../brand-mark'
 import { DiffView } from '../chat/diff-view'
 import { MessageList } from '../chat/message-list'
-import { specimenCopy, specimenDiff, specimenFiles, specimenMessages, type SpecimenCopy, type SpecimenFile } from '../theme/specimen'
+import { specimenCopy, specimenDiff, specimenFiles, specimenView, type SpecimenCopy, type SpecimenFile } from '../theme/specimen'
 import { page } from '../page-styles'
 
 export const Route = createFileRoute('/theme')({ component: ThemePage })
@@ -239,7 +239,7 @@ function Pane({ theme, copy }: { theme: Theme; copy: SpecimenCopy }) {
       </Section>
 
       <Section title={copy.conversation} testId={`theme-${theme}-conversation`}>
-        <MessageList messages={specimenMessages(copy)} />
+        <MessageList view={specimenView(copy)} />
       </Section>
 
       {file && (

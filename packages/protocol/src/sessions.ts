@@ -1,29 +1,86 @@
-import type { UIMessage } from 'ai'
+import type { ModelRef, PiCommandInfo, UiAnswer } from './pi'
+import type { SessionView } from './session-view'
 
-/** The model a session starts on when it names none. */
-export const defaultModel = 'claude-sonnet-4.5'
+/** A directory a session can work in: the workspace root (`id` `.`) or one of its directories. */
+export type Project = { id: string; name: string; path: string }
 
-export type SessionSummary = { id: string; title: string }
+export type ProjectList = { root: string; projects: Project[] }
 
-export type SessionListEntry = SessionSummary & { hasMessages: boolean }
+export type SessionSummary = { id: string; title: string; project: string }
+
+export type SessionListEntry = SessionSummary & { hasMessages: boolean; running: boolean; updatedAt: number }
 
 export type SessionList = { sessions: SessionListEntry[] }
 
-export type SessionState = { session: SessionSummary; messages: UIMessage[]; draft: string; model: string }
-
-export type SessionUpdate = { messages: UIMessage[]; draft: string; model: string }
-
-export type CreateSessionBody = { title?: string; model?: string }
-
-/** `""` falls back to the automatic title, else the first message, else Untitled. */
-export type RenameSessionBody = { title: string }
-
-export type AutoTitleBody = { text: string }
+/** `project` is a `Project.id`; none is the workspace root. */
+export type CreateSessionBody = { project?: string }
 
 export type SessionAnswer = { session: SessionSummary }
+
+/**
+ * `GET /api/sessions/:id`: the session's view as the server has folded it, and the cursor to follow it from. `trust` asks the
+ * user whether Pi may load the project's own settings, extensions and skills before it starts there.
+ */
+export type SessionSnapshot = {
+  session: SessionSummary & { cwd: string }
+  draft: string
+  view: SessionView
+  cursor: string | null
+  trust?: TrustQuestion
+}
+
+/** Pi's own trust choices (`pi docs/security.md`): this folder, its parent, or neither. */
+export type TrustQuestion = { cwd: string; parent?: string }
+
+export type TrustChoice = 'trust' | 'trust-parent' | 'distrust'
+
+/** Where a session's event stream resumes: SSE `id`, `Last-Event-ID` and `?cursor=` all carry it as `<epoch>:<seq>`. */
+export type Cursor = { epoch: string; seq: number }
+
+export const formatCursor = ({ epoch, seq }: Cursor) => `${epoch}:${seq}`
+
+export function parseCursor(raw: string): Cursor | undefined {
+  const match = /^([A-Za-z0-9_-]{1,64}):(\d{1,15})$/.exec(raw.trim())
+  return match ? { epoch: match[1]!, seq: Number(match[2]) } : undefined
+}
+
+/** `behavior` queues the prompt while Pi is answering: `steer` before its next model call, `followUp` once it is done. */
+export type PromptBody = { text: string; attachments?: string[]; behavior?: 'steer' | 'followUp' }
+
+export type PromptAnswer = { disposition: 'started' | 'queued' | 'handled' }
+
+/** A `!` command: runs in the session's directory and, unless excluded, reaches the model with the next prompt. */
+export type BashBody = { command: string; excludeFromContext?: boolean }
+
+export type ModelBody = ModelRef
+
+export type ThinkingBody = { level: string }
+
+export type ModelsAnswer = { models: ModelRef[]; thinkingLevels: string[] }
+
+export type CommandsAnswer = { commands: PiCommandInfo[] }
+
+export type CompactBody = { instructions?: string }
+
+export type ForkPoints = { messages: { entryId: string; text: string }[] }
+
+export type ForkBody = { entryId: string }
+
+export type UiAnswerBody = UiAnswer
+
+export type TrustBody = { choice: TrustChoice }
+
+export type DraftBody = { draft: string }
+
+/** `""` falls back to the automatic title. */
+export type RenameSessionBody = { title: string }
+
+export type Ok = { ok: true }
 
 export const maxAttachmentBytes = 10 * 1024 * 1024
 
 export type AttachmentReference = { id: string; filename: string; mediaType: string; size: number; url: string }
 
 export type AttachmentAnswer = { attachment: AttachmentReference }
+
+export type FileList = { files: string[] }

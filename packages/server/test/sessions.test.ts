@@ -1,0 +1,296 @@
+import { afterEach, describe, expect, test } from 'bun:test'
+import { applyRecord, parseCursor, type SessionRecord } from '@bangent/protocol'
+import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { agentDirOf, assistantText, type Booted, boot, cleanup, follow, frames, projectsOf, put, settled, tempBase } from './helpers'
+
+const servers: Booted[] = []
+
+async function start(base = tempBase(), options: Parameters<typeof boot>[1] = {}): Promise<Booted> {
+  const server = await boot(base, options)
+  servers.push(server)
+  return server
+}
+
+afterEach(async () => {
+  for (const server of servers.splice(0)) await server.close()
+  cleanup()
+})
+
+const until = (ms: number) => Bun.sleep(ms)
+
+async function eventually<T>(what: string, check: () => Promise<T | undefined> | T | undefined, timeoutMs = 15_000): Promise<T> {
+  const deadline = Date.now() + timeoutMs
+  for (;;) {
+    const value = await check()
+    if (value !== undefined && value !== false) return value
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`)
+    await until(50)
+  }
+}
+
+describe('a session is the CLI in a project directory', () => {
+  test('a prompt streams Pi\'s answer, titles the session, and its tools work in the project itself', async () => {
+    const server = await start()
+    const id = await server.session()
+    const snapshot = await server.snapshot(id)
+    expect(snapshot.view.host.status).toBe('running')
+    expect(snapshot.session).toMatchObject({ id, project: '.', cwd: projectsOf(server.base) })
+    expect(await server.prompt(id, "Write a file. [[bash: printf 'written by pi' > made.txt && echo done]]")).toEqual({ status: 200, body: { disposition: 'started' } })
+    const { view } = await follow(server, id, settled, { from: snapshot })
+    expect(readFileSync(join(projectsOf(server.base), 'made.txt'), 'utf8')).toBe('written by pi')
+    expect(view.messages.map((message) => message.role).filter((role) => role !== 'system')).toEqual(['user', 'assistant', 'toolResult', 'assistant'])
+    expect(assistantText(view)).toContain('Tool said: done')
+    const list = await server.call('GET', '/api/sessions')
+    expect(list.body.sessions).toEqual([expect.objectContaining({ id, title: "Write a file. [[bash: printf 'written by pi'…", hasMessages: true, running: false })])
+  }, 30_000)
+
+  test('a run is not tied to a connection: it goes on with no one watching, and the next look sees all of it', async () => {
+    const server = await start()
+    const id = await server.session()
+    const snapshot = await server.snapshot(id)
+    await server.prompt(id, 'Take your time. [[slow]]')
+    const abort = new AbortController()
+    let seen = 0
+    for await (const _frame of frames(await server.events(id, snapshot.cursor!, abort.signal))) if (++seen === 8) break
+    abort.abort()
+    const done = await eventually('the run to end unwatched', async () => {
+      const next = await server.snapshot(id)
+      return next.view.running ? undefined : next
+    })
+    expect(assistantText(done.view)).toContain('w59')
+  }, 30_000)
+
+  test('a client that comes back with its last event id continues where it was, without a gap or a repeat', async () => {
+    const server = await start()
+    const id = await server.session()
+    const snapshot = await server.snapshot(id)
+    await server.prompt(id, 'Stream please. [[slow]]')
+    const first = await follow(server, id, (view) => (view.streaming?.content[0]?.type === 'text' ? view.streaming.content[0].text : '').includes('w5 '), { from: snapshot })
+    const resumed = await follow(server, id, settled, { from: { ...snapshot, view: first.view, cursor: first.last } })
+    const fresh = await server.snapshot(id)
+    expect(resumed.view.messages).toEqual(fresh.view.messages)
+    expect(assistantText(resumed.view)).toBe(assistantText(fresh.view))
+  }, 30_000)
+
+  test('a cursor from another Pi, or one no longer buffered, answers reset', async () => {
+    const server = await start()
+    const id = await server.session()
+    const { cursor } = await server.snapshot(id)
+    const stale = `${'f'.repeat(32)}:${parseCursor(cursor!)!.seq}`
+    const records: SessionRecord[] = []
+    for await (const frame of frames(await server.events(id, stale))) records.push(frame.record)
+    expect(records).toEqual([{ type: 'bangent_reset' }])
+    expect((await server.request('GET', `/api/sessions/${id}/events?cursor=nonsense`)).status).toBe(400)
+  }, 30_000)
+
+  test('Stop aborts the run; Pi stays up for the next prompt', async () => {
+    const server = await start()
+    const id = await server.session()
+    const snapshot = await server.snapshot(id)
+    await server.prompt(id, 'Long one. [[slow]]')
+    const following = follow(server, id, settled, { from: snapshot })
+    await until(400)
+    expect((await server.call('POST', `/api/sessions/${id}/abort`)).body).toEqual({ ok: true })
+    const { records, view } = await following
+    expect(records.at(-1)).toEqual({ type: 'agent_settled', aborted: true })
+    expect(view.messages.at(-1)).toMatchObject({ role: 'assistant', stopReason: 'aborted' })
+    await server.prompt(id, 'Still there?')
+    const again = await follow(server, id, settled)
+    expect(assistantText(again.view)).toContain('ack: Still there?')
+  }, 30_000)
+
+  test('a `!` command runs in the project, streams its output, and joins the conversation', async () => {
+    const server = await start()
+    const id = await server.session()
+    const snapshot = await server.snapshot(id)
+    expect((await server.call('POST', `/api/sessions/${id}/bash`, { command: 'pwd && echo from-bang' })).status).toBe(202)
+    const { view } = await follow(server, id, (_view, record) => record.type === 'bangent_bash' && record.done, { from: snapshot })
+    expect(view.messages.at(-1)).toMatchObject({ role: 'bashExecution', command: 'pwd && echo from-bang', output: `${projectsOf(server.base)}\nfrom-bang\n`, exitCode: 0 })
+    expect(view.bash).toBeNull()
+  }, 30_000)
+
+  test("an extension's dialog reaches the page, the answer reaches the extension, and the dialog closes", async () => {
+    const base = tempBase()
+    put(
+      join(agentDirOf(base), 'extensions', 'ask.ts'),
+      `export default function (pi) {
+        pi.registerCommand('ask', { description: 'Ask which colour', handler: async (_args, ctx) => {
+          const colour = await ctx.ui.select('Which colour?', ['red', 'blue'])
+          ctx.ui.notify('picked ' + colour, 'info')
+        } })
+      }`,
+    )
+    const server = await start(base)
+    const id = await server.session()
+    const snapshot = await server.snapshot(id)
+    const commands = await server.call('GET', `/api/sessions/${id}/commands`)
+    expect(commands.body.commands).toContainEqual({ name: 'ask', description: 'Ask which colour', source: 'extension' })
+    const sent = server.prompt(id, '/ask')
+    const asked = await follow(server, id, (view) => view.dialogs.length > 0, { from: snapshot })
+    const dialog = asked.view.dialogs[0]!
+    expect(dialog).toMatchObject({ method: 'select', title: 'Which colour?', options: ['red', 'blue'] })
+    expect((await server.call('POST', `/api/sessions/${id}/ui/${dialog.id}`, { value: 'blue' })).body).toEqual({ ok: true })
+    const answered = await follow(server, id, (view) => view.notices.some((notice) => notice.message === 'picked blue'), { from: { ...snapshot, view: asked.view, cursor: asked.last } })
+    expect(answered.view.dialogs).toEqual([])
+    expect((await sent).body).toEqual({ disposition: 'handled' })
+    expect((await server.call('POST', `/api/sessions/${id}/ui/${dialog.id}`, { value: 'red' })).status).toBe(404)
+  }, 30_000)
+
+  test('models, thinking levels and prompt templates come from Pi; a model switch is Pi\'s', async () => {
+    const base = tempBase()
+    put(join(agentDirOf(base), 'prompts', 'review.md'), '---\ndescription: Review the diff\n---\nReview the current diff.')
+    const server = await start(base)
+    const id = await server.session()
+    const models = await server.call('GET', `/api/sessions/${id}/models`)
+    expect(models.body.models).toContainEqual({ provider: 'fake', id: 'fake-1' })
+    expect(models.body.thinkingLevels).toContain('off')
+    expect((await server.call('GET', `/api/sessions/${id}/commands`)).body.commands).toContainEqual({ name: 'review', description: 'Review the diff', source: 'prompt' })
+    const switched = await server.call('POST', `/api/sessions/${id}/model`, { provider: 'fake', id: 'fake-1' })
+    expect(switched.body.state.model).toEqual({ provider: 'fake', id: 'fake-1' })
+    expect((await server.call('POST', `/api/sessions/${id}/model`, { provider: 'nope', id: 'missing' })).status).toBe(409)
+  }, 30_000)
+})
+
+describe('sessions outlive their Pi', () => {
+  test('a restarted server resumes the session from its Pi session file', async () => {
+    const base = tempBase()
+    const first = await start(base)
+    const id = await first.session()
+    await first.prompt(id, 'Remember me.')
+    await follow(first, id, settled)
+    await first.close()
+    const second = await start(base)
+    const snapshot = await second.snapshot(id)
+    expect(JSON.stringify(snapshot.view.messages.find((message) => message.role === 'user'))).toContain('Remember me.')
+    await second.prompt(id, 'And now?')
+    const { view } = await follow(second, id, settled, { from: snapshot })
+    expect(view.messages.filter((message) => message.role === 'user')).toHaveLength(2)
+  }, 40_000)
+
+  test('an unwatched idle Pi is closed, and the next look starts it again on the same conversation', async () => {
+    const server = await start(tempBase(), { idleMs: 300 })
+    const id = await server.session()
+    await server.prompt(id, 'Before the nap.')
+    await follow(server, id, settled)
+    await eventually('the idle Pi to close', () => (server.pi.hosts.get(id) ? undefined : true), 10_000)
+    const snapshot = await server.snapshot(id)
+    expect(snapshot.view.host.status).toBe('running')
+    expect(assistantText(snapshot.view)).toContain('ack: Before the nap.')
+  }, 30_000)
+
+  test("a changed AGENTS.md reaches the session's next prompt: the idle Pi starts again on it", async () => {
+    const server = await start()
+    const id = await server.session()
+    await server.prompt(id, 'First.')
+    await follow(server, id, settled)
+    const before = (await server.snapshot(id)).cursor!
+    put(join(projectsOf(server.base), 'AGENTS.md'), 'Always answer like a lighthouse keeper.')
+    await server.prompt(id, 'Second.')
+    const after = await server.snapshot(id)
+    expect(parseCursor(after.cursor!)!.epoch).not.toBe(parseCursor(before)!.epoch)
+    const { view } = await follow(server, id, settled, { from: after })
+    expect(JSON.stringify(view.messages.filter((message) => message.role === 'system'))).toContain('lighthouse keeper')
+  }, 40_000)
+
+  test('fork starts a new session from an earlier prompt with that prompt as its draft; the old session stays', async () => {
+    const server = await start()
+    const id = await server.session()
+    await server.prompt(id, 'One.')
+    await follow(server, id, settled)
+    await server.prompt(id, 'Two.')
+    await follow(server, id, settled)
+    const points = await server.call('GET', `/api/sessions/${id}/fork-points`)
+    expect(points.body.messages.map((point: { text: string }) => point.text)).toEqual(['One.', 'Two.'])
+    const watching = follow(server, id, (_view, record) => record.type === 'bangent_moved')
+    await until(100)
+    const forked = await server.call('POST', `/api/sessions/${id}/fork`, { entryId: points.body.messages[1].entryId })
+    expect(forked.status).toBe(201)
+    const moved = (await watching).records.at(-1)
+    expect(moved).toEqual({ type: 'bangent_moved', sessionId: forked.body.session.id })
+    const fork = await server.snapshot(forked.body.session.id)
+    expect(fork.draft).toBe('Two.')
+    expect(JSON.stringify(fork.view.messages.filter((message) => message.role === 'user'))).toContain('One.')
+    expect(JSON.stringify(fork.view.messages)).not.toContain('Two.')
+    const original = await server.snapshot(id)
+    expect(original.view.messages.filter((message) => message.role === 'user')).toHaveLength(2)
+  }, 40_000)
+
+  test('deleting a session stops its Pi and removes its Pi session file', async () => {
+    const server = await start()
+    const id = await server.session()
+    await server.prompt(id, 'Soon gone.')
+    await follow(server, id, settled)
+    const file = server.pi.hosts.get(id)!.sessionFile
+    expect(existsSync(file)).toBe(true)
+    expect((await server.call('DELETE', `/api/sessions/${id}`)).body).toEqual({ ok: true })
+    expect(existsSync(file)).toBe(false)
+    expect(server.pi.hosts.get(id)).toBeUndefined()
+    expect((await server.call('GET', `/api/sessions/${id}`)).status).toBe(404)
+  }, 30_000)
+})
+
+describe('projects', () => {
+  test('a session works in the workspace root or a directory in it; nothing else is a project', async () => {
+    const base = tempBase()
+    put(join(projectsOf(base), 'app', 'README.md'), '# app')
+    put(join(projectsOf(base), '.hidden', 'x'), 'x')
+    const server = await start(base)
+    const listed = await server.call('GET', '/api/projects')
+    expect(listed.body.projects.map((project: { id: string }) => project.id)).toEqual(['.', 'app'])
+    const id = await server.session('app')
+    const snapshot = await server.snapshot(id)
+    expect(snapshot.session).toMatchObject({ project: 'app', cwd: join(projectsOf(base), 'app') })
+    expect((await server.call('GET', `/api/sessions/${id}/files?q=read`)).body).toEqual({ files: ['README.md'] })
+    for (const project of ['..', '../x', 'missing', '.hidden', '/etc']) expect((await server.call('POST', '/api/sessions', { project })).status).toBe(400)
+  }, 30_000)
+
+  test("a project with its own Pi files asks for trust first, and the answer lands in Pi's trust.json", async () => {
+    const base = tempBase()
+    put(join(projectsOf(base), 'repo', '.pi', 'settings.json'), {})
+    const server = await start(base)
+    const id = await server.session('repo')
+    const asked = await server.snapshot(id)
+    expect(asked.trust).toEqual({ cwd: join(projectsOf(base), 'repo'), parent: projectsOf(base) })
+    expect(asked.cursor).toBeNull()
+    expect((await server.prompt(id, 'hi')).status).toBe(409)
+    expect((await server.call('POST', `/api/sessions/${id}/trust`, { choice: 'distrust' })).body).toEqual({ ok: true })
+    const started = await server.snapshot(id)
+    expect(started.trust).toBeUndefined()
+    expect(started.view.host.status).toBe('running')
+    expect(JSON.parse(readFileSync(join(agentDirOf(base), 'trust.json'), 'utf8'))).toEqual({ [join(projectsOf(base), 'repo')]: false })
+  }, 30_000)
+
+  test('an image goes to Pi as an image; another file as its path, which Pi can read', async () => {
+    const server = await start()
+    const id = await server.session()
+    const upload = async (name: string, type: string, bytes: Uint8Array<ArrayBuffer>) => {
+      const form = new FormData()
+      form.append('file', new File([bytes], name, { type }))
+      const response = await server.app.fetch(new Request(`http://localhost/api/sessions/${id}/attachments`, { method: 'POST', body: form }))
+      expect(response.status).toBe(201)
+      return ((await response.json()) as { attachment: { id: string } }).attachment.id
+    }
+    const png = new Uint8Array(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64'))
+    const image = await upload('dot.png', 'image/png', png)
+    const notes = await upload('notes.txt', 'text/plain', new TextEncoder().encode('hello notes'))
+    const snapshot = await server.snapshot(id)
+    await server.prompt(id, 'Look.', { attachments: [image, notes] })
+    const { view } = await follow(server, id, settled, { from: snapshot })
+    const user = view.messages.find((message) => message.role === 'user')!
+    expect(user.role === 'user' && Array.isArray(user.content) ? user.content.map((block) => block.type) : []).toEqual(['text', 'image'])
+    expect(JSON.stringify(user)).toMatch(/\[Attached file notes\.txt: \/.+ \(text\/plain, 11 bytes\)\]/)
+  }, 30_000)
+})
+
+describe('the view a client folds equals the view the server keeps', () => {
+  test('snapshot plus every later record gives the next snapshot', async () => {
+    const server = await start()
+    const id = await server.session()
+    const snapshot = await server.snapshot(id)
+    await server.prompt(id, "Run it. [[bash: echo one && echo two]]")
+    const { records } = await follow(server, id, settled, { from: snapshot })
+    const folded = records.reduce(applyRecord, snapshot.view)
+    expect(folded).toEqual((await server.snapshot(id)).view)
+  }, 30_000)
+})

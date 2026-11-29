@@ -1,196 +1,61 @@
-import { type ApiErrorCode, formatCursor, paths, runIdHeader, workspaceHeader } from '@bangent/protocol'
-import { safeValidateUIMessages, UI_MESSAGE_STREAM_HEADERS, type UIMessage } from 'ai'
-import { Hono, type Context } from 'hono'
+import {
+  type ApiErrorCode,
+  createSessionView,
+  formatCursor,
+  type ImageContent,
+  parseCursor,
+  paths,
+  type SessionListEntry,
+  type SessionSnapshot,
+  type SessionSummary,
+  type TrustChoice,
+  type UiAnswer,
+} from '@bangent/protocol'
+import { type Context, Hono } from 'hono'
 import { streamSSE } from 'hono/streaming'
 import type { ContentfulStatusCode } from 'hono/utils/http-status'
-import {
-  AttachmentTooLargeError,
-  MAX_ATTACHMENT_BYTES,
-  UnknownAttachmentSessionError,
-  type AttachmentStore,
-} from './attachments/attachment-store'
-import { initialPiMapState, mapPiEvent } from './chat/map-pi-event'
-import type { RunStore } from './chat/run-store'
-import { type SandboxProvider, SandboxRunError } from './chat/types'
+import { readFileSync, rmSync } from 'node:fs'
+import { AttachmentTooLargeError, type AttachmentStore, MAX_ATTACHMENT_BYTES, UnknownAttachmentSessionError } from './attachments/attachment-store'
 import type { AuthService } from './auth/auth'
 import { type AuthEnv, clearCookies, clientIp, currentSession, issueCookies, requireOwner } from './auth/http'
 import { InvalidFileQueryError, listFiles } from './files/list-files'
 import { healthOf } from './health'
-import { LayerError } from './layer/layer'
-import type { LocalSettings, ServerConfig } from './local/provider'
 import { AgentFileError } from './pi/agent-dir'
-import { LayerRequestError } from './pi/session-provider'
-import type { OwnerSessions, SessionStore } from './sessions/session-store'
+import { type LiveSession, LiveSessionError } from './pi/live-session'
+import { ProjectError } from './projects/projects'
+import type { PiService } from './service'
+import type { OwnerSessions, SessionRow, SessionStore } from './sessions/session-store'
 import { SettingsInputError } from './settings/input'
-
-type ErrorCode = ApiErrorCode
 
 class ApiError extends Error {
   constructor(
     readonly status: ContentfulStatusCode,
-    readonly code: ErrorCode,
+    readonly code: ApiErrorCode,
     message: string,
   ) {
     super(message)
   }
 }
 
-const knownPartTypes = new Set([
-  'text',
-  'reasoning',
-  'source-url',
-  'source-document',
-  'file',
-  'reasoning-file',
-  'dynamic-tool',
-  'custom',
-  'step-start',
-  'steering-message',
-])
-
-const isKnownPartType = (type: unknown) =>
-  typeof type === 'string' && (knownPartTypes.has(type) || type.startsWith('data-') || type.startsWith('tool-'))
-
-const runIdPattern = /^[A-Za-z0-9_-]+$/
-const modelPattern = /^[A-Za-z0-9._:-]{1,64}$/
 const sessionIdPattern = /^[A-Za-z0-9_-]{1,80}$/
+const requestIdPattern = /^[A-Za-z0-9_.:-]{1,128}$/
+const maxPromptLength = 200_000
 const maxDraftLength = 100_000
 const maxTitleLength = 200
 /** Room for the multipart boundary and headers around a file at the size limit. */
 const multipartOverhead = 64 * 1024
+const imageTypes = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp'])
+const trustChoices: ReadonlySet<string> = new Set<TrustChoice>(['trust', 'trust-parent', 'distrust'])
 
-type Cursor = { runId: string; seq: number }
-
-function parseCursor(raw: string): Cursor {
-  const match = /^([^:]*):(.*)$/.exec(raw.trim())
-  const runId = match?.[1] ?? ''
-  const seqText = match?.[2] ?? ''
-  if (!runIdPattern.test(runId) || !/^\d+$/.test(seqText) || !Number.isSafeInteger(Number(seqText))) {
-    throw new ApiError(400, 'invalid-cursor', `Cursor "${raw}" must be "<runId>:<seq>" with a non-negative integer seq.`)
-  }
-  return { runId, seq: Number(seqText) }
-}
-
-function cursorFrom(c: Context<AuthEnv>): Cursor | undefined {
-  const raw = c.req.header('last-event-id') ?? c.req.query('lastEventId') ?? c.req.query('cursor')
-  return raw === undefined ? undefined : parseCursor(raw)
-}
-
-type ChatRequest = { chatId: string | undefined; messages: UIMessage[]; model: string | undefined }
-
-/** `{ paths?, overwrite? }` of an apply or a discard; `paths` names changes as `GET /api/sessions/:id/changes` lists them. */
-async function changeRequest(c: Context<AuthEnv>, allowed: readonly ('paths' | 'overwrite')[]): Promise<{ paths?: string[]; overwrite: boolean }> {
-  const shape = `{ "paths"?: string[]${allowed.includes('overwrite') ? ', "overwrite"?: boolean' : ''} }`
-  const body = await readJson(c, 'invalid-changes', shape)
-  const extra = Object.keys(body).filter((key) => !(allowed as readonly string[]).includes(key))
-  if (extra.length > 0) throw new ApiError(400, 'invalid-changes', `Unknown field ${extra.join(', ')}; the body is ${shape}.`)
-  const { paths, overwrite } = body
-  if (paths !== undefined && !(Array.isArray(paths) && paths.length <= 10_000 && paths.every((path) => typeof path === 'string' && path !== '' && path.length <= 4096 && !path.includes('\0')))) {
-    throw new ApiError(400, 'invalid-changes', '"paths" must be an array of the paths the changes list names.')
-  }
-  if (overwrite !== undefined && typeof overwrite !== 'boolean') throw new ApiError(400, 'invalid-changes', '"overwrite" must be true or false.')
-  return { ...(paths !== undefined && { paths: paths as string[] }), overwrite: overwrite === true }
-}
-
-async function readJson(c: Context<AuthEnv>, code: ErrorCode, shape: string): Promise<Record<string, unknown>> {
+async function readJson(c: Context<AuthEnv>, shape: string, code: ApiErrorCode = 'invalid-body'): Promise<Record<string, unknown>> {
   let body: unknown
   try {
     body = await c.req.json()
   } catch {
     throw new ApiError(400, code, `Body must be JSON: ${shape}.`)
   }
-  return body !== null && typeof body === 'object' ? (body as Record<string, unknown>) : {}
-}
-
-function assertModel(model: unknown): asserts model is string {
-  if (typeof model !== 'string' || !modelPattern.test(model)) {
-    throw new ApiError(400, 'invalid-model', `"model" must be a model id like "claude-sonnet-4.5", got ${JSON.stringify(model)}.`)
-  }
-}
-
-async function validateMessages(messages: unknown, { allowEmpty = false } = {}): Promise<UIMessage[]> {
-  if (!Array.isArray(messages)) {
-    throw new ApiError(400, 'invalid-messages', 'Body must contain "messages" as an array of UIMessage.')
-  }
-  messages.forEach((message, index) => {
-    const parts = (message as { parts?: unknown } | null)?.parts
-    if (!Array.isArray(parts)) return
-    parts.forEach((part, partIndex) => {
-      const type = (part as { type?: unknown } | null)?.type
-      if (!isKnownPartType(type)) {
-        throw new ApiError(400, 'invalid-messages', `messages[${index}].parts[${partIndex}] has unknown type ${JSON.stringify(type)}.`)
-      }
-    })
-  })
-  if (allowEmpty && messages.length === 0) return []
-  const result = await safeValidateUIMessages({ messages })
-  if (!result.success) {
-    const detail = result.error.message.split('\n')[0]
-    throw new ApiError(400, 'invalid-messages', `messages are not valid UIMessage[]: ${detail}`)
-  }
-  return result.data
-}
-
-async function parseChatRequest(c: Context<AuthEnv>): Promise<ChatRequest> {
-  const { messages, id, model } = await readJson(c, 'invalid-messages', '{ "messages": UIMessage[] }')
-  if (!Array.isArray(messages)) {
-    throw new ApiError(400, 'invalid-messages', 'Body must contain "messages" as an array of UIMessage.')
-  }
-  if (model !== undefined) assertModel(model)
-  const chatId = typeof id === 'string' && runIdPattern.test(id) ? id : undefined
-  return { chatId, messages: await validateMessages(messages), model }
-}
-
-type SessionBody = { messages: UIMessage[]; draft: string; model: string }
-
-async function parseSessionBody(c: Context<AuthEnv>): Promise<SessionBody> {
-  const { messages, draft, model } = await readJson(c, 'invalid-messages', '{ "messages": UIMessage[], "draft": string, "model": string }')
-  if (typeof draft !== 'string' || draft.length > maxDraftLength) {
-    throw new ApiError(400, 'invalid-draft', `"draft" must be a string of at most ${maxDraftLength} characters.`)
-  }
-  assertModel(model)
-  return { messages: await validateMessages(messages, { allowEmpty: true }), draft, model }
-}
-
-function sessionIdFrom(c: Context<AuthEnv>): string {
-  const id = c.req.param('id') ?? ''
-  if (!sessionIdPattern.test(id)) {
-    throw new ApiError(400, 'invalid-session-id', `Session id ${JSON.stringify(id)} must match ${sessionIdPattern.source}.`)
-  }
-  return id
-}
-
-const sessionNotFound = (id: string) => new ApiError(404, 'session-not-found', `No session ${id}.`)
-
-export type ChatAppOptions = {
-  /** The owner account: every route but health, auth state, login and setup requires its session. */
-  auth: AuthService
-  provider: SandboxProvider
-  store: RunStore
-  /** Interval of the `: ping` SSE comment that keeps idle proxies and Bun from closing a quiet stream. */
-  heartbeatMs?: number
-  sessions?: SessionStore
-  /** Directory `/api/files` lists, read-only. */
-  filesRoot?: string
-  attachments?: AttachmentStore
-  /** What `GET /api/health` decides from, and `GET /api/config` answers. */
-  config?: ServerConfig
-  /** Behind `/api/settings`; refreshes `config` when Pi's files change. */
-  settings?: LocalSettings
-}
-
-type LiveRun = { stopping: Promise<boolean> | undefined; stopped: AbortController; done: Promise<void> }
-
-const tooLarge = (size: number) =>
-  new ApiError(
-    413,
-    'attachment-too-large',
-    `The file is ${(size / (1024 * 1024)).toFixed(1)} MB; the maximum is ${MAX_ATTACHMENT_BYTES / (1024 * 1024)} MB.`,
-  )
-
-function contentDisposition(filename: string): string {
-  const ascii = filename.replace(/[^\x20-\x7E]/g, '_').replace(/["\\]/g, '_')
-  return `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(filename)}`
+  if (body === null || typeof body !== 'object' || Array.isArray(body)) throw new ApiError(400, code, `Body must be JSON: ${shape}.`)
+  return body as Record<string, unknown>
 }
 
 /** Credentials travel in the JSON body only; a query string on a credential route is refused before it is read. */
@@ -198,26 +63,44 @@ function assertNoQuery(c: Context<AuthEnv>): void {
   if (new URL(c.req.url).search !== '') throw new ApiError(400, 'credentials-in-url', 'Send credentials in the JSON body; this route takes no query string.')
 }
 
+function contentDisposition(filename: string): string {
+  const ascii = filename.replace(/[^\x20-\x7E]/g, '_').replace(/["\\]/g, '_')
+  return `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(filename)}`
+}
+
+const tooLarge = (size: number) =>
+  new ApiError(413, 'attachment-too-large', `The file is ${(size / (1024 * 1024)).toFixed(1)} MB; the maximum is ${MAX_ATTACHMENT_BYTES / (1024 * 1024)} MB.`)
+
 const userOf = (c: Context<AuthEnv>) => c.get('user').id
 
-export function createChatApp({ auth, provider, store, heartbeatMs = 15_000, sessions, filesRoot, attachments, config, settings }: ChatAppOptions) {
+const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
+
+export type ChatAppOptions = {
+  /** The owner account: every route but health, auth state, login and setup requires its session. */
+  auth: AuthService
+  pi: PiService
+  sessions: SessionStore
+  attachments: AttachmentStore
+  /** Interval of the `: ping` SSE comment that keeps idle proxies and Bun from closing a quiet stream. */
+  heartbeatMs?: number
+}
+
+export function createChatApp({ auth, pi, sessions, attachments, heartbeatMs = 15_000 }: ChatAppOptions) {
   const app = new Hono<AuthEnv>()
-  const live = new Map<string, LiveRun>()
+  const { hosts, projects, trust, settings } = pi
 
   app.use('*', requireOwner(auth))
 
-  app.get('/api/health', (c) => {
-    const ok = config === undefined || healthOf(config).healthy
+  app.get(paths.health, (c) => {
+    const ok = healthOf(pi.config).healthy
     return c.json({ ok }, ok ? 200 : 503)
   })
 
-  app.get('/api/auth/state', (c) => c.json({ setupRequired: auth.setupRequired() }))
+  app.get(paths.authState, (c) => c.json({ setupRequired: auth.setupRequired() }))
 
-  const tooMany = () => new ApiError(429, 'rate-limited', 'Too many attempts. Try again later.')
-
-  app.post('/api/auth/setup', async (c) => {
+  app.post(paths.setup, async (c) => {
     assertNoQuery(c)
-    const { email, password } = await readJson(c, 'invalid-setup', '{ "email": string, "password": string }')
+    const { email, password } = await readJson(c, '{ "email": string, "password": string }', 'invalid-setup')
     const result = await auth.setup({ email, password })
     if (!result.ok) {
       if (result.reason === 'complete') throw new ApiError(409, 'setup-complete', 'This server already has its account. Sign in instead.')
@@ -228,175 +111,29 @@ export function createChatApp({ auth, provider, store, heartbeatMs = 15_000, ses
     return c.json({ user: { email: result.session.user.email } }, 201)
   })
 
-  app.post('/api/auth/login', async (c) => {
+  app.post(paths.login, async (c) => {
     assertNoQuery(c)
-    const { email, password } = await readJson(c, 'invalid-credentials', '{ "email": string, "password": string }')
+    const { email, password } = await readJson(c, '{ "email": string, "password": string }', 'invalid-credentials')
     const previous = currentSession(c)
     const result = await auth.login({ email, password, ip: clientIp(c), ...(previous !== undefined && { previous }) })
     if (!result.ok) {
-      if (result.reason === 'limited') throw tooMany()
+      if (result.reason === 'limited') throw new ApiError(429, 'rate-limited', 'Too many attempts. Try again later.')
       throw new ApiError(401, 'invalid-credentials', 'The email or password is incorrect.')
     }
     issueCookies(c, result.session)
     return c.json({ user: { email: result.session.user.email } })
   })
 
-  app.post('/api/auth/logout', (c) => {
+  app.post(paths.logout, (c) => {
     const session = currentSession(c)
     if (session !== undefined) auth.logout(session)
     clearCookies(c)
     return c.json({ ok: true })
   })
 
-  app.get('/api/auth/me', (c) => c.json({ user: { email: c.get('user').email } }))
+  app.get(paths.me, (c) => c.json({ user: { email: c.get('user').email } }))
 
-  const sessionStore = (c: Context<AuthEnv>): OwnerSessions => {
-    if (!sessions) throw new ApiError(503, 'unavailable', 'Sessions are not configured on this server.')
-    return sessions.forOwner(userOf(c))
-  }
-
-  const attachmentStore = (): AttachmentStore => {
-    if (!attachments) throw new ApiError(503, 'unavailable', 'Attachments are not configured on this server.')
-    return attachments
-  }
-
-  function startRun({ chatId, messages, model }: ChatRequest, userId: string): string {
-    const runId = crypto.randomUUID()
-    store.create(runId, userId)
-    const stopped = new AbortController()
-    const whenStopped = new Promise<'stopped'>((resolve) => stopped.signal.addEventListener('abort', () => resolve('stopped'), { once: true }))
-    const done = (async () => {
-      let state = initialPiMapState(runId)
-      let finished = false
-      try {
-        const events = provider.run({ runId, chatId, userId, messages, ...(model === undefined ? {} : { model }) })[Symbol.asyncIterator]()
-        for (;;) {
-          const next = await Promise.race([events.next(), whenStopped])
-          if (next === 'stopped') {
-            void events.return?.(undefined)?.catch(() => {})
-            break
-          }
-          if (next.done) break
-          const result = mapPiEvent(state, next.value)
-          state = result.state
-          for (const chunk of result.chunks) {
-            store.append(runId, chunk)
-            if (chunk.type === 'finish') finished = true
-          }
-        }
-      } catch (error) {
-        if (!live.get(runId)?.stopping) {
-          if (error instanceof SandboxRunError) console.error(`chat run ${runId} failed: ${error.message}`)
-          else console.error(`chat run ${runId} failed`, error)
-          store.append(runId, { type: 'error', errorText: error instanceof SandboxRunError ? error.message : 'The sandbox run failed.' })
-        }
-      } finally {
-        if (live.get(runId)?.stopping && !finished) store.append(runId, { type: 'finish', finishReason: 'interrupted' })
-        live.delete(runId)
-        store.finish(runId)
-      }
-    })()
-    live.set(runId, { stopping: undefined, stopped, done })
-    return runId
-  }
-
-  /** Stops a live run: the provider ends what it started, then the run's stream is finished. False if the run is not live. */
-  function stopRun(runId: string): Promise<boolean> {
-    const run = live.get(runId)
-    if (!run) return Promise.resolve(false)
-    run.stopping ??= (async () => {
-      try {
-        await provider.stop?.(runId)
-      } catch (error) {
-        console.error(`stopping chat run ${runId} failed`, error)
-      }
-      run.stopped.abort()
-      await run.done
-      return true
-    })()
-    return run.stopping
-  }
-
-  const runNotFound = (runId: string) => new ApiError(404, 'run-not-found', `No run ${runId}.`)
-
-  function resolveCursor(cursor: Cursor, userId: string): Cursor {
-    if (!store.ownedBy(cursor.runId, userId)) throw runNotFound(cursor.runId)
-    const lastSeq = store.lastSeq(cursor.runId)
-    if (cursor.seq > lastSeq) {
-      throw new ApiError(409, 'cursor-out-of-range', `Cursor seq ${cursor.seq} is past the last seq ${lastSeq} of run ${cursor.runId}.`)
-    }
-    return cursor
-  }
-
-  /** `stopOnAbort`: the client dropping this stream stops the run, as `useChat().stop()` does by aborting its fetch. */
-  function stream(c: Context<AuthEnv>, { runId, seq }: Cursor, { stopOnAbort = false } = {}) {
-    for (const [name, value] of Object.entries(UI_MESSAGE_STREAM_HEADERS)) c.header(name, value)
-    const response = streamSSE(c, async (sse) => {
-      const abort = new AbortController()
-      sse.onAbort(() => {
-        abort.abort()
-        if (stopOnAbort) void stopRun(runId)
-      })
-      const heartbeat = setInterval(() => {
-        if (!sse.closed && !abort.signal.aborted) void sse.write(': ping\n\n')
-      }, heartbeatMs)
-      heartbeat.unref()
-      try {
-        for await (const { seq: next, chunk } of store.read(runId, seq, abort.signal)) {
-          await sse.writeSSE({ id: formatCursor({ runId, seq: next }), data: JSON.stringify(chunk) })
-        }
-      } finally {
-        clearInterval(heartbeat)
-      }
-    })
-    // After streamSSE, which sets its own `no-cache`: proxies and CDNs must neither compress nor buffer the stream.
-    response.headers.set('cache-control', 'no-cache, no-transform')
-    response.headers.set('x-accel-buffering', 'no')
-    return response
-  }
-
-  app.post('/api/chat', async (c) => {
-    const cursor = cursorFrom(c)
-    if (cursor) return stream(c, resolveCursor(cursor, userOf(c)))
-    const request = await parseChatRequest(c)
-    const workspace = workspaceOf(c, request.chatId)
-    const runId = startRun(request, userOf(c))
-    c.header(runIdHeader, runId)
-    if (workspace !== undefined) c.header(workspaceHeader, workspace)
-    // A provider that can stop runs owns processes; a dropped first stream is the page's stop, so nothing keeps running unseen.
-    return stream(c, { runId, seq: 0 }, { stopOnAbort: provider.stop !== undefined })
-  })
-
-  /** A provider with a workspace per session needs the request's `id` to be an existing chat session. */
-  function workspaceOf(c: Context<AuthEnv>, chatId: string | undefined): string | undefined {
-    if (!provider.workspaceOf) return undefined
-    if (chatId === undefined) throw new ApiError(400, 'invalid-session-id', 'Body must name the chat session as "id"; this provider runs each session in its own workspace.')
-    let workspace: string | undefined
-    try {
-      workspace = provider.workspaceOf(chatId, userOf(c))
-    } catch (error) {
-      throw new ApiError(400, 'invalid-session-id', error instanceof Error ? error.message : String(error))
-    }
-    if (sessions && !sessions.forOwner(userOf(c)).get(chatId)) throw sessionNotFound(chatId)
-    return workspace
-  }
-
-  app.post('/api/chat/:runId/stop', async (c) => {
-    const runId = c.req.param('runId')
-    if (!runIdPattern.test(runId)) throw new ApiError(400, 'invalid-cursor', `Run ${JSON.stringify(runId)} must match ${runIdPattern.source}.`)
-    if (!store.ownedBy(runId, userOf(c))) throw runNotFound(runId)
-    return c.json({ ok: true, stopped: await stopRun(runId) })
-  })
-
-  app.get('/api/config', async (c) => {
-    if (!config) throw new ApiError(503, 'unavailable', 'This server reports no configuration.')
-    return c.json(settings ? await settings.config() : config)
-  })
-
-  const settingsOf = (): LocalSettings => {
-    if (!settings) throw new ApiError(503, 'unavailable', 'Settings are not configured on this server.')
-    return settings
-  }
+  app.get(paths.config, async (c) => c.json(await settings.config()))
 
   /** Settings errors are the user's to fix: bad input, or a file of Pi's the server will not rewrite. Neither quotes a key. */
   const settingsChange = async (change: Promise<unknown>) => {
@@ -409,128 +146,314 @@ export function createChatApp({ auth, provider, store, heartbeatMs = 15_000, ses
     }
   }
 
-  app.get('/api/settings', async (c) => c.json(await settingsOf().view()))
+  app.get(paths.settings, async (c) => c.json(await settings.view()))
 
   app.put('/api/settings/providers/:id', async (c) => {
     assertNoQuery(c)
-    const control = settingsOf()
-    const body = await readJson(c, 'invalid-settings', '{ "apiKey": string }')
-    return c.json(await settingsChange(control.setKey(c.req.param('id'), body)))
+    const body = await readJson(c, '{ "apiKey": string }', 'invalid-settings')
+    return c.json(await settingsChange(settings.setKey(c.req.param('id'), body)))
   })
 
   app.delete('/api/settings/providers/:id', async (c) => {
     assertNoQuery(c)
-    return c.json(await settingsChange(settingsOf().removeProvider(c.req.param('id'))))
+    return c.json(await settingsChange(settings.removeProvider(c.req.param('id'))))
   })
 
-  app.put('/api/settings/model', async (c) => {
-    const control = settingsOf()
-    const body = await readJson(c, 'invalid-settings', '{ "provider": string, "model": string }')
-    return c.json(await settingsChange(control.setModel(body)))
+  app.put(paths.settingsModel, async (c) => {
+    const body = await readJson(c, '{ "provider": string, "model": string }', 'invalid-settings')
+    return c.json(await settingsChange(settings.setModel(body)))
   })
 
-  const resume = (c: Context<AuthEnv>, runId: string) => {
-    const cursor = cursorFrom(c) ?? { runId, seq: 0 }
-    if (cursor.runId !== runId) {
-      throw new ApiError(400, 'invalid-cursor', `Cursor run ${cursor.runId} does not match path run ${runId}.`)
-    }
-    return stream(c, resolveCursor(cursor, userOf(c)))
+  app.get(paths.projects, (c) => c.json({ root: projects.root, projects: projects.list() }))
+
+  const ownerSessions = (c: Context<AuthEnv>): OwnerSessions => sessions.forOwner(userOf(c))
+
+  const summary = (row: SessionRow): SessionSummary => ({ id: row.id, title: row.title, project: projects.idOf(row.cwd) })
+
+  function rowOf(c: Context<AuthEnv>): SessionRow {
+    const id = c.req.param('id') ?? ''
+    if (!sessionIdPattern.test(id)) throw new ApiError(400, 'invalid-session-id', `Session id ${JSON.stringify(id)} must match ${sessionIdPattern.source}.`)
+    const row = ownerSessions(c).get(id)
+    if (!row) throw new ApiError(404, 'session-not-found', `No session ${id}.`)
+    return row
   }
 
-  app.post('/api/chat/:runId/approvals/:requestId', async (c) => {
-    const runId = c.req.param('runId')
-    const requestId = c.req.param('requestId')
-    if (!runIdPattern.test(runId) || !runIdPattern.test(requestId)) {
-      throw new ApiError(400, 'invalid-cursor', `Run ${JSON.stringify(runId)} and request ${JSON.stringify(requestId)} must match ${runIdPattern.source}.`)
+  const specOf = (row: SessionRow) => ({ cwd: row.cwd, ...(row.piSessionFile && { sessionFile: row.piSessionFile }) })
+
+  /** The session's Pi, started if needed; the session keeps the file Pi named, so the next Pi resumes it. */
+  async function ensure(row: SessionRow): Promise<LiveSession> {
+    const live = await hosts.ensure(row.id, specOf(row))
+    if (live.sessionFile && live.sessionFile !== row.piSessionFile) sessions.setPiSessionFile(row.id, live.sessionFile)
+    return live
+  }
+
+  /** `ensure`, after asking about trust: a project with trust-gated files and no decision is asked about first. */
+  async function hostOf(row: SessionRow): Promise<LiveSession> {
+    if (!hosts.get(row.id) && (await trust.question(row.cwd))) throw new ApiError(409, 'trust-required', `Decide whether Pi may load the project files of ${row.cwd} first.`)
+    try {
+      return await ensure(row)
+    } catch (error) {
+      throw new ApiError(503, 'pi-unavailable', message(error))
     }
-    const { confirmed } = await readJson(c, 'invalid-answer', '{ "confirmed": boolean }')
-    if (typeof confirmed !== 'boolean') throw new ApiError(400, 'invalid-answer', 'Body must be { "confirmed": boolean }.')
-    if (!provider.respond) throw new ApiError(503, 'unavailable', 'This sandbox provider asks for no approvals.')
-    if (!store.ownedBy(runId, userOf(c)) || !(await provider.respond({ runId, requestId, confirmed }))) {
-      throw new ApiError(404, 'approval-not-found', `Run ${runId} has no open approval ${requestId}; it was answered already or the run ended.`)
+  }
+
+  /** The session's Pi only if it is up: answering a dialog or stopping never starts one. */
+  const liveOf = (row: SessionRow) => hosts.get(row.id)
+
+  /** Pi refused what was asked, or is busy; its own words go back. */
+  async function piCall<T>(call: () => T | Promise<T>): Promise<T> {
+    try {
+      return await call()
+    } catch (error) {
+      if (error instanceof LiveSessionError) throw new ApiError(409, 'pi-refused', error.message)
+      throw error
     }
+  }
+
+  app.get(paths.sessions, (c) =>
+    c.json({
+      sessions: ownerSessions(c)
+        .list()
+        .map((row): SessionListEntry => ({ ...summary(row), hasMessages: row.hasMessages, running: hosts.get(row.id)?.view.running ?? false, updatedAt: row.updatedAt })),
+    }),
+  )
+
+  app.post(paths.sessions, async (c) => {
+    const raw = await c.req.text()
+    let project: unknown
+    if (raw.trim() !== '') {
+      try {
+        project = (JSON.parse(raw) as { project?: unknown } | null)?.project
+      } catch {
+        throw new ApiError(400, 'invalid-body', 'Body must be empty or JSON: { "project"?: string }.')
+      }
+    }
+    if (project !== undefined && typeof project !== 'string') throw new ApiError(400, 'invalid-project', '"project" must be a project id from /api/projects.')
+    let path: string
+    try {
+      path = projects.resolve(project).path
+    } catch (error) {
+      if (error instanceof ProjectError) throw new ApiError(400, 'invalid-project', error.message)
+      throw error
+    }
+    return c.json({ session: summary(ownerSessions(c).create({ cwd: path })) }, 201)
+  })
+
+  app.get('/api/sessions/:id', async (c) => {
+    const row = rowOf(c)
+    const base = { session: { ...summary(row), cwd: row.cwd }, draft: row.draft }
+    const question = hosts.get(row.id) ? undefined : await trust.question(row.cwd)
+    if (question) return c.json({ ...base, view: createSessionView(), cursor: null, trust: question } satisfies SessionSnapshot)
+    try {
+      const live = await ensure(row)
+      return c.json({ ...base, view: live.view, cursor: live.cursor } satisfies SessionSnapshot)
+    } catch (error) {
+      return c.json({ ...base, view: createSessionView({ host: { status: 'exited', error: message(error) } }), cursor: null } satisfies SessionSnapshot)
+    }
+  })
+
+  app.get('/api/sessions/:id/events', (c) => {
+    const row = rowOf(c)
+    const raw = c.req.header('last-event-id') ?? c.req.query('cursor')
+    const cursor = raw === undefined || raw === '' ? undefined : parseCursor(raw)
+    if (raw !== undefined && raw !== '' && !cursor) throw new ApiError(400, 'invalid-cursor', `Cursor ${JSON.stringify(raw)} must be "<epoch>:<seq>".`)
+    const live = hosts.get(row.id)
+    const response = streamSSE(c, async (sse) => {
+      const reset = () => sse.writeSSE({ data: JSON.stringify({ type: 'bangent_reset' }) })
+      const backlog = live && cursor && cursor.epoch === live.epoch ? live.since(cursor.seq) : 'reset'
+      if (backlog === 'reset' || !live) return void (await reset())
+      const queue = [...backlog]
+      let wake: (() => void) | undefined
+      let open = true
+      const unsubscribe = live.subscribe((entry) => {
+        queue.push(entry)
+        wake?.()
+      })
+      sse.onAbort(() => {
+        open = false
+        wake?.()
+      })
+      const heartbeat = setInterval(() => {
+        if (open) void sse.write(': ping\n\n')
+      }, heartbeatMs)
+      try {
+        while (open) {
+          const entry = queue.shift()
+          if (!entry) {
+            await new Promise<void>((resolve) => (wake = resolve))
+            wake = undefined
+            continue
+          }
+          await sse.writeSSE({ id: formatCursor({ epoch: live.epoch, seq: entry.seq }), data: JSON.stringify(entry.record) })
+          if (entry.record.type === 'bangent_moved') break
+          if (entry.record.type === 'bangent_host' && entry.record.status === 'exited') {
+            await reset()
+            break
+          }
+        }
+      } finally {
+        unsubscribe()
+        clearInterval(heartbeat)
+      }
+    })
+    // After streamSSE, which sets its own `no-cache`: proxies and CDNs must neither compress nor buffer the stream.
+    response.headers.set('cache-control', 'no-cache, no-transform')
+    response.headers.set('x-accel-buffering', 'no')
+    return response
+  })
+
+  app.post('/api/sessions/:id/prompt', async (c) => {
+    const row = rowOf(c)
+    const { text = '', attachments: ids = [], behavior } = await readJson(c, '{ "text": string, "attachments"?: string[], "behavior"?: "steer" | "followUp" }')
+    if (typeof text !== 'string' || text.length > maxPromptLength) throw new ApiError(400, 'invalid-body', `"text" must be a string of at most ${maxPromptLength} characters.`)
+    if (!Array.isArray(ids) || ids.length > 20 || !ids.every((id) => typeof id === 'string')) throw new ApiError(400, 'invalid-body', '"attachments" must be at most 20 attachment ids.')
+    if (behavior !== undefined && behavior !== 'steer' && behavior !== 'followUp') throw new ApiError(400, 'invalid-body', '"behavior" must be "steer" or "followUp".')
+    if (text.trim() === '' && ids.length === 0) throw new ApiError(400, 'invalid-body', 'Send some text or an attachment.')
+    const files = (ids as string[]).map((id) => {
+      const stored = attachments.get(row.id, id)
+      if (!stored) throw new ApiError(404, 'attachment-not-found', `No attachment ${id} in session ${row.id}.`)
+      return stored
+    })
+    const images: ImageContent[] = files.filter((file) => imageTypes.has(file.mediaType)).map((file) => ({ type: 'image', mimeType: file.mediaType, data: readFileSync(file.path).toString('base64') }))
+    const others = files.filter((file) => !imageTypes.has(file.mediaType)).map((file) => `[Attached file ${file.filename}: ${file.path} (${file.mediaType}, ${file.size} bytes)]`)
+    const prompt = [text, ...others].filter((part) => part !== '').join('\n\n')
+    const live = await hostOf(row)
+    ownerSessions(c).prompted(row.id, text || files[0]?.filename || '')
+    const disposition = await piCall(() => live.prompt(prompt, images, behavior as 'steer' | 'followUp' | undefined))
+    return c.json({ disposition })
+  })
+
+  app.post('/api/sessions/:id/bash', async (c) => {
+    const row = rowOf(c)
+    const { command, excludeFromContext } = await readJson(c, '{ "command": string, "excludeFromContext"?: boolean }')
+    if (typeof command !== 'string' || command.trim() === '' || command.length > maxPromptLength) throw new ApiError(400, 'invalid-body', '"command" must be a non-empty string.')
+    if (excludeFromContext !== undefined && typeof excludeFromContext !== 'boolean') throw new ApiError(400, 'invalid-body', '"excludeFromContext" must be true or false.')
+    const live = await hostOf(row)
+    ownerSessions(c).prompted(row.id, `!${command}`)
+    await piCall(() => live.bash(command, excludeFromContext === true))
+    return c.json({ ok: true }, 202)
+  })
+
+  app.post('/api/sessions/:id/abort', async (c) => {
+    await liveOf(rowOf(c))?.abort()
     return c.json({ ok: true })
   })
 
-  app.get('/api/chat/:runId', (c) => resume(c, c.req.param('runId')))
-  // The AI SDK's default reconnect URL is `${api}/${chatId}/stream`.
-  app.get('/api/chat/:runId/stream', (c) => resume(c, c.req.param('runId')))
-
-  app.get('/api/sessions', (c) => c.json({ sessions: sessionStore(c).list() }))
-
-  app.post('/api/sessions', async (c) => {
-    const store = sessionStore(c)
-    const raw = await c.req.text()
-    let body: { title?: unknown; model?: unknown } = {}
-    if (raw.trim() !== '') {
-      try {
-        body = (JSON.parse(raw) as typeof body | null) ?? {}
-      } catch {
-        throw new ApiError(400, 'invalid-messages', 'Body must be empty or JSON: { "title"?: string, "model"?: string }.')
-      }
-    }
-    const { title, model } = body
-    if (title !== undefined && (typeof title !== 'string' || title.trim() === '' || title.length > 200)) {
-      throw new ApiError(400, 'invalid-messages', '"title" must be a non-empty string of at most 200 characters.')
-    }
-    if (model !== undefined) assertModel(model)
-    return c.json({ session: store.create({ title: title?.trim(), model }) }, 201)
+  app.get('/api/sessions/:id/models', async (c) => {
+    const live = await hostOf(rowOf(c))
+    return c.json(await piCall(() => live.models()))
   })
 
-  app.get('/api/sessions/:id', (c) => {
-    const id = sessionIdFrom(c)
-    const state = sessionStore(c).get(id)
-    if (!state) throw sessionNotFound(id)
-    return c.json(state)
+  app.post('/api/sessions/:id/model', async (c) => {
+    const row = rowOf(c)
+    const { provider, id } = await readJson(c, '{ "provider": string, "id": string }')
+    if (typeof provider !== 'string' || typeof id !== 'string' || provider === '' || id === '') throw new ApiError(400, 'invalid-body', 'Send { "provider": string, "id": string }.')
+    const live = await hostOf(row)
+    return c.json({ state: await piCall(() => live.setModel({ provider, id })) })
   })
 
-  app.put('/api/sessions/:id', async (c) => {
-    const store = sessionStore(c)
-    const id = sessionIdFrom(c)
-    const body = await parseSessionBody(c)
-    if (!store.get(id)) throw sessionNotFound(id)
-    return c.json(store.save(id, body))
+  app.post('/api/sessions/:id/thinking', async (c) => {
+    const row = rowOf(c)
+    const { level } = await readJson(c, '{ "level": string }')
+    if (typeof level !== 'string' || !/^[a-z]{1,16}$/.test(level)) throw new ApiError(400, 'invalid-body', 'Send { "level": string }, one of the levels the model offers.')
+    const live = await hostOf(row)
+    return c.json({ state: await piCall(() => live.setThinkingLevel(level)) })
+  })
+
+  app.get('/api/sessions/:id/commands', async (c) => {
+    const live = await hostOf(rowOf(c))
+    return c.json({ commands: await piCall(() => live.commands()) })
+  })
+
+  app.post('/api/sessions/:id/compact', async (c) => {
+    const row = rowOf(c)
+    const { instructions } = await readJson(c, '{ "instructions"?: string }')
+    if (instructions !== undefined && (typeof instructions !== 'string' || instructions.length > maxDraftLength)) throw new ApiError(400, 'invalid-body', '"instructions" must be a string.')
+    const live = await hostOf(row)
+    live.compact(instructions as string | undefined)
+    return c.json({ ok: true }, 202)
+  })
+
+  app.get('/api/sessions/:id/fork-points', async (c) => {
+    const live = await hostOf(rowOf(c))
+    return c.json({ messages: await piCall(() => live.forkPoints()) })
+  })
+
+  /** `fork` and `clone` move the session's Pi to a new session file, which becomes a new bangent session; the old one stays. */
+  async function branch(c: Context<AuthEnv>, how: { fork: string } | 'clone') {
+    const row = rowOf(c)
+    const live = await hostOf(row)
+    const result = await piCall(() => live.branch(how))
+    if (!result) throw new ApiError(409, 'pi-refused', 'An extension cancelled it.')
+    const owned = ownerSessions(c)
+    const created = owned.create({ cwd: row.cwd, piSessionFile: result.sessionFile, title: `${row.title} (${how === 'clone' ? 'copy' : 'fork'})` })
+    if (result.text !== undefined) owned.saveDraft(created.id, result.text)
+    hosts.move(row.id, created.id)
+    return c.json({ session: summary(created) }, 201)
+  }
+
+  app.post('/api/sessions/:id/fork', async (c) => {
+    const { entryId } = await readJson(c, '{ "entryId": string }')
+    if (typeof entryId !== 'string' || !requestIdPattern.test(entryId)) throw new ApiError(400, 'invalid-body', 'Send { "entryId": string } from fork-points.')
+    return branch(c, { fork: entryId })
+  })
+
+  app.post('/api/sessions/:id/clone', (c) => branch(c, 'clone'))
+
+  app.post('/api/sessions/:id/ui/:requestId', async (c) => {
+    const row = rowOf(c)
+    const requestId = c.req.param('requestId')
+    if (!requestIdPattern.test(requestId)) throw new ApiError(400, 'invalid-body', `Dialog ${JSON.stringify(requestId)} is not a dialog id.`)
+    const body = await readJson(c, '{ "value": string } | { "confirmed": boolean } | { "cancelled": true }')
+    let answer: UiAnswer
+    if (typeof body.value === 'string') answer = { value: body.value }
+    else if (typeof body.confirmed === 'boolean') answer = { confirmed: body.confirmed }
+    else if (body.cancelled === true) answer = { cancelled: true }
+    else throw new ApiError(400, 'invalid-body', 'Send { "value": string }, { "confirmed": boolean } or { "cancelled": true }.')
+    if (!liveOf(row)?.answer(requestId, answer)) throw new ApiError(404, 'dialog-not-found', `Session ${row.id} has no open dialog ${requestId}; it was answered already or ran out of time.`)
+    return c.json({ ok: true })
+  })
+
+  app.post('/api/sessions/:id/trust', async (c) => {
+    const row = rowOf(c)
+    const { choice } = await readJson(c, '{ "choice": "trust" | "trust-parent" | "distrust" }')
+    if (typeof choice !== 'string' || !trustChoices.has(choice)) throw new ApiError(400, 'invalid-body', '"choice" must be "trust", "trust-parent" or "distrust".')
+    await trust.decide(row.cwd, choice as TrustChoice)
+    return c.json({ ok: true })
+  })
+
+  app.put('/api/sessions/:id/draft', async (c) => {
+    const row = rowOf(c)
+    const { draft } = await readJson(c, '{ "draft": string }', 'invalid-draft')
+    if (typeof draft !== 'string' || draft.length > maxDraftLength) throw new ApiError(400, 'invalid-draft', `"draft" must be a string of at most ${maxDraftLength} characters.`)
+    ownerSessions(c).saveDraft(row.id, draft)
+    return c.json({ ok: true })
   })
 
   app.patch('/api/sessions/:id', async (c) => {
-    const store = sessionStore(c)
-    const id = sessionIdFrom(c)
-    const { title } = await readJson(c, 'invalid-title', '{ "title": string }')
+    const row = rowOf(c)
+    const { title } = await readJson(c, '{ "title": string }', 'invalid-title')
     if (typeof title !== 'string' || title.length > maxTitleLength) {
       throw new ApiError(400, 'invalid-title', `"title" must be a string of at most ${maxTitleLength} characters; send "" to use the automatic title.`)
     }
-    const session = store.rename(id, title)
-    if (!session) throw sessionNotFound(id)
-    return c.json({ session })
+    return c.json({ session: summary(ownerSessions(c).rename(row.id, title)!) })
   })
 
-  app.post('/api/sessions/:id/auto-title', async (c) => {
-    const store = sessionStore(c)
-    const id = sessionIdFrom(c)
-    const { text } = await readJson(c, 'invalid-text', '{ "text": string }')
-    if (typeof text !== 'string' || text.length > maxDraftLength) {
-      throw new ApiError(400, 'invalid-text', `"text" must be a string of at most ${maxDraftLength} characters.`)
-    }
-    const session = store.autoTitle(id, text)
-    if (!session) throw sessionNotFound(id)
-    return c.json({ session })
-  })
-
-  app.delete('/api/sessions/:id', (c) => {
-    const id = sessionIdFrom(c)
-    if (!sessionStore(c).delete(id)) throw sessionNotFound(id)
+  app.delete('/api/sessions/:id', async (c) => {
+    const row = rowOf(c)
+    await hosts.stop(row.id)
+    ownerSessions(c).delete(row.id)
+    if (row.piSessionFile?.endsWith('.jsonl')) rmSync(row.piSessionFile, { force: true })
     try {
-      attachments?.removeSession(id)
+      attachments.removeSession(row.id)
     } catch (error) {
-      console.error(`Removing attachments of deleted session ${id} failed`, error)
+      console.error(`Removing attachments of deleted session ${row.id} failed`, error)
     }
     return c.json({ ok: true })
   })
 
   app.post('/api/sessions/:id/attachments', async (c) => {
-    const files = attachmentStore()
-    const id = sessionIdFrom(c)
-    if (!sessionStore(c).get(id)) throw sessionNotFound(id)
+    const row = rowOf(c)
     const declared = Number(c.req.header('content-length') ?? 0)
     if (declared > MAX_ATTACHMENT_BYTES + multipartOverhead) throw tooLarge(declared - multipartOverhead)
     let file: unknown
@@ -542,29 +465,21 @@ export function createChatApp({ auth, provider, store, heartbeatMs = 15_000, ses
     if (!(file instanceof File)) throw new ApiError(400, 'invalid-attachment', 'Body must be multipart/form-data with a "file" field.')
     if (file.size > MAX_ATTACHMENT_BYTES) throw tooLarge(file.size)
     try {
-      const saved = files.save({
-        sessionId: id,
-        filename: file.name,
-        mediaType: file.type,
-        size: file.size,
-        data: new Uint8Array(await file.arrayBuffer()),
-      })
+      const saved = attachments.save({ sessionId: row.id, filename: file.name, mediaType: file.type, size: file.size, data: new Uint8Array(await file.arrayBuffer()) })
       const { id: attachmentId, filename, mediaType, size } = saved
-      return c.json({ attachment: { id: attachmentId, filename, mediaType, size, url: paths.attachment(id, attachmentId) } }, 201)
+      return c.json({ attachment: { id: attachmentId, filename, mediaType, size, url: paths.attachment(row.id, attachmentId) } }, 201)
     } catch (error) {
       if (error instanceof AttachmentTooLargeError) throw tooLarge(error.size)
-      if (error instanceof UnknownAttachmentSessionError) throw sessionNotFound(id)
+      if (error instanceof UnknownAttachmentSessionError) throw new ApiError(404, 'session-not-found', `No session ${row.id}.`)
       throw error
     }
   })
 
   app.get('/api/sessions/:id/attachments/:attachmentId', (c) => {
-    const files = attachmentStore()
-    const id = sessionIdFrom(c)
+    const row = rowOf(c)
     const attachmentId = c.req.param('attachmentId')
-    if (!sessionStore(c).get(id)) throw new ApiError(404, 'attachment-not-found', `No attachment ${attachmentId} in session ${id}.`)
-    const stored = files.get(id, attachmentId)
-    if (!stored) throw new ApiError(404, 'attachment-not-found', `No attachment ${attachmentId} in session ${id}.`)
+    const stored = attachments.get(row.id, attachmentId)
+    if (!stored) throw new ApiError(404, 'attachment-not-found', `No attachment ${attachmentId} in session ${row.id}.`)
     return new Response(Bun.file(stored.path), {
       headers: {
         'content-type': stored.mediaType,
@@ -576,45 +491,10 @@ export function createChatApp({ auth, provider, store, heartbeatMs = 15_000, ses
     })
   })
 
-  /**
-   * A chat session's changes against the main folder (ADR 0010), after `change` if there is one: the provider runs the session
-   * on a layer over the main folder. A conflict answers 409 with the conflicting changes; nothing was applied.
-   */
-  const layerChanges = async (c: Context<AuthEnv>, change?: (id: string, userId: string) => Promise<unknown>) => {
-    const id = sessionIdFrom(c)
-    if (sessions && !sessionStore(c).get(id)) throw sessionNotFound(id)
-    const { changes } = provider
-    if (!changes) {
-      if (change) throw new ApiError(503, 'unavailable', 'This server runs no chat on a layer over the main folder.')
-      return c.json({ changes: [] })
-    }
+  app.get('/api/sessions/:id/files', (c) => {
+    const row = rowOf(c)
     try {
-      if (change) await change(id, userOf(c))
-      return c.json({ changes: await changes(id, userOf(c)) })
-    } catch (error) {
-      if (error instanceof LayerRequestError) throw new ApiError(error.status, error.code, error.message)
-      if (error instanceof LayerError && error.code === 'layer_conflict') return c.json({ error: { code: 'layer-conflict', message: error.message, conflicts: error.conflicts } }, 409)
-      if (error instanceof LayerError) throw new ApiError(error.code === 'layer_unknown_path' ? 400 : 409, error.code === 'layer_unknown_path' ? 'unknown-change' : 'apply-failed', error.message)
-      throw error
-    }
-  }
-
-  app.get('/api/sessions/:id/changes', (c) => layerChanges(c))
-
-  app.post('/api/sessions/:id/changes/apply', async (c) => {
-    const { paths, overwrite } = await changeRequest(c, ['paths', 'overwrite'])
-    return layerChanges(c, (id, userId) => provider.apply!(id, userId, { ...(paths && { paths }), overwrite }))
-  })
-
-  app.post('/api/sessions/:id/changes/discard', async (c) => {
-    const { paths } = await changeRequest(c, ['paths'])
-    return layerChanges(c, (id, userId) => provider.discard!(id, userId, { ...(paths && { paths }) }))
-  })
-
-  app.get('/api/files', (c) => {
-    if (filesRoot === undefined) throw new ApiError(503, 'unavailable', 'The file listing is not configured on this server.')
-    try {
-      return c.json({ files: listFiles(c.req.query('q') ?? '', { root: filesRoot }) })
+      return c.json({ files: listFiles(c.req.query('q') ?? '', { root: row.cwd }) })
     } catch (error) {
       if (error instanceof InvalidFileQueryError) throw new ApiError(400, 'invalid-query', error.message)
       throw error

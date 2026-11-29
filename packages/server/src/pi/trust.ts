@@ -1,0 +1,39 @@
+import type { TrustChoice, TrustQuestion } from '@bangent/protocol'
+import { dirname, resolve } from 'node:path'
+
+type PiTrust = typeof import('@earendil-works/pi-coding-agent')
+
+let loaded: Promise<PiTrust> | undefined
+const pi = () => (loaded ??= import('@earendil-works/pi-coding-agent'))
+
+/**
+ * Pi's project trust (`pi docs/security.md`), asked the way the CLI asks it. Pi cannot ask in RPC mode, so bangent asks before
+ * it starts Pi in a folder with trust-gated resources and no saved decision, and saves the answer in Pi's own `trust.json`,
+ * where the CLI would.
+ */
+export class ProjectTrust {
+  constructor(
+    readonly agentDir: string,
+    readonly defaultTrust: () => unknown,
+  ) {}
+
+  /** The question to ask before Pi starts in `cwd`, or undefined when Pi already knows what to do there. */
+  async question(cwd: string): Promise<TrustQuestion | undefined> {
+    const { hasTrustRequiringProjectResources, ProjectTrustStore } = await pi()
+    const setting = this.defaultTrust()
+    if (setting === 'always' || setting === 'never') return undefined
+    if (!hasTrustRequiringProjectResources(cwd)) return undefined
+    if (new ProjectTrustStore(this.agentDir).get(cwd) !== null) return undefined
+    const parent = dirname(resolve(cwd))
+    return { cwd, ...(parent !== resolve(cwd) && { parent }) }
+  }
+
+  async decide(cwd: string, choice: TrustChoice): Promise<void> {
+    const { ProjectTrustStore } = await pi()
+    const store = new ProjectTrustStore(this.agentDir)
+    const path = resolve(cwd)
+    if (choice === 'trust') store.set(path, true)
+    else if (choice === 'distrust') store.set(path, false)
+    else store.setMany([{ path: dirname(path), decision: true }, { path, decision: null }])
+  }
+}

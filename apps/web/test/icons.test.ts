@@ -9,8 +9,6 @@ const expected = [
   'trash',
   'sun',
   'moon',
-  'pause',
-  'square-x',
   'loader',
   'check',
   'x',

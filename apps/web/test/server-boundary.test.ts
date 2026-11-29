@@ -42,7 +42,7 @@ describe('server boundary', () => {
 
   test('the protocol and SDK import only each other at run time', () => {
     const root = fixture({
-      'packages/protocol/src/index.ts': "import type { UIMessage } from 'ai'\nexport * from './paths'\nexport type M = UIMessage\n",
+      'packages/protocol/src/index.ts': "import type { Foreign } from 'some-package'\nexport * from './paths'\nexport type M = Foreign\n",
       'packages/protocol/src/paths.ts': 'export const paths = {}\n',
       'packages/sdk/src/index.ts': "import { paths } from '@bangent/protocol'\nimport { z } from 'zod'\nexport { paths, z }\n",
       'packages/sdk/src/web.ts': "import { useState } from 'react'\nexport { useState }\n",
@@ -50,16 +50,6 @@ describe('server boundary', () => {
     expect(checkServerBoundary(root).map(({ file, specifier }) => `${file} -> ${specifier}`).sort()).toEqual([
       'packages/sdk/src/index.ts -> zod',
       'packages/sdk/src/web.ts -> react',
-    ])
-  })
-
-  test('only the E2B provider may import the E2B SDK', () => {
-    const root = fixture({
-      'packages/server/src/chat/e2b-provider.ts': "import { Sandbox } from 'e2b'\nexport { Sandbox }\n",
-      'packages/server/src/app.ts': "import { Sandbox } from '@e2b/code-interpreter'\nexport { Sandbox }\n",
-    })
-    expect(checkServerBoundary(root)).toEqual([
-      expect.objectContaining({ file: 'packages/server/src/app.ts', specifier: '@e2b/code-interpreter' }),
     ])
   })
 })

@@ -1,20 +1,17 @@
-import { Button, Icon, TextInput } from '@bangent/ui'
+import { Button, TextInput } from '@bangent/ui'
 import { border, color, radius, size, space, type } from '@bangent/ui/tokens.stylex'
 import * as stylex from '@stylexjs/stylex'
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 
-export type Session = { id: string; title: string; hasMessages: boolean }
-export type SandboxState = 'running' | 'paused' | 'destroyed'
+export type Session = { id: string; title: string; hasMessages: boolean; project: string; running: boolean }
 
 export interface ConversationListProps {
   sessions: readonly Session[]
   activeId: string
   onSelect: (id: string) => void
   onRename: (id: string, title: string) => void
-  onNew: () => void
-  sandboxState: SandboxState
-  onPauseSandbox: () => void
-  onDestroySandbox: () => void
+  /** The new-session control: a button, or a menu of projects when there is more than one. */
+  newSession: ReactNode
   /** Increments to start renaming the active session. */
   renameSignal?: number
   /** Starts renaming the active session once, when the list mounts. */
@@ -23,7 +20,6 @@ export interface ConversationListProps {
   query?: string
 }
 
-const sandboxLabel: Record<SandboxState, string> = { running: 'Running', paused: 'Paused', destroyed: 'Destroyed' }
 
 export const maxTitleLength = 200
 
@@ -84,51 +80,26 @@ const styles = stylex.create({
   placeholder: {
     color: color.ink3,
   },
-  sandbox: {
-    display: 'flex',
-    flexDirection: 'column',
-    gap: space.xs,
-    minWidth: 0,
-    marginTop: 'auto',
-    paddingBlockStart: space.lg,
-    borderTopWidth: border.hairline,
-    borderTopStyle: 'solid',
-    borderTopColor: color.hairline,
-  },
   noMatches: {
     margin: 0,
     fontSize: type.captionSize,
     color: color.ink3,
   },
-  heading: {
-    display: 'flex',
-    alignItems: 'baseline',
-    justifyContent: 'space-between',
-    gap: space.md,
-    margin: 0,
+  project: {
+    flexShrink: 0,
+    marginInlineStart: 'auto',
+    paddingInlineStart: space.sm,
+    fontFamily: type.monoFont,
     fontSize: type.captionSize,
-    lineHeight: type.captionLineHeight,
-    fontWeight: type.controlWeight,
     color: color.ink3,
   },
-  state: {
-    display: 'inline-flex',
-    alignItems: 'center',
-    gap: size.iconGap,
-    fontWeight: 'normal',
-  },
-  dot: {
+  live: {
     flexShrink: 0,
     width: size.dot,
     height: size.dot,
+    marginInlineStart: space.sm,
     borderRadius: radius.pill,
-  },
-  running: { backgroundColor: color.ok },
-  paused: { backgroundColor: color.ember },
-  destroyed: { backgroundColor: color.bad },
-  actions: {
-    display: 'flex',
-    gap: space.lg,
+    backgroundColor: color.iris,
   },
 })
 
@@ -137,15 +108,11 @@ export function ConversationList({
   activeId,
   onSelect,
   onRename,
-  onNew,
-  sandboxState,
-  onPauseSandbox,
-  onDestroySandbox,
+  newSession,
   renameSignal = 0,
   renameOnMount = false,
   query = '',
 }: ConversationListProps) {
-  const destroyed = sandboxState === 'destroyed'
   const needle = query.trim().toLowerCase()
   const matches = needle ? sessions.filter((session) => sessionLabel(session.title, session.hasMessages).toLowerCase().includes(needle)) : sessions
   const [editing, setEditing] = useState<{ id: string; value: string; initial: string } | null>(null)
@@ -206,10 +173,7 @@ export function ConversationList({
   }
   return (
     <div data-testid="conversation-list" {...stylex.props(styles.root)}>
-      <Button block variant="line" data-testid="new-chat" onClick={onNew}>
-        <Icon name="plus" />
-        New chat
-      </Button>
+      {newSession}
       <ul {...stylex.props(styles.list)}>
         {matches.map((session) => {
           const label = sessionLabel(session.title, session.hasMessages)
@@ -249,6 +213,8 @@ export function ConversationList({
                   onKeyDown={(event) => onRowKeyDown(event, session)}
                 >
                   <span {...stylex.props(styles.title, !session.hasMessages && styles.placeholder)}>{label}</span>
+                  {session.project !== '.' ? <span data-testid="session-project" {...stylex.props(styles.project)}>{session.project}</span> : null}
+                  {session.running ? <span aria-label="Running" role="img" {...stylex.props(styles.live)} /> : null}
                 </Button>
               )}
             </li>
@@ -256,25 +222,6 @@ export function ConversationList({
         })}
       </ul>
       {needle && matches.length === 0 ? <p role="status" {...stylex.props(styles.noMatches)}>No matching sessions</p> : null}
-      <section aria-label="Sandbox demo" {...stylex.props(styles.sandbox)}>
-        <h3 {...stylex.props(styles.heading)}>
-          Sandbox demo
-          <span data-testid="sandbox-state" {...stylex.props(styles.state)}>
-            <span aria-hidden="true" {...stylex.props(styles.dot, styles[sandboxState])} />
-            {sandboxLabel[sandboxState]}
-          </span>
-        </h3>
-        <div {...stylex.props(styles.actions)}>
-          <Button variant="quiet" data-testid="pause-sandbox" disabled={sandboxState !== 'running'} onClick={onPauseSandbox}>
-            <Icon name="pause" />
-            Pause
-          </Button>
-          <Button variant="quiet" data-testid="destroy-sandbox" disabled={destroyed} onClick={onDestroySandbox}>
-            <Icon name="square-x" />
-            Destroy
-          </Button>
-        </div>
-      </section>
     </div>
   )
 }

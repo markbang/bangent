@@ -3,7 +3,7 @@ import { color, space, type } from '@bangent/ui/tokens.stylex'
 import * as stylex from '@stylexjs/stylex'
 import type { ReactNode } from 'react'
 import { DiffView } from './diff-view'
-import { toolDiff, toolOutputText, type ToolPart } from './tool-groups'
+import { stepDiff, stepOutputText, stepTarget, type ToolStep } from './transcript'
 
 const styles = stylex.create({
   root: {
@@ -15,7 +15,8 @@ const styles = stylex.create({
   },
   text: {
     margin: 0,
-    overflowX: 'auto',
+    maxHeight: '60dvh',
+    overflow: 'auto',
     fontFamily: type.monoFont,
     fontSize: type.monoSize,
     lineHeight: type.monoLineHeight,
@@ -41,25 +42,21 @@ function Copyable({ text, children }: { text: string; children: ReactNode }) {
   )
 }
 
-export function ToolOutput({ part, title }: { part: ToolPart; title: string }) {
-  if (part.state === 'output-error') {
-    const error = part.errorText
-    const body = <pre {...stylex.props(styles.text, styles.error)}>{error}</pre>
-    return error ? <Copyable text={error}>{body}</Copyable> : body
-  }
-  if (part.state !== 'output-available') return null
-  const diff = toolDiff(part)
+/** What a tool call returned: an edit's diff with its signs, else the text Pi gave the model. */
+export function ToolOutput({ step }: { step: ToolStep }) {
+  const diff = step.status === 'done' ? stepDiff(step) : undefined
   if (diff !== undefined) {
     return (
       <Copyable text={diff}>
-        <DiffView diff={diff} title={title} />
+        <DiffView diff={diff} title={stepTarget(step) ?? step.name} />
       </Copyable>
     )
   }
-  const text = toolOutputText(part.output)
-  return text ? (
+  const text = stepOutputText(step)
+  if (!text) return null
+  return (
     <Copyable text={text}>
-      <pre {...stylex.props(styles.text)}>{text}</pre>
+      <pre {...stylex.props(styles.text, step.status === 'failed' && styles.error)}>{text}</pre>
     </Copyable>
-  ) : null
+  )
 }

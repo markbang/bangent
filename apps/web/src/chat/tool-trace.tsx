@@ -6,24 +6,16 @@ import {
   formatDuration,
   formatToolAnnouncement,
   formatToolSummary,
-  hasToolResult,
-  isToolRunning,
-  stepDurationMs,
+  stepTarget,
   stepText,
-  toolAction,
   toolGroupStats,
-  toolLineCounts,
-  toolTarget,
-  type ToolGroupBlock,
+  type StepStatus,
   type ToolGroupStats,
-  type ToolPart,
-  type ToolTiming,
-  type ToolTimings,
-} from './tool-groups'
+  type ToolStep,
+} from './transcript'
 import { ToolOutput } from './tool-output'
 
 const reducedMotion = '@media (prefers-reduced-motion: reduce)'
-const tickMs = 100
 
 const styles = stylex.create({
   root: { minWidth: 0 },
@@ -85,8 +77,6 @@ const styles = stylex.create({
   },
   action: { color: color.ink },
   target: { color: color.ink2 },
-  added: { color: color.ok },
-  removed: { color: color.bad },
   duration: {
     flexShrink: 0,
     color: color.ink3,
@@ -107,48 +97,6 @@ const styles = stylex.create({
   },
 })
 
-/** Browser-observed start and end of each step; steps first seen already finished get no timing. */
-function useStepTimings(steps: readonly ToolPart[]): { timings: ToolTimings; now: number } {
-  const [timings, setTimings] = useState<ToolTimings>(() => new Map())
-  const [now, setNow] = useState(() => Date.now())
-  const seen = useRef(new Set<string>())
-  const current = useRef(timings)
-  const running = steps.some(isToolRunning)
-
-  useEffect(() => {
-    const at = Date.now()
-    let next: Map<string, ToolTiming> | undefined
-    for (const step of steps) {
-      const id = step.toolCallId
-      const timing = current.current.get(id)
-      const stepRunning = isToolRunning(step)
-      if (!timing) {
-        const firstSight = !seen.current.has(id)
-        seen.current.add(id)
-        if (!firstSight || !stepRunning) continue
-        next ??= new Map(current.current)
-        next.set(id, { startedAt: at })
-      } else if (timing.endedAt === undefined && !stepRunning) {
-        next ??= new Map(current.current)
-        next.set(id, { ...timing, endedAt: at })
-      }
-    }
-    if (next) {
-      current.current = next
-      setTimings(next)
-      setNow(at)
-    }
-  }, [steps])
-
-  useEffect(() => {
-    if (!running) return
-    const timer = setInterval(() => setNow(Date.now()), tickMs)
-    return () => clearInterval(timer)
-  }, [running])
-
-  return { timings, now }
-}
-
 /**
  * Screen-reader text that changes only when the status does: `Running <action>` for each running step,
  * then the finished sentence. A group first seen already finished (history) stays silent.
@@ -158,7 +106,7 @@ function useAnnouncement(stats: ToolGroupStats, live: boolean): string {
   const seenLive = useRef(false)
   const latest = useRef(stats)
   const lastFinished = useRef('')
-  const key = live ? `running:${stats.currentStep?.toolCallId ?? ''}` : `done:${stats.failures}:${stats.durationMs ?? ''}`
+  const key = live ? `running:${stats.current?.id ?? ''}` : `done:${stats.failures}:${stats.durationMs ?? ''}`
 
   useEffect(() => {
     latest.current = stats
@@ -185,16 +133,13 @@ function useAnnouncement(stats: ToolGroupStats, live: boolean): string {
   return announcement
 }
 
-type StepStatus = 'running' | 'done' | 'failed'
+type ShownStatus = 'running' | 'done' | 'failed'
 
-const statusLabel: Record<StepStatus, string> = { running: 'Running', done: 'Done', failed: 'Failed' }
+const statusLabel: Record<ShownStatus, string> = { running: 'Running', done: 'Done', failed: 'Failed' }
 
-function stepStatus(part: ToolPart): StepStatus {
-  if (isToolRunning(part)) return 'running'
-  return part.state === 'output-error' ? 'failed' : 'done'
-}
+const shown = (status: StepStatus): ShownStatus => (status === 'streaming' ? 'running' : status)
 
-function StatusIcon({ status }: { status: StepStatus }) {
+function StatusIcon({ status }: { status: ShownStatus }) {
   return (
     <span {...stylex.props(styles.cell)}>
       {status === 'running' ? (
@@ -208,43 +153,40 @@ function StatusIcon({ status }: { status: StepStatus }) {
   )
 }
 
-function StepLine({ part, durationMs }: { part: ToolPart; durationMs: number | undefined }) {
-  const target = toolTarget(part)
-  const { additions, deletions } = toolLineCounts(part)
+function StepLine({ step }: { step: ToolStep }) {
+  const target = stepTarget(step)
   return (
     <span {...stylex.props(styles.row)}>
-      <StatusIcon status={stepStatus(part)} />
-      <span title={stepText(part)} {...stylex.props(styles.text)}>
-        <span {...stylex.props(styles.action)}>{toolAction(part)}</span>
+      <StatusIcon status={shown(step.status)} />
+      <span title={stepText(step)} {...stylex.props(styles.text)}>
+        <span {...stylex.props(styles.action)}>{step.name}</span>
         {target ? <span {...stylex.props(styles.target)}> {target}</span> : null}
-        {additions !== undefined ? <span {...stylex.props(styles.added)}> +{additions}</span> : null}
-        {deletions !== undefined ? <span {...stylex.props(styles.removed)}> −{deletions}</span> : null}
       </span>
-      <span {...stylex.props(styles.duration)}>{formatDuration(durationMs)}</span>
+      <span {...stylex.props(styles.duration)}>{formatDuration(step.durationMs)}</span>
     </span>
   )
 }
 
-function ToolStep({ part, durationMs }: { part: ToolPart; durationMs: number | undefined }) {
+function ToolStepRow({ step }: { step: ToolStep }) {
   const [open, setOpen] = useState(false)
-  const failed = part.state === 'output-error'
+  const failed = step.status === 'failed'
   return (
     <li data-testid="tool-step" {...stylex.props(styles.step)}>
-      {hasToolResult(part) ? (
+      {step.output ? (
         <Disclosure
           open={open}
           onOpenChange={setOpen}
           triggerTestId={failed ? 'tool-step-failed' : 'tool-step-trigger'}
           panelTestId="tool-step-panel"
-          trigger={<StepLine part={part} durationMs={durationMs} />}
+          trigger={<StepLine step={step} />}
         >
           <div {...stylex.props(styles.stepPanel)}>
-            <ToolOutput part={part} title={toolTarget(part) ?? toolAction(part)} />
+            <ToolOutput step={step} />
           </div>
         </Disclosure>
       ) : (
         <div {...stylex.props(styles.plainRow)}>
-          <StepLine part={part} durationMs={durationMs} />
+          <StepLine step={step} />
         </div>
       )}
     </li>
@@ -252,14 +194,13 @@ function ToolStep({ part, durationMs }: { part: ToolPart; durationMs: number | u
 }
 
 export interface ToolTraceProps {
-  block: ToolGroupBlock
+  steps: readonly ToolStep[]
   /** The trailing group of a response still streaming: more steps may follow. */
   pending?: boolean
 }
 
-export function ToolTrace({ block, pending = false }: ToolTraceProps) {
-  const { timings, now } = useStepTimings(block.steps)
-  const stats = toolGroupStats(block.steps, timings, now)
+export function ToolTrace({ steps, pending = false }: ToolTraceProps) {
+  const stats = toolGroupStats(steps)
   const live = stats.running || pending
   const [manualOpen, setManualOpen] = useState<boolean | null>(null)
   const open = manualOpen ?? live
@@ -286,8 +227,8 @@ export function ToolTrace({ block, pending = false }: ToolTraceProps) {
         }
       >
         <ol {...stylex.props(styles.steps)}>
-          {block.steps.map((step) => (
-            <ToolStep key={step.toolCallId} part={step} durationMs={stepDurationMs(step, timings, now)} />
+          {steps.map((step) => (
+            <ToolStepRow key={step.id} step={step} />
           ))}
         </ol>
       </Disclosure>

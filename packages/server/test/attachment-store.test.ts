@@ -35,7 +35,7 @@ const filesUnder = (dir: string): string[] =>
 describe('AttachmentStore', () => {
   test('saves bytes under the session and reads them back with metadata', () => {
     const { sessions, attachments, root } = setup()
-    const { id } = sessions.create()
+    const { id } = sessions.create({ cwd: '/tmp' })
     const saved = attachments.save({ sessionId: id, filename: 'notes.txt', mediaType: 'text/plain', data: bytes('hello') })
     expect(saved).toMatchObject({ sessionId: id, filename: 'notes.txt', mediaType: 'text/plain', size: 5 })
     const stored = attachments.get(id, saved.id)!
@@ -46,7 +46,7 @@ describe('AttachmentStore', () => {
 
   test('a file over 10 MB is refused before anything is written', () => {
     const { sessions, attachments, root } = setup()
-    const { id } = sessions.create()
+    const { id } = sessions.create({ cwd: '/tmp' })
     const save = () =>
       attachments.save({ sessionId: id, filename: 'big.bin', mediaType: 'application/octet-stream', data: new Uint8Array(MAX_ATTACHMENT_BYTES + 1) })
     expect(save).toThrow(AttachmentTooLargeError)
@@ -58,7 +58,7 @@ describe('AttachmentStore', () => {
 
   test('a traversal filename keeps only its basename and the bytes stay inside the session directory', () => {
     const { sessions, attachments, root } = setup()
-    const { id } = sessions.create()
+    const { id } = sessions.create({ cwd: '/tmp' })
     const saved = attachments.save({ sessionId: id, filename: '../../evil.txt', mediaType: 'text/plain', data: bytes('x') })
     expect(saved.filename).toBe('evil.txt')
     expect(attachments.save({ sessionId: id, filename: '..\\..\\win.txt', mediaType: 'text/plain', data: bytes('x') }).filename).toBe('win.txt')
@@ -70,8 +70,8 @@ describe('AttachmentStore', () => {
 
   test('an unknown session is refused, and another session cannot read the attachment', () => {
     const { sessions, attachments } = setup()
-    const owner = sessions.create()
-    const other = sessions.create()
+    const owner = sessions.create({ cwd: '/tmp' })
+    const other = sessions.create({ cwd: '/tmp' })
     expect(() => attachments.save({ sessionId: 'session-missing', filename: 'a', mediaType: 'text/plain', data: bytes('x') })).toThrow(
       'No session session-missing',
     )
@@ -83,8 +83,8 @@ describe('AttachmentStore', () => {
 
   test('removeSession deletes the rows and the directory', () => {
     const { sessions, attachments, root } = setup()
-    const drop = sessions.create()
-    const keep = sessions.create()
+    const drop = sessions.create({ cwd: '/tmp' })
+    const keep = sessions.create({ cwd: '/tmp' })
     const dropped = attachments.save({ sessionId: drop.id, filename: 'a.txt', mediaType: 'text/plain', data: bytes('a') })
     const kept = attachments.save({ sessionId: keep.id, filename: 'b.txt', mediaType: 'text/plain', data: bytes('b') })
     attachments.removeSession(drop.id)
@@ -95,7 +95,7 @@ describe('AttachmentStore', () => {
 
   test('a reopen of the same database and root serves the same bytes', () => {
     const { sessions, attachments, start } = setup()
-    const { id } = sessions.create()
+    const { id } = sessions.create({ cwd: '/tmp' })
     const saved = attachments.save({ sessionId: id, filename: 'notes.txt', mediaType: 'text/plain', data: bytes('durable') })
     sessions.close()
     attachments.close()

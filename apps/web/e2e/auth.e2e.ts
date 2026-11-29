@@ -48,7 +48,7 @@ test('signed out, / lands on /login without app HTML; sign in, chat, settings, s
     await expect(page.getByTestId('send-button')).toBeEnabled({ timeout: 500 })
   }).toPass()
   await page.getByTestId('send-button').click()
-  await expect(page.getByTestId('assistant-message').last()).toContainText('You said: hello after sign in', { timeout: 15_000 })
+  await expect(page.getByTestId('assistant-message').last()).toContainText('ack: hello after sign in', { timeout: 15_000 })
   log(`fake reply: ${await page.getByTestId('assistant-message').last().innerText()}`)
 
   await page.goto('/settings')

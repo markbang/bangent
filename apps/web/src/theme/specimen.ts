@@ -1,4 +1,4 @@
-import type { UIMessage } from 'ai'
+import { createSessionView, type SessionView } from '@bangent/sdk'
 
 export const specimenCopy = {
   en: {
@@ -30,9 +30,11 @@ export function specimenDiff(file: SpecimenFile): string {
   return `--- a/${file.value}\n+++ b/${file.value}\n@@ -1 +1 @@\n-${file.before}\n+${file.after}`
 }
 
-export function specimenMessages(copy: SpecimenCopy): UIMessage[] {
-  return [
-    { id: 'prompt', role: 'user', parts: [{ type: 'text', text: copy.title }] },
-    { id: 'reply', role: 'assistant', parts: [{ type: 'text', text: copy.reply }] },
-  ]
+export function specimenView(copy: SpecimenCopy): SessionView {
+  return createSessionView({
+    messages: [
+      { role: 'user', content: copy.title, timestamp: 0 },
+      { role: 'assistant', content: [{ type: 'text', text: copy.reply }], stopReason: 'stop', timestamp: 0 },
+    ],
+  })
 }

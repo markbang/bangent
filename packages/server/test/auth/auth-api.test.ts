@@ -1,16 +1,15 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { Database } from 'bun:sqlite'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createChatApp } from '../../src/app'
 import { AuthService, type AuthOptions } from '../../src/auth/auth'
 import { guardPage, safeNext } from '../../src/auth/pages'
-import { createFakePiProvider } from '../../src/chat/fake-pi'
-import { RunStore } from '../../src/chat/run-store'
+import { AttachmentStore } from '../../src/attachments/attachment-store'
 import { clientIpOf } from '../../src/forwarded'
-import { createSessionPiProvider } from '../../src/pi'
 import { SessionStore } from '../../src/sessions/session-store'
+import { idlePi } from '../helpers'
 import { sessionHeaders } from './helpers'
 
 const email = 'Owner@Example.test'
@@ -29,14 +28,15 @@ function server(options: Omit<AuthOptions, 'path'> = {}) {
   dirs.push(dir)
   const path = join(dir, 'bangent.sqlite')
   const auth = new AuthService({ path, ...options })
-  const store = new RunStore({ path })
   const sessions = new SessionStore({ path })
-  closers.push(() => auth.close(), () => store.close(), () => sessions.close())
-  const app = createChatApp({ auth, provider: createFakePiProvider({ delayMs: 1 }), store, sessions })
+  const attachments = new AttachmentStore({ path, root: join(dir, 'attachments') })
+  const pi = idlePi(join(dir, 'projects'), join(dir, 'agent'))
+  closers.push(() => auth.close(), () => sessions.close(), () => attachments.close(), () => void pi.close())
+  const app = createChatApp({ auth, pi, sessions, attachments })
   const fetch = (path: string, init: RequestInit & { ip?: string } = {}) => app.fetch(new Request(`${origin}${path}`, init), { ip: init.ip ?? '203.0.113.7' })
   const json = (method: string, path: string, body: unknown, headers: Record<string, string> = {}, ip?: string) =>
     fetch(path, { method, headers: { 'content-type': 'application/json', origin, ...headers }, body: JSON.stringify(body), ...(ip && { ip }) })
-  return { dir, path, auth, store, sessions, app, fetch, json }
+  return { dir, path, auth, sessions, app, fetch, json }
 }
 
 type Server = ReturnType<typeof server>
@@ -73,11 +73,13 @@ const protectedRoutes: [string, string][] = [
   ['POST', '/api/sessions'],
   ['GET', '/api/sessions/session-x'],
   ['GET', '/api/sessions/session-x/attachments/00000000-0000-0000-0000-000000000000'],
-  ['GET', '/api/files?q=a'],
-  ['POST', '/api/chat'],
-  ['GET', '/api/chat/run-x/stream'],
-  ['POST', '/api/chat/run-x/stop'],
-  ['POST', '/api/chat/run-x/approvals/req-x'],
+  ['GET', '/api/sessions/session-x/files?q=a'],
+  ['GET', '/api/sessions/session-x/events'],
+  ['POST', '/api/sessions/session-x/prompt'],
+  ['POST', '/api/sessions/session-x/abort'],
+  ['POST', '/api/sessions/session-x/ui/req-x'],
+  ['POST', '/api/sessions/session-x/trust'],
+  ['GET', '/api/projects'],
   ['GET', '/api/auth/me'],
   ['POST', '/api/auth/logout'],
 ]
@@ -95,7 +97,7 @@ describe('fresh database', () => {
 
   test('SSE answers 401 JSON before streaming', async () => {
     const s = server()
-    const response = await s.fetch('/api/chat/run-x/stream', { headers: { accept: 'text/event-stream' } })
+    const response = await s.fetch('/api/sessions/session-x/events', { headers: { accept: 'text/event-stream' } })
     expect(response.status).toBe(401)
     expect(response.headers.get('content-type')).toStartWith('application/json')
   })
@@ -144,15 +146,11 @@ describe('setup', () => {
   test('data made before the account belongs to the owner', async () => {
     const s = server()
     const raw = new Database(s.path)
-    raw.run("INSERT INTO sessions (session_id, title, model, created_at, updated_at) VALUES ('session-legacy', 'Old chat', 'm', 1, 1)")
+    raw.run("INSERT INTO sessions (session_id, title, cwd, created_at, updated_at) VALUES ('session-legacy', 'Old chat', '/tmp', 1, 1)")
     raw.close()
-    s.store.create('run-legacy')
     const { session } = await setUp(s)
     const listed = await body(await as(s, session, '/api/sessions'))
-    expect(listed).toEqual({ status: 200, body: { sessions: [{ id: 'session-legacy', title: 'Old chat', hasMessages: false }] } })
-    const db = new Database(s.path, { readonly: true })
-    expect(db.query("SELECT user_id FROM runs WHERE run_id = 'run-legacy'").get()).toEqual({ user_id: s.auth.ownerId() })
-    db.close()
+    expect(listed).toEqual({ status: 200, body: { sessions: [{ id: 'session-legacy', title: 'Old chat', project: '/tmp', hasMessages: false, running: false, updatedAt: 1 }] } })
     expect(statSync(s.path).mode & 0o777).toBe(0o600)
   })
 })
@@ -278,58 +276,30 @@ describe('CSRF', () => {
 })
 
 describe('ownership', () => {
-  test("another account's sessions and runs are invisible to the owner, and its own cookie is refused", async () => {
+  test("another account's sessions are invisible to the owner, and its own cookie is refused", async () => {
     const s = server()
     const { session } = await setUp(s)
     const other = new Database(s.path)
     other.run("INSERT INTO users (user_id, email, password_hash, created_at) VALUES ('user-other', 'other@example.test', 'x', 9999999999999)")
-    other.run("INSERT INTO sessions (session_id, user_id, title, model, created_at, updated_at) VALUES ('session-other', 'user-other', 'Theirs', 'm', 1, 1)")
+    other.run("INSERT INTO sessions (session_id, user_id, title, cwd, created_at, updated_at) VALUES ('session-other', 'user-other', 'Theirs', '/tmp', 1, 1)")
     other.close()
-    s.store.create('run-other', 'user-other')
-    s.store.append('run-other', { type: 'start' })
 
     expect(await body(await as(s, session, '/api/sessions'))).toEqual({ status: 200, body: { sessions: [] } })
     expect((await as(s, session, '/api/sessions/session-other')).status).toBe(404)
-    expect((await as(s, session, '/api/chat/run-other/stream')).status).toBe(404)
-    expect((await as(s, session, '/api/chat/run-other/stop', { method: 'POST' })).status).toBe(404)
-    expect((await as(s, session, '/api/chat', { method: 'POST', headers: { 'last-event-id': 'run-other:0' } })).status).toBe(404)
+    expect((await as(s, session, '/api/sessions/session-other/events')).status).toBe(404)
+    expect((await as(s, session, '/api/sessions/session-other/abort', { method: 'POST' })).status).toBe(404)
+    expect((await as(s, session, '/api/sessions/session-other/prompt', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"text":"hi"}' })).status).toBe(404)
 
     const otherLogin = new Database(s.path)
     const forged = { sessionId: 'forged-session-of-other', csrfToken: 'c' }
     const hashed = new Bun.CryptoHasher('sha256').update(forged.sessionId).digest('hex')
     otherLogin.run(`INSERT INTO auth_sessions (session_hash, user_id, csrf_token, created_at, last_seen_at) VALUES ('${hashed}', 'user-other', 'c', ${Date.now()}, ${Date.now()})`)
     otherLogin.close()
-    expect(await body(await as(s, forged, '/api/chat/run-other/stop', { method: 'POST' }))).toEqual({
+    expect(await body(await as(s, forged, '/api/sessions/session-other/abort', { method: 'POST' }))).toEqual({
       status: 403,
       body: { error: { code: 'not-owner', message: 'This server serves its owner account only.' } },
     })
-    expect((await s.fetch('/api/chat/run-other/stream')).status).toBe(401)
-  })
-
-  test("the owner's chat runs are recorded with the owner's id", async () => {
-    const s = server()
-    const { session } = await setUp(s)
-    const chat = await as(s, session, '/api/chat', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ messages: [{ id: 'u1', role: 'user', parts: [{ type: 'text', text: 'hi' }] }] }),
-    })
-    expect(chat.status).toBe(200)
-    await chat.text()
-    const runId = chat.headers.get('x-run-id')!
-    expect(new Database(s.path, { readonly: true }).query('SELECT user_id FROM runs WHERE run_id = ?').get(runId)).toEqual({ user_id: s.auth.ownerId() })
-  })
-
-  test('workspaces live under the account directory; an earlier workspace stays where its checkpoints are bound', () => {
-    const dir = mkdtempSync(join(tmpdir(), 'bangent-ws-'))
-    dirs.push(dir)
-    const recorded = (chatId: string) => (chatId === 'session-recorded' ? '/elsewhere/session-recorded' : undefined)
-    const provider = createSessionPiProvider({ runtime: {} as never, sessions: {} as never, workspaceRoot: dir, stateRoot: join(dir, 'state'), agentDir: join(dir, '.pi'), provider: {} as never, recordedRoot: recorded })
-    expect(provider.workspaceOf('session-new', 'user-abc')).toBe(join(dir, 'user-abc', 'session-new'))
-    mkdirSync(join(dir, 'session-old'))
-    expect(provider.workspaceOf('session-old', 'user-abc')).toBe(join(dir, 'session-old'))
-    expect(provider.workspaceOf('session-recorded', 'user-abc')).toBe('/elsewhere/session-recorded')
-    expect(() => provider.workspaceOf('session-new', '../escape')).toThrow()
+    expect((await s.fetch('/api/sessions/session-other/events')).status).toBe(401)
   })
 })
 
