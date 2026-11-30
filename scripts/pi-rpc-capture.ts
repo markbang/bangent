@@ -12,7 +12,6 @@
  */
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
-import { setTimeout as delay } from 'node:timers/promises'
 import { copyFileSync, symlinkSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, relative, resolve } from 'node:path'
@@ -389,12 +388,12 @@ const scenarios = {
       from = pi.records.length
       await pi.request({ type: 'prompt', message: 'Run a long command. [[bash: sleep 5 && echo late > late.txt]]' })
       await pi.waitFor('tool_execution_start', (r) => r.type === 'tool_execution_start', from)
-      await delay(300)
+      await Bun.sleep(300)
       const pids = spawnSync('pgrep', ['-f', 'sleep 5 && echo late'], { encoding: 'utf8' }).stdout.trim()
       timeline.add('harness', { beforeAbort: { sleepProcessRunning: pids.length > 0 } })
       await pi.request({ type: 'abort' })
       await pi.waitFor('agent_settled after tool abort', (r) => r.type === 'agent_settled', from)
-      await delay(5500)
+      await Bun.sleep(5500)
       timeline.add('harness', {
         afterAbort: {
           sleepProcessRunning: spawnSync('pgrep', ['-f', 'sleep 5 && echo late'], { encoding: 'utf8' }).stdout.trim().length > 0,

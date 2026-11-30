@@ -10,6 +10,7 @@
     "start": "bun src/serve.ts"
   },
   "dependencies": {
+    "@bangent/protocol": "workspace:*",
     "@earendil-works/pi-coding-agent": "1.6.1"
   }
 }

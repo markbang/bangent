@@ -2,8 +2,6 @@
  * Start the private agent, API and Vite together. Arguments go to Vite, e.g. `bun dev --port 3100`.
  * `--production` starts the built web/API entry instead of Vite and the dev API.
  */
-import { spawn } from 'node:child_process';
-import type { ChildProcess } from 'node:child_process';
 import { join } from 'node:path'
 
 const web = join(import.meta.dir, '..', 'apps', 'web')
@@ -15,20 +13,26 @@ const env = { ...process.env, BANGENT_API_PORT: apiPort, BANGENT_AGENT_PORT: age
   BANGENT_AGENT_TOKEN: process.env.BANGENT_AGENT_TOKEN || crypto.randomUUID(), BANGENT_AGENT_URL: `http://127.0.0.1:${agentPort}`,
   BANGENT_BASE_URL: process.env.BANGENT_BASE_URL || `http://127.0.0.1:${apiPort}` }
 
+const children: Array<[string, Bun.Subprocess]> = []
+let stopping = false
+
 /** Each child leads its own process group, so stopping it also stops what it started (Vite's workers, Bun's script runner). */
-const start = (name: string, argv: Array<string>): ChildProcess => spawn(argv[0], argv.slice(1), { cwd: web, env, stdio: 'inherit', detached: true }).on('error', (error) => {
-  process.stderr.write(`bun dev: ${name} did not start: ${error.message}\n`)
-  void stop(1)
-})
+function start(name: string, argv: Array<string>): void {
+  if (stopping) {return}
+  try {
+    children.push([name, Bun.spawn(argv, { cwd: web, env, stdio: ['inherit', 'inherit', 'inherit'], detached: true })])
+  } catch (error) {
+    process.stderr.write(`bun dev: ${name} did not start: ${error instanceof Error ? error.message : String(error)}\n`)
+    void stop(1)
+  }
+}
 
-const children: Array<[string, ChildProcess]> = [
-  ['agent', start('agent', [process.execPath, join(web, '../../packages/agent/src/serve.ts')])],
-  ['api', start('api', [process.execPath, production ? join(web, 'server.ts') : serve])],
-  ...(!production ? [['vite', start('vite', [process.execPath, 'run', 'dev', ...process.argv.slice(2)])] as [string, ChildProcess]] : []),
-]
+start('agent', [process.execPath, join(web, '../../packages/agent/src/serve.ts')])
+start('api', [process.execPath, production ? join(web, 'server.ts') : serve])
+if (!production) {start('vite', [process.execPath, 'run', 'dev', ...process.argv.slice(2)])}
 
-function signalGroup(child: ChildProcess, name: NodeJS.Signals) {
-  if (child.pid !== undefined && child.exitCode === null && child.signalCode === null) {
+function signalGroup(child: Bun.Subprocess, name: NodeJS.Signals) {
+  if (child.exitCode === null && child.signalCode === null) {
     try {
       process.kill(-child.pid, name)
     } catch {
@@ -37,12 +41,11 @@ function signalGroup(child: ChildProcess, name: NodeJS.Signals) {
   }
 }
 
-let stopping = false
 async function stop(code: number): Promise<void> {
   if (stopping) {return}
   stopping = true
   for (const [, child] of children) {signalGroup(child, 'SIGTERM')}
-  const exited = Promise.all(children.map(([, child]) => (child.exitCode !== null || child.signalCode !== null ? undefined : new Promise<void>((resolve) => { child.once('exit', () => resolve()) }))))
+  const exited = Promise.all(children.map(([, child]) => (child.exitCode !== null || child.signalCode !== null ? undefined : child.exited)))
   const late = Bun.sleep(5000).then(() => 'late' as const)
   if ((await Promise.race([exited, late])) === 'late') {
     for (const [, child] of children) {signalGroup(child, 'SIGKILL')}
@@ -50,11 +53,13 @@ async function stop(code: number): Promise<void> {
   process.exit(code)
 }
 
-for (const [name, child] of children) {
-  child.on('exit', (code, signal) => {
-    if (stopping) {return}
-    process.stderr.write(`bun dev: ${name} exited (${signal ?? `code ${code}`}); stopping the other\n`)
-    void stop(code ?? 1)
-  })
+async function watch(name: string, child: Bun.Subprocess): Promise<void> {
+  const code = await child.exited
+  if (stopping) {return}
+  process.stderr.write(`bun dev: ${name} exited (${child.signalCode ?? `code ${code}`}); stopping the other\n`)
+  await stop(code)
 }
+
 for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) {process.on(signal, () => void stop(0))}
+
+await Promise.all(children.map(([name, child]) => watch(name, child)))

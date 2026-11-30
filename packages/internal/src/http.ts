@@ -1,5 +1,3 @@
-import { createHash } from 'node:crypto'
-import { format } from 'node:util'
 import type { ApiErrorCode, JsonObject, JsonValue } from '@bangent/protocol'
 import type { Context, Env, Hono } from 'hono'
 import type { ContentfulStatusCode } from 'hono/utils/http-status'
@@ -37,7 +35,7 @@ export function assertNoQuery(c: Context): void {
 }
 
 /** A strong entity tag for `body`, quoted as HTTP requires. */
-export const entityTag = (body: string): string => `"${createHash('sha256').update(body).digest('base64url').slice(0, 27)}"`
+export const entityTag = (body: string): string => `"${new Bun.CryptoHasher('sha256').update(body).digest('base64url').slice(0, 27)}"`
 
 /** Whether an `If-None-Match` header names `tag`, or any representation with `*`. */
 export function ifNoneMatch(header: string | null, tag: string): boolean {
@@ -65,7 +63,7 @@ export function finishRoutes<E extends Env>(app: Hono<E>) {
 
   app.onError((error, c) => {
     if (error instanceof ApiError) {return c.json({ error: { code: error.code, message: error.message } }, error.status)}
-    process.stderr.write(`${format(error)}\n`)
+    process.stderr.write(`${Bun.inspect(error)}\n`)
     return c.json({ error: { code: 'internal', message: 'Internal server error.' } }, 500)
   })
 }

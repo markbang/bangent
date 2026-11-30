@@ -74,6 +74,7 @@
     "packages/sandbox": {
       "name": "@bangent/sandbox",
       "dependencies": {
+        "@bangent/protocol": "workspace:*",
         "@earendil-works/pi-coding-agent": "1.6.1",
       },
     },

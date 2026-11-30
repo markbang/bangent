@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
-import { isArrayBuffer, isUint8Array } from 'node:util/types'
 import { AttachmentUploadError, oversizeMessage, uploadAttachment } from '../src/chat/attachments-client'
 
 /**
@@ -22,8 +21,7 @@ const json = (status: number, body: unknown) => new Response(JSON.stringify(body
 const sendBody = (body: RequestInit['body']): Uint8Array | undefined => {
   if (body === undefined || body === null) {return undefined}
   if (typeof body === 'string') {return new TextEncoder().encode(body)}
-  if (isUint8Array(body)) {return body}
-  if (isArrayBuffer(body)) {return new Uint8Array(body)}
+  if (ArrayBuffer.isView(body)) {return new Uint8Array(body.buffer, body.byteOffset, body.byteLength)}
   throw new Error('Expected JSON or upload bytes')
 }
 

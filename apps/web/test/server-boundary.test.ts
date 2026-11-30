@@ -40,6 +40,17 @@ describe('server boundary', () => {
     ])
   })
 
+  test('runtime code imports only the builtins Bun has no API for', () => {
+    const root = fixture({
+      'packages/server/src/app.ts': "import { createHash } from 'node:crypto'\nimport { join } from 'node:path'\nexport const app = [createHash, join]\n",
+      'apps/web/static.ts': "import { gzipSync } from 'node:zlib'\nexport const gzip = gzipSync\n",
+    })
+    expect(checkServerBoundary(root).map(({ file, specifier }) => `${file} -> ${specifier}`).sort()).toEqual([
+      'apps/web/static.ts -> node:zlib',
+      'packages/server/src/app.ts -> node:crypto',
+    ])
+  })
+
   test('the protocol and SDK import only each other at run time', () => {
     const root = fixture({
       'packages/protocol/src/index.ts': "import type { Foreign } from 'some-package'\nexport * from './paths'\nexport type M = Foreign\n",

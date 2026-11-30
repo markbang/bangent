@@ -1,4 +1,4 @@
-import { createHash, timingSafeEqual } from 'node:crypto'
+import { constantTimeEqual } from '@bangent/protocol'
 import { createFindTool, createGrepTool } from '@earendil-works/pi-coding-agent'
 import { errorOf, Jobs } from './jobs'
 import { localFs, readLocal } from './local-fs'
@@ -15,7 +15,7 @@ export interface SandboxServiceOptions {
   keepMs?: number
 }
 
-const digest = (value: string) => createHash('sha256').update(value).digest()
+const digest = (value: string) => new Bun.CryptoHasher('sha256').update(value).digest()
 
 const json = (body: unknown, status = 200) => Response.json(body, { status })
 const failed = (error: unknown) => json({ error: errorOf(error) }, 422)
@@ -88,7 +88,7 @@ export function createSandboxService({ token, env = process.env, keepMs }: Sandb
   const sweeper = setInterval(() => jobs.sweep(), 60_000)
   sweeper.unref()
   const expected = digest(`Bearer ${token}`)
-  const authorized = (request: Request) => timingSafeEqual(digest(request.headers.get('authorization') ?? ''), expected)
+  const authorized = (request: Request) => constantTimeEqual(digest(request.headers.get('authorization') ?? ''), expected)
 
   return {
     close: () => clearInterval(sweeper),

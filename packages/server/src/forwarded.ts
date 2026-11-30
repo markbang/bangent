@@ -1,6 +1,13 @@
-import { isIP } from 'node:net'
-
 const hostPattern = /^(?:[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*|\[[0-9A-Fa-f:.]+\])(?::\d{1,5})?$/
+
+/** An IPv4 or IPv6 literal: the shapes a proxy may append to `X-Forwarded-For`. */
+function isAddress(value: string): boolean {
+  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(value)) {
+    try { return new URL(`http://${value}`).hostname === value } catch { return false }
+  }
+  if (!value.includes(':')) {return false}
+  try { new URL(`http://[${value}]`); return true } catch { return false }
+}
 const portPattern = /^\d{1,5}$/
 
 /** The first value of a header a chain of proxies may have appended to. */
@@ -46,5 +53,5 @@ export function clientIpOf(request: Request, peer: string | undefined): string {
   if (address === undefined) {return 'unknown'}
   if (!privatePeer.test(address)) {return address}
   const last = request.headers.get('x-forwarded-for')?.split(',').at(-1)?.trim()
-  return last !== undefined && isIP(last) !== 0 ? last : address
+  return last !== undefined && isAddress(last) ? last : address
 }

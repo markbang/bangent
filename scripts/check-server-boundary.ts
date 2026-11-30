@@ -11,6 +11,23 @@ const serverEntry = 'apps/web/server.ts'
 const portableRoots = ['packages/protocol/src', 'packages/sdk/src']
 const portablePackages = new Set(['@bangent/protocol'])
 
+/** Code the product runs, as opposed to tests, scripts and config. */
+const runtimeRoots = ['apps/web/src', 'packages/agent/src', 'packages/internal/src', 'packages/pi-extension-bangent/src', 'packages/sandbox/src', 'packages/server/src', 'packages/ui/src']
+const runtimeFiles = ['apps/web/server.ts', 'apps/web/static.ts']
+/** Builtins that stay because Bun ships no API for what the project uses them for; every other `node:` builtin has one. */
+const keptBuiltins = ['node:fs', 'node:fs/promises', 'node:os', 'node:path']
+const bunApiFor = new Map([
+  ['node:crypto', 'Bun.CryptoHasher, crypto.getRandomValues, constantTimeEqual'],
+  ['node:child_process', 'Bun.spawn, Bun.spawnSync'],
+  ['node:http', 'Bun.serve'],
+  ['node:net', 'Bun.listen, Bun.connect'],
+  ['node:stream', 'ReadableStream'],
+  ['node:timers', 'setTimeout, setInterval'],
+  ['node:timers/promises', 'Bun.sleep'],
+  ['node:util', 'Bun.inspect'],
+  ['node:zlib', 'Bun.gzipSync, CompressionStream'],
+])
+
 const real = (path: string) => (existsSync(path) ? realpathSync(path) : path)
 
 function scanImports(path: string): Array<string> {
@@ -82,6 +99,22 @@ export function checkServerBoundary(root: string = resolve(import.meta.dir, '..'
         file: rel(file),
         specifier,
         reason: `the protocol and SDK run in every client; at run time they import only ${portableRoots.join(', ')} and ${[...portablePackages].join(', ')}`,
+      })
+    }
+  }
+
+  const entryFiles = runtimeFiles.map((file) => join(root, file))
+  const kept = keptBuiltins.join(', ')
+  for (const file of [...runtimeRoots.flatMap((dir) => filesUnder(root, dir)), ...entryFiles.filter(existsSync)]) {
+    for (const specifier of scanImports(file)) {
+      if (!specifier.startsWith('node:') || keptBuiltins.includes(specifier)) {continue}
+      const api = bunApiFor.get(specifier)
+      violations.push({
+        file: rel(file),
+        specifier,
+        reason: api === undefined
+          ? `is a Node builtin with a Bun API; only ${kept} stay, where Bun ships no API for the work they do (ADR 0024)`
+          : `use ${api} instead; only ${kept} stay, where Bun ships no API for the work they do (ADR 0024)`,
       })
     }
   }

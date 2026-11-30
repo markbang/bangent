@@ -1,5 +1,5 @@
 /** Exercise the three service entry points over HTTP, without Docker or model credentials. */
-import assert from 'node:assert/strict'
+import { expect } from 'bun:test'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -18,6 +18,10 @@ const start = (service: string, env: Record<string, string>) => {
   return proc
 }
 const stop = async (proc: Bun.Subprocess) => { proc.kill(); await proc.exited; processes.delete(proc) }
+const required = <T>(value: T | null | undefined, message: string): T => {
+  if (value === null || value === undefined) {throw new Error(message)}
+  return value
+}
 async function ready(url: string) {
   for (let i = 0; i < 150; i++) {
     if (await fetch(url).then((r) => r.ok, () => false)) {return}
@@ -34,7 +38,7 @@ try {
     BANGENT_PROVIDER: 'fake', BANGENT_WORKSPACE_ROOT: join(root, 'workspace'), BANGENT_ATTACHMENTS_ROOT: join(root, 'attachments') })
   let server = startApi()
   await Promise.all([ready(`${api}/api/health`), ready(`${agent}/health`), ready(`${sandbox}/health`)])
-  assert.equal((await fetch(`${agent}/api/config`, { headers: { 'x-bangent-owner': 'unverified' } })).status, 401)
+  expect((await fetch(`${agent}/api/config`, { headers: { 'x-bangent-owner': 'unverified' } })).status, 'owner header alone must not authorize').toBe(401)
   let cookie = '', csrf = ''
   const client = createClient({ baseUrl: api, fetch: async (url, init) => {
     const headers = new Headers(init.headers)
@@ -42,8 +46,7 @@ try {
     const r = await fetch(url, { ...init, headers })
     const pairs = r.headers.getSetCookie().map((line) => line.split(';')[0])
     if (pairs.length) {
-      const csrfCookie = pairs.find((s) => s.startsWith('bangent_csrf='))
-      assert(csrfCookie, 'missing CSRF cookie')
+      const csrfCookie = required(pairs.find((s) => s.startsWith('bangent_csrf=')), 'missing CSRF cookie')
       cookie = pairs.join('; ')
       csrf = csrfCookie.slice('bangent_csrf='.length)
     }
@@ -55,39 +58,38 @@ try {
   let { cursor } = await client.sessions.get(id)
   await client.sessions.prompt(id, { text: '[[slow]]' })
   const events = () => {
-    assert(cursor !== null, 'missing session cursor')
-    return client.sessions.events(id, cursor, { signal: AbortSignal.timeout(20_000) })
+    return client.sessions.events(id, required(cursor, 'missing session cursor'), { signal: AbortSignal.timeout(20_000) })
   }
   const deltas: Array<string> = []
   for await (const frame of events()) {
     if (frame.record.type !== 'message_update' || frame.record.assistantMessageEvent.type !== 'text_delta') {continue}
     deltas.push(frame.record.assistantMessageEvent.delta)
-    assert(frame.cursor !== undefined, 'missing text delta cursor')
-    cursor = frame.cursor
+    cursor = required(frame.cursor, 'missing text delta cursor')
     await stop(server)
     break
   }
-  assert(!processes.has(server), 'did not receive output before stopping server')
+  expect(processes.has(server), 'did not receive output before stopping server').toBe(false)
   server = startApi()
   await ready(`${api}/api/health`)
   let settled = false
   for await (const { record } of events()) {
-    assert.notEqual(record.type, 'bangent_reset', 'reconnected to another Pi epoch')
+    expect(record.type, 'reconnected to another Pi epoch').not.toBe('bangent_reset')
     if (record.type === 'message_update' && record.assistantMessageEvent.type === 'text_delta') {deltas.push(record.assistantMessageEvent.delta)}
     if (record.type === 'agent_settled') { settled = true; break }
   }
-  assert(settled)
+  expect(settled).toBe(true)
   const { view } = await client.sessions.get(id)
   const text = view.messages.filter((m) => m.role === 'assistant').flatMap((m) => m.content.flatMap((b) => b.type === 'text' ? b.text : [])).join('')
   const expected = Array.from({ length: 60 }, (_, i) => `w${i}`).join(' ')
-  assert.equal(deltas.join('').trim(), expected)
-  assert.equal(text.trim(), expected)
+  expect(deltas.join('').trim()).toBe(expected)
+  expect(text.trim()).toBe(expected)
   process.stdout.write('PASS: original cursor replayed to completion across API restart; all 60 deltas arrived once.\n')
   await stop(worker)
   await client.auth.login(credentials)
-  assert.equal((await client.auth.me()).user.email, credentials.email)
-  await assert.rejects(client.sessions.get(id), { status: 503, code: 'pi-unavailable' })
-  assert((await client.health()).ok)
+  expect((await client.auth.me()).user.email).toBe(credentials.email)
+  const offline = await client.sessions.get(id).catch((error: unknown) => error)
+  expect(offline).toMatchObject({ status: 503, code: 'pi-unavailable' })
+  expect((await client.health()).ok).toBe(true)
   process.stdout.write('PASS: agent offline; sign-in, account and health work; chat returns 503.\n')
 } finally {
   await Promise.all([...processes].map(stop))

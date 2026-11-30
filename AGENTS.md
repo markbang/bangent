@@ -32,6 +32,7 @@ The bar is Linear's site and Apple Notes: simple goal, simple architecture, simp
 - Standard widgets come from Base UI (`@base-ui/react`), wrapped once in `packages/ui`. Page code never reimplements focus, keyboard navigation, popups, menus or dialogs.
 - UI SDK primitives are for behavior Base UI does not ship (canvas selection, split-pane drag/resize, swipe sheets, focus recovery, agent-generated surfaces), and never for a widget Base UI already provides.
 - Styles are StyleX. No Tailwind classes, no inline style objects.
+- Runtime code uses Bun's API wherever Bun has one (`Bun.CryptoHasher`, `Bun.env`, `Bun.inspect`, `Bun.sleep`, `Bun.spawn`, `CompressionStream`). `node:path`, `node:fs` and `node:os` stay, because Bun implements them and ships no API for the work they do; `scripts/check-server-boundary.ts` names the Bun API for every other `node:` specifier ([ADR 0024](docs/decisions/0024-bun-over-node-builtins.md)).
 - Dependency versions are pinned exactly. Beta upgrades (UI SDK, Start, StyleX) need a spike first.
 
 ## Tests

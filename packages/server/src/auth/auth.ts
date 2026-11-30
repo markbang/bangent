@@ -1,5 +1,4 @@
 import type { Database } from 'bun:sqlite'
-import { createHash } from 'node:crypto'
 import { minPasswordLength } from '@bangent/protocol'
 import { openDatabase } from '@bangent/internal/database'
 
@@ -38,8 +37,8 @@ const maxPasswordLength = 1024
 const maxEmailLength = 254
 const emailPattern = /^[^\s@]+@[^\s@]+$/
 
-const hash = (value: string) => createHash('sha256').update(value).digest('hex')
-const randomToken = () => Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64url')
+const hash = (value: string) => new Bun.CryptoHasher('sha256').update(value).digest('hex')
+const randomToken = () => crypto.getRandomValues(new Uint8Array(32)).toBase64({ alphabet: 'base64url', omitPadding: true })
 
 export const normalizeEmail = (email: string) => email.trim().toLowerCase()
 

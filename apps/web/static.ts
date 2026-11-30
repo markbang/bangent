@@ -1,5 +1,21 @@
 import { extname, join, normalize, sep } from 'node:path'
-import { brotliCompressSync, constants, gzipSync } from 'node:zlib'
+
+/** Bun's `CompressionStream` adds `brotli` and a compression `level`; the DOM lib's type for it names neither. */
+// oxlint-disable-next-line typescript/no-unsafe-type-assertion, quality/no-chained-type-assertions -- The DOM types predate Bun's brotli and level support.
+const Compressor = CompressionStream as unknown as new (format: 'brotli' | 'gzip', options: { level: number }) => CompressionStream
+
+/** Quality 6 for both encodings, the level these assets were served at before. */
+const compressionLevel = 6
+
+/** Compresses `data` whole; the result is cached, so the stream runs once per asset. */
+async function compress(data: Uint8Array<ArrayBuffer>, format: Encoding): Promise<Uint8Array<ArrayBuffer>> {
+  const stream = new Compressor(format === 'br' ? 'brotli' : 'gzip', { level: compressionLevel })
+  const compressed = new Response(stream.readable).arrayBuffer()
+  const writer = stream.writable.getWriter()
+  await writer.write(data)
+  await writer.close()
+  return new Uint8Array(await compressed)
+}
 
 const compressibleExtensions = new Set(['.js', '.mjs', '.css', '.svg', '.json', '.txt', '.html', '.xml', '.wasm', '.webmanifest'])
 const minCompressBytes = 1024
@@ -92,13 +108,13 @@ export function createStaticFileHandler(clientDir: string) {
     const encoding = selectEncoding(request.headers.get('accept-encoding'))
     let body: Uint8Array<ArrayBuffer> = entry.raw
     if (encoding === 'br') {
-      entry.br ??= Uint8Array.from(brotliCompressSync(entry.raw, { params: { [constants.BROTLI_PARAM_QUALITY]: 6 } }))
+      entry.br ??= await compress(entry.raw, 'br')
       if (entry.br.byteLength < entry.raw.byteLength) {
         body = entry.br
         headers.set('content-encoding', 'br')
       }
     } else if (encoding === 'gzip') {
-      entry.gzip ??= Uint8Array.from(gzipSync(entry.raw, { level: 6 }))
+      entry.gzip ??= await compress(entry.raw, 'gzip')
       if (entry.gzip.byteLength < entry.raw.byteLength) {
         body = entry.gzip
         headers.set('content-encoding', 'gzip')

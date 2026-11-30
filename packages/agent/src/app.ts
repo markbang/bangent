@@ -4,7 +4,6 @@ import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { streamSSE } from 'hono/streaming'
 import { realpathSync, readFileSync, rmSync } from 'node:fs'
-import { format } from 'node:util'
 import { join } from 'node:path'
 import { AttachmentTooLargeError, InvalidUploadError, MAX_ATTACHMENT_BYTES, UnknownAttachmentSessionError, UnknownUploadError, UploadOffsetError } from './attachments/attachment-store';
 import type { AttachmentStore } from './attachments/attachment-store';
@@ -540,7 +539,7 @@ export function createAgentApp({ authorization, pi, sessions, attachments, heart
     try {
       attachments.removeSession(row.id)
     } catch (error) {
-      process.stderr.write(`${format(`Removing attachments of deleted session ${row.id} failed`, error)}\n`)
+      process.stderr.write(`Removing attachments of deleted session ${row.id} failed: ${Bun.inspect(error)}\n`)
     }
     return c.json({ ok: true })
   })
