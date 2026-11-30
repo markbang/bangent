@@ -94,6 +94,15 @@ The app has one account: the admin, made on the first visit to `/setup`. See `do
    docker compose -f deploy/docker-compose.yml start
    ```
 
+5. The image carries what a browser needs and Playwright's Chromium (ADR 0016), so the agent runs the browser tests in the container that serves the app, from a checkout in `/workspace`:
+
+   ```bash
+   docker compose -f deploy/docker-compose.yml exec bangent git clone https://github.com/markbang/bangent /workspace/bangent
+   docker compose -f deploy/docker-compose.yml exec -w /workspace/bangent bangent sh -c 'bun install && bun run test:e2e'
+   ```
+
+   A missing system library is a change to `deploy/Dockerfile` and a rebuild, never an `apt-get` in the container: the next `up --build` throws the container's writable layer away.
+
 ## Layout
 
 ```
