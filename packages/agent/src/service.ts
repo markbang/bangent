@@ -168,6 +168,7 @@ export interface PiService {
   /** Updated in place when Pi's files change. */
   config: ServerConfig
   settings: Settings
+  protectedPaths?: Array<string>
   platformAccess?: PlatformAccess
   hosts: SessionHosts
   projects: Projects
@@ -378,6 +379,7 @@ export async function startPiService({ env = process.env, cwd = process.cwd(), d
   return {
     config,
     platformAccess,
+    protectedPaths: [dataDir, databasePath],
     hosts,
     projects,
     trust,

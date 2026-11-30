@@ -1,5 +1,5 @@
 import { paths } from '@bangent/protocol';
-import type { ApiErrorBody, AttachmentAnswer, AttachmentChunkAnswer, AttachmentReference, AttachmentUpload, AttachmentUploadAnswer, AuthState, BeginUploadBody, CommandsAnswer, CreateProjectBody, CreateSessionBody, Credentials, FileList, ForkPoints, HealthStatus, ModelRef, ModelsAnswer, Ok, PiStateInfo, Project, ProjectAnswer, ProjectList, PromptAnswer, PromptBody, ServerConfig, SessionAnswer, SessionList, SessionListEntry, SessionListEvent, SessionRecord, SessionSnapshot, SessionSummary, ProviderBody, SettingsView, SignedIn, TrustChoice, UiAnswer } from '@bangent/protocol';
+import type { ApiErrorBody, AttachmentAnswer, AttachmentChunkAnswer, AttachmentReference, AttachmentUpload, AttachmentUploadAnswer, AuthState, BeginUploadBody, CommandsAnswer, CreateProjectBody, CreateSessionBody, Credentials, FileList, ForkPoints, HealthStatus, ModelRef, ModelsAnswer, Ok, PiStateInfo, Project, ProjectAnswer, ProjectList, PromptAnswer, PromptBody, ServerConfig, SessionAnswer, SessionList, SessionListEntry, SessionListEvent, SessionRecord, SessionSnapshot, SessionSummary, SharedSession, ProviderBody, SettingsView, SignedIn, TrustChoice, UiAnswer } from '@bangent/protocol';
 
 /** A non-2xx answer: its status, the server's error code (`unknown` when the body has none) and the server's message. */
 export class ApiError extends Error {
@@ -116,10 +116,16 @@ export function createClient({ baseUrl = '', fetch: send = (input, init) => glob
       saveModelOverrides: (modelOverrides: SettingsView['modelOverrides']) => read<SettingsView>(paths.settingsModelOverrides, jsonBody('PUT', { modelOverrides })),
     },
 
+    deleteProject: async (projectId: string): Promise<void> => void (await call(paths.project(projectId), { method: 'DELETE' })),
     projects: (options?: CallOptions) => read<ProjectList>(paths.projects, { ...options }),
     createProject: async (body: CreateProjectBody): Promise<Project> => (await read<ProjectAnswer>(paths.projects, jsonBody('POST', body))).project,
 
+    shared: {
+      session: (id: string, options?: CallOptions) => read<SharedSession>(paths.sharedSession(id), { ...options }),
+    },
+
     sessions: {
+      setShared: async (id: string, shared: boolean): Promise<SessionSummary> => (await read<SessionAnswer>(paths.session(id), jsonBody('PATCH', { shared }))).session,
       list: async (options?: CallOptions): Promise<Array<SessionListEntry>> => (await read<SessionList>(paths.sessions, { ...options })).sessions,
       async *watchList(options?: CallOptions): AsyncGenerator<SessionListEvent> {
         const response = await call(paths.sessions, { ...options, headers: { accept: 'text/event-stream' } })
@@ -146,6 +152,7 @@ export function createClient({ baseUrl = '', fetch: send = (input, init) => glob
       answer: (sessionId: string, requestId: string, answer: UiAnswer) => read<Ok>(paths.ui(sessionId, requestId), jsonBody('POST', answer)),
       trust: (sessionId: string, choice: TrustChoice) => read<Ok>(paths.trust(sessionId), jsonBody('POST', { choice })),
       saveDraft: (sessionId: string, draft: string, options?: CallOptions) => read<Ok>(paths.draft(sessionId), jsonBody('PUT', { draft }, options)),
+      setArchived: async (sessionId: string, archived: boolean): Promise<SessionSummary> => (await read<SessionAnswer>(paths.session(sessionId), jsonBody('PATCH', { archived }))).session,
       rename: async (sessionId: string, title: string): Promise<SessionSummary> => (await read<SessionAnswer>(paths.session(sessionId), jsonBody('PATCH', { title }))).session,
       setProject: async (sessionId: string, project: string): Promise<SessionSummary> =>
         (await read<SessionAnswer>(paths.session(sessionId), jsonBody('PATCH', { project }))).session,

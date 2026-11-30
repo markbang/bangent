@@ -48,6 +48,8 @@ The first log line names what Pi starts on: `bangent provider: pi (anthropic/cla
 
 **UI only.** Without `BANGENT_PROVIDER`, the same Pi runs on a local stub model, offline: `bangent provider: fake (fake/fake-1)`. Its tools and extensions are real and work in the project.
 
+**Organize and share chats.** Archive a session from its `…` menu; restore it from **Archived** in the sidebar. **Share session → Create share** makes that same `/s/<id>` link readable without signing in. Visitors see existing and future user and assistant text, not drafts, tool logs, attachments or project files. **Stop sharing** revokes the link. Treat text written into the conversation itself as public while sharing is on.
+
 **Preview a result.** Click an HTML or raster-image path in a reply or under a completed write/edit, or an image returned by a tool. The preview opens beside the conversation on desktop and full-screen on a phone. Refresh rereads the file; **1:1** shows an image at its natural size. HTML previews support static markup, relative stylesheets and local PNG, JPEG, GIF and WebP images, not scripts, external assets or a running dev server. Preview reads require sign-in and stay within the session project; hidden paths, symlinks and files over 10 MiB are not served.
 
 ## Deploy

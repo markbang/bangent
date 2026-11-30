@@ -15,6 +15,7 @@ export interface ConversationListProps {
   onRename: (id: string, title: string) => void
   onNewSession: (project?: string) => void
   onNewProject: () => void
+  onDeleteProject: (project: Project) => void
   /** Increments to start renaming the active session. */
   renameSignal?: number
   /** Starts renaming the active session once, when the list mounts. */
@@ -191,17 +192,20 @@ const styles = create({
 
 export function ConversationList({
   projects,
-  sessions,
+  sessions: allSessions,
   activeId,
   activeProject,
   onSelect,
   onRename,
   onNewSession,
   onNewProject,
+  onDeleteProject,
   renameSignal = 0,
   renameOnMount = false,
   query = '',
 }: ConversationListProps) {
+  const [archiveOpen, setArchiveOpen] = useState(false)
+  const sessions = allSessions.filter((session) => !session.archived)
   const needle = query.trim().toLowerCase()
   const [editing, setEditing] = useState<{ id: string; value: string; initial: string } | null>(null)
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set())
@@ -236,7 +240,8 @@ export function ConversationList({
 
   if (handledSignal !== renameSignal) {
     setHandledSignal(renameSignal)
-    const session = sessions.find((entry) => entry.id === activeId)
+    const session = allSessions.find((entry) => entry.id === activeId)
+    if (session?.archived) {setArchiveOpen(true)}
     if (session) {startEditing(session)}
   }
 
@@ -293,6 +298,7 @@ export function ConversationList({
   const sessionMatches = (session: Session) =>
     !needle || sessionLabel(session.title, session.hasMessages).toLowerCase().includes(needle) || session.project.toLowerCase().includes(needle)
 
+  const archived = allSessions.filter((session) => session.archived && sessionMatches(session))
   const renderSessionRow = (session: Session) => {
     const label = sessionLabel(session.title, session.hasMessages)
     const current = session.id === activeId
@@ -392,6 +398,9 @@ export function ConversationList({
                   <Icon name="folder" tone={isCurrent ? 'inherit' : 'muted'} />
                   <span {...props(styles.projectName)}>{project.name}</span>
                 </Button>
+                {project.id !== 'platform' && project.id !== '.' ? (
+                  <IconButton name="trash" label={navigator.language.startsWith('zh') ? `删除项目 ${project.name}` : `Delete project ${project.name}`} onClick={() => onDeleteProject(project)} />
+                ) : null}
                 <IconButton
                   name="plus"
                   label={`New chat in ${project.name}`}
@@ -431,7 +440,11 @@ export function ConversationList({
           </section>
         ) : null}
       </div>
-      {needle && totalVisibleSessions === 0 && visibleGroups.length === 0 ? (
+      {archived.length > 0 ? <section>
+        <Button variant="quiet" aria-expanded={archiveOpen} onClick={() => setArchiveOpen(!archiveOpen)}>Archived ({archived.length})</Button>
+        {archiveOpen ? <ul {...props(styles.list)}>{archived.map(renderSessionRow)}</ul> : null}
+      </section> : null}
+      {needle && totalVisibleSessions === 0 && visibleGroups.length === 0 && archived.length === 0 ? (
         <p role="status" {...props(styles.noMatches)}>
           No matching sessions
         </p>

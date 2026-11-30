@@ -29,6 +29,11 @@ export class ProjectTrust {
     return { cwd, ...(parent !== resolve(cwd) && { parent }) }
   }
 
+  async forget(cwd: string): Promise<void> {
+    const { ProjectTrustStore } = await pi()
+    new ProjectTrustStore(this.agentDir).set(cwd, null)
+  }
+
   async decide(cwd: string, choice: TrustChoice): Promise<void> {
     const { ProjectTrustStore } = await pi()
     const store = new ProjectTrustStore(this.agentDir)

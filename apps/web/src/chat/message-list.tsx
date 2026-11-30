@@ -120,6 +120,14 @@ function AssistantBlock({ block, last, running }: { block: Exclude<Block, { kind
   }
 }
 
+export function SharedTranscript({ messages, userLabel }: { messages: ReadonlyArray<{ role: 'user' | 'assistant'; text: string }>; userLabel: string }) {
+  return <ol {...props(styles.list)}>{messages.map(({ role, text }, i) => role === 'user'
+    ? <li key={i} aria-label={userLabel} {...props(styles.user)}><p {...props(styles.text)}>{text}</p></li>
+    : <li key={i} aria-label="Bangent" {...props(styles.assistant)}><span {...props(styles.mark)}><BrandMark size="small" /></span>
+      <div {...props(styles.content)}><ReplyText text={text} streaming={i === messages.length - 1} /></div></li>)}
+  </ol>
+}
+
 export function MessageList({ view, pending = [], retry }: { view: SessionView; pending?: ReadonlyArray<Submission>; retry?: (item: Submission) => void }) {
   const blocks = useMemo(() => blocksOf(view), [view])
   return (

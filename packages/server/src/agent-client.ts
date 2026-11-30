@@ -4,12 +4,12 @@ import { ownerHeader } from '@bangent/internal/agent-link'
 export function agentClient(origin: string, authorization: string, send: (request: Request) => Promise<Response> = fetch) {
   const base = new URL(origin)
   if (!['http:', 'https:'].includes(base.protocol) || base.username || base.password || base.search || base.hash || base.pathname !== '/') {throw new Error('BANGENT_AGENT_URL must be an HTTP(S) origin.')}
-  return async (request: Request, owner: string) => {
+  return async (request: Request, owner?: string) => {
     const url = new URL(base)
     const incoming = new URL(request.url)
     url.pathname = incoming.pathname
     url.search = incoming.search
-    const headers = new Headers({ authorization, [ownerHeader]: owner, 'accept-encoding': 'identity' })
+    const headers = new Headers({ authorization, ...(owner && { [ownerHeader]: owner }), 'accept-encoding': 'identity' })
     for (const name of ['accept', 'content-type', 'content-length', 'last-event-id', 'upload-offset']) {
       const value = request.headers.get(name)
       if (value !== null) {headers.set(name, value)}

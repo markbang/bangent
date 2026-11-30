@@ -1,5 +1,5 @@
 import type { Project } from '@bangent/protocol'
-import { existsSync, mkdirSync, readdirSync, realpathSync, statSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, rmSync, statSync } from 'node:fs'
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
 
 export class ProjectError extends Error {}
@@ -81,8 +81,20 @@ export class Projects {
     } catch {
       throw new ProjectError(`There is no project ${JSON.stringify(id)} in ${this.root}.`)
     }
-    if (!statSync(real).isDirectory() || !inside(real, this.root)) {throw new ProjectError(`${path} is not a directory inside ${this.root}.`)}
+    if (real !== path || !statSync(real).isDirectory()) {throw new ProjectError(`${path} is not a directory inside ${this.root}.`)}
     return this.#project(id)
+  }
+
+  prepareRemoval(id: string, protectedPaths: Array<string>) {
+    if (invalidName(id) || id === 'platform') {throw new ProjectError('Choose a non-platform project directory, not the workspace root.')}
+    const { path } = this.resolve(id)
+    if (protectedPaths.some((p) => inside(existsSync(p) ? realpathSync(p) : resolve(p), path))) {throw new ProjectError('This project contains platform data.')}
+    const identity = lstatSync(path)
+    const verify = () => {
+      const current = lstatSync(path)
+      if (!current.isDirectory() || current.dev !== identity.dev || current.ino !== identity.ino || realpathSync(path) !== path) {throw new ProjectError('The project directory changed during deletion.')}
+    }
+    return { path, verify, remove: () => { verify(); rmSync(path, { recursive: true }) } }
   }
 
   /** The id a session's directory shows as: its path relative to the root, or the absolute path of one outside it. */

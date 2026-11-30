@@ -3,7 +3,7 @@ import type { ImageContent, SessionListEntry, SessionSnapshot, SessionSummary, U
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { streamSSE } from 'hono/streaming'
-import { readFileSync, rmSync } from 'node:fs'
+import { realpathSync, readFileSync, rmSync } from 'node:fs'
 import { format } from 'node:util'
 import { join } from 'node:path'
 import { AttachmentTooLargeError, InvalidUploadError, MAX_ATTACHMENT_BYTES, UnknownAttachmentSessionError, UnknownUploadError, UploadOffsetError } from './attachments/attachment-store';
@@ -14,8 +14,11 @@ import { healthOf } from './health'
 import { AgentFileError } from './pi/agent-dir'
 import { LiveSessionError } from './pi/live-session';
 import type { LiveSession } from './pi/live-session';
+import { projectTranscripts } from './pi/runtime'
+import { ProjectActivity } from './projects/project-activity'
 import { ProjectError, ProjectExistsError } from './projects/projects'
 import type { PiService } from './service'
+import { sharedSession } from './sessions/shared-session'
 import { sessionListStream } from './sessions/list-stream'
 import type { OwnerSessions, SessionRow, SessionStore } from './sessions/session-store'
 import { SettingsInputError } from './settings/input'
@@ -33,6 +36,15 @@ const maxTitleLength = 200
 /** Room for the multipart boundary and headers around a file at the size limit. */
 const multipartOverhead = 64 * 1024
 const imageTypes = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp'])
+
+function removeTranscript(file: string): void {
+  try {
+    if (realpathSync(file) !== file) {throw new ProjectError('A transcript path contains a symbolic link.')}
+    rmSync(file)
+  } catch (error) {
+    if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) {throw error}
+  }
+}
 
 function contentDisposition(filename: string): string {
   const ascii = filename.replaceAll(/[^\u0020-\u007E]/g, '_').replaceAll(/["\\]/g, '_')
@@ -98,8 +110,20 @@ export function createAgentApp({ authorization, pi, sessions, attachments, heart
     return c.json({ ok }, ok ? 200 : 503)
   })
   app.use('*', async (c, next) => {
+    if (!authorized(c.req.header('authorization'), authorization)) {return c.body(null, 401)}
+    await next()
+  })
+  app.get('/api/shared/sessions/:id', (c) => {
+    const id = c.req.param('id')
+    c.header('cache-control', 'no-store')
+    const row = sessions.shared(id)
+    if (!row) {throw new ApiError(404, 'session-not-found', 'Shared session not found.')}
+    const host = hosts.get(id)
+    return c.json(sharedSession(row, host?.sessionFile === row.pi_session_file ? host?.view : undefined))
+  })
+  app.use('*', async (c, next) => {
     const owner = c.req.header(ownerHeader)
-    if (!owner || !authorized(c.req.header('authorization'), authorization)) {return c.body(null, 401)}
+    if (!owner) {return c.body(null, 401)}
     c.set('owner', owner)
     await next()
   })
@@ -143,19 +167,60 @@ export function createAgentApp({ authorization, pi, sessions, attachments, heart
     }
   })
 
+  const activity = new ProjectActivity()
+  app.use('/api/sessions/*', async (c, next) => {
+    try { await next() } finally { activity.done(c.req.raw) }
+  })
+
   const ownerSessions = (c: Context<AgentEnv>): OwnerSessions => sessions.forOwner(userOf(c))
 
-  const summary = (row: SessionRow): SessionSummary => ({ id: row.id, title: row.title, project: projects.idOf(row.cwd) })
+  const summary = (row: SessionRow): SessionSummary => ({ id: row.id, title: row.title, project: projects.idOf(row.cwd), ...(row.archived && { archived: true }), ...(row.shared && { shared: true }) })
 
   const listEntry = (row: SessionRow): SessionListEntry => ({ ...summary(row), hasMessages: row.hasMessages, running: hosts.get(row.id)?.active ?? false, updatedAt: row.updatedAt })
   const rail = sessionListStream(listEntry, heartbeatMs)
   const observe = (live: LiveSession, owner: OwnerSessions, id: string) => { live.onActivityChange = () => rail.changed(owner, id) }
+
+  app.delete('/api/projects/:projectId', async (c) => {
+    assertNoQuery(c)
+    const owner = ownerSessions(c)
+    try {
+      const target = projects.prepareRemoval(c.req.param('projectId'), [pi.agentDir, attachments.root, ...(pi.protectedPaths ?? [])])
+      await activity.deleting(target.path, async () => {
+        if (sessions.hasForeignSessions(target.path, owner.userId)) {throw new ApiError(403, 'not-owner', 'This project contains another account\'s sessions.')}
+        const rows = owner.list().filter(row => row.cwd === target.path)
+        if (rows.some(row => hosts.unavailableForDeletion(row.id)) || sessions.runsInFlight().some(run => run.cwd === target.path)) {
+          throw new ApiError(409, 'project-busy', 'Stop running work in this project before deleting it.')
+        }
+        await Promise.all(rows.map(row => hosts.stop(row.id)))
+        const files = new Set(await projectTranscripts(target.path, pi.agentDir))
+        for (const row of rows) {if (row.piSessionFile?.endsWith('.jsonl')) {files.add(row.piSessionFile)}}
+        await trust.forget(target.path)
+        target.verify()
+        for (const file of files) {
+          if (!sessions.transcriptUsedElsewhere(file, target.path)) {removeTranscript(file)}
+        }
+        for (const row of rows) {
+          attachments.removeSession(row.id)
+        }
+        target.remove()
+        for (const row of rows) {
+          owner.delete(row.id)
+          rail.changed(owner, row.id)
+        }
+      })
+    } catch (error) {
+      if (error instanceof ProjectError) {throw new ApiError(400, 'invalid-project', error.message)}
+      throw error
+    }
+    return c.body(null, 204)
+  })
 
   function rowOf(c: Context<AgentEnv>): SessionRow {
     const id = c.req.param('id') ?? ''
     if (!sessionIdPattern.test(id)) {throw new ApiError(400, 'invalid-session-id', `Session id ${JSON.stringify(id)} must match ${sessionIdPattern.source}.`)}
     const row = ownerSessions(c).get(id)
     if (!row) {throw new ApiError(404, 'session-not-found', `No session ${id}.`)}
+    activity.use(c.req.raw, row.cwd)
     return row
   }
 
@@ -205,6 +270,7 @@ export function createAgentApp({ authorization, pi, sessions, attachments, heart
       throw error
     }
     const owner = ownerSessions(c)
+    activity.assertAvailable(path)
     const row = owner.create({ cwd: path })
     rail.changed(owner, row.id)
     return c.json({ session: summary(row) }, 201)
@@ -410,9 +476,11 @@ export function createAgentApp({ authorization, pi, sessions, attachments, heart
 
   app.patch('/api/sessions/:id', async (c) => {
     let row = rowOf(c)
-    const { title, project } = await readJson(c, '{ "title"?: string, "project"?: string }', 'invalid-body')
-    if (title === undefined && project === undefined) {
-      throw new ApiError(400, 'invalid-body', 'Send "title" and/or "project".')
+    const { title, project, archived, shared } = await readJson(c, '{ "title"?: string, "project"?: string, "archived"?: boolean, "shared"?: boolean }', 'invalid-body')
+    if (shared !== undefined && typeof shared !== 'boolean') {throw new ApiError(400, 'invalid-body', '"shared" must be a boolean.')}
+    if (archived !== undefined && typeof archived !== 'boolean') {throw new ApiError(400, 'invalid-body', '"archived" must be a boolean.')}
+    if (title === undefined && project === undefined && archived === undefined && shared === undefined) {
+      throw new ApiError(400, 'invalid-body', 'Send "title", "project", "archived" or "shared".')
     }
     if (title !== undefined && (typeof title !== 'string' || title.length > maxTitleLength)) {
       throw new ApiError(400, 'invalid-title', `"title" must be a string of at most ${maxTitleLength} characters; send "" to use the automatic title.`)
@@ -427,6 +495,7 @@ export function createAgentApp({ authorization, pi, sessions, attachments, heart
         throw error
       }
       if (path !== row.cwd) {
+        activity.use(c.req.raw, path)
         if (row.hasMessages) {
           throw new ApiError(409, 'pi-refused', 'Cannot change the project of a session that has already started.')
         }
@@ -436,6 +505,16 @@ export function createAgentApp({ authorization, pi, sessions, attachments, heart
         if (!moved) {throw new ApiError(409, 'pi-refused', 'Cannot change the project of a session that has already started.')}
         row = moved
       }
+    }
+    if (shared !== undefined) {
+      const updated = ownerSessions(c).setShared(row.id, shared)
+      if (!updated) {throw new ApiError(404, 'session-not-found', `No session ${row.id}.`)}
+      row = updated
+    }
+    if (archived !== undefined) {
+      const updated = ownerSessions(c).setArchived(row.id, archived)
+      if (!updated) {throw new ApiError(404, 'session-not-found', `No session ${row.id}.`)}
+      row = updated
     }
     if (title !== undefined) {
       const renamed = ownerSessions(c).rename(row.id, title)

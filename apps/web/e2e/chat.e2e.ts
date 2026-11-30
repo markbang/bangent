@@ -21,7 +21,7 @@ function trackErrors(page: Page): Array<string> {
   return errors
 }
 
-const sessionUrl = /\/s\/session-[A-Za-z0-9_-]+$/
+const sessionUrl = /\/s\/[0-9a-f-]{36}$/
 
 /** Waits for a real `/s/<id>` URL whose session has loaded from the server. */
 async function sessionReady(page: Page): Promise<string> {
@@ -75,7 +75,7 @@ async function expectFocusRing(node: Locator) {
 }
 
 /** Runs one of the session's actions from the menu beside its title. */
-async function sessionAction(page: Page, label: 'Rename session' | 'Delete session') {
+async function sessionAction(page: Page, label: 'Rename session' | 'Delete session' | 'Archive session' | 'Restore session' | 'Share session') {
   await page.getByTestId('session-actions').click()
   await page.getByRole('menu').getByRole('menuitem', { name: label }).click()
 }
@@ -644,6 +644,52 @@ test('a session keeps its conversation and draft across reloads; an unknown one 
   expect((await missing).status()).toBe(404)
   await sessionReady(page)
   expect(errors.filter((error) => !error.includes('404'))).toEqual([])
+})
+
+test('share the same live URL with a guest, then revoke it', async ({ page, browser }) => {
+  await open(page)
+  await newChat(page)
+  await send(page, 'shared conversation')
+  await expect(lastAssistantText(page)).toHaveText('ack: shared conversation')
+  const url = page.url()
+  const guest = await browser.newContext({ storageState: { cookies: [], origins: [] }, viewport: { width: 390, height: 844 } })
+  try {
+    const reader = await guest.newPage()
+    await reader.goto(url)
+    await expect(reader.getByRole('heading', { name: 'Session not shared' })).toBeVisible()
+    await sessionAction(page, 'Share session')
+    const dialog = page.getByRole('dialog', { name: 'Share session' })
+    await dialog.getByRole('button', { name: 'Create share' }).click()
+    await expect(dialog.getByRole('link')).toHaveAttribute('href', url)
+    await dialog.getByRole('button', { name: 'Close', exact: true }).click()
+    await reader.reload()
+    await expect(reader.getByText('ack: shared conversation', { exact: true })).toBeVisible()
+    await expect(reader.locator('aside, textarea')).toHaveCount(0)
+    await send(page, '第二条消息')
+    await expect(reader.getByText('ack: 第二条消息', { exact: true })).toBeVisible()
+    await expectNoHorizontalOverflow(reader)
+    await sessionAction(page, 'Share session')
+    await dialog.getByRole('button', { name: 'Stop sharing' }).click()
+    await expect(reader.getByRole('heading', { name: 'Session not shared' })).toBeVisible()
+    await expect(reader.getByText('ack: shared conversation')).toHaveCount(0)
+  } finally { await guest.close() }
+})
+
+test('archive and restore a session from the same URL', async ({ page }) => {
+  await open(page)
+  const id = await newChat(page)
+  await send(page, 'archive this conversation')
+  const row = sidebar(page).getByTestId('session-row').filter({ hasText: 'archive this conversation' })
+  await expect(row).toBeVisible()
+  await sessionAction(page, 'Archive session')
+  await expect(row).toHaveCount(0)
+  await page.reload()
+  expect(await sessionReady(page)).toBe(id)
+  await sidebar(page).getByRole('button', { name: /^Archived/ }).click()
+  await expect(row).toBeVisible()
+  await sessionAction(page, 'Restore session')
+  await expect(sidebar(page).locator('[data-project="app"]').getByTestId('session-row').filter({ hasText: 'archive this conversation' })).toBeVisible()
+  expect(await sessionReady(page)).toBe(id)
 })
 
 test('rename in place with Enter and Escape; delete asks inline, Escape cancels and the button confirms', async ({ page }) => {

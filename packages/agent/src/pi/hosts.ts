@@ -46,6 +46,10 @@ export class SessionHosts {
     return host && !host.live.exited ? host.live : undefined
   }
 
+  unavailableForDeletion(id: string): boolean {
+    return this.#starting.has(id) || !!this.get(id)?.busy
+  }
+
   /** The session's Pi, started if it is not up, or started again if it is idle on configuration files that changed since. */
   async ensure(id: string, spec: HostSpec): Promise<LiveSession> {
     if (this.#closed) {throw new Error('the server is shutting down')}

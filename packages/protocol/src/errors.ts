@@ -9,6 +9,7 @@ export type ApiErrorCode =
   | 'session-not-found'
   | 'invalid-project'
   | 'project-exists'
+  | 'project-busy'
   | 'invalid-query'
   | 'invalid-title'
   | 'invalid-draft'

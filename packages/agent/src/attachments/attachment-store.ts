@@ -118,6 +118,8 @@ export class AttachmentStore {
     this.#root = realpathSync(root)
   }
 
+  get root(): string { return this.#root }
+
   save({ sessionId, filename, mediaType, data, size }: AttachmentInput): Attachment {
     assertSessionId(sessionId)
     if (data.byteLength > MAX_ATTACHMENT_BYTES || (size ?? 0) > MAX_ATTACHMENT_BYTES) {

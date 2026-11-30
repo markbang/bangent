@@ -55,7 +55,7 @@ test('A starts B on its chosen model, sends a second turn, and reads the same co
   expect((await tool<Inspection>(clone, { action: 'platform.inspect' })).sessionId).toBe(clone)
   const failedStart = await tool(a, { action: 'session.start', model: { provider: 'absent', id: 'none' }, prompt: 'never sent' }).then(() => undefined, (error: unknown) => error)
   expect(failedStart).toBeInstanceOf(Error)
-  expect(failedStart instanceof Error && failedStart.message).toMatch(/Chat session-.+ exists; start was not confirmed: Model not found/)
+  expect(failedStart instanceof Error && failedStart.message).toMatch(/Chat [0-9a-f-]{36} .+ exists; start was not confirmed: Model not found/)
 }, 60_000)
 
 test('a configured bearer operates on ordinary sessions, without a cookie or CSRF header', async () => {

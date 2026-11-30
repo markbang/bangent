@@ -9,11 +9,12 @@ import type { AuthEnv } from './auth/http';
 export type ChatAppOptions = {
   auth: AuthService
   access: PlatformAccess
-  agent: (request: Request, owner: string) => Promise<Response>
+  agent: (request: Request, owner?: string) => Promise<Response>
 }
 
 export function createChatApp({ auth, access, agent }: ChatAppOptions) {
   const app = new Hono<AuthEnv>()
+  app.get('/api/shared/sessions/:id', (c) => agent(c.req.raw))
   app.use('*', requireOwner(auth, access))
   app.get(paths.health, (c) => c.json({ ok: true }))
 

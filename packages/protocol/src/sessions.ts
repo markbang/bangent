@@ -11,7 +11,9 @@ export type CreateProjectBody = { name: string }
 
 export type ProjectAnswer = { project: Project }
 
-export type SessionSummary = { id: string; title: string; project: string }
+export type SessionSummary = { id: string; title: string; project: string; archived?: true; shared?: true }
+
+export type SharedSession = { title: string; messages: Array<{ role: 'user' | 'assistant'; text: string }> }
 
 export type SessionListEntry = SessionSummary & { hasMessages: boolean; running: boolean; updatedAt: number }
 
@@ -87,7 +89,7 @@ export type DraftBody = { draft: string }
 export type RenameSessionBody = { title: string }
 
 /** Rename any session, or move an unprompted session to another project before its first message. */
-export type UpdateSessionBody = { title?: string; project?: string }
+export type UpdateSessionBody = { title?: string; project?: string; archived?: boolean; shared?: boolean }
 
 export type Ok = { ok: true }
 

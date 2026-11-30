@@ -19,6 +19,7 @@ import { ConversationList, orderProjects, sessionLabel } from './conversation-li
 import { FileIndex } from './file-index'
 import { FilePanel, PreviewContext } from './file-preview';
 import type { PreviewTarget } from './file-preview';
+import { ShareSessionDialog } from './share-session-dialog'
 import { MessageList } from './message-list'
 import { ThemeToggle, useTheme } from './theme-toggle'
 import { useSession } from './use-session'
@@ -339,6 +340,42 @@ function useDraftSave(sessionId: string | undefined, draft: string, loaded: bool
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
+function DeleteProjectDialog({ project, close, removed }: { project: Project; close: () => void; removed: () => void }) {
+  const [name, setName] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const zh = navigator.language.startsWith('zh')
+  const submit = async (event: FormEvent) => {
+    event.preventDefault()
+    if (busy || name !== project.name || project.id === '.' || project.id === 'platform') {return}
+    setBusy(true)
+    setError('')
+    try {
+      await api.deleteProject(project.id)
+    } catch (error_) {
+      setBusy(false)
+      setError(message(error_))
+      return
+    }
+    removed()
+  }
+  return (
+    <Dialog open onOpenChange={(open) => { if (!open && !busy) {close()} }}
+      title={zh ? `删除项目 ${project.name}？` : `Delete project ${project.name}?`}
+      description={zh ? '这会永久删除项目文件和所有会话。' : 'This permanently deletes the project files and all its sessions.'}>
+      <form onSubmit={(event) => void submit(event)} {...props(styles.dialogForm)}>
+        <TextInput label={zh ? `输入 ${project.name} 以确认` : `Type ${project.name} to confirm`} autoFocus autoComplete="off" value={name}
+          disabled={busy} onChange={(event) => setName(event.target.value)} />
+        {error ? <p role="alert" {...props(styles.error)}>{error}</p> : null}
+        <div {...props(styles.dialogActions)}>
+          <Button type="button" disabled={busy} onClick={close}>{zh ? '取消' : 'Cancel'}</Button>
+          <Button type="submit" variant="fill" disabled={busy || name !== project.name}>{zh ? '永久删除' : 'Delete permanently'}</Button>
+        </div>
+      </form>
+    </Dialog>
+  )
+}
+
 export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
   const navigate = useNavigate()
   const [creating, setCreating] = useState<{ project: string; id?: string; error?: string } | null>(null)
@@ -363,6 +400,7 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
   const [searchOpen, setSearchOpen] = useState(false)
   const [query, setQuery] = useState('')
   const [sheetQuery, setSheetQuery] = useState('')
+  const [sharingId, setSharingId] = useState<string>()
   const [renameSignal, setRenameSignal] = useState(0)
   const [sheetRename, setSheetRename] = useState(false)
   const [draft, setDraft] = useState('')
@@ -371,6 +409,7 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
   const [announcement, setAnnouncement] = useState('')
   const [attachments, setAttachments] = useState<ReadonlyArray<File>>([])
   const [composerError, setComposerError] = useState<string | undefined>(undefined)
+  const [deleteTarget, setDeleteTarget] = useState<Project | null>(null)
   const [newProjectOpen, setNewProjectOpen] = useState(false)
   const [projectName, setProjectName] = useState('')
   const [projectError, setProjectError] = useState<string | undefined>(undefined)
@@ -410,6 +449,7 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
   if (previousRoute !== routeId) {
     setPreviousRoute(routeId)
     setChoices(undefined)
+    setSharingId(undefined)
     if (!creating) {setAttachments([])}
     setPreview(null)
     setComposerError(undefined)
@@ -420,7 +460,7 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
       void (async () => {
         const list = await api.sessions.list()
         if (cancelled) {return}
-        const target = list.find((entry) => entry.hasMessages) ?? (await api.sessions.create())
+        const target = list.find((entry) => !entry.archived && entry.hasMessages) ?? (await api.sessions.create())
         if (!cancelled) {await navigateFromEffect(target.id, true)}
       })().catch((error: unknown) => warn('Loading sessions failed', error))
     }
@@ -433,7 +473,7 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
     if (!sessionId) {return}
     void (async () => {
       const list = await api.sessions.list()
-      const fallback = list.find((entry) => entry.hasMessages && entry.id !== sessionId) ?? (await api.sessions.create())
+      const fallback = list.find((entry) => !entry.archived && entry.hasMessages && entry.id !== sessionId) ?? (await api.sessions.create())
       await goTo(fallback.id, true)
     })().catch((error: unknown) => warn('Opening another session failed', error))
   })
@@ -474,8 +514,10 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
   const { ref: scrollRef, onScroll } = useStickToBottom(transcript?.messages, view?.streaming, view?.bash, asks.length, pending.length)
   const hasMessages = pending.length > 0 || (transcript?.messages.some((entry) => entry.role !== 'system') ?? false) || Boolean(view?.streaming || view?.bash)
   const firstPrompt = (ready || !!creating) && !hasMessages && asks.length === 0
-  const visibleSessions = sessions.filter((session) => session.hasMessages || session.id === activeId)
+  const visibleSessions = sessions.filter((session) => session.archived || session.hasMessages || session.id === activeId)
   const activeSession = sessions.find((session) => session.id === activeId)
+  const shareAction = globalThis.navigator?.language?.startsWith('zh') ? '分享会话' : 'Share session'
+  const archiveAction = (activeSession ?? snapshot?.session)?.archived ? 'Restore session' : 'Archive session'
   const activeTitle = activeSession?.title ?? snapshot?.session.title ?? ''
   const activeLabel = creating ? 'New session' : activeSession ? sessionLabel(activeSession.title, activeSession.hasMessages) : snapshot ? sessionLabel(snapshot.session.title, hasMessages) : ''
   useEffect(() => {
@@ -571,7 +613,7 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
     await api.sessions.delete(id)
     const remaining = sessions.filter((session) => session.id !== id)
     if (id !== activeId) {return}
-    const next = remaining.find((session) => session.hasMessages)
+    const next = remaining.find((session) => !session.archived && session.hasMessages)
     if (next) {return selectSession(next.id)}
     await newSession(currentProject !== '.' ? currentProject : undefined)
   }
@@ -729,6 +771,10 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
       onRename={renameSession}
       onNewSession={(project) => void newSession(project).catch((error: unknown) => warn('Creating a session failed', error))}
       onNewProject={openNewProject}
+      onDeleteProject={(project) => {
+        setSheetOpen(false)
+        setDeleteTarget(project)
+      }}
     />
   )
 
@@ -823,9 +869,11 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
               align="end"
               triggerTestId="session-actions"
               trigger={<IconButton label="Session actions" name="more-horizontal" />}
-              items={[sessionActions.rename, { label: sessionActions.delete, tone: 'danger' }]}
+              items={[shareAction, sessionActions.rename, archiveAction, { label: sessionActions.delete, tone: 'danger' }]}
               onSelect={(item) => {
-                if (item === sessionActions.rename) {startRename()}
+                if (item === shareAction) {setSharingId(activeId)}
+                else if (item === sessionActions.rename) {startRename()}
+                else if (item === archiveAction) {void api.sessions.setArchived(activeId, archiveAction === 'Archive session').catch((error: unknown) => setComposerError(message(error)))}
                 else if (item === sessionActions.delete) {askDelete()}
               }}
             /> : null}
@@ -958,12 +1006,26 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
         </footer>
       </main>
 
+      {sharingId === activeId && sharingId ? <ShareSessionDialog id={sharingId} shared={!!(activeSession ?? snapshot?.session)?.shared} close={() => setSharingId(undefined)} /> : null}
       {preview && ready && sessionId ? (stacked ? (
         <Dialog fullScreen open title="Files" closeLabel="Close files" onOpenChange={(open) => { if (!open) {closePreview()} }}>
           <FilePanel mobile session={sessionId} target={preview.target} open={(target) => setPreview({ target })} back={() => setPreview({ target: null })} close={closePreview} />
         </Dialog>
       ) : <FilePanel mobile={false} session={sessionId} target={preview.target} open={(target) => setPreview({ target })} back={() => setPreview({ target: null })} close={closePreview} />) : null}
 
+      {deleteTarget ? <DeleteProjectDialog project={deleteTarget} close={() => {
+        setDeleteTarget(null)
+        if (stacked) {setSheetOpen(true)}
+      }} removed={() => {
+        setProjects((current) => current.filter((item) => item.id !== deleteTarget.id))
+        setDeleteTarget(null)
+        if ((creating?.project ?? snapshot?.session.project ?? activeSession?.project) === deleteTarget.id) {
+          creation.current++
+          setCreating(null)
+          setSheetOpen(false)
+          void navigate({ to: '/', replace: true })
+        }
+      }} /> : null}
       <Dialog
         open={newProjectOpen}
         onOpenChange={setNewProjectOpen}

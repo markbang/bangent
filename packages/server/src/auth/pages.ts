@@ -1,3 +1,4 @@
+import { isSessionPage } from '@bangent/protocol'
 import type { AuthService } from './auth'
 import { sessionCookie } from './http'
 
@@ -41,7 +42,7 @@ export function guardPage(request: Request, auth: AuthService): Response | undef
   const owner = signedIn !== undefined && signedIn.user.id === auth.ownerId()
   if (page === setupPath) {return redirect(owner ? '/' : loginPath)}
   if (page === loginPath) {return owner ? redirect(safeNext(url.searchParams.get('next'))) : undefined}
-  if (owner) {return undefined}
+  if (owner || (navigation && isSessionPage(page))) {return undefined}
   if (!navigation) {return Response.json({ error: { code: 'unauthorized', message: 'Sign in to continue.' } }, { status: 401 })}
   return redirect(`${loginPath}?next=${encodeURIComponent(safeNext(page + url.search))}`)
 }

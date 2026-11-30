@@ -48,6 +48,12 @@ export function sessionDirOf(cwd: string, agentDir: string, settings: SettingsMa
   return join(resolve(agentDir), 'sessions', `--${resolve(cwd).replace(/^[/\\]/, '').replaceAll(/[/\\:]/g, '-')}--`)
 }
 
+export async function projectTranscripts(cwd: string, agentDir: string): Promise<Array<string>> {
+  const settings = SettingsManager.create(cwd, agentDir, { projectTrusted: projectTrusted(cwd, agentDir) })
+  const files = await SessionManager.list(cwd, sessionDirOf(cwd, agentDir, settings))
+  return files.filter(file => file.cwd === cwd).map(file => file.path)
+}
+
 /**
  * Pi's runtime for one session, composed as `pi` composes it in `main()`: the agent directory's settings, models, extensions,
  * skills, prompt templates and context files, the project's when trusted, the CLI's built-in extensions, and the default

@@ -1,3 +1,4 @@
+import { isSessionPage } from '@bangent/sdk'
 import { color, type } from '@bangent/ui/tokens.stylex'
 import { create, props } from '@stylexjs/stylex'
 import { createRootRoute, HeadContent, Outlet, Scripts, useLocation } from '@tanstack/react-router'
@@ -44,14 +45,16 @@ const openPages = new Set(['/login', '/setup'])
  */
 function AuthGate() {
   const { pathname } = useLocation()
-  const [ready, setReady] = useState(!import.meta.env.DEV || openPages.has(pathname))
+  const open = openPages.has(pathname) || isSessionPage(pathname)
+  const [authenticated, setAuthenticated] = useState(false)
+  const ready = !import.meta.env.DEV || open || authenticated
   useEffect(() => {
     if (ready) {return}
     let live = true
     void (async () => {
       if (await setupRequired()) {return window.location.replace('/setup')}
-      if (await signedIn()) {return live && setReady(true)}
-      goToLogin()
+      if (await signedIn()) {return live && setAuthenticated(true)}
+      if (live) {goToLogin()}
     })()
     return () => {
       live = false

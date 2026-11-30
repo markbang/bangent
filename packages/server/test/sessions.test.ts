@@ -47,6 +47,20 @@ describe('a session is the CLI in a project directory', () => {
     expect(list.body.sessions).toEqual([expect.objectContaining({ id, title: "Write a file. [[bash: printf 'written by pi'…", hasMessages: true, running: false })])
   }, 30_000)
 
+  test('archiving and restoring keep the same session and draft', async () => {
+    const server = await start()
+    const id = await server.session()
+    expect(id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+    const path = `/api/sessions/${id}`
+    expect((await server.call('PUT', `${path}/draft`, { draft: 'keep this' })).status).toBe(200)
+    for (const archived of [true, false]) {
+      expect((await server.call('PATCH', path, { archived })).status).toBe(200)
+      const { sessions } = (await server.call<SessionList>('GET', '/api/sessions')).body
+      expect(sessions.map((row) => [row.id, !!row.archived])).toEqual([[id, archived]])
+      expect((await server.snapshot(id)).draft).toBe('keep this')
+    }
+  })
+
   test('a run is not tied to a connection: it goes on with no one watching, and the next look sees all of it', async () => {
     const server = await start()
     const id = await server.session()

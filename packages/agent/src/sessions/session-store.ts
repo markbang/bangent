@@ -10,13 +10,15 @@ export type SessionRow = {
   cwd: string
   piSessionFile: string | undefined
   draft: string
+  archived: boolean
+  shared: boolean
   hasMessages: boolean
   updatedAt: number
 }
 
-type Row = { session_id: string; title: string; cwd: string | null; pi_session_file: string | null; draft: string; prompted: 0 | 1; updated_at: number }
+type Row = { session_id: string; title: string; cwd: string | null; pi_session_file: string | null; draft: string; archived: 0 | 1; shared: 0 | 1; prompted: 0 | 1; updated_at: number }
 
-const columns = 'session_id, title, cwd, pi_session_file, draft, prompted, updated_at'
+const columns = 'session_id, title, cwd, pi_session_file, draft, archived, shared, prompted, updated_at'
 
 /** Durable sessions in SQLite, each owned by one account. Pi keeps the conversation; a row names its file and directory. */
 export class SessionStore {
@@ -32,6 +34,20 @@ export class SessionStore {
   /** The sessions of one account; every query is limited to its rows. */
   forOwner(userId: string): OwnerSessions {
     return new OwnerSessions(this.#db, userId, this.#clock)
+  }
+
+  shared(id: string) {
+    return this.#db.query<{ title: string; title_manual: number; pi_session_file: string | null }, [string]>(
+      'SELECT title, title_manual, pi_session_file FROM sessions WHERE session_id = ? AND shared = 1',
+    ).get(id)
+  }
+
+  transcriptUsedElsewhere(file: string, cwd: string): boolean {
+    return this.#db.query('SELECT 1 FROM sessions WHERE pi_session_file = ? AND cwd IS NOT ? LIMIT 1').get(file, cwd) !== null
+  }
+
+  hasForeignSessions(cwd: string, userId: string): boolean {
+    return this.#db.query('SELECT 1 FROM sessions WHERE cwd = ? AND user_id IS NOT ? LIMIT 1').get(cwd, userId) !== null
   }
 
   /** Rows from before a session had a directory, with the Pi session id each had then: the caller decides where they ran. */
@@ -96,7 +112,7 @@ export class OwnerSessions {
 
   /** A title given at creation counts as a manual one, so the first prompt does not replace it. */
   create({ cwd, title, piSessionFile }: { cwd: string; title?: string; piSessionFile?: string }): SessionRow {
-    const id = `session-${crypto.randomUUID()}`
+    const id = crypto.randomUUID()
     const now = this.#now()
     this.#db
       .query('INSERT INTO sessions (session_id, user_id, title, title_manual, cwd, pi_session_file, prompted, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
@@ -140,6 +156,16 @@ export class OwnerSessions {
     return changed > 0 ? this.get(id) : undefined
   }
 
+  setShared(id: string, shared: boolean): SessionRow | undefined {
+    this.#db.query('UPDATE sessions SET shared = ? WHERE session_id = ? AND user_id = ?').run(shared ? 1 : 0, id, this.userId)
+    return this.get(id)
+  }
+
+  setArchived(id: string, archived: boolean): SessionRow | undefined {
+    this.#db.query('UPDATE sessions SET archived = ? WHERE session_id = ? AND user_id = ?').run(archived ? 1 : 0, id, this.userId)
+    return this.get(id)
+  }
+
   saveDraft(id: string, draft: string): boolean {
     return this.#db.query('UPDATE sessions SET draft = ? WHERE session_id = ? AND user_id = ?').run(draft, id, this.userId).changes > 0
   }
@@ -162,6 +188,8 @@ function toSession(row: Row): SessionRow {
     cwd: row.cwd ?? '',
     piSessionFile: row.pi_session_file ?? undefined,
     draft: row.draft,
+    archived: row.archived === 1,
+    shared: row.shared === 1,
     hasMessages: row.prompted === 1,
     updatedAt: row.updated_at,
   }

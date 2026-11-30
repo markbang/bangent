@@ -318,7 +318,7 @@ describe('pages', () => {
     expect(['/', '/settings', '/s/session-1?x=1', '/setup', '/login'].map((path) => where(page(path)))).toEqual([
       '302 /login?next=%2F',
       '302 /login?next=%2Fsettings',
-      '302 /login?next=%2Fs%2Fsession-1%3Fx%3D1',
+      'serve',
       '302 /login',
       'serve',
     ])

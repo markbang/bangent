@@ -1,5 +1,7 @@
 const segment = encodeURIComponent
 
+export const isSessionPage = (pathname: string) => /^\/s\/[A-Za-z0-9_-]{1,80}\/?$/.test(pathname)
+
 /** Every `/api` route a client calls. The server's route patterns are the same paths with `:param` in place of each argument. */
 export const paths = {
   health: '/api/health',
@@ -14,7 +16,9 @@ export const paths = {
   settingsModel: '/api/settings/model',
   settingsModelOverrides: '/api/settings/model-overrides',
   projects: '/api/projects',
+  project: (projectId: string) => `/api/projects/${segment(projectId)}`,
   sessions: '/api/sessions',
+  sharedSession: (sessionId: string) => `/api/shared/sessions/${segment(sessionId)}`,
   session: (sessionId: string) => `/api/sessions/${segment(sessionId)}`,
   events: (sessionId: string) => `/api/sessions/${segment(sessionId)}/events`,
   prompt: (sessionId: string) => `/api/sessions/${segment(sessionId)}/prompt`,
