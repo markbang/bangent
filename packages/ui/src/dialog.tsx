@@ -7,12 +7,17 @@ import { cx, focusRing } from './styles'
 import { border, color, radius, shadow, size, space, type } from './tokens.stylex'
 
 export interface DialogProps {
-  triggerLabel: string
+  triggerLabel?: string
   /** Trigger content, such as an icon with text; defaults to `triggerLabel`. */
   trigger?: ReactNode
+  /** Controlled open state; omit `triggerLabel` and `trigger` to open the dialog externally. */
+  open?: boolean
+  onOpenChange?: (open: boolean) => void
   title: string
   description?: string
-  closeLabel: string
+  closeLabel?: string
+  /** Extra action controls rendered beside the close button. */
+  actions?: ReactNode
   children?: ReactNode
   testIds?: { trigger?: string; popup?: string; close?: string }
   /** Wide plain panel for long content: paper, top and bottom hairlines, the body scrolls inside it. */
@@ -104,9 +109,12 @@ const textTriggerClass = cx(buttonStyles.base, styles.textTrigger, focusRing.rin
 export function Dialog({
   triggerLabel,
   trigger,
+  open,
+  onOpenChange,
   title,
   description,
   closeLabel,
+  actions,
   children,
   testIds = {},
   wide = false,
@@ -114,14 +122,16 @@ export function Dialog({
 }: DialogProps) {
   const host = usePortalHost()
   return (
-    <BaseDialog.Root>
-      <BaseDialog.Trigger
-        data-testid={testIds.trigger}
-        aria-label={trigger === undefined ? undefined : triggerLabel}
-        className={triggerVariant === 'text' ? textTriggerClass : triggerClass}
-      >
-        {trigger ?? triggerLabel}
-      </BaseDialog.Trigger>
+    <BaseDialog.Root open={open} onOpenChange={onOpenChange}>
+      {trigger !== undefined || triggerLabel !== undefined ? (
+        <BaseDialog.Trigger
+          data-testid={testIds.trigger}
+          aria-label={trigger === undefined ? undefined : triggerLabel}
+          className={triggerVariant === 'text' ? textTriggerClass : triggerClass}
+        >
+          {trigger ?? triggerLabel}
+        </BaseDialog.Trigger>
+      ) : null}
       <BaseDialog.Portal container={host}>
         <BaseDialog.Backdrop {...stylex.props(styles.backdrop)} />
         <BaseDialog.Viewport {...stylex.props(styles.viewport)}>
@@ -131,11 +141,16 @@ export function Dialog({
               <BaseDialog.Description {...stylex.props(styles.description)}>{description}</BaseDialog.Description>
             ) : null}
             {wide ? <div {...stylex.props(styles.body)}>{children}</div> : children}
-            <div {...stylex.props(styles.actions)}>
-              <BaseDialog.Close data-testid={testIds.close} className={triggerClass}>
-                {closeLabel}
-              </BaseDialog.Close>
-            </div>
+            {closeLabel !== undefined || actions !== undefined ? (
+              <div {...stylex.props(styles.actions)}>
+                {closeLabel !== undefined ? (
+                  <BaseDialog.Close data-testid={testIds.close} className={triggerClass}>
+                    {closeLabel}
+                  </BaseDialog.Close>
+                ) : null}
+                {actions}
+              </div>
+            ) : null}
           </BaseDialog.Popup>
         </BaseDialog.Viewport>
       </BaseDialog.Portal>

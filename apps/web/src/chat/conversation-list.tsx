@@ -1,34 +1,46 @@
-import { Button, TextInput } from '@bangent/ui'
+import { Button, Icon, IconButton, TextInput } from '@bangent/ui'
 import { border, breakpoint, color, pointer, radius, size, space, type } from '@bangent/ui/tokens.stylex'
+import type { Project } from '@bangent/sdk'
 import * as stylex from '@stylexjs/stylex'
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { relativeSessionTime } from './session-time'
 
 export type Session = { id: string; title: string; hasMessages: boolean; project: string; running: boolean; updatedAt: number }
 
 export interface ConversationListProps {
+  projects: readonly Project[]
   sessions: readonly Session[]
   activeId: string
+  activeProject?: string
   onSelect: (id: string) => void
   onRename: (id: string, title: string) => void
-  /** The new-session control: a button, or a menu of projects when there is more than one. */
-  newSession: ReactNode
+  onNewSession: (project?: string) => void
+  onNewProject: () => void
   /** Increments to start renaming the active session. */
   renameSignal?: number
   /** Starts renaming the active session once, when the list mounts. */
   renameOnMount?: boolean
-  /** Shows only sessions whose title contains this text, ignoring case. */
+  /** Shows only sessions whose title or project contains this text, ignoring case. */
   query?: string
 }
-
 
 export const maxTitleLength = 200
 
 /** The title the server stores until the first message or a rename names the session. */
 export const untitled = 'Untitled'
 export const newSessionLabel = 'New session'
+const collapsedPreviewLimit = 5
 
 export const sessionLabel = (title: string, hasMessages: boolean) => (title === untitled && !hasMessages ? newSessionLabel : title)
+
+/** Regular projects sorted alphabetically, with the `platform` config project kept at the bottom. */
+export function orderProjects(projects: readonly Project[]): Project[] {
+  return [...projects].sort((a, b) => {
+    if (a.id === 'platform' && b.id !== 'platform') return 1
+    if (b.id === 'platform' && a.id !== 'platform') return -1
+    return a.name.localeCompare(b.name)
+  })
+}
 
 const styles = stylex.create({
   root: {
@@ -39,11 +51,69 @@ const styles = stylex.create({
     gap: space.md,
     minWidth: 0,
   },
+  sectionHeader: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: space.xs,
+    paddingTop: space.xs,
+  },
+  sectionTitle: {
+    margin: 0,
+    fontSize: type.captionSize,
+    lineHeight: type.captionLineHeight,
+    fontWeight: type.controlWeight,
+    color: color.ink3,
+  },
+  groups: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: space.md,
+    minWidth: 0,
+  },
+  group: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: 0,
+    minWidth: 0,
+  },
+  groupHeader: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: space.xs,
+    minWidth: 0,
+  },
+  projectButton: {
+    flexGrow: 1,
+    minWidth: 0,
+    paddingInline: space.xs,
+    color: color.ink2,
+    fontWeight: type.controlWeight,
+  },
+  projectButtonActive: {
+    color: color.ink,
+  },
+  projectName: {
+    flexGrow: 1,
+    minWidth: 0,
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+  },
+  otherLabel: {
+    margin: 0,
+    paddingInline: space.xs,
+    fontSize: type.captionSize,
+    lineHeight: type.captionLineHeight,
+    fontWeight: type.controlWeight,
+    color: color.ink3,
+  },
   list: {
     display: 'flex',
     flexDirection: 'column',
     margin: 0,
     padding: 0,
+    paddingInlineStart: space.md,
     listStyle: 'none',
     minWidth: 0,
   },
@@ -84,6 +154,20 @@ const styles = stylex.create({
   placeholder: {
     color: color.ink3,
   },
+  empty: {
+    margin: 0,
+    paddingInlineStart: space.xl,
+    paddingBlock: space.xs,
+    fontSize: type.captionSize,
+    lineHeight: type.captionLineHeight,
+    color: color.ink3,
+  },
+  more: {
+    justifyContent: 'flex-start',
+    paddingInlineStart: space.sm,
+    fontSize: type.captionSize,
+    color: color.ink3,
+  },
   noMatches: {
     margin: 0,
     fontSize: type.captionSize,
@@ -95,16 +179,6 @@ const styles = stylex.create({
     flexShrink: 0,
     gap: space.sm,
     marginInlineStart: space.sm,
-  },
-  project: {
-    flexShrink: 0,
-    maxWidth: '10ch',
-    overflow: 'hidden',
-    textOverflow: 'ellipsis',
-    whiteSpace: 'nowrap',
-    fontFamily: type.monoFont,
-    fontSize: type.captionSize,
-    color: color.ink3,
   },
   time: {
     flexShrink: 0,
@@ -123,18 +197,22 @@ const styles = stylex.create({
 })
 
 export function ConversationList({
+  projects,
   sessions,
   activeId,
+  activeProject,
   onSelect,
   onRename,
-  newSession,
+  onNewSession,
+  onNewProject,
   renameSignal = 0,
   renameOnMount = false,
   query = '',
 }: ConversationListProps) {
   const needle = query.trim().toLowerCase()
-  const matches = needle ? sessions.filter((session) => sessionLabel(session.title, session.hasMessages).toLowerCase().includes(needle)) : sessions
   const [editing, setEditing] = useState<{ id: string; value: string; initial: string } | null>(null)
+  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set())
+  const [expandedAll, setExpandedAll] = useState<ReadonlySet<string>>(() => new Set())
   const settled = useRef(false)
   const inputRef = useRef<HTMLInputElement>(null)
   const rowRefs = useRef(new Map<string, HTMLButtonElement>())
@@ -148,6 +226,16 @@ export function ConversationList({
     input.select()
   }, [editingId])
 
+  useEffect(() => {
+    if (activeProject === undefined) return
+    setCollapsed((current) => {
+      if (!current.has(activeProject)) return current
+      const next = new Set(current)
+      next.delete(activeProject)
+      return next
+    })
+  }, [activeProject])
+
   const startEditing = (session: Session) => {
     settled.current = false
     const initial = session.title === untitled && !session.hasMessages ? '' : session.title
@@ -155,7 +243,7 @@ export function ConversationList({
   }
 
   useEffect(() => {
-    if (renameSignal === handledSignal.current) return
+    if (handledSignal.current === renameSignal) return
     handledSignal.current = renameSignal
     const session = sessions.find((entry) => entry.id === activeId)
     if (session) startEditing(session)
@@ -190,66 +278,173 @@ export function ConversationList({
       finish(false, true)
     }
   }
+
+  const toggleProject = (id: string) => {
+    setCollapsed((current) => {
+      const next = new Set(current)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
+
+  const toggleShowAll = (id: string) => {
+    setExpandedAll((current) => {
+      const next = new Set(current)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
+
+  const ordered = orderProjects(projects)
+  const knownIds = new Set(ordered.map((project) => project.id))
+  const sessionMatches = (session: Session) =>
+    !needle || sessionLabel(session.title, session.hasMessages).toLowerCase().includes(needle) || session.project.toLowerCase().includes(needle)
+
+  const renderSessionRow = (session: Session) => {
+    const label = sessionLabel(session.title, session.hasMessages)
+    const current = session.id === activeId
+    return (
+      <li key={session.id}>
+        {editing?.id === session.id ? (
+          <div data-testid="session-row-editing" {...stylex.props(styles.row, styles.editing, current && styles.current)}>
+            <TextInput
+              label="Session title"
+              hideLabel
+              testId="session-title-input"
+              placeholder={newSessionLabel}
+              value={editing.value}
+              maxLength={maxTitleLength}
+              inputRef={inputRef}
+              style={styles.input}
+              onChange={(event) => setEditing({ ...editing, value: event.target.value })}
+              onKeyDown={onInputKeyDown}
+              onBlur={() => finish(true, false)}
+            />
+          </div>
+        ) : (
+          <Button
+            block
+            variant="quiet"
+            data-testid="session-row"
+            title={label}
+            aria-current={current ? 'page' : undefined}
+            style={[styles.row, current && styles.current]}
+            ref={(node: HTMLButtonElement | null) => {
+              if (node) rowRefs.current.set(session.id, node)
+              else rowRefs.current.delete(session.id)
+            }}
+            onClick={() => onSelect(session.id)}
+            onDoubleClick={() => startEditing(session)}
+            onKeyDown={(event) => onRowKeyDown(event, session)}
+          >
+            <span {...stylex.props(styles.title, !session.hasMessages && styles.placeholder)}>{label}</span>
+            {session.hasMessages || session.running ? (
+              <span {...stylex.props(styles.meta)}>
+                {session.hasMessages ? (
+                  <span data-testid="session-time" title={new Date(session.updatedAt).toLocaleString()} {...stylex.props(styles.time)}>
+                    {relativeSessionTime(session.updatedAt)}
+                  </span>
+                ) : null}
+                {session.running ? <span aria-label="Running" role="img" {...stylex.props(styles.live)} /> : null}
+              </span>
+            ) : null}
+          </Button>
+        )}
+      </li>
+    )
+  }
+
+  const projectTarget = activeProject !== undefined && knownIds.has(activeProject) ? activeProject : ordered[0]?.id
+  const ungrouped = sessions.filter((session) => !knownIds.has(session.project)).filter(sessionMatches)
+  const visibleGroups = ordered
+    .map((project) => {
+      const all = sessions.filter((session) => session.project === project.id)
+      const matched = needle ? all.filter(sessionMatches) : all
+      const nameMatched = needle !== '' && project.name.toLowerCase().includes(needle)
+      return { project, items: nameMatched && matched.length === 0 ? all : matched, show: !needle || matched.length > 0 || nameMatched }
+    })
+    .filter((entry) => entry.show)
+  const totalVisibleSessions = visibleGroups.reduce((sum, entry) => sum + entry.items.length, 0) + ungrouped.length
+
   return (
     <div data-testid="conversation-list" {...stylex.props(styles.root)}>
-      {newSession}
-      <ul {...stylex.props(styles.list)}>
-        {matches.map((session) => {
-          const label = sessionLabel(session.title, session.hasMessages)
-          const current = session.id === activeId
+      <Button block variant="line" data-testid="new-chat" onClick={() => onNewSession(projectTarget)}>
+        <Icon name="plus" />
+        New chat
+      </Button>
+      <div {...stylex.props(styles.sectionHeader)}>
+        <h2 {...stylex.props(styles.sectionTitle)}>Projects</h2>
+        <IconButton name="plus" label="New project" data-testid="new-project" onClick={onNewProject} />
+      </div>
+      <div {...stylex.props(styles.groups)}>
+        {visibleGroups.map(({ project, items }) => {
+          const isOpen = needle !== '' || !collapsed.has(project.id)
+          const isCurrent = project.id === activeProject
+          const activeIndex = items.findIndex((session) => session.id === activeId)
+          const showAll = needle !== '' || expandedAll.has(project.id) || activeIndex >= collapsedPreviewLimit
+          const displayed = showAll ? items : items.slice(0, collapsedPreviewLimit)
+          const hiddenCount = items.length - displayed.length
           return (
-            <li key={session.id}>
-              {editing?.id === session.id ? (
-                <div data-testid="session-row-editing" {...stylex.props(styles.row, styles.editing, current && styles.current)}>
-                  <TextInput
-                    label="Session title"
-                    hideLabel
-                    testId="session-title-input"
-                    placeholder={newSessionLabel}
-                    value={editing.value}
-                    maxLength={maxTitleLength}
-                    inputRef={inputRef}
-                    style={styles.input}
-                    onChange={(event) => setEditing({ ...editing, value: event.target.value })}
-                    onKeyDown={onInputKeyDown}
-                    onBlur={() => finish(true, false)}
-                  />
-                </div>
-              ) : (
+            <section key={project.id} data-testid="project-group" data-project={project.id} {...stylex.props(styles.group)}>
+              <div {...stylex.props(styles.groupHeader)}>
                 <Button
                   block
                   variant="quiet"
-                  data-testid="session-row"
-                  title={label}
-                  aria-current={current ? 'page' : undefined}
-                  style={[styles.row, current && styles.current]}
-                  ref={(node: HTMLButtonElement | null) => {
-                    if (node) rowRefs.current.set(session.id, node)
-                    else rowRefs.current.delete(session.id)
-                  }}
-                  onClick={() => onSelect(session.id)}
-                  onDoubleClick={() => startEditing(session)}
-                  onKeyDown={(event) => onRowKeyDown(event, session)}
+                  data-testid="project-toggle"
+                  aria-expanded={isOpen}
+                  title={project.path}
+                  style={[styles.projectButton, isCurrent && styles.projectButtonActive]}
+                  onClick={() => toggleProject(project.id)}
                 >
-                  <span {...stylex.props(styles.title, !session.hasMessages && styles.placeholder)}>{label}</span>
-                  {session.project !== '.' || session.hasMessages || session.running ? (
-                    <span {...stylex.props(styles.meta)}>
-                      {session.project !== '.' ? <span data-testid="session-project" title={session.project} {...stylex.props(styles.project)}>{session.project}</span> : null}
-                      {session.hasMessages ? (
-                        <span data-testid="session-time" title={new Date(session.updatedAt).toLocaleString()} {...stylex.props(styles.time)}>
-                          {relativeSessionTime(session.updatedAt)}
-                        </span>
-                      ) : null}
-                      {session.running ? <span aria-label="Running" role="img" {...stylex.props(styles.live)} /> : null}
-                    </span>
-                  ) : null}
+                  <Icon name="folder" tone={isCurrent ? 'inherit' : 'muted'} />
+                  <span {...stylex.props(styles.projectName)}>{project.name}</span>
                 </Button>
-              )}
-            </li>
+                <IconButton
+                  name="plus"
+                  label={`New chat in ${project.name}`}
+                  data-testid="project-new-chat"
+                  onClick={() => onNewSession(project.id)}
+                />
+              </div>
+              {isOpen ? (
+                items.length > 0 ? (
+                  <ul {...stylex.props(styles.list)}>
+                    {displayed.map(renderSessionRow)}
+                    {hiddenCount > 0 ? (
+                      <li>
+                        <Button block variant="quiet" style={styles.more} onClick={() => toggleShowAll(project.id)}>
+                          Show {hiddenCount} more
+                        </Button>
+                      </li>
+                    ) : items.length > collapsedPreviewLimit && expandedAll.has(project.id) && !needle ? (
+                      <li>
+                        <Button block variant="quiet" style={styles.more} onClick={() => toggleShowAll(project.id)}>
+                          Show fewer
+                        </Button>
+                      </li>
+                    ) : null}
+                  </ul>
+                ) : !needle ? (
+                  <p {...stylex.props(styles.empty)}>No sessions</p>
+                ) : null
+              ) : null}
+            </section>
           )
         })}
-      </ul>
-      {needle && matches.length === 0 ? <p role="status" {...stylex.props(styles.noMatches)}>No matching sessions</p> : null}
+        {ungrouped.length > 0 ? (
+          <section data-testid="project-group" data-project="." {...stylex.props(styles.group)}>
+            <p {...stylex.props(styles.otherLabel)}>Other</p>
+            <ul {...stylex.props(styles.list)}>{ungrouped.map(renderSessionRow)}</ul>
+          </section>
+        ) : null}
+      </div>
+      {needle && totalVisibleSessions === 0 && visibleGroups.length === 0 ? (
+        <p role="status" {...stylex.props(styles.noMatches)}>
+          No matching sessions
+        </p>
+      ) : null}
     </div>
   )
 }

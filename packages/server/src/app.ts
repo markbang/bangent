@@ -22,7 +22,7 @@ import { InvalidFileQueryError, listFiles } from './files/list-files'
 import { healthOf } from './health'
 import { AgentFileError } from './pi/agent-dir'
 import { type LiveSession, LiveSessionError } from './pi/live-session'
-import { ProjectError } from './projects/projects'
+import { ProjectError, ProjectExistsError } from './projects/projects'
 import type { PiService } from './service'
 import type { OwnerSessions, SessionRow, SessionStore } from './sessions/session-store'
 import { SettingsInputError } from './settings/input'
@@ -170,6 +170,18 @@ export function createChatApp({ auth, pi, sessions, attachments, heartbeatMs = 1
   })
 
   app.get(paths.projects, (c) => c.json({ root: projects.root, projects: projects.list() }))
+
+  app.post(paths.projects, async (c) => {
+    const { name } = await readJson(c, '{ "name": string }', 'invalid-project')
+    if (typeof name !== 'string') throw new ApiError(400, 'invalid-project', '"name" must be a project directory name.')
+    try {
+      return c.json({ project: projects.create(name) }, 201)
+    } catch (error) {
+      if (error instanceof ProjectExistsError) throw new ApiError(409, 'project-exists', error.message)
+      if (error instanceof ProjectError) throw new ApiError(400, 'invalid-project', error.message)
+      throw error
+    }
+  })
 
   const ownerSessions = (c: Context<AuthEnv>): OwnerSessions => sessions.forOwner(userOf(c))
 

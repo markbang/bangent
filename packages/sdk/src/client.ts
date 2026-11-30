@@ -4,6 +4,7 @@ import {
   type AttachmentReference,
   type AuthState,
   type CommandsAnswer,
+  type CreateProjectBody,
   type CreateSessionBody,
   type Credentials,
   type FileList,
@@ -14,6 +15,8 @@ import {
   type Ok,
   paths,
   type PiStateInfo,
+  type Project,
+  type ProjectAnswer,
   type ProjectList,
   type PromptAnswer,
   type PromptBody,
@@ -139,6 +142,7 @@ export function createClient({ baseUrl = '', fetch: send = (input, init) => glob
     },
 
     projects: (options?: CallOptions) => read<ProjectList>(paths.projects, { ...options }),
+    createProject: async (body: CreateProjectBody): Promise<Project> => (await read<ProjectAnswer>(paths.projects, jsonBody('POST', body))).project,
 
     sessions: {
       list: async (options?: CallOptions): Promise<SessionListEntry[]> => (await read<SessionList>(paths.sessions, { ...options })).sessions,

@@ -80,6 +80,7 @@ const protectedRoutes: [string, string][] = [
   ['POST', '/api/sessions/session-x/ui/req-x'],
   ['POST', '/api/sessions/session-x/trust'],
   ['GET', '/api/projects'],
+  ['POST', '/api/projects'],
   ['GET', '/api/auth/me'],
   ['POST', '/api/auth/logout'],
 ]

@@ -1,17 +1,31 @@
 import type { Project } from '@bangent/protocol'
-import { mkdirSync, readdirSync, realpathSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, realpathSync, statSync } from 'node:fs'
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path'
 
 export class ProjectError extends Error {}
+export class ProjectExistsError extends ProjectError {}
+
+const maxProjectNameLength = 80
+const controlChars = /[\u0000-\u001F\u007F]/
 
 const inside = (child: string, parent: string) => {
   const path = relative(parent, child)
   return path === '' || (!path.startsWith(`..${sep}`) && path !== '..' && !isAbsolute(path))
 }
 
+const invalidName = (name: string) =>
+  name === '' ||
+  name === '.' ||
+  name === '..' ||
+  name.length > maxProjectNameLength ||
+  name.includes('/') ||
+  name.includes('\\') ||
+  name.startsWith('.') ||
+  controlChars.test(name)
+
 /**
- * The directories sessions work in: the workspace root itself (`.`) and each directory directly in it, the way a VPS keeps
- * one clone per project under `/workspace`. Hidden directories are left out.
+ * The directories sessions work in: each non-hidden directory directly under the workspace root, so every project keeps its
+ * own `AGENTS.md`, `.pi/` and files without sharing the root folder.
  */
 export class Projects {
   readonly root: string
@@ -26,15 +40,41 @@ export class Projects {
       .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.'))
       .map((entry) => entry.name)
       .sort((a, b) => a.localeCompare(b))
-    return [this.#project('.'), ...children.map((name) => this.#project(name))]
+    return children.map((name) => this.#project(name))
   }
 
-  /** The project `id` names (`.` or a directory directly in the root); none is the root. */
-  resolve(id = '.'): Project {
-    if (id !== '.' && (id === '' || id.includes('/') || id.includes('\\') || id === '..' || id.startsWith('.'))) {
-      throw new ProjectError(`Project ${JSON.stringify(id)} must be "." or the name of a directory in ${this.root}.`)
+  /** Creates a new project directory directly inside the workspace root. */
+  create(rawName: string): Project {
+    const name = rawName.trim()
+    if (invalidName(name)) {
+      throw new ProjectError(`Project name ${JSON.stringify(rawName)} must be a folder name without slashes or a leading dot.`)
     }
-    const path = id === '.' ? this.root : join(this.root, id)
+    const path = join(this.root, name)
+    if (existsSync(path)) {
+      throw new ProjectExistsError(`Project ${JSON.stringify(name)} already exists in ${this.root}.`)
+    }
+    mkdirSync(path)
+    return this.#project(name)
+  }
+
+  /**
+   * The project `id` names (a directory directly in the root). When omitted, chooses the first non-platform project, else
+   * `platform`, else the root itself only when the workspace has no project directories yet.
+   */
+  resolve(id?: string): Project {
+    if (id === undefined) {
+      const available = this.list()
+      const preferred = available.find((project) => project.id !== 'platform') ?? available[0]
+      return preferred ?? this.#project('.')
+    }
+    if (id === '.') {
+      if (this.list().length === 0) return this.#project('.')
+      throw new ProjectError(`Choose a project directory in ${this.root}, not the workspace root.`)
+    }
+    if (invalidName(id)) {
+      throw new ProjectError(`Project ${JSON.stringify(id)} must be the name of a directory in ${this.root}.`)
+    }
+    const path = join(this.root, id)
     let real: string
     try {
       real = realpathSync(path)

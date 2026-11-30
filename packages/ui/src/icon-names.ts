@@ -21,6 +21,7 @@ export const iconNames = [
   'arrow-up',
   'more-horizontal',
   'sliders',
+  'folder',
 ] as const
 
 export type IconName = (typeof iconNames)[number]
@@ -48,4 +49,5 @@ export const iconLabels: Record<IconName, string> = {
   'arrow-up': 'Send',
   'more-horizontal': 'More',
   sliders: 'Settings',
+  folder: 'Project',
 }

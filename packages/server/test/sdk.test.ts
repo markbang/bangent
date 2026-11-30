@@ -9,9 +9,13 @@ test('the SDK drives the real API: projects, a session, a prompt followed to its
   const server = await boot(tempBase())
   try {
     const api = createClient({ baseUrl: 'http://localhost', fetch: (input, init) => server.app.fetch(new Request(input, init)) })
+    expect((await api.projects()).projects).toEqual([])
+    const created = await api.createProject({ name: 'demo' })
+    expect(created.id).toBe('demo')
     const { projects } = await api.projects()
-    expect(projects.map((project) => project.id)).toEqual(['.'])
+    expect(projects.map((project) => project.id)).toEqual(['demo'])
     const session = await api.sessions.create()
+    expect(session.project).toBe('demo')
     const snapshot = await api.sessions.get(session.id)
     expect(await api.sessions.prompt(session.id, { text: 'through the sdk' })).toEqual({ disposition: 'started' })
     let view = snapshot.view

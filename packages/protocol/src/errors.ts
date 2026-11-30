@@ -8,6 +8,7 @@ export type ApiErrorCode =
   | 'invalid-session-id'
   | 'session-not-found'
   | 'invalid-project'
+  | 'project-exists'
   | 'invalid-query'
   | 'invalid-title'
   | 'invalid-draft'

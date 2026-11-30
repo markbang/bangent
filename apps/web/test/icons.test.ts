@@ -24,6 +24,7 @@ const expected = [
   'arrow-up',
   'more-horizontal',
   'sliders',
+  'folder',
 ]
 
 describe('icon set', () => {

@@ -231,18 +231,25 @@ describe('sessions outlive their Pi', () => {
 })
 
 describe('projects', () => {
-  test('a session works in the workspace root or a directory in it; nothing else is a project', async () => {
+  test('a session works in a project directory under the workspace root; creating projects validates names and prevents duplicates', async () => {
     const base = tempBase()
     put(join(projectsOf(base), 'app', 'README.md'), '# app')
     put(join(projectsOf(base), '.hidden', 'x'), 'x')
     const server = await start(base)
     const listed = await server.call('GET', '/api/projects')
-    expect(listed.body.projects.map((project: { id: string }) => project.id)).toEqual(['.', 'app'])
+    expect(listed.body.projects.map((project: { id: string }) => project.id)).toEqual(['app'])
     const id = await server.session('app')
     const snapshot = await server.snapshot(id)
     expect(snapshot.session).toMatchObject({ project: 'app', cwd: join(projectsOf(base), 'app') })
     expect((await server.call('GET', `/api/sessions/${id}/files?q=read`)).body).toEqual({ files: ['README.md'] })
-    for (const project of ['..', '../x', 'missing', '.hidden', '/etc']) expect((await server.call('POST', '/api/sessions', { project })).status).toBe(400)
+    for (const project of ['.', '..', '../x', 'missing', '.hidden', '/etc']) expect((await server.call('POST', '/api/sessions', { project })).status).toBe(400)
+
+    const made = await server.call('POST', '/api/projects', { name: 'notes' })
+    expect(made.status).toBe(201)
+    expect(made.body.project).toMatchObject({ id: 'notes', name: 'notes', path: join(projectsOf(base), 'notes') })
+    expect((await server.call('GET', '/api/projects')).body.projects.map((project: { id: string }) => project.id)).toEqual(['app', 'notes'])
+    expect((await server.call('POST', '/api/projects', { name: 'notes' })).status).toBe(409)
+    for (const name of ['', '   ', '.', '..', '.hidden', 'a/b', 'a\\b']) expect((await server.call('POST', '/api/projects', { name })).status).toBe(400)
   }, 30_000)
 
   test("a project with its own Pi files asks for trust first, and the answer lands in Pi's trust.json", async () => {

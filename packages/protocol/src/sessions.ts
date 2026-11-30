@@ -7,6 +7,10 @@ export type Project = { id: string; name: string; path: string }
 
 export type ProjectList = { root: string; projects: Project[] }
 
+export type CreateProjectBody = { name: string }
+
+export type ProjectAnswer = { project: Project }
+
 export type SessionSummary = { id: string; title: string; project: string }
 
 export type SessionListEntry = SessionSummary & { hasMessages: boolean; running: boolean; updatedAt: number }

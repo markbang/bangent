@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
-import { basename, join } from 'node:path'
+import { join } from 'node:path'
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import { iconNames } from '../../../packages/ui/src/icon-names'
 import { e2eWorkspace } from './owner'
@@ -35,11 +35,10 @@ async function open(page: Page) {
   return sessionReady(page)
 }
 
-/** Starts a session in `project` (the workspace root by default) from the New chat menu. */
-async function newChat(page: Page, project = basename(e2eWorkspace)): Promise<string> {
+/** Starts a session in `project` (`app` by default) from that project's row in the sidebar or sheet. */
+async function newChat(page: Page, project = 'app'): Promise<string> {
   const before = page.url()
-  await sidebarOrSheet(page).getByTestId('new-chat').click()
-  await page.getByRole('menuitem', { name: project, exact: true }).click()
+  await sidebarOrSheet(page).locator(`[data-testid="project-group"][data-project="${project}"]`).getByTestId('project-new-chat').click()
   await expect(page).not.toHaveURL(before)
   const id = await sessionReady(page)
   await expect(page.getByTestId('empty-state')).toBeVisible()
@@ -90,7 +89,7 @@ test('the first prompt: Pi answers, the session is titled, and a tool runs in th
 
   await send(page, "Make a file. [[bash: printf 'from the browser' > browser.txt && echo wrote]]")
   await expect(lastAssistantText(page)).toHaveText('Tool said: wrote')
-  expect(readFileSync(join(e2eWorkspace, 'browser.txt'), 'utf8')).toBe('from the browser')
+  expect(readFileSync(join(e2eWorkspace, 'app', 'browser.txt'), 'utf8')).toBe('from the browser')
   const summary = page.getByTestId('tool-summary').last()
   await expect(summary).toHaveText(/^bash( · (\d+ms|\d+\.\ds))?$/)
   await summary.focus()
@@ -115,7 +114,7 @@ test("an edit shows Pi's diff with its signs", async ({ page }) => {
   await expect(lastAssistantText(page)).toContainText('Tool said:')
   await send(page, 'Change it. [[edit: notes.md|alpha|beta]]')
   await expect(lastAssistantText(page)).toContainText('Tool said:')
-  expect(readFileSync(join(e2eWorkspace, 'notes.md'), 'utf8')).toBe('beta line')
+  expect(readFileSync(join(e2eWorkspace, 'app', 'notes.md'), 'utf8')).toBe('beta line')
   await page.getByTestId('tool-summary').last().click()
   await page.getByTestId('tool-step-trigger').last().click()
   const preview = page.getByTestId('diff-preview')
@@ -325,7 +324,7 @@ test('a `!` command runs in the project and shows its output; @ lists project fi
   await send(page, '!pwd && echo from-bang')
   const run = page.getByTestId('bash-run').last()
   await expect(run).toContainText('$ pwd && echo from-bang')
-  await expect(run).toContainText(`${e2eWorkspace}\nfrom-bang`)
+  await expect(run).toContainText(`${join(e2eWorkspace, 'app')}\nfrom-bang`)
 
   const input = composerInput(page)
   await input.fill('look at @READ')
@@ -359,29 +358,33 @@ test('a phone can start a session in another project from inside the sessions sh
   await page.getByTestId('sessions-trigger').click()
   const sheet = page.getByTestId('sessions-sheet')
   await expect(sheet).toBeVisible()
-  await sheet.getByTestId('new-chat').click()
-  const projects = page.getByRole('menuitem')
-  await expect(projects).toHaveText([basename(e2eWorkspace), 'app', 'trusty'])
-  await page.getByRole('menuitem', { name: 'app', exact: true }).click()
+  await expect(sheet.getByTestId('project-toggle')).toHaveText(['app', 'trusty'])
+  await sheet.locator('[data-testid="project-group"][data-project="app"]').getByTestId('project-new-chat').click()
   await expect(page).toHaveURL(sessionUrl)
   await expect(sheet).toHaveCount(0)
   await expect(page.getByTestId('empty-state')).toBeVisible()
   await expect(page.locator('main > header h1')).toHaveCount(0)
 })
 
-test('projects: a new session can start in any project; one with Pi files of its own asks for trust first', async ({ page }) => {
+test('projects: sessions group by project, a new project can be created, and one with Pi files asks for trust first', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   await open(page)
-  await sidebar(page).getByTestId('new-chat').click()
-  await expect(page.getByRole('menuitem')).toHaveText([basename(e2eWorkspace), 'app', 'trusty'])
-  await page.keyboard.press('Escape')
+  await expect(sidebar(page).getByTestId('project-toggle')).toHaveText(['app', 'trusty'])
   await newChat(page, 'app')
   await send(page, "Where am I? [[bash: pwd]]")
   await expect(lastAssistantText(page)).toHaveText(`Tool said: ${join(e2eWorkspace, 'app')}`)
-  await expect(sidebar(page).locator('[aria-current="page"]').getByTestId('session-project')).toHaveText('app')
+  await expect(sidebar(page).locator('[data-testid="project-group"][data-project="app"] [aria-current="page"]')).toHaveCount(1)
 
-  await sidebar(page).getByTestId('new-chat').click()
-  await page.getByRole('menuitem', { name: 'trusty', exact: true }).click()
+  await sidebar(page).getByTestId('new-project').click()
+  await expect(page.getByTestId('new-project-dialog')).toBeVisible()
+  await page.getByTestId('new-project-name').fill('fresh')
+  await page.getByTestId('new-project-submit').click()
+  await expect(page.getByTestId('new-project-dialog')).toHaveCount(0)
+  await sessionReady(page)
+  await expect(sidebar(page).getByTestId('project-toggle')).toHaveText(['app', 'fresh', 'trusty'])
+  expect(existsSync(join(e2eWorkspace, 'fresh'))).toBe(true)
+
+  await sidebar(page).locator('[data-testid="project-group"][data-project="trusty"]').getByTestId('project-new-chat').click()
   await sessionReady(page)
   const ask = page.getByTestId('ask')
   await expect(ask.getByTestId('ask-question')).toHaveText('Trust this folder?')

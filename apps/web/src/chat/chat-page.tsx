@@ -1,9 +1,9 @@
-import { Button, Icon, IconButton, Menu, Sheet, TextInput, visuallyHidden } from '@bangent/ui'
+import { Button, Dialog, Icon, IconButton, Menu, Sheet, TextInput, visuallyHidden } from '@bangent/ui'
 import { border, breakpoint, color, size, space, type } from '@bangent/ui/tokens.stylex'
 import { ApiError, type ModelRef, type Project, type SessionListEntry } from '@bangent/sdk'
 import * as stylex from '@stylexjs/stylex'
 import { useNavigate } from '@tanstack/react-router'
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { type FormEvent, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { api } from '../api'
 import { signOut } from '../auth/auth-client'
 import { BrandMark } from '../brand-mark'
@@ -64,12 +64,16 @@ const styles = stylex.create({
     textOverflow: 'ellipsis',
     whiteSpace: 'nowrap',
   },
-  sessionsHeading: {
-    margin: 0,
-    fontSize: type.captionSize,
-    lineHeight: type.captionLineHeight,
-    fontWeight: type.controlWeight,
-    color: color.ink3,
+  dialogForm: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: space.md,
+  },
+  dialogActions: {
+    display: 'flex',
+    justifyContent: 'flex-end',
+    gap: space.sm,
+    paddingTop: space.xs,
   },
   sessions: {
     display: 'flex',
@@ -303,6 +307,10 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
   const [announcement, setAnnouncement] = useState('')
   const [attachments, setAttachments] = useState<readonly File[]>([])
   const [composerError, setComposerError] = useState<string | undefined>(undefined)
+  const [newProjectOpen, setNewProjectOpen] = useState(false)
+  const [projectName, setProjectName] = useState('')
+  const [projectError, setProjectError] = useState<string | undefined>(undefined)
+  const [creatingProject, setCreatingProject] = useState(false)
   const [choices, setChoices] = useState<PiChoices | null | undefined>(undefined)
   const [hiddenNotices, setHiddenNotices] = useState<ReadonlySet<string>>(new Set())
   const sending = useRef(false)
@@ -408,10 +416,39 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
     setSheetOpen(false)
   }
 
-  const newSession = async (project = currentProject) => {
-    const session = await api.sessions.create(project === '.' ? {} : { project })
+  const newSession = async (project?: string) => {
+    const target = project ?? (currentProject !== '.' ? currentProject : undefined)
+    const session = await api.sessions.create(target && target !== '.' ? { project: target } : {})
     setSessions((current) => [{ ...session, hasMessages: false, running: false, updatedAt: Date.now() }, ...current.filter((entry) => entry.id !== session.id)])
     selectSession(session.id)
+  }
+
+  const openNewProject = () => {
+    setProjectName('')
+    setProjectError(undefined)
+    setNewProjectOpen(true)
+  }
+
+  const createProject = async (event: FormEvent) => {
+    event.preventDefault()
+    const trimmed = projectName.trim()
+    if (trimmed === '') {
+      setProjectError('Enter a project name.')
+      return
+    }
+    setCreatingProject(true)
+    setProjectError(undefined)
+    try {
+      const created = await api.createProject({ name: trimmed })
+      setProjects((current) => [...current.filter((entry) => entry.id !== created.id), created].sort((a, b) => a.name.localeCompare(b.name)))
+      setNewProjectOpen(false)
+      setProjectName('')
+      await newSession(created.id)
+    } catch (error) {
+      setProjectError(message(error))
+    } finally {
+      setCreatingProject(false)
+    }
   }
 
   const deleteSession = async (id: string) => {
@@ -421,7 +458,7 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
     if (id !== activeId) return
     const next = remaining.find((session) => session.hasMessages)
     if (next) return selectSession(next.id)
-    await newSession('.')
+    await newSession(currentProject !== '.' ? currentProject : undefined)
   }
 
   const loadChoices = () => {
@@ -593,40 +630,19 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
 
   const openSettings = () => void navigate({ to: '/settings' })
 
-  const newButton = (
-    <Button block variant="line" data-testid="new-chat">
-      <Icon name="plus" />
-      New chat
-    </Button>
-  )
-  const projectLabel = (project: Project) => (projects.some((other) => other.id !== project.id && other.name === project.name) ? project.path : project.name)
-  const newSessionControl =
-    projects.length > 1 ? (
-      <Menu
-        trigger={newButton}
-        items={projects.map(projectLabel)}
-        onSelect={(label) => {
-          const project = projects.find((entry) => projectLabel(entry) === label)
-          if (project) void newSession(project.id).catch((error: unknown) => console.warn('Creating a session failed', error))
-        }}
-      />
-    ) : (
-      <Button block variant="line" data-testid="new-chat" onClick={() => void newSession('.').catch((error: unknown) => console.warn('Creating a session failed', error))}>
-        <Icon name="plus" />
-        New chat
-      </Button>
-    )
-
   const list = (filter: string, renameOnMount = false) => (
     <ConversationList
+      projects={projects}
       sessions={visibleSessions}
       query={filter}
       renameSignal={renameSignal}
       renameOnMount={renameOnMount}
       activeId={activeId}
+      activeProject={currentProject}
       onSelect={selectSession}
       onRename={renameSession}
-      newSession={newSessionControl}
+      onNewSession={(project) => void newSession(project).catch((error: unknown) => console.warn('Creating a session failed', error))}
+      onNewProject={openNewProject}
     />
   )
 
@@ -653,10 +669,7 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
             />
             <IconButton label="Collapse sidebar" name="panel-left" onClick={() => setCollapsed(true)} />
           </div>
-          <nav aria-labelledby="sessions-heading" {...stylex.props(styles.sessions)}>
-            <h2 id="sessions-heading" {...stylex.props(styles.sessionsHeading)}>
-              Sessions
-            </h2>
+          <nav aria-label="Projects" {...stylex.props(styles.sessions)}>
             {searchOpen ? (
               <TextInput
                 label="Search sessions"
@@ -837,6 +850,41 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
           </div>
         </footer>
       </main>
+
+      <Dialog
+        open={newProjectOpen}
+        onOpenChange={setNewProjectOpen}
+        title="New project"
+        testIds={{ popup: 'new-project-dialog' }}
+      >
+        <form onSubmit={(event) => void createProject(event)} {...stylex.props(styles.dialogForm)}>
+          <TextInput
+            label="Name"
+            placeholder="my-project"
+            testId="new-project-name"
+            autoFocus
+            value={projectName}
+            maxLength={80}
+            onChange={(event) => {
+              setProjectName(event.target.value)
+              setProjectError(undefined)
+            }}
+          />
+          {projectError ? (
+            <p role="alert" data-testid="new-project-error" {...stylex.props(styles.error)}>
+              {projectError}
+            </p>
+          ) : null}
+          <div {...stylex.props(styles.dialogActions)}>
+            <Button type="button" data-testid="new-project-cancel" onClick={() => setNewProjectOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" variant="fill" data-testid="new-project-submit" disabled={creatingProject}>
+              Create
+            </Button>
+          </div>
+        </form>
+      </Dialog>
     </div>
   )
 }

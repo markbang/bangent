@@ -12,7 +12,7 @@ const write = (path: string, content: string) => {
   mkdirSync(join(path, '..'), { recursive: true })
   writeFileSync(path, content)
 }
-write(join(e2eWorkspace, 'README.md'), '# workspace\n')
+write(join(e2eWorkspace, 'app', 'README.md'), '# app\n')
 write(join(e2eWorkspace, 'app', 'package.json'), '{ "name": "app" }\n')
 write(join(e2eWorkspace, 'trusty', '.pi', 'settings.json'), '{}\n')
 write(
