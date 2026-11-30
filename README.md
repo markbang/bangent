@@ -94,14 +94,22 @@ The app has one account: the admin, made on the first visit to `/setup`. See `do
    docker compose -f deploy/docker-compose.yml start
    ```
 
-5. The image carries what a browser needs and Playwright's Chromium (ADR 0016), so the agent runs the browser tests in the container that serves the app, from a checkout in `/workspace`:
+5. The agent has root inside the container (`sudo`, ADR 0017), so a session installs what it needs where it needs it:
+
+   ```bash
+   docker compose -f deploy/docker-compose.yml exec bangent sudo apt-get install -y jq
+   ```
+
+   That lives in the container's writable layer and goes away on the next `up --build`, so a dependency the deployment must have belongs in `deploy/Dockerfile` — the agent writes it there in the same pull request. A container the agent spoiled comes back with `up -d --force-recreate`; `/data` and `/workspace` are the state, and step 4 is their backup.
+
+6. The image is the runtime, not an inventory (ADR 0018), so the browser tests need one command first — in the container that serves the app, from a checkout in `/workspace`:
 
    ```bash
    docker compose -f deploy/docker-compose.yml exec bangent git clone https://github.com/markbang/bangent /workspace/bangent
-   docker compose -f deploy/docker-compose.yml exec -w /workspace/bangent bangent sh -c 'bun install && bun run test:e2e'
+   docker compose -f deploy/docker-compose.yml exec -w /workspace/bangent bangent sh -c 'bun install && ./scripts/browser-env.sh && bun run test:e2e'
    ```
 
-   A missing system library is a change to `deploy/Dockerfile` and a rebuild, never an `apt-get` in the container: the next `up --build` throws the container's writable layer away.
+   `scripts/browser-env.sh` installs Chromium's libraries and the browser revision `bun.lock` names; it runs twice without effect, and after a rebuild it has to run again.
 
 ## Layout
 
