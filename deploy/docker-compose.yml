@@ -12,6 +12,7 @@ services:
     env_file: .env
     environment:
       BANGENT_SANDBOX_URL: http://sandbox:3001
+      BANGENT_BASE_URL: ${BANGENT_BASE_URL:-http://bangent:${PORT:-3000}}
     # A deploy sends SIGTERM: the server closes idle sessions and leaves running ones in flight for the next start (ADR 0020).
     stop_grace_period: 30s
     depends_on:

@@ -12,11 +12,11 @@ import {
   type SessionView,
   type UiAnswer,
 } from '@bangent/protocol'
-import { type AgentSession, type AgentSessionEvent, type AgentSessionRuntime, initTheme } from '@earendil-works/pi-coding-agent'
+import { type AgentSession, type AgentSessionEvent, type AgentSessionRuntime, type BashOperations, createLocalBashOperations, initTheme } from '@earendil-works/pi-coding-agent'
 import { catalogModel } from './probe'
 import { type HostExtension, openPiRuntime } from './runtime'
 import { interruptedRun, interruptedText, type PendingCall, resumeNote } from './resume'
-import { bashJobId, type Sandbox, sandboxBashOperations, sandboxBashTool } from './sandbox-tools'
+import { bashJobId, type CommandEnvironment, type Sandbox, sandboxBashOperations, sandboxBashTool } from './sandbox-tools'
 import { SandboxOperationError } from '@bangent/sandbox'
 import { PiUi } from './ui'
 
@@ -37,6 +37,7 @@ export interface LiveSessionStart {
   redact?: (text: string) => string
   /** Where Pi's tools and `!` commands act; absent, in this process (ADR 0019). */
   sandbox?: Sandbox
+  commandEnv?: CommandEnvironment
   /** Pi started (`true`) or settled (`false`) a run. */
   onRun?: (running: boolean) => void
 }
@@ -97,6 +98,7 @@ export class LiveSession {
   readonly #ui = new PiUi((record) => this.#push(record))
   readonly #redact: (text: string) => string
   readonly #sandbox: Sandbox | undefined
+  readonly #commandEnv: CommandEnvironment | undefined
   readonly #onRun: ((running: boolean) => void) | undefined
   /** Set while a run the previous server stopped is being picked up, before Pi runs again. */
   #resuming: AbortController | undefined
@@ -108,10 +110,11 @@ export class LiveSession {
   #shutdownRequested = false
   #lastActive = Date.now()
 
-  private constructor({ cwd, redact = (text) => text, sandbox, onRun }: LiveSessionStart) {
+  private constructor({ cwd, redact = (text) => text, sandbox, commandEnv, onRun }: LiveSessionStart) {
     this.cwd = cwd
     this.#redact = redact
     this.#sandbox = sandbox
+    this.#commandEnv = commandEnv
     this.#onRun = onRun
     this.ended = new Promise((resolve) => {
       this.#end = resolve
@@ -126,8 +129,7 @@ export class LiveSession {
     }
     const live = new LiveSession(start)
     try {
-      const { cwd, agentDir, sessionFile, extensions, model, sandbox } = start
-      live.#runtime = await openPiRuntime({ cwd, agentDir, ...(sessionFile && { sessionFile }), ...(extensions && { extensions }), ...(model && { model }), ...(sandbox && { sandbox }) })
+      live.#runtime = await openPiRuntime(start)
     } catch (error) {
       throw new Error(live.#redact(`Pi did not start in ${start.cwd}: ${message(error)}`))
     }
@@ -230,7 +232,12 @@ export class LiveSession {
       const handled = await session.extensionRunner.emitUserBash({ type: 'user_bash', command, excludeFromContext, cwd: session.sessionManager.getCwd() })
       if (handled?.result) session.recordBashResult(command, handled.result, { excludeFromContext })
       else {
-        const operations = handled?.operations ?? (this.#sandbox && sandboxBashOperations(this.#sandbox))
+        let operations: BashOperations | undefined = handled?.operations ?? (this.#sandbox && sandboxBashOperations(this.#sandbox))
+        if (!operations && this.#commandEnv) {
+          const env = this.#commandEnv()
+          const local = createLocalBashOperations({ shellPath: session.settingsManager.getShellPath() })
+          operations = { exec: (command, cwd, options) => local.exec(command, cwd, { ...options, env: { ...process.env, ...options.env, ...env } }) }
+        }
         await session.executeBash(command, undefined, { excludeFromContext, id, ...(operations && { operations }) })
       }
     })()
@@ -262,6 +269,8 @@ export class LiveSession {
   }
 
   async setThinkingLevel(level: string): Promise<PiStateInfo> {
+    const levels: readonly string[] = this.#session.getAvailableThinkingLevels()
+    if (!levels.includes(level)) throw new LiveSessionError('refused', `Choose a thinking level this model supports: ${levels.join(', ')}.`)
     this.#session.setThinkingLevel(level as Parameters<AgentSession['setThinkingLevel']>[0])
     return this.#pushState()
   }

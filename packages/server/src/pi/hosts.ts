@@ -4,7 +4,7 @@ export type HostSpec = { cwd: string; sessionFile?: string }
 
 export interface SessionHostsOptions {
   /** The parts of a start every session shares: the agent directory, the host's extensions and model, redaction. */
-  start: (spec: HostSpec) => Omit<LiveSessionStart, 'cwd' | 'sessionFile'>
+  start: (spec: HostSpec, sessionId: () => string) => Omit<LiveSessionStart, 'cwd' | 'sessionFile'>
   /**
    * The state of the files Pi reads only when it starts, for a session in `cwd`. A session whose idle Pi started on other
    * files gets a new Pi, on the same session file, the next time it is used: a running Pi does not read them again.
@@ -15,7 +15,7 @@ export interface SessionHostsOptions {
   log?: (line: string) => void
 }
 
-type Host = { live: LiveSession; version: string }
+type Host = { live: LiveSession; version: string; identity: { id: string } }
 
 /** One Pi per bangent session that is in use, started on demand and closed when idle. */
 export class SessionHosts {
@@ -69,6 +69,7 @@ export class SessionHosts {
     const host = this.#hosts.get(from)
     if (!host) return
     this.#hosts.delete(from)
+    host.identity.id = to
     this.#hosts.set(to, host)
     host.live.moved(to)
   }
@@ -119,14 +120,14 @@ export class SessionHosts {
     }
     const version = this.#version(spec.cwd)
     const sessionFile = previous?.sessionFile || spec.sessionFile
+    const identity = { id }
     const onRun = (running: boolean) => {
-      const current = [...this.#hosts].find(([, host]) => host.live === live)?.[0] ?? id
-      for (const listener of this.#runListeners) listener(current, running)
+      for (const listener of this.#runListeners) listener(identity.id, running)
     }
-    const live: LiveSession = await LiveSession.start({ ...this.#options.start(spec), cwd: spec.cwd, ...(sessionFile && { sessionFile }), onRun })
-    this.#hosts.set(id, { live, version })
+    const live: LiveSession = await LiveSession.start({ ...this.#options.start(spec, () => identity.id), cwd: spec.cwd, ...(sessionFile && { sessionFile }), onRun })
+    this.#hosts.set(id, { live, version, identity })
     void live.ended.then(() => {
-      if (this.#hosts.get(id)?.live === live && !this.#starting.has(id)) this.#hosts.delete(id)
+      if (this.#hosts.get(identity.id)?.live === live && !this.#starting.has(identity.id)) this.#hosts.delete(identity.id)
     })
     return live
   }

@@ -55,6 +55,18 @@ describe('with a sandbox, Pi thinks in the server and its tools act in the sandb
     expect(calls.slice(before)).toContain(sandboxPaths.fs)
   }, 30_000)
 
+  test('bash and ! receive their own Chat identity and a scoped key, even with concurrent commands', async () => {
+    const { server } = await withSandbox({ env: { BANGENT_BASE_URL: 'http://platform.test', BANGENT_API_KEY: 'test-platform-owner-key' } })
+    const [a, b] = await Promise.all([server.session(), server.session()])
+    const [fromA, fromB] = await Promise.all([server.snapshot(a), server.snapshot(b)])
+    const command = `printf '%s/%s/%s' "$BANGENT_BASE_URL" "$BANGENT_SESSION_ID" "$BANGENT_PROJECT_ID"; test -n "$BANGENT_API_KEY" && test "$BANGENT_API_KEY" != test-platform-owner-key && printf ':scoped'`
+    await Promise.all([server.prompt(a, `[[bash: ${command}]]`), server.call('POST', `/api/sessions/${b}/bash`, { command })])
+    const [resultA] = await Promise.all([follow(server, a, settled, { from: fromA }), follow(server, b, (_, r) => r.type === 'bangent_bash' && r.done, { from: fromB })])
+    expect(assistantText(resultA.view)).toContain(`http://platform.test/${a}/.:scoped`)
+    const bash = (await server.snapshot(b)).view.messages.find(m => m.role === 'bashExecution')
+    expect(bash?.role === 'bashExecution' && bash.output).toContain(`http://platform.test/${b}/.:scoped`)
+  }, 30_000)
+
   test('a ! command runs in the sandbox too', async () => {
     const { server, calls } = await withSandbox()
     const id = await server.session()

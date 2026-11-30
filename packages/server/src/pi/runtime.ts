@@ -7,17 +7,19 @@ import {
   createAgentSessionFromServices,
   createAgentSessionRuntime,
   createAgentSessionServices,
+  createBashToolDefinition,
   createCodemodeExtension,
   createMcpExtension,
   createToolSearchExtension,
   type ExtensionFactory,
+  type ToolDefinition,
   hasTrustRequiringProjectResources,
   ProjectTrustStore,
   resolveModelScopeWithDiagnostics,
   SessionManager,
   SettingsManager,
 } from '@earendil-works/pi-coding-agent'
-import { type Sandbox, sandboxTools } from './sandbox-tools'
+import { type CommandEnvironment, type Sandbox, sandboxTools } from './sandbox-tools'
 
 /** An extension the host adds to every Pi, beside what Pi discovers; the stub model is one. */
 export type HostExtension = { name: string; factory: ExtensionFactory }
@@ -33,6 +35,7 @@ export interface PiRuntimeOptions {
   model?: { provider: string; id: string }
   /** Where Pi's tools act; absent, they act in this process, as the CLI's do (ADR 0019). */
   sandbox?: Sandbox
+  commandEnv?: CommandEnvironment
 }
 
 /** The extensions the `pi` CLI builds in, loaded as it loads them (`pi docs/sdk.md` §Configuring a session). */
@@ -66,7 +69,7 @@ export function sessionDirOf(cwd: string, agentDir: string, settings: SettingsMa
  * skills, prompt templates and context files, the project's when trusted, the CLI's built-in extensions, and the default
  * tools. Fork, clone and new sessions go through the same factory, as they do in the CLI.
  */
-export async function openPiRuntime({ cwd, agentDir, sessionFile, extensions = [], model, sandbox }: PiRuntimeOptions): Promise<AgentSessionRuntime> {
+export async function openPiRuntime({ cwd, agentDir, sessionFile, extensions = [], model, sandbox, commandEnv }: PiRuntimeOptions): Promise<AgentSessionRuntime> {
   const factories = [...builtIn(), ...extensions]
   const createRuntime: CreateAgentSessionRuntimeFactory = async ({ cwd, agentDir, sessionManager, sessionStartEvent }) => {
     const settingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted: projectTrusted(cwd, agentDir) })
@@ -94,7 +97,9 @@ export async function openPiRuntime({ cwd, agentDir, sessionFile, extensions = [
       const id = settingsManager.getDefaultModel()
       initial = scopedModels.find(({ model }) => model.provider === provider && model.id === id) ?? scopedModels[0]
     }
-    const customTools = sandbox && sandboxTools(sandbox, { cwd, commandPrefix: settingsManager.getShellCommandPrefix(), autoResizeImages: settingsManager.getImageAutoResize() })
+    const commandPrefix = settingsManager.getShellCommandPrefix()
+    const customTools: ToolDefinition<any, any>[] | undefined = sandbox ? sandboxTools(sandbox, { cwd, commandPrefix, autoResizeImages: settingsManager.getImageAutoResize() })
+      : commandEnv && [createBashToolDefinition(cwd, { commandPrefix, shellPath: settingsManager.getShellPath(), spawnHook: ctx => ({ ...ctx, env: { ...ctx.env, ...commandEnv() } }) })]
     const created = await createAgentSessionFromServices({
       services,
       sessionManager,

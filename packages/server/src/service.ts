@@ -2,6 +2,8 @@ import { type CatalogModel, type ModelRef, modelKey, type ProviderName, type Ser
 import { existsSync, realpathSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { createBangentExtension, platformOrigin, type PlatformConnection } from '@bangent/pi-extension-bangent'
+import { PlatformAccess } from './auth/platform-access'
 import { SandboxClient } from '@bangent/sandbox'
 import { startFakeModel } from './fake'
 import { AgentDir, fileStamp } from './pi/agent-dir'
@@ -154,6 +156,8 @@ export interface PiServiceStart {
   idleMs?: number
   /** How requests reach the sandbox named by `BANGENT_SANDBOX_URL`; tests pass its handler. Default: the network. */
   sandboxFetch?: (request: Request) => Promise<Response>
+  platformFetch?: PlatformConnection['fetch']
+  apiPort?: number
   log?: (line: string) => void
 }
 
@@ -161,6 +165,7 @@ export interface PiService {
   /** Updated in place when Pi's files change. */
   config: ServerConfig
   settings: Settings
+  platformAccess?: PlatformAccess
   hosts: SessionHosts
   projects: Projects
   trust: ProjectTrust
@@ -211,7 +216,7 @@ type Probed = { version: string; model?: ModelRef; models: CatalogModel[]; probl
  * `BANGENT_PROVIDER=fake` runs the same Pi on a local stub model. The server asks Pi which model it starts on at start and
  * whenever its files change, and logs one line naming the result.
  */
-export async function startPiService({ env = process.env, cwd = process.cwd(), dataDir, databasePath, agentDir: agentDirOption, platform, home, idleMs, sandboxFetch, log = console.log }: PiServiceStart): Promise<PiService> {
+export async function startPiService({ env = process.env, cwd = process.cwd(), dataDir, databasePath, agentDir: agentDirOption, platform, home, idleMs, sandboxFetch, platformFetch, apiPort = Number(env.PORT ?? 3000), log = console.log }: PiServiceStart): Promise<PiService> {
   const requested = requestedProvider(env)
   const workspaces = workspaceRoot(env, cwd, { ...(platform && { platform }), ...(home !== undefined && { home }) })
   const projects = new Projects(workspaces.root)
@@ -222,6 +227,8 @@ export async function startPiService({ env = process.env, cwd = process.cwd(), d
   if (moved !== undefined) log(moved)
 
   const sandbox = sandboxOf(env, agent.path, sandboxFetch)
+  const platformAccess = new PlatformAccess(env.BANGENT_API_KEY)
+  const baseUrl = platformOrigin(env.BANGENT_BASE_URL || `http://127.0.0.1:${apiPort}`)
   const fake = requested === 'fake' ? startFakeModel() : undefined
   const host = { extensions: fake ? [fake.extension] : [], ...(fake && { model: fake.model }), ...(sandbox && { sandbox }) }
 
@@ -308,7 +315,13 @@ export async function startPiService({ env = process.env, cwd = process.cwd(), d
   }
 
   const hosts = new SessionHosts({
-    start: () => ({ agentDir: agent.path, ...host, redact }),
+    start: (spec, sessionId) => {
+      const projectId = projects.idOf(spec.cwd)
+      const context = () => ({ sessionId: sessionId(), projectId })
+      const commandEnv = () => ({ BANGENT_BASE_URL: baseUrl, BANGENT_API_KEY: platformAccess.sessionKey(sessionId()), BANGENT_SESSION_ID: sessionId(), BANGENT_PROJECT_ID: projectId })
+      const factory = createBangentExtension({ baseUrl, apiKey: platformAccess.ownerKey, context, fetch: platformFetch })
+      return { ...host, agentDir: agent.path, redact, extensions: [...host.extensions, { name: 'bangent', factory }], commandEnv, ...(sandbox && { sandbox: { ...sandbox, commandEnv } }) }
+    },
     version: (sessionCwd) => [agent.version(), ...agentStartFiles.map((name) => fileStamp(join(agent.path, name))), ...projectStartFiles.map((name) => fileStamp(join(sessionCwd, name)))].join('|'),
     idleMs: idleMs ?? (Number(env.BANGENT_PI_IDLE_MS) || 10 * 60_000),
     log,
@@ -362,6 +375,7 @@ export async function startPiService({ env = process.env, cwd = process.cwd(), d
 
   return {
     config,
+    platformAccess,
     hosts,
     projects,
     trust,

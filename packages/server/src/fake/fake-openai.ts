@@ -79,6 +79,8 @@ export class FakeProvider {
     const read = /\[\[read: (.+?)\]\]/.exec(text)
     const edit = /\[\[edit: (.+?)\|(.*?)\|(.*?)\]\]/.exec(text)
     if (last.role === 'tool') return this.sse(reply, [`Tool said: ${text.trim()}`])
+    const platform = /^\[\[bangent: (.+)\]\]$/.exec(text)
+    if (platform) return this.sse(reply, [], { name: 'bangent', arguments: platform[1]! })
     if (edit) return this.sse(reply, ['Editing ', 'the file.'], { name: 'edit', arguments: JSON.stringify({ path: edit[1], edits: [{ oldText: edit[2], newText: edit[3] }] }) })
     if (read) return this.sse(reply, ['Reading ', 'the file.'], { name: 'read', arguments: JSON.stringify({ path: read[1] }) })
     if (bash) return this.sse(reply, ['Running ', 'the command.'], { name: 'bash', arguments: JSON.stringify({ command: bash[1] }) })

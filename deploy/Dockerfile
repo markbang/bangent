@@ -10,6 +10,7 @@ COPY packages/protocol/package.json packages/protocol/
 COPY packages/sdk/package.json packages/sdk/
 COPY packages/server/package.json packages/server/
 COPY packages/sandbox/package.json packages/sandbox/
+COPY packages/pi-extension-bangent/package.json packages/pi-extension-bangent/
 RUN bun install --frozen-lockfile
 COPY apps/web apps/web
 COPY packages packages
@@ -24,6 +25,7 @@ COPY packages/protocol/package.json packages/protocol/
 COPY packages/sdk/package.json packages/sdk/
 COPY packages/server/package.json packages/server/
 COPY packages/sandbox/package.json packages/sandbox/
+COPY packages/pi-extension-bangent/package.json packages/pi-extension-bangent/
 RUN bun install --frozen-lockfile --production
 
 FROM node:24.22.3-trixie-slim AS node
@@ -87,6 +89,12 @@ ENV PORT=3000 \
     BANGENT_ATTACHMENTS_ROOT=/data/attachments
 COPY packages/server/package.json packages/server/
 COPY packages/server/src packages/server/src
+COPY packages/sdk/package.json packages/sdk/
+COPY packages/sdk/src packages/sdk/src
+COPY packages/pi-extension-bangent/package.json packages/pi-extension-bangent/
+COPY packages/pi-extension-bangent/src packages/pi-extension-bangent/src
+COPY --from=prod-deps /app/packages/sdk/node_modules packages/sdk/node_modules
+COPY --from=prod-deps /app/packages/pi-extension-bangent/node_modules packages/pi-extension-bangent/node_modules
 COPY apps/web/package.json apps/web/server.ts apps/web/static.ts apps/web/
 COPY scripts/healthcheck.ts scripts/
 COPY --from=build /app/apps/web/dist apps/web/dist

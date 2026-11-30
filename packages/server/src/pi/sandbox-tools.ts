@@ -22,7 +22,8 @@ import {
  * platform's agent directory): the sandbox cannot see it, so `read`, `write`, `edit`, `ls`, `grep` and `find` work on it in the
  * server, and no command runs there.
  */
-export type Sandbox = { client: SandboxClient; privateDir: string }
+export type CommandEnvironment = () => Record<'BANGENT_BASE_URL' | 'BANGENT_API_KEY' | 'BANGENT_SESSION_ID' | 'BANGENT_PROJECT_ID', string>
+export type Sandbox = { client: SandboxClient; privateDir: string; commandEnv?: CommandEnvironment }
 
 const within = (dir: string, path: string) => path === dir || path.startsWith(dir.endsWith(sep) ? dir : dir + sep)
 
@@ -44,7 +45,7 @@ function router({ client, privateDir }: Sandbox) {
 export const bashJobId = (sessionId: string, toolCallId: string) => `${sessionId}/${toolCallId}`
 
 /**
- * Commands of the bash tool and of `!`: sandbox job `jobId`, with only Pi's `PI_*` session variables added to its environment.
+ * Commands of the bash tool and of `!`: sandbox job `jobId`, with Pi's `PI_*` metadata and this Chat's platform environment.
  * The server's own environment, keys included, never crosses. With `attach` it only reads a job that already runs.
  */
 export function sandboxBashOperations(sandbox: Sandbox, jobId: string = crypto.randomUUID(), { attach = false }: { attach?: boolean } = {}): BashOperations {
@@ -55,7 +56,7 @@ export function sandboxBashOperations(sandbox: Sandbox, jobId: string = crypto.r
         throw new Error(`Commands run in the sandbox, which cannot see ${cwd}. Use read, edit and write for the files here.`)
       }
       const sessionEnv = Object.fromEntries(Object.entries(env ?? {}).filter((entry): entry is [string, string] => entry[0].startsWith('PI_') && entry[1] !== undefined))
-      const request = { id: jobId, command, cwd, ...(timeout !== undefined && { timeout }), env: sessionEnv, ...(attach && { attach }) }
+      const request = { id: jobId, command, cwd, ...(timeout !== undefined && { timeout }), env: { ...sessionEnv, ...sandbox.commandEnv?.() }, ...(attach && { attach }) }
       return sandbox.client.exec(request, { onData, ...(signal && { signal }) })
     },
   }

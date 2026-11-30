@@ -3,6 +3,8 @@ import type { Context, MiddlewareHandler } from 'hono'
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie'
 import type { AuthService, AuthUser, IssuedSession } from './auth'
 
+import type { PlatformAccess } from './platform-access'
+
 export { csrfCookie, csrfHeader, sessionCookie }
 
 /** What the Bun server passes to `app.fetch` beside the request. */
@@ -52,8 +54,16 @@ export function clearCookies(c: Context): void {
  * name a live session of the owner, and a state-changing request must carry the session's CSRF token in both the
  * `bangent_csrf` cookie and the `x-csrf-token` header.
  */
-export function requireOwner(auth: AuthService): MiddlewareHandler<AuthEnv> {
+export function requireOwner(auth: AuthService, access?: PlatformAccess): MiddlewareHandler<AuthEnv> {
   return async (c, next) => {
+    const authorization = c.req.header('authorization')
+    if (authorization !== undefined) {
+      const key = /^Bearer ([^\s]+)$/i.exec(authorization)?.[1]
+      const owner = key && access?.allows(key, c.req.method, c.req.path) && auth.owner()
+      if (!owner) return unauthorized(c)
+      c.set('user', owner)
+      return next()
+    }
     const changing = stateChanging.has(c.req.method)
     if (changing && !sameOrigin(c.req.raw)) return deny(c, 403, 'cross-origin', 'This request must come from a page of this site.')
     if (publicRoutes.has(`${c.req.method} ${c.req.path}`)) return next()

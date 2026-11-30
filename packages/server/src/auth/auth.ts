@@ -80,7 +80,11 @@ export class AuthService {
 
   /** The account every `/api` request is served for: the first, and in v0 the only, user. */
   ownerId(): string | undefined {
-    return this.#db.query<{ user_id: string }, []>('SELECT user_id FROM users ORDER BY created_at, rowid LIMIT 1').get()?.user_id
+    return this.owner()?.id
+  }
+
+  owner(): AuthUser | undefined {
+    return this.#db.query<AuthUser, []>('SELECT user_id AS id, email FROM users ORDER BY created_at, rowid LIMIT 1').get() ?? undefined
   }
 
   /** Makes the owner account and signs it in, while no account exists; the first to finish wins and closes registration. */

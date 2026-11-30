@@ -105,7 +105,7 @@ export function createChatApp({ auth, pi, sessions, attachments, heartbeatMs = 1
   const app = new Hono<AuthEnv>()
   const { hosts, projects, trust, settings } = pi
 
-  app.use('*', requireOwner(auth))
+  app.use('*', requireOwner(auth, pi.platformAccess))
 
   app.get(paths.health, (c) => {
     const ok = healthOf(pi.config).healthy

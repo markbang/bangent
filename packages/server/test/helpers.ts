@@ -48,6 +48,7 @@ export async function boot(
   const dataDir = join(base, 'data')
   const databasePath = join(dataDir, 'bangent.sqlite')
   const logs: string[] = []
+  let platformApi: ReturnType<typeof createChatApp>
   const pi = await startPiService({
     env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: join(base, 'home'), BANGENT_WORKSPACE_ROOT: projectsOf(base), ...env },
     cwd: base,
@@ -57,6 +58,7 @@ export async function boot(
     ...(agentDir !== null && { agentDir }),
     ...(idleMs !== undefined && { idleMs }),
     ...(sandboxFetch && { sandboxFetch }),
+    platformFetch: async (input, init) => platformApi.fetch(new Request(input, init)),
     log: (line) => logs.push(line),
   })
   const auth = new AuthService({ path: databasePath })
@@ -68,6 +70,7 @@ export async function boot(
   if (adopted) logs.push(adopted)
   const attachments = new AttachmentStore({ path: databasePath, root: join(dataDir, 'attachments') })
   const api = createChatApp({ auth, pi, sessions: sessionStore, attachments, heartbeatMs: 1_000 })
+  platformApi = api
   const resumed = resumeInterruptedRuns({ store: sessionStore, hosts: pi.hosts, log: (line) => logs.push(line) })
   const app = signedIn(api, login.session)
   const request = async (method: string, path: string, body?: unknown, headers: Record<string, string> = {}) => {

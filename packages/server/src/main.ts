@@ -24,10 +24,10 @@ export function authTimeouts(env: Record<string, string | undefined> = process.e
 }
 
 /** The server's `/api`, configured from the environment: one database, its stores and Pi. Shared by `apps/web/server.ts` and `serve.ts`. */
-export async function startApiServer(): Promise<ApiServer> {
+export async function startApiServer(apiPort = Number(process.env.PORT ?? 3000)): Promise<ApiServer> {
   const databasePath = defaultDatabasePath()
   const dataDir = dirname(resolve(databasePath))
-  const pi = await startPiService({ dataDir, databasePath })
+  const pi = await startPiService({ dataDir, databasePath, apiPort })
   const auth = new AuthService({ path: databasePath, ...authTimeouts() })
   const sessions = new SessionStore({ path: databasePath })
   const adopted = adoptEarlierSessions({ store: sessions, dataDir, workspaceRoot: pi.projects.root })
