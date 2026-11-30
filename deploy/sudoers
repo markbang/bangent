@@ -1,0 +1,4 @@
+# The agent has root in the container, without a password: the container is the boundary (ADR 0013), and the agent is expected
+# to install what it needs (ADR 0017) — `sudo apt-get install -y jq` now, `deploy/Dockerfile` for what must survive a rebuild.
+# The server process itself still runs as `bun`, so the files Pi writes stay `bun`'s.
+bun ALL=(root) NOPASSWD: ALL

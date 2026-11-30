@@ -9,6 +9,5 @@
 **/test
 **/e2e
 docs
-deploy
 test-results
 playwright-report

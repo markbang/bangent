@@ -1,7 +1,9 @@
 # 0016 — A system dependency is an image change
 
 Date: 2026-11-30
-Status: accepted
+Status: accepted, amended by 0017
+The "no root in a container" clause is superseded: the agent has passwordless root inside the container (0017). What stays is the
+point of this record — the image is what survives, and a system dependency the deployment needs belongs in `deploy/Dockerfile`.
 Extends: 0005 (vps deploy), 0013 (isolation is the environment)
 
 ## Context
@@ -14,7 +16,7 @@ That is the real gap: not missing root, but no stated rule for what a system dep
 
 ## Decision
 
-- **A system dependency is an image change, not a container change.** The rule, written down so an agent stops reaching for `apt-get`: edit `deploy/Dockerfile`, rebuild, restart. Nothing in the product grants root or `sudo`, and a package installed into a running container is a change that silently disappears on the next deploy.
+- **A system dependency that must survive is an image change.** An agent may install one in a running container to use it now (0017 grants it root), but that layer disappears on the next `up --build`, so the record of a dependency the deployment needs is `deploy/Dockerfile`, rebuilt and restarted.
 - **The image is the environment, so it carries the browser.** One image, no variants: the packages `playwright install-deps chromium` names for this base (Playwright 1.64.1, Debian trixie — Chromium's X/GTK/ALSA/NSS/Pango libraries, `xvfb`, fonts), plus `libatomic1`, which Chromium links and that list omits on this base, are installed next to the tools Pi already has. A deploy pays about 250 MB for an environment that can do what the agent will ask of it, and gets no switch to keep in sync: what is tested in a checkout in `/workspace` is what runs in production.
 - **The browsers live in the image, at `/ms-playwright`.** `PLAYWRIGHT_BROWSERS_PATH` is Playwright's own variable, not a bangent option, and it points inside the image because browser binaries are content, not state: `/data` is the volume a `down -v` erases, and a test asset must not be the thing that disappears. They are installed from the `@playwright/test` version in `bun.lock`, so a browser upgrade is a lockfile change, and `bun` owns the directory so a project that upgrades Playwright can install the newer revision there.
 - **The tests run from a checkout**, not from `/app`: `bun install` in `/workspace/<project>`, then `bun run test:e2e`. The image supplies the system libraries, the browsers and the runtime; the project supplies its own dependencies, as a developer's machine would.

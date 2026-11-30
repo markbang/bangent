@@ -46,12 +46,15 @@ RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm && ln -s ../
 # to a running container: the writable layer is thrown away on the next `up --build` (ADR 0016).
 RUN apt-get update \
   && apt-get install -y --no-install-recommends \
-    bash ca-certificates curl fd-find git less openssh-client procps ripgrep \
+    bash ca-certificates curl fd-find git less openssh-client procps ripgrep sudo \
     libatomic1 libasound2t64 libatk-bridge2.0-0t64 libatk1.0-0t64 libatspi2.0-0t64 libcairo2 libcups2t64 libdbus-1-3 libdrm2 \
     libgbm1 libglib2.0-0t64 libnspr4 libnss3 libpango-1.0-0 libx11-6 libxcb1 libxcomposite1 libxdamage1 libxext6 libxfixes3 \
     libxkbcommon0 libxrandr2 xvfb libfontconfig1 libfreetype6 xfonts-scalable \
     fonts-noto-color-emoji fonts-unifont fonts-liberation fonts-ipafont-gothic fonts-wqy-zenhei fonts-tlwg-loma-otf fonts-freefont-ttf \
   && rm -rf /var/lib/apt/lists/*
+# The agent has root in the container: the container is the boundary (ADR 0013), and the agent installs what it needs (ADR 0017).
+# The server process itself stays `bun`, so the files Pi writes are its own; `visudo -c` parses the file.
+COPY --chmod=0440 deploy/sudoers /etc/sudoers.d/bun
 # The platform project (/workspace/platform) is Pi's configuration and holds its sessions; HOME on /data keeps git, ssh and tool logins across upgrades.
 ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     NODE_ENV=production \
