@@ -56,7 +56,7 @@ export function parseCursor(raw: string): Cursor | undefined {
 }
 
 /** `behavior` queues the prompt while Pi is answering: `steer` before its next model call, `followUp` once it is done. */
-export type PromptBody = { text: string; attachments?: string[]; behavior?: 'steer' | 'followUp' }
+export type PromptBody = { requestId?: string; text: string; attachments?: string[]; behavior?: 'steer' | 'followUp' }
 
 export type PromptAnswer = { disposition: 'started' | 'queued' | 'handled' }
 

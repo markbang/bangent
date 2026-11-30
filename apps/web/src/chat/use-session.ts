@@ -16,6 +16,7 @@ const retryMs = 1_000
  */
 export function useSession(sessionId: string | undefined, { onMoved }: { onMoved: (sessionId: string) => void }) {
   const [load, setLoad] = useState<SessionLoad>({ status: 'loading' })
+  const [history] = useState(() => new Map<string, SessionView>())
   const generation = useRef(0)
   const onMovedRef = useRef(onMoved)
   onMovedRef.current = onMoved
@@ -127,6 +128,11 @@ export function useSession(sessionId: string | undefined, { onMoved }: { onMoved
     })()
 
     return () => {
+      if (snapshot) {
+        history.delete(sessionId)
+        history.set(sessionId, view)
+        if (history.size > 8) history.delete(history.keys().next().value!)
+      }
       abort.abort()
       cancelAnimationFrame(frame)
       wake?.()
@@ -138,5 +144,5 @@ export function useSession(sessionId: string | undefined, { onMoved }: { onMoved
   /** Reads the session again from a snapshot: after a trust decision, or a prompt that started its Pi. */
   const reload = useCallback(() => restart.current(), [])
 
-  return { load, reload }
+  return { load, reload, history: sessionId ? history.get(sessionId) : undefined }
 }

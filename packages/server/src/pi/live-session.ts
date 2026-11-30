@@ -196,23 +196,25 @@ export class LiveSession {
   }
 
   /** `behavior` defaults to `steer` while Pi is answering, as Enter does in the CLI. Resolves once Pi has taken the prompt. */
-  prompt(text: string, images: ImageContent[] = [], behavior?: 'steer' | 'followUp'): Promise<'started' | 'queued' | 'handled'> {
+  prompt(text: string, images: ImageContent[] = [], behavior?: 'steer' | 'followUp', requestId?: string): Promise<'started' | 'queued' | 'handled'> {
     if (this.#resuming) return Promise.reject(resumingError())
     const streamingBehavior = behavior ?? (this.#view.running ? 'steer' : undefined)
     return new Promise((resolve, reject) => {
       let taken = false
+      const accept = (disposition: 'started' | 'queued' | 'handled') => {
+        taken = true
+        if (requestId) this.#push({ type: 'bangent_prompt_taken', requestId })
+        resolve(disposition)
+      }
       this.#session
         .prompt(text, {
           ...(images.length > 0 && { images }),
           ...(streamingBehavior && { streamingBehavior }),
           source: 'rpc',
-          preflightResult: (disposition) => {
-            taken = true
-            resolve(disposition)
-          },
+          preflightResult: accept,
         })
         .then(() => {
-          if (!taken) resolve('handled')
+          if (!taken) accept('handled')
         })
         .catch((error: unknown) => {
           if (!taken) reject(new LiveSessionError('refused', message(error)))

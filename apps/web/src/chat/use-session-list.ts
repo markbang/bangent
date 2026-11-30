@@ -14,6 +14,21 @@ function applyListEvent(rows: readonly SessionListEntry[], event: SessionListEve
 /** The rail follows row changes independently of which transcript is open. */
 export function useSessionList(enabled: boolean) {
   const [sessions, setSessions] = useState<readonly SessionListEntry[]>([])
+  const [titles, setTitles] = useState<Record<string, { title: string; token: symbol }>>({})
+  const rename = async (id: string, title: string) => {
+    const token = Symbol()
+    setTitles((current) => ({ ...current, [id]: { token, title: title.trim() || 'Untitled' } }))
+    try {
+      const saved = await api.sessions.rename(id, title)
+      setSessions((rows) => rows.map((row) => row.id === id ? { ...row, title: saved.title } : row))
+    } finally {
+      setTitles((current) => {
+        if (current[id]?.token !== token) return current
+        const { [id]: _done, ...rest } = current
+        return rest
+      })
+    }
+  }
   useEffect(() => {
     if (!enabled) return
     const abort = new AbortController()
@@ -32,5 +47,5 @@ export function useSessionList(enabled: boolean) {
     void follow()
     return () => { abort.abort(); clearTimeout(timer) }
   }, [enabled])
-  return sessions
+  return { sessions: sessions.map((row) => titles[row.id] ? { ...row, title: titles[row.id]!.title } : row), rename }
 }

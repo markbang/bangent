@@ -1,9 +1,10 @@
-import { Disclosure } from '@bangent/ui'
+import { Button, Disclosure } from '@bangent/ui'
 import { breakpoint, color, radius, size, space, type } from '@bangent/ui/tokens.stylex'
 import type { SessionView } from '@bangent/sdk'
 import * as stylex from '@stylexjs/stylex'
 import { useMemo, useState } from 'react'
 import { BrandMark } from '../brand-mark'
+import type { Submission } from './use-submissions'
 import { ReplyText } from './reply-text'
 import { ToolTrace } from './tool-trace'
 import { type Block, blocksOf } from './transcript'
@@ -118,7 +119,7 @@ function AssistantBlock({ block, last, running }: { block: Exclude<Block, { kind
   }
 }
 
-export function MessageList({ view }: { view: SessionView }) {
+export function MessageList({ view, pending = [], retry }: { view: SessionView; pending?: readonly Submission[]; retry?: (item: Submission) => void }) {
   const blocks = useMemo(() => blocksOf(view), [view.messages, view.streaming, view.tools, view.bash, view.partialArgs, view.running])
   return (
     <ol data-testid="message-list" aria-live="polite" {...stylex.props(styles.list)}>
@@ -151,6 +152,13 @@ export function MessageList({ view }: { view: SessionView }) {
           </li>
         )
       })}
+      {pending.map((item) => (
+        <li key={item.id} aria-label="You" data-testid="pending-message" {...stylex.props(styles.user)}>
+          <p {...stylex.props(styles.text)}>{item.text}</p>
+          {item.files.map((file, i) => <p key={i} {...stylex.props(styles.caption)}>{file.name}</p>)}
+          {item.error ? <><p role="alert" {...stylex.props(styles.caption, styles.error)}>{item.error}</p><Button variant="quiet" onClick={() => retry?.(item)}>{navigator.language.startsWith('zh') ? '重试' : 'Retry'}</Button></> : <p {...stylex.props(styles.caption)}>{navigator.language.startsWith('zh') ? '发送中…' : 'Sending…'}</p>}
+        </li>
+      ))}
     </ol>
   )
 }

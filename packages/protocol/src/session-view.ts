@@ -40,6 +40,8 @@ export type SessionView = {
   tools: Record<string, ToolRun>
   /** Between `agent_start` and `agent_settled`. */
   running: boolean
+  /** Recent client submissions Pi accepted, including queued and extension-handled input. */
+  promptReceipts: string[]
   queue: { steering: string[]; followUp: string[] }
   compacting: string | null
   retry: { attempt: number; maxAttempts: number; errorMessage: string } | null
@@ -71,6 +73,7 @@ export function createSessionView(init: Partial<Pick<SessionView, 'messages' | '
     partialArgs: {},
     tools: {},
     running: false,
+    promptReceipts: [],
     queue: { steering: [], followUp: [] },
     compacting: null,
     retry: null,
@@ -178,6 +181,8 @@ export function applyRecord(view: SessionView, record: SessionRecord): SessionVi
       const ended: ToolRun = { ...run, running: false, result: record.result, isError: record.isError, ...(record.durationMs !== undefined && { durationMs: record.durationMs }) }
       return { ...view, tools: { ...view.tools, [record.toolCallId]: ended } }
     }
+    case 'bangent_prompt_taken':
+      return { ...view, promptReceipts: [...view.promptReceipts.slice(-63), record.requestId] }
     case 'queue_update':
       return { ...view, queue: { steering: record.steering, followUp: record.followUp } }
     case 'session_info_changed': {

@@ -32,6 +32,8 @@ export interface ComposerProps {
   onChange: (value: string) => void
   /** `followUp`: Alt+Enter while Pi answers, to wait until it is done instead of steering it. */
   onSend: (behavior?: 'followUp') => void
+  sendDisabled?: boolean
+  focusOnCreate?: boolean
   onStop: () => void
   /** Pi is answering: Stop is offered, and a message sent now steers it. */
   running: boolean
@@ -242,6 +244,8 @@ export function Composer({
   value,
   onChange,
   onSend,
+  sendDisabled,
+  focusOnCreate,
   onStop,
   running,
   model,
@@ -259,6 +263,7 @@ export function Composer({
   const menuId = useId()
   const formRef = useRef<HTMLFormElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
+  useEffect(() => { if (focusOnCreate) inputRef.current?.focus() }, [focusOnCreate])
   const [guard] = useState(createSendGuard)
   const pendingCaret = useRef<number | null>(null)
   const [caret, setCaret] = useState(0)
@@ -363,7 +368,7 @@ export function Composer({
   const voiceLabel = dictation.recording ? 'Stop dictation' : 'Dictate'
   const thinkingLabel = `Thinking: ${thinkingLevel}`
   const submit = (behavior?: 'followUp') => {
-    if (!blank) onSend(behavior)
+    if (!blank && !sendDisabled) onSend(behavior)
   }
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -527,7 +532,7 @@ export function Composer({
           </Button>
         ) : null}
         {running ? <SendButton mode="stop" label="Stop" data-testid="stop-button" onClick={onStop} /> : null}
-        {!running || !blank ? <SendButton mode="send" label="Send" data-testid="send-button" disabled={blank} /> : null}
+        {!running || !blank ? <SendButton mode="send" label="Send" data-testid="send-button" disabled={blank || sendDisabled} /> : null}
       </div>
       <ComposerMenu
         id={menuId}

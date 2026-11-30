@@ -147,6 +147,7 @@ export type BangentRecord =
   | { type: 'bangent_state'; state: PiStateInfo }
   /** A dialog was answered, by this client or another, or ran out of time. */
   | { type: 'bangent_ui_closed'; id: string }
+  | { type: 'bangent_prompt_taken'; requestId: string }
   | { type: 'bangent_bash'; id: string; command: string; done: boolean }
   /** The session continues in another bangent session (fork, clone). */
   | { type: 'bangent_moved'; sessionId: string }

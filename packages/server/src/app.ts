@@ -342,7 +342,8 @@ export function createChatApp({ auth, pi, sessions, attachments, heartbeatMs = 1
 
   app.post('/api/sessions/:id/prompt', async (c) => {
     const row = rowOf(c)
-    const { text = '', attachments: ids = [], behavior } = await readJson(c, '{ "text": string, "attachments"?: string[], "behavior"?: "steer" | "followUp" }')
+    const { text = '', attachments: ids = [], behavior, requestId } = await readJson(c, '{ "text": string, "attachments"?: string[], "behavior"?: "steer" | "followUp" }')
+    if (requestId !== undefined && (typeof requestId !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(requestId))) throw new ApiError(400, 'invalid-body', 'Invalid prompt requestId.')
     if (typeof text !== 'string' || text.length > maxPromptLength) throw new ApiError(400, 'invalid-body', `"text" must be a string of at most ${maxPromptLength} characters.`)
     if (!Array.isArray(ids) || ids.length > 20 || !ids.every((id) => typeof id === 'string')) throw new ApiError(400, 'invalid-body', '"attachments" must be at most 20 attachment ids.')
     if (behavior !== undefined && behavior !== 'steer' && behavior !== 'followUp') throw new ApiError(400, 'invalid-body', '"behavior" must be "steer" or "followUp".')
@@ -359,7 +360,7 @@ export function createChatApp({ auth, pi, sessions, attachments, heartbeatMs = 1
     const owner = ownerSessions(c)
     owner.prompted(row.id, text || files[0]?.filename || '')
     rail.changed(owner, row.id)
-    const disposition = await piCall(() => live.prompt(prompt, images, behavior as 'steer' | 'followUp' | undefined))
+    const disposition = await piCall(() => live.prompt(prompt, images, behavior as 'steer' | 'followUp' | undefined, requestId))
     return c.json({ disposition })
   })
 
