@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
-import { paths, previewFileLimit } from '@bangent/protocol'
-import { symlinkSync, truncateSync } from 'node:fs'
+import { paths, previewFileLimit, previewTextLimit } from '@bangent/protocol'
+import { symlinkSync, truncateSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { boot, cleanup, projectsOf, put, tempBase } from './helpers'
 
@@ -27,5 +27,47 @@ test('only an owner can download a bounded static file from the selected project
     put(join(root, 'app/big.png'), '')
     truncateSync(join(root, 'app/big.png'), previewFileLimit + 1)
     expect((await server.request('GET', file('big.png'))).status).toBe(413)
+  } finally { await server.close(); cleanup() }
+})
+
+test('any text file opens as plain text; binary files, large text and Pi\'s keys do not', async () => {
+  const base = tempBase()
+  const root = projectsOf(base)
+  put(join(root, 'app/src/main.ts'), 'export const answer = 42\n')
+  put(join(root, 'app/Makefile'), 'all:\n')
+  writeFileSync(join(root, 'app/blob.bin'), new Uint8Array([1, 0, 2]))
+  put(join(root, 'app/huge.log'), '')
+  truncateSync(join(root, 'app/huge.log'), previewTextLimit + 1)
+  const agentDir = join(root, 'platform')
+  put(join(agentDir, 'models.json'), '{"providers":{"x":{"apiKey":"secret"}}}')
+  const server = await boot(base, { agentDir })
+  try {
+    const id = await server.session('app')
+    const response = await server.request('GET', paths.preview(id, 'src/main.ts'))
+    expect(response.status).toBe(200)
+    expect(response.headers.get('content-type')).toBe('text/plain; charset=utf-8')
+    expect(await response.text()).toBe('export const answer = 42\n')
+    expect((await server.request('GET', paths.preview(id, 'Makefile'))).status).toBe(200)
+    expect((await server.request('GET', paths.preview(id, 'blob.bin'))).status).toBe(415)
+    expect((await server.request('GET', paths.preview(id, 'huge.log'))).status).toBe(413)
+
+    const platform = await server.session('platform')
+    expect((await server.request('GET', paths.preview(platform, 'models.json'))).status).toBe(404)
+  } finally { await server.close(); cleanup() }
+})
+
+test('a file check answers which mentioned paths the viewer can open', async () => {
+  const base = tempBase()
+  const root = projectsOf(base)
+  put(join(root, 'app/README.md'), '# app')
+  put(join(root, 'app/src/main.ts'), '')
+  put(join(root, 'other/secret.txt'), '')
+  const server = await boot(base)
+  try {
+    const id = await server.session('app')
+    symlinkSync(join(root, 'other'), join(root, 'app/linked'))
+    const asked = ['src/main.ts', 'missing.ts', 'src', 'README.md', '../other/secret.txt', 'linked/secret.txt', '.env']
+    expect((await server.call('POST', paths.fileCheck(id), { paths: asked })).body).toEqual({ files: ['src/main.ts', 'README.md'] })
+    expect((await server.call('POST', paths.fileCheck(id), { paths: 'README.md' })).status).toBe(400)
   } finally { await server.close(); cleanup() }
 })

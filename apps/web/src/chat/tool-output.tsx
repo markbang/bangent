@@ -3,6 +3,7 @@ import { color, space, type } from '@bangent/ui/tokens.stylex'
 import * as stylex from '@stylexjs/stylex'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { DiffView } from './diff-view'
+import { ToolImage } from './file-preview'
 import { stepDiff, stepOutputText, stepTarget, type ToolStep } from './transcript'
 
 const styles = stylex.create({
@@ -23,6 +24,7 @@ const styles = stylex.create({
     color: color.ink2,
   },
   error: { color: color.bad },
+  stack: { display: 'grid', gap: space.sm, minWidth: 0 },
 })
 
 function Copyable({ text, children }: { text: string; children: ReactNode }) {
@@ -60,10 +62,15 @@ export function ToolOutput({ step }: { step: ToolStep }) {
     )
   }
   const text = stepOutputText(step)
-  if (!text) return null
+  const images = (step.output?.content ?? []).flatMap((item) => (item.type === 'image' ? [item] : []))
   return (
-    <Copyable text={text}>
-      <pre {...stylex.props(styles.text, step.status === 'failed' && styles.error)}>{text}</pre>
-    </Copyable>
+    <div {...stylex.props(styles.stack)}>
+      {text ? (
+        <Copyable text={text}>
+          <pre {...stylex.props(styles.text, step.status === 'failed' && styles.error)}>{text}</pre>
+        </Copyable>
+      ) : null}
+      {images.map((image, index) => <ToolImage key={index} image={image} label={`${stepTarget(step) ?? step.name} · Image ${index + 1}`} />)}
+    </div>
   )
 }

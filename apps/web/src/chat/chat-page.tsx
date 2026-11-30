@@ -12,7 +12,8 @@ import { AttachmentUploadError, oversizeMessage, uploadAttachment } from './atta
 import { Composer, type PiChoices } from './composer'
 import { type BuiltinCommand, shellCommand } from './composer-model'
 import { ConversationList, orderProjects, sessionLabel } from './conversation-list'
-import { FilePreview, PreviewContext, type PreviewTarget } from './file-preview'
+import { FileIndex } from './file-index'
+import { FilePanel, PreviewContext, type PreviewTarget } from './file-preview'
 import { MessageList } from './message-list'
 import { ThemeToggle, useTheme } from './theme-toggle'
 import { useSession } from './use-session'
@@ -327,11 +328,12 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
   const sessions = useSessionList(sessionId !== undefined)
   const [projects, setProjects] = useState<readonly Project[]>([])
   const [sheetOpen, setSheetOpen] = useState(false)
-  const [preview, setPreview] = useState<PreviewTarget | null>(null)
+  /** The file panel: closed, open on the file list (`target` null), or open on one file. */
+  const [preview, setPreview] = useState<{ target: PreviewTarget | null } | null>(null)
   const trigger = useRef<HTMLElement | null>(null)
-  const openPreview = (target: PreviewTarget) => {
+  const openPreview = (target: PreviewTarget | null) => {
     trigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
-    setPreview(target)
+    setPreview({ target })
   }
   const closePreview = () => {
     setPreview(null)
@@ -366,6 +368,11 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
   const ready = load.status === 'ready' && load.snapshot.session.id === sessionId
   const view = ready ? load.view : undefined
   const snapshot = ready ? load.snapshot : undefined
+  const fileIndex = useMemo(() => (sessionId ? new FileIndex((paths) => api.sessions.checkFiles(sessionId, paths)) : undefined), [sessionId])
+  const previewContext = useMemo(
+    () => (snapshot && fileIndex ? { cwd: snapshot.session.cwd, files: fileIndex, open: openPreview } : null),
+    [snapshot?.session.cwd, fileIndex],
+  )
   const loaded = ready && draftFor === sessionId
   const draftSave = useDraftSave(sessionId, draft, loaded)
 
@@ -420,6 +427,9 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
   }, [editorText?.id])
 
   const running = view?.running ?? false
+  useEffect(() => {
+    if (!running) fileIndex?.recheck()
+  }, [running])
 
   const asks: Ask[] = useMemo(
     () => [
@@ -777,6 +787,15 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
             </h1>
           )}
           <div {...stylex.props(styles.actions)}>
+            {ready ? (
+              <IconButton
+                name="panel-right"
+                label={preview ? 'Close files' : 'Open files'}
+                aria-expanded={preview !== null}
+                active={preview !== null}
+                onClick={() => (preview ? closePreview() : openPreview(null))}
+              />
+            ) : null}
             <Menu
               align="end"
               triggerTestId="session-actions"
@@ -793,7 +812,7 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
         <div ref={scroll.ref} onScroll={scroll.onScroll} {...stylex.props(styles.scroll, firstPrompt && styles.emptyScroll)}>
           {view && hasMessages ? (
             <div {...stylex.props(page.column, styles.messages)}>
-              <PreviewContext value={{ cwd: snapshot!.session.cwd, open: openPreview }}><MessageList view={view} /></PreviewContext>
+              <PreviewContext value={previewContext}><MessageList view={view} /></PreviewContext>
             </div>
           ) : null}
         </div>
@@ -914,10 +933,10 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
       </main>
 
       {preview && ready && sessionId ? (stacked ? (
-        <Dialog fullScreen open title="File preview" closeLabel="Close preview" onOpenChange={(open) => { if (!open) closePreview() }}>
-          <FilePreview mobile session={sessionId} target={preview} close={closePreview} />
+        <Dialog fullScreen open title="Files" closeLabel="Close files" onOpenChange={(open) => { if (!open) closePreview() }}>
+          <FilePanel mobile session={sessionId} target={preview.target} open={(target) => setPreview({ target })} back={() => setPreview({ target: null })} close={closePreview} />
         </Dialog>
-      ) : <FilePreview mobile={false} session={sessionId} target={preview} close={closePreview} />) : null}
+      ) : <FilePanel mobile={false} session={sessionId} target={preview.target} open={(target) => setPreview({ target })} back={() => setPreview({ target: null })} close={closePreview} />) : null}
 
       <Dialog
         open={newProjectOpen}

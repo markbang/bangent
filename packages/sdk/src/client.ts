@@ -184,6 +184,9 @@ export function createClient({ baseUrl = '', fetch: send = (input, init) => glob
       preview: async (sessionId: string, path: string, options?: CallOptions) => (await call(paths.preview(sessionId, path), options)).blob(),
       files: async (sessionId: string, query: string, options?: CallOptions): Promise<string[]> =>
         (await read<FileList>(`${paths.files(sessionId)}?q=${encodeURIComponent(query)}`, { ...options })).files,
+      /** Which of `paths` exist in the session's project and can be opened in the viewer. */
+      checkFiles: async (sessionId: string, files: readonly string[], options?: CallOptions): Promise<string[]> =>
+        (await read<FileList>(paths.fileCheck(sessionId), jsonBody('POST', { paths: files }, options))).files,
     },
 
     attachments: {

@@ -4,6 +4,7 @@ import {
   formatCursor,
   type ImageContent,
   maxAttachmentChunkBytes,
+  maxFileChecks,
   parseCursor,
   paths,
   type SessionListEntry,
@@ -16,11 +17,12 @@ import { type Context, Hono } from 'hono'
 import { streamSSE } from 'hono/streaming'
 import type { ContentfulStatusCode } from 'hono/utils/http-status'
 import { readFileSync, rmSync } from 'node:fs'
+import { join } from 'node:path'
 import { AttachmentTooLargeError, type AttachmentStore, InvalidUploadError, MAX_ATTACHMENT_BYTES, UnknownAttachmentSessionError, UnknownUploadError, UploadOffsetError } from './attachments/attachment-store'
 import type { AuthService } from './auth/auth'
 import { type AuthEnv, clearCookies, clientIp, currentSession, issueCookies, requireOwner } from './auth/http'
 import { InvalidFileQueryError, listFiles } from './files/list-files'
-import { readPreview } from './files/preview'
+import { previewable, readPreview } from './files/preview'
 import { healthOf } from './health'
 import { AgentFileError } from './pi/agent-dir'
 import { type LiveSession, LiveSessionError } from './pi/live-session'
@@ -622,7 +624,18 @@ export function createChatApp({ auth, pi, sessions, attachments, heartbeatMs = 1
     })
   })
 
-  app.get('/api/sessions/:id/preview', (c) => readPreview(rowOf(c).cwd, c.req.query('path') ?? ''))
+  /** Pi's credentials stay out of the viewer even in the platform project, where they are ordinary files. */
+  const previewOptions = { secrets: [join(pi.agentDir, 'models.json'), join(pi.agentDir, 'auth.json')] }
+
+  app.get('/api/sessions/:id/preview', (c) => readPreview(rowOf(c).cwd, c.req.query('path') ?? '', previewOptions))
+
+  app.post('/api/sessions/:id/files/check', async (c) => {
+    const row = rowOf(c)
+    const shape = `{ "paths": string[] } with at most ${maxFileChecks} paths`
+    const { paths: asked } = await readJson(c, shape, 'invalid-query')
+    if (!Array.isArray(asked) || asked.length > maxFileChecks || !asked.every((path) => typeof path === 'string')) throw new ApiError(400, 'invalid-query', `Body must be JSON: ${shape}.`)
+    return c.json({ files: await previewable(row.cwd, asked, previewOptions) })
+  })
 
   app.get('/api/sessions/:id/files', (c) => {
     const row = rowOf(c)

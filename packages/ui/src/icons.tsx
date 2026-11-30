@@ -16,6 +16,8 @@ const paths: Record<IconName, readonly string[]> = {
   plus: ['M12 5v14', 'M5 12h14'],
   search: [circle(11, 11, 7), 'M16 16l4 4'],
   'panel-left': [rect(3, 4, 18, 16, 2), 'M9 4v16'],
+  'panel-right': [rect(3, 4, 18, 16, 2), 'M15 4v16'],
+  'arrow-left': ['M19 12H5', 'M11 6l-6 6 6 6'],
   pencil: ['M16 4l4 4L9 19l-5 1 1-5L16 4z', 'M13.5 6.5l4 4'],
   trash: ['M4 7h16', 'M9 7V4h6v3', 'M6 7l1 13h10l1-13', 'M10 11v5', 'M14 11v5'],
   sun: [

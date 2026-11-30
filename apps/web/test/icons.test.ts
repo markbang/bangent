@@ -5,6 +5,8 @@ const expected = [
   'plus',
   'search',
   'panel-left',
+  'panel-right',
+  'arrow-left',
   'pencil',
   'trash',
   'sun',

@@ -45,6 +45,9 @@ const styles = stylex.create({
   cell: { paddingInlineEnd: space.lg, paddingBlock: space.xs, textAlign: 'start', verticalAlign: 'top' },
 })
 
+/** Words that look like a path: with a directory or an extension. Only files the project holds become links. */
+const pathPattern = /(?<![\w.:/@%-])((?:\/|\.\/)?(?:(?:[\p{L}\p{N}_-][\p{L}\p{N}_.-]*\/)+[\p{L}\p{N}_-](?:[\p{L}\p{N}_.-]*[\p{L}\p{N}_-])?|[\p{L}\p{N}_-][\p{L}\p{N}_.-]*\.[\p{L}\p{N}]+))(?![\w/@%-])/u
+
 const options: MarkdownToJSX.Options = {
   forceBlock: true,
   disableParsingRawHTML: true,
@@ -52,7 +55,7 @@ const options: MarkdownToJSX.Options = {
   wrapper: null,
   renderRule(next, node, _renderChildren, state) {
     if (node.type === RuleType.text && !state.inAnchor) {
-      const parts = node.text.split(/(?<![\w.:/@%-])((?:\.?\/?[\p{L}\p{N}_-][\p{L}\p{N}_.-]*\/)*[\p{L}\p{N}_-][\p{L}\p{N}_.-]*\.(?:html?|png|jpe?g|webp|gif))(?![\w/@%-])/iu)
+      const parts = node.text.split(pathPattern)
       if (parts.length > 1) return <Fragment key={state.key}>{parts.map((part, i) => i % 2 ? <FileLink key={i} path={part} /> : part)}</Fragment>
     }
     if (node.type === RuleType.codeInline) return <code key={state.key} {...stylex.props(styles.code)}><FileLink path={node.text} /></code>
