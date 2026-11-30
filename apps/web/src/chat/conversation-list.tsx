@@ -1,11 +1,9 @@
-import { Button, Icon, IconButton, TextInput } from '@bangent/ui'
-import { border, breakpoint, color, pointer, radius, size, space, type } from '@bangent/ui/tokens.stylex'
-import type { Project } from '@bangent/sdk'
+import { Button, Icon, IconButton, TextInput, ThinkingIndicator } from '@bangent/ui'
+import { border, breakpoint, color, pointer, size, space, type } from '@bangent/ui/tokens.stylex'
+import type { Project, SessionListEntry as Session } from '@bangent/sdk'
 import * as stylex from '@stylexjs/stylex'
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { relativeSessionTime } from './session-time'
-
-export type Session = { id: string; title: string; hasMessages: boolean; project: string; running: boolean; updatedAt: number }
 
 export interface ConversationListProps {
   projects: readonly Project[]
@@ -187,13 +185,7 @@ const styles = stylex.create({
     lineHeight: type.captionLineHeight,
     color: color.ink3,
   },
-  live: {
-    flexShrink: 0,
-    width: size.dot,
-    height: size.dot,
-    borderRadius: radius.pill,
-    backgroundColor: color.iris,
-  },
+  live: { color: color.iris, display: 'inline-flex' },
 })
 
 export function ConversationList({
@@ -347,7 +339,7 @@ export function ConversationList({
                     {relativeSessionTime(session.updatedAt)}
                   </span>
                 ) : null}
-                {session.running ? <span aria-label="Running" role="img" {...stylex.props(styles.live)} /> : null}
+                {session.running ? <span {...stylex.props(styles.live)}><ThinkingIndicator label="Running" /></span> : null}
               </span>
             ) : null}
           </Button>

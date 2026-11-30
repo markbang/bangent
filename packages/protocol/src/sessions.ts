@@ -17,6 +17,12 @@ export type SessionListEntry = SessionSummary & { hasMessages: boolean; running:
 
 export type SessionList = { sessions: SessionListEntry[] }
 
+/** Each connection starts with a fresh ordered list, then only the rows that changed. */
+export type SessionListEvent =
+  | { type: 'snapshot'; sessions: SessionListEntry[] }
+  | { type: 'upsert'; session: SessionListEntry }
+  | { type: 'remove'; id: string }
+
 /** `project` is a `Project.id`; none is the workspace root. */
 export type CreateSessionBody = { project?: string }
 

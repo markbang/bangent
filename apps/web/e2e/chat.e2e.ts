@@ -202,6 +202,30 @@ test('a run belongs to Pi: reloading mid-answer picks the stream back up, and St
   expect(errors).toEqual([])
 })
 
+test('one rail connection follows a run after switching sessions', async ({ page }) => {
+  await open(page)
+  const id = await newChat(page)
+  const lists: string[] = []
+  page.on('request', (request) => {
+    if (request.method() === 'GET' && new URL(request.url()).pathname === '/api/sessions') lists.push(request.headers().accept ?? '')
+  })
+  await page.reload()
+  expect(await sessionReady(page)).toBe(id)
+  await send(page, 'Background run [[slow]]')
+  const row = sidebar(page).getByTestId('session-row').filter({ hasText: 'Background run' }).first()
+  const indicator = row.getByRole('img', { name: 'Running' })
+  await expect(indicator).toBeVisible()
+  await newChat(page)
+  await expect(row).not.toHaveAttribute('aria-current', 'page')
+  await expect(indicator).toBeVisible()
+  await shot(page, 'background-session-running')
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  expect(await indicator.evaluate((el) => el.getAnimations({ subtree: true }).length)).toBe(0)
+  await expect(indicator).toHaveCount(0, { timeout: 15_000 })
+  await expect(row).toBeVisible()
+  expect(lists).toEqual(['text/event-stream'])
+})
+
 test("the model's error ends the reply in place", async ({ page }) => {
   await open(page)
   await newChat(page)

@@ -28,6 +28,7 @@ import {
   type SessionAnswer,
   type SessionList,
   type SessionListEntry,
+  type SessionListEvent,
   type SessionRecord,
   type SessionSnapshot,
   type SessionSummary,
@@ -79,8 +80,7 @@ async function errorOf(response: Response, method: string, path: string): Promis
   return new ApiError(response.status, error?.code ?? 'unknown', message, error ? (body as ApiErrorBody) : undefined)
 }
 
-/** The records of an SSE response from `/api/sessions/:id/events`, as they arrive; heartbeat comments are skipped. */
-export async function* readRecords(response: Response): AsyncGenerator<StreamedRecord> {
+async function* readFrames<T>(response: Response): AsyncGenerator<{ cursor?: string; record: T }> {
   if (!response.body) return
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
   let buffer = ''
@@ -98,13 +98,15 @@ export async function* readRecords(response: Response): AsyncGenerator<StreamedR
           if (line.startsWith('id:')) cursor = line.slice(3).trim()
           else if (line.startsWith('data:')) data.push(line.slice(5).replace(/^ /, ''))
         }
-        if (data.length > 0) yield { ...(cursor !== undefined && { cursor }), record: JSON.parse(data.join('\n')) as SessionRecord }
+        if (data.length > 0) yield { ...(cursor !== undefined && { cursor }), record: JSON.parse(data.join('\n')) as T }
       }
     }
   } finally {
     await reader.cancel().catch(() => {})
   }
 }
+
+export const readRecords = (response: Response): AsyncGenerator<StreamedRecord> => readFrames<SessionRecord>(response)
 
 export function createClient({ baseUrl = '', fetch: send = (input, init) => globalThis.fetch(input, init) }: ClientOptions = {}) {
   const origin = baseUrl.replace(/\/+$/, '')
@@ -150,6 +152,10 @@ export function createClient({ baseUrl = '', fetch: send = (input, init) => glob
 
     sessions: {
       list: async (options?: CallOptions): Promise<SessionListEntry[]> => (await read<SessionList>(paths.sessions, { ...options })).sessions,
+      async *watchList(options?: CallOptions): AsyncGenerator<SessionListEvent> {
+        const response = await call(paths.sessions, { ...options, headers: { accept: 'text/event-stream' } })
+        for await (const { record } of readFrames<SessionListEvent>(response)) yield record
+      },
       create: async (body: CreateSessionBody = {}): Promise<SessionSummary> => (await read<SessionAnswer>(paths.sessions, jsonBody('POST', body))).session,
       /** The session's view and the cursor to follow it from; starts its Pi unless the project's trust is undecided. */
       get: (sessionId: string, options?: CallOptions) => read<SessionSnapshot>(paths.session(sessionId), { ...options }),
