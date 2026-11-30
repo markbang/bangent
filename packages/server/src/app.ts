@@ -26,6 +26,7 @@ import { AgentFileError } from './pi/agent-dir'
 import { type LiveSession, LiveSessionError } from './pi/live-session'
 import { ProjectError, ProjectExistsError } from './projects/projects'
 import type { PiService } from './service'
+import { sessionListStream } from './sessions/list-stream'
 import type { OwnerSessions, SessionRow, SessionStore } from './sessions/session-store'
 import { SettingsInputError } from './settings/input'
 
@@ -200,6 +201,10 @@ export function createChatApp({ auth, pi, sessions, attachments, heartbeatMs = 1
 
   const summary = (row: SessionRow): SessionSummary => ({ id: row.id, title: row.title, project: projects.idOf(row.cwd) })
 
+  const listEntry = (row: SessionRow): SessionListEntry => ({ ...summary(row), hasMessages: row.hasMessages, running: hosts.get(row.id)?.active ?? false, updatedAt: row.updatedAt })
+  const rail = sessionListStream(listEntry, heartbeatMs)
+  const observe = (live: LiveSession, owner: OwnerSessions, id: string) => { live.onActivityChange = () => rail.changed(owner, id) }
+
   function rowOf(c: Context<AuthEnv>): SessionRow {
     const id = c.req.param('id') ?? ''
     if (!sessionIdPattern.test(id)) throw new ApiError(400, 'invalid-session-id', `Session id ${JSON.stringify(id)} must match ${sessionIdPattern.source}.`)
@@ -211,17 +216,18 @@ export function createChatApp({ auth, pi, sessions, attachments, heartbeatMs = 1
   const specOf = (row: SessionRow) => ({ cwd: row.cwd, ...(row.piSessionFile && { sessionFile: row.piSessionFile }) })
 
   /** The session's Pi, started if needed; the session keeps the file Pi named, so the next Pi resumes it. */
-  async function ensure(row: SessionRow): Promise<LiveSession> {
+  async function ensure(c: Context<AuthEnv>, row: SessionRow): Promise<LiveSession> {
     const live = await hosts.ensure(row.id, specOf(row))
+    observe(live, ownerSessions(c), row.id)
     if (live.sessionFile && live.sessionFile !== row.piSessionFile) sessions.setPiSessionFile(row.id, live.sessionFile)
     return live
   }
 
   /** `ensure`, after asking about trust: a project with trust-gated files and no decision is asked about first. */
-  async function hostOf(row: SessionRow): Promise<LiveSession> {
+  async function hostOf(c: Context<AuthEnv>, row: SessionRow): Promise<LiveSession> {
     if (!hosts.get(row.id) && (await trust.question(row.cwd))) throw new ApiError(409, 'trust-required', `Decide whether Pi may load the project files of ${row.cwd} first.`)
     try {
-      return await ensure(row)
+      return await ensure(c, row)
     } catch (error) {
       throw new ApiError(503, 'pi-unavailable', message(error))
     }
@@ -240,13 +246,10 @@ export function createChatApp({ auth, pi, sessions, attachments, heartbeatMs = 1
     }
   }
 
-  app.get(paths.sessions, (c) =>
-    c.json({
-      sessions: ownerSessions(c)
-        .list()
-        .map((row): SessionListEntry => ({ ...summary(row), hasMessages: row.hasMessages, running: hosts.get(row.id)?.view.running ?? false, updatedAt: row.updatedAt })),
-    }),
-  )
+  app.get(paths.sessions, (c) => {
+    const owner = ownerSessions(c)
+    return c.req.header('accept') === 'text/event-stream' ? rail.open(c, owner) : c.json({ sessions: owner.list().map(listEntry) })
+  })
 
   app.post(paths.sessions, async (c) => {
     const raw = await c.req.text()
@@ -266,7 +269,10 @@ export function createChatApp({ auth, pi, sessions, attachments, heartbeatMs = 1
       if (error instanceof ProjectError) throw new ApiError(400, 'invalid-project', error.message)
       throw error
     }
-    return c.json({ session: summary(ownerSessions(c).create({ cwd: path })) }, 201)
+    const owner = ownerSessions(c)
+    const row = owner.create({ cwd: path })
+    rail.changed(owner, row.id)
+    return c.json({ session: summary(row) }, 201)
   })
 
   app.get('/api/sessions/:id', async (c) => {
@@ -275,7 +281,7 @@ export function createChatApp({ auth, pi, sessions, attachments, heartbeatMs = 1
     const question = hosts.get(row.id) ? undefined : await trust.question(row.cwd)
     if (question) return c.json({ ...base, view: createSessionView(), cursor: null, trust: question } satisfies SessionSnapshot)
     try {
-      const live = await ensure(row)
+      const live = await ensure(c, row)
       return c.json({ ...base, view: live.view, cursor: live.cursor } satisfies SessionSnapshot)
     } catch (error) {
       return c.json({ ...base, view: createSessionView({ host: { status: 'exited', error: message(error) } }), cursor: null } satisfies SessionSnapshot)
@@ -347,8 +353,10 @@ export function createChatApp({ auth, pi, sessions, attachments, heartbeatMs = 1
     const images: ImageContent[] = files.filter((file) => imageTypes.has(file.mediaType)).map((file) => ({ type: 'image', mimeType: file.mediaType, data: readFileSync(file.path).toString('base64') }))
     const others = files.filter((file) => !imageTypes.has(file.mediaType)).map((file) => `[Attached file ${file.filename}: ${file.path} (${file.mediaType}, ${file.size} bytes)]`)
     const prompt = [text, ...others].filter((part) => part !== '').join('\n\n')
-    const live = await hostOf(row)
-    ownerSessions(c).prompted(row.id, text || files[0]?.filename || '')
+    const live = await hostOf(c, row)
+    const owner = ownerSessions(c)
+    owner.prompted(row.id, text || files[0]?.filename || '')
+    rail.changed(owner, row.id)
     const disposition = await piCall(() => live.prompt(prompt, images, behavior as 'steer' | 'followUp' | undefined))
     return c.json({ disposition })
   })
@@ -358,8 +366,10 @@ export function createChatApp({ auth, pi, sessions, attachments, heartbeatMs = 1
     const { command, excludeFromContext } = await readJson(c, '{ "command": string, "excludeFromContext"?: boolean }')
     if (typeof command !== 'string' || command.trim() === '' || command.length > maxPromptLength) throw new ApiError(400, 'invalid-body', '"command" must be a non-empty string.')
     if (excludeFromContext !== undefined && typeof excludeFromContext !== 'boolean') throw new ApiError(400, 'invalid-body', '"excludeFromContext" must be true or false.')
-    const live = await hostOf(row)
-    ownerSessions(c).prompted(row.id, `!${command}`)
+    const live = await hostOf(c, row)
+    const owner = ownerSessions(c)
+    owner.prompted(row.id, `!${command}`)
+    rail.changed(owner, row.id)
     await piCall(() => live.bash(command, excludeFromContext === true))
     return c.json({ ok: true }, 202)
   })
@@ -370,7 +380,7 @@ export function createChatApp({ auth, pi, sessions, attachments, heartbeatMs = 1
   })
 
   app.get('/api/sessions/:id/models', async (c) => {
-    const live = await hostOf(rowOf(c))
+    const live = await hostOf(c, rowOf(c))
     return c.json(await piCall(() => live.models()))
   })
 
@@ -378,7 +388,7 @@ export function createChatApp({ auth, pi, sessions, attachments, heartbeatMs = 1
     const row = rowOf(c)
     const { provider, id } = await readJson(c, '{ "provider": string, "id": string }')
     if (typeof provider !== 'string' || typeof id !== 'string' || provider === '' || id === '') throw new ApiError(400, 'invalid-body', 'Send { "provider": string, "id": string }.')
-    const live = await hostOf(row)
+    const live = await hostOf(c, row)
     return c.json({ state: await piCall(() => live.setModel({ provider, id })) })
   })
 
@@ -386,12 +396,12 @@ export function createChatApp({ auth, pi, sessions, attachments, heartbeatMs = 1
     const row = rowOf(c)
     const { level } = await readJson(c, '{ "level": string }')
     if (typeof level !== 'string' || !/^[a-z]{1,16}$/.test(level)) throw new ApiError(400, 'invalid-body', 'Send { "level": string }, one of the levels the model offers.')
-    const live = await hostOf(row)
+    const live = await hostOf(c, row)
     return c.json({ state: await piCall(() => live.setThinkingLevel(level)) })
   })
 
   app.get('/api/sessions/:id/commands', async (c) => {
-    const live = await hostOf(rowOf(c))
+    const live = await hostOf(c, rowOf(c))
     return c.json({ commands: await piCall(() => live.commands()) })
   })
 
@@ -399,26 +409,28 @@ export function createChatApp({ auth, pi, sessions, attachments, heartbeatMs = 1
     const row = rowOf(c)
     const { instructions } = await readJson(c, '{ "instructions"?: string }')
     if (instructions !== undefined && (typeof instructions !== 'string' || instructions.length > maxDraftLength)) throw new ApiError(400, 'invalid-body', '"instructions" must be a string.')
-    const live = await hostOf(row)
+    const live = await hostOf(c, row)
     live.compact(instructions as string | undefined)
     return c.json({ ok: true }, 202)
   })
 
   app.get('/api/sessions/:id/fork-points', async (c) => {
-    const live = await hostOf(rowOf(c))
+    const live = await hostOf(c, rowOf(c))
     return c.json({ messages: await piCall(() => live.forkPoints()) })
   })
 
   /** `fork` and `clone` move the session's Pi to a new session file, which becomes a new bangent session; the old one stays. */
   async function branch(c: Context<AuthEnv>, how: { fork: string } | 'clone') {
     const row = rowOf(c)
-    const live = await hostOf(row)
+    const live = await hostOf(c, row)
     const result = await piCall(() => live.branch(how))
     if (!result) throw new ApiError(409, 'pi-refused', 'An extension cancelled it.')
     const owned = ownerSessions(c)
     const created = owned.create({ cwd: row.cwd, piSessionFile: result.sessionFile, title: `${row.title} (${how === 'clone' ? 'copy' : 'fork'})` })
     if (result.text !== undefined) owned.saveDraft(created.id, result.text)
+    observe(live, owned, created.id)
     hosts.move(row.id, created.id)
+    rail.changed(owned, created.id)
     return c.json({ session: summary(created) }, 201)
   }
 
@@ -492,13 +504,16 @@ export function createChatApp({ auth, pi, sessions, attachments, heartbeatMs = 1
     if (title !== undefined) {
       row = ownerSessions(c).rename(row.id, title)!
     }
+    rail.changed(ownerSessions(c), row.id)
     return c.json({ session: summary(row) })
   })
 
   app.delete('/api/sessions/:id', async (c) => {
     const row = rowOf(c)
     await hosts.stop(row.id)
-    ownerSessions(c).delete(row.id)
+    const owner = ownerSessions(c)
+    owner.delete(row.id)
+    rail.changed(owner, row.id)
     if (row.piSessionFile?.endsWith('.jsonl')) rmSync(row.piSessionFile, { force: true })
     try {
       attachments.removeSession(row.id)

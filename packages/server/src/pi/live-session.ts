@@ -143,6 +143,13 @@ export class LiveSession {
     return live
   }
 
+  /** A list observer does not watch the transcript or keep an idle host alive. */
+  onActivityChange?: () => void
+
+  get active(): boolean {
+    return this.#view.running || this.#view.bash !== null
+  }
+
   get view(): SessionView {
     return this.#view
   }
@@ -445,7 +452,9 @@ export class LiveSession {
     if (record.type === 'agent_start' && !this.#view.running) this.#onRun?.(true)
     if (record.type === 'agent_settled' && this.#view.running) this.#onRun?.(false)
     const entry = { seq: ++this.#seq, record }
+    const wasActive = this.active
     this.#view = applyRecord(this.#view, record)
+    if (this.active !== wasActive) this.onActivityChange?.()
     this.#buffer.push(entry)
     if (this.#buffer.length > bufferLimit) this.#buffer = this.#buffer.slice(-bufferLimit)
     this.#lastActive = Date.now()

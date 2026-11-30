@@ -1,6 +1,6 @@
 import { Button, Dialog, Icon, IconButton, Menu, Sheet, TextInput, visuallyHidden } from '@bangent/ui'
 import { border, breakpoint, color, size, space, type } from '@bangent/ui/tokens.stylex'
-import { ApiError, type ModelRef, type Project, type SessionListEntry } from '@bangent/sdk'
+import { ApiError, type ModelRef, type Project } from '@bangent/sdk'
 import * as stylex from '@stylexjs/stylex'
 import { useNavigate } from '@tanstack/react-router'
 import { type FormEvent, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
@@ -11,11 +11,12 @@ import { type Ask, type AskAnswer, askId, AskStack } from './asks'
 import { AttachmentUploadError, oversizeMessage, uploadAttachment } from './attachments-client'
 import { Composer, type PiChoices } from './composer'
 import { type BuiltinCommand, shellCommand } from './composer-model'
-import { ConversationList, orderProjects, sessionLabel, type Session } from './conversation-list'
+import { ConversationList, orderProjects, sessionLabel } from './conversation-list'
 import { FilePreview, PreviewContext, type PreviewTarget } from './file-preview'
 import { MessageList } from './message-list'
 import { ThemeToggle, useTheme } from './theme-toggle'
 import { useSession } from './use-session'
+import { useSessionList } from './use-session-list'
 
 const styles = stylex.create({
   shell: {
@@ -319,13 +320,11 @@ function useDraftSave(sessionId: string | undefined, draft: string, loaded: bool
   return { flush }
 }
 
-const toSession = (entry: SessionListEntry): Session => ({ id: entry.id, title: entry.title, hasMessages: entry.hasMessages, project: entry.project, running: entry.running, updatedAt: entry.updatedAt })
-
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
 export function ChatPage({ sessionId }: { sessionId?: string }) {
   const navigate = useNavigate()
-  const [sessions, setSessions] = useState<readonly Session[]>([])
+  const sessions = useSessionList(sessionId !== undefined)
   const [projects, setProjects] = useState<readonly Project[]>([])
   const [sheetOpen, setSheetOpen] = useState(false)
   const [preview, setPreview] = useState<PreviewTarget | null>(null)
@@ -370,12 +369,6 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
   const loaded = ready && draftFor === sessionId
   const draftSave = useDraftSave(sessionId, draft, loaded)
 
-  const refreshSessions = () =>
-    api.sessions
-      .list()
-      .then((list) => setSessions(list.map(toSession)))
-      .catch((error: unknown) => console.warn('Listing sessions failed', error))
-
   useEffect(() => {
     void api
       .projects()
@@ -385,14 +378,11 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
 
   useEffect(() => {
     let cancelled = false
-    void (async () => {
+    if (sessionId === undefined) void (async () => {
       const list = await api.sessions.list()
       if (cancelled) return
-      setSessions(list.map(toSession))
-      if (sessionId === undefined) {
-        const target = list.find((entry) => entry.hasMessages) ?? (await api.sessions.create())
-        if (!cancelled) await goTo(target.id, true)
-      }
+      const target = list.find((entry) => entry.hasMessages) ?? (await api.sessions.create())
+      if (!cancelled) await goTo(target.id, true)
     })().catch((error: unknown) => console.warn('Loading sessions failed', error))
     setChoices(undefined)
     setAttachments([])
@@ -430,9 +420,6 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
   }, [editorText?.id])
 
   const running = view?.running ?? false
-  useEffect(() => {
-    if (sessionId !== undefined) void refreshSessions()
-  }, [running])
 
   const asks: Ask[] = useMemo(
     () => [
@@ -468,7 +455,6 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
   const newSession = async (project?: string) => {
     const target = project ?? (currentProject !== '.' ? currentProject : undefined)
     const session = await api.sessions.create(target && target !== '.' ? { project: target } : {})
-    setSessions((current) => [{ ...session, hasMessages: false, running: false, updatedAt: Date.now() }, ...current.filter((entry) => entry.id !== session.id)])
     selectSession(session.id)
   }
 
@@ -477,8 +463,7 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
     setComposerError(undefined)
     draftSave.flush()
     try {
-      const updated = await api.sessions.setProject(sessionId, project)
-      setSessions((current) => current.map((entry) => (entry.id === updated.id ? { ...entry, project: updated.project } : entry)))
+      await api.sessions.setProject(sessionId, project)
       setChoices(undefined)
       reload()
     } catch (error) {
@@ -518,7 +503,6 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
   const deleteSession = async (id: string) => {
     await api.sessions.delete(id)
     const remaining = sessions.filter((session) => session.id !== id)
-    setSessions(remaining)
     if (id !== activeId) return
     const next = remaining.find((session) => session.hasMessages)
     if (next) return selectSession(next.id)
@@ -557,10 +541,7 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
     if (ask.kind === 'pick' && reply.kind === 'pick' && reply.value !== undefined) {
       void api.sessions
         .fork(id, reply.value)
-        .then((session) => {
-          setSessions((current) => [{ ...session, hasMessages: true, running: false, updatedAt: Date.now() }, ...current])
-          void goTo(session.id)
-        })
+        .then((session) => void goTo(session.id))
         .catch((error: unknown) => setComposerError(message(error)))
     }
   }
@@ -646,7 +627,6 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
       const sent = draft
       setDraft('')
       setAttachments([])
-      setSessions((current) => current.map((entry) => (entry.id === id ? { ...entry, hasMessages: true } : entry)))
       try {
         if (shell) await api.sessions.bash(id, shell.command, shell.excludeFromContext)
         else await api.sessions.prompt(id, { text, attachments: ids, ...(behavior && { behavior }) })
@@ -657,7 +637,6 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
         return
       }
       if (snapshot?.cursor === null) reload()
-      void refreshSessions()
     } finally {
       sending.current = false
     }
@@ -689,7 +668,6 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
   const renameSession = (id: string, title: string) =>
     void api.sessions
       .rename(id, title)
-      .then((session) => setSessions((current) => current.map((entry) => (entry.id === session.id ? { ...entry, ...session } : entry))))
       .catch((error: unknown) => console.warn('Renaming the session failed', error))
 
   const openSettings = () => void navigate({ to: '/settings' })
