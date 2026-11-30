@@ -36,6 +36,9 @@ export interface LiveSessionStart {
 
 const bufferLimit = 5000
 
+/** How many prompt request ids are remembered, the same span as the view's receipts. */
+const promptMemory = 64
+
 const described = (description: string | undefined) => (description !== undefined ? { description } : {})
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
@@ -113,6 +116,8 @@ export class LiveSession {
   #unsubscribe: (() => void) | undefined
   #end!: () => void
   #bash = false
+  /** The answer each recent request id got, so a delivery that arrives twice is prompted once. */
+  readonly #answers = new Map<string, Promise<'started' | 'queued' | 'handled'>>()
   #closing = false
   #shutdownRequested = false
   #lastActive = Date.now()
@@ -209,11 +214,17 @@ export class LiveSession {
     return { tokens: stats.tokens, cost: stats.cost, ...(stats.contextUsage && { contextUsage: stats.contextUsage }) }
   }
 
-  /** `behavior` defaults to `steer` while Pi is answering, as Enter does in the CLI. Resolves once Pi has taken the prompt. */
+  /**
+   * `behavior` defaults to `steer` while Pi is answering, as Enter does in the CLI. Resolves once Pi has taken the prompt.
+   * A request id that was already answered is answered the same way again without prompting Pi: the network may deliver a
+   * submission twice, whether a browser resent the request or the page retried one whose answer was lost.
+   */
   prompt(text: string, images: Array<ImageContent> = [], behavior?: 'steer' | 'followUp', requestId?: string): Promise<'started' | 'queued' | 'handled'> {
     if (this.#resuming) {return Promise.reject(resumingError())}
+    const answered = requestId === undefined ? undefined : this.#answers.get(requestId)
+    if (answered) {return answered}
     const streamingBehavior = behavior ?? (this.#view.running ? 'steer' : undefined)
-    return new Promise((resolve, reject) => {
+    const answer = new Promise<'started' | 'queued' | 'handled'>((resolve, reject) => {
       let taken = false
       const accept = (disposition: 'started' | 'queued' | 'handled') => {
         taken = true
@@ -234,6 +245,18 @@ export class LiveSession {
           if (!taken) {reject(new LiveSessionError('refused', message(error)))}
         })
     })
+    if (requestId === undefined) {return answer}
+    // A refused prompt is forgotten, so retrying it after the cause is fixed can work; a taken one stays answered.
+    const remembered = answer.catch((error: unknown) => {
+      if (this.#answers.get(requestId) === remembered) {this.#answers.delete(requestId)}
+      throw error
+    })
+    this.#answers.set(requestId, remembered)
+    if (this.#answers.size > promptMemory) {
+      const oldest = this.#answers.keys().next()
+      if (!oldest.done) {this.#answers.delete(oldest.value)}
+    }
+    return remembered
   }
 
   /** Starts a `!` command; its output streams as records and lands in the conversation when it ends. */

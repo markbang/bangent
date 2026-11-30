@@ -118,6 +118,35 @@ describe('a session is the CLI in a project directory', () => {
     expect(assistantText(again.view)).toContain('ack: Still there?')
   }, 30_000)
 
+  test('a prompt whose request id arrives twice is prompted once, and a new id still goes through', async () => {
+    const server = await start()
+    const id = await server.session()
+    const snapshot = await server.snapshot(id)
+    const retry = { requestId: 'lost-answer' }
+    expect(await server.prompt(id, 'only once', retry)).toEqual({ status: 200, body: { disposition: 'started' } })
+    const { view } = await follow(server, id, settled, { from: snapshot })
+    expect(view.messages.filter((message) => message.role === 'user')).toHaveLength(1)
+
+    // The answer was lost: the page retries it, and Pi must not see the prompt again.
+    expect(await server.prompt(id, 'only once', retry)).toEqual({ status: 200, body: { disposition: 'started' } })
+    const afterRetry = await server.snapshot(id)
+    expect(afterRetry.view.messages.filter((message) => message.role === 'user')).toHaveLength(1)
+    expect(afterRetry.view.running).toBe(false)
+
+    // Two deliveries that arrive together share the one prompt too.
+    const both = { requestId: 'both-at-once' }
+    const [first, second] = await Promise.all([server.prompt(id, 'together', both), server.prompt(id, 'together', both)])
+    expect(first).toEqual({ status: 200, body: { disposition: 'started' } })
+    expect(second).toEqual(first)
+    await follow(server, id, settled)
+    expect((await server.snapshot(id)).view.messages.filter((message) => message.role === 'user')).toHaveLength(2)
+
+    // A different submission is a different prompt, even with the same text.
+    await server.prompt(id, 'only once', { requestId: 'new-submission' })
+    await follow(server, id, settled)
+    expect((await server.snapshot(id)).view.messages.filter((message) => message.role === 'user')).toHaveLength(3)
+  }, 30_000)
+
   test('a `!` command runs in the project, streams its output, and joins the conversation', async () => {
     const server = await start()
     const id = await server.session()
