@@ -5,13 +5,14 @@ import { AuthService, parsePositiveMs } from './auth/auth'
 import { defaultDatabasePath } from './db/database'
 import { startPiService } from './service'
 import { adoptEarlierSessions } from './sessions/legacy'
+import { resumeInterruptedRuns } from './sessions/resume-runs'
 import { SessionStore } from './sessions/session-store'
 
 export type ApiServer = {
   /** The Hono app that owns `/api`. */
   app: ReturnType<typeof createChatApp>
   auth: AuthService
-  /** Closes every Pi, then the stores. */
+  /** Closes idle Pis and leaves running ones in flight for the next start (ADR 0020), then closes the stores. */
   close(): Promise<void>
 }
 
@@ -33,12 +34,13 @@ export async function startApiServer(): Promise<ApiServer> {
   if (adopted !== undefined) console.log(adopted)
   const attachments = new AttachmentStore({ path: databasePath, root: defaultAttachmentsRoot() })
   const app = createChatApp({ auth, pi, sessions, attachments })
+  void resumeInterruptedRuns({ store: sessions, hosts: pi.hosts })
   if (auth.setupRequired()) console.log('bangent: no account yet; the first visit to /setup creates the admin account and closes registration.')
   return {
     app,
     auth,
     async close() {
-      await pi.close()
+      await pi.suspend()
       sessions.close()
       attachments.close()
       auth.close()

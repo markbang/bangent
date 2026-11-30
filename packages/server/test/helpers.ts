@@ -10,6 +10,7 @@ import { ProjectTrust } from '../src/pi/trust'
 import { Projects } from '../src/projects/projects'
 import { type PiService, startPiService } from '../src/service'
 import { adoptEarlierSessions } from '../src/sessions/legacy'
+import { resumeInterruptedRuns } from '../src/sessions/resume-runs'
 import { SessionStore } from '../src/sessions/session-store'
 import { ownerEmail, ownerPassword, signedIn } from './auth/helpers'
 
@@ -67,6 +68,7 @@ export async function boot(
   if (adopted) logs.push(adopted)
   const attachments = new AttachmentStore({ path: databasePath, root: join(dataDir, 'attachments') })
   const api = createChatApp({ auth, pi, sessions: sessionStore, attachments, heartbeatMs: 1_000 })
+  const resumed = resumeInterruptedRuns({ store: sessionStore, hosts: pi.hosts, log: (line) => logs.push(line) })
   const app = signedIn(api, login.session)
   const request = async (method: string, path: string, body?: unknown, headers: Record<string, string> = {}) => {
     const init: RequestInit = body === undefined ? { method, headers } : { method, headers: { 'content-type': 'application/json', ...headers }, body: typeof body === 'string' ? body : JSON.stringify(body) }
@@ -99,10 +101,23 @@ export async function boot(
     /** Opens the session's event stream from `cursor`. */
     events: (id: string, cursor: string, signal?: AbortSignal) =>
       app.fetch(new Request(`http://localhost/api/sessions/${id}/events`, { headers: { 'last-event-id': cursor }, ...(signal && { signal }) })),
+    /** Picked up every run the previous server stopped in the middle of. */
+    resumed,
     async close() {
       if (closed) return
       closed = true
+      await resumed
       await pi.close()
+      sessionStore.close()
+      attachments.close()
+      auth.close()
+    },
+    /** Exits as a deployment stops the server: idle Pis close, running ones are left in flight for the next boot. */
+    async stopForRestart() {
+      if (closed) return
+      closed = true
+      await resumed
+      await pi.suspend()
       sessionStore.close()
       attachments.close()
       auth.close()
@@ -190,5 +205,6 @@ export function idlePi(root: string, agentDir: string): PiService {
     agentDir,
     settings: { config: async () => ({ ...config }), view, setProvider: view, removeProvider: view, setModel: view, setModelOverrides: view },
     close: () => hosts.close(),
+    suspend: () => hosts.suspend(),
   }
 }

@@ -20,10 +20,10 @@ function setup(clientToken = token) {
   return { dir, client }
 }
 
-async function run(client: SandboxClient, command: string, cwd: string, extra: { timeout?: number; env?: Record<string, string>; signal?: AbortSignal } = {}) {
+async function run(client: SandboxClient, command: string, cwd: string, extra: { id?: string; attach?: boolean; timeout?: number; env?: Record<string, string>; signal?: AbortSignal } = {}) {
   let output = ''
-  const { signal, ...request } = extra
-  const { exitCode } = await client.exec({ command, cwd, ...request }, { onData: (data) => (output += data.toString()), ...(signal && { signal }) })
+  const { signal, id = crypto.randomUUID(), ...request } = extra
+  const { exitCode } = await client.exec({ id, command, cwd, ...request }, { onData: (data) => (output += data.toString()), ...(signal && { signal }) })
   return { exitCode, output }
 }
 
@@ -50,6 +50,55 @@ describe('the sandbox service', () => {
     expect(Date.now() - started).toBeLessThan(3_000)
     await Bun.sleep(300)
     expect(await client.fs({ op: 'exists', path: join(dir, 'late') })).toBe(false)
+  })
+
+  test('a finished job is read whole by a later request, and starting an existing id does not run it again', async () => {
+    const { dir, client } = setup()
+    const gate = join(dir, 'go')
+    const command = `echo started; while [ ! -f ${gate} ]; do sleep 0.05; done; echo finished`
+    let seen = ''
+    const service = createSandboxService({ token, env: { PATH: process.env.PATH, HOME: dir } })
+    const direct = new SandboxClient({ url: 'http://sandbox.test', token, fetch: (request) => service.fetch(request) })
+    const reading = direct.exec({ id: 'job-1', command, cwd: dir }, { onData: (data) => (seen += data.toString()) }).catch((error: unknown) => error)
+    while (!seen.includes('started')) await Bun.sleep(20)
+    writeFileSync(gate, '')
+    expect(await reading).toEqual({ exitCode: 0 })
+    expect(await run(direct, 'ignored: the job exists', dir, { id: 'job-1', attach: true })).toEqual({ exitCode: 0, output: 'started\nfinished\n' })
+    expect(await run(client, 'true', dir, { id: 'job-1' })).toEqual({ exitCode: 0, output: '' })
+    service.close()
+  })
+
+  test('a command outlives the request that started it: after its reader goes away, a new one finds it mid-run', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bangent-sandbox-'))
+    dirs.push(dir)
+    const service = createSandboxService({ token, env: { PATH: process.env.PATH, HOME: dir } })
+    const raw = (body: unknown, signal?: AbortSignal) =>
+      service.fetch(new Request('http://sandbox.test/exec', { method: 'POST', headers: { authorization: `Bearer ${token}` }, body: JSON.stringify(body), ...(signal && { signal }) }))
+    const gate = join(dir, 'go')
+    const gone = new AbortController()
+    const first = await raw({ id: 'job-2', command: `echo one; while [ ! -f ${gate} ]; do sleep 0.05; done; echo two`, cwd: dir }, gone.signal)
+    const reader = first.body!.getReader()
+    await reader.read()
+    gone.abort()
+    await reader.cancel().catch(() => {})
+    const client = new SandboxClient({ url: 'http://sandbox.test', token, fetch: (request) => service.fetch(request) })
+    const later = run(client, '', dir, { id: 'job-2', attach: true })
+    await Bun.sleep(100)
+    writeFileSync(gate, '')
+    expect(await later).toEqual({ exitCode: 0, output: 'one\ntwo\n' })
+    service.close()
+  })
+
+  test('attaching to a job the sandbox does not know says so with ENOJOB, and kill stops a running one', async () => {
+    const { dir, client } = setup()
+    const unknown = await run(client, '', dir, { id: 'never-started', attach: true }).catch((error: unknown) => error)
+    expect(unknown).toBeInstanceOf(SandboxOperationError)
+    expect((unknown as SandboxOperationError).code).toBe('ENOJOB')
+    const running = run(client, `sleep 5; touch ${join(dir, 'late')}`, dir, { id: 'to-kill' }).catch((error: unknown) => error)
+    await Bun.sleep(150)
+    expect(await client.kill('to-kill')).toBe(true)
+    expect(await running).toBeInstanceOf(SandboxOperationError)
+    expect(await client.kill('to-kill')).toBe(false)
   })
 
   test('reads and writes files, lists and stats directories, and keeps the filesystem’s error codes', async () => {

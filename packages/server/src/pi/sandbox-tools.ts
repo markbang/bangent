@@ -1,4 +1,5 @@
-import { isAbsolute, resolve, sep } from 'node:path'
+import { tmpdir } from 'node:os'
+import { basename, dirname, isAbsolute, resolve, sep } from 'node:path'
 import { localFs, readLocal, type SandboxClient } from '@bangent/sandbox'
 import {
   type BashOperations,
@@ -25,10 +26,13 @@ export type Sandbox = { client: SandboxClient; privateDir: string }
 
 const within = (dir: string, path: string) => path === dir || path.startsWith(dir.endsWith(sep) ? dir : dir + sep)
 
+/** Pi's bash tool saves a truncated command's full output in the server's temp directory and names it in the result. */
+const piOutputFile = (path: string) => dirname(path) === resolve(tmpdir()) && basename(path).startsWith('pi-')
+
 /** The fs side of a tool: the server's own filesystem for private paths, the sandbox's for every other. */
 function router({ client, privateDir }: Sandbox) {
   const root = resolve(privateDir)
-  const local = (path: string) => within(root, resolve(path))
+  const local = (path: string) => within(root, resolve(path)) || piOutputFile(resolve(path))
   return {
     local,
     read: (path: string) => (local(path) ? readLocal(path) : client.readFile(path)),
@@ -36,11 +40,14 @@ function router({ client, privateDir }: Sandbox) {
   }
 }
 
+/** The sandbox job of a tool call: the same name before and after a restart, so the server comes back to it (ADR 0020). */
+export const bashJobId = (sessionId: string, toolCallId: string) => `${sessionId}/${toolCallId}`
+
 /**
- * Commands of the bash tool and of `!`: in the sandbox, with only Pi's `PI_*` session variables added to its environment. The
- * server's own environment, keys included, never crosses.
+ * Commands of the bash tool and of `!`: sandbox job `jobId`, with only Pi's `PI_*` session variables added to its environment.
+ * The server's own environment, keys included, never crosses. With `attach` it only reads a job that already runs.
  */
-export function sandboxBashOperations(sandbox: Sandbox): BashOperations {
+export function sandboxBashOperations(sandbox: Sandbox, jobId: string = crypto.randomUUID(), { attach = false }: { attach?: boolean } = {}): BashOperations {
   const { local } = router(sandbox)
   return {
     exec: async (command, cwd, { onData, signal, timeout, env }) => {
@@ -48,10 +55,15 @@ export function sandboxBashOperations(sandbox: Sandbox): BashOperations {
         throw new Error(`Commands run in the sandbox, which cannot see ${cwd}. Use read, edit and write for the files here.`)
       }
       const sessionEnv = Object.fromEntries(Object.entries(env ?? {}).filter((entry): entry is [string, string] => entry[0].startsWith('PI_') && entry[1] !== undefined))
-      return sandbox.client.exec({ command, cwd, ...(timeout !== undefined && { timeout }), env: sessionEnv }, { onData, ...(signal && { signal }) })
+      const request = { id: jobId, command, cwd, ...(timeout !== undefined && { timeout }), env: sessionEnv, ...(attach && { attach }) }
+      return sandbox.client.exec(request, { onData, ...(signal && { signal }) })
     },
   }
 }
+
+/** Pi's bash tool on sandbox job `jobId`. */
+export const sandboxBashTool = (sandbox: Sandbox, cwd: string, jobId: string, options: { commandPrefix?: string; attach?: boolean } = {}): ToolDefinition<any, any> =>
+  createBashToolDefinition(cwd, { operations: sandboxBashOperations(sandbox, jobId, { attach: options.attach ?? false }), ...(options.commandPrefix && { commandPrefix: options.commandPrefix }) }) as ToolDefinition<any, any>
 
 export interface SandboxToolsOptions {
   cwd: string
@@ -111,7 +123,11 @@ export function sandboxTools(sandbox: Sandbox, { cwd, commandPrefix, autoResizeI
     createReadToolDefinition(cwd, { operations: readOps, ...(autoResizeImages !== undefined && { autoResizeImages }) }),
     createWriteToolDefinition(cwd, { operations: writeOps }),
     createEditToolDefinition(cwd, { operations: editOps }),
-    createBashToolDefinition(cwd, { operations: sandboxBashOperations(sandbox), ...(commandPrefix && { commandPrefix }) }),
+    {
+      ...sandboxBashTool(sandbox, cwd, ''),
+      execute: (id, params, signal, onUpdate, ctx) =>
+        sandboxBashTool(sandbox, cwd, bashJobId(ctx?.sessionManager.getSessionId() ?? crypto.randomUUID(), id), { ...(commandPrefix && { commandPrefix }) }).execute(id, params, signal, onUpdate, ctx),
+    },
     { ...(createLsToolDefinition(cwd, { operations: lsOps }) as ToolDefinition<any, any>), defaultActive: false },
     remoteSearch(createGrepToolDefinition(cwd), 'grep'),
     remoteSearch(createFindToolDefinition(cwd), 'find'),

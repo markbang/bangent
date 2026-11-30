@@ -8,7 +8,7 @@ Rules for any agent working in this repository.
 - Pi thinks in the server; its tools act in the sandbox. With `BANGENT_SANDBOX_URL` set, Pi's built-in tools and `!` commands keep Pi's definitions and only their operations cross to `packages/sandbox`. Nothing the agent runs shares the server's processes, `/data` or keys. The platform project stays in the server: files only, no commands ([ADR 0019](docs/decisions/0019-tools-act-in-a-sandbox.md)).
 - Approval is an extension's job; bangent renders its dialog. The agent has passwordless root in the sandbox, so a session installs what it needs; what the deployment must keep goes into `deploy/Dockerfile` ([ADR 0017](docs/decisions/0017-the-agent-has-root-in-the-container.md)).
 - A run belongs to Pi, not to a connection: only Stop ends it.
-- The server process is stateless. Pi's session file is the conversation; bangent stores no transcript. The host can restart at any time: sessions survive in Pi's files, and a client whose cursor is gone starts again from a snapshot.
+- The server process is stateless. Pi's session file is the conversation; bangent stores no transcript. The host can restart at any time: sessions survive in Pi's files, a run in flight is picked up by the next start, and a client whose cursor is gone starts again from a snapshot. The sandbox keeps what the agent installs ([ADR 0020](docs/decisions/0020-runs-survive-a-deploy.md)).
 - Secrets never go into a log.
 - The browser talks to the Bun server; only the server starts Pi.
 

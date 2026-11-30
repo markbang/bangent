@@ -56,21 +56,26 @@ COPY packages/sandbox/package.json packages/sandbox/
 COPY packages/sandbox/src packages/sandbox/src
 RUN node --version && npm --version && bun --version && git --version
 
-# The sandbox: where Pi's tools act (ADR 0019). The agent has root here (ADR 0017) and installs what it needs;
-# `scripts/browser-env.sh` adds the browser environment. It sees the projects in /workspace, never /data or the platform's keys.
+# The sandbox: where Pi's tools act (ADR 0019), a machine that keeps its state (ADR 0020). The agent has root here (ADR 0017) and
+# installs what it needs; compose keeps /usr, /etc, /var, /opt, /home and /root on volumes, which Docker fills from this image
+# the first time, so packages, tools and logins survive every deploy. Only /app comes from the image each time: the execution
+# service and its own Bun, so a new image updates the service without touching the machine, and nothing the agent installs or
+# removes in /usr can change what runs the service. It sees the projects in /workspace, never /data or the platform's keys.
 FROM runtime AS sandbox
 RUN apt-get update && apt-get install -y --no-install-recommends sudo && rm -rf /var/lib/apt/lists/*
 COPY --chmod=0440 deploy/sudoers /etc/sudoers.d/bun
 COPY --chmod=0755 scripts/browser-env.sh scripts/
+RUN mkdir -p /app/bin && cp /usr/local/bin/bun /app/bin/bun
 ENV HOME=/home/agent \
     BANGENT_SANDBOX_PORT=3001 \
-    PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
-RUN mkdir -p /workspace /home/agent /ms-playwright && chown -R bun:bun /workspace /home/agent /ms-playwright
+    PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
+RUN mkdir -p /workspace /home/agent /opt/ms-playwright && chown -R bun:bun /workspace /home/agent /opt/ms-playwright
 USER bun
 WORKDIR /workspace
 EXPOSE 3001
-HEALTHCHECK --interval=15s --timeout=5s --start-period=10s --start-interval=2s --retries=3 CMD ["curl", "-fsS", "http://127.0.0.1:3001/health"]
-ENTRYPOINT ["bun", "/app/packages/sandbox/src/serve.ts"]
+HEALTHCHECK --interval=15s --timeout=5s --start-period=10s --start-interval=2s --retries=3 \
+  CMD ["/app/bin/bun", "-e", "fetch('http://127.0.0.1:3001/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+ENTRYPOINT ["/app/bin/bun", "/app/packages/sandbox/src/serve.ts"]
 
 # The server: the page, the API and Pi's thinking. Pi's tools act in the sandbox when BANGENT_SANDBOX_URL names one; nothing the
 # agent runs reaches this container. HOME on /data keeps the server's own logins across upgrades.

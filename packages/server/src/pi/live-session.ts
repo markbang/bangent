@@ -15,7 +15,9 @@ import {
 import { type AgentSession, type AgentSessionEvent, type AgentSessionRuntime, initTheme } from '@earendil-works/pi-coding-agent'
 import { catalogModel } from './probe'
 import { type HostExtension, openPiRuntime } from './runtime'
-import { type Sandbox, sandboxBashOperations } from './sandbox-tools'
+import { interruptedRun, interruptedText, type PendingCall, resumeNote } from './resume'
+import { bashJobId, type Sandbox, sandboxBashOperations, sandboxBashTool } from './sandbox-tools'
+import { SandboxOperationError } from '@bangent/sandbox'
 import { PiUi } from './ui'
 
 export type BufferedRecord = { seq: number; record: SessionRecord }
@@ -35,6 +37,8 @@ export interface LiveSessionStart {
   redact?: (text: string) => string
   /** Where Pi's tools and `!` commands act; absent, in this process (ADR 0019). */
   sandbox?: Sandbox
+  /** Pi started (`true`) or settled (`false`) a run. */
+  onRun?: (running: boolean) => void
 }
 
 const bufferLimit = 5_000
@@ -59,6 +63,10 @@ const stateOf = (session: AgentSession): PiStateInfo => ({
   ...(session.sessionName !== undefined && { sessionName: session.sessionName }),
   autoCompactionEnabled: session.autoCompactionEnabled,
 })
+
+type ToolResultMessage = Extract<AgentMessage, { role: 'toolResult' }>
+
+const resumingError = () => new LiveSessionError('busy', 'Pi is picking up the run a restart interrupted; wait for it or stop it first.')
 
 export class LiveSessionError extends Error {
   constructor(
@@ -89,6 +97,9 @@ export class LiveSession {
   readonly #ui = new PiUi((record) => this.#push(record))
   readonly #redact: (text: string) => string
   readonly #sandbox: Sandbox | undefined
+  readonly #onRun: ((running: boolean) => void) | undefined
+  /** Set while a run the previous server stopped is being picked up, before Pi runs again. */
+  #resuming: AbortController | undefined
   #runtime!: AgentSessionRuntime
   #unsubscribe: (() => void) | undefined
   #end!: () => void
@@ -97,10 +108,11 @@ export class LiveSession {
   #shutdownRequested = false
   #lastActive = Date.now()
 
-  private constructor({ cwd, redact = (text) => text, sandbox }: LiveSessionStart) {
+  private constructor({ cwd, redact = (text) => text, sandbox, onRun }: LiveSessionStart) {
     this.cwd = cwd
     this.#redact = redact
     this.#sandbox = sandbox
+    this.#onRun = onRun
     this.ended = new Promise((resolve) => {
       this.#end = resolve
     })
@@ -176,6 +188,7 @@ export class LiveSession {
 
   /** `behavior` defaults to `steer` while Pi is answering, as Enter does in the CLI. Resolves once Pi has taken the prompt. */
   prompt(text: string, images: ImageContent[] = [], behavior?: 'steer' | 'followUp'): Promise<'started' | 'queued' | 'handled'> {
+    if (this.#resuming) return Promise.reject(resumingError())
     const streamingBehavior = behavior ?? (this.#view.running ? 'steer' : undefined)
     return new Promise((resolve, reject) => {
       let taken = false
@@ -200,6 +213,7 @@ export class LiveSession {
 
   /** Starts a `!` command; its output streams as records and lands in the conversation when it ends. */
   bash(command: string, excludeFromContext = false): void {
+    if (this.#resuming) throw resumingError()
     if (this.#bash) throw new LiveSessionError('busy', 'A command is already running in this session; stop it or wait for it.')
     this.#bash = true
     const id = crypto.randomUUID()
@@ -223,6 +237,10 @@ export class LiveSession {
 
   /** Stops the running answer, retry or `!` command, and waits until Pi is idle. */
   async abort(): Promise<void> {
+    if (this.#resuming) {
+      this.#resuming.abort()
+      return
+    }
     const session = this.#session
     if (this.#bash) session.abortBash()
     if (this.#view.retry) session.abortRetry()
@@ -283,6 +301,71 @@ export class LiveSession {
     })
     if (result.cancelled) return undefined
     return { sessionFile: this.sessionFile, ...(result.selectedText !== undefined && { text: result.selectedText }) }
+  }
+
+  /**
+   * Picks up the run the previous server stopped in the middle of (ADR 0020). Each unanswered tool call gets its result: a bash
+   * command still running, or finished, in the sandbox is read to its end; any other call is marked interrupted. Then Pi
+   * continues with a note that says why. Resolves once Pi runs again, or false when the run had already ended.
+   */
+  async resume(): Promise<boolean> {
+    const session = this.#session
+    const { resumable, pending } = interruptedRun(session.messages as AgentMessage[])
+    if (!resumable || this.busy) return false
+    const resuming = new AbortController()
+    this.#resuming = resuming
+    this.#push({ type: 'agent_start' })
+    try {
+      for (const call of pending) this.#push({ type: 'tool_execution_start', toolCallId: call.id, toolName: call.name, args: call.arguments })
+      const results = await Promise.all(pending.map((call) => this.#recover(call, resuming.signal)))
+      for (const result of results) {
+        session.sessionManager.appendMessage(result as Parameters<AgentSession["sessionManager"]["appendMessage"]>[0])
+        this.#push({ type: 'tool_execution_end', toolCallId: result.toolCallId, toolName: result.toolName, result: { content: result.content, ...(result.details !== undefined && { details: result.details }) }, isError: result.isError })
+      }
+      if (results.length > 0) {
+        session.refreshContext()
+        this.#refreshMessages()
+      }
+    } catch (error) {
+      this.#push({ type: 'bangent_error', message: `Picking up the interrupted run failed: ${message(error)}` })
+      this.#push({ type: 'agent_settled', aborted: true })
+      return false
+    } finally {
+      this.#resuming = undefined
+    }
+    if (resuming.signal.aborted) {
+      this.#push({ type: 'agent_settled', aborted: true })
+      return false
+    }
+    void session
+      .sendCustomMessage({ customType: 'bangent-resume', content: resumeNote, display: true }, { triggerTurn: true })
+      .catch((error: unknown) => this.#push({ type: 'bangent_error', message: this.#redact(`Pi did not continue the interrupted run: ${message(error)}`) }))
+      .finally(() => {
+        if (this.#view.running) this.#push({ type: 'agent_settled', aborted: false })
+      })
+    return true
+  }
+
+  /** The result of a tool call the restart cut off. */
+  async #recover(call: PendingCall, signal: AbortSignal): Promise<ToolResultMessage> {
+    const result = (content: ToolResultMessage['content'], isError: boolean, details?: unknown): ToolResultMessage => ({
+      role: 'toolResult',
+      toolCallId: call.id,
+      toolName: call.name,
+      content,
+      ...(details !== undefined && { details }),
+      isError,
+      timestamp: Date.now(),
+    })
+    if (call.name !== 'bash' || !this.#sandbox) return result([{ type: 'text', text: interruptedText(call.name) }], true)
+    const tool = sandboxBashTool(this.#sandbox, this.cwd, bashJobId(this.#session.sessionId, call.id), { attach: true })
+    try {
+      const done = await tool.execute(call.id, call.arguments, signal, (partial) => this.#push({ type: 'tool_execution_update', toolCallId: call.id, toolName: call.name, args: call.arguments, partialResult: partial }), undefined as never)
+      return result(done.content, false, done.details)
+    } catch (error) {
+      const text = error instanceof SandboxOperationError && error.code === 'ENOJOB' ? `${interruptedText(call.name)} ${error.message}` : message(error)
+      return result([{ type: 'text', text }], true)
+    }
   }
 
   /** Answers an open dialog. False if no such dialog is open: it was answered already or ran out of time. */
@@ -359,6 +442,8 @@ export class LiveSession {
   }
 
   #push(record: SessionRecord): void {
+    if (record.type === 'agent_start' && !this.#view.running) this.#onRun?.(true)
+    if (record.type === 'agent_settled' && this.#view.running) this.#onRun?.(false)
     const entry = { seq: ++this.#seq, record }
     this.#view = applyRecord(this.#view, record)
     this.#buffer.push(entry)

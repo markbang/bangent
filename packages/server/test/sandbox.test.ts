@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { SessionView } from '@bangent/protocol'
 import { sandboxPaths } from '@bangent/sandbox'
@@ -101,4 +101,89 @@ describe('with a sandbox, Pi thinks in the server and its tools act in the sandb
   test('a sandbox URL without a usable token stops the start and says what to set', async () => {
     await expect(boot(tempBase(), { env: { BANGENT_SANDBOX_URL: 'http://sandbox.test', BANGENT_SANDBOX_TOKEN: 'short' } })).rejects.toThrow('BANGENT_SANDBOX_TOKEN')
   })
+})
+
+/** A sandbox connection that can go dead, as when the server's process is killed: requests and reads then hang forever. */
+function killable(fetcher: (request: Request) => Promise<Response>) {
+  let dead = false
+  const never = () => new Promise<never>(() => {})
+  return {
+    die: () => {
+      dead = true
+    },
+    fetch: async (request: Request): Promise<Response> => {
+      if (dead) return never()
+      const response = await fetcher(request)
+      if (!response.body) return response
+      const reader = response.body.getReader()
+      const body = new ReadableStream<Uint8Array>({
+        async pull(controller) {
+          if (dead) return never()
+          const { value, done } = await reader.read()
+          if (dead) return never()
+          if (done) controller.close()
+          else controller.enqueue(value)
+        },
+      })
+      return new Response(body, { status: response.status, headers: response.headers })
+    },
+  }
+}
+
+describe('a deployment restarts the server in the middle of a run', () => {
+  async function interrupted(gate: string) {
+    const service = createSandboxService({ token, env: { PATH: process.env.PATH, HOME: process.env.HOME } })
+    const first = killable((request) => service.fetch(request))
+    const base = tempBase()
+    const env = { BANGENT_SANDBOX_URL: 'http://sandbox.test', BANGENT_SANDBOX_TOKEN: token }
+    const before = await boot(base, { env, sandboxFetch: first.fetch })
+    const id = await before.session()
+    const snapshot = await before.snapshot(id)
+    await before.prompt(id, `Wait for it. [[bash: echo started; while [ ! -f ${gate} ]; do sleep 0.05; done; echo finished-after-restart]]`)
+    await follow(before, id, (view) => Object.values(view.tools).some((run) => run.running), { from: snapshot })
+    first.die()
+    await before.stopForRestart()
+    return { base, env, id, service }
+  }
+
+  test('the command keeps running in the sandbox, and the next server reads its result and lets Pi continue', async () => {
+    const gate = join(tempBase(), 'go')
+    const { base, env, id, service } = await interrupted(gate)
+    writeFileSync(gate, '')
+    const after = await boot(base, { env, sandboxFetch: (request) => service.fetch(request) })
+    servers.push(after)
+    await after.resumed
+    expect(after.logs.join('\n')).toContain(`picked up the run a restart interrupted in ${id}`)
+    const { view } = await follow(after, id, settled)
+    const result = view.messages.find((message) => message.role === 'toolResult')
+    expect(result?.role === 'toolResult' && result.isError).toBe(false)
+    expect(result?.role === 'toolResult' && result.content.map((block) => (block.type === 'text' ? block.text : '')).join('')).toContain('started\nfinished-after-restart')
+    expect(view.messages.some((message) => message.role === 'custom' && message.customType === 'bangent-resume')).toBe(true)
+    expect(view.messages.at(-1)?.role).toBe('assistant')
+    expect(after.store.runsInFlight()).toEqual([])
+  }, 30_000)
+
+  test('when the sandbox lost the command too, the call is marked interrupted and Pi still continues', async () => {
+    const gate = join(tempBase(), 'go')
+    const { base, env, id } = await interrupted(gate)
+    const fresh = createSandboxService({ token, env: { PATH: process.env.PATH, HOME: process.env.HOME } })
+    const after = await boot(base, { env, sandboxFetch: (request) => fresh.fetch(request) })
+    servers.push(after)
+    await after.resumed
+    const { view } = await follow(after, id, settled)
+    const result = view.messages.find((message) => message.role === 'toolResult')
+    expect(result?.role === 'toolResult' && result.isError).toBe(true)
+    expect(result?.role === 'toolResult' && result.content.map((block) => (block.type === 'text' ? block.text : '')).join('')).toContain('Interrupted: bangent restarted')
+    expect(view.messages.at(-1)?.role).toBe('assistant')
+    expect(after.store.runsInFlight()).toEqual([])
+  }, 30_000)
+
+  test('a run that finished before the restart is left alone', async () => {
+    const { server } = await withSandbox()
+    const id = await server.session()
+    const snapshot = await server.snapshot(id)
+    await server.prompt(id, 'hello')
+    await follow(server, id, settled, { from: snapshot })
+    expect(server.store.runsInFlight()).toEqual([])
+  }, 30_000)
 })

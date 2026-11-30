@@ -49,6 +49,21 @@ export class SessionStore {
     this.#db.query('UPDATE sessions SET cwd = ?, pi_session_file = ? WHERE session_id = ? AND cwd IS NULL').run(cwd, piSessionFile ?? null, id)
   }
 
+  /** Pi started (`true`) or settled (`false`) a run in the session. */
+  markRun(id: string, running: boolean): void {
+    this.#db.query('UPDATE sessions SET run_started_at = ? WHERE session_id = ?').run(running ? Date.now() : null, id)
+  }
+
+  /** Sessions whose run the previous server stopped in the middle of, oldest first (ADR 0020). */
+  runsInFlight(): { id: string; cwd: string; piSessionFile: string | undefined; startedAt: number }[] {
+    return this.#db
+      .query<{ session_id: string; cwd: string; pi_session_file: string | null; run_started_at: number }, []>(
+        'SELECT session_id, cwd, pi_session_file, run_started_at FROM sessions WHERE run_started_at IS NOT NULL AND cwd IS NOT NULL ORDER BY run_started_at',
+      )
+      .all()
+      .map((row) => ({ id: row.session_id, cwd: row.cwd, piSessionFile: row.pi_session_file ?? undefined, startedAt: row.run_started_at }))
+  }
+
   /** The file Pi keeps the session's conversation in, once Pi has named it. */
   setPiSessionFile(id: string, file: string): void {
     this.#db.query('UPDATE sessions SET pi_session_file = ? WHERE session_id = ?').run(file, id)

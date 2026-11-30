@@ -23,6 +23,7 @@ export class SessionHosts {
   readonly #hosts = new Map<string, Host>()
   readonly #starting = new Map<string, Promise<LiveSession>>()
   readonly #sweeper: ReturnType<typeof setInterval>
+  readonly #runListeners = new Set<(id: string, running: boolean) => void>()
   #closed = false
 
   constructor(options: SessionHostsOptions) {
@@ -30,6 +31,12 @@ export class SessionHosts {
     const idleMs = options.idleMs ?? 10 * 60_000
     this.#sweeper = setInterval(() => void this.sweep(), Math.min(idleMs, 60_000))
     this.#sweeper.unref()
+  }
+
+  /** Calls `listener` when Pi starts or settles a run in any session, with the session's current id. */
+  onRun(listener: (id: string, running: boolean) => void): () => void {
+    this.#runListeners.add(listener)
+    return () => this.#runListeners.delete(listener)
   }
 
   /** The session's Pi, if one is up. */
@@ -90,6 +97,17 @@ export class SessionHosts {
     await Promise.all([...this.#hosts.keys()].map((id) => this.stop(id)))
   }
 
+  /**
+   * For a process that is about to exit: closes every idle Pi, and leaves a running one as it is, unstopped, so its run is still
+   * in flight for the next process to pick up (ADR 0020). Stopping it would end the run as Stop does.
+   */
+  async suspend(): Promise<void> {
+    this.#closed = true
+    clearInterval(this.#sweeper)
+    await Promise.allSettled(this.#starting.values())
+    await Promise.all([...this.#hosts].filter(([, host]) => !host.live.busy).map(([id]) => this.stop(id)))
+  }
+
   #version(cwd: string): string {
     return this.#options.version?.(cwd) ?? ''
   }
@@ -101,7 +119,11 @@ export class SessionHosts {
     }
     const version = this.#version(spec.cwd)
     const sessionFile = previous?.sessionFile || spec.sessionFile
-    const live = await LiveSession.start({ ...this.#options.start(spec), cwd: spec.cwd, ...(sessionFile && { sessionFile }) })
+    const onRun = (running: boolean) => {
+      const current = [...this.#hosts].find(([, host]) => host.live === live)?.[0] ?? id
+      for (const listener of this.#runListeners) listener(current, running)
+    }
+    const live: LiveSession = await LiveSession.start({ ...this.#options.start(spec), cwd: spec.cwd, ...(sessionFile && { sessionFile }), onRun })
     this.#hosts.set(id, { live, version })
     void live.ended.then(() => {
       if (this.#hosts.get(id)?.live === live && !this.#starting.has(id)) this.#hosts.delete(id)

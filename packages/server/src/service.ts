@@ -165,7 +165,10 @@ export interface PiService {
   projects: Projects
   trust: ProjectTrust
   agentDir: string
+  /** Stops every Pi, running ones as Stop does. */
   close(): Promise<void>
+  /** For a process about to exit: idle Pis close, running ones are left in flight for the next process (ADR 0020). */
+  suspend(): Promise<void>
 }
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
@@ -390,6 +393,12 @@ export async function startPiService({ env = process.env, cwd = process.cwd(), d
       await writes
       await probing?.catch(() => {})
       await hosts.close()
+      fake?.stop()
+    },
+    async suspend() {
+      await writes
+      await probing?.catch(() => {})
+      await hosts.suspend()
       fake?.stop()
     },
   }

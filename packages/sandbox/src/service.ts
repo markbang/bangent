@@ -1,61 +1,51 @@
 import { createHash, timingSafeEqual } from 'node:crypto'
-import { createFindToolDefinition, createGrepToolDefinition, createLocalBashOperations } from '@earendil-works/pi-coding-agent'
+import { createFindToolDefinition, createGrepToolDefinition } from '@earendil-works/pi-coding-agent'
+import { errorOf, Jobs } from './jobs'
 import { localFs, readLocal } from './local-fs'
-import { type ExecFrame, type ExecRequest, type FsRequest, type ReadRequest, type SandboxError, sandboxPaths, type ToolRequest } from './wire'
+import { type ExecFrame, type FsRequest, type JobRequest, type ReadRequest, sandboxPaths, type ToolRequest } from './wire'
 
 export interface SandboxServiceOptions {
   /** The shared secret the server sends as `Authorization: Bearer <token>`. */
   token: string
   /** The environment a command starts from; `ExecRequest.env` adds to it. Default: this process's. */
   env?: Record<string, string | undefined>
+  /** How long a finished command's output waits for a server that comes back for it. Default 1 hour. */
+  keepMs?: number
 }
 
 const digest = (value: string) => createHash('sha256').update(value).digest()
 
-function errorOf(error: unknown): SandboxError {
-  if (error instanceof Error) {
-    const code = (error as NodeJS.ErrnoException).code
-    return { message: error.message, ...(typeof code === 'string' && { code }) }
-  }
-  return { message: String(error) }
-}
-
 const json = (body: unknown, status = 200) => Response.json(body, { status })
 const failed = (error: unknown) => json({ error: errorOf(error) }, 422)
 
-function exec(request: ExecRequest, signal: AbortSignal, baseEnv: Record<string, string | undefined>): Response {
+function exec(jobs: Jobs, request: JobRequest, signal: AbortSignal): Response {
   const encoder = new TextEncoder()
-  const shell = createLocalBashOperations()
-  const env = Object.fromEntries(Object.entries({ ...baseEnv, ...request.env }).filter((entry): entry is [string, string] => entry[1] !== undefined))
+  if (!request.attach) jobs.start(request.id, request)
   const body = new ReadableStream<Uint8Array>({
     start(controller) {
       let open = true
+      let stop = () => {}
+      const end = () => {
+        if (!open) return
+        open = false
+        stop()
+        try {
+          controller.close()
+        } catch {}
+      }
       const send = (frame: ExecFrame) => {
         if (!open) return
         try {
           controller.enqueue(encoder.encode(`${JSON.stringify(frame)}\n`))
         } catch {
-          open = false
+          end()
+          return
         }
+        if (!('out' in frame)) end()
       }
-      shell
-        .exec(request.command, request.cwd, {
-          onData: (data) => send({ out: Buffer.from(data).toString('base64') }),
-          signal,
-          ...(request.timeout !== undefined && { timeout: request.timeout }),
-          env,
-        })
-        .then(
-          ({ exitCode }) => send({ exit: exitCode }),
-          (error: unknown) => send({ error: errorOf(error) }),
-        )
-        .finally(() => {
-          if (!open) return
-          open = false
-          try {
-            controller.close()
-          } catch {}
-        })
+      signal.addEventListener('abort', end, { once: true })
+      stop = jobs.follow(request.id, request.from ?? 0, send)
+      if (!open) stop()
     },
   })
   return new Response(body, { headers: { 'content-type': 'application/x-ndjson', 'cache-control': 'no-store' } })
@@ -69,14 +59,19 @@ async function tool(request: ToolRequest, signal: AbortSignal): Promise<unknown>
 
 /**
  * The sandbox's execution service: Pi's tools act here, never in the server (ADR 0019). It runs commands with Pi's own local
- * shell backend (process group, timeout, abort), touches files with plain `fs`, and runs Pi's grep and find. It holds no state.
+ * shell backend (process group, timeout, abort), touches files with plain `fs`, and runs Pi's grep and find. A command is a job that
+ * outlives its request, so a server that restarts reads it to its end (ADR 0020).
  */
-export function createSandboxService({ token, env = process.env }: SandboxServiceOptions): { fetch(request: Request): Promise<Response> } {
+export function createSandboxService({ token, env = process.env, keepMs }: SandboxServiceOptions): { fetch(request: Request): Promise<Response>; close(): void } {
   if (token.length < 16) throw new Error('BANGENT_SANDBOX_TOKEN must be at least 16 characters')
+  const jobs = new Jobs({ env, ...(keepMs !== undefined && { keepMs }) })
+  const sweeper = setInterval(() => jobs.sweep(), 60_000)
+  sweeper.unref()
   const expected = digest(`Bearer ${token}`)
   const authorized = (request: Request) => timingSafeEqual(digest(request.headers.get('authorization') ?? ''), expected)
 
   return {
+    close: () => clearInterval(sweeper),
     async fetch(request) {
       const { pathname } = new URL(request.url)
       if (pathname === sandboxPaths.health) return json({ ok: true })
@@ -90,8 +85,12 @@ export function createSandboxService({ token, env = process.env }: SandboxServic
       }
       switch (pathname) {
         case sandboxPaths.exec:
-          if (typeof body?.command !== 'string' || typeof body?.cwd !== 'string') return json({ error: { message: 'exec needs command and cwd' } }, 400)
-          return exec(body as ExecRequest, request.signal, env)
+          if (typeof body?.id !== 'string' || body.id === '' || body.id.length > 256) return json({ error: { message: 'exec needs an id' } }, 400)
+          if (!body.attach && (typeof body?.command !== 'string' || typeof body?.cwd !== 'string')) return json({ error: { message: 'exec needs command and cwd' } }, 400)
+          return exec(jobs, body as JobRequest, request.signal)
+        case sandboxPaths.kill:
+          if (typeof body?.id !== 'string') return json({ error: { message: 'kill needs an id' } }, 400)
+          return json({ value: jobs.kill(body.id) })
         case sandboxPaths.read:
           try {
             return new Response(new Uint8Array(await readLocal((body as ReadRequest).path)), { headers: { 'content-type': 'application/octet-stream' } })

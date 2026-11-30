@@ -72,9 +72,11 @@ The app has one account: the admin, made on the first visit to `/setup`. See `do
 
    Open `https://<BANGENT_HOST>/setup` as soon as the container is up and enter an email and a password; that account is the admin, you are signed in, and registration is closed. Until then, whoever reaches the page first becomes the admin. Sessions made before setup belong to the account afterwards. Then open `/settings`, enter a provider and its key, and choose the model; the next chat uses them.
 
-   Clone projects into `/workspace`, each in a directory of its own (`docker compose -f deploy/docker-compose.yml exec sandbox git clone … /workspace/<name>`), or ask Pi to in a session at the root. The sandbox's `HOME` is the volume `bangent_home` at `/home/agent`, so git and ssh setup made there survives upgrades.
+   Clone projects into `/workspace`, each in a directory of its own (`docker compose -f deploy/docker-compose.yml exec sandbox git clone … /workspace/<name>`), or ask Pi to in a session at the root. The sandbox keeps its state (ADR 0020): `/usr`, `/etc`, `/var`, `/opt`, `/home` and `/root` are the volumes `bangent_sandbox-*`, so what the agent installs and its git, ssh and tool logins (`HOME` is `/home/agent`) survive every deploy.
 
-   Upgrading from a single container: add `BANGENT_SANDBOX_TOKEN` to `.env`, then copy the agent's old `HOME` into the sandbox's once, before `up`: `docker run --rm -v bangent_data:/data:ro -v bangent_home:/home/agent debian:trixie-slim sh -c 'cp -a /data/home/. /home/agent/ && chown -R 1000:1000 /home/agent'`.
+   Upgrading from a single container: add `BANGENT_SANDBOX_TOKEN` to `.env`, start once so Docker fills the sandbox's volumes, then copy the agent's old `HOME` into it: `docker run --rm -v bangent_data:/data:ro -v bangent_sandbox-home:/home debian:trixie-slim sh -c 'cp -a /data/home/. /home/agent/ && chown -R 1000:1000 /home/agent'`.
+
+   Deploying again (`up -d --build`) restarts the server without losing a run: on SIGTERM it leaves running sessions in flight, and the next start picks each one up. A command the agent was running keeps running in the sandbox and its result is read when it ends; any other cut-off tool call is marked interrupted, and Pi continues with a note saying why (ADR 0020). The sandbox is recreated only when its image changes, and that loses the commands running in it then.
 
    Upgrading from a version with chat layers: back up `/data` first; migration 0008 drops the old transcript copies. Earlier sessions keep their Pi session files and run where they ran; changes never applied from a layer stay under `/data/layers/<session>/upper` and the log says so. An existing `/data/agent` configuration is no longer the default: move its files to `/workspace/platform` or set `PI_CODING_AGENT_DIR=/data/agent`. `BANGENT_PI_MODEL` or `BANGENT_PI_AGENT_DIR` in `.env` stops the start and names what replaces it.
 
@@ -91,11 +93,11 @@ The app has one account: the admin, made on the first visit to `/setup`. See `do
 
    The health check reads the public `GET /api/health`, which answers only `{"ok":true}` (200) or `{"ok":false}` (503) and prints `healthy` or `unhealthy: …`. A container with no account, or with `pi` and no model yet, is healthy, so the proxy serves `/setup` and `/settings`. Only a Pi that cannot start at all is unhealthy; the startup log line `bangent provider: …` says why, and ends with where tools act (`tools act in the sandbox at http://sandbox:3001`). Traefik routes only to a healthy container. Signed in, `/api/config` and `/settings` show the model and any problem with Pi's files. No output shows a key.
 
-4. Keep the data: accounts and the session index and attachments live in the volume `bangent_data` at `/data`, and the agent's `HOME` in `bangent_home`; the projects, including the `platform` project (`/workspace/platform`: `models.json` with the keys, and `sessions/` with every conversation), live in the volume `bangent_workspace` at `/workspace`. Both survive `down`, `up --build` and host restarts (not `down -v`). Back them up while stopped, and keep the backup as private as the keys:
+4. Keep the data: accounts and the session index and attachments live in the volume `bangent_data` at `/data`, and the sandbox's machine in the `bangent_sandbox-*` volumes; the projects, including the `platform` project (`/workspace/platform`: `models.json` with the keys, and `sessions/` with every conversation), live in the volume `bangent_workspace` at `/workspace`. All survive `down`, `up --build` and host restarts (not `down -v`). Back them up while stopped, and keep the backup as private as the keys:
 
    ```bash
    docker compose -f deploy/docker-compose.yml stop
-   docker run --rm -v bangent_data:/data:ro -v bangent_workspace:/workspace:ro -v bangent_home:/home/agent:ro -v "$PWD":/backup debian:trixie-slim tar czf /backup/bangent.tgz /data /workspace /home/agent
+   docker run --rm -v bangent_data:/data:ro -v bangent_workspace:/workspace:ro -v bangent_sandbox-home:/home:ro -v "$PWD":/backup debian:trixie-slim tar czf /backup/bangent.tgz /data /workspace /home
    docker compose -f deploy/docker-compose.yml start
    ```
 
@@ -105,7 +107,7 @@ The app has one account: the admin, made on the first visit to `/setup`. See `do
    docker compose -f deploy/docker-compose.yml exec sandbox sudo apt-get install -y jq
    ```
 
-   That lives in the container's writable layer and goes away on the next `up --build`, so a dependency the deployment must have belongs in `deploy/Dockerfile` — the agent writes it there in the same pull request. A sandbox the agent spoiled comes back with `up -d --force-recreate sandbox`, and the server and its sessions are untouched; `/data`, `/workspace` and `/home/agent` are the state, and step 4 is their backup.
+   It stays: `/usr`, `/etc`, `/var` and `/opt` are volumes, so it survives `up --build`, like a package on a machine. A sandbox the agent spoiled is reset to the image by removing its machine volumes — `docker compose -f deploy/docker-compose.yml rm -sf sandbox && docker volume rm bangent_sandbox-usr bangent_sandbox-etc bangent_sandbox-var bangent_sandbox-opt bangent_sandbox-root`, then `up -d` — and the server and its sessions are untouched. A new base image reaches only a reset sandbox, so a dependency every new sandbox must have still belongs in `deploy/Dockerfile`.
 
 6. The image is the runtime, not an inventory (ADR 0018), so the browser tests need one command first — in the sandbox, from a checkout in `/workspace`:
 
@@ -114,7 +116,7 @@ The app has one account: the admin, made on the first visit to `/setup`. See `do
    docker compose -f deploy/docker-compose.yml exec -w /workspace/bangent sandbox sh -c 'bun install && ./scripts/browser-env.sh && bun run test:e2e'
    ```
 
-   `scripts/browser-env.sh` installs Chromium's libraries and the browser revision `bun.lock` names; it runs twice without effect, and after a rebuild it has to run again.
+   `scripts/browser-env.sh` installs Chromium's libraries and the browser revision `bun.lock` names; it runs twice without effect, and what it installs stays across deploys.
 
 ## Layout
 

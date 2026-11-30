@@ -1,4 +1,4 @@
-import { type ExecFrame, type ExecRequest, type FsRequest, type FsResult, type SandboxError, sandboxPaths, type ToolName, type ToolResult } from './wire'
+import { type ExecFrame, type FsRequest, type JobRequest, type FsResult, type SandboxError, sandboxPaths, type ToolName, type ToolResult } from './wire'
 
 export interface SandboxClientOptions {
   /** The sandbox service, e.g. `http://sandbox:3001`. */
@@ -67,35 +67,51 @@ export class SandboxClient {
     return ((await (await this.#post(sandboxPaths.tool, { name, cwd, params }, signal)).json()) as { value: ToolResult }).value
   }
 
+  /** Stops job `id`; false when it has already ended or is unknown. */
+  async kill(id: string): Promise<boolean> {
+    return ((await (await this.#post(sandboxPaths.kill, { id })).json()) as { value: boolean }).value
+  }
+
   /**
-   * Runs a command in the sandbox and streams its output to `onData`. Resolves with the exit code; rejects with `aborted` or
-   * `timeout:<seconds>`, as Pi's local shell does, so its bash tool reports them the same way.
+   * Starts job `request.id` (or follows it, with `attach`) and streams its output to `onData`. Resolves with the exit code;
+   * rejects with `aborted` or `timeout:<seconds>`, as Pi's local shell does, so its bash tool reports them the same way. `signal`
+   * kills the job. A request that fails, or a server that goes away, leaves the job running (ADR 0020).
    */
-  async exec(request: ExecRequest, { onData, signal }: { onData: (data: Buffer) => void; signal?: AbortSignal }): Promise<{ exitCode: number | null }> {
-    const response = await this.#post(sandboxPaths.exec, request, signal)
-    const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader()
-    let buffer = ''
+  async exec(request: JobRequest, { onData, signal }: { onData: (data: Buffer) => void; signal?: AbortSignal }): Promise<{ exitCode: number | null }> {
+    if (signal?.aborted) throw new Error('aborted')
+    const reading = new AbortController()
+    const onAbort = () => {
+      reading.abort()
+      void this.kill(request.id).catch(() => {})
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
     try {
-      for (;;) {
-        const { value, done } = await reader.read()
-        if (done) break
-        buffer += value
-        let newline: number
-        while ((newline = buffer.indexOf('\n')) >= 0) {
-          const frame = JSON.parse(buffer.slice(0, newline)) as ExecFrame
-          buffer = buffer.slice(newline + 1)
-          if ('out' in frame) onData(Buffer.from(frame.out, 'base64'))
-          else if ('exit' in frame) return { exitCode: frame.exit }
-          else throw new SandboxOperationError(frame.error)
+      const response = await this.#post(sandboxPaths.exec, request, reading.signal)
+      const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader()
+      let buffer = ''
+      try {
+        for (;;) {
+          const { value, done } = await reader.read()
+          if (done) break
+          buffer += value
+          let newline: number
+          while ((newline = buffer.indexOf('\n')) >= 0) {
+            const frame = JSON.parse(buffer.slice(0, newline)) as ExecFrame
+            buffer = buffer.slice(newline + 1)
+            if ('out' in frame) onData(Buffer.from(frame.out, 'base64'))
+            else if ('exit' in frame) return { exitCode: frame.exit }
+            else throw new SandboxOperationError(frame.error)
+          }
         }
+      } finally {
+        reader.releaseLock()
       }
+      throw new SandboxUnavailableError('the sandbox closed the command stream before it ended')
     } catch (error) {
       if (signal?.aborted) throw new Error('aborted')
       throw error
     } finally {
-      reader.releaseLock()
+      signal?.removeEventListener('abort', onAbort)
     }
-    if (signal?.aborted) throw new Error('aborted')
-    throw new SandboxUnavailableError('the sandbox closed the command stream before it ended')
   }
 }
