@@ -19,8 +19,10 @@ import { useSession } from './use-session'
 
 const styles = stylex.create({
   shell: {
+    position: 'relative',
     display: 'grid',
     gridTemplateColumns: { default: `${size.sessionRail} minmax(0, 1fr)`, [breakpoint.stack]: 'minmax(0, 1fr)' },
+    gridTemplateRows: 'minmax(0, 1fr)',
     height: '100dvh',
     overflow: 'hidden',
   },
@@ -34,6 +36,7 @@ const styles = stylex.create({
     minWidth: 0,
     minHeight: 0,
     overflowY: 'auto',
+    overscrollBehavior: 'contain',
     paddingBlock: space.xl,
     paddingInline: space.lg,
     borderInlineEndWidth: border.hairline,
@@ -127,6 +130,7 @@ const styles = stylex.create({
     minHeight: 0,
     overflowX: 'hidden',
     overflowY: 'auto',
+    overscrollBehavior: 'contain',
   },
   emptyScroll: { display: 'none' },
   messages: {

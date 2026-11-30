@@ -16,14 +16,21 @@
   font-display: swap;
 }
 
-:root:not([data-theme]) {
-  color-scheme: light dark;
-}
-
 :root,
 [data-theme] {
   accent-color: var(--bangent-color-iris);
   caret-color: var(--bangent-color-iris);
+  --bangent-scrollbar-thumb: var(--bangent-color-field-edge);
+  --bangent-scrollbar-track: transparent;
+  scrollbar-color: var(--bangent-scrollbar-thumb) var(--bangent-scrollbar-track);
+}
+
+@media (prefers-contrast: more) {
+  :root,
+  [data-theme] {
+    --bangent-scrollbar-thumb: var(--bangent-color-ink);
+    --bangent-scrollbar-track: var(--bangent-color-surface);
+  }
 }
 
 @media (forced-colors: none) {
@@ -39,6 +46,36 @@
   box-sizing: border-box;
 }
 
+* {
+  scrollbar-width: thin;
+}
+
+@supports not (scrollbar-color: auto) {
+  * {
+    scrollbar-width: auto;
+  }
+
+  *::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+
+  *::-webkit-scrollbar-thumb {
+    background: var(--bangent-scrollbar-thumb);
+    border-radius: 999px;
+  }
+
+  *::-webkit-scrollbar-track {
+    background: var(--bangent-scrollbar-track);
+  }
+}
+
 html {
   background: var(--bangent-color-paper);
+}
+
+html:has([data-testid='chat-page']),
+body:has([data-testid='chat-page']) {
+  height: 100%;
+  overflow: hidden;
 }
