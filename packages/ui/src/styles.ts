@@ -127,7 +127,7 @@ export const surface = create({
     outlineStyle: 'none',
   },
   embeddedTextarea: {
-    minHeight: `calc(2lh + ${space.sm})`,
+    minHeight: { default: `calc(2lh + ${space.sm})`, [breakpoint.compact]: size.touchTarget },
     alignContent: { default: 'start', ':placeholder-shown': 'center' },
     maxHeight: `min(calc(6lh + ${space.sm}), 24dvh)`,
     paddingInline: space.xs,

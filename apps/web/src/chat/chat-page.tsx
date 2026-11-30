@@ -135,7 +135,7 @@ const styles = create({
     alignItems: 'center',
     flexShrink: 0,
     gap: space.sm,
-    paddingBlock: { default: space.lg, [breakpoint.compact]: space.sm },
+    paddingBlock: { default: space.lg, [breakpoint.compact]: 0 },
   },
   title: {
     flexGrow: 1,
@@ -175,7 +175,7 @@ const styles = create({
     display: 'flex',
     flexDirection: 'column',
     gap: space.xl,
-    paddingBlock: space.xl,
+    paddingBlock: { default: space.xl, [breakpoint.compact]: space.lg },
   },
   entryTitle: {
     display: 'flex',
@@ -200,10 +200,10 @@ const styles = create({
   },
   footer: {
     flexShrink: 0,
-    paddingBottom: `max(${space.lg}, env(safe-area-inset-bottom))`,
+    paddingBottom: { default: `max(${space.lg}, env(safe-area-inset-bottom))`, [breakpoint.compact]: `max(${space.sm}, env(safe-area-inset-bottom))` },
   },
   writingArea: {
-    paddingBlockStart: space.sm,
+    paddingBlockStart: { default: space.sm, [breakpoint.compact]: 0 },
   },
   projectBar: {
     display: 'flex',

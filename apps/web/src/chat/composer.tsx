@@ -70,7 +70,7 @@ const styles = create({
     alignItems: 'center',
     minWidth: 0,
     paddingInline: space.sm,
-    paddingBlockStart: space.sm,
+    paddingBlockStart: { default: space.sm, [breakpoint.compact]: 0 },
   },
   tools: {
     display: 'flex',

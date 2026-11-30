@@ -37,14 +37,17 @@ const styles = create({
   },
   assistant: {
     display: 'grid',
-    gridTemplateColumns: `${size.markSmall} minmax(0, 1fr)`,
+    gridTemplateColumns: { default: `${size.markSmall} minmax(0, 1fr)`, [breakpoint.stack]: 'minmax(0, 1fr)' },
     alignItems: 'start',
     columnGap: space.sm,
     minWidth: 0,
   },
-  mark: { paddingTop: space.xs },
+  mark: {
+    display: { default: 'block', [breakpoint.stack]: 'none' },
+    paddingTop: space.xs,
+  },
   markAtSummary: { paddingTop: { default: space.sm, [breakpoint.compact]: space.md } },
-  content: { gridColumn: 2, minWidth: 0 },
+  content: { gridColumn: { default: 2, [breakpoint.stack]: 1 }, minWidth: 0 },
   text: {
     margin: 0,
     whiteSpace: 'pre-wrap',

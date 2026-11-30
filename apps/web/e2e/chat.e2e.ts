@@ -364,7 +364,7 @@ test('model search keeps the draft and its selection, and sends nothing', async 
   await expectNoHorizontalOverflow(page)
 })
 
-test('the empty writing line opens above its tools without replacing the focused draft', async ({ page }) => {
+test('the writing line opens above its tools without replacing the focused draft', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   await open(page)
   await newChat(page)
@@ -378,25 +378,15 @@ test('the empty writing line opens above its tools without replacing the focused
     const line = (await draft.boundingBox())!
     const action = (await sendButton.boundingBox())!
     const attachBox = (await attach.boundingBox())!
-    const inline = width >= 390
-    if (inline) {
-      expect(line.y).toBeLessThan(action.y + action.height)
-      expect(line.y + line.height).toBeGreaterThan(action.y)
-      expect(line.x + line.width).toBeLessThanOrEqual(attachBox.x)
-    } else {
-      expect(line.y + line.height).toBeLessThanOrEqual(action.y)
-      expect(line.x + line.width).toBeGreaterThan(attachBox.x)
-      expect(line.height).toBeLessThan(50)
-    }
+    expect(line.y + line.height).toBeLessThanOrEqual(attachBox.y)
     if (width < 768) {
+      expect(line.height).toBeLessThan(50)
       for (const target of [action, attachBox, (await model.boundingBox())!]) {expect(Math.min(target.width, target.height)).toBeGreaterThanOrEqual(44)}
     }
     await draft.pressSequentially('a')
     await expect(draft).toBeFocused()
     await expect(sendButton).toBeEnabled()
     const writing = (await draft.boundingBox())!
-    if (inline) {expect(writing.width).toBeGreaterThan(line.width)}
-    else {expect(writing.width).toBeGreaterThan(line.width * 0.9)}
     expect(writing.y + writing.height).toBeLessThanOrEqual((await attach.boundingBox())!.y + 1)
     await draft.press('Tab')
     await expect(attach).toBeFocused()
