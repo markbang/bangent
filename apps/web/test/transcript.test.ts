@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { applyRecord, createSessionView, type SessionRecord } from '@bangent/sdk'
+import { applyRecord, createSessionView, type SessionRecord, type SessionView } from '@bangent/sdk'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
@@ -250,4 +250,32 @@ test("an edit shows Pi's unified patch and diff counts; a group sums its duratio
   expect(thinkingPreview('\n  First   line\nSecond line')).toBe('First line')
   expect(formatToolSummary(toolGroupStats(steps), steps)).toBe('2 tool calls · 300ms · bash')
   expect(formatToolSummary(toolGroupStats([steps[0]!]), [steps[0]!])).toBe('edit x.ts · 300ms')
+})
+
+test('a tool call cut off by a restart reads as failed, not running, once the conversation has moved on', () => {
+  const cut = {
+    role: 'assistant' as const,
+    content: [{ type: 'toolCall' as const, id: 'lost', name: 'bash', arguments: { command: 'pkill -f server.ts' } }],
+    stopReason: 'toolUse' as const,
+    timestamp: 1,
+  }
+  const lostStatus = (view: SessionView) =>
+    blocksOf(view).flatMap((block) => (block.kind === 'trace' ? block.items : [])).find((item) => item.kind === 'tool' && item.step.id === 'lost')?.step
+
+  const resumed = {
+    ...createSessionView({
+      messages: [
+        { role: 'user', content: 'test it', timestamp: 0 },
+        cut,
+        { role: 'user', content: '继续', timestamp: 2 },
+        { role: 'assistant', content: [{ type: 'toolCall', id: 'next', name: 'bash', arguments: { command: 'bun test' } }], stopReason: 'toolUse', timestamp: 3 },
+      ],
+    }),
+    running: true,
+  }
+  expect(lostStatus(resumed)).toMatchObject({ status: 'failed' })
+  expect(blocksOf(resumed).flatMap((block) => (block.kind === 'trace' ? block.items : [])).find((item) => item.step.id === 'next')).toMatchObject({ step: { status: 'running' } })
+
+  const stillRunning = { ...createSessionView({ messages: [{ role: 'user', content: 'test it', timestamp: 0 }, cut] }), running: true }
+  expect(lostStatus(stillRunning)).toMatchObject({ status: 'running' })
 })

@@ -77,7 +77,11 @@ export function blocksOf(view: SessionView): Block[] {
     turn = []
   }
 
-  const assistant = (message: AssistantMessage, id: string, streaming: boolean) => {
+  // Only the newest assistant message can still have a tool running: one followed by anything but tool results was cut off,
+  // e.g. by a server restart, and its unanswered calls will never get a result.
+  let newest = view.messages.length - 1
+  while (newest >= 0 && view.messages[newest]!.role === 'toolResult') newest--
+  const assistant = (message: AssistantMessage, id: string, streaming: boolean, open = streaming) => {
     message.content.forEach((block, index) => {
       const lastInMessage = index === message.content.length - 1
       if (block.type === 'text') {
@@ -90,7 +94,7 @@ export function blocksOf(view: SessionView): Block[] {
         const result = results.get(block.id)
         const run = view.tools[block.id]
         const args = streaming && Object.keys(block.arguments).length === 0 ? parsedArgs(view.partialArgs[index]) : block.arguments
-        const status: StepStatus = result ? (result.isError ? 'failed' : 'done') : run ? (run.running ? 'running' : run.isError ? 'failed' : 'done') : streaming ? 'streaming' : view.running ? 'running' : 'failed'
+        const status: StepStatus = result ? (result.isError ? 'failed' : 'done') : run ? (run.running ? 'running' : run.isError ? 'failed' : 'done') : streaming ? 'streaming' : open && view.running ? 'running' : 'failed'
         const output = result ? { content: result.content, details: result.details } : (run?.result ?? run?.partialResult)
         turn.push({
           kind: 'tool',
@@ -115,7 +119,7 @@ export function blocksOf(view: SessionView): Block[] {
         blocks.push({ kind: 'user', id, text: textOf(message.content), images: imagesOf(message.content) })
         return
       case 'assistant':
-        return assistant(message, id, false)
+        return assistant(message, id, false, index === newest && !view.streaming)
       case 'bashExecution':
         flush()
         blocks.push({
