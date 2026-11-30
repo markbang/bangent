@@ -48,6 +48,16 @@ describe('static asset compression', () => {
     expect((await fontRes!.arrayBuffer()).byteLength).toBe(4096)
   })
 
+  test('revalidates static files that are not hashed', async () => {
+    const first = await serve(new Request('http://localhost/manifest.webmanifest'), '/manifest.webmanifest')
+    expect(first?.headers.get('cache-control')).toBe('public, no-cache')
+    const tag = first?.headers.get('etag')
+    expect(tag).toMatch(/^W\/".+"$/)
+    const second = await serve(new Request('http://localhost/manifest.webmanifest', { headers: { 'if-none-match': tag! } }), '/manifest.webmanifest')
+    expect(second?.status).toBe(304)
+    expect((await second!.arrayBuffer()).byteLength).toBe(0)
+  })
+
   test('ignores traversal and non-GET requests', async () => {
     expect(await serve(new Request('http://localhost/../etc/passwd'), '/../etc/passwd')).toBeUndefined()
     expect(await serve(new Request('http://localhost/assets/app.js', { method: 'POST' }), '/assets/app.js')).toBeUndefined()

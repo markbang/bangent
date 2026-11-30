@@ -10,7 +10,11 @@ export function agentClient(origin: string, authorization: string, send: (reques
     url.pathname = incoming.pathname
     url.search = incoming.search
     const headers = new Headers({ authorization, ...(owner && { [ownerHeader]: owner }), 'accept-encoding': 'identity' })
-    for (const name of ['accept', 'content-type', 'content-length', 'last-event-id', 'upload-offset']) {
+    // A GET can revalidate: the agent answers 304 when the browser already holds the body.
+    const forwarded = request.method === 'GET' || request.method === 'HEAD'
+      ? ['accept', 'content-type', 'content-length', 'last-event-id', 'upload-offset', 'if-none-match', 'if-modified-since']
+      : ['accept', 'content-type', 'content-length', 'last-event-id', 'upload-offset']
+    for (const name of forwarded) {
       const value = request.headers.get(name)
       if (value !== null) {headers.set(name, value)}
     }

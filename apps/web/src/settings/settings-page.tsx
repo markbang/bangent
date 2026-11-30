@@ -7,7 +7,7 @@ import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import { signOut } from '../auth/auth-client'
 import { page } from '../page-styles'
-import { getSettings, removeProvider, saveModel, saveModelOverrides, saveProvider } from './settings-client';
+import { cachedSettings, getSettings, removeProvider, saveModel, saveModelOverrides, saveProvider } from './settings-client';
 import type { SettingsView } from './settings-client';
 
 const styles = create({
@@ -176,11 +176,11 @@ const providerExample = `{
 }`
 
 export function SettingsPage() {
-  const [view, setView] = useState<SettingsView | undefined>(undefined)
+  const [view, setView] = useState<SettingsView | undefined>(cachedSettings)
   const [editing, setEditing] = useState<string | null>(null)
   const [provider, setProvider] = useState('')
   const [configJson, setConfigJson] = useState('{}')
-  const [overridesJson, setOverridesJson] = useState('{}')
+  const [overridesJson, setOverridesJson] = useState(() => JSON.stringify(cachedSettings()?.modelOverrides ?? {}, null, 2))
   const [apiKey, setApiKey] = useState('')
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState<string | undefined>(undefined)

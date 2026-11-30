@@ -1,6 +1,6 @@
 import { Button, Dialog, Icon, IconButton, Menu, Sheet, TextInput, visuallyHidden } from '@bangent/ui'
 import { border, breakpoint, color, size, space, type } from '@bangent/ui/tokens.stylex'
-import type { ModelRef, Project } from '@bangent/sdk';
+import type { ModelsAnswer, ModelRef, PiCommandInfo, Project, ProjectList } from '@bangent/sdk';
 import { create, props } from '@stylexjs/stylex'
 import { useNavigate } from '@tanstack/react-router'
 import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
@@ -8,6 +8,7 @@ import type { FormEvent } from 'react';
 import { api } from '../api'
 import { BrandMark } from '../brand-mark'
 import { page } from '../page-styles'
+import { cached, forget, peek } from '../request-cache'
 import { warn } from '../warn'
 import { askId, AskStack } from './asks';
 import type { Ask, AskAnswer } from './asks';
@@ -25,6 +26,12 @@ import { ThemeToggle, useTheme } from './theme-toggle'
 import { useSession } from './use-session'
 import { useSubmissions } from './use-submissions'
 import { useSessionList } from './use-session-list'
+
+const choicesOf = (models: ModelsAnswer, commands: ReadonlyArray<PiCommandInfo>): PiChoices => ({
+  models: models.models,
+  thinkingLevels: models.thinkingLevels,
+  commands: commands.map((command) => command.name),
+})
 
 const styles = create({
   shell: {
@@ -382,7 +389,7 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
   const creation = useRef(0)
   const sessionId = creating && creating.id !== routeId ? undefined : routeId
   const { sessions, rename } = useSessionList(routeId !== undefined)
-  const [projects, setProjects] = useState<ReadonlyArray<Project>>([])
+  const [projects, setProjects] = useState<ReadonlyArray<Project>>(() => peek<ProjectList>('projects')?.projects ?? [])
   const [sheetOpen, setSheetOpen] = useState(false)
   /** The file panel: closed, open on the file list (`target` null), or open on one file. */
   const [preview, setPreview] = useState<{ target: PreviewTarget | null } | null>(null)
@@ -419,6 +426,14 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
   const theme = useTheme()
   const stacked = useStacked()
   const activeId = sessionId ?? ''
+  const sessionRef = useRef(sessionId)
+  useLayoutEffect(() => { sessionRef.current = sessionId }, [sessionId])
+  const rememberedChoices = useMemo(() => {
+    if (sessionId === undefined) {return undefined}
+    const models = peek<ModelsAnswer>(`session:${sessionId}:models`)
+    const commands = peek<ReadonlyArray<PiCommandInfo>>(`session:${sessionId}:commands`)
+    return models && commands ? choicesOf(models, commands) : undefined
+  }, [sessionId])
 
   const goTo = (id: string, replace = false) => navigate({ to: '/s/$sessionId', params: { sessionId: id }, replace })
 
@@ -438,8 +453,7 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
   const draftSave = useDraftSave(sessionId, draft, loaded, snapshot?.draft)
 
   useEffect(() => {
-    void api
-      .projects()
+    void cached('projects', () => api.projects(), 300_000)
       .then((list) => setProjects(list.projects))
       .catch((error: unknown) => warn('Listing projects failed', error))
   }, [])
@@ -573,6 +587,7 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
     draftSave.flush()
     try {
       await api.sessions.setProject(sessionId, project)
+      forget(`session:${sessionId}:`)
       setChoices(undefined)
       reload()
     } catch (error) {
@@ -597,6 +612,7 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
     setProjectError(undefined)
     try {
       const created = await api.createProject({ name: trimmed })
+      forget('projects')
       setProjects((current) => [...current.filter((entry) => entry.id !== created.id), created].sort((a, b) => a.name.localeCompare(b.name)))
       setNewProjectOpen(false)
       setProjectName('')
@@ -611,6 +627,7 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
 
   const deleteSession = async (id: string) => {
     await api.sessions.delete(id)
+    forget(`session:${id}:`)
     const remaining = sessions.filter((session) => session.id !== id)
     if (id !== activeId) {return}
     const next = remaining.find((session) => !session.archived && session.hasMessages)
@@ -620,11 +637,20 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
 
   const loadChoices = () => {
     if (sessionId === undefined || !ready || snapshot?.cursor === null) {return}
-    void Promise.all([api.sessions.models(sessionId), api.sessions.commands(sessionId)])
-      .then(([models, commands]) => setChoices({ models: models.models, thinkingLevels: models.thinkingLevels, commands: commands.map((command) => command.name) }))
+    const id = sessionId
+    const modelsKey = `session:${id}:models`
+    const commandsKey = `session:${id}:commands`
+    void Promise.all([
+      cached(modelsKey, () => api.sessions.models(id), 60_000),
+      cached(commandsKey, () => api.sessions.commands(id), 60_000),
+    ])
+      .then(([models, commands]) => {
+        if (sessionRef.current !== id) {return}
+        setChoices(choicesOf(models, commands))
+      })
       .catch((error: unknown) => {
         warn('Asking Pi for its models and commands failed', error)
-        setChoices(null)
+        if (sessionRef.current === id) {setChoices(null)}
       })
   }
 
@@ -978,7 +1004,7 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
               running={running || Boolean(view?.bash)}
               model={view?.state.model}
               thinkingLevel={view?.state.thinkingLevel}
-              choices={choices}
+              choices={choices === undefined ? rememberedChoices : choices}
               onLoadChoices={loadChoices}
               onModelChange={changeModel}
               onThinkingChange={changeThinking}
@@ -1018,6 +1044,7 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
         if (stacked) {setSheetOpen(true)}
       }} removed={() => {
         setProjects((current) => current.filter((item) => item.id !== deleteTarget.id))
+        forget('projects')
         setDeleteTarget(null)
         if ((creating?.project ?? snapshot?.session.project ?? activeSession?.project) === deleteTarget.id) {
           creation.current++

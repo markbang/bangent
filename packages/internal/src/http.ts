@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { format } from 'node:util'
 import type { ApiErrorCode, JsonObject, JsonValue } from '@bangent/protocol'
 import type { Context, Env, Hono } from 'hono'
@@ -33,6 +34,30 @@ export async function readJson(c: Context, shape: string, code: ApiErrorCode = '
 /** Credentials travel in the JSON body only; a query string on a credential route is refused before it is read. */
 export function assertNoQuery(c: Context): void {
   if (new URL(c.req.url).search !== '') {throw new ApiError(400, 'credentials-in-url', 'Send credentials in the JSON body; this route takes no query string.')}
+}
+
+/** A strong entity tag for `body`, quoted as HTTP requires. */
+export const entityTag = (body: string): string => `"${createHash('sha256').update(body).digest('base64url').slice(0, 27)}"`
+
+/** Whether an `If-None-Match` header names `tag`, or any representation with `*`. */
+export function ifNoneMatch(header: string | null, tag: string): boolean {
+  for (const part of header?.split(',') ?? []) {
+    const value = part.trim()
+    if (value === '*' || value === tag) {return true}
+  }
+  return false
+}
+
+/**
+ * A JSON answer with a validator, so a client that already holds this body gets 304 and no body. `private` keeps a shared
+ * cache out of one owner's data; `no-cache` still lets the browser store it and revalidate on every use.
+ */
+export function jsonCached(request: Request, value: unknown, cacheControl = 'private, no-cache'): Response {
+  const body = JSON.stringify(value)
+  const etag = entityTag(body)
+  const headers = { 'cache-control': cacheControl, etag }
+  if (ifNoneMatch(request.headers.get('if-none-match'), etag)) {return new Response(null, { status: 304, headers })}
+  return new Response(body, { headers: { ...headers, 'content-type': 'application/json; charset=UTF-8' } })
 }
 
 export function finishRoutes<E extends Env>(app: Hono<E>) {

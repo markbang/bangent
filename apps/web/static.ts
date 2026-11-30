@@ -29,6 +29,10 @@ export function selectEncoding(header: string | null): Encoding | undefined {
   return undefined
 }
 
+/** Whether an `If-None-Match` header names `tag`, or any representation with `*`. */
+const ifNoneMatch = (header: string | null, tag: string) =>
+  header?.split(',').some((part) => part.trim() === tag || part.trim() === '*') ?? false
+
 /**
  * Serves built client files from `clientDir`. Compressible text/JS/CSS assets are cached in memory and encoded once as
  * Brotli or Gzip on demand; `/api` and SSE streams never pass through here.
@@ -52,10 +56,20 @@ export function createStaticFileHandler(clientDir: string) {
 
     const ext = extname(path).toLowerCase()
     const headers = new Headers()
+    const immutable = pathname.startsWith('/assets/')
     // Bun marks an application/manifest+json file as a download; browsers must load it as the manifest instead.
     if (ext === '.webmanifest') {headers.set('content-disposition', 'inline')}
-    if (pathname === '/sw.js' || pathname === '/manifest.webmanifest') {headers.set('cache-control', 'no-cache')}
-    else if (pathname.startsWith('/assets/')) {headers.set('cache-control', 'public, max-age=31536000, immutable')}
+    if (immutable) {
+      headers.set('cache-control', 'public, max-age=31536000, immutable')
+    } else {
+      headers.set('cache-control', 'public, no-cache')
+      const tag = `W/"${file.lastModified.toString(16)}-${file.size.toString(16)}"`
+      headers.set('etag', tag)
+      if (ifNoneMatch(request.headers.get('if-none-match'), tag)) {
+        if (compressibleExtensions.has(ext) && file.size >= minCompressBytes) {headers.set('vary', 'accept-encoding')}
+        return new Response(null, { status: 304, headers })
+      }
+    }
 
     if (!compressibleExtensions.has(ext) || file.size < minCompressBytes) {
       if (request.method === 'HEAD') {

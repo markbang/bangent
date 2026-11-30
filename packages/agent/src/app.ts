@@ -23,7 +23,7 @@ import { sessionListStream } from './sessions/list-stream'
 import type { OwnerSessions, SessionRow, SessionStore } from './sessions/session-store'
 import { SettingsInputError } from './settings/input'
 
-import { ApiError, assertNoQuery, finishRoutes, readJson } from '@bangent/internal/http'
+import { ApiError, assertNoQuery, finishRoutes, jsonCached, readJson } from '@bangent/internal/http'
 import { authorized, ownerHeader } from '@bangent/internal/agent-link'
 
 export type AgentEnv = { Variables: { owner: string } }
@@ -128,9 +128,9 @@ export function createAgentApp({ authorization, pi, sessions, attachments, heart
     await next()
   })
 
-  app.get(paths.config, async (c) => c.json(await settings.config()))
+  app.get(paths.config, async (c) => jsonCached(c.req.raw, await settings.config()))
 
-  app.get(paths.settings, async (c) => c.json(await settings.view()))
+  app.get(paths.settings, async (c) => jsonCached(c.req.raw, await settings.view()))
 
   app.put('/api/settings/providers/:id', async (c) => {
     assertNoQuery(c)
@@ -153,7 +153,7 @@ export function createAgentApp({ authorization, pi, sessions, attachments, heart
     return c.json(await settingsChange(settings.setModelOverrides(body)))
   })
 
-  app.get(paths.projects, (c) => c.json({ root: projects.root, projects: projects.list() }))
+  app.get(paths.projects, (c) => jsonCached(c.req.raw, { root: projects.root, projects: projects.list() }))
 
   app.post(paths.projects, async (c) => {
     const { name } = await readJson(c, '{ "name": string }', 'invalid-project')
@@ -247,7 +247,7 @@ export function createAgentApp({ authorization, pi, sessions, attachments, heart
 
   app.get(paths.sessions, (c) => {
     const owner = ownerSessions(c)
-    return c.req.header('accept') === 'text/event-stream' ? rail.open(c, owner) : c.json({ sessions: owner.list().map(listEntry) })
+    return c.req.header('accept') === 'text/event-stream' ? rail.open(c, owner) : jsonCached(c.req.raw, { sessions: owner.list().map(listEntry) })
   })
 
   app.post(paths.sessions, async (c) => {
@@ -383,7 +383,7 @@ export function createAgentApp({ authorization, pi, sessions, attachments, heart
 
   app.get('/api/sessions/:id/models', async (c) => {
     const live = await hostOf(c, rowOf(c))
-    return c.json(await piCall(() => live.models()))
+    return jsonCached(c.req.raw, await piCall(() => live.models()))
   })
 
   app.post('/api/sessions/:id/model', async (c) => {
@@ -404,7 +404,7 @@ export function createAgentApp({ authorization, pi, sessions, attachments, heart
 
   app.get('/api/sessions/:id/commands', async (c) => {
     const live = await hostOf(c, rowOf(c))
-    return c.json({ commands: await piCall(() => live.commands()) })
+    return jsonCached(c.req.raw, { commands: await piCall(() => live.commands()) })
   })
 
   app.post('/api/sessions/:id/compact', async (c) => {
@@ -655,7 +655,7 @@ export function createAgentApp({ authorization, pi, sessions, attachments, heart
   app.get('/api/sessions/:id/files', (c) => {
     const row = rowOf(c)
     try {
-      return c.json({ files: listFiles(c.req.query('q') ?? '', { root: row.cwd }) })
+      return jsonCached(c.req.raw, { files: listFiles(c.req.query('q') ?? '', { root: row.cwd }) })
     } catch (error) {
       if (error instanceof InvalidFileQueryError) {throw new ApiError(400, 'invalid-query', error.message)}
       throw error
