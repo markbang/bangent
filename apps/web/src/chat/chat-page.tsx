@@ -13,6 +13,7 @@ import { AttachmentUploadError, oversizeMessage, uploadAttachment } from './atta
 import { Composer, type PiChoices } from './composer'
 import { type BuiltinCommand, shellCommand } from './composer-model'
 import { ConversationList, orderProjects, sessionLabel, type Session } from './conversation-list'
+import { FilePreview, PreviewContext, type PreviewTarget } from './file-preview'
 import { MessageList } from './message-list'
 import { themeActionLabel, ThemeToggle, useTheme } from './theme-toggle'
 import { useSession } from './use-session'
@@ -29,6 +30,8 @@ const styles = stylex.create({
   shellCollapsed: {
     gridTemplateColumns: 'minmax(0, 1fr)',
   },
+  previewColumns: { gridTemplateColumns: `${size.sessionRail} minmax(0, 1fr) minmax(0, 1fr)` },
+  previewCollapsed: { gridTemplateColumns: 'repeat(2, minmax(0, 1fr))' },
   sidebar: {
     display: { default: 'flex', [breakpoint.stack]: 'none' },
     flexDirection: 'column',
@@ -312,6 +315,16 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
   const [sessions, setSessions] = useState<readonly Session[]>([])
   const [projects, setProjects] = useState<readonly Project[]>([])
   const [sheetOpen, setSheetOpen] = useState(false)
+  const [preview, setPreview] = useState<PreviewTarget | null>(null)
+  const trigger = useRef<HTMLElement | null>(null)
+  const openPreview = (target: PreviewTarget) => {
+    trigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    setPreview(target)
+  }
+  const closePreview = () => {
+    setPreview(null)
+    requestAnimationFrame(() => trigger.current?.focus({ preventScroll: true }))
+  }
   const [collapsed, setCollapsed] = useState(false)
   const [searchOpen, setSearchOpen] = useState(false)
   const [query, setQuery] = useState('')
@@ -370,6 +383,7 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
     })().catch((error: unknown) => console.warn('Loading sessions failed', error))
     setChoices(undefined)
     setAttachments([])
+    setPreview(null)
     setComposerError(undefined)
     return () => {
       cancelled = true
@@ -686,7 +700,7 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
   const statuses = Object.entries(view?.statuses ?? {})
 
   return (
-    <div data-testid="chat-page" {...stylex.props(styles.shell, collapsed && styles.shellCollapsed)}>
+    <div data-testid="chat-page" {...stylex.props(styles.shell, collapsed && styles.shellCollapsed, preview && stacked === false && (collapsed ? styles.previewCollapsed : styles.previewColumns))}>
       {collapsed ? null : (
         <aside {...stylex.props(styles.sidebar)}>
           <div {...stylex.props(styles.sidebarHeader)}>
@@ -785,7 +799,7 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
         <div ref={scroll.ref} onScroll={scroll.onScroll} {...stylex.props(styles.scroll, firstPrompt && styles.emptyScroll)}>
           {view && hasMessages ? (
             <div {...stylex.props(page.column, styles.messages)}>
-              <MessageList view={view} />
+              <PreviewContext value={{ cwd: snapshot!.session.cwd, open: openPreview }}><MessageList view={view} /></PreviewContext>
             </div>
           ) : null}
         </div>
@@ -904,6 +918,12 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
           </div>
         </footer>
       </main>
+
+      {preview && ready && sessionId ? (stacked ? (
+        <Dialog fullScreen open title="File preview" closeLabel="Close preview" onOpenChange={(open) => { if (!open) closePreview() }}>
+          <FilePreview mobile session={sessionId} target={preview} close={closePreview} />
+        </Dialog>
+      ) : <FilePreview mobile={false} session={sessionId} target={preview} close={closePreview} />) : null}
 
       <Dialog
         open={newProjectOpen}

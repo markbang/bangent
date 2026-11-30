@@ -175,6 +175,7 @@ export function createClient({ baseUrl = '', fetch: send = (input, init) => glob
       setProject: async (sessionId: string, project: string): Promise<SessionSummary> =>
         (await read<SessionAnswer>(paths.session(sessionId), jsonBody('PATCH', { project }))).session,
       delete: async (sessionId: string) => void (await call(paths.session(sessionId), { method: 'DELETE' })),
+      preview: async (sessionId: string, path: string, options?: CallOptions) => (await call(paths.preview(sessionId, path), options)).blob(),
       files: async (sessionId: string, query: string, options?: CallOptions): Promise<string[]> =>
         (await read<FileList>(`${paths.files(sessionId)}?q=${encodeURIComponent(query)}`, { ...options })).files,
     },

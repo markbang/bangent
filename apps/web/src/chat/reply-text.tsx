@@ -1,7 +1,8 @@
 import { color, radius, space, type } from '@bangent/ui/tokens.stylex'
 import * as stylex from '@stylexjs/stylex'
 import Markdown, { RuleType, type MarkdownToJSX } from 'markdown-to-jsx/react'
-import { memo, type PropsWithChildren } from 'react'
+import { FileLink } from './file-preview'
+import { Fragment, memo, type PropsWithChildren } from 'react'
 
 const styles = stylex.create({
   body: {
@@ -50,6 +51,11 @@ const options: MarkdownToJSX.Options = {
   preserveFrontmatter: true,
   wrapper: null,
   renderRule(next, node, _renderChildren, state) {
+    if (node.type === RuleType.text && !state.inAnchor) {
+      const parts = node.text.split(/(?<![\w.:/@%-])((?:\.?\/?[\p{L}\p{N}_-][\p{L}\p{N}_.-]*\/)*[\p{L}\p{N}_-][\p{L}\p{N}_.-]*\.(?:html?|png|jpe?g|webp|gif))(?![\w/@%-])/iu)
+      if (parts.length > 1) return <Fragment key={state.key}>{parts.map((part, i) => i % 2 ? <FileLink key={i} path={part} /> : part)}</Fragment>
+    }
+    if (node.type === RuleType.codeInline) return <code key={state.key} {...stylex.props(styles.code)}><FileLink path={node.text} /></code>
     if (node.type === RuleType.codeBlock) return <pre key={state.key} {...stylex.props(styles.block)}><code {...stylex.props(styles.blockCode)}>{node.text}</code></pre>
     return next()
   },
@@ -67,9 +73,9 @@ const options: MarkdownToJSX.Options = {
     blockquote: { props: stylex.props(styles.quote) },
     a: ({ href, children }: PropsWithChildren<{ href?: string }>) => href && /^https?:\/\//i.test(href)
       ? <a href={href} target="_blank" rel="noreferrer" {...stylex.props(styles.link)}>{children}</a>
-      : <span title={href}>{children}</span>,
+      : <FileLink path={href ?? ''}>{children}</FileLink>,
     // Opening saved replies must not make requests on the user's behalf.
-    img: ({ alt, src }: { alt?: string; src?: string }) => <span title={src}>{alt || src}</span>,
+    img: ({ alt, src }: { alt?: string; src?: string }) => <FileLink path={src ?? ''}>{alt || src}</FileLink>,
     table: ({ children }: PropsWithChildren) => <div {...stylex.props(styles.tableScroll)}><table>{children}</table></div>,
     th: ({ children }: PropsWithChildren) => <th {...stylex.props(styles.cell)}>{children}</th>,
     td: ({ children }: PropsWithChildren) => <td {...stylex.props(styles.cell)}>{children}</td>,

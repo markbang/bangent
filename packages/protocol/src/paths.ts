@@ -35,5 +35,6 @@ export const paths = {
   attachment: (sessionId: string, attachmentId: string) => `/api/sessions/${segment(sessionId)}/attachments/${segment(attachmentId)}`,
   attachmentUploads: (sessionId: string) => `/api/sessions/${segment(sessionId)}/attachments/uploads`,
   attachmentUpload: (sessionId: string, uploadId: string) => `/api/sessions/${segment(sessionId)}/attachments/uploads/${segment(uploadId)}`,
+  preview: (sessionId: string, path: string) => `/api/sessions/${segment(sessionId)}/preview?path=${segment(path)}`,
   files: (sessionId: string) => `/api/sessions/${segment(sessionId)}/files`,
 } as const

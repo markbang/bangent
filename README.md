@@ -48,6 +48,8 @@ The first log line names what Pi starts on: `bangent provider: pi (anthropic/cla
 
 **UI only.** Without `BANGENT_PROVIDER`, the same Pi runs on a local stub model, offline: `bangent provider: fake (fake/fake-1)`. Its tools and extensions are real and work in the project.
 
+**Preview a result.** Click an HTML or raster-image path in a reply or under a completed write/edit, or an image returned by a tool. The preview opens beside the conversation on desktop and full-screen on a phone. Refresh rereads the file; **1:1** shows an image at its natural size. HTML previews support static markup, relative stylesheets and local PNG, JPEG, GIF and WebP images, not scripts, external assets or a running dev server. Preview reads require sign-in and stay within the session project; hidden paths, symlinks and files over 10 MiB are not served.
+
 ## Deploy
 
 On an amd64 Linux VPS with Docker Engine 25+ and Compose v2, where Traefik v3 already serves 80/443 through its Docker provider, optionally behind Cloudflare. No KVM is needed. The container is Pi's boundary: Pi runs in the server, and its commands run in the container as its user, with git, ripgrep, fd, ssh, curl, Node and npm, and reach the network. `/workspace/platform` is the platform project: Pi's `models.json`, `settings.json`, extensions, skills and prompt templates live there, and opening it in New chat lets the agent edit them. Commands run from the repository root; compose reads `deploy/.env`. Choices and measurements: `docs/decisions/0005-vps-deploy.md`.

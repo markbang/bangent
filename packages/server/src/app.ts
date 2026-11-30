@@ -20,6 +20,7 @@ import { AttachmentTooLargeError, type AttachmentStore, InvalidUploadError, MAX_
 import type { AuthService } from './auth/auth'
 import { type AuthEnv, clearCookies, clientIp, currentSession, issueCookies, requireOwner } from './auth/http'
 import { InvalidFileQueryError, listFiles } from './files/list-files'
+import { readPreview } from './files/preview'
 import { healthOf } from './health'
 import { AgentFileError } from './pi/agent-dir'
 import { type LiveSession, LiveSessionError } from './pi/live-session'
@@ -605,6 +606,8 @@ export function createChatApp({ auth, pi, sessions, attachments, heartbeatMs = 1
       },
     })
   })
+
+  app.get('/api/sessions/:id/preview', (c) => readPreview(rowOf(c).cwd, c.req.query('path') ?? ''))
 
   app.get('/api/sessions/:id/files', (c) => {
     const row = rowOf(c)
