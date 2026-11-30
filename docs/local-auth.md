@@ -6,7 +6,7 @@ How Pi gets its model and key, and which key to use. Pi's own files configure it
 
 ## Where
 
-Pi's agent directory is the platform's (`docs/decisions/0013-pi-in-the-server.md`): `PI_CODING_AGENT_DIR` when the deployment sets it, else `agent` in the server's data directory, beside the database (`BANGENT_DB`): `.data/agent` under the directory the server starts from by default, `/data/agent` in the container. It is never the server user's own `~/.pi/agent`, and not a project's `.pi/`, which Pi reads as that project's settings. The settings page shows its path.
+Pi's agent directory is the platform's (`docs/decisions/0013-pi-in-the-server.md`): `PI_CODING_AGENT_DIR` when the deployment sets it, else the `platform` project under the workspace root: `~/.local/share/bangent/workspaces/platform` by default on Linux, `/workspace/platform` in the container (`docs/decisions/0014-platform-project.md`). It is a normal project; open it from New chat to edit its files with the agent. It is never the server user's own `~/.pi/agent`, and not a project's `.pi/`, which Pi reads as that project's settings. The settings page shows its path.
 
 | File | Holds | Written by |
 |---|---|---|
@@ -24,11 +24,11 @@ For a custom endpoint or a model list, edit the persistent files on the Docker h
 
 ```sh
 container=$(docker compose -f deploy/docker-compose.yml ps -q bangent)
-data=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Source}}{{end}}{{end}}' "$container")
-test -n "$data" && sudoedit "$data/agent/models.json"
+workspace=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/workspace"}}{{.Source}}{{end}}{{end}}' "$container")
+test -n "$workspace" && sudoedit "$workspace/platform/models.json"
 ```
 
-`models.json` 管端点、模型列表和 key；同目录的 `settings.json` 管 `defaultProvider` / `defaultModel`。保留文件原属主和 `0600` 权限，不要把 `models.json` 贴到聊天或工单。The workspace's `.pi/` is project configuration, not this platform-wide provider store.
+`models.json` 管端点、模型列表和 key；同目录的 `settings.json` 管 `defaultProvider` / `defaultModel`。The `platform` project can also be opened in New chat and edited by the agent. 保留文件原属主和 `0600` 权限，不要把 `models.json` 贴到聊天或工单。The workspace's `.pi/` is project configuration, not this platform-wide provider store.
 
 ## A built-in provider
 
@@ -65,8 +65,8 @@ Pi counts a provider as usable only with an `apiKey`; a dummy one is fine for an
 `pi auth login <provider>` keeps a login in `auth.json`; it needs an interactive terminal (`pi docs/cli.md`). Run it against the agent directory, then restart the server:
 
 ```bash
-PI_CODING_AGENT_DIR="$PWD/.data/agent" node node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js auth login anthropic
-docker compose -f deploy/docker-compose.yml exec bangent sh -c 'PI_CODING_AGENT_DIR=/data/agent node /app/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js auth login anthropic'
+PI_CODING_AGENT_DIR="$HOME/.local/share/bangent/workspaces/platform" node node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js auth login anthropic
+docker compose -f deploy/docker-compose.yml exec bangent sh -c 'PI_CODING_AGENT_DIR=/workspace/platform node /app/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js auth login anthropic'
 ```
 
 ## Checks
@@ -75,9 +75,9 @@ docker compose -f deploy/docker-compose.yml exec bangent sh -c 'PI_CODING_AGENT_
 
 ```
 $ bun run pi:check
-agent directory: <data dir>/agent
+agent directory: <workspace>/platform
 providers in models.json: none
-pi:check: no model is available: add a provider and its key in Settings or in <data dir>/agent/models.json.
+pi:check: no model is available: add a provider and its key in Settings or in <workspace>/platform/models.json.
 No network request was sent.
 exit 0
 ```
@@ -85,7 +85,7 @@ exit 0
 With the local fake provider from `scripts/fixtures/pi-rpc/fake-openai.ts` as a `models.json` entry:
 
 ```
-agent directory: <data dir>/agent
+agent directory: <workspace>/platform
 providers in models.json: fake
 model: fake/fake-1
 elapsed: 656 ms
@@ -97,7 +97,7 @@ pi:check: ok
 
 | Case | What you see | Fix |
 |---|---|---|
-| No usable model | Startup: `bangent provider: pi has no model: no model is available: add a provider and its key in Settings or in <data dir>/agent/models.json`; the same in `/api/config` and in every chat. Never the stub model. | Enter a provider and its key in Settings. |
+| No usable model | Startup: `bangent provider: pi has no model: no model is available: add a provider and its key in Settings or in <workspace>/platform/models.json`; the same in `/api/config` and in every chat. Never the stub model. | Enter a provider and its key in Settings. |
 | `models.json` is not JSON | `<path> is not valid JSON; fix it or remove it`, never its content. The settings page will not write over it (409). | Fix or remove the file. |
 | A broken entry | Pi's own words, such as `models.json: Provider "mine": … no "api" specified. Set at provider or model level`. Other providers still work. | Fix the entry. |
 | `settings.json` names a model Pi cannot use | `<path> names x/y, which Pi cannot use; it starts on …` | Choose a model in Settings. |

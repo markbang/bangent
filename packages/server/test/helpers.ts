@@ -40,7 +40,7 @@ export function put(path: string, content: unknown): void {
  * as the owner, whom the first boot sets up; `app` answers as the owner's browser. `BANGENT_PROVIDER` defaults to `fake`: a
  * real Pi on the local stub model.
  */
-export async function boot(base: string, { env = {}, idleMs }: { env?: Record<string, string>; idleMs?: number } = {}) {
+export async function boot(base: string, { env = {}, idleMs, agentDir = agentDirOf(base) }: { env?: Record<string, string>; idleMs?: number; agentDir?: string | null } = {}) {
   const dataDir = join(base, 'data')
   const databasePath = join(dataDir, 'bangent.sqlite')
   const logs: string[] = []
@@ -50,7 +50,7 @@ export async function boot(base: string, { env = {}, idleMs }: { env?: Record<st
     home: join(base, 'home'),
     dataDir,
     databasePath,
-    agentDir: agentDirOf(base),
+    ...(agentDir !== null && { agentDir }),
     ...(idleMs !== undefined && { idleMs }),
     log: (line) => logs.push(line),
   })

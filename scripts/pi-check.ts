@@ -8,13 +8,12 @@
  */
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { createAgentSessionFromServices, createAgentSessionServices, SessionManager, SettingsManager } from '@earendil-works/pi-coding-agent'
-import { defaultDatabasePath } from '../packages/server/src/db/database'
 import { AgentDir, probePi } from '../packages/server/src/pi'
-import { platformAgentDir } from '../packages/server/src/service'
+import { platformAgentDir, workspaceRoot } from '../packages/server/src/service'
 
-const agent = new AgentDir(platformAgentDir(process.env, dirname(resolve(defaultDatabasePath()))))
+const agent = new AgentDir(platformAgentDir(process.env, workspaceRoot(process.env, process.cwd()).root))
 console.log(`agent directory: ${agent.path}`)
 let providers: string[]
 try {

@@ -37,12 +37,11 @@ RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm && ln -s ../
 RUN apt-get update \
   && apt-get install -y --no-install-recommends bash ca-certificates curl fd-find git less openssh-client procps ripgrep \
   && rm -rf /var/lib/apt/lists/*
-# /data/agent is the platform's configuration of Pi and holds its sessions; HOME on /data keeps git, ssh and tool logins across upgrades.
+# The platform project (/workspace/platform) is Pi's configuration and holds its sessions; HOME on /data keeps git, ssh and tool logins across upgrades.
 ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     NODE_ENV=production \
     PORT=3000 \
     HOME=/data/home \
-    PI_CODING_AGENT_DIR=/data/agent \
     BANGENT_DB=/data/bangent.sqlite \
     BANGENT_WORKSPACE_ROOT=/workspace \
     BANGENT_ATTACHMENTS_ROOT=/data/attachments
@@ -61,8 +60,8 @@ COPY packages/server/src packages/server/src
 COPY apps/web/package.json apps/web/server.ts apps/web/
 COPY scripts/healthcheck.ts scripts/
 COPY --from=build /app/apps/web/dist apps/web/dist
-RUN mkdir -p /workspace /data/attachments /data/home /data/agent && chown -R bun:bun /data /workspace && node --version && npm --version && bun --version && git --version
+RUN mkdir -p /workspace /data/attachments /data/home && chown -R bun:bun /data /workspace && node --version && npm --version && bun --version && git --version
 USER bun
 EXPOSE 3000
 HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --start-interval=2s --retries=3 CMD ["bun", "/app/scripts/healthcheck.ts"]
-ENTRYPOINT ["sh", "-c", "mkdir -p \"$HOME\" \"$PI_CODING_AGENT_DIR\" && exec bun /app/apps/web/server.ts"]
+ENTRYPOINT ["sh", "-c", "mkdir -p \"$HOME\" && exec bun /app/apps/web/server.ts"]

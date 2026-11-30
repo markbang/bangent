@@ -1,5 +1,5 @@
 import { type CatalogModel, type ModelRef, modelKey, type ProviderName, type ServerConfig, type SettingsView, type WorkspaceRootSource } from '@bangent/protocol'
-import { existsSync, realpathSync } from 'node:fs'
+import { existsSync, realpathSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { startFakeModel } from './fake'
@@ -33,14 +33,42 @@ function assertNoRemovedVariables(env: Env, agent: AgentDir): void {
   }
 }
 
+/** The default platform project: a normal project under the workspace root that holds Pi's platform files. */
+export const platformProjectName = 'platform'
+
 /**
  * Pi's agent directory, the platform's configuration of Pi: `PI_CODING_AGENT_DIR` when the deployment names one (`~`
- * expanded), else `agent` in the server's data directory. Never the server user's own `~/.pi/agent`.
+ * expanded), else the `platform` project under the workspace root. Never the server user's own `~/.pi/agent`.
  */
-export function platformAgentDir(env: Env, dataDir: string, home = homedir()): string {
+export function platformAgentDir(env: Env, workspaceRoot: string, home = homedir()): string {
   const raw = env.PI_CODING_AGENT_DIR ?? ''
-  if (raw === '') return resolve(dataDir, 'agent')
+  if (raw === '') return resolve(workspaceRoot, platformProjectName)
   return resolve(raw === '~' ? home : raw.startsWith('~/') ? join(home, raw.slice(2)) : raw)
+}
+
+const platformAgentsFile = `# bangent platform
+
+This project is the server's platform configuration for Pi. It is a normal project, but every session's agent directory points here by default.
+
+- \`models.json\`: providers, endpoints, models and keys. Keys are private.
+- \`settings.json\`: \`defaultProvider\` and \`defaultModel\`.
+- \`extensions/\`, \`skills/\`, \`prompts/\`: loaded by every session.
+- \`sessions/\`: Pi's session files; do not move them.
+
+Change a model, a default or a provider here, or in Settings. A running prompt is not cut; the next prompt uses the new files. Do not copy a key into a message, a commit or another project.
+`
+
+const platformReadmeFile = `# Platform
+
+This project holds bangent's platform configuration for Pi: \`models.json\`, \`settings.json\`, extensions, skills, prompts and sessions. It is the default agent directory; \`PI_CODING_AGENT_DIR\` overrides it. Edit a model or key in Settings, or ask the agent in this project. Changes apply from the next prompt. Keep this project private: \`models.json\` may contain keys.
+`
+
+/** Writes the platform project's instructions once; never overwrites files the owner edited. */
+function ensurePlatformProject(path: string): void {
+  for (const [name, content] of [['AGENTS.md', platformAgentsFile], ['README.md', platformReadmeFile]] as const) {
+    const file = join(path, name)
+    if (!existsSync(file)) writeFileSync(file, content, { mode: 0o600 })
+  }
 }
 
 export type Platform = { platform: NodeJS.Platform; home: string; env: Env }
@@ -166,7 +194,8 @@ export async function startPiService({ env = process.env, cwd = process.cwd(), d
   const requested = requestedProvider(env)
   const workspaces = workspaceRoot(env, cwd, { ...(platform && { platform }), ...(home !== undefined && { home }) })
   const projects = new Projects(workspaces.root)
-  const agent = new AgentDir(agentDirOption ?? platformAgentDir(env, dataDir, home))
+  const agent = new AgentDir(agentDirOption ?? platformAgentDir(env, workspaces.root, home))
+  if (agentDirOption === undefined && (env.PI_CODING_AGENT_DIR ?? '') === '') ensurePlatformProject(agent.path)
   assertNoRemovedVariables(env, agent)
   const moved = moveSavedSettings({ databasePath, dataDir, agent })
   if (moved !== undefined) log(moved)
