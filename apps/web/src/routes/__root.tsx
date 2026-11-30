@@ -2,7 +2,7 @@ import { color, type } from '@bangent/ui/tokens.stylex'
 import * as stylex from '@stylexjs/stylex'
 import { createRootRoute, HeadContent, Outlet, Scripts, useLocation } from '@tanstack/react-router'
 import { useEffect, useState, type ReactNode } from 'react'
-import { restoreThemeScript, syncThemeTabs } from '../appearance'
+import { restoreThemeScript, subscribeTheme, syncThemeTabs } from '../appearance'
 import appCss from '../app.css?url'
 import { goToLogin } from '../api-fetch'
 import { setupRequired, signedIn } from '../auth/auth-client'
@@ -14,10 +14,20 @@ export const Route = createRootRoute({
       { charSet: 'utf-8' },
       { name: 'viewport', content: 'width=device-width, initial-scale=1' },
       { title: 'bangent' },
+      { name: 'theme-color', content: '' },
+      { name: 'application-name', content: 'bangent' },
+      { name: 'mobile-web-app-capable', content: 'yes' },
+      { name: 'apple-mobile-web-app-capable', content: 'yes' },
+      { name: 'apple-mobile-web-app-title', content: 'bangent' },
+      { name: 'apple-mobile-web-app-status-bar-style', content: 'default' },
     ],
     links: [
       { rel: 'stylesheet', href: appCss },
-      { rel: 'icon', href: 'data:,' },
+      { rel: 'icon', href: '/favicon.svg', type: 'image/svg+xml' },
+      { rel: 'icon', href: '/favicon-32.png', sizes: '32x32', type: 'image/png' },
+      { rel: 'icon', href: '/favicon-16.png', sizes: '16x16', type: 'image/png' },
+      { rel: 'apple-touch-icon', href: '/apple-touch-icon.png' },
+      { rel: 'manifest', href: '/manifest.webmanifest' },
     ],
   }),
   shellComponent: RootDocument,
@@ -61,8 +71,28 @@ const styles = stylex.create({
   },
 })
 
+function useThemeColor() {
+  useEffect(() => {
+    const sync = () => {
+      const paper = getComputedStyle(document.documentElement).getPropertyValue('--bangent-color-paper').trim()
+      if (paper !== '') document.querySelector('meta[name="theme-color"]')?.setAttribute('content', paper)
+    }
+    sync()
+    return subscribeTheme(sync)
+  }, [])
+}
+
+function useServiceWorker() {
+  useEffect(() => {
+    if (!import.meta.env.PROD || !('serviceWorker' in navigator)) return
+    void navigator.serviceWorker.register('/sw.js').catch((error: unknown) => console.warn('Registering the service worker failed', error))
+  }, [])
+}
+
 function RootDocument({ children }: { children: ReactNode }) {
   useEffect(syncThemeTabs, [])
+  useThemeColor()
+  useServiceWorker()
   return (
     <html lang="en" suppressHydrationWarning>
       <head>

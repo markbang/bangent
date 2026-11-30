@@ -10,7 +10,10 @@ import { MessageList } from '../chat/message-list'
 import { specimenCopy, specimenDiff, specimenFiles, specimenView, type SpecimenCopy, type SpecimenFile } from '../theme/specimen'
 import { page } from '../page-styles'
 
-export const Route = createFileRoute('/theme')({ component: ThemePage })
+export const Route = createFileRoute('/theme')({
+  head: () => ({ meta: [{ title: 'Theme · bangent' }] }),
+  component: ThemePage,
+})
 
 const swatches = ['ink', 'paper', 'iris', 'ember'] as const
 

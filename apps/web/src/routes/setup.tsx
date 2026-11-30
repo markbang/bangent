@@ -4,7 +4,10 @@ import { useState } from 'react'
 import { setup } from '../auth/auth-client'
 import { AuthPage } from '../auth/auth-page'
 
-export const Route = createFileRoute('/setup')({ component: SetupPage })
+export const Route = createFileRoute('/setup')({
+  head: () => ({ meta: [{ title: 'Set up · bangent' }] }),
+  component: SetupPage,
+})
 
 function SetupPage() {
   const [email, setEmail] = useState('')

@@ -449,6 +449,9 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
   const activeSession = sessions.find((session) => session.id === activeId)
   const activeTitle = activeSession?.title ?? snapshot?.session.title ?? ''
   const activeLabel = activeSession ? sessionLabel(activeSession.title, activeSession.hasMessages) : snapshot ? sessionLabel(snapshot.session.title, hasMessages) : ''
+  useEffect(() => {
+    document.title = activeLabel === '' ? 'bangent' : `${activeLabel} · bangent`
+  }, [activeLabel])
   const currentProject = snapshot?.session.project ?? '.'
   const orderedProjects = useMemo(() => orderProjects(projects), [projects])
   const activeProject = projects.find((project) => project.id === currentProject)

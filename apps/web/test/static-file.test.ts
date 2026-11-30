@@ -11,6 +11,7 @@ const jsBody = `export const payload = ${JSON.stringify('bangent '.repeat(400))}
 `
 writeFileSync(join(dir, 'assets', 'app.js'), jsBody)
 writeFileSync(join(dir, 'assets', 'font.woff2'), Buffer.alloc(4096, 0x42))
+writeFileSync(join(dir, 'manifest.webmanifest'), JSON.stringify({ name: 'bangent' }))
 const serve = createStaticFileHandler(dir)
 
 afterAll(() => rmSync(dir, { recursive: true, force: true }))

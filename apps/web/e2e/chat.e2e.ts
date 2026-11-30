@@ -91,6 +91,7 @@ test('the first prompt: Pi answers, the session is titled, and a tool runs in th
   await expect(page.getByTestId('user-message').last()).toHaveText('hello pi')
   await expect(lastAssistantText(page)).toHaveText('ack: hello pi')
   await expect(page.locator('main h1')).toHaveText('hello pi')
+  await expect(page).toHaveTitle('hello pi · bangent')
   await expect(sidebar(page).locator('[data-testid="session-row"][aria-current="page"]')).toContainText('hello pi')
 
   await send(page, "Make a file. [[bash: printf 'from the browser' > browser.txt && echo wrote]]")
