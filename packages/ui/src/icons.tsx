@@ -48,6 +48,14 @@ const spin = keyframes({
   to: { transform: 'rotate(360deg)' },
 })
 
+const pixelWave = keyframes({
+  '0%': { opacity: 0.2 },
+  '22%': { opacity: 1 },
+  '42%': { opacity: 1 },
+  '68%': { opacity: 0.2 },
+  '100%': { opacity: 0.2 },
+})
+
 const styles = create({
   icon: {
     display: 'block',
@@ -83,6 +91,24 @@ const styles = create({
     animationTimingFunction: 'linear',
     animationIterationCount: 'infinite',
   },
+  pixelGrid: {
+    display: 'block',
+    flexShrink: 0,
+    width: size.icon,
+    height: size.icon,
+  },
+  pixel: {
+    opacity: { default: 0.2, [reducedMotion]: 0.75 },
+    animationName: { default: pixelWave, [reducedMotion]: 'none' },
+    animationDuration: '720ms',
+    animationTimingFunction: 'ease-in-out',
+    animationIterationCount: 'infinite',
+  },
+  delay0: { animationDelay: '0ms' },
+  delay1: { animationDelay: '90ms' },
+  delay2: { animationDelay: '180ms' },
+  delay3: { animationDelay: '270ms' },
+  delay4: { animationDelay: '360ms' },
 })
 
 export interface IconProps {
@@ -145,6 +171,33 @@ export function Spinner({ label = 'Running' }: { label?: string }) {
   )
 }
 
+const pixelCells = [
+  { x: 3, y: 3, d: 0 },
+  { x: 10, y: 3, d: 1 },
+  { x: 17, y: 3, d: 2 },
+  { x: 3, y: 10, d: 1 },
+  { x: 10, y: 10, d: 2 },
+  { x: 17, y: 10, d: 3 },
+  { x: 3, y: 17, d: 2 },
+  { x: 10, y: 17, d: 3 },
+  { x: 17, y: 17, d: 4 },
+] as const
+
+const pixelDelays = [styles.delay0, styles.delay1, styles.delay2, styles.delay3, styles.delay4] as const
+
 export function ThinkingIndicator({ label = 'Thinking' }: { label?: string }) {
-  return <Spinner label={label} />
+  return (
+    <svg
+      role="img"
+      aria-label={label}
+      focusable="false"
+      viewBox="0 0 24 24"
+      fill="currentColor"
+      {...stylexProps(styles.pixelGrid)}
+    >
+      {pixelCells.map(({ x, y, d }) => (
+        <rect key={`${x}-${y}`} x={x} y={y} width={4} height={4} rx={1} {...stylexProps(styles.pixel, pixelDelays[d])} />
+      ))}
+    </svg>
+  )
 }
