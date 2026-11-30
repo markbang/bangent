@@ -5,7 +5,6 @@ import * as stylex from '@stylexjs/stylex'
 import { useNavigate } from '@tanstack/react-router'
 import { type FormEvent, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { api } from '../api'
-import { signOut } from '../auth/auth-client'
 import { BrandMark } from '../brand-mark'
 import { page } from '../page-styles'
 import { type Ask, type AskAnswer, askId, AskStack } from './asks'
@@ -15,7 +14,7 @@ import { type BuiltinCommand, shellCommand } from './composer-model'
 import { ConversationList, orderProjects, sessionLabel, type Session } from './conversation-list'
 import { FilePreview, PreviewContext, type PreviewTarget } from './file-preview'
 import { MessageList } from './message-list'
-import { themeActionLabel, ThemeToggle, useTheme } from './theme-toggle'
+import { ThemeToggle, useTheme } from './theme-toggle'
 import { useSession } from './use-session'
 
 const styles = stylex.create({
@@ -38,8 +37,7 @@ const styles = stylex.create({
     gap: space.xl,
     minWidth: 0,
     minHeight: 0,
-    overflowY: 'auto',
-    overscrollBehavior: 'contain',
+    overflow: 'hidden',
     paddingBlock: space.xl,
     paddingInline: space.lg,
     borderInlineEndWidth: border.hairline,
@@ -86,6 +84,21 @@ const styles = stylex.create({
     flexDirection: 'column',
     flexGrow: 1,
     gap: space.sm,
+    minWidth: 0,
+    minHeight: 0,
+    overflowY: 'auto',
+    overscrollBehavior: 'contain',
+  },
+  globalActions: {
+    display: 'flex',
+    alignItems: 'center',
+    flexShrink: 0,
+    gap: space.xs,
+    minWidth: 0,
+  },
+  settingsButton: {
+    flexGrow: 1,
+    justifyContent: 'flex-start',
     minWidth: 0,
   },
   main: {
@@ -252,7 +265,7 @@ function useStacked(): boolean | undefined {
   )
 }
 
-const moreActions = { rename: 'Rename session', delete: 'Delete session', settings: 'Settings', signOut: 'Sign out' } as const
+const sessionActions = { rename: 'Rename session', delete: 'Delete session' } as const
 
 /** Keeps the scroll container pinned to the bottom while the reader is already there. */
 function useStickToBottom(...dependencies: unknown[]) {
@@ -678,6 +691,17 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
 
   const openSettings = () => void navigate({ to: '/settings' })
 
+  /** Settings and the theme belong to no session: they sit at the foot of the rail. */
+  const globalActions = (settingsTestId: string) => (
+    <div data-testid="sidebar-footer" {...stylex.props(styles.globalActions)}>
+      <Button variant="quiet" data-testid={settingsTestId} style={styles.settingsButton} onClick={openSettings}>
+        <Icon name="sliders" tone="muted" />
+        Settings
+      </Button>
+      <ThemeToggle {...theme} />
+    </div>
+  )
+
   const list = (filter: string, renameOnMount = false) => (
     <ConversationList
       projects={projects}
@@ -734,6 +758,7 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
             ) : null}
             {list(query)}
           </nav>
+          {globalActions('open-settings')}
         </aside>
       )}
 
@@ -748,6 +773,7 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
               open={sheetOpen}
               onOpenChange={setSheetOpen}
               testIds={{ trigger: 'sessions-trigger', popup: 'sessions-sheet', close: 'sessions-close' }}
+              footer={globalActions('open-settings-sheet')}
             >
               <TextInput label="Search sessions" hideLabel placeholder="Search sessions" value={sheetQuery} onChange={(event) => setSheetQuery(event.target.value)} />
               {list(sheetQuery, sheetRename)}
@@ -769,30 +795,17 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
               {activeLabel}
             </h1>
           )}
-          {stacked === true ? null : (
-            <div {...stylex.props(styles.actions, styles.desktopOnly)}>
-              <IconButton data-testid="rename-session" label={moreActions.rename} name="pencil" onClick={startRename} />
-              <IconButton data-testid="delete-session" label={moreActions.delete} name="trash" tone="danger" onClick={askDelete} />
-              <ThemeToggle {...theme} />
-              <IconButton data-testid="open-settings" label={moreActions.settings} name="sliders" onClick={openSettings} />
-            </div>
-          )}
-          <div {...stylex.props(styles.actions, styles.mobileOnly)}>
-            {stacked === false ? null : (
-              <Menu
-                align="end"
-                triggerTestId="more-actions"
-                trigger={<IconButton label="More actions" name="more-horizontal" />}
-                items={[moreActions.rename, { label: moreActions.delete, tone: 'danger' }, themeActionLabel(theme.next), moreActions.settings, moreActions.signOut]}
-                onSelect={(item) => {
-                  if (item === moreActions.rename) startRename()
-                  else if (item === moreActions.delete) askDelete()
-                  else if (item === moreActions.settings) openSettings()
-                  else if (item === moreActions.signOut) void signOut()
-                  else theme.toggle()
-                }}
-              />
-            )}
+          <div {...stylex.props(styles.actions)}>
+            <Menu
+              align="end"
+              triggerTestId="session-actions"
+              trigger={<IconButton label="Session actions" name="more-horizontal" />}
+              items={[sessionActions.rename, { label: sessionActions.delete, tone: 'danger' }]}
+              onSelect={(item) => {
+                if (item === sessionActions.rename) startRename()
+                else if (item === sessionActions.delete) askDelete()
+              }}
+            />
           </div>
         </header>
 

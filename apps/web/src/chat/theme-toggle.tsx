@@ -16,7 +16,7 @@ export function useTheme(): ThemeState {
   return { theme, next: theme === 'light' ? 'dark' : 'light', toggle: toggleTheme }
 }
 
-export const themeActionLabel = (next: Theme) => `Switch to ${next} theme`
+const themeActionLabel = (next: Theme) => `Switch to ${next} theme`
 
 export function ThemeToggle({ theme, next, toggle }: ThemeState) {
   return (

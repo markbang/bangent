@@ -17,6 +17,8 @@ interface SheetBaseProps {
   title: string
   closeLabel: string
   children?: ReactNode
+  /** Pinned below the scrolling body, for actions that belong to every page. */
+  footer?: ReactNode
   open?: boolean
   onOpenChange?: (open: boolean) => void
   testIds?: { trigger?: string; popup?: string; close?: string }
@@ -80,9 +82,14 @@ const styles = stylex.create({
     overflowY: 'auto',
     overscrollBehavior: 'contain',
   },
+  footer: {
+    display: 'flex',
+    flexDirection: 'column',
+    flexShrink: 0,
+  },
 })
 
-export function Sheet({ trigger, triggerLabel, side = 'end', title, closeLabel, children, open, onOpenChange, testIds = {} }: SheetProps) {
+export function Sheet({ trigger, triggerLabel, side = 'end', title, closeLabel, children, footer, open, onOpenChange, testIds = {} }: SheetProps) {
   const host = useRef<HTMLDivElement>(null)
   return (
     <Drawer side={side} open={open} onOpenChange={onOpenChange ? (next) => onOpenChange(next) : undefined} preventEdgeSwipe>
@@ -98,6 +105,7 @@ export function Sheet({ trigger, triggerLabel, side = 'end', title, closeLabel, 
               </DrawerClose>
             </div>
             <div className={cx(styles.body)}>{children}</div>
+            {footer === undefined ? null : <div className={cx(styles.footer)}>{footer}</div>}
           </div>
         </SheetHost>
       </DrawerContent>

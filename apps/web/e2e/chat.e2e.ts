@@ -73,6 +73,12 @@ async function expectFocusRing(node: Locator) {
   expect(await node.evaluate((element) => getComputedStyle(element).outlineStyle)).not.toBe('none')
 }
 
+/** Runs one of the session's actions from the menu beside its title. */
+async function sessionAction(page: Page, label: 'Rename session' | 'Delete session') {
+  await page.getByTestId('session-actions').click()
+  await page.getByRole('menu').getByRole('menuitem', { name: label }).click()
+}
+
 test.describe.configure({ mode: 'serial' })
 
 test('the first prompt: Pi answers, the session is titled, and a tool runs in the project itself', async ({ page }) => {
@@ -508,18 +514,18 @@ test('rename in place with Enter and Escape; delete asks inline, Escape cancels 
   const id = await newChat(page)
   await send(page, 'to be renamed')
   await expect(page.locator('main h1')).toHaveText('to be renamed')
-  await page.getByTestId('rename-session').click()
+  await sessionAction(page, 'Rename session')
   const titleInput = sidebar(page).getByTestId('session-title-input')
   await expect(titleInput).toBeFocused()
   await titleInput.fill('Renamed 会话')
   await page.keyboard.press('Enter')
   await expect(page.locator('main h1')).toHaveText('Renamed 会话')
-  await page.getByTestId('rename-session').click()
+  await sessionAction(page, 'Rename session')
   await titleInput.fill('not kept')
   await page.keyboard.press('Escape')
   await expect(page.locator('main h1')).toHaveText('Renamed 会话')
 
-  await page.getByTestId('delete-session').click()
+  await sessionAction(page, 'Delete session')
   const ask = page.getByTestId('ask')
   await expect(ask.getByTestId('ask-question')).toHaveText('Delete this session?')
   await expect(ask.getByTestId('ask-detail')).toHaveText('Renamed 会话')
@@ -527,7 +533,7 @@ test('rename in place with Enter and Escape; delete asks inline, Escape cancels 
   await page.keyboard.press('Escape')
   await expect(ask).toHaveCount(0)
   await expect(page).toHaveURL(new RegExp(`/s/${id}$`))
-  await page.getByTestId('delete-session').click()
+  await sessionAction(page, 'Delete session')
   await ask.getByTestId('ask-yes').click()
   await expect(page).not.toHaveURL(new RegExp(`/s/${id}$`))
   await sessionReady(page)
@@ -594,7 +600,7 @@ test('no horizontal overflow at 1440, 768 and 375; the phone opens sessions from
   }
 })
 
-test('icon actions have names, focus rings and phone-sized targets; the phone menu reaches every action', async ({ page }) => {
+test('icon actions have names, focus rings and phone-sized targets; session actions sit in one menu; settings at the foot of the rail', async ({ page }) => {
   const errors = trackErrors(page)
   await page.setViewportSize({ width: 1440, height: 900 })
   await open(page)
@@ -613,16 +619,36 @@ test('icon actions have names, focus rings and phone-sized targets; the phone me
     await expectFocusRing(button)
   }
   await page.setViewportSize({ width: 375, height: 812 })
-  const more = page.getByTestId('more-actions')
+  const more = page.getByTestId('session-actions')
   await expect(more).toBeVisible()
   const moreBox = (await more.boundingBox())!
   expect(Math.min(moreBox.width, moreBox.height)).toBeGreaterThanOrEqual(44)
   const sendBox = (await page.getByTestId('send-button').boundingBox())!
   expect(Math.min(sendBox.width, sendBox.height)).toBeGreaterThanOrEqual(44)
   await more.click()
-  await expect(page.getByRole('menu').getByRole('menuitem')).toHaveText(['Rename session', 'Delete session', /^Switch to (dark|light) theme$/, 'Settings', 'Sign out'])
+  await expect(page.getByRole('menu').getByRole('menuitem')).toHaveText(['Rename session', 'Delete session'])
   await page.keyboard.press('Escape')
   await expect(more).toBeFocused()
+
+  await page.getByTestId('sessions-trigger').click()
+  const sheetSettings = page.getByTestId('sessions-sheet').getByTestId('open-settings-sheet')
+  await expect(sheetSettings).toBeVisible()
+  await expect(sheetSettings).toContainText('Settings')
+  const sheetBox = (await sheetSettings.boundingBox())!
+  expect(Math.min(sheetBox.width, sheetBox.height)).toBeGreaterThanOrEqual(44)
+  await page.getByTestId('sessions-close').click()
+  await expect(page.getByTestId('sessions-sheet')).toBeHidden()
+
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const footer = sidebar(page).getByTestId('sidebar-footer')
+  await expect(footer.getByTestId('open-settings')).toBeVisible()
+  await expect(footer.getByTestId('theme-toggle')).toBeVisible()
+  const footerBox = (await footer.boundingBox())!
+  expect(footerBox.y + footerBox.height).toBeGreaterThan(900 - 48)
+  expect(footerBox.x).toBeLessThan(200)
+  const header = page.locator('main header')
+  await expect(header.getByTestId('open-settings')).toHaveCount(0)
+  await expect(header.getByTestId('theme-toggle')).toHaveCount(0)
 
   expect((await page.goto('/theme', { waitUntil: 'load' }))?.status()).toBe(200)
   for (const theme of ['light', 'dark'] as const) {
