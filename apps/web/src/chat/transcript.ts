@@ -12,11 +12,20 @@ export type ToolStep = {
   durationMs?: number
 }
 
+export type ThinkingStep = {
+  id: string
+  text: string
+  streaming: boolean
+}
+
+export type TraceItem =
+  | { kind: 'thinking'; step: ThinkingStep }
+  | { kind: 'tool'; step: ToolStep }
+
 export type Block =
   | { kind: 'user'; id: string; text: string; images: ImageContent[] }
   | { kind: 'text'; id: string; text: string; streaming: boolean }
-  | { kind: 'thinking'; id: string; text: string; streaming: boolean }
-  | { kind: 'tools'; id: string; steps: ToolStep[] }
+  | { kind: 'trace'; id: string; items: TraceItem[] }
   | { kind: 'bash'; id: string; command: string; output: string; exitCode?: number; running: boolean; cancelled: boolean }
   | { kind: 'summary'; id: string; title: string; text: string }
   | { kind: 'note'; id: string; text: string; tone: 'muted' | 'error' }
@@ -37,36 +46,40 @@ function parsedArgs(raw: string | undefined): Record<string, unknown> {
 }
 
 /**
- * The conversation as the page shows it: prompts, replies, thinking, runs of tool calls with their results, `!` commands and
- * summaries, in order. Tool calls between two pieces of text form one group. System messages and other roles are left out.
+ * The conversation as the page shows it: prompts, replies, collapsible traces of thinking and tool calls, `!` commands and
+ * summaries, in order. Contiguous thinking and tool calls between two pieces of text form one trace. System messages and other
+ * roles are left out.
  */
 export function blocksOf(view: SessionView): Block[] {
   const results = new Map<string, ToolResultMessage>()
   for (const message of view.messages) if (message.role === 'toolResult') results.set(message.toolCallId, message)
   const blocks: Block[] = []
-  let open: ToolStep[] = []
+  let open: TraceItem[] = []
   const flush = () => {
-    if (open.length > 0) blocks.push({ kind: 'tools', id: `tools-${open[0]!.id}`, steps: open })
+    if (open.length > 0) blocks.push({ kind: 'trace', id: `trace-${open[0]!.step.id}`, items: open })
     open = []
   }
 
   const assistant = (message: AssistantMessage, id: string, streaming: boolean) => {
     message.content.forEach((block, index) => {
+      const lastInMessage = index === message.content.length - 1
       if (block.type === 'text') {
-        if (block.text === '') return
+        if (block.text.trim() === '') return
         flush()
-        blocks.push({ kind: 'text', id: `${id}:${index}`, text: block.text, streaming })
+        blocks.push({ kind: 'text', id: `${id}:${index}`, text: block.text, streaming: streaming && lastInMessage })
       } else if (block.type === 'thinking') {
         if (block.thinking.trim() === '') return
-        flush()
-        blocks.push({ kind: 'thinking', id: `${id}:${index}`, text: block.thinking, streaming })
+        open.push({ kind: 'thinking', step: { id: `${id}:${index}`, text: block.thinking, streaming: streaming && lastInMessage } })
       } else {
         const result = results.get(block.id)
         const run = view.tools[block.id]
         const args = streaming && Object.keys(block.arguments).length === 0 ? parsedArgs(view.partialArgs[index]) : block.arguments
         const status: StepStatus = result ? (result.isError ? 'failed' : 'done') : run ? (run.running ? 'running' : run.isError ? 'failed' : 'done') : streaming ? 'streaming' : view.running ? 'running' : 'failed'
         const output = result ? { content: result.content, details: result.details } : (run?.result ?? run?.partialResult)
-        open.push({ id: block.id, name: block.name, args, status, ...(output && { output }), ...(run?.durationMs !== undefined && { durationMs: run.durationMs }) })
+        open.push({
+          kind: 'tool',
+          step: { id: block.id, name: block.name, args, status, ...(output && { output }), ...(run?.durationMs !== undefined && { durationMs: run.durationMs }) },
+        })
       }
     })
     if (message.stopReason === 'error') {
@@ -116,7 +129,7 @@ export function blocksOf(view: SessionView): Block[] {
         return
     }
   })
-  if (view.streaming) assistant(view.streaming, 'streaming', true)
+  if (view.streaming) assistant(view.streaming, `m${view.messages.length}`, true)
   flush()
   if (view.bash) blocks.push({ kind: 'bash', id: `bash-${view.bash.id}`, command: view.bash.command, output: view.bash.output, running: true, cancelled: false })
   return blocks
@@ -178,6 +191,78 @@ export function formatToolSummary({ count, durationMs, current }: Pick<ToolGroup
   if (durationMs !== undefined) parts.push(formatDuration(durationMs))
   if (current && count > 1) parts.push(current.name)
   return parts.join(' · ')
+}
+
+/** Added and removed line counts from a tool step's unified patch, if any. */
+export function stepDiffStats(step: ToolStep): { added: number; removed: number } | undefined {
+  const diff = stepDiff(step)
+  if (!diff) return undefined
+  let added = 0
+  let removed = 0
+  for (const line of diff.split('\n')) {
+    if (line.startsWith('+++') || line.startsWith('---')) continue
+    if (line.startsWith('+')) added += 1
+    else if (line.startsWith('-')) removed += 1
+  }
+  return added > 0 || removed > 0 ? { added, removed } : undefined
+}
+
+/** First meaningful line of a thinking block, collapsed to single spaces. */
+export function thinkingPreview(text: string): string {
+  const line = text
+    .split('\n')
+    .map((part) => part.trim())
+    .find((part) => part !== '')
+  return line ? line.replace(/\s+/g, ' ') : ''
+}
+
+export type TraceStats = {
+  toolCount: number
+  thoughtCount: number
+  thinking: boolean
+  running: boolean
+  failures: number
+  durationMs?: number
+  currentTool?: ToolStep
+}
+
+export function traceStats(items: readonly TraceItem[]): TraceStats {
+  const tools = items.filter((item): item is { kind: 'tool'; step: ToolStep } => item.kind === 'tool').map((item) => item.step)
+  const thoughts = items.filter((item): item is { kind: 'thinking'; step: ThinkingStep } => item.kind === 'thinking').map((item) => item.step)
+  const stats = toolGroupStats(tools)
+  const thinking = thoughts.some((step) => step.streaming)
+  const running = thinking || stats.running
+  return {
+    toolCount: stats.count,
+    thoughtCount: thoughts.length,
+    thinking,
+    running,
+    failures: running ? 0 : stats.failures,
+    ...(stats.durationMs !== undefined && { durationMs: stats.durationMs }),
+    ...(stats.current && { currentTool: stats.current }),
+  }
+}
+
+export function formatTraceSummary(stats: TraceStats, items: readonly TraceItem[], pending = false): string {
+  if (stats.toolCount === 0) return stats.thinking || pending ? 'Thinking…' : 'Thought'
+  const tools = items.filter((item): item is { kind: 'tool'; step: ToolStep } => item.kind === 'tool').map((item) => item.step)
+  const summary = formatToolSummary({ count: stats.toolCount, durationMs: stats.durationMs, current: stats.currentTool }, tools)
+  if (stats.thoughtCount === 0) return summary
+  if (stats.currentTool) return summary
+  if (stats.thinking || pending) return `Thinking… · ${summary}`
+  return `Thought · ${summary}`
+}
+
+/** Screen-reader copy for a trace status change. */
+export function formatTraceAnnouncement(stats: TraceStats): string {
+  if (stats.running) return stats.currentTool ? `Running ${stepText(stats.currentTool)}` : 'Thinking'
+  if (stats.toolCount === 0) return 'Finished thinking'
+  return formatToolAnnouncement({
+    count: stats.toolCount,
+    running: false,
+    failures: stats.failures,
+    ...(stats.durationMs !== undefined && { durationMs: stats.durationMs }),
+  })
 }
 
 /** Screen-reader copy for a status change. */

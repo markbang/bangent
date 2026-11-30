@@ -11,6 +11,8 @@ export interface DisclosureProps {
   defaultOpen?: boolean
   open?: boolean
   onOpenChange?: (open: boolean) => void
+  /** Compact fit-content trigger instead of a full-width row. */
+  inline?: boolean
   triggerTestId?: string
   panelTestId?: string
 }
@@ -22,12 +24,20 @@ const styles = stylex.create({
   trigger: {
     height: 'auto',
     minHeight: { default: size.control, [breakpoint.compact]: size.touchTarget, [breakpoint.stack]: size.touchTarget, [pointer.coarse]: size.touchTarget },
-    paddingBlock: space.sm,
-    paddingInline: 0,
+    paddingBlock: space.xs,
+    paddingInline: space.xs,
     borderWidth: 0,
     borderRadius: radius.sm,
-    backgroundColor: { default: 'transparent', ':hover': color.surface2 },
+    backgroundColor: { default: 'transparent', ':hover': color.surface2, ':active': color.surfacePressed },
     whiteSpace: 'normal',
+  },
+  inlineTrigger: {
+    width: 'fit-content',
+    maxWidth: '100%',
+    justifyContent: 'flex-start',
+    textAlign: 'start',
+    paddingInline: space.sm,
+    marginInlineStart: `calc(${space.sm} * -1)`,
   },
   panel: {
     minWidth: 0,
@@ -40,6 +50,7 @@ export function Disclosure({
   defaultOpen = false,
   open,
   onOpenChange,
+  inline = false,
   triggerTestId,
   panelTestId,
 }: DisclosureProps) {
@@ -52,7 +63,7 @@ export function Disclosure({
     >
       <Collapsible.Trigger
         data-testid={triggerTestId}
-        className={cx(buttonStyles.base, buttonStyles.block, styles.trigger, focusRing.ring)}
+        className={cx(buttonStyles.base, inline ? styles.inlineTrigger : buttonStyles.block, styles.trigger, focusRing.ring)}
       >
         {trigger}
       </Collapsible.Trigger>

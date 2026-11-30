@@ -93,10 +93,8 @@ function AssistantBlock({ block, last, running }: { block: Exclude<Block, { kind
   switch (block.kind) {
     case 'text':
       return <ReplyText text={block.text} streaming={block.streaming} />
-    case 'thinking':
-      return <Collapsed testId="thinking" label={block.streaming ? 'Thinking…' : 'Thought'} text={block.text} />
-    case 'tools':
-      return <ToolTrace steps={block.steps} pending={running && last} />
+    case 'trace':
+      return <ToolTrace items={block.items} pending={running && last} />
     case 'bash':
       return (
         <div data-testid="bash-run">
@@ -143,7 +141,7 @@ export function MessageList({ view }: { view: SessionView }) {
         return (
           <li key={block.id} aria-label="Bangent" data-testid={block.kind === 'text' ? 'assistant-message' : undefined} {...stylex.props(styles.assistant)}>
             {first ? (
-              <span {...stylex.props(styles.mark, block.kind === 'tools' && styles.markAtSummary)}>
+              <span {...stylex.props(styles.mark, block.kind === 'trace' && styles.markAtSummary)}>
                 <BrandMark size="small" />
               </span>
             ) : null}
