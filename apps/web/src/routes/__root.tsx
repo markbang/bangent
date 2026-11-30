@@ -1,17 +1,19 @@
 import { color, type } from '@bangent/ui/tokens.stylex'
-import * as stylex from '@stylexjs/stylex'
+import { create, props } from '@stylexjs/stylex'
 import { createRootRoute, HeadContent, Outlet, Scripts, useLocation } from '@tanstack/react-router'
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useState } from 'react';
+import type { ReactNode } from 'react';
 import { restoreThemeScript, subscribeTheme, syncThemeTabs } from '../appearance'
 import appCss from '../app.css?url'
 import { goToLogin } from '../api-fetch'
 import { setupRequired, signedIn } from '../auth/auth-client'
+import { warn } from '../warn'
 import { StylexDevRuntime } from '../stylex-dev-runtime'
 
 export const Route = createRootRoute({
   head: () => ({
     meta: [
-      { charSet: 'utf-8' },
+      { charSet: 'utf8' },
       { name: 'viewport', content: 'width=device-width, initial-scale=1, viewport-fit=cover' },
       { title: 'bangent' },
       { name: 'theme-color', content: '' },
@@ -44,11 +46,11 @@ function AuthGate() {
   const { pathname } = useLocation()
   const [ready, setReady] = useState(!import.meta.env.DEV || openPages.has(pathname))
   useEffect(() => {
-    if (ready) return
+    if (ready) {return}
     let live = true
     void (async () => {
-      if (await setupRequired()) return window.location.replace('/setup')
-      if (await signedIn()) return live && setReady(true)
+      if (await setupRequired()) {return window.location.replace('/setup')}
+      if (await signedIn()) {return live && setReady(true)}
       goToLogin()
     })()
     return () => {
@@ -58,7 +60,7 @@ function AuthGate() {
   return ready ? <Outlet /> : null
 }
 
-const styles = stylex.create({
+const styles = create({
   html: {
     backgroundColor: color.paper,
   },
@@ -78,7 +80,7 @@ function useThemeColor() {
   useEffect(() => {
     const sync = () => {
       const paper = getComputedStyle(document.documentElement).getPropertyValue('--bangent-color-paper').trim()
-      if (paper !== '') document.querySelector('meta[name="theme-color"]')?.setAttribute('content', paper)
+      if (paper !== '') {document.querySelector('meta[name="theme-color"]')?.setAttribute('content', paper)}
     }
     sync()
     return subscribeTheme(sync)
@@ -87,8 +89,8 @@ function useThemeColor() {
 
 function useServiceWorker() {
   useEffect(() => {
-    if (!import.meta.env.PROD || !('serviceWorker' in navigator)) return
-    void navigator.serviceWorker.register('/sw.js').catch((error: unknown) => console.warn('Registering the service worker failed', error))
+    if (!import.meta.env.PROD || !('serviceWorker' in navigator)) {return}
+    void navigator.serviceWorker.register('/sw.js').catch((error: unknown) => warn('Registering the service worker failed', error))
   }, [])
 }
 
@@ -97,14 +99,14 @@ function RootDocument({ children }: { children: ReactNode }) {
   useThemeColor()
   useServiceWorker()
   return (
-    <html lang="en" suppressHydrationWarning {...stylex.props(styles.html)}>
+    <html lang="en" suppressHydrationWarning {...props(styles.html)}>
       <head>
         <meta name="color-scheme" content="light dark" />
         <script dangerouslySetInnerHTML={{ __html: restoreThemeScript }} />
         <HeadContent />
         {import.meta.env.DEV ? <link rel="stylesheet" href="/virtual:stylex.css" /> : null}
       </head>
-      <body {...stylex.props(styles.body)}>
+      <body {...props(styles.body)}>
         {children}
         <StylexDevRuntime />
         <Scripts />

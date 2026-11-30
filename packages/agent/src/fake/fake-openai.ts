@@ -1,19 +1,36 @@
-/** A deterministic OpenAI-compatible model on 127.0.0.1: the model of `BANGENT_PROVIDER=fake`, and of the tests. No key, no network. */
+import type { JsonObject } from '@bangent/protocol'
 
-type Json = Record<string, unknown>
+/** A deterministic OpenAI-compatible model on 127.0.0.1: the model of `BANGENT_PROVIDER=fake`, and of the tests. No key, no network. */
 
 /** Receives what the provider was sent (`provider`) and when a client closed a request (`harness`). */
 export interface ProviderLog {
   add(dir: 'provider' | 'harness', raw: unknown): void
 }
 
-type Message = { role: string; content?: unknown; tool_call_id?: string; tool_calls?: { function: { name: string; arguments: string } }[] }
+type Message = { role: string; content?: unknown; tool_call_id?: string; tool_calls?: Array<{ function: { name: string; arguments: string } }> }
+
+type Tool = { function: { name: string } }
+type Completion = { model: string; messages: Array<Message>; tools?: Array<Tool> }
+type LoggedMessage = { role: string; text: string; tool_call_id?: string; tool_calls?: Array<string> }
+
+const isTool = (value: unknown): value is Tool =>
+  typeof value === 'object' && value !== null && 'function' in value && typeof value.function === 'object' && value.function !== null && 'name' in value.function && typeof value.function.name === 'string'
+
+const isMessage = (value: unknown): value is Message =>
+  typeof value === 'object' && value !== null && 'role' in value && typeof value.role === 'string' &&
+  (!('tool_call_id' in value) || typeof value.tool_call_id === 'string') &&
+  (!('tool_calls' in value) || (Array.isArray(value.tool_calls) && value.tool_calls.every((call: unknown) => isTool(call) && 'arguments' in call.function && typeof call.function.arguments === 'string')))
+
+const isCompletion = (value: unknown): value is Completion =>
+  typeof value === 'object' && value !== null && 'model' in value && typeof value.model === 'string' &&
+  'messages' in value && Array.isArray(value.messages) && value.messages.every(isMessage) &&
+  (!('tools' in value) || (Array.isArray(value.tools) && value.tools.every(isTool)))
 
 const textOf = (content: unknown): string =>
   typeof content === 'string'
     ? content
     : Array.isArray(content)
-      ? content.map((part) => (part && typeof part === 'object' && 'text' in part ? String(part.text) : '')).join('')
+      ? content.map((part: unknown) => (part && typeof part === 'object' && 'text' in part ? String(part.text) : '')).join('')
       : ''
 
 /**
@@ -41,11 +58,12 @@ export class FakeProvider {
     this.timeline = timeline
   }
   stop() {
-    this.server?.stop(true)
+    void this.server?.stop(true)
   }
 
   private async handle(request: Request) {
-    const body = (await request.json()) as { model: string; messages: Message[]; tools?: { function: { name: string } }[] }
+    const body: unknown = await request.json()
+    if (!isCompletion(body)) { return new Response('Invalid completion request.', { status: 400 }) }
     const reply = ++this.replies
     this.timeline?.add('provider', {
       reply,
@@ -58,16 +76,17 @@ export class FakeProvider {
       tools: (body.tools ?? []).map((tool) => tool.function.name),
       messages: body.messages
         .filter((message) => message.role !== 'system')
-        .map((message) => ({
-          role: message.role,
-          text: textOf(message.content).slice(0, 200),
-          ...(message.tool_call_id ? { tool_call_id: message.tool_call_id } : {}),
-          ...(message.tool_calls ? { tool_calls: message.tool_calls.map((call) => `${call.function.name} ${call.function.arguments}`) } : {}),
-        })),
+        .map((message) => {
+          const entry: LoggedMessage = { role: message.role, text: textOf(message.content).slice(0, 200) }
+          if (message.tool_call_id) { entry.tool_call_id = message.tool_call_id }
+          if (message.tool_calls) { entry.tool_calls = message.tool_calls.map((call) => `${call.function.name} ${call.function.arguments}`) }
+          return entry
+        }),
     })
     request.signal.addEventListener('abort', () => this.timeline?.add('harness', { provider: `reply ${reply}: client closed the request` }))
 
-    const last = body.messages.at(-1)!
+    const last = body.messages.at(-1)
+    if (!last) { return new Response('Expected at least one message.', { status: 400 }) }
     const text = textOf(last.content)
     const http = /\[\[http:(\d{3})\]\]/.exec(text)
     if (last.role !== 'tool' && http) {
@@ -78,28 +97,30 @@ export class FakeProvider {
     const write = /\[\[write: (.+?)\|(.+?)\]\]/.exec(text)
     const read = /\[\[read: (.+?)\]\]/.exec(text)
     const edit = /\[\[edit: (.+?)\|(.*?)\|(.*?)\]\]/.exec(text)
-    if (last.role === 'tool') return this.sse(reply, [`Tool said: ${text.trim()}`])
+    if (last.role === 'tool') {return this.sse(reply, [`Tool said: ${text.trim()}`])}
     const platform = /^\[\[bangent: (.+)\]\]$/.exec(text)
-    if (platform) return this.sse(reply, [], { name: 'bangent', arguments: platform[1]! })
-    if (edit) return this.sse(reply, ['Editing ', 'the file.'], { name: 'edit', arguments: JSON.stringify({ path: edit[1], edits: [{ oldText: edit[2], newText: edit[3] }] }) })
-    if (read) return this.sse(reply, ['Reading ', 'the file.'], { name: 'read', arguments: JSON.stringify({ path: read[1] }) })
-    if (bash) return this.sse(reply, ['Running ', 'the command.'], { name: 'bash', arguments: JSON.stringify({ command: bash[1] }) })
-    if (write) return this.sse(reply, ['Writing ', 'the file.'], { name: 'write', arguments: JSON.stringify({ path: write[1], content: write[2] }) })
-    if (text.includes('[[echo]]')) return this.sse(reply, [text.replace('[[echo]]', '').trim()])
-    if (text.includes('[[slow]]')) return this.sse(reply, Array.from({ length: 60 }, (_, i) => `w${i} `), undefined, 100)
+    if (platform) {return this.sse(reply, [], { name: 'bangent', arguments: platform[1] })}
+    if (edit) {return this.sse(reply, ['Editing ', 'the file.'], { name: 'edit', arguments: JSON.stringify({ path: edit[1], edits: [{ oldText: edit[2], newText: edit[3] }] }) })}
+    if (read) {return this.sse(reply, ['Reading ', 'the file.'], { name: 'read', arguments: JSON.stringify({ path: read[1] }) })}
+    if (bash) {return this.sse(reply, ['Running ', 'the command.'], { name: 'bash', arguments: JSON.stringify({ command: bash[1] }) })}
+    if (write) {return this.sse(reply, ['Writing ', 'the file.'], { name: 'write', arguments: JSON.stringify({ path: write[1], content: write[2] }) })}
+    if (text.includes('[[echo]]')) {return this.sse(reply, [text.replace('[[echo]]', '').trim()])}
+    if (text.includes('[[slow]]')) {return this.sse(reply, Array.from({ length: 60 }, (_, i) => `w${i} `), undefined, 100)}
     return this.sse(reply, ['ack: ', text.slice(0, 60)])
   }
 
-  private sse(reply: number, deltas: string[], toolCall?: { name: string; arguments: string }, delayMs = 0) {
+  private sse(reply: number, deltas: Array<string>, toolCall?: { name: string; arguments: string }, delayMs = 0) {
     const id = `fake-reply-${reply}`
     const base = { id, object: 'chat.completion.chunk', created: 0, model: 'fake-1' }
-    const chunks: Json[] = deltas.map((delta, i) => ({ ...base, choices: [{ index: 0, delta: i === 0 ? { role: 'assistant', content: delta } : { content: delta }, finish_reason: null }] }))
+    const chunks: Array<JsonObject> = deltas.map((content, i) => {
+      const delta: JsonObject = { content }
+      if (i === 0) { delta.role = 'assistant' }
+      return { ...base, choices: [{ index: 0, delta, finish_reason: null }] }
+    })
     if (toolCall) {
-      chunks.push({ ...base, choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: `call_${reply}`, type: 'function', function: { name: toolCall.name, arguments: '' } }] }, finish_reason: null }] })
-      chunks.push({ ...base, choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: toolCall.arguments } }] }, finish_reason: null }] })
+      chunks.push({ ...base, choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: `call_${reply}`, type: 'function', function: { name: toolCall.name, arguments: '' } }] }, finish_reason: null }] }, { ...base, choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: toolCall.arguments } }] }, finish_reason: null }] })
     }
-    chunks.push({ ...base, choices: [{ index: 0, delta: {}, finish_reason: toolCall ? 'tool_calls' : 'stop' }] })
-    chunks.push({ ...base, choices: [], usage: { prompt_tokens: 10, completion_tokens: deltas.length, total_tokens: 10 + deltas.length } })
+    chunks.push({ ...base, choices: [{ index: 0, delta: {}, finish_reason: toolCall ? 'tool_calls' : 'stop' }] }, { ...base, choices: [], usage: { prompt_tokens: 10, completion_tokens: deltas.length, total_tokens: 10 + deltas.length } })
     const encoder = new TextEncoder()
     let index = 0
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -107,7 +128,7 @@ export class FakeProvider {
       pull: (controller) =>
         new Promise<void>((done) => {
           timer = setTimeout(() => {
-            if (index < chunks.length) controller.enqueue(encoder.encode(`data: ${JSON.stringify(chunks[index++])}\n\n`))
+            if (index < chunks.length) {controller.enqueue(encoder.encode(`data: ${JSON.stringify(chunks[index++])}\n\n`))}
             else {
               controller.enqueue(encoder.encode('data: [DONE]\n\n'))
               controller.close()

@@ -17,7 +17,7 @@ import {
 
 const files = ['AGENTS.md', 'apps/web/e2e/chat.e2e.ts', 'apps/web/src/chat/chat-page.tsx', 'docs/design/tokens.json']
 
-const labels = (items: { label: string }[]) => items.map((item) => item.label)
+const labels = (items: Array<{ label: string }>) => items.map((item) => item.label)
 
 describe('@ references', () => {
   test('list the project files that match, case-insensitively, in mono', () => {
@@ -77,7 +77,7 @@ test("model choices keep Pi's provider/id, name the provider only when there is 
   })
   expect(modelOptions(models.slice(0, 1))).toEqual({ scope: 'local', choices: [{ value: 'local/a/b', label: 'a/b', detail: undefined }] })
   expect(modelOptions([]).choices).toEqual([])
-  const named = [{ provider: 'local', id: 'a/b', name: 'Editor One', contextWindow: 96000 }]
+  const named = [{ provider: 'local', id: 'a/b', name: 'Editor One', contextWindow: 96_000 }]
   expect(modelOptions(named).choices[0]).toMatchObject({ value: 'local/a/b', label: 'Editor One', figure: { text: '96,000', description: 'Effective context: 96,000 tokens' } })
   expect(modelOptions(named, 'zh').choices[0]?.figure?.description).toBe('有效上下文：96,000 tokens')
 })

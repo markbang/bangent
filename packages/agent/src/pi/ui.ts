@@ -1,10 +1,12 @@
-import type { SessionRecord, UiAnswer, UiDialog } from '@bangent/protocol'
+import type { SessionRecord, UiAnswer, UiDialog, UiRequest } from '@bangent/protocol'
 import type { ExtensionUIContext, ExtensionUIDialogOptions } from '@earendil-works/pi-coding-agent'
 
 type Open = { settle: (answer: UiAnswer) => void }
 
 /** A dialog as an extension asks it, before bangent gives it an id. */
-type Ask = UiDialog extends infer D ? (D extends UiDialog ? Omit<D, 'type' | 'id' | 'timeout'> : never) : never
+type RequestFields<R extends UiRequest> = R extends UiRequest ? Omit<R, 'type' | 'id' | 'timeout'> : never
+type Ask = RequestFields<UiDialog>
+type Notice = RequestFields<Exclude<UiRequest, UiDialog>>
 
 const themeKey = Symbol.for('@earendil-works/pi-coding-agent:theme')
 
@@ -24,25 +26,26 @@ export class PiUi {
   /** Answers an open dialog; false when it is no longer open. */
   answer(id: string, answer: UiAnswer): boolean {
     const open = this.#open.get(id)
-    if (!open) return false
+    if (!open) {return false}
     open.settle(answer)
     return true
   }
 
   /** Ends every open dialog as cancelled. */
   cancelAll(): void {
-    for (const open of [...this.#open.values()]) open.settle({ cancelled: true })
+    const pending = [...this.#open.values()]
+    for (const open of pending) {open.settle({ cancelled: true })}
   }
 
   #dialog<T>(request: Ask, options: ExtensionUIDialogOptions | undefined, read: (answer: UiAnswer) => T): Promise<T> {
     const cancelled = read({ cancelled: true })
-    if (options?.signal?.aborted) return Promise.resolve(cancelled)
+    if (options?.signal?.aborted) {return Promise.resolve(cancelled)}
     const id = crypto.randomUUID()
     return new Promise<T>((resolve) => {
       let timer: ReturnType<typeof setTimeout> | undefined
       const onAbort = () => settle({ cancelled: true })
       const settle = (answer: UiAnswer) => {
-        if (!this.#open.delete(id)) return
+        if (!this.#open.delete(id)) {return}
         clearTimeout(timer)
         options?.signal?.removeEventListener('abort', onAbort)
         this.#emit({ type: 'bangent_ui_closed', id })
@@ -50,13 +53,13 @@ export class PiUi {
       }
       this.#open.set(id, { settle })
       options?.signal?.addEventListener('abort', onAbort, { once: true })
-      if (options?.timeout) timer = setTimeout(onAbort, options.timeout)
-      this.#emit({ ...request, type: 'extension_ui_request', id, ...(options?.timeout && { timeout: options.timeout }) } as SessionRecord)
+      if (options?.timeout) {timer = setTimeout(onAbort, options.timeout)}
+      this.#emit({ ...request, type: 'extension_ui_request', id, ...(options?.timeout && { timeout: options.timeout }) })
     })
   }
 
-  #notice(request: Record<string, unknown>): void {
-    this.#emit({ ...request, type: 'extension_ui_request', id: crypto.randomUUID() } as SessionRecord)
+  #notice(request: Notice): void {
+    this.#emit({ ...request, type: 'extension_ui_request', id: crypto.randomUUID() })
   }
 
   readonly context: ExtensionUIContext = {
@@ -67,7 +70,7 @@ export class PiUi {
     notify: (message, type) => this.#notice({ method: 'notify', message, ...(type && { notifyType: type }) }),
     setStatus: (key, text) => this.#notice({ method: 'setStatus', statusKey: key, ...(text !== undefined && { statusText: text }) }),
     setWidget: (key: string, content: unknown, options?: { placement?: 'aboveEditor' | 'belowEditor' }) => {
-      if (content !== undefined && !Array.isArray(content)) return
+      if (content !== undefined && !Array.isArray(content)) {return}
       this.#notice({ method: 'setWidget', widgetKey: key, ...(content && { widgetLines: content }), ...(options?.placement && { widgetPlacement: options.placement }) })
     },
     setTitle: (title) => this.#notice({ method: 'setTitle', title }),
@@ -81,6 +84,8 @@ export class PiUi {
     setHiddenThinkingLabel: () => {},
     setFooter: () => {},
     setHeader: () => {},
+    // Pi's RPC implementation resolves undefined for unsupported custom UIs, despite the SDK's Promise<T>.
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion
     custom: async () => undefined as never,
     addAutocompleteProvider: () => {},
     setEditorComponent: () => {},

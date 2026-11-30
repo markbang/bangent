@@ -1,7 +1,7 @@
-import * as stylex from '@stylexjs/stylex'
+import { defineConsts, defineVars } from '@stylexjs/stylex'
 
 // Consts, not vars: an alias inlined per rule resolves against the nearest [data-theme], so nested panes switch.
-export const color = stylex.defineConsts({
+export const color = defineConsts({
   ink: 'var(--bangent-color-ink)',
   ink2: 'var(--bangent-color-ink-2)',
   ink3: 'var(--bangent-color-ink-3)',
@@ -25,7 +25,7 @@ export const color = stylex.defineConsts({
   termCaret: 'var(--bangent-color-term-caret)',
 })
 
-export const space = stylex.defineVars({
+export const space = defineVars({
   xs: '4px',
   sm: '8px',
   md: '12px',
@@ -36,7 +36,7 @@ export const space = stylex.defineVars({
   x4l: '64px',
 })
 
-export const radius = stylex.defineVars({
+export const radius = defineVars({
   sm: '6px',
   md: '8px',
   lg: '12px',
@@ -44,7 +44,7 @@ export const radius = stylex.defineVars({
   pill: '999px',
 })
 
-export const type = stylex.defineVars({
+export const type = defineVars({
   font: 'Geist, Arial, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif',
   monoFont: '"Geist Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, "Noto Sans Mono CJK SC", monospace',
   displaySize: '2rem',
@@ -72,28 +72,28 @@ export const type = stylex.defineVars({
   controlWeight: '500',
 })
 
-export const shadow = stylex.defineVars({
+export const shadow = defineVars({
   menu: 'none',
   dialog: 'none',
 })
 
-export const motion = stylex.defineVars({
+export const motion = defineVars({
   fast: '120ms',
   base: '180ms',
   ease: 'cubic-bezier(0.2, 0, 0, 1)',
 })
 
-export const focus = stylex.defineVars({
+export const focus = defineVars({
   width: '2px',
   offset: '2px',
 })
 
-export const border = stylex.defineVars({
+export const border = defineVars({
   hairline: '1px',
   rule: '2px',
 })
 
-export const size = stylex.defineVars({
+export const size = defineVars({
   control: '36px',
   mark: '34px',
   dot: '6px',
@@ -117,11 +117,11 @@ export const size = stylex.defineVars({
   markSmall: '20px',
 })
 
-export const breakpoint = stylex.defineConsts({
+export const breakpoint = defineConsts({
   stack: '@media (max-width: 899px)',
   compact: '@media (max-width: 767px)',
 })
 
-export const pointer = stylex.defineConsts({
+export const pointer = defineConsts({
   coarse: '@media (pointer: coarse)',
 })

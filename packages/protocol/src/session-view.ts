@@ -32,7 +32,7 @@ export type Notice = { id: string; message: string; kind: 'info' | 'warning' | '
  */
 export type SessionView = {
   host: { status: HostStatus | 'stopped'; error?: string }
-  messages: AgentMessage[]
+  messages: Array<AgentMessage>
   /** The assistant message streaming now, rebuilt from its deltas. */
   streaming: AssistantMessage | null
   /** Arguments of tool calls still streaming, as the raw JSON so far, by content index. */
@@ -41,16 +41,16 @@ export type SessionView = {
   /** Between `agent_start` and `agent_settled`. */
   running: boolean
   /** Recent client submissions Pi accepted, including queued and extension-handled input. */
-  promptReceipts: string[]
-  queue: { steering: string[]; followUp: string[] }
+  promptReceipts: Array<string>
+  queue: { steering: Array<string>; followUp: Array<string> }
   compacting: string | null
   retry: { attempt: number; maxAttempts: number; errorMessage: string } | null
   /** A `!` command running now and its output so far. */
   bash: { id: string; command: string; output: string } | null
-  dialogs: UiDialog[]
+  dialogs: Array<UiDialog>
   statuses: Record<string, string>
-  widgets: Record<string, { lines: string[]; placement: 'aboveEditor' | 'belowEditor' }>
-  notices: Notice[]
+  widgets: Record<string, { lines: Array<string>; placement: 'aboveEditor' | 'belowEditor' }>
+  notices: Array<Notice>
   /** How many notices there have been, for their ids. */
   noticeCount: number
   /** Text an extension put in the editor; `id` changes with each request. */
@@ -131,7 +131,7 @@ function applyDelta(view: SessionView, event: AssistantMessageEvent): SessionVie
 }
 
 function applyUi(view: SessionView, request: UiRequest): SessionView {
-  if (isDialog(request)) return view.dialogs.some((dialog) => dialog.id === request.id) ? view : { ...view, dialogs: [...view.dialogs, request] }
+  if (isDialog(request)) {return view.dialogs.some((dialog) => dialog.id === request.id) ? view : { ...view, dialogs: [...view.dialogs, request] }}
   switch (request.method) {
     case 'notify':
       return notice(view, request.message, request.notifyType ?? 'info')
@@ -141,7 +141,7 @@ function applyUi(view: SessionView, request: UiRequest): SessionView {
     }
     case 'setWidget': {
       const { [request.widgetKey]: _old, ...widgets } = view.widgets
-      if (request.widgetLines === undefined) return { ...view, widgets }
+      if (request.widgetLines === undefined) {return { ...view, widgets }}
       return { ...view, widgets: { ...widgets, [request.widgetKey]: { lines: request.widgetLines, placement: request.widgetPlacement ?? 'aboveEditor' } } }
     }
     case 'setTitle':
@@ -163,12 +163,12 @@ export function applyRecord(view: SessionView, record: SessionRecord): SessionVi
     case 'agent_settled':
       return { ...view, running: false, retry: null, streaming: null, partialArgs: {}, tools: finishedTools(view.tools) }
     case 'message_start':
-      if (record.message.role !== 'assistant') return view
+      if (record.message.role !== 'assistant') {return view}
       return { ...view, streaming: { ...record.message, content: [...record.message.content] }, partialArgs: {} }
     case 'message_update':
       return applyDelta(view, record.assistantMessageEvent)
     case 'message_end':
-      if (record.message.role === 'assistant') return { ...view, streaming: null, partialArgs: {}, messages: [...view.messages, record.message] }
+      if (record.message.role === 'assistant') {return { ...view, streaming: null, partialArgs: {}, messages: [...view.messages, record.message] }}
       return { ...view, messages: [...view.messages, record.message] }
     case 'tool_execution_start':
       return { ...view, tools: { ...view.tools, [record.toolCallId]: { toolCallId: record.toolCallId, toolName: record.toolName, args: record.args, running: true } } }

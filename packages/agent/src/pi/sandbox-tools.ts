@@ -1,21 +1,9 @@
 import { tmpdir } from 'node:os'
 import { basename, dirname, isAbsolute, resolve, sep } from 'node:path'
-import { localFs, readLocal, type SandboxClient } from '@bangent/sandbox'
-import {
-  type BashOperations,
-  createBashToolDefinition,
-  createEditToolDefinition,
-  createFindToolDefinition,
-  createGrepToolDefinition,
-  createLsToolDefinition,
-  createReadToolDefinition,
-  createWriteToolDefinition,
-  type EditOperations,
-  type LsOperations,
-  type ReadOperations,
-  type ToolDefinition,
-  type WriteOperations,
-} from '@earendil-works/pi-coding-agent'
+import { localFs, readLocal } from '@bangent/sandbox';
+import type { FsRequest, SandboxClient } from '@bangent/sandbox';
+import { createBashToolDefinition, createEditToolDefinition, createFindToolDefinition, createGrepToolDefinition, createLsToolDefinition, createReadToolDefinition, createWriteToolDefinition, defineTool } from '@earendil-works/pi-coding-agent';
+import type { BashOperations, EditOperations, LsOperations, ReadOperations, ToolDefinition, WriteOperations } from '@earendil-works/pi-coding-agent';
 
 /**
  * Where Pi's tools act when the server runs beside a sandbox (ADR 0019). Every path is the sandbox's, except `privateDir` (the
@@ -37,7 +25,7 @@ function router({ client, privateDir }: Sandbox) {
   return {
     local,
     read: (path: string) => (local(path) ? readLocal(path) : client.readFile(path)),
-    fs: ((request: Parameters<SandboxClient['fs']>[0]) => (local(request.path) ? localFs(request) : client.fs(request))) as SandboxClient['fs'],
+    fs: <Op extends FsRequest['op']>(request: Extract<FsRequest, { op: Op }>) => local(request.path) ? localFs<Op>(request) : client.fs<Op>(request),
   }
 }
 
@@ -63,8 +51,8 @@ export function sandboxBashOperations(sandbox: Sandbox, jobId: string = crypto.r
 }
 
 /** Pi's bash tool on sandbox job `jobId`. */
-export const sandboxBashTool = (sandbox: Sandbox, cwd: string, jobId: string, options: { commandPrefix?: string; attach?: boolean } = {}): ToolDefinition<any, any> =>
-  createBashToolDefinition(cwd, { operations: sandboxBashOperations(sandbox, jobId, { attach: options.attach ?? false }), ...(options.commandPrefix && { commandPrefix: options.commandPrefix }) }) as ToolDefinition<any, any>
+export const sandboxBashTool = (sandbox: Sandbox, cwd: string, jobId: string, options: { commandPrefix?: string; attach?: boolean } = {}) =>
+  defineTool(createBashToolDefinition(cwd, { operations: sandboxBashOperations(sandbox, jobId, { attach: options.attach ?? false }), ...(options.commandPrefix && { commandPrefix: options.commandPrefix }) }))
 
 export interface SandboxToolsOptions {
   cwd: string
@@ -75,7 +63,7 @@ export interface SandboxToolsOptions {
 }
 
 /** Pi's built-in tools with their work moved to the sandbox; names, schemas, prompts and results are Pi's own. */
-export function sandboxTools(sandbox: Sandbox, { cwd, commandPrefix, autoResizeImages }: SandboxToolsOptions): ToolDefinition<any, any>[] {
+export function sandboxTools(sandbox: Sandbox, { cwd, commandPrefix, autoResizeImages }: SandboxToolsOptions): Array<ToolDefinition> {
   const route = router(sandbox)
   const readOps: ReadOperations = {
     readFile: route.read,
@@ -109,28 +97,29 @@ export function sandboxTools(sandbox: Sandbox, { cwd, commandPrefix, autoResizeI
   }
 
   /** Pi's grep and find spawn ripgrep and fd: they run whole in the sandbox, or here for private paths. */
-  const remoteSearch = (definition: ToolDefinition<any, any>, name: 'grep' | 'find'): ToolDefinition<any, any> => ({
+  const remoteSearch = (definition: ToolDefinition, name: 'grep' | 'find'): ToolDefinition => ({
     ...definition,
     defaultActive: false,
     async execute(id, params: { path?: unknown }, signal, onUpdate, ctx) {
       const path = typeof params?.path === 'string' && params.path !== '' ? params.path : '.'
       const target = isAbsolute(path) ? path : resolve(cwd, path)
-      if (route.local(target)) return definition.execute(id, params, signal, onUpdate, ctx)
-      return (await sandbox.client.tool(name, cwd, params, signal)) as Awaited<ReturnType<typeof definition.execute>>
+      if (route.local(target)) {return definition.execute(id, params, signal, onUpdate, ctx)}
+      const result = await sandbox.client.tool(name, cwd, params, signal)
+      return { ...result, details: result.details }
     },
   })
 
   return [
-    createReadToolDefinition(cwd, { operations: readOps, ...(autoResizeImages !== undefined && { autoResizeImages }) }),
-    createWriteToolDefinition(cwd, { operations: writeOps }),
-    createEditToolDefinition(cwd, { operations: editOps }),
+    defineTool(createReadToolDefinition(cwd, { operations: readOps, ...(autoResizeImages !== undefined && { autoResizeImages }) })),
+    defineTool(createWriteToolDefinition(cwd, { operations: writeOps })),
+    defineTool(createEditToolDefinition(cwd, { operations: editOps })),
     {
       ...sandboxBashTool(sandbox, cwd, ''),
       execute: (id, params, signal, onUpdate, ctx) =>
         sandboxBashTool(sandbox, cwd, bashJobId(ctx?.sessionManager.getSessionId() ?? crypto.randomUUID(), id), { ...(commandPrefix && { commandPrefix }) }).execute(id, params, signal, onUpdate, ctx),
     },
-    { ...(createLsToolDefinition(cwd, { operations: lsOps }) as ToolDefinition<any, any>), defaultActive: false },
-    remoteSearch(createGrepToolDefinition(cwd), 'grep'),
-    remoteSearch(createFindToolDefinition(cwd), 'find'),
+    defineTool({ ...createLsToolDefinition(cwd, { operations: lsOps }), defaultActive: false }),
+    remoteSearch(defineTool(createGrepToolDefinition(cwd)), 'grep'),
+    remoteSearch(defineTool(createFindToolDefinition(cwd)), 'find'),
   ]
 }

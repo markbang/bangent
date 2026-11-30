@@ -6,11 +6,11 @@
  *
  *   bun scripts/smoke-local.ts
  */
-import { applyRecord, type SessionRecord, type SessionSnapshot } from '../packages/protocol/src'
+import { applyRecord } from '../packages/protocol/src'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { readRecords } from '../packages/sdk/src/client'
+import { createClient } from '../packages/sdk/src/client'
 import { testApp } from '../packages/server/test/helpers'
 import { AttachmentStore } from '../packages/agent/src/attachments/attachment-store'
 import { AuthService } from '../packages/server/src/auth/auth'
@@ -34,43 +34,45 @@ const done = async (code: number) => {
   process.exit(code)
 }
 if (pi.config.status !== 'ready') {
-  console.log(`smoke-local: skipped: ${pi.config.error}; no network request was sent`)
+  process.stdout.write(`smoke-local: skipped: ${pi.config.error}; no network request was sent\n`)
   await done(0)
 }
-console.log(`model: ${pi.config.model}`)
+process.stdout.write(`model: ${pi.config.model}\n`)
 
 const auth = new AuthService({ path: db })
 await auth.setup({ email: 'smoke@example.test', password: 'smoke-password-1' })
 const login = await auth.login({ email: 'smoke@example.test', password: 'smoke-password-1', ip: 'smoke' })
-if (!login.ok) throw new Error('smoke-local: signing in failed')
+if (!login.ok) {throw new Error('smoke-local: signing in failed')}
 const sessions = new SessionStore({ path: db })
 const attachments = new AttachmentStore({ path: db, root: join(base, 'data', 'attachments') })
 const app = testApp({ auth, pi, sessions, attachments })
-const call = (method: string, path: string, body?: unknown, headers: Record<string, string> = {}) =>
-  app.fetch(
-    new Request(`http://localhost${path}`, {
-      method,
-      headers: { cookie: `bangent_session=${login.session.sessionId}; bangent_csrf=${login.session.csrfToken}`, 'x-csrf-token': login.session.csrfToken, origin: 'http://localhost', 'content-type': 'application/json', ...headers },
-      ...(body !== undefined && { body: JSON.stringify(body) }),
-    }),
-  )
+const send = async (url: string, init: RequestInit) => {
+  const headers = new Headers(init.headers)
+  headers.set('cookie', `bangent_session=${login.session.sessionId}; bangent_csrf=${login.session.csrfToken}`)
+  headers.set('x-csrf-token', login.session.csrfToken)
+  headers.set('origin', 'http://localhost')
+  headers.set('content-type', 'application/json')
+  return app.fetch(new Request(url, { ...init, headers }))
+}
+const client = createClient({ baseUrl: 'http://localhost', fetch: send })
 
-const { session } = (await (await call('POST', '/api/sessions', {})).json()) as { session: { id: string } }
-const snapshot = (await (await call('GET', `/api/sessions/${session.id}`)).json()) as SessionSnapshot
+const session = await client.sessions.create()
+const snapshot = await client.sessions.get(session.id)
+if (snapshot.cursor === null) {throw new Error('smoke-local: missing session cursor')}
 const started = performance.now()
-const prompt = await call('POST', `/api/sessions/${session.id}/prompt`, { text: "Use bash to run: printf 'hello from pi' > hello.txt && cat hello.txt. Then say what the file contains." })
-console.log(`prompt: ${prompt.status} ${await prompt.text()}`)
+const prompt = await send(`http://localhost/api/sessions/${session.id}/prompt`, { method: 'POST', body: JSON.stringify({ text: "Use bash to run: printf 'hello from pi' > hello.txt && cat hello.txt. Then say what the file contains." }) })
+process.stdout.write(`prompt: ${prompt.status} ${await prompt.text()}\n`)
 let view = snapshot.view
-for await (const { record } of readRecords(await call('GET', `/api/sessions/${session.id}/events`, undefined, { 'last-event-id': snapshot.cursor! }))) {
-  view = applyRecord(view, record as SessionRecord)
-  if (record.type === 'agent_settled') break
+for await (const { record } of client.sessions.events(session.id, snapshot.cursor)) {
+  view = applyRecord(view, record)
+  if (record.type === 'agent_settled') {break}
 }
 const written = readFileSync(join(projects, 'hello.txt'), 'utf8')
 const reply = view.messages.flatMap((message) => (message.role === 'assistant' ? message.content.flatMap((block) => (block.type === 'text' ? [block.text] : [])) : [])).join('\n')
-console.log(`elapsed: ${Math.round(performance.now() - started)} ms`)
-console.log(`hello.txt in the project: ${JSON.stringify(written)}`)
-console.log(`tools: ${view.messages.flatMap((message) => (message.role === 'toolResult' ? [message.toolName] : [])).join(', ')}`)
-console.log(`reply: ${JSON.stringify(reply.slice(0, 300))}`)
+process.stdout.write(`elapsed: ${Math.round(performance.now() - started)} ms\n`)
+process.stdout.write(`hello.txt in the project: ${JSON.stringify(written)}\n`)
+process.stdout.write(`tools: ${view.messages.flatMap((message) => (message.role === 'toolResult' ? [message.toolName] : [])).join(', ')}\n`)
+process.stdout.write(`reply: ${JSON.stringify(reply.slice(0, 300))}\n`)
 sessions.close()
 attachments.close()
 auth.close()

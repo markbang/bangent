@@ -8,14 +8,14 @@ export const diffPreviewLimits = {
 const metaLine = /^(diff |index |--- |\+\+\+ |@@)/
 
 /** Leading diff metadata lines (`diff`, `index`, `---`, `+++`, `@@`). */
-export function leadingMetaCount(lines: readonly string[]): number {
+export function leadingMetaCount(lines: ReadonlyArray<string>): number {
   let count = 0
-  while (count < lines.length && metaLine.test(lines[count] as string)) count++
+  while (count < lines.length && metaLine.test(lines[count])) {count++}
   return count
 }
 
 /** A body limit keeps every leading metadata line and then that many body lines. */
-export function diffPreview(lines: readonly string[], limit: DiffPreviewLimit): { lines: readonly string[]; truncated: boolean } {
+export function diffPreview(lines: ReadonlyArray<string>, limit: DiffPreviewLimit): { lines: ReadonlyArray<string>; truncated: boolean } {
   const length = 'total' in limit ? limit.total : leadingMetaCount(lines) + limit.body
   return lines.length > length ? { lines: lines.slice(0, length), truncated: true } : { lines, truncated: false }
 }

@@ -1,12 +1,15 @@
 import { IconButton } from '@bangent/ui'
 import { color, space, type } from '@bangent/ui/tokens.stylex'
-import * as stylex from '@stylexjs/stylex'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { create, props } from '@stylexjs/stylex'
+import { useEffect, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
+import { warn } from '../warn'
 import { DiffView } from './diff-view'
 import { ToolImage } from './file-preview'
-import { stepDiff, stepOutputText, stepTarget, type ToolStep } from './transcript'
+import { stepDiff, stepOutputText, stepTarget } from './transcript';
+import type { ToolStep } from './transcript';
 
-const styles = stylex.create({
+const styles = create({
   root: {
     display: 'grid',
     gridTemplateColumns: 'minmax(0, 1fr) auto',
@@ -31,20 +34,20 @@ function Copyable({ text, children }: { text: string; children: ReactNode }) {
   const [copied, setCopied] = useState(false)
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   useEffect(() => () => clearTimeout(timer.current), [])
+  const settle = () => {
+    setCopied(true)
+    clearTimeout(timer.current)
+    timer.current = setTimeout(() => setCopied(false), 1500)
+  }
   const copy = () => {
-    const settle = () => {
-      setCopied(true)
-      clearTimeout(timer.current)
-      timer.current = setTimeout(() => setCopied(false), 1500)
-    }
     try {
-      void navigator.clipboard.writeText(text).then(settle).catch((error: unknown) => console.warn('Copying the output failed', error))
+      void navigator.clipboard.writeText(text).then(settle).catch((error: unknown) => warn('Copying the output failed', error))
     } catch (error) {
-      console.warn('The clipboard is unavailable', error)
+      warn('The clipboard is unavailable', error)
     }
   }
   return (
-    <div {...stylex.props(styles.root)}>
+    <div {...props(styles.root)}>
       {children}
       <IconButton data-testid="tool-copy" active={copied} label={copied ? 'Copied' : 'Copy output'} name={copied ? 'check' : 'copy'} onClick={copy} />
     </div>
@@ -64,10 +67,10 @@ export function ToolOutput({ step }: { step: ToolStep }) {
   const text = stepOutputText(step)
   const images = (step.output?.content ?? []).flatMap((item) => (item.type === 'image' ? [item] : []))
   return (
-    <div {...stylex.props(styles.stack)}>
+    <div {...props(styles.stack)}>
       {text ? (
         <Copyable text={text}>
-          <pre {...stylex.props(styles.text, step.status === 'failed' && styles.error)}>{text}</pre>
+          <pre {...props(styles.text, step.status === 'failed' && styles.error)}>{text}</pre>
         </Copyable>
       ) : null}
       {images.map((image, index) => <ToolImage key={index} image={image} label={`${stepTarget(step) ?? step.name} · Image ${index + 1}`} />)}

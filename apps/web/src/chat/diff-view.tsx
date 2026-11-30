@@ -1,8 +1,9 @@
 import { Dialog, Icon } from '@bangent/ui'
 import { breakpoint, color, space, type } from '@bangent/ui/tokens.stylex'
-import * as stylex from '@stylexjs/stylex'
+import { create, props } from '@stylexjs/stylex'
 import { useEffect, useState } from 'react'
-import { diffPreview, diffPreviewLimits, type DiffPreviewLimit } from './diff-preview'
+import { diffPreview, diffPreviewLimits } from './diff-preview';
+import type { DiffPreviewLimit } from './diff-preview';
 
 const compactQuery = breakpoint.compact.replace(/^@media\s+/, '')
 
@@ -24,7 +25,7 @@ export interface DiffViewProps {
   title: string
 }
 
-const styles = stylex.create({
+const styles = create({
   root: {
     display: 'flex',
     flexDirection: 'column',
@@ -52,17 +53,17 @@ const styles = stylex.create({
 })
 
 function lineStyle(line: string) {
-  if (line.startsWith('+++') || line.startsWith('---') || line.startsWith('@@') || line.startsWith('diff ') || line.startsWith('index ')) return styles.meta
-  if (line.startsWith('+')) return styles.added
-  if (line.startsWith('-')) return styles.removed
+  if (line.startsWith('+++') || line.startsWith('---') || line.startsWith('@@') || line.startsWith('diff ') || line.startsWith('index ')) {return styles.meta}
+  if (line.startsWith('+')) {return styles.added}
+  if (line.startsWith('-')) {return styles.removed}
   return null
 }
 
-function DiffLines({ lines, testId }: { lines: readonly string[]; testId?: string }) {
+function DiffLines({ lines, testId }: { lines: ReadonlyArray<string>; testId?: string }) {
   return (
-    <pre data-testid={testId} {...stylex.props(styles.pre)}>
+    <pre data-testid={testId} {...props(styles.pre)}>
       {lines.map((line, index) => (
-        <span key={index} {...stylex.props(styles.line, lineStyle(line))}>
+        <span key={index} {...props(styles.line, lineStyle(line))}>
           {line || ' '}
         </span>
       ))}
@@ -76,7 +77,7 @@ export function DiffView({ diff, title }: DiffViewProps) {
   const preview = diffPreview(lines, limit)
   const truncated = preview.truncated
   return (
-    <div {...stylex.props(styles.root)}>
+    <div {...props(styles.root)}>
       <DiffLines lines={preview.lines} testId="diff-preview" />
       {truncated ? (
         <Dialog

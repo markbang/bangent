@@ -75,13 +75,13 @@ test('a scoped preview keeps its palette in lists, menus and dialogs; sample cha
 })
 
 test('the app loads Geist Sans and Geist Mono from its own origin', async ({ page, baseURL }) => {
-  const fonts: { origin: string; status: number }[] = []
+  const fonts: Array<{ origin: string; status: number }> = []
   page.on('response', (r) => {
-    if (r.request().resourceType() === 'font') fonts.push({ origin: new URL(r.url()).origin, status: r.status() })
+    if (r.request().resourceType() === 'font') {fonts.push({ origin: new URL(r.url()).origin, status: r.status() })}
   })
   await page.goto('/theme')
   await page.evaluate(() => document.fonts.ready.then(() => {}))
-  const loaded = await page.evaluate(() => [...document.fonts].filter((f) => f.status === 'loaded').map((f) => f.family.replaceAll('"', '')))
+  const loaded = await page.evaluate(() => [...document.fonts].flatMap((f) => f.status === 'loaded' ? [f.family.replaceAll('"', '')] : []))
   expect(loaded).toEqual(expect.arrayContaining(['Geist', 'Geist Mono']))
   expect(fonts.length).toBeGreaterThanOrEqual(2)
   expect(fonts.every((f) => f.origin === new URL(baseURL!).origin && f.status === 200)).toBe(true)

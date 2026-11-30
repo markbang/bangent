@@ -44,7 +44,7 @@ export type FsResult = {
   mkdir: null
   access: null
   stat: { directory: boolean }
-  readdir: string[]
+  readdir: Array<string>
   exists: boolean
   mime: string | null
 }
@@ -52,4 +52,4 @@ export type FsResult = {
 /** Pi's own search tools, run in the sandbox as they would run locally; they spawn ripgrep and fd there. */
 export type ToolName = 'grep' | 'find'
 export type ToolRequest = { name: ToolName; cwd: string; params: unknown }
-export type ToolResult = { content: ({ type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string })[]; details?: unknown }
+export type ToolResult = { content: Array<{ type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string }>; details?: unknown }

@@ -1,4 +1,4 @@
-import * as stylex from '@stylexjs/stylex'
+import { create, props as stylexProps } from '@stylexjs/stylex'
 import { buttonStyles } from './button'
 import { Icon } from './icons'
 import { focusRing } from './styles'
@@ -12,7 +12,7 @@ export interface SendButtonProps {
   'data-testid'?: string
 }
 
-const styles = stylex.create({
+const styles = create({
   base: {
     appearance: 'none',
     display: 'inline-flex',
@@ -45,7 +45,7 @@ export function SendButton({ mode, label, disabled = false, onClick, ...props }:
       disabled={disabled}
       onClick={onClick}
       {...props}
-      {...stylex.props(styles.base, buttonStyles.fill, disabled && buttonStyles.disabled, focusRing.ring)}
+      {...stylexProps(styles.base, buttonStyles.fill, disabled && buttonStyles.disabled, focusRing.ring)}
     >
       <Icon name={icon[mode]} tone="inherit" />
     </button>

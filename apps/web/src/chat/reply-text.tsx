@@ -1,10 +1,12 @@
 import { color, radius, space, type } from '@bangent/ui/tokens.stylex'
-import * as stylex from '@stylexjs/stylex'
-import Markdown, { RuleType, type MarkdownToJSX } from 'markdown-to-jsx/react'
+import { create, props } from '@stylexjs/stylex'
+import Markdown, { RuleType } from 'markdown-to-jsx/react';
+import type { MarkdownToJSX } from 'markdown-to-jsx/react';
 import { FileLink } from './file-preview'
-import { Fragment, memo, type PropsWithChildren } from 'react'
+import { Fragment, memo } from 'react';
+import type { PropsWithChildren } from 'react';
 
-const styles = stylex.create({
+const styles = create({
   body: {
     display: 'grid',
     gap: space.md,
@@ -56,32 +58,32 @@ const options: MarkdownToJSX.Options = {
   renderRule(next, node, _renderChildren, state) {
     if (node.type === RuleType.text && !state.inAnchor) {
       const parts = node.text.split(pathPattern)
-      if (parts.length > 1) return <Fragment key={state.key}>{parts.map((part, i) => i % 2 ? <FileLink key={i} path={part} /> : part)}</Fragment>
+      if (parts.length > 1) {return <Fragment key={state.key}>{parts.map((part, i) => i % 2 ? <FileLink key={i} path={part} /> : part)}</Fragment>}
     }
-    if (node.type === RuleType.codeInline) return <code key={state.key} {...stylex.props(styles.code)}><FileLink path={node.text} /></code>
-    if (node.type === RuleType.codeBlock) return <pre key={state.key} {...stylex.props(styles.block)}><code {...stylex.props(styles.blockCode)}>{node.text}</code></pre>
+    if (node.type === RuleType.codeInline) {return <code key={state.key} {...props(styles.code)}><FileLink path={node.text} /></code>}
+    if (node.type === RuleType.codeBlock) {return <pre key={state.key} {...props(styles.block)}><code {...props(styles.blockCode)}>{node.text}</code></pre>}
     return next()
   },
   overrides: {
-    p: { props: stylex.props(styles.paragraph) },
-    h1: { component: 'h2', props: stylex.props(styles.heading) },
-    h2: { props: stylex.props(styles.heading) },
-    h3: { props: stylex.props(styles.heading) },
-    h4: { props: stylex.props(styles.subheading) },
-    h5: { props: stylex.props(styles.subheading) },
-    h6: { props: stylex.props(styles.subheading) },
-    ul: { props: stylex.props(styles.list) },
-    ol: { props: stylex.props(styles.list) },
-    code: { props: stylex.props(styles.code) },
-    blockquote: { props: stylex.props(styles.quote) },
+    p: { props: props(styles.paragraph) },
+    h1: { component: 'h2', props: props(styles.heading) },
+    h2: { props: props(styles.heading) },
+    h3: { props: props(styles.heading) },
+    h4: { props: props(styles.subheading) },
+    h5: { props: props(styles.subheading) },
+    h6: { props: props(styles.subheading) },
+    ul: { props: props(styles.list) },
+    ol: { props: props(styles.list) },
+    code: { props: props(styles.code) },
+    blockquote: { props: props(styles.quote) },
     a: ({ href, children }: PropsWithChildren<{ href?: string }>) => href && /^https?:\/\//i.test(href)
-      ? <a href={href} target="_blank" rel="noreferrer" {...stylex.props(styles.link)}>{children}</a>
+      ? <a href={href} target="_blank" rel="noreferrer" {...props(styles.link)}>{children}</a>
       : <FileLink path={href ?? ''}>{children}</FileLink>,
     // Opening saved replies must not make requests on the user's behalf.
     img: ({ alt, src }: { alt?: string; src?: string }) => <FileLink path={src ?? ''}>{alt || src}</FileLink>,
-    table: ({ children }: PropsWithChildren) => <div {...stylex.props(styles.tableScroll)}><table>{children}</table></div>,
-    th: ({ children }: PropsWithChildren) => <th {...stylex.props(styles.cell)}>{children}</th>,
-    td: ({ children }: PropsWithChildren) => <td {...stylex.props(styles.cell)}>{children}</td>,
+    table: ({ children }: PropsWithChildren) => <div {...props(styles.tableScroll)}><table>{children}</table></div>,
+    th: ({ children }: PropsWithChildren) => <th {...props(styles.cell)}>{children}</th>,
+    td: ({ children }: PropsWithChildren) => <td {...props(styles.cell)}>{children}</td>,
   },
 }
 
@@ -89,7 +91,7 @@ const liveOptions = { ...options, optimizeForStreaming: true }
 
 export const ReplyText = memo(function ReplyText({ text, streaming }: { text: string; streaming: boolean }) {
   return (
-    <div data-testid="assistant-text" {...stylex.props(styles.body)}>
+    <div data-testid="assistant-text" {...props(styles.body)}>
       <Markdown options={streaming ? liveOptions : options}>{text}</Markdown>
     </div>
   )

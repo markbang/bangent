@@ -1,43 +1,5 @@
-import {
-  type ApiErrorBody,
-  type AttachmentAnswer,
-  type AttachmentChunkAnswer,
-  type AttachmentReference,
-  type AttachmentUpload,
-  type AttachmentUploadAnswer,
-  type AuthState,
-  type BeginUploadBody,
-  type CommandsAnswer,
-  type CreateProjectBody,
-  type CreateSessionBody,
-  type Credentials,
-  type FileList,
-  type ForkPoints,
-  type HealthStatus,
-  type ModelRef,
-  type ModelsAnswer,
-  type Ok,
-  paths,
-  type PiStateInfo,
-  type Project,
-  type ProjectAnswer,
-  type ProjectList,
-  type PromptAnswer,
-  type PromptBody,
-  type ServerConfig,
-  type SessionAnswer,
-  type SessionList,
-  type SessionListEntry,
-  type SessionListEvent,
-  type SessionRecord,
-  type SessionSnapshot,
-  type SessionSummary,
-  type ProviderBody,
-  type SettingsView,
-  type SignedIn,
-  type TrustChoice,
-  type UiAnswer,
-} from '@bangent/protocol'
+import { paths } from '@bangent/protocol';
+import type { ApiErrorBody, AttachmentAnswer, AttachmentChunkAnswer, AttachmentReference, AttachmentUpload, AttachmentUploadAnswer, AuthState, BeginUploadBody, CommandsAnswer, CreateProjectBody, CreateSessionBody, Credentials, FileList, ForkPoints, HealthStatus, ModelRef, ModelsAnswer, Ok, PiStateInfo, Project, ProjectAnswer, ProjectList, PromptAnswer, PromptBody, ServerConfig, SessionAnswer, SessionList, SessionListEntry, SessionListEvent, SessionRecord, SessionSnapshot, SessionSummary, ProviderBody, SettingsView, SignedIn, TrustChoice, UiAnswer } from '@bangent/protocol';
 
 /** A non-2xx answer: its status, the server's error code (`unknown` when the body has none) and the server's message. */
 export class ApiError extends Error {
@@ -73,32 +35,39 @@ const jsonBody = (method: string, body: unknown, options?: CallOptions): Request
   body: JSON.stringify(body),
 })
 
+// The endpoint contract supplies the response type; malformed JSON still rejects.
+const responseJson = <T>(response: Response): Promise<T> => response.json()
+
 async function errorOf(response: Response, method: string, path: string): Promise<ApiError> {
-  const body = (await response.json().catch(() => null)) as Partial<ApiErrorBody> | null
+  const body = await responseJson<ApiErrorBody | null>(response).catch(() => null)
   const error = body?.error
   const message = error?.message ?? `${method} ${path} failed with ${response.status}.`
-  return new ApiError(response.status, error?.code ?? 'unknown', message, error ? (body as ApiErrorBody) : undefined)
+  return new ApiError(response.status, error?.code ?? 'unknown', message, error ? body : undefined)
 }
 
 async function* readFrames<T>(response: Response): AsyncGenerator<{ cursor?: string; record: T }> {
-  if (!response.body) return
+  if (!response.body) {return}
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
   let buffer = ''
   try {
     for (;;) {
       const { value, done } = await reader.read()
-      if (done) return
-      buffer += value.replace(/\r\n?/g, '\n')
+      if (done) {return}
+      buffer += value.replaceAll(/\r\n?/g, '\n')
       for (let at = buffer.indexOf('\n\n'); at !== -1; at = buffer.indexOf('\n\n')) {
         const block = buffer.slice(0, at)
         buffer = buffer.slice(at + 2)
         let cursor: string | undefined
-        const data: string[] = []
+        const data: Array<string> = []
         for (const line of block.split('\n')) {
-          if (line.startsWith('id:')) cursor = line.slice(3).trim()
-          else if (line.startsWith('data:')) data.push(line.slice(5).replace(/^ /, ''))
+          if (line.startsWith('id:')) {cursor = line.slice(3).trim()}
+          else if (line.startsWith('data:')) {data.push(line.slice(5).replace(/^ /, ''))}
         }
-        if (data.length > 0) yield { ...(cursor !== undefined && { cursor }), record: JSON.parse(data.join('\n')) as T }
+        if (data.length > 0) {
+          // oxlint-disable-next-line typescript/no-unsafe-assignment -- The stream endpoint defines T; frames are decoded without schema validation.
+          const record: T = JSON.parse(data.join('\n'))
+          yield { ...(cursor !== undefined && { cursor }), record }
+        }
       }
     }
   } finally {
@@ -113,17 +82,17 @@ export function createClient({ baseUrl = '', fetch: send = (input, init) => glob
 
   async function call(path: string, init: RequestInit = {}): Promise<Response> {
     const response = await send(`${origin}${path}`, init)
-    if (!response.ok) throw await errorOf(response, init.method ?? 'GET', path)
+    if (!response.ok) {throw await errorOf(response, init.method ?? 'GET', path)}
     return response
   }
 
-  const read = async <T>(path: string, init?: RequestInit): Promise<T> => (await (await call(path, init)).json()) as T
+  const read = async <T>(path: string, init?: RequestInit): Promise<T> => responseJson<T>(await call(path, init))
 
   return {
     /** Never throws for an unhealthy server: 503 answers `{ ok: false }`. */
     async health(options?: CallOptions): Promise<HealthStatus> {
       const response = await send(`${origin}${paths.health}`, { ...options })
-      if (response.ok || response.status === 503) return (await response.json()) as HealthStatus
+      if (response.ok || response.status === 503) {return responseJson<HealthStatus>(response)}
       throw await errorOf(response, 'GET', paths.health)
     },
 
@@ -144,17 +113,17 @@ export function createClient({ baseUrl = '', fetch: send = (input, init) => glob
       saveKey: (provider: string, apiKey: string) => read<SettingsView>(paths.settingsProvider(provider), jsonBody('PUT', { apiKey })),
       removeProvider: (provider: string) => read<SettingsView>(paths.settingsProvider(provider), { method: 'DELETE' }),
       saveModel: (model: ModelRef) => read<SettingsView>(paths.settingsModel, jsonBody('PUT', { provider: model.provider, model: model.id })),
-      saveModelOverrides: (modelOverrides: Record<string, unknown>) => read<SettingsView>(paths.settingsModelOverrides, jsonBody('PUT', { modelOverrides })),
+      saveModelOverrides: (modelOverrides: SettingsView['modelOverrides']) => read<SettingsView>(paths.settingsModelOverrides, jsonBody('PUT', { modelOverrides })),
     },
 
     projects: (options?: CallOptions) => read<ProjectList>(paths.projects, { ...options }),
     createProject: async (body: CreateProjectBody): Promise<Project> => (await read<ProjectAnswer>(paths.projects, jsonBody('POST', body))).project,
 
     sessions: {
-      list: async (options?: CallOptions): Promise<SessionListEntry[]> => (await read<SessionList>(paths.sessions, { ...options })).sessions,
+      list: async (options?: CallOptions): Promise<Array<SessionListEntry>> => (await read<SessionList>(paths.sessions, { ...options })).sessions,
       async *watchList(options?: CallOptions): AsyncGenerator<SessionListEvent> {
         const response = await call(paths.sessions, { ...options, headers: { accept: 'text/event-stream' } })
-        for await (const { record } of readFrames<SessionListEvent>(response)) yield record
+        for await (const { record } of readFrames<SessionListEvent>(response)) {yield record}
       },
       create: async (body: CreateSessionBody = {}): Promise<SessionSummary> => (await read<SessionAnswer>(paths.sessions, jsonBody('POST', body))).session,
       /** The session's view and the cursor to follow it from; starts its Pi unless the project's trust is undecided. */
@@ -182,10 +151,10 @@ export function createClient({ baseUrl = '', fetch: send = (input, init) => glob
         (await read<SessionAnswer>(paths.session(sessionId), jsonBody('PATCH', { project }))).session,
       delete: async (sessionId: string) => void (await call(paths.session(sessionId), { method: 'DELETE' })),
       preview: async (sessionId: string, path: string, options?: CallOptions) => (await call(paths.preview(sessionId, path), options)).blob(),
-      files: async (sessionId: string, query: string, options?: CallOptions): Promise<string[]> =>
+      files: async (sessionId: string, query: string, options?: CallOptions): Promise<Array<string>> =>
         (await read<FileList>(`${paths.files(sessionId)}?q=${encodeURIComponent(query)}`, { ...options })).files,
       /** Which of `paths` exist in the session's project and can be opened in the viewer. */
-      checkFiles: async (sessionId: string, files: readonly string[], options?: CallOptions): Promise<string[]> =>
+      checkFiles: async (sessionId: string, files: ReadonlyArray<string>, options?: CallOptions): Promise<Array<string>> =>
         (await read<FileList>(paths.fileCheck(sessionId), jsonBody('POST', { paths: files }, options))).files,
     },
 

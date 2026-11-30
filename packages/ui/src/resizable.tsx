@@ -1,4 +1,4 @@
-import * as stylex from '@stylexjs/stylex'
+import { create } from '@stylexjs/stylex'
 import { resizable } from '@ui-sdk/core/resizable'
 import { createParts } from '@ui-sdk/react/primitive'
 import type { ReactNode } from 'react'
@@ -9,7 +9,7 @@ export interface SplitPaneProps {
   start: ReactNode
   end: ReactNode
   handleLabel: string
-  onLayoutChange?: (layout: number[]) => void
+  onLayoutChange?: (layout: Array<number>) => void
   handleTestId?: string
 }
 
@@ -19,7 +19,7 @@ const {
   Handle: SplitViewDivider,
 } = createParts(resizable, { root: 'div', panel: 'div', handle: 'div' })
 
-const styles = stylex.create({
+const styles = create({
   root: {
     display: 'flex',
     width: '100%',

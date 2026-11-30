@@ -16,12 +16,12 @@ const dataDir = dirname(resolve(databasePath))
 const pi = await startPiService({ dataDir, databasePath, env: { ...process.env, BANGENT_API_KEY: platformKey } })
 const sessions = new SessionStore({ path: databasePath })
 const adopted = adoptEarlierSessions({ store: sessions, dataDir, workspaceRoot: pi.projects.root })
-if (adopted) console.log(adopted)
+if (adopted) { process.stdout.write(`${adopted}\n`) }
 const attachments = new AttachmentStore({ path: databasePath, root: defaultAttachmentsRoot() })
 const app = createAgentApp({ authorization, pi, sessions, attachments })
 const resumed = resumeInterruptedRuns({ store: sessions, hosts: pi.hosts })
 const server = Bun.serve({ hostname: process.env.BANGENT_AGENT_HOST ?? '127.0.0.1', port: Number(process.env.BANGENT_AGENT_PORT ?? 3002), idleTimeout: 30, fetch: app.fetch })
-console.log(`bangent agent listening on ${server.url}`)
+process.stdout.write(`bangent agent listening on ${server.url}\n`)
 closeOnSignal(server, { async close() {
   await resumed
   await pi.suspend()

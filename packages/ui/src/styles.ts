@@ -1,7 +1,8 @@
-import * as stylex from '@stylexjs/stylex'
+import { create, props as stylexProps } from '@stylexjs/stylex'
+import type { StyleXStyles } from '@stylexjs/stylex'
 import { border, breakpoint, color, focus, pointer, radius, shadow, size, space, type } from './tokens.stylex'
 
-export const focusRing = stylex.create({
+export const focusRing = create({
   ring: {
     outlineWidth: { default: 0, ':focus-visible': focus.width },
     outlineStyle: { default: 'none', ':focus-visible': 'solid' },
@@ -16,7 +17,7 @@ export const focusRing = stylex.create({
   },
 })
 
-export const visuallyHidden = stylex.create({
+export const visuallyHidden = create({
   root: {
     position: 'absolute',
     width: border.hairline,
@@ -30,7 +31,7 @@ export const visuallyHidden = stylex.create({
   },
 })
 
-export const surface = stylex.create({
+export const surface = create({
   popup: {
     minWidth: size.menuMinWidth,
     padding: space.xs,
@@ -163,6 +164,6 @@ export const surface = stylex.create({
   },
 })
 
-export function cx(...styles: stylex.StyleXStyles[]): string {
-  return stylex.props(...styles).className ?? ''
+export function cx(...styles: Array<StyleXStyles>): string {
+  return stylexProps(...styles).className ?? ''
 }

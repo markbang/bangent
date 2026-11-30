@@ -3,7 +3,7 @@ import type { AgentMessage } from '@bangent/protocol'
 import { interruptedRun } from '../../agent/src/pi/resume'
 
 const user = (text: string): AgentMessage => ({ role: 'user', content: text, timestamp: 0 })
-const assistant = (stopReason: 'stop' | 'toolUse' | 'aborted' | 'error', calls: string[] = []): AgentMessage => ({
+const assistant = (stopReason: 'stop' | 'toolUse' | 'aborted' | 'error', calls: Array<string> = []): AgentMessage => ({
   role: 'assistant',
   content: [{ type: 'text', text: 'working' }, ...calls.map((id) => ({ type: 'toolCall' as const, id, name: 'bash', arguments: { command: id } }))],
   stopReason,

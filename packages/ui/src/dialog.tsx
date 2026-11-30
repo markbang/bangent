@@ -1,5 +1,5 @@
 import { Dialog as BaseDialog } from '@base-ui/react/dialog'
-import * as stylex from '@stylexjs/stylex'
+import { create, defaultMarker, props as stylexProps } from '@stylexjs/stylex'
 import type { ReactNode } from 'react'
 import { buttonStyles } from './button'
 import { usePortalHost } from './theme-scope'
@@ -27,7 +27,7 @@ export interface DialogProps {
   triggerVariant?: 'button' | 'text'
 }
 
-const styles = stylex.create({
+const styles = create({
   backdrop: {
     position: 'fixed',
     inset: 0,
@@ -106,8 +106,8 @@ const styles = stylex.create({
   },
 })
 
-const triggerClass = cx(buttonStyles.base, buttonStyles.line, focusRing.ring, stylex.defaultMarker())
-const textTriggerClass = cx(buttonStyles.base, styles.textTrigger, focusRing.ring, stylex.defaultMarker())
+const triggerClass = cx(buttonStyles.base, buttonStyles.line, focusRing.ring, defaultMarker())
+const textTriggerClass = cx(buttonStyles.base, styles.textTrigger, focusRing.ring, defaultMarker())
 
 export function Dialog({
   triggerLabel,
@@ -137,16 +137,16 @@ export function Dialog({
         </BaseDialog.Trigger>
       ) : null}
       <BaseDialog.Portal container={host}>
-        <BaseDialog.Backdrop {...stylex.props(styles.backdrop)} />
-        <BaseDialog.Viewport {...stylex.props(styles.viewport)}>
-          <BaseDialog.Popup data-testid={testIds.popup} {...stylex.props(styles.popup, wide && styles.wide, fullScreen && styles.fullScreen)}>
-            <BaseDialog.Title {...stylex.props(styles.title)}>{title}</BaseDialog.Title>
+        <BaseDialog.Backdrop {...stylexProps(styles.backdrop)} />
+        <BaseDialog.Viewport {...stylexProps(styles.viewport)}>
+          <BaseDialog.Popup data-testid={testIds.popup} {...stylexProps(styles.popup, wide && styles.wide, fullScreen && styles.fullScreen)}>
+            <BaseDialog.Title {...stylexProps(styles.title)}>{title}</BaseDialog.Title>
             {description ? (
-              <BaseDialog.Description {...stylex.props(styles.description)}>{description}</BaseDialog.Description>
+              <BaseDialog.Description {...stylexProps(styles.description)}>{description}</BaseDialog.Description>
             ) : null}
-            {wide || fullScreen ? <div {...stylex.props(styles.body, fullScreen && styles.fullBody)}>{children}</div> : children}
+            {wide || fullScreen ? <div {...stylexProps(styles.body, fullScreen && styles.fullBody)}>{children}</div> : children}
             {closeLabel !== undefined || actions !== undefined ? (
-              <div {...stylex.props(styles.actions)}>
+              <div {...stylexProps(styles.actions)}>
                 {closeLabel !== undefined ? (
                   <BaseDialog.Close data-testid={testIds.close} className={triggerClass}>
                     {closeLabel}

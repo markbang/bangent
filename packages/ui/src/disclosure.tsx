@@ -1,5 +1,5 @@
 import { Collapsible } from '@base-ui/react/collapsible'
-import * as stylex from '@stylexjs/stylex'
+import { create, props as stylexProps } from '@stylexjs/stylex'
 import type { ReactNode } from 'react'
 import { buttonStyles } from './button'
 import { cx, focusRing } from './styles'
@@ -17,7 +17,7 @@ export interface DisclosureProps {
   panelTestId?: string
 }
 
-const styles = stylex.create({
+const styles = create({
   root: {
     minWidth: 0,
   },
@@ -59,7 +59,7 @@ export function Disclosure({
       defaultOpen={defaultOpen}
       open={open}
       onOpenChange={onOpenChange ? (next) => onOpenChange(next) : undefined}
-      {...stylex.props(styles.root)}
+      {...stylexProps(styles.root)}
     >
       <Collapsible.Trigger
         data-testid={triggerTestId}
@@ -67,7 +67,7 @@ export function Disclosure({
       >
         {trigger}
       </Collapsible.Trigger>
-      <Collapsible.Panel data-testid={panelTestId} {...stylex.props(styles.panel)}>
+      <Collapsible.Panel data-testid={panelTestId} {...stylexProps(styles.panel)}>
         {children}
       </Collapsible.Panel>
     </Collapsible.Root>

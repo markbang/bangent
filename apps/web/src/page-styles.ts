@@ -1,7 +1,7 @@
 import { border, breakpoint, color, size, space, type } from '@bangent/ui/tokens.stylex'
-import * as stylex from '@stylexjs/stylex'
+import { create } from '@stylexjs/stylex'
 
-export const page = stylex.create({
+export const page = create({
   column: {
     boxSizing: 'border-box',
     width: '100%',

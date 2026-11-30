@@ -6,14 +6,14 @@ const authPages = new Set(['/login', '/setup'])
 function readCookie(name: string): string | undefined {
   for (const part of document.cookie.split(';')) {
     const at = part.indexOf('=')
-    if (at !== -1 && part.slice(0, at).trim() === name) return decodeURIComponent(part.slice(at + 1).trim())
+    if (at !== -1 && part.slice(0, at).trim() === name) {return decodeURIComponent(part.slice(at + 1).trim())}
   }
   return undefined
 }
 
 /** Leaves the app for the sign-in page, keeping the current page as `next`. */
 export function goToLogin(): void {
-  if (authPages.has(window.location.pathname)) return
+  if (authPages.has(window.location.pathname)) {return}
   const next = `${window.location.pathname}${window.location.search}`
   window.location.assign(`/login?next=${encodeURIComponent(next)}`)
 }
@@ -23,13 +23,14 @@ export function goToLogin(): void {
  * the session is gone, so the page goes to sign-in.
  */
 export async function apiFetch(input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> {
-  const method = (init.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase()
-  const headers = new Headers(init.headers ?? (input instanceof Request ? input.headers : undefined))
+  const request = typeof input === 'object' && 'method' in input ? input : undefined
+  const method = (init.method ?? request?.method ?? 'GET').toUpperCase()
+  const headers = new Headers(init.headers ?? request?.headers)
   if (stateChanging.has(method)) {
     const token = readCookie(csrfCookie)
-    if (token !== undefined) headers.set(csrfHeader, token)
+    if (token !== undefined) {headers.set(csrfHeader, token)}
   }
   const response = await fetch(input, { ...init, headers, credentials: 'same-origin' })
-  if (response.status === 401) goToLogin()
+  if (response.status === 401) {goToLogin()}
   return response
 }

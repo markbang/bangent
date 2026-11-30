@@ -1,6 +1,7 @@
 import { Popover } from '@base-ui/react/popover'
-import * as stylex from '@stylexjs/stylex'
-import { useEffect, type RefObject } from 'react'
+import { create, props as stylexProps } from '@stylexjs/stylex'
+import { useEffect } from 'react';
+import type { RefObject } from 'react';
 import { Icon } from './icons'
 import { usePortalHost } from './theme-scope'
 import { surface } from './styles'
@@ -23,7 +24,7 @@ export interface ComposerMenuProps {
   open: boolean
   /** The editor the popup sits above, aligned to its start edge. */
   anchor: RefObject<HTMLElement | null>
-  options: readonly ComposerMenuOption[]
+  options: ReadonlyArray<ComposerMenuOption>
   activeIndex: number
   emptyText: string
   onActiveChange: (index: number) => void
@@ -35,7 +36,7 @@ const visibleRows = 8
 
 export const composerOptionId = (menuId: string, index: number) => `${menuId}-option-${index}`
 
-const styles = stylex.create({
+const styles = create({
   positioner: {
     width: `min(${size.dialogWidth}, var(--anchor-width))`,
     maxWidth: 'var(--available-width)',
@@ -114,16 +115,19 @@ export function ComposerMenu({
 }: ComposerMenuProps) {
   const host = usePortalHost()
   useEffect(() => {
-    if (open) document.getElementById(composerOptionId(id, activeIndex))?.scrollIntoView({ block: 'nearest' })
+    if (open) {document.getElementById(composerOptionId(id, activeIndex))?.scrollIntoView({ block: 'nearest' })}
   }, [open, id, activeIndex])
 
   return (
     <Popover.Root
       open={open}
       onOpenChange={(next, details) => {
-        if (next) return
+        if (next) {return}
         const target = details.event?.target
-        if (details.reason === 'outside-press' && target instanceof Node && anchor.current?.contains(target)) return
+        // oxlint-disable-next-line @nkzw/no-instanceof -- contains() requires a DOM Node, not just an EventTarget.
+        if (details.reason === 'outside-press' && target instanceof Node && anchor.current?.contains(target)) {
+          return
+        }
         onClose()
       }}
     >
@@ -135,18 +139,18 @@ export function ComposerMenu({
           sideOffset={0}
           collisionPadding={0}
           collisionAvoidance={{ side: 'none', align: 'shift' }}
-          {...stylex.props(styles.positioner)}
+          {...stylexProps(styles.positioner)}
         >
           <Popover.Popup
             data-testid="composer-menu"
             initialFocus={false}
             finalFocus={false}
             onMouseDown={(event) => event.preventDefault()}
-            {...stylex.props(surface.popup, styles.popup)}
+            {...stylexProps(surface.popup, styles.popup)}
           >
             <div role="listbox" id={id} aria-label={label}>
               {options.length === 0 && (
-                <p role="option" aria-disabled="true" data-testid="composer-menu-empty" {...stylex.props(styles.empty)}>{emptyText}</p>
+                <p role="option" aria-disabled="true" data-testid="composer-menu-empty" {...stylexProps(styles.empty)}>{emptyText}</p>
               )}
               {options.map((option, index) => (
                 <div
@@ -158,14 +162,14 @@ export function ComposerMenu({
                   data-testid="composer-option"
                   data-separated={option.separated ? 'true' : undefined}
                   onPointerMove={() => {
-                    if (index !== activeIndex) onActiveChange(index)
+                    if (index !== activeIndex) {onActiveChange(index)}
                   }}
                   onClick={() => onSelect(index)}
-                  {...stylex.props(styles.option, option.separated && styles.separated, index === activeIndex && surface.itemHighlighted)}
+                  {...stylexProps(styles.option, option.separated && styles.separated, index === activeIndex && surface.itemHighlighted)}
                 >
-                  <span {...stylex.props(styles.label, option.mono && styles.mono)}>{option.label}</span>
+                  <span {...stylexProps(styles.label, option.mono && styles.mono)}>{option.label}</span>
                   {(option.checked ?? (index === activeIndex)) ? (
-                    <span data-testid="composer-option-check" aria-hidden="true" {...stylex.props(styles.check)}>
+                    <span data-testid="composer-option-check" aria-hidden="true" {...stylexProps(styles.check)}>
                       <Icon name="check" tone="inherit" />
                     </span>
                   ) : null}

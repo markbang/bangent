@@ -2,7 +2,7 @@ import { readdirSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
 
 export const maxFiles = 50
-export const maxScannedEntries = 5_000
+export const maxScannedEntries = 5000
 export const ignoredDirectories: ReadonlySet<string> = new Set(['node_modules', 'dist', '.git', '.data'])
 
 export class InvalidFileQueryError extends Error {}
@@ -34,7 +34,7 @@ const byLengthThenPath = (a: string, b: string) => a.length - b.length || (a < b
  * Results are the shortest paths first, capped at `limit`.
  * A missing or unreadable root lists nothing.
  */
-export function listFiles(query: string, { root, limit = maxFiles, scanLimit = maxScannedEntries }: ListFilesOptions): string[] {
+export function listFiles(query: string, { root, limit = maxFiles, scanLimit = maxScannedEntries }: ListFilesOptions): Array<string> {
   assertSafeQuery(query)
   let base: string
   try {
@@ -43,12 +43,12 @@ export function listFiles(query: string, { root, limit = maxFiles, scanLimit = m
     return []
   }
   const needle = query.toLowerCase()
-  const matches: string[] = []
+  const matches: Array<string> = []
   let scanned = 0
-  const pending: string[] = ['']
+  const pending: Array<string> = ['']
 
   for (let next = 0; next < pending.length && scanned < scanLimit; next++) {
-    const dir = pending[next]!
+    const dir = pending[next]
     let entries
     try {
       entries = readdirSync(join(base, dir), { withFileTypes: true })
@@ -58,11 +58,11 @@ export function listFiles(query: string, { root, limit = maxFiles, scanLimit = m
     entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
     for (const entry of entries) {
       const directory = entry.isDirectory()
-      if (directory ? ignoredDirectories.has(entry.name) : !entry.isFile()) continue
-      if (++scanned > scanLimit) break
+      if (directory ? ignoredDirectories.has(entry.name) : !entry.isFile()) {continue}
+      if (++scanned > scanLimit) {break}
       const path = dir === '' ? entry.name : `${dir}/${entry.name}`
-      if (directory) pending.push(path)
-      else if (path.toLowerCase().includes(needle)) matches.push(path)
+      if (directory) {pending.push(path)}
+      else if (path.toLowerCase().includes(needle)) {matches.push(path)}
     }
   }
 

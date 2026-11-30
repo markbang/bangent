@@ -6,7 +6,7 @@ export class ProjectError extends Error {}
 export class ProjectExistsError extends ProjectError {}
 
 const maxProjectNameLength = 80
-const controlChars = /[\u0000-\u001F\u007F]/
+const hasControlChar = (name: string) => Array.from(name).some((char) => char.charCodeAt(0) < 32 || char.charCodeAt(0) === 127)
 
 const inside = (child: string, parent: string) => {
   const path = relative(parent, child)
@@ -21,7 +21,7 @@ const invalidName = (name: string) =>
   name.includes('/') ||
   name.includes('\\') ||
   name.startsWith('.') ||
-  controlChars.test(name)
+  hasControlChar(name)
 
 /**
  * The directories sessions work in: each non-hidden directory directly under the workspace root, so every project keeps its
@@ -35,7 +35,7 @@ export class Projects {
     this.root = realpathSync(resolve(root))
   }
 
-  list(): Project[] {
+  list(): Array<Project> {
     const children = readdirSync(this.root, { withFileTypes: true })
       .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.'))
       .map((entry) => entry.name)
@@ -68,7 +68,7 @@ export class Projects {
       return preferred ?? this.#project('.')
     }
     if (id === '.') {
-      if (this.list().length === 0) return this.#project('.')
+      if (this.list().length === 0) {return this.#project('.')}
       throw new ProjectError(`Choose a project directory in ${this.root}, not the workspace root.`)
     }
     if (invalidName(id)) {
@@ -81,14 +81,14 @@ export class Projects {
     } catch {
       throw new ProjectError(`There is no project ${JSON.stringify(id)} in ${this.root}.`)
     }
-    if (!statSync(real).isDirectory() || !inside(real, this.root)) throw new ProjectError(`${path} is not a directory inside ${this.root}.`)
+    if (!statSync(real).isDirectory() || !inside(real, this.root)) {throw new ProjectError(`${path} is not a directory inside ${this.root}.`)}
     return this.#project(id)
   }
 
   /** The id a session's directory shows as: its path relative to the root, or the absolute path of one outside it. */
   idOf(cwd: string): string {
     const path = resolve(cwd)
-    if (!inside(path, this.root)) return path
+    if (!inside(path, this.root)) {return path}
     return relative(this.root, path) || '.'
   }
 

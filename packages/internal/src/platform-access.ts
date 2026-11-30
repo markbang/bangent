@@ -9,7 +9,7 @@ export class PlatformAccess {
 
   constructor(configured?: string) {
     this.#key = configured || randomBytes(32).toString('base64url')
-    if (!/^[\x21-\x7e]{16,}$/.test(this.#key)) throw new Error('BANGENT_API_KEY must contain at least 16 printable non-space ASCII characters.')
+    if (!/^[\u0021-\u007e]{16,}$/.test(this.#key)) {throw new Error('BANGENT_API_KEY must contain at least 16 printable non-space ASCII characters.')}
   }
 
   get ownerKey(): string { return this.#key }
@@ -23,7 +23,7 @@ export class PlatformAccess {
       return !path.startsWith('/api/auth/') && !/^\/api\/sessions\/[^/]+\/(?:trust|ui)(?:\/|$)/.test(path)
     }
     const id = key.split('.', 1)[0]
-    if (!id || !equal(key, this.sessionKey(id))) return false
+    if (!id || !equal(key, this.sessionKey(id))) {return false}
     return method === 'GET' && (path === paths.session(id) || path === paths.models(id) || path === paths.commands(id)) || method === 'POST' && path === paths.prompt(id)
   }
 }

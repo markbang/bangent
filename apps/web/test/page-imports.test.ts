@@ -4,7 +4,7 @@ import { join } from 'node:path'
 const srcDir = join(import.meta.dir, '..', 'src')
 const transpiler = new Bun.Transpiler({ loader: 'tsx' })
 
-async function importsOf(relativePath: string): Promise<string[]> {
+async function importsOf(relativePath: string): Promise<Array<string>> {
   const source = await Bun.file(join(srcDir, relativePath)).text()
   return transpiler.scanImports(source).map((entry) => entry.path)
 }
@@ -52,7 +52,7 @@ describe('apps/web widget ownership', () => {
     ]
     expect(files).toContain('chat/composer.tsx')
     expect(files).toContain('settings/settings-page.tsx')
-    const offenders: string[] = []
+    const offenders: Array<string> = []
     for (const file of files) {
       const source = await Bun.file(join(srcDir, file)).text()
       for (const match of source.matchAll(/<(button|input|select|textarea|dialog)\b|role="(menu|listbox|dialog)"/g)) {
@@ -64,10 +64,10 @@ describe('apps/web widget ownership', () => {
 
   test('no apps/web source imports Base UI or UI SDK directly', async () => {
     const files = await Array.fromAsync(new Bun.Glob('**/*.{ts,tsx}').scan(srcDir))
-    const offenders: string[] = []
+    const offenders: Array<string> = []
     for (const file of files) {
       for (const path of await importsOf(file)) {
-        if (forbidden(path)) offenders.push(`${file} -> ${path}`)
+        if (forbidden(path)) {offenders.push(`${file} -> ${path}`)}
       }
     }
     expect(offenders).toEqual([])

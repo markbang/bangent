@@ -13,7 +13,7 @@ const portablePackages = new Set(['@bangent/protocol'])
 
 const real = (path: string) => (existsSync(path) ? realpathSync(path) : path)
 
-function scanImports(path: string): string[] {
+function scanImports(path: string): Array<string> {
   const ext = extname(path)
   const loader = ext === '.tsx' ? 'tsx' : ext === '.jsx' ? 'jsx' : ext.endsWith('ts') ? 'ts' : 'js'
   const transpiler = new Bun.Transpiler({ loader })
@@ -28,16 +28,18 @@ function resolveSpecifier(specifier: string, fromFile: string): string | undefin
   }
 }
 
-function filesUnder(root: string, dir: string): string[] {
+function filesUnder(root: string, dir: string): Array<string> {
   const abs = join(root, dir)
-  if (!existsSync(abs)) return []
-  return [...new Bun.Glob(sourceGlob).scanSync({ cwd: abs, onlyFiles: true })]
-    .filter((file) => !file.split('/').includes('node_modules'))
-    .map((file) => join(abs, file))
+  if (!existsSync(abs)) {return []}
+  const files: Array<string> = []
+  for (const file of new Bun.Glob(sourceGlob).scanSync({ cwd: abs, onlyFiles: true })) {
+    if (!file.split('/').includes('node_modules')) {files.push(join(abs, file))}
+  }
+  return files
 }
 
 /** Client code must not import server modules; the protocol and SDK import nothing else at run time. */
-export function checkServerBoundary(root: string = resolve(import.meta.dir, '..')): Violation[] {
+export function checkServerBoundary(root: string = resolve(import.meta.dir, '..')): Array<Violation> {
   root = real(root)
   const agentDir = join(root, 'packages/agent/src')
   const backendDirs = [serverRoot, 'packages/agent/src', 'packages/internal/src', 'packages/sandbox/src'].map((dir) => join(root, dir))
@@ -45,7 +47,7 @@ export function checkServerBoundary(root: string = resolve(import.meta.dir, '..'
   const isServerModule = (path: string) =>
     backendDirs.some((dir) => path === dir || path.startsWith(dir + sep)) || path.replace(/\.ts$/, '') === serverEntryPath.replace(/\.ts$/, '')
   const rel = (path: string) => relative(root, path).split(sep).join('/')
-  const violations: Violation[] = []
+  const violations: Array<Violation> = []
 
   const clientFiles = clientRoots.flatMap((dir) => filesUnder(root, dir))
 
@@ -75,7 +77,7 @@ export function checkServerBoundary(root: string = resolve(import.meta.dir, '..'
   for (const file of portableRoots.flatMap((dir) => filesUnder(root, dir))) {
     for (const specifier of scanImports(file)) {
       const relative = specifier.startsWith('.')
-      if (relative ? isPortable(resolve(dirname(file), specifier)) : portablePackages.has(specifier)) continue
+      if (relative ? isPortable(resolve(dirname(file), specifier)) : portablePackages.has(specifier)) {continue}
       violations.push({
         file: rel(file),
         specifier,
@@ -90,8 +92,10 @@ export function checkServerBoundary(root: string = resolve(import.meta.dir, '..'
 if (import.meta.main) {
   const violations = checkServerBoundary()
   if (violations.length > 0) {
-    console.error(`server boundary: ${violations.length} violation(s)`)
-    for (const { file, specifier, reason } of violations) console.error(`  ${file}: import "${specifier}" ${reason}`)
+    process.stderr.write(`server boundary: ${violations.length} violation(s)\n`)
+    for (const { file, specifier, reason } of violations) {
+      process.stderr.write(`  ${file}: import "${specifier}" ${reason}\n`)
+    }
     process.exit(1)
   }
 }

@@ -27,8 +27,8 @@ export function sessionListStream(entry: (row: SessionRow) => SessionListEntry, 
         try {
           await send({ type: 'snapshot', sessions: owner.list().map(entry) })
           while (!sse.aborted) {
-            if (!pending.size) await new Promise<void>((resolve) => { wake = resolve })
-            if (sse.aborted) break
+            if (!pending.size) {await new Promise<void>((resolve) => { wake = resolve })}
+            if (sse.aborted) {break}
             for (const id of pending) {
               pending.delete(id)
               const row = owner.get(id)
@@ -38,7 +38,7 @@ export function sessionListStream(entry: (row: SessionRow) => SessionListEntry, 
         } finally {
           clearInterval(heartbeat)
           group.delete(changed)
-          if (!group.size) listeners.delete(owner.userId)
+          if (!group.size) {listeners.delete(owner.userId)}
         }
       })
       response.headers.set('cache-control', 'no-cache, no-transform')

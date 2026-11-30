@@ -1,4 +1,5 @@
-import { applyRecord, createSessionView, type SessionRecord, type SessionSnapshot, type SessionView } from '@bangent/protocol'
+import { applyRecord, createSessionView } from '@bangent/protocol';
+import type { PromptBody, SessionAnswer, SessionRecord, SessionSnapshot, SessionView } from '@bangent/protocol';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -8,13 +9,15 @@ import { AuthService } from '../src/auth/auth'
 import { SessionHosts } from '../../agent/src/pi/hosts'
 import { ProjectTrust } from '../../agent/src/pi/trust'
 import { Projects } from '../../agent/src/projects/projects'
-import { type PiService, startPiService } from '../../agent/src/service'
+import { startPiService } from '../../agent/src/service';
+import type { PiService } from '../../agent/src/service';
 import { adoptEarlierSessions } from '../../agent/src/sessions/legacy'
 import { resumeInterruptedRuns } from '../../agent/src/sessions/resume-runs'
 import { SessionStore } from '../../agent/src/sessions/session-store'
 import { ownerEmail, ownerPassword, signedIn } from './auth/helpers'
 
-import { createAgentApp, type AgentAppOptions } from '../../agent/src/app'
+import { createAgentApp } from '../../agent/src/app';
+import type { AgentAppOptions } from '../../agent/src/app';
 import { agentClient } from '../src/agent-client'
 import { PlatformAccess } from '@bangent/internal/platform-access'
 
@@ -24,7 +27,7 @@ export function testApp({ auth, ...options }: Omit<AgentAppOptions, 'authorizati
   return createChatApp({ auth, access: options.pi.platformAccess ?? new PlatformAccess(), agent: agentClient('http://agent', authorization, async (r) => worker.fetch(r)) })
 }
 
-const bases: string[] = []
+const bases: Array<string> = []
 
 /** A fresh directory for one server's data, agent directory, home and projects; `cleanup` removes it. */
 export function tempBase(): string {
@@ -34,7 +37,7 @@ export function tempBase(): string {
 }
 
 export function cleanup(): void {
-  for (const base of bases.splice(0)) rmSync(base, { recursive: true, force: true })
+  for (const base of bases.splice(0)) {rmSync(base, { recursive: true, force: true })}
 }
 
 export const agentDirOf = (base: string) => join(base, 'agent')
@@ -57,8 +60,7 @@ export async function boot(
 ) {
   const dataDir = join(base, 'data')
   const databasePath = join(dataDir, 'bangent.sqlite')
-  const logs: string[] = []
-  let platformApi: ReturnType<typeof createChatApp>
+  const logs: Array<string> = []
   const pi = await startPiService({
     env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: join(base, 'home'), BANGENT_WORKSPACE_ROOT: projectsOf(base), ...env },
     cwd: base,
@@ -68,29 +70,27 @@ export async function boot(
     ...(agentDir !== null && { agentDir }),
     ...(idleMs !== undefined && { idleMs }),
     ...(sandboxFetch && { sandboxFetch }),
-    platformFetch: async (input, init) => platformApi.fetch(new Request(input, init)),
+    platformFetch: async (input, init): Promise<Response> => api.fetch(new Request(input, init)),
     log: (line) => logs.push(line),
   })
   const auth = new AuthService({ path: databasePath })
-  if (auth.setupRequired()) await auth.setup({ email: ownerEmail, password: ownerPassword })
+  if (auth.setupRequired()) {await auth.setup({ email: ownerEmail, password: ownerPassword })}
   const login = await auth.login({ email: ownerEmail, password: ownerPassword, ip: 'test' })
-  if (!login.ok) throw new Error(`boot: signing in failed (${login.reason})`)
+  if (!login.ok) {throw new Error(`boot: signing in failed (${login.reason})`)}
   const sessionStore = new SessionStore({ path: databasePath })
   const adopted = adoptEarlierSessions({ store: sessionStore, dataDir, workspaceRoot: pi.projects.root })
-  if (adopted) logs.push(adopted)
+  if (adopted) {logs.push(adopted)}
   const attachments = new AttachmentStore({ path: databasePath, root: join(dataDir, 'attachments') })
-  const api = testApp({ auth, pi, sessions: sessionStore, attachments, heartbeatMs: 1_000 })
-  platformApi = api
+  const api = testApp({ auth, pi, sessions: sessionStore, attachments, heartbeatMs: 1000 })
   const resumed = resumeInterruptedRuns({ store: sessionStore, hosts: pi.hosts, log: (line) => logs.push(line) })
   const app = signedIn(api, login.session)
   const request = async (method: string, path: string, body?: unknown, headers: Record<string, string> = {}) => {
     const init: RequestInit = body === undefined ? { method, headers } : { method, headers: { 'content-type': 'application/json', ...headers }, body: typeof body === 'string' ? body : JSON.stringify(body) }
     return app.fetch(new Request(`http://localhost${path}`, init))
   }
-  const call = async <T = any>(method: string, path: string, body?: unknown): Promise<{ status: number; body: T }> => {
+  const call = async <T = unknown>(method: string, path: string, body?: unknown): Promise<{ status: number; body: T }> => {
     const response = await request(method, path, body)
-    const text = await response.text()
-    return { status: response.status, body: text === '' ? (undefined as T) : JSON.parse(text) }
+    return { status: response.status, body: parseTestBody<T>(await response.text()) }
   }
   let closed = false
   return {
@@ -105,19 +105,19 @@ export async function boot(
     call,
     /** Creates a session in `project` (default the root) and answers its id. */
     async session(project?: string): Promise<string> {
-      const { status, body } = await call('POST', '/api/sessions', project === undefined ? {} : { project })
-      if (status !== 201) throw new Error(`creating a session answered ${status}: ${JSON.stringify(body)}`)
-      return body.session.id as string
+      const { status, body } = await call<SessionAnswer>('POST', '/api/sessions', project === undefined ? {} : { project })
+      if (status !== 201) {throw new Error(`creating a session answered ${status}: ${JSON.stringify(body)}`)}
+      return body.session.id
     },
     snapshot: async (id: string) => (await call<SessionSnapshot>('GET', `/api/sessions/${id}`)).body,
-    prompt: (id: string, text: string, extra: Record<string, unknown> = {}) => call('POST', `/api/sessions/${id}/prompt`, { text, ...extra }),
+    prompt: (id: string, text: string, extra: Omit<PromptBody, 'text'> = {}) => call('POST', `/api/sessions/${id}/prompt`, { text, ...extra }),
     /** Opens the session's event stream from `cursor`. */
     events: (id: string, cursor: string, signal?: AbortSignal) =>
       app.fetch(new Request(`http://localhost/api/sessions/${id}/events`, { headers: { 'last-event-id': cursor }, ...(signal && { signal }) })),
     /** Picked up every run the previous server stopped in the middle of. */
     resumed,
     async close() {
-      if (closed) return
+      if (closed) {return}
       closed = true
       await resumed
       await pi.close()
@@ -127,7 +127,7 @@ export async function boot(
     },
     /** Exits as a deployment stops the server: idle Pis close, running ones are left in flight for the next boot. */
     async stopForRestart() {
-      if (closed) return
+      if (closed) {return}
       closed = true
       await resumed
       await pi.suspend()
@@ -138,29 +138,36 @@ export async function boot(
   }
 }
 
+export function parseTestBody<T = unknown>(text: string): T {
+  const value: unknown = text === '' ? undefined : JSON.parse(text)
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test callers specify the expected wire contract.
+  return value as T
+}
+
 export type Booted = Awaited<ReturnType<typeof boot>>
 
 export type Frame = { id?: string; record: SessionRecord }
 
 /** The SSE frames of a response, as they arrive; comments are skipped. */
 export async function* frames(response: Response): AsyncGenerator<Frame> {
-  const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader()
+  if (!response.body) {throw new Error('Expected an SSE response body')}
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
   let buffer = ''
   try {
     for (;;) {
       const { value, done } = await reader.read()
-      if (done) return
+      if (done) {return}
       buffer += value
       for (let at = buffer.indexOf('\n\n'); at !== -1; at = buffer.indexOf('\n\n')) {
         const block = buffer.slice(0, at)
         buffer = buffer.slice(at + 2)
         let id: string | undefined
-        const data: string[] = []
+        const data: Array<string> = []
         for (const line of block.split('\n')) {
-          if (line.startsWith('id:')) id = line.slice(3).trim()
-          else if (line.startsWith('data:')) data.push(line.slice(5).replace(/^ /, ''))
+          if (line.startsWith('id:')) {id = line.slice(3).trim()}
+          else if (line.startsWith('data:')) {data.push(line.slice(5).replace(/^ /, ''))}
         }
-        if (data.length > 0) yield { ...(id !== undefined && { id }), record: JSON.parse(data.join('\n')) as SessionRecord }
+        if (data.length > 0) {yield { ...(id !== undefined && { id }), record: parseTestBody<SessionRecord>(data.join('\n')) }}
       }
     }
   } finally {
@@ -175,7 +182,7 @@ export async function* frames(response: Response): AsyncGenerator<Frame> {
 export async function follow(server: Booted, id: string, until: (view: SessionView, record: SessionRecord) => boolean, { from, timeoutMs = 15_000 }: { from?: SessionSnapshot; timeoutMs?: number } = {}) {
   const snapshot = from ?? (await server.snapshot(id))
   let view = snapshot.view ?? createSessionView()
-  const records: SessionRecord[] = []
+  const records: Array<SessionRecord> = []
   let last = snapshot.cursor ?? ''
   const abort = new AbortController()
   const timer = setTimeout(() => abort.abort(), timeoutMs)
@@ -183,12 +190,12 @@ export async function follow(server: Booted, id: string, until: (view: SessionVi
     const response = await server.events(id, last, abort.signal)
     for await (const frame of frames(response)) {
       records.push(frame.record)
-      if (frame.id) last = frame.id
+      if (frame.id) {last = frame.id}
       view = applyRecord(view, frame.record)
-      if (until(view, frame.record)) return { view, records, last }
+      if (until(view, frame.record)) {return { view, records, last }}
     }
   } catch (error) {
-    if (!abort.signal.aborted) throw error
+    if (!abort.signal.aborted) {throw error}
   } finally {
     clearTimeout(timer)
     abort.abort()

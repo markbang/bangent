@@ -6,7 +6,11 @@ export const setupPath = '/setup'
 
 /** `next` only when it is a path on this origin, and not the login or setup page itself. */
 export function safeNext(next: string | null | undefined): string {
-  if (typeof next !== 'string' || !next.startsWith('/') || next.startsWith('//') || next.startsWith('/\\') || /[\u0000-\u001F\u007F]/.test(next)) return '/'
+  if (typeof next !== 'string' || !next.startsWith('/') || next.startsWith('//') || next.startsWith('/\\')) {return '/'}
+  for (const char of next) {
+    const code = char.charCodeAt(0)
+    if (code < 32 || code === 127) {return '/'}
+  }
   const path = next.split(/[?#]/)[0]
   return path === loginPath || path === setupPath ? '/' : next
 }
@@ -14,7 +18,7 @@ export function safeNext(next: string | null | undefined): string {
 function cookieOf(request: Request, name: string): string | undefined {
   for (const part of (request.headers.get('cookie') ?? '').split(';')) {
     const at = part.indexOf('=')
-    if (at !== -1 && part.slice(0, at).trim() === name) return part.slice(at + 1).trim()
+    if (at !== -1 && part.slice(0, at).trim() === name) {return part.slice(at + 1).trim()}
   }
   return undefined
 }
@@ -30,14 +34,14 @@ export function guardPage(request: Request, auth: AuthService): Response | undef
   const page = url.pathname
   const navigation = request.method === 'GET' || request.method === 'HEAD'
   if (auth.setupRequired()) {
-    if (page === setupPath) return undefined
+    if (page === setupPath) {return undefined}
     return navigation ? redirect(setupPath) : Response.json({ error: { code: 'unauthorized', message: 'Finish setup first.' } }, { status: 401 })
   }
   const signedIn = auth.authenticate(cookieOf(request, sessionCookie))
   const owner = signedIn !== undefined && signedIn.user.id === auth.ownerId()
-  if (page === setupPath) return redirect(owner ? '/' : loginPath)
-  if (page === loginPath) return owner ? redirect(safeNext(url.searchParams.get('next'))) : undefined
-  if (owner) return undefined
-  if (!navigation) return Response.json({ error: { code: 'unauthorized', message: 'Sign in to continue.' } }, { status: 401 })
+  if (page === setupPath) {return redirect(owner ? '/' : loginPath)}
+  if (page === loginPath) {return owner ? redirect(safeNext(url.searchParams.get('next'))) : undefined}
+  if (owner) {return undefined}
+  if (!navigation) {return Response.json({ error: { code: 'unauthorized', message: 'Sign in to continue.' } }, { status: 401 })}
   return redirect(`${loginPath}?next=${encodeURIComponent(safeNext(page + url.search))}`)
 }

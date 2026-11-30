@@ -77,14 +77,15 @@ type UploadRow = { upload_id: string; session_id: string; filename: string; medi
 
 /** The basename of a client-supplied name, without control characters; never used in a path. */
 export function sanitizeFilename(name: string): string {
-  const clean = basename(name.replace(/\\/g, '/'))
-    .replace(/[\u0000-\u001F\u007F]/g, '')
+  const clean = Array.from(basename(name.replaceAll('\\', '/')))
+    .filter((char) => char.charCodeAt(0) >= 32 && char.charCodeAt(0) !== 127)
+    .join('')
     .trim()
   return clean === '' || clean === '.' || clean === '..' ? 'attachment' : clean.slice(0, 255)
 }
 
 const sanitizeMediaType = (mediaType: string) => {
-  const clean = mediaType.split(';')[0]!.trim().toLowerCase()
+  const clean = mediaType.split(';')[0].trim().toLowerCase()
   return mediaTypePattern.test(clean) ? clean : fallbackMediaType
 }
 
@@ -123,11 +124,11 @@ export class AttachmentStore {
       throw new AttachmentTooLargeError(Math.max(data.byteLength, size ?? 0))
     }
     const known = this.#db.query('SELECT 1 FROM sessions WHERE session_id = ?').get(sessionId)
-    if (!known) throw new UnknownAttachmentSessionError(sessionId)
+    if (!known) {throw new UnknownAttachmentSessionError(sessionId)}
 
     const dir = this.#sessionDir(sessionId)
     mkdirSync(dir, { recursive: true })
-    if (!isRealDirectory(dir)) throw new Error(`Attachment directory ${dir} is not a plain directory.`)
+    if (!isRealDirectory(dir)) {throw new Error(`Attachment directory ${dir} is not a plain directory.`)}
 
     const attachment: Attachment = {
       id: crypto.randomUUID(),
@@ -154,18 +155,18 @@ export class AttachmentStore {
 
   /** The attachment when it belongs to `sessionId` and its file is a regular file inside that session's directory. */
   get(sessionId: string, attachmentId: string): StoredAttachment | undefined {
-    if (!sessionIdPattern.test(sessionId) || !attachmentIdPattern.test(attachmentId)) return undefined
+    if (!sessionIdPattern.test(sessionId) || !attachmentIdPattern.test(attachmentId)) {return undefined}
     const row = this.#db
       .query<AttachmentRow, [string, string]>(
         'SELECT attachment_id, session_id, filename, media_type, size, created_at FROM attachments WHERE attachment_id = ? AND session_id = ?',
       )
       .get(attachmentId, sessionId)
-    if (!row) return undefined
+    if (!row) {return undefined}
     const dir = this.#sessionDir(sessionId)
     const path = join(dir, attachmentId)
-    if (!path.startsWith(dir + sep) || !isRealDirectory(dir)) return undefined
+    if (!path.startsWith(dir + sep) || !isRealDirectory(dir)) {return undefined}
     try {
-      if (!lstatSync(path).isFile()) return undefined
+      if (!lstatSync(path).isFile()) {return undefined}
     } catch {
       return undefined
     }
@@ -194,14 +195,14 @@ export class AttachmentStore {
    */
   beginUpload({ sessionId, filename, mediaType, size }: BeginUploadInput): { upload: Upload; attachment?: Attachment } {
     assertSessionId(sessionId)
-    if (!Number.isSafeInteger(size) || size < 0) throw new InvalidUploadError(`${size} is not a length in bytes.`)
-    if (size > MAX_ATTACHMENT_BYTES) throw new AttachmentTooLargeError(size)
-    if (!this.#db.query('SELECT 1 FROM sessions WHERE session_id = ?').get(sessionId)) throw new UnknownAttachmentSessionError(sessionId)
+    if (!Number.isSafeInteger(size) || size < 0) {throw new InvalidUploadError(`${size} is not a length in bytes.`)}
+    if (size > MAX_ATTACHMENT_BYTES) {throw new AttachmentTooLargeError(size)}
+    if (!this.#db.query('SELECT 1 FROM sessions WHERE session_id = ?').get(sessionId)) {throw new UnknownAttachmentSessionError(sessionId)}
 
     this.#dropExpiredUploads()
     const dir = this.#uploadsDir(sessionId)
     mkdirSync(dir, { recursive: true })
-    if (!isRealDirectory(dir)) throw new Error(`Upload directory ${dir} is not a plain directory.`)
+    if (!isRealDirectory(dir)) {throw new Error(`Upload directory ${dir} is not a plain directory.`)}
 
     const upload: Upload = {
       id: crypto.randomUUID(),
@@ -225,13 +226,13 @@ export class AttachmentStore {
 
   /** Where a dropped upload continues from: the bytes already on disk, for a client that lost its own count. */
   uploadState(sessionId: string, uploadId: string): Upload | undefined {
-    if (!sessionIdPattern.test(sessionId) || !attachmentIdPattern.test(uploadId)) return undefined
+    if (!sessionIdPattern.test(sessionId) || !attachmentIdPattern.test(uploadId)) {return undefined}
     const row = this.#db
       .query<UploadRow, [string, string]>('SELECT upload_id, session_id, filename, media_type, size, created_at FROM attachment_uploads WHERE upload_id = ? AND session_id = ?')
       .get(uploadId, sessionId)
-    if (!row) return undefined
+    if (!row) {return undefined}
     const offset = this.#partOffset(sessionId, uploadId)
-    if (offset === undefined) return undefined
+    if (offset === undefined) {return undefined}
     return {
       id: row.upload_id,
       sessionId: row.session_id,
@@ -249,13 +250,13 @@ export class AttachmentStore {
    */
   appendUpload({ sessionId, uploadId, chunk, offset }: AppendUploadInput): AppendUploadResult {
     assertSessionId(sessionId)
-    if (!attachmentIdPattern.test(uploadId)) throw new UnknownUploadError(uploadId)
-    if (chunk.byteLength > MAX_ATTACHMENT_BYTES) throw new AttachmentTooLargeError(chunk.byteLength)
+    if (!attachmentIdPattern.test(uploadId)) {throw new UnknownUploadError(uploadId)}
+    if (chunk.byteLength > MAX_ATTACHMENT_BYTES) {throw new AttachmentTooLargeError(chunk.byteLength)}
 
     const upload = this.uploadState(sessionId, uploadId)
     if (!upload) {
       const finished = this.get(sessionId, uploadId)
-      if (finished) return { offset: finished.size, attachment: finished }
+      if (finished) {return { offset: finished.size, attachment: finished }}
       throw new UnknownUploadError(uploadId)
     }
     if (offset !== undefined && offset !== upload.offset) {
@@ -279,12 +280,12 @@ export class AttachmentStore {
   /** Drops a part file and its row; a client that sends nothing more starts over. */
   cancelUpload(sessionId: string, uploadId: string): void {
     assertSessionId(sessionId)
-    if (!attachmentIdPattern.test(uploadId)) return
+    if (!attachmentIdPattern.test(uploadId)) {return}
     this.#dropUpload(sessionId, uploadId)
   }
 
   close(): void {
-    if (this.#closed) return
+    if (this.#closed) {return}
     this.#closed = true
     this.#db.close()
   }
@@ -304,7 +305,7 @@ export class AttachmentStore {
   /** The bytes a part file holds, which is where the next chunk starts; undefined when the file is gone. */
   #partOffset(sessionId: string, uploadId: string): number | undefined {
     const dir = this.#uploadsDir(sessionId)
-    if (!isRealDirectory(dir)) return undefined
+    if (!isRealDirectory(dir)) {return undefined}
     try {
       const info = lstatSync(this.#partPath(sessionId, uploadId))
       return info.isFile() ? info.size : undefined
@@ -317,7 +318,7 @@ export class AttachmentStore {
   #complete(upload: Upload): Attachment {
     const dir = this.#sessionDir(upload.sessionId)
     mkdirSync(dir, { recursive: true })
-    if (!isRealDirectory(dir)) throw new Error(`Attachment directory ${dir} is not a plain directory.`)
+    if (!isRealDirectory(dir)) {throw new Error(`Attachment directory ${dir} is not a plain directory.`)}
     const file = join(dir, upload.id)
     renameSync(this.#partPath(upload.sessionId, upload.id), file)
     const attachment: Attachment = {
@@ -335,7 +336,7 @@ export class AttachmentStore {
             'INSERT INTO attachments (attachment_id, session_id, user_id, filename, media_type, size, created_at) SELECT ?, session_id, user_id, ?, ?, ?, ? FROM sessions WHERE session_id = ?',
           )
           .run(attachment.id, attachment.filename, attachment.mediaType, attachment.size, attachment.createdAt, upload.sessionId)
-        if (inserted.changes !== 1) throw new UnknownAttachmentSessionError(upload.sessionId)
+        if (inserted.changes !== 1) {throw new UnknownAttachmentSessionError(upload.sessionId)}
         this.#db.query('DELETE FROM attachment_uploads WHERE upload_id = ? AND session_id = ?').run(upload.id, upload.sessionId)
       })()
     } catch (error) {
@@ -355,6 +356,6 @@ export class AttachmentStore {
     const expired = this.#db
       .query<{ session_id: string; upload_id: string }, [number]>('SELECT session_id, upload_id FROM attachment_uploads WHERE created_at < ?')
       .all(Date.now() - uploadTimeoutMs)
-    for (const { session_id, upload_id } of expired) this.#dropUpload(session_id, upload_id)
+    for (const { session_id, upload_id } of expired) {this.#dropUpload(session_id, upload_id)}
   }
 }

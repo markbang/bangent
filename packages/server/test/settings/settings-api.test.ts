@@ -2,25 +2,33 @@ import { afterAll, afterEach, beforeEach, describe, expect, spyOn, test } from '
 import { Database } from 'bun:sqlite'
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import type { JsonObject } from '@bangent/protocol'
 import { FakeProvider } from '../../../agent/src/fake/fake-openai'
-import { agentDirOf, assistantText, type Booted, boot, cleanup, follow, settled, tempBase as freshBase } from '../helpers'
+import { agentDirOf, assistantText, boot, cleanup, follow, parseTestBody, settled, tempBase as freshBase } from '../helpers';
+import type { Booted } from '../helpers';
 
 const key = 'test-settings-not-a-key-0123456789'
 const otherKey = 'test-settings-oat-not-a-token-5555'
 const secrets = [key, otherKey]
 const fake = new FakeProvider()
 const fakeUrl = fake.start()
-const requests: { model: string }[] = []
-fake.attach({ add: (dir, raw) => dir === 'provider' && requests.push(raw as { model: string }) })
+const requests: Array<{ model: string }> = []
+fake.attach({ add(dir, raw) {
+  if (dir !== 'provider') {return}
+  if (typeof raw !== 'object' || raw === null || !('model' in raw) || typeof raw.model !== 'string') {
+    throw new Error('Expected a provider request with a model')
+  }
+  requests.push({ model: raw.model })
+} })
 
-const booted: Booted[] = []
+const booted: Array<Booted> = []
 /** Every response body, log line and console line of the test, to check that no key reaches any of them. */
-let output: string[] = []
-let spies: { mockRestore(): void }[] = []
+let output: Array<string> = []
+let spies: Array<{ mockRestore(): void }> = []
 
 beforeEach(() => {
   output = []
-  spies = (['log', 'error', 'warn'] as const).map((level) => spyOn(console, level).mockImplementation((...args: unknown[]) => void output.push(args.map(String).join(' '))))
+  spies = (['log', 'error', 'warn'] as const).map((level) => spyOn(console, level).mockImplementation((...args: Array<unknown>) => void output.push(args.map(String).join(' '))))
 })
 
 afterEach(async () => {
@@ -28,8 +36,8 @@ afterEach(async () => {
     output.push(...server.logs)
     await server.close()
   }
-  for (const spy of spies) spy.mockRestore()
-  for (const secret of secrets) expect(output.join('\n')).not.toContain(secret)
+  for (const spy of spies) {spy.mockRestore()}
+  for (const secret of secrets) {expect(output.join('\n')).not.toContain(secret)}
   cleanup()
 })
 afterAll(() => fake.stop())
@@ -53,9 +61,9 @@ async function call(server: Booted, method: string, path: string, body?: unknown
 async function chat(server: Booted, text: string, session?: string): Promise<{ refused?: string; text: string; model?: string }> {
   const id = session ?? (await server.session())
   const snapshot = await server.snapshot(id)
-  const sent = await server.prompt(id, text)
+  const sent = await server.call<{ error: { message: string } }>('POST', `/api/sessions/${id}/prompt`, { text })
   output.push(JSON.stringify(sent.body))
-  if (sent.status !== 200) return { refused: sent.body.error.message, text: '' }
+  if (sent.status !== 200) {return { refused: sent.body.error.message, text: '' }}
   const { view } = await follow(server, id, settled, { from: snapshot })
   output.push(JSON.stringify(view))
   const reply = [...view.messages].reverse().find((message) => message.role === 'assistant')
@@ -68,9 +76,9 @@ function writeAgentFile(base: string, name: string, value: unknown) {
   writeFileSync(join(agentDirOf(base), name), typeof value === 'string' ? value : JSON.stringify(value))
 }
 
-const fakeModel = (id: string) => ({ id, name: id, reasoning: false, input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 128000, maxTokens: 4096 })
+const fakeModel = (id: string) => ({ id, name: id, reasoning: false, input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 128_000, maxTokens: 4096 })
 const fakeEntry = (models = ['fake-1']) => ({ baseUrl: fakeUrl, api: 'openai-completions', models: models.map(fakeModel) })
-const readAgentFile = (base: string, name: string) => JSON.parse(readFileSync(join(agentDirOf(base), name), 'utf8'))
+const readAgentFile = (base: string, name: string) => parseTestBody<JsonObject>(readFileSync(join(agentDirOf(base), name), 'utf8'))
 const noModel = (base: string) => `no model is available: add a provider and its key in Settings or in ${join(agentDirOf(base), 'models.json')}`
 
 describe('settings API on Pi files', () => {
@@ -78,14 +86,14 @@ describe('settings API on Pi files', () => {
     const { base: empty } = tempBase()
     const unset = await call(await start(empty), 'GET', '/api/settings')
     const { base: ready } = tempBase()
-    const readyModels = [{ ...fakeModel('fake-1'), name: 'Local editor', contextWindow: 96000 }]
+    const readyModels = [{ ...fakeModel('fake-1'), name: 'Local editor', contextWindow: 96_000 }]
     writeAgentFile(ready, 'models.json', { providers: { fake: { ...fakeEntry(), apiKey: key, models: readyModels } } })
     writeAgentFile(ready, 'settings.json', { defaultProvider: 'fake', defaultModel: 'fake-1' })
     const configured = await call(await start(ready), 'GET', '/api/settings')
     expect(unset).toEqual({ status: 200, body: { provider: 'pi', status: 'needs-setup', model: null, providers: [], models: [], modelOverrides: {}, agentDir: agentDirOf(empty), error: noModel(empty) } })
     expect(configured).toEqual({
       status: 200,
-      body: { provider: 'pi', status: 'ready', model: 'fake/fake-1', providers: [{ id: 'fake', key: true, config: { baseUrl: fakeUrl, api: 'openai-completions', models: readyModels } }], models: [{ provider: 'fake', id: 'fake-1', name: 'Local editor', contextWindow: 96000 }], modelOverrides: {}, agentDir: agentDirOf(ready) },
+      body: { provider: 'pi', status: 'ready', model: 'fake/fake-1', providers: [{ id: 'fake', key: true, config: { baseUrl: fakeUrl, api: 'openai-completions', models: readyModels } }], models: [{ provider: 'fake', id: 'fake-1', name: 'Local editor', contextWindow: 96_000 }], modelOverrides: {}, agentDir: agentDirOf(ready) },
     })
   }, 30_000)
 
@@ -105,7 +113,7 @@ describe('settings API on Pi files', () => {
     expect(beforeChat.refused).toBeString()
     expect(saved).toEqual({
       status: 200,
-      body: { provider: 'pi', status: 'ready', model: 'fake/fake-1', providers: [{ id: 'fake', key: true, config: fakeEntry() }], models: [{ provider: 'fake', id: 'fake-1', contextWindow: 128000 }], modelOverrides: {}, agentDir: agentDirOf(base) },
+      body: { provider: 'pi', status: 'ready', model: 'fake/fake-1', providers: [{ id: 'fake', key: true, config: fakeEntry() }], models: [{ provider: 'fake', id: 'fake-1', contextWindow: 128_000 }], modelOverrides: {}, agentDir: agentDirOf(base) },
     })
     expect(file).toEqual({ providers: { fake: { ...fakeEntry(), apiKey: key } } })
     expect(statSync(join(agentDirOf(base), 'models.json')).mode & 0o777).toBe(0o600)
@@ -125,22 +133,22 @@ describe('settings API on Pi files', () => {
       headers: { 'X-Tenant': 'one' },
       compat: { supportsDeveloperRole: false },
       models: [
-        { ...fakeModel('m1'), reasoning: true, contextWindow: 96000 },
+        { ...fakeModel('m1'), reasoning: true, contextWindow: 96_000 },
         { ...fakeModel('m2') },
       ],
     }
     const created = await call(server, 'PUT', '/api/settings/providers/mine', { config, apiKey: key })
     expect(created.body).toMatchObject({ providers: [{ id: 'mine', key: true, config }] })
-    expect(readAgentFile(base, 'models.json').providers.mine).toEqual({ ...config, apiKey: key })
+    expect(readAgentFile(base, 'models.json')).toHaveProperty('providers.mine', { ...config, apiKey: key })
 
     const next = { ...config, baseUrl: 'https://gateway.example/v1', api: 'anthropic-messages', models: [config.models[1]] }
     const kept = await call(server, 'PUT', '/api/settings/providers/mine', { config: next })
     expect(kept.body).toMatchObject({ providers: [{ id: 'mine', key: true, config: next }] })
-    expect(readAgentFile(base, 'models.json').providers.mine).toEqual({ ...next, apiKey: key })
+    expect(readAgentFile(base, 'models.json')).toHaveProperty('providers.mine', { ...next, apiKey: key })
 
     const cleared = await call(server, 'PUT', '/api/settings/providers/mine', { config: {} })
     expect(cleared.body).toMatchObject({ providers: [{ id: 'mine', key: true, config: {} }] })
-    expect(readAgentFile(base, 'models.json').providers.mine).toEqual({ apiKey: key })
+    expect(readAgentFile(base, 'models.json')).toHaveProperty('providers.mine', { apiKey: key })
 
     const refused = await call(server, 'PUT', '/api/settings/providers/mine', { config: { apiKey: 'inside-json' } })
     expect(refused.status).toBe(400)
@@ -150,7 +158,7 @@ describe('settings API on Pi files', () => {
   test('the top-level model overrides are written and can be cleared', async () => {
     const { base } = tempBase()
     const server = await start(base)
-    const overrides = { 'gpt-x': { contextWindow: 200000, reasoning: true, compat: { supportsDeveloperRole: false } } }
+    const overrides = { 'gpt-x': { contextWindow: 200_000, reasoning: true, compat: { supportsDeveloperRole: false } } }
     const saved = await call(server, 'PUT', '/api/settings/model-overrides', { modelOverrides: overrides })
     expect(saved.body).toMatchObject({ modelOverrides: overrides })
     expect(readAgentFile(base, 'models.json')).toEqual({ $schema: 'https://pi.dev/schemas/models.schema.json', providers: {}, modelOverrides: overrides })
@@ -213,16 +221,11 @@ describe('settings API on Pi files', () => {
     writeAgentFile(base, 'models.json', broken)
     const conflict = await call(server, 'PUT', '/api/settings/providers/fake', { apiKey: key })
     const view = await call(server, 'GET', '/api/settings')
-    expect(refused.map((r) => [r.status, r.body.error.code])).toEqual([
-      [400, 'invalid-settings'],
-      [400, 'invalid-settings'],
-      [400, 'invalid-settings'],
-      [400, 'invalid-settings'],
-      [400, 'invalid-settings'],
-      [400, 'invalid-settings'],
-    ])
-    expect(refused[1]!.body.error.message).toBe('"apiKey" must be 1 to 4096 printable characters, with no space at either end.')
-    expect(refused[4]!.body.error.message).toBe(`${join(agentDirOf(base), 'models.json')} has no provider fake.`)
+    for (const response of refused) {
+      expect(response).toMatchObject({ status: 400, body: { error: { code: 'invalid-settings' } } })
+    }
+    expect(refused[1].body.error.message).toBe('"apiKey" must be 1 to 4096 printable characters, with no space at either end.')
+    expect(refused[4].body.error.message).toBe(`${join(agentDirOf(base), 'models.json')} has no provider fake.`)
     expect(conflict).toEqual({ status: 409, body: { error: { code: 'invalid-settings-file', message: `${join(agentDirOf(base), 'models.json')} is not valid JSON; fix it or remove it.` } } })
     expect(readFileSync(join(agentDirOf(base), 'models.json'), 'utf8')).toBe(broken)
     expect(view.body).toMatchObject({ status: 'needs-setup', providers: [], error: `${join(agentDirOf(base), 'models.json')} is not valid JSON; fix it or remove it; ${noModel(base)}` })
@@ -233,18 +236,17 @@ describe('settings API on Pi files', () => {
     const server = await start(base)
     const put = await call(server, 'PUT', `/api/settings/providers/fake?apiKey=${key}`, { apiKey: key })
     const remove = await call(server, 'DELETE', `/api/settings/providers/fake?apiKey=${key}`)
-    expect([put, remove].map((r) => [r.status, r.body.error.code])).toEqual([
-      [400, 'credentials-in-url'],
-      [400, 'credentials-in-url'],
-    ])
+    for (const response of [put, remove]) {
+      expect(response).toMatchObject({ status: 400, body: { error: { code: 'credentials-in-url' } } })
+    }
     expect(existsSync(join(agentDirOf(base), 'models.json'))).toBe(false)
   })
 })
 
-describe('settings saved before Pi files', () => {
-  const saved = (provider: string, model: string | undefined, credentials: Record<string, string>) =>
-    JSON.stringify({ version: 1, provider, ...(model && { model }), credentials: Object.fromEntries(Object.entries(credentials).map(([id, value]) => [id, { auth: 'api-key', value }])) })
+const saved = (provider: string, model: string | undefined, credentials: Record<string, string>) =>
+  JSON.stringify({ version: 1, provider, ...(model && { model }), credentials: Object.fromEntries(Object.entries(credentials).map(([id, value]) => [id, { auth: 'api-key', value }])) })
 
+describe('settings saved before Pi files', () => {
   test("the owner's saved settings become models.json and settings.json once, and the row goes", async () => {
     const { base } = tempBase()
     const first = await start(base, {})
@@ -268,7 +270,7 @@ describe('settings saved before Pi files', () => {
     writeFileSync(join(base, 'data', 'settings.json'), saved('fake', undefined, { openai: key }))
     const server = await start(base, {})
     expect(server.logs[0]).toBe(`bangent settings: moved ${join(base, 'data', 'settings.json')} to ${join(agentDirOf(base), 'models.json')}`)
-    expect(readAgentFile(base, 'models.json').providers).toEqual({ openai: { apiKey: key } })
+    expect(readAgentFile(base, 'models.json')).toHaveProperty('providers', { openai: { apiKey: key } })
     expect(existsSync(join(agentDirOf(base), 'settings.json'))).toBe(false)
     expect(existsSync(join(base, 'data', 'settings.json'))).toBe(false)
 

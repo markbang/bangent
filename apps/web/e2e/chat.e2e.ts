@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { expect, test, type Locator, type Page } from '@playwright/test'
+import { expect, test } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 import { iconNames } from '../../../packages/ui/src/icon-names'
 import { e2eWorkspace } from './owner'
 
@@ -11,11 +12,11 @@ function shot(page: Page, name: string) {
   return page.screenshot({ path: join(screenshotDir, `${name}.png`) })
 }
 
-function trackErrors(page: Page): string[] {
-  const errors: string[] = []
+function trackErrors(page: Page): Array<string> {
+  const errors: Array<string> = []
   page.on('pageerror', (error) => errors.push(`pageerror: ${error.message}`))
   page.on('console', (message) => {
-    if (message.type() === 'error') errors.push(`console: ${message.text()}`)
+    if (message.type() === 'error') {errors.push(`console: ${message.text()}`)}
   })
   return errors
 }
@@ -124,10 +125,10 @@ test('preview a generated page and tool image without leaving the draft', async 
   writeFileSync(join(project, 'pixel.png'), image)
   writeFileSync(join(project, 'demo.css'), 'h1 { color: rgb(30, 80, 120) }')
   const html = '<link rel="stylesheet" href="demo.css"><h1>Project page</h1><img src="pixel.png"><img src="https://external.invalid/test"><script>document.title="executed"</script>'
-  const reads: string[] = []
-  page.on('request', (req) => { if (new URL(req.url()).pathname.endsWith('/preview')) reads.push(req.url()) })
-  const external: string[] = []
-  page.on('request', (req) => { if (req.url().includes('external.invalid')) external.push(req.url()) })
+  const reads: Array<string> = []
+  page.on('request', (req) => { if (new URL(req.url()).pathname.endsWith('/preview')) {reads.push(req.url())} })
+  const external: Array<string> = []
+  page.on('request', (req) => { if (req.url().includes('external.invalid')) {external.push(req.url())} })
   await send(page, `[[write: demo.html|${html}]]`)
   const link = page.getByRole('button', { name: 'demo.html', exact: true }).first()
   await composerInput(page).fill('Make the title smaller')
@@ -230,9 +231,9 @@ test('a run belongs to Pi: reloading mid-answer picks the stream back up, and St
 test('one rail connection follows a run after switching sessions', async ({ page }) => {
   await open(page)
   const id = await newChat(page)
-  const lists: string[] = []
+  const lists: Array<string> = []
   page.on('request', (request) => {
-    if (request.method() === 'GET' && new URL(request.url()).pathname === '/api/sessions') lists.push(request.headers().accept ?? '')
+    if (request.method() === 'GET' && new URL(request.url()).pathname === '/api/sessions') {lists.push(request.headers().accept ?? '')}
   })
   await page.reload()
   expect(await sessionReady(page)).toBe(id)
@@ -344,9 +345,9 @@ test('model search keeps the draft and its selection, and sends nothing', async 
   const text = '保留草稿，including its selection.'
   await draft.fill(text)
   await draft.evaluate((input: HTMLTextAreaElement) => input.setSelectionRange(2, 5))
-  const posts: string[] = []
+  const posts: Array<string> = []
   page.on('request', (request) => {
-    if (request.method() === 'POST' && /\/api\/sessions\/[^/]+\/(prompt|model)$/.test(new URL(request.url()).pathname)) posts.push(request.url())
+    if (request.method() === 'POST' && /\/api\/sessions\/[^/]+\/(prompt|model)$/.test(new URL(request.url()).pathname)) {posts.push(request.url())}
   })
   const trigger = page.getByTestId('model-button')
   await trigger.click()
@@ -388,14 +389,14 @@ test('the empty writing line opens above its tools without replacing the focused
       expect(line.height).toBeLessThan(50)
     }
     if (width < 768) {
-      for (const target of [action, attachBox, (await model.boundingBox())!]) expect(Math.min(target.width, target.height)).toBeGreaterThanOrEqual(44)
+      for (const target of [action, attachBox, (await model.boundingBox())!]) {expect(Math.min(target.width, target.height)).toBeGreaterThanOrEqual(44)}
     }
     await draft.pressSequentially('a')
     await expect(draft).toBeFocused()
     await expect(sendButton).toBeEnabled()
     const writing = (await draft.boundingBox())!
-    if (inline) expect(writing.width).toBeGreaterThan(line.width)
-    else expect(writing.width).toBeGreaterThan(line.width * 0.9)
+    if (inline) {expect(writing.width).toBeGreaterThan(line.width)}
+    else {expect(writing.width).toBeGreaterThan(line.width * 0.9)}
     expect(writing.y + writing.height).toBeLessThanOrEqual((await attach.boundingBox())!.y + 1)
     await draft.press('Tab')
     await expect(attach).toBeFocused()
@@ -682,7 +683,7 @@ test('keyboard reaches the composer with a visible focus ring; Shift+Enter keeps
   await open(page)
   await newChat(page)
   const focusedTestId = () => page.evaluate(() => document.activeElement?.getAttribute('data-testid') ?? null)
-  for (let presses = 0; presses < 30 && (await focusedTestId()) !== 'composer-input'; presses++) await page.keyboard.press('Tab')
+  for (let presses = 0; presses < 30 && (await focusedTestId()) !== 'composer-input'; presses++) {await page.keyboard.press('Tab')}
   const input = composerInput(page)
   await expect(input).toBeFocused()
   expect(await page.getByRole('form', { name: 'Compose message' }).evaluate((node) => getComputedStyle(node).outlineStyle)).not.toBe('none')
@@ -791,7 +792,7 @@ test('icon actions have names, focus rings and phone-sized targets; session acti
   for (const theme of ['light', 'dark'] as const) {
     const section = page.getByTestId(`theme-${theme}-icons`)
     await expect(section).toBeVisible()
-    for (const name of iconNames) await expect(section.locator(`[data-icon="${name}"] svg`)).toHaveCount(2)
+    for (const name of iconNames) {await expect(section.locator(`[data-icon="${name}"] svg`)).toHaveCount(2)}
   }
   expect(errors).toEqual([])
 })
@@ -802,7 +803,7 @@ test('a phone reads structured replies without loading embedded media; prompts s
   await newChat(page)
   await page.setViewportSize({ width: 320, height: 568 })
   expect((await composerInput(page).boundingBox())!.height).toBeLessThan(50)
-  const media: string[] = []
+  const media: Array<string> = []
   await page.route('**/review-image.png', async (route) => {
     media.push(route.request().url())
     await route.abort()
@@ -811,7 +812,7 @@ test('a phone reads structured replies without loading embedded media; prompts s
   const raw = ['检查一下。', '## Files', '- 保留 `index.ts`\n- Keep notes', `\`\`\`ts\n${code}\n\`\`\``, '<kbd>Esc</kbd>', '![diagram](/review-image.png)', '[Manual](https://example.test/manual)'].join('\n\n')
   await send(page, `${raw}\n\n[[echo]]`)
   for (const reload of [false, true]) {
-    if (reload) await page.reload()
+    if (reload) {await page.reload()}
     const reply = lastAssistantText(page)
     await expect(reply.getByRole('heading', { name: 'Files' })).toBeVisible()
     await expect(reply.getByRole('listitem')).toHaveCount(2)

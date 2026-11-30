@@ -1,11 +1,12 @@
 import { Button } from '@bangent/ui'
 import { breakpoint, color, size, space, type } from '@bangent/ui/tokens.stylex'
-import * as stylex from '@stylexjs/stylex'
-import { useState, type FormEvent, type ReactNode } from 'react'
+import { create, props } from '@stylexjs/stylex'
+import { useState } from 'react';
+import type { FormEvent, ReactNode } from 'react';
 import { BrandMark } from '../brand-mark'
 import { page } from '../page-styles'
 
-const styles = stylex.create({
+const styles = create({
   main: {
     maxWidth: size.dialogWidth,
     paddingBlockStart: { default: `calc(${space.x4l} + env(safe-area-inset-top))`, [breakpoint.compact]: `calc(${space.x2l} + env(safe-area-inset-top))` },
@@ -42,23 +43,23 @@ export function AuthPage({ title, action, testId, onSubmit, children }: { title:
     setBusy(true)
     setError(undefined)
     onSubmit()
-      .catch((caught: unknown) => setError(caught instanceof Error ? caught.message : String(caught)))
+      .catch((error_: unknown) => setError(error_ instanceof Error ? error_.message : String(error_)))
       .finally(() => setBusy(false))
   }
 
   return (
-    <main data-testid={testId} {...stylex.props(page.column, styles.main)}>
+    <main data-testid={testId} {...props(page.column, styles.main)}>
       <BrandMark />
-      <h1 {...stylex.props(page.title, styles.title)}>{title}</h1>
-      <form method="post" onSubmit={submit} {...stylex.props(styles.form)}>
+      <h1 {...props(page.title, styles.title)}>{title}</h1>
+      <form method="post" onSubmit={submit} {...props(styles.form)}>
         {children}
-        <div {...stylex.props(styles.actions)}>
+        <div {...props(styles.actions)}>
           <Button type="submit" variant="fill" data-testid={`${testId}-submit`} disabled={busy}>
             {action}
           </Button>
         </div>
         {error === undefined ? null : (
-          <p role="alert" data-testid={`${testId}-error`} {...stylex.props(styles.error)}>
+          <p role="alert" data-testid={`${testId}-error`} {...props(styles.error)}>
             {error}
           </p>
         )}

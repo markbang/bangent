@@ -15,7 +15,7 @@ export function fakeProvider(baseUrl: string) {
           reasoning: false,
           input: ['text', 'image'],
           cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-          contextWindow: 128000,
+          contextWindow: 128_000,
           maxTokens: 4096,
         },
       ],
@@ -26,6 +26,6 @@ export function fakeProvider(baseUrl: string) {
 /** The same, as an extension file for `pi -e` (`scripts/pi-rpc-capture.ts`), with the endpoint in `PI_RPC_FAKE_BASE_URL`. */
 export default function (pi: ExtensionAPI) {
   const baseUrl = process.env.PI_RPC_FAKE_BASE_URL
-  if (!baseUrl) throw new Error('PI_RPC_FAKE_BASE_URL is not set')
+  if (!baseUrl) {throw new Error('PI_RPC_FAKE_BASE_URL is not set')}
   fakeProvider(baseUrl)(pi)
 }

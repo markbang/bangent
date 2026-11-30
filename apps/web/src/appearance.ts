@@ -8,16 +8,16 @@ const systemTheme = (): Theme => system().matches ? 'dark' : 'light'
 export const restoreThemeScript = `try{const t=localStorage.getItem('${key}');if(t==='light'||t==='dark')document.documentElement.dataset.theme=t}catch{}`
 
 function apply(value: string | null) {
-  if (value === 'light' || value === 'dark') document.documentElement.dataset.theme = value
-  else delete document.documentElement.dataset.theme
+  if (value === 'light' || value === 'dark') {document.documentElement.dataset.theme = value}
+  else {delete document.documentElement.dataset.theme}
 }
 
 export function syncThemeTabs() {
-  const sync = (event: StorageEvent) => {
-    if (event.storageArea === localStorage && (event.key === key || event.key === null)) apply(localStorage.getItem(key))
-  }
-  window.addEventListener('storage', sync)
-  return () => window.removeEventListener('storage', sync)
+  const controller = new AbortController()
+  window.addEventListener('storage', (event) => {
+    if (event.storageArea === localStorage && (event.key === key || event.key === null)) {apply(localStorage.getItem(key))}
+  }, { signal: controller.signal })
+  return () => controller.abort()
 }
 
 export function subscribeTheme(notify: () => void) {
@@ -41,7 +41,7 @@ export function toggleTheme() {
   const override = next === systemTheme() ? null : next
   apply(override)
   try {
-    if (override) localStorage.setItem(key, override)
-    else localStorage.removeItem(key)
+    if (override) {localStorage.setItem(key, override)}
+    else {localStorage.removeItem(key)}
   } catch { /* Storage may be blocked; the current document still changes. */ }
 }

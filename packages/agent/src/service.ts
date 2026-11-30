@@ -1,8 +1,10 @@
-import { type CatalogModel, type ModelRef, modelKey, type ProviderName, type ServerConfig, type SettingsView, type WorkspaceRootSource } from '@bangent/protocol'
+import { modelKey } from '@bangent/protocol';
+import type { CatalogModel, ModelRef, ProviderName, ServerConfig, SettingsView, WorkspaceRootSource } from '@bangent/protocol';
 import { existsSync, realpathSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
-import { createBangentExtension, platformOrigin, type PlatformConnection } from '@bangent/pi-extension-bangent'
+import { createBangentExtension, platformOrigin } from '@bangent/pi-extension-bangent';
+import type { PlatformConnection } from '@bangent/pi-extension-bangent';
 import { PlatformAccess } from '@bangent/internal/platform-access'
 import { SandboxClient } from '@bangent/sandbox'
 import { startFakeModel } from './fake'
@@ -10,7 +12,8 @@ import { AgentDir, fileStamp } from './pi/agent-dir'
 import { assertPiVersion } from './pi/cli'
 import type { Sandbox } from './pi/sandbox-tools'
 import { SessionHosts } from './pi/hosts'
-import { type PiProbe, probePi } from './pi/probe'
+import { probePi } from './pi/probe';
+import type { PiProbe } from './pi/probe';
 import { ProjectTrust } from './pi/trust'
 import { Projects } from './projects/projects'
 import { modelOf, modelOverridesOf, providerEditOf, providerIdOf, SettingsInputError } from './settings/input'
@@ -21,19 +24,19 @@ type Env = Record<string, string | undefined>
 /** `BANGENT_PROVIDER=fake|pi`, default `fake`. Anything else throws. */
 export function requestedProvider(env: Env): ProviderName {
   const raw = env.BANGENT_PROVIDER ?? ''
-  if (raw !== '' && raw !== 'fake' && raw !== 'pi') throw new Error(`BANGENT_PROVIDER must be "fake" or "pi", got ${JSON.stringify(raw)}.`)
+  if (raw !== '' && raw !== 'fake' && raw !== 'pi') {throw new Error(`BANGENT_PROVIDER must be "fake" or "pi", got ${JSON.stringify(raw)}.`)}
   return raw === 'pi' ? 'pi' : 'fake'
 }
 
 /** Variables an earlier server read, and what replaces each. */
 function assertNoRemovedVariables(env: Env, agent: AgentDir): void {
-  const replaced: Record<string, string> = {
+  const replaced = {
     BANGENT_PI: 'use BANGENT_PROVIDER=fake|pi',
     BANGENT_PI_MODEL: `choose the model in Settings, or set defaultProvider and defaultModel in ${agent.settingsPath}`,
     BANGENT_PI_AGENT_DIR: 'Pi reads PI_CODING_AGENT_DIR, as the CLI does',
   }
   for (const [name, instead] of Object.entries(replaced)) {
-    if ((env[name] ?? '') !== '') throw new Error(`${name} is no longer read: ${instead}, then unset ${name}.`)
+    if ((env[name] ?? '') !== '') {throw new Error(`${name} is no longer read: ${instead}, then unset ${name}.`)}
   }
 }
 
@@ -46,7 +49,7 @@ export const platformProjectName = 'platform'
  */
 export function platformAgentDir(env: Env, workspaceRoot: string, home = homedir()): string {
   const raw = env.PI_CODING_AGENT_DIR ?? ''
-  if (raw === '') return resolve(workspaceRoot, platformProjectName)
+  if (raw === '') {return resolve(workspaceRoot, platformProjectName)}
   return resolve(raw === '~' ? home : raw.startsWith('~/') ? join(home, raw.slice(2)) : raw)
 }
 
@@ -71,7 +74,7 @@ This project holds bangent's platform configuration for Pi: \`models.json\`, \`s
 function ensurePlatformProject(path: string): void {
   for (const [name, content] of [['AGENTS.md', platformAgentsFile], ['README.md', platformReadmeFile]] as const) {
     const file = join(path, name)
-    if (!existsSync(file)) writeFileSync(file, content, { mode: 0o600 })
+    if (!existsSync(file)) {writeFileSync(file, content, { mode: 0o600 })}
   }
 }
 
@@ -79,22 +82,22 @@ export type Platform = { platform: NodeJS.Platform; home: string; env: Env }
 
 /** The user's data directory, outside any project: `~/.local/share`, `~/Library/Application Support` or `%LOCALAPPDATA%`, then `bangent/workspaces`. */
 export function defaultWorkspaceRoot({ platform, home, env }: Platform): string {
-  if (platform === 'darwin') return join(home, 'Library', 'Application Support', 'bangent', 'workspaces')
-  if (platform === 'win32') return join(env.LOCALAPPDATA || join(home, 'AppData', 'Local'), 'bangent', 'workspaces')
+  if (platform === 'darwin') {return join(home, 'Library', 'Application Support', 'bangent', 'workspaces')}
+  if (platform === 'win32') {return join(env.LOCALAPPDATA || join(home, 'AppData', 'Local'), 'bangent', 'workspaces')}
   return join(home, '.local', 'share', 'bangent', 'workspaces')
 }
 
 /** The Git repository holding `dir`: the nearest of it and its ancestors with a `.git` directory or worktree file. */
 export function repositoryOf(dir: string): string | undefined {
   for (let at = resolve(dir); ; at = dirname(at)) {
-    if (existsSync(join(at, '.git'))) return at
-    if (dirname(at) === at) return undefined
+    if (existsSync(join(at, '.git'))) {return at}
+    if (dirname(at) === at) {return undefined}
   }
 }
 
 /** `path` with its longest existing prefix resolved through symbolic links. */
 function canonical(path: string): string {
-  const missing: string[] = []
+  const missing: Array<string> = []
   let at = resolve(path)
   while (!existsSync(at) && dirname(at) !== at) {
     missing.unshift(basename(at))
@@ -112,9 +115,9 @@ const inside = (child: string, parent: string) => {
  * `BANGENT_WORKSPACE_ROOT` (absolute), else the platform default. A root inside the Git repository that holds the server's
  * working directory is refused: projects never nest in the product's repository, and Pi there would read its `AGENTS.md`.
  */
-export function workspaceRoot(env: Env, cwd: string, { platform = process.platform, home = homedir() }: { platform?: NodeJS.Platform; home?: string } = {}): { root: string; source: WorkspaceRootSource } {
+export function workspaceRoot(env: Env, cwd: string, { platform = process.platform, home = homedir() }: { platform?: NodeJS.Platform; home?: string } = {}) {
   const raw = env.BANGENT_WORKSPACE_ROOT ?? ''
-  if (raw !== '' && !isAbsolute(raw)) throw new Error(`BANGENT_WORKSPACE_ROOT must be an absolute path, got ${JSON.stringify(raw)}.`)
+  if (raw !== '' && !isAbsolute(raw)) {throw new Error(`BANGENT_WORKSPACE_ROOT must be an absolute path, got ${JSON.stringify(raw)}.`)}
   const root = raw === '' ? resolve(defaultWorkspaceRoot({ platform, home, env })) : resolve(raw)
   const source: WorkspaceRootSource = raw === '' ? 'default' : 'env'
   const repository = repositoryOf(cwd)
@@ -132,13 +135,13 @@ export interface Settings {
   config(): Promise<ServerConfig>
   view(): Promise<SettingsView>
   /** Edits `providers.<id>` in `models.json`; throws `SettingsInputError`. */
-  setProvider(provider: string, body: Record<string, unknown>): Promise<SettingsView>
+  setProvider(provider: string, body: Parameters<typeof providerEditOf>[0]): Promise<SettingsView>
   /** Removes `providers.<id>` from `models.json`. */
   removeProvider(provider: string): Promise<SettingsView>
   /** Sets `defaultProvider` and `defaultModel` in `settings.json` from `{ provider, model }`, a model Pi can use. */
-  setModel(body: Record<string, unknown>): Promise<SettingsView>
+  setModel(body: Parameters<typeof modelOf>[0]): Promise<SettingsView>
   /** Replaces the top-level `modelOverrides` in `models.json`. */
-  setModelOverrides(body: Record<string, unknown>): Promise<SettingsView>
+  setModelOverrides(body: Parameters<typeof modelOverridesOf>[0]): Promise<SettingsView>
 }
 
 export interface PiServiceStart {
@@ -178,10 +181,9 @@ export interface PiService {
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
-const joined = (reasons: (string | undefined)[]) =>
+const joined = (reasons: Array<string | undefined>) =>
   reasons
-    .filter((reason): reason is string => reason !== undefined)
-    .map((reason) => reason.replace(/\.$/, ''))
+    .flatMap((reason) => reason === undefined ? [] : [reason.replace(/\.$/, '')])
     .join('; ')
 
 function describe(config: ServerConfig, sandboxUrl: string | undefined): string {
@@ -198,9 +200,9 @@ function describe(config: ServerConfig, sandboxUrl: string | undefined): string 
  */
 function sandboxOf(env: Env, agentDir: string, fetcher?: (request: Request) => Promise<Response>): Sandbox | undefined {
   const url = env.BANGENT_SANDBOX_URL ?? ''
-  if (url === '') return undefined
+  if (url === '') {return undefined}
   const token = env.BANGENT_SANDBOX_TOKEN ?? ''
-  if (token.length < 16) throw new Error('BANGENT_SANDBOX_URL is set but BANGENT_SANDBOX_TOKEN is missing or shorter than 16 characters; set the secret the sandbox expects.')
+  if (token.length < 16) {throw new Error('BANGENT_SANDBOX_URL is set but BANGENT_SANDBOX_TOKEN is missing or shorter than 16 characters; set the secret the sandbox expects.')}
   return { client: new SandboxClient({ url, token, ...(fetcher && { fetch: fetcher }) }), privateDir: agentDir }
 }
 
@@ -208,7 +210,7 @@ function sandboxOf(env: Env, agentDir: string, fetcher?: (request: Request) => P
 const agentStartFiles = ['AGENTS.md', 'SYSTEM.md', 'APPEND_SYSTEM.md', 'extensions', 'skills', 'prompts']
 const projectStartFiles = ['AGENTS.override.md', 'AGENTS.md', 'CLAUDE.md', '.pi', '.pi/settings.json', '.pi/extensions', '.pi/skills', '.pi/prompts', '.agents/skills']
 
-type Probed = { version: string; model?: ModelRef; models: CatalogModel[]; problem?: string }
+type Probed = { version: string; model?: ModelRef; models: Array<CatalogModel>; problem?: string }
 
 /**
  * Pi in the server, through its SDK, composed as the `pi` CLI composes it: in the session's project directory, with the
@@ -216,15 +218,15 @@ type Probed = { version: string; model?: ModelRef; models: CatalogModel[]; probl
  * `BANGENT_PROVIDER=fake` runs the same Pi on a local stub model. The server asks Pi which model it starts on at start and
  * whenever its files change, and logs one line naming the result.
  */
-export async function startPiService({ env = process.env, cwd = process.cwd(), dataDir, databasePath, agentDir: agentDirOption, platform, home, idleMs, sandboxFetch, platformFetch, apiPort = Number(env.PORT ?? 3000), log = console.log }: PiServiceStart): Promise<PiService> {
+export async function startPiService({ env = process.env, cwd = process.cwd(), dataDir, databasePath, agentDir: agentDirOption, platform, home, idleMs, sandboxFetch, platformFetch, apiPort = Number(env.PORT ?? 3000), log = (line) => { process.stdout.write(`${line}\n`) } }: PiServiceStart): Promise<PiService> {
   const requested = requestedProvider(env)
   const workspaces = workspaceRoot(env, cwd, { ...(platform && { platform }), ...(home !== undefined && { home }) })
   const projects = new Projects(workspaces.root)
   const agent = new AgentDir(agentDirOption ?? platformAgentDir(env, workspaces.root, home))
-  if (agentDirOption === undefined && (env.PI_CODING_AGENT_DIR ?? '') === '') ensurePlatformProject(agent.path)
+  if (agentDirOption === undefined && (env.PI_CODING_AGENT_DIR ?? '') === '') {ensurePlatformProject(agent.path)}
   assertNoRemovedVariables(env, agent)
   const moved = moveSavedSettings({ databasePath, dataDir, agent })
-  if (moved !== undefined) log(moved)
+  if (moved !== undefined) {log(moved)}
 
   const sandbox = sandboxOf(env, agent.path, sandboxFetch)
   const platformAccess = new PlatformAccess(env.BANGENT_API_KEY)
@@ -259,14 +261,14 @@ export async function startPiService({ env = process.env, cwd = process.cwd(), d
     } else {
       config.status = 'ready'
       config.model = modelKey(probed.model)
-      if (probed.problem !== undefined) config.error = probed.problem
+      if (probed.problem !== undefined) {config.error = probed.problem}
     }
   }
 
   /** Reads Pi's files and asks Pi about them; a file the server cannot parse is named by the server, never quoted by Pi. */
   async function probeOnce(): Promise<void> {
     const version = agent.version()
-    const problems: string[] = []
+    const problems: Array<string> = []
     let modelsParsed = true
     try {
       agent.models()
@@ -274,7 +276,7 @@ export async function startPiService({ env = process.env, cwd = process.cwd(), d
       modelsParsed = false
       problems.push(message(error))
     }
-    let settings: Record<string, unknown> = {}
+    let settings: ReturnType<AgentDir['settings']> = {}
     try {
       settings = agent.settings()
     } catch (error) {
@@ -283,7 +285,7 @@ export async function startPiService({ env = process.env, cwd = process.cwd(), d
     let probe: PiProbe | undefined
     try {
       probe = await probePi({ cwd: projects.root, agentDir: agent.path, ...host })
-      if (modelsParsed) problems.push(...probe.warnings)
+      if (modelsParsed) {problems.push(...probe.warnings)}
     } catch (error) {
       problems.push(`Pi did not start on ${agent.path}: ${message(error)}`)
     }
@@ -294,12 +296,12 @@ export async function startPiService({ env = process.env, cwd = process.cwd(), d
     probed = { version, ...(probe?.model && { model: probe.model }), models: probe?.models ?? [], ...(problems.length > 0 && { problem: redact(joined(problems)) }) }
     publish()
     const line = describe(config, sandbox && env.BANGENT_SANDBOX_URL)
-    if (line !== lastLine) log((lastLine = line))
+    if (line !== lastLine) {log((lastLine = line))}
   }
 
   /** Probes again while Pi's files differ from the ones last probed. */
   async function refresh(): Promise<void> {
-    if (startProblem !== undefined) return
+    if (startProblem !== undefined) {return}
     for (let round = 0; round < 3 && probed?.version !== agent.version(); round++) {
       probing ??= probeOnce().finally(() => {
         probing = undefined
@@ -308,7 +310,7 @@ export async function startPiService({ env = process.env, cwd = process.cwd(), d
     }
   }
 
-  if (startProblem === undefined) await refresh()
+  if (startProblem === undefined) {await refresh()}
   else {
     publish()
     log(describe(config, sandbox && env.BANGENT_SANDBOX_URL))
@@ -337,7 +339,7 @@ export async function startPiService({ env = process.env, cwd = process.cwd(), d
 
   function view(): SettingsView {
     let providers: SettingsView['providers'] = []
-    let modelOverrides: Record<string, unknown> = {}
+    let modelOverrides: SettingsView['modelOverrides'] = {}
     let fileError: string | undefined
     try {
       const models = agent.models()
@@ -393,7 +395,7 @@ export async function startPiService({ env = process.env, cwd = process.cwd(), d
       removeProvider: (id) =>
         change(() => {
           const provider = providerIdOf(id)
-          if (!agent.removeProvider(provider)) throw new SettingsInputError(`${agent.modelsPath} has no provider ${provider}.`)
+          if (!agent.removeProvider(provider)) {throw new SettingsInputError(`${agent.modelsPath} has no provider ${provider}.`)}
         }),
       setModel: (body) =>
         change(async () => {

@@ -1,15 +1,16 @@
 import { Button, Disclosure } from '@bangent/ui'
 import { breakpoint, color, radius, size, space, type } from '@bangent/ui/tokens.stylex'
 import type { SessionView } from '@bangent/sdk'
-import * as stylex from '@stylexjs/stylex'
+import { create, props } from '@stylexjs/stylex'
 import { useMemo, useState } from 'react'
 import { BrandMark } from '../brand-mark'
 import type { Submission } from './use-submissions'
 import { ReplyText } from './reply-text'
 import { ToolTrace } from './tool-trace'
-import { type Block, blocksOf } from './transcript'
+import { blocksOf } from './transcript';
+import type { Block } from './transcript';
 
-const styles = stylex.create({
+const styles = create({
   list: {
     display: 'flex',
     flexDirection: 'column',
@@ -83,8 +84,8 @@ function Collapsed({ label, text, testId }: { label: string; text: string; testI
   const [open, setOpen] = useState(false)
   return (
     <div data-testid={testId}>
-      <Disclosure open={open} onOpenChange={setOpen} trigger={<span {...stylex.props(styles.summary)}>{label}</span>}>
-        <pre {...stylex.props(styles.mono)}>{text}</pre>
+      <Disclosure open={open} onOpenChange={setOpen} trigger={<span {...props(styles.summary)}>{label}</span>}>
+        <pre {...props(styles.mono)}>{text}</pre>
       </Disclosure>
     </div>
   )
@@ -99,12 +100,12 @@ function AssistantBlock({ block, last, running }: { block: Exclude<Block, { kind
     case 'bash':
       return (
         <div data-testid="bash-run">
-          <pre {...stylex.props(styles.mono)}>
-            <span {...stylex.props(styles.command)}>$ {block.command}</span>
+          <pre {...props(styles.mono)}>
+            <span {...props(styles.command)}>$ {block.command}</span>
             {block.output ? `\n${block.output.replace(/\n$/, '')}` : ''}
           </pre>
           {block.running ? null : block.cancelled || (block.exitCode !== undefined && block.exitCode !== 0) ? (
-            <p {...stylex.props(styles.caption, styles.error)}>{block.cancelled ? 'Cancelled' : `Exit ${block.exitCode}`}</p>
+            <p {...props(styles.caption, styles.error)}>{block.cancelled ? 'Cancelled' : `Exit ${block.exitCode}`}</p>
           ) : null}
         </div>
       )
@@ -112,26 +113,26 @@ function AssistantBlock({ block, last, running }: { block: Exclude<Block, { kind
       return <Collapsed testId="summary" label={block.title} text={block.text} />
     case 'note':
       return (
-        <p data-testid={block.tone === 'error' ? 'reply-error' : 'reply-note'} {...stylex.props(styles.caption, block.tone === 'error' && styles.error)}>
+        <p data-testid={block.tone === 'error' ? 'reply-error' : 'reply-note'} {...props(styles.caption, block.tone === 'error' && styles.error)}>
           {block.text}
         </p>
       )
   }
 }
 
-export function MessageList({ view, pending = [], retry }: { view: SessionView; pending?: readonly Submission[]; retry?: (item: Submission) => void }) {
-  const blocks = useMemo(() => blocksOf(view), [view.messages, view.streaming, view.tools, view.bash, view.partialArgs, view.running])
+export function MessageList({ view, pending = [], retry }: { view: SessionView; pending?: ReadonlyArray<Submission>; retry?: (item: Submission) => void }) {
+  const blocks = useMemo(() => blocksOf(view), [view])
   return (
-    <ol data-testid="message-list" aria-live="polite" {...stylex.props(styles.list)}>
+    <ol data-testid="message-list" aria-live="polite" {...props(styles.list)}>
       {blocks.map((block, index) => {
         if (block.kind === 'user') {
           return (
-            <li key={block.id} aria-label="You" data-testid="user-message" {...stylex.props(styles.user)}>
-              {block.text ? <p {...stylex.props(styles.text)}>{block.text}</p> : null}
+            <li key={block.id} aria-label="You" data-testid="user-message" {...props(styles.user)}>
+              {block.text ? <p {...props(styles.text)}>{block.text}</p> : null}
               {block.images.length > 0 ? (
-                <div {...stylex.props(styles.images)}>
+                <div {...props(styles.images)}>
                   {block.images.map((image, at) => (
-                    <img key={at} data-testid="user-image" alt="" src={`data:${image.mimeType};base64,${image.data}`} {...stylex.props(styles.image)} />
+                    <img key={at} data-testid="user-image" alt="" src={`data:${image.mimeType};base64,${image.data}`} {...props(styles.image)} />
                   ))}
                 </div>
               ) : null}
@@ -140,23 +141,23 @@ export function MessageList({ view, pending = [], retry }: { view: SessionView; 
         }
         const first = index === 0 || blocks[index - 1]?.kind === 'user'
         return (
-          <li key={block.id} aria-label="Bangent" data-testid={block.kind === 'text' ? 'assistant-message' : undefined} {...stylex.props(styles.assistant)}>
+          <li key={block.id} aria-label="Bangent" data-testid={block.kind === 'text' ? 'assistant-message' : undefined} {...props(styles.assistant)}>
             {first ? (
-              <span {...stylex.props(styles.mark, block.kind === 'trace' && styles.markAtSummary)}>
+              <span {...props(styles.mark, block.kind === 'trace' && styles.markAtSummary)}>
                 <BrandMark size="small" />
               </span>
             ) : null}
-            <div {...stylex.props(styles.content)}>
+            <div {...props(styles.content)}>
               <AssistantBlock block={block} last={index === blocks.length - 1} running={view.running} />
             </div>
           </li>
         )
       })}
       {pending.map((item) => (
-        <li key={item.id} aria-label="You" data-testid="pending-message" {...stylex.props(styles.user)}>
-          <p {...stylex.props(styles.text)}>{item.text}</p>
-          {item.files.map((file, i) => <p key={i} {...stylex.props(styles.caption)}>{file.name}</p>)}
-          {item.error ? <><p role="alert" {...stylex.props(styles.caption, styles.error)}>{item.error}</p><Button variant="quiet" onClick={() => retry?.(item)}>{navigator.language.startsWith('zh') ? '重试' : 'Retry'}</Button></> : <p {...stylex.props(styles.caption)}>{navigator.language.startsWith('zh') ? '发送中…' : 'Sending…'}</p>}
+        <li key={item.id} aria-label="You" data-testid="pending-message" {...props(styles.user)}>
+          <p {...props(styles.text)}>{item.text}</p>
+          {item.files.map((file, i) => <p key={i} {...props(styles.caption)}>{file.name}</p>)}
+          {item.error ? <><p role="alert" {...props(styles.caption, styles.error)}>{item.error}</p><Button variant="quiet" onClick={() => retry?.(item)}>{navigator.language.startsWith('zh') ? '重试' : 'Retry'}</Button></> : <p {...props(styles.caption)}>{navigator.language.startsWith('zh') ? '发送中…' : 'Sending…'}</p>}
         </li>
       ))}
     </ol>

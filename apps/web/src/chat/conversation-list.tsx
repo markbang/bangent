@@ -1,13 +1,14 @@
 import { Button, Icon, IconButton, TextInput, ThinkingIndicator } from '@bangent/ui'
 import { border, breakpoint, color, pointer, size, space, type } from '@bangent/ui/tokens.stylex'
 import type { Project, SessionListEntry as Session } from '@bangent/sdk'
-import * as stylex from '@stylexjs/stylex'
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { create, props } from '@stylexjs/stylex'
+import { useEffect, useRef, useState } from 'react';
+import type { KeyboardEvent } from 'react';
 import { relativeSessionTime } from './session-time'
 
 export interface ConversationListProps {
-  projects: readonly Project[]
-  sessions: readonly Session[]
+  projects: ReadonlyArray<Project>
+  sessions: ReadonlyArray<Session>
   activeId: string
   activeProject?: string
   onSelect: (id: string) => void
@@ -32,15 +33,15 @@ const collapsedPreviewLimit = 5
 export const sessionLabel = (title: string, hasMessages: boolean) => (title === untitled && !hasMessages ? newSessionLabel : title)
 
 /** Regular projects sorted alphabetically, with the `platform` config project kept at the bottom. */
-export function orderProjects(projects: readonly Project[]): Project[] {
+export function orderProjects(projects: ReadonlyArray<Project>): Array<Project> {
   return [...projects].sort((a, b) => {
-    if (a.id === 'platform' && b.id !== 'platform') return 1
-    if (b.id === 'platform' && a.id !== 'platform') return -1
+    if (a.id === 'platform' && b.id !== 'platform') {return 1}
+    if (b.id === 'platform' && a.id !== 'platform') {return -1}
     return a.name.localeCompare(b.name)
   })
 }
 
-const styles = stylex.create({
+const styles = create({
   root: {
     display: 'flex',
     flexDirection: 'column',
@@ -205,46 +206,44 @@ export function ConversationList({
   const [editing, setEditing] = useState<{ id: string; value: string; initial: string } | null>(null)
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set())
   const [expandedAll, setExpandedAll] = useState<ReadonlySet<string>>(() => new Set())
-  const settled = useRef(false)
+  const settled = useRef<typeof editing>(null)
   const inputRef = useRef<HTMLInputElement>(null)
   const rowRefs = useRef(new Map<string, HTMLButtonElement>())
   const editingId = editing?.id
-  const handledSignal = useRef(renameOnMount ? Number.NaN : renameSignal)
+  const [handledSignal, setHandledSignal] = useState(renameOnMount ? Number.NaN : renameSignal)
+  const [previousProject, setPreviousProject] = useState(activeProject)
 
   useEffect(() => {
     const input = inputRef.current
-    if (editingId === undefined || !input) return
+    if (editingId === undefined || !input) {return}
     input.focus()
     input.select()
   }, [editingId])
 
-  useEffect(() => {
-    if (activeProject === undefined) return
-    setCollapsed((current) => {
-      if (!current.has(activeProject)) return current
-      const next = new Set(current)
+  if (activeProject !== previousProject) {
+    setPreviousProject(activeProject)
+    if (activeProject !== undefined && collapsed.has(activeProject)) {
+      const next = new Set(collapsed)
       next.delete(activeProject)
-      return next
-    })
-  }, [activeProject])
+      setCollapsed(next)
+    }
+  }
 
   const startEditing = (session: Session) => {
-    settled.current = false
     const initial = session.title === untitled && !session.hasMessages ? '' : session.title
     setEditing({ id: session.id, value: initial, initial })
   }
 
-  useEffect(() => {
-    if (handledSignal.current === renameSignal) return
-    handledSignal.current = renameSignal
+  if (handledSignal !== renameSignal) {
+    setHandledSignal(renameSignal)
     const session = sessions.find((entry) => entry.id === activeId)
-    if (session) startEditing(session)
-  }, [renameSignal, sessions, activeId])
+    if (session) {startEditing(session)}
+  }
 
   const finish = (save: boolean, refocus: boolean) => {
-    if (!editing || settled.current) return
-    settled.current = true
-    if (save && editing.value !== editing.initial) onRename(editing.id, editing.value)
+    if (!editing || settled.current === editing) {return}
+    settled.current = editing
+    if (save && editing.value !== editing.initial) {onRename(editing.id, editing.value)}
     setEditing(null)
     if (refocus) {
       const id = editing.id
@@ -260,7 +259,7 @@ export function ConversationList({
   }
 
   const onInputKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.nativeEvent.isComposing || event.keyCode === 229) return
+    if (event.nativeEvent.isComposing || event.keyCode === 229) {return}
     if (event.key === 'Enter') {
       event.preventDefault()
       finish(true, true)
@@ -274,8 +273,8 @@ export function ConversationList({
   const toggleProject = (id: string) => {
     setCollapsed((current) => {
       const next = new Set(current)
-      if (next.has(id)) next.delete(id)
-      else next.add(id)
+      if (next.has(id)) {next.delete(id)}
+      else {next.add(id)}
       return next
     })
   }
@@ -283,8 +282,8 @@ export function ConversationList({
   const toggleShowAll = (id: string) => {
     setExpandedAll((current) => {
       const next = new Set(current)
-      if (next.has(id)) next.delete(id)
-      else next.add(id)
+      if (next.has(id)) {next.delete(id)}
+      else {next.add(id)}
       return next
     })
   }
@@ -300,7 +299,7 @@ export function ConversationList({
     return (
       <li key={session.id}>
         {editing?.id === session.id ? (
-          <div data-testid="session-row-editing" {...stylex.props(styles.row, styles.editing, current && styles.current)}>
+          <div data-testid="session-row-editing" {...props(styles.row, styles.editing, current && styles.current)}>
             <TextInput
               label="Session title"
               hideLabel
@@ -324,22 +323,22 @@ export function ConversationList({
             aria-current={current ? 'page' : undefined}
             style={[styles.row, current && styles.current]}
             ref={(node: HTMLButtonElement | null) => {
-              if (node) rowRefs.current.set(session.id, node)
-              else rowRefs.current.delete(session.id)
+              if (node) {rowRefs.current.set(session.id, node)}
+              else {rowRefs.current.delete(session.id)}
             }}
             onClick={() => onSelect(session.id)}
             onDoubleClick={() => startEditing(session)}
             onKeyDown={(event) => onRowKeyDown(event, session)}
           >
-            <span {...stylex.props(styles.title, !session.hasMessages && styles.placeholder)}>{label}</span>
+            <span {...props(styles.title, !session.hasMessages && styles.placeholder)}>{label}</span>
             {session.hasMessages || session.running ? (
-              <span {...stylex.props(styles.meta)}>
+              <span {...props(styles.meta)}>
                 {session.hasMessages ? (
-                  <span data-testid="session-time" title={new Date(session.updatedAt).toLocaleString()} {...stylex.props(styles.time)}>
+                  <span data-testid="session-time" title={new Date(session.updatedAt).toLocaleString()} {...props(styles.time)}>
                     {relativeSessionTime(session.updatedAt)}
                   </span>
                 ) : null}
-                {session.running ? <span {...stylex.props(styles.live)}><ThinkingIndicator label="Running" /></span> : null}
+                {session.running ? <span {...props(styles.live)}><ThinkingIndicator label="Running" /></span> : null}
               </span>
             ) : null}
           </Button>
@@ -361,16 +360,16 @@ export function ConversationList({
   const totalVisibleSessions = visibleGroups.reduce((sum, entry) => sum + entry.items.length, 0) + ungrouped.length
 
   return (
-    <div data-testid="conversation-list" {...stylex.props(styles.root)}>
+    <div data-testid="conversation-list" {...props(styles.root)}>
       <Button block variant="line" data-testid="new-chat" onClick={() => onNewSession(projectTarget)}>
         <Icon name="plus" />
         New chat
       </Button>
-      <div {...stylex.props(styles.sectionHeader)}>
-        <h2 {...stylex.props(styles.sectionTitle)}>Projects</h2>
+      <div {...props(styles.sectionHeader)}>
+        <h2 {...props(styles.sectionTitle)}>Projects</h2>
         <IconButton name="plus" label="New project" data-testid="new-project" onClick={onNewProject} />
       </div>
-      <div {...stylex.props(styles.groups)}>
+      <div {...props(styles.groups)}>
         {visibleGroups.map(({ project, items }) => {
           const isOpen = needle !== '' || !collapsed.has(project.id)
           const isCurrent = project.id === activeProject
@@ -379,8 +378,8 @@ export function ConversationList({
           const displayed = showAll ? items : items.slice(0, collapsedPreviewLimit)
           const hiddenCount = items.length - displayed.length
           return (
-            <section key={project.id} data-testid="project-group" data-project={project.id} {...stylex.props(styles.group)}>
-              <div {...stylex.props(styles.groupHeader)}>
+            <section key={project.id} data-testid="project-group" data-project={project.id} {...props(styles.group)}>
+              <div {...props(styles.groupHeader)}>
                 <Button
                   block
                   variant="quiet"
@@ -391,7 +390,7 @@ export function ConversationList({
                   onClick={() => toggleProject(project.id)}
                 >
                   <Icon name="folder" tone={isCurrent ? 'inherit' : 'muted'} />
-                  <span {...stylex.props(styles.projectName)}>{project.name}</span>
+                  <span {...props(styles.projectName)}>{project.name}</span>
                 </Button>
                 <IconButton
                   name="plus"
@@ -402,7 +401,7 @@ export function ConversationList({
               </div>
               {isOpen ? (
                 items.length > 0 ? (
-                  <ul {...stylex.props(styles.list)}>
+                  <ul {...props(styles.list)}>
                     {displayed.map(renderSessionRow)}
                     {hiddenCount > 0 ? (
                       <li>
@@ -419,21 +418,21 @@ export function ConversationList({
                     ) : null}
                   </ul>
                 ) : !needle ? (
-                  <p {...stylex.props(styles.empty)}>No sessions</p>
+                  <p {...props(styles.empty)}>No sessions</p>
                 ) : null
               ) : null}
             </section>
           )
         })}
         {ungrouped.length > 0 ? (
-          <section data-testid="project-group" data-project="." {...stylex.props(styles.group)}>
-            <p {...stylex.props(styles.otherLabel)}>Other</p>
-            <ul {...stylex.props(styles.list)}>{ungrouped.map(renderSessionRow)}</ul>
+          <section data-testid="project-group" data-project="." {...props(styles.group)}>
+            <p {...props(styles.otherLabel)}>Other</p>
+            <ul {...props(styles.list)}>{ungrouped.map(renderSessionRow)}</ul>
           </section>
         ) : null}
       </div>
       {needle && totalVisibleSessions === 0 && visibleGroups.length === 0 ? (
-        <p role="status" {...stylex.props(styles.noMatches)}>
+        <p role="status" {...props(styles.noMatches)}>
           No matching sessions
         </p>
       ) : null}

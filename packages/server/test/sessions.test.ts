@@ -1,10 +1,12 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { applyRecord, parseCursor, type SessionRecord } from '@bangent/protocol'
+import { applyRecord, parseCursor } from '@bangent/protocol';
+import type { AttachmentAnswer, CommandsAnswer, ForkPoints, ModelsAnswer, PiStateInfo, ProjectAnswer, ProjectList, SessionAnswer, SessionList, SessionRecord } from '@bangent/protocol';
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { agentDirOf, assistantText, type Booted, boot, cleanup, follow, frames, projectsOf, put, settled, tempBase } from './helpers'
+import { agentDirOf, assistantText, boot, cleanup, follow, frames, parseTestBody, projectsOf, put, settled, tempBase } from './helpers';
+import type { Booted } from './helpers';
 
-const servers: Booted[] = []
+const servers: Array<Booted> = []
 
 async function start(base = tempBase(), options: Parameters<typeof boot>[1] = {}): Promise<Booted> {
   const server = await boot(base, options)
@@ -13,7 +15,7 @@ async function start(base = tempBase(), options: Parameters<typeof boot>[1] = {}
 }
 
 afterEach(async () => {
-  for (const server of servers.splice(0)) await server.close()
+  for (const server of servers.splice(0)) {await server.close()}
   cleanup()
 })
 
@@ -23,8 +25,8 @@ async function eventually<T>(what: string, check: () => Promise<T | undefined> |
   const deadline = Date.now() + timeoutMs
   for (;;) {
     const value = await check()
-    if (value !== undefined && value !== false) return value
-    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`)
+    if (value !== undefined && value !== false) {return value}
+    if (Date.now() > deadline) {throw new Error(`timed out waiting for ${what}`)}
     await until(50)
   }
 }
@@ -41,7 +43,7 @@ describe('a session is the CLI in a project directory', () => {
     expect(readFileSync(join(projectsOf(server.base), 'made.txt'), 'utf8')).toBe('written by pi')
     expect(view.messages.map((message) => message.role).filter((role) => role !== 'system')).toEqual(['user', 'assistant', 'toolResult', 'assistant'])
     expect(assistantText(view)).toContain('Tool said: done')
-    const list = await server.call('GET', '/api/sessions')
+    const list = await server.call<SessionList>('GET', '/api/sessions')
     expect(list.body.sessions).toEqual([expect.objectContaining({ id, title: "Write a file. [[bash: printf 'written by pi'…", hasMessages: true, running: false })])
   }, 30_000)
 
@@ -52,7 +54,9 @@ describe('a session is the CLI in a project directory', () => {
     await server.prompt(id, 'Take your time. [[slow]]')
     const abort = new AbortController()
     let seen = 0
-    for await (const _frame of frames(await server.events(id, snapshot.cursor!, abort.signal))) if (++seen === 8) break
+    for await (const _frame of frames(await server.events(id, snapshot.cursor!, abort.signal))) {
+      if (++seen === 8) {break}
+    }
     abort.abort()
     const done = await eventually('the run to end unwatched', async () => {
       const next = await server.snapshot(id)
@@ -78,8 +82,8 @@ describe('a session is the CLI in a project directory', () => {
     const id = await server.session()
     const { cursor } = await server.snapshot(id)
     const stale = `${'f'.repeat(32)}:${parseCursor(cursor!)!.seq}`
-    const records: SessionRecord[] = []
-    for await (const frame of frames(await server.events(id, stale))) records.push(frame.record)
+    const records: Array<SessionRecord> = []
+    for await (const frame of frames(await server.events(id, stale))) {records.push(frame.record)}
     expect(records).toEqual([{ type: 'bangent_reset' }])
     expect((await server.request('GET', `/api/sessions/${id}/events?cursor=nonsense`)).status).toBe(400)
   }, 30_000)
@@ -124,11 +128,11 @@ describe('a session is the CLI in a project directory', () => {
     const server = await start(base)
     const id = await server.session()
     const snapshot = await server.snapshot(id)
-    const commands = await server.call('GET', `/api/sessions/${id}/commands`)
+    const commands = await server.call<CommandsAnswer>('GET', `/api/sessions/${id}/commands`)
     expect(commands.body.commands).toContainEqual({ name: 'ask', description: 'Ask which colour', source: 'extension' })
     const sent = server.prompt(id, '/ask')
     const asked = await follow(server, id, (view) => view.dialogs.length > 0, { from: snapshot })
-    const dialog = asked.view.dialogs[0]!
+    const dialog = asked.view.dialogs[0]
     expect(dialog).toMatchObject({ method: 'select', title: 'Which colour?', options: ['red', 'blue'] })
     expect((await server.call('POST', `/api/sessions/${id}/ui/${dialog.id}`, { value: 'blue' })).body).toEqual({ ok: true })
     const answered = await follow(server, id, (view) => view.notices.some((notice) => notice.message === 'picked blue'), { from: { ...snapshot, view: asked.view, cursor: asked.last } })
@@ -142,11 +146,11 @@ describe('a session is the CLI in a project directory', () => {
     put(join(agentDirOf(base), 'prompts', 'review.md'), '---\ndescription: Review the diff\n---\nReview the current diff.')
     const server = await start(base)
     const id = await server.session()
-    const models = await server.call('GET', `/api/sessions/${id}/models`)
-    expect(models.body.models).toContainEqual({ provider: 'fake', id: 'fake-1', name: 'Fake 1', contextWindow: 128000 })
+    const models = await server.call<ModelsAnswer>('GET', `/api/sessions/${id}/models`)
+    expect(models.body.models).toContainEqual({ provider: 'fake', id: 'fake-1', name: 'Fake 1', contextWindow: 128_000 })
     expect(models.body.thinkingLevels).toContain('off')
-    expect((await server.call('GET', `/api/sessions/${id}/commands`)).body.commands).toContainEqual({ name: 'review', description: 'Review the diff', source: 'prompt' })
-    const switched = await server.call('POST', `/api/sessions/${id}/model`, { provider: 'fake', id: 'fake-1' })
+    expect((await server.call<CommandsAnswer>('GET', `/api/sessions/${id}/commands`)).body.commands).toContainEqual({ name: 'review', description: 'Review the diff', source: 'prompt' })
+    const switched = await server.call<{ state: PiStateInfo }>('POST', `/api/sessions/${id}/model`, { provider: 'fake', id: 'fake-1' })
     expect(switched.body.state.model).toEqual({ provider: 'fake', id: 'fake-1' })
     expect((await server.call('POST', `/api/sessions/${id}/model`, { provider: 'nope', id: 'missing' })).status).toBe(409)
   }, 30_000)
@@ -200,11 +204,11 @@ describe('sessions outlive their Pi', () => {
     await follow(server, id, settled)
     await server.prompt(id, 'Two.')
     await follow(server, id, settled)
-    const points = await server.call('GET', `/api/sessions/${id}/fork-points`)
-    expect(points.body.messages.map((point: { text: string }) => point.text)).toEqual(['One.', 'Two.'])
+    const points = await server.call<ForkPoints>('GET', `/api/sessions/${id}/fork-points`)
+    expect(points.body.messages.map((point) => point.text)).toEqual(['One.', 'Two.'])
     const watching = follow(server, id, (_view, record) => record.type === 'bangent_moved')
     await until(100)
-    const forked = await server.call('POST', `/api/sessions/${id}/fork`, { entryId: points.body.messages[1].entryId })
+    const forked = await server.call<SessionAnswer>('POST', `/api/sessions/${id}/fork`, { entryId: points.body.messages[1].entryId })
     expect(forked.status).toBe(201)
     const moved = (await watching).records.at(-1)
     expect(moved).toEqual({ type: 'bangent_moved', sessionId: forked.body.session.id })
@@ -236,22 +240,22 @@ describe('projects', () => {
     put(join(projectsOf(base), 'app', 'README.md'), '# app')
     put(join(projectsOf(base), '.hidden', 'x'), 'x')
     const server = await start(base)
-    const listed = await server.call('GET', '/api/projects')
+    const listed = await server.call<ProjectList>('GET', '/api/projects')
     expect(listed.body.projects.map((project: { id: string }) => project.id)).toEqual(['app'])
     const id = await server.session('app')
     const snapshot = await server.snapshot(id)
     expect(snapshot.session).toMatchObject({ project: 'app', cwd: join(projectsOf(base), 'app') })
     expect((await server.call('GET', `/api/sessions/${id}/files?q=read`)).body).toEqual({ files: ['README.md'] })
-    for (const project of ['.', '..', '../x', 'missing', '.hidden', '/etc']) expect((await server.call('POST', '/api/sessions', { project })).status).toBe(400)
+    for (const project of ['.', '..', '../x', 'missing', '.hidden', '/etc']) {expect((await server.call('POST', '/api/sessions', { project })).status).toBe(400)}
 
-    const made = await server.call('POST', '/api/projects', { name: 'notes' })
+    const made = await server.call<ProjectAnswer>('POST', '/api/projects', { name: 'notes' })
     expect(made.status).toBe(201)
     expect(made.body.project).toMatchObject({ id: 'notes', name: 'notes', path: join(projectsOf(base), 'notes') })
-    expect((await server.call('GET', '/api/projects')).body.projects.map((project: { id: string }) => project.id)).toEqual(['app', 'notes'])
+    expect((await server.call<ProjectList>('GET', '/api/projects')).body.projects.map((project: { id: string }) => project.id)).toEqual(['app', 'notes'])
     expect((await server.call('POST', '/api/projects', { name: 'notes' })).status).toBe(409)
-    for (const name of ['', '   ', '.', '..', '.hidden', 'a/b', 'a\\b']) expect((await server.call('POST', '/api/projects', { name })).status).toBe(400)
+    for (const name of ['', '   ', '.', '..', '.hidden', 'a/b', String.raw`a\b`]) {expect((await server.call('POST', '/api/projects', { name })).status).toBe(400)}
 
-    const moved = await server.call('PATCH', `/api/sessions/${id}`, { project: 'notes' })
+    const moved = await server.call<SessionAnswer>('PATCH', `/api/sessions/${id}`, { project: 'notes' })
     expect(moved.status).toBe(200)
     expect(moved.body.session.project).toBe('notes')
     const movedSnap = await server.snapshot(id)
@@ -286,7 +290,7 @@ describe('projects', () => {
       form.append('file', new File([bytes], name, { type }))
       const response = await server.app.fetch(new Request(`http://localhost/api/sessions/${id}/attachments`, { method: 'POST', body: form }))
       expect(response.status).toBe(201)
-      return ((await response.json()) as { attachment: { id: string } }).attachment.id
+      return parseTestBody<AttachmentAnswer>(await response.text()).attachment.id
     }
     const png = new Uint8Array(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64'))
     const image = await upload('dot.png', 'image/png', png)

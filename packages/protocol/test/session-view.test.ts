@@ -1,21 +1,25 @@
 import { describe, expect, test } from 'bun:test'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { type AgentMessage, applyRecord, createSessionView, type SessionRecord, type SessionView } from '../src'
+import { applyRecord, createSessionView } from '../src';
+import type { AgentMessage, SessionRecord, SessionView, UiRequest } from '../src';
 
 const captures = join(import.meta.dir, '../../../docs/spikes/pi-rpc')
 
 /** The records Pi 1.6.1 wrote on stdout in a captured run, responses left out as the server leaves them out. */
-function piRecords(file: string): SessionRecord[] {
+function piRecords(file: string): Array<SessionRecord> {
   return readFileSync(join(captures, file), 'utf8')
     .split('\n')
-    .filter((line) => line.trim() !== '')
-    .map((line) => JSON.parse(line) as { dir: string; raw: { type?: string } })
-    .filter((entry) => entry.dir === 'out' && entry.raw.type !== 'response')
-    .map((entry) => entry.raw as SessionRecord)
+    .flatMap((line) => {
+      if (!line.trim()) {return []}
+      // This checked-in capture is a fixture of Pi's wire format, not untrusted input.
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+      const entry = JSON.parse(line) as { dir: string; raw: SessionRecord | { type: 'response' } }
+      return entry.dir === 'out' && entry.raw.type !== 'response' ? [entry.raw] : []
+    })
 }
 
-const fold = (records: SessionRecord[], view = createSessionView()) => records.reduce(applyRecord, view)
+const fold = (records: Array<SessionRecord>, view = createSessionView()) => records.reduce(applyRecord, view)
 
 const textOf = (message: AgentMessage | null | undefined) =>
   message && message.role === 'assistant' ? message.content.flatMap((block) => (block.type === 'text' ? [block.text] : [])).join('') : ''
@@ -61,25 +65,26 @@ describe('a captured Pi run folds into the conversation Pi kept', () => {
     const start = records.findIndex((record) => record.type === 'tool_execution_start')
     expect(start).toBeGreaterThan(-1)
     const running = fold(records.slice(0, start + 1))
-    const run = Object.values(running.tools)[0]!
+    const run = Object.values(running.tools)[0]
     expect(run.running).toBe(true)
     const end = records.findIndex((record) => record.type === 'tool_execution_end')
-    const done = fold(records.slice(0, end + 1)).tools[run.toolCallId]!
+    const done = fold(records.slice(0, end + 1)).tools[run.toolCallId]
     expect(done.running).toBe(false)
     expect(done.result?.content.length).toBeGreaterThan(0)
   })
 })
 
-describe('extension UI', () => {
-  const ui = (record: Record<string, unknown>) => ({ type: 'extension_ui_request', id: `ui-${Math.random()}`, ...record }) as SessionRecord
+type WithoutEnvelope<T> = T extends UiRequest ? Omit<T, 'type' | 'id'> : never
+const ui = (record: WithoutEnvelope<UiRequest>): UiRequest => ({ type: 'extension_ui_request', id: `ui-${Math.random()}`, ...record })
 
+describe('extension UI', () => {
   test('a dialog waits until bangent says it was answered', () => {
     const ask = ui({ method: 'select', title: 'Allow?', options: ['Yes', 'No'] })
     let view = applyRecord(createSessionView(), ask)
     expect(view.dialogs.map((dialog) => dialog.title)).toEqual(['Allow?'])
     view = applyRecord(view, ask)
     expect(view.dialogs).toHaveLength(1)
-    view = applyRecord(view, { type: 'bangent_ui_closed', id: (ask as { id: string }).id })
+    view = applyRecord(view, { type: 'bangent_ui_closed', id: ask.id })
     expect(view.dialogs).toEqual([])
   })
 
@@ -93,7 +98,7 @@ describe('extension UI', () => {
     view = applyRecord(view, ui({ method: 'setWidget', widgetKey: 'w' }))
     expect(view.statuses).toEqual({})
     expect(view.widgets).toEqual({})
-    for (const message of ['1', '2', '3', '4']) view = applyRecord(view, ui({ method: 'notify', message }))
+    for (const message of ['1', '2', '3', '4']) {view = applyRecord(view, ui({ method: 'notify', message }))}
     expect(view.notices.map((notice) => notice.message)).toEqual(['2', '3', '4'])
   })
 

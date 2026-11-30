@@ -1,26 +1,31 @@
 import { Button, Dialog, Icon, IconButton, Menu, Sheet, TextInput, visuallyHidden } from '@bangent/ui'
 import { border, breakpoint, color, size, space, type } from '@bangent/ui/tokens.stylex'
-import { type ModelRef, type Project } from '@bangent/sdk'
-import * as stylex from '@stylexjs/stylex'
+import type { ModelRef, Project } from '@bangent/sdk';
+import { create, props } from '@stylexjs/stylex'
 import { useNavigate } from '@tanstack/react-router'
-import { type FormEvent, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import type { FormEvent } from 'react';
 import { api } from '../api'
 import { BrandMark } from '../brand-mark'
 import { page } from '../page-styles'
-import { type Ask, type AskAnswer, askId, AskStack } from './asks'
+import { warn } from '../warn'
+import { askId, AskStack } from './asks';
+import type { Ask, AskAnswer } from './asks';
 import { oversizeMessage } from './attachments-client'
-import { Composer, type PiChoices } from './composer'
-import { type BuiltinCommand } from './composer-model'
+import { Composer } from './composer';
+import type { PiChoices } from './composer';
+import type { BuiltinCommand } from './composer-model';
 import { ConversationList, orderProjects, sessionLabel } from './conversation-list'
 import { FileIndex } from './file-index'
-import { FilePanel, PreviewContext, type PreviewTarget } from './file-preview'
+import { FilePanel, PreviewContext } from './file-preview';
+import type { PreviewTarget } from './file-preview';
 import { MessageList } from './message-list'
 import { ThemeToggle, useTheme } from './theme-toggle'
 import { useSession } from './use-session'
 import { useSubmissions } from './use-submissions'
 import { useSessionList } from './use-session-list'
 
-const styles = stylex.create({
+const styles = create({
   shell: {
     position: 'relative',
     display: 'grid',
@@ -255,6 +260,10 @@ const styles = stylex.create({
 })
 
 
+function isHtmlElement(element: Element | null): element is HTMLElement {
+  return element?.namespaceURI === 'http://www.w3.org/1999/xhtml'
+}
+
 const stackQuery = breakpoint.stack.replace(/^@media\s+/, '')
 
 function subscribeStack(onChange: () => void): () => void {
@@ -275,22 +284,22 @@ function useStacked(): boolean | undefined {
 const sessionActions = { rename: 'Rename session', delete: 'Delete session' } as const
 
 /** Keeps the scroll container pinned to the bottom while the reader is already there. */
-function useStickToBottom(...dependencies: unknown[]) {
+function useStickToBottom(messages: unknown, streaming: unknown, bash: unknown, asks: number, pending: number) {
   const ref = useRef<HTMLDivElement>(null)
   const pinned = useRef(true)
   useEffect(() => {
     const node = ref.current
-    if (node && pinned.current) node.scrollTop = node.scrollHeight
-  }, dependencies)
+    if (node && pinned.current) {node.scrollTop = node.scrollHeight}
+  }, [messages, streaming, bash, asks, pending])
   const onScroll = () => {
     const node = ref.current
-    if (node) pinned.current = node.scrollHeight - node.scrollTop - node.clientHeight < node.clientHeight / 4
+    if (node) {pinned.current = node.scrollHeight - node.scrollTop - node.clientHeight < node.clientHeight / 4}
   }
   useEffect(() => {
     const node = ref.current
-    if (!node) return
+    if (!node) {return}
     const observer = new ResizeObserver(() => {
-      if (pinned.current) node.scrollTop = node.scrollHeight
+      if (pinned.current) {node.scrollTop = node.scrollHeight}
     })
     observer.observe(node)
     return () => observer.disconnect()
@@ -302,17 +311,20 @@ function useStickToBottom(...dependencies: unknown[]) {
 function useDraftSave(sessionId: string | undefined, draft: string, loaded: boolean, serverDraft: string | undefined) {
   const saved = useRef<{ id: string; draft: string } | undefined>(undefined)
   const latest = useRef({ sessionId, draft, loaded })
-  latest.current = { sessionId, draft, loaded }
+  useLayoutEffect(() => {
+    latest.current = { sessionId, draft, loaded }
+  }, [sessionId, draft, loaded])
   const flush = (keepalive = false) => {
     const { sessionId: id, draft: text, loaded: ready } = latest.current
-    if (!ready || id === undefined || (saved.current?.id === id && saved.current.draft === text)) return
+    if (!ready || id === undefined || (saved.current?.id === id && saved.current.draft === text)) {return}
     saved.current = { id, draft: text }
-    void api.sessions.saveDraft(id, text, { keepalive }).catch((error: unknown) => console.warn('Saving the draft failed', error))
+    void api.sessions.saveDraft(id, text, { keepalive }).catch((error: unknown) => warn('Saving the draft failed', error))
   }
+  const readServerDraft = useEffectEvent(() => serverDraft)
   useEffect(() => {
-    if (!loaded || sessionId === undefined) return
+    if (!loaded || sessionId === undefined) {return}
     if (saved.current === undefined || saved.current.id !== sessionId) {
-      saved.current = { id: sessionId, draft: serverDraft ?? '' }
+      saved.current = { id: sessionId, draft: readServerDraft() ?? '' }
     }
     const timer = setTimeout(() => flush(), 400)
     return () => clearTimeout(timer)
@@ -333,13 +345,14 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
   const creation = useRef(0)
   const sessionId = creating && creating.id !== routeId ? undefined : routeId
   const { sessions, rename } = useSessionList(routeId !== undefined)
-  const [projects, setProjects] = useState<readonly Project[]>([])
+  const [projects, setProjects] = useState<ReadonlyArray<Project>>([])
   const [sheetOpen, setSheetOpen] = useState(false)
   /** The file panel: closed, open on the file list (`target` null), or open on one file. */
   const [preview, setPreview] = useState<{ target: PreviewTarget | null } | null>(null)
   const trigger = useRef<HTMLElement | null>(null)
   const openPreview = (target: PreviewTarget | null) => {
-    trigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    const active = document.activeElement
+    trigger.current = isHtmlElement(active) ? active : null
     setPreview({ target })
   }
   const closePreview = () => {
@@ -354,9 +367,9 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
   const [sheetRename, setSheetRename] = useState(false)
   const [draft, setDraft] = useState('')
   const [draftFor, setDraftFor] = useState<string | undefined>(undefined)
-  const [localAsks, setLocalAsks] = useState<readonly Ask[]>([])
+  const [localAsks, setLocalAsks] = useState<ReadonlyArray<Ask>>([])
   const [announcement, setAnnouncement] = useState('')
-  const [attachments, setAttachments] = useState<readonly File[]>([])
+  const [attachments, setAttachments] = useState<ReadonlyArray<File>>([])
   const [composerError, setComposerError] = useState<string | undefined>(undefined)
   const [newProjectOpen, setNewProjectOpen] = useState(false)
   const [projectName, setProjectName] = useState('')
@@ -377,9 +390,10 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
   const transcript = view ?? history
   const { pending, submit } = useSubmissions(sessionId, view?.promptReceipts, snapshot?.cursor === null ? reload : undefined)
   const fileIndex = useMemo(() => (sessionId ? new FileIndex((paths) => api.sessions.checkFiles(sessionId, paths)) : undefined), [sessionId])
+  const cwd = snapshot?.session.cwd
   const previewContext = useMemo(
-    () => (snapshot && fileIndex ? { cwd: snapshot.session.cwd, files: fileIndex, open: openPreview } : null),
-    [snapshot?.session.cwd, fileIndex],
+    () => (cwd !== undefined && fileIndex ? { cwd, files: fileIndex, open: openPreview } : null),
+    [cwd, fileIndex],
   )
   const loaded = ready && draftFor === sessionId
   const draftSave = useDraftSave(sessionId, draft, loaded, snapshot?.draft)
@@ -388,68 +402,77 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
     void api
       .projects()
       .then((list) => setProjects(list.projects))
-      .catch((error: unknown) => console.warn('Listing projects failed', error))
+      .catch((error: unknown) => warn('Listing projects failed', error))
   }, [])
 
-  useEffect(() => {
-    let cancelled = false
-    if (routeId === undefined) void (async () => {
-      const list = await api.sessions.list()
-      if (cancelled) return
-      const target = list.find((entry) => entry.hasMessages) ?? (await api.sessions.create())
-      if (!cancelled) await goTo(target.id, true)
-    })().catch((error: unknown) => console.warn('Loading sessions failed', error))
+  const navigateFromEffect = useEffectEvent(goTo)
+  const [previousRoute, setPreviousRoute] = useState(routeId)
+  if (previousRoute !== routeId) {
+    setPreviousRoute(routeId)
     setChoices(undefined)
-    if (!creating) setAttachments([])
+    if (!creating) {setAttachments([])}
     setPreview(null)
     setComposerError(undefined)
+  }
+  useEffect(() => {
+    let cancelled = false
+    if (routeId === undefined) {
+      void (async () => {
+        const list = await api.sessions.list()
+        if (cancelled) {return}
+        const target = list.find((entry) => entry.hasMessages) ?? (await api.sessions.create())
+        if (!cancelled) {await navigateFromEffect(target.id, true)}
+      })().catch((error: unknown) => warn('Loading sessions failed', error))
+    }
     return () => {
       cancelled = true
     }
   }, [routeId])
 
-  useEffect(() => {
-    if (load.status !== 'missing' || !sessionId) return
+  const recoverMissingSession = useEffectEvent(() => {
+    if (!sessionId) {return}
     void (async () => {
       const list = await api.sessions.list()
       const fallback = list.find((entry) => entry.hasMessages && entry.id !== sessionId) ?? (await api.sessions.create())
       await goTo(fallback.id, true)
-    })().catch((error: unknown) => console.warn('Opening another session failed', error))
+    })().catch((error: unknown) => warn('Opening another session failed', error))
+  })
+  useEffect(() => {
+    if (load.status === 'missing') {recoverMissingSession()}
   }, [load.status])
 
-  useEffect(() => {
-    if (!snapshot || draftFor === snapshot.session.id) return
-    if (creating?.id === snapshot.session.id) setCreating(null)
-    else setDraft(snapshot.draft)
+  if (snapshot && draftFor !== snapshot.session.id) {
+    if (creating?.id === snapshot.session.id) {setCreating(null)}
+    else {setDraft(snapshot.draft)}
     setDraftFor(snapshot.session.id)
     setHiddenNotices(new Set(snapshot.view.notices.map((notice) => notice.id)))
-  }, [snapshot])
-
-  const piUp = ready && snapshot?.cursor !== null
-  useEffect(() => {
-    if (piUp) loadChoices()
-  }, [piUp, sessionId])
+  }
 
   const editorText = view?.editorText
-  useEffect(() => {
-    if (editorText) setDraft(editorText.text)
-  }, [editorText?.id])
+  const [previousEditorId, setPreviousEditorId] = useState<string>()
+  if (previousEditorId !== editorText?.id) {
+    setPreviousEditorId(editorText?.id)
+    if (editorText) {setDraft(editorText.text)}
+  }
 
   const running = view?.running ?? false
+  const recheckFiles = useEffectEvent(() => fileIndex?.recheck())
   useEffect(() => {
-    if (!running) fileIndex?.recheck()
+    if (!running) {recheckFiles()}
   }, [running])
 
-  const asks: Ask[] = useMemo(
+  const trust = snapshot?.trust
+  const dialogs = view?.dialogs
+  const asks: Array<Ask> = useMemo(
     () => [
-      ...(snapshot?.trust ? [{ kind: 'trust' as const, question: snapshot.trust }] : []),
-      ...(view?.dialogs ?? []).map((dialog) => ({ kind: 'dialog' as const, dialog })),
+      ...(trust ? [{ kind: 'trust' as const, question: trust }] : []),
+      ...(dialogs ?? []).map((dialog) => ({ kind: 'dialog' as const, dialog })),
       ...localAsks,
     ],
-    [snapshot?.trust, view?.dialogs, localAsks],
+    [trust, dialogs, localAsks],
   )
-  const scroll = useStickToBottom(transcript?.messages, view?.streaming, view?.bash, asks.length, pending.length)
-  const hasMessages = pending.length > 0 || (transcript?.messages.some((entry) => entry.role !== 'system') ?? false) || view?.streaming != null || view?.bash != null
+  const { ref: scrollRef, onScroll } = useStickToBottom(transcript?.messages, view?.streaming, view?.bash, asks.length, pending.length)
+  const hasMessages = pending.length > 0 || (transcript?.messages.some((entry) => entry.role !== 'system') ?? false) || Boolean(view?.streaming || view?.bash)
   const firstPrompt = (ready || !!creating) && !hasMessages && asks.length === 0
   const visibleSessions = sessions.filter((session) => session.hasMessages || session.id === activeId)
   const activeSession = sessions.find((session) => session.id === activeId)
@@ -494,16 +517,16 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
     setCreating({ project: target })
     try {
       const session = await api.sessions.create(target === '.' ? {} : { project: target })
-      if (creation.current !== attempt) return
+      if (creation.current !== attempt) {return}
       setCreating({ project: target, id: session.id })
       await goTo(session.id)
     } catch (error) {
-      if (creation.current === attempt) setCreating({ project: target, error: message(error) })
+      if (creation.current === attempt) {setCreating({ project: target, error: message(error) })}
     }
   }
 
   const switchProject = async (project: string) => {
-    if (sessionId === undefined || hasMessages) return
+    if (sessionId === undefined || hasMessages) {return}
     setComposerError(undefined)
     draftSave.flush()
     try {
@@ -535,8 +558,8 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
       setProjects((current) => [...current.filter((entry) => entry.id !== created.id), created].sort((a, b) => a.name.localeCompare(b.name)))
       setNewProjectOpen(false)
       setProjectName('')
-      if (ready && !hasMessages && sessionId !== undefined) await switchProject(created.id)
-      else await newSession(created.id)
+      if (ready && !hasMessages && sessionId !== undefined) {await switchProject(created.id)}
+      else {await newSession(created.id)}
     } catch (error) {
       setProjectError(message(error))
     } finally {
@@ -547,28 +570,34 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
   const deleteSession = async (id: string) => {
     await api.sessions.delete(id)
     const remaining = sessions.filter((session) => session.id !== id)
-    if (id !== activeId) return
+    if (id !== activeId) {return}
     const next = remaining.find((session) => session.hasMessages)
-    if (next) return selectSession(next.id)
+    if (next) {return selectSession(next.id)}
     await newSession(currentProject !== '.' ? currentProject : undefined)
   }
 
   const loadChoices = () => {
-    if (sessionId === undefined || !ready || snapshot?.cursor === null) return
+    if (sessionId === undefined || !ready || snapshot?.cursor === null) {return}
     void Promise.all([api.sessions.models(sessionId), api.sessions.commands(sessionId)])
       .then(([models, commands]) => setChoices({ models: models.models, thinkingLevels: models.thinkingLevels, commands: commands.map((command) => command.name) }))
       .catch((error: unknown) => {
-        console.warn('Asking Pi for its models and commands failed', error)
+        warn('Asking Pi for its models and commands failed', error)
         setChoices(null)
       })
   }
 
+  const refreshChoices = useEffectEvent(loadChoices)
+  const piUp = ready && snapshot?.cursor !== null
+  useEffect(() => {
+    if (piUp) {refreshChoices()}
+  }, [piUp, sessionId])
+
   const answer = (ask: Ask, reply: AskAnswer) => {
-    if (sessionId === undefined) return
+    if (sessionId === undefined) {return}
     const id = sessionId
     setAnnouncement(reply.kind === 'confirm' ? (reply.confirmed ? 'Confirmed' : 'Cancelled') : 'Answered')
     if (ask.kind === 'dialog' && reply.kind === 'dialog') {
-      void api.sessions.answer(id, ask.dialog.id, reply.answer).catch((error: unknown) => console.warn('Answering the dialog failed', error))
+      void api.sessions.answer(id, ask.dialog.id, reply.answer).catch((error: unknown) => warn('Answering the dialog failed', error))
       return
     }
     if (ask.kind === 'trust' && reply.kind === 'trust') {
@@ -580,7 +609,7 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
     }
     setLocalAsks((current) => current.filter((entry) => askId(entry) !== askId(ask)))
     if (ask.kind === 'confirm' && reply.kind === 'confirm' && reply.confirmed && ask.id.startsWith('delete:')) {
-      void deleteSession(ask.id.slice('delete:'.length)).catch((error: unknown) => console.warn('Deleting the session failed', error))
+      void deleteSession(ask.id.slice('delete:'.length)).catch((error: unknown) => warn('Deleting the session failed', error))
     }
     if (ask.kind === 'pick' && reply.kind === 'pick' && reply.value !== undefined) {
       void api.sessions
@@ -597,10 +626,10 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
 
   const askDelete = () => ask({ kind: 'confirm', id: `delete:${activeId}`, question: 'Delete this session?', detail: activeTitle, confirm: 'Delete' })
 
+  const failed = (error: unknown) => setComposerError(message(error))
   const runCommand = (command: BuiltinCommand) => {
-    if (sessionId === undefined) return
+    if (sessionId === undefined) {return}
     const id = sessionId
-    const failed = (error: unknown) => setComposerError(message(error))
     switch (command) {
       case 'compact':
         return void api.sessions.compact(id).catch(failed)
@@ -615,8 +644,8 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
         return void api.sessions
           .forkPoints(id)
           .then((points) => {
-            if (points.length === 0) return setComposerError('There is no earlier prompt to fork from.')
-            ask({ kind: 'pick', id: `fork:${id}`, question: 'Fork from which prompt?', options: points.map((point) => ({ value: point.entryId, label: point.text.split('\n')[0]!.slice(0, 120) })) })
+            if (points.length === 0) {return setComposerError('There is no earlier prompt to fork from.')}
+            ask({ kind: 'pick', id: `fork:${id}`, question: 'Fork from which prompt?', options: points.map((point) => ({ value: point.entryId, label: (point.text.split('\n', 1)[0] ?? '').slice(0, 120) })) })
           })
           .catch(failed)
       case 'model':
@@ -626,7 +655,7 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
   }
 
   const changeModel = (model: ModelRef) => {
-    if (sessionId === undefined) return
+    if (sessionId === undefined) {return}
     void api.sessions
       .setModel(sessionId, model)
       .then(loadChoices)
@@ -634,15 +663,15 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
   }
 
   const changeThinking = (level: string) => {
-    if (sessionId === undefined) return
+    if (sessionId === undefined) {return}
     void api.sessions.setThinkingLevel(sessionId, level).catch((error: unknown) => setComposerError(message(error)))
   }
 
   const send = (behavior?: 'followUp') => {
     const text = draft.trim()
-    if ((!text && attachments.length === 0) || !loaded || !sessionId) return
+    if ((!text && attachments.length === 0) || !loaded || !sessionId) {return}
     const oversize = attachments.map(oversizeMessage).find(Boolean)
-    if (oversize) return setComposerError(oversize)
+    if (oversize) {return setComposerError(oversize)}
     setHiddenNotices(new Set(view?.notices.map((notice) => notice.id)))
     setComposerError(undefined)
     setDraft('')
@@ -651,15 +680,13 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
   }
 
   const stop = () => {
-    if (sessionId !== undefined) void api.sessions.abort(sessionId).catch((error: unknown) => console.warn('Stopping failed', error))
+    if (sessionId !== undefined) {void api.sessions.abort(sessionId).catch((error: unknown) => warn('Stopping failed', error))}
   }
 
-  useEffect(() => {
-    if (!sheetOpen) {
-      setSheetRename(false)
-      setSheetQuery('')
-    }
-  }, [sheetOpen])
+  if (!sheetOpen && (sheetRename || sheetQuery !== '')) {
+    setSheetRename(false)
+    setSheetQuery('')
+  }
 
   const closeSearch = () => {
     setSearchOpen(false)
@@ -670,7 +697,7 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
     if (window.matchMedia(stackQuery).matches) {
       setSheetRename(true)
       setSheetOpen(true)
-    } else setRenameSignal((count) => count + 1)
+    } else {setRenameSignal((count) => count + 1)}
   }
 
   const renameSession = (id: string, title: string) =>
@@ -680,7 +707,7 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
 
   /** Settings and the theme belong to no session: they sit at the foot of the rail. */
   const globalActions = (settingsTestId: string) => (
-    <div data-testid="sidebar-footer" {...stylex.props(styles.globalActions)}>
+    <div data-testid="sidebar-footer" {...props(styles.globalActions)}>
       <Button variant="quiet" data-testid={settingsTestId} style={styles.settingsButton} onClick={openSettings}>
         <Icon name="sliders" tone="muted" />
         Settings
@@ -700,7 +727,7 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
       activeProject={currentProject}
       onSelect={selectSession}
       onRename={renameSession}
-      onNewSession={(project) => void newSession(project).catch((error: unknown) => console.warn('Creating a session failed', error))}
+      onNewSession={(project) => void newSession(project).catch((error: unknown) => warn('Creating a session failed', error))}
       onNewProject={openNewProject}
     />
   )
@@ -711,11 +738,11 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
   const statuses = Object.entries(view?.statuses ?? {})
 
   return (
-    <div data-testid="chat-page" {...stylex.props(styles.shell, collapsed && styles.shellCollapsed, preview && stacked === false && (collapsed ? styles.previewCollapsed : styles.previewColumns))}>
+    <div data-testid="chat-page" {...props(styles.shell, collapsed && styles.shellCollapsed, preview && stacked === false && (collapsed ? styles.previewCollapsed : styles.previewColumns))}>
       {collapsed ? null : (
-        <aside {...stylex.props(styles.sidebar)}>
-          <div {...stylex.props(styles.sidebarHeader)}>
-            <p {...stylex.props(styles.brand)}>
+        <aside {...props(styles.sidebar)}>
+          <div {...props(styles.sidebarHeader)}>
+            <p {...props(styles.brand)}>
               <BrandMark />
               bangent
             </p>
@@ -728,7 +755,7 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
             />
             <IconButton label="Collapse sidebar" name="panel-left" onClick={() => setCollapsed(true)} />
           </div>
-          <nav aria-label="Projects" {...stylex.props(styles.sessions)}>
+          <nav aria-label="Projects" {...props(styles.sessions)}>
             {searchOpen ? (
               <TextInput
                 label="Search sessions"
@@ -739,7 +766,7 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
                 onKeyDown={(event) => {
-                  if (event.key === 'Escape') closeSearch()
+                  if (event.key === 'Escape') {closeSearch()}
                 }}
               />
             ) : null}
@@ -749,9 +776,9 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
         </aside>
       )}
 
-      <main aria-busy={!ready} {...stylex.props(styles.main)}>
-        <header {...stylex.props(page.column, styles.header)}>
-          <div {...stylex.props(styles.mobileOnly)}>
+      <main aria-busy={!ready} {...props(styles.main)}>
+        <header {...props(page.column, styles.header)}>
+          <div {...props(styles.mobileOnly)}>
             <Sheet
               side="start"
               trigger={<IconButton name="panel-left" size={20} label="Open sessions" />}
@@ -767,22 +794,22 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
             </Sheet>
           </div>
           {collapsed ? (
-            <div {...stylex.props(styles.desktopOnly)}>
+            <div {...props(styles.desktopOnly)}>
               <IconButton label="Expand sidebar" name="panel-left" onClick={() => setCollapsed(false)} />
             </div>
           ) : null}
           {firstPrompt ? (
-            <span {...stylex.props(styles.brand)}>
-              <span title={activeProject?.path ?? activeLabel} {...stylex.props(styles.brandName)}>
+            <span {...props(styles.brand)}>
+              <span title={activeProject?.path ?? activeLabel} {...props(styles.brandName)}>
                 {activeProject?.name ?? 'bangent'}
               </span>
             </span>
           ) : (
-            <h1 title={activeLabel} {...stylex.props(styles.title)}>
+            <h1 title={activeLabel} {...props(styles.title)}>
               {activeLabel}
             </h1>
           )}
-          <div {...stylex.props(styles.actions)}>
+          <div {...props(styles.actions)}>
             {ready ? (
               <IconButton
                 name="panel-right"
@@ -798,36 +825,36 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
               trigger={<IconButton label="Session actions" name="more-horizontal" />}
               items={[sessionActions.rename, { label: sessionActions.delete, tone: 'danger' }]}
               onSelect={(item) => {
-                if (item === sessionActions.rename) startRename()
-                else if (item === sessionActions.delete) askDelete()
+                if (item === sessionActions.rename) {startRename()}
+                else if (item === sessionActions.delete) {askDelete()}
               }}
             /> : null}
           </div>
         </header>
 
-        <div ref={scroll.ref} onScroll={scroll.onScroll} {...stylex.props(styles.scroll, firstPrompt && styles.emptyScroll)}>
+        <div ref={scrollRef} onScroll={onScroll} {...props(styles.scroll, firstPrompt && styles.emptyScroll)}>
           {transcript && hasMessages ? (
-            <div {...stylex.props(page.column, styles.messages)}>
-              <PreviewContext value={previewContext}><MessageList view={transcript} pending={pending} retry={submit} /></PreviewContext>
+            <div {...props(page.column, styles.messages)}>
+              <PreviewContext value={previewContext}><MessageList view={transcript} pending={pending} retry={(item) => void submit(item)} /></PreviewContext>
             </div>
           ) : null}
         </div>
-        <p data-testid="ask-live" role="status" aria-live="polite" {...stylex.props(visuallyHidden.root)}>
+        <p data-testid="ask-live" role="status" aria-live="polite" {...props(visuallyHidden.root)}>
           {announcement}
         </p>
 
-        <footer {...stylex.props(page.column, styles.footer, firstPrompt && styles.entryFooter)}>
+        <footer {...props(page.column, styles.footer, firstPrompt && styles.entryFooter)}>
           {firstPrompt ? (
-            <h1 data-testid="empty-state" {...stylex.props(styles.entryTitle)}>
+            <h1 data-testid="empty-state" {...props(styles.entryTitle)}>
               <BrandMark />
-              <span title={activeLabel} {...stylex.props(styles.entryLabel)}>
+              <span title={activeLabel} {...props(styles.entryLabel)}>
                 {activeLabel}
               </span>
             </h1>
           ) : null}
-          <div {...stylex.props(styles.writingArea)}>
+          <div {...props(styles.writingArea)}>
             {ready && !hasMessages && orderedProjects.length > 0 ? (
-              <div {...stylex.props(styles.projectBar)}>
+              <div {...props(styles.projectBar)}>
                 <Menu
                   triggerTestId="project-picker"
                   trigger={
@@ -839,18 +866,18 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
                   }
                   items={[...orderedProjects.map((project) => project.name), { separator: true }, newProjectAction]}
                   onSelect={(item) => {
-                    if (item === newProjectAction) return openNewProject()
+                    if (item === newProjectAction) {return openNewProject()}
                     const target = orderedProjects.find((project) => project.name === item)
-                    if (target && target.id !== currentProject) void switchProject(target.id)
+                    if (target && target.id !== currentProject) {void switchProject(target.id)}
                   }}
                 />
               </div>
             ) : null}
             <AskStack asks={asks} onAnswer={answer} />
-            <div data-testid="chat-status" role={hostError || notices.some((notice) => notice.kind === 'error') ? 'alert' : 'status'} {...stylex.props(styles.footerLines)}>
+            <div data-testid="chat-status" role={hostError || notices.some((notice) => notice.kind === 'error') ? 'alert' : 'status'} {...props(styles.footerLines)}>
               {hostError ? (
-                <div {...stylex.props(styles.status)}>
-                  <span {...stylex.props(styles.error)}>{hostError}</span>
+                <div {...props(styles.status)}>
+                  <span {...props(styles.error)}>{hostError}</span>
                   <Button data-testid="restart-pi" onClick={reload}>
                     <Icon name="rotate-ccw" />
                     Restart
@@ -858,30 +885,30 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
                 </div>
               ) : null}
               {view?.retry ? (
-                <p {...stylex.props(styles.notice)}>
+                <p {...props(styles.notice)}>
                   Retrying {view.retry.attempt}/{view.retry.maxAttempts}: {view.retry.errorMessage}
                 </p>
               ) : null}
-              {view?.compacting ? <p {...stylex.props(styles.notice)}>Compacting…</p> : null}
+              {view?.compacting ? <p {...props(styles.notice)}>Compacting…</p> : null}
               {view && view.queue.steering.length + view.queue.followUp.length > 0 ? (
-                <p data-testid="queued" {...stylex.props(styles.notice)}>
+                <p data-testid="queued" {...props(styles.notice)}>
                   Queued: {[...view.queue.steering, ...view.queue.followUp].join(' · ')}
                 </p>
               ) : null}
               {notices.map((notice) => (
-                <p key={notice.id} data-testid="notice" {...stylex.props(notice.kind === 'error' ? styles.error : styles.notice)}>
+                <p key={notice.id} data-testid="notice" {...props(notice.kind === 'error' ? styles.error : styles.notice)}>
                   {notice.message}
                 </p>
               ))}
               {widgets
                 .filter(([, widget]) => widget.placement === 'aboveEditor')
                 .map(([key, widget]) => (
-                  <pre key={key} data-testid="widget" {...stylex.props(styles.widget)}>
+                  <pre key={key} data-testid="widget" {...props(styles.widget)}>
                     {widget.lines.join('\n')}
                   </pre>
                 ))}
             </div>
-            {creating?.error ? <div role="alert" {...stylex.props(styles.status)}>{creating.error}<Button onClick={() => void newSession(creating.project)}>{navigator.language.startsWith('zh') ? '重试' : 'Retry'}</Button></div> : null}
+            {creating?.error ? <div role="alert" {...props(styles.status)}>{creating.error}<Button onClick={() => void newSession(creating.project)}>{navigator.language.startsWith('zh') ? '重试' : 'Retry'}</Button></div> : null}
             <Composer
               sessionId={sessionId}
               sendDisabled={!loaded || pending.some((item) => !item.error)}
@@ -900,7 +927,7 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
               onChange={setDraft}
               onSend={(behavior) => void send(behavior)}
               onStop={stop}
-              running={running || view?.bash != null}
+              running={running || Boolean(view?.bash)}
               model={view?.state.model}
               thinkingLevel={view?.state.thinkingLevel}
               choices={choices}
@@ -910,16 +937,16 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
               onCommand={runCommand}
             />
             {widgets.some(([, widget]) => widget.placement === 'belowEditor') || statuses.length > 0 ? (
-              <div {...stylex.props(styles.footerLines)}>
+              <div {...props(styles.footerLines)}>
                 {widgets
                   .filter(([, widget]) => widget.placement === 'belowEditor')
                   .map(([key, widget]) => (
-                    <pre key={key} data-testid="widget" {...stylex.props(styles.widget)}>
+                    <pre key={key} data-testid="widget" {...props(styles.widget)}>
                       {widget.lines.join('\n')}
                     </pre>
                   ))}
                 {statuses.length > 0 ? (
-                  <div data-testid="statuses" {...stylex.props(styles.statuses)}>
+                  <div data-testid="statuses" {...props(styles.statuses)}>
                     {statuses.map(([key, text]) => (
                       <span key={key}>{text}</span>
                     ))}
@@ -932,7 +959,7 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
       </main>
 
       {preview && ready && sessionId ? (stacked ? (
-        <Dialog fullScreen open title="Files" closeLabel="Close files" onOpenChange={(open) => { if (!open) closePreview() }}>
+        <Dialog fullScreen open title="Files" closeLabel="Close files" onOpenChange={(open) => { if (!open) {closePreview()} }}>
           <FilePanel mobile session={sessionId} target={preview.target} open={(target) => setPreview({ target })} back={() => setPreview({ target: null })} close={closePreview} />
         </Dialog>
       ) : <FilePanel mobile={false} session={sessionId} target={preview.target} open={(target) => setPreview({ target })} back={() => setPreview({ target: null })} close={closePreview} />) : null}
@@ -943,7 +970,7 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
         title="New project"
         testIds={{ popup: 'new-project-dialog' }}
       >
-        <form onSubmit={(event) => void createProject(event)} {...stylex.props(styles.dialogForm)}>
+        <form onSubmit={(event) => void createProject(event)} {...props(styles.dialogForm)}>
           <TextInput
             label="Name"
             placeholder="my-project"
@@ -957,11 +984,11 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
             }}
           />
           {projectError ? (
-            <p role="alert" data-testid="new-project-error" {...stylex.props(styles.error)}>
+            <p role="alert" data-testid="new-project-error" {...props(styles.error)}>
               {projectError}
             </p>
           ) : null}
-          <div {...stylex.props(styles.dialogActions)}>
+          <div {...props(styles.dialogActions)}>
             <Button type="button" data-testid="new-project-cancel" onClick={() => setNewProjectOpen(false)}>
               Cancel
             </Button>

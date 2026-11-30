@@ -1,7 +1,7 @@
-import * as stylex from '@stylexjs/stylex'
+import { create, keyframes, props as stylexProps, when } from '@stylexjs/stylex'
 import type { ButtonHTMLAttributes, Ref } from 'react'
 import { focusRing, surface } from './styles'
-import { type IconName } from './icon-names'
+import type { IconName } from './icon-names';
 import { border, color, size } from './tokens.stylex'
 
 export { iconLabels, iconNames, type IconName } from './icon-names'
@@ -12,7 +12,7 @@ const rect = (x: number, y: number, w: number, h: number, r: number) =>
   `M${x + r} ${y}h${w - 2 * r}a${r} ${r} 0 0 1 ${r} ${r}v${h - 2 * r}a${r} ${r} 0 0 1-${r} ${r}h-${w - 2 * r}a${r} ${r} 0 0 1-${r}-${r}v-${h - 2 * r}a${r} ${r} 0 0 1 ${r}-${r}z`
 
 /** Stroke paths on a 24 grid with a 2-unit margin. */
-const paths: Record<IconName, readonly string[]> = {
+const paths: Record<IconName, ReadonlyArray<string>> = {
   plus: ['M12 5v14', 'M5 12h14'],
   search: [circle(11, 11, 7), 'M16 16l4 4'],
   'panel-left': [rect(3, 4, 18, 16, 2), 'M9 4v16'],
@@ -62,12 +62,12 @@ export type IconTone = 'muted' | 'inherit' | 'danger'
 
 const reducedMotion = '@media (prefers-reduced-motion: reduce)'
 
-const spin = stylex.keyframes({
+const spin = keyframes({
   from: { transform: 'rotate(0deg)' },
   to: { transform: 'rotate(360deg)' },
 })
 
-const pixelWave = stylex.keyframes({
+const pixelWave = keyframes({
   '0%': { opacity: 0.2 },
   '22%': { opacity: 1 },
   '42%': { opacity: 1 },
@@ -75,7 +75,7 @@ const pixelWave = stylex.keyframes({
   '100%': { opacity: 0.2 },
 })
 
-const styles = stylex.create({
+const styles = create({
   icon: {
     display: 'block',
     flexShrink: 0,
@@ -86,8 +86,8 @@ const styles = stylex.create({
   muted: {
     color: {
       default: color.ink3,
-      [stylex.when.ancestor(':hover')]: color.ink,
-      [stylex.when.ancestor(':focus-visible')]: color.ink,
+      [when.ancestor(':hover')]: color.ink,
+      [when.ancestor(':focus-visible')]: color.ink,
     },
   },
   danger: { color: color.bad },
@@ -147,7 +147,7 @@ export function Icon({ name, size: pixels = 16, tone = 'muted' }: IconProps) {
       strokeWidth={1.5}
       strokeLinecap="round"
       strokeLinejoin="round"
-      {...stylex.props(
+      {...stylexProps(
         styles.icon,
         pixels === 20 ? styles.large : styles.small,
         tone === 'muted' && styles.muted,
@@ -182,7 +182,7 @@ export function IconButton({ label, name, size: pixels = 16, tone = 'muted', act
       aria-label={label}
       title={props.title ?? label}
       data-icon-only=""
-      {...stylex.props(surface.iconButton, active && styles.buttonActive, tone === 'danger' && styles.buttonDanger, props.disabled && styles.disabled, focusRing.ring)}
+      {...stylexProps(surface.iconButton, active && styles.buttonActive, tone === 'danger' && styles.buttonDanger, props.disabled && styles.disabled, focusRing.ring)}
     >
       <Icon name={name} size={pixels} tone="inherit" />
     </button>
@@ -191,7 +191,7 @@ export function IconButton({ label, name, size: pixels = 16, tone = 'muted', act
 
 export function Spinner({ label = 'Running' }: { label?: string }) {
   return (
-    <span role="img" aria-label={label} {...stylex.props(styles.spinner)}>
+    <span role="img" aria-label={label} {...stylexProps(styles.spinner)}>
       <Icon name="loader" tone="inherit" />
     </span>
   )
@@ -219,10 +219,10 @@ export function ThinkingIndicator({ label = 'Thinking' }: { label?: string }) {
       focusable="false"
       viewBox="0 0 24 24"
       fill="currentColor"
-      {...stylex.props(styles.pixelGrid)}
+      {...stylexProps(styles.pixelGrid)}
     >
       {pixelCells.map(({ x, y, d }) => (
-        <rect key={`${x}-${y}`} x={x} y={y} width={4} height={4} rx={1} {...stylex.props(styles.pixel, pixelDelays[d])} />
+        <rect key={`${x}-${y}`} x={x} y={y} width={4} height={4} rx={1} {...stylexProps(styles.pixel, pixelDelays[d])} />
       ))}
     </svg>
   )

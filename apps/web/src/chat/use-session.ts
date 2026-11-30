@@ -1,5 +1,6 @@
-import { ApiError, applyRecord, createSessionView, type SessionRecord, type SessionSnapshot, type SessionView } from '@bangent/sdk'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { ApiError, applyRecord, createSessionView } from '@bangent/sdk';
+import type { SessionSnapshot, SessionView } from '@bangent/sdk';
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
 import { api } from '../api'
 
 export type SessionLoad =
@@ -7,7 +8,7 @@ export type SessionLoad =
   | { status: 'missing' }
   | { status: 'ready'; snapshot: SessionSnapshot; view: SessionView; connected: boolean }
 
-const retryMs = 1_000
+const retryMs = 1000
 
 /**
  * A session as the server keeps it: the snapshot, then every record after its cursor folded into the view. A dropped stream
@@ -18,12 +19,11 @@ export function useSession(sessionId: string | undefined, { onMoved }: { onMoved
   const [load, setLoad] = useState<SessionLoad>({ status: 'loading' })
   const [history] = useState(() => new Map<string, SessionView>())
   const generation = useRef(0)
-  const onMovedRef = useRef(onMoved)
-  onMovedRef.current = onMoved
+  const notifyMoved = useEffectEvent(onMoved)
   const restart = useRef<() => void>(() => {})
 
   useEffect(() => {
-    if (sessionId === undefined) return
+    if (sessionId === undefined) {return}
     const run = ++generation.current
     const abort = new AbortController()
     const live = () => run === generation.current && !abort.signal.aborted
@@ -35,11 +35,11 @@ export function useSession(sessionId: string | undefined, { onMoved }: { onMoved
     let wake: (() => void) | undefined
 
     const publish = () => {
-      if (!live() || !snapshot) return
+      if (!live() || !snapshot) {return}
       setLoad({ status: 'ready', snapshot, view, connected })
     }
     const schedule = () => {
-      if (frame !== 0) return
+      if (frame !== 0) {return}
       frame = requestAnimationFrame(() => {
         frame = 0
         publish()
@@ -51,7 +51,7 @@ export function useSession(sessionId: string | undefined, { onMoved }: { onMoved
         snapshot = await api.sessions.get(sessionId, { signal: abort.signal })
       } catch (error) {
         if (error instanceof ApiError && (error.status === 404 || error.status === 400)) {
-          if (live()) setLoad({ status: 'missing' })
+          if (live()) {setLoad({ status: 'missing' })}
           return false
         }
         throw error
@@ -63,19 +63,19 @@ export function useSession(sessionId: string | undefined, { onMoved }: { onMoved
     }
 
     const follow = async (): Promise<'reset' | 'moved' | 'dropped'> => {
-      if (cursor === null) return 'dropped'
+      if (cursor === null) {return 'dropped'}
       for await (const { cursor: next, record } of api.sessions.events(sessionId, cursor, { signal: abort.signal })) {
         if (!connected) {
           connected = true
           schedule()
         }
-        if (record.type === 'bangent_reset') return 'reset'
+        if (record.type === 'bangent_reset') {return 'reset'}
         if (record.type === 'bangent_moved') {
-          onMovedRef.current(record.sessionId)
+          notifyMoved(record.sessionId)
           return 'moved'
         }
-        view = applyRecord(view, record as SessionRecord)
-        if (next !== undefined) cursor = next
+        view = applyRecord(view, record)
+        if (next !== undefined) {cursor = next}
         schedule()
       }
       return 'dropped'
@@ -96,7 +96,7 @@ export function useSession(sessionId: string | undefined, { onMoved }: { onMoved
     }
 
     const onVisible = () => {
-      if (document.visibilityState === 'visible') wake?.()
+      if (document.visibilityState === 'visible') {wake?.()}
     }
     document.addEventListener('visibilitychange', onVisible)
     window.addEventListener('online', onVisible)
@@ -107,21 +107,21 @@ export function useSession(sessionId: string | undefined, { onMoved }: { onMoved
       while (live()) {
         try {
           if (fresh || cursor === null) {
-            if (!(await fetchSnapshot())) return
+            if (!(await fetchSnapshot())) {return}
             fresh = false
           }
           const ended = await follow()
-          if (ended === 'moved') return
+          if (ended === 'moved') {return}
           connected = false
           schedule()
-          if (ended === 'reset') cursor = null
-          else if (snapshot?.cursor === null) await pause(60_000)
-          else await pause(retryMs)
+          if (ended === 'reset') {cursor = null}
+          else if (snapshot?.cursor === null) {await pause(60_000)}
+          else {await pause(retryMs)}
         } catch (error) {
-          if (!live()) return
+          if (!live()) {return}
           connected = false
           schedule()
-          if (error instanceof ApiError && error.status === 404) return setLoad({ status: 'missing' })
+          if (error instanceof ApiError && error.status === 404) {return setLoad({ status: 'missing' })}
           await pause(retryMs)
         }
       }
@@ -131,7 +131,10 @@ export function useSession(sessionId: string | undefined, { onMoved }: { onMoved
       if (snapshot) {
         history.delete(sessionId)
         history.set(sessionId, view)
-        if (history.size > 8) history.delete(history.keys().next().value!)
+        if (history.size > 8) {
+          const oldest = history.keys().next()
+          if (!oldest.done) {history.delete(oldest.value)}
+        }
       }
       abort.abort()
       cancelAnimationFrame(frame)
@@ -139,7 +142,7 @@ export function useSession(sessionId: string | undefined, { onMoved }: { onMoved
       document.removeEventListener('visibilitychange', onVisible)
       window.removeEventListener('online', onVisible)
     }
-  }, [sessionId])
+  }, [sessionId, history])
 
   /** Reads the session again from a snapshot: after a trust decision, or a prompt that started its Pi. */
   const reload = useCallback(() => restart.current(), [])

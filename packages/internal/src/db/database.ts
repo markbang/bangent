@@ -11,12 +11,12 @@ export function defaultDatabasePath(): string {
 
 /** Opens the database, creating its directory, and applies pending migrations. */
 export function openDatabase(path: string = defaultDatabasePath()): Database {
-  if (path !== ':memory:') mkdirSync(dirname(resolve(path)), { recursive: true })
+  if (path !== ':memory:') {mkdirSync(dirname(resolve(path)), { recursive: true })}
   const db = new Database(path, { create: true, strict: true })
   db.run('PRAGMA busy_timeout = 5000')
   db.run('PRAGMA journal_mode = WAL')
   db.run('PRAGMA foreign_keys = ON')
-  if (path !== ':memory:') ownerOnly(path)
+  if (path !== ':memory:') {ownerOnly(path)}
   migrate(db)
   return db
 }
@@ -24,13 +24,13 @@ export function openDatabase(path: string = defaultDatabasePath()): Database {
 /** The database holds password hashes and saved credentials: owner-only, with its WAL and shared-memory files. */
 function ownerOnly(path: string): void {
   for (const file of [path, `${path}-wal`, `${path}-shm`]) {
-    if (existsSync(file)) chmodSync(file, 0o600)
+    if (existsSync(file)) {chmodSync(file, 0o600)}
   }
 }
 
 type Migration = { version: number; file: string }
 
-function listMigrations(): Migration[] {
+function listMigrations(): Array<Migration> {
   const files = readdirSync(migrationsDir)
     .filter((file) => file.endsWith('.sql'))
     .sort()
@@ -56,7 +56,7 @@ export function migrate(db: Database): void {
   for (const { version, file } of migrations.slice(current)) {
     const sql = readFileSync(join(migrationsDir, file), 'utf8')
     db.transaction(() => {
-      if (versionOf() >= version) return
+      if (versionOf() >= version) {return}
       db.run(sql)
       db.run(`PRAGMA user_version = ${version}`)
     }).immediate()

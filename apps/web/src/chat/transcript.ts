@@ -1,4 +1,4 @@
-import type { AgentMessage, AssistantMessage, ImageContent, SessionView, TextContent, ToolResult, ToolResultMessage } from '@bangent/sdk'
+import type { AgentMessage, AssistantMessage, ImageContent, SessionView, TextContent, ToolCall, ToolResult, ToolResultMessage } from '@bangent/sdk'
 
 export type StepStatus = 'streaming' | 'running' | 'done' | 'failed'
 
@@ -6,7 +6,7 @@ export type StepStatus = 'streaming' | 'running' | 'done' | 'failed'
 export type ToolStep = {
   id: string
   name: string
-  args: Record<string, unknown>
+  args: ToolCall['arguments']
   status: StepStatus
   output?: ToolResult
   durationMs?: number
@@ -29,23 +29,25 @@ export type TraceItem =
   | { kind: 'tool'; step: ToolStep }
 
 export type Block =
-  | { kind: 'user'; id: string; text: string; images: ImageContent[] }
+  | { kind: 'user'; id: string; text: string; images: Array<ImageContent> }
   | { kind: 'text'; id: string; text: string; streaming: boolean }
-  | { kind: 'trace'; id: string; items: TraceItem[] }
+  | { kind: 'trace'; id: string; items: Array<TraceItem> }
   | { kind: 'bash'; id: string; command: string; output: string; exitCode?: number; running: boolean; cancelled: boolean }
   | { kind: 'summary'; id: string; title: string; text: string }
   | { kind: 'note'; id: string; text: string; tone: 'muted' | 'error' }
 
-const textOf = (content: string | (TextContent | ImageContent)[]): string =>
+const textOf = (content: string | Array<TextContent | ImageContent>): string =>
   typeof content === 'string' ? content : content.flatMap((block) => (block.type === 'text' ? [block.text] : [])).join('\n')
 
-const imagesOf = (content: string | (TextContent | ImageContent)[]): ImageContent[] => (typeof content === 'string' ? [] : content.filter((block): block is ImageContent => block.type === 'image'))
+const imagesOf = (content: string | Array<TextContent | ImageContent>): Array<ImageContent> => (typeof content === 'string' ? [] : content.filter((block): block is ImageContent => block.type === 'image'))
 
-function parsedArgs(raw: string | undefined): Record<string, unknown> {
-  if (!raw) return {}
+const isArgsObject = (value: unknown): value is ToolCall['arguments'] => value !== null && typeof value === 'object'
+
+function parsedArgs(raw: string | undefined): ToolCall['arguments'] {
+  if (!raw) {return {}}
   try {
-    const value = JSON.parse(raw)
-    return value !== null && typeof value === 'object' ? value : {}
+    const value: unknown = JSON.parse(raw)
+    return isArgsObject(value) ? value : {}
   } catch {
     return {}
   }
@@ -56,39 +58,41 @@ function parsedArgs(raw: string | undefined): Record<string, unknown> {
  * final replies, `!` commands and summaries, in order. Within one assistant turn, everything before the trailing reply folds
  * into a single trace so only the final reply stays visible. System messages and other roles are left out.
  */
-export function blocksOf(view: SessionView): Block[] {
+export function blocksOf(view: SessionView): Array<Block> {
   const results = new Map<string, ToolResultMessage>()
-  for (const message of view.messages) if (message.role === 'toolResult') results.set(message.toolCallId, message)
-  const blocks: Block[] = []
+  for (const message of view.messages) {
+    if (message.role === 'toolResult') {results.set(message.toolCallId, message)}
+  }
+  const blocks: Array<Block> = []
   type TurnItem = TraceItem | { kind: 'text'; id: string; text: string; streaming: boolean }
-  let turn: TurnItem[] = []
+  let turn: Array<TurnItem> = []
   const flush = () => {
-    if (turn.length === 0) return
+    if (turn.length === 0) {return}
     const tail = turn.at(-1)
     const finalText = tail?.kind === 'text' ? tail : undefined
     const prefix = finalText ? turn.slice(0, -1) : turn
     if (prefix.length > 0) {
-      const items: TraceItem[] = prefix.map((item) =>
+      const items: Array<TraceItem> = prefix.map((item) =>
         item.kind === 'text' ? { kind: 'message', step: { id: item.id, text: item.text } } : item,
       )
-      blocks.push({ kind: 'trace', id: `trace-${items[0]!.step.id}`, items })
+      blocks.push({ kind: 'trace', id: `trace-${items[0].step.id}`, items })
     }
-    if (finalText) blocks.push(finalText)
+    if (finalText) {blocks.push(finalText)}
     turn = []
   }
 
   // Only the newest assistant message can still have a tool running: one followed by anything but tool results was cut off,
   // e.g. by a server restart, and its unanswered calls will never get a result.
   let newest = view.messages.length - 1
-  while (newest >= 0 && view.messages[newest]!.role === 'toolResult') newest--
+  while (newest >= 0 && view.messages[newest].role === 'toolResult') {newest--}
   const assistant = (message: AssistantMessage, id: string, streaming: boolean, open = streaming) => {
     message.content.forEach((block, index) => {
       const lastInMessage = index === message.content.length - 1
       if (block.type === 'text') {
-        if (block.text.trim() === '') return
+        if (block.text.trim() === '') {return}
         turn.push({ kind: 'text', id: `${id}:${index}`, text: block.text, streaming: streaming && lastInMessage })
       } else if (block.type === 'thinking') {
-        if (block.thinking.trim() === '') return
+        if (block.thinking.trim() === '') {return}
         turn.push({ kind: 'thinking', step: { id: `${id}:${index}`, text: block.thinking, streaming: streaming && lastInMessage } })
       } else {
         const result = results.get(block.id)
@@ -133,7 +137,7 @@ export function blocksOf(view: SessionView): Block[] {
         })
         return
       case 'custom':
-        if (!message.display) return
+        if (!message.display) {return}
         flush()
         blocks.push({ kind: 'note', id, text: textOf(message.content), tone: 'muted' })
         return
@@ -149,9 +153,9 @@ export function blocksOf(view: SessionView): Block[] {
         return
     }
   })
-  if (view.streaming) assistant(view.streaming, `m${view.messages.length}`, true)
+  if (view.streaming) {assistant(view.streaming, `m${view.messages.length}`, true)}
   flush()
-  if (view.bash) blocks.push({ kind: 'bash', id: `bash-${view.bash.id}`, command: view.bash.command, output: view.bash.output, running: true, cancelled: false })
+  if (view.bash) {blocks.push({ kind: 'bash', id: `bash-${view.bash.id}`, command: view.bash.command, output: view.bash.output, running: true, cancelled: false })}
   return blocks
 }
 
@@ -171,7 +175,7 @@ export function stepText(step: ToolStep): string {
 /** The unified diff an edit produced, from Pi's `edit` result. */
 export function stepDiff(step: ToolStep): string | undefined {
   const details = step.output?.details
-  if (details === null || typeof details !== 'object') return undefined
+  if (details === null || typeof details !== 'object') {return undefined}
   const { patch } = details as { patch?: unknown }
   return typeof patch === 'string' && patch !== '' ? patch : undefined
 }
@@ -184,45 +188,45 @@ export const isStepLive = (step: ToolStep) => step.status === 'running' || step.
 
 export type ToolGroupStats = { count: number; running: boolean; failures: number; durationMs?: number; current?: ToolStep }
 
-export function toolGroupStats(steps: readonly ToolStep[]): ToolGroupStats {
-  const live = steps.filter(isStepLive)
-  const timed = steps.filter((step) => step.durationMs !== undefined)
+export function toolGroupStats(steps: ReadonlyArray<ToolStep>): ToolGroupStats {
+  const current = steps.filter(isStepLive).at(-1)
+  const durations = steps.flatMap((step) => step.durationMs === undefined ? [] : [step.durationMs])
   return {
     count: steps.length,
-    running: live.length > 0,
-    failures: live.length > 0 ? 0 : steps.filter((step) => step.status === 'failed').length,
-    ...(timed.length > 0 && { durationMs: timed.reduce((sum, step) => sum + step.durationMs!, 0) }),
-    ...(live.length > 0 && { current: live.at(-1)! }),
+    running: current !== undefined,
+    failures: current ? 0 : steps.filter((step) => step.status === 'failed').length,
+    ...(durations.length > 0 && { durationMs: durations.reduce((sum, ms) => sum + ms, 0) }),
+    ...(current && { current }),
   }
 }
 
 export function formatDuration(ms: number | undefined): string {
-  if (ms === undefined) return ''
-  if (ms < 1000) return `${Math.round(ms)}ms`
+  if (ms === undefined) {return ''}
+  if (ms < 1000) {return `${Math.round(ms)}ms`}
   return `${(ms / 1000).toFixed(1)}s`
 }
 
 const calls = (count: number) => `${count} tool ${count === 1 ? 'call' : 'calls'}`
 
-export function formatToolSummary({ count, durationMs, current }: Pick<ToolGroupStats, 'count' | 'durationMs' | 'current'>, steps: readonly ToolStep[]): string {
+export function formatToolSummary({ count, durationMs, current }: Pick<ToolGroupStats, 'count' | 'durationMs' | 'current'>, steps: ReadonlyArray<ToolStep>): string {
   const only = steps.length === 1 ? steps[0] : undefined
   const single = only ? stepText(only) : undefined
   const parts = [single && single.length <= 40 ? single : only ? only.name : calls(count)]
-  if (durationMs !== undefined) parts.push(formatDuration(durationMs))
-  if (current && count > 1) parts.push(current.name)
+  if (durationMs !== undefined) {parts.push(formatDuration(durationMs))}
+  if (current && count > 1) {parts.push(current.name)}
   return parts.join(' · ')
 }
 
 /** Added and removed line counts from a tool step's unified patch, if any. */
 export function stepDiffStats(step: ToolStep): { added: number; removed: number } | undefined {
   const diff = stepDiff(step)
-  if (!diff) return undefined
+  if (!diff) {return undefined}
   let added = 0
   let removed = 0
   for (const line of diff.split('\n')) {
-    if (line.startsWith('+++') || line.startsWith('---')) continue
-    if (line.startsWith('+')) added += 1
-    else if (line.startsWith('-')) removed += 1
+    if (line.startsWith('+++') || line.startsWith('---')) {continue}
+    if (line.startsWith('+')) {added += 1}
+    else if (line.startsWith('-')) {removed += 1}
   }
   return added > 0 || removed > 0 ? { added, removed } : undefined
 }
@@ -233,7 +237,7 @@ export function thinkingPreview(text: string): string {
     .split('\n')
     .map((part) => part.trim())
     .find((part) => part !== '')
-  return line ? line.replace(/\s+/g, ' ') : ''
+  return line ? line.replaceAll(/\s+/g, ' ') : ''
 }
 
 export type TraceStats = {
@@ -247,9 +251,11 @@ export type TraceStats = {
   currentTool?: ToolStep
 }
 
-export function traceStats(items: readonly TraceItem[]): TraceStats {
-  const tools = items.filter((item): item is { kind: 'tool'; step: ToolStep } => item.kind === 'tool').map((item) => item.step)
-  const thoughts = items.filter((item): item is { kind: 'thinking'; step: ThinkingStep } => item.kind === 'thinking').map((item) => item.step)
+const toolSteps = (items: ReadonlyArray<TraceItem>) => items.flatMap((item) => item.kind === 'tool' ? [item.step] : [])
+
+export function traceStats(items: ReadonlyArray<TraceItem>): TraceStats {
+  const tools = toolSteps(items)
+  const thoughts = items.flatMap((item) => item.kind === 'thinking' ? [item.step] : [])
   const messageCount = items.filter((item) => item.kind === 'message').length
   const stats = toolGroupStats(tools)
   const thinking = thoughts.some((step) => step.streaming)
@@ -268,31 +274,31 @@ export function traceStats(items: readonly TraceItem[]): TraceStats {
 
 const messagesLabel = (count: number) => `${count} ${count === 1 ? 'message' : 'messages'}`
 
-export function formatTraceSummary(stats: TraceStats, items: readonly TraceItem[], pending = false): string {
+export function formatTraceSummary(stats: TraceStats, items: ReadonlyArray<TraceItem>, pending = false): string {
   if (stats.toolCount === 0) {
-    if (stats.messageCount === 0) return stats.thinking || pending ? 'Thinking…' : 'Thought'
+    if (stats.messageCount === 0) {return stats.thinking || pending ? 'Thinking…' : 'Thought'}
     const msg = messagesLabel(stats.messageCount)
-    if (stats.thoughtCount === 0) return msg
+    if (stats.thoughtCount === 0) {return msg}
     return `${stats.thinking || pending ? 'Thinking…' : 'Thought'} · ${msg}`
   }
-  const tools = items.filter((item): item is { kind: 'tool'; step: ToolStep } => item.kind === 'tool').map((item) => item.step)
+  const tools = toolSteps(items)
   const only = tools.length === 1 ? tools[0] : undefined
   const single = only ? stepText(only) : undefined
   const head = single && single.length <= 40 ? single : only ? only.name : calls(stats.toolCount)
   const parts = [stats.messageCount > 0 ? `${head}, ${messagesLabel(stats.messageCount)}` : head]
-  if (stats.durationMs !== undefined) parts.push(formatDuration(stats.durationMs))
-  if (stats.currentTool && stats.toolCount > 1) parts.push(stats.currentTool.name)
+  if (stats.durationMs !== undefined) {parts.push(formatDuration(stats.durationMs))}
+  if (stats.currentTool && stats.toolCount > 1) {parts.push(stats.currentTool.name)}
   const summary = parts.join(' · ')
-  if (stats.thoughtCount === 0) return summary
-  if (stats.currentTool) return summary
-  if (stats.thinking || pending) return `Thinking… · ${summary}`
+  if (stats.thoughtCount === 0) {return summary}
+  if (stats.currentTool) {return summary}
+  if (stats.thinking || pending) {return `Thinking… · ${summary}`}
   return `Thought · ${summary}`
 }
 
 /** Screen-reader copy for a trace status change. */
 export function formatTraceAnnouncement(stats: TraceStats): string {
-  if (stats.running) return stats.currentTool ? `Running ${stepText(stats.currentTool)}` : 'Thinking'
-  if (stats.toolCount === 0) return stats.messageCount > 0 ? `${messagesLabel(stats.messageCount)} folded` : 'Finished thinking'
+  if (stats.running) {return stats.currentTool ? `Running ${stepText(stats.currentTool)}` : 'Thinking'}
+  if (stats.toolCount === 0) {return stats.messageCount > 0 ? `${messagesLabel(stats.messageCount)} folded` : 'Finished thinking'}
   return formatToolAnnouncement({
     count: stats.toolCount,
     running: false,
@@ -303,7 +309,7 @@ export function formatTraceAnnouncement(stats: TraceStats): string {
 
 /** Screen-reader copy for a status change. */
 export function formatToolAnnouncement(stats: ToolGroupStats): string {
-  if (stats.running) return stats.current ? `Running ${stepText(stats.current)}` : 'Running'
+  if (stats.running) {return stats.current ? `Running ${stepText(stats.current)}` : 'Running'}
   const duration = stats.durationMs !== undefined ? ` in ${formatDuration(stats.durationMs)}` : ''
   const failures = stats.failures > 0 ? ` with ${stats.failures} ${stats.failures === 1 ? 'failure' : 'failures'}` : ''
   return `${calls(stats.count)} finished${duration}${failures}`

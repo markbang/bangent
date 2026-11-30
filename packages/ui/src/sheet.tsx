@@ -6,8 +6,9 @@ import {
   DrawerTitle,
   DrawerTrigger,
 } from '@ui-sdk/react/drawer'
-import * as stylex from '@stylexjs/stylex'
-import { createContext, useContext, useRef, type ReactElement, type ReactNode, type RefObject } from 'react'
+import { create } from '@stylexjs/stylex'
+import { createContext, useContext, useRef } from 'react';
+import type { ReactElement, ReactNode, RefObject } from 'react';
 import { Button } from './button'
 import { cx } from './styles'
 import { border, color, size, space, type } from './tokens.stylex'
@@ -31,7 +32,7 @@ const SheetHost = createContext<RefObject<HTMLDivElement | null> | undefined>(un
 /** The element a popup opened inside a sheet should portal into, so the sheet's top layer cannot cover it. */
 export const useSheetHost = () => useContext(SheetHost)
 
-const styles = stylex.create({
+const styles = create({
   backdrop: {
     backgroundColor: color.scrim,
   },

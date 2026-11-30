@@ -10,11 +10,12 @@
  * "in" the exact commands written to stdin, "stderr" Pi's stderr lines, "provider" what the fake
  * provider received, "harness" what this script did or observed outside the protocol.
  */
-import { spawn, spawnSync, type ChildProcess } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
+import type { ChildProcessWithoutNullStreams } from 'node:child_process'
+import { setTimeout as delay } from 'node:timers/promises'
+import { copyFileSync, symlinkSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, relative, resolve } from 'node:path'
-import { openExecutor } from '../packages/server/src/executor'
 import { FakeProvider } from '../packages/agent/src/fake/fake-openai'
 
 const PI_VERSION = '1.6.1'
@@ -27,7 +28,22 @@ const SESSION_ID = '7f1c2a4e-5b6d-4e8f-9a0b-1c2d3e4f5a6b'
 const WAIT_MS = 20_000
 
 type Runtime = 'node' | 'bun'
-type Json = Record<string, unknown>
+type JsonValue = null | boolean | number | string | Array<JsonValue> | Json
+type Json = { [key: string]: JsonValue }
+
+function jsonObject(value: unknown): Json {
+  // Callers pass JSON.parse results or their children, so all properties are JSON values.
+  if (!isObject(value)) {fail('expected a JSON object')}
+  return value
+}
+
+function isObject(value: unknown): value is Json {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function parseObject(text: string) {
+  return jsonObject(JSON.parse(text))
+}
 type Entry = { seq: number; ms: number; dir: 'in' | 'out' | 'stderr' | 'provider' | 'harness'; raw: unknown }
 
 function fail(message: string): never {
@@ -35,13 +51,13 @@ function fail(message: string): never {
 }
 
 function checkPinnedPi() {
-  if (!existsSync(piCli)) fail(`${relative(repo, piCli)} is missing; run \`bun install\``)
-  const version = JSON.parse(readFileSync(join(piPackage, 'package.json'), 'utf8')).version
-  if (version !== PI_VERSION) fail(`installed Pi is ${version}, the spike is pinned to ${PI_VERSION}`)
+  if (!existsSync(piCli)) {fail(`${relative(repo, piCli)} is missing; run \`bun install\``)}
+  const version = parseObject(readFileSync(join(piPackage, 'package.json'), 'utf8')).version
+  if (version !== PI_VERSION) {fail(`installed Pi is ${version}, the spike is pinned to ${PI_VERSION}`)}
 }
 
 class Timeline {
-  readonly entries: Entry[] = []
+  readonly entries: Array<Entry> = []
   private readonly start = performance.now()
   add(dir: Entry['dir'], raw: unknown) {
     this.entries.push({ seq: this.entries.length, ms: Math.round(performance.now() - this.start), dir, raw })
@@ -75,7 +91,8 @@ class HostBridge {
     this.server = Bun.serve({
       unix: this.socketPath,
       fetch: async (request) => {
-        const call = (await request.json()) as { toolCallId: string; command: string; piPid: number }
+        const call = jsonObject(await request.json())
+        if (typeof call.command !== 'string') {fail('bridge call requires a command string')}
         const reply = await this.run(call.command)
         this.timeline.add('harness', { bridge: 'executed', channel: 'unix:<sandbox>/data/bridge.sock', call, reply })
         return Response.json(reply)
@@ -84,7 +101,7 @@ class HostBridge {
     return this.socketPath
   }
   stop() {
-    this.server?.stop(true)
+    return this.server?.stop(true)
   }
 }
 
@@ -92,8 +109,8 @@ class HostBridge {
 
 type Env = { home: string; workspace: string; providerUrl: string; bridgeSocket?: string }
 
-function piEnv(env: Env): Record<string, string> {
-  return {
+function piEnv(env: Env) {
+  const variables: NodeJS.ProcessEnv = {
     PATH: process.env.PATH ?? '/usr/bin:/bin',
     HOME: env.home,
     TMPDIR: join(env.home, '..', 'tmp'),
@@ -102,47 +119,50 @@ function piEnv(env: Env): Record<string, string> {
     PI_SKIP_VERSION_CHECK: '1',
     PI_TELEMETRY: '0',
     PI_RPC_FAKE_BASE_URL: env.providerUrl,
-    ...(env.bridgeSocket ? { PI_RPC_BRIDGE_SOCKET: env.bridgeSocket } : {}),
   }
+  if (env.bridgeSocket) {variables.PI_RPC_BRIDGE_SOCKET = env.bridgeSocket}
+  return variables
 }
 
-function piArgs(extra: string[]) {
+function piArgs(extra: Array<string>) {
   return ['--mode', 'rpc', '-e', join(repo, 'packages/agent/src/fake/fake-provider.ts'), '--provider', 'fake', '--model', 'fake-1', ...extra]
 }
 
-function command(runtime: Runtime, args: string[], wrap: string[] = []) {
+function command(runtime: Runtime, args: Array<string>, wrap: Array<string> = []) {
   const argv = [...wrap, runtime === 'node' ? 'node' : process.execPath, piCli, ...args]
-  return { file: argv[0]!, args: argv.slice(1) }
+  return { file: argv[0], args: argv.slice(1) }
 }
 
 class Pi {
-  readonly records: Json[] = []
-  readonly child: ChildProcess
+  readonly records: Array<Json> = []
+  readonly child: ChildProcessWithoutNullStreams
   readonly exited: Promise<number | null>
-  private waiters: (() => void)[] = []
+  private waiters: Array<() => void> = []
   private nextId = 0
 
   constructor(
     readonly timeline: Timeline,
     runtime: Runtime,
-    args: string[],
+    args: Array<string>,
     env: Env,
-    wrap: string[] = [],
+    wrap: Array<string> = [],
   ) {
     const { file, args: argv } = command(runtime, args, wrap)
     this.child = spawn(file, argv, { cwd: env.workspace, env: piEnv(env), stdio: ['pipe', 'pipe', 'pipe'] })
-    this.exited = new Promise((done) => this.child.on('exit', (code, signal) => {
-      timeline.add('harness', { exit: { code, signal } })
-      this.wake()
-      done(code)
-    }))
-    this.lines(this.child.stdout!, (line) => {
-      const record = JSON.parse(line) as Json
+    this.exited = new Promise((done) => {
+      this.child.on('exit', (code, signal) => {
+        timeline.add('harness', { exit: { code, signal } })
+        this.wake()
+        done(code)
+      })
+    })
+    this.lines(this.child.stdout, (line) => {
+      const record = parseObject(line)
       this.records.push(record)
       timeline.add('out', record)
       this.wake()
     })
-    this.lines(this.child.stderr!, (line) => timeline.add('stderr', line))
+    this.lines(this.child.stderr, (line) => timeline.add('stderr', line))
   }
 
   private lines(stream: NodeJS.ReadableStream, onLine: (line: string) => void) {
@@ -154,7 +174,7 @@ class Pi {
       while ((index = buffer.indexOf('\n')) >= 0) {
         const line = buffer.slice(0, index).replace(/\r$/, '')
         buffer = buffer.slice(index + 1)
-        if (line) onLine(line)
+        if (line) {onLine(line)}
       }
     })
   }
@@ -162,13 +182,13 @@ class Pi {
   private wake() {
     const waiters = this.waiters
     this.waiters = []
-    for (const waiter of waiters) waiter()
+    for (const waiter of waiters) {waiter()}
   }
 
   send(record: Json) {
     const withId = { id: `req-${++this.nextId}`, ...record }
     this.timeline.add('in', withId)
-    this.child.stdin!.write(JSON.stringify(withId) + '\n')
+    this.child.stdin.write(JSON.stringify(withId) + '\n')
     return withId.id
   }
 
@@ -177,11 +197,11 @@ class Pi {
     let cursor = from
     for (;;) {
       while (cursor < this.records.length) {
-        const record = this.records[cursor++]!
-        if (match(record)) return record
+        const record = this.records[cursor++]
+        if (match(record)) {return record}
       }
-      if (this.child.exitCode !== null || this.child.signalCode !== null) fail(`Pi exited while waiting for ${what}`)
-      if (Date.now() > deadline) fail(`timed out after ${timeoutMs} ms waiting for ${what}`)
+      if (this.child.exitCode !== null || this.child.signalCode !== null) {fail(`Pi exited while waiting for ${what}`)}
+      if (Date.now() > deadline) {fail(`timed out after ${timeoutMs} ms waiting for ${what}`)}
       await new Promise<void>((done) => {
         this.waiters.push(done)
         setTimeout(done, 200)
@@ -192,7 +212,7 @@ class Pi {
   async request(record: Json) {
     const id = this.send(record)
     const response = await this.waitFor(`response to ${record.type}`, (r) => r.type === 'response' && r.id === id)
-    if (response.success !== true) fail(`${record.type} failed: ${JSON.stringify(response)}`)
+    if (response.success !== true) {fail(`${record.type} failed: ${JSON.stringify(response)}`)}
     return response
   }
 
@@ -203,7 +223,7 @@ class Pi {
   }
 
   async close() {
-    this.child.stdin!.end()
+    this.child.stdin.end()
     const timer = setTimeout(() => this.child.kill('SIGKILL'), 10_000)
     await this.exited
     clearTimeout(timer)
@@ -219,15 +239,15 @@ class Sandbox {
   readonly hostWorkspace = join(this.root, 'host-workspace')
   readonly data = join(this.root, 'data')
   constructor() {
-    for (const dir of [this.home, this.workspace, this.hostWorkspace, this.data, join(this.root, 'tmp')]) mkdirSync(dir)
+    for (const dir of [this.home, this.workspace, this.hostWorkspace, this.data, join(this.root, 'tmp')]) {mkdirSync(dir)}
   }
   /** Replace sandbox paths so records are comparable across runs. */
   scrub(value: string) {
-    const encodedRoot = this.root.replace(/^\//, '').replace(/[/\\:]/g, '-')
+    const encodedRoot = this.root.replace(/^\//, '').replaceAll(/[/\\:]/g, '-')
     return value.split(this.root).join('<sandbox>').split(encodedRoot).join('<sandbox>').split(repo).join('<repo>')
   }
-  tree(dir: string): { path: string; mode: string; bytes: number }[] {
-    if (!existsSync(dir)) return []
+  tree(dir: string): Array<{ path: string; mode: string; bytes: number }> {
+    if (!existsSync(dir)) {return []}
     return readdirSync(dir, { recursive: true, encoding: 'utf8' })
       .sort()
       .map((path) => {
@@ -251,16 +271,16 @@ async function withScenario(name: string, run: (ctx: { timeline: Timeline; box: 
     await run({ timeline, box, provider, providerUrl })
   } finally {
     provider.stop()
-    for (const entry of timeline.entries) entry.raw = JSON.parse(box.scrub(JSON.stringify(entry.raw)))
+    for (const entry of timeline.entries) {entry.raw = JSON.parse(box.scrub(JSON.stringify(entry.raw)))}
     const path = timeline.write(name)
     box.dispose()
-    console.log(`${name}: ${timeline.entries.length} lines -> ${relative(repo, path)}`)
+    process.stdout.write(`${name}: ${timeline.entries.length} lines -> ${relative(repo, path)}\n`)
   }
 }
 
 // ---------- scenarios ----------
 
-const scenarios: Record<string, () => Promise<void>> = {
+const scenarios = {
   /** Q1 + Q2a: text, built-in bash tool with a side effect, provider error. */
   async stream() {
     await streamScenario('stream', 'node')
@@ -285,7 +305,7 @@ const scenarios: Record<string, () => Promise<void>> = {
           },
         })
       } finally {
-        bridge.stop()
+        await bridge.stop()
       }
     })
   },
@@ -301,62 +321,25 @@ const scenarios: Record<string, () => Promise<void>> = {
     })
   },
 
-  /** Q1/option 1: Pi under the real LocalExecutor (packages/server/src/executor), unmodified. */
+  /** LocalExecutor was removed; run the original probe against its last revision. */
   async executor() {
-    await withScenario('executor', async ({ timeline, box, providerUrl }) => {
-      const executor = await openExecutor({ dataDir: join(box.data, 'executor') })
-      const bridge = new HostBridge(join(box.data, 'bridge.sock'), timeline, async (command) => {
-        const run = await executor.start({ argv: ['bash', '-c', command], projectRoot: box.hostWorkspace, cwd: '', env: { PATH: process.env.PATH ?? '/usr/bin:/bin' }, limits: { timeoutMs: 10_000 } })
-        const exit = await run.exit
-        const info = run.info()
-        return { output: `${info.stdout.text ?? ''}${info.stderr.text ?? ''}` || '(no output)', exitCode: exit.kind === 'exited' ? (exit.code ?? 1) : 1, executor: `LocalExecutor run ${run.id}` }
-      })
-      const bridgeSocket = bridge.start()
-      try {
-        const probe = await executor.probe()
-        timeline.add('harness', { executorProbe: { kind: probe.kind, outputLimitBytes: probe.outputLimitBytes } })
-        const env = {
-          ...Object.fromEntries(Object.keys(process.env).map((key) => [key, null])),
-          ...piEnv({ home: box.home, workspace: box.workspace, providerUrl, bridgeSocket }),
-        }
-        const onLine = (stream: 'stdout' | 'stderr', line: string) => {
-          if (stream === 'stderr') return timeline.add('stderr', line)
-          try {
-            timeline.add('out', JSON.parse(line))
-          } catch {
-            timeline.add('harness', { unparsableStdoutLine: line })
-          }
-        }
-        const runs: [string, string[], number | undefined][] = [
-          ['rpc', piArgs(['--no-session']), undefined],
-          ['json-capped', [...piArgs(['--no-session']).map((arg) => (arg === 'rpc' ? 'json' : arg)), "Write a file. [[bash: printf 'written under executor' > executor.txt && echo wrote]]"], 4096],
-          ['json-bridge', [...piArgs(['--no-session', '--no-builtin-tools', '-e', join(fixtures, 'bridge-tool.ts')]).map((arg) => (arg === 'rpc' ? 'json' : arg)), "Write a file. [[bash: printf 'written by bridged executor run' > bridged.txt && echo wrote]]"], undefined],
-        ]
-        for (const [label, args, outputLimitBytes] of runs) {
-          timeline.add('harness', { executorStart: label, argv: ['node', '<repo>/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js', ...args], outputLimitBytes: outputLimitBytes ?? 'default' })
-          const t0 = performance.now()
-          const run = await executor.start({ argv: ['node', piCli, ...args], projectRoot: box.workspace, cwd: '', env, limits: { timeoutMs: 30_000 }, onLine, ...(outputLimitBytes ? { outputLimitBytes } : {}) })
-          timeline.add('harness', { runApi: Object.keys(run).concat(Object.getOwnPropertyNames(Object.getPrototypeOf(run))).filter((key) => key !== 'constructor').sort() })
-          const exit = await run.exit
-          const info = run.info()
-          timeline.add('harness', {
-            executorRun: label,
-            exit,
-            elapsedMs: Math.round(performance.now() - t0),
-            stdout: { bytes: info.stdout.bytes, truncated: info.stdout.truncated },
-            stderr: { bytes: info.stderr.bytes, truncated: info.stderr.truncated },
-            sideEffect: {
-              'workspace/executor.txt (Pi cwd)': existsSync(join(box.workspace, 'executor.txt')),
-              'workspace/bridged.txt (Pi cwd)': existsSync(join(box.workspace, 'bridged.txt')),
-              'host-workspace/bridged.txt (bridged run)': existsSync(join(box.hostWorkspace, 'bridged.txt')),
-            },
-          })
-        }
-      } finally {
-        bridge.stop()
-        await executor.close()
+    const revision = 'ddadb6ecd24358d26041e2ea946d65d7dd790405'
+    const root = mkdtempSync(join(tmpdir(), 'pi-rpc-executor-'))
+    const timeline = join(root, 'docs/spikes/pi-rpc/executor.jsonl')
+    try {
+      const archive = execFileSync('git', ['archive', revision, 'packages/server/src', 'scripts/fixtures/pi-rpc', 'scripts/pi-rpc-capture.ts'], { cwd: repo })
+      execFileSync('tar', ['-x', '-C', root], { input: archive })
+      symlinkSync(join(repo, 'node_modules'), join(root, 'node_modules'), 'dir')
+      const child = Bun.spawn([process.execPath, 'scripts/pi-rpc-capture.ts', 'executor'], { cwd: root, stdio: ['inherit', 'inherit', 'inherit'] })
+      const code = await child.exited
+      if (code !== 0) {fail(`historical executor capture exited with code ${code}`)}
+    } finally {
+      if (existsSync(timeline)) {
+        mkdirSync(outDir, { recursive: true })
+        copyFileSync(timeline, join(outDir, 'executor.jsonl'))
       }
-    })
+      rmSync(root, { recursive: true, force: true })
+    }
   },
 
   /** Q4: what a bare `--version` writes into a fresh HOME. */
@@ -366,8 +349,8 @@ const scenarios: Record<string, () => Promise<void>> = {
       const { file, args } = command('node', ['--version'])
       timeline.add('harness', { run: 'node <repo>/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js --version' })
       const run = spawnSync(file, args, { cwd: box.workspace, env: piEnv({ home: box.home, workspace: box.workspace, providerUrl }), encoding: 'utf8' })
-      for (const line of run.stdout.split('\n').filter(Boolean)) timeline.add('harness', { stdout: line })
-      for (const line of run.stderr.split('\n').filter(Boolean)) timeline.add('stderr', line)
+      for (const line of run.stdout.split('\n').filter(Boolean)) {timeline.add('harness', { stdout: line })}
+      for (const line of run.stderr.split('\n').filter(Boolean)) {timeline.add('stderr', line)}
       timeline.add('harness', { exit: run.status, homeAfter: box.tree(box.home), homeFiles: homeFileContents(box) })
     })
   },
@@ -381,7 +364,7 @@ const scenarios: Record<string, () => Promise<void>> = {
       const ask = await pi.waitFor('confirm request', (r) => r.type === 'extension_ui_request' && r.method === 'confirm', from)
       const reply = { type: 'extension_ui_response', id: ask.id, confirmed: false }
       timeline.add('in', reply)
-      pi.child.stdin!.write(JSON.stringify(reply) + '\n')
+      pi.child.stdin.write(JSON.stringify(reply) + '\n')
       await pi.waitFor('agent_settled', (r) => r.type === 'agent_settled', from)
       timeline.add('harness', { sideEffect: { 'workspace/denied.txt (Pi cwd)': existsSync(join(box.workspace, 'denied.txt')) } })
       await pi.close()
@@ -396,7 +379,7 @@ const scenarios: Record<string, () => Promise<void>> = {
       await pi.request({ type: 'prompt', message: 'Stream slowly. [[slow]]' })
       await pi.waitFor('third text_delta', (() => {
         let seen = 0
-        return (r: Json) => r.type === 'message_update' && (r.assistantMessageEvent as Json).type === 'text_delta' && ++seen === 3
+        return (r: Json) => r.type === 'message_update' && jsonObject(r.assistantMessageEvent).type === 'text_delta' && ++seen === 3
       })(), from)
       await pi.request({ type: 'abort' })
       await pi.waitFor('agent_settled after abort', (r) => r.type === 'agent_settled', from)
@@ -406,12 +389,12 @@ const scenarios: Record<string, () => Promise<void>> = {
       from = pi.records.length
       await pi.request({ type: 'prompt', message: 'Run a long command. [[bash: sleep 5 && echo late > late.txt]]' })
       await pi.waitFor('tool_execution_start', (r) => r.type === 'tool_execution_start', from)
-      await new Promise((done) => setTimeout(done, 300))
+      await delay(300)
       const pids = spawnSync('pgrep', ['-f', 'sleep 5 && echo late'], { encoding: 'utf8' }).stdout.trim()
       timeline.add('harness', { beforeAbort: { sleepProcessRunning: pids.length > 0 } })
       await pi.request({ type: 'abort' })
       await pi.waitFor('agent_settled after tool abort', (r) => r.type === 'agent_settled', from)
-      await new Promise((done) => setTimeout(done, 5_500))
+      await delay(5500)
       timeline.add('harness', {
         afterAbort: {
           sleepProcessRunning: spawnSync('pgrep', ['-f', 'sleep 5 && echo late'], { encoding: 'utf8' }).stdout.trim().length > 0,
@@ -437,7 +420,7 @@ const scenarios: Record<string, () => Promise<void>> = {
       await first.request({ type: 'prompt', message: 'Now stream a long answer. [[slow]]' })
       await first.waitFor('fifth text_delta', (() => {
         let seen = 0
-        return (r: Json) => r.type === 'message_update' && (r.assistantMessageEvent as Json).type === 'text_delta' && ++seen === 5
+        return (r: Json) => r.type === 'message_update' && jsonObject(r.assistantMessageEvent).type === 'text_delta' && ++seen === 5
       })(), from)
       first.child.kill('SIGKILL')
       timeline.add('harness', { sent: 'SIGKILL to Pi mid-stream' })
@@ -456,7 +439,7 @@ const scenarios: Record<string, () => Promise<void>> = {
 
   /** Q4: fresh HOME, no agent config, traced with strace. */
   async 'clean-home'() {
-    if (spawnSync('strace', ['-V']).status !== 0) fail('strace is required for clean-home')
+    if (spawnSync('strace', ['-V']).status !== 0) {fail('strace is required for clean-home')}
     await withScenario('clean-home', async ({ timeline, box, providerUrl }) => {
       timeline.add('harness', { homeBefore: box.tree(box.home) })
       const trace = join(box.root, 'strace.txt')
@@ -476,19 +459,19 @@ const scenarios: Record<string, () => Promise<void>> = {
     const results: Json = {}
     for (const runtime of ['node', 'bun'] as const) {
       const version = spawnSync(runtime === 'node' ? 'node' : process.execPath, ['--version'], { encoding: 'utf8' }).stdout.trim()
-      const versionMs: number[] = []
+      const versionMs: Array<number> = []
       for (let i = 0; i < 5; i++) {
         const box = new Sandbox()
         const { file, args } = command(runtime, ['--version'])
         const t0 = performance.now()
         const run = spawnSync(file, args, { cwd: box.workspace, env: piEnv({ home: box.home, workspace: box.workspace, providerUrl: 'http://127.0.0.1:9/v1' }), encoding: 'utf8' })
         versionMs.push(Math.round(performance.now() - t0))
-        if (run.status !== 0) fail(`${runtime} --version failed: ${run.stderr}`)
+        if (run.status !== 0) {fail(`${runtime} --version failed: ${run.stderr}`)}
         results[`${runtime}PiVersion`] = run.stdout.trim()
         box.dispose()
       }
-      const readyMs: number[] = []
-      const firstDeltaMs: number[] = []
+      const readyMs: Array<number> = []
+      const firstDeltaMs: Array<number> = []
       for (let i = 0; i < 5; i++) {
         {
           const timeline = new Timeline()
@@ -502,7 +485,7 @@ const scenarios: Record<string, () => Promise<void>> = {
             readyMs.push(Math.round(performance.now() - t0))
             const t1 = performance.now()
             pi.send({ type: 'prompt', message: 'Say hello.' })
-            await pi.waitFor('text_delta', (r) => r.type === 'message_update' && (r.assistantMessageEvent as Json).type === 'text_delta')
+            await pi.waitFor('text_delta', (r) => r.type === 'message_update' && jsonObject(r.assistantMessageEvent).type === 'text_delta')
             firstDeltaMs.push(Math.round(performance.now() - t1))
             await pi.waitFor('agent_settled', (r) => r.type === 'agent_settled')
             await pi.close()
@@ -515,15 +498,15 @@ const scenarios: Record<string, () => Promise<void>> = {
       results[runtime] = { runtimeVersion: version, versionMs, readyMs, firstDeltaMs, medianVersionMs: median(versionMs), medianReadyMs: median(readyMs), medianFirstDeltaMs: median(firstDeltaMs) }
     }
     await streamScenario('stream.bun', 'bun')
-    results.eventTypes = {
+    const types = {
       node: eventTypes(join(outDir, 'stream.jsonl')),
       bun: eventTypes(join(outDir, 'stream.bun.jsonl')),
     }
-    const types = results.eventTypes as { node: string[]; bun: string[] }
+    results.eventTypes = types
     results.sameEventSequence = JSON.stringify(types.node) === JSON.stringify(types.bun)
     mkdirSync(outDir, { recursive: true })
     writeFileSync(join(outDir, 'runtimes.json'), JSON.stringify(results, null, 2) + '\n')
-    console.log(`runtimes -> ${relative(repo, join(outDir, 'runtimes.json'))}`)
+    process.stdout.write(`runtimes -> ${relative(repo, join(outDir, 'runtimes.json'))}\n`)
   },
 }
 
@@ -544,7 +527,7 @@ async function streamScenario(name: string, runtime: Runtime) {
 }
 
 function sessionFiles(dir: string, box: Sandbox) {
-  if (!existsSync(dir)) return []
+  if (!existsSync(dir)) {return []}
   return readdirSync(dir, { recursive: true, encoding: 'utf8' })
     .filter((path) => path.endsWith('.jsonl'))
     .map((path) => ({
@@ -552,7 +535,7 @@ function sessionFiles(dir: string, box: Sandbox) {
       entries: readFileSync(join(dir, path), 'utf8')
         .split('\n')
         .filter(Boolean)
-        .map((line) => JSON.parse(box.scrub(line))),
+        .map((line) => parseObject(box.scrub(line))),
     }))
 }
 
@@ -563,8 +546,8 @@ function homeFileContents(box: Sandbox) {
     .filter((entry) => entry.bytes >= 0)
     .map(({ path }) => {
       const text = readFileSync(join(box.home, path), 'utf8')
-      if (!path.endsWith('auth.json')) return { path, content: box.scrub(text) }
-      const parsed = JSON.parse(text) as Json
+      if (!path.endsWith('auth.json')) {return { path, content: box.scrub(text) }}
+      const parsed = parseObject(text)
       return { path, keys: Object.keys(parsed), note: 'values withheld; only keys recorded' }
     })
 }
@@ -576,24 +559,24 @@ function summarizeTrace(trace: string, box: Sandbox) {
   const connects = new Set<string>()
   for (const line of trace.split('\n')) {
     const call = /^\d+\s+(\w+)\((.*)\)\s+=\s+(-?\d+|\?)(.*)$/.exec(line)
-    if (!call) continue
+    if (!call) {continue}
     const [, name, args, ret, rest] = call
     if (name === 'connect') {
-      const inet = /sin6?_addr=inet_(?:addr|pton)\([^"]*"([^"]+)"\)/.exec(args!) ?? /inet_pton\(AF_INET6?, "([^"]+)"/.exec(args!)
-      const port = /sin6?_port=htons\((\d+)\)/.exec(args!)
-      const unix = /sun_path="([^"]+)"/.exec(args!)
-      connects.add(unix ? `unix:${box.scrub(unix[1]!)}` : inet ? `${inet[1]}:${port?.[1]}` : args!.slice(0, 80))
+      const inet = /sin6?_addr=inet_(?:addr|pton)\([^"]*"([^"]+)"\)/.exec(args) ?? /inet_pton\(AF_INET6?, "([^"]+)"/.exec(args)
+      const port = /sin6?_port=htons\((\d+)\)/.exec(args)
+      const unix = /sun_path="([^"]+)"/.exec(args)
+      connects.add(unix ? `unix:${box.scrub(unix[1])}` : inet ? `${inet[1]}:${port?.[1]}` : args.slice(0, 80))
       continue
     }
-    for (const [, path] of args!.matchAll(/"([^"]*)"/g)) {
-      if (path!.startsWith(box.home)) {
-        const flags = /O_[A-Z|_]+/.exec(args!)?.[0] ?? ''
-        const kind = `${name}${flags ? ` ${flags}` : ''} = ${ret === '-1' ? rest!.trim().split(' ')[0] : 'ok'}`
-        const key = box.scrub(path!)
-        if (!underHome.has(key)) underHome.set(key, new Set())
-        underHome.get(key)!.add(kind)
-      } else if (realHome && path!.startsWith(realHome + '/') && !path!.startsWith(repo)) {
-        realHomeOutsideRepo.add(path!.replace(realHome, '$REAL_HOME'))
+    for (const [, path] of args.matchAll(/"([^"]*)"/g)) {
+      if (path.startsWith(box.home)) {
+        const flags = /O_[A-Z|_]+/.exec(args)?.[0] ?? ''
+        const kind = `${name}${flags ? ` ${flags}` : ''} = ${ret === '-1' ? rest.trim().split(' ')[0] : 'ok'}`
+        const key = box.scrub(path)
+        const kinds = underHome.get(key)
+        if (kinds) {kinds.add(kind)} else {underHome.set(key, new Set([kind]))}
+      } else if (realHome && path.startsWith(realHome + '/') && !path.startsWith(repo)) {
+        realHomeOutsideRepo.add(path.replace(realHome, '$REAL_HOME'))
       }
     }
   }
@@ -608,25 +591,29 @@ function eventTypes(path: string) {
   return readFileSync(path, 'utf8')
     .split('\n')
     .filter(Boolean)
-    .map((line) => JSON.parse(line) as Entry)
+    .map((line) => parseObject(line))
     .filter((entry) => entry.dir === 'out')
     .map((entry) => {
-      const raw = entry.raw as Json
-      if (raw.type === 'response') return `response:${raw.command}`
-      if (raw.type === 'message_update') return `message_update:${(raw.assistantMessageEvent as Json).type}`
-      if (raw.type === 'message_start' || raw.type === 'message_end') return `${raw.type}:${(raw.message as Json).role}`
+      const raw = jsonObject(entry.raw)
+      if (raw.type === 'response') {return `response:${raw.command}`}
+      if (raw.type === 'message_update') {return `message_update:${jsonObject(raw.assistantMessageEvent).type}`}
+      if (raw.type === 'message_start' || raw.type === 'message_end') {return `${raw.type}:${jsonObject(raw.message).role}`}
       return String(raw.type)
     })
 }
 
-const median = (values: number[]) => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)]!
+const median = (values: Array<number>) => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)]
 
 async function main() {
   checkPinnedPi()
   const wanted = process.argv.slice(2)
-  const unknown = wanted.filter((name) => !(name in scenarios))
-  if (unknown.length) fail(`unknown scenario ${unknown.join(', ')}; choose from ${Object.keys(scenarios).join(', ')}`)
-  for (const name of wanted.length ? wanted : Object.keys(scenarios)) await scenarios[name]!()
+  const byName = new Map(Object.entries(scenarios))
+  const unknown = wanted.filter((name) => !byName.has(name))
+  if (unknown.length) {fail(`unknown scenario ${unknown.join(', ')}; choose from ${Object.keys(scenarios).join(', ')}`)}
+  for (const name of wanted.length ? wanted : byName.keys()) {
+    const scenario = byName.get(name) ?? fail(`unknown scenario ${name}`)
+    await scenario()
+  }
 }
 
 await main()

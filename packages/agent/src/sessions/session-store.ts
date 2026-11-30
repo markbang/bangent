@@ -35,7 +35,7 @@ export class SessionStore {
   }
 
   /** Rows from before a session had a directory, with the Pi session id each had then: the caller decides where they ran. */
-  withoutDirectory(): { id: string; userId: string | undefined; piSessionId: string | undefined }[] {
+  withoutDirectory(): Array<{ id: string; userId: string | undefined; piSessionId: string | undefined }> {
     return this.#db
       .query<{ session_id: string; user_id: string | null; pi_session_id: string | null }, []>(
         'SELECT s.session_id, s.user_id, p.pi_session_id FROM sessions s LEFT JOIN pi_sessions p ON p.session_id = s.session_id WHERE s.cwd IS NULL',
@@ -55,7 +55,7 @@ export class SessionStore {
   }
 
   /** Sessions whose run the previous server stopped in the middle of, oldest first (ADR 0020). */
-  runsInFlight(): { id: string; cwd: string; piSessionFile: string | undefined; startedAt: number }[] {
+  runsInFlight(): Array<{ id: string; cwd: string; piSessionFile: string | undefined; startedAt: number }> {
     return this.#db
       .query<{ session_id: string; cwd: string; pi_session_file: string | null; run_started_at: number }, []>(
         'SELECT session_id, cwd, pi_session_file, run_started_at FROM sessions WHERE run_started_at IS NOT NULL AND cwd IS NOT NULL ORDER BY run_started_at',
@@ -70,7 +70,7 @@ export class SessionStore {
   }
 
   close(): void {
-    if (this.#closed) return
+    if (this.#closed) {return}
     this.#closed = true
     this.#db.close()
   }
@@ -87,7 +87,7 @@ export class OwnerSessions {
     this.#clock = clock
   }
 
-  list(): SessionRow[] {
+  list(): Array<SessionRow> {
     return this.#db
       .query<Row, [string]>(`SELECT ${columns} FROM sessions WHERE user_id = ? AND cwd IS NOT NULL ORDER BY updated_at DESC, created_at DESC, rowid DESC`)
       .all(this.userId)
@@ -101,7 +101,9 @@ export class OwnerSessions {
     this.#db
       .query('INSERT INTO sessions (session_id, user_id, title, title_manual, cwd, pi_session_file, prompted, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
       .run(id, this.userId, title ?? untitled, title === undefined ? 0 : 1, cwd, piSessionFile ?? null, piSessionFile === undefined ? 0 : 1, now, now)
-    return this.get(id)!
+    const session = this.get(id)
+    if (!session) { throw new Error(`Created session ${id} is missing.`) }
+    return session
   }
 
   get(id: string): SessionRow | undefined {

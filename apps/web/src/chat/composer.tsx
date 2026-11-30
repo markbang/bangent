@@ -1,30 +1,19 @@
 import { Button, ComposerMenu, composerOptionId, FilePicker, Icon, SearchPicker, SendButton, Textarea } from '@bangent/ui'
 import { border, breakpoint, color, focus, pointer, radius, size, space, type } from '@bangent/ui/tokens.stylex'
-import * as stylex from '@stylexjs/stylex'
-import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
-import { type CatalogModel, type ModelRef, modelKey } from '@bangent/sdk'
-import {
-  appendTranscript,
-  type BuiltinCommand,
-  builtinCommands,
-  choiceItems,
-  commandItems,
-  createSendGuard,
-  detectTrigger,
-  insertReference,
-  maxMentionFiles,
-  mentionItems,
-  moveIndex,
-  removeTrigger,
-  type ComposerItem,
-  type Trigger,
-} from './composer-model'
+import { create, props } from '@stylexjs/stylex'
+import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import type { FormEvent, KeyboardEvent } from 'react';
+import { modelKey } from '@bangent/sdk';
+import type { CatalogModel, ModelRef } from '@bangent/sdk';
+import { appendTranscript, builtinCommands, choiceItems, commandItems, createSendGuard, detectTrigger, insertReference, maxMentionFiles, mentionItems, moveIndex, removeTrigger } from './composer-model';
+import type { BuiltinCommand, ComposerItem, Trigger } from './composer-model';
 import { useModelCatalog } from './model-catalog'
-import { finalTranscript, speechRecognition, type SpeechRecognitionLike } from './speech'
+import { finalTranscript, speechRecognition } from './speech';
+import type { SpeechRecognitionLike } from './speech';
 import { api } from '../api'
 
 /** What Pi offers in this session: its models, the current model's thinking levels and its `/` commands. */
-export type PiChoices = { models: readonly CatalogModel[]; thinkingLevels: readonly string[]; commands: readonly string[] }
+export type PiChoices = { models: ReadonlyArray<CatalogModel>; thinkingLevels: ReadonlyArray<string>; commands: ReadonlyArray<string> }
 
 export interface ComposerProps {
   sessionId: string | undefined
@@ -46,8 +35,8 @@ export interface ComposerProps {
   onModelChange: (model: ModelRef) => void
   onThinkingChange: (level: string) => void
   onCommand: (command: BuiltinCommand) => void
-  attachments: readonly File[]
-  onAttach: (files: File[]) => void
+  attachments: ReadonlyArray<File>
+  onAttach: (files: Array<File>) => void
   onRemoveAttachment: (index: number) => void
   /** Why the last send did not go out; shown above the input until the next attach or send. */
   error?: string
@@ -55,7 +44,7 @@ export interface ComposerProps {
 
 const narrowWritingLine = '@container (max-width: 20em)'
 
-const styles = stylex.create({
+const styles = create({
   form: {
     containerType: 'inline-size',
     display: 'flex',
@@ -178,17 +167,17 @@ const styles = stylex.create({
 const fileQueryDelayMs = 150
 
 /** Files in the session's directory matching `query`; empty while closed and on any error. */
-function useProjectFiles(sessionId: string | undefined, query: string | null): readonly string[] {
-  const [files, setFiles] = useState<readonly string[]>([])
+function useProjectFiles(sessionId: string | undefined, query: string | null): ReadonlyArray<string> {
+  const [files, setFiles] = useState<ReadonlyArray<string>>([])
   useEffect(() => {
-    if (query === null || sessionId === undefined) return
+    if (query === null || sessionId === undefined) {return}
     const abort = new AbortController()
     const timer = setTimeout(() => {
       api.sessions
         .files(sessionId, query, { signal: abort.signal })
         .then((next) => setFiles(next.slice(0, maxMentionFiles)))
         .catch(() => {
-          if (!abort.signal.aborted) setFiles([])
+          if (!abort.signal.aborted) {setFiles([])}
         })
     }, fileQueryDelayMs)
     return () => {
@@ -199,17 +188,18 @@ function useProjectFiles(sessionId: string | undefined, query: string | null): r
   return files
 }
 
+const subscribeToSupport = () => () => {}
+const supportsSpeech = () => speechRecognition() !== undefined
+const serverSpeechSupport = () => false
+
 function useDictation(append: (text: string) => void) {
-  const [supported, setSupported] = useState(false)
+  const supported = useSyncExternalStore(subscribeToSupport, supportsSpeech, serverSpeechSupport)
   const [recording, setRecording] = useState(false)
   const recognition = useRef<SpeechRecognitionLike | null>(null)
   const appendRef = useRef(append)
-  appendRef.current = append
+  useLayoutEffect(() => { appendRef.current = append }, [append])
 
-  useEffect(() => {
-    setSupported(speechRecognition() !== undefined)
-    return () => recognition.current?.stop()
-  }, [])
+  useEffect(() => () => recognition.current?.stop(), [])
 
   const toggle = () => {
     if (recognition.current) {
@@ -217,14 +207,14 @@ function useDictation(append: (text: string) => void) {
       return
     }
     const Recognition = speechRecognition()
-    if (!Recognition) return
+    if (!Recognition) {return}
     const next = new Recognition()
     next.continuous = true
     next.interimResults = false
     next.lang = navigator.language
     next.onresult = (event) => appendRef.current(finalTranscript(event))
     next.onend = next.onerror = () => {
-      if (recognition.current === next) recognition.current = null
+      if (recognition.current === next) {recognition.current = null}
       setRecording(false)
     }
     try {
@@ -232,6 +222,7 @@ function useDictation(append: (text: string) => void) {
       recognition.current = next
       setRecording(true)
     } catch (error) {
+      // oxlint-disable-next-line no-console -- Report the failure without dispatching a global error event.
       console.error('Dictation could not start', error)
     }
   }
@@ -263,7 +254,7 @@ export function Composer({
   const menuId = useId()
   const formRef = useRef<HTMLFormElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
-  useEffect(() => { if (focusOnCreate) inputRef.current?.focus() }, [focusOnCreate])
+  useEffect(() => { if (focusOnCreate) {inputRef.current?.focus()} }, [focusOnCreate])
   const [guard] = useState(createSendGuard)
   const pendingCaret = useRef<number | null>(null)
   const [caret, setCaret] = useState(0)
@@ -272,12 +263,10 @@ export function Composer({
   const [dismissedAt, setDismissedAt] = useState<number | null>(null)
   const [active, setActive] = useState(0)
   const [focused, setFocused] = useState(false)
-  const valueRef = useRef(value)
-  valueRef.current = value
 
   const dictation = useDictation((text) => {
-    const next = appendTranscript(valueRef.current, text)
-    if (next === valueRef.current) return
+    const next = appendTranscript(value, text)
+    if (next === value) {return}
     pendingCaret.current = next.length
     setCaret(next.length)
     onChange(next)
@@ -296,10 +285,11 @@ export function Composer({
   const open = focused && (thinkingOpen || (trigger !== null && trigger.start !== dismissedAt))
   const files = useProjectFiles(sessionId, open && trigger?.kind === 'mention' ? trigger.query : null)
   const commandsWanted = focused && trigger?.kind === 'command'
+  const loadCommandChoices = useEffectEvent(onLoadChoices)
   useEffect(() => {
-    if (commandsWanted) onLoadChoices()
+    if (commandsWanted) {loadCommandChoices()}
   }, [commandsWanted])
-  const items: ComposerItem[] = thinkingOpen
+  const items: Array<ComposerItem> = thinkingOpen
     ? choiceItems('thinking', choices?.thinkingLevels ?? [], thinkingLevel)
     : trigger?.kind === 'mention'
       ? mentionItems(files, trigger.query)
@@ -316,13 +306,13 @@ export function Composer({
   }
 
   const close = () => {
-    if (thinkingOpen) setThinkingOpen(false)
-    else if (trigger) setDismissedAt(trigger.start)
+    if (thinkingOpen) {setThinkingOpen(false)}
+    else if (trigger) {setDismissedAt(trigger.start)}
     focusInput()
   }
 
   const showModels = (next: boolean) => {
-    if (next) onLoadChoices()
+    if (next) {onLoadChoices()}
     setModelOpen(next)
   }
 
@@ -336,25 +326,25 @@ export function Composer({
   const runCommand = (command: BuiltinCommand, token: Trigger) => {
     const next = removeTrigger(value, token)
     setDraft(next.value, next.caret)
-    if (command === 'model') return showModels(true)
-    if (command === 'thinking') return showThinking()
+    if (command === 'model') {return showModels(true)}
+    if (command === 'thinking') {return showThinking()}
     onCommand(command)
     focusInput()
   }
 
   const choose = (index: number) => {
     const item = items[index]
-    if (!item) return
+    if (!item) {return}
     if (thinkingOpen) {
       onThinkingChange(item.insert)
       setThinkingOpen(false)
       focusInput()
       return
     }
-    if (!trigger) return
-    const name = item.insert.slice(1)
-    if (trigger.kind === 'command' && item.id.startsWith('builtin:') && (builtinCommands as readonly string[]).includes(name)) {
-      runCommand(name as BuiltinCommand, trigger)
+    if (!trigger) {return}
+    const command = builtinCommands.find((name) => item.id === `builtin:${name}`)
+    if (trigger.kind === 'command' && command) {
+      runCommand(command, trigger)
       return
     }
     const next = insertReference(value, trigger, item.insert)
@@ -368,7 +358,7 @@ export function Composer({
   const voiceLabel = dictation.recording ? 'Stop dictation' : 'Dictate'
   const thinkingLabel = `Thinking: ${thinkingLevel}`
   const submit = (behavior?: 'followUp') => {
-    if (!blank && !sendDisabled) onSend(behavior)
+    if (!blank && !sendDisabled) {onSend(behavior)}
   }
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -390,7 +380,7 @@ export function Composer({
         return
       }
     }
-    if (!guard.shouldSend(key)) return
+    if (!guard.shouldSend(key)) {return}
     event.preventDefault()
     submit(running && event.altKey ? 'followUp' : undefined)
   }
@@ -401,22 +391,22 @@ export function Composer({
       aria-label="Compose message"
       lang={catalog.lang}
       data-testid="composer"
-      {...stylex.props(styles.form, inline && styles.inline)}
+      {...props(styles.form, inline && styles.inline)}
       onSubmit={(event: FormEvent) => {
         event.preventDefault()
         submit()
       }}
     >
       {error ? (
-        <p data-testid="composer-error" role="alert" {...stylex.props(styles.error)}>
+        <p data-testid="composer-error" role="alert" {...props(styles.error)}>
           {error}
         </p>
       ) : null}
       {attachments.length > 0 ? (
-        <ul aria-label="Attachments" {...stylex.props(styles.attachments)}>
+        <ul aria-label="Attachments" {...props(styles.attachments)}>
           {attachments.map((file, index) => (
-            <li key={`${index}-${file.name}`} data-testid="attachment-chip" {...stylex.props(styles.chip)}>
-              <span data-testid="attachment-name" title={file.name} {...stylex.props(styles.chipName)}>
+            <li key={`${index}-${file.name}`} data-testid="attachment-chip" {...props(styles.chip)}>
+              <span data-testid="attachment-name" title={file.name} {...props(styles.chipName)}>
                 {file.name}
               </span>
               <Button
@@ -434,7 +424,7 @@ export function Composer({
           ))}
         </ul>
       ) : null}
-      <div {...stylex.props(styles.writing, inline && styles.inlineWriting)}>
+      <div {...props(styles.writing, inline && styles.inlineWriting)}>
         <Textarea
           embedded
           ref={inputRef}
@@ -448,7 +438,7 @@ export function Composer({
             const next = event.target.value
             const nextCaret = event.target.selectionStart
             const nextTrigger = detectTrigger(next, nextCaret)
-            if (!nextTrigger || nextTrigger.start !== dismissedAt) setDismissedAt(null)
+            if (!nextTrigger || nextTrigger.start !== dismissedAt) {setDismissedAt(null)}
             setThinkingOpen(false)
             setActive(0)
             setCaret(nextCaret)
@@ -457,7 +447,7 @@ export function Composer({
           onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
           onPaste={(event) => {
             const pasted = Array.from(event.clipboardData.files)
-            if (pasted.length === 0) return
+            if (pasted.length === 0) {return}
             event.preventDefault()
             onAttach(pasted)
           }}
@@ -471,8 +461,8 @@ export function Composer({
           }}
         />
       </div>
-      <div {...stylex.props(styles.tools, inline && styles.inlineTools)}>
-        <div {...stylex.props(styles.context)}>
+      <div {...props(styles.tools, inline && styles.inlineTools)}>
+        <div {...props(styles.context)}>
           <FilePicker label="Attach files" onFiles={onAttach} testIds={{ button: 'attach-button', input: 'attach-input' }} />
           <SearchPicker
             align={inline ? 'end' : 'start'}
@@ -491,12 +481,12 @@ export function Composer({
             value={catalog.value ?? ''}
             onValueChange={(key) => {
               const chosen = choices?.models.find((entry) => modelKey(entry) === key)
-              if (chosen) onModelChange(chosen)
+              if (chosen) {onModelChange(chosen)}
             }}
             trigger={
               <Button variant="quiet" style={styles.model} data-testid="model-button" aria-label={`${catalog.copy.choose}: ${catalog.label}`} title={catalog.label}>
-                <span {...stylex.props(styles.modelLabel)}>{catalog.label}</span>
-                <span {...stylex.props(styles.caret, modelOpen && styles.caretOpen)}><Icon name="chevron-down" /></span>
+                <span {...props(styles.modelLabel)}>{catalog.label}</span>
+                <span {...props(styles.caret, modelOpen && styles.caretOpen)}><Icon name="chevron-down" /></span>
               </Button>
             }
           />
@@ -528,7 +518,7 @@ export function Composer({
             onClick={dictation.toggle}
           >
             <Icon name={dictation.recording ? 'mic-off' : 'mic'} size={20} />
-            {dictation.recording ? <span data-testid="dictate-dot" aria-hidden="true" {...stylex.props(styles.dot)} /> : null}
+            {dictation.recording ? <span data-testid="dictate-dot" aria-hidden="true" {...props(styles.dot)} /> : null}
           </Button>
         ) : null}
         {running ? <SendButton mode="stop" label="Stop" data-testid="stop-button" onClick={onStop} /> : null}

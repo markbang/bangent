@@ -6,12 +6,12 @@ import { join, sep } from 'node:path'
 import { AttachmentStore, AttachmentTooLargeError, MAX_ATTACHMENT_BYTES, uploadTimeoutMs } from '../../agent/src/attachments/attachment-store'
 import { SessionStore } from '../../agent/src/sessions/session-store'
 
-const tempDirs: string[] = []
+const tempDirs: Array<string> = []
 const stores: Array<AttachmentStore | SessionStore> = []
 
 afterEach(() => {
-  for (const store of stores.splice(0)) store.close()
-  for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+  for (const store of stores.splice(0)) {store.close()}
+  for (const dir of tempDirs.splice(0)) {rmSync(dir, { recursive: true, force: true })}
 })
 
 function setup() {
@@ -30,7 +30,7 @@ function setup() {
 
 const bytes = (text: string) => new TextEncoder().encode(text)
 
-const filesUnder = (dir: string): string[] =>
+const filesUnder = (dir: string): Array<string> =>
   existsSync(dir) ? readdirSync(dir, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => entry.name) : []
 
 describe('AttachmentStore', () => {
@@ -62,7 +62,7 @@ describe('AttachmentStore', () => {
     const { id } = sessions.create({ cwd: '/tmp' })
     const saved = attachments.save({ sessionId: id, filename: '../../evil.txt', mediaType: 'text/plain', data: bytes('x') })
     expect(saved.filename).toBe('evil.txt')
-    expect(attachments.save({ sessionId: id, filename: '..\\..\\win.txt', mediaType: 'text/plain', data: bytes('x') }).filename).toBe('win.txt')
+    expect(attachments.save({ sessionId: id, filename: String.raw`..\..\win.txt`, mediaType: 'text/plain', data: bytes('x') }).filename).toBe('win.txt')
     expect(attachments.save({ sessionId: id, filename: '\u0000..', mediaType: 'text/plain', data: bytes('x') }).filename).toBe('attachment')
     expect(attachments.get(id, saved.id)!.path.startsWith(join(root, id) + sep)).toBe(true)
     expect(readdirSync(join(root, '..')).sort()).toEqual(['attachments', 'bangent.sqlite', 'bangent.sqlite-shm', 'bangent.sqlite-wal'])

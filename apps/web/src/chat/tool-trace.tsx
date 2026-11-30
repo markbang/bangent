@@ -1,35 +1,21 @@
 import { Disclosure, Icon, Spinner, ThinkingIndicator, visuallyHidden } from '@bangent/ui'
 import { border, color, motion, radius, size, space, type } from '@bangent/ui/tokens.stylex'
-import * as stylex from '@stylexjs/stylex'
+import { create, keyframes, props } from '@stylexjs/stylex'
 import { useEffect, useRef, useState } from 'react'
 import { ReplyText } from './reply-text'
-import {
-  formatDuration,
-  formatTraceAnnouncement,
-  formatTraceSummary,
-  stepDiffStats,
-  stepTarget,
-  stepText,
-  thinkingPreview,
-  traceStats,
-  type MessageStep,
-  type StepStatus,
-  type ThinkingStep,
-  type ToolStep,
-  type TraceItem,
-  type TraceStats,
-} from './transcript'
+import { formatDuration, formatTraceAnnouncement, formatTraceSummary, stepDiffStats, stepTarget, stepText, thinkingPreview, traceStats } from './transcript';
+import type { MessageStep, StepStatus, ThinkingStep, ToolStep, TraceItem, TraceStats } from './transcript';
 import { ToolOutput } from './tool-output'
 
 const reducedMotion = '@media (prefers-reduced-motion: reduce)'
 const forcedColors = '@media (forced-colors: active)'
 
-const shimmer = stylex.keyframes({
+const shimmer = keyframes({
   '0%': { backgroundPosition: '150% center' },
   '100%': { backgroundPosition: '-50% center' },
 })
 
-const styles = stylex.create({
+const styles = create({
   root: { minWidth: 0 },
   row: {
     display: 'flex',
@@ -204,34 +190,30 @@ const styles = stylex.create({
  */
 function useAnnouncement(stats: TraceStats, live: boolean): string {
   const [announcement, setAnnouncement] = useState('')
-  const seenLive = useRef(false)
+  const [seenLive, setSeenLive] = useState(false)
   const latest = useRef(stats)
-  const lastFinished = useRef('')
+  const [previousKey, setPreviousKey] = useState('')
   const key = live
     ? `running:${stats.currentTool?.id ?? (stats.thinking ? 'thinking' : 'pending')}`
     : `done:${stats.toolCount}:${stats.messageCount}:${stats.failures}:${stats.durationMs ?? ''}`
 
-  useEffect(() => {
-    latest.current = stats
-  })
+  if (previousKey !== key) {
+    setPreviousKey(key)
+    if (live) {
+      setSeenLive(true)
+      if (stats.running) {setAnnouncement(formatTraceAnnouncement(stats))}
+    }
+  }
+  useEffect(() => { latest.current = stats }, [stats])
 
   useEffect(() => {
-    if (live) {
-      seenLive.current = true
-      lastFinished.current = ''
-      if (stats.running) setAnnouncement(formatTraceAnnouncement(stats))
-      return
-    }
-    if (!seenLive.current) return
+    if (live || !seenLive) {return}
     // The last step's end time lands a render after completion; wait for it before speaking.
     const timer = setTimeout(() => {
-      const text = formatTraceAnnouncement(latest.current)
-      if (text === lastFinished.current) return
-      lastFinished.current = text
-      setAnnouncement(text)
+      setAnnouncement(formatTraceAnnouncement(latest.current))
     }, 0)
     return () => clearTimeout(timer)
-  }, [key, live])
+  }, [key, live, seenLive])
 
   return announcement
 }
@@ -244,11 +226,11 @@ const shown = (status: StepStatus): ShownStatus => (status === 'streaming' ? 'ru
 
 function StatusIcon({ status }: { status: ShownStatus }) {
   return (
-    <span {...stylex.props(styles.cell)}>
+    <span {...props(styles.cell)}>
       {status === 'running' ? (
         <Spinner label={statusLabel.running} />
       ) : (
-        <span role="img" aria-label={statusLabel[status]} {...stylex.props(styles.status, status === 'failed' ? styles.failed : styles.done)}>
+        <span role="img" aria-label={statusLabel[status]} {...props(styles.status, status === 'failed' ? styles.failed : styles.done)}>
           <Icon name={status === 'failed' ? 'x' : 'check'} tone="inherit" />
         </span>
       )}
@@ -260,19 +242,19 @@ function StepLine({ step }: { step: ToolStep }) {
   const target = stepTarget(step)
   const diffStats = stepDiffStats(step)
   return (
-    <span {...stylex.props(styles.row)}>
+    <span {...props(styles.row)}>
       <StatusIcon status={shown(step.status)} />
-      <span title={stepText(step)} {...stylex.props(styles.text)}>
-        <span {...stylex.props(styles.action)}>{step.name}</span>
-        {target ? <span {...stylex.props(styles.target)}> {target}</span> : null}
+      <span title={stepText(step)} {...props(styles.text)}>
+        <span {...props(styles.action)}>{step.name}</span>
+        {target ? <span {...props(styles.target)}> {target}</span> : null}
       </span>
       {diffStats ? (
-        <span {...stylex.props(styles.diffStats)}>
-          {diffStats.added > 0 ? <span {...stylex.props(styles.added)}>+{diffStats.added}</span> : null}
-          {diffStats.removed > 0 ? <span {...stylex.props(styles.removed)}>−{diffStats.removed}</span> : null}
+        <span {...props(styles.diffStats)}>
+          {diffStats.added > 0 ? <span {...props(styles.added)}>+{diffStats.added}</span> : null}
+          {diffStats.removed > 0 ? <span {...props(styles.removed)}>−{diffStats.removed}</span> : null}
         </span>
       ) : null}
-      {step.durationMs !== undefined ? <span {...stylex.props(styles.duration)}>{formatDuration(step.durationMs)}</span> : null}
+      {step.durationMs !== undefined ? <span {...props(styles.duration)}>{formatDuration(step.durationMs)}</span> : null}
     </span>
   )
 }
@@ -281,7 +263,7 @@ function ToolStepRow({ step }: { step: ToolStep }) {
   const [open, setOpen] = useState(false)
   const failed = step.status === 'failed'
   return (
-    <li data-testid="tool-step" {...stylex.props(styles.step)}>
+    <li data-testid="tool-step" {...props(styles.step)}>
       {step.output ? (
         <Disclosure
           open={open}
@@ -290,12 +272,12 @@ function ToolStepRow({ step }: { step: ToolStep }) {
           panelTestId="tool-step-panel"
           trigger={<StepLine step={step} />}
         >
-          <div {...stylex.props(styles.stepPanel)}>
+          <div {...props(styles.stepPanel)}>
             <ToolOutput step={step} />
           </div>
         </Disclosure>
       ) : (
-        <div {...stylex.props(styles.plainRow)}>
+        <div {...props(styles.plainRow)}>
           <StepLine step={step} />
         </div>
       )}
@@ -307,29 +289,29 @@ function ThinkingStepRow({ step }: { step: ThinkingStep }) {
   const [open, setOpen] = useState(false)
   const preview = thinkingPreview(step.text)
   return (
-    <li data-testid="thinking-step" {...stylex.props(styles.step)}>
+    <li data-testid="thinking-step" {...props(styles.step)}>
       <Disclosure
         open={open}
         onOpenChange={setOpen}
         triggerTestId="thinking-step-trigger"
         panelTestId="thinking-step-panel"
         trigger={
-          <span {...stylex.props(styles.row, styles.proseRow)}>
-            <span {...stylex.props(styles.cell, step.streaming && styles.cellLive)}>
-              {step.streaming ? <ThinkingIndicator label="Thinking" /> : <span aria-hidden {...stylex.props(styles.dot)} />}
+          <span {...props(styles.row, styles.proseRow)}>
+            <span {...props(styles.cell, step.streaming && styles.cellLive)}>
+              {step.streaming ? <ThinkingIndicator label="Thinking" /> : <span aria-hidden {...props(styles.dot)} />}
             </span>
-            <span {...stylex.props(styles.proseLabel, step.streaming && styles.shimmerText)}>{step.streaming ? 'Thinking…' : 'Thought'}</span>
-            {preview ? <span {...stylex.props(styles.prosePreview)}>{preview}</span> : null}
-            <span aria-hidden {...stylex.props(styles.cell)}>
-              <span {...stylex.props(styles.chevron, open && styles.chevronOpen)}>
+            <span {...props(styles.proseLabel, step.streaming && styles.shimmerText)}>{step.streaming ? 'Thinking…' : 'Thought'}</span>
+            {preview ? <span {...props(styles.prosePreview)}>{preview}</span> : null}
+            <span aria-hidden {...props(styles.cell)}>
+              <span {...props(styles.chevron, open && styles.chevronOpen)}>
                 <Icon name="chevron-down" tone="inherit" />
               </span>
             </span>
           </span>
         }
       >
-        <div {...stylex.props(styles.stepPanel)}>
-          <p {...stylex.props(styles.thoughtBody)}>{step.text}</p>
+        <div {...props(styles.stepPanel)}>
+          <p {...props(styles.thoughtBody)}>{step.text}</p>
         </div>
       </Disclosure>
     </li>
@@ -340,28 +322,28 @@ function MessageStepRow({ step }: { step: MessageStep }) {
   const [open, setOpen] = useState(false)
   const preview = thinkingPreview(step.text)
   return (
-    <li data-testid="message-step" {...stylex.props(styles.step)}>
+    <li data-testid="message-step" {...props(styles.step)}>
       <Disclosure
         open={open}
         onOpenChange={setOpen}
         triggerTestId="message-step-trigger"
         panelTestId="message-step-panel"
         trigger={
-          <span {...stylex.props(styles.row, styles.proseRow)}>
-            <span {...stylex.props(styles.cell)}>
-              <span aria-hidden {...stylex.props(styles.messageDot)} />
+          <span {...props(styles.row, styles.proseRow)}>
+            <span {...props(styles.cell)}>
+              <span aria-hidden {...props(styles.messageDot)} />
             </span>
-            <span {...stylex.props(styles.proseLabel)}>Message</span>
-            {preview ? <span {...stylex.props(styles.prosePreview)}>{preview}</span> : null}
-            <span aria-hidden {...stylex.props(styles.cell)}>
-              <span {...stylex.props(styles.chevron, open && styles.chevronOpen)}>
+            <span {...props(styles.proseLabel)}>Message</span>
+            {preview ? <span {...props(styles.prosePreview)}>{preview}</span> : null}
+            <span aria-hidden {...props(styles.cell)}>
+              <span {...props(styles.chevron, open && styles.chevronOpen)}>
                 <Icon name="chevron-down" tone="inherit" />
               </span>
             </span>
           </span>
         }
       >
-        <div {...stylex.props(styles.stepPanel)}>
+        <div {...props(styles.stepPanel)}>
           <ReplyText text={step.text} streaming={false} />
         </div>
       </Disclosure>
@@ -370,7 +352,7 @@ function MessageStepRow({ step }: { step: MessageStep }) {
 }
 
 export interface ToolTraceProps {
-  items: readonly TraceItem[]
+  items: ReadonlyArray<TraceItem>
   /** The trailing trace of a response still streaming: more steps may follow. */
   pending?: boolean
 }
@@ -385,7 +367,7 @@ export function ToolTrace({ items, pending = false }: ToolTraceProps) {
   const announcement = useAnnouncement(stats, live)
 
   return (
-    <div data-testid="tool-group" aria-live="off" {...stylex.props(styles.root)}>
+    <div data-testid="tool-group" aria-live="off" {...props(styles.root)}>
       <Disclosure
         inline
         open={open}
@@ -393,25 +375,25 @@ export function ToolTrace({ items, pending = false }: ToolTraceProps) {
         triggerTestId="tool-summary"
         panelTestId="tool-panel"
         trigger={
-          <span {...stylex.props(styles.row, styles.summary, live && styles.summaryLive)}>
+          <span {...props(styles.row, styles.summary, live && styles.summaryLive)}>
             {live ? (
-              <span {...stylex.props(styles.cell, styles.cellLive)}>
+              <span {...props(styles.cell, styles.cellLive)}>
                 <ThinkingIndicator label={stats.currentTool ? 'Running' : 'Thinking'} />
               </span>
             ) : null}
-            <span {...stylex.props(live && styles.shimmerText)}>{formatTraceSummary(stats, items, pending)}</span>
-            {stats.failures > 0 && <span {...stylex.props(styles.failed)}> · {stats.failures} failed</span>}
-            <span aria-hidden {...stylex.props(styles.cell)}>
-              <span {...stylex.props(styles.chevron, open && styles.chevronOpen)}>
+            <span {...props(live && styles.shimmerText)}>{formatTraceSummary(stats, items, pending)}</span>
+            {stats.failures > 0 && <span {...props(styles.failed)}> · {stats.failures} failed</span>}
+            <span aria-hidden {...props(styles.cell)}>
+              <span {...props(styles.chevron, open && styles.chevronOpen)}>
                 <Icon name="chevron-down" tone="inherit" />
               </span>
             </span>
           </span>
         }
       >
-        <div {...stylex.props(styles.rail)}>
+        <div {...props(styles.rail)}>
           {singleThought ? (
-            <p data-testid="thinking-panel" {...stylex.props(styles.thoughtBody)}>
+            <p data-testid="thinking-panel" {...props(styles.thoughtBody)}>
               {singleThought.text}
             </p>
           ) : singleMessage ? (
@@ -419,7 +401,7 @@ export function ToolTrace({ items, pending = false }: ToolTraceProps) {
               <ReplyText text={singleMessage.text} streaming={false} />
             </div>
           ) : (
-            <ol {...stylex.props(styles.steps)}>
+            <ol {...props(styles.steps)}>
               {items.map((item) =>
                 item.kind === 'thinking' ? (
                   <ThinkingStepRow key={item.step.id} step={item.step} />
@@ -433,7 +415,7 @@ export function ToolTrace({ items, pending = false }: ToolTraceProps) {
           )}
         </div>
       </Disclosure>
-      <span data-testid="tool-live" role="status" aria-live="polite" aria-atomic="true" {...stylex.props(visuallyHidden.root)}>
+      <span data-testid="tool-live" role="status" aria-live="polite" aria-atomic="true" {...props(visuallyHidden.root)}>
         {announcement}
       </span>
     </div>

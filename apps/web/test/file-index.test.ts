@@ -12,7 +12,7 @@ test('a mention names a project-relative path, or nothing', () => {
 })
 
 test('mentions are checked in one batch, and missing files again after a run', async () => {
-  const asked: string[][] = []
+  const asked: Array<Array<string>> = []
   let present = ['a.ts']
   const index = new FileIndex(async (paths) => { asked.push(paths); return paths.filter((path) => present.includes(path)) })
   let changes = 0

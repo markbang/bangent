@@ -8,7 +8,7 @@ const staleAfterMs = 24 * 60 * 60_000
  * Keeps the database's record of runs in flight, and picks up every run the previous server stopped in the middle of (ADR 0020).
  * Resolves once each one runs again or is let go; a session that cannot be picked up is logged and left as it is.
  */
-export async function resumeInterruptedRuns({ store, hosts, log = console.log, now = Date.now() }: { store: SessionStore; hosts: SessionHosts; log?: (line: string) => void; now?: number }): Promise<void> {
+export async function resumeInterruptedRuns({ store, hosts, log = (line) => process.stdout.write(`${line}\n`), now = Date.now() }: { store: SessionStore; hosts: SessionHosts; log?: (line: string) => void; now?: number }): Promise<void> {
   const inFlight = store.runsInFlight()
   hosts.onRun((id, running) => store.markRun(id, running))
   for (const run of inFlight) {
@@ -19,9 +19,9 @@ export async function resumeInterruptedRuns({ store, hosts, log = console.log, n
     }
     try {
       const live = await hosts.ensure(run.id, { cwd: run.cwd, ...(run.piSessionFile && { sessionFile: run.piSessionFile }) })
-      if (live.sessionFile && live.sessionFile !== run.piSessionFile) store.setPiSessionFile(run.id, live.sessionFile)
-      if (await live.resume()) log(`bangent: picked up the run a restart interrupted in ${run.id}`)
-      else store.markRun(run.id, false)
+      if (live.sessionFile && live.sessionFile !== run.piSessionFile) {store.setPiSessionFile(run.id, live.sessionFile)}
+      if (await live.resume()) {log(`bangent: picked up the run a restart interrupted in ${run.id}`)}
+      else {store.markRun(run.id, false)}
     } catch (error) {
       store.markRun(run.id, false)
       log(`bangent: could not pick up the run of ${run.id}: ${error instanceof Error ? error.message : String(error)}`)

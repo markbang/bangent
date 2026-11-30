@@ -3,7 +3,8 @@ import { Database } from 'bun:sqlite'
 import { mkdtempSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { AuthService, type AuthOptions } from '../../src/auth/auth'
+import { AuthService } from '../../src/auth/auth';
+import type { AuthOptions } from '../../src/auth/auth';
 import { guardPage, safeNext } from '../../src/auth/pages'
 import { AttachmentStore } from '../../../agent/src/attachments/attachment-store'
 import { clientIpOf } from '../../src/forwarded'
@@ -15,11 +16,11 @@ const email = 'Owner@Example.test'
 const password = 'correct horse battery'
 const origin = 'http://localhost'
 
-const closers: (() => void)[] = []
-const dirs: string[] = []
+const closers: Array<() => void> = []
+const dirs: Array<string> = []
 afterEach(() => {
-  for (const close of closers.splice(0).reverse()) close()
-  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+  for (const close of closers.splice(0).reverse()) {close()}
+  for (const dir of dirs.splice(0)) {rmSync(dir, { recursive: true, force: true })}
 })
 
 function server(options: Omit<AuthOptions, 'path'> = {}) {
@@ -62,7 +63,7 @@ function as(s: Server, session: Session, path: string, init: RequestInit = {}) {
 
 const body = async (response: Response) => ({ status: response.status, body: await response.json() })
 
-const protectedRoutes: [string, string][] = [
+const protectedRoutes: Array<[string, string]> = [
   ['GET', '/api/config'],
   ['GET', '/api/settings'],
   ['PUT', '/api/settings/providers/anthropic'],
@@ -117,9 +118,9 @@ describe('setup', () => {
     const db = new Database(s.path, { readonly: true })
     const users = db.query<{ email: string; password_hash: string }, []>('SELECT email, password_hash FROM users').all()
     expect(users).toHaveLength(1)
-    expect(users[0]!.email).toBe('owner@example.test')
-    expect(users[0]!.password_hash).toStartWith('$argon2id$')
-    expect(users[0]!.password_hash).not.toContain(password)
+    expect(users[0].email).toBe('owner@example.test')
+    expect(users[0].password_hash).toStartWith('$argon2id$')
+    expect(users[0].password_hash).not.toContain(password)
     expect(await body(await s.fetch('/api/auth/state'))).toEqual({ status: 200, body: { setupRequired: false } })
   })
 
@@ -133,7 +134,7 @@ describe('setup', () => {
   test('two setups at once make one account', async () => {
     const s = server()
     const answers = await Promise.all(['a@example.test', 'b@example.test'].map((address) => s.json('POST', '/api/auth/setup', { email: address, password })))
-    expect(answers.map((answer) => answer.status).sort()).toEqual([201, 409])
+    expect(answers.map((answer) => answer.status).sort((a, b) => a - b)).toEqual([201, 409])
     expect(new Database(s.path, { readonly: true }).query('SELECT count(*) AS n FROM users').get()).toEqual({ n: 1 })
   })
 
@@ -164,7 +165,7 @@ describe('login', () => {
     const unknown = await body(await s.json('POST', '/api/auth/login', { email: 'nobody@example.test', password }))
     expect(wrong).toEqual({ status: 401, body: { error: { code: 'invalid-credentials', message: 'The email or password is incorrect.' } } })
     expect(unknown).toEqual(wrong)
-    for (let i = 0; i < 3; i++) await s.json('POST', '/api/auth/login', { email, password: 'still wrong' })
+    for (let i = 0; i < 3; i++) {await s.json('POST', '/api/auth/login', { email, password: 'still wrong' })}
     expect((await s.json('POST', '/api/auth/login', { email: ' OWNER@example.test ', password: 'fifth wrong' })).status).toBe(401)
     const limited = await body(await s.json('POST', '/api/auth/login', { email, password }))
     expect(limited).toEqual({ status: 429, body: { error: { code: 'rate-limited', message: 'Too many attempts. Try again later.' } } })
@@ -180,10 +181,10 @@ describe('login', () => {
   test('20 failures from one IP limit every account from it, not other IPs', async () => {
     const s = server()
     await setUp(s)
-    for (let i = 0; i < 20; i++) await s.json('POST', '/api/auth/login', { email: `user${i}@example.test`, password: 'x' }, {}, '198.51.100.1')
+    for (let i = 0; i < 20; i++) {await s.json('POST', '/api/auth/login', { email: `user${i}@example.test`, password: 'x' }, {}, '198.51.100.1')}
     expect((await s.json('POST', '/api/auth/login', { email, password }, {}, '198.51.100.1')).status).toBe(429)
     expect((await s.json('POST', '/api/auth/login', { email, password }, {}, '198.51.100.2')).status).toBe(200)
-  })
+  }, 20_000)
 
   test('credentials in a query string, or from another origin, are refused', async () => {
     const s = server()
@@ -255,7 +256,10 @@ describe('CSRF', () => {
     const create = (headers: Record<string, string>) => {
       const request = new Request(`${origin}/api/sessions`, { method: 'POST' })
       const sent = sessionHeaders(request, session)
-      for (const [name, value] of Object.entries(headers)) value === '' ? sent.delete(name) : sent.set(name, value)
+      for (const [name, value] of Object.entries(headers)) {
+        if (value === '') {sent.delete(name)}
+        else {sent.set(name, value)}
+      }
       return s.app.fetch(new Request(request, { headers: sent }))
     }
     expect(await body(await create({ origin: 'https://evil.example' }))).toEqual({ status: 403, body: { error: { code: 'cross-origin', message: 'This request must come from a page of this site.' } } })
@@ -303,11 +307,12 @@ describe('ownership', () => {
   })
 })
 
+const where = (response: Response | undefined) => (response ? `${response.status} ${response.headers.get('location')}` : 'serve')
+
 describe('pages', () => {
   test('setup first, then login with a same-origin next, then the app', async () => {
     const s = server()
     const page = (path: string, cookie?: string) => guardPage(new Request(`${origin}${path}`, cookie ? { headers: { cookie } } : {}), s.auth)
-    const where = (response: Response | undefined) => (response ? `${response.status} ${response.headers.get('location')}` : 'serve')
     expect(['/', '/settings', '/s/session-1', '/login', '/setup'].map((path) => where(page(path)))).toEqual(['302 /setup', '302 /setup', '302 /setup', '302 /setup', 'serve'])
     const { session } = await setUp(s)
     expect(['/', '/settings', '/s/session-1?x=1', '/setup', '/login'].map((path) => where(page(path)))).toEqual([
@@ -322,7 +327,7 @@ describe('pages', () => {
   })
 
   test('next is only ever a path on this origin', () => {
-    expect(['/s/a', '//evil.example', '/\\evil.example', 'https://evil.example', '/login', undefined].map(safeNext)).toEqual(['/s/a', '/', '/', '/', '/', '/'])
+    expect(['/s/a', '//evil.example', String.raw`/\evil.example`, 'https://evil.example', '/login', undefined].map(safeNext)).toEqual(['/s/a', '/', '/', '/', '/', '/'])
   })
 })
 

@@ -5,7 +5,7 @@ type Final = Exclude<ExecFrame, { out: string }>
 
 type Job = {
   /** Output kept, oldest first; `dropped` bytes before it were discarded to stay under `maxOutputBytes`. */
-  chunks: Buffer[]
+  chunks: Array<Buffer>
   kept: number
   dropped: number
   final: Final | undefined
@@ -49,7 +49,7 @@ export class Jobs {
 
   /** Starts the job unless one with this id exists; either way the job is then read with `follow`. */
   start(id: string, request: ExecRequest): void {
-    if (this.#jobs.has(id)) return
+    if (this.#jobs.has(id)) {return}
     const job: Job = { chunks: [], kept: 0, dropped: 0, final: undefined, finishedAt: 0, abort: new AbortController(), listeners: new Set() }
     this.#jobs.set(id, job)
     const env = Object.fromEntries(Object.entries({ ...this.#env, ...request.env }).filter((entry): entry is [string, string] => entry[1] !== undefined))
@@ -77,13 +77,13 @@ export class Jobs {
       return () => {}
     }
     let at = job.dropped
-    const backlog: Buffer[] = []
+    const backlog: Array<Buffer> = []
     for (const chunk of job.chunks) {
       const end = at + chunk.length
-      if (end > from) backlog.push(at >= from ? chunk : chunk.subarray(from - at))
+      if (end > from) {backlog.push(at >= from ? chunk : chunk.subarray(from - at))}
       at = end
     }
-    if (backlog.length > 0) send({ out: Buffer.concat(backlog).toString('base64') })
+    if (backlog.length > 0) {send({ out: Buffer.concat(backlog).toString('base64') })}
     if (job.final) {
       send(job.final)
       return () => {}
@@ -94,7 +94,7 @@ export class Jobs {
 
   kill(id: string): boolean {
     const job = this.#jobs.get(id)
-    if (!job || job.final) return false
+    if (!job || job.final) {return false}
     job.abort.abort()
     return true
   }
@@ -102,25 +102,28 @@ export class Jobs {
   /** Forgets finished jobs older than `keepMs`. */
   sweep(): void {
     const now = this.#now()
-    for (const [id, job] of this.#jobs) if (job.final && now - job.finishedAt > this.#keepMs) this.#jobs.delete(id)
+    for (const [id, job] of this.#jobs) {
+      if (job.final && now - job.finishedAt > this.#keepMs) { this.#jobs.delete(id) }
+    }
   }
 
   #append(job: Job, chunk: Buffer): void {
     job.chunks.push(chunk)
     job.kept += chunk.length
     while (job.kept > this.#maxOutputBytes && job.chunks.length > 1) {
-      const oldest = job.chunks.shift()!
+      const oldest = job.chunks.shift()
+      if (!oldest) { break }
       job.kept -= oldest.length
       job.dropped += oldest.length
     }
     const frame: ExecFrame = { out: chunk.toString('base64') }
-    for (const listener of job.listeners) listener(frame)
+    for (const listener of job.listeners) {listener(frame)}
   }
 
   #finish(job: Job, final: Final): void {
     job.final = final
     job.finishedAt = this.#now()
-    for (const listener of job.listeners) listener(final)
+    for (const listener of job.listeners) {listener(final)}
     job.listeners.clear()
   }
 }

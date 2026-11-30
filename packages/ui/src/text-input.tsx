@@ -1,6 +1,8 @@
 import { Input } from '@base-ui/react/input'
-import * as stylex from '@stylexjs/stylex'
-import { useId, type ChangeEvent, type FocusEvent, type KeyboardEvent, type Ref } from 'react'
+import { create, props as stylexProps } from '@stylexjs/stylex'
+import type { StyleXStyles } from '@stylexjs/stylex'
+import { useId } from 'react';
+import type { ChangeEvent, FocusEvent, KeyboardEvent, Ref } from 'react';
 import { focusRing, surface } from './styles'
 import { space } from './tokens.stylex'
 
@@ -22,10 +24,10 @@ export interface TextInputProps {
   maxLength?: number
   inputRef?: Ref<HTMLInputElement>
   /** Page-level layout for the input, applied after the surface styles. */
-  style?: stylex.StyleXStyles
+  style?: StyleXStyles
 }
 
-const styles = stylex.create({
+const styles = create({
   field: {
     display: 'flex',
     flexDirection: 'column',
@@ -55,9 +57,9 @@ export function TextInput({
 }: TextInputProps) {
   const id = useId()
   return (
-    <div {...stylex.props(styles.field)}>
+    <div {...stylexProps(styles.field)}>
       {hideLabel ? null : (
-        <label htmlFor={id} {...stylex.props(surface.label)}>
+        <label htmlFor={id} {...stylexProps(surface.label)}>
           {label}
         </label>
       )}
@@ -78,7 +80,7 @@ export function TextInput({
         autoFocus={autoFocus}
         disabled={disabled}
         maxLength={maxLength}
-        {...stylex.props(surface.field, surface.input, focusRing.ring, style)}
+        {...stylexProps(surface.field, surface.input, focusRing.ring, style)}
       />
     </div>
   )

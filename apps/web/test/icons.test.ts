@@ -31,14 +31,14 @@ const expected = [
 
 describe('icon set', () => {
   test('exports exactly the product icons, each once', () => {
-    expect<string[]>([...iconNames].sort()).toEqual([...expected].sort())
+    expect<Array<string>>([...iconNames].sort()).toEqual([...expected].sort())
     expect(new Set(iconNames).size).toBe(iconNames.length)
   })
 
   test('every icon has one short, unique label', () => {
-    expect<string[]>(Object.keys(iconLabels).sort()).toEqual([...iconNames].sort())
+    expect<Array<string>>(Object.keys(iconLabels).sort()).toEqual([...iconNames].sort())
     const labels = iconNames.map((name) => iconLabels[name].trim())
-    for (const label of labels) expect(label.length).toBeGreaterThan(0)
+    for (const label of labels) {expect(label.length).toBeGreaterThan(0)}
     expect(new Set(labels).size).toBe(labels.length)
   })
 })

@@ -1,6 +1,7 @@
 import { IconButton } from '@bangent/ui'
 import { useSyncExternalStore } from 'react'
-import { currentTheme, subscribeTheme, toggleTheme, type Theme } from '../appearance'
+import { currentTheme, subscribeTheme, toggleTheme } from '../appearance';
+import type { Theme } from '../appearance';
 
 export interface ThemeState {
   theme: Theme

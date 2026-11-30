@@ -18,7 +18,8 @@ bun install
 ```bash
 bun dev               # development server
 bun test              # unit, integration and structural checks
-bun run typecheck     # TypeScript, all workspaces
+bun run lint          # Oxlint with the Cloudflare preset
+bun run typecheck     # bun check, all workspaces
 bun run build         # production build
 bun run test:e2e      # Playwright end-to-end
 bun run contrast      # colour contrast check for design tokens

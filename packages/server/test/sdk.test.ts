@@ -30,7 +30,7 @@ test('the SDK drives the real API: projects, a session, a prompt followed to its
     let view = snapshot.view
     for await (const { record } of api.sessions.events(session.id, snapshot.cursor!)) {
       view = applyRecord(view, record)
-      if (record.type === 'agent_settled') break
+      if (record.type === 'agent_settled') {break}
     }
     expect(assistantText(view)).toBe('ack: through the sdk')
     expect((await api.sessions.rename(session.id, 'Named')).title).toBe('Named')
@@ -38,7 +38,7 @@ test('the SDK drives the real API: projects, a session, a prompt followed to its
     await api.sessions.delete(session.id)
     const missing = await api.sessions.get(session.id).catch((error: unknown) => error)
     expect(missing).toBeInstanceOf(ApiError)
-    expect((missing as ApiError).code).toBe('session-not-found')
+    expect(missing).toHaveProperty('code', 'session-not-found')
   } finally {
     await server.close()
   }

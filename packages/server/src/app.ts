@@ -3,7 +3,8 @@ import { Hono } from 'hono'
 import { ApiError, assertNoQuery, finishRoutes, readJson } from '@bangent/internal/http'
 import type { PlatformAccess } from '@bangent/internal/platform-access'
 import type { AuthService } from './auth/auth'
-import { type AuthEnv, clearCookies, clientIp, currentSession, issueCookies, requireOwner } from './auth/http'
+import { clearCookies, clientIp, currentSession, issueCookies, requireOwner } from './auth/http';
+import type { AuthEnv } from './auth/http';
 
 export type ChatAppOptions = {
   auth: AuthService
@@ -23,8 +24,8 @@ export function createChatApp({ auth, access, agent }: ChatAppOptions) {
     const { email, password } = await readJson(c, '{ "email": string, "password": string }', 'invalid-setup')
     const result = await auth.setup({ email, password })
     if (!result.ok) {
-      if (result.reason === 'complete') throw new ApiError(409, 'setup-complete', 'This server already has its account. Sign in instead.')
-      if (result.reason === 'invalid-email') throw new ApiError(400, 'invalid-setup', 'Enter an email address.')
+      if (result.reason === 'complete') {throw new ApiError(409, 'setup-complete', 'This server already has its account. Sign in instead.')}
+      if (result.reason === 'invalid-email') {throw new ApiError(400, 'invalid-setup', 'Enter an email address.')}
       throw new ApiError(400, 'invalid-setup', 'Use a password of at least 8 characters.')
     }
     issueCookies(c, result.session)
@@ -37,7 +38,7 @@ export function createChatApp({ auth, access, agent }: ChatAppOptions) {
     const previous = currentSession(c)
     const result = await auth.login({ email, password, ip: clientIp(c), ...(previous !== undefined && { previous }) })
     if (!result.ok) {
-      if (result.reason === 'limited') throw new ApiError(429, 'rate-limited', 'Too many attempts. Try again later.')
+      if (result.reason === 'limited') {throw new ApiError(429, 'rate-limited', 'Too many attempts. Try again later.')}
       throw new ApiError(401, 'invalid-credentials', 'The email or password is incorrect.')
     }
     issueCookies(c, result.session)
@@ -46,7 +47,7 @@ export function createChatApp({ auth, access, agent }: ChatAppOptions) {
 
   app.post(paths.logout, (c) => {
     const session = currentSession(c)
-    if (session !== undefined) auth.logout(session)
+    if (session !== undefined) {auth.logout(session)}
     clearCookies(c)
     return c.json({ ok: true })
   })

@@ -6,7 +6,7 @@ import { AuthService, parsePositiveMs } from './auth/auth'
 
 export type ApiServer = { app: ReturnType<typeof createChatApp>; auth: AuthService; close(): Promise<void> }
 
-export function authTimeouts(env: Record<string, string | undefined> = process.env): { idleMs?: number; absoluteMs?: number } {
+export function authTimeouts(env: Record<string, string | undefined> = process.env) {
   const idleMs = parsePositiveMs('BANGENT_SESSION_IDLE_MS', env.BANGENT_SESSION_IDLE_MS)
   const absoluteMs = parsePositiveMs('BANGENT_SESSION_ABSOLUTE_MS', env.BANGENT_SESSION_ABSOLUTE_MS)
   return { ...(idleMs !== undefined && { idleMs }), ...(absoluteMs !== undefined && { absoluteMs }) }
@@ -18,7 +18,7 @@ export function startApiServer(): ApiServer {
   const access = new PlatformAccess(platformKey)
   const auth = new AuthService(authTimeouts())
   const app = createChatApp({ auth, access, agent })
-  if (auth.setupRequired()) console.log('bangent: no account yet; the first visit to /setup creates the admin account and closes registration.')
+  if (auth.setupRequired()) {process.stdout.write('bangent: no account yet; the first visit to /setup creates the admin account and closes registration.\n')}
   return { app, auth, async close() { auth.close() } }
 }
 

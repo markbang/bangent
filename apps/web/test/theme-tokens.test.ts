@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { join, relative } from 'node:path'
+import tokensJson from '../../../docs/design/tokens.json'
 import { contrast, parseThemes } from '../../../scripts/check-contrast'
 import { paletteCss } from '../../../scripts/theme-colors'
 
@@ -9,10 +10,9 @@ const webSrc = join(root, 'apps', 'web', 'src')
 const themesCss = await Bun.file(join(uiSrc, 'palette.css')).text()
 const tokensTs = await Bun.file(join(uiSrc, 'tokens.stylex.ts')).text()
 const themes = parseThemes(themesCss)
-const tokensJson = await Bun.file(join(root, 'docs', 'design', 'tokens.json')).json()
 
-async function sources(): Promise<{ path: string; text: string }[]> {
-  const result: { path: string; text: string }[] = []
+async function sources(): Promise<Array<{ path: string; text: string }>> {
+  const result: Array<{ path: string; text: string }> = []
   for (const dir of [webSrc, uiSrc]) {
     for await (const file of new Bun.Glob('**/*.{ts,tsx}').scan(dir)) {
       const path = join(dir, file)
@@ -22,23 +22,23 @@ async function sources(): Promise<{ path: string; text: string }[]> {
   return result
 }
 
-function offenders(files: { path: string; text: string }[], pattern: RegExp): string[] {
+function offenders(files: Array<{ path: string; text: string }>, pattern: RegExp): Array<string> {
   return files.flatMap(({ path, text }) =>
     text.split('\n').flatMap((line, index) => (pattern.test(line) ? [`${path}:${index + 1}: ${line.trim()}`] : [])),
   )
 }
 
-const kebab = (name: string) => name.replace(/([A-Z])/g, '-$1').replace(/(\d+)/g, '-$1').toLowerCase()
+const kebab = (name: string) => name.replaceAll(/([A-Z])/g, '-$1').replaceAll(/(\d+)/g, '-$1').toLowerCase()
 
-function tokenGroup(name: string): Record<string, string> {
-  const match = new RegExp(`export const ${name} = stylex\\.define(?:Vars|Consts)\\(\\{([^}]*)\\}\\)`).exec(tokensTs)
-  if (!match) throw new Error(`tokens.stylex.ts has no export "${name}"`)
+function tokenGroup(name: string) {
+  const match = new RegExp(`export const ${name} = (?:stylex\\.)?define(?:Vars|Consts)\\(\\{([^}]*)\\}\\)`).exec(tokensTs)
+  if (!match) {throw new Error(`tokens.stylex.ts has no export "${name}"`)}
   const group: Record<string, string> = {}
-  for (const entry of (match[1] as string).matchAll(/(\w+): '([^']*)'/g)) group[entry[1] as string] = entry[2] as string
+  for (const entry of (match[1]).matchAll(/(\w+): '([^']*)'/g)) {group[entry[1]] = entry[2]}
   return group
 }
 
-const normalize = (value: string) => value.replace(/\s+/g, '').toUpperCase()
+const normalize = (value: string) => value.replaceAll(/\s+/g, '').toUpperCase()
 const px = (value: number) => `${value}px`
 
 describe('theme tokens', () => {
@@ -69,7 +69,7 @@ describe('theme tokens', () => {
       for (const bg of ['paper', 'surface', 'surface-2']) {
         const ink3 = themes[theme]['ink-3']
         const background = themes[theme][bg]
-        if (!ink3 || !background) throw new Error(`palette.css is missing ink-3 or ${bg} in ${theme}`)
+        if (!ink3 || !background) {throw new Error(`palette.css is missing ink-3 or ${bg} in ${theme}`)}
         expect(contrast(ink3, background)).toBeGreaterThanOrEqual(4.5)
       }
     }
@@ -78,7 +78,7 @@ describe('theme tokens', () => {
   test('tokens.json colours match the generated CSS variables', () => {
     for (const theme of ['light', 'dark'] as const) {
       const css = themes[theme]
-      for (const [name, value] of Object.entries(tokensJson.color[theme] as Record<string, string>)) {
+      for (const [name, value] of Object.entries(tokensJson.color[theme])) {
         expect(`${name}=${normalize(css[kebab(name)] ?? 'missing')}`).toBe(`${name}=${normalize(value)}`)
       }
     }
@@ -95,28 +95,28 @@ describe('theme tokens', () => {
     const names = ['xs', 'sm', 'md', 'lg', 'xl', 'x2l', 'x3l', 'x4l']
     expect(tokenGroup('space')).toEqual(Object.fromEntries(tokensJson.space.map((v: number, i: number) => [names[i], px(v)])))
     for (const group of ['radius', 'size', 'border'] as const) {
-      const json = tokensJson[group] as Record<string, number>
+      const json = tokensJson[group]
       expect(tokenGroup(group)).toEqual(Object.fromEntries(Object.entries(json).map(([k, v]) => [k, px(v)])))
     }
     expect(tokenGroup('shadow')).toEqual(tokensJson.shadow)
     expect(tokenGroup('motion')).toEqual(tokensJson.motion)
     expect(tokenGroup('breakpoint')).toEqual(
       Object.fromEntries(
-        Object.entries(tokensJson.breakpoint as Record<string, number>).map(([k, v]) => [k, `@media (max-width: ${px(v - 1)})`]),
+        Object.entries(tokensJson.breakpoint).map(([k, v]) => [k, `@media (max-width: ${px(v - 1)})`]),
       ),
     )
     expect(tokenGroup('pointer')).toEqual(tokensJson.pointer)
     expect(tokenGroup('focus')).toEqual({ width: px(tokensJson.focus.width), offset: px(tokensJson.focus.offset) })
 
     const typeTokens = tokenGroup('type')
-    expect(typeTokens.font).toBe(tokensJson.type.font.ui)
-    expect(typeTokens.monoFont).toBe(tokensJson.type.font.mono)
-    for (const [step, spec] of Object.entries(tokensJson.type as Record<string, Record<string, number | string>>)) {
-      if (step === 'font') continue
+    const { font, ...steps } = tokensJson.type
+    for (const [step, spec] of Object.entries(steps)) {
       expect(typeTokens[`${step}Size`]).toBe(`${Number(spec.size) / 16}rem`)
       expect(typeTokens[`${step}LineHeight`]).toBe(String(spec.lineHeight))
-      if (spec.tracking !== undefined) expect(typeTokens[`${step}Tracking`]).toBe(String(spec.tracking))
-      if (spec.weight !== undefined) expect(typeTokens[`${step}Weight`]).toBe(String(spec.weight))
+      if ('tracking' in spec) {expect(typeTokens[`${step}Tracking`]).toBe(String(spec.tracking))}
+      if ('weight' in spec) {expect(typeTokens[`${step}Weight`]).toBe(String(spec.weight))}
     }
+    expect(typeTokens.font).toBe(font.ui)
+    expect(typeTokens.monoFont).toBe(font.mono)
   })
 })

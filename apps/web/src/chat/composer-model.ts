@@ -1,4 +1,5 @@
-import { type CatalogModel, modelKey } from '@bangent/sdk'
+import { modelKey } from '@bangent/sdk';
+import type { CatalogModel } from '@bangent/sdk';
 import type { ComboboxOption } from '@bangent/ui'
 
 export type Trigger = { kind: 'mention' | 'command'; start: number; end: number; query: string }
@@ -8,7 +9,7 @@ export type ComposerItem = { id: string; label: string; mono: boolean; insert: s
 /** Commands bangent runs itself, as the CLI's TUI does; every other `/` command is Pi's and goes to Pi as a prompt. */
 export type BuiltinCommand = 'model' | 'thinking' | 'compact' | 'fork' | 'clone' | 'new'
 
-export const builtinCommands: readonly BuiltinCommand[] = ['model', 'thinking', 'compact', 'fork', 'clone', 'new']
+export const builtinCommands: ReadonlyArray<BuiltinCommand> = ['model', 'thinking', 'compact', 'fork', 'clone', 'new']
 
 export const maxMentionFiles = 50
 
@@ -19,40 +20,43 @@ const commandPattern = /^\/([\w:.-]*)$/
 export function detectTrigger(value: string, caret: number): Trigger | null {
   const before = value.slice(0, caret)
   const command = commandPattern.exec(before)
-  if (command) return { kind: 'command', start: 0, end: caret, query: command[1]! }
+  if (command) {return { kind: 'command', start: 0, end: caret, query: command[1] }}
   const mention = mentionPattern.exec(before)
-  if (!mention) return null
-  return { kind: 'mention', start: mention.index + mention[1]!.length, end: caret, query: mention[2]! }
+  if (!mention) {return null}
+  return { kind: 'mention', start: mention.index + mention[1].length, end: caret, query: mention[2] }
 }
 
 const matches = (text: string, query: string) => text.toLowerCase().includes(query.toLowerCase())
 
-export function mentionItems(files: readonly string[], query: string): ComposerItem[] {
-  return files.filter((path) => matches(path, query)).map((path) => ({ id: `file:${path}`, label: path, mono: true, insert: `@${path}` }))
+export function mentionItems(files: ReadonlyArray<string>, query: string): Array<ComposerItem> {
+  return files.flatMap((path) => matches(path, query) ? [{ id: `file:${path}`, label: path, mono: true, insert: `@${path}` }] : [])
 }
 
 /** bangent's own commands, then Pi's: its extensions' commands, prompt templates and skills. */
-export function commandItems(piCommands: readonly string[], query: string): ComposerItem[] {
+export function commandItems(piCommands: ReadonlyArray<string>, query: string): Array<ComposerItem> {
   const needle = query.toLowerCase()
-  const own = builtinCommands.filter((name) => name.startsWith(needle)).map((name): ComposerItem => ({ id: `builtin:${name}`, label: `/${name}`, mono: true, insert: `/${name}` }))
-  const pi = piCommands
-    .filter((name) => !(builtinCommands as readonly string[]).includes(name) && name.toLowerCase().includes(needle))
-    .map((name, index): ComposerItem => ({ id: `pi:${name}`, label: `/${name}`, mono: true, insert: `/${name}`, ...(index === 0 && own.length > 0 && { separated: true }) }))
-  return [...own, ...pi]
+  const items: Array<ComposerItem> = builtinCommands.flatMap((name) => name.startsWith(needle) ? [{ id: `builtin:${name}`, label: `/${name}`, mono: true, insert: `/${name}` }] : [])
+  let separated = items.length > 0
+  for (const name of piCommands) {
+    if (builtinCommands.some((command) => command === name) || !name.toLowerCase().includes(needle)) {continue}
+    items.push({ id: `pi:${name}`, label: `/${name}`, mono: true, insert: `/${name}`, ...(separated && { separated }) })
+    separated = false
+  }
+  return items
 }
 
 export const modelOptionLabel = (option: ComboboxOption) => option.detail ? `${option.label} · ${option.detail}` : option.label
 
 function displayModelName({ id, name }: CatalogModel): string {
-  if (name && name !== id) return name
-  if (!/^[a-z]+(?:-[a-z\d.]+)+$/.test(id)) return id
+  if (name && name !== id) {return name}
+  if (!/^[a-z]+(?:-[a-z\d.]+)+$/.test(id)) {return id}
   // Keep numeric runs such as a date or version intact, and never rewrite a namespaced ID.
   const words = id.split(/(?<=[a-z])-|-(?=[a-z])/)
-  return words.map((word) => word === 'gpt' ? 'GPT' : word === 'deepseek' ? 'DeepSeek' : word[0]!.toUpperCase() + word.slice(1)).join(' ')
+  return words.map((word) => word === 'gpt' ? 'GPT' : word === 'deepseek' ? 'DeepSeek' : word[0].toUpperCase() + word.slice(1)).join(' ')
 }
 
 /** Pi's models as picker options: a readable name, the provider when there is more than one, and each context window. */
-export function modelOptions(catalog: readonly CatalogModel[], lang: 'en' | 'zh' = 'en') {
+export function modelOptions(catalog: ReadonlyArray<CatalogModel>, lang: 'en' | 'zh' = 'en') {
   const models = catalog.map((model) => ({ ...model, label: displayModelName(model) }))
   const first = models[0]?.provider
   const scope = models.every(({ provider }) => provider === first) ? first : undefined
@@ -60,12 +64,12 @@ export function modelOptions(catalog: readonly CatalogModel[], lang: 'en' | 'zh'
   const collisions = new Set<string>()
   for (const { provider, label } of models) {
     const key = `${provider}/${label}`
-    if (seen.has(key)) collisions.add(key)
+    if (seen.has(key)) {collisions.add(key)}
     seen.add(key)
   }
   const numbers = new Intl.NumberFormat(lang)
   const hasWindows = models.some(({ contextWindow }) => contextWindow !== undefined && contextWindow > 0)
-  const choices: ComboboxOption[] = models.map((model) => {
+  const choices: Array<ComboboxOption> = models.map((model) => {
     const count = model.contextWindow ? numbers.format(model.contextWindow) : undefined
     const detail = [!scope && model.provider, collisions.has(`${model.provider}/${model.label}`) && model.id].filter(Boolean).join(' · ')
     return {
@@ -79,28 +83,28 @@ export function modelOptions(catalog: readonly CatalogModel[], lang: 'en' | 'zh'
   return { choices, scope }
 }
 
-export function choiceItems(kind: string, values: readonly string[], current: string | undefined): ComposerItem[] {
+export function choiceItems(kind: string, values: ReadonlyArray<string>, current: string | undefined): Array<ComposerItem> {
   return values.map((value) => ({ id: `${kind}:${value}`, label: value, mono: true, insert: value, checked: value === current }))
 }
 
 /** A `!` draft is a command for the project's shell; `!!` keeps its output out of the model's context, as in the CLI. */
 export function shellCommand(draft: string): { command: string; excludeFromContext: boolean } | undefined {
   const trimmed = draft.trim()
-  if (!trimmed.startsWith('!')) return undefined
+  if (!trimmed.startsWith('!')) {return undefined}
   const excludeFromContext = trimmed.startsWith('!!')
   const command = trimmed.slice(excludeFromContext ? 2 : 1).trim()
   return command ? { command, excludeFromContext } : undefined
 }
 
 /** Replaces the trigger token with `insert` plus exactly one space; the caret lands after the space. */
-export function insertReference(value: string, trigger: Trigger, insert: string): { value: string; caret: number } {
+export function insertReference(value: string, trigger: Trigger, insert: string) {
   const text = `${insert} `
   const after = value.slice(trigger.end).replace(/^ /, '')
   return { value: value.slice(0, trigger.start) + text + after, caret: trigger.start + text.length }
 }
 
 /** Removes the trigger token, so a command leaves the rest of the draft as it was. */
-export function removeTrigger(value: string, trigger: Trigger): { value: string; caret: number } {
+export function removeTrigger(value: string, trigger: Trigger) {
   const before = value.slice(0, trigger.start)
   const after = value.slice(trigger.end)
   const joined = /\s$/.test(before) || before === '' ? after.replace(/^ /, '') : after
@@ -108,7 +112,7 @@ export function removeTrigger(value: string, trigger: Trigger): { value: string;
 }
 
 export function moveIndex(current: number, delta: number, length: number): number {
-  if (length === 0) return 0
+  if (length === 0) {return 0}
   return (current + delta + length) % length
 }
 
@@ -137,6 +141,6 @@ export function createSendGuard() {
 /** Appends dictated text to the draft with one separating space. */
 export function appendTranscript(draft: string, transcript: string): string {
   const text = transcript.trim()
-  if (!text) return draft
+  if (!text) {return draft}
   return draft === '' || /\s$/.test(draft) ? draft + text : `${draft} ${text}`
 }

@@ -1,5 +1,7 @@
-import { ApiError, createClient, type ClientOptions } from '@bangent/sdk'
-import { Type } from 'typebox'
+import { ApiError, createClient } from '@bangent/sdk';
+import type { ClientOptions, JsonObject, JsonValue } from '@bangent/sdk';
+import { Type } from 'typebox';
+import type { Static } from 'typebox';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
 
 export interface PlatformConnection {
@@ -32,8 +34,18 @@ const parameters = Type.Object({
 }, { additionalProperties: false })
 
 function required<T>(value: T | undefined, field: string): T {
-  if (value === undefined) throw new Error(`Missing ${field}.`)
+  if (value === undefined) {throw new Error(`Missing ${field}.`)}
   return value
+}
+
+function isJsonValue(value: unknown): value is JsonValue {
+  if (Array.isArray(value)) { return value.every(isJsonValue) }
+  if (value !== null && typeof value === 'object') { return Object.values(value).every(isJsonValue) }
+  return value === null || typeof value === 'string' || typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value))
+}
+
+function isJsonObject(value: NonNullable<Static<typeof parameters>['config']>): value is JsonObject {
+  return Object.values(value).every(isJsonValue)
 }
 
 export function createBangentExtension(connection: PlatformConnection) {
@@ -58,6 +70,11 @@ export function createBangentExtension(connection: PlatformConnection) {
       const id = () => required(p.sessionId ?? context.sessionId, 'sessionId')
       const text = () => required(p.text, 'text')
       const model = () => required(p.model, 'model')
+      const config = () => {
+        const value = required(p.config, 'config')
+        if (!isJsonObject(value)) { throw new Error('Expected a JSON object for config.') }
+        return value
+      }
       const run = async () => {
         switch (p.action) {
           case 'platform.inspect': return { ...context, projects: (await client.projects()).projects, models: (await client.settings.get()).models }
@@ -67,18 +84,18 @@ export function createBangentExtension(connection: PlatformConnection) {
           case 'session.create': return s.create({ project: p.project ?? context.projectId })
           case 'session.start': {
             const prompt = required(p.prompt, 'prompt')
-            if (!prompt.trim()) throw new Error('prompt cannot be empty.')
+            if (!prompt.trim()) {throw new Error('prompt cannot be empty.')}
             const session = await s.create({ project: p.project ?? context.projectId })
             const link = `/s/${encodeURIComponent(session.id)}`
             try {
               const snapshot = await s.get(session.id)
-              if (snapshot.trust) throw new Error('trust-required: open the Chat to decide project trust.')
+              if (snapshot.trust) {throw new Error('trust-required: open the Chat to decide project trust.')}
               let state = snapshot.view.state
-              if (p.model) state = await s.setModel(session.id, p.model)
-              if (p.thinking) state = await s.setThinkingLevel(session.id, p.thinking)
+              if (p.model) {state = await s.setModel(session.id, p.model)}
+              if (p.thinking) {state = await s.setThinkingLevel(session.id, p.thinking)}
               return { session, link, state, ...await s.prompt(session.id, { text: prompt }) }
             } catch (error) {
-              throw new Error(`Chat ${session.id} (${link}) exists; start was not confirmed: ${error instanceof Error ? error.message : String(error)}`)
+              throw new Error(`Chat ${session.id} (${link}) exists; start was not confirmed: ${error instanceof Error ? error.message : String(error)}`, { cause: error })
             }
           }
           case 'session.read': {
@@ -114,16 +131,18 @@ export function createBangentExtension(connection: PlatformConnection) {
           }
           case 'settings.read': return client.settings.get()
           case 'settings.setModel': return client.settings.saveModel(model())
-          case 'settings.setProvider': return client.settings.saveProvider(required(p.provider, 'provider'), { config: required(p.config, 'config') })
+          case 'settings.setProvider': return client.settings.saveProvider(required(p.provider, 'provider'), { config: config() })
           case 'settings.removeProvider': return client.settings.removeProvider(required(p.provider, 'provider'))
-          case 'settings.setModelOverrides': return client.settings.saveModelOverrides(required(p.config, 'config'))
+          case 'settings.setModelOverrides': return client.settings.saveModelOverrides(config())
         }
       }
       try {
         const result = await run()
         return { content: [{ type: 'text', text: JSON.stringify(result) }], details: {} }
       } catch (error) {
-        if (error instanceof ApiError) throw new Error(`${error.code} (${error.status}): ${error.message}`)
+        if (error instanceof ApiError) {
+          throw new Error(`${error.code} (${error.status}): ${error.message}`, { cause: error })
+        }
         throw error
       }
     },
@@ -132,6 +151,6 @@ export function createBangentExtension(connection: PlatformConnection) {
 
 export default function bangent(pi: ExtensionAPI) {
   const { BANGENT_BASE_URL: baseUrl, BANGENT_API_KEY: apiKey, BANGENT_SESSION_ID: sessionId, BANGENT_PROJECT_ID: projectId } = process.env
-  if (!baseUrl || !apiKey) throw new Error('Set BANGENT_BASE_URL and BANGENT_API_KEY to connect to bangent.')
+  if (!baseUrl || !apiKey) {throw new Error('Set BANGENT_BASE_URL and BANGENT_API_KEY to connect to bangent.')}
   createBangentExtension({ baseUrl, apiKey, context: () => ({ sessionId, projectId }) })(pi)
 }

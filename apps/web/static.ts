@@ -9,23 +9,23 @@ type CachedAsset = { contentType: string; raw: Uint8Array<ArrayBuffer>; br?: Uin
 
 /** Picks `br` over `gzip` from `Accept-Encoding`, skipping encodings explicitly disabled with `;q=0`. */
 export function selectEncoding(header: string | null): Encoding | undefined {
-  if (!header) return undefined
+  if (!header) {return undefined}
   const quality = new Map<string, number>()
   for (const part of header.split(',')) {
     const [rawName, ...params] = part.trim().toLowerCase().split(';')
-    if (!rawName) continue
+    if (!rawName) {continue}
     let q = 1
     for (const param of params) {
       const [k, v] = param.trim().split('=')
       if (k === 'q' && v !== undefined) {
         const parsed = Number(v)
-        if (Number.isFinite(parsed)) q = parsed
+        if (Number.isFinite(parsed)) {q = parsed}
       }
     }
     quality.set(rawName, q)
   }
-  if ((quality.get('br') ?? 0) > 0) return 'br'
-  if ((quality.get('gzip') ?? 0) > 0) return 'gzip'
+  if ((quality.get('br') ?? 0) > 0) {return 'br'}
+  if ((quality.get('gzip') ?? 0) > 0) {return 'gzip'}
   return undefined
 }
 
@@ -37,8 +37,8 @@ export function createStaticFileHandler(clientDir: string) {
   const cache = new Map<string, CachedAsset>()
 
   return async function staticFile(request: Request, pathname: string): Promise<Response | undefined> {
-    if (request.method !== 'GET' && request.method !== 'HEAD') return undefined
-    if (pathname === '/' || pathname.endsWith('/')) return undefined
+    if (request.method !== 'GET' && request.method !== 'HEAD') {return undefined}
+    if (pathname === '/' || pathname.endsWith('/')) {return undefined}
     let decoded: string
     try {
       decoded = decodeURIComponent(pathname)
@@ -46,16 +46,16 @@ export function createStaticFileHandler(clientDir: string) {
       return undefined
     }
     const path = normalize(join(clientDir, decoded))
-    if (!path.startsWith(clientDir + sep)) return undefined
+    if (!path.startsWith(clientDir + sep)) {return undefined}
     const file = Bun.file(path)
-    if (!(await file.exists())) return undefined
+    if (!(await file.exists())) {return undefined}
 
     const ext = extname(path).toLowerCase()
     const headers = new Headers()
     // Bun marks an application/manifest+json file as a download; browsers must load it as the manifest instead.
-    if (ext === '.webmanifest') headers.set('content-disposition', 'inline')
-    if (pathname === '/sw.js' || pathname === '/manifest.webmanifest') headers.set('cache-control', 'no-cache')
-    else if (pathname.startsWith('/assets/')) headers.set('cache-control', 'public, max-age=31536000, immutable')
+    if (ext === '.webmanifest') {headers.set('content-disposition', 'inline')}
+    if (pathname === '/sw.js' || pathname === '/manifest.webmanifest') {headers.set('cache-control', 'no-cache')}
+    else if (pathname.startsWith('/assets/')) {headers.set('cache-control', 'public, max-age=31536000, immutable')}
 
     if (!compressibleExtensions.has(ext) || file.size < minCompressBytes) {
       if (request.method === 'HEAD') {

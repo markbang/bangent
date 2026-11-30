@@ -27,9 +27,9 @@ export const unauthorized = (c: Context) => deny(c, 401, 'unauthorized', 'Sign i
 export function sameOrigin(request: Request): boolean {
   const expected = new URL(request.url).origin
   const origin = request.headers.get('origin')
-  if (origin !== null) return origin === expected
+  if (origin !== null) {return origin === expected}
   const referer = request.headers.get('referer')
-  if (referer === null) return false
+  if (referer === null) {return false}
   try {
     return new URL(referer).origin === expected
   } catch {
@@ -60,16 +60,16 @@ export function requireOwner(auth: AuthService, access?: PlatformAccess): Middle
     if (authorization !== undefined) {
       const key = /^Bearer ([^\s]+)$/i.exec(authorization)?.[1]
       const owner = key && access?.allows(key, c.req.method, c.req.path) && auth.owner()
-      if (!owner) return unauthorized(c)
+      if (!owner) {return unauthorized(c)}
       c.set('user', owner)
       return next()
     }
     const changing = stateChanging.has(c.req.method)
-    if (changing && !sameOrigin(c.req.raw)) return deny(c, 403, 'cross-origin', 'This request must come from a page of this site.')
-    if (publicRoutes.has(`${c.req.method} ${c.req.path}`)) return next()
+    if (changing && !sameOrigin(c.req.raw)) {return deny(c, 403, 'cross-origin', 'This request must come from a page of this site.')}
+    if (publicRoutes.has(`${c.req.method} ${c.req.path}`)) {return next()}
     const signedIn = auth.authenticate(getCookie(c, sessionCookie))
-    if (!signedIn) return unauthorized(c)
-    if (signedIn.user.id !== auth.ownerId()) return deny(c, 403, 'not-owner', 'This server serves its owner account only.')
+    if (!signedIn) {return unauthorized(c)}
+    if (signedIn.user.id !== auth.ownerId()) {return deny(c, 403, 'not-owner', 'This server serves its owner account only.')}
     if (changing) {
       const header = c.req.header(csrfHeader)
       if (header === undefined || header !== getCookie(c, csrfCookie) || header !== signedIn.csrfToken) {

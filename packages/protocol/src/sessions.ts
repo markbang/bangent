@@ -5,7 +5,7 @@ import type { CatalogModel } from './settings'
 /** A directory a session can work in: the workspace root (`id` `.`) or one of its directories. */
 export type Project = { id: string; name: string; path: string }
 
-export type ProjectList = { root: string; projects: Project[] }
+export type ProjectList = { root: string; projects: Array<Project> }
 
 export type CreateProjectBody = { name: string }
 
@@ -15,11 +15,11 @@ export type SessionSummary = { id: string; title: string; project: string }
 
 export type SessionListEntry = SessionSummary & { hasMessages: boolean; running: boolean; updatedAt: number }
 
-export type SessionList = { sessions: SessionListEntry[] }
+export type SessionList = { sessions: Array<SessionListEntry> }
 
 /** Each connection starts with a fresh ordered list, then only the rows that changed. */
 export type SessionListEvent =
-  | { type: 'snapshot'; sessions: SessionListEntry[] }
+  | { type: 'snapshot'; sessions: Array<SessionListEntry> }
   | { type: 'upsert'; session: SessionListEntry }
   | { type: 'remove'; id: string }
 
@@ -52,11 +52,11 @@ export const formatCursor = ({ epoch, seq }: Cursor) => `${epoch}:${seq}`
 
 export function parseCursor(raw: string): Cursor | undefined {
   const match = /^([A-Za-z0-9_-]{1,64}):(\d{1,15})$/.exec(raw.trim())
-  return match ? { epoch: match[1]!, seq: Number(match[2]) } : undefined
+  return match ? { epoch: match[1], seq: Number(match[2]) } : undefined
 }
 
 /** `behavior` queues the prompt while Pi is answering: `steer` before its next model call, `followUp` once it is done. */
-export type PromptBody = { requestId?: string; text: string; attachments?: string[]; behavior?: 'steer' | 'followUp' }
+export type PromptBody = { requestId?: string; text: string; attachments?: Array<string>; behavior?: 'steer' | 'followUp' }
 
 export type PromptAnswer = { disposition: 'started' | 'queued' | 'handled' }
 
@@ -67,13 +67,13 @@ export type ModelBody = ModelRef
 
 export type ThinkingBody = { level: string }
 
-export type ModelsAnswer = { models: CatalogModel[]; thinkingLevels: string[] }
+export type ModelsAnswer = { models: Array<CatalogModel>; thinkingLevels: Array<string> }
 
-export type CommandsAnswer = { commands: PiCommandInfo[] }
+export type CommandsAnswer = { commands: Array<PiCommandInfo> }
 
 export type CompactBody = { instructions?: string }
 
-export type ForkPoints = { messages: { entryId: string; text: string }[] }
+export type ForkPoints = { messages: Array<{ entryId: string; text: string }> }
 
 export type ForkBody = { entryId: string }
 
@@ -114,4 +114,4 @@ export type AttachmentUploadAnswer = { upload: AttachmentUpload; attachment?: At
 /** The offset the next chunk starts at; `attachment` is present when this chunk completed the file. */
 export type AttachmentChunkAnswer = { offset: number; attachment?: AttachmentReference }
 
-export type FileList = { files: string[] }
+export type FileList = { files: Array<string> }

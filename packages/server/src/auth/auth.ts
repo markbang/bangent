@@ -44,9 +44,9 @@ const randomToken = () => Buffer.from(crypto.getRandomValues(new Uint8Array(32))
 export const normalizeEmail = (email: string) => email.trim().toLowerCase()
 
 export function parsePositiveMs(name: string, raw: string | undefined): number | undefined {
-  if (raw === undefined || raw === '') return undefined
+  if (raw === undefined || raw === '') {return undefined}
   const value = Number(raw)
-  if (!Number.isSafeInteger(value) || value <= 0) throw new Error(`${name} must be a positive whole number of milliseconds, got "${raw}".`)
+  if (!Number.isSafeInteger(value) || value <= 0) {throw new Error(`${name} must be a positive whole number of milliseconds, got "${raw}".`)}
   return value
 }
 
@@ -89,18 +89,18 @@ export class AuthService {
 
   /** Makes the owner account and signs it in, while no account exists; the first to finish wins and closes registration. */
   async setup({ email, password }: { email: unknown; password: unknown }): Promise<SetupResult> {
-    if (!this.setupRequired()) return { ok: false, reason: 'complete' }
-    if (typeof email !== 'string' || normalizeEmail(email).length > maxEmailLength || !emailPattern.test(normalizeEmail(email))) return { ok: false, reason: 'invalid-email' }
-    if (typeof password !== 'string' || password.length < minPasswordLength || password.length > maxPasswordLength) return { ok: false, reason: 'weak-password' }
+    if (!this.setupRequired()) {return { ok: false, reason: 'complete' }}
+    if (typeof email !== 'string' || normalizeEmail(email).length > maxEmailLength || !emailPattern.test(normalizeEmail(email))) {return { ok: false, reason: 'invalid-email' }}
+    if (typeof password !== 'string' || password.length < minPasswordLength || password.length > maxPasswordLength) {return { ok: false, reason: 'weak-password' }}
     const passwordHash = await Bun.password.hash(password, { algorithm: 'argon2id' })
     const userId = `user-${crypto.randomUUID()}`
     const created = this.#db.transaction((): boolean => {
-      if (!this.setupRequired()) return false
+      if (!this.setupRequired()) {return false}
       this.#db.query('INSERT INTO users (user_id, email, password_hash, created_at) VALUES (?, ?, ?, ?)').run(userId, normalizeEmail(email), passwordHash, this.#now())
-      for (const table of ['sessions', 'attachments']) this.#db.query(`UPDATE ${table} SET user_id = ? WHERE user_id IS NULL`).run(userId)
+      for (const table of ['sessions', 'attachments']) {this.#db.query(`UPDATE ${table} SET user_id = ? WHERE user_id IS NULL`).run(userId)}
       return true
     })()
-    if (!created) return { ok: false, reason: 'complete' }
+    if (!created) {return { ok: false, reason: 'complete' }}
     return { ok: true, session: this.#issue({ id: userId, email: normalizeEmail(email) }) }
   }
 
@@ -108,7 +108,7 @@ export class AuthService {
   async login({ email, password, ip, previous }: { email: unknown; password: unknown; ip: string; previous?: string }): Promise<LoginResult> {
     const account = typeof email === 'string' ? normalizeEmail(email).slice(0, maxEmailLength) : ''
     const keys = [`ip:${ip}`, `account:${account}`]
-    if (this.#limited(keys)) return { ok: false, reason: 'limited' }
+    if (this.#limited(keys)) {return { ok: false, reason: 'limited' }}
     const candidate = typeof password === 'string' ? password.slice(0, maxPasswordLength) : ''
     const user = account === '' ? null : this.#db.query<{ user_id: string; email: string; password_hash: string }, [string]>('SELECT user_id, email, password_hash FROM users WHERE email = ?').get(account)
     const verified = await Bun.password.verify(candidate, user?.password_hash ?? (await this.#dummy()))
@@ -117,26 +117,26 @@ export class AuthService {
       return { ok: false, reason: 'invalid' }
     }
     this.#clear(keys)
-    if (previous !== undefined) this.logout(previous)
+    if (previous !== undefined) {this.logout(previous)}
     return { ok: true, session: this.#issue({ id: user.user_id, email: user.email }) }
   }
 
   /** The signed-in user and the session's CSRF token, if the session exists and has expired neither way. Touches the idle clock. */
   authenticate(sessionId: string | undefined): { user: AuthUser; csrfToken: string } | undefined {
-    if (sessionId === undefined || sessionId === '' || sessionId.length > 128) return undefined
+    if (sessionId === undefined || sessionId === '' || sessionId.length > 128) {return undefined}
     const key = hash(sessionId)
     const row = this.#db
       .query<SessionRow, [string]>(
         'SELECT s.user_id, u.email, s.csrf_token, s.created_at, s.last_seen_at FROM auth_sessions s JOIN users u ON u.user_id = s.user_id WHERE s.session_hash = ?',
       )
       .get(key)
-    if (!row) return undefined
+    if (!row) {return undefined}
     const now = this.#now()
     if (now - row.last_seen_at >= this.#idleMs || now - row.created_at >= this.#absoluteMs) {
       this.#db.query('DELETE FROM auth_sessions WHERE session_hash = ?').run(key)
       return undefined
     }
-    if (now - row.last_seen_at >= 60_000) this.#db.query('UPDATE auth_sessions SET last_seen_at = ? WHERE session_hash = ?').run(now, key)
+    if (now - row.last_seen_at >= 60_000) {this.#db.query('UPDATE auth_sessions SET last_seen_at = ? WHERE session_hash = ?').run(now, key)}
     return { user: { id: row.user_id, email: row.email }, csrfToken: row.csrf_token }
   }
 
@@ -145,7 +145,7 @@ export class AuthService {
   }
 
   close(): void {
-    if (this.#closed) return
+    if (this.#closed) {return}
     this.#closed = true
     this.#db.close()
   }
@@ -159,20 +159,20 @@ export class AuthService {
     return { sessionId, csrfToken, user, maxAgeSeconds: Math.floor(this.#absoluteMs / 1000) }
   }
 
-  #limited(keys: string[]): boolean {
+  #limited(keys: Array<string>): boolean {
     const since = this.#now() - this.#limits.windowMs
     this.#db.query('DELETE FROM login_failures WHERE at <= ?').run(since)
     const count = this.#db.query<{ n: number }, [string, number]>('SELECT count(*) AS n FROM login_failures WHERE key = ? AND at > ?')
     return keys.some((key) => (count.get(key, since)?.n ?? 0) >= (key.startsWith('ip:') ? this.#limits.ip : this.#limits.account))
   }
 
-  #fail(keys: string[]): void {
+  #fail(keys: Array<string>): void {
     const insert = this.#db.query('INSERT INTO login_failures (key, at) VALUES (?, ?)')
     const now = this.#now()
     this.#db.transaction(() => keys.forEach((key) => insert.run(key, now)))()
   }
 
-  #clear(keys: string[]): void {
+  #clear(keys: Array<string>): void {
     const remove = this.#db.query('DELETE FROM login_failures WHERE key = ?')
     this.#db.transaction(() => keys.forEach((key) => remove.run(key)))()
   }

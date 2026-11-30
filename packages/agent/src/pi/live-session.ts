@@ -1,22 +1,14 @@
-import {
-  type AgentMessage,
-  applyRecord,
-  createSessionView,
-  formatCursor,
-  type ImageContent,
-  type ModelRef,
-  type ModelsAnswer,
-  type PiCommandInfo,
-  type PiStateInfo,
-  type SessionRecord,
-  type SessionView,
-  type UiAnswer,
-} from '@bangent/protocol'
-import { type AgentSession, type AgentSessionEvent, type AgentSessionRuntime, type BashOperations, createLocalBashOperations, initTheme } from '@earendil-works/pi-coding-agent'
+import { applyRecord, createSessionView, formatCursor } from '@bangent/protocol';
+import type { ImageContent, ModelRef, ModelsAnswer, PiCommandInfo, PiStateInfo, SessionRecord, SessionView, UiAnswer } from '@bangent/protocol';
+import { createLocalBashOperations, initTheme } from '@earendil-works/pi-coding-agent';
+import type { AgentSession, AgentSessionEvent, AgentSessionRuntime, BashOperations } from '@earendil-works/pi-coding-agent';
 import { catalogModel } from './probe'
-import { type HostExtension, openPiRuntime } from './runtime'
-import { interruptedRun, interruptedText, type PendingCall, resumeNote } from './resume'
-import { bashJobId, type CommandEnvironment, type Sandbox, sandboxBashOperations, sandboxBashTool } from './sandbox-tools'
+import { openPiRuntime } from './runtime';
+import type { HostExtension } from './runtime';
+import { interruptedRun, interruptedText, resumeNote } from './resume';
+import type { PendingCall } from './resume';
+import { bashJobId, sandboxBashOperations, sandboxBashTool } from './sandbox-tools';
+import type { CommandEnvironment, Sandbox } from './sandbox-tools';
 import { SandboxOperationError } from '@bangent/sandbox'
 import { PiUi } from './ui'
 
@@ -30,7 +22,7 @@ export interface LiveSessionStart {
   agentDir: string
   /** The Pi session to resume; a new one when absent. */
   sessionFile?: string
-  extensions?: readonly HostExtension[]
+  extensions?: ReadonlyArray<HostExtension>
   /** The model every session runs on, as `--model` in the CLI. */
   model?: ModelRef
   /** Removes secrets from text bangent composes from Pi's diagnostics. */
@@ -42,20 +34,30 @@ export interface LiveSessionStart {
   onRun?: (running: boolean) => void
 }
 
-const bufferLimit = 5_000
+const bufferLimit = 5000
+
+const described = (description: string | undefined) => (description !== undefined ? { description } : {})
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
 /** What crosses to a page: the event as `pi --mode rpc` writes it, without the partial message a delta carries, taken now. */
 function toRecord(event: AgentSessionEvent): SessionRecord {
-  let out: unknown = event
   if (event.type === 'message_update' && event.message.role === 'assistant') {
-    const delta = event.assistantMessageEvent as Record<string, unknown> & { type: string; contentIndex?: number; partial?: { content: { type: string; id?: string; name?: string }[] } }
-    const { partial, ...rest } = delta
-    const call = delta.type === 'toolcall_start' && partial ? partial.content[delta.contentIndex ?? -1] : undefined
-    out = { type: 'message_update', usage: event.message.usage, assistantMessageEvent: call?.type === 'toolCall' ? { ...rest, id: call.id, toolName: call.name } : rest }
+    const delta = event.assistantMessageEvent
+    if ('partial' in delta) {
+      const { partial, ...rest } = delta
+      const call = rest.type === 'toolcall_start' ? partial.content[rest.contentIndex] : undefined
+      return parseWireRecord(JSON.stringify({ type: 'message_update', usage: event.message.usage, assistantMessageEvent: call?.type === 'toolCall' ? { ...rest, id: call.id, toolName: call.name } : rest }))
+    }
+    return parseWireRecord(JSON.stringify({ type: 'message_update', usage: event.message.usage, assistantMessageEvent: delta }))
   }
-  return JSON.parse(JSON.stringify(out)) as SessionRecord
+  return parseWireRecord(JSON.stringify(event))
+}
+
+/** Pi's RPC representation is JSON, including its omission of undefined fields. */
+function parseWireRecord(serialized: string): SessionRecord {
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Trusted SDK records serialized by this adapter.
+  return JSON.parse(serialized) as SessionRecord
 }
 
 const stateOf = (session: AgentSession): PiStateInfo => ({
@@ -65,7 +67,12 @@ const stateOf = (session: AgentSession): PiStateInfo => ({
   autoCompactionEnabled: session.autoCompactionEnabled,
 })
 
-type ToolResultMessage = Extract<AgentMessage, { role: 'toolResult' }>
+type ToolResultMessage = Extract<AgentSession['messages'][number], { role: 'toolResult' }>
+
+function isJsonDetail(value: unknown): value is NonNullable<ToolResultMessage['details']> | null {
+  if (value === null || typeof value === 'string' || typeof value === 'boolean' || typeof value === 'number') {return true}
+  return typeof value === 'object' && Object.values(value).every(isJsonDetail)
+}
 
 const resumingError = () => new LiveSessionError('busy', 'Pi is picking up the run a restart interrupted; wait for it or stop it first.')
 
@@ -93,7 +100,7 @@ export class LiveSession {
   sessionId = ''
   #view: SessionView = createSessionView({ host: { status: 'starting' } })
   #seq = 0
-  #buffer: BufferedRecord[] = []
+  #buffer: Array<BufferedRecord> = []
   readonly #listeners = new Set<Listener>()
   readonly #ui = new PiUi((record) => this.#push(record))
   readonly #redact: (text: string) => string
@@ -131,7 +138,7 @@ export class LiveSession {
     try {
       live.#runtime = await openPiRuntime(start)
     } catch (error) {
-      throw new Error(live.#redact(`Pi did not start in ${start.cwd}: ${message(error)}`))
+      throw new Error(live.#redact(`Pi did not start in ${start.cwd}: ${message(error)}`), { cause: error })
     }
     live.#runtime.setRebindSession(async () => {
       await live.#bind()
@@ -175,10 +182,10 @@ export class LiveSession {
   }
 
   /** The records after `seq`, or `reset` when they are no longer all here. */
-  since(seq: number): BufferedRecord[] | 'reset' {
-    if (seq > this.#seq) return 'reset'
+  since(seq: number): Array<BufferedRecord> | 'reset' {
+    if (seq > this.#seq) {return 'reset'}
     const first = this.#buffer[0]?.seq ?? this.#seq + 1
-    if (seq < first - 1) return 'reset'
+    if (seq < first - 1) {return 'reset'}
     return this.#buffer.filter((entry) => entry.seq > seq)
   }
 
@@ -196,14 +203,14 @@ export class LiveSession {
   }
 
   /** `behavior` defaults to `steer` while Pi is answering, as Enter does in the CLI. Resolves once Pi has taken the prompt. */
-  prompt(text: string, images: ImageContent[] = [], behavior?: 'steer' | 'followUp', requestId?: string): Promise<'started' | 'queued' | 'handled'> {
-    if (this.#resuming) return Promise.reject(resumingError())
+  prompt(text: string, images: Array<ImageContent> = [], behavior?: 'steer' | 'followUp', requestId?: string): Promise<'started' | 'queued' | 'handled'> {
+    if (this.#resuming) {return Promise.reject(resumingError())}
     const streamingBehavior = behavior ?? (this.#view.running ? 'steer' : undefined)
     return new Promise((resolve, reject) => {
       let taken = false
       const accept = (disposition: 'started' | 'queued' | 'handled') => {
         taken = true
-        if (requestId) this.#push({ type: 'bangent_prompt_taken', requestId })
+        if (requestId) {this.#push({ type: 'bangent_prompt_taken', requestId })}
         resolve(disposition)
       }
       this.#session
@@ -214,25 +221,25 @@ export class LiveSession {
           preflightResult: accept,
         })
         .then(() => {
-          if (!taken) accept('handled')
+          if (!taken) {accept('handled')}
         })
         .catch((error: unknown) => {
-          if (!taken) reject(new LiveSessionError('refused', message(error)))
+          if (!taken) {reject(new LiveSessionError('refused', message(error)))}
         })
     })
   }
 
   /** Starts a `!` command; its output streams as records and lands in the conversation when it ends. */
   bash(command: string, excludeFromContext = false): void {
-    if (this.#resuming) throw resumingError()
-    if (this.#bash) throw new LiveSessionError('busy', 'A command is already running in this session; stop it or wait for it.')
+    if (this.#resuming) {throw resumingError()}
+    if (this.#bash) {throw new LiveSessionError('busy', 'A command is already running in this session; stop it or wait for it.')}
     this.#bash = true
     const id = crypto.randomUUID()
     this.#push({ type: 'bangent_bash', id, command, done: false })
     const session = this.#session
     void (async () => {
       const handled = await session.extensionRunner.emitUserBash({ type: 'user_bash', command, excludeFromContext, cwd: session.sessionManager.getCwd() })
-      if (handled?.result) session.recordBashResult(command, handled.result, { excludeFromContext })
+      if (handled?.result) {session.recordBashResult(command, handled.result, { excludeFromContext })}
       else {
         let operations: BashOperations | undefined = handled?.operations ?? (this.#sandbox && sandboxBashOperations(this.#sandbox))
         if (!operations && this.#commandEnv) {
@@ -258,22 +265,23 @@ export class LiveSession {
       return
     }
     const session = this.#session
-    if (this.#bash) session.abortBash()
-    if (this.#view.retry) session.abortRetry()
+    if (this.#bash) {session.abortBash()}
+    if (this.#view.retry) {session.abortRetry()}
     await session.abort()
   }
 
   async setModel(ref: ModelRef): Promise<PiStateInfo> {
     const model = this.#session.modelRuntime.getAvailableSnapshot().find((m) => m.provider === ref.provider && m.id === ref.id)
-    if (!model) throw new LiveSessionError('refused', `Model not found: ${ref.provider}/${ref.id}`)
+    if (!model) {throw new LiveSessionError('refused', `Model not found: ${ref.provider}/${ref.id}`)}
     await this.#session.setModel(model)
     return this.#pushState()
   }
 
   async setThinkingLevel(level: string): Promise<PiStateInfo> {
-    const levels: readonly string[] = this.#session.getAvailableThinkingLevels()
-    if (!levels.includes(level)) throw new LiveSessionError('refused', `Choose a thinking level this model supports: ${levels.join(', ')}.`)
-    this.#session.setThinkingLevel(level as Parameters<AgentSession['setThinkingLevel']>[0])
+    const levels = this.#session.getAvailableThinkingLevels()
+    const supported = levels.find((candidate) => candidate === level)
+    if (supported === undefined) {throw new LiveSessionError('refused', `Choose a thinking level this model supports: ${levels.join(', ')}.`)}
+    this.#session.setThinkingLevel(supported)
     return this.#pushState()
   }
 
@@ -283,9 +291,8 @@ export class LiveSession {
   }
 
   /** Extension commands, prompt templates and skills, as `get_commands` lists them. */
-  async commands(): Promise<PiCommandInfo[]> {
+  async commands(): Promise<Array<PiCommandInfo>> {
     const session = this.#session
-    const described = (description: string | undefined) => (description !== undefined ? { description } : {})
     return [
       ...session.extensionRunner.getRegisteredCommands().map((command) => ({ name: command.invocationName, source: 'extension' as const, ...described(command.description) })),
       ...session.promptTemplates.map((template) => ({ name: template.name, source: 'prompt' as const, ...described(template.description) })),
@@ -298,7 +305,7 @@ export class LiveSession {
     void this.#session.compact(instructions).catch((error: unknown) => this.#push({ type: 'bangent_error', message: `Compaction failed: ${message(error)}` }))
   }
 
-  async forkPoints(): Promise<{ entryId: string; text: string }[]> {
+  async forkPoints(): Promise<Array<{ entryId: string; text: string }>> {
     return this.#session.getUserMessagesForForking().map(({ entryId, text }) => ({ entryId, text }))
   }
 
@@ -307,17 +314,17 @@ export class LiveSession {
    * it was. Resolves with the new file, and the forked prompt's text for `fork`; undefined if an extension cancelled it.
    */
   async branch(how: { fork: string } | 'clone'): Promise<{ sessionFile: string; text?: string } | undefined> {
-    if (this.busy) throw new LiveSessionError('busy', 'Pi is busy in this session; wait for it or stop it first.')
+    if (this.busy) {throw new LiveSessionError('busy', 'Pi is busy in this session; wait for it or stop it first.')}
     let entryId: string
     if (how === 'clone') {
       const leaf = this.#session.sessionManager.getLeafId()
-      if (!leaf) throw new LiveSessionError('refused', 'Cannot clone session: no current entry selected')
+      if (!leaf) {throw new LiveSessionError('refused', 'Cannot clone session: no current entry selected')}
       entryId = leaf
-    } else entryId = how.fork
+    } else {entryId = how.fork}
     const result = await this.#runtime.fork(entryId, how === 'clone' ? { position: 'at' } : undefined).catch((error: unknown) => {
       throw new LiveSessionError('refused', message(error))
     })
-    if (result.cancelled) return undefined
+    if (result.cancelled) {return undefined}
     return { sessionFile: this.sessionFile, ...(result.selectedText !== undefined && { text: result.selectedText }) }
   }
 
@@ -328,16 +335,16 @@ export class LiveSession {
    */
   async resume(): Promise<boolean> {
     const session = this.#session
-    const { resumable, pending } = interruptedRun(session.messages as AgentMessage[])
-    if (!resumable || this.busy) return false
+    const { resumable, pending } = interruptedRun(session.messages)
+    if (!resumable || this.busy) {return false}
     const resuming = new AbortController()
     this.#resuming = resuming
     this.#push({ type: 'agent_start' })
     try {
-      for (const call of pending) this.#push({ type: 'tool_execution_start', toolCallId: call.id, toolName: call.name, args: call.arguments })
+      for (const call of pending) {this.#push({ type: 'tool_execution_start', toolCallId: call.id, toolName: call.name, args: call.arguments })}
       const results = await Promise.all(pending.map((call) => this.#recover(call, resuming.signal)))
       for (const result of results) {
-        session.sessionManager.appendMessage(result as Parameters<AgentSession["sessionManager"]["appendMessage"]>[0])
+        session.sessionManager.appendMessage(result)
         this.#push({ type: 'tool_execution_end', toolCallId: result.toolCallId, toolName: result.toolName, result: { content: result.content, ...(result.details !== undefined && { details: result.details }) }, isError: result.isError })
       }
       if (results.length > 0) {
@@ -359,14 +366,14 @@ export class LiveSession {
       .sendCustomMessage({ customType: 'bangent-resume', content: resumeNote, display: true }, { triggerTurn: true })
       .catch((error: unknown) => this.#push({ type: 'bangent_error', message: this.#redact(`Pi did not continue the interrupted run: ${message(error)}`) }))
       .finally(() => {
-        if (this.#view.running) this.#push({ type: 'agent_settled', aborted: false })
+        if (this.#view.running) {this.#push({ type: 'agent_settled', aborted: false })}
       })
     return true
   }
 
   /** The result of a tool call the restart cut off. */
   async #recover(call: PendingCall, signal: AbortSignal): Promise<ToolResultMessage> {
-    const result = (content: ToolResultMessage['content'], isError: boolean, details?: unknown): ToolResultMessage => ({
+    const result = (content: ToolResultMessage['content'], isError: boolean, details?: ToolResultMessage['details']): ToolResultMessage => ({
       role: 'toolResult',
       toolCallId: call.id,
       toolName: call.name,
@@ -375,11 +382,13 @@ export class LiveSession {
       isError,
       timestamp: Date.now(),
     })
-    if (call.name !== 'bash' || !this.#sandbox) return result([{ type: 'text', text: interruptedText(call.name) }], true)
+    if (call.name !== 'bash' || !this.#sandbox) {return result([{ type: 'text', text: interruptedText(call.name) }], true)}
     const tool = sandboxBashTool(this.#sandbox, this.cwd, bashJobId(this.#session.sessionId, call.id), { attach: true })
     try {
-      const done = await tool.execute(call.id, call.arguments, signal, (partial) => this.#push({ type: 'tool_execution_update', toolCallId: call.id, toolName: call.name, args: call.arguments, partialResult: partial }), undefined as never)
-      return result(done.content, false, done.details)
+      const done = await tool.execute(call.id, call.arguments, signal, (partial) => this.#push({ type: 'tool_execution_update', toolCallId: call.id, toolName: call.name, args: call.arguments, partialResult: partial }), this.#session.extensionRunner.createToolContext(call.id, signal))
+      const details: unknown = done.details
+      if (details !== undefined && !isJsonDetail(details)) {throw new Error('Recovered bash result has non-JSON details')}
+      return result(done.content, false, details)
     } catch (error) {
       const text = error instanceof SandboxOperationError && error.code === 'ENOJOB' ? `${interruptedText(call.name)} ${error.message}` : message(error)
       return result([{ type: 'text', text }], true)
@@ -398,7 +407,7 @@ export class LiveSession {
 
   /** Disposes of the session, as quitting the CLI does: a running answer or command is stopped. */
   async close(): Promise<void> {
-    if (this.#closing) return this.ended
+    if (this.#closing) {return this.ended}
     this.#closing = true
     this.#ui.cancelAll()
     try {
@@ -435,13 +444,13 @@ export class LiveSession {
       onError: (error) => this.#push({ type: 'extension_error', extensionPath: error.extensionPath, event: error.event, error: error.error }),
     })
     for (const diagnostic of this.#runtime.takeUnreportedDiagnostics()) {
-      if (diagnostic.type === 'error') this.#push({ type: 'bangent_error', message: this.#redact(diagnostic.message) })
+      if (diagnostic.type === 'error') {this.#push({ type: 'bangent_error', message: this.#redact(diagnostic.message) })}
     }
   }
 
   /** An extension asked to quit (`ctx.shutdown()`): the session closes once Pi is idle, as the CLI exits. */
   #shutdownIfIdle(): void {
-    if (this.#shutdownRequested && !this.#closing && this.#session.isIdle && !this.#bash) void this.close()
+    if (this.#shutdownRequested && !this.#closing && this.#session.isIdle && !this.#bash) {void this.close()}
   }
 
   #pushState(): PiStateInfo {
@@ -450,25 +459,26 @@ export class LiveSession {
   }
 
   #refreshMessages(): void {
-    this.#push({ type: 'bangent_messages', messages: JSON.parse(JSON.stringify(this.#session.messages)) as AgentMessage[] })
+    this.#push(parseWireRecord(JSON.stringify({ type: 'bangent_messages', messages: this.#session.messages })))
   }
 
   #receive(record: SessionRecord): void {
     this.#push(record)
-    if (record.type === 'compaction_end') this.#refreshMessages()
-    if (record.type === 'agent_settled') this.#shutdownIfIdle()
+    if (record.type === 'compaction_end') {this.#refreshMessages()}
+    if (record.type === 'agent_settled') {this.#shutdownIfIdle()}
   }
 
   #push(record: SessionRecord): void {
-    if (record.type === 'agent_start' && !this.#view.running) this.#onRun?.(true)
-    if (record.type === 'agent_settled' && this.#view.running) this.#onRun?.(false)
+    if (record.type === 'agent_start' && !this.#view.running) {this.#onRun?.(true)}
+    if (record.type === 'agent_settled' && this.#view.running) {this.#onRun?.(false)}
     const entry = { seq: ++this.#seq, record }
     const wasActive = this.active
     this.#view = applyRecord(this.#view, record)
-    if (this.active !== wasActive) this.onActivityChange?.()
+    if (this.active !== wasActive) {this.onActivityChange?.()}
     this.#buffer.push(entry)
-    if (this.#buffer.length > bufferLimit) this.#buffer = this.#buffer.slice(-bufferLimit)
+    if (this.#buffer.length > bufferLimit) {this.#buffer = this.#buffer.slice(-bufferLimit)}
     this.#lastActive = Date.now()
-    for (const listener of [...this.#listeners]) listener(entry)
+    const listeners = [...this.#listeners]
+    for (const listener of listeners) {listener(entry)}
   }
 }

@@ -1,13 +1,14 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { boot, cleanup, follow, projectsOf, settled, tempBase, type Booted } from './helpers'
+import { boot, cleanup, follow, projectsOf, settled, tempBase } from './helpers';
+import type { Booted } from './helpers';
 
-const servers: Booted[] = []
+const servers: Array<Booted> = []
 const platformOf = (base: string) => join(projectsOf(base), 'platform')
 
 afterEach(async () => {
-  for (const server of servers.splice(0)) await server.close()
+  for (const server of servers.splice(0)) {await server.close()}
   cleanup()
 })
 

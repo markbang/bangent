@@ -1,6 +1,10 @@
-import type { AgentMessage } from '@bangent/protocol'
+import type { AgentMessage, ToolCall } from '@bangent/protocol'
+import type { AgentSession } from '@earendil-works/pi-coding-agent'
 
-export type PendingCall = { id: string; name: string; arguments: Record<string, unknown> }
+type SessionMessage = AgentSession['messages'][number]
+type SessionToolCall = Extract<Extract<SessionMessage, { role: 'assistant' }>['content'][number], { type: 'toolCall' }>
+export type PendingCall = Omit<ToolCall | SessionToolCall, 'type'>
+type InterruptedRun = { resumable: boolean; pending: Array<PendingCall> }
 
 /**
  * What a run the server stopped in the middle of left behind, read from the conversation (ADR 0020):
@@ -8,14 +12,14 @@ export type PendingCall = { id: string; name: string; arguments: Record<string, 
  * - `resumable`: whether Pi has more to do. A run that ended on an assistant answer (done, stopped, failed) has not; one that
  *   ended on a prompt, a tool result or an unanswered tool call has.
  */
-export function interruptedRun(messages: readonly AgentMessage[]): { resumable: boolean; pending: PendingCall[] } {
+export function interruptedRun(messages: ReadonlyArray<AgentMessage | SessionMessage>): InterruptedRun {
   let last = messages.length - 1
-  while (last >= 0 && messages[last]!.role === 'system') last--
-  if (last < 0) return { resumable: false, pending: [] }
+  while (last >= 0 && messages[last].role === 'system') {last--}
+  if (last < 0) {return { resumable: false, pending: [] }}
   let assistant = last
-  while (assistant >= 0 && messages[assistant]!.role === 'toolResult') assistant--
+  while (assistant >= 0 && messages[assistant].role === 'toolResult') {assistant--}
   const message = messages[assistant]
-  if (message?.role !== 'assistant') return { resumable: messages[last]!.role !== 'assistant', pending: [] }
+  if (message?.role !== 'assistant') {return { resumable: messages[last].role !== 'assistant', pending: [] }}
   const answered = new Set(messages.slice(assistant + 1).flatMap((next) => (next.role === 'toolResult' ? [next.toolCallId] : [])))
   const pending = message.content.flatMap((block) => (block.type === 'toolCall' && !answered.has(block.id) ? [{ id: block.id, name: block.name, arguments: block.arguments }] : []))
   const calledTools = message.stopReason === 'toolUse' && message.content.some((block) => block.type === 'toolCall')

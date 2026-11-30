@@ -1,4 +1,5 @@
-import { createSessionView, type SessionView } from '@bangent/sdk'
+import { createSessionView } from '@bangent/sdk';
+import type { SessionView } from '@bangent/sdk';
 
 export const specimenCopy = {
   en: {
@@ -23,7 +24,7 @@ export type SpecimenCopy = (typeof specimenCopy)[keyof typeof specimenCopy]
 
 export type SpecimenFile = { value: string; label: string; before: string; after: string }
 
-export const specimenFiles: readonly SpecimenFile[] = [
+export const specimenFiles: ReadonlyArray<SpecimenFile> = [
   { value: 'src/editor/selection.ts', label: 'src/editor/selection.ts', before: 'editor.setCursor(0)', after: 'editor.setSelection(saved)' },
   { value: 'src/editor/history.ts', label: 'src/editor/history.ts', before: 'history.clear()', after: 'history.restore(path)' },
 ]

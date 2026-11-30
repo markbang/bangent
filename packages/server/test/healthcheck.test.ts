@@ -3,13 +3,14 @@ import { join } from 'node:path'
 import { healthOf } from '../../agent/src/health'
 import { probe } from '../../../scripts/healthcheck'
 import { FakeProvider } from '../../agent/src/fake/fake-openai'
-import { agentDirOf, type Booted, boot, cleanup, put, tempBase } from './helpers'
+import { agentDirOf, boot, cleanup, put, tempBase } from './helpers';
+import type { Booted } from './helpers';
 
 const fake = new FakeProvider()
 const fakeUrl = fake.start()
-const booted: Booted[] = []
+const booted: Array<Booted> = []
 afterEach(async () => {
-  for (const server of booted.splice(0)) await server.close()
+  for (const server of booted.splice(0)) {await server.close()}
   cleanup()
 })
 afterAll(() => fake.stop())
@@ -38,7 +39,7 @@ describe('deploy health probe on the public GET /api/health', () => {
 
   test('Pi with a model is healthy and names the model, never a key', async () => {
     const base = tempBase()
-    put(join(agentDirOf(base), 'models.json'), { providers: { fake: { baseUrl: fakeUrl, api: 'openai-completions', apiKey: 'local-fake-not-a-secret', models: [{ id: 'fake-1', name: 'fake-1', reasoning: false, input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 128000, maxTokens: 4096 }] } } })
+    put(join(agentDirOf(base), 'models.json'), { providers: { fake: { baseUrl: fakeUrl, api: 'openai-completions', apiKey: 'local-fake-not-a-secret', models: [{ id: 'fake-1', name: 'fake-1', reasoning: false, input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 128_000, maxTokens: 4096 }] } } })
     put(join(agentDirOf(base), 'settings.json'), { defaultProvider: 'fake', defaultModel: 'fake-1' })
     const health = await healthOn(base, { BANGENT_PROVIDER: 'pi' })
     expect(health).toEqual({ healthy: true, probe: 'healthy', line: 'healthy: pi, model fake/fake-1' })

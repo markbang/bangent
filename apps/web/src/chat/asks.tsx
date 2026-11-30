@@ -1,15 +1,16 @@
 import { Button, Textarea, TextInput } from '@bangent/ui'
 import { border, color, space, type } from '@bangent/ui/tokens.stylex'
 import type { TrustChoice, TrustQuestion, UiAnswer, UiDialog } from '@bangent/sdk'
-import * as stylex from '@stylexjs/stylex'
-import { useState, type KeyboardEvent } from 'react'
+import { create, props } from '@stylexjs/stylex'
+import { useState } from 'react';
+import type { KeyboardEvent } from 'react';
 
 /** Something waiting on the user, inline above the composer: a dialog an extension opened, project trust, or a confirmation. */
 export type Ask =
   | { kind: 'dialog'; dialog: UiDialog }
   | { kind: 'trust'; question: TrustQuestion }
   | { kind: 'confirm'; id: string; question: string; detail: string; confirm: string }
-  | { kind: 'pick'; id: string; question: string; options: readonly { value: string; label: string }[] }
+  | { kind: 'pick'; id: string; question: string; options: ReadonlyArray<{ value: string; label: string }> }
 
 export type AskAnswer =
   | { kind: 'dialog'; answer: UiAnswer }
@@ -32,7 +33,7 @@ function cancelOf(ask: Ask): AskAnswer {
   }
 }
 
-const styles = stylex.create({
+const styles = create({
   stack: {
     display: 'flex',
     flexDirection: 'column',
@@ -83,8 +84,8 @@ function DialogBody({ dialog, onAnswer }: { dialog: UiDialog; onAnswer: (answer:
     case 'confirm':
       return (
         <>
-          {dialog.message ? <p data-testid="ask-detail" {...stylex.props(styles.detail)}>{dialog.message}</p> : null}
-          <div {...stylex.props(styles.actions)}>
+          {dialog.message ? <p data-testid="ask-detail" {...props(styles.detail)}>{dialog.message}</p> : null}
+          <div {...props(styles.actions)}>
             <Button variant="quiet" data-testid="ask-yes" autoFocus onClick={() => onAnswer({ confirmed: true })}>
               Yes
             </Button>
@@ -108,15 +109,15 @@ function DialogBody({ dialog, onAnswer }: { dialog: UiDialog; onAnswer: (answer:
               {...(dialog.placeholder !== undefined && { placeholder: dialog.placeholder })}
               onChange={(event) => setText(event.target.value)}
               onKeyDown={(event) => {
-                if (event.key === 'Enter' && !event.nativeEvent.isComposing) onAnswer({ value: text })
+                if (event.key === 'Enter' && !event.nativeEvent.isComposing) {onAnswer({ value: text })}
               }}
             />
           ) : (
-            <div {...stylex.props(styles.editor)}>
+            <div {...props(styles.editor)}>
               <Textarea embedded aria-label={dialog.title} testId="ask-editor" rows={6} value={text} onChange={(event) => setText(event.target.value)} />
             </div>
           )}
-          <div {...stylex.props(styles.actions)}>
+          <div {...props(styles.actions)}>
             <Button variant="quiet" data-testid="ask-submit" onClick={() => onAnswer({ value: text })}>
               Submit
             </Button>
@@ -130,22 +131,22 @@ function DialogBody({ dialog, onAnswer }: { dialog: UiDialog; onAnswer: (answer:
 }
 
 function questionOf(ask: Ask): string {
-  if (ask.kind === 'dialog') return ask.dialog.title
-  if (ask.kind === 'trust') return 'Trust this folder?'
+  if (ask.kind === 'dialog') {return ask.dialog.title}
+  if (ask.kind === 'trust') {return 'Trust this folder?'}
   return ask.question
 }
 
-function Options({ label, options, onPick, onCancel }: { label: string; options: readonly { value: string; label: string }[]; onPick: (value: string) => void; onCancel: () => void }) {
+function Options({ label, options, onPick, onCancel }: { label: string; options: ReadonlyArray<{ value: string; label: string }>; onPick: (value: string) => void; onCancel: () => void }) {
   return (
     <>
-      <div role="group" aria-label={label} {...stylex.props(styles.options)}>
+      <div role="group" aria-label={label} {...props(styles.options)}>
         {options.map((option, index) => (
           <Button key={`${index}-${option.value}`} block variant="quiet" data-testid="ask-option" autoFocus={index === 0} onClick={() => onPick(option.value)}>
             {option.label}
           </Button>
         ))}
       </div>
-      <div {...stylex.props(styles.actions)}>
+      <div {...props(styles.actions)}>
         <Button variant="quiet" data-testid="ask-cancel" onClick={onCancel}>
           Cancel
         </Button>
@@ -155,22 +156,22 @@ function Options({ label, options, onPick, onCancel }: { label: string; options:
 }
 
 /** The oldest open ask, one at a time; Escape cancels it. */
-export function AskStack({ asks, onAnswer }: { asks: readonly Ask[]; onAnswer: (ask: Ask, answer: AskAnswer) => void }) {
+export function AskStack({ asks, onAnswer }: { asks: ReadonlyArray<Ask>; onAnswer: (ask: Ask, answer: AskAnswer) => void }) {
   const ask = asks[0]
-  if (!ask) return null
+  if (!ask) {return null}
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.key !== 'Escape' || ask.kind === 'trust') return
+    if (event.key !== 'Escape' || ask.kind === 'trust') {return}
     event.preventDefault()
     onAnswer(ask, cancelOf(ask))
   }
   return (
-    <div data-testid="ask" data-kind={ask.kind} aria-live="polite" onKeyDown={onKeyDown} {...stylex.props(styles.stack)}>
-      <div {...stylex.props(styles.head)}>
-        <p data-testid="ask-question" {...stylex.props(styles.question)}>
+    <div data-testid="ask" data-kind={ask.kind} aria-live="polite" onKeyDown={onKeyDown} {...props(styles.stack)}>
+      <div {...props(styles.head)}>
+        <p data-testid="ask-question" {...props(styles.question)}>
           {questionOf(ask)}
         </p>
         {asks.length > 1 ? (
-          <span data-testid="ask-position" {...stylex.props(styles.position)}>
+          <span data-testid="ask-position" {...props(styles.position)}>
             1/{asks.length}
           </span>
         ) : null}
@@ -181,8 +182,8 @@ export function AskStack({ asks, onAnswer }: { asks: readonly Ask[]; onAnswer: (
         <Options label={ask.question} options={ask.options} onPick={(value) => onAnswer(ask, { kind: 'pick', value })} onCancel={() => onAnswer(ask, cancelOf(ask))} />
       ) : ask.kind === 'trust' ? (
         <>
-          <p data-testid="ask-detail" {...stylex.props(styles.detail)}>{ask.question.cwd}</p>
-          <div {...stylex.props(styles.actions)}>
+          <p data-testid="ask-detail" {...props(styles.detail)}>{ask.question.cwd}</p>
+          <div {...props(styles.actions)}>
             <Button variant="quiet" data-testid="trust-folder" autoFocus onClick={() => onAnswer(ask, { kind: 'trust', choice: 'trust' })}>
               Trust
             </Button>
@@ -198,8 +199,8 @@ export function AskStack({ asks, onAnswer }: { asks: readonly Ask[]; onAnswer: (
         </>
       ) : (
         <>
-          <p data-testid="ask-detail" {...stylex.props(styles.detail)}>{ask.detail}</p>
-          <div {...stylex.props(styles.actions)}>
+          <p data-testid="ask-detail" {...props(styles.detail)}>{ask.detail}</p>
+          <div {...props(styles.actions)}>
             <Button variant="quiet" data-testid="ask-yes" autoFocus onClick={() => onAnswer(ask, { kind: 'confirm', confirmed: true })}>
               {ask.confirm}
             </Button>

@@ -17,20 +17,23 @@ export interface SpeechResultEvent {
 
 type SpeechRecognitionConstructor = new () => SpeechRecognitionLike
 
-export function speechRecognition(): SpeechRecognitionConstructor | undefined {
-  if (typeof window === 'undefined') return undefined
-  const scope = window as unknown as {
+declare global {
+  interface Window {
     SpeechRecognition?: SpeechRecognitionConstructor
     webkitSpeechRecognition?: SpeechRecognitionConstructor
   }
-  return scope.SpeechRecognition ?? scope.webkitSpeechRecognition
+}
+
+export function speechRecognition(): SpeechRecognitionConstructor | undefined {
+  if (typeof window === 'undefined') {return undefined}
+  return window.SpeechRecognition ?? window.webkitSpeechRecognition
 }
 
 export function finalTranscript(event: SpeechResultEvent): string {
   let text = ''
   for (let index = event.resultIndex; index < event.results.length; index++) {
     const result = event.results[index]
-    if (result?.isFinal) text += result[0].transcript
+    if (result?.isFinal) {text += result[0].transcript}
   }
   return text
 }

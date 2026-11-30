@@ -1,32 +1,26 @@
 import { describe, expect, test } from 'bun:test'
-import { applyRecord, createSessionView, type SessionRecord, type SessionView } from '@bangent/sdk'
+import { applyRecord, createSessionView } from '@bangent/sdk';
+import type { SessionRecord, SessionView } from '@bangent/sdk';
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import {
-  blocksOf,
-  formatToolSummary,
-  formatTraceSummary,
-  stepDiff,
-  stepDiffStats,
-  thinkingPreview,
-  toolGroupStats,
-  traceStats,
-} from '../src/chat/transcript'
+import { blocksOf, formatToolSummary, formatTraceSummary, stepDiff, stepDiffStats, thinkingPreview, toolGroupStats, traceStats } from '../src/chat/transcript';
+import type { ToolStep } from '../src/chat/transcript';
 
-const capture = (file: string): SessionRecord[] =>
+const capture = (file: string): Array<SessionRecord> =>
   readFileSync(join(import.meta.dir, '../../../docs/spikes/pi-rpc', file), 'utf8')
     .split('\n')
-    .filter((line) => line.trim() !== '')
-    .map((line) => JSON.parse(line) as { dir: string; raw: { type?: string } })
-    .filter((entry) => entry.dir === 'out' && entry.raw.type !== 'response')
-    .map((entry) => entry.raw as SessionRecord)
+    .flatMap((line) => {
+      if (!line.trim()) {return []}
+      const entry: { dir: 'in' | 'harness'; raw: unknown } | { dir: 'out'; raw: SessionRecord | { type: 'response' } } = JSON.parse(line)
+      return entry.dir === 'out' && entry.raw.type !== 'response' ? [entry.raw] : []
+    })
 
 describe('a captured Pi run folds intermediate replies and tool calls before the final reply', () => {
   test('pre-tool narration and tool calls fold into one trace, leaving only the final reply visible', () => {
     const view = capture('stream.jsonl').reduce(applyRecord, createSessionView())
     const blocks = blocksOf(view)
     expect(blocks.map((block) => block.kind).slice(0, 3)).toEqual(['user', 'trace', 'text'])
-    const trace = blocks[1]!
+    const trace = blocks[1]
     expect(
       trace.kind === 'trace' &&
         trace.items.map((item) => (item.kind === 'tool' ? [item.step.name, item.step.status] : [item.kind, item.step.text])),
@@ -41,7 +35,7 @@ describe('a captured Pi run folds intermediate replies and tool calls before the
     const started = records.findIndex((record) => record.type === 'tool_execution_start')
     const blocks = blocksOf(records.slice(0, started + 1).reduce(applyRecord, createSessionView()))
     expect(blocks.map((block) => block.kind)).toEqual(['user', 'trace'])
-    const trace = blocks[1]!
+    const trace = blocks[1]
     expect(trace.kind === 'trace' && trace.items[1]?.kind === 'tool' && trace.items[1].step.status).toBe('running')
   })
 })
@@ -95,9 +89,9 @@ describe('thinking, intermediate replies and tool calls fold into one collapsibl
 
     const blocks = blocksOf(view)
     expect(blocks.map((block) => block.kind)).toEqual(['user', 'trace'])
-    const trace = blocks[1]!
+    const trace = blocks[1]
     expect(trace.kind).toBe('trace')
-    if (trace.kind !== 'trace') return
+    if (trace.kind !== 'trace') {return}
     expect(
       trace.items.map((item) =>
         item.kind === 'thinking' ? `thinking:${item.step.streaming}` : item.kind === 'message' ? `message:${item.step.text}` : `tool:${item.step.name}`,
@@ -152,8 +146,8 @@ describe('thinking, intermediate replies and tool calls fold into one collapsibl
       running: true,
     }
 
-    const before = blocksOf(streamingView)[1]!
-    const after = blocksOf(settledView)[1]!
+    const before = blocksOf(streamingView)[1]
+    const after = blocksOf(settledView)[1]
     expect(before.id).toBe(after.id)
     expect(before.kind === 'trace' && before.items[0]?.kind === 'thinking' && before.items[0].step.streaming).toBe(false)
   })
@@ -187,8 +181,8 @@ describe('thinking, intermediate replies and tool calls fold into one collapsibl
 
     const blocks = blocksOf(view)
     expect(blocks.map((block) => block.kind)).toEqual(['user', 'trace', 'text'])
-    const trace = blocks[1]!
-    const reply = blocks[2]!
+    const trace = blocks[1]
+    const reply = blocks[2]
     expect(reply.kind === 'text' && reply.text).toBe('All done.')
     if (trace.kind === 'trace') {
       expect(trace.items.map((item) => item.kind)).toEqual(['thinking', 'message', 'thinking', 'tool'])
@@ -213,8 +207,8 @@ describe('thinking, intermediate replies and tool calls fold into one collapsibl
     })
     const blocks = blocksOf(view)
     expect(blocks.map((block) => block.kind)).toEqual(['user', 'trace', 'text'])
-    const trace = blocks[1]!
-    if (trace.kind === 'trace') expect(formatTraceSummary(traceStats(trace.items), trace.items)).toBe('Thought')
+    const trace = blocks[1]
+    if (trace.kind === 'trace') {expect(formatTraceSummary(traceStats(trace.items), trace.items)).toBe('Thought')}
   })
 })
 
@@ -241,16 +235,19 @@ test('an error and a stop end a reply with a note; system messages and hidden cu
 })
 
 test("an edit shows Pi's unified patch and diff counts; a group sums its durations and names the running step", () => {
-  const steps = [
+  const steps: Array<ToolStep> = [
     { id: 'a', name: 'edit', args: { path: 'x.ts' }, status: 'done' as const, durationMs: 300, output: { content: [], details: { diff: ' 1 a', patch: '--- x.ts\n+++ x.ts\n@@ -1 +1 @@\n-a\n+b\n+c' } } },
     { id: 'b', name: 'bash', args: { command: 'bun test' }, status: 'running' as const },
   ]
-  expect(stepDiff(steps[0]!)).toStartWith('--- x.ts')
-  expect(stepDiffStats(steps[0]!)).toEqual({ added: 2, removed: 1 })
+  expect(stepDiff(steps[0])).toStartWith('--- x.ts')
+  expect(stepDiffStats(steps[0])).toEqual({ added: 2, removed: 1 })
   expect(thinkingPreview('\n  First   line\nSecond line')).toBe('First line')
   expect(formatToolSummary(toolGroupStats(steps), steps)).toBe('2 tool calls · 300ms · bash')
-  expect(formatToolSummary(toolGroupStats([steps[0]!]), [steps[0]!])).toBe('edit x.ts · 300ms')
+  expect(formatToolSummary(toolGroupStats([steps[0]]), [steps[0]])).toBe('edit x.ts · 300ms')
 })
+
+const lostStatus = (view: SessionView) =>
+  blocksOf(view).flatMap((block) => (block.kind === 'trace' ? block.items : [])).find((item) => item.kind === 'tool' && item.step.id === 'lost')?.step
 
 test('a tool call cut off by a restart reads as failed, not running, once the conversation has moved on', () => {
   const cut = {
@@ -259,9 +256,6 @@ test('a tool call cut off by a restart reads as failed, not running, once the co
     stopReason: 'toolUse' as const,
     timestamp: 1,
   }
-  const lostStatus = (view: SessionView) =>
-    blocksOf(view).flatMap((block) => (block.kind === 'trace' ? block.items : [])).find((item) => item.kind === 'tool' && item.step.id === 'lost')?.step
-
   const resumed = {
     ...createSessionView({
       messages: [

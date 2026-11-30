@@ -1,6 +1,6 @@
 import { Radio } from '@base-ui/react/radio'
 import { RadioGroup } from '@base-ui/react/radio-group'
-import * as stylex from '@stylexjs/stylex'
+import { create, props as stylexProps } from '@stylexjs/stylex'
 import { Icon } from './icons'
 import { focusRing, surface } from './styles'
 import { breakpoint, color, radius, size, space, type } from './tokens.stylex'
@@ -10,7 +10,7 @@ export type ChoiceListOption = { value: string; label: string }
 export interface ChoiceListProps {
   /** The id of the visible heading that names the list. */
   labelledBy: string
-  options: readonly ChoiceListOption[]
+  options: ReadonlyArray<ChoiceListOption>
   /** Nothing is checked while undefined. */
   value: string | undefined
   onChange: (value: string) => void
@@ -19,7 +19,7 @@ export interface ChoiceListProps {
   testId?: string
 }
 
-const styles = stylex.create({
+const styles = create({
   group: {
     display: 'flex',
     flexDirection: 'column',
@@ -61,20 +61,20 @@ export function ChoiceList({ labelledBy, options, value, onChange, mono = false,
       aria-labelledby={labelledBy}
       value={value ?? null}
       onValueChange={(next) => {
-        if (typeof next === 'string') onChange(next)
+        if (typeof next === 'string') {onChange(next)}
       }}
       data-testid={testId}
-      {...stylex.props(styles.group)}
+      {...stylexProps(styles.group)}
     >
       {options.map((option) => (
         <Radio.Root
           key={option.value}
           value={option.value}
           data-value={option.value}
-          {...stylex.props(styles.row, option.value === value && surface.itemHighlighted, focusRing.ring)}
+          {...stylexProps(styles.row, option.value === value && surface.itemHighlighted, focusRing.ring)}
         >
-          <span {...stylex.props(mono && styles.mono)}>{option.label}</span>
-          <Radio.Indicator keepMounted={false} {...stylex.props(styles.indicator)}>
+          <span {...stylexProps(mono && styles.mono)}>{option.label}</span>
+          <Radio.Indicator keepMounted={false} {...stylexProps(styles.indicator)}>
             <Icon name="check" tone="inherit" />
           </Radio.Indicator>
         </Radio.Root>

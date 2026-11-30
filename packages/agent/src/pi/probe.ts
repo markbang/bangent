@@ -3,7 +3,7 @@ import { createAgentSessionFromServices, createAgentSessionServices, SessionMana
 import type { HostExtension } from './runtime'
 
 /** What Pi makes of its agent directory: the model a new session starts on, the models it can use, and its own warnings. */
-export type PiProbe = { model?: ModelRef; models: CatalogModel[]; warnings: string[] }
+export type PiProbe = { model?: ModelRef; models: Array<CatalogModel>; warnings: Array<string> }
 
 /** Pi names a session with no model `unknown/unknown`. */
 const known = (model: { provider: string; id: string } | undefined): ModelRef | undefined =>
@@ -23,7 +23,7 @@ export function catalogModel({ provider, id, name, contextWindow }: { provider: 
  * Pi on the agent directory alone, in `cwd`: its extensions (which may register providers) but no tools, skills, prompts,
  * project resources or session. Answers what a new session would start on and what it could switch to.
  */
-export async function probePi({ cwd, agentDir, extensions = [], model }: { cwd: string; agentDir: string; extensions?: readonly HostExtension[]; model?: ModelRef }): Promise<PiProbe> {
+export async function probePi({ cwd, agentDir, extensions = [], model }: { cwd: string; agentDir: string; extensions?: ReadonlyArray<HostExtension>; model?: ModelRef }): Promise<PiProbe> {
   const services = await createAgentSessionServices({
     cwd,
     agentDir,
@@ -41,7 +41,7 @@ export async function probePi({ cwd, agentDir, extensions = [], model }: { cwd: 
     return {
       ...(model && { model }),
       models,
-      warnings: error ? [`models.json: ${error.replace(/\s+/g, ' ').trim()}`] : [],
+      warnings: error ? [`models.json: ${error.replaceAll(/\s+/g, ' ').trim()}`] : [],
     }
   } finally {
     session.dispose()

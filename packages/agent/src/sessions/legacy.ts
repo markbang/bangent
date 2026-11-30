@@ -3,9 +3,9 @@ import { join } from 'node:path'
 import type { SessionStore } from './session-store'
 
 function findSessionFile(dir: string, piSessionId: string): string | undefined {
-  if (!existsSync(dir)) return undefined
+  if (!existsSync(dir)) {return undefined}
   for (const entry of readdirSync(dir, { withFileTypes: true, recursive: true })) {
-    if (entry.isFile() && entry.name.endsWith(`_${piSessionId}.jsonl`)) return join(entry.parentPath, entry.name)
+    if (entry.isFile() && entry.name.endsWith(`_${piSessionId}.jsonl`)) {return join(entry.parentPath, entry.name)}
   }
   return undefined
 }
@@ -17,7 +17,7 @@ function findSessionFile(dir: string, piSessionId: string): string | undefined {
  */
 export function adoptEarlierSessions({ store, dataDir, workspaceRoot }: { store: SessionStore; dataDir: string; workspaceRoot: string }): string | undefined {
   const earlier = store.withoutDirectory()
-  if (earlier.length === 0) return undefined
+  if (earlier.length === 0) {return undefined}
   for (const { id, userId, piSessionId } of earlier) {
     const own = [userId && join(workspaceRoot, userId, id), join(workspaceRoot, id)].find((dir): dir is string => typeof dir === 'string' && existsSync(dir))
     const file = piSessionId === undefined ? undefined : findSessionFile(join(dataDir, 'pi', id, 'sessions'), piSessionId)

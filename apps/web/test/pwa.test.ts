@@ -5,12 +5,12 @@ import { join } from 'node:path'
 const publicDir = join(import.meta.dir, '..', 'public')
 
 type ManifestIcon = { src: string; sizes: string; type: string; purpose: string }
-type Manifest = { name: string; short_name: string; start_url: string; scope: string; display: string; icons: ManifestIcon[] }
+type Manifest = { name: string; short_name: string; start_url: string; scope: string; display: string; icons: Array<ManifestIcon> }
 
 const manifest: Manifest = await Bun.file(join(publicDir, 'manifest.webmanifest')).json()
 
 /** Width and height from a PNG's IHDR chunk, so a wrong-size icon fails the installability check. */
-function pngSize(path: string): { width: number; height: number } {
+function pngSize(path: string) {
   const bytes = readFileSync(path)
   expect(bytes.toString('latin1', 1, 4)).toBe('PNG')
   return { width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) }

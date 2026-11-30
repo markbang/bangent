@@ -2,20 +2,21 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import type { ApiErrorBody, AttachmentChunkAnswer, AttachmentUploadAnswer, SessionAnswer } from '@bangent/protocol'
 import { maxAttachmentBytes } from '@bangent/protocol'
 import { AttachmentStore } from '../../agent/src/attachments/attachment-store'
 import { AuthService } from '../src/auth/auth'
 import { SessionStore } from '../../agent/src/sessions/session-store'
 import { signedIn, ownerEmail, ownerPassword } from './auth/helpers'
-import { idlePi, testApp } from './helpers'
+import { idlePi, parseTestBody, testApp } from './helpers'
 
 const origin = 'http://localhost'
 const closers: Array<() => void | Promise<void>> = []
-const dirs: string[] = []
+const dirs: Array<string> = []
 
 afterEach(async () => {
-  for (const close of closers.splice(0).reverse()) await close()
-  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+  for (const close of closers.splice(0).reverse()) {await close()}
+  for (const dir of dirs.splice(0)) {rmSync(dir, { recursive: true, force: true })}
 })
 
 /** A server with a signed-in owner and no Pi: resumable uploads never start one. */
@@ -33,44 +34,44 @@ async function server() {
 
   await auth.setup({ email: ownerEmail, password: ownerPassword })
   const login = await auth.login({ email: ownerEmail, password: ownerPassword, ip: 'test' })
-  if (!login.ok) throw new Error(`server: signing in failed (${login.reason})`)
+  if (!login.ok) {throw new Error(`server: signing in failed (${login.reason})`)}
   const app = signedIn(application, login.session)
   const send = (method: string, path: string, init: RequestInit = {}) => app.fetch(new Request(`${origin}${path}`, { method, ...init }))
-  const call = async <T = any>(method: string, path: string, body?: unknown, headers: Record<string, string> = {}) => {
+  const call = async <T = unknown>(method: string, path: string, body?: unknown, headers: Record<string, string> = {}) => {
     const response = await send(method, path, body === undefined ? { headers } : { headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) })
     const text = await response.text()
-    return { status: response.status, body: (text === '' ? undefined : JSON.parse(text)) as T }
+    return { status: response.status, body: parseTestBody<T>(text) }
   }
-  const session = await call('POST', '/api/sessions', {})
-  if (session.status !== 201) throw new Error(`server: creating a session answered ${session.status}`)
-  const id = session.body.session.id as string
+  const session = await call<SessionAnswer>('POST', '/api/sessions', {})
+  if (session.status !== 201) {throw new Error(`server: creating a session answered ${session.status}`)}
+  const id = session.body.session.id
 
   return {
     id,
     root,
     call,
     send,
-    begin: (size: number, filename = 'notes.txt', mediaType = 'text/plain') => call('POST', `/api/sessions/${id}/attachments/uploads`, { filename, mediaType, size }),
+    begin: <T = AttachmentUploadAnswer>(size: number, filename = 'notes.txt', mediaType = 'text/plain') => call<T>('POST', `/api/sessions/${id}/attachments/uploads`, { filename, mediaType, size }),
     append: (uploadId: string, chunk: Uint8Array<ArrayBuffer>, offset?: number) =>
       send('PATCH', `/api/sessions/${id}/attachments/uploads/${uploadId}`, {
         headers: { 'content-type': 'application/octet-stream', ...(offset !== undefined && { 'upload-offset': String(offset) }) },
         body: chunk,
       }),
-    state: (uploadId: string) => call('GET', `/api/sessions/${id}/attachments/uploads/${uploadId}`),
+    state: (uploadId: string) => call<AttachmentUploadAnswer>('GET', `/api/sessions/${id}/attachments/uploads/${uploadId}`),
     download: (attachmentId: string) => send('GET', `/api/sessions/${id}/attachments/${attachmentId}`),
   }
 }
 
 const bytes = (text: string) => new TextEncoder().encode(text)
 
-const answer = async (response: Response) => ({ status: response.status, body: await response.json() })
+const answer = async <T = AttachmentChunkAnswer>(response: Response) => ({ status: response.status, body: parseTestBody<T>(await response.text()) })
 
 describe('resumable attachment uploads', () => {
   test('a file arrives in chunks and becomes one attachment with the same id', async () => {
     const s = await server()
     const begun = await s.begin(11, 'notes.txt', 'text/plain')
     expect(begun.status).toBe(201)
-    const uploadId = begun.body.upload.id as string
+    const uploadId = begun.body.upload.id
     expect(begun.body.upload).toMatchObject({ id: uploadId, filename: 'notes.txt', mediaType: 'text/plain', size: 11, offset: 0 })
 
     const first = await answer(await s.append(uploadId, bytes('hello ')))
@@ -89,7 +90,7 @@ describe('resumable attachment uploads', () => {
 
   test('a dropped upload resumes from the offset the server reports', async () => {
     const s = await server()
-    const uploadId = (await s.begin(9)).body.upload.id as string
+    const uploadId = (await s.begin(9)).body.upload.id
     expect((await s.append(uploadId, bytes('abc'))).status).toBe(202)
 
     const resumed = (await s.state(uploadId)).body.upload
@@ -104,7 +105,7 @@ describe('resumable attachment uploads', () => {
 
   test('a chunk the server already has is answered, not written twice', async () => {
     const s = await server()
-    const uploadId = (await s.begin(6)).body.upload.id as string
+    const uploadId = (await s.begin(6)).body.upload.id
     expect((await s.append(uploadId, bytes('abc'), 0)).status).toBe(202)
     const repeated = await answer(await s.append(uploadId, bytes('abc'), 0))
     expect(repeated).toEqual({ status: 202, body: { offset: 3 } })
@@ -118,9 +119,9 @@ describe('resumable attachment uploads', () => {
 
   test('a chunk from further ahead is refused with the offset to resume from', async () => {
     const s = await server()
-    const uploadId = (await s.begin(6)).body.upload.id as string
+    const uploadId = (await s.begin(6)).body.upload.id
     await s.append(uploadId, bytes('abc'), 0)
-    const jumped = await answer(await s.append(uploadId, bytes('def'), 4))
+    const jumped = await answer<ApiErrorBody>(await s.append(uploadId, bytes('def'), 4))
     expect(jumped.status).toBe(409)
     expect(jumped.body.error).toMatchObject({ code: 'invalid-attachment' })
     expect(jumped.body.error.message).toContain('from byte 3')
@@ -133,6 +134,7 @@ describe('resumable attachment uploads', () => {
     expect(begun.status).toBe(201)
     expect(begun.body.upload.offset).toBe(0)
     expect(begun.body.attachment).toMatchObject({ filename: 'empty.txt', size: 0 })
+    if (!begun.body.attachment) {throw new Error('Expected a completed empty attachment')}
     expect(await (await s.download(begun.body.attachment.id)).text()).toBe('')
 
     const unnamed = await s.begin(0, '', 'application/octet-stream')
@@ -142,7 +144,7 @@ describe('resumable attachment uploads', () => {
 
   test('a file over the limit is refused before a byte is sent', async () => {
     const s = await server()
-    const refused = await s.begin(maxAttachmentBytes + 1)
+    const refused = await s.begin<ApiErrorBody>(maxAttachmentBytes + 1)
     expect(refused.status).toBe(413)
     expect(refused.body.error.code).toBe('attachment-too-large')
     expect(existsSync(join(s.root, s.id))).toBe(false)
@@ -150,9 +152,9 @@ describe('resumable attachment uploads', () => {
 
   test('a chunk over a megabyte, or past the declared size, is refused', async () => {
     const s = await server()
-    const uploadId = (await s.begin(4)).body.upload.id as string
+    const uploadId = (await s.begin(4)).body.upload.id
     expect((await s.append(uploadId, new Uint8Array(1024 * 1024 + 1))).status).toBe(413)
-    const past = await answer(await s.append(uploadId, bytes('abcde'), 0))
+    const past = await answer<ApiErrorBody>(await s.append(uploadId, bytes('abcde'), 0))
     expect(past.status).toBe(400)
     expect(past.body.error.code).toBe('invalid-attachment')
     expect((await s.append(uploadId, bytes(''))).status).toBe(400)
@@ -160,7 +162,7 @@ describe('resumable attachment uploads', () => {
 
   test('cancelling drops the part file and the upload', async () => {
     const s = await server()
-    const uploadId = (await s.begin(4)).body.upload.id as string
+    const uploadId = (await s.begin(4)).body.upload.id
     await s.append(uploadId, bytes('ab'), 0)
     expect((await s.call('DELETE', `/api/sessions/${s.id}/attachments/uploads/${uploadId}`)).status).toBe(200)
     expect((await s.state(uploadId)).status).toBe(404)
@@ -169,11 +171,11 @@ describe('resumable attachment uploads', () => {
 
   test('an unknown upload is not found, and another session cannot continue it', async () => {
     const s = await server()
-    const uploadId = (await s.begin(4)).body.upload.id as string
+    const uploadId = (await s.begin(4)).body.upload.id
     expect((await s.state('00000000-0000-4000-8000-000000000000')).status).toBe(404)
     expect((await s.state('not-a-uuid')).status).toBe(404)
     expect((await s.append('not-a-uuid', bytes('ab'), 0)).status).toBe(404)
-    const other = (await s.call('POST', '/api/sessions', {})).body.session.id as string
+    const other = (await s.call<SessionAnswer>('POST', '/api/sessions', {})).body.session.id
     const foreign = await s.send('PATCH', `/api/sessions/${other}/attachments/uploads/${uploadId}`, {
       headers: { 'content-type': 'application/octet-stream', 'upload-offset': '0' },
       body: bytes('ab'),
@@ -183,7 +185,7 @@ describe('resumable attachment uploads', () => {
 
   test('the upload survives a restart of the store: a resumed chunk lands in the same file', async () => {
     const s = await server()
-    const uploadId = (await s.begin(6)).body.upload.id as string
+    const uploadId = (await s.begin(6)).body.upload.id
     await s.append(uploadId, bytes('abc'), 0)
 
     const reopened = new AttachmentStore({ path: join(s.root, '..', 'bangent.sqlite'), root: s.root })

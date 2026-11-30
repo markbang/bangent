@@ -1,10 +1,11 @@
 import type { TrustChoice, TrustQuestion } from '@bangent/protocol'
 import { dirname, resolve } from 'node:path'
 
-type PiTrust = typeof import('@earendil-works/pi-coding-agent')
+import type { PiSettingsFile } from './agent-dir'
 
-let loaded: Promise<PiTrust> | undefined
-const pi = () => (loaded ??= import('@earendil-works/pi-coding-agent'))
+const loadPi = () => import('@earendil-works/pi-coding-agent')
+let loaded: ReturnType<typeof loadPi> | undefined
+const pi = () => (loaded ??= loadPi())
 
 /**
  * Pi's project trust (`pi docs/security.md`), asked the way the CLI asks it. Pi cannot ask in RPC mode, so bangent asks before
@@ -14,16 +15,16 @@ const pi = () => (loaded ??= import('@earendil-works/pi-coding-agent'))
 export class ProjectTrust {
   constructor(
     readonly agentDir: string,
-    readonly defaultTrust: () => unknown,
+    readonly defaultTrust: () => PiSettingsFile[string] | undefined,
   ) {}
 
   /** The question to ask before Pi starts in `cwd`, or undefined when Pi already knows what to do there. */
   async question(cwd: string): Promise<TrustQuestion | undefined> {
     const { hasTrustRequiringProjectResources, ProjectTrustStore } = await pi()
     const setting = this.defaultTrust()
-    if (setting === 'always' || setting === 'never') return undefined
-    if (!hasTrustRequiringProjectResources(cwd)) return undefined
-    if (new ProjectTrustStore(this.agentDir).get(cwd) !== null) return undefined
+    if (setting === 'always' || setting === 'never') {return undefined}
+    if (!hasTrustRequiringProjectResources(cwd)) {return undefined}
+    if (new ProjectTrustStore(this.agentDir).get(cwd) !== null) {return undefined}
     const parent = dirname(resolve(cwd))
     return { cwd, ...(parent !== resolve(cwd) && { parent }) }
   }
@@ -32,8 +33,8 @@ export class ProjectTrust {
     const { ProjectTrustStore } = await pi()
     const store = new ProjectTrustStore(this.agentDir)
     const path = resolve(cwd)
-    if (choice === 'trust') store.set(path, true)
-    else if (choice === 'distrust') store.set(path, false)
-    else store.setMany([{ path: dirname(path), decision: true }, { path, decision: null }])
+    if (choice === 'trust') {store.set(path, true)}
+    else if (choice === 'distrust') {store.set(path, false)}
+    else {store.setMany([{ path: dirname(path), decision: true }, { path, decision: null }])}
   }
 }

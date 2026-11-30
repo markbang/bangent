@@ -4,13 +4,14 @@ import { join } from 'node:path'
 import type { SessionView } from '@bangent/protocol'
 import { sandboxPaths } from '@bangent/sandbox'
 import { createSandboxService } from '@bangent/sandbox/service'
-import { assistantText, boot, type Booted, cleanup, follow, projectsOf, settled, tempBase } from './helpers'
+import { assistantText, boot, cleanup, follow, projectsOf, settled, tempBase } from './helpers';
+import type { Booted } from './helpers';
 
 const token = 'test-sandbox-token-0123456789'
-const servers: Booted[] = []
+const servers: Array<Booted> = []
 
 afterEach(async () => {
-  for (const server of servers.splice(0)) await server.close()
+  for (const server of servers.splice(0)) {await server.close()}
   cleanup()
 })
 
@@ -20,7 +21,7 @@ afterEach(async () => {
  */
 async function withSandbox(options: Parameters<typeof boot>[1] = {}) {
   const service = createSandboxService({ token, env: { PATH: process.env.PATH, HOME: process.env.HOME } })
-  const calls: string[] = []
+  const calls: Array<string> = []
   const server = await boot(tempBase(), {
     ...options,
     env: { BANGENT_SANDBOX_URL: 'http://sandbox.test', BANGENT_SANDBOX_TOKEN: token, ...options.env },
@@ -110,31 +111,31 @@ describe('with a sandbox, Pi thinks in the server and its tools act in the sandb
     expect((await server.call('GET', '/api/sessions')).status).toBe(200)
   }, 30_000)
 
-  test('a sandbox URL without a usable token stops the start and says what to set', async () => {
-    await expect(boot(tempBase(), { env: { BANGENT_SANDBOX_URL: 'http://sandbox.test', BANGENT_SANDBOX_TOKEN: 'short' } })).rejects.toThrow('BANGENT_SANDBOX_TOKEN')
-  })
+  test('a sandbox URL without a usable token stops the start and says what to set', () =>
+    expect(boot(tempBase(), { env: { BANGENT_SANDBOX_URL: 'http://sandbox.test', BANGENT_SANDBOX_TOKEN: 'short' } })).rejects.toThrow('BANGENT_SANDBOX_TOKEN'))
 })
+
+const never = () => new Promise<never>(() => {})
 
 /** A sandbox connection that can go dead, as when the server's process is killed: requests and reads then hang forever. */
 function killable(fetcher: (request: Request) => Promise<Response>) {
   let dead = false
-  const never = () => new Promise<never>(() => {})
   return {
     die: () => {
       dead = true
     },
     fetch: async (request: Request): Promise<Response> => {
-      if (dead) return never()
+      if (dead) {return never()}
       const response = await fetcher(request)
-      if (!response.body) return response
+      if (!response.body) {return response}
       const reader = response.body.getReader()
       const body = new ReadableStream<Uint8Array>({
         async pull(controller) {
-          if (dead) return never()
+          if (dead) {return never()}
           const { value, done } = await reader.read()
-          if (dead) return never()
-          if (done) controller.close()
-          else controller.enqueue(value)
+          if (dead) {return never()}
+          if (done) {controller.close()}
+          else {controller.enqueue(value)}
         },
       })
       return new Response(body, { status: response.status, headers: response.headers })
@@ -142,22 +143,22 @@ function killable(fetcher: (request: Request) => Promise<Response>) {
   }
 }
 
-describe('a deployment restarts the server in the middle of a run', () => {
-  async function interrupted(gate: string) {
-    const service = createSandboxService({ token, env: { PATH: process.env.PATH, HOME: process.env.HOME } })
-    const first = killable((request) => service.fetch(request))
-    const base = tempBase()
-    const env = { BANGENT_SANDBOX_URL: 'http://sandbox.test', BANGENT_SANDBOX_TOKEN: token }
-    const before = await boot(base, { env, sandboxFetch: first.fetch })
-    const id = await before.session()
-    const snapshot = await before.snapshot(id)
-    await before.prompt(id, `Wait for it. [[bash: echo started; while [ ! -f ${gate} ]; do sleep 0.05; done; echo finished-after-restart]]`)
-    await follow(before, id, (view) => Object.values(view.tools).some((run) => run.running), { from: snapshot })
-    first.die()
-    await before.stopForRestart()
-    return { base, env, id, service }
-  }
+async function interrupted(gate: string) {
+  const service = createSandboxService({ token, env: { PATH: process.env.PATH, HOME: process.env.HOME } })
+  const first = killable((request) => service.fetch(request))
+  const base = tempBase()
+  const env = { BANGENT_SANDBOX_URL: 'http://sandbox.test', BANGENT_SANDBOX_TOKEN: token }
+  const before = await boot(base, { env, sandboxFetch: first.fetch })
+  const id = await before.session()
+  const snapshot = await before.snapshot(id)
+  await before.prompt(id, `Wait for it. [[bash: echo started; while [ ! -f ${gate} ]; do sleep 0.05; done; echo finished-after-restart]]`)
+  await follow(before, id, (view) => Object.values(view.tools).some((run) => run.running), { from: snapshot })
+  first.die()
+  await before.stopForRestart()
+  return { base, env, id, service }
+}
 
+describe('a deployment restarts the server in the middle of a run', () => {
   test('the command keeps running in the sandbox, and the next server reads its result and lets Pi continue', async () => {
     const gate = join(tempBase(), 'go')
     const { base, env, id, service } = await interrupted(gate)

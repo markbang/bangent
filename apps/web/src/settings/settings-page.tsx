@@ -1,14 +1,16 @@
 import { modelKey } from '@bangent/sdk'
 import { Button, Combobox, focusRing, Textarea, TextInput } from '@bangent/ui'
 import { border, color, space, type } from '@bangent/ui/tokens.stylex'
-import * as stylex from '@stylexjs/stylex'
+import { create, props } from '@stylexjs/stylex'
 import { Link } from '@tanstack/react-router'
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useState } from 'react';
+import type { ReactNode } from 'react';
 import { signOut } from '../auth/auth-client'
 import { page } from '../page-styles'
-import { getSettings, removeProvider, saveModel, saveModelOverrides, saveProvider, type SettingsView } from './settings-client'
+import { getSettings, removeProvider, saveModel, saveModelOverrides, saveProvider } from './settings-client';
+import type { SettingsView } from './settings-client';
 
-const styles = stylex.create({
+const styles = create({
   section: {
     display: 'flex',
     flexDirection: 'column',
@@ -136,8 +138,8 @@ const styles = stylex.create({
 
 function Section({ id, title, children }: { id: string; title: string; children: ReactNode }) {
   return (
-    <section aria-labelledby={id} {...stylex.props(styles.section)}>
-      <h2 id={id} {...stylex.props(styles.heading)}>
+    <section aria-labelledby={id} {...props(styles.section)}>
+      <h2 id={id} {...props(styles.heading)}>
         {title}
       </h2>
       {children}
@@ -151,11 +153,15 @@ function Status({ view }: { view: SettingsView }) {
   const value = view.model ?? (view.provider === 'fake' ? 'Fake' : view.status === 'unavailable' ? 'Unavailable' : 'No model')
   const attention = view.model === null && view.provider !== 'fake'
   return (
-    <p {...stylex.props(styles.status)}>
-      <span {...stylex.props(styles.statusLabel)}>Current model</span>
-      <span {...stylex.props(styles.statusValue, attention && styles.attention)}>{value}</span>
+    <p {...props(styles.status)}>
+      <span {...props(styles.statusLabel)}>Current model</span>
+      <span {...props(styles.statusValue, attention && styles.attention)}>{value}</span>
     </p>
   )
+}
+
+function isSettingsObject(value: unknown): value is Parameters<typeof saveModelOverrides>[0] {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
 type ProviderEntry = SettingsView['providers'][number]
@@ -183,7 +189,7 @@ export function SettingsPage() {
     let live = true
     getSettings()
       .then((current) => {
-        if (!live) return
+        if (!live) {return}
         setView(current)
         setOverridesJson(JSON.stringify(current.modelOverrides, null, 2))
       })
@@ -217,7 +223,7 @@ export function SettingsPage() {
 
   const save = async () => {
     const id = provider.trim()
-    if (id === '') return
+    if (id === '') {return}
     let parsed: unknown
     try {
       parsed = JSON.parse(configJson)
@@ -225,7 +231,7 @@ export function SettingsPage() {
       setNotice(`Provider JSON is not valid JSON: ${message(error)}`)
       return
     }
-    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    if (!isSettingsObject(parsed)) {
       setNotice('Provider JSON must be an object.')
       return
     }
@@ -233,18 +239,18 @@ export function SettingsPage() {
       setNotice('Set the key in the API key field, not inside the provider JSON.')
       return
     }
-    const config = parsed as Record<string, unknown>
+    const config = parsed
     const saved = await apply(() =>
       saveProvider(id, {
         config,
         ...(apiKey.trim() !== '' && { apiKey: apiKey.trim() }),
       }),
     )
-    if (saved) edit()
+    if (saved) {edit()}
   }
 
   const remove = async (id: string) => {
-    if (await apply(() => removeProvider(id)) && editing === id) edit()
+    if (await apply(() => removeProvider(id)) && editing === id) {edit()}
   }
 
   const saveOverrides = async () => {
@@ -255,21 +261,22 @@ export function SettingsPage() {
       setNotice(`Model overrides are not valid JSON: ${message(error)}`)
       return
     }
-    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    if (!isSettingsObject(parsed)) {
       setNotice('Model overrides must be an object.')
       return
     }
-    await apply(() => saveModelOverrides(parsed as Record<string, unknown>))
+    const overrides = parsed
+    await apply(() => saveModelOverrides(overrides))
   }
 
   const options = view?.models.map(modelKey).map((value) => ({ value, label: value })) ?? []
   const current = view?.providers.find((entry) => entry.id === editing)
 
   return (
-    <main data-testid="settings-page" aria-busy={view === undefined} {...stylex.props(page.column, page.document)}>
-      <header {...stylex.props(page.header)}>
-        <h1 {...stylex.props(page.title)}>Settings</h1>
-        <Link to="/" {...stylex.props(page.link, focusRing.ring)}>
+    <main data-testid="settings-page" aria-busy={view === undefined} {...props(page.column, page.document)}>
+      <header {...props(page.header)}>
+        <h1 {...props(page.title)}>Settings</h1>
+        <Link to="/" {...props(page.link, focusRing.ring)}>
           Back to chat
         </Link>
         <Button variant="quiet" data-testid="sign-out" onClick={() => void signOut()}>
@@ -282,14 +289,14 @@ export function SettingsPage() {
           <div data-testid="settings-status">
             <Status view={view} />
             {view.error === undefined ? null : (
-              <p data-testid="settings-error" {...stylex.props(styles.error)}>
+              <p data-testid="settings-error" {...props(styles.error)}>
                 {view.error}
               </p>
             )}
           </div>
 
           {view.models.length === 0 ? null : (
-            <div {...stylex.props(styles.field)}>
+            <div {...props(styles.field)}>
               <Combobox
                 key={view.model ?? ''}
                 label="Model"
@@ -300,7 +307,7 @@ export function SettingsPage() {
                 defaultValue={options.find((option) => option.value === view.model)}
                 onValueChange={(option) => {
                   const model = view.models.find((candidate) => modelKey(candidate) === option?.value)
-                  if (model) void apply(() => saveModel(model))
+                  if (model) {void apply(() => saveModel(model))}
                 }}
               />
             </div>
@@ -309,16 +316,16 @@ export function SettingsPage() {
           <Section id="settings-providers" title="Providers">
             <div data-testid="settings-providers">
               {view.providers.map((entry) => (
-                <div key={entry.id} data-testid="settings-provider" {...stylex.props(styles.row)}>
-                  <div {...stylex.props(styles.rowName)}>
-                    <span {...stylex.props(styles.mono)}>{entry.id}</span>
+                <div key={entry.id} data-testid="settings-provider" {...props(styles.row)}>
+                  <div {...props(styles.rowName)}>
+                    <span {...props(styles.mono)}>{entry.id}</span>
                     {typeof entry.config.baseUrl === 'string' ? (
-                      <span title={entry.config.baseUrl} {...stylex.props(styles.rowMeta)}>
+                      <span title={entry.config.baseUrl} {...props(styles.rowMeta)}>
                         {entry.config.baseUrl}
                       </span>
                     ) : null}
                     {Array.isArray(entry.config.models) && entry.config.models.length > 0 ? (
-                      <span {...stylex.props(styles.rowMeta)}>
+                      <span {...props(styles.rowMeta)}>
                         {entry.config.models.length} {entry.config.models.length === 1 ? 'model' : 'models'}
                       </span>
                     ) : null}
@@ -333,7 +340,7 @@ export function SettingsPage() {
               ))}
             </div>
 
-            <div {...stylex.props(styles.field)}>
+            <div {...props(styles.field)}>
               <TextInput
                 label="Provider"
                 testId="settings-provider-id"
@@ -345,8 +352,8 @@ export function SettingsPage() {
                 onChange={(event) => setProvider(event.target.value.trim())}
               />
             </div>
-            <div {...stylex.props(styles.field)}>
-              <label {...stylex.props(styles.label)}>
+            <div {...props(styles.field)}>
+              <label {...props(styles.label)}>
                 Provider JSON
                 <Textarea
                   aria-label="Provider JSON"
@@ -360,7 +367,7 @@ export function SettingsPage() {
                 />
               </label>
             </div>
-            <div {...stylex.props(styles.field)}>
+            <div {...props(styles.field)}>
               <TextInput
                 type="password"
                 label="API key"
@@ -372,7 +379,7 @@ export function SettingsPage() {
                 onChange={(event) => setApiKey(event.target.value.trim())}
               />
             </div>
-            <div {...stylex.props(styles.actions)}>
+            <div {...props(styles.actions)}>
               <Button variant="fill" data-testid="settings-save" disabled={busy || provider.trim() === ''} onClick={() => void save()}>
                 Save
               </Button>
@@ -385,8 +392,8 @@ export function SettingsPage() {
           </Section>
 
           <Section id="settings-overrides" title="Model overrides">
-            <div {...stylex.props(styles.field)}>
-              <label {...stylex.props(styles.label)}>
+            <div {...props(styles.field)}>
+              <label {...props(styles.label)}>
                 Model overrides JSON
                 <Textarea
                   aria-label="Model overrides JSON"
@@ -400,21 +407,21 @@ export function SettingsPage() {
                 />
               </label>
             </div>
-            <div {...stylex.props(styles.actions)}>
+            <div {...props(styles.actions)}>
               <Button variant="fill" data-testid="settings-overrides-save" disabled={busy} onClick={() => void saveOverrides()}>
                 Save
               </Button>
             </div>
           </Section>
 
-          <ul role="list" aria-label="Configuration files" {...stylex.props(styles.path)}>
+          <ul role="list" aria-label="Configuration files" {...props(styles.path)}>
             <li>{view.agentDir}/models.json</li>
             <li>{view.agentDir}/settings.json</li>
           </ul>
         </>
       )}
       {notice === undefined ? null : (
-        <p role="alert" {...stylex.props(styles.notice)}>
+        <p role="alert" {...props(styles.notice)}>
           {notice}
         </p>
       )}

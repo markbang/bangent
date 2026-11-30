@@ -1,18 +1,20 @@
 import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 
+import { isJsonObject } from '../settings/json'
+import type { JsonObject } from '../settings/json'
+import type { ProviderEdit } from '../settings/input'
+
 /** A file of the agent directory the server cannot use. Names the file, never its content: `models.json` holds keys. */
 export class AgentFileError extends Error {
   override name = 'AgentFileError'
 }
 
-type Json = Record<string, unknown>
-
 /** `models.json`: `providers` by Pi provider id, each entry as Pi reads it (`pi docs/models-configuration.md`). */
-export type ModelsFile = Json & { providers: Record<string, Json> }
+export type ModelsFile = JsonObject & { providers: Record<string, JsonObject> }
 
 /** `settings.json`: Pi's user settings; the server reads and writes only `defaultProvider` and `defaultModel`. */
-export type PiSettingsFile = Json & { defaultProvider?: unknown; defaultModel?: unknown }
+export type PiSettingsFile = JsonObject
 
 const modelsSchema = 'https://pi.dev/schemas/models.schema.json'
 
@@ -20,7 +22,9 @@ const settingsSchema = 'https://pi.dev/schemas/settings.schema.json'
 /** The configuration files Pi reads only when it starts. `auth.json` is Pi's own credential store, which Pi writes itself. */
 const configFiles = ['models.json', 'settings.json'] as const
 
-const isObject = (value: unknown): value is Json => value !== null && typeof value === 'object' && !Array.isArray(value)
+function isModelsFile(body: JsonObject): body is ModelsFile {
+  return isJsonObject(body.providers) && Object.values(body.providers).every(isJsonObject)
+}
 
 /** Changes when the file or directory at `path` is written, replaced, created or removed; a directory, when an entry is added or removed. */
 export function fileStamp(path: string): string {
@@ -60,11 +64,11 @@ export class AgentDir {
   /** `{ providers: {} }` when there is no file. */
   models(): ModelsFile {
     const body = readJson(this.modelsPath)
-    if (body === undefined) return { providers: {} }
-    if (!isObject(body.providers) || !Object.values(body.providers).every(isObject)) {
+    if (body === undefined) {return { providers: {} }}
+    if (!isModelsFile(body)) {
       throw new AgentFileError(`${this.modelsPath} has no "providers" object of provider entries; fix it or remove it.`)
     }
-    return body as ModelsFile
+    return body
   }
 
   settings(): PiSettingsFile {
@@ -80,24 +84,24 @@ export class AgentDir {
    * Sets `providers[id]` from Pi's provider entry, keeping the other providers. `config` replaces the entry without its
    * `apiKey`; an omitted `config` keeps the entry, and an omitted `apiKey` keeps the stored key.
    */
-  setProvider(id: string, edit: { apiKey?: string; config?: Record<string, unknown> }): void {
+  setProvider(id: string, edit: ProviderEdit): void {
     const models = this.#modelsForWrite()
-    const entry = models.providers[id] as Json | undefined
-    const next: Json = edit.config === undefined ? { ...entry } : { ...edit.config }
+    const entry = models.providers[id] as JsonObject | undefined
+    const next: JsonObject = edit.config === undefined ? { ...entry } : { ...edit.config }
     delete next.apiKey
     const apiKey = edit.apiKey ?? (typeof entry?.apiKey === 'string' ? entry.apiKey : undefined)
-    if (apiKey !== undefined) next.apiKey = apiKey
+    if (apiKey !== undefined) {next.apiKey = apiKey}
     writeJsonFile(this.modelsPath, { ...models, providers: { ...models.providers, [id]: next } })
   }
 
   /** The top-level `modelOverrides` object, or `{}`. */
-  modelOverrides(): Record<string, unknown> {
+  modelOverrides(): JsonObject {
     const value = this.models().modelOverrides
-    return value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {}
+    return isJsonObject(value) ? value : {}
   }
 
   /** Replaces the top-level `modelOverrides`; an empty object removes it. */
-  setModelOverrides(value: Record<string, unknown>): void {
+  setModelOverrides(value: JsonObject): void {
     const models = this.#modelsForWrite()
     if (Object.keys(value).length === 0) {
       const { modelOverrides: _removed, ...rest } = models
@@ -110,7 +114,7 @@ export class AgentDir {
   /** Removes `providers[id]`. False if there was none. */
   removeProvider(id: string): boolean {
     const models = this.models()
-    if (!Object.hasOwn(models.providers, id)) return false
+    if (!Object.hasOwn(models.providers, id)) {return false}
     const { [id]: _removed, ...providers } = models.providers
     writeJsonFile(this.modelsPath, { ...models, providers })
     return true
@@ -122,7 +126,7 @@ export class AgentDir {
   }
 
   /** Literal key and header values of `models.json`, to redact from Pi's error text; `$NAME` and `!command` forms are not secrets. */
-  secrets(): string[] {
+  secrets(): Array<string> {
     let models: ModelsFile
     try {
       models = this.models()
@@ -130,7 +134,7 @@ export class AgentDir {
       return []
     }
     return Object.values(models.providers).flatMap((entry) => {
-      const headers = isObject(entry.headers) ? Object.values(entry.headers) : []
+      const headers = isJsonObject(entry.headers) ? Object.values(entry.headers) : []
       return [entry.apiKey, ...headers].filter((value): value is string => typeof value === 'string' && value.length >= 8 && !/^[$!]/.test(value))
     })
   }
@@ -141,13 +145,14 @@ export class AgentDir {
 }
 
 /** The parsed object, or undefined when the file does not exist. */
-function readJson(path: string): Json | undefined {
+function readJson(path: string): JsonObject | undefined {
   let raw: string
   try {
     raw = readFileSync(path, 'utf8')
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
-    throw new AgentFileError(`${path} cannot be read (${(error as NodeJS.ErrnoException).code ?? 'error'}); fix its owner or mode.`)
+    const code = error !== null && typeof error === 'object' && 'code' in error && typeof error.code === 'string' ? error.code : 'error'
+    if (code === 'ENOENT') {return undefined}
+    throw new AgentFileError(`${path} cannot be read (${code}); fix its owner or mode.`)
   }
   let body: unknown
   try {
@@ -155,7 +160,7 @@ function readJson(path: string): Json | undefined {
   } catch {
     throw new AgentFileError(`${path} is not valid JSON; fix it or remove it.`)
   }
-  if (!isObject(body)) throw new AgentFileError(`${path} is not a JSON object; fix it or remove it.`)
+  if (!isJsonObject(body)) {throw new AgentFileError(`${path} is not a JSON object; fix it or remove it.`)}
   return body
 }
 

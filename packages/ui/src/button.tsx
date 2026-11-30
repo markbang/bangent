@@ -1,4 +1,5 @@
-import * as stylex from '@stylexjs/stylex'
+import { create, defaultMarker, props as stylexProps } from '@stylexjs/stylex'
+import type { StyleXStyles } from '@stylexjs/stylex'
 import type { ButtonHTMLAttributes, Ref } from 'react'
 import { focusRing } from './styles'
 import { border, breakpoint, color, pointer, radius, size, space, type } from './tokens.stylex'
@@ -10,12 +11,12 @@ export interface ButtonProps extends Omit<ButtonHTMLAttributes<HTMLButtonElement
   /** Full-width row with start-aligned content, for lists. */
   block?: boolean
   /** Page-level layout for this button, applied after the variant styles. */
-  style?: stylex.StyleXStyles
+  style?: StyleXStyles
   ref?: Ref<HTMLButtonElement>
   'data-testid'?: string
 }
 
-export const buttonStyles = stylex.create({
+export const buttonStyles = create({
   base: {
     appearance: 'none',
     display: 'inline-flex',
@@ -76,16 +77,17 @@ export const buttonStyles = stylex.create({
 export function Button({ variant = 'line', block = false, type: buttonType = 'button', style, ...props }: ButtonProps) {
   return (
     <button
+      // oxlint-disable-next-line react/button-has-type -- ButtonProps restricts this to native button types.
       type={buttonType}
       {...props}
-      {...stylex.props(
+      {...stylexProps(
         buttonStyles.base,
         buttonStyles[variant],
         block && buttonStyles.block,
         props['aria-current'] !== undefined && props['aria-current'] !== false && buttonStyles.current,
         props.disabled && buttonStyles.disabled,
         focusRing.ring,
-        stylex.defaultMarker(),
+        defaultMarker(),
         style,
       )}
     />

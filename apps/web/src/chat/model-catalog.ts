@@ -1,4 +1,5 @@
-import { type CatalogModel, type ModelRef, modelKey } from '@bangent/sdk'
+import { modelKey } from '@bangent/sdk';
+import type { CatalogModel, ModelRef } from '@bangent/sdk';
 import { useMemo } from 'react'
 import { modelOptionLabel, modelOptions } from './composer-model'
 
@@ -14,7 +15,7 @@ const labels = {
  * The session's model and the models Pi offers, as the composer's picker shows them. `catalog` is undefined while Pi is
  * asked and null when asking failed.
  */
-export function useModelCatalog(catalog: readonly CatalogModel[] | null | undefined, current: ModelRef | undefined) {
+export function useModelCatalog(catalog: ReadonlyArray<CatalogModel> | null | undefined, current: ModelRef | undefined) {
   const lang = 'en' as const
   const copy = labels.en
   const { choices, scope } = useMemo(() => modelOptions(catalog ?? [], lang), [catalog])

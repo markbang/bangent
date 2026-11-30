@@ -3,11 +3,15 @@ const types = new Map(Object.entries({ html: 'text/html', htm: 'text/html', css:
 
 /** A path the viewer may open: relative to the project, without `..`, hidden segments or control characters. */
 export function isPreviewPath(path: string): boolean {
-  return path !== '' && path.length <= 4096 && !/[\\:\x00-\x1f]/.test(path) && path.split('/').every((part) => part !== '' && !part.startsWith('.'))
+  if (path === '' || path.length > 4096) {return false}
+  for (const char of path) {
+    if (char < ' ' || char === '\\' || char === ':') {return false}
+  }
+  return path.split('/').every((part) => part !== '' && !part.startsWith('.'))
 }
 
 export function previewType(path: string): string | undefined {
-  if (!isPreviewPath(path)) return undefined
+  if (!isPreviewPath(path)) {return undefined}
   return types.get(/\.([a-z]+)$/i.exec(path)?.[1]?.toLowerCase() ?? '')
 }
 
@@ -18,4 +22,4 @@ export const previewTextLimit = 1024 * 1024
 /** Paths one `files/check` request may ask about. */
 export const maxFileChecks = 200
 
-export type FileCheckBody = { paths: string[] }
+export type FileCheckBody = { paths: Array<string> }

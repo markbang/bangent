@@ -1,7 +1,7 @@
 import { size } from '@bangent/ui/tokens.stylex'
-import * as stylex from '@stylexjs/stylex'
+import { create, props } from '@stylexjs/stylex'
 
-const styles = stylex.create({
+const styles = create({
   mark: {
     display: 'block',
     backgroundImage: 'var(--bangent-mark)',
@@ -18,5 +18,5 @@ const styles = stylex.create({
 })
 
 export function BrandMark({ size: variant = 'default' }: { size?: 'default' | 'small' }) {
-  return <span aria-hidden="true" {...stylex.props(styles.mark, variant === 'small' && styles.small)} />
+  return <span aria-hidden="true" {...props(styles.mark, variant === 'small' && styles.small)} />
 }

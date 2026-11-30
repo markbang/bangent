@@ -1,4 +1,4 @@
-import * as stylex from '@stylexjs/stylex'
+import { create, props as stylexProps } from '@stylexjs/stylex'
 import type {
   ChangeEventHandler,
   ClipboardEventHandler,
@@ -36,7 +36,7 @@ export interface TextareaProps {
   popup?: { id: string; open: boolean; activeId: string | undefined }
 }
 
-const styles = stylex.create({
+const styles = create({
   mono: {
     fontFamily: type.monoFont,
     fontSize: type.monoSize,
@@ -66,7 +66,7 @@ export function Textarea({ testId, rows = 1, popup, embedded = false, mono = fal
       data-testid={testId}
       {...combobox}
       {...props}
-      {...stylex.props(surface.textarea, embedded ? [surface.embedded, surface.embeddedTextarea] : [surface.field, focusRing.ring], mono && styles.mono, roomy && styles.roomy, popup?.open && surface.textareaRaised)}
+      {...stylexProps(surface.textarea, embedded ? [surface.embedded, surface.embeddedTextarea] : [surface.field, focusRing.ring], mono && styles.mono, roomy && styles.roomy, popup?.open && surface.textareaRaised)}
     />
   )
 }

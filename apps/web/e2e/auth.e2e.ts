@@ -3,19 +3,19 @@ import { e2eOwner } from './owner'
 
 test.use({ storageState: { cookies: [], origins: [] } })
 
+const log = (line: string) => process.stdout.write(`auth-e2e: ${line}\n`)
 const secret = 'e2e-fake-credential-not-a-key-0123456789'
 
 test('signed out, / lands on /login without app HTML; sign in, chat, settings, sign out', async ({ page, context }) => {
-  const log = (line: string) => console.log(`auth-e2e: ${line}`)
-  const documents: { url: string; status: number; app: boolean }[] = []
+  const documents: Array<{ url: string; status: number; app: boolean }> = []
   page.on('response', async (response) => {
-    if (response.request().resourceType() !== 'document') return
+    if (response.request().resourceType() !== 'document') {return}
     const body = response.status() === 200 ? await response.text().catch(() => '') : ''
     documents.push({ url: new URL(response.url()).pathname + new URL(response.url()).search, status: response.status(), app: body.includes('data-testid="chat-page"') })
   })
-  const bodies: string[] = []
+  const bodies: Array<string> = []
   page.on('response', async (response) => {
-    if (new URL(response.url()).pathname.startsWith('/api/')) bodies.push(await response.text().catch(() => ''))
+    if (new URL(response.url()).pathname.startsWith('/api/')) {bodies.push(await response.text().catch(() => ''))}
   })
 
   await page.goto('/')

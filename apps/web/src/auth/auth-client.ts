@@ -11,7 +11,7 @@ export const setup = async (email: string, password: string) => void (await auth
 /** Ends the session on the server, then leaves for the sign-in page. */
 export async function signOut(): Promise<void> {
   await api.auth.logout().catch((error: unknown) => {
-    if (!(error instanceof ApiError)) throw error
+    if (!(error instanceof ApiError)) {throw error}
   })
   window.location.replace('/login')
 }
@@ -24,7 +24,7 @@ export async function signedIn(): Promise<boolean> {
     await auth.me()
     return true
   } catch (error) {
-    if (error instanceof ApiError) return false
+    if (error instanceof ApiError) {return false}
     throw error
   }
 }
@@ -32,7 +32,7 @@ export async function signedIn(): Promise<boolean> {
 /** `next` from the URL when it is a path on this origin; else the app. */
 export function nextPath(search: string): string {
   const next = new URLSearchParams(search).get('next')
-  if (next === null || !next.startsWith('/') || next.startsWith('//') || next.startsWith('/\\')) return '/'
+  if (next === null || !next.startsWith('/') || next.startsWith('//') || next.startsWith('/\\')) {return '/'}
   const path = next.split(/[?#]/)[0]
   return path === '/login' || path === '/setup' ? '/' : next
 }

@@ -1,13 +1,16 @@
 import { Button, Combobox, Dialog, focusRing, Icon, iconNames, Menu, Spinner, ThemeScope } from '@bangent/ui'
 import { border, breakpoint, color, size, space, type } from '@bangent/ui/tokens.stylex'
-import * as stylex from '@stylexjs/stylex'
+import { create, props } from '@stylexjs/stylex'
+import type { StyleXStyles } from '@stylexjs/stylex'
 import { createFileRoute, Link } from '@tanstack/react-router'
-import { useState, type ReactNode } from 'react'
+import { useState } from 'react';
+import type { ReactNode } from 'react';
 import type { Theme } from '../appearance'
 import { BrandMark } from '../brand-mark'
 import { DiffView } from '../chat/diff-view'
 import { MessageList } from '../chat/message-list'
-import { specimenCopy, specimenDiff, specimenFiles, specimenView, type SpecimenCopy, type SpecimenFile } from '../theme/specimen'
+import { specimenCopy, specimenDiff, specimenFiles, specimenView } from '../theme/specimen';
+import type { SpecimenCopy, SpecimenFile } from '../theme/specimen';
 import { page } from '../page-styles'
 
 export const Route = createFileRoute('/theme')({
@@ -17,7 +20,7 @@ export const Route = createFileRoute('/theme')({
 
 const swatches = ['ink', 'paper', 'iris', 'ember'] as const
 
-const styles = stylex.create({
+const styles = create({
   main: {
     paddingTop: `calc(${space.x2l} + env(safe-area-inset-top))`,
     paddingBottom: 'env(safe-area-inset-bottom)',
@@ -176,7 +179,7 @@ const styles = stylex.create({
   },
 })
 
-const fill = stylex.create({
+const fill = create({
   ink: { backgroundColor: color.ink },
   paper: { backgroundColor: color.paper },
   iris: { backgroundColor: color.iris },
@@ -185,8 +188,8 @@ const fill = stylex.create({
 
 function Section({ title, testId, children }: { title: string; testId: string; children: ReactNode }) {
   return (
-    <section data-testid={testId} aria-labelledby={`${testId}-heading`} {...stylex.props(styles.section)}>
-      <h3 id={`${testId}-heading`} {...stylex.props(styles.sectionHeading)}>
+    <section data-testid={testId} aria-labelledby={`${testId}-heading`} {...props(styles.section)}>
+      <h3 id={`${testId}-heading`} {...props(styles.sectionHeading)}>
         {title}
       </h3>
       {children}
@@ -194,11 +197,11 @@ function Section({ title, testId, children }: { title: string; testId: string; c
   )
 }
 
-function TypeRow({ sample, label, children }: { sample: stylex.StyleXStyles; label: string; children: string }) {
+function TypeRow({ sample, label, children }: { sample: StyleXStyles; label: string; children: string }) {
   return (
-    <div {...stylex.props(styles.typeRow)}>
-      <span {...stylex.props(sample)}>{children}</span>
-      <span {...stylex.props(styles.caption)}>{label}</span>
+    <div {...props(styles.typeRow)}>
+      <span {...props(sample)}>{children}</span>
+      <span {...props(styles.caption)}>{label}</span>
     </div>
   )
 }
@@ -209,13 +212,13 @@ function Pane({ theme, copy }: { theme: Theme; copy: SpecimenCopy }) {
   const [applied, setApplied] = useState(false)
   const [terminal, setTerminal] = useState(false)
   return (
-    <section aria-label={name} data-testid={`theme-${theme}`} {...stylex.props(styles.pane)}>
-      <h2 {...stylex.props(styles.paneTitle)}>{name}</h2>
-      <div {...stylex.props(styles.swatches)}>
+    <section aria-label={name} data-testid={`theme-${theme}`} {...props(styles.pane)}>
+      <h2 {...props(styles.paneTitle)}>{name}</h2>
+      <div {...props(styles.swatches)}>
         {swatches.map((token) => (
           <div key={token}>
-            <span {...stylex.props(styles.swatch, fill[token])} />
-            <span {...stylex.props(styles.swatchName, styles.caption)}>{copy[token]}</span>
+            <span {...props(styles.swatch, fill[token])} />
+            <span {...props(styles.swatchName, styles.caption)}>{copy[token]}</span>
           </div>
         ))}
       </div>
@@ -229,7 +232,7 @@ function Pane({ theme, copy }: { theme: Theme; copy: SpecimenCopy }) {
             setApplied(false)
           }}
         />
-        <div {...stylex.props(styles.row)}>
+        <div {...props(styles.row)}>
           <Button variant="fill" disabled={!file || applied} onClick={() => setApplied(true)}>
             {applied && <Icon name="check" tone="inherit" />}{applied ? copy.applied : copy.apply}
           </Button>
@@ -247,17 +250,17 @@ function Pane({ theme, copy }: { theme: Theme; copy: SpecimenCopy }) {
       </Section>
 
       {file && (
-        <section aria-label={file.value} {...stylex.props(styles.section)}>
-          <div {...stylex.props(styles.row)}>
+        <section aria-label={file.value} {...props(styles.section)}>
+          <div {...props(styles.row)}>
             <Menu
               trigger={<Button variant="line">{terminal ? copy.terminal : copy.diff}<Icon name="chevron-down" /></Button>}
               items={[copy.diff, copy.terminal]} onSelect={(item) => setTerminal(item === copy.terminal)}
             />
-            <span {...stylex.props(styles.mono)}>{file.value}</span>
+            <span {...props(styles.mono)}>{file.value}</span>
           </div>
           {terminal ? (
-            <pre {...stylex.props(styles.term)}>{`$ cat ${file.value}\n${applied ? file.after : file.before}\n$ `}<span {...stylex.props(styles.caret)} /></pre>
-          ) : applied ? <pre {...stylex.props(styles.pre)}>{file.after}</pre> : <DiffView title={file.value} diff={specimenDiff(file)} />}
+            <pre {...props(styles.term)}>{`$ cat ${file.value}\n${applied ? file.after : file.before}\n$ `}<span {...props(styles.caret)} /></pre>
+          ) : applied ? <pre {...props(styles.pre)}>{file.after}</pre> : <DiffView title={file.value} diff={specimenDiff(file)} />}
         </section>
       )}
 
@@ -272,18 +275,18 @@ function Pane({ theme, copy }: { theme: Theme; copy: SpecimenCopy }) {
       </Section>
 
       <Section title={copy.icon} testId={`theme-${theme}-icons`}>
-        <ul {...stylex.props(styles.icons)}>
+        <ul {...props(styles.icons)}>
           {iconNames.map((name) => (
-            <li key={name} data-icon={name} {...stylex.props(styles.iconCell)}>
-              <span {...stylex.props(styles.iconPair)}>
+            <li key={name} data-icon={name} {...props(styles.iconCell)}>
+              <span {...props(styles.iconPair)}>
                 <Icon name={name} tone="inherit" />
                 <Icon name={name} size={20} tone="inherit" />
               </span>
-              <code {...stylex.props(styles.mono, styles.iconName)}>{name}</code>
+              <code {...props(styles.mono, styles.iconName)}>{name}</code>
             </li>
           ))}
         </ul>
-        <span {...stylex.props(styles.statusItem, styles.caption)}>
+        <span {...props(styles.statusItem, styles.caption)}>
           <Spinner label={copy.running} />
           {copy.running}
         </span>
@@ -296,16 +299,16 @@ function ThemePage() {
   const [language, setLanguage] = useState<keyof typeof specimenCopy>('en')
   const copy = specimenCopy[language]
   return (
-    <main lang={language === 'zh' ? 'zh-CN' : 'en'} data-testid="theme-page" {...stylex.props(styles.main)}>
-      <header {...stylex.props(styles.header)}>
+    <main lang={language === 'zh' ? 'zh-CN' : 'en'} data-testid="theme-page" {...props(styles.main)}>
+      <header {...props(styles.header)}>
         <BrandMark />
-        <h1 {...stylex.props(page.title)}>{copy.theme}</h1>
+        <h1 {...props(page.title)}>{copy.theme}</h1>
         <Button variant="quiet" lang={language === 'en' ? 'zh-CN' : 'en'} onClick={() => setLanguage(language === 'en' ? 'zh' : 'en')}>
           {language === 'en' ? '中文' : 'English'}
         </Button>
-        <Link to="/" {...stylex.props(page.link, focusRing.ring)}>{copy.back}</Link>
+        <Link to="/" {...props(page.link, focusRing.ring)}>{copy.back}</Link>
       </header>
-      <div {...stylex.props(styles.panes)}>
+      <div {...props(styles.panes)}>
         {(['light', 'dark'] as const).map((mode) => (
           <ThemeScope key={mode} mode={mode}><Pane theme={mode} copy={copy} /></ThemeScope>
         ))}

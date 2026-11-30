@@ -14,7 +14,7 @@ const app = await import(serverEntry)
     throw new Error(`Cannot load ${serverEntry}. Run \`bun run build\` first.`, { cause: error })
   })
 
-const api = await startApiServer()
+const api = startApiServer()
 
 const server = Bun.serve({
   port: Number(process.env.PORT ?? 3000),
@@ -23,10 +23,10 @@ const server = Bun.serve({
   async fetch(incoming, bun): Promise<Response> {
     const request = publicRequest(incoming)
     const { pathname } = new URL(request.url)
-    if (isApi(pathname)) return api.app.fetch(request, { ip: clientIpOf(incoming, bun.requestIP(incoming)?.address) })
+    if (isApi(pathname)) {return api.app.fetch(request, { ip: clientIpOf(incoming, bun.requestIP(incoming)?.address) })}
     return (await staticFile(request, pathname)) ?? guardPage(request, api.auth) ?? app.fetch(request)
   },
 })
 
-console.log(`bangent web listening on ${server.url}`)
+process.stdout.write(`bangent web listening on ${server.url}\n`)
 closeOnSignal(server, api)

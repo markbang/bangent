@@ -4,10 +4,10 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { checkServerBoundary } from '../../../scripts/check-server-boundary'
 
-const tempDirs: string[] = []
+const tempDirs: Array<string> = []
 
 afterEach(() => {
-  for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true })
+  for (const dir of tempDirs.splice(0)) {rmSync(dir, { recursive: true, force: true })}
 })
 
 function fixture(files: Record<string, string>): string {

@@ -1,4 +1,5 @@
-import { AuthService, type AuthOptions, type IssuedSession } from '../../src/auth/auth'
+import { AuthService } from '../../src/auth/auth';
+import type { AuthOptions, IssuedSession } from '../../src/auth/auth';
 import { csrfCookie, csrfHeader, sessionCookie } from '../../src/auth/http'
 
 export const ownerEmail = 'owner@example.test'
@@ -10,7 +11,7 @@ export type TestOwner = { auth: AuthService; userId: string; session: IssuedSess
 export async function testOwner(options: AuthOptions = {}): Promise<TestOwner> {
   const auth = new AuthService({ path: ':memory:', ...options })
   const result = await auth.setup({ email: ownerEmail, password: ownerPassword })
-  if (!result.ok) throw new Error(`testOwner: setup failed (${result.reason})`)
+  if (!result.ok) {throw new Error(`testOwner: setup failed (${result.reason})`)}
   return { auth, userId: result.session.user.id, session: result.session }
 }
 
@@ -20,16 +21,16 @@ export function sessionHeaders(request: Request, session: Pick<IssuedSession, 's
   const cookies = [`${sessionCookie}=${session.sessionId}`, `${csrfCookie}=${session.csrfToken}`]
   headers.set('cookie', [headers.get('cookie'), ...cookies].filter(Boolean).join('; '))
   headers.set(csrfHeader, session.csrfToken)
-  if (!headers.has('origin')) headers.set('origin', new URL(request.url).origin)
+  if (!headers.has('origin')) {headers.set('origin', new URL(request.url).origin)}
   return headers
 }
 
 /** `app` as the signed-in owner's browser calls it. */
-export function signedIn<T extends { fetch(request: Request, env?: object): Response | Promise<Response> }>(app: T, session: Pick<IssuedSession, 'sessionId' | 'csrfToken'>) {
+export function signedIn(app: { fetch(request: Request): Response | Promise<Response> }, session: Pick<IssuedSession, 'sessionId' | 'csrfToken'>) {
   return {
     fetch(request: Request): Promise<Response> {
       const init: RequestInit & { duplex?: 'half' } = { headers: sessionHeaders(request, session), method: request.method, signal: request.signal }
-      if (request.body !== null) Object.assign(init, { body: request.body, duplex: 'half' })
+      if (request.body !== null) {Object.assign(init, { body: request.body, duplex: 'half' })}
       return Promise.resolve(app.fetch(new Request(request.url, init)))
     },
   }

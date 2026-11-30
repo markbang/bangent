@@ -1,0 +1,17 @@
+{
+  "files": [],
+  "references": [
+    { "path": "./tsconfig.tools.json" },
+    { "path": "./apps/web" },
+    { "path": "./packages/agent" },
+    { "path": "./packages/internal" },
+    { "path": "./packages/pi-extension-bangent" },
+    { "path": "./packages/protocol" },
+    { "path": "./packages/protocol/test" },
+    { "path": "./packages/sandbox" },
+    { "path": "./packages/sdk" },
+    { "path": "./packages/server" },
+    { "path": "./packages/ui" },
+    { "path": "./scripts" }
+  ]
+}

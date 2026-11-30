@@ -14,25 +14,26 @@ import { AgentDir, probePi } from '../packages/agent/src/pi'
 import { platformAgentDir, workspaceRoot } from '../packages/agent/src/service'
 
 const agent = new AgentDir(platformAgentDir(process.env, workspaceRoot(process.env, process.cwd()).root))
-console.log(`agent directory: ${agent.path}`)
-let providers: string[]
+const print = (line: string) => process.stdout.write(`${line}\n`)
+print(`agent directory: ${agent.path}`)
+let providers: Array<string>
 try {
   providers = Object.keys(agent.models().providers)
 } catch (error) {
-  console.error(`pi:check: ${error instanceof Error ? error.message : String(error)} No network request was sent.`)
+  process.stderr.write(`pi:check: ${error instanceof Error ? error.message : String(error)} No network request was sent.\n`)
   process.exit(1)
 }
-console.log(`providers in models.json: ${providers.length === 0 ? 'none' : providers.join(', ')}`)
+print(`providers in models.json: ${providers.length === 0 ? 'none' : providers.join(', ')}`)
 
 const redact = (text: string) => agent.secrets().reduce((out, secret) => out.split(secret).join('[redacted]'), text)
 const scratch = mkdtempSync(join(tmpdir(), 'bangent-pi-check-'))
 let exitCode = 1
 try {
   const probe = await probePi({ cwd: scratch, agentDir: agent.path })
-  for (const warning of probe.warnings) console.log(redact(warning))
+  for (const warning of probe.warnings) {print(redact(warning))}
   if (probe.model === undefined) {
-    console.log(`pi:check: no model is available: add a provider and its key in Settings or in ${agent.modelsPath}.`)
-    console.log('No network request was sent.')
+    print(`pi:check: no model is available: add a provider and its key in Settings or in ${agent.modelsPath}.`)
+    print('No network request was sent.')
     exitCode = 0
   } else {
     const services = await createAgentSessionServices({
@@ -44,16 +45,16 @@ try {
     const { session } = await createAgentSessionFromServices({ services, sessionManager: SessionManager.inMemory(scratch), noTools: 'all' })
     const started = performance.now()
     await Promise.race([session.prompt('Hi'), Bun.sleep(120_000).then(() => session.abort())])
-    console.log(`model: ${probe.model.provider}/${probe.model.id}`)
-    console.log(`elapsed: ${Math.round(performance.now() - started)} ms`)
+    print(`model: ${probe.model.provider}/${probe.model.id}`)
+    print(`elapsed: ${Math.round(performance.now() - started)} ms`)
     const last = session.messages.at(-1)
     if (last?.role === 'assistant' && last.stopReason !== 'error' && last.stopReason !== 'aborted') {
-      console.log(`reply: ${JSON.stringify(redact(session.getLastAssistantText() ?? '').slice(0, 200))}`)
-      console.log('pi:check: ok')
+      print(`reply: ${JSON.stringify(redact(session.getLastAssistantText() ?? '').slice(0, 200))}`)
+      print('pi:check: ok')
       exitCode = 0
     } else {
       const reason = last?.role === 'assistant' ? (last.errorMessage ?? last.stopReason) : 'no reply'
-      console.error(`pi:check: ${redact(String(reason))}`)
+      process.stderr.write(`pi:check: ${redact(String(reason))}\n`)
     }
     session.dispose()
   }

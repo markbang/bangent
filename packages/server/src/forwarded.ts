@@ -16,7 +16,7 @@ function first(request: Request, name: string): string | undefined {
 export function publicUrl(request: Request): URL {
   const url = new URL(request.url)
   const proto = first(request, 'x-forwarded-proto')?.toLowerCase()
-  if (proto === 'http' || proto === 'https') url.protocol = `${proto}:`
+  if (proto === 'http' || proto === 'https') {url.protocol = `${proto}:`}
   const host = first(request, 'x-forwarded-host')
   if (host !== undefined && hostPattern.test(host)) {
     // The URL host setter keeps the old port when the new host names none.
@@ -24,7 +24,7 @@ export function publicUrl(request: Request): URL {
     url.host = host
   }
   const port = first(request, 'x-forwarded-port')
-  if (port !== undefined && portPattern.test(port) && Number(port) <= 65535) url.port = port
+  if (port !== undefined && portPattern.test(port) && Number(port) <= 65_535) {url.port = port}
   return url
 }
 
@@ -43,8 +43,8 @@ const privatePeer = /^(?:::1|127\.|10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.|f
  */
 export function clientIpOf(request: Request, peer: string | undefined): string {
   const address = peer?.replace(/^::ffff:/i, '')
-  if (address === undefined) return 'unknown'
-  if (!privatePeer.test(address)) return address
+  if (address === undefined) {return 'unknown'}
+  if (!privatePeer.test(address)) {return address}
   const last = request.headers.get('x-forwarded-for')?.split(',').at(-1)?.trim()
   return last !== undefined && isIP(last) !== 0 ? last : address
 }

@@ -3,7 +3,7 @@ import { IconButton } from './icons'
 
 export interface FilePickerProps {
   label: string
-  onFiles: (files: File[]) => void
+  onFiles: (files: Array<File>) => void
   multiple?: boolean
   testIds?: { button?: string; input?: string }
 }
@@ -24,7 +24,7 @@ export function FilePicker({ label, onFiles, multiple = true, testIds = {} }: Fi
         onChange={(event) => {
           const files = Array.from(event.currentTarget.files ?? [])
           event.currentTarget.value = ''
-          if (files.length > 0) onFiles(files)
+          if (files.length > 0) {onFiles(files)}
         }}
       />
     </>

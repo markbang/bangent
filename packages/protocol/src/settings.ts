@@ -23,10 +23,11 @@ export type SettingsView = {
   /** `provider/id` a new Pi chat starts on, when Pi has one. */
   model: string | null
   /** The entries of `models.json`; never a key. */
-  providers: SettingsProvider[]
+  providers: Array<SettingsProvider>
   /** The models Pi can use. */
-  models: CatalogModel[]
+  models: Array<CatalogModel>
   /** The top-level `modelOverrides` object of `models.json`; all model fields, no keys. */
+  // oxlint-disable-next-line quality/no-unsafe-dictionary-type -- Pi owns each provider's override schema.
   modelOverrides: Record<string, unknown>
   agentDir: string
   error?: string
@@ -37,13 +38,14 @@ export type SettingsProvider = {
   /** Whether `models.json` has an `apiKey` for this provider; the key itself is never returned. */
   key: boolean
   /** The provider entry without `apiKey`, as Pi reads it. */
+  // oxlint-disable-next-line quality/no-unsafe-dictionary-type -- Pi owns the provider-specific fields.
   config: Record<string, unknown>
 }
 
 /** `PUT /api/settings/providers/:id`: `config` replaces the provider entry (except `apiKey`); omitted fields are kept. */
 export type ProviderBody = {
   apiKey?: string
-  config?: Record<string, unknown>
+  config?: SettingsProvider['config']
 }
 
 

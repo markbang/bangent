@@ -9,14 +9,14 @@ export async function probe(base: string, fetcher: (request: Request) => Respons
   } catch (error) {
     return { healthy: false, line: `unhealthy: GET ${url} failed: ${error instanceof Error ? error.message : String(error)}` }
   }
-  const body = (await response.json().catch(() => undefined)) as { ok?: unknown } | undefined
-  if (response.status !== 200 || body?.ok !== true) return { healthy: false, line: `unhealthy: GET ${url} answered ${response.status}` }
+  const body: unknown = await response.json().catch(() => undefined)
+  if (response.status !== 200 || typeof body !== 'object' || body === null || !('ok' in body) || body.ok !== true) {return { healthy: false, line: `unhealthy: GET ${url} answered ${response.status}` }}
   return { healthy: true, line: 'healthy' }
 }
 
 if (import.meta.main) {
   const base = process.argv[2] ?? `http://127.0.0.1:${process.env.PORT ?? 3000}`
   const health = await probe(base)
-  console.log(health.line)
+  process.stdout.write(`${health.line}\n`)
   process.exit(health.healthy ? 0 : 1)
 }

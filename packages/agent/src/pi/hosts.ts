@@ -1,4 +1,5 @@
-import { LiveSession, type LiveSessionStart } from './live-session'
+import { LiveSession } from './live-session';
+import type { LiveSessionStart } from './live-session';
 
 export type HostSpec = { cwd: string; sessionFile?: string }
 
@@ -47,12 +48,12 @@ export class SessionHosts {
 
   /** The session's Pi, started if it is not up, or started again if it is idle on configuration files that changed since. */
   async ensure(id: string, spec: HostSpec): Promise<LiveSession> {
-    if (this.#closed) throw new Error('the server is shutting down')
+    if (this.#closed) {throw new Error('the server is shutting down')}
     const starting = this.#starting.get(id)
-    if (starting) return starting
+    if (starting) {return starting}
     const host = this.#hosts.get(id)
     if (host && !host.live.exited) {
-      if (host.live.busy || this.#version(host.live.cwd) === host.version) return host.live
+      if (host.live.busy || this.#version(host.live.cwd) === host.version) {return host.live}
       this.#options.log?.(`bangent: Pi's files changed; restarting the idle Pi of session ${id}`)
     }
     const next = this.#start(id, spec, host?.live)
@@ -67,7 +68,7 @@ export class SessionHosts {
   /** The Pi of `from` now runs `to`'s session, as after a fork; `from` gets a new Pi when it is next used. */
   move(from: string, to: string): void {
     const host = this.#hosts.get(from)
-    if (!host) return
+    if (!host) {return}
     this.#hosts.delete(from)
     host.identity.id = to
     this.#hosts.set(to, host)
@@ -87,8 +88,8 @@ export class SessionHosts {
     await Promise.all(idle.map(([id]) => this.stop(id)))
   }
 
-  get running(): string[] {
-    return [...this.#hosts].filter(([, host]) => host.live.view.running).map(([id]) => id)
+  get running(): Array<string> {
+    return [...this.#hosts].flatMap(([id, host]) => host.live.view.running ? [id] : [])
   }
 
   async close(): Promise<void> {
@@ -106,7 +107,8 @@ export class SessionHosts {
     this.#closed = true
     clearInterval(this.#sweeper)
     await Promise.allSettled(this.#starting.values())
-    await Promise.all([...this.#hosts].filter(([, host]) => !host.live.busy).map(([id]) => this.stop(id)))
+    const idle = [...this.#hosts].flatMap(([id, host]) => host.live.busy ? [] : [id])
+    await Promise.all(idle.map((id) => this.stop(id)))
   }
 
   #version(cwd: string): string {
@@ -122,12 +124,12 @@ export class SessionHosts {
     const sessionFile = previous?.sessionFile || spec.sessionFile
     const identity = { id }
     const onRun = (running: boolean) => {
-      for (const listener of this.#runListeners) listener(identity.id, running)
+      for (const listener of this.#runListeners) {listener(identity.id, running)}
     }
     const live: LiveSession = await LiveSession.start({ ...this.#options.start(spec, () => identity.id), cwd: spec.cwd, ...(sessionFile && { sessionFile }), onRun })
     this.#hosts.set(id, { live, version, identity })
     void live.ended.then(() => {
-      if (this.#hosts.get(identity.id)?.live === live && !this.#starting.has(identity.id)) this.#hosts.delete(identity.id)
+      if (this.#hosts.get(identity.id)?.live === live && !this.#starting.has(identity.id)) {this.#hosts.delete(identity.id)}
     })
     return live
   }
