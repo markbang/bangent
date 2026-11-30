@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, test } from 'bun:test'
+import { Database } from 'bun:sqlite'
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, sep } from 'node:path'
-import { AttachmentStore, AttachmentTooLargeError, MAX_ATTACHMENT_BYTES } from '../src/attachments/attachment-store'
+import { AttachmentStore, AttachmentTooLargeError, MAX_ATTACHMENT_BYTES, uploadTimeoutMs } from '../src/attachments/attachment-store'
 import { SessionStore } from '../src/sessions/session-store'
 
 const tempDirs: string[] = []
@@ -24,7 +25,7 @@ function setup() {
     stores.push(sessionStore, attachments)
     return { sessions: Object.assign(sessionStore.forOwner('user-a'), { close: () => sessionStore.close() }), attachments }
   }
-  return { root, start, ...start() }
+  return { root, path, start, ...start() }
 }
 
 const bytes = (text: string) => new TextEncoder().encode(text)
@@ -81,8 +82,7 @@ describe('AttachmentStore', () => {
     expect(attachments.get(owner.id, crypto.randomUUID())).toBeUndefined()
   })
 
-  test('removeSession deletes the rows and the directory', () => {
-    const { sessions, attachments, root } = setup()
+  test('removeSession deletes the rows and the directory', () => {    const { sessions, attachments, root } = setup()
     const drop = sessions.create({ cwd: '/tmp' })
     const keep = sessions.create({ cwd: '/tmp' })
     const dropped = attachments.save({ sessionId: drop.id, filename: 'a.txt', mediaType: 'text/plain', data: bytes('a') })
@@ -104,5 +104,41 @@ describe('AttachmentStore', () => {
     const stored = after.attachments.get(id, saved.id)!
     expect(stored).toMatchObject({ filename: 'notes.txt', mediaType: 'text/plain', size: 7 })
     expect(readFileSync(stored.path, 'utf8')).toBe('durable')
+  })
+
+  test('a chunked upload becomes the same attachment a single write makes', () => {
+    const { sessions, attachments, root } = setup()
+    const { id } = sessions.create({ cwd: '/tmp' })
+    const { upload } = attachments.beginUpload({ sessionId: id, filename: '../../notes.txt', mediaType: 'text/plain; charset=utf-8', size: 5 })
+    expect(upload).toMatchObject({ filename: 'notes.txt', mediaType: 'text/plain', size: 5, offset: 0 })
+    expect(attachments.appendUpload({ sessionId: id, uploadId: upload.id, chunk: bytes('ab') })).toEqual({ offset: 2 })
+    expect(attachments.appendUpload({ sessionId: id, uploadId: upload.id, chunk: bytes('cde') })).toMatchObject({ offset: 5 })
+    const stored = attachments.get(id, upload.id)!
+    expect(readFileSync(stored.path, 'utf8')).toBe('abcde')
+    expect(filesUnder(root)).toEqual([upload.id])
+  })
+
+  test('a part file of an abandoned session directory is removed with the session', () => {
+    const { sessions, attachments } = setup()
+    const { id } = sessions.create({ cwd: '/tmp' })
+    const { upload } = attachments.beginUpload({ sessionId: id, filename: 'a.txt', mediaType: 'text/plain', size: 4 })
+    attachments.appendUpload({ sessionId: id, uploadId: upload.id, chunk: bytes('ab') })
+    attachments.removeSession(id)
+    expect(attachments.uploadState(id, upload.id)).toBeUndefined()
+  })
+
+  test('an upload nobody finished is dropped a day later, and an unknown session cannot start one', () => {
+    const { sessions, attachments, path, root } = setup()
+    const { id } = sessions.create({ cwd: '/tmp' })
+    const { upload } = attachments.beginUpload({ sessionId: id, filename: 'a.txt', mediaType: 'text/plain', size: 4 })
+    attachments.appendUpload({ sessionId: id, uploadId: upload.id, chunk: bytes('ab') })
+    new Database(path).query('UPDATE attachment_uploads SET created_at = ? WHERE upload_id = ?').run(Date.now() - uploadTimeoutMs - 1, upload.id)
+    expect(attachments.uploadState(id, upload.id)?.offset).toBe(2)
+    attachments.beginUpload({ sessionId: id, filename: 'b.txt', mediaType: 'text/plain', size: 1 })
+    expect(attachments.uploadState(id, upload.id)).toBeUndefined()
+    expect(existsSync(join(root, id, '.uploads', `${upload.id}.part`))).toBe(false)
+    expect(() => attachments.beginUpload({ sessionId: 'session-missing', filename: 'a', mediaType: 'text/plain', size: 1 })).toThrow(
+      'No session session-missing',
+    )
   })
 })
