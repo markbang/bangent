@@ -1,4 +1,4 @@
-import { ApiError, type AttachmentReference, maxAttachmentBytes } from '@bangent/sdk'
+import { ApiError, type AttachmentReference, maxAttachmentBytes, maxAttachmentChunkBytes } from '@bangent/sdk'
 import { api } from '../api'
 
 export { maxAttachmentBytes }
@@ -22,9 +22,46 @@ export function oversizeMessage(file: { name: string; size: number }): string | 
   return `${file.name} is ${formatMegabytes(file.size)}; the maximum is ${maxAttachmentBytes / (1024 * 1024)} MB.`
 }
 
+/** Sends a chunk again this many times: a phone that loses signal mid-file still finishes the upload. */
+const chunkAttempts = 5
+
+const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+/** A refused chunk (a 4xx the server will answer the same way again) is not worth retrying; a lost connection is. */
+const worthRetrying = (error: unknown) => (error instanceof ApiError ? error.status >= 500 || error.status === 409 || error.status === 429 : true)
+
+/**
+ * Uploads `file` in chunks, resuming from wherever the server stopped. A dropped connection costs one chunk: the server's
+ * offset is the truth, and a chunk it already has is answered, not written twice.
+ */
 export async function uploadAttachment(sessionId: string, file: File): Promise<AttachmentReference> {
   try {
-    return await api.attachments.upload(sessionId, file, file.name)
+    const { upload, attachment: done } = await api.attachments.begin(sessionId, {
+      filename: file.name.trim() || 'attachment',
+      mediaType: file.type || 'application/octet-stream',
+      size: file.size,
+    })
+    if (done) return done
+
+    let offset = upload.offset
+    let failures = 0
+    for (;;) {
+      const end = Math.min(offset + maxAttachmentChunkBytes, upload.size)
+      const chunk = new Uint8Array(await file.slice(offset, end).arrayBuffer())
+      try {
+        const answer = await api.attachments.append(sessionId, upload.id, chunk, offset)
+        if (answer.attachment) return answer.attachment
+        offset = answer.offset
+        failures = 0
+      } catch (error) {
+        if (!worthRetrying(error) || ++failures > chunkAttempts) throw error
+        await pause(Math.min(200 * 2 ** failures, 4_000))
+        // The server's offset is the truth. An upload that is gone (404) or already full on disk may have finished with the reply
+        // lost: keep the current offset so the last non-empty chunk goes again and the server answers with the attachment.
+        const serverOffset = (await api.attachments.uploadState(sessionId, upload.id).catch(() => undefined))?.offset
+        if (serverOffset !== undefined && serverOffset < upload.size) offset = serverOffset
+      }
+    }
   } catch (error) {
     if (!(error instanceof ApiError)) throw error
     const code = error.body ? error.code : error.status === 413 ? 'attachment-too-large' : 'unknown'

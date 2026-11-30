@@ -3,6 +3,7 @@ import {
   createSessionView,
   formatCursor,
   type ImageContent,
+  maxAttachmentChunkBytes,
   parseCursor,
   paths,
   type SessionListEntry,
@@ -15,7 +16,7 @@ import { type Context, Hono } from 'hono'
 import { streamSSE } from 'hono/streaming'
 import type { ContentfulStatusCode } from 'hono/utils/http-status'
 import { readFileSync, rmSync } from 'node:fs'
-import { AttachmentTooLargeError, type AttachmentStore, MAX_ATTACHMENT_BYTES, UnknownAttachmentSessionError } from './attachments/attachment-store'
+import { AttachmentTooLargeError, type AttachmentStore, InvalidUploadError, MAX_ATTACHMENT_BYTES, UnknownAttachmentSessionError, UnknownUploadError, UploadOffsetError } from './attachments/attachment-store'
 import type { AuthService } from './auth/auth'
 import { type AuthEnv, clearCookies, clientIp, currentSession, issueCookies, requireOwner } from './auth/http'
 import { InvalidFileQueryError, listFiles } from './files/list-files'
@@ -71,7 +72,18 @@ function contentDisposition(filename: string): string {
 const tooLarge = (size: number) =>
   new ApiError(413, 'attachment-too-large', `The file is ${(size / (1024 * 1024)).toFixed(1)} MB; the maximum is ${MAX_ATTACHMENT_BYTES / (1024 * 1024)} MB.`)
 
+const chunkTooLarge = () =>
+  new ApiError(413, 'attachment-too-large', `A chunk is at most ${(maxAttachmentChunkBytes / (1024 * 1024)).toFixed(1)} MB; send the file in chunks.`)
+
 const userOf = (c: Context<AuthEnv>) => c.get('user').id
+
+const reference = (sessionId: string, attachment: { id: string; filename: string; mediaType: string; size: number }) => ({
+  id: attachment.id,
+  filename: attachment.filename,
+  mediaType: attachment.mediaType,
+  size: attachment.size,
+  url: paths.attachment(sessionId, attachment.id),
+})
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
@@ -509,13 +521,73 @@ export function createChatApp({ auth, pi, sessions, attachments, heartbeatMs = 1
     if (file.size > MAX_ATTACHMENT_BYTES) throw tooLarge(file.size)
     try {
       const saved = attachments.save({ sessionId: row.id, filename: file.name, mediaType: file.type, size: file.size, data: new Uint8Array(await file.arrayBuffer()) })
-      const { id: attachmentId, filename, mediaType, size } = saved
-      return c.json({ attachment: { id: attachmentId, filename, mediaType, size, url: paths.attachment(row.id, attachmentId) } }, 201)
+      return c.json({ attachment: reference(row.id, saved) }, 201)
     } catch (error) {
       if (error instanceof AttachmentTooLargeError) throw tooLarge(error.size)
       if (error instanceof UnknownAttachmentSessionError) throw new ApiError(404, 'session-not-found', `No session ${row.id}.`)
       throw error
     }
+  })
+
+  /** The chunk's place is the server's: a client that lost count asks here and sends from the answer's `offset`. */
+  app.post('/api/sessions/:id/attachments/uploads', async (c) => {
+    const row = rowOf(c)
+    const { filename, mediaType, size } = await readJson(c, '{ "filename": string, "mediaType": string, "size": number }')
+    if (typeof filename !== 'string') {
+      throw new ApiError(400, 'invalid-attachment', '"filename" must be a string.')
+    }
+    if (typeof mediaType !== 'string' || mediaType.length > 255) throw new ApiError(400, 'invalid-attachment', '"mediaType" must be a string of at most 255 characters.')
+    if (typeof size !== 'number' || !Number.isSafeInteger(size) || size < 0) throw new ApiError(400, 'invalid-attachment', '"size" must be a length in bytes.')
+    if (size > MAX_ATTACHMENT_BYTES) throw tooLarge(size)
+    try {
+      const { upload, attachment } = attachments.beginUpload({ sessionId: row.id, filename, mediaType, size })
+      return c.json({ upload, ...(attachment && { attachment: reference(row.id, attachment) }) }, 201)
+    } catch (error) {
+      if (error instanceof AttachmentTooLargeError) throw tooLarge(error.size)
+      if (error instanceof InvalidUploadError) throw new ApiError(400, 'invalid-attachment', error.message)
+      if (error instanceof UnknownAttachmentSessionError) throw new ApiError(404, 'session-not-found', `No session ${row.id}.`)
+      throw error
+    }
+  })
+
+  app.get('/api/sessions/:id/attachments/uploads/:uploadId', (c) => {
+    const row = rowOf(c)
+    const upload = attachments.uploadState(row.id, c.req.param('uploadId'))
+    if (!upload) throw new ApiError(404, 'attachment-not-found', `No upload ${c.req.param('uploadId')} in session ${row.id}.`)
+    return c.json({ upload })
+  })
+
+  app.patch('/api/sessions/:id/attachments/uploads/:uploadId', async (c) => {
+    const row = rowOf(c)
+    const uploadId = c.req.param('uploadId')
+    const declared = Number(c.req.header('content-length') ?? 0)
+    if (declared > maxAttachmentChunkBytes) throw chunkTooLarge()
+    const at = c.req.header('upload-offset')
+    if (at !== undefined && !/^\d{1,10}$/.test(at)) throw new ApiError(400, 'invalid-attachment', '"upload-offset" must be the byte a chunk starts at.')
+    let chunk: Uint8Array
+    try {
+      chunk = new Uint8Array(await c.req.arrayBuffer())
+    } catch {
+      throw new ApiError(400, 'invalid-attachment', 'Body must be the next bytes of the file.')
+    }
+    if (chunk.byteLength === 0) throw new ApiError(400, 'invalid-attachment', 'Body must be the next bytes of the file.')
+    if (chunk.byteLength > maxAttachmentChunkBytes) throw chunkTooLarge()
+    try {
+      const { offset, attachment } = attachments.appendUpload({ sessionId: row.id, uploadId, chunk, ...(at !== undefined && { offset: Number(at) }) })
+      return c.json({ offset, ...(attachment && { attachment: reference(row.id, attachment) }) }, attachment ? 201 : 202)
+    } catch (error) {
+      if (error instanceof UnknownUploadError) throw new ApiError(404, 'attachment-not-found', error.message)
+      if (error instanceof UnknownAttachmentSessionError) throw new ApiError(404, 'session-not-found', `No session ${row.id}.`)
+      if (error instanceof UploadOffsetError) throw new ApiError(409, 'invalid-attachment', error.message)
+      if (error instanceof AttachmentTooLargeError) throw tooLarge(error.size)
+      if (error instanceof InvalidUploadError) throw new ApiError(400, 'invalid-attachment', error.message)
+      throw error
+    }
+  })
+
+  app.delete('/api/sessions/:id/attachments/uploads/:uploadId', (c) => {
+    attachments.cancelUpload(rowOf(c).id, c.req.param('uploadId'))
+    return c.json({ ok: true })
   })
 
   app.get('/api/sessions/:id/attachments/:attachmentId', (c) => {

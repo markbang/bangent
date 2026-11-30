@@ -1,8 +1,12 @@
 import {
   type ApiErrorBody,
   type AttachmentAnswer,
+  type AttachmentChunkAnswer,
   type AttachmentReference,
+  type AttachmentUpload,
+  type AttachmentUploadAnswer,
   type AuthState,
+  type BeginUploadBody,
   type CommandsAnswer,
   type CreateProjectBody,
   type CreateSessionBody,
@@ -176,11 +180,27 @@ export function createClient({ baseUrl = '', fetch: send = (input, init) => glob
     },
 
     attachments: {
+      /** One request for a whole file; small files only, since a dropped connection sends it again. */
       async upload(sessionId: string, file: Blob, filename: string): Promise<AttachmentReference> {
         const body = new FormData()
         body.append('file', file, filename)
         return (await read<AttachmentAnswer>(paths.attachments(sessionId), { method: 'POST', body })).attachment
       },
+      /** Opens a resumable upload and answers where it stands, which is byte 0 unless the file is empty. */
+      begin: (sessionId: string, body: BeginUploadBody) => read<AttachmentUploadAnswer>(paths.attachmentUploads(sessionId), jsonBody('POST', body)),
+      /** The upload's offset: what a client that lost its connection resumes from. */
+      async uploadState(sessionId: string, uploadId: string): Promise<AttachmentUpload> {
+        return (await read<AttachmentUploadAnswer>(paths.attachmentUpload(sessionId, uploadId))).upload
+      },
+      /** Appends the chunk that starts at `offset`; `attachment` arrives with the last one. */
+      append: (sessionId: string, uploadId: string, chunk: Uint8Array<ArrayBuffer>, offset: number, options?: CallOptions) =>
+        read<AttachmentChunkAnswer>(paths.attachmentUpload(sessionId, uploadId), {
+          ...options,
+          method: 'PATCH',
+          headers: { 'content-type': 'application/octet-stream', 'upload-offset': String(offset) },
+          body: chunk,
+        }),
+      cancel: async (sessionId: string, uploadId: string) => void (await call(paths.attachmentUpload(sessionId, uploadId), { method: 'DELETE' })),
     },
   }
 }

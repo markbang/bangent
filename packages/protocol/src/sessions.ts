@@ -87,8 +87,25 @@ export type Ok = { ok: true }
 
 export const maxAttachmentBytes = 10 * 1024 * 1024
 
+/** Bytes per `PATCH` of a resumable upload: a retry costs one chunk, not the whole file. */
+export const maxAttachmentChunkBytes = 1024 * 1024
+
 export type AttachmentReference = { id: string; filename: string; mediaType: string; size: number; url: string }
 
 export type AttachmentAnswer = { attachment: AttachmentReference }
+
+/**
+ * A resumable upload: its bytes arrive from `offset` until they reach `size`, so a dropped connection resumes where it stopped.
+ * The upload's id is the id of the attachment it becomes.
+ */
+export type AttachmentUpload = { id: string; filename: string; mediaType: string; size: number; offset: number }
+
+export type BeginUploadBody = { filename: string; mediaType: string; size: number }
+
+/** `attachment` is present once the last byte has landed, and it has already been saved. */
+export type AttachmentUploadAnswer = { upload: AttachmentUpload; attachment?: AttachmentReference }
+
+/** The offset the next chunk starts at; `attachment` is present when this chunk completed the file. */
+export type AttachmentChunkAnswer = { offset: number; attachment?: AttachmentReference }
 
 export type FileList = { files: string[] }
