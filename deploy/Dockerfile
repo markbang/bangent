@@ -49,7 +49,6 @@ WORKDIR /app
 COPY --from=prod-deps /app/node_modules node_modules
 COPY --from=prod-deps /app/apps/web/node_modules apps/web/node_modules
 COPY --from=prod-deps /app/packages/ui/node_modules packages/ui/node_modules
-COPY --from=prod-deps /app/packages/protocol/node_modules packages/protocol/node_modules
 COPY --from=prod-deps /app/packages/server/node_modules packages/server/node_modules
 COPY package.json bun.lock ./
 COPY packages/ui/package.json packages/ui/
