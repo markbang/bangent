@@ -1,9 +1,10 @@
 import { create, keyframes, props as stylexProps, when } from '@stylexjs/stylex'
 import {
   ArrowLeft, ArrowUp, ArrowUpRight, Check, ChevronDown, Copy, Ellipsis, Folder,
-  LoaderCircle, Mic, MicOff, Moon, PanelLeft, PanelRight, Paperclip, Pencil, Play, Plus,
-  RotateCcw, Search, SlidersHorizontal, Square, Sun, Trash2, X, type LucideIcon,
+  LoaderCircle, Moon, PanelLeft, PanelRight, Paperclip, Pencil, Play, Plus,
+  RotateCcw, Search, SlidersHorizontal, Square, Sun, Trash2, X,
 } from 'lucide-react'
+import type { LucideIcon } from 'lucide-react'
 import type { ButtonHTMLAttributes, Ref } from 'react'
 import type { IconName } from './icon-names'
 import { focusRing, surface } from './styles'
@@ -31,8 +32,6 @@ const icons = {
   'arrow-up-right': ArrowUpRight,
   square: Square,
   paperclip: Paperclip,
-  mic: Mic,
-  'mic-off': MicOff,
   'arrow-up': ArrowUp,
   'more-horizontal': Ellipsis,
   sliders: SlidersHorizontal,

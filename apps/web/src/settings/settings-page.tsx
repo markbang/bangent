@@ -1,11 +1,12 @@
 import { modelKey } from '@bangent/sdk'
-import { Button, Combobox, focusRing, Textarea, TextInput } from '@bangent/ui'
+import { Button, ChoiceList, Combobox, focusRing, Textarea, TextInput } from '@bangent/ui'
 import { border, color, space, type } from '@bangent/ui/tokens.stylex'
 import { create, props } from '@stylexjs/stylex'
 import { Link } from '@tanstack/react-router'
 import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import { signOut } from '../auth/auth-client'
+import { isLocalePreference, useI18n } from '../i18n/locale'
 import { page } from '../page-styles'
 import { cachedSettings, getSettings, removeProvider, saveModel, saveModelOverrides, saveProvider } from './settings-client';
 import type { SettingsView } from './settings-client';
@@ -150,11 +151,12 @@ function Section({ id, title, children }: { id: string; title: string; children:
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
 function Status({ view }: { view: SettingsView }) {
-  const value = view.model ?? (view.provider === 'fake' ? 'Fake' : view.status === 'unavailable' ? 'Unavailable' : 'No model')
+  const { t } = useI18n()
+  const value = view.model ?? (view.provider === 'fake' ? t('common.fake') : view.status === 'unavailable' ? t('common.unavailable') : t('common.noModel'))
   const attention = view.model === null && view.provider !== 'fake'
   return (
     <p {...props(styles.status)}>
-      <span {...props(styles.statusLabel)}>Current model</span>
+      <span {...props(styles.statusLabel)}>{t('settings.currentModel')}</span>
       <span {...props(styles.statusValue, attention && styles.attention)}>{value}</span>
     </p>
   )
@@ -176,6 +178,7 @@ const providerExample = `{
 }`
 
 export function SettingsPage() {
+  const { t, preference, setPreference } = useI18n()
   const [view, setView] = useState<SettingsView | undefined>(cachedSettings)
   const [editing, setEditing] = useState<string | null>(null)
   const [provider, setProvider] = useState('')
@@ -228,15 +231,15 @@ export function SettingsPage() {
     try {
       parsed = JSON.parse(configJson)
     } catch (error) {
-      setNotice(`Provider JSON is not valid JSON: ${message(error)}`)
+      setNotice(t('settings.providerJsonInvalid', { error: message(error) }))
       return
     }
     if (!isSettingsObject(parsed)) {
-      setNotice('Provider JSON must be an object.')
+      setNotice(t('settings.providerJsonObject'))
       return
     }
     if (Object.hasOwn(parsed, 'apiKey')) {
-      setNotice('Set the key in the API key field, not inside the provider JSON.')
+      setNotice(t('settings.keyInJson'))
       return
     }
     const config = parsed
@@ -258,11 +261,11 @@ export function SettingsPage() {
     try {
       parsed = JSON.parse(overridesJson)
     } catch (error) {
-      setNotice(`Model overrides are not valid JSON: ${message(error)}`)
+      setNotice(t('settings.overridesInvalid', { error: message(error) }))
       return
     }
     if (!isSettingsObject(parsed)) {
-      setNotice('Model overrides must be an object.')
+      setNotice(t('settings.overridesObject'))
       return
     }
     const overrides = parsed
@@ -271,16 +274,21 @@ export function SettingsPage() {
 
   const options = view?.models.map(modelKey).map((value) => ({ value, label: value })) ?? []
   const current = view?.providers.find((entry) => entry.id === editing)
+  const languageOptions = [
+    { value: 'system', label: t('language.system') },
+    { value: 'en', label: t('language.english') },
+    { value: 'zh', label: t('language.chinese') },
+  ]
 
   return (
     <main data-testid="settings-page" aria-busy={view === undefined} {...props(page.column, page.document)}>
       <header {...props(page.header)}>
-        <h1 {...props(page.title)}>Settings</h1>
+        <h1 {...props(page.title)}>{t('common.settings')}</h1>
         <Link to="/" {...props(page.link, focusRing.ring)}>
-          Back to chat
+          {t('common.backToChat')}
         </Link>
         <Button variant="quiet" data-testid="sign-out" onClick={() => void signOut()}>
-          Sign out
+          {t('common.signOut')}
         </Button>
       </header>
 
@@ -299,9 +307,9 @@ export function SettingsPage() {
             <div {...props(styles.field)}>
               <Combobox
                 key={view.model ?? ''}
-                label="Model"
+                label={t('settings.model')}
                 placeholder=""
-                emptyText="No model"
+                emptyText={t('common.noModel')}
                 inputTestId="settings-model"
                 options={options}
                 defaultValue={options.find((option) => option.value === view.model)}
@@ -313,7 +321,17 @@ export function SettingsPage() {
             </div>
           )}
 
-          <Section id="settings-providers" title="Providers">
+          <Section id="settings-language" title={t('common.language')}>
+            <ChoiceList
+              labelledBy="settings-language"
+              options={languageOptions}
+              value={preference}
+              onChange={(value) => { if (isLocalePreference(value)) {setPreference(value)} }}
+              testId="settings-language"
+            />
+          </Section>
+
+          <Section id="settings-providers" title={t('settings.providers')}>
             <div data-testid="settings-providers">
               {view.providers.map((entry) => (
                 <div key={entry.id} data-testid="settings-provider" {...props(styles.row)}>
@@ -326,15 +344,17 @@ export function SettingsPage() {
                     ) : null}
                     {Array.isArray(entry.config.models) && entry.config.models.length > 0 ? (
                       <span {...props(styles.rowMeta)}>
-                        {entry.config.models.length} {entry.config.models.length === 1 ? 'model' : 'models'}
+                        {entry.config.models.length === 1
+                          ? t('settings.modelOne', { count: entry.config.models.length })
+                          : t('settings.modelMany', { count: entry.config.models.length })}
                       </span>
                     ) : null}
                   </div>
                   <Button variant="quiet" disabled={busy} onClick={() => edit(entry)}>
-                    Edit
+                    {t('common.edit')}
                   </Button>
                   <Button variant="quiet" disabled={busy} onClick={() => void remove(entry.id)}>
-                    Remove
+                    {t('common.remove')}
                   </Button>
                 </div>
               ))}
@@ -342,7 +362,7 @@ export function SettingsPage() {
 
             <div {...props(styles.field)}>
               <TextInput
-                label="Provider"
+                label={t('settings.provider')}
                 testId="settings-provider-id"
                 autoComplete="off"
                 placeholder="anthropic"
@@ -354,9 +374,9 @@ export function SettingsPage() {
             </div>
             <div {...props(styles.field)}>
               <label {...props(styles.label)}>
-                Provider JSON
+                {t('settings.providerJson')}
                 <Textarea
-                  aria-label="Provider JSON"
+                  aria-label={t('settings.providerJson')}
                   testId="settings-provider-json"
                   rows={10}
                   mono
@@ -370,10 +390,10 @@ export function SettingsPage() {
             <div {...props(styles.field)}>
               <TextInput
                 type="password"
-                label="API key"
+                label={t('settings.apiKey')}
                 testId="settings-secret"
                 autoComplete="off"
-                placeholder={current?.key === true ? 'Stored; leave blank to keep' : ''}
+                placeholder={current?.key === true ? t('settings.storedKey') : ''}
                 value={apiKey}
                 maxLength={4096}
                 onChange={(event) => setApiKey(event.target.value.trim())}
@@ -381,22 +401,22 @@ export function SettingsPage() {
             </div>
             <div {...props(styles.actions)}>
               <Button variant="fill" data-testid="settings-save" disabled={busy || provider.trim() === ''} onClick={() => void save()}>
-                Save
+                {t('common.save')}
               </Button>
               {editing === null ? null : (
                 <Button variant="quiet" disabled={busy} onClick={() => edit()}>
-                  New provider
+                  {t('settings.newProvider')}
                 </Button>
               )}
             </div>
           </Section>
 
-          <Section id="settings-overrides" title="Model overrides">
+          <Section id="settings-overrides" title={t('settings.overrides')}>
             <div {...props(styles.field)}>
               <label {...props(styles.label)}>
-                Model overrides JSON
+                {t('settings.overridesJson')}
                 <Textarea
-                  aria-label="Model overrides JSON"
+                  aria-label={t('settings.overridesJson')}
                   testId="settings-overrides-json"
                   rows={8}
                   mono
@@ -409,12 +429,12 @@ export function SettingsPage() {
             </div>
             <div {...props(styles.actions)}>
               <Button variant="fill" data-testid="settings-overrides-save" disabled={busy} onClick={() => void saveOverrides()}>
-                Save
+                {t('common.save')}
               </Button>
             </div>
           </Section>
 
-          <ul role="list" aria-label="Configuration files" {...props(styles.path)}>
+          <ul role="list" aria-label={t('settings.configFiles')} {...props(styles.path)}>
             <li>{view.agentDir}/models.json</li>
             <li>{view.agentDir}/settings.json</li>
           </ul>

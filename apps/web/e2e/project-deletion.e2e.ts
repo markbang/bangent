@@ -20,15 +20,18 @@ for (const active of [false, true]) {
       await expect(page.getByTestId('project-picker')).toHaveText(name)
     }
     const before = page.url()
-    const remove = group.getByRole('button', { name: `Delete project ${name}`, exact: true })
-    await remove.click()
+    const remove = async () => {
+      await group.getByTestId('project-actions').click()
+      await page.getByRole('menuitem', { name: 'Delete project', exact: true }).click()
+    }
+    await remove()
     const dialog = page.getByRole('dialog', { name: `Delete project ${name}?`, exact: true })
     const confirm = dialog.getByRole('button', { name: 'Delete permanently' })
     await dialog.getByRole('textbox').fill(`${name} `)
     await expect(confirm).toBeDisabled()
     await dialog.getByRole('button', { name: 'Cancel' }).click()
     expect(existsSync(file)).toBe(true)
-    await remove.click()
+    await remove()
     await expect(dialog.getByRole('textbox')).toHaveValue('')
     await dialog.getByRole('textbox').fill(name)
     await confirm.click()

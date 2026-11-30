@@ -386,6 +386,11 @@ export function createAgentApp({ authorization, pi, sessions, attachments, heart
     return jsonCached(c.req.raw, await piCall(() => live.models()))
   })
 
+  app.get('/api/sessions/:id/stats', async (c) => {
+    const live = await hostOf(c, rowOf(c))
+    return c.json(await piCall(() => live.stats()))
+  })
+
   app.post('/api/sessions/:id/model', async (c) => {
     const row = rowOf(c)
     const { provider, id } = await readJson(c, '{ "provider": string, "id": string }')

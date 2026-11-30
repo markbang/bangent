@@ -2,6 +2,8 @@ import { Disclosure, Icon, Spinner, ThinkingIndicator, visuallyHidden } from '@b
 import { border, color, motion, radius, size, space, type } from '@bangent/ui/tokens.stylex'
 import { create, keyframes, props } from '@stylexjs/stylex'
 import { useEffect, useRef, useState } from 'react'
+import { useI18n } from '../i18n/locale'
+import type { Translate } from '../i18n/translate'
 import { ReplyText } from './reply-text'
 import { formatDuration, formatTraceAnnouncement, formatTraceSummary, stepDiffStats, stepTarget, stepText, thinkingPreview, traceStats } from './transcript';
 import type { MessageStep, StepStatus, ThinkingStep, ToolStep, TraceItem, TraceStats } from './transcript';
@@ -189,6 +191,7 @@ const styles = create({
  * then the finished sentence. A trace first seen already finished (history) stays silent.
  */
 function useAnnouncement(stats: TraceStats, live: boolean): string {
+  const { t } = useI18n()
   const [announcement, setAnnouncement] = useState('')
   const [seenLive, setSeenLive] = useState(false)
   const latest = useRef(stats)
@@ -201,7 +204,7 @@ function useAnnouncement(stats: TraceStats, live: boolean): string {
     setPreviousKey(key)
     if (live) {
       setSeenLive(true)
-      if (stats.running) {setAnnouncement(formatTraceAnnouncement(stats))}
+      if (stats.running) {setAnnouncement(formatTraceAnnouncement(stats, t))}
     }
   }
   useEffect(() => { latest.current = stats }, [stats])
@@ -210,27 +213,29 @@ function useAnnouncement(stats: TraceStats, live: boolean): string {
     if (live || !seenLive) {return}
     // The last step's end time lands a render after completion; wait for it before speaking.
     const timer = setTimeout(() => {
-      setAnnouncement(formatTraceAnnouncement(latest.current))
+      setAnnouncement(formatTraceAnnouncement(latest.current, t))
     }, 0)
     return () => clearTimeout(timer)
-  }, [key, live, seenLive])
+  }, [key, live, seenLive, t])
 
   return announcement
 }
 
 type ShownStatus = 'running' | 'done' | 'failed'
 
-const statusLabel: Record<ShownStatus, string> = { running: 'Running', done: 'Done', failed: 'Failed' }
+const statusLabel = (status: ShownStatus, t: Translate): string =>
+  status === 'running' ? t('trace.statusRunning') : status === 'done' ? t('trace.statusDone') : t('trace.statusFailed')
 
 const shown = (status: StepStatus): ShownStatus => (status === 'streaming' ? 'running' : status)
 
 function StatusIcon({ status }: { status: ShownStatus }) {
+  const { t } = useI18n()
   return (
     <span {...props(styles.cell)}>
       {status === 'running' ? (
-        <Spinner label={statusLabel.running} />
+        <Spinner label={statusLabel(status, t)} />
       ) : (
-        <span role="img" aria-label={statusLabel[status]} {...props(styles.status, status === 'failed' ? styles.failed : styles.done)}>
+        <span role="img" aria-label={statusLabel(status, t)} {...props(styles.status, status === 'failed' ? styles.failed : styles.done)}>
           <Icon name={status === 'failed' ? 'x' : 'check'} tone="inherit" />
         </span>
       )}
@@ -286,6 +291,7 @@ function ToolStepRow({ step }: { step: ToolStep }) {
 }
 
 function ThinkingStepRow({ step }: { step: ThinkingStep }) {
+  const { t } = useI18n()
   const [open, setOpen] = useState(false)
   const preview = thinkingPreview(step.text)
   return (
@@ -298,9 +304,9 @@ function ThinkingStepRow({ step }: { step: ThinkingStep }) {
         trigger={
           <span {...props(styles.row, styles.proseRow)}>
             <span {...props(styles.cell, step.streaming && styles.cellLive)}>
-              {step.streaming ? <ThinkingIndicator label="Thinking" /> : <span aria-hidden {...props(styles.dot)} />}
+              {step.streaming ? <ThinkingIndicator label={t('trace.thinking')} /> : <span aria-hidden {...props(styles.dot)} />}
             </span>
-            <span {...props(styles.proseLabel, step.streaming && styles.shimmerText)}>{step.streaming ? 'Thinking…' : 'Thought'}</span>
+            <span {...props(styles.proseLabel, step.streaming && styles.shimmerText)}>{step.streaming ? t('trace.thinkingEllipsis') : t('trace.thought')}</span>
             {preview ? <span {...props(styles.prosePreview)}>{preview}</span> : null}
             <span aria-hidden {...props(styles.cell)}>
               <span {...props(styles.chevron, open && styles.chevronOpen)}>
@@ -319,6 +325,7 @@ function ThinkingStepRow({ step }: { step: ThinkingStep }) {
 }
 
 function MessageStepRow({ step }: { step: MessageStep }) {
+  const { t } = useI18n()
   const [open, setOpen] = useState(false)
   const preview = thinkingPreview(step.text)
   return (
@@ -333,7 +340,7 @@ function MessageStepRow({ step }: { step: MessageStep }) {
             <span {...props(styles.cell)}>
               <span aria-hidden {...props(styles.messageDot)} />
             </span>
-            <span {...props(styles.proseLabel)}>Message</span>
+            <span {...props(styles.proseLabel)}>{t('trace.message')}</span>
             {preview ? <span {...props(styles.prosePreview)}>{preview}</span> : null}
             <span aria-hidden {...props(styles.cell)}>
               <span {...props(styles.chevron, open && styles.chevronOpen)}>
@@ -358,6 +365,7 @@ export interface ToolTraceProps {
 }
 
 export function ToolTrace({ items, pending = false }: ToolTraceProps) {
+  const { t } = useI18n()
   const stats = traceStats(items)
   const live = stats.running || pending
   const [open, setOpen] = useState(false)
@@ -378,11 +386,11 @@ export function ToolTrace({ items, pending = false }: ToolTraceProps) {
           <span {...props(styles.row, styles.summary, live && styles.summaryLive)}>
             {live ? (
               <span {...props(styles.cell, styles.cellLive)}>
-                <ThinkingIndicator label={stats.currentTool ? 'Running' : 'Thinking'} />
+                <ThinkingIndicator label={stats.currentTool ? t('trace.running') : t('trace.thinking')} />
               </span>
             ) : null}
-            <span {...props(live && styles.shimmerText)}>{formatTraceSummary(stats, items, pending)}</span>
-            {stats.failures > 0 && <span {...props(styles.failed)}> · {stats.failures} failed</span>}
+            <span {...props(live && styles.shimmerText)}>{formatTraceSummary(stats, items, pending, t)}</span>
+            {stats.failures > 0 && <span {...props(styles.failed)}> · {t('trace.failed', { count: stats.failures })}</span>}
             <span aria-hidden {...props(styles.cell)}>
               <span {...props(styles.chevron, open && styles.chevronOpen)}>
                 <Icon name="chevron-down" tone="inherit" />

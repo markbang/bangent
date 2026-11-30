@@ -8,6 +8,7 @@ import { restoreThemeScript, subscribeTheme, syncThemeTabs } from '../appearance
 import appCss from '../app.css?url'
 import { goToLogin } from '../api-fetch'
 import { setupRequired, signedIn } from '../auth/auth-client'
+import { useI18n } from '../i18n/locale'
 import { warn } from '../warn'
 import { StylexDevRuntime } from '../stylex-dev-runtime'
 
@@ -98,11 +99,12 @@ function useServiceWorker() {
 }
 
 function RootDocument({ children }: { children: ReactNode }) {
+  const { locale } = useI18n()
   useEffect(syncThemeTabs, [])
   useThemeColor()
   useServiceWorker()
   return (
-    <html lang="en" suppressHydrationWarning {...props(styles.html)}>
+    <html lang={locale === 'zh' ? 'zh-CN' : 'en'} suppressHydrationWarning {...props(styles.html)}>
       <head>
         <meta name="color-scheme" content="light dark" />
         <script dangerouslySetInnerHTML={{ __html: restoreThemeScript }} />

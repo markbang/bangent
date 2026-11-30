@@ -2,6 +2,7 @@ import { Dialog, Icon } from '@bangent/ui'
 import { breakpoint, color, space, type } from '@bangent/ui/tokens.stylex'
 import { create, props } from '@stylexjs/stylex'
 import { useEffect, useState } from 'react'
+import { useI18n } from '../i18n/locale'
 import { diffPreview, diffPreviewLimits } from './diff-preview';
 import type { DiffPreviewLimit } from './diff-preview';
 
@@ -72,6 +73,7 @@ function DiffLines({ lines, testId }: { lines: ReadonlyArray<string>; testId?: s
 }
 
 export function DiffView({ diff, title }: DiffViewProps) {
+  const { t } = useI18n()
   const limit = usePreviewLimit()
   const lines = diff.split('\n')
   const preview = diffPreview(lines, limit)
@@ -83,15 +85,15 @@ export function DiffView({ diff, title }: DiffViewProps) {
         <Dialog
           wide
           triggerVariant="text"
-          triggerLabel="Open panel"
+          triggerLabel={t('files.openPanel')}
           trigger={
             <>
               <Icon name="arrow-up-right" />
-              Open panel
+              {t('files.openPanel')}
             </>
           }
           title={title}
-          closeLabel="Close"
+          closeLabel={t('common.close')}
           testIds={{ trigger: 'diff-open', popup: 'diff-panel', close: 'diff-close' }}
         >
           <DiffLines lines={lines} />

@@ -273,3 +273,25 @@ test('a tool call cut off by a restart reads as failed, not running, once the co
   const stillRunning = { ...createSessionView({ messages: [{ role: 'user', content: 'test it', timestamp: 0 }, cut] }), running: true }
   expect(lostStatus(stillRunning)).toMatchObject({ status: 'running' })
 })
+
+test('a finished run ends with the server-measured duration, tokens and cost', () => {
+  const view = createSessionView({
+    messages: [
+      { role: 'user', content: 'test it', timestamp: 1 },
+      {
+        role: 'assistant',
+        content: [{ type: 'text', text: 'Done.' }],
+        stopReason: 'stop',
+        timestamp: 2,
+        usage: {
+          input: 1000, output: 200, cacheRead: 0, cacheWrite: 0, totalTokens: 1200,
+          cost: { input: 0.001, output: 0.002, cacheRead: 0, cacheWrite: 0, total: 0.003 },
+        },
+      },
+    ],
+  })
+  const done = applyRecord(view, { type: 'bangent_turn', timestamp: 2, durationMs: 1234 })
+  expect(blocksOf(done).map((block) => block.kind)).toEqual(['user', 'text', 'metrics'])
+  expect(blocksOf(done)[2]).toEqual({ kind: 'metrics', id: 'metrics-m1:0', metrics: { durationMs: 1234, tokens: 1200, cost: 0.003 } })
+  expect(blocksOf({ ...done, running: true }).map((block) => block.kind)).toEqual(['user', 'text'])
+})

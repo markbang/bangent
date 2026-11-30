@@ -1,6 +1,8 @@
 import { modelKey } from '@bangent/sdk';
 import type { CatalogModel } from '@bangent/sdk';
 import type { ComboboxOption } from '@bangent/ui'
+import { translator } from '../i18n/translate'
+import type { Locale, Translate } from '../i18n/translate'
 
 export type Trigger = { kind: 'mention' | 'command'; start: number; end: number; query: string }
 
@@ -56,7 +58,7 @@ function displayModelName({ id, name }: CatalogModel): string {
 }
 
 /** Pi's models as picker options: a readable name, the provider when there is more than one, and each context window. */
-export function modelOptions(catalog: ReadonlyArray<CatalogModel>, lang: 'en' | 'zh' = 'en') {
+export function modelOptions(catalog: ReadonlyArray<CatalogModel>, t: Translate = translator('en'), locale: Locale = 'en') {
   const models = catalog.map((model) => ({ ...model, label: displayModelName(model) }))
   const first = models[0]?.provider
   const scope = models.every(({ provider }) => provider === first) ? first : undefined
@@ -67,7 +69,7 @@ export function modelOptions(catalog: ReadonlyArray<CatalogModel>, lang: 'en' | 
     if (seen.has(key)) {collisions.add(key)}
     seen.add(key)
   }
-  const numbers = new Intl.NumberFormat(lang)
+  const numbers = new Intl.NumberFormat(locale === 'zh' ? 'zh-CN' : 'en-US')
   const hasWindows = models.some(({ contextWindow }) => contextWindow !== undefined && contextWindow > 0)
   const choices: Array<ComboboxOption> = models.map((model) => {
     const count = model.contextWindow ? numbers.format(model.contextWindow) : undefined
@@ -76,7 +78,7 @@ export function modelOptions(catalog: ReadonlyArray<CatalogModel>, lang: 'en' | 
       value: modelKey(model), label: model.label, detail: detail || undefined,
       ...(hasWindows && { figure: {
         text: count ?? '—',
-        description: count ? (lang === 'zh' ? `有效上下文：${count} tokens` : `Effective context: ${count} tokens`) : (lang === 'zh' ? '未报告上下文' : 'Context window not reported'),
+        description: count ? t('model.effectiveContext', { tokens: count }) : t('model.contextNotReported'),
       } }),
     }
   })
@@ -136,11 +138,4 @@ export function createSendGuard() {
     isComposing: (event: SendKey) => composing || event.isComposing || event.keyCode === 229,
     shouldSend: (event: SendKey) => isSendKey(event, composing),
   }
-}
-
-/** Appends dictated text to the draft with one separating space. */
-export function appendTranscript(draft: string, transcript: string): string {
-  const text = transcript.trim()
-  if (!text) {return draft}
-  return draft === '' || /\s$/.test(draft) ? draft + text : `${draft} ${text}`
 }

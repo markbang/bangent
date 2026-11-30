@@ -1,9 +1,12 @@
-import { Button, Icon, IconButton, TextInput, ThinkingIndicator } from '@bangent/ui'
+import { Button, Icon, IconButton, Menu, TextInput, ThinkingIndicator } from '@bangent/ui'
 import { border, breakpoint, color, pointer, size, space, type } from '@bangent/ui/tokens.stylex'
 import type { Project, SessionListEntry as Session } from '@bangent/sdk'
 import { create, props } from '@stylexjs/stylex'
 import { useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
+import { useI18n } from '../i18n/locale'
+import { translator } from '../i18n/translate'
+import type { Translate } from '../i18n/translate'
 import { relativeSessionTime } from './session-time'
 
 export interface ConversationListProps {
@@ -30,8 +33,10 @@ export const maxTitleLength = 200
 export const untitled = 'Untitled'
 export const newSessionLabel = 'New session'
 const collapsedPreviewLimit = 5
+const initialNow = Date.now()
 
-export const sessionLabel = (title: string, hasMessages: boolean) => (title === untitled && !hasMessages ? newSessionLabel : title)
+export const sessionLabel = (title: string, hasMessages: boolean, t: Translate = translator('en')) =>
+  title === untitled && !hasMessages ? t('nav.newSession') : title
 
 /** Regular projects sorted alphabetically, with the `platform` config project kept at the bottom. */
 export function orderProjects(projects: ReadonlyArray<Project>): Array<Project> {
@@ -204,6 +209,7 @@ export function ConversationList({
   renameOnMount = false,
   query = '',
 }: ConversationListProps) {
+  const { locale, t } = useI18n()
   const [archiveOpen, setArchiveOpen] = useState(false)
   const sessions = allSessions.filter((session) => !session.archived)
   const needle = query.trim().toLowerCase()
@@ -296,21 +302,21 @@ export function ConversationList({
   const ordered = orderProjects(projects)
   const knownIds = new Set(ordered.map((project) => project.id))
   const sessionMatches = (session: Session) =>
-    !needle || sessionLabel(session.title, session.hasMessages).toLowerCase().includes(needle) || session.project.toLowerCase().includes(needle)
+    !needle || sessionLabel(session.title, session.hasMessages, t).toLowerCase().includes(needle) || session.project.toLowerCase().includes(needle)
 
   const archived = allSessions.filter((session) => session.archived && sessionMatches(session))
   const renderSessionRow = (session: Session) => {
-    const label = sessionLabel(session.title, session.hasMessages)
+    const label = sessionLabel(session.title, session.hasMessages, t)
     const current = session.id === activeId
     return (
       <li key={session.id}>
         {editing?.id === session.id ? (
           <div data-testid="session-row-editing" {...props(styles.row, styles.editing, current && styles.current)}>
             <TextInput
-              label="Session title"
+              label={t('nav.sessionTitle')}
               hideLabel
               testId="session-title-input"
-              placeholder={newSessionLabel}
+              placeholder={t('nav.newSession')}
               value={editing.value}
               maxLength={maxTitleLength}
               inputRef={inputRef}
@@ -340,11 +346,11 @@ export function ConversationList({
             {session.hasMessages || session.running ? (
               <span {...props(styles.meta)}>
                 {session.hasMessages ? (
-                  <span data-testid="session-time" title={new Date(session.updatedAt).toLocaleString()} {...props(styles.time)}>
-                    {relativeSessionTime(session.updatedAt)}
+                  <span data-testid="session-time" title={new Date(session.updatedAt).toLocaleString(locale === 'zh' ? 'zh-CN' : 'en-US')} {...props(styles.time)}>
+                    {relativeSessionTime(session.updatedAt, initialNow, t, locale)}
                   </span>
                 ) : null}
-                {session.running ? <span {...props(styles.live)}><ThinkingIndicator label="Running" /></span> : null}
+                {session.running ? <span {...props(styles.live)}><ThinkingIndicator label={t('nav.running')} /></span> : null}
               </span>
             ) : null}
           </Button>
@@ -369,11 +375,11 @@ export function ConversationList({
     <div data-testid="conversation-list" {...props(styles.root)}>
       <Button block variant="line" data-testid="new-chat" onClick={() => onNewSession(projectTarget)}>
         <Icon name="plus" />
-        New chat
+        {t('nav.newChat')}
       </Button>
       <div {...props(styles.sectionHeader)}>
-        <h2 {...props(styles.sectionTitle)}>Projects</h2>
-        <IconButton name="plus" label="New project" data-testid="new-project" onClick={onNewProject} />
+        <h2 {...props(styles.sectionTitle)}>{t('nav.projects')}</h2>
+        <IconButton name="plus" label={t('nav.newProject')} data-testid="new-project" onClick={onNewProject} />
       </div>
       <div {...props(styles.groups)}>
         {visibleGroups.map(({ project, items }) => {
@@ -399,11 +405,17 @@ export function ConversationList({
                   <span {...props(styles.projectName)}>{project.name}</span>
                 </Button>
                 {project.id !== 'platform' && project.id !== '.' ? (
-                  <IconButton name="trash" label={navigator.language.startsWith('zh') ? `删除项目 ${project.name}` : `Delete project ${project.name}`} onClick={() => onDeleteProject(project)} />
+                  <Menu
+                    align="end"
+                    triggerTestId="project-actions"
+                    trigger={<IconButton name="more-horizontal" label={t('nav.projectActions', { name: project.name })} />}
+                    items={[{ label: t('nav.deleteProject'), tone: 'danger' }]}
+                    onSelect={() => onDeleteProject(project)}
+                  />
                 ) : null}
                 <IconButton
                   name="plus"
-                  label={`New chat in ${project.name}`}
+                  label={t('nav.newChatIn', { name: project.name })}
                   data-testid="project-new-chat"
                   onClick={() => onNewSession(project.id)}
                 />
@@ -415,19 +427,19 @@ export function ConversationList({
                     {hiddenCount > 0 ? (
                       <li>
                         <Button block variant="quiet" style={styles.more} onClick={() => toggleShowAll(project.id)}>
-                          Show {hiddenCount} more
+                          {t('nav.showMore', { count: hiddenCount })}
                         </Button>
                       </li>
                     ) : items.length > collapsedPreviewLimit && expandedAll.has(project.id) && !needle ? (
                       <li>
                         <Button block variant="quiet" style={styles.more} onClick={() => toggleShowAll(project.id)}>
-                          Show fewer
+                          {t('nav.showFewer')}
                         </Button>
                       </li>
                     ) : null}
                   </ul>
                 ) : !needle ? (
-                  <p {...props(styles.empty)}>No sessions</p>
+                  <p {...props(styles.empty)}>{t('nav.noSessions')}</p>
                 ) : null
               ) : null}
             </section>
@@ -435,18 +447,18 @@ export function ConversationList({
         })}
         {ungrouped.length > 0 ? (
           <section data-testid="project-group" data-project="." {...props(styles.group)}>
-            <p {...props(styles.otherLabel)}>Other</p>
+            <p {...props(styles.otherLabel)}>{t('nav.other')}</p>
             <ul {...props(styles.list)}>{ungrouped.map(renderSessionRow)}</ul>
           </section>
         ) : null}
       </div>
       {archived.length > 0 ? <section>
-        <Button variant="quiet" aria-expanded={archiveOpen} onClick={() => setArchiveOpen(!archiveOpen)}>Archived ({archived.length})</Button>
+        <Button variant="quiet" aria-expanded={archiveOpen} onClick={() => setArchiveOpen(!archiveOpen)}>{t('nav.archived', { count: archived.length })}</Button>
         {archiveOpen ? <ul {...props(styles.list)}>{archived.map(renderSessionRow)}</ul> : null}
       </section> : null}
       {needle && totalVisibleSessions === 0 && visibleGroups.length === 0 && archived.length === 0 ? (
         <p role="status" {...props(styles.noMatches)}>
-          No matching sessions
+          {t('nav.noMatchingSessions')}
         </p>
       ) : null}
     </div>

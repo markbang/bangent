@@ -73,6 +73,13 @@ export type ModelsAnswer = { models: Array<CatalogModel>; thinkingLevels: Array<
 
 export type CommandsAnswer = { commands: Array<PiCommandInfo> }
 
+export type TokenTotals = { input: number; output: number; cacheRead: number; cacheWrite: number; total: number }
+
+export type ContextUsage = { tokens: number | null; contextWindow: number; percent: number | null }
+
+/** `GET /api/sessions/:id/stats`: what Pi reports about this session's usage. */
+export type SessionStats = { tokens: TokenTotals; cost: number; contextUsage?: ContextUsage }
+
 export type CompactBody = { instructions?: string }
 
 export type ForkPoints = { messages: Array<{ entryId: string; text: string }> }

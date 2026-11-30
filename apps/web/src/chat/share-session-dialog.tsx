@@ -3,6 +3,7 @@ import { space } from '@bangent/ui/tokens.stylex'
 import { create, props } from '@stylexjs/stylex'
 import { useState } from 'react'
 import { api } from '../api'
+import { useI18n } from '../i18n/locale'
 import { page } from '../page-styles'
 
 const styles = create({
@@ -11,7 +12,7 @@ const styles = create({
 })
 
 export function ShareSessionDialog({ id, shared, close }: { id: string; shared: boolean; close: () => void }) {
-  const zh = navigator.language.startsWith('zh')
+  const { t } = useI18n()
   const url = new URL(`/s/${encodeURIComponent(id)}`, window.location.origin).href
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -30,18 +31,18 @@ export function ShareSessionDialog({ id, shared, close }: { id: string; shared: 
     try {
       await navigator.clipboard.writeText(url)
       setCopied(true)
-    } catch { setError(zh ? '请选中并复制上面的链接。' : 'Select the link above to copy it.') }
+    } catch { setError(t('share.copyHint')) }
   }
   return <Dialog open onOpenChange={(open) => { if (!open) {close()} }}
-    title={zh ? '分享会话' : 'Share session'}
-    description={zh ? '知道链接的任何人都能看到已有和后续对话正文。' : 'Anyone with the link can read past and future messages.'}>
+    title={t('share.title')}
+    description={t('share.description')}>
     {shared ? <a href={url} target="_blank" rel="noreferrer" {...props(page.link, styles.link)}>{url}</a> : null}
     {error ? <p role="alert">{error}</p> : null}
     <div {...props(styles.actions)}>
-      <Button onClick={close}>{zh ? '关闭' : 'Close'}</Button>
-      {shared ? <><Button disabled={busy} onClick={() => void change(false)}>{zh ? '停止分享' : 'Stop sharing'}</Button>
-        <Button variant="fill" onClick={() => void copy()}>{copied ? (zh ? '已复制' : 'Copied') : (zh ? '复制链接' : 'Copy link')}</Button></>
-        : <Button variant="fill" disabled={busy} onClick={() => void change(true)}>{zh ? '创建分享' : 'Create share'}</Button>}
+      <Button onClick={close}>{t('common.close')}</Button>
+      {shared ? <><Button disabled={busy} onClick={() => void change(false)}>{t('share.stop')}</Button>
+        <Button variant="fill" onClick={() => void copy()}>{copied ? t('files.copied') : t('share.copy')}</Button></>
+        : <Button variant="fill" disabled={busy} onClick={() => void change(true)}>{t('share.create')}</Button>}
     </div>
   </Dialog>
 }

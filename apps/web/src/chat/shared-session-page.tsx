@@ -2,6 +2,7 @@ import { ApiError, createClient } from '@bangent/sdk'
 import type { SharedSession } from '@bangent/sdk'
 import { create, props } from '@stylexjs/stylex'
 import { useEffect, useState } from 'react'
+import { useI18n } from '../i18n/locale'
 import { page } from '../page-styles'
 import { SharedTranscript } from './message-list'
 
@@ -9,7 +10,7 @@ const { shared } = createClient()
 const styles = create({ title: { overflowWrap: 'anywhere' } })
 
 export function SharedSessionPage({ sessionId }: { sessionId: string }) {
-  const zh = navigator.language.startsWith('zh')
+  const { locale, t } = useI18n()
   const [session, setSession] = useState<SharedSession>()
   const [status, setStatus] = useState<'loading' | 'retry' | 'unavailable'>('loading')
   useEffect(() => {
@@ -32,11 +33,11 @@ export function SharedSessionPage({ sessionId }: { sessionId: string }) {
     void refresh()
     return () => { controller.abort(); clearTimeout(timer) }
   }, [sessionId])
-  const title = session?.title ?? (status === 'unavailable' ? (zh ? '此会话未分享' : 'Session not shared') : status === 'retry' ? (zh ? '正在重新连接…' : 'Reconnecting…') : (zh ? '正在载入…' : 'Loading…'))
+  const title = session?.title ?? (status === 'unavailable' ? t('shared.notShared') : status === 'retry' ? t('shared.reconnecting') : t('shared.loading'))
   useEffect(() => { document.title = `${title} · bangent` }, [title])
-  return <main lang={zh ? 'zh' : 'en'} {...props(page.column, page.document)}>
+  return <main lang={locale === 'zh' ? 'zh-CN' : 'en'} {...props(page.column, page.document)}>
     <header {...props(page.header)}><h1 {...props(page.title, styles.title)}>{title}</h1></header>
-    {session ? <SharedTranscript messages={session.messages} userLabel={zh ? '用户' : 'User'} /> : null}
-    {!session && status === 'unavailable' ? <a href={`/login?next=${encodeURIComponent(`/s/${sessionId}`)}`} {...props(page.link)}>{zh ? '登录' : 'Sign in'}</a> : null}
+    {session ? <SharedTranscript messages={session.messages} userLabel={t('common.user')} /> : null}
+    {!session && status === 'unavailable' ? <a href={`/login?next=${encodeURIComponent(`/s/${sessionId}`)}`} {...props(page.link)}>{t('shared.signIn')}</a> : null}
   </main>
 }

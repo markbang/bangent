@@ -1,8 +1,9 @@
 import { TextInput } from '@bangent/ui'
 import { createFileRoute } from '@tanstack/react-router'
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
 import { login, nextPath } from '../auth/auth-client'
 import { AuthPage } from '../auth/auth-page'
+import { useI18n } from '../i18n/locale'
 
 export const Route = createFileRoute('/login')({
   head: () => ({ meta: [{ title: 'Sign in · bangent' }] }),
@@ -10,20 +11,22 @@ export const Route = createFileRoute('/login')({
 })
 
 function LoginPage() {
+  const { t } = useI18n()
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
+  useEffect(() => { document.title = `${t('auth.signIn')} · bangent` }, [t])
   return (
     <AuthPage
-      title="Sign in"
-      action="Sign in"
+      title={t('auth.signIn')}
+      action={t('auth.signIn')}
       testId="login"
       onSubmit={async () => {
         await login(email, password)
         window.location.replace(nextPath(window.location.search))
       }}
     >
-      <TextInput label="Email" type="email" name="email" autoComplete="username" testId="login-email" required autoFocus value={email} onChange={(event) => setEmail(event.target.value)} />
-      <TextInput label="Password" type="password" name="password" autoComplete="current-password" testId="login-password" required value={password} onChange={(event) => setPassword(event.target.value)} />
+      <TextInput label={t('common.email')} type="email" name="email" autoComplete="username" testId="login-email" required autoFocus value={email} onChange={(event) => setEmail(event.target.value)} />
+      <TextInput label={t('common.password')} type="password" name="password" autoComplete="current-password" testId="login-password" required value={password} onChange={(event) => setPassword(event.target.value)} />
     </AuthPage>
   )
 }

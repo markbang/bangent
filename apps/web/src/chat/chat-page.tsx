@@ -7,6 +7,7 @@ import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, 
 import type { FormEvent } from 'react';
 import { api } from '../api'
 import { BrandMark } from '../brand-mark'
+import { useI18n } from '../i18n/locale'
 import { page } from '../page-styles'
 import { cached, forget, peek } from '../request-cache'
 import { warn } from '../warn'
@@ -24,6 +25,7 @@ import { ShareSessionDialog } from './share-session-dialog'
 import { MessageList } from './message-list'
 import { ThemeToggle, useTheme } from './theme-toggle'
 import { useSession } from './use-session'
+import { useSessionStats } from './use-session-stats'
 import { useSubmissions } from './use-submissions'
 import { useSessionList } from './use-session-list'
 
@@ -289,8 +291,6 @@ function useStacked(): boolean | undefined {
   )
 }
 
-const sessionActions = { rename: 'Rename session', delete: 'Delete session' } as const
-
 /** Keeps the scroll container pinned to the bottom while the reader is already there. */
 function useStickToBottom(messages: unknown, streaming: unknown, bash: unknown, asks: number, pending: number) {
   const ref = useRef<HTMLDivElement>(null)
@@ -348,10 +348,10 @@ function useDraftSave(sessionId: string | undefined, draft: string, loaded: bool
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
 function DeleteProjectDialog({ project, close, removed }: { project: Project; close: () => void; removed: () => void }) {
+  const { t } = useI18n()
   const [name, setName] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const zh = navigator.language.startsWith('zh')
   const submit = async (event: FormEvent) => {
     event.preventDefault()
     if (busy || name !== project.name || project.id === '.' || project.id === 'platform') {return}
@@ -368,15 +368,15 @@ function DeleteProjectDialog({ project, close, removed }: { project: Project; cl
   }
   return (
     <Dialog open onOpenChange={(open) => { if (!open && !busy) {close()} }}
-      title={zh ? `删除项目 ${project.name}？` : `Delete project ${project.name}?`}
-      description={zh ? '这会永久删除项目文件和所有会话。' : 'This permanently deletes the project files and all its sessions.'}>
+      title={t('session.deleteProjectTitle', { name: project.name })}
+      description={t('session.deleteProjectBody')}>
       <form onSubmit={(event) => void submit(event)} {...props(styles.dialogForm)}>
-        <TextInput label={zh ? `输入 ${project.name} 以确认` : `Type ${project.name} to confirm`} autoFocus autoComplete="off" value={name}
+        <TextInput label={t('session.typeToConfirm', { name: project.name })} autoFocus autoComplete="off" value={name}
           disabled={busy} onChange={(event) => setName(event.target.value)} />
         {error ? <p role="alert" {...props(styles.error)}>{error}</p> : null}
         <div {...props(styles.dialogActions)}>
-          <Button type="button" disabled={busy} onClick={close}>{zh ? '取消' : 'Cancel'}</Button>
-          <Button type="submit" variant="fill" disabled={busy || name !== project.name}>{zh ? '永久删除' : 'Delete permanently'}</Button>
+          <Button type="button" disabled={busy} onClick={close}>{t('common.cancel')}</Button>
+          <Button type="submit" variant="fill" disabled={busy || name !== project.name}>{t('session.deletePermanently')}</Button>
         </div>
       </form>
     </Dialog>
@@ -384,6 +384,7 @@ function DeleteProjectDialog({ project, close, removed }: { project: Project; cl
 }
 
 export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
+  const { t } = useI18n()
   const navigate = useNavigate()
   const [creating, setCreating] = useState<{ project: string; id?: string; error?: string } | null>(null)
   const creation = useRef(0)
@@ -442,7 +443,7 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
   const view = ready ? load.view : undefined
   const snapshot = ready ? load.snapshot : undefined
   const transcript = view ?? history
-  const { pending, submit } = useSubmissions(sessionId, view?.promptReceipts, snapshot?.cursor === null ? reload : undefined)
+  const { pending, submit } = useSubmissions(sessionId, view?.promptReceipts, snapshot?.cursor === null ? reload : undefined, t)
   const fileIndex = useMemo(() => (sessionId ? new FileIndex((paths) => api.sessions.checkFiles(sessionId, paths)) : undefined), [sessionId])
   const cwd = snapshot?.session.cwd
   const previewContext = useMemo(
@@ -510,6 +511,8 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
   }
 
   const running = view?.running ?? false
+  const compacting = view?.compacting !== null && view?.compacting !== undefined
+  const context = useSessionStats(sessionId, ready && snapshot?.trust === undefined, running, compacting, view?.state.model?.id)
   const recheckFiles = useEffectEvent(() => fileIndex?.recheck())
   useEffect(() => {
     if (!running) {recheckFiles()}
@@ -530,17 +533,20 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
   const firstPrompt = (ready || !!creating) && !hasMessages && asks.length === 0
   const visibleSessions = sessions.filter((session) => session.archived || session.hasMessages || session.id === activeId)
   const activeSession = sessions.find((session) => session.id === activeId)
-  const shareAction = globalThis.navigator?.language?.startsWith('zh') ? '分享会话' : 'Share session'
-  const archiveAction = (activeSession ?? snapshot?.session)?.archived ? 'Restore session' : 'Archive session'
+  const shareAction = t('nav.shareSession')
+  const archived = (activeSession ?? snapshot?.session)?.archived ?? false
+  const archiveAction = archived ? t('nav.restoreSession') : t('nav.archiveSession')
+  const renameAction = t('nav.renameSession')
+  const deleteAction = t('nav.deleteSession')
   const activeTitle = activeSession?.title ?? snapshot?.session.title ?? ''
-  const activeLabel = creating ? 'New session' : activeSession ? sessionLabel(activeSession.title, activeSession.hasMessages) : snapshot ? sessionLabel(snapshot.session.title, hasMessages) : ''
+  const activeLabel = creating ? t('nav.newSession') : activeSession ? sessionLabel(activeSession.title, activeSession.hasMessages, t) : snapshot ? sessionLabel(snapshot.session.title, hasMessages, t) : ''
   useEffect(() => {
     document.title = activeLabel === '' ? 'bangent' : `${activeLabel} · bangent`
   }, [activeLabel])
   const currentProject = creating?.project ?? snapshot?.session.project ?? '.'
   const orderedProjects = useMemo(() => orderProjects(projects), [projects])
   const activeProject = projects.find((project) => project.id === currentProject)
-  const newProjectAction = 'New project…'
+  const newProjectAction = t('nav.newProjectEllipsis')
 
   const selectSession = (id: string) => {
     if (creating) {
@@ -605,7 +611,7 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
     event.preventDefault()
     const trimmed = projectName.trim()
     if (trimmed === '') {
-      setProjectError('Enter a project name.')
+      setProjectError(t('session.enterProjectName'))
       return
     }
     setCreatingProject(true)
@@ -663,7 +669,7 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
   const answer = (ask: Ask, reply: AskAnswer) => {
     if (sessionId === undefined) {return}
     const id = sessionId
-    setAnnouncement(reply.kind === 'confirm' ? (reply.confirmed ? 'Confirmed' : 'Cancelled') : 'Answered')
+    setAnnouncement(reply.kind === 'confirm' ? (reply.confirmed ? t('session.confirmed') : t('session.cancelled')) : t('session.answered'))
     if (ask.kind === 'dialog' && reply.kind === 'dialog') {
       void api.sessions.answer(id, ask.dialog.id, reply.answer).catch((error: unknown) => warn('Answering the dialog failed', error))
       return
@@ -692,7 +698,7 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
     setLocalAsks((current) => [...current.filter((entry) => askId(entry) !== askId(next)), next])
   }
 
-  const askDelete = () => ask({ kind: 'confirm', id: `delete:${activeId}`, question: 'Delete this session?', detail: activeTitle, confirm: 'Delete' })
+  const askDelete = () => ask({ kind: 'confirm', id: `delete:${activeId}`, question: t('session.deleteQuestion'), detail: activeTitle, confirm: t('common.delete') })
 
   const failed = (error: unknown) => setComposerError(message(error))
   const runCommand = (command: BuiltinCommand) => {
@@ -712,8 +718,8 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
         return void api.sessions
           .forkPoints(id)
           .then((points) => {
-            if (points.length === 0) {return setComposerError('There is no earlier prompt to fork from.')}
-            ask({ kind: 'pick', id: `fork:${id}`, question: 'Fork from which prompt?', options: points.map((point) => ({ value: point.entryId, label: (point.text.split('\n', 1)[0] ?? '').slice(0, 120) })) })
+            if (points.length === 0) {return setComposerError(t('session.noEarlierPrompt'))}
+            ask({ kind: 'pick', id: `fork:${id}`, question: t('session.forkQuestion'), options: points.map((point) => ({ value: point.entryId, label: (point.text.split('\n', 1)[0] ?? '').slice(0, 120) })) })
           })
           .catch(failed)
       case 'model':
@@ -738,7 +744,7 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
   const send = (behavior?: 'followUp') => {
     const text = draft.trim()
     if ((!text && attachments.length === 0) || !loaded || !sessionId) {return}
-    const oversize = attachments.map(oversizeMessage).find(Boolean)
+    const oversize = attachments.map((file) => oversizeMessage(file, t)).find(Boolean)
     if (oversize) {return setComposerError(oversize)}
     setHiddenNotices(new Set(view?.notices.map((notice) => notice.id)))
     setComposerError(undefined)
@@ -778,7 +784,7 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
     <div data-testid="sidebar-footer" {...props(styles.globalActions)}>
       <Button variant="quiet" data-testid={settingsTestId} style={styles.settingsButton} onClick={openSettings}>
         <Icon name="sliders" tone="muted" />
-        Settings
+        {t('common.settings')}
       </Button>
       <ThemeToggle {...theme} />
     </div>
@@ -819,20 +825,20 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
               bangent
             </p>
             <IconButton
-              label="Search sessions"
+              label={t('nav.searchSessions')}
               name="search"
               aria-pressed={searchOpen}
               active={searchOpen}
               onClick={() => (searchOpen ? closeSearch() : setSearchOpen(true))}
             />
-            <IconButton label="Collapse sidebar" name="panel-left" onClick={() => setCollapsed(true)} />
+            <IconButton label={t('nav.collapseSidebar')} name="panel-left" onClick={() => setCollapsed(true)} />
           </div>
-          <nav aria-label="Projects" {...props(styles.sessions)}>
+          <nav aria-label={t('nav.projects')} {...props(styles.sessions)}>
             {searchOpen ? (
               <TextInput
-                label="Search sessions"
+                label={t('nav.searchSessions')}
                 hideLabel
-                placeholder="Search sessions"
+                placeholder={t('nav.searchSessions')}
                 testId="session-search"
                 autoFocus
                 value={query}
@@ -853,21 +859,21 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
           <div {...props(styles.mobileOnly)}>
             <Sheet
               side="start"
-              trigger={<IconButton name="panel-left" size={20} label="Open sessions" />}
-              title="Sessions"
-              closeLabel="Close"
+              trigger={<IconButton name="panel-left" size={20} label={t('nav.openSessions')} />}
+              title={t('nav.sessions')}
+              closeLabel={t('common.close')}
               open={sheetOpen}
               onOpenChange={setSheetOpen}
               testIds={{ trigger: 'sessions-trigger', popup: 'sessions-sheet', close: 'sessions-close' }}
               footer={globalActions('open-settings-sheet')}
             >
-              <TextInput label="Search sessions" hideLabel placeholder="Search sessions" value={sheetQuery} onChange={(event) => setSheetQuery(event.target.value)} />
+              <TextInput label={t('nav.searchSessions')} hideLabel placeholder={t('nav.searchSessions')} value={sheetQuery} onChange={(event) => setSheetQuery(event.target.value)} />
               {list(sheetQuery, sheetRename)}
             </Sheet>
           </div>
           {collapsed ? (
             <div {...props(styles.desktopOnly)}>
-              <IconButton label="Expand sidebar" name="panel-left" onClick={() => setCollapsed(false)} />
+              <IconButton label={t('nav.expandSidebar')} name="panel-left" onClick={() => setCollapsed(false)} />
             </div>
           ) : null}
           {firstPrompt ? (
@@ -885,7 +891,7 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
             {ready ? (
               <IconButton
                 name="panel-right"
-                label={preview ? 'Close files' : 'Open files'}
+                label={preview ? t('nav.closeFiles') : t('nav.openFiles')}
                 aria-expanded={preview !== null}
                 active={preview !== null}
                 onClick={() => (preview ? closePreview() : openPreview(null))}
@@ -894,13 +900,13 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
             {ready ? <Menu
               align="end"
               triggerTestId="session-actions"
-              trigger={<IconButton label="Session actions" name="more-horizontal" />}
-              items={[shareAction, sessionActions.rename, archiveAction, { label: sessionActions.delete, tone: 'danger' }]}
+              trigger={<IconButton label={t('nav.sessionActions')} name="more-horizontal" />}
+              items={[shareAction, renameAction, archiveAction, { label: deleteAction, tone: 'danger' }]}
               onSelect={(item) => {
                 if (item === shareAction) {setSharingId(activeId)}
-                else if (item === sessionActions.rename) {startRename()}
-                else if (item === archiveAction) {void api.sessions.setArchived(activeId, archiveAction === 'Archive session').catch((error: unknown) => setComposerError(message(error)))}
-                else if (item === sessionActions.delete) {askDelete()}
+                else if (item === renameAction) {startRename()}
+                else if (item === archiveAction) {void api.sessions.setArchived(activeId, !archived).catch((error: unknown) => setComposerError(message(error)))}
+                else if (item === deleteAction) {askDelete()}
               }}
             /> : null}
           </div>
@@ -954,19 +960,19 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
                   <span {...props(styles.error)}>{hostError}</span>
                   <Button data-testid="restart-pi" onClick={reload}>
                     <Icon name="rotate-ccw" />
-                    Restart
+                    {t('common.restart')}
                   </Button>
                 </div>
               ) : null}
               {view?.retry ? (
                 <p {...props(styles.notice)}>
-                  Retrying {view.retry.attempt}/{view.retry.maxAttempts}: {view.retry.errorMessage}
+                  {t('status.retrying', { attempt: view.retry.attempt, max: view.retry.maxAttempts, error: view.retry.errorMessage })}
                 </p>
               ) : null}
-              {view?.compacting ? <p {...props(styles.notice)}>Compacting…</p> : null}
+              {view?.compacting ? <p {...props(styles.notice)}>{t('status.compacting')}</p> : null}
               {view && view.queue.steering.length + view.queue.followUp.length > 0 ? (
                 <p data-testid="queued" {...props(styles.notice)}>
-                  Queued: {[...view.queue.steering, ...view.queue.followUp].join(' · ')}
+                  {t('status.queued', { items: [...view.queue.steering, ...view.queue.followUp].join(' · ') })}
                 </p>
               ) : null}
               {notices.map((notice) => (
@@ -982,13 +988,14 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
                   </pre>
                 ))}
             </div>
-            {creating?.error ? <div role="alert" {...props(styles.status)}>{creating.error}<Button onClick={() => void newSession(creating.project)}>{navigator.language.startsWith('zh') ? '重试' : 'Retry'}</Button></div> : null}
+            {creating?.error ? <div role="alert" {...props(styles.status)}>{creating.error}<Button onClick={() => void newSession(creating.project)}>{t('common.retry')}</Button></div> : null}
             <Composer
               sessionId={sessionId}
               sendDisabled={!loaded || pending.some((item) => !item.error)}
               focusOnCreate={!!creating}
               attachments={attachments}
               error={composerError}
+              context={context}
               onAttach={(files) => {
                 setComposerError(undefined)
                 setAttachments((current) => [...current, ...files])
@@ -1034,7 +1041,7 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
 
       {sharingId === activeId && sharingId ? <ShareSessionDialog id={sharingId} shared={!!(activeSession ?? snapshot?.session)?.shared} close={() => setSharingId(undefined)} /> : null}
       {preview && ready && sessionId ? (stacked ? (
-        <Dialog fullScreen open title="Files" closeLabel="Close files" onOpenChange={(open) => { if (!open) {closePreview()} }}>
+        <Dialog fullScreen open title={t('nav.files')} closeLabel={t('nav.closeFiles')} onOpenChange={(open) => { if (!open) {closePreview()} }}>
           <FilePanel mobile session={sessionId} target={preview.target} open={(target) => setPreview({ target })} back={() => setPreview({ target: null })} close={closePreview} />
         </Dialog>
       ) : <FilePanel mobile={false} session={sessionId} target={preview.target} open={(target) => setPreview({ target })} back={() => setPreview({ target: null })} close={closePreview} />) : null}
@@ -1056,13 +1063,13 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
       <Dialog
         open={newProjectOpen}
         onOpenChange={setNewProjectOpen}
-        title="New project"
+        title={t('session.newProjectTitle')}
         testIds={{ popup: 'new-project-dialog' }}
       >
         <form onSubmit={(event) => void createProject(event)} {...props(styles.dialogForm)}>
           <TextInput
-            label="Name"
-            placeholder="my-project"
+            label={t('common.name')}
+            placeholder={t('session.projectNamePlaceholder')}
             testId="new-project-name"
             autoFocus
             value={projectName}
@@ -1079,10 +1086,10 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
           ) : null}
           <div {...props(styles.dialogActions)}>
             <Button type="button" data-testid="new-project-cancel" onClick={() => setNewProjectOpen(false)}>
-              Cancel
+              {t('common.cancel')}
             </Button>
             <Button type="submit" variant="fill" data-testid="new-project-submit" disabled={creatingProject}>
-              Create
+              {t('common.create')}
             </Button>
           </div>
         </form>

@@ -1,5 +1,5 @@
 import { applyRecord, createSessionView, formatCursor } from '@bangent/protocol';
-import type { ImageContent, ModelRef, ModelsAnswer, PiCommandInfo, PiStateInfo, SessionRecord, SessionView, UiAnswer } from '@bangent/protocol';
+import type { ImageContent, ModelRef, ModelsAnswer, PiCommandInfo, PiStateInfo, SessionRecord, SessionStats, SessionView, UiAnswer } from '@bangent/protocol';
 import { createLocalBashOperations, initTheme } from '@earendil-works/pi-coding-agent';
 import type { AgentSession, AgentSessionEvent, AgentSessionRuntime, BashOperations } from '@earendil-works/pi-coding-agent';
 import { catalogModel } from './probe'
@@ -116,6 +116,7 @@ export class LiveSession {
   #closing = false
   #shutdownRequested = false
   #lastActive = Date.now()
+  #turnStartedAt: number | undefined
 
   private constructor({ cwd, redact = (text) => text, sandbox, commandEnv, onRun }: LiveSessionStart) {
     this.cwd = cwd
@@ -200,6 +201,12 @@ export class LiveSession {
 
   get #session(): AgentSession {
     return this.#runtime.session
+  }
+
+  /** Token, cost and context totals Pi reports for this session. */
+  stats(): SessionStats {
+    const stats = this.#session.getSessionStats()
+    return { tokens: stats.tokens, cost: stats.cost, ...(stats.contextUsage && { contextUsage: stats.contextUsage }) }
   }
 
   /** `behavior` defaults to `steer` while Pi is answering, as Enter does in the CLI. Resolves once Pi has taken the prompt. */
@@ -463,7 +470,12 @@ export class LiveSession {
   }
 
   #receive(record: SessionRecord): void {
+    if (record.type === 'turn_start') {this.#turnStartedAt = Date.now()}
     this.#push(record)
+    if (record.type === 'turn_end' && this.#turnStartedAt !== undefined) {
+      this.#push({ type: 'bangent_turn', timestamp: record.message.timestamp, durationMs: Date.now() - this.#turnStartedAt })
+      this.#turnStartedAt = undefined
+    }
     if (record.type === 'compaction_end') {this.#refreshMessages()}
     if (record.type === 'agent_settled') {this.#shutdownIfIdle()}
   }

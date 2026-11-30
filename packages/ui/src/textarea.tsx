@@ -30,6 +30,8 @@ export interface TextareaProps {
   roomy?: boolean
   placeholder?: string
   rows?: number
+  /** The keyboard's return key on touch devices. */
+  enterKeyHint?: 'enter' | 'done' | 'go' | 'next' | 'previous' | 'search' | 'send'
   testId?: string
   ref?: Ref<HTMLTextAreaElement>
   /** Makes the textarea the combobox of a listbox it controls; `activeId` is the highlighted option. */

@@ -151,6 +151,8 @@ export type BangentRecord =
   | { type: 'bangent_ui_closed'; id: string }
   | { type: 'bangent_prompt_taken'; requestId: string }
   | { type: 'bangent_bash'; id: string; command: string; done: boolean }
+  /** How long a run took, measured by the server and keyed by its last assistant message. */
+  | { type: 'bangent_turn'; timestamp: number; durationMs: number }
   /** The session continues in another bangent session (fork, clone). */
   | { type: 'bangent_moved'; sessionId: string }
   /** Something bangent asked of Pi failed: a prompt Pi refused, a `!` command that could not start. */

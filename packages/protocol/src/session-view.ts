@@ -55,6 +55,8 @@ export type SessionView = {
   noticeCount: number
   /** Text an extension put in the editor; `id` changes with each request. */
   editorText: { id: string; text: string } | null
+  /** Wall-clock duration of a finished run, keyed by the timestamp of its last assistant message. */
+  turns: Array<{ timestamp: number; durationMs: number }>
   state: PiStateInfo
 }
 
@@ -84,6 +86,7 @@ export function createSessionView(init: Partial<Pick<SessionView, 'messages' | '
     notices: [],
     noticeCount: 0,
     editorText: null,
+    turns: [],
     state: init.state ?? {},
   }
 }
@@ -221,6 +224,8 @@ export function applyRecord(view: SessionView, record: SessionRecord): SessionVi
       return notice(view, record.message, 'error')
     case 'bangent_bash':
       return { ...view, bash: record.done ? null : { id: record.id, command: record.command, output: '' } }
+    case 'bangent_turn':
+      return { ...view, turns: [...view.turns, { timestamp: record.timestamp, durationMs: record.durationMs }] }
     default:
       return view
   }

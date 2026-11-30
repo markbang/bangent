@@ -4,6 +4,7 @@ import { create, props } from '@stylexjs/stylex'
 import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { warn } from '../warn'
+import { useI18n } from '../i18n/locale'
 import { DiffView } from './diff-view'
 import { ToolImage } from './file-preview'
 import { stepDiff, stepOutputText, stepTarget } from './transcript';
@@ -31,6 +32,7 @@ const styles = create({
 })
 
 function Copyable({ text, children }: { text: string; children: ReactNode }) {
+  const { t } = useI18n()
   const [copied, setCopied] = useState(false)
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   useEffect(() => () => clearTimeout(timer.current), [])
@@ -49,13 +51,14 @@ function Copyable({ text, children }: { text: string; children: ReactNode }) {
   return (
     <div {...props(styles.root)}>
       {children}
-      <IconButton data-testid="tool-copy" active={copied} label={copied ? 'Copied' : 'Copy output'} name={copied ? 'check' : 'copy'} onClick={copy} />
+      <IconButton data-testid="tool-copy" active={copied} label={copied ? t('files.copied') : t('files.copyOutput')} name={copied ? 'check' : 'copy'} onClick={copy} />
     </div>
   )
 }
 
 /** What a tool call returned: an edit's diff with its signs, else the text Pi gave the model. */
 export function ToolOutput({ step }: { step: ToolStep }) {
+  const { t } = useI18n()
   const diff = step.status === 'done' ? stepDiff(step) : undefined
   if (diff !== undefined) {
     return (
@@ -73,7 +76,7 @@ export function ToolOutput({ step }: { step: ToolStep }) {
           <pre {...props(styles.text, step.status === 'failed' && styles.error)}>{text}</pre>
         </Copyable>
       ) : null}
-      {images.map((image, index) => <ToolImage key={index} image={image} label={`${stepTarget(step) ?? step.name} · Image ${index + 1}`} />)}
+      {images.map((image, index) => <ToolImage key={index} image={image} label={t('files.image', { label: stepTarget(step) ?? step.name, index: index + 1 })} />)}
     </div>
   )
 }

@@ -6,6 +6,8 @@ import { create, props } from '@stylexjs/stylex'
 import { createContext, useContext, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { ReactNode, RefObject } from 'react';
 import { api } from '../api'
+import { useI18n } from '../i18n/locale'
+import type { Translate } from '../i18n/translate'
 import { mentionedPath } from './file-index';
 import type { FileIndex } from './file-index';
 import { isPreviewImage, staticDocument } from './static-preview'
@@ -56,6 +58,7 @@ export function ToolImage({ image, label }: { image: ImageContent; label: string
 const fileQueryDelayMs = 150
 
 function FileList({ session, open }: { session: string; open: (target: PreviewTarget) => void }) {
+  const { t } = useI18n()
   const [query, setQuery] = useState('')
   const [files, setFiles] = useState<ReadonlyArray<string> | { error: string } | null>(null)
   useEffect(() => {
@@ -63,15 +66,15 @@ function FileList({ session, open }: { session: string; open: (target: PreviewTa
     const timer = setTimeout(() => {
       api.sessions.files(session, query.trim(), { signal: abort.signal })
         .then(setFiles)
-        .catch((error: unknown) => { if (!abort.signal.aborted) {setFiles({ error: error instanceof ApiError ? error.message : 'Listing files failed.' })} })
+        .catch((error: unknown) => { if (!abort.signal.aborted) {setFiles({ error: error instanceof ApiError ? error.message : t('files.listingFailed') })} })
     }, fileQueryDelayMs)
     return () => { clearTimeout(timer); abort.abort() }
-  }, [session, query])
+  }, [session, query, t])
   return <>
-    <TextInput label="Search files" hideLabel placeholder="Search files" autoFocus value={query} onChange={(event) => setQuery(event.target.value)} />
+    <TextInput label={t('files.search')} hideLabel placeholder={t('files.search')} autoFocus value={query} onChange={(event) => setQuery(event.target.value)} />
     <div {...props(styles.scroll)}>
-      {files === null ? <p role="status">Loading…</p> : 'error' in files ? <p role="alert">{files.error}</p> : files.length === 0 ? <p role="status">No files</p> : (
-        <ul aria-label="Project files" {...props(styles.list)}>
+      {files === null ? <p role="status">{t('common.loading')}</p> : 'error' in files ? <p role="alert">{files.error}</p> : files.length === 0 ? <p role="status">{t('files.none')}</p> : (
+        <ul aria-label={t('files.project')} {...props(styles.list)}>
           {files.map((file) => <li key={file}><Button variant="quiet" title={file} style={styles.file} onClick={() => open({ path: file })}>{file}</Button></li>)}
         </ul>
       )}
@@ -81,10 +84,10 @@ function FileList({ session, open }: { session: string; open: (target: PreviewTa
 
 type Content = { html: string } | { src: string } | { text: string } | { error: string }
 
-function failure(error: unknown): string {
-  if (error instanceof ApiError && error.status === 413) {return 'File too large to preview.'}
-  if (error instanceof ApiError && error.status === 415) {return 'Binary file.'}
-  return 'Preview unavailable.'
+function failure(error: unknown, t: Translate): string {
+  if (error instanceof ApiError && error.status === 413) {return t('files.tooLarge')}
+  if (error instanceof ApiError && error.status === 415) {return t('files.binary')}
+  return t('files.unavailable')
 }
 
 /** The right-hand column: the project's files, or one of them, read-only. */
@@ -96,13 +99,14 @@ export function FilePanel({ session, target, open, back, close, mobile }: {
   close: () => void
   mobile: boolean
 }) {
+  const { t } = useI18n()
   const heading = useRef<HTMLHeadingElement>(null)
   useEffect(() => { if (!mobile && target) {heading.current?.focus({ preventScroll: true })} }, [target, mobile])
-  return <section aria-label="Files" onKeyDown={(event) => { if (!mobile && event.key === 'Escape') {close()} }} {...props(styles.panel, !mobile && styles.edge)}>
+  return <section aria-label={t('nav.files')} onKeyDown={(event) => { if (!mobile && event.key === 'Escape') {close()} }} {...props(styles.panel, !mobile && styles.edge)}>
     {target ? <FileView session={session} target={target} back={back} close={close} mobile={mobile} heading={heading} /> : <>
       <div {...props(styles.toolbar)}>
-        <h2 {...props(styles.path)}>Files</h2>
-        {!mobile ? <IconButton name="x" label="Close files" onClick={close} /> : null}
+        <h2 {...props(styles.path)}>{t('nav.files')}</h2>
+        {!mobile ? <IconButton name="x" label={t('nav.closeFiles')} onClick={close} /> : null}
       </div>
       <FileList session={session} open={open} />
     </>}
@@ -117,6 +121,7 @@ function FileView({ session, target, back, close, mobile, heading }: {
   mobile: boolean
   heading: RefObject<HTMLHeadingElement | null>
 }) {
+  const { t } = useI18n()
   const [content, setContent] = useState<Content | null>(null)
   const [revision, setRevision] = useState(0)
   const [natural, setNatural] = useState(false)
@@ -137,26 +142,26 @@ function FileView({ session, target, back, close, mobile, heading }: {
       signal.throwIfAborted()
       if (blob.type === 'text/html') {return { html: await staticDocument(await blob.text(), session, target.path, signal) }}
       if (blob.type.startsWith('text/')) {return { text: await blob.text() }}
-      if (!isPreviewImage(blob.type)) {throw new Error('Unsupported preview.')}
+      if (!isPreviewImage(blob.type)) {throw new Error(t('files.unsupported'))}
       url = URL.createObjectURL(blob)
       return { src: url }
     }
     void load().then((result) => { if (!signal.aborted) {setContent(result)} }).catch((error: unknown) => {
-      if (!signal.aborted) {setContent({ error: failure(error) })}
+      if (!signal.aborted) {setContent({ error: failure(error, t) })}
     })
     return () => { controller.abort(); if (url) {URL.revokeObjectURL(url)} }
-  }, [session, target, revision])
+  }, [session, target, revision, t])
   return <>
     <div {...props(styles.toolbar)}>
-      <IconButton name="arrow-left" label="All files" onClick={back} />
+      <IconButton name="arrow-left" label={t('files.all')} onClick={back} />
       <h2 ref={heading} tabIndex={-1} title={label} {...props(styles.path)}>{label}</h2>
       {content && 'src' in content ? <Button variant="quiet" aria-pressed={natural} onClick={() => setNatural(!natural)}>1:1</Button> : null}
-      {'path' in target ? <IconButton name="rotate-ccw" label="Refresh preview" onClick={() => setRevision((r) => r + 1)} /> : null}
-      {!mobile ? <IconButton name="x" label="Close files" onClick={close} /> : null}
+      {'path' in target ? <IconButton name="rotate-ccw" label={t('files.refresh')} onClick={() => setRevision((r) => r + 1)} /> : null}
+      {!mobile ? <IconButton name="x" label={t('nav.closeFiles')} onClick={close} /> : null}
     </div>
-    {!content ? <p role="status">Loading…</p> : 'error' in content ? <p role="alert">{content.error}</p> : 'html' in content ?
+    {!content ? <p role="status">{t('common.loading')}</p> : 'error' in content ? <p role="alert">{content.error}</p> : 'html' in content ?
       <iframe title={label} sandbox="" referrerPolicy="no-referrer" srcDoc={content.html} {...props(styles.frame)} /> :
       'text' in content ? <div tabIndex={0} role="group" aria-label={label} {...props(styles.scroll)}><pre {...props(styles.text)}>{content.text}</pre></div> :
-      <div {...props(styles.scroll)}><img alt={label} src={content.src} onError={() => setContent({ error: 'Preview unavailable.' })} {...props(styles.fit, natural && styles.natural)} /></div>}
+      <div {...props(styles.scroll)}><img alt={label} src={content.src} onError={() => setContent({ error: t('files.unavailable') })} {...props(styles.fit, natural && styles.natural)} /></div>}
   </>
 }

@@ -21,8 +21,6 @@ const expected = [
   'arrow-up-right',
   'square',
   'paperclip',
-  'mic',
-  'mic-off',
   'arrow-up',
   'more-horizontal',
   'sliders',

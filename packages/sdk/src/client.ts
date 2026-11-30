@@ -1,5 +1,5 @@
 import { paths } from '@bangent/protocol';
-import type { ApiErrorBody, AttachmentAnswer, AttachmentChunkAnswer, AttachmentReference, AttachmentUpload, AttachmentUploadAnswer, AuthState, BeginUploadBody, CommandsAnswer, CreateProjectBody, CreateSessionBody, Credentials, FileList, ForkPoints, HealthStatus, ModelRef, ModelsAnswer, Ok, PiStateInfo, Project, ProjectAnswer, ProjectList, PromptAnswer, PromptBody, ServerConfig, SessionAnswer, SessionList, SessionListEntry, SessionListEvent, SessionRecord, SessionSnapshot, SessionSummary, SharedSession, ProviderBody, SettingsView, SignedIn, TrustChoice, UiAnswer } from '@bangent/protocol';
+import type { ApiErrorBody, AttachmentAnswer, AttachmentChunkAnswer, AttachmentReference, AttachmentUpload, AttachmentUploadAnswer, AuthState, BeginUploadBody, CommandsAnswer, CreateProjectBody, CreateSessionBody, Credentials, FileList, ForkPoints, HealthStatus, ModelRef, ModelsAnswer, Ok, PiStateInfo, Project, ProjectAnswer, ProjectList, PromptAnswer, PromptBody, ServerConfig, SessionAnswer, SessionList, SessionListEntry, SessionListEvent, SessionRecord, SessionSnapshot, SessionStats, SessionSummary, SharedSession, ProviderBody, SettingsView, SignedIn, TrustChoice, UiAnswer } from '@bangent/protocol';
 
 /** A non-2xx answer: its status, the server's error code (`unknown` when the body has none) and the server's message. */
 export class ApiError extends Error {
@@ -142,6 +142,7 @@ export function createClient({ baseUrl = '', fetch: send = (input, init) => glob
       bash: (sessionId: string, command: string, excludeFromContext = false) => read<Ok>(paths.bash(sessionId), jsonBody('POST', { command, ...(excludeFromContext && { excludeFromContext }) })),
       abort: (sessionId: string) => read<Ok>(paths.abort(sessionId), { method: 'POST' }),
       models: (sessionId: string, options?: CallOptions) => read<ModelsAnswer>(paths.models(sessionId), { ...options }),
+      stats: (sessionId: string, options?: CallOptions) => read<SessionStats>(paths.stats(sessionId), { ...options }),
       setModel: async (sessionId: string, model: ModelRef): Promise<PiStateInfo> => (await read<{ state: PiStateInfo }>(paths.model(sessionId), jsonBody('POST', model))).state,
       setThinkingLevel: async (sessionId: string, level: string): Promise<PiStateInfo> => (await read<{ state: PiStateInfo }>(paths.thinking(sessionId), jsonBody('POST', { level }))).state,
       commands: async (sessionId: string, options?: CallOptions) => (await read<CommandsAnswer>(paths.commands(sessionId), { ...options })).commands,

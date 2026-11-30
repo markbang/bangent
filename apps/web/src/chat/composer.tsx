@@ -1,15 +1,16 @@
 import { Button, ComposerMenu, composerOptionId, FilePicker, Icon, SearchPicker, SendButton, Textarea } from '@bangent/ui'
 import { border, breakpoint, color, focus, pointer, radius, size, space, type } from '@bangent/ui/tokens.stylex'
 import { create, props } from '@stylexjs/stylex'
-import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { FormEvent, KeyboardEvent } from 'react';
 import { modelKey } from '@bangent/sdk';
 import type { CatalogModel, ModelRef } from '@bangent/sdk';
-import { appendTranscript, builtinCommands, choiceItems, commandItems, createSendGuard, detectTrigger, insertReference, maxMentionFiles, mentionItems, moveIndex, removeTrigger } from './composer-model';
+import type { ContextUsage } from '@bangent/protocol'
+import { useI18n } from '../i18n/locale'
+import { builtinCommands, choiceItems, commandItems, createSendGuard, detectTrigger, insertReference, maxMentionFiles, mentionItems, moveIndex, removeTrigger } from './composer-model';
 import type { BuiltinCommand, ComposerItem, Trigger } from './composer-model';
 import { useModelCatalog } from './model-catalog'
-import { finalTranscript, speechRecognition } from './speech';
-import type { SpeechRecognitionLike } from './speech';
+import { contextText } from './usage'
 import { api } from '../api'
 
 /** What Pi offers in this session: its models, the current model's thinking levels and its `/` commands. */
@@ -38,11 +39,11 @@ export interface ComposerProps {
   attachments: ReadonlyArray<File>
   onAttach: (files: Array<File>) => void
   onRemoveAttachment: (index: number) => void
+  /** Pi's context usage; omitted until the session reports it. */
+  context?: ContextUsage
   /** Why the last send did not go out; shown above the input until the next attach or send. */
   error?: string
 }
-
-const narrowWritingLine = '@container (max-width: 20em)'
 
 const styles = create({
   form: {
@@ -64,11 +65,6 @@ const styles = create({
     outlineWidth: focus.width,
     outlineStyle: { default: 'none', ':has(textarea:focus-visible)': 'solid' },
   },
-  inline: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    alignItems: 'center',
-  },
   writing: {
     display: 'flex',
     alignItems: 'center',
@@ -76,20 +72,10 @@ const styles = create({
     paddingInline: space.sm,
     paddingBlockStart: space.sm,
   },
-  inlineWriting: {
-    flexGrow: 1,
-    flexBasis: { default: 0, [narrowWritingLine]: '100%' },
-    paddingBlockStart: 0,
-    paddingInlineEnd: 0,
-  },
   tools: {
     display: 'flex',
     alignItems: 'center',
     minWidth: 0,
-  },
-  inlineTools: {
-    maxWidth: { default: `calc(100% - max(7ch, ${size.touchTarget}))`, [narrowWritingLine]: '100%' },
-    flexGrow: { default: 0, [narrowWritingLine]: 1 },
   },
   context: {
     display: 'flex',
@@ -109,11 +95,23 @@ const styles = create({
     overflow: 'hidden',
     textOverflow: 'ellipsis',
   },
-  voice: {
-    position: 'relative',
+  contextUsage: {
+    display: 'inline-flex',
+    alignItems: 'center',
     flexShrink: 0,
-    width: { default: size.control, [breakpoint.compact]: size.touchTarget, [breakpoint.stack]: size.touchTarget, [pointer.coarse]: size.touchTarget },
-    paddingInline: 0,
+    paddingInline: space.xs,
+    fontFamily: type.monoFont,
+    fontSize: type.monoSize,
+    lineHeight: type.monoLineHeight,
+    color: color.ink3,
+    whiteSpace: 'nowrap',
+    fontVariantNumeric: 'tabular-nums',
+  },
+  contextFull: {
+    display: { default: 'inline', '@container (max-width: 24em)': 'none' },
+  },
+  contextPercent: {
+    display: { default: 'none', '@container (max-width: 24em)': 'inline' },
   },
   attachments: {
     display: 'flex',
@@ -153,15 +151,6 @@ const styles = create({
     lineHeight: type.captionLineHeight,
     color: color.bad,
   },
-  dot: {
-    position: 'absolute',
-    insetInlineEnd: space.xs,
-    insetBlockStart: space.xs,
-    width: size.dot,
-    height: size.dot,
-    borderRadius: radius.pill,
-    backgroundColor: color.ember,
-  },
 })
 
 const fileQueryDelayMs = 150
@@ -188,48 +177,6 @@ function useProjectFiles(sessionId: string | undefined, query: string | null): R
   return files
 }
 
-const subscribeToSupport = () => () => {}
-const supportsSpeech = () => speechRecognition() !== undefined
-const serverSpeechSupport = () => false
-
-function useDictation(append: (text: string) => void) {
-  const supported = useSyncExternalStore(subscribeToSupport, supportsSpeech, serverSpeechSupport)
-  const [recording, setRecording] = useState(false)
-  const recognition = useRef<SpeechRecognitionLike | null>(null)
-  const appendRef = useRef(append)
-  useLayoutEffect(() => { appendRef.current = append }, [append])
-
-  useEffect(() => () => recognition.current?.stop(), [])
-
-  const toggle = () => {
-    if (recognition.current) {
-      recognition.current.stop()
-      return
-    }
-    const Recognition = speechRecognition()
-    if (!Recognition) {return}
-    const next = new Recognition()
-    next.continuous = true
-    next.interimResults = false
-    next.lang = navigator.language
-    next.onresult = (event) => appendRef.current(finalTranscript(event))
-    next.onend = next.onerror = () => {
-      if (recognition.current === next) {recognition.current = null}
-      setRecording(false)
-    }
-    try {
-      next.start()
-      recognition.current = next
-      setRecording(true)
-    } catch (error) {
-      // oxlint-disable-next-line no-console -- Report the failure without dispatching a global error event.
-      console.error('Dictation could not start', error)
-    }
-  }
-
-  return { supported, recording, toggle }
-}
-
 export function Composer({
   sessionId,
   value,
@@ -249,8 +196,10 @@ export function Composer({
   attachments,
   onAttach,
   onRemoveAttachment,
+  context,
   error,
 }: ComposerProps) {
+  const { locale, t } = useI18n()
   const menuId = useId()
   const formRef = useRef<HTMLFormElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
@@ -263,14 +212,6 @@ export function Composer({
   const [dismissedAt, setDismissedAt] = useState<number | null>(null)
   const [active, setActive] = useState(0)
   const [focused, setFocused] = useState(false)
-
-  const dictation = useDictation((text) => {
-    const next = appendTranscript(value, text)
-    if (next === value) {return}
-    pendingCaret.current = next.length
-    setCaret(next.length)
-    onChange(next)
-  })
 
   useLayoutEffect(() => {
     const input = inputRef.current
@@ -353,10 +294,9 @@ export function Composer({
   }
 
   const blank = value.trim() === '' && attachments.length === 0
-  const inline = value === '' && attachments.length === 0 && !error && !running && !dictation.recording
-  const messageLabel = 'Message'
-  const voiceLabel = dictation.recording ? 'Stop dictation' : 'Dictate'
-  const thinkingLabel = `Thinking: ${thinkingLevel}`
+  const messageLabel = t('compose.message')
+  const thinkingLabel = t('compose.thinkingLevel', { level: thinkingLevel ?? '' })
+  const contextInfo = context ? contextText(context, t, locale) : undefined
   const submit = (behavior?: 'followUp') => {
     if (!blank && !sendDisabled) {onSend(behavior)}
   }
@@ -388,10 +328,10 @@ export function Composer({
   return (
     <form
       ref={formRef}
-      aria-label="Compose message"
+      aria-label={t('compose.label')}
       lang={catalog.lang}
       data-testid="composer"
-      {...props(styles.form, inline && styles.inline)}
+      {...props(styles.form)}
       onSubmit={(event: FormEvent) => {
         event.preventDefault()
         submit()
@@ -403,7 +343,7 @@ export function Composer({
         </p>
       ) : null}
       {attachments.length > 0 ? (
-        <ul aria-label="Attachments" {...props(styles.attachments)}>
+        <ul aria-label={t('compose.attachments')} {...props(styles.attachments)}>
           {attachments.map((file, index) => (
             <li key={`${index}-${file.name}`} data-testid="attachment-chip" {...props(styles.chip)}>
               <span data-testid="attachment-name" title={file.name} {...props(styles.chipName)}>
@@ -412,7 +352,7 @@ export function Composer({
               <Button
                 variant="quiet"
                 data-testid="attachment-remove"
-                aria-label={`Remove ${file.name}`}
+                aria-label={t('compose.removeFile', { name: file.name })}
                 onClick={() => {
                   onRemoveAttachment(index)
                   focusInput()
@@ -424,14 +364,15 @@ export function Composer({
           ))}
         </ul>
       ) : null}
-      <div {...props(styles.writing, inline && styles.inlineWriting)}>
+      <div {...props(styles.writing)}>
         <Textarea
           embedded
           ref={inputRef}
           testId="composer-input"
           aria-label={messageLabel}
-          placeholder={dictation.recording ? 'Listening…' : messageLabel}
-          rows={1}
+          placeholder={messageLabel}
+          rows={2}
+          enterKeyHint="send"
           value={value}
           popup={{ id: menuId, open, activeId: items.length > 0 ? composerOptionId(menuId, activeIndex) : undefined }}
           onChange={(event) => {
@@ -461,11 +402,11 @@ export function Composer({
           }}
         />
       </div>
-      <div {...props(styles.tools, inline && styles.inlineTools)}>
+      <div {...props(styles.tools)}>
         <div {...props(styles.context)}>
-          <FilePicker label="Attach files" onFiles={onAttach} testIds={{ button: 'attach-button', input: 'attach-input' }} />
+          <FilePicker label={t('compose.attach')} onFiles={onAttach} testIds={{ button: 'attach-button', input: 'attach-input' }} />
           <SearchPicker
-            align={inline ? 'end' : 'start'}
+            align="start"
             lang={catalog.lang}
             label={catalog.copy.list}
             searchLabel={catalog.copy.search}
@@ -506,32 +447,23 @@ export function Composer({
             </Button>
           ) : null}
         </div>
-        {dictation.supported ? (
-          <Button
-            variant="quiet"
-            style={styles.voice}
-            data-icon-only=""
-            data-testid="dictate-button"
-            aria-label={voiceLabel}
-            title={voiceLabel}
-            aria-pressed={dictation.recording}
-            onClick={dictation.toggle}
-          >
-            <Icon name={dictation.recording ? 'mic-off' : 'mic'} size={20} />
-            {dictation.recording ? <span data-testid="dictate-dot" aria-hidden="true" {...props(styles.dot)} /> : null}
-          </Button>
+        {contextInfo ? (
+          <span data-testid="context-usage" aria-label={contextInfo.label} title={contextInfo.label} {...props(styles.contextUsage)}>
+            <span {...props(styles.contextFull)}>{contextInfo.full}</span>
+            <span {...props(styles.contextPercent)}>{contextInfo.percent}</span>
+          </span>
         ) : null}
-        {running ? <SendButton mode="stop" label="Stop" data-testid="stop-button" onClick={onStop} /> : null}
-        {!running || !blank ? <SendButton mode="send" label="Send" data-testid="send-button" disabled={blank || sendDisabled} /> : null}
+        {running ? <SendButton mode="stop" label={t('compose.stop')} data-testid="stop-button" onClick={onStop} /> : null}
+        {!running || !blank ? <SendButton mode="send" label={t('compose.send')} data-testid="send-button" disabled={blank || sendDisabled} /> : null}
       </div>
       <ComposerMenu
         id={menuId}
-        label={thinkingOpen ? 'Thinking' : trigger?.kind === 'command' ? 'Commands' : 'Files'}
+        label={thinkingOpen ? t('compose.thinking') : trigger?.kind === 'command' ? t('compose.commands') : t('compose.files')}
         open={open}
         anchor={formRef}
         options={items}
         activeIndex={activeIndex}
-        emptyText={thinkingOpen ? 'No levels' : trigger?.kind === 'command' ? 'No commands' : 'No files'}
+        emptyText={thinkingOpen ? t('compose.noLevels') : trigger?.kind === 'command' ? t('compose.noCommands') : t('compose.noFiles')}
         onActiveChange={setActive}
         onSelect={choose}
         onClose={close}

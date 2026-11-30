@@ -1,4 +1,6 @@
 import type { AgentMessage, AssistantMessage, ImageContent, SessionView, TextContent, ToolCall, ToolResult, ToolResultMessage } from '@bangent/sdk'
+import { translator } from '../i18n/translate'
+import type { Translate } from '../i18n/translate'
 
 export type StepStatus = 'streaming' | 'running' | 'done' | 'failed'
 
@@ -28,6 +30,12 @@ export type TraceItem =
   | { kind: 'message'; step: MessageStep }
   | { kind: 'tool'; step: ToolStep }
 
+export type TurnMetrics = {
+  durationMs?: number
+  tokens?: number
+  cost?: number
+}
+
 export type Block =
   | { kind: 'user'; id: string; text: string; images: Array<ImageContent> }
   | { kind: 'text'; id: string; text: string; streaming: boolean }
@@ -35,6 +43,7 @@ export type Block =
   | { kind: 'bash'; id: string; command: string; output: string; exitCode?: number; running: boolean; cancelled: boolean }
   | { kind: 'summary'; id: string; title: string; text: string }
   | { kind: 'note'; id: string; text: string; tone: 'muted' | 'error' }
+  | { kind: 'metrics'; id: string; metrics: TurnMetrics }
 
 const textOf = (content: string | Array<TextContent | ImageContent>): string =>
   typeof content === 'string' ? content : content.flatMap((block) => (block.type === 'text' ? [block.text] : [])).join('\n')
@@ -58,15 +67,17 @@ function parsedArgs(raw: string | undefined): ToolCall['arguments'] {
  * final replies, `!` commands and summaries, in order. Within one assistant turn, everything before the trailing reply folds
  * into a single trace so only the final reply stays visible. System messages and other roles are left out.
  */
-export function blocksOf(view: SessionView): Array<Block> {
+export function blocksOf(view: SessionView, t: Translate = translator('en')): Array<Block> {
   const results = new Map<string, ToolResultMessage>()
   for (const message of view.messages) {
     if (message.role === 'toolResult') {results.set(message.toolCallId, message)}
   }
   const blocks: Array<Block> = []
+  const turns = new Map(view.turns.map((turn) => [turn.timestamp, turn.durationMs]))
+  let metrics: TurnMetrics = {}
   type TurnItem = TraceItem | { kind: 'text'; id: string; text: string; streaming: boolean }
   let turn: Array<TurnItem> = []
-  const flush = () => {
+  const flush = (atEnd = false) => {
     if (turn.length === 0) {return}
     const tail = turn.at(-1)
     const finalText = tail?.kind === 'text' ? tail : undefined
@@ -78,6 +89,11 @@ export function blocksOf(view: SessionView): Array<Block> {
       blocks.push({ kind: 'trace', id: `trace-${items[0].step.id}`, items })
     }
     if (finalText) {blocks.push(finalText)}
+    if ((!atEnd || !view.running) && (metrics.durationMs !== undefined || metrics.tokens !== undefined)) {
+      const first = turn[0]
+      blocks.push({ kind: 'metrics', id: `metrics-${finalText?.id ?? (first.kind === 'text' ? first.id : first.step.id)}`, metrics })
+    }
+    metrics = {}
     turn = []
   }
 
@@ -86,6 +102,9 @@ export function blocksOf(view: SessionView): Array<Block> {
   let newest = view.messages.length - 1
   while (newest >= 0 && view.messages[newest].role === 'toolResult') {newest--}
   const assistant = (message: AssistantMessage, id: string, streaming: boolean, open = streaming) => {
+    const durationMs = turns.get(message.timestamp)
+    if (durationMs !== undefined) {metrics = { ...metrics, durationMs: (metrics.durationMs ?? 0) + durationMs }}
+    if (message.usage) {metrics = { ...metrics, tokens: (metrics.tokens ?? 0) + message.usage.totalTokens, cost: (metrics.cost ?? 0) + message.usage.cost.total }}
     message.content.forEach((block, index) => {
       const lastInMessage = index === message.content.length - 1
       if (block.type === 'text') {
@@ -108,10 +127,10 @@ export function blocksOf(view: SessionView): Array<Block> {
     })
     if (message.stopReason === 'error') {
       flush()
-      blocks.push({ kind: 'note', id: `${id}:error`, text: message.errorMessage ?? 'The model returned an error.', tone: 'error' })
+      blocks.push({ kind: 'note', id: `${id}:error`, text: message.errorMessage ?? t('transcript.error'), tone: 'error' })
     } else if (message.stopReason === 'aborted') {
       flush()
-      blocks.push({ kind: 'note', id: `${id}:aborted`, text: 'Stopped.', tone: 'muted' })
+      blocks.push({ kind: 'note', id: `${id}:aborted`, text: t('transcript.stopped'), tone: 'muted' })
     }
   }
 
@@ -143,18 +162,18 @@ export function blocksOf(view: SessionView): Array<Block> {
         return
       case 'compactionSummary':
         flush()
-        blocks.push({ kind: 'summary', id, title: 'Earlier messages compacted', text: message.summary })
+        blocks.push({ kind: 'summary', id, title: t('transcript.compacted'), text: message.summary })
         return
       case 'branchSummary':
         flush()
-        blocks.push({ kind: 'summary', id, title: 'Summary of another branch', text: message.summary })
+        blocks.push({ kind: 'summary', id, title: t('transcript.branch'), text: message.summary })
         return
       default:
         return
     }
   })
   if (view.streaming) {assistant(view.streaming, `m${view.messages.length}`, true)}
-  flush()
+  flush(true)
   if (view.bash) {blocks.push({ kind: 'bash', id: `bash-${view.bash.id}`, command: view.bash.command, output: view.bash.output, running: true, cancelled: false })}
   return blocks
 }
@@ -206,12 +225,16 @@ export function formatDuration(ms: number | undefined): string {
   return `${(ms / 1000).toFixed(1)}s`
 }
 
-const calls = (count: number) => `${count} tool ${count === 1 ? 'call' : 'calls'}`
+const calls = (count: number, t: Translate) => count === 1 ? t('trace.callOne', { count }) : t('trace.callMany', { count })
 
-export function formatToolSummary({ count, durationMs, current }: Pick<ToolGroupStats, 'count' | 'durationMs' | 'current'>, steps: ReadonlyArray<ToolStep>): string {
+export function formatToolSummary(
+  { count, durationMs, current }: Pick<ToolGroupStats, 'count' | 'durationMs' | 'current'>,
+  steps: ReadonlyArray<ToolStep>,
+  t: Translate = translator('en'),
+): string {
   const only = steps.length === 1 ? steps[0] : undefined
   const single = only ? stepText(only) : undefined
-  const parts = [single && single.length <= 40 ? single : only ? only.name : calls(count)]
+  const parts = [single && single.length <= 40 ? single : only ? only.name : calls(count, t)]
   if (durationMs !== undefined) {parts.push(formatDuration(durationMs))}
   if (current && count > 1) {parts.push(current.name)}
   return parts.join(' · ')
@@ -272,45 +295,53 @@ export function traceStats(items: ReadonlyArray<TraceItem>): TraceStats {
   }
 }
 
-const messagesLabel = (count: number) => `${count} ${count === 1 ? 'message' : 'messages'}`
+const messagesLabel = (count: number, t: Translate) => count === 1 ? t('trace.messageOne', { count }) : t('trace.messageMany', { count })
 
-export function formatTraceSummary(stats: TraceStats, items: ReadonlyArray<TraceItem>, pending = false): string {
+export function formatTraceSummary(stats: TraceStats, items: ReadonlyArray<TraceItem>, pending = false, t: Translate = translator('en')): string {
   if (stats.toolCount === 0) {
-    if (stats.messageCount === 0) {return stats.thinking || pending ? 'Thinking…' : 'Thought'}
-    const msg = messagesLabel(stats.messageCount)
+    if (stats.messageCount === 0) {return stats.thinking || pending ? t('trace.thinkingEllipsis') : t('trace.thought')}
+    const msg = messagesLabel(stats.messageCount, t)
     if (stats.thoughtCount === 0) {return msg}
-    return `${stats.thinking || pending ? 'Thinking…' : 'Thought'} · ${msg}`
+    return `${stats.thinking || pending ? t('trace.thinkingEllipsis') : t('trace.thought')} · ${msg}`
   }
   const tools = toolSteps(items)
   const only = tools.length === 1 ? tools[0] : undefined
   const single = only ? stepText(only) : undefined
-  const head = single && single.length <= 40 ? single : only ? only.name : calls(stats.toolCount)
-  const parts = [stats.messageCount > 0 ? `${head}, ${messagesLabel(stats.messageCount)}` : head]
+  const head = single && single.length <= 40 ? single : only ? only.name : calls(stats.toolCount, t)
+  const parts = [stats.messageCount > 0 ? `${head}, ${messagesLabel(stats.messageCount, t)}` : head]
   if (stats.durationMs !== undefined) {parts.push(formatDuration(stats.durationMs))}
   if (stats.currentTool && stats.toolCount > 1) {parts.push(stats.currentTool.name)}
   const summary = parts.join(' · ')
   if (stats.thoughtCount === 0) {return summary}
   if (stats.currentTool) {return summary}
-  if (stats.thinking || pending) {return `Thinking… · ${summary}`}
-  return `Thought · ${summary}`
+  if (stats.thinking || pending) {return `${t('trace.thinkingEllipsis')} · ${summary}`}
+  return `${t('trace.thought')} · ${summary}`
 }
 
 /** Screen-reader copy for a trace status change. */
-export function formatTraceAnnouncement(stats: TraceStats): string {
-  if (stats.running) {return stats.currentTool ? `Running ${stepText(stats.currentTool)}` : 'Thinking'}
-  if (stats.toolCount === 0) {return stats.messageCount > 0 ? `${messagesLabel(stats.messageCount)} folded` : 'Finished thinking'}
+export function formatTraceAnnouncement(stats: TraceStats, t: Translate = translator('en')): string {
+  if (stats.running) {return stats.currentTool ? t('trace.runningStep', { step: stepText(stats.currentTool) }) : t('trace.thinking')}
+  if (stats.toolCount === 0) {return stats.messageCount > 0 ? t('trace.folded', { messages: messagesLabel(stats.messageCount, t) }) : t('trace.finishedThinking')}
   return formatToolAnnouncement({
     count: stats.toolCount,
     running: false,
     failures: stats.failures,
     ...(stats.durationMs !== undefined && { durationMs: stats.durationMs }),
-  })
+  }, t)
 }
 
 /** Screen-reader copy for a status change. */
-export function formatToolAnnouncement(stats: ToolGroupStats): string {
-  if (stats.running) {return stats.current ? `Running ${stepText(stats.current)}` : 'Running'}
-  const duration = stats.durationMs !== undefined ? ` in ${formatDuration(stats.durationMs)}` : ''
-  const failures = stats.failures > 0 ? ` with ${stats.failures} ${stats.failures === 1 ? 'failure' : 'failures'}` : ''
-  return `${calls(stats.count)} finished${duration}${failures}`
+const failuresLabel = (count: number, t: Translate) => count === 1 ? t('trace.failureOne', { count }) : t('trace.failureMany', { count })
+
+export function formatToolAnnouncement(stats: ToolGroupStats, t: Translate = translator('en')): string {
+  if (stats.running) {return stats.current ? t('trace.runningStep', { step: stepText(stats.current) }) : t('trace.running')}
+  const callsText = calls(stats.count, t)
+  if (stats.durationMs === undefined) {
+    return stats.failures > 0
+      ? t('trace.finishedFailures', { calls: callsText, failures: failuresLabel(stats.failures, t) })
+      : t('trace.finished', { calls: callsText })
+  }
+  const duration = formatDuration(stats.durationMs)
+  if (stats.failures > 0) {return t('trace.finishedWith', { calls: callsText, duration, failures: failuresLabel(stats.failures, t) })}
+  return t('trace.finishedIn', { calls: callsText, duration })
 }

@@ -1,7 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { join } from 'node:path'
 import {
-  appendTranscript,
   choiceItems,
   commandItems,
   createSendGuard,
@@ -79,7 +78,6 @@ test("model choices keep Pi's provider/id, name the provider only when there is 
   expect(modelOptions([]).choices).toEqual([])
   const named = [{ provider: 'local', id: 'a/b', name: 'Editor One', contextWindow: 96_000 }]
   expect(modelOptions(named).choices[0]).toMatchObject({ value: 'local/a/b', label: 'Editor One', figure: { text: '96,000', description: 'Effective context: 96,000 tokens' } })
-  expect(modelOptions(named, 'zh').choices[0]?.figure?.description).toBe('有效上下文：96,000 tokens')
 })
 
 test('display names distinguish two routes with the same name from one provider', () => {
@@ -125,13 +123,6 @@ describe('send key guard', () => {
     expect(isSendKey({ ...enter, keyCode: 229 }, false)).toBe(false)
     expect(isSendKey({ ...enter, key: 'a' }, false)).toBe(false)
   })
-})
-
-test('dictated text appends with one separating space', () => {
-  expect(appendTranscript('', ' hello ')).toBe('hello')
-  expect(appendTranscript('note', 'more')).toBe('note more')
-  expect(appendTranscript('note\n', 'more')).toBe('note\nmore')
-  expect(appendTranscript('note', '  ')).toBe('note')
 })
 
 test('composerMax fits exactly six body lines with padding and the hairline', async () => {

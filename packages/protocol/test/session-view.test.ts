@@ -37,8 +37,7 @@ describe('a captured Pi run folds into the conversation Pi kept', () => {
     })
   }
 
-  test('the deltas of a streaming reply add up to the text Pi ends it with', () => {
-    const records = piRecords('stream.jsonl')
+  test('the deltas of a streaming reply add up to the text Pi ends it with', () => {    const records = piRecords('stream.jsonl')
     let view = createSessionView()
     let compared = 0
     for (const record of records) {
@@ -72,6 +71,17 @@ describe('a captured Pi run folds into the conversation Pi kept', () => {
     expect(done.running).toBe(false)
     expect(done.result?.content.length).toBeGreaterThan(0)
   })
+})
+
+test('server-measured run durations are kept by assistant message timestamp', () => {
+  const view = fold([
+    { type: 'bangent_turn', timestamp: 1000, durationMs: 2500 },
+    { type: 'bangent_turn', timestamp: 2000, durationMs: 750 },
+  ])
+  expect(view.turns).toEqual([
+    { timestamp: 1000, durationMs: 2500 },
+    { timestamp: 2000, durationMs: 750 },
+  ])
 })
 
 type WithoutEnvelope<T> = T extends UiRequest ? Omit<T, 'type' | 'id'> : never

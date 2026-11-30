@@ -1,6 +1,8 @@
 import { ApiError, maxAttachmentBytes, maxAttachmentChunkBytes } from '@bangent/sdk';
 import type { AttachmentReference } from '@bangent/sdk';
 import { api } from '../api'
+import { translator } from '../i18n/translate'
+import type { Translate } from '../i18n/translate'
 
 export { maxAttachmentBytes }
 export type { AttachmentReference }
@@ -18,9 +20,9 @@ export class AttachmentUploadError extends Error {
 export const formatMegabytes = (bytes: number) => `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 
 /** The error to show for a file over the limit, or undefined when it fits. */
-export function oversizeMessage(file: { name: string; size: number }): string | undefined {
+export function oversizeMessage(file: { name: string; size: number }, t: Translate = translator('en')): string | undefined {
   if (file.size <= maxAttachmentBytes) {return undefined}
-  return `${file.name} is ${formatMegabytes(file.size)}; the maximum is ${maxAttachmentBytes / (1024 * 1024)} MB.`
+  return t('session.fileTooLarge', { name: file.name, size: formatMegabytes(file.size), max: maxAttachmentBytes / (1024 * 1024) })
 }
 
 /** Sends a chunk again this many times: a phone that loses signal mid-file still finishes the upload. */
@@ -35,7 +37,7 @@ const worthRetrying = (error: unknown) => (error instanceof ApiError ? error.sta
  * Uploads `file` in chunks, resuming from wherever the server stopped. A dropped connection costs one chunk: the server's
  * offset is the truth, and a chunk it already has is answered, not written twice.
  */
-export async function uploadAttachment(sessionId: string, file: File): Promise<AttachmentReference> {
+export async function uploadAttachment(sessionId: string, file: File, t: Translate = translator('en')): Promise<AttachmentReference> {
   try {
     const { upload, attachment: done } = await api.attachments.begin(sessionId, {
       filename: file.name.trim() || 'attachment',
@@ -68,8 +70,8 @@ export async function uploadAttachment(sessionId: string, file: File): Promise<A
     const code = error.body ? error.code : error.status === 413 ? 'attachment-too-large' : 'unknown'
     const detail =
       error.status === 413
-        ? (oversizeMessage(file) ?? `${file.name} is larger than the ${maxAttachmentBytes / (1024 * 1024)} MB limit.`)
-        : `Uploading ${file.name} failed: ${error.body?.error.message ?? `the server answered ${error.status}`}`
+        ? (oversizeMessage(file, t) ?? t('session.fileOverLimit', { name: file.name, max: maxAttachmentBytes / (1024 * 1024) }))
+        : t('session.uploadFailed', { name: file.name, error: error.body?.error.message ?? t('session.serverAnswered', { status: error.status }) })
     throw new AttachmentUploadError(error.status, code, detail)
   }
 }

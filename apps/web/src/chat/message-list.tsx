@@ -4,11 +4,13 @@ import type { SessionView } from '@bangent/sdk'
 import { create, props } from '@stylexjs/stylex'
 import { useMemo, useState } from 'react'
 import { BrandMark } from '../brand-mark'
+import { useI18n } from '../i18n/locale'
 import type { Submission } from './use-submissions'
 import { ReplyText } from './reply-text'
 import { ToolTrace } from './tool-trace'
-import { blocksOf } from './transcript';
+import { blocksOf, formatDuration } from './transcript';
 import type { Block } from './transcript';
+import { formatCost, formatTokens } from './usage'
 
 const styles = create({
   list: {
@@ -73,6 +75,14 @@ const styles = create({
     overflowWrap: 'anywhere',
   },
   error: { color: color.bad },
+  metrics: {
+    margin: 0,
+    fontFamily: type.monoFont,
+    fontSize: type.monoSize,
+    lineHeight: type.monoLineHeight,
+    color: color.ink3,
+    fontVariantNumeric: 'tabular-nums',
+  },
   summary: {
     fontSize: type.captionSize,
     lineHeight: type.captionLineHeight,
@@ -92,6 +102,7 @@ function Collapsed({ label, text, testId }: { label: string; text: string; testI
 }
 
 function AssistantBlock({ block, last, running }: { block: Exclude<Block, { kind: 'user' }>; last: boolean; running: boolean }) {
+  const { t } = useI18n()
   switch (block.kind) {
     case 'text':
       return <ReplyText text={block.text} streaming={block.streaming} />
@@ -105,7 +116,7 @@ function AssistantBlock({ block, last, running }: { block: Exclude<Block, { kind
             {block.output ? `\n${block.output.replace(/\n$/, '')}` : ''}
           </pre>
           {block.running ? null : block.cancelled || (block.exitCode !== undefined && block.exitCode !== 0) ? (
-            <p {...props(styles.caption, styles.error)}>{block.cancelled ? 'Cancelled' : `Exit ${block.exitCode}`}</p>
+            <p {...props(styles.caption, styles.error)}>{block.cancelled ? t('transcript.cancelled') : t('transcript.exit', { code: block.exitCode ?? 0 })}</p>
           ) : null}
         </div>
       )
@@ -117,25 +128,35 @@ function AssistantBlock({ block, last, running }: { block: Exclude<Block, { kind
           {block.text}
         </p>
       )
+    case 'metrics': {
+      const parts = [
+        block.metrics.durationMs === undefined ? undefined : formatDuration(block.metrics.durationMs),
+        block.metrics.tokens === undefined ? undefined : t('compose.tokens', { tokens: formatTokens(block.metrics.tokens) }),
+        block.metrics.cost !== undefined && block.metrics.cost > 0 ? formatCost(block.metrics.cost) : undefined,
+      ].filter((part): part is string => part !== undefined)
+      return <p data-testid="turn-metrics" {...props(styles.metrics)}>{parts.join(' · ')}</p>
+    }
   }
 }
 
 export function SharedTranscript({ messages, userLabel }: { messages: ReadonlyArray<{ role: 'user' | 'assistant'; text: string }>; userLabel: string }) {
+  const { t } = useI18n()
   return <ol {...props(styles.list)}>{messages.map(({ role, text }, i) => role === 'user'
     ? <li key={i} aria-label={userLabel} {...props(styles.user)}><p {...props(styles.text)}>{text}</p></li>
-    : <li key={i} aria-label="Bangent" {...props(styles.assistant)}><span {...props(styles.mark)}><BrandMark size="small" /></span>
+    : <li key={i} aria-label={t('common.bangent')} {...props(styles.assistant)}><span {...props(styles.mark)}><BrandMark size="small" /></span>
       <div {...props(styles.content)}><ReplyText text={text} streaming={i === messages.length - 1} /></div></li>)}
   </ol>
 }
 
 export function MessageList({ view, pending = [], retry }: { view: SessionView; pending?: ReadonlyArray<Submission>; retry?: (item: Submission) => void }) {
-  const blocks = useMemo(() => blocksOf(view), [view])
+  const { t } = useI18n()
+  const blocks = useMemo(() => blocksOf(view, t), [view, t])
   return (
     <ol data-testid="message-list" aria-live="polite" {...props(styles.list)}>
       {blocks.map((block, index) => {
         if (block.kind === 'user') {
           return (
-            <li key={block.id} aria-label="You" data-testid="user-message" {...props(styles.user)}>
+            <li key={block.id} aria-label={t('common.you')} data-testid="user-message" {...props(styles.user)}>
               {block.text ? <p {...props(styles.text)}>{block.text}</p> : null}
               {block.images.length > 0 ? (
                 <div {...props(styles.images)}>
@@ -149,7 +170,7 @@ export function MessageList({ view, pending = [], retry }: { view: SessionView; 
         }
         const first = index === 0 || blocks[index - 1]?.kind === 'user'
         return (
-          <li key={block.id} aria-label="Bangent" data-testid={block.kind === 'text' ? 'assistant-message' : undefined} {...props(styles.assistant)}>
+          <li key={block.id} aria-label={t('common.bangent')} data-testid={block.kind === 'text' ? 'assistant-message' : undefined} {...props(styles.assistant)}>
             {first ? (
               <span {...props(styles.mark, block.kind === 'trace' && styles.markAtSummary)}>
                 <BrandMark size="small" />
@@ -162,10 +183,10 @@ export function MessageList({ view, pending = [], retry }: { view: SessionView; 
         )
       })}
       {pending.map((item) => (
-        <li key={item.id} aria-label="You" data-testid="pending-message" {...props(styles.user)}>
+        <li key={item.id} aria-label={t('common.you')} data-testid="pending-message" {...props(styles.user)}>
           <p {...props(styles.text)}>{item.text}</p>
           {item.files.map((file, i) => <p key={i} {...props(styles.caption)}>{file.name}</p>)}
-          {item.error ? <><p role="alert" {...props(styles.caption, styles.error)}>{item.error}</p><Button variant="quiet" onClick={() => retry?.(item)}>{navigator.language.startsWith('zh') ? '重试' : 'Retry'}</Button></> : <p {...props(styles.caption)}>{navigator.language.startsWith('zh') ? '发送中…' : 'Sending…'}</p>}
+          {item.error ? <><p role="alert" {...props(styles.caption, styles.error)}>{item.error}</p><Button variant="quiet" onClick={() => retry?.(item)}>{t('transcript.retry')}</Button></> : <p {...props(styles.caption)}>{t('transcript.sending')}</p>}
         </li>
       ))}
     </ol>

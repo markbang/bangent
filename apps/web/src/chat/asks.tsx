@@ -1,6 +1,8 @@
 import { Button, Textarea, TextInput } from '@bangent/ui'
 import { border, color, space, type } from '@bangent/ui/tokens.stylex'
 import type { TrustChoice, TrustQuestion, UiAnswer, UiDialog } from '@bangent/sdk'
+import { useI18n } from '../i18n/locale'
+import type { Translate } from '../i18n/translate'
 import { create, props } from '@stylexjs/stylex'
 import { useState } from 'react';
 import type { KeyboardEvent } from 'react';
@@ -76,6 +78,7 @@ const styles = create({
 })
 
 function DialogBody({ dialog, onAnswer }: { dialog: UiDialog; onAnswer: (answer: UiAnswer) => void }) {
+  const { t } = useI18n()
   const [text, setText] = useState(dialog.method === 'editor' ? (dialog.prefill ?? '') : '')
   const cancel = () => onAnswer({ cancelled: true })
   switch (dialog.method) {
@@ -87,10 +90,10 @@ function DialogBody({ dialog, onAnswer }: { dialog: UiDialog; onAnswer: (answer:
           {dialog.message ? <p data-testid="ask-detail" {...props(styles.detail)}>{dialog.message}</p> : null}
           <div {...props(styles.actions)}>
             <Button variant="quiet" data-testid="ask-yes" autoFocus onClick={() => onAnswer({ confirmed: true })}>
-              Yes
+              {t('ask.yes')}
             </Button>
             <Button variant="quiet" data-testid="ask-no" onClick={() => onAnswer({ confirmed: false })}>
-              No
+              {t('ask.no')}
             </Button>
           </div>
         </>
@@ -119,10 +122,10 @@ function DialogBody({ dialog, onAnswer }: { dialog: UiDialog; onAnswer: (answer:
           )}
           <div {...props(styles.actions)}>
             <Button variant="quiet" data-testid="ask-submit" onClick={() => onAnswer({ value: text })}>
-              Submit
+              {t('ask.submit')}
             </Button>
             <Button variant="quiet" data-testid="ask-cancel" onClick={cancel}>
-              Cancel
+              {t('common.cancel')}
             </Button>
           </div>
         </>
@@ -130,13 +133,14 @@ function DialogBody({ dialog, onAnswer }: { dialog: UiDialog; onAnswer: (answer:
   }
 }
 
-function questionOf(ask: Ask): string {
+function questionOf(ask: Ask, t: Translate): string {
   if (ask.kind === 'dialog') {return ask.dialog.title}
-  if (ask.kind === 'trust') {return 'Trust this folder?'}
+  if (ask.kind === 'trust') {return t('ask.trustFolder')}
   return ask.question
 }
 
 function Options({ label, options, onPick, onCancel }: { label: string; options: ReadonlyArray<{ value: string; label: string }>; onPick: (value: string) => void; onCancel: () => void }) {
+  const { t } = useI18n()
   return (
     <>
       <div role="group" aria-label={label} {...props(styles.options)}>
@@ -148,7 +152,7 @@ function Options({ label, options, onPick, onCancel }: { label: string; options:
       </div>
       <div {...props(styles.actions)}>
         <Button variant="quiet" data-testid="ask-cancel" onClick={onCancel}>
-          Cancel
+          {t('common.cancel')}
         </Button>
       </div>
     </>
@@ -157,6 +161,7 @@ function Options({ label, options, onPick, onCancel }: { label: string; options:
 
 /** The oldest open ask, one at a time; Escape cancels it. */
 export function AskStack({ asks, onAnswer }: { asks: ReadonlyArray<Ask>; onAnswer: (ask: Ask, answer: AskAnswer) => void }) {
+  const { t } = useI18n()
   const ask = asks[0]
   if (!ask) {return null}
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
@@ -168,11 +173,11 @@ export function AskStack({ asks, onAnswer }: { asks: ReadonlyArray<Ask>; onAnswe
     <div data-testid="ask" data-kind={ask.kind} aria-live="polite" onKeyDown={onKeyDown} {...props(styles.stack)}>
       <div {...props(styles.head)}>
         <p data-testid="ask-question" {...props(styles.question)}>
-          {questionOf(ask)}
+          {questionOf(ask, t)}
         </p>
         {asks.length > 1 ? (
           <span data-testid="ask-position" {...props(styles.position)}>
-            1/{asks.length}
+            {t('ask.position', { index: 1, total: asks.length })}
           </span>
         ) : null}
       </div>
@@ -185,15 +190,15 @@ export function AskStack({ asks, onAnswer }: { asks: ReadonlyArray<Ask>; onAnswe
           <p data-testid="ask-detail" {...props(styles.detail)}>{ask.question.cwd}</p>
           <div {...props(styles.actions)}>
             <Button variant="quiet" data-testid="trust-folder" autoFocus onClick={() => onAnswer(ask, { kind: 'trust', choice: 'trust' })}>
-              Trust
+              {t('ask.trust')}
             </Button>
             {ask.question.parent ? (
               <Button variant="quiet" data-testid="trust-parent" title={ask.question.parent} onClick={() => onAnswer(ask, { kind: 'trust', choice: 'trust-parent' })}>
-                Trust parent folder
+                {t('ask.trustParent')}
               </Button>
             ) : null}
             <Button variant="quiet" data-testid="trust-no" onClick={() => onAnswer(ask, { kind: 'trust', choice: 'distrust' })}>
-              Do not trust
+              {t('ask.doNotTrust')}
             </Button>
           </div>
         </>
@@ -205,7 +210,7 @@ export function AskStack({ asks, onAnswer }: { asks: ReadonlyArray<Ask>; onAnswe
               {ask.confirm}
             </Button>
             <Button variant="quiet" data-testid="ask-no" onClick={() => onAnswer(ask, { kind: 'confirm', confirmed: false })}>
-              Cancel
+              {t('common.cancel')}
             </Button>
           </div>
         </>
