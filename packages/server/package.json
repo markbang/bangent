@@ -10,6 +10,7 @@
   },
   "dependencies": {
     "@bangent/protocol": "workspace:*",
+    "@bangent/sandbox": "workspace:*",
     "@earendil-works/pi-coding-agent": "1.6.1",
     "hono": "4.13.23"
   },

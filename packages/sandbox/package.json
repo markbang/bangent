@@ -1,0 +1,15 @@
+{
+  "name": "@bangent/sandbox",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./service": "./src/service.ts"
+  },
+  "scripts": {
+    "start": "bun src/serve.ts"
+  },
+  "dependencies": {
+    "@earendil-works/pi-coding-agent": "1.6.1"
+  }
+}

@@ -52,7 +52,7 @@ The first log line names what Pi starts on: `bangent provider: pi (anthropic/cla
 
 ## Deploy
 
-On an amd64 Linux VPS with Docker Engine 25+ and Compose v2, where Traefik v3 already serves 80/443 through its Docker provider, optionally behind Cloudflare. No KVM is needed. The container is Pi's boundary: Pi runs in the server, and its commands run in the container as its user, with git, ripgrep, fd, ssh, curl, Node and npm, and reach the network. `/workspace/platform` is the platform project: Pi's `models.json`, `settings.json`, extensions, skills and prompt templates live there, and opening it in New chat lets the agent edit them. Commands run from the repository root; compose reads `deploy/.env`. Choices and measurements: `docs/decisions/0005-vps-deploy.md`.
+On an amd64 Linux VPS with Docker Engine 25+ and Compose v2, where Traefik v3 already serves 80/443 through its Docker provider, optionally behind Cloudflare. No KVM is needed. Two containers (ADR 0019): `bangent` serves the page and the API and runs Pi's agent loop; `sandbox` is where Pi's tools and `!` commands act, as `bun` with `sudo`, git, ripgrep, fd, ssh, curl, Node and npm, and reach the network. Nothing the agent runs can stop the server or read `/data`. `/workspace/platform` is the platform project: Pi's `models.json`, `settings.json`, extensions, skills and prompt templates live there, and opening it in New chat lets the agent edit them. Commands run from the repository root; compose reads `deploy/.env`. Choices and measurements: `docs/decisions/0005-vps-deploy.md`.
 
 The app has one account: the admin, made on the first visit to `/setup`. See `docs/decisions/0007-owner-account.md`.
 
@@ -62,7 +62,7 @@ The app has one account: the admin, made on the first visit to `/setup`. See `do
    cp deploy/.env.example deploy/.env && chmod 600 deploy/.env
    ```
 
-   Pi's keys live in `/workspace/platform/models.json` on the workspace volume, entered on the settings page after step 2 (`docs/local-auth.md`); Pi also gets this file's variables, as it would a shell's. `BANGENT_PROVIDER=fake` runs Pi on a local stub model. Set `BANGENT_HOST` to the public host name and `TRAEFIK_NETWORK` to the external Docker network Traefik watches (`docker network ls`). `TRAEFIK_ENTRYPOINT` is Traefik's HTTPS entrypoint (default `websecure`). `TRAEFIK_CERTRESOLVER` is its certificate resolver; leave it empty when Traefik's default certificate covers the host, such as a Cloudflare origin certificate.
+   Pi's keys live in `/workspace/platform/models.json` on the workspace volume, entered on the settings page after step 2 (`docs/local-auth.md`); Pi also gets this file's variables, as it would a shell's. `BANGENT_PROVIDER=fake` runs Pi on a local stub model. Set `BANGENT_SANDBOX_TOKEN` to a secret of your own (`openssl rand -hex 32`); the server uses it to reach the sandbox. Set `BANGENT_HOST` to the public host name and `TRAEFIK_NETWORK` to the external Docker network Traefik watches (`docker network ls`). `TRAEFIK_ENTRYPOINT` is Traefik's HTTPS entrypoint (default `websecure`). `TRAEFIK_CERTRESOLVER` is its certificate resolver; leave it empty when Traefik's default certificate covers the host, such as a Cloudflare origin certificate.
 
 2. Build and start:
 
@@ -72,7 +72,9 @@ The app has one account: the admin, made on the first visit to `/setup`. See `do
 
    Open `https://<BANGENT_HOST>/setup` as soon as the container is up and enter an email and a password; that account is the admin, you are signed in, and registration is closed. Until then, whoever reaches the page first becomes the admin. Sessions made before setup belong to the account afterwards. Then open `/settings`, enter a provider and its key, and choose the model; the next chat uses them.
 
-   Clone projects into `/workspace`, each in a directory of its own (`docker compose -f deploy/docker-compose.yml exec bangent git clone … /workspace/<name>`), or ask Pi to in a session at the root. `HOME` is `/data/home`, so git and ssh setup made there survives upgrades.
+   Clone projects into `/workspace`, each in a directory of its own (`docker compose -f deploy/docker-compose.yml exec sandbox git clone … /workspace/<name>`), or ask Pi to in a session at the root. The sandbox's `HOME` is the volume `bangent_home` at `/home/agent`, so git and ssh setup made there survives upgrades.
+
+   Upgrading from a single container: add `BANGENT_SANDBOX_TOKEN` to `.env`, then copy the agent's old `HOME` into the sandbox's once, before `up`: `docker run --rm -v bangent_data:/data:ro -v bangent_home:/home/agent debian:trixie-slim sh -c 'cp -a /data/home/. /home/agent/ && chown -R 1000:1000 /home/agent'`.
 
    Upgrading from a version with chat layers: back up `/data` first; migration 0008 drops the old transcript copies. Earlier sessions keep their Pi session files and run where they ran; changes never applied from a layer stay under `/data/layers/<session>/upper` and the log says so. An existing `/data/agent` configuration is no longer the default: move its files to `/workspace/platform` or set `PI_CODING_AGENT_DIR=/data/agent`. `BANGENT_PI_MODEL` or `BANGENT_PI_AGENT_DIR` in `.env` stops the start and names what replaces it.
 
@@ -83,32 +85,33 @@ The app has one account: the admin, made on the first visit to `/setup`. See `do
    ```bash
    docker compose -f deploy/docker-compose.yml ps
    docker compose -f deploy/docker-compose.yml exec bangent bun /app/scripts/healthcheck.ts
+   docker compose -f deploy/docker-compose.yml exec sandbox curl -fsS http://127.0.0.1:3001/health
    docker compose -f deploy/docker-compose.yml logs -f
    ```
 
-   The health check reads the public `GET /api/health`, which answers only `{"ok":true}` (200) or `{"ok":false}` (503) and prints `healthy` or `unhealthy: …`. A container with no account, or with `pi` and no model yet, is healthy, so the proxy serves `/setup` and `/settings`. Only a Pi that cannot start at all is unhealthy; the startup log line `bangent provider: …` says why. Traefik routes only to a healthy container. Signed in, `/api/config` and `/settings` show the model and any problem with Pi's files. No output shows a key.
+   The health check reads the public `GET /api/health`, which answers only `{"ok":true}` (200) or `{"ok":false}` (503) and prints `healthy` or `unhealthy: …`. A container with no account, or with `pi` and no model yet, is healthy, so the proxy serves `/setup` and `/settings`. Only a Pi that cannot start at all is unhealthy; the startup log line `bangent provider: …` says why, and ends with where tools act (`tools act in the sandbox at http://sandbox:3001`). Traefik routes only to a healthy container. Signed in, `/api/config` and `/settings` show the model and any problem with Pi's files. No output shows a key.
 
-4. Keep the data: accounts and the session index, attachments and `HOME` live in the volume `bangent_data` at `/data`; the projects, including the `platform` project (`/workspace/platform`: `models.json` with the keys, and `sessions/` with every conversation), live in the volume `bangent_workspace` at `/workspace`. Both survive `down`, `up --build` and host restarts (not `down -v`). Back them up while stopped, and keep the backup as private as the keys:
+4. Keep the data: accounts and the session index and attachments live in the volume `bangent_data` at `/data`, and the agent's `HOME` in `bangent_home`; the projects, including the `platform` project (`/workspace/platform`: `models.json` with the keys, and `sessions/` with every conversation), live in the volume `bangent_workspace` at `/workspace`. Both survive `down`, `up --build` and host restarts (not `down -v`). Back them up while stopped, and keep the backup as private as the keys:
 
    ```bash
    docker compose -f deploy/docker-compose.yml stop
-   docker run --rm -v bangent_data:/data:ro -v bangent_workspace:/workspace:ro -v "$PWD":/backup debian:trixie-slim tar czf /backup/bangent.tgz /data /workspace
+   docker run --rm -v bangent_data:/data:ro -v bangent_workspace:/workspace:ro -v bangent_home:/home/agent:ro -v "$PWD":/backup debian:trixie-slim tar czf /backup/bangent.tgz /data /workspace /home/agent
    docker compose -f deploy/docker-compose.yml start
    ```
 
-5. The agent has root inside the container (`sudo`, ADR 0017), so a session installs what it needs where it needs it:
+5. The agent has root inside the sandbox (`sudo`, ADR 0017), so a session installs what it needs where it needs it:
 
    ```bash
-   docker compose -f deploy/docker-compose.yml exec bangent sudo apt-get install -y jq
+   docker compose -f deploy/docker-compose.yml exec sandbox sudo apt-get install -y jq
    ```
 
-   That lives in the container's writable layer and goes away on the next `up --build`, so a dependency the deployment must have belongs in `deploy/Dockerfile` — the agent writes it there in the same pull request. A container the agent spoiled comes back with `up -d --force-recreate`; `/data` and `/workspace` are the state, and step 4 is their backup.
+   That lives in the container's writable layer and goes away on the next `up --build`, so a dependency the deployment must have belongs in `deploy/Dockerfile` — the agent writes it there in the same pull request. A sandbox the agent spoiled comes back with `up -d --force-recreate sandbox`, and the server and its sessions are untouched; `/data`, `/workspace` and `/home/agent` are the state, and step 4 is their backup.
 
-6. The image is the runtime, not an inventory (ADR 0018), so the browser tests need one command first — in the container that serves the app, from a checkout in `/workspace`:
+6. The image is the runtime, not an inventory (ADR 0018), so the browser tests need one command first — in the sandbox, from a checkout in `/workspace`:
 
    ```bash
-   docker compose -f deploy/docker-compose.yml exec bangent git clone https://github.com/markbang/bangent /workspace/bangent
-   docker compose -f deploy/docker-compose.yml exec -w /workspace/bangent bangent sh -c 'bun install && ./scripts/browser-env.sh && bun run test:e2e'
+   docker compose -f deploy/docker-compose.yml exec sandbox git clone https://github.com/markbang/bangent /workspace/bangent
+   docker compose -f deploy/docker-compose.yml exec -w /workspace/bangent sandbox sh -c 'bun install && ./scripts/browser-env.sh && bun run test:e2e'
    ```
 
    `scripts/browser-env.sh` installs Chromium's libraries and the browser revision `bun.lock` names; it runs twice without effect, and after a rebuild it has to run again.

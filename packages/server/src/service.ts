@@ -2,9 +2,11 @@ import { type CatalogModel, type ModelRef, modelKey, type ProviderName, type Ser
 import { existsSync, realpathSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { SandboxClient } from '@bangent/sandbox'
 import { startFakeModel } from './fake'
 import { AgentDir, fileStamp } from './pi/agent-dir'
 import { assertPiVersion } from './pi/cli'
+import type { Sandbox } from './pi/sandbox-tools'
 import { SessionHosts } from './pi/hosts'
 import { type PiProbe, probePi } from './pi/probe'
 import { ProjectTrust } from './pi/trust'
@@ -150,6 +152,8 @@ export interface PiServiceStart {
   home?: string
   /** How long an unwatched, idle Pi stays up; `BANGENT_PI_IDLE_MS`, default 10 minutes. */
   idleMs?: number
+  /** How requests reach the sandbox named by `BANGENT_SANDBOX_URL`; tests pass its handler. Default: the network. */
+  sandboxFetch?: (request: Request) => Promise<Response>
   log?: (line: string) => void
 }
 
@@ -172,12 +176,24 @@ const joined = (reasons: (string | undefined)[]) =>
     .map((reason) => reason.replace(/\.$/, ''))
     .join('; ')
 
-function describe(config: ServerConfig): string {
+function describe(config: ServerConfig, sandboxUrl: string | undefined): string {
   const state =
     config.status === 'ready'
       ? `${config.provider} (${config.model}${config.error === undefined ? '' : `; ${config.error}`})`
       : `${config.provider} ${config.status === 'unavailable' ? 'is unavailable' : 'has no model'}: ${config.error}`
-  return `bangent provider: ${state} (requested=${config.requestedProvider}, effective=${config.provider}); Pi's files in ${config.agentDir}; projects in ${config.workspaceRoot} (${config.workspaceRootSource})`
+  return `bangent provider: ${state} (requested=${config.requestedProvider}, effective=${config.provider}); Pi's files in ${config.agentDir}; projects in ${config.workspaceRoot} (${config.workspaceRootSource}); tools act ${sandboxUrl ? `in the sandbox at ${sandboxUrl}` : 'in this process'}`
+}
+
+/**
+ * The sandbox Pi's tools act in, from `BANGENT_SANDBOX_URL` and `BANGENT_SANDBOX_TOKEN` (ADR 0019); none when the URL is unset,
+ * and Pi's tools act in this process, as the CLI's do. A URL without a usable token stops the start.
+ */
+function sandboxOf(env: Env, agentDir: string, fetcher?: (request: Request) => Promise<Response>): Sandbox | undefined {
+  const url = env.BANGENT_SANDBOX_URL ?? ''
+  if (url === '') return undefined
+  const token = env.BANGENT_SANDBOX_TOKEN ?? ''
+  if (token.length < 16) throw new Error('BANGENT_SANDBOX_URL is set but BANGENT_SANDBOX_TOKEN is missing or shorter than 16 characters; set the secret the sandbox expects.')
+  return { client: new SandboxClient({ url, token, ...(fetcher && { fetch: fetcher }) }), privateDir: agentDir }
 }
 
 /** Files Pi reads only when it starts, besides `models.json` and `settings.json` (`pi docs/configuration.md`). */
@@ -192,7 +208,7 @@ type Probed = { version: string; model?: ModelRef; models: CatalogModel[]; probl
  * `BANGENT_PROVIDER=fake` runs the same Pi on a local stub model. The server asks Pi which model it starts on at start and
  * whenever its files change, and logs one line naming the result.
  */
-export async function startPiService({ env = process.env, cwd = process.cwd(), dataDir, databasePath, agentDir: agentDirOption, platform, home, idleMs, log = console.log }: PiServiceStart): Promise<PiService> {
+export async function startPiService({ env = process.env, cwd = process.cwd(), dataDir, databasePath, agentDir: agentDirOption, platform, home, idleMs, sandboxFetch, log = console.log }: PiServiceStart): Promise<PiService> {
   const requested = requestedProvider(env)
   const workspaces = workspaceRoot(env, cwd, { ...(platform && { platform }), ...(home !== undefined && { home }) })
   const projects = new Projects(workspaces.root)
@@ -202,8 +218,9 @@ export async function startPiService({ env = process.env, cwd = process.cwd(), d
   const moved = moveSavedSettings({ databasePath, dataDir, agent })
   if (moved !== undefined) log(moved)
 
+  const sandbox = sandboxOf(env, agent.path, sandboxFetch)
   const fake = requested === 'fake' ? startFakeModel() : undefined
-  const host = { extensions: fake ? [fake.extension] : [], ...(fake && { model: fake.model }) }
+  const host = { extensions: fake ? [fake.extension] : [], ...(fake && { model: fake.model }), ...(sandbox && { sandbox }) }
 
   const config: ServerConfig = { provider: requested, requestedProvider: requested, status: 'ready', agentDir: agent.path, workspaceRoot: projects.root, workspaceRootSource: workspaces.source }
   let startProblem: string | undefined
@@ -266,7 +283,7 @@ export async function startPiService({ env = process.env, cwd = process.cwd(), d
     }
     probed = { version, ...(probe?.model && { model: probe.model }), models: probe?.models ?? [], ...(problems.length > 0 && { problem: redact(joined(problems)) }) }
     publish()
-    const line = describe(config)
+    const line = describe(config, sandbox && env.BANGENT_SANDBOX_URL)
     if (line !== lastLine) log((lastLine = line))
   }
 
@@ -284,7 +301,7 @@ export async function startPiService({ env = process.env, cwd = process.cwd(), d
   if (startProblem === undefined) await refresh()
   else {
     publish()
-    log(describe(config))
+    log(describe(config, sandbox && env.BANGENT_SANDBOX_URL))
   }
 
   const hosts = new SessionHosts({

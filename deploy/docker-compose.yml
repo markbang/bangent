@@ -5,10 +5,15 @@ services:
     build:
       context: ..
       dockerfile: deploy/Dockerfile
+      target: server
     image: bangent:local
     init: true
     restart: unless-stopped
     env_file: .env
+    environment:
+      BANGENT_SANDBOX_URL: http://sandbox:3001
+    depends_on:
+      - sandbox
     ports:
       - "127.0.0.1:${PORT:-3000}:${PORT:-3000}"
     volumes:
@@ -26,9 +31,30 @@ services:
       traefik.http.routers.bangent.tls.certresolver: ${TRAEFIK_CERTRESOLVER:-}
       traefik.http.services.bangent.loadbalancer.server.port: ${PORT:-3000}
 
+  # Where Pi's tools act (ADR 0019): no published port, no Traefik, only the server reaches it. It gets the token and nothing
+  # else from deploy/.env. The platform project is shadowed by an empty tmpfs, so the agent's commands never see Pi's keys.
+  sandbox:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+      target: sandbox
+    image: bangent-sandbox:local
+    init: true
+    restart: unless-stopped
+    environment:
+      BANGENT_SANDBOX_TOKEN: ${BANGENT_SANDBOX_TOKEN:?set BANGENT_SANDBOX_TOKEN in deploy/.env, e.g. openssl rand -hex 32}
+    volumes:
+      - workspace:/workspace
+      - home:/home/agent
+    tmpfs:
+      - /workspace/platform:mode=0555
+    networks:
+      - default
+
 volumes:
   data:
   workspace:
+  home:
 
 networks:
   traefik:

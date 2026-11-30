@@ -40,6 +40,12 @@
     "packages/protocol": {
       "name": "@bangent/protocol",
     },
+    "packages/sandbox": {
+      "name": "@bangent/sandbox",
+      "dependencies": {
+        "@earendil-works/pi-coding-agent": "1.6.1",
+      },
+    },
     "packages/sdk": {
       "name": "@bangent/sdk",
       "dependencies": {
@@ -50,6 +56,7 @@
       "name": "@bangent/server",
       "dependencies": {
         "@bangent/protocol": "workspace:*",
+        "@bangent/sandbox": "workspace:*",
         "@earendil-works/pi-coding-agent": "1.6.1",
         "hono": "4.13.23",
       },
@@ -159,6 +166,8 @@
     "@babel/types": ["@babel/types@7.29.15", "", { "dependencies": { "@babel/helper-string-parser": "^7.29.15", "@babel/helper-validator-identifier": "^7.29.7" } }, "sha512-/XKpKDakL//LZ66bq1XsZOswuqeI5MZqPLDu18o3XdkU1fNJ7bdPtzgnc4ZNS+bBGHV0FJG8jjb8SwcC3nNVQQ=="],
 
     "@bangent/protocol": ["@bangent/protocol@workspace:packages/protocol"],
+
+    "@bangent/sandbox": ["@bangent/sandbox@workspace:packages/sandbox"],
 
     "@bangent/sdk": ["@bangent/sdk@workspace:packages/sdk"],
 

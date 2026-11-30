@@ -1,0 +1,104 @@
+import { afterEach, describe, expect, test } from 'bun:test'
+import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import type { SessionView } from '@bangent/protocol'
+import { sandboxPaths } from '@bangent/sandbox'
+import { createSandboxService } from '@bangent/sandbox/service'
+import { assistantText, boot, type Booted, cleanup, follow, projectsOf, settled, tempBase } from './helpers'
+
+const token = 'test-sandbox-token-0123456789'
+const servers: Booted[] = []
+
+afterEach(async () => {
+  for (const server of servers.splice(0)) await server.close()
+  cleanup()
+})
+
+/**
+ * A server whose tools act in a sandbox service. Both share this machine's filesystem here, so what shows that a tool went to
+ * the sandbox is the request it made there; what shows it stayed is that it made none.
+ */
+async function withSandbox(options: Parameters<typeof boot>[1] = {}) {
+  const service = createSandboxService({ token, env: { PATH: process.env.PATH, HOME: process.env.HOME } })
+  const calls: string[] = []
+  const server = await boot(tempBase(), {
+    ...options,
+    env: { BANGENT_SANDBOX_URL: 'http://sandbox.test', BANGENT_SANDBOX_TOKEN: token, ...options.env },
+    sandboxFetch: (request) => {
+      calls.push(new URL(request.url).pathname)
+      return service.fetch(request)
+    },
+  })
+  servers.push(server)
+  return { server, calls }
+}
+
+const toolErrors = (view: SessionView) =>
+  view.messages.flatMap((message) => (message.role === 'toolResult' && message.isError ? message.content.flatMap((block) => (block.type === 'text' ? [block.text] : [])) : []))
+
+describe('with a sandbox, Pi thinks in the server and its tools act in the sandbox', () => {
+  test("the agent's commands and files go to the sandbox, and the start says where tools act", async () => {
+    const { server, calls } = await withSandbox()
+    expect(server.logs.join('\n')).toContain('tools act in the sandbox at http://sandbox.test')
+    const id = await server.session()
+    const snapshot = await server.snapshot(id)
+    await server.prompt(id, "Make it. [[bash: printf 'from the sandbox' > made.txt && echo done]]")
+    const { view } = await follow(server, id, settled, { from: snapshot })
+    expect(assistantText(view)).toContain('Tool said: done')
+    expect(readFileSync(join(projectsOf(server.base), 'made.txt'), 'utf8')).toBe('from the sandbox')
+    expect(calls).toContain(sandboxPaths.exec)
+
+    const before = calls.length
+    await server.prompt(id, 'Write it. [[write: notes.md|alpha line]]')
+    await follow(server, id, settled)
+    expect(readFileSync(join(projectsOf(server.base), 'notes.md'), 'utf8')).toBe('alpha line')
+    expect(calls.slice(before)).toContain(sandboxPaths.fs)
+  }, 30_000)
+
+  test('a ! command runs in the sandbox too', async () => {
+    const { server, calls } = await withSandbox()
+    const id = await server.session()
+    const snapshot = await server.snapshot(id)
+    expect((await server.call('POST', `/api/sessions/${id}/bash`, { command: 'echo bang-in-sandbox' })).status).toBe(202)
+    const { view } = await follow(server, id, (_view, record) => record.type === 'bangent_bash' && record.done, { from: snapshot })
+    expect(calls).toContain(sandboxPaths.exec)
+    const ran = (await server.snapshot(id)).view.messages.find((message) => message.role === 'bashExecution')
+    expect(ran && ran.role === 'bashExecution' && ran.output).toContain('bang-in-sandbox')
+    expect(view.bash).toBeNull()
+  }, 30_000)
+
+  test('the platform project is edited in the server, and no command runs there', async () => {
+    const { server, calls } = await withSandbox({ agentDir: null })
+    const platform = join(projectsOf(server.base), 'platform')
+    const id = await server.session('platform')
+    const snapshot = await server.snapshot(id)
+    await server.prompt(id, 'Note it. [[write: notes.md|kept in the server]]')
+    await follow(server, id, settled, { from: snapshot })
+    expect(readFileSync(join(platform, 'notes.md'), 'utf8')).toBe('kept in the server')
+    expect(calls).toEqual([])
+
+    await server.prompt(id, "Try a command. [[bash: echo nope > ran.txt]]")
+    const { view } = await follow(server, id, settled)
+    expect(existsSync(join(platform, 'ran.txt'))).toBe(false)
+    expect(calls).toEqual([])
+    expect(toolErrors(view).join('\n')).toContain('Commands run in the sandbox, which cannot see')
+  }, 30_000)
+
+  test('an unreachable sandbox fails the tool call with a reason, and the server keeps answering', async () => {
+    const server = await boot(tempBase(), {
+      env: { BANGENT_SANDBOX_URL: 'http://sandbox.test', BANGENT_SANDBOX_TOKEN: token },
+      sandboxFetch: () => Promise.reject(new TypeError('connection refused')),
+    })
+    servers.push(server)
+    const id = await server.session()
+    const snapshot = await server.snapshot(id)
+    await server.prompt(id, 'Run. [[bash: echo hi]]')
+    const { view } = await follow(server, id, settled, { from: snapshot })
+    expect(toolErrors(view).join('\n')).toContain('the sandbox at http://sandbox.test is unreachable')
+    expect((await server.call('GET', '/api/sessions')).status).toBe(200)
+  }, 30_000)
+
+  test('a sandbox URL without a usable token stops the start and says what to set', async () => {
+    await expect(boot(tempBase(), { env: { BANGENT_SANDBOX_URL: 'http://sandbox.test', BANGENT_SANDBOX_TOKEN: 'short' } })).rejects.toThrow('BANGENT_SANDBOX_TOKEN')
+  })
+})

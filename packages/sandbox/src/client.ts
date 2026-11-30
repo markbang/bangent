@@ -1,0 +1,101 @@
+import { type ExecFrame, type ExecRequest, type FsRequest, type FsResult, type SandboxError, sandboxPaths, type ToolName, type ToolResult } from './wire'
+
+export interface SandboxClientOptions {
+  /** The sandbox service, e.g. `http://sandbox:3001`. */
+  url: string
+  token: string
+  /** Defaults to the global `fetch`; tests pass the service's handler directly. */
+  fetch?: (request: Request) => Promise<Response>
+}
+
+/** An error as the sandbox's filesystem or shell raised it, with its `code`, so Pi's tools word it as they would locally. */
+export class SandboxOperationError extends Error {
+  readonly code: string | undefined
+  constructor({ message, code }: SandboxError) {
+    super(message)
+    this.code = code
+  }
+}
+
+/** The sandbox could not be reached or refused the request; the operation did not run. */
+export class SandboxUnavailableError extends Error {}
+
+/** The server's side of the sandbox wire (ADR 0019). */
+export class SandboxClient {
+  readonly #url: string
+  readonly #token: string
+  readonly #fetch: (request: Request) => Promise<Response>
+
+  constructor({ url, token, fetch: fetcher = (request) => fetch(request) }: SandboxClientOptions) {
+    this.#url = url.replace(/\/+$/, '')
+    this.#token = token
+    this.#fetch = fetcher
+  }
+
+  async #post(path: string, body: unknown, signal?: AbortSignal): Promise<Response> {
+    let response: Response
+    try {
+      response = await this.#fetch(
+        new Request(`${this.#url}${path}`, {
+          method: 'POST',
+          headers: { authorization: `Bearer ${this.#token}`, 'content-type': 'application/json' },
+          body: JSON.stringify(body),
+          ...(signal && { signal }),
+        }),
+      )
+    } catch (error) {
+      if (signal?.aborted) throw new Error('aborted')
+      throw new SandboxUnavailableError(`the sandbox at ${this.#url} is unreachable: ${error instanceof Error ? error.message : String(error)}`)
+    }
+    if (response.status === 422) throw new SandboxOperationError(((await response.json()) as { error: SandboxError }).error)
+    if (!response.ok) {
+      const text = await response.text().catch(() => '')
+      throw new SandboxUnavailableError(`the sandbox answered ${response.status}${text ? `: ${text}` : ''}`)
+    }
+    return response
+  }
+
+  async readFile(path: string): Promise<Buffer> {
+    return Buffer.from(await (await this.#post(sandboxPaths.read, { path })).arrayBuffer())
+  }
+
+  async fs<Op extends FsRequest['op']>(request: Extract<FsRequest, { op: Op }>): Promise<FsResult[Op]> {
+    return ((await (await this.#post(sandboxPaths.fs, request)).json()) as { value: FsResult[Op] }).value
+  }
+
+  async tool(name: ToolName, cwd: string, params: unknown, signal?: AbortSignal): Promise<ToolResult> {
+    return ((await (await this.#post(sandboxPaths.tool, { name, cwd, params }, signal)).json()) as { value: ToolResult }).value
+  }
+
+  /**
+   * Runs a command in the sandbox and streams its output to `onData`. Resolves with the exit code; rejects with `aborted` or
+   * `timeout:<seconds>`, as Pi's local shell does, so its bash tool reports them the same way.
+   */
+  async exec(request: ExecRequest, { onData, signal }: { onData: (data: Buffer) => void; signal?: AbortSignal }): Promise<{ exitCode: number | null }> {
+    const response = await this.#post(sandboxPaths.exec, request, signal)
+    const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader()
+    let buffer = ''
+    try {
+      for (;;) {
+        const { value, done } = await reader.read()
+        if (done) break
+        buffer += value
+        let newline: number
+        while ((newline = buffer.indexOf('\n')) >= 0) {
+          const frame = JSON.parse(buffer.slice(0, newline)) as ExecFrame
+          buffer = buffer.slice(newline + 1)
+          if ('out' in frame) onData(Buffer.from(frame.out, 'base64'))
+          else if ('exit' in frame) return { exitCode: frame.exit }
+          else throw new SandboxOperationError(frame.error)
+        }
+      }
+    } catch (error) {
+      if (signal?.aborted) throw new Error('aborted')
+      throw error
+    } finally {
+      reader.releaseLock()
+    }
+    if (signal?.aborted) throw new Error('aborted')
+    throw new SandboxUnavailableError('the sandbox closed the command stream before it ended')
+  }
+}

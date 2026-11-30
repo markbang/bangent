@@ -15,6 +15,7 @@ import {
 import { type AgentSession, type AgentSessionEvent, type AgentSessionRuntime, initTheme } from '@earendil-works/pi-coding-agent'
 import { catalogModel } from './probe'
 import { type HostExtension, openPiRuntime } from './runtime'
+import { type Sandbox, sandboxBashOperations } from './sandbox-tools'
 import { PiUi } from './ui'
 
 export type BufferedRecord = { seq: number; record: SessionRecord }
@@ -32,6 +33,8 @@ export interface LiveSessionStart {
   model?: ModelRef
   /** Removes secrets from text bangent composes from Pi's diagnostics. */
   redact?: (text: string) => string
+  /** Where Pi's tools and `!` commands act; absent, in this process (ADR 0019). */
+  sandbox?: Sandbox
 }
 
 const bufferLimit = 5_000
@@ -85,6 +88,7 @@ export class LiveSession {
   readonly #listeners = new Set<Listener>()
   readonly #ui = new PiUi((record) => this.#push(record))
   readonly #redact: (text: string) => string
+  readonly #sandbox: Sandbox | undefined
   #runtime!: AgentSessionRuntime
   #unsubscribe: (() => void) | undefined
   #end!: () => void
@@ -93,9 +97,10 @@ export class LiveSession {
   #shutdownRequested = false
   #lastActive = Date.now()
 
-  private constructor({ cwd, redact = (text) => text }: LiveSessionStart) {
+  private constructor({ cwd, redact = (text) => text, sandbox }: LiveSessionStart) {
     this.cwd = cwd
     this.#redact = redact
+    this.#sandbox = sandbox
     this.ended = new Promise((resolve) => {
       this.#end = resolve
     })
@@ -109,8 +114,8 @@ export class LiveSession {
     }
     const live = new LiveSession(start)
     try {
-      const { cwd, agentDir, sessionFile, extensions, model } = start
-      live.#runtime = await openPiRuntime({ cwd, agentDir, ...(sessionFile && { sessionFile }), ...(extensions && { extensions }), ...(model && { model }) })
+      const { cwd, agentDir, sessionFile, extensions, model, sandbox } = start
+      live.#runtime = await openPiRuntime({ cwd, agentDir, ...(sessionFile && { sessionFile }), ...(extensions && { extensions }), ...(model && { model }), ...(sandbox && { sandbox }) })
     } catch (error) {
       throw new Error(live.#redact(`Pi did not start in ${start.cwd}: ${message(error)}`))
     }
@@ -203,7 +208,10 @@ export class LiveSession {
     void (async () => {
       const handled = await session.extensionRunner.emitUserBash({ type: 'user_bash', command, excludeFromContext, cwd: session.sessionManager.getCwd() })
       if (handled?.result) session.recordBashResult(command, handled.result, { excludeFromContext })
-      else await session.executeBash(command, undefined, { excludeFromContext, id, ...(handled?.operations && { operations: handled.operations }) })
+      else {
+        const operations = handled?.operations ?? (this.#sandbox && sandboxBashOperations(this.#sandbox))
+        await session.executeBash(command, undefined, { excludeFromContext, id, ...(operations && { operations }) })
+      }
     })()
       .then(() => this.#refreshMessages())
       .catch((error: unknown) => this.#push({ type: 'bangent_error', message: `! ${command}: ${message(error)}` }))
