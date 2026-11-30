@@ -59,13 +59,14 @@ RUN node --version && npm --version && bun --version && git --version
 # The sandbox: where Pi's tools act (ADR 0019), a machine that keeps its state (ADR 0020). The agent has root here (ADR 0017) and
 # installs what it needs; compose keeps /usr, /etc, /var, /opt, /home and /root on volumes, which Docker fills from this image
 # the first time, so packages, tools and logins survive every deploy. Only /app comes from the image each time: the execution
-# service and its own Bun, so a new image updates the service without touching the machine, and nothing the agent installs or
-# removes in /usr can change what runs the service. It sees the projects in /workspace, never /data or the platform's keys.
+# service, its own Bun and tini, so a new image updates the service without touching the machine, and the agent upgrading or
+# removing Bun in /usr does not change what runs the service (it still links the system's libc). It sees the projects in /workspace, never /data or the platform's keys.
 FROM runtime AS sandbox
-RUN apt-get update && apt-get install -y --no-install-recommends sudo && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends sudo tini && rm -rf /var/lib/apt/lists/*
 COPY --chmod=0440 deploy/sudoers /etc/sudoers.d/bun
 COPY --chmod=0755 scripts/browser-env.sh scripts/
-RUN mkdir -p /app/bin && cp /usr/local/bin/bun /app/bin/bun
+# Docker's own init (`init: true`) is mounted at /sbin, inside the /usr volume, where it would be hidden: tini reaps here instead.
+RUN mkdir -p /app/bin && cp /usr/local/bin/bun /app/bin/bun && cp /usr/bin/tini-static /app/bin/tini
 ENV HOME=/home/agent \
     BANGENT_SANDBOX_PORT=3001 \
     PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
@@ -75,7 +76,7 @@ WORKDIR /workspace
 EXPOSE 3001
 HEALTHCHECK --interval=15s --timeout=5s --start-period=10s --start-interval=2s --retries=3 \
   CMD ["/app/bin/bun", "-e", "fetch('http://127.0.0.1:3001/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
-ENTRYPOINT ["/app/bin/bun", "/app/packages/sandbox/src/serve.ts"]
+ENTRYPOINT ["/app/bin/tini", "--", "/app/bin/bun", "/app/packages/sandbox/src/serve.ts"]
 
 # The server: the page, the API and Pi's thinking. Pi's tools act in the sandbox when BANGENT_SANDBOX_URL names one; nothing the
 # agent runs reaches this container. HOME on /data keeps the server's own logins across upgrades.

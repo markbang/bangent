@@ -27,7 +27,7 @@ The sandbox had the opposite problem. Packages the agent installed, browsers fro
 ### The sandbox keeps its state
 
 - **The sandbox's system is on volumes.** `/usr`, `/etc`, `/var`, `/opt`, `/home` and `/root` are named volumes. Docker fills an empty named volume from the image, so the first start is the image and every later start is the machine as the agent left it. Debian trixie has merged `/usr`, so this covers every binary and library and dpkg's database, which stay consistent with each other. Browsers go to `/opt/ms-playwright`.
-- **Only `/app` comes from the image.** The execution service and its own copy of Bun (`/app/bin/bun`, for the entrypoint and the health check) are updated by every new image. Nothing the agent installs or removes under `/usr` changes what runs the service.
+- **Only `/app` comes from the image.** The execution service, its own copy of Bun (`/app/bin/bun`, for the entrypoint and the health check) and `tini` are updated by every new image; the agent upgrading or removing Bun under `/usr` does not change what runs the service, which still links the system's libc. Docker's `init: true` cannot be used: it is mounted at `/sbin/docker-init`, which is inside the `/usr` volume and hidden by it, so the container would not start; `tini` from `/app` reaps instead.
 - **A reset is explicit.** Removing the machine volumes gives a fresh sandbox from the current image. A new base image reaches only a reset sandbox, so a dependency every sandbox must have still goes in `deploy/Dockerfile`.
 
 ## Measured

@@ -43,7 +43,6 @@ services:
       dockerfile: deploy/Dockerfile
       target: sandbox
     image: bangent-sandbox:local
-    init: true
     restart: unless-stopped
     environment:
       BANGENT_SANDBOX_TOKEN: ${BANGENT_SANDBOX_TOKEN:?set BANGENT_SANDBOX_TOKEN in deploy/.env, e.g. openssl rand -hex 32}
