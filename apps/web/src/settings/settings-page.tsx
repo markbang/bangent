@@ -6,7 +6,7 @@ import { Link } from '@tanstack/react-router'
 import { useEffect, useState, type ReactNode } from 'react'
 import { signOut } from '../auth/auth-client'
 import { page } from '../page-styles'
-import { getSettings, removeProvider, saveModel, saveProvider, type SettingsView } from './settings-client'
+import { getSettings, removeProvider, saveModel, saveModelOverrides, saveProvider, type SettingsView } from './settings-client'
 
 const styles = stylex.create({
   section: {
@@ -160,19 +160,21 @@ function Status({ view }: { view: SettingsView }) {
 
 type ProviderEntry = SettingsView['providers'][number]
 
-const modelIds = (text: string) =>
-  text
-    .split('\n')
-    .map((line) => line.trim())
-    .filter((line) => line !== '')
+const providerExample = `{
+  "baseUrl": "https://…/v1",
+  "api": "openai-completions",
+  "models": [
+    { "id": "my-model", "name": "My Model", "contextWindow": 128000, "maxTokens": 16384,
+      "cost": { "input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0 } }
+  ]
+}`
 
 export function SettingsPage() {
   const [view, setView] = useState<SettingsView | undefined>(undefined)
   const [editing, setEditing] = useState<string | null>(null)
   const [provider, setProvider] = useState('')
-  const [baseUrl, setBaseUrl] = useState('')
-  const [api, setApi] = useState('')
-  const [models, setModels] = useState('')
+  const [configJson, setConfigJson] = useState('{}')
+  const [overridesJson, setOverridesJson] = useState('{}')
   const [apiKey, setApiKey] = useState('')
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState<string | undefined>(undefined)
@@ -180,7 +182,11 @@ export function SettingsPage() {
   useEffect(() => {
     let live = true
     getSettings()
-      .then((current) => live && setView(current))
+      .then((current) => {
+        if (!live) return
+        setView(current)
+        setOverridesJson(JSON.stringify(current.modelOverrides, null, 2))
+      })
       .catch((error: unknown) => live && setNotice(message(error)))
     return () => {
       live = false
@@ -204,9 +210,7 @@ export function SettingsPage() {
   const edit = (entry?: ProviderEntry) => {
     setEditing(entry?.id ?? null)
     setProvider(entry?.id ?? '')
-    setBaseUrl(entry?.baseUrl ?? '')
-    setApi(entry?.api ?? '')
-    setModels((entry?.models ?? []).join('\n'))
+    setConfigJson(JSON.stringify(entry?.config ?? {}, null, 2))
     setApiKey('')
     setNotice(undefined)
   }
@@ -214,11 +218,25 @@ export function SettingsPage() {
   const save = async () => {
     const id = provider.trim()
     if (id === '') return
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(configJson)
+    } catch (error) {
+      setNotice(`Provider JSON is not valid JSON: ${message(error)}`)
+      return
+    }
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      setNotice('Provider JSON must be an object.')
+      return
+    }
+    if (Object.hasOwn(parsed, 'apiKey')) {
+      setNotice('Set the key in the API key field, not inside the provider JSON.')
+      return
+    }
+    const config = parsed as Record<string, unknown>
     const saved = await apply(() =>
       saveProvider(id, {
-        baseUrl: baseUrl.trim(),
-        api: api.trim(),
-        models: modelIds(models),
+        config,
         ...(apiKey.trim() !== '' && { apiKey: apiKey.trim() }),
       }),
     )
@@ -227,6 +245,21 @@ export function SettingsPage() {
 
   const remove = async (id: string) => {
     if (await apply(() => removeProvider(id)) && editing === id) edit()
+  }
+
+  const saveOverrides = async () => {
+    let parsed: unknown
+    try {
+      parsed = JSON.parse(overridesJson)
+    } catch (error) {
+      setNotice(`Model overrides are not valid JSON: ${message(error)}`)
+      return
+    }
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      setNotice('Model overrides must be an object.')
+      return
+    }
+    await apply(() => saveModelOverrides(parsed as Record<string, unknown>))
   }
 
   const options = view?.models.map(modelKey).map((value) => ({ value, label: value })) ?? []
@@ -279,16 +312,16 @@ export function SettingsPage() {
                 <div key={entry.id} data-testid="settings-provider" {...stylex.props(styles.row)}>
                   <div {...stylex.props(styles.rowName)}>
                     <span {...stylex.props(styles.mono)}>{entry.id}</span>
-                    {entry.baseUrl === undefined ? null : (
-                      <span title={entry.baseUrl} {...stylex.props(styles.rowMeta)}>
-                        {entry.baseUrl}
+                    {typeof entry.config.baseUrl === 'string' ? (
+                      <span title={entry.config.baseUrl} {...stylex.props(styles.rowMeta)}>
+                        {entry.config.baseUrl}
                       </span>
-                    )}
-                    {entry.models === undefined || entry.models.length === 0 ? null : (
+                    ) : null}
+                    {Array.isArray(entry.config.models) && entry.config.models.length > 0 ? (
                       <span {...stylex.props(styles.rowMeta)}>
-                        {entry.models.length} {entry.models.length === 1 ? 'model' : 'models'}
+                        {entry.config.models.length} {entry.config.models.length === 1 ? 'model' : 'models'}
                       </span>
-                    )}
+                    ) : null}
                   </div>
                   <Button variant="quiet" disabled={busy} onClick={() => edit(entry)}>
                     Edit
@@ -313,26 +346,19 @@ export function SettingsPage() {
               />
             </div>
             <div {...stylex.props(styles.field)}>
-              <TextInput
-                label="Base URL"
-                testId="settings-base-url"
-                autoComplete="off"
-                placeholder="https://…/v1"
-                value={baseUrl}
-                maxLength={2048}
-                onChange={(event) => setBaseUrl(event.target.value.trim())}
-              />
-            </div>
-            <div {...stylex.props(styles.field)}>
-              <TextInput
-                label="API"
-                testId="settings-api"
-                autoComplete="off"
-                placeholder="openai-completions"
-                value={api}
-                maxLength={64}
-                onChange={(event) => setApi(event.target.value.trim())}
-              />
+              <label {...stylex.props(styles.label)}>
+                Provider JSON
+                <Textarea
+                  aria-label="Provider JSON"
+                  testId="settings-provider-json"
+                  rows={10}
+                  mono
+                  roomy
+                  value={configJson}
+                  placeholder={providerExample}
+                  onChange={(event) => setConfigJson(event.target.value)}
+                />
+              </label>
             </div>
             <div {...stylex.props(styles.field)}>
               <TextInput
@@ -346,19 +372,6 @@ export function SettingsPage() {
                 onChange={(event) => setApiKey(event.target.value.trim())}
               />
             </div>
-            <div {...stylex.props(styles.field)}>
-              <label {...stylex.props(styles.label)}>
-                Models
-                <Textarea
-                  aria-label="Models"
-                  testId="settings-models"
-                  rows={3}
-                  value={models}
-                  placeholder={'model-id\nanother-model-id'}
-                  onChange={(event) => setModels(event.target.value)}
-                />
-              </label>
-            </div>
             <div {...stylex.props(styles.actions)}>
               <Button variant="fill" data-testid="settings-save" disabled={busy || provider.trim() === ''} onClick={() => void save()}>
                 Save
@@ -368,6 +381,29 @@ export function SettingsPage() {
                   New provider
                 </Button>
               )}
+            </div>
+          </Section>
+
+          <Section id="settings-overrides" title="Model overrides">
+            <div {...stylex.props(styles.field)}>
+              <label {...stylex.props(styles.label)}>
+                Model overrides JSON
+                <Textarea
+                  aria-label="Model overrides JSON"
+                  testId="settings-overrides-json"
+                  rows={8}
+                  mono
+                  roomy
+                  value={overridesJson}
+                  placeholder='{ "model-id": { "contextWindow": 200000 } }'
+                  onChange={(event) => setOverridesJson(event.target.value)}
+                />
+              </label>
+            </div>
+            <div {...stylex.props(styles.actions)}>
+              <Button variant="fill" data-testid="settings-overrides-save" disabled={busy} onClick={() => void saveOverrides()}>
+                Save
+              </Button>
             </div>
           </Section>
 

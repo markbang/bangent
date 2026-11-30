@@ -9,6 +9,7 @@ import type {
   Ref,
 } from 'react'
 import { focusRing, surface } from './styles'
+import { type } from './tokens.stylex'
 
 export interface TextareaProps {
   'aria-label': string
@@ -23,6 +24,10 @@ export interface TextareaProps {
   onCompositionEnd?: CompositionEventHandler<HTMLTextAreaElement>
   /** The containing editor supplies the frame and focus ring. */
   embedded?: boolean
+  /** Machine text, such as JSON: Geist Mono. */
+  mono?: boolean
+  /** A taller field for a document, such as JSON. */
+  roomy?: boolean
   placeholder?: string
   rows?: number
   testId?: string
@@ -31,7 +36,19 @@ export interface TextareaProps {
   popup?: { id: string; open: boolean; activeId: string | undefined }
 }
 
-export function Textarea({ testId, rows = 1, popup, embedded = false, ...props }: TextareaProps) {
+const styles = stylex.create({
+  mono: {
+    fontFamily: type.monoFont,
+    fontSize: type.monoSize,
+    lineHeight: type.monoLineHeight,
+  },
+  roomy: {
+    minHeight: '12rem',
+    maxHeight: '50dvh',
+  },
+})
+
+export function Textarea({ testId, rows = 1, popup, embedded = false, mono = false, roomy = false, ...props }: TextareaProps) {
   const combobox = popup
     ? {
         role: 'combobox',
@@ -49,7 +66,7 @@ export function Textarea({ testId, rows = 1, popup, embedded = false, ...props }
       data-testid={testId}
       {...combobox}
       {...props}
-      {...stylex.props(surface.textarea, embedded ? [surface.embedded, surface.embeddedTextarea] : [surface.field, focusRing.ring], popup?.open && surface.textareaRaised)}
+      {...stylex.props(surface.textarea, embedded ? [surface.embedded, surface.embeddedTextarea] : [surface.field, focusRing.ring], mono && styles.mono, roomy && styles.roomy, popup?.open && surface.textareaRaised)}
     />
   )
 }

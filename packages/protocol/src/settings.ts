@@ -26,26 +26,24 @@ export type SettingsView = {
   providers: SettingsProvider[]
   /** The models Pi can use. */
   models: CatalogModel[]
+  /** The top-level `modelOverrides` object of `models.json`; all model fields, no keys. */
+  modelOverrides: Record<string, unknown>
   agentDir: string
   error?: string
 }
 
 export type SettingsProvider = {
   id: string
-  /** Whether `models.json` has an `apiKey` for this provider. */
+  /** Whether `models.json` has an `apiKey` for this provider; the key itself is never returned. */
   key: boolean
-  baseUrl?: string
-  api?: string
-  /** The ids of this provider's models, when it declares its own. */
-  models?: string[]
+  /** The provider entry without `apiKey`, as Pi reads it. */
+  config: Record<string, unknown>
 }
 
-/** `PUT /api/settings/providers/:id`: omitted fields are kept; an empty baseUrl, api or models clears it. */
+/** `PUT /api/settings/providers/:id`: `config` replaces the provider entry (except `apiKey`); omitted fields are kept. */
 export type ProviderBody = {
   apiKey?: string
-  baseUrl?: string
-  api?: string
-  models?: string[]
+  config?: Record<string, unknown>
 }
 
 

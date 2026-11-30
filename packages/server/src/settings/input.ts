@@ -7,8 +7,6 @@ const providerPattern = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/
 const maxKeyLength = 4096
 const keyPattern = /^[\x21-\x7E](?:[\x20-\x7E]*[\x21-\x7E])?$/
 const modelPattern = /^[\x21-\x7E]{1,200}$/
-const apiPattern = /^[a-z][a-z0-9-]{0,63}$/
-const maxModels = 256
 
 /** A `models.json` provider id the settings page may write: a Pi provider id, or a new one for a compatible endpoint. */
 export function providerIdOf(raw: unknown): string {
@@ -25,40 +23,28 @@ export function apiKeyOf(body: Record<string, unknown>): string {
   return apiKey
 }
 
-export type ProviderConfig = { apiKey?: string; baseUrl?: string; api?: string; models?: string[] }
+export type ProviderEdit = { apiKey?: string; config?: Record<string, unknown> }
 
-/** The editable fields of one `models.json` provider entry; omitted fields stay as they are, an empty value clears the field. */
-export function providerConfigOf(body: Record<string, unknown>): ProviderConfig {
-  const config: ProviderConfig = {}
-  const { apiKey, baseUrl, api, models } = body
-  if (apiKey !== undefined && apiKey !== '') config.apiKey = apiKeyOf(body)
-  if (baseUrl !== undefined) {
-    if (typeof baseUrl !== 'string' || baseUrl.length > 2048) throw new SettingsInputError('"baseUrl" must be an http(s) URL up to 2048 characters.')
-    const value = baseUrl.trim()
-    if (value !== '') {
-      let protocol: string
-      try {
-        protocol = new URL(value).protocol
-      } catch {
-        throw new SettingsInputError('"baseUrl" must be an http(s) URL.')
-      }
-      if (protocol !== 'http:' && protocol !== 'https:') throw new SettingsInputError('"baseUrl" must be an http(s) URL.')
-    }
-    config.baseUrl = value
+/** `{ "apiKey"?: string, "config"?: object }`: the key field is separate; `config` is Pi's provider entry without it. */
+export function providerEditOf(body: Record<string, unknown>): ProviderEdit {
+  const edit: ProviderEdit = {}
+  const { apiKey, config } = body
+  if (apiKey !== undefined && apiKey !== '') edit.apiKey = apiKeyOf(body)
+  if (config !== undefined) {
+    if (config === null || typeof config !== 'object' || Array.isArray(config)) throw new SettingsInputError('"config" must be a JSON object.')
+    if (Object.hasOwn(config, 'apiKey')) throw new SettingsInputError('Set the key in the API key field, not inside the provider JSON.')
+    edit.config = config as Record<string, unknown>
   }
-  if (api !== undefined) {
-    if (typeof api !== 'string' || (api !== '' && !apiPattern.test(api))) {
-      throw new SettingsInputError(`"api" must be empty or match ${apiPattern.source}.`)
-    }
-    config.api = api
+  return edit
+}
+
+/** `{ "modelOverrides": object }`: Pi's top-level model overrides, written as given. */
+export function modelOverridesOf(body: Record<string, unknown>): Record<string, unknown> {
+  const { modelOverrides } = body
+  if (modelOverrides === null || typeof modelOverrides !== 'object' || Array.isArray(modelOverrides)) {
+    throw new SettingsInputError('"modelOverrides" must be a JSON object.')
   }
-  if (models !== undefined) {
-    if (!Array.isArray(models) || models.length > maxModels) throw new SettingsInputError(`"models" must be an array of up to ${maxModels} ids.`)
-    const ids = models.map((id) => (typeof id === 'string' ? id.trim() : ''))
-    if (ids.some((id) => !modelPattern.test(id))) throw new SettingsInputError(`Every model id must match ${modelPattern.source}.`)
-    config.models = [...new Set(ids)]
-  }
-  return config
+  return modelOverrides as Record<string, unknown>
 }
 
 /** `{ "provider": string, "model": string }`, which must be one of `models`, the models Pi can use. */

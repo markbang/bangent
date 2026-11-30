@@ -177,14 +177,14 @@ export function idlePi(root: string, agentDir: string): PiService {
   const projects = new Projects(root)
   const hosts = new SessionHosts({ start: () => ({ agentDir }) })
   const config = { provider: 'fake', requestedProvider: 'fake', status: 'ready', model: 'fake/fake-1', agentDir, workspaceRoot: projects.root, workspaceRootSource: 'env' } as const
-  const view = async () => ({ provider: 'fake' as const, status: 'ready' as const, model: 'fake/fake-1', providers: [], models: [], agentDir })
+  const view = async () => ({ provider: 'fake' as const, status: 'ready' as const, model: 'fake/fake-1', providers: [], models: [], modelOverrides: {}, agentDir })
   return {
     config: { ...config },
     hosts,
     projects,
     trust: new ProjectTrust(agentDir, () => undefined),
     agentDir,
-    settings: { config: async () => ({ ...config }), view, setProvider: view, removeProvider: view, setModel: view },
+    settings: { config: async () => ({ ...config }), view, setProvider: view, removeProvider: view, setModel: view, setModelOverrides: view },
     close: () => hosts.close(),
   }
 }

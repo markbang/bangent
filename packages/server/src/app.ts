@@ -150,7 +150,7 @@ export function createChatApp({ auth, pi, sessions, attachments, heartbeatMs = 1
 
   app.put('/api/settings/providers/:id', async (c) => {
     assertNoQuery(c)
-    const body = await readJson(c, '{ "apiKey"?: string, "baseUrl"?: string, "api"?: string, "models"?: string[] }', 'invalid-settings')
+    const body = await readJson(c, '{ "apiKey"?: string, "config"?: object }', 'invalid-settings')
     return c.json(await settingsChange(settings.setProvider(c.req.param('id'), body)))
   })
 
@@ -162,6 +162,11 @@ export function createChatApp({ auth, pi, sessions, attachments, heartbeatMs = 1
   app.put(paths.settingsModel, async (c) => {
     const body = await readJson(c, '{ "provider": string, "model": string }', 'invalid-settings')
     return c.json(await settingsChange(settings.setModel(body)))
+  })
+
+  app.put(paths.settingsModelOverrides, async (c) => {
+    const body = await readJson(c, '{ "modelOverrides": object }', 'invalid-settings')
+    return c.json(await settingsChange(settings.setModelOverrides(body)))
   })
 
   app.get(paths.projects, (c) => c.json({ root: projects.root, projects: projects.list() }))

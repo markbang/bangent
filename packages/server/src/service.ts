@@ -9,7 +9,7 @@ import { SessionHosts } from './pi/hosts'
 import { type PiProbe, probePi } from './pi/probe'
 import { ProjectTrust } from './pi/trust'
 import { Projects } from './projects/projects'
-import { modelOf, providerConfigOf, providerIdOf, SettingsInputError } from './settings/input'
+import { modelOf, modelOverridesOf, providerEditOf, providerIdOf, SettingsInputError } from './settings/input'
 import { moveSavedSettings } from './settings/legacy'
 
 type Env = Record<string, string | undefined>
@@ -133,6 +133,8 @@ export interface Settings {
   removeProvider(provider: string): Promise<SettingsView>
   /** Sets `defaultProvider` and `defaultModel` in `settings.json` from `{ provider, model }`, a model Pi can use. */
   setModel(body: Record<string, unknown>): Promise<SettingsView>
+  /** Replaces the top-level `modelOverrides` in `models.json`. */
+  setModelOverrides(body: Record<string, unknown>): Promise<SettingsView>
 }
 
 export interface PiServiceStart {
@@ -302,17 +304,15 @@ export async function startPiService({ env = process.env, cwd = process.cwd(), d
 
   function view(): SettingsView {
     let providers: SettingsView['providers'] = []
+    let modelOverrides: Record<string, unknown> = {}
     let fileError: string | undefined
     try {
-      providers = Object.entries(agent.models().providers).map(([id, entry]) => ({
-        id,
-        key: entry.apiKey !== undefined,
-        ...(typeof entry.baseUrl === 'string' && { baseUrl: entry.baseUrl }),
-        ...(typeof entry.api === 'string' && { api: entry.api }),
-        ...(Array.isArray(entry.models) && {
-          models: entry.models.flatMap((model) => (model !== null && typeof model === 'object' && !Array.isArray(model) && typeof (model as { id?: unknown }).id === 'string' ? [(model as { id: string }).id] : [])),
-        }),
-      }))
+      const models = agent.models()
+      providers = Object.entries(models.providers).map(([id, entry]) => {
+        const { apiKey, ...config } = entry
+        return { id, key: apiKey !== undefined, config }
+      })
+      modelOverrides = agent.modelOverrides()
     } catch (error) {
       fileError = message(error)
     }
@@ -323,6 +323,7 @@ export async function startPiService({ env = process.env, cwd = process.cwd(), d
       model: config.model ?? null,
       providers,
       models: probed?.models ?? [],
+      modelOverrides,
       agentDir: agent.path,
       ...(error !== undefined && { error }),
     }
@@ -354,7 +355,7 @@ export async function startPiService({ env = process.env, cwd = process.cwd(), d
         await refresh()
         return view()
       },
-      setProvider: (id, body) => change(() => agent.setProvider(providerIdOf(id), providerConfigOf(body))),
+      setProvider: (id, body) => change(() => agent.setProvider(providerIdOf(id), providerEditOf(body))),
       removeProvider: (id) =>
         change(() => {
           const provider = providerIdOf(id)
@@ -366,6 +367,7 @@ export async function startPiService({ env = process.env, cwd = process.cwd(), d
           const model = modelOf(body, probed?.models ?? [])
           agent.setDefaultModel(model.provider, model.id)
         }),
+      setModelOverrides: (body) => change(() => agent.setModelOverrides(modelOverridesOf(body))),
     },
     async close() {
       await writes

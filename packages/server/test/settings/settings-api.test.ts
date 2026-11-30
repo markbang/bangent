@@ -78,13 +78,14 @@ describe('settings API on Pi files', () => {
     const { base: empty } = tempBase()
     const unset = await call(await start(empty), 'GET', '/api/settings')
     const { base: ready } = tempBase()
-    writeAgentFile(ready, 'models.json', { providers: { fake: { ...fakeEntry(), apiKey: key, models: [{ ...fakeModel('fake-1'), name: 'Local editor', contextWindow: 96000 }] } } })
+    const readyModels = [{ ...fakeModel('fake-1'), name: 'Local editor', contextWindow: 96000 }]
+    writeAgentFile(ready, 'models.json', { providers: { fake: { ...fakeEntry(), apiKey: key, models: readyModels } } })
     writeAgentFile(ready, 'settings.json', { defaultProvider: 'fake', defaultModel: 'fake-1' })
     const configured = await call(await start(ready), 'GET', '/api/settings')
-    expect(unset).toEqual({ status: 200, body: { provider: 'pi', status: 'needs-setup', model: null, providers: [], models: [], agentDir: agentDirOf(empty), error: noModel(empty) } })
+    expect(unset).toEqual({ status: 200, body: { provider: 'pi', status: 'needs-setup', model: null, providers: [], models: [], modelOverrides: {}, agentDir: agentDirOf(empty), error: noModel(empty) } })
     expect(configured).toEqual({
       status: 200,
-      body: { provider: 'pi', status: 'ready', model: 'fake/fake-1', providers: [{ id: 'fake', key: true, baseUrl: fakeUrl, api: 'openai-completions', models: ['fake-1'] }], models: [{ provider: 'fake', id: 'fake-1', name: 'Local editor', contextWindow: 96000 }], agentDir: agentDirOf(ready) },
+      body: { provider: 'pi', status: 'ready', model: 'fake/fake-1', providers: [{ id: 'fake', key: true, config: { baseUrl: fakeUrl, api: 'openai-completions', models: readyModels } }], models: [{ provider: 'fake', id: 'fake-1', name: 'Local editor', contextWindow: 96000 }], modelOverrides: {}, agentDir: agentDirOf(ready) },
     })
   }, 30_000)
 
@@ -104,7 +105,7 @@ describe('settings API on Pi files', () => {
     expect(beforeChat.refused).toBeString()
     expect(saved).toEqual({
       status: 200,
-      body: { provider: 'pi', status: 'ready', model: 'fake/fake-1', providers: [{ id: 'fake', key: true, baseUrl: fakeUrl, api: 'openai-completions', models: ['fake-1'] }], models: [{ provider: 'fake', id: 'fake-1', contextWindow: 128000 }], agentDir: agentDirOf(base) },
+      body: { provider: 'pi', status: 'ready', model: 'fake/fake-1', providers: [{ id: 'fake', key: true, config: fakeEntry() }], models: [{ provider: 'fake', id: 'fake-1', contextWindow: 128000 }], modelOverrides: {}, agentDir: agentDirOf(base) },
     })
     expect(file).toEqual({ providers: { fake: { ...fakeEntry(), apiKey: key } } })
     expect(statSync(join(agentDirOf(base), 'models.json')).mode & 0o777).toBe(0o600)
@@ -114,33 +115,49 @@ describe('settings API on Pi files', () => {
     expect(removedChat.refused).toBeString()
   }, 60_000)
 
-  test('a provider endpoint and its model ids are edited in models.json, and an empty field clears it', async () => {
+  test('a provider entry is written from its full JSON, with the key kept out of the editor', async () => {
     const { base } = tempBase()
     const server = await start(base)
-    const created = await call(server, 'PUT', '/api/settings/providers/mine', {
+    const config = {
+      name: 'My gateway',
       baseUrl: 'http://127.0.0.1:9/v1',
       api: 'openai-completions',
-      models: ['m1', 'm2'],
-      apiKey: key,
-    })
-    expect(created.body).toMatchObject({
-      providers: [{ id: 'mine', key: true, baseUrl: 'http://127.0.0.1:9/v1', api: 'openai-completions', models: ['m1', 'm2'] }],
-    })
-    const first = readAgentFile(base, 'models.json').providers.mine
-    expect(first).toMatchObject({ baseUrl: 'http://127.0.0.1:9/v1', api: 'openai-completions', apiKey: key })
-    expect(first.models.map((model: { id: string }) => model.id)).toEqual(['m1', 'm2'])
-    expect(first.models[0]).toMatchObject({ id: 'm1', name: 'm1', reasoning: false, input: ['text'], contextWindow: 128000, maxTokens: 16384 })
+      headers: { 'X-Tenant': 'one' },
+      compat: { supportsDeveloperRole: false },
+      models: [
+        { ...fakeModel('m1'), reasoning: true, contextWindow: 96000 },
+        { ...fakeModel('m2') },
+      ],
+    }
+    const created = await call(server, 'PUT', '/api/settings/providers/mine', { config, apiKey: key })
+    expect(created.body).toMatchObject({ providers: [{ id: 'mine', key: true, config }] })
+    expect(readAgentFile(base, 'models.json').providers.mine).toEqual({ ...config, apiKey: key })
 
-    const kept = await call(server, 'PUT', '/api/settings/providers/mine', { baseUrl: 'https://gateway.example/v1', api: 'anthropic-messages', models: ['m2'] })
-    expect(kept.body).toMatchObject({ providers: [{ id: 'mine', key: true, baseUrl: 'https://gateway.example/v1', api: 'anthropic-messages', models: ['m2'] }] })
-    const second = readAgentFile(base, 'models.json').providers.mine
-    expect(second.apiKey).toBe(key)
-    expect(second.models.map((model: { id: string }) => model.id)).toEqual(['m2'])
-    expect(second.models[0]).toEqual(first.models[1])
+    const next = { ...config, baseUrl: 'https://gateway.example/v1', api: 'anthropic-messages', models: [config.models[1]] }
+    const kept = await call(server, 'PUT', '/api/settings/providers/mine', { config: next })
+    expect(kept.body).toMatchObject({ providers: [{ id: 'mine', key: true, config: next }] })
+    expect(readAgentFile(base, 'models.json').providers.mine).toEqual({ ...next, apiKey: key })
 
-    const cleared = await call(server, 'PUT', '/api/settings/providers/mine', { baseUrl: '', api: '', models: [] })
-    expect(cleared.body).toMatchObject({ providers: [{ id: 'mine', key: true }] })
+    const cleared = await call(server, 'PUT', '/api/settings/providers/mine', { config: {} })
+    expect(cleared.body).toMatchObject({ providers: [{ id: 'mine', key: true, config: {} }] })
     expect(readAgentFile(base, 'models.json').providers.mine).toEqual({ apiKey: key })
+
+    const refused = await call(server, 'PUT', '/api/settings/providers/mine', { config: { apiKey: 'inside-json' } })
+    expect(refused.status).toBe(400)
+    expect(refused.body.error.message).toContain('API key field')
+  }, 30_000)
+
+  test('the top-level model overrides are written and can be cleared', async () => {
+    const { base } = tempBase()
+    const server = await start(base)
+    const overrides = { 'gpt-x': { contextWindow: 200000, reasoning: true, compat: { supportsDeveloperRole: false } } }
+    const saved = await call(server, 'PUT', '/api/settings/model-overrides', { modelOverrides: overrides })
+    expect(saved.body).toMatchObject({ modelOverrides: overrides })
+    expect(readAgentFile(base, 'models.json')).toEqual({ $schema: 'https://pi.dev/schemas/models.schema.json', providers: {}, modelOverrides: overrides })
+
+    const cleared = await call(server, 'PUT', '/api/settings/model-overrides', { modelOverrides: {} })
+    expect(cleared.body).toMatchObject({ modelOverrides: {} })
+    expect(readAgentFile(base, 'models.json')).toEqual({ $schema: 'https://pi.dev/schemas/models.schema.json', providers: {} })
   }, 30_000)
 
   test("the default model is one Pi can use, kept in settings.json beside Pi's other settings, and a new chat starts on it", async () => {
