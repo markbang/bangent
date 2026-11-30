@@ -12,7 +12,7 @@ import { type Ask, type AskAnswer, askId, AskStack } from './asks'
 import { AttachmentUploadError, oversizeMessage, uploadAttachment } from './attachments-client'
 import { Composer, type PiChoices } from './composer'
 import { type BuiltinCommand, shellCommand } from './composer-model'
-import { ConversationList, sessionLabel, type Session } from './conversation-list'
+import { ConversationList, orderProjects, sessionLabel, type Session } from './conversation-list'
 import { MessageList } from './message-list'
 import { themeActionLabel, ThemeToggle, useTheme } from './theme-toggle'
 import { useSession } from './use-session'
@@ -166,6 +166,19 @@ const styles = stylex.create({
   },
   writingArea: {
     paddingBlockStart: space.sm,
+  },
+  projectBar: {
+    display: 'flex',
+    alignItems: 'center',
+    paddingBottom: space.xs,
+  },
+  projectPicker: {
+    minHeight: 0,
+    paddingBlock: space.xs,
+    paddingInline: space.sm,
+    fontSize: type.captionSize,
+    lineHeight: type.captionLineHeight,
+    color: color.ink2,
   },
   status: {
     display: 'flex',
@@ -410,7 +423,9 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
   const activeTitle = activeSession?.title ?? snapshot?.session.title ?? ''
   const activeLabel = activeSession ? sessionLabel(activeSession.title, activeSession.hasMessages) : snapshot ? sessionLabel(snapshot.session.title, hasMessages) : ''
   const currentProject = snapshot?.session.project ?? '.'
+  const orderedProjects = useMemo(() => orderProjects(projects), [projects])
   const activeProject = projects.find((project) => project.id === currentProject)
+  const newProjectAction = 'New project…'
 
   const selectSession = (id: string) => {
     if (id !== activeId) {
@@ -425,6 +440,20 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
     const session = await api.sessions.create(target && target !== '.' ? { project: target } : {})
     setSessions((current) => [{ ...session, hasMessages: false, running: false, updatedAt: Date.now() }, ...current.filter((entry) => entry.id !== session.id)])
     selectSession(session.id)
+  }
+
+  const switchProject = async (project: string) => {
+    if (sessionId === undefined || hasMessages) return
+    setComposerError(undefined)
+    draftSave.flush()
+    try {
+      const updated = await api.sessions.setProject(sessionId, project)
+      setSessions((current) => current.map((entry) => (entry.id === updated.id ? { ...entry, project: updated.project } : entry)))
+      setChoices(undefined)
+      reload()
+    } catch (error) {
+      setComposerError(message(error))
+    }
   }
 
   const openNewProject = () => {
@@ -447,7 +476,8 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
       setProjects((current) => [...current.filter((entry) => entry.id !== created.id), created].sort((a, b) => a.name.localeCompare(b.name)))
       setNewProjectOpen(false)
       setProjectName('')
-      await newSession(created.id)
+      if (ready && !hasMessages && sessionId !== undefined) await switchProject(created.id)
+      else await newSession(created.id)
     } catch (error) {
       setProjectError(message(error))
     } finally {
@@ -773,6 +803,26 @@ export function ChatPage({ sessionId }: { sessionId?: string }) {
             </h1>
           ) : null}
           <div {...stylex.props(styles.writingArea)}>
+            {ready && !hasMessages && orderedProjects.length > 0 ? (
+              <div {...stylex.props(styles.projectBar)}>
+                <Menu
+                  triggerTestId="project-picker"
+                  trigger={
+                    <Button variant="quiet" style={styles.projectPicker}>
+                      <Icon name="folder" tone="inherit" />
+                      <span>{activeProject?.name ?? currentProject}</span>
+                      <Icon name="chevron-down" />
+                    </Button>
+                  }
+                  items={[...orderedProjects.map((project) => project.name), { separator: true }, newProjectAction]}
+                  onSelect={(item) => {
+                    if (item === newProjectAction) return openNewProject()
+                    const target = orderedProjects.find((project) => project.name === item)
+                    if (target && target.id !== currentProject) void switchProject(target.id)
+                  }}
+                />
+              </div>
+            ) : null}
             <AskStack asks={asks} onAnswer={answer} />
             <div data-testid="chat-status" role={hostError || notices.some((notice) => notice.kind === 'error') ? 'alert' : 'status'} {...stylex.props(styles.footerLines)}>
               {hostError ? (

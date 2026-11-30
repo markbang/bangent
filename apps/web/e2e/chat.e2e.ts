@@ -383,6 +383,17 @@ test('projects: sessions group by project, a new project can be created, and one
   await sessionReady(page)
   await expect(sidebar(page).getByTestId('project-toggle')).toHaveText(['app', 'fresh', 'trusty'])
   expect(existsSync(join(e2eWorkspace, 'fresh'))).toBe(true)
+  await expect(page.getByTestId('project-picker')).toHaveText('fresh')
+
+  await newChat(page, 'app')
+  await expect(page.getByTestId('project-picker')).toHaveText('app')
+  await page.getByTestId('project-picker').click()
+  await page.getByRole('menuitem', { name: 'fresh', exact: true }).click()
+  await expect(page.getByTestId('project-picker')).toHaveText('fresh')
+  await expect(sidebar(page).locator('[data-testid="project-group"][data-project="fresh"] [aria-current="page"]')).toHaveCount(1)
+  await send(page, "Where now? [[bash: pwd]]")
+  await expect(lastAssistantText(page)).toHaveText(`Tool said: ${join(e2eWorkspace, 'fresh')}`)
+  await expect(page.getByTestId('project-picker')).toHaveCount(0)
 
   await sidebar(page).locator('[data-testid="project-group"][data-project="trusty"]').getByTestId('project-new-chat').click()
   await sessionReady(page)

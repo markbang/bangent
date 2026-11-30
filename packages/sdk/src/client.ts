@@ -168,6 +168,8 @@ export function createClient({ baseUrl = '', fetch: send = (input, init) => glob
       trust: (sessionId: string, choice: TrustChoice) => read<Ok>(paths.trust(sessionId), jsonBody('POST', { choice })),
       saveDraft: (sessionId: string, draft: string, options?: CallOptions) => read<Ok>(paths.draft(sessionId), jsonBody('PUT', { draft }, options)),
       rename: async (sessionId: string, title: string): Promise<SessionSummary> => (await read<SessionAnswer>(paths.session(sessionId), jsonBody('PATCH', { title }))).session,
+      setProject: async (sessionId: string, project: string): Promise<SessionSummary> =>
+        (await read<SessionAnswer>(paths.session(sessionId), jsonBody('PATCH', { project }))).session,
       delete: async (sessionId: string) => void (await call(paths.session(sessionId), { method: 'DELETE' })),
       files: async (sessionId: string, query: string, options?: CallOptions): Promise<string[]> =>
         (await read<FileList>(`${paths.files(sessionId)}?q=${encodeURIComponent(query)}`, { ...options })).files,

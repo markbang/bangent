@@ -80,6 +80,9 @@ export type DraftBody = { draft: string }
 /** `""` falls back to the automatic title. */
 export type RenameSessionBody = { title: string }
 
+/** Rename any session, or move an unprompted session to another project before its first message. */
+export type UpdateSessionBody = { title?: string; project?: string }
+
 export type Ok = { ok: true }
 
 export const maxAttachmentBytes = 10 * 1024 * 1024

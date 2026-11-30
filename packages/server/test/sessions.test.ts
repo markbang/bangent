@@ -250,6 +250,16 @@ describe('projects', () => {
     expect((await server.call('GET', '/api/projects')).body.projects.map((project: { id: string }) => project.id)).toEqual(['app', 'notes'])
     expect((await server.call('POST', '/api/projects', { name: 'notes' })).status).toBe(409)
     for (const name of ['', '   ', '.', '..', '.hidden', 'a/b', 'a\\b']) expect((await server.call('POST', '/api/projects', { name })).status).toBe(400)
+
+    const moved = await server.call('PATCH', `/api/sessions/${id}`, { project: 'notes' })
+    expect(moved.status).toBe(200)
+    expect(moved.body.session.project).toBe('notes')
+    const movedSnap = await server.snapshot(id)
+    expect(movedSnap.session).toMatchObject({ project: 'notes', cwd: join(projectsOf(base), 'notes') })
+    await server.prompt(id, 'Where am I? [[bash: pwd]]')
+    const afterPrompt = await follow(server, id, settled, { from: movedSnap })
+    expect(assistantText(afterPrompt.view)).toContain(`Tool said: ${join(projectsOf(base), 'notes')}`)
+    expect((await server.call('PATCH', `/api/sessions/${id}`, { project: 'app' })).status).toBe(409)
   }, 30_000)
 
   test("a project with its own Pi files asks for trust first, and the answer lands in Pi's trust.json", async () => {

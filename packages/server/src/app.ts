@@ -448,12 +448,38 @@ export function createChatApp({ auth, pi, sessions, attachments, heartbeatMs = 1
   })
 
   app.patch('/api/sessions/:id', async (c) => {
-    const row = rowOf(c)
-    const { title } = await readJson(c, '{ "title": string }', 'invalid-title')
-    if (typeof title !== 'string' || title.length > maxTitleLength) {
+    let row = rowOf(c)
+    const { title, project } = await readJson(c, '{ "title"?: string, "project"?: string }', 'invalid-body')
+    if (title === undefined && project === undefined) {
+      throw new ApiError(400, 'invalid-body', 'Send "title" and/or "project".')
+    }
+    if (title !== undefined && (typeof title !== 'string' || title.length > maxTitleLength)) {
       throw new ApiError(400, 'invalid-title', `"title" must be a string of at most ${maxTitleLength} characters; send "" to use the automatic title.`)
     }
-    return c.json({ session: summary(ownerSessions(c).rename(row.id, title)!) })
+    if (project !== undefined) {
+      if (typeof project !== 'string') throw new ApiError(400, 'invalid-project', '"project" must be a project id from /api/projects.')
+      let path: string
+      try {
+        path = projects.resolve(project).path
+      } catch (error) {
+        if (error instanceof ProjectError) throw new ApiError(400, 'invalid-project', error.message)
+        throw error
+      }
+      if (path !== row.cwd) {
+        if (row.hasMessages) {
+          throw new ApiError(409, 'pi-refused', 'Cannot change the project of a session that has already started.')
+        }
+        await hosts.stop(row.id)
+        if (row.piSessionFile?.endsWith('.jsonl')) rmSync(row.piSessionFile, { force: true })
+        const moved = ownerSessions(c).setCwd(row.id, path)
+        if (!moved) throw new ApiError(409, 'pi-refused', 'Cannot change the project of a session that has already started.')
+        row = moved
+      }
+    }
+    if (title !== undefined) {
+      row = ownerSessions(c).rename(row.id, title)!
+    }
+    return c.json({ session: summary(row) })
   })
 
   app.delete('/api/sessions/:id', async (c) => {

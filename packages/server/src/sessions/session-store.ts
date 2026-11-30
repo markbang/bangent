@@ -115,6 +115,14 @@ export class OwnerSessions {
     return this.get(id)
   }
 
+  /** Moves an unprompted session to another project directory; returns undefined if not found or already started. */
+  setCwd(id: string, cwd: string): SessionRow | undefined {
+    const changed = this.#db
+      .query('UPDATE sessions SET cwd = ?, pi_session_file = NULL WHERE session_id = ? AND user_id = ? AND prompted = 0')
+      .run(cwd, id, this.userId).changes
+    return changed > 0 ? this.get(id) : undefined
+  }
+
   saveDraft(id: string, draft: string): boolean {
     return this.#db.query('UPDATE sessions SET draft = ? WHERE session_id = ? AND user_id = ?').run(draft, id, this.userId).changes > 0
   }
