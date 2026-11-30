@@ -1,0 +1,14 @@
+{
+  "name": "@bangent/agent",
+  "private": true,
+  "type": "module",
+  "scripts": { "start": "bun src/serve.ts" },
+  "dependencies": {
+    "@bangent/internal": "workspace:*",
+    "@bangent/pi-extension-bangent": "workspace:*",
+    "@bangent/protocol": "workspace:*",
+    "@bangent/sandbox": "workspace:*",
+    "@earendil-works/pi-coding-agent": "1.6.1",
+    "hono": "4.13.23"
+  }
+}

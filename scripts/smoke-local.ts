@@ -11,11 +11,11 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { readRecords } from '../packages/sdk/src/client'
-import { createChatApp } from '../packages/server/src/app'
-import { AttachmentStore } from '../packages/server/src/attachments/attachment-store'
+import { testApp } from '../packages/server/test/helpers'
+import { AttachmentStore } from '../packages/agent/src/attachments/attachment-store'
 import { AuthService } from '../packages/server/src/auth/auth'
-import { platformAgentDir, startPiService, workspaceRoot } from '../packages/server/src/service'
-import { SessionStore } from '../packages/server/src/sessions/session-store'
+import { platformAgentDir, startPiService, workspaceRoot } from '../packages/agent/src/service'
+import { SessionStore } from '../packages/agent/src/sessions/session-store'
 
 const base = mkdtempSync(join(tmpdir(), 'bangent-smoke-'))
 const db = join(base, 'data', 'bangent.sqlite')
@@ -45,7 +45,7 @@ const login = await auth.login({ email: 'smoke@example.test', password: 'smoke-p
 if (!login.ok) throw new Error('smoke-local: signing in failed')
 const sessions = new SessionStore({ path: db })
 const attachments = new AttachmentStore({ path: db, root: join(base, 'data', 'attachments') })
-const app = createChatApp({ auth, pi, sessions, attachments })
+const app = testApp({ auth, pi, sessions, attachments })
 const call = (method: string, path: string, body?: unknown, headers: Record<string, string> = {}) =>
   app.fetch(
     new Request(`http://localhost${path}`, {

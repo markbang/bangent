@@ -1,7 +1,7 @@
 import { Database } from 'bun:sqlite'
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
-import { fallbackTitleFromJson } from '../sessions/title'
+import { fallbackTitleFromJson } from './title'
 
 const migrationsDir = join(import.meta.dir, 'migrations')
 
@@ -13,8 +13,8 @@ export function defaultDatabasePath(): string {
 export function openDatabase(path: string = defaultDatabasePath()): Database {
   if (path !== ':memory:') mkdirSync(dirname(resolve(path)), { recursive: true })
   const db = new Database(path, { create: true, strict: true })
-  db.run('PRAGMA journal_mode = WAL')
   db.run('PRAGMA busy_timeout = 5000')
+  db.run('PRAGMA journal_mode = WAL')
   db.run('PRAGMA foreign_keys = ON')
   if (path !== ':memory:') ownerOnly(path)
   migrate(db)
@@ -47,7 +47,8 @@ function listMigrations(): Migration[] {
 export function migrate(db: Database): void {
   db.function('bangent_title_from_messages', { deterministic: true }, (raw: unknown) => fallbackTitleFromJson(raw))
   const migrations = listMigrations()
-  const current = db.query<{ user_version: number }, []>('PRAGMA user_version').get()?.user_version ?? 0
+  const versionOf = () => db.query<{ user_version: number }, []>('PRAGMA user_version').get()?.user_version ?? 0
+  const current = versionOf()
   const latest = migrations.length
   if (current > latest) {
     throw new Error(`Database is at schema version ${current}, newer than the latest migration ${latest}. Upgrade the server.`)
@@ -55,8 +56,9 @@ export function migrate(db: Database): void {
   for (const { version, file } of migrations.slice(current)) {
     const sql = readFileSync(join(migrationsDir, file), 'utf8')
     db.transaction(() => {
+      if (versionOf() >= version) return
       db.run(sql)
       db.run(`PRAGMA user_version = ${version}`)
-    })()
+    }).immediate()
   }
 }

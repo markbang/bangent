@@ -1,0 +1,13 @@
+{
+  "name": "@bangent/internal",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./agent-link": "./src/agent-link.ts",
+    "./database": "./src/db/database.ts",
+    "./title": "./src/db/title.ts",
+    "./http": "./src/http.ts",
+    "./platform-access": "./src/platform-access.ts"
+  },
+  "dependencies": { "@bangent/protocol": "workspace:*", "hono": "4.13.23" }
+}

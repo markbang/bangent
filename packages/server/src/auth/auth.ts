@@ -1,7 +1,7 @@
 import type { Database } from 'bun:sqlite'
 import { createHash } from 'node:crypto'
 import { minPasswordLength } from '@bangent/protocol'
-import { openDatabase } from '../db/database'
+import { openDatabase } from '@bangent/internal/database'
 
 export type AuthUser = { id: string; email: string }
 

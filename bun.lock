@@ -37,6 +37,24 @@
         "vite": "8.4.0",
       },
     },
+    "packages/agent": {
+      "name": "@bangent/agent",
+      "dependencies": {
+        "@bangent/internal": "workspace:*",
+        "@bangent/pi-extension-bangent": "workspace:*",
+        "@bangent/protocol": "workspace:*",
+        "@bangent/sandbox": "workspace:*",
+        "@earendil-works/pi-coding-agent": "1.6.1",
+        "hono": "4.13.23",
+      },
+    },
+    "packages/internal": {
+      "name": "@bangent/internal",
+      "dependencies": {
+        "@bangent/protocol": "workspace:*",
+        "hono": "4.13.23",
+      },
+    },
     "packages/pi-extension-bangent": {
       "name": "@bangent/pi-extension-bangent",
       "dependencies": {
@@ -65,13 +83,12 @@
     "packages/server": {
       "name": "@bangent/server",
       "dependencies": {
-        "@bangent/pi-extension-bangent": "workspace:*",
+        "@bangent/internal": "workspace:*",
         "@bangent/protocol": "workspace:*",
-        "@bangent/sandbox": "workspace:*",
-        "@earendil-works/pi-coding-agent": "1.6.1",
         "hono": "4.13.23",
       },
       "devDependencies": {
+        "@bangent/sandbox": "workspace:*",
         "@bangent/sdk": "workspace:*",
       },
     },
@@ -175,6 +192,10 @@
     "@babel/traverse": ["@babel/traverse@7.29.15", "", { "dependencies": { "@babel/code-frame": "^7.29.7", "@babel/generator": "^7.29.15", "@babel/helper-globals": "^7.29.7", "@babel/parser": "^7.29.15", "@babel/template": "^7.29.7", "@babel/types": "^7.29.15", "debug": "^4.3.1" } }, "sha512-ZfawBo2i8vvt+BTt37dWDKBPjUfm/H+bw+ltwsCRhW7gPtyNVwUXuNo54eO2Xo+P4VXpalPFfFISbBTRKC8SOQ=="],
 
     "@babel/types": ["@babel/types@7.29.15", "", { "dependencies": { "@babel/helper-string-parser": "^7.29.15", "@babel/helper-validator-identifier": "^7.29.7" } }, "sha512-/XKpKDakL//LZ66bq1XsZOswuqeI5MZqPLDu18o3XdkU1fNJ7bdPtzgnc4ZNS+bBGHV0FJG8jjb8SwcC3nNVQQ=="],
+
+    "@bangent/agent": ["@bangent/agent@workspace:packages/agent"],
+
+    "@bangent/internal": ["@bangent/internal@workspace:packages/internal"],
 
     "@bangent/pi-extension-bangent": ["@bangent/pi-extension-bangent@workspace:packages/pi-extension-bangent"],
 

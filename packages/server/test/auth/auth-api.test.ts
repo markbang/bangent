@@ -3,13 +3,12 @@ import { Database } from 'bun:sqlite'
 import { mkdtempSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createChatApp } from '../../src/app'
 import { AuthService, type AuthOptions } from '../../src/auth/auth'
 import { guardPage, safeNext } from '../../src/auth/pages'
-import { AttachmentStore } from '../../src/attachments/attachment-store'
+import { AttachmentStore } from '../../../agent/src/attachments/attachment-store'
 import { clientIpOf } from '../../src/forwarded'
-import { SessionStore } from '../../src/sessions/session-store'
-import { idlePi } from '../helpers'
+import { SessionStore } from '../../../agent/src/sessions/session-store'
+import { idlePi, testApp } from '../helpers'
 import { sessionHeaders } from './helpers'
 
 const email = 'Owner@Example.test'
@@ -32,7 +31,7 @@ function server(options: Omit<AuthOptions, 'path'> = {}) {
   const attachments = new AttachmentStore({ path, root: join(dir, 'attachments') })
   const pi = idlePi(join(dir, 'projects'), join(dir, 'agent'))
   closers.push(() => auth.close(), () => sessions.close(), () => attachments.close(), () => void pi.close())
-  const app = createChatApp({ auth, pi, sessions, attachments })
+  const app = testApp({ auth, pi, sessions, attachments })
   const fetch = (path: string, init: RequestInit & { ip?: string } = {}) => app.fetch(new Request(`${origin}${path}`, init), { ip: init.ip ?? '203.0.113.7' })
   const json = (method: string, path: string, body: unknown, headers: Record<string, string> = {}, ip?: string) =>
     fetch(path, { method, headers: { 'content-type': 'application/json', origin, ...headers }, body: JSON.stringify(body), ...(ip && { ip }) })

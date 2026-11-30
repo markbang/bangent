@@ -3,16 +3,26 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createChatApp } from '../src/app'
-import { AttachmentStore } from '../src/attachments/attachment-store'
+import { AttachmentStore } from '../../agent/src/attachments/attachment-store'
 import { AuthService } from '../src/auth/auth'
-import { SessionHosts } from '../src/pi/hosts'
-import { ProjectTrust } from '../src/pi/trust'
-import { Projects } from '../src/projects/projects'
-import { type PiService, startPiService } from '../src/service'
-import { adoptEarlierSessions } from '../src/sessions/legacy'
-import { resumeInterruptedRuns } from '../src/sessions/resume-runs'
-import { SessionStore } from '../src/sessions/session-store'
+import { SessionHosts } from '../../agent/src/pi/hosts'
+import { ProjectTrust } from '../../agent/src/pi/trust'
+import { Projects } from '../../agent/src/projects/projects'
+import { type PiService, startPiService } from '../../agent/src/service'
+import { adoptEarlierSessions } from '../../agent/src/sessions/legacy'
+import { resumeInterruptedRuns } from '../../agent/src/sessions/resume-runs'
+import { SessionStore } from '../../agent/src/sessions/session-store'
 import { ownerEmail, ownerPassword, signedIn } from './auth/helpers'
+
+import { createAgentApp, type AgentAppOptions } from '../../agent/src/app'
+import { agentClient } from '../src/agent-client'
+import { PlatformAccess } from '@bangent/internal/platform-access'
+
+export function testApp({ auth, ...options }: Omit<AgentAppOptions, 'authorization'> & { auth: AuthService }) {
+  const authorization = 'Bearer test-agent'
+  const worker = createAgentApp({ ...options, authorization })
+  return createChatApp({ auth, access: options.pi.platformAccess ?? new PlatformAccess(), agent: agentClient('http://agent', authorization, async (r) => worker.fetch(r)) })
+}
 
 const bases: string[] = []
 
@@ -69,7 +79,7 @@ export async function boot(
   const adopted = adoptEarlierSessions({ store: sessionStore, dataDir, workspaceRoot: pi.projects.root })
   if (adopted) logs.push(adopted)
   const attachments = new AttachmentStore({ path: databasePath, root: join(dataDir, 'attachments') })
-  const api = createChatApp({ auth, pi, sessions: sessionStore, attachments, heartbeatMs: 1_000 })
+  const api = testApp({ auth, pi, sessions: sessionStore, attachments, heartbeatMs: 1_000 })
   platformApi = api
   const resumed = resumeInterruptedRuns({ store: sessionStore, hosts: pi.hosts, log: (line) => logs.push(line) })
   const app = signedIn(api, login.session)

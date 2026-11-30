@@ -3,8 +3,8 @@ import { Database } from 'bun:sqlite'
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, sep } from 'node:path'
-import { AttachmentStore, AttachmentTooLargeError, MAX_ATTACHMENT_BYTES, uploadTimeoutMs } from '../src/attachments/attachment-store'
-import { SessionStore } from '../src/sessions/session-store'
+import { AttachmentStore, AttachmentTooLargeError, MAX_ATTACHMENT_BYTES, uploadTimeoutMs } from '../../agent/src/attachments/attachment-store'
+import { SessionStore } from '../../agent/src/sessions/session-store'
 
 const tempDirs: string[] = []
 const stores: Array<AttachmentStore | SessionStore> = []

@@ -1,6 +1,6 @@
 import type { Database } from 'bun:sqlite'
-import { openDatabase } from '../db/database'
-import { makeSessionTitle } from './title'
+import { openDatabase } from '@bangent/internal/database'
+import { makeSessionTitle } from '@bangent/internal/title'
 
 export const untitled = 'Untitled'
 

@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
-# Build from the repository root: docker build -f deploy/Dockerfile -t bangent . (the server; `--target sandbox` for the sandbox)
+# Build from the repository root with --target server, agent or sandbox.
 
-FROM oven/bun:1.4.5-slim AS build
+FROM oven/bun:1.4.5-slim AS manifests
 WORKDIR /app
 COPY package.json bun.lock ./
 COPY apps/web/package.json apps/web/
@@ -11,26 +11,21 @@ COPY packages/sdk/package.json packages/sdk/
 COPY packages/server/package.json packages/server/
 COPY packages/sandbox/package.json packages/sandbox/
 COPY packages/pi-extension-bangent/package.json packages/pi-extension-bangent/
+COPY packages/agent/package.json packages/agent/
+COPY packages/internal/package.json packages/internal/
+
+FROM manifests AS build
 RUN bun install --frozen-lockfile
 COPY apps/web apps/web
 COPY packages packages
 RUN bun run build
 
-FROM oven/bun:1.4.5-slim AS prod-deps
-WORKDIR /app
-COPY package.json bun.lock ./
-COPY apps/web/package.json apps/web/
-COPY packages/ui/package.json packages/ui/
-COPY packages/protocol/package.json packages/protocol/
-COPY packages/sdk/package.json packages/sdk/
-COPY packages/server/package.json packages/server/
-COPY packages/sandbox/package.json packages/sandbox/
-COPY packages/pi-extension-bangent/package.json packages/pi-extension-bangent/
+FROM manifests AS prod-deps
 RUN bun install --frozen-lockfile --production
 
 FROM node:24.22.3-trixie-slim AS node
 
-# What both containers run on: Bun, Node with npm, and the tools Pi's own tools shell out to (ripgrep and fd for grep and find, git
+# Shared runtime: Bun, Node with npm, and the tools Pi's own tools shell out to (ripgrep and fd for grep and find, git
 # for its undo, ssh for remotes, curl and ca-certificates for the network), procps and less (ADR 0018). The base image's `node`
 # is a fallback symlink to bun; remove it so only real Node answers.
 FROM oven/bun:1.4.5-slim AS runtime
@@ -80,25 +75,35 @@ HEALTHCHECK --interval=15s --timeout=5s --start-period=10s --start-interval=2s -
   CMD ["/app/bin/bun", "-e", "fetch('http://127.0.0.1:3001/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
 ENTRYPOINT ["/app/bin/tini", "--", "/app/bin/bun", "/app/packages/sandbox/src/serve.ts"]
 
-# The server: the page, the API and Pi's thinking. Pi's tools act in the sandbox when BANGENT_SANDBOX_URL names one; nothing the
-# agent runs reaches this container. HOME on /data keeps the server's own logins across upgrades.
-FROM runtime AS server
+FROM runtime AS backend
 ENV PORT=3000 \
     HOME=/data/home \
     BANGENT_DB=/data/bangent.sqlite \
     BANGENT_ATTACHMENTS_ROOT=/data/attachments
-COPY packages/server/package.json packages/server/
-COPY packages/server/src packages/server/src
+COPY packages/internal packages/internal
+COPY --from=prod-deps /app/packages/internal/node_modules packages/internal/node_modules
+RUN mkdir -p /workspace /data/attachments /data/home && chown -R bun:bun /data /workspace
+
+FROM backend AS agent
+COPY packages/agent packages/agent
+COPY --from=prod-deps /app/packages/agent/node_modules packages/agent/node_modules
 COPY packages/sdk/package.json packages/sdk/
 COPY packages/sdk/src packages/sdk/src
 COPY packages/pi-extension-bangent/package.json packages/pi-extension-bangent/
 COPY packages/pi-extension-bangent/src packages/pi-extension-bangent/src
 COPY --from=prod-deps /app/packages/sdk/node_modules packages/sdk/node_modules
 COPY --from=prod-deps /app/packages/pi-extension-bangent/node_modules packages/pi-extension-bangent/node_modules
+USER bun
+EXPOSE 3002
+HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --retries=3 CMD ["curl", "-fsS", "http://127.0.0.1:3002/health"]
+ENTRYPOINT ["bun", "/app/packages/agent/src/serve.ts"]
+
+FROM backend AS server
+COPY packages/server/package.json packages/server/
+COPY packages/server/src packages/server/src
 COPY apps/web/package.json apps/web/server.ts apps/web/static.ts apps/web/
 COPY scripts/healthcheck.ts scripts/
 COPY --from=build /app/apps/web/dist apps/web/dist
-RUN mkdir -p /workspace /data/attachments /data/home && chown -R bun:bun /data /workspace
 USER bun
 EXPOSE 3000
 HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --start-interval=2s --retries=3 CMD ["bun", "/app/scripts/healthcheck.ts"]

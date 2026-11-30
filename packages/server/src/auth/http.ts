@@ -3,7 +3,7 @@ import type { Context, MiddlewareHandler } from 'hono'
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie'
 import type { AuthService, AuthUser, IssuedSession } from './auth'
 
-import type { PlatformAccess } from './platform-access'
+import type { PlatformAccess } from '@bangent/internal/platform-access'
 
 export { csrfCookie, csrfHeader, sessionCookie }
 

@@ -1,7 +1,7 @@
 import type { SessionListEntry, SessionListEvent } from '@bangent/protocol'
 import type { Context } from 'hono'
 import { streamSSE } from 'hono/streaming'
-import type { AuthEnv } from '../auth/http'
+import type { AgentEnv } from '../app'
 import type { OwnerSessions, SessionRow } from './session-store'
 
 type Listener = (id: string) => void
@@ -13,7 +13,7 @@ export function sessionListStream(entry: (row: SessionRow) => SessionListEntry, 
     changed(owner: OwnerSessions, id: string) {
       listeners.get(owner.userId)?.forEach((listener) => listener(id))
     },
-    open(c: Context<AuthEnv>, owner: OwnerSessions) {
+    open(c: Context<AgentEnv>, owner: OwnerSessions) {
       const response = streamSSE(c, async (sse) => {
         const send = (event: SessionListEvent) => sse.writeSSE({ data: JSON.stringify(event) })
         const pending = new Set<string>()

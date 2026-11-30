@@ -39,10 +39,11 @@ function filesUnder(root: string, dir: string): string[] {
 /** Client code must not import server modules; the protocol and SDK import nothing else at run time. */
 export function checkServerBoundary(root: string = resolve(import.meta.dir, '..')): Violation[] {
   root = real(root)
-  const serverDir = join(root, serverRoot)
+  const agentDir = join(root, 'packages/agent/src')
+  const backendDirs = [serverRoot, 'packages/agent/src', 'packages/internal/src', 'packages/sandbox/src'].map((dir) => join(root, dir))
   const serverEntryPath = join(root, serverEntry)
   const isServerModule = (path: string) =>
-    path === serverDir || path.startsWith(serverDir + sep) || path.replace(/\.ts$/, '') === serverEntryPath.replace(/\.ts$/, '')
+    backendDirs.some((dir) => path === dir || path.startsWith(dir + sep)) || path.replace(/\.ts$/, '') === serverEntryPath.replace(/\.ts$/, '')
   const rel = (path: string) => relative(root, path).split(sep).join('/')
   const violations: Violation[] = []
 
@@ -57,6 +58,14 @@ export function checkServerBoundary(root: string = resolve(import.meta.dir, '..'
           specifier,
           reason: `resolves to server-only ${rel(target)}; call the API over /api instead, or move shared code out of ${serverRoot}/`,
         })
+      }
+    }
+  }
+
+  for (const file of filesUnder(root, serverRoot)) {
+    for (const specifier of scanImports(file)) {
+      if (resolveSpecifier(specifier, file)?.startsWith(agentDir + sep) || specifier.startsWith('@earendil-works/pi-')) {
+        violations.push({ file: rel(file), specifier, reason: 'the API must reach the agent over HTTP; only the agent runs Pi' })
       }
     }
   }

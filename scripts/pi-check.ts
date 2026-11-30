@@ -10,8 +10,8 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createAgentSessionFromServices, createAgentSessionServices, SessionManager, SettingsManager } from '@earendil-works/pi-coding-agent'
-import { AgentDir, probePi } from '../packages/server/src/pi'
-import { platformAgentDir, workspaceRoot } from '../packages/server/src/service'
+import { AgentDir, probePi } from '../packages/agent/src/pi'
+import { platformAgentDir, workspaceRoot } from '../packages/agent/src/service'
 
 const agent = new AgentDir(platformAgentDir(process.env, workspaceRoot(process.env, process.cwd()).root))
 console.log(`agent directory: ${agent.path}`)

@@ -15,7 +15,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os'
 import { join, relative, resolve } from 'node:path'
 import { openExecutor } from '../packages/server/src/executor'
-import { FakeProvider } from '../packages/server/src/fake/fake-openai'
+import { FakeProvider } from '../packages/agent/src/fake/fake-openai'
 
 const PI_VERSION = '1.6.1'
 const repo = resolve(import.meta.dir, '..')
@@ -107,7 +107,7 @@ function piEnv(env: Env): Record<string, string> {
 }
 
 function piArgs(extra: string[]) {
-  return ['--mode', 'rpc', '-e', join(repo, 'packages/server/src/fake/fake-provider.ts'), '--provider', 'fake', '--model', 'fake-1', ...extra]
+  return ['--mode', 'rpc', '-e', join(repo, 'packages/agent/src/fake/fake-provider.ts'), '--provider', 'fake', '--model', 'fake-1', ...extra]
 }
 
 function command(runtime: Runtime, args: string[], wrap: string[] = []) {

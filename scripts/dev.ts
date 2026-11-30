@@ -1,14 +1,18 @@
 /**
- * `bun dev`: the Bun API (`packages/server/src/serve.ts`, port `BANGENT_API_PORT`, default 3001) and Vite (port 3000, `/api` proxied
- * to the API) as one command. Arguments go to Vite, e.g. `bun dev --port 3100`. Ctrl-C or SIGTERM stops both; if either
- * exits, the other is stopped and `bun dev` exits with its status.
+ * Start the private agent, API and Vite together. Arguments go to Vite, e.g. `bun dev --port 3100`.
+ * `--production` starts the built web/API entry instead of Vite and the dev API.
  */
 import { type ChildProcess, spawn } from 'node:child_process'
 import { join } from 'node:path'
 
 const web = join(import.meta.dir, '..', 'apps', 'web')
 const serve = join(import.meta.dir, '..', 'packages', 'server', 'src', 'serve.ts')
-const env = { ...process.env, BANGENT_API_PORT: process.env.BANGENT_API_PORT || '3001' }
+const production = process.argv[2] === '--production'
+const apiPort = (production ? process.env.PORT : process.env.BANGENT_API_PORT) || (production ? '3000' : '3001')
+const agentPort = process.env.BANGENT_AGENT_PORT || '3002'
+const env = { ...process.env, BANGENT_API_PORT: apiPort, BANGENT_AGENT_PORT: agentPort,
+  BANGENT_AGENT_TOKEN: process.env.BANGENT_AGENT_TOKEN || crypto.randomUUID(), BANGENT_AGENT_URL: `http://127.0.0.1:${agentPort}`,
+  BANGENT_BASE_URL: process.env.BANGENT_BASE_URL || `http://127.0.0.1:${apiPort}` }
 
 /** Each child leads its own process group, so stopping it also stops what it started (Vite's workers, Bun's script runner). */
 const start = (name: string, argv: string[]): ChildProcess => spawn(argv[0]!, argv.slice(1), { cwd: web, env, stdio: 'inherit', detached: true }).on('error', (error) => {
@@ -17,8 +21,9 @@ const start = (name: string, argv: string[]): ChildProcess => spawn(argv[0]!, ar
 })
 
 const children: [string, ChildProcess][] = [
-  ['api', start('api', [process.execPath, serve])],
-  ['vite', start('vite', [process.execPath, 'run', 'dev', ...process.argv.slice(2)])],
+  ['agent', start('agent', [process.execPath, join(web, '../../packages/agent/src/serve.ts')])],
+  ['api', start('api', [process.execPath, production ? join(web, 'server.ts') : serve])],
+  ...(!production ? [['vite', start('vite', [process.execPath, 'run', 'dev', ...process.argv.slice(2)])] as [string, ChildProcess]] : []),
 ]
 
 let stopping = false

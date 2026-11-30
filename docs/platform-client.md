@@ -17,7 +17,7 @@ Omit `project` on start to inherit the caller's project. Omit `sessionId` on a t
 
 ## Standalone Pi / 本地 Pi
 
-1. Set `BANGENT_API_KEY` on the server (`openssl rand -hex 32`), restart it and complete owner setup in the browser. Without this setting hosted Chats still work, using a per-process key. / 在服务端配置稳定的 key、重启，并在网页完成 owner 初始化。不配置也能使用托管 Chat，默认 key 随服务重启而轮换。
+1. Set `BANGENT_API_KEY` for both `server` and `agent` (`openssl rand -hex 32`), restart both and complete owner setup in the browser. Without it hosted Chats use a key derived from `BANGENT_AGENT_TOKEN`. / 为两个服务配置相同的 key，重启后在网页完成 owner 初始化。不配置也能使用托管 Chat，默认 key 从 `BANGENT_AGENT_TOKEN` 派生。
 2. In a checkout of this repository run `bun install --frozen-lockfile`. From that checkout load the extension with `pi -e ./packages/pi-extension-bangent/src/index.ts`. Supply the same `BANGENT_API_KEY` privately and set `BANGENT_BASE_URL` to the server origin (e.g. `https://chat.example.com`) in that process's environment. No npm publication is required. / 在本仓库安装依赖后，用上述命令加载扩展；通过环境变量提供服务地址和同一把 key，不要写进提示词。
 3. A standalone Pi normally has no current Chat. Discover projects/models, then pass an explicit project or session ID. / 本地 Pi 默认没有当前 Chat，可查询项目和模型，再显式指定目标。
 

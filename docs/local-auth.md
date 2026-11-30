@@ -66,7 +66,7 @@ Pi counts a provider as usable only with an `apiKey`; a dummy one is fine for an
 
 ```bash
 PI_CODING_AGENT_DIR="$HOME/.local/share/bangent/workspaces/platform" node node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js auth login anthropic
-docker compose -f deploy/docker-compose.yml exec bangent sh -c 'PI_CODING_AGENT_DIR=/workspace/platform node /app/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js auth login anthropic'
+docker compose -f deploy/docker-compose.yml exec agent sh -c 'PI_CODING_AGENT_DIR=/workspace/platform node /app/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js auth login anthropic'
 ```
 
 ## Checks

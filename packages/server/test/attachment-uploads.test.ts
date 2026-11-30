@@ -3,12 +3,11 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { maxAttachmentBytes } from '@bangent/protocol'
-import { createChatApp } from '../src/app'
-import { AttachmentStore } from '../src/attachments/attachment-store'
+import { AttachmentStore } from '../../agent/src/attachments/attachment-store'
 import { AuthService } from '../src/auth/auth'
-import { SessionStore } from '../src/sessions/session-store'
+import { SessionStore } from '../../agent/src/sessions/session-store'
 import { signedIn, ownerEmail, ownerPassword } from './auth/helpers'
-import { idlePi } from './helpers'
+import { idlePi, testApp } from './helpers'
 
 const origin = 'http://localhost'
 const closers: Array<() => void | Promise<void>> = []
@@ -30,7 +29,7 @@ async function server() {
   const attachments = new AttachmentStore({ path, root })
   const pi = idlePi(join(dir, 'projects'), join(dir, 'agent'))
   closers.push(() => auth.close(), () => sessions.close(), () => attachments.close(), () => void pi.close())
-  const application = createChatApp({ auth, pi, sessions, attachments })
+  const application = testApp({ auth, pi, sessions, attachments })
 
   await auth.setup({ email: ownerEmail, password: ownerPassword })
   const login = await auth.login({ email: ownerEmail, password: ownerPassword, ip: 'test' })

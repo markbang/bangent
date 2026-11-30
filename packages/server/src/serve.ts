@@ -5,7 +5,7 @@ import { closeOnSignal, isApi, startApiServer } from './main'
 const port = Number(process.env.BANGENT_API_PORT ?? 3001)
 if (!Number.isSafeInteger(port) || port <= 0 || port > 65535) throw new Error(`BANGENT_API_PORT must be a TCP port, got "${process.env.BANGENT_API_PORT}".`)
 
-const api = await startApiServer(port)
+const api = startApiServer()
 const server = Bun.serve({
   port,
   hostname: '127.0.0.1',

@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import type { AgentMessage } from '@bangent/protocol'
-import { interruptedRun } from '../src/pi/resume'
+import { interruptedRun } from '../../agent/src/pi/resume'
 
 const user = (text: string): AgentMessage => ({ role: 'user', content: text, timestamp: 0 })
 const assistant = (stopReason: 'stop' | 'toolUse' | 'aborted' | 'error', calls: string[] = []): AgentMessage => ({

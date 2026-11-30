@@ -4,13 +4,13 @@ Rules for any agent working in this repository.
 
 ## Product invariants
 
-- bangent runs Pi in the server through Pi's SDK, composed as the `pi` CLI composes it: in the session's project directory, with the platform's agent directory (the `platform` project under the workspace root, or `PI_CODING_AGENT_DIR`; never the server user's `~/.pi/agent`) and the server's environment, every tool, extension, skill and prompt template on. A Pi extension works unchanged. Pi owns its built-in tools ([ADR 0013](docs/decisions/0013-pi-in-the-server.md)); the default `bangent` extension is an ordinary client of the platform API ([ADR 0021](docs/decisions/0021-platform-client.md)).
-- Pi thinks in the server; its tools act in the sandbox. With `BANGENT_SANDBOX_URL` set, Pi's built-in tools and `!` commands keep Pi's definitions and only their operations cross to `packages/sandbox`. Nothing the agent runs shares the server's processes, `/data` or keys. The platform project stays in the server: files only, no commands ([ADR 0019](docs/decisions/0019-tools-act-in-a-sandbox.md)).
+- `packages/agent` runs Pi in its own process through Pi's SDK, composed as the `pi` CLI composes it: in the session's project directory, with the platform's agent directory (the `platform` project under the workspace root, or `PI_CODING_AGENT_DIR`; never the server user's `~/.pi/agent`) and the agent service's environment, every tool, extension, skill and prompt template on. A Pi extension works unchanged. Pi owns its built-in tools ([ADR 0013](docs/decisions/0013-pi-in-the-server.md)); the default `bangent` extension is an ordinary client of the platform API ([ADR 0021](docs/decisions/0021-platform-client.md)).
+- Pi thinks in the agent service; its tools act in the sandbox. With `BANGENT_SANDBOX_URL` set, Pi's built-in tools and `!` commands keep Pi's definitions and only their operations cross to `packages/sandbox`. Sandbox commands cannot reach `/data` or model keys. The platform project stays in the agent service: files only, no commands ([ADR 0019](docs/decisions/0019-tools-act-in-a-sandbox.md)).
 - Approval is an extension's job; bangent renders its dialog. The agent has passwordless root in the sandbox, so a session installs what it needs; what the deployment must keep goes into `deploy/Dockerfile` ([ADR 0017](docs/decisions/0017-the-agent-has-root-in-the-container.md)).
 - A run belongs to Pi, not to a connection: only Stop ends it.
-- The server process is stateless. Pi's session file is the conversation; bangent stores no transcript. The host can restart at any time: sessions survive in Pi's files, a run in flight is picked up by the next start, and a client whose cursor is gone starts again from a snapshot. The sandbox keeps what the agent installs ([ADR 0020](docs/decisions/0020-runs-survive-a-deploy.md)).
+- The server process is stateless. Pi's session file is the conversation; bangent stores no transcript. API restarts leave runs and cursors intact. After an agent restart sessions survive in Pi's files, a run in flight is picked up by the next start, and a client whose cursor is gone starts again from a snapshot. The sandbox keeps what the agent installs ([ADR 0020](docs/decisions/0020-runs-survive-a-deploy.md)).
 - Secrets never go into a log.
-- The browser talks to the Bun server; only the server starts Pi.
+- The browser talks only to `server`. It authenticates the owner and streams requests to `agent`; only `agent` starts Pi ([ADR 0022](docs/decisions/0022-agent-service.md)).
 
 ## Style
 
@@ -27,7 +27,7 @@ The bar is Linear's site and Apple Notes: simple goal, simple architecture, simp
 ## Code
 
 - TypeScript strict. Bun for scripts and tests.
-- Hono owns `/api`, SSE and auth, in `packages/server`. TanStack Start owns HTML and server routes, in `apps/web`. Do not move one into the other without an ADR.
+- Hono owns the public `/api`, SSE transport and auth in `packages/server`; authenticated agent routes and event production live in `packages/agent`. TanStack Start owns HTML and server routes, in `apps/web`. Do not move one into the other without an ADR.
 - The API contract lives in `packages/protocol`; clients call the API through `packages/sdk`. Neither imports anything else at run time.
 - Standard widgets come from Base UI (`@base-ui/react`), wrapped once in `packages/ui`. Page code never reimplements focus, keyboard navigation, popups, menus or dialogs.
 - UI SDK primitives are for behavior Base UI does not ship (canvas selection, split-pane drag/resize, swipe sheets, focus recovery, agent-generated surfaces), and never for a widget Base UI already provides.

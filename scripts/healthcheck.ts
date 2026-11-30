@@ -1,6 +1,4 @@
-import { type Health, healthOf } from '../packages/server/src/health'
-
-export { type Health, healthOf }
+type Health = { healthy: boolean; line: string }
 
 /** `GET <base>/api/health`, public and minimal: `{ ok: true }` with 200 is healthy; anything else is not. */
 export async function probe(base: string, fetcher: (request: Request) => Response | Promise<Response> = fetch): Promise<Health> {

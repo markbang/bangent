@@ -2,7 +2,7 @@ import { maxAttachmentBytes } from '@bangent/protocol'
 import type { Database } from 'bun:sqlite'
 import { lstatSync, mkdirSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { basename, join, sep } from 'node:path'
-import { openDatabase } from '../db/database'
+import { openDatabase } from '@bangent/internal/database'
 
 export const MAX_ATTACHMENT_BYTES = maxAttachmentBytes
 
@@ -11,7 +11,7 @@ const attachmentIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0
 const mediaTypePattern = /^[A-Za-z0-9!#$&^_.+-]{1,127}\/[A-Za-z0-9!#$&^_.+-]{1,127}$/
 const fallbackMediaType = 'application/octet-stream'
 
-/** This file's directory is `packages/server/src/attachments`, so the repository root is four levels up. */
+/** This file's directory is `packages/agent/src/attachments`, so the repository root is four levels up. */
 const repositoryRoot = join(import.meta.dir, '..', '..', '..', '..')
 
 /** `BANGENT_ATTACHMENTS_ROOT`, else `<repo>/.data/attachments`, wherever the server was launched from. */

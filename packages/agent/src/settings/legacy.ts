@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
-import { openDatabase } from '../db/database'
+import { openDatabase } from '@bangent/internal/database'
 import { type AgentDir, writeJsonFile } from '../pi/agent-dir'
 
 /** Settings as 0006 and 0007 saved them: `{ version: 1, provider, model?, credentials: { <provider>: { auth, value } } }`. */

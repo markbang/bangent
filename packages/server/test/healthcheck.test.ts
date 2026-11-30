@@ -1,7 +1,8 @@
 import { afterAll, afterEach, describe, expect, test } from 'bun:test'
 import { join } from 'node:path'
-import { healthOf, probe } from '../../../scripts/healthcheck'
-import { FakeProvider } from '../src/fake/fake-openai'
+import { healthOf } from '../../agent/src/health'
+import { probe } from '../../../scripts/healthcheck'
+import { FakeProvider } from '../../agent/src/fake/fake-openai'
 import { agentDirOf, type Booted, boot, cleanup, put, tempBase } from './helpers'
 
 const fake = new FakeProvider()

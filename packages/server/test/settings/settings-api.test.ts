@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, spyOn, test } from '
 import { Database } from 'bun:sqlite'
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { FakeProvider } from '../../src/fake/fake-openai'
+import { FakeProvider } from '../../../agent/src/fake/fake-openai'
 import { agentDirOf, assistantText, type Booted, boot, cleanup, follow, settled, tempBase as freshBase } from '../helpers'
 
 const key = 'test-settings-not-a-key-0123456789'

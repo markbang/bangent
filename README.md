@@ -2,9 +2,9 @@
 
 Pi on your own server, from your phone.
 
-bangent runs [Pi](https://pi.dev) inside its server, through Pi's SDK, put together the way the `pi` CLI puts it together (`docs/decisions/0013-pi-in-the-server.md`): in a project directory, with every built-in tool, extension, skill, prompt template and MCP server on, so a Pi extension works unchanged. Its configuration is the platform's: the `platform` project under the workspace root, never your `~/.pi/agent`. The server holds no state of its own; Pi's session files are the conversations. The web app is a window on that Pi: its replies, tool calls and diffs, `/` commands, `!` commands, model and thinking level, extension dialogs, fork and clone. A run belongs to Pi, not to the page: lock the phone and it keeps going; open the page again and it picks the stream back up.
+bangent runs [Pi](https://pi.dev) in a private agent service, through Pi's SDK, put together the way the `pi` CLI puts it together (`docs/decisions/0013-pi-in-the-server.md`): in a project directory, with every built-in tool, extension, skill, prompt template and MCP server on, so a Pi extension works unchanged. Its configuration is the platform's: the `platform` project under the workspace root, never your `~/.pi/agent`. The server holds no state of its own; Pi's session files are the conversations. The web app is a window on that Pi: its replies, tool calls and diffs, `/` commands, `!` commands, model and thinking level, extension dialogs, fork and clone. A run belongs to Pi, not to the page: lock the phone and it keeps going; open the page again and it picks the stream back up.
 
-bangent adds no sandbox and no approval. Isolation is the environment it runs in: on a VPS, the container. An owner who wants approvals installs an extension that asks; its dialog appears above the composer.
+Compose isolates tool execution in a sandbox container. Local development runs tools on the host unless `BANGENT_SANDBOX_URL` is set. An owner who wants approvals installs an extension that asks; its dialog appears above the composer.
 
 ## Status
 
@@ -14,7 +14,7 @@ Pre-alpha. One owner, one server (`docs/decisions/0005-vps-deploy.md`, `docs/dec
 
 | Layer | Choice |
 |---|---|
-| Agent | [Pi](https://pi.dev) 1.6.1 SDK in the server process, one `AgentSessionRuntime` per session in use |
+| Agent | [Pi](https://pi.dev) 1.6.1 SDK in `packages/agent`, a separate process, one `AgentSessionRuntime` per session in use |
 | Server | Bun + Hono for `/api` and SSE; TanStack Start for SSR |
 | Wire | Pi's own RPC records, folded into one view by a reducer the server and the page share (`packages/protocol`) |
 | Widgets | Base UI (`@base-ui/react`) |
@@ -40,11 +40,11 @@ Deliberate exclusions: Tailwind, Postgres, Redis, multi-tenancy.
 
    Open http://localhost:3000. Until the one account exists, every page goes to `/setup`; the first email and password (at least 8 characters) entered there become the admin account and close registration. Sessions last 12 hours idle and 30 days at most (`BANGENT_SESSION_IDLE_MS`, `BANGENT_SESSION_ABSOLUTE_MS`).
 
-3. Give Pi a model. Pi's agent directory is the `platform` project under the workspace root (by default `~/.local/share/bangent/workspaces/platform`), or `PI_CODING_AGENT_DIR` when you set it (`docs/local-auth.md`). Open `platform` from New chat to edit the same files with the agent. Extensions, skills and prompt templates go in it as they would in `~/.pi/agent`. Pi also reads the server's environment, as the CLI reads a shell's. The settings page edits `models.json` and `settings.json` there: choose a provider, edit its full JSON entry (base URL, API, models, headers, compatibility and the rest of Pi's schema) and its key, edit the top-level model overrides, then choose the default model. A Claude Pro or Max token from `claude setup-token` is a valid `anthropic` key. `bun run pi:check` sends one `Hi` on that model and reports the model and latency.
+3. Give Pi a model. Pi's agent directory is the `platform` project under the workspace root (by default `~/.local/share/bangent/workspaces/platform`), or `PI_CODING_AGENT_DIR` when you set it (`docs/local-auth.md`). Open `platform` from New chat to edit the same files with the agent. Extensions, skills and prompt templates go in it as they would in `~/.pi/agent`. Pi also reads the agent service's environment, as the CLI reads a shell's. The settings page edits `models.json` and `settings.json` there: choose a provider, edit its full JSON entry (base URL, API, models, headers, compatibility and the rest of Pi's schema) and its key, edit the top-level model overrides, then choose the default model. A Claude Pro or Max token from `claude setup-token` is a valid `anthropic` key. `bun run pi:check` sends one `Hi` on that model and reports the model and latency.
 
 Projects are the workspace root and each directory directly in it: `BANGENT_WORKSPACE_ROOT`, by default `~/.local/share/bangent/workspaces` (macOS: `~/Library/Application Support/bangent/workspaces`), never inside this repository. The `platform` project is created there by default and holds Pi's configuration; New chat asks which project when there is more than one. A project with its own `.pi/` or `.agents/skills` is asked about first, with the CLI's trust choices, and the answer is saved in Pi's `trust.json`.
 
-The first log line names what Pi starts on: `bangent provider: pi (anthropic/claude-sonnet-4-5) …`, or why there is none. `bun dev` runs Vite with hot reload and the Bun API on :3001 (`BANGENT_API_PORT`), with `/api` proxied to it; Ctrl-C stops both. For production: `bun run build && bun start` (one server on `PORT`, default 3000). An unwatched, idle session closes after 10 minutes (`BANGENT_PI_IDLE_MS`); an open one takes about 1 MB.
+The first log line names what Pi starts on: `bangent provider: pi (anthropic/claude-sonnet-4-5) …`, or why there is none. `bun dev` runs Vite with hot reload and the Bun API on :3001 (`BANGENT_API_PORT`), with `/api` proxied to it, and the private agent on :3002 (`BANGENT_AGENT_PORT`); Ctrl-C stops all three. For local production: `bun run build && bun start` starts the built web/API on `PORT` (default 3000) and its agent. An unwatched, idle session closes after 10 minutes (`BANGENT_PI_IDLE_MS`); an open one takes about 1 MB.
 
 **UI only.** Without `BANGENT_PROVIDER`, the same Pi runs on a local stub model, offline: `bangent provider: fake (fake/fake-1)`. Its tools and extensions are real and work in the project.
 
@@ -52,7 +52,7 @@ The first log line names what Pi starts on: `bangent provider: pi (anthropic/cla
 
 ## Deploy
 
-On an amd64 Linux VPS with Docker Engine 25+ and Compose v2, where Traefik v3 already serves 80/443 through its Docker provider, optionally behind Cloudflare. No KVM is needed. Two containers (ADR 0019): `bangent` serves the page and the API and runs Pi's agent loop; `sandbox` is where Pi's tools and `!` commands act, as `bun` with `sudo`, git, ripgrep, fd, ssh, curl, Node and npm, and reach the network. Nothing the agent runs can stop the server or read `/data`. `/workspace/platform` is the platform project: Pi's `models.json`, `settings.json`, extensions, skills and prompt templates live there, and opening it in New chat lets the agent edit them. Commands run from the repository root; compose reads `deploy/.env`. Choices and measurements: `docs/decisions/0005-vps-deploy.md`.
+On an amd64 Linux VPS with Docker Engine 25+ and Compose v2, where Traefik v3 already serves 80/443 through its Docker provider, optionally behind Cloudflare. No KVM is needed. Three containers ([ADR 0022](docs/decisions/0022-agent-service.md)): `server` serves the page, authenticates `/api` and forwards streams; `agent` runs Pi, extensions and session recovery; `sandbox` is where Pi's tools and `!` commands act, as `bun` with `sudo`, git, ripgrep, fd, ssh, curl, Node and npm, and reach the network. Sandbox commands have no access to server processes, `/data` or model keys. `/workspace/platform` is the platform project: Pi's `models.json`, `settings.json`, extensions, skills and prompt templates live there, and opening it in New chat lets the agent edit them. Commands run from the repository root; compose reads `deploy/.env`. Choices and measurements: `docs/decisions/0005-vps-deploy.md`.
 
 The app has one account: the admin, made on the first visit to `/setup`. See `docs/decisions/0007-owner-account.md`.
 
@@ -62,9 +62,9 @@ The app has one account: the admin, made on the first visit to `/setup`. See `do
    cp deploy/.env.example deploy/.env && chmod 600 deploy/.env
    ```
 
-   Pi's keys live in `/workspace/platform/models.json` on the workspace volume, entered on the settings page after step 2 (`docs/local-auth.md`); Pi also gets this file's variables, as it would a shell's. `BANGENT_PROVIDER=fake` runs Pi on a local stub model. Set `BANGENT_SANDBOX_TOKEN` to a secret of your own (`openssl rand -hex 32`); the server uses it to reach the sandbox. Set `BANGENT_HOST` to the public host name and `TRAEFIK_NETWORK` to the external Docker network Traefik watches (`docker network ls`). `TRAEFIK_ENTRYPOINT` is Traefik's HTTPS entrypoint (default `websecure`). `TRAEFIK_CERTRESOLVER` is its certificate resolver; leave it empty when Traefik's default certificate covers the host, such as a Cloudflare origin certificate.
+   Pi's keys live in `/workspace/platform/models.json` on the workspace volume, entered on the settings page after step 2 (`docs/local-auth.md`); Pi also gets this file's variables, as it would a shell's. `BANGENT_PROVIDER=fake` runs Pi on a local stub model. Set `BANGENT_AGENT_TOKEN` and `BANGENT_SANDBOX_TOKEN` to **different** secrets (run `openssl rand -hex 32` twice). Server and agent authenticate their link with the first; agent uses the second to reach sandbox. Set `BANGENT_HOST` to the public host name and `TRAEFIK_NETWORK` to the external Docker network Traefik watches (`docker network ls`). `TRAEFIK_ENTRYPOINT` is Traefik's HTTPS entrypoint (default `websecure`). `TRAEFIK_CERTRESOLVER` is its certificate resolver; leave it empty when Traefik's default certificate covers the host, such as a Cloudflare origin certificate.
 
-2. Build and start:
+2. Build and start. **Upgrading the old `bangent` service:** stop it first using the old Compose file (`docker compose -f deploy/docker-compose.yml down`, **without `-v`**), then update the checkout, add `BANGENT_AGENT_TOKEN` to `deploy/.env`, and start the new services. The volume names and schema are unchanged.
 
    ```bash
    docker compose -f deploy/docker-compose.yml up -d --build
@@ -76,7 +76,7 @@ The app has one account: the admin, made on the first visit to `/setup`. See `do
 
    Upgrading from a single container: add `BANGENT_SANDBOX_TOKEN` to `.env`, start once so Docker fills the sandbox's volumes, then copy the agent's old `HOME` into it: `docker run --rm -v bangent_data:/data:ro -v bangent_sandbox-home:/home debian:trixie-slim sh -c 'cp -a /data/home/. /home/agent/ && chown -R 1000:1000 /home/agent'`.
 
-   Deploying again (`up -d --build`) restarts the server without losing a run: on SIGTERM it leaves running sessions in flight, and the next start picks each one up. A command the agent was running keeps running in the sandbox and its result is read when it ends; any other cut-off tool call is marked interrupted, and Pi continues with a note saying why (ADR 0020). The sandbox is recreated only when its image changes, and that loses the commands running in it then.
+   Restarting only `server` leaves Pi and its stream cursor alive. When `agent` itself restarts, it picks up interrupted sessions from disk instead. A command the agent was running keeps running in the sandbox and its result is read when it ends; any other cut-off tool call is marked interrupted, and Pi continues with a note saying why (ADR 0020). The sandbox is recreated only when its image changes, and that loses the commands running in it then.
 
    Upgrading from a version with chat layers: back up `/data` first; migration 0008 drops the old transcript copies. Earlier sessions keep their Pi session files and run where they ran; changes never applied from a layer stay under `/data/layers/<session>/upper` and the log says so. An existing `/data/agent` configuration is no longer the default: move its files to `/workspace/platform` or set `PI_CODING_AGENT_DIR=/data/agent`. `BANGENT_PI_MODEL` or `BANGENT_PI_AGENT_DIR` in `.env` stops the start and names what replaces it.
 
@@ -86,12 +86,13 @@ The app has one account: the admin, made on the first visit to `/setup`. See `do
 
    ```bash
    docker compose -f deploy/docker-compose.yml ps
-   docker compose -f deploy/docker-compose.yml exec bangent bun /app/scripts/healthcheck.ts
+   docker compose -f deploy/docker-compose.yml exec server bun /app/scripts/healthcheck.ts
+   docker compose -f deploy/docker-compose.yml exec agent curl -fsS http://127.0.0.1:3002/health
    docker compose -f deploy/docker-compose.yml exec sandbox curl -fsS http://127.0.0.1:3001/health
    docker compose -f deploy/docker-compose.yml logs -f
    ```
 
-   The health check reads the public `GET /api/health`, which answers only `{"ok":true}` (200) or `{"ok":false}` (503) and prints `healthy` or `unhealthy: …`. A container with no account, or with `pi` and no model yet, is healthy, so the proxy serves `/setup` and `/settings`. Only a Pi that cannot start at all is unhealthy; the startup log line `bangent provider: …` says why, and ends with where tools act (`tools act in the sandbox at http://sandbox:3001`). Traefik routes only to a healthy container. Signed in, `/api/config` and `/settings` show the model and any problem with Pi's files. No output shows a key.
+   The public `GET /api/health` checks the server only. If the agent is down, login still works and authenticated chat requests return `503`. The agent has its own private `/health`: no model yet is healthy (use Settings); an unavailable Pi is unhealthy. Signed in, `/api/config` and `/settings` show the model and any problem with Pi's files. No output shows a key.
 
 4. Keep the data: accounts and the session index and attachments live in the volume `bangent_data` at `/data`, and the sandbox's machine in the `bangent_sandbox-*` volumes; the projects, including the `platform` project (`/workspace/platform`: `models.json` with the keys, and `sessions/` with every conversation), live in the volume `bangent_workspace` at `/workspace`. All survive `down`, `up --build` and host restarts (not `down -v`). Back them up while stopped, and keep the backup as private as the keys:
 
@@ -122,7 +123,10 @@ The app has one account: the admin, made on the first visit to `/setup`. See `do
 
 ```
 apps/web           TanStack Start app, and the Bun entry that serves it with the API
-packages/server    the API: Hono app, stores, one Pi per session in use; runs alone with `bun packages/server/src/serve.ts`
+packages/server    public API, authentication and streaming proxy; never starts Pi
+packages/agent     private API, Pi runtimes and session state; calls sandbox for tool execution
+packages/sandbox   tool execution service; no access to the platform project
+packages/internal  backend-only database migrations and server-agent HTTP helpers
 packages/protocol  the API contract: paths, request and answer types, error codes, Pi's records and the reducer over them
 packages/sdk       typed client of the API, for every client
 packages/ui        Base UI widget wrappers and UI SDK behaviors, StyleX styles
