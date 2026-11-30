@@ -21,29 +21,33 @@ const capture = (file: string): SessionRecord[] =>
     .filter((entry) => entry.dir === 'out' && entry.raw.type !== 'response')
     .map((entry) => entry.raw as SessionRecord)
 
-describe('a captured Pi run reads as prompt, reply, trace, reply', () => {
-  test('tool calls between two replies form one trace with their results', () => {
+describe('a captured Pi run folds intermediate replies and tool calls before the final reply', () => {
+  test('pre-tool narration and tool calls fold into one trace, leaving only the final reply visible', () => {
     const view = capture('stream.jsonl').reduce(applyRecord, createSessionView())
     const blocks = blocksOf(view)
-    expect(blocks.map((block) => block.kind).slice(0, 4)).toEqual(['user', 'text', 'trace', 'text'])
-    const trace = blocks.find((block) => block.kind === 'trace')
+    expect(blocks.map((block) => block.kind).slice(0, 3)).toEqual(['user', 'trace', 'text'])
+    const trace = blocks[1]!
     expect(
-      trace?.kind === 'trace' &&
-        trace.items.map((item) => (item.kind === 'tool' ? [item.step.name, item.step.status] : ['thinking', item.step.streaming])),
-    ).toEqual([['bash', 'done']])
+      trace.kind === 'trace' &&
+        trace.items.map((item) => (item.kind === 'tool' ? [item.step.name, item.step.status] : [item.kind, item.step.text])),
+    ).toEqual([
+      ['message', 'Running the command.'],
+      ['bash', 'done'],
+    ])
   })
 
-  test('mid-run, the streaming reply and the running tool show as they are', () => {
+  test('mid-run, the pre-tool narration and running tool stay folded together in the active trace', () => {
     const records = capture('stream.jsonl')
     const started = records.findIndex((record) => record.type === 'tool_execution_start')
     const blocks = blocksOf(records.slice(0, started + 1).reduce(applyRecord, createSessionView()))
-    const trace = blocks.find((block) => block.kind === 'trace')
-    expect(trace?.kind === 'trace' && trace.items[0]?.kind === 'tool' && trace.items[0].step.status).toBe('running')
+    expect(blocks.map((block) => block.kind)).toEqual(['user', 'trace'])
+    const trace = blocks[1]!
+    expect(trace.kind === 'trace' && trace.items[1]?.kind === 'tool' && trace.items[1].step.status).toBe('running')
   })
 })
 
-describe('thinking and tool calls fold into one collapsible trace', () => {
-  test('alternating thoughts and tool rounds collapse into a single trace block', () => {
+describe('thinking, intermediate replies and tool calls fold into one collapsible trace', () => {
+  test('alternating thoughts, intermediate replies and tool rounds collapse into a single trace block', () => {
     const view = {
       ...createSessionView({
         messages: [
@@ -52,6 +56,7 @@ describe('thinking and tool calls fold into one collapsible trace', () => {
             role: 'assistant',
             content: [
               { type: 'thinking', thinking: 'First inspect files.\nThen run tests.' },
+              { type: 'text', text: 'Inspecting files first.' },
               { type: 'toolCall', id: 't1', name: 'read', arguments: { path: 'a.ts' } },
               { type: 'toolCall', id: 't2', name: 'read', arguments: { path: 'b.ts' } },
             ],
@@ -65,6 +70,7 @@ describe('thinking and tool calls fold into one collapsible trace', () => {
             content: [
               { type: 'text', text: '  \n  ' },
               { type: 'thinking', thinking: 'Now run bash.' },
+              { type: 'text', text: 'Running tests now.' },
               { type: 'toolCall', id: 't3', name: 'bash', arguments: { command: 'bun test' } },
             ],
             stopReason: 'toolUse',
@@ -92,20 +98,26 @@ describe('thinking and tool calls fold into one collapsible trace', () => {
     const trace = blocks[1]!
     expect(trace.kind).toBe('trace')
     if (trace.kind !== 'trace') return
-    expect(trace.items.map((item) => (item.kind === 'thinking' ? `thinking:${item.step.streaming}` : `tool:${item.step.name}`))).toEqual([
+    expect(
+      trace.items.map((item) =>
+        item.kind === 'thinking' ? `thinking:${item.step.streaming}` : item.kind === 'message' ? `message:${item.step.text}` : `tool:${item.step.name}`,
+      ),
+    ).toEqual([
       'thinking:false',
+      'message:Inspecting files first.',
       'tool:read',
       'tool:read',
       'thinking:false',
+      'message:Running tests now.',
       'tool:bash',
       'thinking:true',
     ])
     const stats = traceStats(trace.items)
-    expect(stats).toMatchObject({ toolCount: 3, thoughtCount: 3, thinking: true, running: true, durationMs: 41 })
-    expect(formatTraceSummary(stats, trace.items, true)).toBe('Thinking… · 3 tool calls · 41ms')
+    expect(stats).toMatchObject({ toolCount: 3, thoughtCount: 3, messageCount: 2, thinking: true, running: true, durationMs: 41 })
+    expect(formatTraceSummary(stats, trace.items, true)).toBe('Thinking… · 3 tool calls, 2 messages · 41ms')
     const settledItems = trace.items.slice(0, -1)
-    expect(formatTraceSummary(traceStats(settledItems), settledItems, true)).toBe('Thinking… · 3 tool calls · 41ms')
-    expect(formatTraceSummary(traceStats(settledItems), settledItems, false)).toBe('Thought · 3 tool calls · 41ms')
+    expect(formatTraceSummary(traceStats(settledItems), settledItems, true)).toBe('Thinking… · 3 tool calls, 2 messages · 41ms')
+    expect(formatTraceSummary(traceStats(settledItems), settledItems, false)).toBe('Thought · 3 tool calls, 2 messages · 41ms')
   })
 
   test('a streaming trace keeps its block id once the first assistant message settles', () => {
@@ -146,7 +158,7 @@ describe('thinking and tool calls fold into one collapsible trace', () => {
     expect(before.kind === 'trace' && before.items[0]?.kind === 'thinking' && before.items[0].step.streaming).toBe(false)
   })
 
-  test('visible text separates traces while thinking-only traces format concisely', () => {
+  test('multiple replies in one turn fold into the trace, leaving only the final reply outside', () => {
     const view = createSessionView({
       messages: [
         { role: 'user', content: 'go', timestamp: 1 },
@@ -174,11 +186,35 @@ describe('thinking and tool calls fold into one collapsible trace', () => {
     })
 
     const blocks = blocksOf(view)
-    expect(blocks.map((block) => block.kind)).toEqual(['user', 'trace', 'text', 'trace', 'text'])
-    const first = blocks[1]!
-    const second = blocks[3]!
-    if (first.kind === 'trace') expect(formatTraceSummary(traceStats(first.items), first.items)).toBe('Thought')
-    if (second.kind === 'trace') expect(formatTraceSummary(traceStats(second.items), second.items)).toBe('Thought · bash ls')
+    expect(blocks.map((block) => block.kind)).toEqual(['user', 'trace', 'text'])
+    const trace = blocks[1]!
+    const reply = blocks[2]!
+    expect(reply.kind === 'text' && reply.text).toBe('All done.')
+    if (trace.kind === 'trace') {
+      expect(trace.items.map((item) => item.kind)).toEqual(['thinking', 'message', 'thinking', 'tool'])
+      expect(formatTraceSummary(traceStats(trace.items), trace.items)).toBe('Thought · bash ls, 1 message')
+    }
+  })
+
+  test('a thinking-only turn formats concisely and keeps its final reply outside', () => {
+    const view = createSessionView({
+      messages: [
+        { role: 'user', content: 'explain', timestamp: 1 },
+        {
+          role: 'assistant',
+          content: [
+            { type: 'thinking', thinking: 'Consider edge cases' },
+            { type: 'text', text: 'Here is the explanation.' },
+          ],
+          stopReason: 'stop',
+          timestamp: 2,
+        },
+      ],
+    })
+    const blocks = blocksOf(view)
+    expect(blocks.map((block) => block.kind)).toEqual(['user', 'trace', 'text'])
+    const trace = blocks[1]!
+    if (trace.kind === 'trace') expect(formatTraceSummary(traceStats(trace.items), trace.items)).toBe('Thought')
   })
 })
 

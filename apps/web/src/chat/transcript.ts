@@ -18,8 +18,14 @@ export type ThinkingStep = {
   streaming: boolean
 }
 
+export type MessageStep = {
+  id: string
+  text: string
+}
+
 export type TraceItem =
   | { kind: 'thinking'; step: ThinkingStep }
+  | { kind: 'message'; step: MessageStep }
   | { kind: 'tool'; step: ToolStep }
 
 export type Block =
@@ -46,18 +52,29 @@ function parsedArgs(raw: string | undefined): Record<string, unknown> {
 }
 
 /**
- * The conversation as the page shows it: prompts, replies, collapsible traces of thinking and tool calls, `!` commands and
- * summaries, in order. Contiguous thinking and tool calls between two pieces of text form one trace. System messages and other
- * roles are left out.
+ * The conversation as the page shows it: prompts, collapsible turn traces (thinking, intermediate replies and tool calls),
+ * final replies, `!` commands and summaries, in order. Within one assistant turn, everything before the trailing reply folds
+ * into a single trace so only the final reply stays visible. System messages and other roles are left out.
  */
 export function blocksOf(view: SessionView): Block[] {
   const results = new Map<string, ToolResultMessage>()
   for (const message of view.messages) if (message.role === 'toolResult') results.set(message.toolCallId, message)
   const blocks: Block[] = []
-  let open: TraceItem[] = []
+  type TurnItem = TraceItem | { kind: 'text'; id: string; text: string; streaming: boolean }
+  let turn: TurnItem[] = []
   const flush = () => {
-    if (open.length > 0) blocks.push({ kind: 'trace', id: `trace-${open[0]!.step.id}`, items: open })
-    open = []
+    if (turn.length === 0) return
+    const tail = turn.at(-1)
+    const finalText = tail?.kind === 'text' ? tail : undefined
+    const prefix = finalText ? turn.slice(0, -1) : turn
+    if (prefix.length > 0) {
+      const items: TraceItem[] = prefix.map((item) =>
+        item.kind === 'text' ? { kind: 'message', step: { id: item.id, text: item.text } } : item,
+      )
+      blocks.push({ kind: 'trace', id: `trace-${items[0]!.step.id}`, items })
+    }
+    if (finalText) blocks.push(finalText)
+    turn = []
   }
 
   const assistant = (message: AssistantMessage, id: string, streaming: boolean) => {
@@ -65,18 +82,17 @@ export function blocksOf(view: SessionView): Block[] {
       const lastInMessage = index === message.content.length - 1
       if (block.type === 'text') {
         if (block.text.trim() === '') return
-        flush()
-        blocks.push({ kind: 'text', id: `${id}:${index}`, text: block.text, streaming: streaming && lastInMessage })
+        turn.push({ kind: 'text', id: `${id}:${index}`, text: block.text, streaming: streaming && lastInMessage })
       } else if (block.type === 'thinking') {
         if (block.thinking.trim() === '') return
-        open.push({ kind: 'thinking', step: { id: `${id}:${index}`, text: block.thinking, streaming: streaming && lastInMessage } })
+        turn.push({ kind: 'thinking', step: { id: `${id}:${index}`, text: block.thinking, streaming: streaming && lastInMessage } })
       } else {
         const result = results.get(block.id)
         const run = view.tools[block.id]
         const args = streaming && Object.keys(block.arguments).length === 0 ? parsedArgs(view.partialArgs[index]) : block.arguments
         const status: StepStatus = result ? (result.isError ? 'failed' : 'done') : run ? (run.running ? 'running' : run.isError ? 'failed' : 'done') : streaming ? 'streaming' : view.running ? 'running' : 'failed'
         const output = result ? { content: result.content, details: result.details } : (run?.result ?? run?.partialResult)
-        open.push({
+        turn.push({
           kind: 'tool',
           step: { id: block.id, name: block.name, args, status, ...(output && { output }), ...(run?.durationMs !== undefined && { durationMs: run.durationMs }) },
         })
@@ -219,6 +235,7 @@ export function thinkingPreview(text: string): string {
 export type TraceStats = {
   toolCount: number
   thoughtCount: number
+  messageCount: number
   thinking: boolean
   running: boolean
   failures: number
@@ -229,12 +246,14 @@ export type TraceStats = {
 export function traceStats(items: readonly TraceItem[]): TraceStats {
   const tools = items.filter((item): item is { kind: 'tool'; step: ToolStep } => item.kind === 'tool').map((item) => item.step)
   const thoughts = items.filter((item): item is { kind: 'thinking'; step: ThinkingStep } => item.kind === 'thinking').map((item) => item.step)
+  const messageCount = items.filter((item) => item.kind === 'message').length
   const stats = toolGroupStats(tools)
   const thinking = thoughts.some((step) => step.streaming)
   const running = thinking || stats.running
   return {
     toolCount: stats.count,
     thoughtCount: thoughts.length,
+    messageCount,
     thinking,
     running,
     failures: running ? 0 : stats.failures,
@@ -243,10 +262,23 @@ export function traceStats(items: readonly TraceItem[]): TraceStats {
   }
 }
 
+const messagesLabel = (count: number) => `${count} ${count === 1 ? 'message' : 'messages'}`
+
 export function formatTraceSummary(stats: TraceStats, items: readonly TraceItem[], pending = false): string {
-  if (stats.toolCount === 0) return stats.thinking || pending ? 'Thinking…' : 'Thought'
+  if (stats.toolCount === 0) {
+    if (stats.messageCount === 0) return stats.thinking || pending ? 'Thinking…' : 'Thought'
+    const msg = messagesLabel(stats.messageCount)
+    if (stats.thoughtCount === 0) return msg
+    return `${stats.thinking || pending ? 'Thinking…' : 'Thought'} · ${msg}`
+  }
   const tools = items.filter((item): item is { kind: 'tool'; step: ToolStep } => item.kind === 'tool').map((item) => item.step)
-  const summary = formatToolSummary({ count: stats.toolCount, durationMs: stats.durationMs, current: stats.currentTool }, tools)
+  const only = tools.length === 1 ? tools[0] : undefined
+  const single = only ? stepText(only) : undefined
+  const head = single && single.length <= 40 ? single : only ? only.name : calls(stats.toolCount)
+  const parts = [stats.messageCount > 0 ? `${head}, ${messagesLabel(stats.messageCount)}` : head]
+  if (stats.durationMs !== undefined) parts.push(formatDuration(stats.durationMs))
+  if (stats.currentTool && stats.toolCount > 1) parts.push(stats.currentTool.name)
+  const summary = parts.join(' · ')
   if (stats.thoughtCount === 0) return summary
   if (stats.currentTool) return summary
   if (stats.thinking || pending) return `Thinking… · ${summary}`
@@ -256,7 +288,7 @@ export function formatTraceSummary(stats: TraceStats, items: readonly TraceItem[
 /** Screen-reader copy for a trace status change. */
 export function formatTraceAnnouncement(stats: TraceStats): string {
   if (stats.running) return stats.currentTool ? `Running ${stepText(stats.currentTool)}` : 'Thinking'
-  if (stats.toolCount === 0) return 'Finished thinking'
+  if (stats.toolCount === 0) return stats.messageCount > 0 ? `${messagesLabel(stats.messageCount)} folded` : 'Finished thinking'
   return formatToolAnnouncement({
     count: stats.toolCount,
     running: false,

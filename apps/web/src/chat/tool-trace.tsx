@@ -1,7 +1,8 @@
-import { Disclosure, Icon, Spinner, visuallyHidden } from '@bangent/ui'
+import { Disclosure, Icon, Spinner, ThinkingIndicator, visuallyHidden } from '@bangent/ui'
 import { border, color, motion, radius, size, space, type } from '@bangent/ui/tokens.stylex'
 import * as stylex from '@stylexjs/stylex'
 import { useEffect, useRef, useState } from 'react'
+import { ReplyText } from './reply-text'
 import {
   formatDuration,
   formatTraceAnnouncement,
@@ -11,6 +12,7 @@ import {
   stepText,
   thinkingPreview,
   traceStats,
+  type MessageStep,
   type StepStatus,
   type ThinkingStep,
   type ToolStep,
@@ -20,6 +22,12 @@ import {
 import { ToolOutput } from './tool-output'
 
 const reducedMotion = '@media (prefers-reduced-motion: reduce)'
+const forcedColors = '@media (forced-colors: active)'
+
+const shimmer = stylex.keyframes({
+  '0%': { backgroundPosition: '150% center' },
+  '100%': { backgroundPosition: '-50% center' },
+})
 
 const styles = stylex.create({
   root: { minWidth: 0 },
@@ -48,7 +56,26 @@ const styles = stylex.create({
   summaryLive: {
     color: color.ink2,
   },
-  thoughtRow: {
+  shimmerText: {
+    color: {
+      default: 'transparent',
+      [reducedMotion]: color.ink2,
+      [forcedColors]: color.ink2,
+    },
+    backgroundImage: {
+      default: `linear-gradient(90deg, ${color.ink3} 35%, ${color.ink} 50%, ${color.ink3} 65%)`,
+      [reducedMotion]: 'none',
+      [forcedColors]: 'none',
+    },
+    backgroundSize: '200% 100%',
+    backgroundClip: 'text',
+    WebkitBackgroundClip: 'text',
+    animationName: { default: shimmer, [reducedMotion]: 'none', [forcedColors]: 'none' },
+    animationDuration: '1.4s',
+    animationTimingFunction: 'linear',
+    animationIterationCount: 'infinite',
+  },
+  proseRow: {
     alignItems: 'center',
     fontFamily: type.font,
     fontSize: type.captionSize,
@@ -71,11 +98,23 @@ const styles = stylex.create({
     width: size.icon,
     color: color.ink3,
   },
+  cellLive: {
+    color: color.ink2,
+  },
   dot: {
     width: size.dot,
     height: size.dot,
     borderRadius: radius.pill,
     backgroundColor: color.ink3,
+  },
+  messageDot: {
+    width: size.dot,
+    height: size.dot,
+    borderRadius: radius.pill,
+    borderWidth: border.hairline,
+    borderStyle: 'solid',
+    borderColor: color.ink3,
+    boxSizing: 'border-box',
   },
   chevron: {
     display: 'inline-flex',
@@ -98,11 +137,11 @@ const styles = stylex.create({
   },
   action: { color: color.ink },
   target: { color: color.ink2 },
-  thoughtLabel: {
+  proseLabel: {
     flexShrink: 0,
     color: color.ink2,
   },
-  thoughtPreview: {
+  prosePreview: {
     flexGrow: 1,
     minWidth: 0,
     overflow: 'hidden',
@@ -170,7 +209,7 @@ function useAnnouncement(stats: TraceStats, live: boolean): string {
   const lastFinished = useRef('')
   const key = live
     ? `running:${stats.currentTool?.id ?? (stats.thinking ? 'thinking' : 'pending')}`
-    : `done:${stats.toolCount}:${stats.failures}:${stats.durationMs ?? ''}`
+    : `done:${stats.toolCount}:${stats.messageCount}:${stats.failures}:${stats.durationMs ?? ''}`
 
   useEffect(() => {
     latest.current = stats
@@ -275,12 +314,12 @@ function ThinkingStepRow({ step }: { step: ThinkingStep }) {
         triggerTestId="thinking-step-trigger"
         panelTestId="thinking-step-panel"
         trigger={
-          <span {...stylex.props(styles.row, styles.thoughtRow)}>
-            <span {...stylex.props(styles.cell)}>
-              {step.streaming ? <Spinner label="Thinking" /> : <span aria-hidden {...stylex.props(styles.dot)} />}
+          <span {...stylex.props(styles.row, styles.proseRow)}>
+            <span {...stylex.props(styles.cell, step.streaming && styles.cellLive)}>
+              {step.streaming ? <ThinkingIndicator label="Thinking" /> : <span aria-hidden {...stylex.props(styles.dot)} />}
             </span>
-            <span {...stylex.props(styles.thoughtLabel)}>{step.streaming ? 'Thinking…' : 'Thought'}</span>
-            {preview ? <span {...stylex.props(styles.thoughtPreview)}>{preview}</span> : null}
+            <span {...stylex.props(styles.proseLabel, step.streaming && styles.shimmerText)}>{step.streaming ? 'Thinking…' : 'Thought'}</span>
+            {preview ? <span {...stylex.props(styles.prosePreview)}>{preview}</span> : null}
             <span aria-hidden {...stylex.props(styles.cell)}>
               <span {...stylex.props(styles.chevron, open && styles.chevronOpen)}>
                 <Icon name="chevron-down" tone="inherit" />
@@ -291,6 +330,39 @@ function ThinkingStepRow({ step }: { step: ThinkingStep }) {
       >
         <div {...stylex.props(styles.stepPanel)}>
           <p {...stylex.props(styles.thoughtBody)}>{step.text}</p>
+        </div>
+      </Disclosure>
+    </li>
+  )
+}
+
+function MessageStepRow({ step }: { step: MessageStep }) {
+  const [open, setOpen] = useState(false)
+  const preview = thinkingPreview(step.text)
+  return (
+    <li data-testid="message-step" {...stylex.props(styles.step)}>
+      <Disclosure
+        open={open}
+        onOpenChange={setOpen}
+        triggerTestId="message-step-trigger"
+        panelTestId="message-step-panel"
+        trigger={
+          <span {...stylex.props(styles.row, styles.proseRow)}>
+            <span {...stylex.props(styles.cell)}>
+              <span aria-hidden {...stylex.props(styles.messageDot)} />
+            </span>
+            <span {...stylex.props(styles.proseLabel)}>Message</span>
+            {preview ? <span {...stylex.props(styles.prosePreview)}>{preview}</span> : null}
+            <span aria-hidden {...stylex.props(styles.cell)}>
+              <span {...stylex.props(styles.chevron, open && styles.chevronOpen)}>
+                <Icon name="chevron-down" tone="inherit" />
+              </span>
+            </span>
+          </span>
+        }
+      >
+        <div {...stylex.props(styles.stepPanel)}>
+          <ReplyText text={step.text} streaming={false} />
         </div>
       </Disclosure>
     </li>
@@ -308,6 +380,7 @@ export function ToolTrace({ items, pending = false }: ToolTraceProps) {
   const live = stats.running || pending
   const [open, setOpen] = useState(false)
   const singleThought = items.length === 1 && items[0]?.kind === 'thinking' ? items[0].step : null
+  const singleMessage = items.length === 1 && items[0]?.kind === 'message' ? items[0].step : null
 
   const announcement = useAnnouncement(stats, live)
 
@@ -322,11 +395,11 @@ export function ToolTrace({ items, pending = false }: ToolTraceProps) {
         trigger={
           <span {...stylex.props(styles.row, styles.summary, live && styles.summaryLive)}>
             {live ? (
-              <span {...stylex.props(styles.cell)}>
-                <Spinner label={stats.currentTool ? 'Running' : 'Thinking'} />
+              <span {...stylex.props(styles.cell, styles.cellLive)}>
+                <ThinkingIndicator label={stats.currentTool ? 'Running' : 'Thinking'} />
               </span>
             ) : null}
-            <span>{formatTraceSummary(stats, items, pending)}</span>
+            <span {...stylex.props(live && styles.shimmerText)}>{formatTraceSummary(stats, items, pending)}</span>
             {stats.failures > 0 && <span {...stylex.props(styles.failed)}> · {stats.failures} failed</span>}
             <span aria-hidden {...stylex.props(styles.cell)}>
               <span {...stylex.props(styles.chevron, open && styles.chevronOpen)}>
@@ -341,11 +414,17 @@ export function ToolTrace({ items, pending = false }: ToolTraceProps) {
             <p data-testid="thinking-panel" {...stylex.props(styles.thoughtBody)}>
               {singleThought.text}
             </p>
+          ) : singleMessage ? (
+            <div data-testid="message-panel">
+              <ReplyText text={singleMessage.text} streaming={false} />
+            </div>
           ) : (
             <ol {...stylex.props(styles.steps)}>
               {items.map((item) =>
                 item.kind === 'thinking' ? (
                   <ThinkingStepRow key={item.step.id} step={item.step} />
+                ) : item.kind === 'message' ? (
+                  <MessageStepRow key={item.step.id} step={item.step} />
                 ) : (
                   <ToolStepRow key={item.step.id} step={item.step} />
                 ),

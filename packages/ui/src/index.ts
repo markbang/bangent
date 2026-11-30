@@ -11,6 +11,7 @@ export {
   iconLabels,
   iconNames,
   Spinner,
+  ThinkingIndicator,
   type IconButtonProps,
   type IconName,
   type IconProps,
