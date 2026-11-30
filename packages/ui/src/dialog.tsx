@@ -22,6 +22,7 @@ export interface DialogProps {
   testIds?: { trigger?: string; popup?: string; close?: string }
   /** Wide plain panel for long content: paper, top and bottom hairlines, the body scrolls inside it. */
   wide?: boolean
+  fullScreen?: boolean
   /** `text` renders the trigger as a text action with an inline-start hairline. */
   triggerVariant?: 'button' | 'text'
 }
@@ -67,6 +68,8 @@ const styles = stylex.create({
     backgroundColor: color.paper,
     boxShadow: 'none',
   },
+  fullScreen: { position: 'absolute', inset: 0, width: '100%', height: '100%', boxSizing: 'border-box', borderWidth: 0, borderRadius: 0, padding: space.lg },
+  fullBody: { display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0 },
   textTrigger: {
     minHeight: 0,
     paddingBlock: space.xs,
@@ -118,6 +121,7 @@ export function Dialog({
   children,
   testIds = {},
   wide = false,
+  fullScreen = false,
   triggerVariant = 'button',
 }: DialogProps) {
   const host = usePortalHost()
@@ -135,12 +139,12 @@ export function Dialog({
       <BaseDialog.Portal container={host}>
         <BaseDialog.Backdrop {...stylex.props(styles.backdrop)} />
         <BaseDialog.Viewport {...stylex.props(styles.viewport)}>
-          <BaseDialog.Popup data-testid={testIds.popup} {...stylex.props(styles.popup, wide && styles.wide)}>
+          <BaseDialog.Popup data-testid={testIds.popup} {...stylex.props(styles.popup, wide && styles.wide, fullScreen && styles.fullScreen)}>
             <BaseDialog.Title {...stylex.props(styles.title)}>{title}</BaseDialog.Title>
             {description ? (
               <BaseDialog.Description {...stylex.props(styles.description)}>{description}</BaseDialog.Description>
             ) : null}
-            {wide ? <div {...stylex.props(styles.body)}>{children}</div> : children}
+            {wide || fullScreen ? <div {...stylex.props(styles.body, fullScreen && styles.fullBody)}>{children}</div> : children}
             {closeLabel !== undefined || actions !== undefined ? (
               <div {...stylex.props(styles.actions)}>
                 {closeLabel !== undefined ? (

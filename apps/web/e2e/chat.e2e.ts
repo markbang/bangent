@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import { iconNames } from '../../../packages/ui/src/icon-names'
@@ -106,6 +106,55 @@ test('the first prompt: Pi answers, the session is titled, and a tool runs in th
   await expectFocusRing(trigger)
   await shot(page, 'tool-1440')
   expect(errors).toEqual([])
+})
+
+test('preview a generated page and tool image without leaving the draft', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await open(page)
+  await newChat(page)
+  const project = join(e2eWorkspace, 'app')
+  const image = await page.screenshot({ clip: { x: 0, y: 0, width: 24, height: 24 } })
+  writeFileSync(join(project, 'pixel.png'), image)
+  writeFileSync(join(project, 'demo.css'), 'h1 { color: rgb(30, 80, 120) }')
+  const html = '<link rel="stylesheet" href="demo.css"><h1>Project page</h1><img src="pixel.png"><img src="https://external.invalid/test"><script>document.title="executed"</script>'
+  const reads: string[] = []
+  page.on('request', (req) => { if (new URL(req.url()).pathname.endsWith('/preview')) reads.push(req.url()) })
+  const external: string[] = []
+  page.on('request', (req) => { if (req.url().includes('external.invalid')) external.push(req.url()) })
+  await send(page, `[[write: demo.html|${html}]]`)
+  const link = page.getByRole('button', { name: 'demo.html', exact: true }).first()
+  await composerInput(page).fill('Make the title smaller')
+  await expect(link).toBeVisible()
+  expect(reads).toEqual([])
+  await link.click()
+  const frame = page.frameLocator('iframe[title="demo.html"]')
+  await expect(frame.getByRole('heading')).toHaveCSS('color', 'rgb(30, 80, 120)')
+  await expect(frame.locator('img').first()).toHaveJSProperty('naturalWidth', 24)
+  await expect(frame.locator('script')).toHaveCount(0)
+  await expect(composerInput(page)).toBeVisible()
+  await shot(page, 'file-preview-desktop')
+  writeFileSync(join(project, 'demo.html'), '<h1>Revised page</h1>')
+  await page.getByRole('button', { name: 'Refresh preview' }).click()
+  await expect(frame.getByRole('heading')).toHaveText('Revised page')
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect(page.getByRole('dialog', { name: 'File preview' })).toBeVisible()
+  await shot(page, 'file-preview-phone')
+  await page.getByRole('button', { name: 'Close preview' }).click()
+  await expect(composerInput(page)).toHaveValue('Make the title smaller')
+  await send(page, '[[read: pixel.png]]')
+  await page.getByRole('button', { name: /read · Image/ }).click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog.getByRole('img')).toHaveJSProperty('naturalWidth', 24)
+  await dialog.getByRole('button', { name: '1:1' }).click()
+  await expect(dialog.getByRole('button', { name: '1:1' })).toHaveAttribute('aria-pressed', 'true')
+  await dialog.getByRole('button', { name: 'Close preview' }).click()
+  await send(page, 'See [the screenshot](pixel.png) and `missing.png`. [[echo]]')
+  await lastAssistantText(page).getByRole('button', { name: 'the screenshot' }).click()
+  await expect(dialog.getByRole('img', { name: 'pixel.png' })).toHaveJSProperty('naturalWidth', 24)
+  await dialog.getByRole('button', { name: 'Close preview' }).click()
+  await lastAssistantText(page).getByRole('button', { name: 'missing.png' }).click()
+  await expect(dialog.getByRole('alert')).toHaveText('Preview unavailable.')
+  expect(external).toEqual([])
 })
 
 test("an edit shows Pi's diff with its signs", async ({ page }) => {

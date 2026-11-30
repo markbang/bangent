@@ -4,6 +4,7 @@ import type { SessionView } from '@bangent/sdk'
 import * as stylex from '@stylexjs/stylex'
 import { useMemo, useState } from 'react'
 import { BrandMark } from '../brand-mark'
+import { FileLink, ImageLink } from './file-preview'
 import { ReplyText } from './reply-text'
 import { ToolTrace } from './tool-trace'
 import { type Block, blocksOf } from './transcript'
@@ -94,7 +95,17 @@ function AssistantBlock({ block, last, running }: { block: Exclude<Block, { kind
     case 'text':
       return <ReplyText text={block.text} streaming={block.streaming} />
     case 'trace':
-      return <ToolTrace items={block.items} pending={running && last} />
+      return <>
+        <ToolTrace items={block.items} pending={running && last} />
+        {block.items.map(({ step, kind }) => {
+          if (kind !== 'tool' || step.status !== 'done') return null
+          const path = step.args.path ?? step.args.file_path
+          return <div key={step.id}>
+            {typeof path === 'string' && /\.(?:html?|png|jpe?g|gif|webp)$/i.test(path) && (step.name === 'write' || step.name === 'edit') ? <FileLink path={path} /> : null}
+            {step.output?.content.map((item, index) => item.type === 'image' ? <ImageLink key={index} image={item} label={`${step.name} · Image ${index + 1}`} /> : null)}
+          </div>
+        })}
+      </>
     case 'bash':
       return (
         <div data-testid="bash-run">
