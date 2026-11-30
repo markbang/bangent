@@ -184,7 +184,7 @@ export function idlePi(root: string, agentDir: string): PiService {
     projects,
     trust: new ProjectTrust(agentDir, () => undefined),
     agentDir,
-    settings: { config: async () => ({ ...config }), view, setKey: view, removeProvider: view, setModel: view },
+    settings: { config: async () => ({ ...config }), view, setProvider: view, removeProvider: view, setModel: view },
     close: () => hosts.close(),
   }
 }

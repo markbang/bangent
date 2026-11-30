@@ -5,7 +5,7 @@ export type { ModelRef, SettingsView } from '@bangent/sdk'
 
 export const getSettings = () => api.settings.get()
 
-export const saveKey = (provider: string, apiKey: string) => api.settings.saveKey(provider, apiKey)
+export const saveProvider = (provider: string, body: { apiKey?: string; baseUrl?: string; api?: string; models?: string[] }) => api.settings.saveProvider(provider, body)
 
 export const removeProvider = (provider: string) => api.settings.removeProvider(provider)
 

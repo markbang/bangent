@@ -24,6 +24,7 @@ import {
   type SessionRecord,
   type SessionSnapshot,
   type SessionSummary,
+  type ProviderBody,
   type SettingsView,
   type SignedIn,
   type TrustChoice,
@@ -130,6 +131,7 @@ export function createClient({ baseUrl = '', fetch: send = (input, init) => glob
 
     settings: {
       get: (options?: CallOptions) => read<SettingsView>(paths.settings, { ...options }),
+      saveProvider: (provider: string, body: ProviderBody) => read<SettingsView>(paths.settingsProvider(provider), jsonBody('PUT', body)),
       saveKey: (provider: string, apiKey: string) => read<SettingsView>(paths.settingsProvider(provider), jsonBody('PUT', { apiKey })),
       removeProvider: (provider: string) => read<SettingsView>(paths.settingsProvider(provider), { method: 'DELETE' }),
       saveModel: (model: ModelRef) => read<SettingsView>(paths.settingsModel, jsonBody('PUT', { provider: model.provider, model: model.id })),

@@ -150,8 +150,8 @@ export function createChatApp({ auth, pi, sessions, attachments, heartbeatMs = 1
 
   app.put('/api/settings/providers/:id', async (c) => {
     assertNoQuery(c)
-    const body = await readJson(c, '{ "apiKey": string }', 'invalid-settings')
-    return c.json(await settingsChange(settings.setKey(c.req.param('id'), body)))
+    const body = await readJson(c, '{ "apiKey"?: string, "baseUrl"?: string, "api"?: string, "models"?: string[] }', 'invalid-settings')
+    return c.json(await settingsChange(settings.setProvider(c.req.param('id'), body)))
   })
 
   app.delete('/api/settings/providers/:id', async (c) => {

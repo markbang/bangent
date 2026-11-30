@@ -9,7 +9,7 @@ import { SessionHosts } from './pi/hosts'
 import { type PiProbe, probePi } from './pi/probe'
 import { ProjectTrust } from './pi/trust'
 import { Projects } from './projects/projects'
-import { apiKeyOf, modelOf, providerIdOf, SettingsInputError } from './settings/input'
+import { modelOf, providerConfigOf, providerIdOf, SettingsInputError } from './settings/input'
 import { moveSavedSettings } from './settings/legacy'
 
 type Env = Record<string, string | undefined>
@@ -127,8 +127,8 @@ export interface Settings {
   /** The configuration, after Pi's files are read again if they changed. */
   config(): Promise<ServerConfig>
   view(): Promise<SettingsView>
-  /** Sets `providers.<id>.apiKey` in `models.json` from `{ apiKey }`; throws `SettingsInputError`. */
-  setKey(provider: string, body: Record<string, unknown>): Promise<SettingsView>
+  /** Edits `providers.<id>` in `models.json`; throws `SettingsInputError`. */
+  setProvider(provider: string, body: Record<string, unknown>): Promise<SettingsView>
   /** Removes `providers.<id>` from `models.json`. */
   removeProvider(provider: string): Promise<SettingsView>
   /** Sets `defaultProvider` and `defaultModel` in `settings.json` from `{ provider, model }`, a model Pi can use. */
@@ -304,7 +304,15 @@ export async function startPiService({ env = process.env, cwd = process.cwd(), d
     let providers: SettingsView['providers'] = []
     let fileError: string | undefined
     try {
-      providers = Object.entries(agent.models().providers).map(([id, entry]) => ({ id, key: entry.apiKey !== undefined }))
+      providers = Object.entries(agent.models().providers).map(([id, entry]) => ({
+        id,
+        key: entry.apiKey !== undefined,
+        ...(typeof entry.baseUrl === 'string' && { baseUrl: entry.baseUrl }),
+        ...(typeof entry.api === 'string' && { api: entry.api }),
+        ...(Array.isArray(entry.models) && {
+          models: entry.models.flatMap((model) => (model !== null && typeof model === 'object' && !Array.isArray(model) && typeof (model as { id?: unknown }).id === 'string' ? [(model as { id: string }).id] : [])),
+        }),
+      }))
     } catch (error) {
       fileError = message(error)
     }
@@ -346,7 +354,7 @@ export async function startPiService({ env = process.env, cwd = process.cwd(), d
         await refresh()
         return view()
       },
-      setKey: (id, body) => change(() => agent.setApiKey(providerIdOf(id), apiKeyOf(body))),
+      setProvider: (id, body) => change(() => agent.setProvider(providerIdOf(id), providerConfigOf(body))),
       removeProvider: (id) =>
         change(() => {
           const provider = providerIdOf(id)

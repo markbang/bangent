@@ -18,9 +18,9 @@ Pi runs in the server and reads its environment, as the CLI reads a shell's (ADR
 
 ## Edit the platform configuration / 修改平台配置
 
-Settings sets the model a new session starts on, and the provider keys. The composer lists the models Pi offers in the session; choosing one switches that session, as `/model` does in the CLI, and leaves the default and other sessions as they are. A session reopens on its own model. Reopen the picker after editing the files. 设置页决定新会话的默认模型和各提供方的 key；输入框切换模型只影响当前会话，和 CLI 的 `/model` 一样，不改默认值。配置变更不打断正在生成的回复。
+Settings sets the model a new session starts on, and edits each provider's base URL, API, model ids and key. The composer lists the models Pi offers in the session; choosing one switches that session, as `/model` does in the CLI, and leaves the default and other sessions as they are. A session reopens on its own model. Reopen the picker after editing the files. 设置页决定新会话的默认模型和各提供方的 key；输入框切换模型只影响当前会话，和 CLI 的 `/model` 一样，不改默认值。配置变更不打断正在生成的回复。
 
-For a custom endpoint or a model list, edit the persistent files on the Docker host, not the checkout or `deploy/.env`. From the repository root (or use your active Compose wrapper):
+Settings covers a custom endpoint's `baseUrl`, `api` and model ids. For fields it does not show, such as `headers`, `compat`, per-model metadata or `modelOverrides`, edit the persistent file on the Docker host, not the checkout or `deploy/.env`. From the repository root (or use your active Compose wrapper):
 
 ```sh
 container=$(docker compose -f deploy/docker-compose.yml ps -q bangent)

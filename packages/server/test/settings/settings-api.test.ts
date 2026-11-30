@@ -84,7 +84,7 @@ describe('settings API on Pi files', () => {
     expect(unset).toEqual({ status: 200, body: { provider: 'pi', status: 'needs-setup', model: null, providers: [], models: [], agentDir: agentDirOf(empty), error: noModel(empty) } })
     expect(configured).toEqual({
       status: 200,
-      body: { provider: 'pi', status: 'ready', model: 'fake/fake-1', providers: [{ id: 'fake', key: true }], models: [{ provider: 'fake', id: 'fake-1', name: 'Local editor', contextWindow: 96000 }], agentDir: agentDirOf(ready) },
+      body: { provider: 'pi', status: 'ready', model: 'fake/fake-1', providers: [{ id: 'fake', key: true, baseUrl: fakeUrl, api: 'openai-completions', models: ['fake-1'] }], models: [{ provider: 'fake', id: 'fake-1', name: 'Local editor', contextWindow: 96000 }], agentDir: agentDirOf(ready) },
     })
   }, 30_000)
 
@@ -104,7 +104,7 @@ describe('settings API on Pi files', () => {
     expect(beforeChat.refused).toBeString()
     expect(saved).toEqual({
       status: 200,
-      body: { provider: 'pi', status: 'ready', model: 'fake/fake-1', providers: [{ id: 'fake', key: true }], models: [{ provider: 'fake', id: 'fake-1', contextWindow: 128000 }], agentDir: agentDirOf(base) },
+      body: { provider: 'pi', status: 'ready', model: 'fake/fake-1', providers: [{ id: 'fake', key: true, baseUrl: fakeUrl, api: 'openai-completions', models: ['fake-1'] }], models: [{ provider: 'fake', id: 'fake-1', contextWindow: 128000 }], agentDir: agentDirOf(base) },
     })
     expect(file).toEqual({ providers: { fake: { ...fakeEntry(), apiKey: key } } })
     expect(statSync(join(agentDirOf(base), 'models.json')).mode & 0o777).toBe(0o600)
@@ -113,6 +113,35 @@ describe('settings API on Pi files', () => {
     expect(readAgentFile(base, 'models.json')).toEqual({ providers: {} })
     expect(removedChat.refused).toBeString()
   }, 60_000)
+
+  test('a provider endpoint and its model ids are edited in models.json, and an empty field clears it', async () => {
+    const { base } = tempBase()
+    const server = await start(base)
+    const created = await call(server, 'PUT', '/api/settings/providers/mine', {
+      baseUrl: 'http://127.0.0.1:9/v1',
+      api: 'openai-completions',
+      models: ['m1', 'm2'],
+      apiKey: key,
+    })
+    expect(created.body).toMatchObject({
+      providers: [{ id: 'mine', key: true, baseUrl: 'http://127.0.0.1:9/v1', api: 'openai-completions', models: ['m1', 'm2'] }],
+    })
+    const first = readAgentFile(base, 'models.json').providers.mine
+    expect(first).toMatchObject({ baseUrl: 'http://127.0.0.1:9/v1', api: 'openai-completions', apiKey: key })
+    expect(first.models.map((model: { id: string }) => model.id)).toEqual(['m1', 'm2'])
+    expect(first.models[0]).toMatchObject({ id: 'm1', name: 'm1', reasoning: false, input: ['text'], contextWindow: 128000, maxTokens: 16384 })
+
+    const kept = await call(server, 'PUT', '/api/settings/providers/mine', { baseUrl: 'https://gateway.example/v1', api: 'anthropic-messages', models: ['m2'] })
+    expect(kept.body).toMatchObject({ providers: [{ id: 'mine', key: true, baseUrl: 'https://gateway.example/v1', api: 'anthropic-messages', models: ['m2'] }] })
+    const second = readAgentFile(base, 'models.json').providers.mine
+    expect(second.apiKey).toBe(key)
+    expect(second.models.map((model: { id: string }) => model.id)).toEqual(['m2'])
+    expect(second.models[0]).toEqual(first.models[1])
+
+    const cleared = await call(server, 'PUT', '/api/settings/providers/mine', { baseUrl: '', api: '', models: [] })
+    expect(cleared.body).toMatchObject({ providers: [{ id: 'mine', key: true }] })
+    expect(readAgentFile(base, 'models.json').providers.mine).toEqual({ apiKey: key })
+  }, 30_000)
 
   test("the default model is one Pi can use, kept in settings.json beside Pi's other settings, and a new chat starts on it", async () => {
     const { base } = tempBase()

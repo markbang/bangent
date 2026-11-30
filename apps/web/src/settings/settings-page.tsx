@@ -1,12 +1,12 @@
 import { modelKey } from '@bangent/sdk'
-import { Button, Combobox, focusRing, TextInput } from '@bangent/ui'
+import { Button, Combobox, focusRing, Textarea, TextInput } from '@bangent/ui'
 import { border, color, space, type } from '@bangent/ui/tokens.stylex'
 import * as stylex from '@stylexjs/stylex'
 import { Link } from '@tanstack/react-router'
 import { useEffect, useState, type ReactNode } from 'react'
 import { signOut } from '../auth/auth-client'
 import { page } from '../page-styles'
-import { getSettings, removeProvider, saveKey, saveModel, type SettingsView } from './settings-client'
+import { getSettings, removeProvider, saveModel, saveProvider, type SettingsView } from './settings-client'
 
 const styles = stylex.create({
   section: {
@@ -81,11 +81,31 @@ const styles = stylex.create({
     borderBottomColor: color.hairline,
   },
   rowName: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: space.xs,
     flexGrow: 1,
     minWidth: 0,
   },
+  rowMeta: {
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+    fontSize: type.captionSize,
+    lineHeight: type.captionLineHeight,
+    color: color.ink3,
+  },
   field: {
     paddingTop: space.lg,
+  },
+  label: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: space.xs,
+    minWidth: 0,
+    fontSize: type.captionSize,
+    lineHeight: type.captionLineHeight,
+    color: color.ink3,
   },
   actions: {
     display: 'flex',
@@ -138,9 +158,21 @@ function Status({ view }: { view: SettingsView }) {
   )
 }
 
+type ProviderEntry = SettingsView['providers'][number]
+
+const modelIds = (text: string) =>
+  text
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line !== '')
+
 export function SettingsPage() {
   const [view, setView] = useState<SettingsView | undefined>(undefined)
+  const [editing, setEditing] = useState<string | null>(null)
   const [provider, setProvider] = useState('')
+  const [baseUrl, setBaseUrl] = useState('')
+  const [api, setApi] = useState('')
+  const [models, setModels] = useState('')
   const [apiKey, setApiKey] = useState('')
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState<string | undefined>(undefined)
@@ -169,14 +201,36 @@ export function SettingsPage() {
     }
   }
 
+  const edit = (entry?: ProviderEntry) => {
+    setEditing(entry?.id ?? null)
+    setProvider(entry?.id ?? '')
+    setBaseUrl(entry?.baseUrl ?? '')
+    setApi(entry?.api ?? '')
+    setModels((entry?.models ?? []).join('\n'))
+    setApiKey('')
+    setNotice(undefined)
+  }
+
   const save = async () => {
-    if (await apply(() => saveKey(provider, apiKey))) {
-      setProvider('')
-      setApiKey('')
-    }
+    const id = provider.trim()
+    if (id === '') return
+    const saved = await apply(() =>
+      saveProvider(id, {
+        baseUrl: baseUrl.trim(),
+        api: api.trim(),
+        models: modelIds(models),
+        ...(apiKey.trim() !== '' && { apiKey: apiKey.trim() }),
+      }),
+    )
+    if (saved) edit()
+  }
+
+  const remove = async (id: string) => {
+    if (await apply(() => removeProvider(id)) && editing === id) edit()
   }
 
   const options = view?.models.map(modelKey).map((value) => ({ value, label: value })) ?? []
+  const current = view?.providers.find((entry) => entry.id === editing)
 
   return (
     <main data-testid="settings-page" aria-busy={view === undefined} {...stylex.props(page.column, page.document)}>
@@ -223,23 +277,97 @@ export function SettingsPage() {
             <div data-testid="settings-providers">
               {view.providers.map((entry) => (
                 <div key={entry.id} data-testid="settings-provider" {...stylex.props(styles.row)}>
-                  <span {...stylex.props(styles.rowName, styles.mono)}>{entry.id}</span>
-                  <Button variant="quiet" disabled={busy} onClick={() => void apply(() => removeProvider(entry.id))}>
+                  <div {...stylex.props(styles.rowName)}>
+                    <span {...stylex.props(styles.mono)}>{entry.id}</span>
+                    {entry.baseUrl === undefined ? null : (
+                      <span title={entry.baseUrl} {...stylex.props(styles.rowMeta)}>
+                        {entry.baseUrl}
+                      </span>
+                    )}
+                    {entry.models === undefined || entry.models.length === 0 ? null : (
+                      <span {...stylex.props(styles.rowMeta)}>
+                        {entry.models.length} {entry.models.length === 1 ? 'model' : 'models'}
+                      </span>
+                    )}
+                  </div>
+                  <Button variant="quiet" disabled={busy} onClick={() => edit(entry)}>
+                    Edit
+                  </Button>
+                  <Button variant="quiet" disabled={busy} onClick={() => void remove(entry.id)}>
                     Remove
                   </Button>
                 </div>
               ))}
             </div>
+
             <div {...stylex.props(styles.field)}>
-              <TextInput label="Provider" testId="settings-provider-id" autoComplete="off" placeholder="anthropic" value={provider} maxLength={64} onChange={(event) => setProvider(event.target.value.trim())} />
+              <TextInput
+                label="Provider"
+                testId="settings-provider-id"
+                autoComplete="off"
+                placeholder="anthropic"
+                value={provider}
+                disabled={editing !== null}
+                maxLength={64}
+                onChange={(event) => setProvider(event.target.value.trim())}
+              />
             </div>
             <div {...stylex.props(styles.field)}>
-              <TextInput type="password" label="API key" testId="settings-secret" autoComplete="off" value={apiKey} maxLength={4096} onChange={(event) => setApiKey(event.target.value.trim())} />
+              <TextInput
+                label="Base URL"
+                testId="settings-base-url"
+                autoComplete="off"
+                placeholder="https://…/v1"
+                value={baseUrl}
+                maxLength={2048}
+                onChange={(event) => setBaseUrl(event.target.value.trim())}
+              />
+            </div>
+            <div {...stylex.props(styles.field)}>
+              <TextInput
+                label="API"
+                testId="settings-api"
+                autoComplete="off"
+                placeholder="openai-completions"
+                value={api}
+                maxLength={64}
+                onChange={(event) => setApi(event.target.value.trim())}
+              />
+            </div>
+            <div {...stylex.props(styles.field)}>
+              <TextInput
+                type="password"
+                label="API key"
+                testId="settings-secret"
+                autoComplete="off"
+                placeholder={current?.key === true ? 'Stored; leave blank to keep' : ''}
+                value={apiKey}
+                maxLength={4096}
+                onChange={(event) => setApiKey(event.target.value.trim())}
+              />
+            </div>
+            <div {...stylex.props(styles.field)}>
+              <label {...stylex.props(styles.label)}>
+                Models
+                <Textarea
+                  aria-label="Models"
+                  testId="settings-models"
+                  rows={3}
+                  value={models}
+                  placeholder={'model-id\nanother-model-id'}
+                  onChange={(event) => setModels(event.target.value)}
+                />
+              </label>
             </div>
             <div {...stylex.props(styles.actions)}>
-              <Button variant="fill" data-testid="settings-save" disabled={busy || provider === '' || apiKey === ''} onClick={() => void save()}>
+              <Button variant="fill" data-testid="settings-save" disabled={busy || provider.trim() === ''} onClick={() => void save()}>
                 Save
               </Button>
+              {editing === null ? null : (
+                <Button variant="quiet" disabled={busy} onClick={() => edit()}>
+                  New provider
+                </Button>
+              )}
             </div>
           </Section>
 

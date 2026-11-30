@@ -18,6 +18,7 @@ export interface TextInputProps {
   onKeyDown?: (event: KeyboardEvent<HTMLInputElement>) => void
   onBlur?: (event: FocusEvent<HTMLInputElement>) => void
   autoFocus?: boolean
+  disabled?: boolean
   maxLength?: number
   inputRef?: Ref<HTMLInputElement>
   /** Page-level layout for the input, applied after the surface styles. */
@@ -47,6 +48,7 @@ export function TextInput({
   onKeyDown,
   onBlur,
   autoFocus,
+  disabled,
   maxLength,
   inputRef,
   style,
@@ -74,6 +76,7 @@ export function TextInput({
         onKeyDown={onKeyDown}
         onBlur={onBlur}
         autoFocus={autoFocus}
+        disabled={disabled}
         maxLength={maxLength}
         {...stylex.props(surface.field, surface.input, focusRing.ring, style)}
       />

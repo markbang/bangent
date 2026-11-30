@@ -15,6 +15,11 @@ export type ModelsFile = Json & { providers: Record<string, Json> }
 export type PiSettingsFile = Json & { defaultProvider?: unknown; defaultModel?: unknown }
 
 const modelsSchema = 'https://pi.dev/schemas/models.schema.json'
+
+/** Pi's required fields for a model entry, with neutral values, for a model id the owner adds in Settings. */
+function minimalModel(id: string): Json {
+  return { id, name: id, reasoning: false, input: ['text'], cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }, contextWindow: 128000, maxTokens: 16384 }
+}
 const settingsSchema = 'https://pi.dev/schemas/settings.schema.json'
 /** The configuration files Pi reads only when it starts. `auth.json` is Pi's own credential store, which Pi writes itself. */
 const configFiles = ['models.json', 'settings.json'] as const
@@ -72,8 +77,35 @@ export class AgentDir {
 
   /** Sets `providers[id].apiKey`, keeping the entry's other fields and every other provider. */
   setApiKey(id: string, apiKey: string): void {
+    this.setProvider(id, { apiKey })
+  }
+
+  /**
+   * Sets the editable fields of `providers[id]`, keeping every other field and provider. Omitted fields stay as they are; an
+   * empty `baseUrl`, `api` or `models` removes that field. Model ids keep the entry already in the file, or get Pi's defaults.
+   */
+  setProvider(id: string, patch: { apiKey?: string; baseUrl?: string; api?: string; models?: string[] }): void {
     const models = this.#modelsForWrite()
-    writeJsonFile(this.modelsPath, { ...models, providers: { ...models.providers, [id]: { ...models.providers[id], apiKey } } })
+    const entry = models.providers[id] as Json | undefined
+    const next: Json = { ...entry }
+    if (patch.apiKey !== undefined) next.apiKey = patch.apiKey
+    if (patch.baseUrl !== undefined) {
+      if (patch.baseUrl === '') delete next.baseUrl
+      else next.baseUrl = patch.baseUrl
+    }
+    if (patch.api !== undefined) {
+      if (patch.api === '') delete next.api
+      else next.api = patch.api
+    }
+    if (patch.models !== undefined) {
+      if (patch.models.length === 0) delete next.models
+      else {
+        const existing = Array.isArray(entry?.models) ? entry.models : []
+        const byId = new Map(existing.flatMap((model) => (isObject(model) && typeof model.id === 'string' ? [[model.id, model] as const] : [])))
+        next.models = patch.models.map((modelId) => byId.get(modelId) ?? minimalModel(modelId))
+      }
+    }
+    writeJsonFile(this.modelsPath, { ...models, providers: { ...models.providers, [id]: next } })
   }
 
   /** Removes `providers[id]`. False if there was none. */
