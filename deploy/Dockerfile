@@ -56,7 +56,7 @@ COPY packages/protocol/package.json packages/protocol/
 COPY packages/protocol/src packages/protocol/src
 COPY packages/server/package.json packages/server/
 COPY packages/server/src packages/server/src
-COPY apps/web/package.json apps/web/server.ts apps/web/
+COPY apps/web/package.json apps/web/server.ts apps/web/static.ts apps/web/
 COPY scripts/healthcheck.ts scripts/
 COPY --from=build /app/apps/web/dist apps/web/dist
 RUN mkdir -p /workspace /data/attachments /data/home && chown -R bun:bun /data /workspace && node --version && npm --version && bun --version && git --version

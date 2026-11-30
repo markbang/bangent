@@ -1,28 +1,18 @@
-import { join, normalize, sep } from 'node:path'
+import { join } from 'node:path'
 import { clientIpOf, closeOnSignal, guardPage, isApi, publicRequest, startApiServer } from '@bangent/server'
+import { createStaticFileHandler } from './static'
 
 type FetchHandler = { fetch(request: Request): Response | Promise<Response> }
 
 const clientDir = join(import.meta.dir, 'dist', 'client')
 const serverEntry = join(import.meta.dir, 'dist', 'server', 'server.js')
+const staticFile = createStaticFileHandler(clientDir)
 
 const app = await import(serverEntry)
   .then((mod: { default: FetchHandler }) => mod.default)
   .catch((error: unknown) => {
     throw new Error(`Cannot load ${serverEntry}. Run \`bun run build\` first.`, { cause: error })
   })
-
-async function staticFile(pathname: string): Promise<Response | undefined> {
-  if (pathname === '/' || pathname.endsWith('/')) return undefined
-  const path = normalize(join(clientDir, decodeURIComponent(pathname)))
-  if (!path.startsWith(clientDir + sep)) return undefined
-  const file = Bun.file(path)
-  if (!(await file.exists())) return undefined
-  const headers = pathname.startsWith('/assets/')
-    ? { 'cache-control': 'public, max-age=31536000, immutable' }
-    : undefined
-  return new Response(file, { headers })
-}
 
 const api = await startApiServer()
 
@@ -34,7 +24,7 @@ const server = Bun.serve({
     const request = publicRequest(incoming)
     const { pathname } = new URL(request.url)
     if (isApi(pathname)) return api.app.fetch(request, { ip: clientIpOf(incoming, bun.requestIP(incoming)?.address) })
-    return (await staticFile(pathname)) ?? guardPage(request, api.auth) ?? app.fetch(request)
+    return (await staticFile(request, pathname)) ?? guardPage(request, api.auth) ?? app.fetch(request)
   },
 })
 
