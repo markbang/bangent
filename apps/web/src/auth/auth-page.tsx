@@ -8,7 +8,8 @@ import { page } from '../page-styles'
 const styles = stylex.create({
   main: {
     maxWidth: size.dialogWidth,
-    paddingBlock: { default: space.x4l, [breakpoint.compact]: space.x2l },
+    paddingBlockStart: { default: `calc(${space.x4l} + env(safe-area-inset-top))`, [breakpoint.compact]: `calc(${space.x2l} + env(safe-area-inset-top))` },
+    paddingBlockEnd: { default: `calc(${space.x4l} + env(safe-area-inset-bottom))`, [breakpoint.compact]: `calc(${space.x2l} + env(safe-area-inset-bottom))` },
   },
   title: {
     margin: 0,

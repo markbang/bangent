@@ -26,7 +26,11 @@ const styles = stylex.create({
     display: 'grid',
     gridTemplateColumns: { default: `${size.sessionRail} minmax(0, 1fr)`, [breakpoint.stack]: 'minmax(0, 1fr)' },
     gridTemplateRows: 'minmax(0, 1fr)',
+    boxSizing: 'border-box',
     height: '100dvh',
+    paddingBlockStart: 'env(safe-area-inset-top)',
+    paddingInlineStart: 'env(safe-area-inset-left)',
+    paddingInlineEnd: 'env(safe-area-inset-right)',
     overflow: 'hidden',
   },
   shellCollapsed: {

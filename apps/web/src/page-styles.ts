@@ -11,7 +11,8 @@ export const page = stylex.create({
     paddingInline: { default: space.xl, [breakpoint.compact]: space.lg },
   },
   document: {
-    paddingBlock: { default: space.x3l, [breakpoint.compact]: space.xl },
+    paddingBlockStart: { default: `calc(${space.x3l} + env(safe-area-inset-top))`, [breakpoint.compact]: `calc(${space.xl} + env(safe-area-inset-top))` },
+    paddingBlockEnd: { default: `calc(${space.x3l} + env(safe-area-inset-bottom))`, [breakpoint.compact]: `calc(${space.xl} + env(safe-area-inset-bottom))` },
   },
   header: {
     display: 'flex',

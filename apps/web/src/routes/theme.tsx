@@ -19,7 +19,8 @@ const swatches = ['ink', 'paper', 'iris', 'ember'] as const
 
 const styles = stylex.create({
   main: {
-    paddingTop: space.x2l,
+    paddingTop: `calc(${space.x2l} + env(safe-area-inset-top))`,
+    paddingBottom: 'env(safe-area-inset-bottom)',
   },
   header: {
     display: 'flex',

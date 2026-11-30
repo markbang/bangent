@@ -12,7 +12,7 @@ export const Route = createRootRoute({
   head: () => ({
     meta: [
       { charSet: 'utf-8' },
-      { name: 'viewport', content: 'width=device-width, initial-scale=1' },
+      { name: 'viewport', content: 'width=device-width, initial-scale=1, viewport-fit=cover' },
       { title: 'bangent' },
       { name: 'theme-color', content: '' },
       { name: 'application-name', content: 'bangent' },
@@ -26,7 +26,7 @@ export const Route = createRootRoute({
       { rel: 'icon', href: '/favicon.svg', type: 'image/svg+xml' },
       { rel: 'icon', href: '/favicon-32.png', sizes: '32x32', type: 'image/png' },
       { rel: 'icon', href: '/favicon-16.png', sizes: '16x16', type: 'image/png' },
-      { rel: 'apple-touch-icon', href: '/apple-touch-icon.png' },
+      { rel: 'apple-touch-icon', href: '/apple-touch-icon.png', sizes: '180x180' },
       { rel: 'manifest', href: '/manifest.webmanifest' },
     ],
   }),
@@ -59,6 +59,9 @@ function AuthGate() {
 }
 
 const styles = stylex.create({
+  html: {
+    backgroundColor: color.paper,
+  },
   body: {
     margin: 0,
     backgroundColor: color.paper,
@@ -94,7 +97,7 @@ function RootDocument({ children }: { children: ReactNode }) {
   useThemeColor()
   useServiceWorker()
   return (
-    <html lang="en" suppressHydrationWarning>
+    <html lang="en" suppressHydrationWarning {...stylex.props(styles.html)}>
       <head>
         <meta name="color-scheme" content="light dark" />
         <script dangerouslySetInnerHTML={{ __html: restoreThemeScript }} />
