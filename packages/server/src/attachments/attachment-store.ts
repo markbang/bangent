@@ -1,6 +1,6 @@
 import { maxAttachmentBytes } from '@bangent/protocol'
 import type { Database } from 'bun:sqlite'
-import { lstatSync, mkdirSync, realpathSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { lstatSync, mkdirSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { basename, join, sep } from 'node:path'
 import { openDatabase } from '../db/database'
 
@@ -198,7 +198,7 @@ export class AttachmentStore {
     if (size > MAX_ATTACHMENT_BYTES) throw new AttachmentTooLargeError(size)
     if (!this.#db.query('SELECT 1 FROM sessions WHERE session_id = ?').get(sessionId)) throw new UnknownAttachmentSessionError(sessionId)
 
-    this.#dropExpiredUploads(sessionId)
+    this.#dropExpiredUploads()
     const dir = this.#uploadsDir(sessionId)
     mkdirSync(dir, { recursive: true })
     if (!isRealDirectory(dir)) throw new Error(`Upload directory ${dir} is not a plain directory.`)
@@ -249,7 +249,7 @@ export class AttachmentStore {
    */
   appendUpload({ sessionId, uploadId, chunk, offset }: AppendUploadInput): AppendUploadResult {
     assertSessionId(sessionId)
-    if (!attachmentIdPattern.test(uploadId)) throw new InvalidAttachmentIdError(`Upload id ${JSON.stringify(uploadId)} is not a UUID.`)
+    if (!attachmentIdPattern.test(uploadId)) throw new UnknownUploadError(uploadId)
     if (chunk.byteLength > MAX_ATTACHMENT_BYTES) throw new AttachmentTooLargeError(chunk.byteLength)
 
     const upload = this.uploadState(sessionId, uploadId)
@@ -259,8 +259,13 @@ export class AttachmentStore {
       throw new UnknownUploadError(uploadId)
     }
     if (offset !== undefined && offset !== upload.offset) {
-      if (offset + chunk.byteLength <= upload.offset) return { offset: upload.offset }
+      if (offset + chunk.byteLength <= upload.offset) {
+        return upload.offset === upload.size ? { offset: upload.size, attachment: this.#complete(upload) } : { offset: upload.offset }
+      }
       throw new UploadOffsetError(upload.offset)
+    }
+    if (upload.offset === upload.size && chunk.byteLength === 0) {
+      return { offset: upload.size, attachment: this.#complete(upload) }
     }
     if (upload.offset + chunk.byteLength > upload.size) {
       throw new InvalidUploadError(`${chunk.byteLength} bytes from ${upload.offset} run past the declared ${upload.size}.`)
@@ -301,8 +306,8 @@ export class AttachmentStore {
     const dir = this.#uploadsDir(sessionId)
     if (!isRealDirectory(dir)) return undefined
     try {
-      const part = this.#partPath(sessionId, uploadId)
-      return lstatSync(part).isFile() ? statSync(part).size : undefined
+      const info = lstatSync(this.#partPath(sessionId, uploadId))
+      return info.isFile() ? info.size : undefined
     } catch {
       return undefined
     }
@@ -324,11 +329,15 @@ export class AttachmentStore {
       createdAt: Date.now(),
     }
     try {
-      this.#db
-        .query(
-          'INSERT INTO attachments (attachment_id, session_id, user_id, filename, media_type, size, created_at) SELECT ?, session_id, user_id, ?, ?, ?, ? FROM sessions WHERE session_id = ?',
-        )
-        .run(attachment.id, attachment.filename, attachment.mediaType, attachment.size, attachment.createdAt, upload.sessionId)
+      this.#db.transaction(() => {
+        const inserted = this.#db
+          .query(
+            'INSERT INTO attachments (attachment_id, session_id, user_id, filename, media_type, size, created_at) SELECT ?, session_id, user_id, ?, ?, ?, ? FROM sessions WHERE session_id = ?',
+          )
+          .run(attachment.id, attachment.filename, attachment.mediaType, attachment.size, attachment.createdAt, upload.sessionId)
+        if (inserted.changes !== 1) throw new UnknownAttachmentSessionError(upload.sessionId)
+        this.#db.query('DELETE FROM attachment_uploads WHERE upload_id = ? AND session_id = ?').run(upload.id, upload.sessionId)
+      })()
     } catch (error) {
       unlinkSync(file)
       throw error
@@ -341,11 +350,11 @@ export class AttachmentStore {
     rmSync(this.#partPath(sessionId, uploadId), { force: true })
   }
 
-  /** Drops the uploads this session abandoned, so a part file never outlives the 24 hours of a retry. */
-  #dropExpiredUploads(sessionId: string): void {
+  /** Drops abandoned uploads across all sessions, so no part file outlives the 24 hours of a retry. */
+  #dropExpiredUploads(): void {
     const expired = this.#db
-      .query<{ upload_id: string }, [string, number]>('SELECT upload_id FROM attachment_uploads WHERE session_id = ? AND created_at < ?')
-      .all(sessionId, Date.now() - uploadTimeoutMs)
-    for (const { upload_id } of expired) this.#dropUpload(sessionId, upload_id)
+      .query<{ session_id: string; upload_id: string }, [number]>('SELECT session_id, upload_id FROM attachment_uploads WHERE created_at < ?')
+      .all(Date.now() - uploadTimeoutMs)
+    for (const { session_id, upload_id } of expired) this.#dropUpload(session_id, upload_id)
   }
 }

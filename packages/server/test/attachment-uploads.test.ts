@@ -51,7 +51,6 @@ async function server() {
     root,
     call,
     send,
-    /** A chunk of `size` bytes whose first byte is `fill`, so a misplaced chunk is visible. */
     begin: (size: number, filename = 'notes.txt', mediaType = 'text/plain') => call('POST', `/api/sessions/${id}/attachments/uploads`, { filename, mediaType, size }),
     append: (uploadId: string, chunk: Uint8Array<ArrayBuffer>, offset?: number) =>
       send('PATCH', `/api/sessions/${id}/attachments/uploads/${uploadId}`, {
@@ -110,7 +109,11 @@ describe('resumable attachment uploads', () => {
     expect((await s.append(uploadId, bytes('abc'), 0)).status).toBe(202)
     const repeated = await answer(await s.append(uploadId, bytes('abc'), 0))
     expect(repeated).toEqual({ status: 202, body: { offset: 3 } })
-    expect((await s.append(uploadId, bytes('def'), 3)).status).toBe(201)
+    const done = await answer(await s.append(uploadId, bytes('def'), 3))
+    expect(done.status).toBe(201)
+    const repeatedFinal = await answer(await s.append(uploadId, bytes('def'), 3))
+    expect(repeatedFinal.status).toBe(201)
+    expect(repeatedFinal.body).toEqual(done.body)
     expect(await (await s.download(uploadId)).text()).toBe('abcdef')
   })
 
@@ -125,13 +128,17 @@ describe('resumable attachment uploads', () => {
     expect((await s.append(uploadId, bytes('def'), 3)).status).toBe(201)
   })
 
-  test('an empty file needs no chunk', async () => {
+  test('an empty file needs no chunk, and a blank filename falls back to attachment', async () => {
     const s = await server()
     const begun = await s.begin(0, 'empty.txt', 'text/plain')
     expect(begun.status).toBe(201)
     expect(begun.body.upload.offset).toBe(0)
     expect(begun.body.attachment).toMatchObject({ filename: 'empty.txt', size: 0 })
     expect(await (await s.download(begun.body.attachment.id)).text()).toBe('')
+
+    const unnamed = await s.begin(0, '', 'application/octet-stream')
+    expect(unnamed.status).toBe(201)
+    expect(unnamed.body.attachment).toMatchObject({ filename: 'attachment', size: 0 })
   })
 
   test('a file over the limit is refused before a byte is sent', async () => {
@@ -166,6 +173,7 @@ describe('resumable attachment uploads', () => {
     const uploadId = (await s.begin(4)).body.upload.id as string
     expect((await s.state('00000000-0000-4000-8000-000000000000')).status).toBe(404)
     expect((await s.state('not-a-uuid')).status).toBe(404)
+    expect((await s.append('not-a-uuid', bytes('ab'), 0)).status).toBe(404)
     const other = (await s.call('POST', '/api/sessions', {})).body.session.id as string
     const foreign = await s.send('PATCH', `/api/sessions/${other}/attachments/uploads/${uploadId}`, {
       headers: { 'content-type': 'application/octet-stream', 'upload-offset': '0' },

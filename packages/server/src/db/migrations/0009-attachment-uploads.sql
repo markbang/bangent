@@ -1,5 +1,5 @@
--- A resumable upload in progress: its bytes are appended to a part file until they reach `size`, then it becomes an attachment
--- with the same id. The row outlives the part file, so a retried final chunk answers with the attachment instead of a 404.
+-- A resumable upload in progress: its bytes are appended to a part file until they reach `size`, then the part file becomes an
+-- attachment with the same id and this row is removed. A retried final chunk finds the finished attachment by that id.
 CREATE TABLE IF NOT EXISTS attachment_uploads (
   upload_id TEXT PRIMARY KEY,
   session_id TEXT NOT NULL,
@@ -11,3 +11,4 @@ CREATE TABLE IF NOT EXISTS attachment_uploads (
 );
 
 CREATE INDEX IF NOT EXISTS attachment_uploads_session ON attachment_uploads(session_id);
+CREATE INDEX IF NOT EXISTS attachment_uploads_created_at ON attachment_uploads(created_at);

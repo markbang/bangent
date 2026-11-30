@@ -533,8 +533,8 @@ export function createChatApp({ auth, pi, sessions, attachments, heartbeatMs = 1
   app.post('/api/sessions/:id/attachments/uploads', async (c) => {
     const row = rowOf(c)
     const { filename, mediaType, size } = await readJson(c, '{ "filename": string, "mediaType": string, "size": number }')
-    if (typeof filename !== 'string' || filename.trim() === '' || filename.length > 255) {
-      throw new ApiError(400, 'invalid-attachment', '"filename" must be a non-empty string of at most 255 characters.')
+    if (typeof filename !== 'string') {
+      throw new ApiError(400, 'invalid-attachment', '"filename" must be a string.')
     }
     if (typeof mediaType !== 'string' || mediaType.length > 255) throw new ApiError(400, 'invalid-attachment', '"mediaType" must be a string of at most 255 characters.')
     if (typeof size !== 'number' || !Number.isSafeInteger(size) || size < 0) throw new ApiError(400, 'invalid-attachment', '"size" must be a length in bytes.')
@@ -577,6 +577,7 @@ export function createChatApp({ auth, pi, sessions, attachments, heartbeatMs = 1
       return c.json({ offset, ...(attachment && { attachment: reference(row.id, attachment) }) }, attachment ? 201 : 202)
     } catch (error) {
       if (error instanceof UnknownUploadError) throw new ApiError(404, 'attachment-not-found', error.message)
+      if (error instanceof UnknownAttachmentSessionError) throw new ApiError(404, 'session-not-found', `No session ${row.id}.`)
       if (error instanceof UploadOffsetError) throw new ApiError(409, 'invalid-attachment', error.message)
       if (error instanceof AttachmentTooLargeError) throw tooLarge(error.size)
       if (error instanceof InvalidUploadError) throw new ApiError(400, 'invalid-attachment', error.message)

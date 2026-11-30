@@ -46,11 +46,25 @@ async function fakeServer(input: RequestInfo | URL, init: RequestInit = {}): Pro
   const match = new RegExp(`^${base}/([^/]+)$`).exec(path)
   const upload = match ? uploads.get(match[1]!) : undefined
   if (!upload) return json(404, { error: { code: 'attachment-not-found', message: 'No such upload.' } })
-  if (method === 'GET') return json(200, { upload: uploadView(upload) })
+  if (method === 'GET') {
+    return upload.complete
+      ? json(404, { error: { code: 'attachment-not-found', message: 'No such upload.' } })
+      : json(200, { upload: uploadView(upload) })
+  }
   if (method === 'DELETE') return json(200, { ok: true })
   if (method !== 'PATCH') return json(404, { error: { code: 'not-found', message: `${method} ${path}` } })
+  if (!body || body.byteLength === 0) return json(400, { error: { code: 'invalid-attachment', message: 'Body must be the next bytes of the file.' } })
   if (upload.complete) return json(201, { offset: upload.size, attachment: reference(upload.id, upload.size) })
-  if (Number(at) !== upload.offset) return json(409, { error: { code: 'invalid-attachment', message: `The upload is ${upload.offset} bytes long.` } })
+  if (Number(at) !== upload.offset) {
+    if (Number(at) + body.byteLength <= upload.offset) {
+      if (upload.offset === upload.size) {
+        upload.complete = true
+        return json(201, { offset: upload.size, attachment: reference(upload.id, upload.size) })
+      }
+      return json(202, { offset: upload.offset })
+    }
+    return json(409, { error: { code: 'invalid-attachment', message: `The upload is ${upload.offset} bytes long.` } })
+  }
   upload.bytes.set(body!, upload.offset)
   upload.offset += body!.byteLength
   if (upload.offset === upload.size) upload.complete = true
@@ -124,6 +138,31 @@ describe('uploadAttachment', () => {
     const attachment = await uploadAttachment('s1', file(3))
     expect(attachment.id).toBe('00000000-0000-4000-8000-000000000001')
     expect(attachment.size).toBe(3)
+    expect(log.filter((entry) => entry.method === 'PATCH').map((entry) => [entry.at, entry.bytes])).toEqual([
+      ['0', 3],
+      ['0', 3],
+    ])
+  })
+
+  test('a server that wrote the last bytes before failing still completes when the final chunk is resent', async () => {
+    let dropped = false
+    interfere = ({ method, body }) => {
+      if (method !== 'PATCH' || dropped) return undefined
+      dropped = true
+      const upload = uploads.get('00000000-0000-4000-8000-000000000001')!
+      upload.bytes.set(body!, upload.offset)
+      upload.offset += body!.byteLength
+      // Not marked complete yet: GET will report offset === size.
+      throw new Error('connection reset')
+    }
+    const attachment = await uploadAttachment('s1', file(3))
+    expect(attachment.id).toBe('00000000-0000-4000-8000-000000000001')
+    expect(attachment.size).toBe(3)
+    expect(log.filter((entry) => entry.method === 'GET').length).toBe(1)
+    expect(log.filter((entry) => entry.method === 'PATCH').map((entry) => [entry.at, entry.bytes])).toEqual([
+      ['0', 3],
+      ['0', 3],
+    ])
   })
 
   test('an empty file needs no chunk', async () => {

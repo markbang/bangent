@@ -37,7 +37,7 @@ const worthRetrying = (error: unknown) => (error instanceof ApiError ? error.sta
 export async function uploadAttachment(sessionId: string, file: File): Promise<AttachmentReference> {
   try {
     const { upload, attachment: done } = await api.attachments.begin(sessionId, {
-      filename: file.name,
+      filename: file.name.trim() || 'attachment',
       mediaType: file.type || 'application/octet-stream',
       size: file.size,
     })
@@ -56,9 +56,10 @@ export async function uploadAttachment(sessionId: string, file: File): Promise<A
       } catch (error) {
         if (!worthRetrying(error) || ++failures > chunkAttempts) throw error
         await pause(Math.min(200 * 2 ** failures, 4_000))
-        // The server's offset is the truth. An upload that is gone may have finished with the reply lost: the same chunk goes
-        // again and the server answers with the attachment instead of writing it twice.
-        offset = (await api.attachments.uploadState(sessionId, upload.id).catch(() => undefined))?.offset ?? offset
+        // The server's offset is the truth. An upload that is gone (404) or already full on disk may have finished with the reply
+        // lost: keep the current offset so the last non-empty chunk goes again and the server answers with the attachment.
+        const serverOffset = (await api.attachments.uploadState(sessionId, upload.id).catch(() => undefined))?.offset
+        if (serverOffset !== undefined && serverOffset < upload.size) offset = serverOffset
       }
     }
   } catch (error) {
