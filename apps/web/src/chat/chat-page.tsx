@@ -48,6 +48,14 @@ const styles = create({
   },
   group: { width: '100%', minWidth: 0 },
   pane: { display: 'flex', flexDirection: 'column', minWidth: 0, minHeight: 0, overflow: 'hidden' },
+  /** The rail belongs to the desktop layout; a phone reaches sessions from the sheet instead. */
+  railOnly: {
+    display: { default: 'flex', [breakpoint.stack]: 'none' },
+    flexDirection: 'column',
+    minWidth: 0,
+    minHeight: 0,
+    overflow: 'hidden',
+  },
   sidebar: {
     display: { default: 'flex', [breakpoint.stack]: 'none' },
     flexDirection: 'column',
@@ -286,12 +294,12 @@ function subscribeStack(onChange: () => void): () => void {
   return () => media.removeEventListener('change', onChange)
 }
 
-/** Whether the layout is stacked (mobile); undefined while server-rendered and hydrating. */
-function useStacked(): boolean | undefined {
+/** Whether the layout is stacked (mobile); desktop until hydration, so the server draws the rail it hides on a phone by CSS. */
+function useStacked(): boolean {
   return useSyncExternalStore(
     subscribeStack,
     () => window.matchMedia(stackQuery).matches,
-    () => undefined,
+    () => false,
   )
 }
 
@@ -391,9 +399,11 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
   const { t } = useI18n()
   const navigate = useNavigate()
   const [created, setCreated] = useState<string>()
+  const [focusRequest, setFocusRequest] = useState<number>()
   const [starting, setStarting] = useState(false)
   const [startError, setStartError] = useState<string>()
   const [settings, setSettings] = useState<SettingsView>()
+  const [chosenModel, setChosenModel] = useState<ModelRef>()
   const creation = useRef(0)
   const sessionId = routeId
   const { sessions, rename } = useLiveSessions()
@@ -571,6 +581,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
     setChoices(undefined)
     setSheetOpen(false)
     setComposerError(undefined)
+    if (sessionId === undefined) {setFocusRequest((count) => (count ?? 0) + 1)}
     void navigate({ to: '/', search: target === '.' ? {} : { project: target } })
   }
 
@@ -580,6 +591,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
     if (sessionId === undefined) {
       setCreated(undefined)
       setStartError(undefined)
+      setFocusRequest((count) => (count ?? 0) + 1)
       void navigate({ to: '/', search: project === '.' ? {} : { project }, replace: true })
       return
     }
@@ -717,6 +729,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
 
   const changeModel = (model: ModelRef) => {
     if (sessionId === undefined) {
+      setChosenModel(model)
       void api.settings
         .saveModel(model)
         .then((saved) => {
@@ -839,7 +852,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
   return (
     <div data-testid="chat-page" {...props(styles.shell)}>
       <PaneGroup orientation="horizontal" className={props(styles.group).className}>
-      {!collapsed && stacked === false && <Pane id="sessions-pane" defaultSize={size.sessionRail} minSize={size.paneMinHeight} maxSize="40%" className={props(styles.pane).className}>
+      {!collapsed && stacked === false && <Pane id="sessions-pane" defaultSize={size.sessionRail} minSize={size.paneMinHeight} maxSize="40%" className={props(styles.railOnly).className}>
         <aside {...props(styles.sidebar)}>
           <div {...props(styles.sidebarHeader)}>
             <p {...props(styles.brand)}>
@@ -869,7 +882,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
           {globalActions('open-settings')}
         </aside>
       </Pane>}
-      {!collapsed && stacked === false && <PaneDivider label={t('nav.resizeSessions')} />}
+      {!collapsed && stacked === false && <PaneDivider label={t('nav.resizeSessions')} style={styles.railOnly} />}
       <Pane id="chat-pane" minSize={size.chatPaneMin} className={props(styles.pane).className}>
       <main aria-busy={sessionId !== undefined && !ready} {...props(styles.main)}>
         <header {...props(page.column, styles.header)}>
@@ -955,7 +968,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
             </h1>
           ) : null}
           <div {...props(styles.writingArea)}>
-            {(sessionId === undefined || (ready && !hasMessages)) && orderedProjects.length > 0 ? (
+            {sessionId === undefined || (ready && !hasMessages && orderedProjects.length > 0) ? (
               <div {...props(styles.projectBar)}>
                 <Menu
                   triggerTestId="project-picker"
@@ -966,7 +979,11 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
                       <Icon name="chevron-down" />
                     </Button>
                   }
-                  items={[...orderedProjects.map((project) => project.name), { separator: true }, { label: newProjectAction, icon: 'plus' as const }]}
+                  items={[
+                    ...orderedProjects.map((project) => project.name),
+                    ...(orderedProjects.length > 0 ? [{ separator: true as const }] : []),
+                    { label: newProjectAction, icon: 'plus' as const },
+                  ]}
                   onSelect={(item) => {
                     if (item === newProjectAction) {return openNewProject()}
                     const target = orderedProjects.find((project) => project.name === item)
@@ -1014,7 +1031,8 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
             <Composer
               sessionId={sessionId}
               sendDisabled={starting || (sessionId !== undefined && !loaded) || pending.some((item) => !item.error)}
-              focusOnCreate={sessionId === undefined}
+              disabled={starting || (sessionId !== undefined && !loaded)}
+              focusRequest={focusRequest}
               attachments={attachments}
               error={composerError}
               stats={stats}
@@ -1031,7 +1049,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
               onSend={(behavior) => void send(behavior)}
               onStop={stop}
               running={running || Boolean(view?.bash)}
-              model={view?.state.model ?? settingsModel}
+              model={view?.state.model ?? chosenModel ?? settingsModel}
               thinkingLevel={view?.state.thinkingLevel}
               thinkingLevels={view?.state.thinkingLevels}
               choices={choices ?? (sessionId === undefined && settings ? { models: settings.models, commands: [] } : rememberedChoices)}

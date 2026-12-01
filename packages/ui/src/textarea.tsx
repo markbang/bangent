@@ -30,6 +30,7 @@ export interface TextareaProps {
   roomy?: boolean
   placeholder?: string
   rows?: number
+  disabled?: boolean
   /** The keyboard's return key on touch devices. */
   enterKeyHint?: 'enter' | 'done' | 'go' | 'next' | 'previous' | 'search' | 'send'
   testId?: string

@@ -10,6 +10,9 @@ export type SessionLoad =
 
 const retryMs = 1000
 
+/** A visited transcript outlives the page that showed it; a snapshot replaces it on the next visit. */
+const history = new Map<string, SessionView>()
+
 /**
  * A session as the server keeps it: the snapshot, then every record after its cursor folded into the view. A dropped stream
  * reconnects from the last record it got; a cursor the server cannot continue, or a new Pi, starts again from a snapshot.
@@ -17,7 +20,6 @@ const retryMs = 1000
  */
 export function useSession(sessionId: string | undefined, { onMoved }: { onMoved: (sessionId: string) => void }) {
   const [load, setLoad] = useState<SessionLoad>({ status: 'loading' })
-  const [history] = useState(() => new Map<string, SessionView>())
   const generation = useRef(0)
   const notifyMoved = useEffectEvent(onMoved)
   const restart = useRef<() => void>(() => {})
@@ -142,7 +144,7 @@ export function useSession(sessionId: string | undefined, { onMoved }: { onMoved
       document.removeEventListener('visibilitychange', onVisible)
       window.removeEventListener('online', onVisible)
     }
-  }, [sessionId, history])
+  }, [sessionId])
 
   /** Reads the session again from a snapshot: after a trust decision, or a prompt that started its Pi. */
   const reload = useCallback(() => restart.current(), [])

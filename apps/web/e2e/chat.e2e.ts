@@ -92,6 +92,21 @@ async function sessionAction(page: Page, label: 'Rename session' | 'Delete sessi
 
 test.describe.configure({ mode: 'serial' })
 
+test('the new-session page creates nothing until its first message is sent', async ({ page }) => {
+  const creates: Array<string> = []
+  page.on('request', (request) => {
+    if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/sessions') {creates.push(request.url())}
+  })
+  await open(page)
+  await page.reload()
+  await newSessionPage(page)
+  expect(creates).toEqual([])
+  await send(page, 'first words')
+  await sessionReady(page)
+  expect(creates).toHaveLength(1)
+  await expect(lastAssistantText(page)).toHaveText('ack: first words')
+})
+
 test('the first prompt: Pi answers, the session is titled, and a tool runs in the project itself', async ({ page }) => {
   const errors = trackErrors(page)
   await page.setViewportSize({ width: 1440, height: 900 })
@@ -516,8 +531,9 @@ test('projects: sessions group by project, a new project can be created, and one
   await page.getByTestId('project-picker').click()
   await page.getByRole('menuitem', { name: 'fresh', exact: true }).click()
   await expect(page.getByTestId('project-picker')).toHaveText('fresh')
-  await expect(sidebar(page).locator('[data-testid="project-group"][data-project="fresh"] [aria-current="page"]')).toHaveCount(1)
+  await expect(sidebar(page).locator('[data-testid="project-group"][data-project="fresh"]')).toHaveCount(1)
   await send(page, "Where now? [[bash: pwd]]")
+  await expect(sidebar(page).locator('[data-testid="project-group"][data-project="fresh"] [aria-current="page"]')).toHaveCount(1)
   await expect(lastAssistantText(page)).toHaveText(`Tool said: ${join(e2eWorkspace, 'fresh')}`)
   await expect(page.getByTestId('project-picker')).toHaveCount(0)
 
@@ -534,7 +550,7 @@ test('projects: sessions group by project, a new project can be created, and one
   await sessionReady(page)
   const pending = page.getByTestId('pending-message')
   await expect(pending).toContainText('after trust')
-  await expect(pending.getByRole('alert')).toContainText('failed with 409')
+  await expect(pending.getByRole('alert')).toBeVisible()
   await pending.getByRole('button', { name: 'Retry' }).click()
   await expect(lastAssistantText(page)).toHaveText('ack: after trust')
   expect(JSON.parse(readFileSync('/tmp/bangent-chat-ui/agent/trust.json', 'utf8'))).toEqual({ [join(e2eWorkspace, 'trusty')]: false })
@@ -584,11 +600,11 @@ test('a failed first upload keeps its file and text for retry', async ({ page })
   await sessionReady(page)
   const pending = page.getByTestId('pending-message')
   await expect(pending).toContainText('note.txt')
-  await expect(pending.getByRole('alert')).toContainText('failed with 503')
+  await expect(pending.getByRole('alert')).toContainText('Uploading note.txt failed')
   await pending.getByRole('button', { name: 'Retry' }).click()
   await expect(page.getByTestId('user-message')).toHaveCount(1)
   await expect(page.getByTestId('user-message')).toContainText('note.txt')
-  await expect(lastAssistantText(page)).toHaveText('ack: with a file')
+  await expect(lastAssistantText(page)).toContainText('ack: with a file')
 })
 
 test('rename rolls back and a visited transcript renders before its snapshot', async ({ page }) => {

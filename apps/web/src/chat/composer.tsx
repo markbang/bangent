@@ -23,7 +23,10 @@ export interface ComposerProps {
   /** `followUp`: Alt+Enter while Pi answers, to wait until it is done instead of steering it. */
   onSend: (behavior?: 'followUp') => void
   sendDisabled?: boolean
-  focusOnCreate?: boolean
+  /** The page is not ready for a message yet, e.g. while the first one starts its session. */
+  disabled?: boolean
+  /** Focuses the composer whenever this changes, e.g. after the new-session page is opened from a menu. */
+  focusRequest?: number
   onStop: () => void
   /** Pi is answering: Stop is offered, and a message sent now steers it. */
   running: boolean
@@ -166,7 +169,8 @@ export function Composer({
   onChange,
   onSend,
   sendDisabled,
-  focusOnCreate,
+  disabled,
+  focusRequest,
   onStop,
   running,
   model,
@@ -187,7 +191,12 @@ export function Composer({
   const menuId = useId()
   const formRef = useRef<HTMLFormElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
-  useEffect(() => { if (focusOnCreate) {inputRef.current?.focus()} }, [focusOnCreate])
+  useEffect(() => {
+    if (focusRequest === undefined) {return}
+    // A frame later, so a menu that opened this page hands focus over rather than taking it back.
+    const frame = requestAnimationFrame(() => inputRef.current?.focus())
+    return () => cancelAnimationFrame(frame)
+  }, [focusRequest])
   const [guard] = useState(createSendGuard)
   const pendingCaret = useRef<number | null>(null)
   const [caret, setCaret] = useState(0)
@@ -355,6 +364,7 @@ export function Composer({
           placeholder={messageLabel}
           rows={2}
           enterKeyHint="send"
+          disabled={disabled}
           value={value}
           popup={{ id: menuId, open, activeId: items.length > 0 ? composerOptionId(menuId, activeIndex) : undefined }}
           onChange={(event) => {
