@@ -27,8 +27,9 @@ test('signed out, / lands on /login without app HTML; sign in, chat, settings, s
 
   await page.getByTestId('login-password').fill(e2eOwner.password)
   await page.getByTestId('login-submit').click()
-  await expect(page).toHaveURL(/\/s\/[0-9a-f-]{36}$/)
+  await expect(page).toHaveURL(/\/$/)
   await expect(page.getByTestId('chat-page')).toBeVisible()
+  await expect(page.getByTestId('empty-state')).toBeVisible()
   await expect(page.locator('main')).toHaveAttribute('aria-busy', 'false')
   const cookies = await context.cookies()
   const session = cookies.find((c) => c.name === 'bangent_session')!

@@ -5,12 +5,12 @@ import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState } f
 import type { FormEvent, KeyboardEvent } from 'react';
 import { modelKey } from '@bangent/sdk';
 import type { CatalogModel, ModelRef } from '@bangent/sdk';
-import type { ContextUsage } from '@bangent/protocol'
+import type { SessionStats } from '@bangent/protocol'
 import { useI18n } from '../i18n/locale'
 import { builtinCommands, choiceItems, commandItems, createSendGuard, detectTrigger, insertReference, maxMentionFiles, mentionItems, moveIndex, removeTrigger } from './composer-model';
 import type { BuiltinCommand, ComposerItem, Trigger } from './composer-model';
 import { useModelCatalog } from './model-catalog'
-import { contextText } from './usage'
+import { UsagePopover } from './usage-popover'
 import { api } from '../api'
 
 /** What Pi offers in this session: its models, the current model's thinking levels and its `/` commands. */
@@ -40,8 +40,8 @@ export interface ComposerProps {
   attachments: ReadonlyArray<File>
   onAttach: (files: Array<File>) => void
   onRemoveAttachment: (index: number) => void
-  /** Pi's context usage; omitted until the session reports it. */
-  context?: ContextUsage
+  /** Pi's usage for this session; omitted until it reports it. */
+  stats?: SessionStats
   /** Why the last send did not go out; shown above the input until the next attach or send. */
   error?: string
 }
@@ -95,24 +95,6 @@ const styles = create({
   modelLabel: {
     overflow: 'hidden',
     textOverflow: 'ellipsis',
-  },
-  contextUsage: {
-    display: 'inline-flex',
-    alignItems: 'center',
-    flexShrink: 0,
-    paddingInline: space.xs,
-    fontFamily: type.monoFont,
-    fontSize: type.monoSize,
-    lineHeight: type.monoLineHeight,
-    color: color.ink3,
-    whiteSpace: 'nowrap',
-    fontVariantNumeric: 'tabular-nums',
-  },
-  contextFull: {
-    display: { default: 'inline', '@container (max-width: 24em)': 'none' },
-  },
-  contextPercent: {
-    display: { default: 'none', '@container (max-width: 24em)': 'inline' },
   },
   attachments: {
     display: 'flex',
@@ -198,10 +180,10 @@ export function Composer({
   attachments,
   onAttach,
   onRemoveAttachment,
-  context,
+  stats,
   error,
 }: ComposerProps) {
-  const { locale, t } = useI18n()
+  const { t } = useI18n()
   const menuId = useId()
   const formRef = useRef<HTMLFormElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
@@ -297,7 +279,6 @@ export function Composer({
   const blank = value.trim() === '' && attachments.length === 0
   const messageLabel = t('compose.message')
   const thinkingLabel = t('compose.thinkingLevel', { level: thinkingLevel ?? '' })
-  const contextInfo = context ? contextText(context, t, locale) : undefined
   const submit = (behavior?: 'followUp') => {
     if (!blank && !sendDisabled) {onSend(behavior)}
   }
@@ -448,12 +429,7 @@ export function Composer({
             </Button>
           ) : null}
         </div>
-        {contextInfo ? (
-          <span data-testid="context-usage" aria-label={contextInfo.label} title={contextInfo.label} {...props(styles.contextUsage)}>
-            <span {...props(styles.contextFull)}>{contextInfo.full}</span>
-            <span {...props(styles.contextPercent)}>{contextInfo.percent}</span>
-          </span>
-        ) : null}
+        {stats ? <UsagePopover stats={stats} /> : null}
         {running ? <SendButton mode="stop" label={t('compose.stop')} data-testid="stop-button" onClick={onStop} /> : null}
         {!running || !blank ? <SendButton mode="send" label={t('compose.send')} data-testid="send-button" disabled={blank || sendDisabled} /> : null}
       </div>

@@ -1,6 +1,7 @@
 import { Button, Dialog, Icon, IconButton, Menu, Pane, PaneDivider, PaneGroup, Sheet, TextInput, visuallyHidden } from '@bangent/ui'
 import { breakpoint, color, size, space, type } from '@bangent/ui/tokens.stylex'
-import type { ChoicesAnswer, ModelRef, Project, ProjectList } from '@bangent/sdk';
+import { modelKey } from '@bangent/sdk';
+import type { ChoicesAnswer, ModelRef, Project, ProjectList, SettingsView } from '@bangent/sdk';
 import { create, props } from '@stylexjs/stylex'
 import { useNavigate } from '@tanstack/react-router'
 import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
@@ -9,7 +10,7 @@ import { api } from '../api'
 import { BrandMark } from '../brand-mark'
 import { useI18n } from '../i18n/locale'
 import { page } from '../page-styles'
-import { cached, forget, peek } from '../request-cache'
+import { cached, forget, peek, remember } from '../request-cache'
 import { warn } from '../warn'
 import { askId, AskStack } from './asks';
 import type { Ask, AskAnswer } from './asks';
@@ -27,7 +28,7 @@ import { ThemeToggle, useTheme } from './theme-toggle'
 import { useSession } from './use-session'
 import { useSessionStats } from './use-session-stats'
 import { useSubmissions } from './use-submissions'
-import { useSessionList } from './use-session-list'
+import { useLiveSessions } from './session-list-provider'
 
 const choicesOf = ({ models, commands }: ChoicesAnswer): PiChoices => ({
   models,
@@ -386,13 +387,16 @@ function DeleteProjectDialog({ project, close, removed }: { project: Project; cl
   )
 }
 
-export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
+export function ChatPage({ sessionId: routeId, project: routeProject }: { sessionId?: string; project?: string }) {
   const { t } = useI18n()
   const navigate = useNavigate()
-  const [creating, setCreating] = useState<{ project: string; id?: string; error?: string } | null>(null)
+  const [created, setCreated] = useState<string>()
+  const [starting, setStarting] = useState(false)
+  const [startError, setStartError] = useState<string>()
+  const [settings, setSettings] = useState<SettingsView>()
   const creation = useRef(0)
-  const sessionId = creating && creating.id !== routeId ? undefined : routeId
-  const { sessions, rename } = useSessionList(routeId !== undefined)
+  const sessionId = routeId
+  const { sessions, rename } = useLiveSessions()
   const [projects, setProjects] = useState<ReadonlyArray<Project>>(() => peek<ProjectList>('projects')?.projects ?? [])
   const [sheetOpen, setSheetOpen] = useState(false)
   /** The file panel: closed, open on the file list (`target` null), or open on one file. */
@@ -459,37 +463,30 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
       .catch((error: unknown) => warn('Listing projects failed', error))
   }, [])
 
-  const navigateFromEffect = useEffectEvent(goTo)
+  useEffect(() => {
+    if (sessionId !== undefined) {return}
+    void cached('settings', () => api.settings.get(), 60_000)
+      .then(setSettings)
+      .catch((error: unknown) => warn('Reading the default model failed', error))
+  }, [sessionId])
+
   const [previousRoute, setPreviousRoute] = useState(routeId)
   if (previousRoute !== routeId) {
     setPreviousRoute(routeId)
     setChoices(undefined)
     setSharingId(undefined)
-    if (!creating) {setAttachments([])}
+    setAttachments([])
     setPreview(null)
     setComposerError(undefined)
   }
-  useEffect(() => {
-    let cancelled = false
-    if (routeId === undefined) {
-      void (async () => {
-        const list = await api.sessions.list()
-        if (cancelled) {return}
-        const target = list.find((entry) => !entry.archived && entry.hasMessages) ?? (await api.sessions.create())
-        if (!cancelled) {await navigateFromEffect(target.id, true)}
-      })().catch((error: unknown) => warn('Loading sessions failed', error))
-    }
-    return () => {
-      cancelled = true
-    }
-  }, [routeId])
 
   const recoverMissingSession = useEffectEvent(() => {
     if (!sessionId) {return}
     void (async () => {
       const list = await api.sessions.list()
-      const fallback = list.find((entry) => !entry.archived && entry.hasMessages && entry.id !== sessionId) ?? (await api.sessions.create())
-      await goTo(fallback.id, true)
+      const fallback = list.find((entry) => !entry.archived && entry.hasMessages && entry.id !== sessionId)
+      if (fallback) {await goTo(fallback.id, true)}
+      else {await navigate({ to: '/', replace: true })}
     })().catch((error: unknown) => warn('Opening another session failed', error))
   })
   useEffect(() => {
@@ -497,8 +494,7 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
   }, [load.status])
 
   if (snapshot && draftFor !== snapshot.session.id) {
-    if (creating?.id === snapshot.session.id) {setCreating(null)}
-    else {setDraft(snapshot.draft)}
+    setDraft(snapshot.draft)
     setDraftFor(snapshot.session.id)
     setHiddenNotices(new Set(snapshot.view.notices.map((notice) => notice.id)))
   }
@@ -512,7 +508,7 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
 
   const running = view?.running ?? false
   const compacting = view?.compacting !== null && view?.compacting !== undefined
-  const context = useSessionStats(sessionId, ready && snapshot?.trust === undefined, running, compacting, view?.state.model?.id)
+  const stats = useSessionStats(sessionId, ready && snapshot?.trust === undefined, running, compacting, view?.state.model?.id)
   const recheckFiles = useEffectEvent(() => fileIndex?.recheck())
   useEffect(() => {
     if (!running) {recheckFiles()}
@@ -530,7 +526,7 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
   )
   const { ref: scrollRef, onScroll } = useStickToBottom(transcript?.messages, view?.streaming, view?.bash, asks.length, pending.length)
   const hasMessages = pending.length > 0 || (transcript?.messages.some((entry) => entry.role !== 'system') ?? false) || Boolean(view?.streaming || view?.bash)
-  const firstPrompt = (ready || !!creating) && !hasMessages && asks.length === 0
+  const firstPrompt = sessionId === undefined || (ready && !hasMessages && asks.length === 0)
   const visibleSessions = sessions.filter((session) => session.archived || session.hasMessages || session.id === activeId)
   const activeSession = sessions.find((session) => session.id === activeId)
   const shareAction = t('nav.shareSession')
@@ -539,22 +535,20 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
   const renameAction = t('nav.renameSession')
   const deleteAction = t('nav.deleteSession')
   const activeTitle = activeSession?.title ?? snapshot?.session.title ?? ''
-  const activeLabel = creating ? t('nav.newSession') : activeSession ? sessionLabel(activeSession.title, activeSession.hasMessages, t) : snapshot ? sessionLabel(snapshot.session.title, hasMessages, t) : ''
+  const activeLabel = sessionId === undefined ? t('nav.newSession') : activeSession ? sessionLabel(activeSession.title, activeSession.hasMessages, t) : snapshot ? sessionLabel(snapshot.session.title, hasMessages, t) : ''
   useEffect(() => {
     document.title = activeLabel === '' ? 'bangent' : `${activeLabel} · bangent`
   }, [activeLabel])
-  const currentProject = creating?.project ?? snapshot?.session.project ?? '.'
+  const currentProject = sessionId === undefined ? (routeProject ?? '.') : (snapshot?.session.project ?? '.')
+  const settingsModel = settings?.models.find((entry) => modelKey(entry) === settings.model)
   const orderedProjects = useMemo(() => orderProjects(projects), [projects])
   const activeProject = projects.find((project) => project.id === currentProject)
   const newProjectAction = t('nav.newProjectEllipsis')
 
   const selectSession = (id: string) => {
-    if (creating) {
-      creation.current++
-      setCreating(null)
-      setAttachments([])
-      setDraftFor(undefined)
-    }
+    creation.current++
+    setCreated(undefined)
+    setStartError(undefined)
     if (id !== activeId) {
       draftSave.flush()
       void goTo(id)
@@ -562,34 +556,33 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
     setSheetOpen(false)
   }
 
-  const newSession = async (project?: string) => {
+  const newSession = (project?: string) => {
     const target = project ?? currentProject
-    const attempt = ++creation.current
+    creation.current++
     draftSave.flush()
-    if (!creating?.error || target !== creating.project) {
-      setDraft('')
-      setAttachments([])
-    }
+    setCreated(undefined)
+    setStartError(undefined)
+    setStarting(false)
+    setDraft('')
+    setAttachments([])
     setDraftFor(undefined)
     setLocalAsks([])
     setPreview(null)
     setChoices(undefined)
     setSheetOpen(false)
     setComposerError(undefined)
-    setCreating({ project: target })
-    try {
-      const session = await api.sessions.create(target === '.' ? {} : { project: target })
-      if (creation.current !== attempt) {return}
-      setCreating({ project: target, id: session.id })
-      await goTo(session.id)
-    } catch (error) {
-      if (creation.current === attempt) {setCreating({ project: target, error: message(error) })}
-    }
+    void navigate({ to: '/', search: target === '.' ? {} : { project: target } })
   }
 
   const switchProject = async (project: string) => {
-    if (sessionId === undefined || hasMessages) {return}
+    if (hasMessages) {return}
     setComposerError(undefined)
+    if (sessionId === undefined) {
+      setCreated(undefined)
+      setStartError(undefined)
+      void navigate({ to: '/', search: project === '.' ? {} : { project }, replace: true })
+      return
+    }
     draftSave.flush()
     try {
       await api.sessions.setProject(sessionId, project)
@@ -623,7 +616,7 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
       setNewProjectOpen(false)
       setProjectName('')
       if (ready && !hasMessages && sessionId !== undefined) {await switchProject(created.id)}
-      else {await newSession(created.id)}
+      else {newSession(created.id)}
     } catch (error) {
       setProjectError(message(error))
     } finally {
@@ -638,7 +631,7 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
     if (id !== activeId) {return}
     const next = remaining.find((session) => !session.archived && session.hasMessages)
     if (next) {return selectSession(next.id)}
-    await newSession(currentProject !== '.' ? currentProject : undefined)
+    newSession(currentProject !== '.' ? currentProject : undefined)
   }
 
   const loadChoices = () => {
@@ -697,6 +690,7 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
 
   const failed = (error: unknown) => setComposerError(message(error))
   const runCommand = (command: BuiltinCommand) => {
+    if (command === 'new') {return newSession()}
     if (sessionId === undefined) {return}
     const id = sessionId
     switch (command) {
@@ -707,8 +701,6 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
           .clone(id)
           .then((session) => void goTo(session.id))
           .catch(failed)
-      case 'new':
-        return void newSession().catch(failed)
       case 'fork':
         return void api.sessions
           .forkPoints(id)
@@ -724,7 +716,16 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
   }
 
   const changeModel = (model: ModelRef) => {
-    if (sessionId === undefined) {return}
+    if (sessionId === undefined) {
+      void api.settings
+        .saveModel(model)
+        .then((saved) => {
+          remember('settings', saved)
+          setSettings(saved)
+        })
+        .catch((error: unknown) => setComposerError(message(error)))
+      return
+    }
     void api.sessions
       .setModel(sessionId, model)
       .catch((error: unknown) => setComposerError(message(error)))
@@ -735,13 +736,44 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
     void api.sessions.setThinkingLevel(sessionId, level).catch((error: unknown) => setComposerError(message(error)))
   }
 
+  /** The first message: starts a session for it, then sends it from the session page, where Pi's own questions can open. */
+  const startSession = async (text: string, files: ReadonlyArray<File>, behavior?: 'followUp') => {
+    const attempt = ++creation.current
+    setStarting(true)
+    setStartError(undefined)
+    try {
+      const session = created === undefined
+        ? await api.sessions.create(currentProject === '.' ? {} : { project: currentProject })
+        : { id: created }
+      const { id } = session
+      if (creation.current !== attempt) {
+        if (created === undefined) {void api.sessions.delete(id).catch((error: unknown) => warn('Deleting the unused session failed', error))}
+        return
+      }
+      setCreated(id)
+      setDraft('')
+      setAttachments([])
+      void submit({ id: crypto.randomUUID(), session: id, text, files, behavior })
+      await goTo(id)
+    } catch (error) {
+      if (creation.current === attempt) {setStartError(message(error))}
+    } finally {
+      if (creation.current === attempt) {setStarting(false)}
+    }
+  }
+
   const send = (behavior?: 'followUp') => {
     const text = draft.trim()
-    if ((!text && attachments.length === 0) || !loaded || !sessionId) {return}
+    const busy = sessionId === undefined ? starting : !loaded
+    if ((!text && attachments.length === 0) || busy) {return}
     const oversize = attachments.map((file) => oversizeMessage(file, t)).find(Boolean)
     if (oversize) {return setComposerError(oversize)}
-    setHiddenNotices(new Set(view?.notices.map((notice) => notice.id)))
     setComposerError(undefined)
+    if (sessionId === undefined) {
+      void startSession(text, attachments, behavior)
+      return
+    }
+    setHiddenNotices(new Set(view?.notices.map((notice) => notice.id)))
     setDraft('')
     setAttachments([])
     void submit({ id: crypto.randomUUID(), session: sessionId, text, files: attachments, behavior })
@@ -790,7 +822,7 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
       activeProject={currentProject}
       onSelect={selectSession}
       onRename={renameSession}
-      onNewSession={(project) => void newSession(project).catch((error: unknown) => warn('Creating a session failed', error))}
+      onNewSession={(project) => newSession(project)}
       onNewProject={openNewProject}
       onDeleteProject={(project) => {
         setSheetOpen(false)
@@ -839,7 +871,7 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
       </Pane>}
       {!collapsed && stacked === false && <PaneDivider label={t('nav.resizeSessions')} />}
       <Pane id="chat-pane" minSize={size.chatPaneMin} className={props(styles.pane).className}>
-      <main aria-busy={!ready} {...props(styles.main)}>
+      <main aria-busy={sessionId !== undefined && !ready} {...props(styles.main)}>
         <header {...props(page.column, styles.header)}>
           <div {...props(styles.mobileOnly)}>
             <Sheet
@@ -886,7 +918,12 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
               align="end"
               triggerTestId="session-actions"
               trigger={<IconButton label={t('nav.sessionActions')} name="more-horizontal" />}
-              items={[shareAction, renameAction, archiveAction, { label: deleteAction, tone: 'danger' }]}
+              items={[
+                { label: shareAction, icon: 'share' as const },
+                { label: renameAction, icon: 'pencil' as const },
+                { label: archiveAction, icon: archived ? 'archive-restore' as const : 'archive' as const },
+                { label: deleteAction, tone: 'danger' as const, icon: 'trash' as const },
+              ]}
               onSelect={(item) => {
                 if (item === shareAction) {setSharingId(activeId)}
                 else if (item === renameAction) {startRename()}
@@ -918,7 +955,7 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
             </h1>
           ) : null}
           <div {...props(styles.writingArea)}>
-            {ready && !hasMessages && orderedProjects.length > 0 ? (
+            {(sessionId === undefined || (ready && !hasMessages)) && orderedProjects.length > 0 ? (
               <div {...props(styles.projectBar)}>
                 <Menu
                   triggerTestId="project-picker"
@@ -929,7 +966,7 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
                       <Icon name="chevron-down" />
                     </Button>
                   }
-                  items={[...orderedProjects.map((project) => project.name), { separator: true }, newProjectAction]}
+                  items={[...orderedProjects.map((project) => project.name), { separator: true }, { label: newProjectAction, icon: 'plus' as const }]}
                   onSelect={(item) => {
                     if (item === newProjectAction) {return openNewProject()}
                     const target = orderedProjects.find((project) => project.name === item)
@@ -973,14 +1010,14 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
                   </pre>
                 ))}
             </div>
-            {creating?.error ? <div role="alert" {...props(styles.status)}>{creating.error}<Button onClick={() => void newSession(creating.project)}>{t('common.retry')}</Button></div> : null}
+            {startError ? <div role="alert" {...props(styles.status)}>{startError}<Button onClick={() => send()}>{t('common.retry')}</Button></div> : null}
             <Composer
               sessionId={sessionId}
-              sendDisabled={!loaded || pending.some((item) => !item.error)}
-              focusOnCreate={!!creating}
+              sendDisabled={starting || (sessionId !== undefined && !loaded) || pending.some((item) => !item.error)}
+              focusOnCreate={sessionId === undefined}
               attachments={attachments}
               error={composerError}
-              context={context}
+              stats={stats}
               onAttach={(files) => {
                 setComposerError(undefined)
                 setAttachments((current) => [...current, ...files])
@@ -989,15 +1026,15 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
                 setComposerError(undefined)
                 setAttachments((current) => current.filter((_, at) => at !== index))
               }}
-              value={creating || loaded ? draft : ''}
+              value={sessionId === undefined || loaded ? draft : ''}
               onChange={setDraft}
               onSend={(behavior) => void send(behavior)}
               onStop={stop}
               running={running || Boolean(view?.bash)}
-              model={view?.state.model}
+              model={view?.state.model ?? settingsModel}
               thinkingLevel={view?.state.thinkingLevel}
               thinkingLevels={view?.state.thinkingLevels}
-              choices={choices === undefined ? rememberedChoices : choices}
+              choices={choices ?? (sessionId === undefined && settings ? { models: settings.models, commands: [] } : rememberedChoices)}
               onLoadChoices={loadChoices}
               onModelChange={changeModel}
               onThinkingChange={changeThinking}
@@ -1047,11 +1084,12 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
         setProjects((current) => current.filter((item) => item.id !== deleteTarget.id))
         forget('projects')
         setDeleteTarget(null)
-        if ((creating?.project ?? snapshot?.session.project ?? activeSession?.project) === deleteTarget.id) {
+        if (currentProject === deleteTarget.id) {
           creation.current++
-          setCreating(null)
+          setCreated(undefined)
+          setStartError(undefined)
           setSheetOpen(false)
-          void navigate({ to: '/', replace: true })
+          void navigate({ to: '/', search: {}, replace: true })
         }
       }} /> : null}
       <Dialog

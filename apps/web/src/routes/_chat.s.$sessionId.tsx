@@ -4,7 +4,7 @@ import { signedIn } from '../auth/auth-client'
 import { SharedSessionPage } from '../chat/shared-session-page'
 import { ChatPage } from '../chat/chat-page'
 
-export const Route = createFileRoute('/s/$sessionId')({
+export const Route = createFileRoute('/_chat/s/$sessionId')({
   head: () => ({ meta: [{ title: 'bangent' }, { name: 'robots', content: 'noindex, nofollow' }, { name: 'referrer', content: 'no-referrer' }] }),
   component: SessionPage,
 })

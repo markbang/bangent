@@ -1,12 +1,28 @@
 import { Menu as BaseMenu } from '@base-ui/react/menu'
-import { props as stylexProps } from '@stylexjs/stylex'
+import { create, props as stylexProps } from '@stylexjs/stylex'
 import type { ReactElement } from 'react'
 import { buttonStyles } from './button'
+import { Icon } from './icons'
+import type { IconName } from './icons'
 import { useSheetHost } from './sheet'
 import { usePortalHost } from './theme-scope'
 import { cx, focusRing, surface } from './styles'
+import { space } from './tokens.stylex'
 
-export type MenuItem = string | { label: string; shortcut?: string; tone?: 'danger' } | { separator: true }
+export type MenuItem = string | { label: string; shortcut?: string; tone?: 'danger'; icon?: IconName } | { separator: true }
+
+const styles = create({
+  label: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: space.sm,
+    minWidth: 0,
+  },
+  text: {
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+  },
+})
 
 interface MenuBaseProps {
   items: ReadonlyArray<MenuItem>
@@ -56,7 +72,12 @@ export function Menu({ label, trigger, items, onSelect, triggerTestId, align = '
                     )
                   }
                 >
-                  {entry.label}
+                  {entry.icon ? (
+                    <span {...stylexProps(styles.label)}>
+                      <Icon name={entry.icon} tone={entry.tone === 'danger' ? 'inherit' : 'muted'} />
+                      <span {...stylexProps(styles.text)}>{entry.label}</span>
+                    </span>
+                  ) : entry.label}
                   {entry.shortcut ? <kbd {...stylexProps(surface.kbd)}>{entry.shortcut}</kbd> : null}
                 </BaseMenu.Item>
               )

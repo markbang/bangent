@@ -1,4 +1,4 @@
-import type { ContextUsage } from '@bangent/protocol'
+import type { ContextUsage, TokenTotals } from '@bangent/protocol'
 import { translator } from '../i18n/translate'
 import type { Locale, Translate } from '../i18n/translate'
 
@@ -11,6 +11,12 @@ export function formatTokens(tokens: number): string {
 
 export function formatCost(cost: number): string {
   return cost < 0.01 ? `$${cost.toFixed(4)}` : `$${cost.toFixed(2)}`
+}
+
+/** Share of the prompt served from cache, out of everything the model had to read. */
+export function cacheHitRate(tokens: TokenTotals): number | null {
+  const prompt = tokens.input + tokens.cacheRead + tokens.cacheWrite
+  return prompt === 0 ? null : Math.round((tokens.cacheRead / prompt) * 100)
 }
 
 export function contextText(context: ContextUsage, t: Translate = translator('en'), locale: Locale = 'en') {

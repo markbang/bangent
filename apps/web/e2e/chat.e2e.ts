@@ -31,9 +31,16 @@ async function sessionReady(page: Page): Promise<string> {
   return new URL(page.url()).pathname.split('/').at(-1)!
 }
 
+/** Opens the new-session page, which creates nothing until the first message is sent. */
 async function open(page: Page) {
   await page.goto('/', { waitUntil: 'load' })
-  return sessionReady(page)
+  await newSessionPage(page)
+}
+
+async function newSessionPage(page: Page) {
+  await expect(page.getByTestId('chat-page')).toBeVisible()
+  await expect(page.locator('main')).toHaveAttribute('aria-busy', 'false')
+  await expect(page.getByTestId('empty-state')).toBeVisible()
 }
 
 /** Starts a session in `project` from that project's actions menu in the sidebar or sheet. */
@@ -42,14 +49,11 @@ async function newChatIn(page: Page, project: string) {
   await page.getByRole('menuitem', { name: 'New chat', exact: true }).click()
 }
 
-/** Starts a session in `project` (`app` by default) and waits for it to be ready. */
-async function newChat(page: Page, project = 'app'): Promise<string> {
-  const before = page.url()
+/** Opens the new-session page for `project` (`app` by default). */
+async function newChat(page: Page, project = 'app') {
   await newChatIn(page, project)
-  await expect(page).not.toHaveURL(before)
-  const id = await sessionReady(page)
-  await expect(page.getByTestId('empty-state')).toBeVisible()
-  return id
+  await expect(page).toHaveURL((url) => url.pathname === '/' && url.searchParams.get('project') === project)
+  await newSessionPage(page)
 }
 
 const sidebar = (page: Page) => page.locator('aside')
@@ -230,8 +234,9 @@ test('a run belongs to Pi: reloading mid-answer picks the stream back up, and St
   const errors = trackErrors(page)
   await page.setViewportSize({ width: 1440, height: 900 })
   await open(page)
-  const id = await newChat(page)
+  await newChat(page)
   await send(page, 'Take a while. [[slow]]')
+  const id = await sessionReady(page)
   await expect(page.getByTestId('stop-button')).toBeVisible()
   await expect(page.getByTestId('assistant-message').last()).toContainText('w3 ')
   await page.reload({ waitUntil: 'domcontentloaded' })
@@ -251,14 +256,15 @@ test('a run belongs to Pi: reloading mid-answer picks the stream back up, and St
 
 test('one rail connection follows a run after switching sessions', async ({ page }) => {
   await open(page)
-  const id = await newChat(page)
+  await newChat(page)
+  await send(page, 'Background run [[slow]]')
+  const id = await sessionReady(page)
   const lists: Array<string> = []
   page.on('request', (request) => {
     if (request.method() === 'GET' && new URL(request.url()).pathname === '/api/sessions') {lists.push(request.headers().accept ?? '')}
   })
   await page.reload()
   expect(await sessionReady(page)).toBe(id)
-  await send(page, 'Background run [[slow]]')
   const row = sidebar(page).getByTestId('session-row').filter({ hasText: 'Background run' }).first()
   const indicator = row.getByRole('img', { name: 'Running' })
   await expect(indicator).toBeVisible()
@@ -284,8 +290,8 @@ test("an extension's question appears above the composer; the answer reaches it;
   await page.setViewportSize({ width: 1440, height: 900 })
   await open(page)
   await newChat(page)
-  await expect(page.getByTestId('statuses')).toHaveText('ask extension loaded')
   await send(page, '/ask')
+  await expect(page.getByTestId('statuses')).toHaveText('ask extension loaded')
   const ask = page.getByTestId('ask')
   await expect(ask.getByTestId('ask-question')).toHaveText('Which colour?')
   await expect(ask.getByTestId('ask-option')).toHaveText(['red', 'blue'])
@@ -306,6 +312,7 @@ test("/ lists bangent's commands and Pi's own; a prompt template runs as Pi expa
   await page.setViewportSize({ width: 1440, height: 900 })
   await open(page)
   await newChat(page)
+  await send(page, 'begin')
   const input = composerInput(page)
   await input.fill('/')
   const options = page.getByRole('listbox', { name: 'Commands' }).getByRole('option')
@@ -423,6 +430,7 @@ test('a reader using double-size text can pick a model at 320px without losing t
   await page.setViewportSize({ width: 1440, height: 900 })
   await open(page)
   await newChat(page)
+  await send(page, 'seed')
   await page.setViewportSize({ width: 320, height: 844 })
   await page.evaluate(() => {
     document.documentElement.style.fontSize = '200%'
@@ -478,7 +486,7 @@ test('a phone can start a session in another project from inside the sessions sh
   await expect(sheet).toBeVisible()
   await expect(sheet.getByTestId('project-toggle')).toHaveText(['app', 'trusty'])
   await newChatIn(page, 'app')
-  await expect(page).toHaveURL(sessionUrl)
+  await expect(page).toHaveURL((url) => url.pathname === '/')
   await expect(sheet).toHaveCount(0)
   await expect(page.getByTestId('empty-state')).toBeVisible()
   await expect(page.locator('main > header h1')).toHaveCount(0)
@@ -498,7 +506,7 @@ test('projects: sessions group by project, a new project can be created, and one
   await page.getByTestId('new-project-name').fill('fresh')
   await page.getByTestId('new-project-submit').click()
   await expect(page.getByTestId('new-project-dialog')).toHaveCount(0)
-  await sessionReady(page)
+  await newSessionPage(page)
   await expect(sidebar(page).getByTestId('project-toggle')).toHaveText(['app', 'fresh', 'trusty'])
   expect(existsSync(join(e2eWorkspace, 'fresh'))).toBe(true)
   await expect(page.getByTestId('project-picker')).toHaveText('fresh')
@@ -514,45 +522,53 @@ test('projects: sessions group by project, a new project can be created, and one
   await expect(page.getByTestId('project-picker')).toHaveCount(0)
 
   await newChatIn(page, 'trusty')
-  await sessionReady(page)
+  await newSessionPage(page)
+  await composerInput(page).fill('after trust')
+  await page.getByTestId('send-button').click()
   const ask = page.getByTestId('ask')
   await expect(ask.getByTestId('ask-question')).toHaveText('Trust this folder?')
   await expect(ask.getByTestId('ask-detail')).toHaveText(join(e2eWorkspace, 'trusty'))
   await shot(page, 'trust-1440')
   await ask.getByTestId('trust-no').click()
   await expect(ask).toHaveCount(0)
-  await send(page, 'after trust')
+  await sessionReady(page)
+  const pending = page.getByTestId('pending-message')
+  await expect(pending).toContainText('after trust')
+  await expect(pending.getByRole('alert')).toContainText('failed with 409')
+  await pending.getByRole('button', { name: 'Retry' }).click()
   await expect(lastAssistantText(page)).toHaveText('ack: after trust')
   expect(JSON.parse(readFileSync('/tmp/bangent-chat-ui/agent/trust.json', 'utf8'))).toEqual({ [join(e2eWorkspace, 'trusty')]: false })
 })
 
-test('a provisional chat keeps typing through a failed create and retry', async ({ page }) => {
+test('a failed create keeps the text and retries from the new-session page', async ({ page }) => {
   await open(page)
   await newChat(page)
-  await send(page, 'before create')
-  await expect(lastAssistantText(page)).toHaveText('ack: before create')
   const gate = Promise.withResolvers<void>()
+  let failed = false
   await page.route('**/api/sessions', async (route) => {
+    if (failed || route.request().method() !== 'POST') {return route.fallback()}
+    failed = true
     await gate.promise
-    await route.fulfill({ status: 503, body: 'Unavailable' })
-  }, { times: 1 })
-  await newChatIn(page, 'app')
-  await expect(page.getByTestId('empty-state')).toBeVisible()
+    return route.fulfill({ status: 503, body: 'Unavailable' })
+  })
   await expect(composerInput(page)).toBeFocused()
   await composerInput(page).fill('typed before create')
-  gate.resolve()
-  const saved = page.waitForResponse((response) => response.request().method() === 'PUT' && response.url().endsWith('/draft'))
-  await page.getByRole('button', { name: 'Retry' }).click()
-  await sessionReady(page)
-  expect((await saved).status()).toBe(200)
-  await page.reload()
-  await sessionReady(page)
-  await expect(composerInput(page)).toHaveValue('typed before create')
   await page.getByTestId('send-button').click()
+  await expect(page.getByTestId('send-button')).toBeDisabled()
+  await expect(page).toHaveURL((url) => url.pathname === '/')
+  gate.resolve()
+  const alert = page.getByRole('alert').filter({ hasText: 'failed with 503' })
+  await expect(alert).toBeVisible()
+  await expect(composerInput(page)).toHaveValue('typed before create')
+  await alert.getByRole('button', { name: 'Retry' }).click()
+  const id = await sessionReady(page)
+  await expect(page.getByTestId('user-message')).toHaveText(['typed before create'])
   await expect(lastAssistantText(page)).toHaveText('ack: typed before create')
+  await page.reload()
+  expect(await sessionReady(page)).toBe(id)
 })
 
-test('pending upload keeps the file for retry and never overwrites the next draft', async ({ page }) => {
+test('a failed first upload keeps its file and text for retry', async ({ page }) => {
   await open(page)
   await newChat(page)
   const upload = Promise.withResolvers<void>()
@@ -561,35 +577,29 @@ test('pending upload keeps the file for retry and never overwrites the next draf
     await route.fulfill({ status: 503, body: 'Unavailable' })
   }, { times: 1 })
   await page.getByTestId('attach-input').setInputFiles({ name: 'note.txt', mimeType: 'text/plain', buffer: Buffer.from('hello') })
-  await send(page, 'with a file')
-  const pending = page.getByTestId('pending-message')
-  await expect(pending).toContainText('with a file')
-  await expect(pending).toContainText('note.txt')
-  await expect(pending).toContainText('Sending')
-  await composerInput(page).fill('next draft')
+  await composerInput(page).fill('with a file')
+  await page.getByTestId('send-button').click()
   await shot(page, 'sending-before-upload')
   upload.resolve()
-  const response = Promise.withResolvers<void>()
-  await page.route('**/prompt', async (route) => {
-    const result = await route.fetch()
-    await response.promise
-    await route.fulfill({ response: result })
-  }, { times: 1 })
+  await sessionReady(page)
+  const pending = page.getByTestId('pending-message')
+  await expect(pending).toContainText('note.txt')
+  await expect(pending.getByRole('alert')).toContainText('failed with 503')
   await pending.getByRole('button', { name: 'Retry' }).click()
   await expect(page.getByTestId('user-message')).toHaveCount(1)
   await expect(page.getByTestId('user-message')).toContainText('note.txt')
-  await expect(pending).toHaveCount(0)
-  response.resolve()
-  await expect(composerInput(page)).toHaveValue('next draft')
+  await expect(lastAssistantText(page)).toHaveText('ack: with a file')
 })
 
 test('rename rolls back and a visited transcript renders before its snapshot', async ({ page }) => {
   await open(page)
-  const first = await newChat(page)
+  await newChat(page)
   await send(page, 'cached conversation')
+  const first = await sessionReady(page)
   await expect(lastAssistantText(page)).toHaveText('ack: cached conversation')
-  const second = await newChat(page)
+  await newChat(page)
   await send(page, 'original title')
+  const second = await sessionReady(page)
   await expect(lastAssistantText(page)).toHaveText('ack: original title')
   const patch = Promise.withResolvers<void>()
   await page.route(`**/sessions/${second}`, async (route) => {
@@ -637,8 +647,9 @@ test('a session keeps its conversation and draft across reloads; an unknown one 
   const errors = trackErrors(page)
   await page.setViewportSize({ width: 1440, height: 900 })
   await open(page)
-  const id = await newChat(page)
+  await newChat(page)
   await send(page, 'persist me')
+  const id = await sessionReady(page)
   await expect(lastAssistantText(page)).toHaveText('ack: persist me')
   const draft = 'a draft that survives'
   const saved = page.waitForResponse((response) => response.request().method() === 'PUT' && new URL(response.url()).pathname === `/api/sessions/${id}/draft`)
@@ -688,8 +699,9 @@ test('share the same live URL with a guest, then revoke it', async ({ page, brow
 
 test('archive and restore a session from the same URL', async ({ page }) => {
   await open(page)
-  const id = await newChat(page)
+  await newChat(page)
   await send(page, 'archive this conversation')
+  const id = await sessionReady(page)
   const row = sidebar(page).getByTestId('session-row').filter({ hasText: 'archive this conversation' })
   await expect(row).toBeVisible()
   await sessionAction(page, 'Archive session')
@@ -706,8 +718,9 @@ test('archive and restore a session from the same URL', async ({ page }) => {
 test('rename in place with Enter and Escape; delete asks inline, Escape cancels and the button confirms', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   await open(page)
-  const id = await newChat(page)
+  await newChat(page)
   await send(page, 'to be renamed')
+  const id = await sessionReady(page)
   await expect(page.locator('main h1')).toHaveText('to be renamed')
   await sessionAction(page, 'Rename session')
   const titleInput = sidebar(page).getByTestId('session-title-input')
@@ -824,6 +837,13 @@ test('icon actions have names, focus rings and phone-sized targets; session acti
   await expect(page.getByRole('menu').getByRole('menuitem')).toHaveText(['Share session', 'Rename session', 'Archive session', 'Delete session'])
   await page.keyboard.press('Escape')
   await expect(more).toBeFocused()
+
+  const usage = page.getByTestId('context-usage')
+  await usage.click()
+  await expect(page.getByRole('dialog', { name: 'Session usage' })).toContainText('Cache hit')
+  await page.keyboard.press('Escape')
+  await expect(page.getByRole('dialog', { name: 'Session usage' })).toBeHidden()
+  await expect(usage).toBeFocused()
 
   await page.getByTestId('sessions-trigger').click()
   const sheetSettings = page.getByTestId('sessions-sheet').getByTestId('open-settings-sheet')

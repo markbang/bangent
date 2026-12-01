@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { contextText, formatCost, formatTokens } from '../src/chat/usage'
+import { cacheHitRate, contextText, formatCost, formatTokens } from '../src/chat/usage'
 
 test('token counts stay short and readable', () => {
   expect(formatTokens(999)).toBe('999')
@@ -27,4 +27,10 @@ test('context reads as a count, a percentage and a full description', () => {
     percent: '—',
     label: 'Context: waiting for the next response (200,000 tokens)',
   })
+})
+
+test('cache hit rate compares cached reads with everything the model read', () => {
+  expect(cacheHitRate({ input: 200, output: 0, cacheRead: 800, cacheWrite: 0, total: 1000 })).toBe(80)
+  expect(cacheHitRate({ input: 100, output: 0, cacheRead: 0, cacheWrite: 900, total: 1000 })).toBe(0)
+  expect(cacheHitRate({ input: 0, output: 500, cacheRead: 0, cacheWrite: 0, total: 500 })).toBeNull()
 })

@@ -1,0 +1,93 @@
+import { Button, Popover } from '@bangent/ui'
+import { create, props } from '@stylexjs/stylex'
+import { color, space, type } from '@bangent/ui/tokens.stylex'
+import type { SessionStats } from '@bangent/protocol'
+import { useI18n } from '../i18n/locale'
+import { cacheHitRate, contextText, formatCost, formatTokens } from './usage'
+
+const styles = create({
+  trigger: {
+    paddingInline: space.xs,
+    fontFamily: type.monoFont,
+    fontSize: type.monoSize,
+    lineHeight: type.monoLineHeight,
+    color: color.ink3,
+    whiteSpace: 'nowrap',
+    fontVariantNumeric: 'tabular-nums',
+  },
+  full: {
+    display: { default: 'inline', '@container (max-width: 24em)': 'none' },
+  },
+  percent: {
+    display: { default: 'none', '@container (max-width: 24em)': 'inline' },
+  },
+  panel: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: space.xs,
+    minWidth: 200,
+    margin: 0,
+    paddingBlock: space.xs,
+  },
+  row: {
+    display: 'flex',
+    alignItems: 'baseline',
+    justifyContent: 'space-between',
+    gap: space.xl,
+    paddingInline: space.sm,
+  },
+  term: {
+    margin: 0,
+    fontSize: type.captionSize,
+    lineHeight: type.captionLineHeight,
+    color: color.ink3,
+  },
+  value: {
+    margin: 0,
+    fontFamily: type.monoFont,
+    fontSize: type.monoSize,
+    lineHeight: type.monoLineHeight,
+    color: color.ink,
+    fontVariantNumeric: 'tabular-nums',
+  },
+})
+
+const empty = '—'
+
+/** Session tokens, cost and cache share, behind the context count so the composer stays quiet. */
+export function UsagePopover({ stats }: { stats: SessionStats }) {
+  const { t, locale } = useI18n()
+  const context = stats.contextUsage
+  const contextInfo = context ? contextText(context, t, locale) : undefined
+  const hit = cacheHitRate(stats.tokens)
+  const rows: ReadonlyArray<[string, string]> = [
+    [t('usage.cacheHit'), hit === null ? empty : `${hit}%`],
+    [t('usage.cacheRead'), formatTokens(stats.tokens.cacheRead)],
+    [t('usage.cacheWrite'), formatTokens(stats.tokens.cacheWrite)],
+    [t('usage.input'), formatTokens(stats.tokens.input)],
+    [t('usage.output'), formatTokens(stats.tokens.output)],
+    [t('usage.cost'), stats.cost > 0 ? formatCost(stats.cost) : empty],
+  ]
+  return (
+    <Popover
+      align="end"
+      label={t('usage.title')}
+      triggerTestId="context-usage"
+      trigger={
+        <Button variant="quiet" style={styles.trigger} title={t('usage.title')} aria-label={t('usage.title')}>
+          <span {...props(styles.full)}>{contextInfo?.full ?? empty}</span>
+          <span {...props(styles.percent)}>{contextInfo?.percent ?? empty}</span>
+        </Button>
+      }
+    >
+      <dl {...props(styles.panel)}>
+        {rows.map(([term, value]) => (
+          <div key={term} {...props(styles.row)}>
+            <dt {...props(styles.term)}>{term}</dt>
+            <dd {...props(styles.value)}>{value}</dd>
+          </div>
+        ))}
+      </dl>
+    </Popover>
+  )
+}

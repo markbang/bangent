@@ -422,8 +422,8 @@ export function ConversationList({
                   triggerTestId="project-actions"
                   trigger={<IconButton name="more-horizontal" label={t('nav.projectActions', { name: project.name })} />}
                   items={project.id !== 'platform' && project.id !== '.'
-                    ? [{ label: t('nav.newChat') }, { separator: true }, { label: t('nav.deleteProject'), tone: 'danger' as const }]
-                    : [{ label: t('nav.newChat') }]}
+                    ? [{ label: t('nav.newChat'), icon: 'plus' as const }, { separator: true }, { label: t('nav.deleteProject'), tone: 'danger' as const, icon: 'trash' as const }]
+                    : [{ label: t('nav.newChat'), icon: 'plus' as const }]}
                   onSelect={(item) => (item === t('nav.deleteProject') ? onDeleteProject(project) : onNewSession(project.id))}
                 />
               </div>

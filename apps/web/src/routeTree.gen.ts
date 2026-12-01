@@ -9,16 +9,16 @@
 // Additionally, you should also exclude this file from your linter and/or formatter to prevent it from being checked or modified.
 
 import { Route as rootRouteImport } from './routes/__root'
-import { Route as IndexRouteImport } from './routes/index'
+import { Route as ChatRouteImport } from './routes/_chat'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as SettingsRouteImport } from './routes/settings'
 import { Route as SetupRouteImport } from './routes/setup'
 import { Route as ThemeRouteImport } from './routes/theme'
-import { Route as SSessionIdRouteImport } from './routes/s.$sessionId'
+import { Route as ChatIndexRouteImport } from './routes/_chat.index'
+import { Route as ChatSSessionIdRouteImport } from './routes/_chat.s.$sessionId'
 
-const IndexRoute = IndexRouteImport.update({
-  id: '/',
-  path: '/',
+const ChatRoute = ChatRouteImport.update({
+  id: '/_chat',
   getParentRoute: () => rootRouteImport,
 } as any)
 const LoginRoute = LoginRouteImport.update({
@@ -41,69 +41,75 @@ const ThemeRoute = ThemeRouteImport.update({
   path: '/theme',
   getParentRoute: () => rootRouteImport,
 } as any)
-const SSessionIdRoute = SSessionIdRouteImport.update({
+const ChatIndexRoute = ChatIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => ChatRoute,
+} as any)
+const ChatSSessionIdRoute = ChatSSessionIdRouteImport.update({
   id: '/s/$sessionId',
   path: '/s/$sessionId',
-  getParentRoute: () => rootRouteImport,
+  getParentRoute: () => ChatRoute,
 } as any)
 
 export interface FileRoutesByFullPath {
-  '/': typeof IndexRoute
+  '/': typeof ChatIndexRoute
   '/login': typeof LoginRoute
   '/settings': typeof SettingsRoute
   '/setup': typeof SetupRoute
   '/theme': typeof ThemeRoute
-  '/s/$sessionId': typeof SSessionIdRoute
+  '/s/$sessionId': typeof ChatSSessionIdRoute
 }
 export interface FileRoutesByTo {
-  '/': typeof IndexRoute
   '/login': typeof LoginRoute
   '/settings': typeof SettingsRoute
   '/setup': typeof SetupRoute
   '/theme': typeof ThemeRoute
-  '/s/$sessionId': typeof SSessionIdRoute
+  '/': typeof ChatIndexRoute
+  '/s/$sessionId': typeof ChatSSessionIdRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
-  '/': typeof IndexRoute
+  '/_chat': typeof ChatRouteWithChildren
   '/login': typeof LoginRoute
   '/settings': typeof SettingsRoute
   '/setup': typeof SetupRoute
   '/theme': typeof ThemeRoute
-  '/s/$sessionId': typeof SSessionIdRoute
+  '/_chat/': typeof ChatIndexRoute
+  '/_chat/s/$sessionId': typeof ChatSSessionIdRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     '/' | '/login' | '/settings' | '/setup' | '/theme' | '/s/$sessionId'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/login' | '/settings' | '/setup' | '/theme' | '/s/$sessionId'
+  to: '/login' | '/settings' | '/setup' | '/theme' | '/' | '/s/$sessionId'
   id:
     | '__root__'
-    | '/'
+    | '/_chat'
     | '/login'
     | '/settings'
     | '/setup'
     | '/theme'
-    | '/s/$sessionId'
+    | '/_chat/'
+    | '/_chat/s/$sessionId'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
-  IndexRoute: typeof IndexRoute
+  ChatRoute: typeof ChatRouteWithChildren
   LoginRoute: typeof LoginRoute
   SettingsRoute: typeof SettingsRoute
   SetupRoute: typeof SetupRoute
   ThemeRoute: typeof ThemeRoute
-  SSessionIdRoute: typeof SSessionIdRoute
 }
 
 declare module '@tanstack/react-router' {
   interface FileRoutesByPath {
-    '/': {
-      id: '/'
-      path: '/'
+    '/_chat': {
+      id: '/_chat'
+      path: ''
       fullPath: '/'
-      preLoaderRoute: typeof IndexRouteImport
+      preLoaderRoute: typeof ChatRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/login': {
@@ -134,23 +140,41 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ThemeRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/s/$sessionId': {
-      id: '/s/$sessionId'
+    '/_chat/': {
+      id: '/_chat/'
+      path: '/'
+      fullPath: '/'
+      preLoaderRoute: typeof ChatIndexRouteImport
+      parentRoute: typeof ChatRoute
+    }
+    '/_chat/s/$sessionId': {
+      id: '/_chat/s/$sessionId'
       path: '/s/$sessionId'
       fullPath: '/s/$sessionId'
-      preLoaderRoute: typeof SSessionIdRouteImport
-      parentRoute: typeof rootRouteImport
+      preLoaderRoute: typeof ChatSSessionIdRouteImport
+      parentRoute: typeof ChatRoute
     }
   }
 }
 
+interface ChatRouteChildren {
+  ChatIndexRoute: typeof ChatIndexRoute
+  ChatSSessionIdRoute: typeof ChatSSessionIdRoute
+}
+
+const ChatRouteChildren: ChatRouteChildren = {
+  ChatIndexRoute: ChatIndexRoute,
+  ChatSSessionIdRoute: ChatSSessionIdRoute,
+}
+
+const ChatRouteWithChildren = ChatRoute._addFileChildren(ChatRouteChildren)
+
 const rootRouteChildren: RootRouteChildren = {
-  IndexRoute: IndexRoute,
+  ChatRoute: ChatRouteWithChildren,
   LoginRoute: LoginRoute,
   SettingsRoute: SettingsRoute,
   SetupRoute: SetupRoute,
   ThemeRoute: ThemeRoute,
-  SSessionIdRoute: SSessionIdRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

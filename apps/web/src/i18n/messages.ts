@@ -102,6 +102,14 @@ const en = {
   'compose.contextWaiting': 'Context: waiting for the next response ({window} tokens)',
   'compose.tokens': '{tokens} tokens',
 
+  'usage.title': 'Session usage',
+  'usage.cacheHit': 'Cache hit',
+  'usage.cacheRead': 'Cache read',
+  'usage.cacheWrite': 'Cache write',
+  'usage.input': 'Input',
+  'usage.output': 'Output',
+  'usage.cost': 'Cost',
+
   'model.list': 'Models',
   'model.choose': 'Choose model',
   'model.search': 'Search models',
@@ -302,6 +310,14 @@ const zh: Record<MessageKey, string> = {
   'compose.context': '上下文：{tokens} / {window} tokens（{percent}%）',
   'compose.contextWaiting': '上下文：等待下一次回复（{window} tokens）',
   'compose.tokens': '{tokens} tokens',
+
+  'usage.title': '会话用量',
+  'usage.cacheHit': '缓存命中',
+  'usage.cacheRead': '缓存读取',
+  'usage.cacheWrite': '缓存写入',
+  'usage.input': '输入',
+  'usage.output': '输出',
+  'usage.cost': '费用',
 
   'model.list': '模型',
   'model.choose': '选择模型',

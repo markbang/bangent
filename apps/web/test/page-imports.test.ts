@@ -12,8 +12,8 @@ async function importsOf(relativePath: string): Promise<Array<string>> {
 const forbidden = (path: string) => path.startsWith('@base-ui/react') || path.startsWith('@ui-sdk/')
 
 describe('apps/web widget ownership', () => {
-  test('routes/index.tsx renders the local ChatPage and no widget library', async () => {
-    const imports = await importsOf('routes/index.tsx')
+  test('routes/_chat.index.tsx renders the local ChatPage and no widget library', async () => {
+    const imports = await importsOf('routes/_chat.index.tsx')
     expect(imports.filter(forbidden)).toEqual([])
     expect(imports).toContain('../chat/chat-page')
   })
@@ -41,7 +41,7 @@ describe('apps/web widget ownership', () => {
   test('/s/$sessionId is a registered route that renders ChatPage', async () => {
     const tree = await Bun.file(join(srcDir, 'routeTree.gen.ts')).text()
     expect(tree).toContain("path: '/s/$sessionId'")
-    expect(await importsOf('routes/s.$sessionId.tsx')).toContain('../chat/chat-page')
+    expect(await importsOf('routes/_chat.s.$sessionId.tsx')).toContain('../chat/chat-page')
   })
 
   test('route and chat files render no native interactive widgets', async () => {

@@ -25,6 +25,9 @@ const expected = [
   'more-horizontal',
   'sliders',
   'folder',
+  'share',
+  'archive',
+  'archive-restore',
 ]
 
 describe('icon set', () => {

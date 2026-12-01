@@ -41,8 +41,9 @@ for (const active of [false, true]) {
     expect(existsSync(path)).toBe(false)
     if (active) {await expect(page).not.toHaveURL(before)}
     else {await expect(page).toHaveURL(before)}
-    await expect(page).toHaveURL(/\/s\/[0-9a-f-]{36}$/)
+    await expect(page).toHaveURL((url) => url.pathname === '/')
     await expect(page.locator('main')).toHaveAttribute('aria-busy', 'false')
+    await expect(page.getByTestId('empty-state')).toBeVisible()
     await page.reload()
     if (!active) {await page.getByTestId('sessions-trigger').click()}
     await expect(list.getByTestId('project-toggle').first()).toBeVisible()
