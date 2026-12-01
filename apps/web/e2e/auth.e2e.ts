@@ -4,7 +4,6 @@ import { e2eOwner } from './owner'
 test.use({ storageState: { cookies: [], origins: [] } })
 
 const log = (line: string) => process.stdout.write(`auth-e2e: ${line}\n`)
-const secret = 'e2e-fake-credential-not-a-key-0123456789'
 
 test('signed out, / lands on /login without app HTML; sign in, chat, settings, sign out', async ({ page, context }) => {
   const documents: Array<{ url: string; status: number; app: boolean }> = []
@@ -12,10 +11,6 @@ test('signed out, / lands on /login without app HTML; sign in, chat, settings, s
     if (response.request().resourceType() !== 'document') {return}
     const body = response.status() === 200 ? await response.text().catch(() => '') : ''
     documents.push({ url: new URL(response.url()).pathname + new URL(response.url()).search, status: response.status(), app: body.includes('data-testid="chat-page"') })
-  })
-  const bodies: Array<string> = []
-  page.on('response', async (response) => {
-    if (new URL(response.url()).pathname.startsWith('/api/')) {bodies.push(await response.text().catch(() => ''))}
   })
 
   await page.goto('/')
@@ -52,24 +47,12 @@ test('signed out, / lands on /login without app HTML; sign in, chat, settings, s
   log(`fake reply: ${await page.getByTestId('assistant-message').last().innerText()}`)
 
   await page.goto('/settings')
-  await expect(page.getByTestId('settings-page')).toHaveAttribute('aria-busy', 'false')
-  await expect(page.getByTestId('settings-status')).toContainText('Current model')
-  await expect(page.getByTestId('settings-status')).toContainText('fake/fake-1')
-  await expect(page.getByRole('list', { name: 'Configuration files' }).getByRole('listitem')).toHaveText([
-    '/tmp/bangent-chat-ui/agent/models.json', '/tmp/bangent-chat-ui/agent/settings.json',
-  ])
-  await expect(page.getByTestId('settings-save')).toBeDisabled()
-  await page.getByTestId('settings-provider-id').fill('deepseek')
-  await page.getByTestId('settings-secret').fill(secret)
-  await page.getByTestId('settings-save').click()
-  await expect(page.getByTestId('settings-provider')).toHaveText(/^deepseek/)
-  await expect(page.getByTestId('settings-secret')).toHaveValue('')
-  await page.screenshot({ path: 'test-results/settings-provider-saved.png', fullPage: true })
-  await page.getByTestId('settings-provider').getByRole('button', { name: 'Remove' }).click()
-  await expect(page.getByTestId('settings-provider')).toHaveCount(0)
-  expect(bodies.join('\n')).not.toContain(secret)
-  expect(await page.content()).not.toContain(secret)
-  log('saved and removed a DeepSeek key in models.json; no API response or page carried it')
+  await expect(page.getByTestId('settings-page')).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Appearance' })).toBeVisible()
+  await page.getByTestId('settings-theme').getByRole('radio', { name: 'Dark' }).click()
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark')
+  await page.screenshot({ path: 'test-results/settings.png', fullPage: true })
+  log('settings: theme preference set to dark')
 
   await page.getByTestId('sign-out').click()
   await expect(page).toHaveURL(/\/login$/)

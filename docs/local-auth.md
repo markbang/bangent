@@ -6,21 +6,21 @@ How Pi gets its model and key, and which key to use. Pi's own files configure it
 
 ## Where
 
-Pi's agent directory is the platform's (`docs/decisions/0013-pi-in-the-server.md`): `PI_CODING_AGENT_DIR` when the deployment sets it, else the `platform` project under the workspace root: `~/.local/share/bangent/workspaces/platform` by default on Linux, `/workspace/platform` in the container (`docs/decisions/0014-platform-project.md`). It is a normal project; open it from New chat to edit its files with the agent. It is never the server user's own `~/.pi/agent`, and not a project's `.pi/`, which Pi reads as that project's settings. The settings page shows its path.
+Pi's agent directory is the platform's (`docs/decisions/0013-pi-in-the-server.md`): `PI_CODING_AGENT_DIR` when the deployment sets it, else the `platform` project under the workspace root: `~/.local/share/bangent/workspaces/platform` by default on Linux, `/workspace/platform` in the container (`docs/decisions/0014-platform-project.md`). It is a normal project; open it from New chat to edit its files with the agent. It is never the server user's own `~/.pi/agent`, and not a project's `.pi/`, which Pi reads as that project's settings.
 
 | File | Holds | Written by |
 |---|---|---|
-| `models.json` | Providers and their keys (`pi docs/models-configuration.md`) | The settings page, you, or the agent |
-| `settings.json` | `defaultProvider`, `defaultModel` and Pi's other settings (`pi docs/settings.md`) | The settings page, you, or the agent |
+| `models.json` | Providers and their keys (`pi docs/models-configuration.md`) | You or the agent |
+| `settings.json` | `defaultProvider`, `defaultModel` and Pi's other settings (`pi docs/settings.md`) | You or the agent |
 | `auth.json` | Logins from `pi auth login` | Pi |
 
 Pi runs in the server and reads its environment, as the CLI reads a shell's (ADR 0013): a key Pi reads from the environment (`ANTHROPIC_API_KEY`, …) counts. A change to `models.json` or `settings.json` applies from the next prompt; a running prompt is not cut.
 
 ## Edit the platform configuration / 修改平台配置
 
-Settings sets the model a new session starts on, and edits each provider's full JSON entry (base URL, API, models, headers, compatibility) and its key, plus the top-level model overrides. The composer lists the models Pi offers in the session; choosing one switches that session, as `/model` does in the CLI, and leaves the default and other sessions as they are. A session reopens on its own model. Reopen the picker after editing the files. 设置页决定新会话的默认模型和各提供方的 key；输入框切换模型只影响当前会话，和 CLI 的 `/model` 一样，不改默认值。配置变更不打断正在生成的回复。
+`settings.json` sets the model a new session starts on, and `models.json` holds each provider's full JSON entry (base URL, API, models, headers, compatibility) and its key, plus the top-level model overrides. The composer lists the models Pi offers in the session; choosing one switches that session, as `/model` does in the CLI, and leaves the default and other sessions as they are. A session reopens on its own model. Reopen the picker after editing the files. `settings.json` 决定新会话的默认模型，`models.json` 决定各提供方和 key；输入框切换模型只影响当前会话，和 CLI 的 `/model` 一样，不改默认值。配置变更不打断正在生成的回复。
 
-Settings covers the provider entry and `modelOverrides` as JSON. Fields it does not show, such as the other `settings.json` keys, are edited in the persistent file on the Docker host, not the checkout or `deploy/.env`. From the repository root (or use your active Compose wrapper):
+`models.json` holds the provider entries and `modelOverrides` as JSON, and `settings.json` the other keys such as `defaultProvider` and `defaultModel`. Edit them in the persistent file on the Docker host, not the checkout or `deploy/.env`.
 
 ```sh
 container=$(docker compose -f deploy/docker-compose.yml ps -q bangent)
@@ -97,9 +97,9 @@ pi:check: ok
 
 | Case | What you see | Fix |
 |---|---|---|
-| No usable model | Startup: `bangent provider: pi has no model: no model is available: add a provider and its key in Settings or in <workspace>/platform/models.json`; the same in `/api/config` and in every chat. Never the stub model. | Enter a provider and its key in Settings. |
-| `models.json` is not JSON | `<path> is not valid JSON; fix it or remove it`, never its content. The settings page will not write over it (409). | Fix or remove the file. |
+| No usable model | Startup: `bangent provider: pi has no model: no model is available: add a provider and its key in <workspace>/platform/models.json`; the same in `/api/config` and in every chat. Never the stub model. | Add a provider and its key to `models.json` in the `platform` project. |
+| `models.json` is not JSON | `<path> is not valid JSON; fix it or remove it`, never its content. Nothing writes over it. | Fix or remove the file. |
 | A broken entry | Pi's own words, such as `models.json: Provider "mine": … no "api" specified. Set at provider or model level`. Other providers still work. | Fix the entry. |
-| `settings.json` names a model Pi cannot use | `<path> names x/y, which Pi cannot use; it starts on …` | Choose a model in Settings. |
+| `settings.json` names a model Pi cannot use | `<path> names x/y, which Pi cannot use; it starts on …` | Choose a model in `settings.json`. |
 | Invalid or expired key | The request reaches the provider and fails, such as `401 {"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}, …}`. The chat's error part and `/api/config` `error` show it until a run answers or the files change. | A new key, or rerun `claude setup-token`. |
 | `BANGENT_PI_MODEL`, `BANGENT_PI_AGENT_DIR` or `BANGENT_PI` set | The server stops at start and names what replaces it. | Unset it. |
