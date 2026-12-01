@@ -16,11 +16,16 @@ const env = { ...process.env, BANGENT_API_PORT: apiPort, BANGENT_AGENT_PORT: age
 const children: Array<[string, Bun.Subprocess]> = []
 let stopping = false
 
-/** Each child leads its own process group, so stopping it also stops what it started (Vite's workers, Bun's script runner). */
+/**
+ * Vite's worker tree leads its own process group, so stopping it also stops what it started. Production's two processes
+ * stay in this group: whoever pipes our output and kills us then closes the pipe too, instead of waiting on an orphan.
+ */
+const ownGroup = !production
+
 function start(name: string, argv: Array<string>): void {
   if (stopping) {return}
   try {
-    children.push([name, Bun.spawn(argv, { cwd: web, env, stdio: ['inherit', 'inherit', 'inherit'], detached: true })])
+    children.push([name, Bun.spawn(argv, { cwd: web, env, stdio: ['inherit', 'inherit', 'inherit'], detached: ownGroup })])
   } catch (error) {
     process.stderr.write(`bun dev: ${name} did not start: ${error instanceof Error ? error.message : String(error)}\n`)
     void stop(1)
@@ -34,9 +39,10 @@ if (!production) {start('vite', [process.execPath, 'run', 'dev', ...process.argv
 function signalGroup(child: Bun.Subprocess, name: NodeJS.Signals) {
   if (child.exitCode === null && child.signalCode === null) {
     try {
-      process.kill(-child.pid, name)
+      if (ownGroup) {process.kill(-child.pid, name)}
+      else {child.kill(name)}
     } catch {
-      // The process group may have already exited.
+      // The child may have already exited.
     }
   }
 }
