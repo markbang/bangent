@@ -93,7 +93,8 @@ export const border = defineVars({
   rule: '2px',
 })
 
-export const size = defineVars({
+// Consts, not vars: SplitViewPane parses px sizes in JS, so they must be literals.
+export const size = defineConsts({
   control: '36px',
   mark: '34px',
   dot: '6px',
@@ -104,6 +105,8 @@ export const size = defineVars({
   pageMax: '960px',
   readingMax: '768px',
   sessionRail: '256px',
+  chatPaneMin: '320px',
+  filesPaneMin: '220px',
   touchTarget: '44px',
   swatch: '64px',
   composerMax: '161px',
@@ -115,7 +118,7 @@ export const size = defineVars({
   iconButton: '28px',
   iconGap: '6px',
   markSmall: '20px',
-})
+} as const)
 
 export const breakpoint = defineConsts({
   stack: '@media (max-width: 899px)',

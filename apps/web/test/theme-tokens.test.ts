@@ -31,7 +31,7 @@ function offenders(files: Array<{ path: string; text: string }>, pattern: RegExp
 const kebab = (name: string) => name.replaceAll(/([A-Z])/g, '-$1').replaceAll(/(\d+)/g, '-$1').toLowerCase()
 
 function tokenGroup(name: string) {
-  const match = new RegExp(`export const ${name} = (?:stylex\\.)?define(?:Vars|Consts)\\(\\{([^}]*)\\}\\)`).exec(tokensTs)
+  const match = new RegExp(`export const ${name} = (?:stylex\\.)?define(?:Vars|Consts)\\(\\{([^}]*)\\}(?: as const)?\\)`).exec(tokensTs)
   if (!match) {throw new Error(`tokens.stylex.ts has no export "${name}"`)}
   const group: Record<string, string> = {}
   for (const entry of (match[1]).matchAll(/(\w+): '([^']*)'/g)) {group[entry[1]] = entry[2]}

@@ -812,7 +812,7 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
   return (
     <div data-testid="chat-page" {...props(styles.shell)}>
       <PaneGroup orientation="horizontal" className={props(styles.group).className}>
-      {!collapsed && stacked === false && <Pane id="sessions-pane" defaultSize="256px" minSize="180px" maxSize="40%" className={props(styles.pane).className}>
+      {!collapsed && stacked === false && <Pane id="sessions-pane" defaultSize={size.sessionRail} minSize={size.paneMinHeight} maxSize="40%" className={props(styles.pane).className}>
         <aside {...props(styles.sidebar)}>
           <div {...props(styles.sidebarHeader)}>
             <p {...props(styles.brand)}>
@@ -849,7 +849,7 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
         </aside>
       </Pane>}
       {!collapsed && stacked === false && <PaneDivider label={t('nav.resizeSessions')} />}
-      <Pane id="chat-pane" minSize="320px" className={props(styles.pane).className}>
+      <Pane id="chat-pane" minSize={size.chatPaneMin} className={props(styles.pane).className}>
       <main aria-busy={!ready} {...props(styles.main)}>
         <header {...props(page.column, styles.header)}>
           <div {...props(styles.mobileOnly)}>
@@ -1037,7 +1037,7 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
       </Pane>
       {preview && ready && sessionId && stacked === false && <>
         <PaneDivider label={t('nav.resizeFiles')} />
-        <Pane id="files-pane" defaultSize={32} minSize="220px" className={props(styles.pane).className}>
+        <Pane id="files-pane" defaultSize={32} minSize={size.filesPaneMin} className={props(styles.pane).className}>
           <FilePanel key={sessionId} mobile={false} session={sessionId} target={preview.target} open={(target) => setPreview({ target })} back={() => setPreview({ target: null })} close={closePreview} />
         </Pane>
       </>}
