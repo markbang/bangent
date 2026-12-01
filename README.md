@@ -14,7 +14,7 @@ Pre-alpha. One owner, one server (`docs/decisions/0005-vps-deploy.md`, `docs/dec
 
 | Layer | Choice |
 |---|---|
-| Agent | [Pi](https://pi.dev) 1.6.1 SDK in `packages/agent`, a separate process, one `AgentSessionRuntime` per session in use |
+| Agent | [Pi](https://pi.dev) 1.7.0 SDK in `packages/agent`, a separate process, one `AgentSessionRuntime` per session in use |
 | Server | Bun + Hono for `/api` and SSE; TanStack Start for SSR |
 | Wire | Pi's own RPC records, folded into one view by a reducer the server and the page share (`packages/protocol`) |
 | Widgets | Base UI (`@base-ui/react`) |

@@ -16,7 +16,7 @@
     "test:e2e": "playwright test"
   },
   "dependencies": {
-    "@earendil-works/pi-coding-agent": "1.6.1"
+    "@earendil-works/pi-coding-agent": "1.7.0"
   },
   "devDependencies": {
     "@cloudflare/oxlint-config": "0.2.0",

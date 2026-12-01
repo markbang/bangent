@@ -11,6 +11,6 @@
   },
   "dependencies": {
     "@bangent/protocol": "workspace:*",
-    "@earendil-works/pi-coding-agent": "1.6.1"
+    "@earendil-works/pi-coding-agent": "1.7.0"
   }
 }

@@ -1,6 +1,6 @@
 import { VERSION } from '@earendil-works/pi-coding-agent'
 
-export const piVersion = '1.6.1'
+export const piVersion = '1.7.0'
 
 /** The Pi SDK in the server is the pinned one: what the docs, the record format and the tests describe. */
 export function assertPiVersion(): void {
