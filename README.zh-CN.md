@@ -1,0 +1,48 @@
+# bangent
+
+[English](README.md) · 简体中文
+
+bangent 是为单个使用者设计的自托管 [Pi](https://pi.dev) 网页客户端。可以在手机上开始编程会话、查看工具调用和代码变更；锁屏后 Pi 继续运行，回来可以接着聊。工具、扩展和会话文件都由 Pi 管理。项目目前处于早期开发阶段。
+
+## 部署
+
+需要 Linux/amd64、Docker Engine 28+（[回环端口的隔离说明](https://docs.docker.com/engine/network/port-publishing/)）和 Compose v2。使用同一发行版本的 [Compose 文件](deploy/docker-compose.yml) 和[环境变量示例](deploy/.env.example) 即可。模板从 `ghcr.io/markbang` 拉取 `bangent-server`、`bangent-agent` 和 `bangent-sandbox`，不需要编译源码、域名或反向代理。
+
+1. 在仓库中准备配置：
+
+   ```sh
+   cd deploy
+   cp -n .env.example .env && chmod 600 .env
+   ```
+
+   运行两次 `openssl rand -hex 32`，将两个不同的结果分别填入 `.env` 的 `BANGENT_AGENT_TOKEN` 和 `BANGENT_SANDBOX_TOKEN`。模型密钥也填在这里，例如 `ANTHROPIC_API_KEY`；不使用密钥试用时设 `BANGENT_PROVIDER=fake`。用 `BANGENT_VERSION` 指定已发布的 `vX.Y.Z` 标签可同时固定三个镜像的版本，默认是 `latest`。
+
+2. 拉取镜像并启动：
+
+   ```sh
+   docker compose pull
+   docker compose up -d --wait
+   ```
+
+3. 打开 <http://127.0.0.1:3000/setup> 创建管理员。**第一个访问者可以注册为唯一管理员。** 远程服务器请先用 `ssh -L 3000:127.0.0.1:3000 user@your-server` 建立隧道。默认只有网页端口绑定在宿主机回环地址上，可通过 `PORT` 更改。注册完成后，再按需接入自己的 HTTPS 反代，覆盖客户端传入的转发头、关闭流式响应缓冲。不要对外开放 `agent` 或 `sandbox`。
+
+`server` 负责网页鉴权，`agent` 运行 Pi，`sandbox` 执行可以联网和使用 `sudo` 的工具命令。沙箱可读写 `/workspace`，包括 `platform/` 及其会话，但不挂载 `/data`，也不继承模型密钥。不要把密钥贴进聊天或写进项目文件。详见[模型配置](docs/local-auth.md)。
+
+## 备份与升级
+
+在 `deploy/` 运行 `docker compose stop`，将 `.env` 和所有项目卷备份到**仓库外的私有位置**后，再运行 `docker compose start`。`bangent_data` 保存账号、附件和会话索引，`bangent_workspace` 保存项目和 Pi 会话，`bangent_sandbox-*` 保存已安装的软件和登录信息。除非要删除这些数据，否则不要运行 `down -v`。
+
+升级时选择新版本标签，运行 `docker compose pull && docker compose up -d --wait`。已有三容器部署沿用原卷名；如果旧模板负责公网路由，请在切换前另行配置反代。回滚时选择上一版本的标签；若数据库结构已迁移，还需要恢复配套的备份。
+
+## 本地开发
+
+安装 Bun 1.4.5 和 Node.js 22.19 或更高版本后，运行：
+
+```sh
+bun install --frozen-lockfile
+bun dev
+```
+
+打开 <http://localhost:3000>。开发模式默认使用离线模型；工具仍然真实执行，未设置 `BANGENT_SANDBOX_URL` 时会**直接在宿主机运行**。要使用真实模型，请通过进程环境提供模型密钥，并以 `BANGENT_PROVIDER=pi bun dev` 启动。
+
+[贡献指南](CONTRIBUTING.md) · [平台客户端](docs/platform-client.md) · [安全报告](SECURITY.md) · [MIT 许可证](LICENSE)。内置 Geist 字体保留自己的 [SIL Open Font License](apps/web/public/assets/geist-1.9.2/OFL.txt)。

@@ -2,15 +2,10 @@ name: bangent
 
 services:
   server:
-    build:
-      context: ..
-      dockerfile: deploy/Dockerfile
-      target: server
-    image: bangent:local
+    image: ghcr.io/markbang/bangent-server:${BANGENT_VERSION:-latest}
     init: true
     restart: unless-stopped
     environment:
-      PORT: ${PORT:-3000}
       BANGENT_DB: ${BANGENT_DB:-/data/bangent.sqlite}
       BANGENT_AGENT_URL: http://agent:3002
       BANGENT_AGENT_TOKEN: ${BANGENT_AGENT_TOKEN:?generate BANGENT_AGENT_TOKEN with openssl rand -hex 32}
@@ -18,28 +13,12 @@ services:
       BANGENT_SESSION_IDLE_MS: ${BANGENT_SESSION_IDLE_MS:-}
       BANGENT_SESSION_ABSOLUTE_MS: ${BANGENT_SESSION_ABSOLUTE_MS:-}
     ports:
-      - "127.0.0.1:${PORT:-3000}:${PORT:-3000}"
+      - "127.0.0.1:${PORT:-3000}:3000"
     volumes:
       - data:/data
-    networks:
-      default:
-        aliases: [bangent]
-      traefik: {}
-    labels:
-      traefik.enable: "true"
-      traefik.docker.network: ${TRAEFIK_NETWORK:?set TRAEFIK_NETWORK in deploy/.env to the Docker network Traefik watches}
-      traefik.http.routers.bangent.rule: Host(`${BANGENT_HOST:?set BANGENT_HOST in deploy/.env to the public host name}`)
-      traefik.http.routers.bangent.entrypoints: ${TRAEFIK_ENTRYPOINT:-websecure}
-      traefik.http.routers.bangent.tls: "true"
-      traefik.http.routers.bangent.tls.certresolver: ${TRAEFIK_CERTRESOLVER:-}
-      traefik.http.services.bangent.loadbalancer.server.port: ${PORT:-3000}
 
   agent:
-    build:
-      context: ..
-      dockerfile: deploy/Dockerfile
-      target: agent
-    image: bangent-agent:local
+    image: ghcr.io/markbang/bangent-agent:${BANGENT_VERSION:-latest}
     init: true
     restart: unless-stopped
     env_file: .env
@@ -51,7 +30,7 @@ services:
       BANGENT_AGENT_PORT: 3002
       BANGENT_AGENT_TOKEN: ${BANGENT_AGENT_TOKEN:?generate BANGENT_AGENT_TOKEN with openssl rand -hex 32}
       BANGENT_SANDBOX_URL: http://sandbox:${BANGENT_SANDBOX_PORT:-49123}
-      BANGENT_BASE_URL: ${BANGENT_BASE_URL:-http://server:${PORT:-3000}}
+      BANGENT_BASE_URL: ${BANGENT_BASE_URL:-http://server:3000}
     stop_grace_period: 30s
     volumes:
       - data:/data
@@ -59,16 +38,8 @@ services:
     depends_on:
       - sandbox
 
-  # The platform project is a project like every other: commands run in it, and the sandbox sees and writes it with the agent.
-  # Keep credentials out of it: `deploy/.env` and the agent's environment, never `models.json` or `auth.json`.
-  # The machine keeps its state (ADR 0020): /usr, /etc, /var, /opt, /home and /root are volumes, so what the agent installs and
-  # every login survive deploys. Recreating it on a new image updates only the service in /app; commands running then are lost.
   sandbox:
-    build:
-      context: ..
-      dockerfile: deploy/Dockerfile
-      target: sandbox
-    image: bangent-sandbox:local
+    image: ghcr.io/markbang/bangent-sandbox:${BANGENT_VERSION:-latest}
     restart: unless-stopped
     environment:
       BANGENT_SANDBOX_PORT: ${BANGENT_SANDBOX_PORT:-49123}
@@ -81,8 +52,6 @@ services:
       - sandbox-opt:/opt
       - sandbox-home:/home
       - sandbox-root:/root
-    networks:
-      - default
 
 volumes:
   data:
@@ -93,8 +62,3 @@ volumes:
   sandbox-opt:
   sandbox-home:
   sandbox-root:
-
-networks:
-  traefik:
-    external: true
-    name: ${TRAEFIK_NETWORK:?set TRAEFIK_NETWORK in deploy/.env to the Docker network Traefik watches}

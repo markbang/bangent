@@ -1,0 +1,91 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 24.22.3
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.5
+      - run: bun install --frozen-lockfile
+      - run: bun run lint && bun run typecheck && bun run test && bun run contrast
+      - run: bun audit --prod
+      - run: bun x --no-install playwright install --with-deps --only-shell chromium
+      - run: bun run test:e2e
+      - name: Validate the Compose template
+        working-directory: deploy
+        run: |
+          cp .env.example .env
+          BANGENT_AGENT_TOKEN=$(openssl rand -hex 32) BANGENT_SANDBOX_TOKEN=$(openssl rand -hex 32) docker compose config --quiet
+
+  images:
+    if: github.event_name == 'push' && github.repository == 'markbang/bangent'
+    needs: check
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    concurrency: ${{ github.ref_type == 'tag' && 'ghcr-release' || 'main-image-check' }}
+    env:
+      BANGENT_VERSION: ${{ github.ref_name }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: deploy
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Build the three images named by Compose
+        run: |
+          umask 077
+          {
+            echo 'BANGENT_PROVIDER=fake'
+            printf 'BANGENT_AGENT_TOKEN=%s\n' "$(openssl rand -hex 32)"
+            printf 'BANGENT_SANDBOX_TOKEN=%s\n' "$(openssl rand -hex 32)"
+          } > .env
+          docker compose config --format json | jq -r '.services | to_entries[] | [.key, .value.image] | @tsv' |
+          while read -r target image; do
+            docker build --target "$target" --tag "$image" --file Dockerfile \
+              --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+              --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+              --label org.opencontainers.image.licenses=MIT ..
+          done
+      - name: Test the built images together
+        run: |
+          docker compose up -d --wait --wait-timeout 120 --pull never
+          base=http://localhost:3000
+          cookie="$RUNNER_TEMP/owner.cookies"
+          curl -fsS -o /dev/null -c "$cookie" -H "Origin: $base" --json '{"email":"ci@example.test","password":"release-smoke-test"}' "$base/api/auth/setup"
+          csrf=$(awk '$6 == "bangent_csrf" {print $7}' "$cookie")
+          post() { curl -fsS -b "$cookie" -H "Origin: $base" -H "x-csrf-token: $csrf" --json "$2" "$base/api/$1"; }
+          id=$(post sessions '{}' | jq -er '.session.id')
+          post "sessions/$id/bash" '{"command":"touch /tmp/bangent-smoke-ok"}' > /dev/null
+          docker compose exec -T sandbox timeout 30 sh -c 'until test -f /tmp/bangent-smoke-ok; do sleep 0.2; done'
+      - name: Publish versioned images, then latest
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          images=$(docker compose config --images)
+          for image in $images; do docker push "$image"; done
+          for image in $images; do
+            docker tag "$image" "${image%:*}:latest"
+            docker push "${image%:*}:latest"
+          done

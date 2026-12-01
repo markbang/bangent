@@ -9,7 +9,7 @@ Amended by: 0025 (the platform project is a project like any other) — its "the
 
 0013 put Pi and everything it runs in one process, in one container, and called the container the boundary. 0017 then gave the agent root in that container. The boundary held against the host, but not against the agent hitting the server itself.
 
-On 2026-11-30 at 09:45:09 UTC a session on `rn-vv` cleaned up its own e2e server with `pkill -f "apps/web/server.ts"`. The production server is the same command line in the same PID namespace, so the session killed bangent, its own run with it. Docker recorded `die 143` with no outside `kill` or `stop`, and restarted the container a second later. The session file was intact; the run was gone. A prompt-injected `kill -9 -1`, a fork bomb, or an `apt-get` that breaks `libc` has the same reach.
+A session cleaning up its test server also stopped the production server: both ran in the same PID namespace with the same command line. Docker restarted the container and the session file was intact, but the run was lost.
 
 The split we removed in 0013 was the wrong one: 6,100 lines of our own tools, a socket bridge, namespaces and approvals. Pi already has the seam we need. Each built-in tool takes `*Operations` (`BashOperations`, `ReadOperations`, `WriteOperations`, `EditOperations`, `LsOperations`), and `examples/extensions/ssh.ts` moves all of them to another machine without changing a tool.
 

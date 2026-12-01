@@ -1,10 +1,10 @@
 # Bangent · Design guide
 
-[Page rules](#page-rules) · [Acceptance](#acceptance) · [Reference notes](docs/design/references.md) · [Product evidence](docs/design/evidence.md) · [Model picker study](docs/design/model-picker-study.md)
+[Page rules](#page-rules) · [Acceptance](#acceptance) · [Product screenshots](docs/design/evidence/) · [Model picker study](docs/design/model-picker-study.md)
 
 Bangent is a phone-first window on Pi, the coding agent, running on the owner's server. Design for three jobs: continue a conversation, inspect what ran, and answer what Pi asks. It needs a workbench, not a homepage that introduces AI.
 
-**Visual system: [Vercel Geist](https://vercel.com/geist/introduction) for type, materials and shared controls, with the palette from [Radix Colors](https://www.radix-ui.com/colors).** The [reference notes](docs/design/references.md) inform workflows, not a competing skin. Keep Bangent's mark, session layout and comfortable reading in English and Chinese.
+**Visual system: [Vercel Geist](https://vercel.com/geist/introduction) for type, materials and shared controls, with the palette from [Radix Colors](https://www.radix-ui.com/colors).** Keep Bangent's mark, session layout and comfortable reading in English and Chinese.
 
 <a id="page-rules"></a>
 ## Page rules
