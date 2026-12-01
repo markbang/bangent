@@ -16,7 +16,8 @@ for (const active of [false, true]) {
     if (!active) {await page.getByTestId('sessions-trigger').click()}
     const group = list.locator(`[data-project="${name}"]`)
     if (active) {
-      await group.getByTestId('project-new-chat').click()
+      await group.getByTestId('project-actions').click()
+      await page.getByRole('menuitem', { name: 'New chat', exact: true }).click()
       await expect(page.getByTestId('project-picker')).toHaveText(name)
     }
     const before = page.url()

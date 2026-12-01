@@ -36,10 +36,16 @@ async function open(page: Page) {
   return sessionReady(page)
 }
 
-/** Starts a session in `project` (`app` by default) from that project's row in the sidebar or sheet. */
+/** Starts a session in `project` from that project's actions menu in the sidebar or sheet. */
+async function newChatIn(page: Page, project: string) {
+  await sidebarOrSheet(page).locator(`[data-testid="project-group"][data-project="${project}"]`).getByTestId('project-actions').click()
+  await page.getByRole('menuitem', { name: 'New chat', exact: true }).click()
+}
+
+/** Starts a session in `project` (`app` by default) and waits for it to be ready. */
 async function newChat(page: Page, project = 'app'): Promise<string> {
   const before = page.url()
-  await sidebarOrSheet(page).locator(`[data-testid="project-group"][data-project="${project}"]`).getByTestId('project-new-chat').click()
+  await newChatIn(page, project)
   await expect(page).not.toHaveURL(before)
   const id = await sessionReady(page)
   await expect(page.getByTestId('empty-state')).toBeVisible()
@@ -471,7 +477,7 @@ test('a phone can start a session in another project from inside the sessions sh
   const sheet = page.getByTestId('sessions-sheet')
   await expect(sheet).toBeVisible()
   await expect(sheet.getByTestId('project-toggle')).toHaveText(['app', 'trusty'])
-  await sheet.locator('[data-testid="project-group"][data-project="app"]').getByTestId('project-new-chat').click()
+  await newChatIn(page, 'app')
   await expect(page).toHaveURL(sessionUrl)
   await expect(sheet).toHaveCount(0)
   await expect(page.getByTestId('empty-state')).toBeVisible()
@@ -507,7 +513,7 @@ test('projects: sessions group by project, a new project can be created, and one
   await expect(lastAssistantText(page)).toHaveText(`Tool said: ${join(e2eWorkspace, 'fresh')}`)
   await expect(page.getByTestId('project-picker')).toHaveCount(0)
 
-  await sidebar(page).locator('[data-testid="project-group"][data-project="trusty"]').getByTestId('project-new-chat').click()
+  await newChatIn(page, 'trusty')
   await sessionReady(page)
   const ask = page.getByTestId('ask')
   await expect(ask.getByTestId('ask-question')).toHaveText('Trust this folder?')
@@ -530,7 +536,7 @@ test('a provisional chat keeps typing through a failed create and retry', async 
     await gate.promise
     await route.fulfill({ status: 503, body: 'Unavailable' })
   }, { times: 1 })
-  await sidebar(page).locator('[data-project="app"]').getByTestId('project-new-chat').click()
+  await newChatIn(page, 'app')
   await expect(page.getByTestId('empty-state')).toBeVisible()
   await expect(composerInput(page)).toBeFocused()
   await composerInput(page).fill('typed before create')

@@ -93,6 +93,15 @@ const styles = create({
     gap: space.sm,
     paddingTop: space.xs,
   },
+  sidebarBody: {
+    display: 'flex',
+    flexDirection: 'column',
+    flexGrow: 1,
+    gap: space.md,
+    minWidth: 0,
+    minHeight: 0,
+  },
+  search: { flexShrink: 0 },
   sessions: {
     display: 'flex',
     flexDirection: 'column',
@@ -398,7 +407,6 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
     requestAnimationFrame(() => trigger.current?.focus({ preventScroll: true }))
   }
   const [collapsed, setCollapsed] = useState(false)
-  const [searchOpen, setSearchOpen] = useState(false)
   const [query, setQuery] = useState('')
   const [sheetQuery, setSheetQuery] = useState('')
   const [sharingId, setSharingId] = useState<string>()
@@ -747,11 +755,6 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
     setSheetQuery('')
   }
 
-  const closeSearch = () => {
-    setSearchOpen(false)
-    setQuery('')
-  }
-
   const startRename = () => {
     if (window.matchMedia(stackQuery).matches) {
       setSheetRename(true)
@@ -810,32 +813,26 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
               <BrandMark />
               bangent
             </p>
-            <IconButton
-              label={t('nav.searchSessions')}
-              name="search"
-              aria-pressed={searchOpen}
-              active={searchOpen}
-              onClick={() => (searchOpen ? closeSearch() : setSearchOpen(true))}
-            />
             <IconButton label={t('nav.collapseSidebar')} name="panel-left" onClick={() => setCollapsed(true)} />
           </div>
-          <nav aria-label={t('nav.projects')} {...props(styles.sessions)}>
-            {searchOpen ? (
+          <div {...props(styles.sidebarBody)}>
+            <div {...props(styles.search)}>
               <TextInput
                 label={t('nav.searchSessions')}
                 hideLabel
                 placeholder={t('nav.searchSessions')}
                 testId="session-search"
-                autoFocus
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
                 onKeyDown={(event) => {
-                  if (event.key === 'Escape') {closeSearch()}
+                  if (event.key === 'Escape') {setQuery('')}
                 }}
               />
-            ) : null}
-            {list(query)}
-          </nav>
+            </div>
+            <nav aria-label={t('nav.projects')} {...props(styles.sessions)}>
+              {list(query)}
+            </nav>
+          </div>
           {globalActions('open-settings')}
         </aside>
       </Pane>}

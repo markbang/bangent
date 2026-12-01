@@ -73,7 +73,7 @@ const styles = create({
   groups: {
     display: 'flex',
     flexDirection: 'column',
-    gap: space.md,
+    gap: space.lg,
     minWidth: 0,
   },
   group: {
@@ -105,6 +105,13 @@ const styles = create({
     textOverflow: 'ellipsis',
     whiteSpace: 'nowrap',
   },
+  caret: {
+    display: 'inline-flex',
+    flexShrink: 0,
+  },
+  caretCollapsed: {
+    transform: 'rotate(-90deg)',
+  },
   otherLabel: {
     margin: 0,
     paddingInline: space.xs,
@@ -130,7 +137,6 @@ const styles = create({
     borderLeftWidth: border.rule,
     borderLeftStyle: 'solid',
     borderLeftColor: 'transparent',
-    backgroundColor: 'transparent',
   },
   current: {
     borderLeftColor: color.ink,
@@ -343,9 +349,9 @@ export function ConversationList({
             onKeyDown={(event) => onRowKeyDown(event, session)}
           >
             <span {...props(styles.title, !session.hasMessages && styles.placeholder)}>{label}</span>
-            {session.hasMessages || session.running ? (
+            {session.running || (current && session.hasMessages) ? (
               <span {...props(styles.meta)}>
-                {session.hasMessages ? (
+                {current && session.hasMessages ? (
                   <span data-testid="session-time" title={new Date(session.updatedAt).toLocaleString(locale === 'zh' ? 'zh-CN' : 'en-US')} {...props(styles.time)}>
                     {relativeSessionTime(session.updatedAt, initialNow, t, locale)}
                   </span>
@@ -373,7 +379,7 @@ export function ConversationList({
 
   return (
     <div data-testid="conversation-list" {...props(styles.root)}>
-      <Button block variant="line" data-testid="new-chat" onClick={() => onNewSession(projectTarget)}>
+      <Button block variant="quiet" data-testid="new-chat" onClick={() => onNewSession(projectTarget)}>
         <Icon name="plus" />
         {t('nav.newChat')}
       </Button>
@@ -401,23 +407,19 @@ export function ConversationList({
                   style={[styles.projectButton, isCurrent && styles.projectButtonActive]}
                   onClick={() => toggleProject(project.id)}
                 >
-                  <Icon name="folder" tone={isCurrent ? 'inherit' : 'muted'} />
+                  <span {...props(styles.caret, !isOpen && styles.caretCollapsed)}>
+                    <Icon name="chevron-down" />
+                  </span>
                   <span {...props(styles.projectName)}>{project.name}</span>
                 </Button>
-                {project.id !== 'platform' && project.id !== '.' ? (
-                  <Menu
-                    align="end"
-                    triggerTestId="project-actions"
-                    trigger={<IconButton name="more-horizontal" label={t('nav.projectActions', { name: project.name })} />}
-                    items={[{ label: t('nav.deleteProject'), tone: 'danger' }]}
-                    onSelect={() => onDeleteProject(project)}
-                  />
-                ) : null}
-                <IconButton
-                  name="plus"
-                  label={t('nav.newChatIn', { name: project.name })}
-                  data-testid="project-new-chat"
-                  onClick={() => onNewSession(project.id)}
+                <Menu
+                  align="end"
+                  triggerTestId="project-actions"
+                  trigger={<IconButton name="more-horizontal" label={t('nav.projectActions', { name: project.name })} />}
+                  items={project.id !== 'platform' && project.id !== '.'
+                    ? [{ label: t('nav.newChat') }, { separator: true }, { label: t('nav.deleteProject'), tone: 'danger' as const }]
+                    : [{ label: t('nav.newChat') }]}
+                  onSelect={(item) => (item === t('nav.deleteProject') ? onDeleteProject(project) : onNewSession(project.id))}
                 />
               </div>
               {isOpen ? (
