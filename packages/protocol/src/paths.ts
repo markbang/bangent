@@ -25,6 +25,7 @@ export const paths = {
   bash: (sessionId: string) => `/api/sessions/${segment(sessionId)}/bash`,
   abort: (sessionId: string) => `/api/sessions/${segment(sessionId)}/abort`,
   stats: (sessionId: string) => `/api/sessions/${segment(sessionId)}/stats`,
+  choices: (sessionId: string) => `/api/sessions/${segment(sessionId)}/choices`,
   models: (sessionId: string) => `/api/sessions/${segment(sessionId)}/models`,
   model: (sessionId: string) => `/api/sessions/${segment(sessionId)}/model`,
   thinking: (sessionId: string) => `/api/sessions/${segment(sessionId)}/thinking`,

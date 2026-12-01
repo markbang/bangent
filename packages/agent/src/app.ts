@@ -385,6 +385,12 @@ export function createAgentApp({ authorization, pi, sessions, attachments, heart
     return jsonCached(c.req.raw, await piCall(() => live.models()))
   })
 
+  app.get('/api/sessions/:id/choices', async (c) => {
+    const live = await hostOf(c, rowOf(c))
+    const [catalog, commands] = await piCall(() => Promise.all([live.models(), live.commands()]))
+    return jsonCached(c.req.raw, { models: catalog.models, commands })
+  })
+
   app.get('/api/sessions/:id/stats', async (c) => {
     const live = await hostOf(c, rowOf(c))
     return c.json(await piCall(() => live.stats()))
@@ -392,10 +398,11 @@ export function createAgentApp({ authorization, pi, sessions, attachments, heart
 
   app.post('/api/sessions/:id/model', async (c) => {
     const row = rowOf(c)
-    const { provider, id } = await readJson(c, '{ "provider": string, "id": string }')
+    const { provider, id, thinking } = await readJson(c, '{ "provider": string, "id": string, "thinking"?: string }')
+    if (thinking !== undefined && typeof thinking !== 'string') {throw new ApiError(400, 'invalid-body', '"thinking" must be a string.')}
     if (typeof provider !== 'string' || typeof id !== 'string' || provider === '' || id === '') {throw new ApiError(400, 'invalid-body', 'Send { "provider": string, "id": string }.')}
     const live = await hostOf(c, row)
-    return c.json({ state: await piCall(() => live.setModel({ provider, id })) })
+    return c.json({ state: await piCall(() => live.setModel({ provider, id }, thinking)) })
   })
 
   app.post('/api/sessions/:id/thinking', async (c) => {

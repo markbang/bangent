@@ -91,8 +91,8 @@ export function createBangentExtension(connection: PlatformConnection) {
               const snapshot = await s.get(session.id)
               if (snapshot.trust) {throw new Error('trust-required: open the Chat to decide project trust.')}
               let state = snapshot.view.state
-              if (p.model) {state = await s.setModel(session.id, p.model)}
-              if (p.thinking) {state = await s.setThinkingLevel(session.id, p.thinking)}
+              if (p.model) {state = await s.setModel(session.id, p.model, p.thinking)}
+              else if (p.thinking) {state = await s.setThinkingLevel(session.id, p.thinking)}
               return { session, link, state, ...await s.prompt(session.id, { text: prompt }) }
             } catch (error) {
               throw new Error(`Chat ${session.id} (${link}) exists; start was not confirmed: ${error instanceof Error ? error.message : String(error)}`, { cause: error })
@@ -111,7 +111,7 @@ export function createBangentExtension(connection: PlatformConnection) {
           case 'session.delete': await s.delete(id()); return { deleted: true }
           case 'session.setProject': return s.setProject(id(), required(p.project, 'project'))
           case 'session.models': return s.models(id())
-          case 'session.setModel': return s.setModel(id(), model())
+          case 'session.setModel': return s.setModel(id(), model(), p.thinking)
           case 'session.setThinking': return s.setThinkingLevel(id(), required(p.thinking, 'thinking'))
           case 'session.commands': return s.commands(id())
           case 'session.compact': return s.compact(id(), p.text)

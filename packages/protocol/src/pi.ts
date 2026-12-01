@@ -135,6 +135,7 @@ export type ModelRef = { provider: string; id: string }
 export type PiStateInfo = {
   model?: ModelRef
   thinkingLevel?: string
+  thinkingLevels?: Array<string>
   sessionName?: string
   autoCompactionEnabled?: boolean
 }

@@ -1,6 +1,6 @@
 import { Button, Dialog, Icon, IconButton, Menu, Pane, PaneDivider, PaneGroup, Sheet, TextInput, visuallyHidden } from '@bangent/ui'
 import { breakpoint, color, size, space, type } from '@bangent/ui/tokens.stylex'
-import type { ModelsAnswer, ModelRef, PiCommandInfo, Project, ProjectList } from '@bangent/sdk';
+import type { ChoicesAnswer, ModelRef, Project, ProjectList } from '@bangent/sdk';
 import { create, props } from '@stylexjs/stylex'
 import { useNavigate } from '@tanstack/react-router'
 import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
@@ -29,9 +29,8 @@ import { useSessionStats } from './use-session-stats'
 import { useSubmissions } from './use-submissions'
 import { useSessionList } from './use-session-list'
 
-const choicesOf = (models: ModelsAnswer, commands: ReadonlyArray<PiCommandInfo>): PiChoices => ({
-  models: models.models,
-  thinkingLevels: models.thinkingLevels,
+const choicesOf = ({ models, commands }: ChoicesAnswer): PiChoices => ({
+  models,
   commands: commands.map((command) => command.name),
 })
 
@@ -425,9 +424,7 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
   useLayoutEffect(() => { sessionRef.current = sessionId }, [sessionId])
   const rememberedChoices = useMemo(() => {
     if (sessionId === undefined) {return undefined}
-    const models = peek<ModelsAnswer>(`session:${sessionId}:models`)
-    const commands = peek<ReadonlyArray<PiCommandInfo>>(`session:${sessionId}:commands`)
-    return models && commands ? choicesOf(models, commands) : undefined
+    return peek<PiChoices>(`session:${sessionId}:choices`)
   }, [sessionId])
 
   const goTo = (id: string, replace = false) => navigate({ to: '/s/$sessionId', params: { sessionId: id }, replace })
@@ -638,15 +635,10 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
   const loadChoices = () => {
     if (sessionId === undefined || !ready || snapshot?.cursor === null) {return}
     const id = sessionId
-    const modelsKey = `session:${id}:models`
-    const commandsKey = `session:${id}:commands`
-    void Promise.all([
-      cached(modelsKey, () => api.sessions.models(id), 60_000),
-      cached(commandsKey, () => api.sessions.commands(id), 60_000),
-    ])
-      .then(([models, commands]) => {
+    void cached(`session:${id}:choices`, async () => choicesOf(await api.sessions.choices(id)), 60_000)
+      .then((result) => {
         if (sessionRef.current !== id) {return}
-        setChoices(choicesOf(models, commands))
+        setChoices(result)
       })
       .catch((error: unknown) => {
         warn('Asking Pi for its models and commands failed', error)
@@ -726,7 +718,6 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
     if (sessionId === undefined) {return}
     void api.sessions
       .setModel(sessionId, model)
-      .then(loadChoices)
       .catch((error: unknown) => setComposerError(message(error)))
   }
 
@@ -1007,6 +998,7 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
               running={running || Boolean(view?.bash)}
               model={view?.state.model}
               thinkingLevel={view?.state.thinkingLevel}
+              thinkingLevels={view?.state.thinkingLevels}
               choices={choices === undefined ? rememberedChoices : choices}
               onLoadChoices={loadChoices}
               onModelChange={changeModel}

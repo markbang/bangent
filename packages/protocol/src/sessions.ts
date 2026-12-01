@@ -74,6 +74,8 @@ export type ThinkingBody = { level: string }
 
 export type ModelsAnswer = { models: Array<CatalogModel>; thinkingLevels: Array<string> }
 
+export type ChoicesAnswer = Pick<ModelsAnswer, 'models'> & CommandsAnswer
+
 export type CommandsAnswer = { commands: Array<PiCommandInfo> }
 
 export type TokenTotals = { input: number; output: number; cacheRead: number; cacheWrite: number; total: number }

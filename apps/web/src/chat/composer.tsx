@@ -14,7 +14,7 @@ import { contextText } from './usage'
 import { api } from '../api'
 
 /** What Pi offers in this session: its models, the current model's thinking levels and its `/` commands. */
-export type PiChoices = { models: ReadonlyArray<CatalogModel>; thinkingLevels: ReadonlyArray<string>; commands: ReadonlyArray<string> }
+export type PiChoices = { models: ReadonlyArray<CatalogModel>; commands: ReadonlyArray<string> }
 
 export interface ComposerProps {
   sessionId: string | undefined
@@ -29,6 +29,7 @@ export interface ComposerProps {
   running: boolean
   model: ModelRef | undefined
   thinkingLevel: string | undefined
+  thinkingLevels: ReadonlyArray<string> | undefined
   /** Undefined until Pi has answered, null when asking it failed. */
   choices: PiChoices | null | undefined
   /** Asks Pi for its choices again, when a menu opens. */
@@ -188,6 +189,7 @@ export function Composer({
   running,
   model,
   thinkingLevel,
+  thinkingLevels,
   choices,
   onLoadChoices,
   onModelChange,
@@ -231,12 +233,12 @@ export function Composer({
     if (commandsWanted) {loadCommandChoices()}
   }, [commandsWanted])
   const items: Array<ComposerItem> = thinkingOpen
-    ? choiceItems('thinking', choices?.thinkingLevels ?? [], thinkingLevel)
+    ? choiceItems('thinking', thinkingLevels ?? [], thinkingLevel)
     : trigger?.kind === 'mention'
       ? mentionItems(files, trigger.query)
       : trigger?.kind === 'command' ? commandItems(choices?.commands ?? [], trigger.query) : []
   const activeIndex = Math.min(active, Math.max(items.length - 1, 0))
-  const thinkingShown = thinkingLevel !== undefined && (choices?.thinkingLevels.length ?? 0) > 1
+  const thinkingShown = thinkingLevel !== undefined && (thinkingLevels?.length ?? 0) > 1
 
   const focusInput = () => inputRef.current?.focus()
 
@@ -258,7 +260,6 @@ export function Composer({
   }
 
   const showThinking = () => {
-    onLoadChoices()
     setActive(0)
     setThinkingOpen(true)
     focusInput()

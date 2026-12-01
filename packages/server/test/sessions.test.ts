@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { applyRecord, parseCursor } from '@bangent/protocol';
-import type { AttachmentAnswer, CommandsAnswer, ForkPoints, ModelsAnswer, PiStateInfo, ProjectAnswer, ProjectList, SessionAnswer, SessionList, SessionRecord } from '@bangent/protocol';
+import type { AttachmentAnswer, ChoicesAnswer, CommandsAnswer, ForkPoints, ModelsAnswer, PiStateInfo, ProjectAnswer, ProjectList, SessionAnswer, SessionList, SessionRecord } from '@bangent/protocol';
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { agentDirOf, assistantText, boot, cleanup, follow, frames, parseTestBody, projectsOf, put, settled, tempBase } from './helpers';
@@ -193,7 +193,13 @@ describe('a session is the CLI in a project directory', () => {
     expect(models.body.models).toContainEqual({ provider: 'fake', id: 'fake-1', name: 'Fake 1', contextWindow: 128_000 })
     expect(models.body.thinkingLevels).toContain('off')
     expect((await server.call<CommandsAnswer>('GET', `/api/sessions/${id}/commands`)).body.commands).toContainEqual({ name: 'review', description: 'Review the diff', source: 'prompt' })
-    const switched = await server.call<{ state: PiStateInfo }>('POST', `/api/sessions/${id}/model`, { provider: 'fake', id: 'fake-1' })
+    const choices = await server.call<ChoicesAnswer>('GET', `/api/sessions/${id}/choices`)
+    expect(choices.body.models).toEqual(models.body.models)
+    expect(choices.body.commands).toContainEqual({ name: 'review', description: 'Review the diff', source: 'prompt' })
+    const switched = await server.call<{ state: PiStateInfo }>('POST', `/api/sessions/${id}/model`, { provider: 'fake', id: 'fake-1', thinking: 'off' })
+    expect(switched.body.state.thinkingLevel).toBe('off')
+    expect(switched.body.state.thinkingLevels).toEqual(models.body.thinkingLevels)
+    expect((await server.call('POST', `/api/sessions/${id}/model`, { provider: 'fake', id: 'fake-1', thinking: 'unsupported' })).status).toBe(409)
     expect(switched.body.state.model).toEqual({ provider: 'fake', id: 'fake-1' })
     expect((await server.call('POST', `/api/sessions/${id}/model`, { provider: 'nope', id: 'missing' })).status).toBe(409)
   }, 30_000)

@@ -1,5 +1,6 @@
 import { applyRecord, createSessionView, formatCursor } from '@bangent/protocol';
 import type { ImageContent, ModelRef, ModelsAnswer, PiCommandInfo, PiStateInfo, SessionRecord, SessionStats, SessionView, UiAnswer } from '@bangent/protocol';
+import { getSupportedThinkingLevels } from '@earendil-works/pi-ai/compat'
 import { createLocalBashOperations, initTheme } from '@earendil-works/pi-coding-agent';
 import type { AgentSession, AgentSessionEvent, AgentSessionRuntime, BashOperations } from '@earendil-works/pi-coding-agent';
 import { catalogModel } from './probe'
@@ -66,6 +67,7 @@ function parseWireRecord(serialized: string): SessionRecord {
 const stateOf = (session: AgentSession): PiStateInfo => ({
   ...(session.model && { model: { provider: session.model.provider, id: session.model.id } }),
   thinkingLevel: session.thinkingLevel,
+  thinkingLevels: session.getAvailableThinkingLevels(),
   ...(session.sessionName !== undefined && { sessionName: session.sessionName }),
   autoCompactionEnabled: session.autoCompactionEnabled,
 })
@@ -300,10 +302,14 @@ export class LiveSession {
     await session.abort()
   }
 
-  async setModel(ref: ModelRef): Promise<PiStateInfo> {
+  async setModel(ref: ModelRef, thinking?: string): Promise<PiStateInfo> {
     const model = this.#session.modelRuntime.getAvailableSnapshot().find((m) => m.provider === ref.provider && m.id === ref.id)
     if (!model) {throw new LiveSessionError('refused', `Model not found: ${ref.provider}/${ref.id}`)}
+    const levels = getSupportedThinkingLevels(model)
+    const level = levels.find(candidate => candidate === thinking)
+    if (thinking !== undefined && level === undefined) {throw new LiveSessionError('refused', `Choose a thinking level this model supports: ${levels.join(', ')}.`)}
     await this.#session.setModel(model)
+    if (level !== undefined) {this.#session.setThinkingLevel(level)}
     return this.#pushState()
   }
 
