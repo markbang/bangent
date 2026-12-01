@@ -59,8 +59,17 @@ services:
     depends_on:
       - sandbox
 
-  # Where Pi's tools act (ADR 0019): no published port, no Traefik. It gets the token and nothing
-  # else from deploy/.env. The platform project is shadowed by an empty tmpfs, so the agent's commands never see Pi's keys.
+  # Docker requires a volume subpath to exist before it can mount it.
+  workspace-init:
+    image: bangent-sandbox:local
+    pull_policy: never
+    entrypoint: ["mkdir", "-p", "/workspace/platform"]
+    healthcheck:
+      disable: true
+    volumes:
+      - workspace:/workspace
+
+  # Sandbox commands can read all platform files. Keep credentials outside this directory.
   # The machine keeps its state (ADR 0020): /usr, /etc, /var, /opt, /home and /root are volumes, so what the agent installs and
   # every login survive deploys. Recreating it on a new image updates only the service in /app; commands running then are lost.
   sandbox:
@@ -75,14 +84,22 @@ services:
       BANGENT_SANDBOX_TOKEN: ${BANGENT_SANDBOX_TOKEN:?set BANGENT_SANDBOX_TOKEN in deploy/.env, e.g. openssl rand -hex 32}
     volumes:
       - workspace:/workspace
+      - type: volume
+        source: workspace
+        target: /workspace/platform
+        read_only: true
+        volume:
+          nocopy: true
+          subpath: platform
       - sandbox-usr:/usr
       - sandbox-etc:/etc
       - sandbox-var:/var
       - sandbox-opt:/opt
       - sandbox-home:/home
       - sandbox-root:/root
-    tmpfs:
-      - /workspace/platform:mode=0555
+    depends_on:
+      workspace-init:
+        condition: service_completed_successfully
     networks:
       - default
 
