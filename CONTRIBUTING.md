@@ -10,7 +10,7 @@ Read [`AGENTS.md`](AGENTS.md) first. Its product invariants, style and test rule
 ## Setup
 
 ```bash
-bun install
+bun install --frozen-lockfile
 ```
 
 ## Commands
@@ -43,6 +43,14 @@ Do not write CSS snapshots or UI snapshot tests.
 - CI must be green before merge.
 - State the blast radius and how to roll back.
 - Attach evidence: commands run, key output, and screenshots for visual changes.
+
+## Container releases / 镜像发布
+
+Wait for the image check on `main`, then push a stable tag of the form `vX.Y.Z` on that commit. [CI](.github/workflows/ci.yml) builds the Linux/amd64 `server`, `agent` and `sandbox` targets and tests them together with the Compose template. Only tag builds publish to GHCR, under the version and `latest`. No personal registry token is required.
+
+For the first public release, enable Actions and package writes for the release job, set **all three packages** to public in GitHub Packages after publication, and verify `docker compose pull` without a registry login. Making the repository public does not by itself make its packages public.
+
+等 `main` 上的镜像检查通过后，在同一提交上推送 `vX.Y.Z` 格式的正式标签。三个镜像一起通过启动检查后，才会发布版本标签和 `latest`。首次发布请在 GitHub Packages 将三个包分别设为 public，并在未登录 GHCR 的机器验证拉取；仓库可见性与镜像包可见性是独立的。
 
 ## Decisions
 

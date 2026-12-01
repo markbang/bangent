@@ -33,6 +33,7 @@ FROM node:24.22.3-trixie-slim AS node
 # for its undo, ssh for remotes, curl and ca-certificates for the network), procps and less (ADR 0018). The base image's `node`
 # is a fallback symlink to bun; remove it so only real Node answers.
 FROM oven/bun:1.4.5-slim AS runtime
+COPY LICENSE /usr/share/doc/bangent/LICENSE
 RUN rm -rf /usr/local/bun-node-fallback-bin
 COPY --from=node /usr/local/bin/node /usr/local/bin/node
 COPY --from=node /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm

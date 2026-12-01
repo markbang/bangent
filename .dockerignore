@@ -1,4 +1,6 @@
 .git
+.worktrees
+**/bangent*.tgz
 **/node_modules
 **/dist
 **/.data

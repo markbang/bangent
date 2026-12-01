@@ -1,6 +1,7 @@
 {
   "name": "bangent",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "workspaces": ["apps/*", "packages/*"],
   "scripts": {
@@ -17,6 +18,9 @@
   },
   "dependencies": {
     "@earendil-works/pi-coding-agent": "1.7.0"
+  },
+  "overrides": {
+    "cross-spawn": "7.1.0"
   },
   "devDependencies": {
     "@cloudflare/oxlint-config": "0.2.0",

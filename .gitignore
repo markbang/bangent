@@ -1,6 +1,8 @@
 node_modules
 dist
 .data
+.worktrees/
+bangent*.tgz
 *.log
 .env
 .env.*
