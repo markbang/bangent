@@ -146,7 +146,7 @@ export function MessageList({ view, pending = [], retry }: { view: SessionView; 
       {blocks.map((block, index) => {
         if (block.kind === 'user') {
           return (
-            <li key={block.id} aria-label={t('common.you')} data-testid="user-message" {...props(styles.user)}>
+            <li key={block.id} aria-label={t('common.you')} data-testid="user-message" data-turn={block.id} {...props(styles.user)}>
               {block.text ? <p {...props(styles.text)}>{block.text}</p> : null}
               {block.images.length > 0 ? (
                 <div {...props(styles.images)}>
@@ -165,7 +165,7 @@ export function MessageList({ view, pending = [], retry }: { view: SessionView; 
         )
       })}
       {pending.map((item) => (
-        <li key={item.id} aria-label={t('common.you')} data-testid="pending-message" {...props(styles.user)}>
+        <li key={item.id} aria-label={t('common.you')} data-testid="pending-message" data-turn={item.id} {...props(styles.user)}>
           <p {...props(styles.text)}>{item.text}</p>
           {item.files.map((file, i) => <p key={i} {...props(styles.caption)}>{file.name}</p>)}
           {item.error ? <><p role="alert" {...props(styles.caption, styles.error)}>{item.error}</p><Button variant="quiet" onClick={() => retry?.(item)}>{t('transcript.retry')}</Button></> : <p {...props(styles.caption)}>{t('transcript.sending')}</p>}

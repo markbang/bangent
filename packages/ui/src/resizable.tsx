@@ -1,4 +1,5 @@
 import { create } from '@stylexjs/stylex'
+import type { StyleXStyles } from '@stylexjs/stylex'
 import { resizable } from '@ui-sdk/core/resizable'
 import { createParts } from '@ui-sdk/react/primitive'
 import type { ReactNode } from 'react'
@@ -44,8 +45,8 @@ const styles = create({
 
 export { SplitView as PaneGroup, SplitViewPane as Pane }
 
-export function PaneDivider({ label }: { label: string }) {
-  return <SplitViewDivider aria-label={label} className={(state) => cx(styles.handle, focusRing.ring, (state.hovering || state.dragging) && styles.handleActive)} />
+export function PaneDivider({ label, style }: { label: string; style?: StyleXStyles }) {
+  return <SplitViewDivider aria-label={label} className={(state) => cx(styles.handle, style, focusRing.ring, (state.hovering || state.dragging) && styles.handleActive)} />
 }
 
 export function SplitPane({ start, end, handleLabel, onLayoutChange, handleTestId }: SplitPaneProps) {

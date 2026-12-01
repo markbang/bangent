@@ -22,6 +22,7 @@ const expected = [
   'square',
   'paperclip',
   'arrow-up',
+  'arrow-down',
   'more-horizontal',
   'sliders',
   'folder',

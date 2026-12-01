@@ -154,6 +154,9 @@ const en = {
   'transcript.exit': 'Exit {code}',
   'transcript.retry': 'Retry',
   'transcript.sending': 'Sending…',
+  'transcript.map': 'Conversation map',
+  'transcript.gotoTurn': 'Go to message {index}',
+  'transcript.jumpToLatest': 'Jump to latest',
 
   'files.search': 'Search files',
   'files.listingFailed': 'Listing files failed.',
@@ -363,6 +366,9 @@ const zh: Record<MessageKey, string> = {
   'transcript.exit': '退出码 {code}',
   'transcript.retry': '重试',
   'transcript.sending': '发送中…',
+  'transcript.map': '对话定位',
+  'transcript.gotoTurn': '跳到第 {index} 条消息',
+  'transcript.jumpToLatest': '跳到最新',
 
   'files.search': '搜索文件',
   'files.listingFailed': '列出文件失败。',

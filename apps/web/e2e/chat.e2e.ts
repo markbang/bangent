@@ -939,3 +939,33 @@ test('a session row reveals its relative time on hover and keyboard focus', asyn
   await idleRow.focus()
   await expect(time).toHaveCSS('opacity', '1')
 })
+
+const long = (tag: string) => `${tag} ${'the quick brown fox jumps over the lazy dog '.repeat(12)}`
+
+test('a long conversation offers a map of its turns and a way back to the latest', async ({ page }) => {
+  const errors = trackErrors(page)
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await open(page)
+  for (const tag of ['one', 'two', 'three']) {
+    await send(page, long(tag))
+    await expect(page.getByTestId('user-message').last()).toHaveText(long(tag))
+  }
+  const rail = page.getByRole('navigation', { name: 'Conversation map' })
+  const ticks = rail.getByRole('button')
+  await expect(ticks).toHaveCount(3)
+
+  await ticks.nth(1).hover()
+  await expect(ticks.nth(1).locator('span')).toHaveCSS('width', '16px')
+  await expect(rail.getByText('two the quick brown fox')).toBeVisible()
+
+  await ticks.first().click()
+  const jump = page.getByTestId('jump-to-latest')
+  await expect(jump).toBeVisible()
+  await jump.click()
+  await expect(jump).toBeHidden()
+  await expect(ticks.last().locator('span')).toHaveCSS('width', '16px')
+
+  await page.setViewportSize({ width: 390, height: 812 })
+  await expect(rail).toHaveCount(0)
+  expect(errors).toEqual([])
+})

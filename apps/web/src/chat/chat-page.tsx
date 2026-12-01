@@ -1,5 +1,5 @@
 import { Button, Dialog, Icon, IconButton, Menu, Pane, PaneDivider, PaneGroup, Sheet, TextInput, visuallyHidden } from '@bangent/ui'
-import { breakpoint, color, size, space, type } from '@bangent/ui/tokens.stylex'
+import { breakpoint, color, radius, size, space, type } from '@bangent/ui/tokens.stylex'
 import { modelKey } from '@bangent/sdk';
 import type { ChoicesAnswer, ModelRef, Project, ProjectList, SettingsView } from '@bangent/sdk';
 import { create, props } from '@stylexjs/stylex'
@@ -24,6 +24,7 @@ import { FilePanel, PreviewContext } from './file-preview';
 import type { PreviewTarget } from './file-preview';
 import { ShareSessionDialog } from './share-session-dialog'
 import { MessageList } from './message-list'
+import { ScrollRail } from './scroll-rail'
 import { ThemeToggle, useTheme } from './theme-toggle'
 import { useSession } from './use-session'
 import { useSessionStats } from './use-session-stats'
@@ -182,6 +183,30 @@ const styles = create({
     overflowY: 'auto',
     overscrollBehavior: 'contain',
   },
+  viewport: {
+    position: 'relative',
+    display: 'flex',
+    flexDirection: 'column',
+    flexGrow: 1,
+    minWidth: 0,
+    minHeight: 0,
+  },
+  jumpWrap: {
+    position: 'absolute',
+    insetInline: 0,
+    bottom: space.md,
+    display: 'flex',
+    justifyContent: 'center',
+    pointerEvents: 'none',
+  },
+  jumpButton: {
+    pointerEvents: 'auto',
+    minWidth: 36,
+    paddingInline: space.sm,
+    borderRadius: radius.pill,
+    borderColor: color.fieldEdge,
+    color: color.ink2,
+  },
   emptyScroll: { display: 'none' },
   messages: {
     display: 'flex',
@@ -307,24 +332,50 @@ function useStacked(): boolean {
 function useStickToBottom(messages: unknown, streaming: unknown, bash: unknown, asks: number, pending: number) {
   const ref = useRef<HTMLDivElement>(null)
   const pinned = useRef(true)
+  const flying = useRef(false)
+  const content = useRef<ResizeObserver | null>(null)
+  const [atBottom, setAtBottom] = useState(true)
   useEffect(() => {
     const node = ref.current
     if (node && pinned.current) {node.scrollTop = node.scrollHeight}
   }, [messages, streaming, bash, asks, pending])
   const onScroll = () => {
     const node = ref.current
-    if (node) {pinned.current = node.scrollHeight - node.scrollTop - node.clientHeight < node.clientHeight / 4}
+    if (!node) {return}
+    const near = node.scrollHeight - node.scrollTop - node.clientHeight < node.clientHeight / 4
+    if (flying.current) {
+      if (!near) {return}
+      flying.current = false
+    }
+    if (pinned.current !== near) {
+      pinned.current = near
+      setAtBottom(near)
+    }
   }
-  useEffect(() => {
+  const toBottom = () => {
     const node = ref.current
     if (!node) {return}
+    pinned.current = true
+    flying.current = true
+    setAtBottom(true)
+    node.scrollTo({ top: node.scrollHeight, behavior: 'smooth' })
+  }
+  /** Pins the bottom again when the content itself grows, e.g. images decoding after load. */
+  const observeContent = (node: HTMLDivElement | null) => {
+    content.current?.disconnect()
+    content.current = null
+    if (!node) {return}
     const observer = new ResizeObserver(() => {
-      if (pinned.current) {node.scrollTop = node.scrollHeight}
+      const scroll = ref.current
+      if (scroll && pinned.current) {scroll.scrollTop = scroll.scrollHeight}
     })
     observer.observe(node)
-    return () => observer.disconnect()
-  }, [])
-  return { ref, onScroll }
+    const scroll = ref.current
+    if (scroll) {observer.observe(scroll)}
+    content.current = observer
+  }
+  useEffect(() => () => content.current?.disconnect(), [])
+  return { ref, onScroll, atBottom, toBottom, observeContent }
 }
 
 /** Saves the draft a moment after it changes, and at once when the page goes away. */
@@ -534,7 +585,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
     ],
     [trust, dialogs, localAsks],
   )
-  const { ref: scrollRef, onScroll } = useStickToBottom(transcript?.messages, view?.streaming, view?.bash, asks.length, pending.length)
+  const { ref: scrollRef, onScroll, atBottom, toBottom, observeContent } = useStickToBottom(transcript?.messages, view?.streaming, view?.bash, asks.length, pending.length)
   const hasMessages = pending.length > 0 || (transcript?.messages.some((entry) => entry.role !== 'system') ?? false) || Boolean(view?.streaming || view?.bash)
   const firstPrompt = sessionId === undefined || (ready && !hasMessages && asks.length === 0)
   const visibleSessions = sessions.filter((session) => session.archived || session.hasMessages || session.id === activeId)
@@ -947,10 +998,20 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
           </div>
         </header>
 
-        <div ref={scrollRef} onScroll={onScroll} {...props(styles.scroll, firstPrompt && styles.emptyScroll)}>
-          {transcript && hasMessages ? (
-            <div {...props(page.column, styles.messages)}>
-              <PreviewContext value={previewContext}><MessageList view={transcript} pending={pending} retry={(item) => void submit(item)} /></PreviewContext>
+        <div {...props(styles.viewport)}>
+          <div ref={scrollRef} onScroll={onScroll} {...props(styles.scroll, firstPrompt && styles.emptyScroll)}>
+            {transcript && hasMessages ? (
+              <div ref={observeContent} {...props(page.column, styles.messages)}>
+                <PreviewContext value={previewContext}><MessageList view={transcript} pending={pending} retry={(item) => void submit(item)} /></PreviewContext>
+              </div>
+            ) : null}
+          </div>
+          {!firstPrompt && hasMessages ? <ScrollRail container={scrollRef} /> : null}
+          {!firstPrompt && hasMessages && !atBottom ? (
+            <div {...props(styles.jumpWrap)}>
+              <Button variant="line" aria-label={t('transcript.jumpToLatest')} title={t('transcript.jumpToLatest')} onClick={toBottom} style={styles.jumpButton} data-testid="jump-to-latest">
+                <Icon name="arrow-down" />
+              </Button>
             </div>
           ) : null}
         </div>
