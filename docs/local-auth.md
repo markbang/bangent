@@ -14,7 +14,9 @@ Pi's agent directory is the platform's (`docs/decisions/0013-pi-in-the-server.md
 | `settings.json` | `defaultProvider`, `defaultModel` and Pi's other settings (`pi docs/settings.md`) | You or the agent |
 | `auth.json` | Logins from `pi auth login` | Pi |
 
-Pi runs in the server and reads its environment, as the CLI reads a shell's (ADR 0013): a key Pi reads from the environment (`ANTHROPIC_API_KEY`, …) counts. A change to `models.json` or `settings.json` applies from the next prompt; a running prompt is not cut.
+Pi reads the agent service's environment. Set a provider variable such as `ANTHROPIC_API_KEY` under `services.agent.environment` in Compose or in the existing `deploy/.env` that Compose loads for the agent. A built-in provider can use its standard variable without a `models.json` entry; for a custom provider, use `"apiKey": "$MY_PROVIDER_KEY"`. Recreate the agent after changing its environment. The sandbox does not inherit these variables.
+
+模型密钥直接使用 Compose 的 agent 服务环境变量即可，无需另建文件。修改后重建 agent 容器生效。 A change to `models.json` or `settings.json` applies from the next prompt; a running prompt is not cut.
 
 ## Edit the platform configuration / 修改平台配置
 
