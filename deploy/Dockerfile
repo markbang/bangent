@@ -56,7 +56,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends sudo tini && rm
 # Docker's own init (`init: true`) is mounted at /sbin, inside the /usr volume, where it would be hidden: tini reaps here instead.
 RUN mkdir -p /app/bin && cp /usr/local/bin/bun /app/bin/bun && cp /usr/bin/tini-static /app/bin/tini
 ENV HOME=/home/agent \
-    BANGENT_SANDBOX_PORT=3001 \
+    BANGENT_SANDBOX_PORT=49123 \
     PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
 RUN mkdir -p /workspace /home/agent /opt/ms-playwright && chown -R bun:bun /workspace /home/agent /opt/ms-playwright
 COPY --chmod=0440 deploy/sudoers /etc/sudoers.d/bun
@@ -70,9 +70,9 @@ COPY packages/sandbox/src packages/sandbox/src
 COPY --chmod=0755 scripts/browser-env.sh scripts/
 USER bun
 WORKDIR /workspace
-EXPOSE 3001
+EXPOSE 49123
 HEALTHCHECK --interval=15s --timeout=5s --start-period=10s --start-interval=2s --retries=3 \
-  CMD ["/app/bin/bun", "-e", "fetch('http://127.0.0.1:3001/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+  CMD ["/app/bin/bun", "-e", "fetch(`http://127.0.0.1:${process.env.BANGENT_SANDBOX_PORT}/health`).then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
 ENTRYPOINT ["/app/bin/tini", "--", "/app/bin/bun", "/app/packages/sandbox/src/serve.ts"]
 
 FROM runtime AS backend

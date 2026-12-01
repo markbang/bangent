@@ -3,7 +3,7 @@ import { sandboxPaths } from './wire'
 import type { FsRequest, JobRequest, FsResult, SandboxError, ToolName, ToolResult } from './wire'
 
 export interface SandboxClientOptions {
-  /** The sandbox service, e.g. `http://sandbox:3001`. */
+  /** The sandbox service, e.g. `http://sandbox:49123`. */
   url: string
   token: string
   /** Defaults to the global `fetch`; tests pass the service's handler directly. */

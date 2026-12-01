@@ -90,7 +90,7 @@ The app has one account: the admin, made on the first visit to `/setup`. See `do
    docker compose -f deploy/docker-compose.yml ps
    docker compose -f deploy/docker-compose.yml exec server bun /app/scripts/healthcheck.ts
    docker compose -f deploy/docker-compose.yml exec agent curl -fsS http://127.0.0.1:3002/health
-   docker compose -f deploy/docker-compose.yml exec sandbox curl -fsS http://127.0.0.1:3001/health
+   docker compose -f deploy/docker-compose.yml exec sandbox sh -c 'curl -fsS "http://127.0.0.1:$BANGENT_SANDBOX_PORT/health"'
    docker compose -f deploy/docker-compose.yml logs -f
    ```
 

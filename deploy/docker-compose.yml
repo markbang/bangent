@@ -50,7 +50,7 @@ services:
       BANGENT_AGENT_HOST: 0.0.0.0
       BANGENT_AGENT_PORT: 3002
       BANGENT_AGENT_TOKEN: ${BANGENT_AGENT_TOKEN:?generate BANGENT_AGENT_TOKEN with openssl rand -hex 32}
-      BANGENT_SANDBOX_URL: http://sandbox:3001
+      BANGENT_SANDBOX_URL: http://sandbox:${BANGENT_SANDBOX_PORT:-49123}
       BANGENT_BASE_URL: ${BANGENT_BASE_URL:-http://server:${PORT:-3000}}
     stop_grace_period: 30s
     volumes:
@@ -71,6 +71,7 @@ services:
     image: bangent-sandbox:local
     restart: unless-stopped
     environment:
+      BANGENT_SANDBOX_PORT: ${BANGENT_SANDBOX_PORT:-49123}
       BANGENT_SANDBOX_TOKEN: ${BANGENT_SANDBOX_TOKEN:?set BANGENT_SANDBOX_TOKEN in deploy/.env, e.g. openssl rand -hex 32}
     volumes:
       - workspace:/workspace
