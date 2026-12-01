@@ -1,5 +1,5 @@
 import { paths } from '@bangent/protocol';
-import type { ApiErrorBody, AttachmentAnswer, AttachmentChunkAnswer, AttachmentReference, AttachmentUpload, AttachmentUploadAnswer, AuthState, BeginUploadBody, CommandsAnswer, CreateProjectBody, CreateSessionBody, Credentials, FileList, ForkPoints, HealthStatus, ModelRef, ModelsAnswer, Ok, PiStateInfo, Project, ProjectAnswer, ProjectList, PromptAnswer, PromptBody, ServerConfig, SessionAnswer, SessionList, SessionListEntry, SessionListEvent, SessionRecord, SessionSnapshot, SessionStats, SessionSummary, SharedSession, ProviderBody, SettingsView, SignedIn, TrustChoice, UiAnswer } from '@bangent/protocol';
+import type { ApiErrorBody, AttachmentAnswer, AttachmentChunkAnswer, AttachmentReference, AttachmentUpload, AttachmentUploadAnswer, AuthState, BeginUploadBody, CommandsAnswer, CreateProjectBody, CreateSessionBody, Credentials, DirectoryList, FileList, ForkPoints, HealthStatus, ModelRef, ModelsAnswer, Ok, PiStateInfo, Project, ProjectAnswer, ProjectList, PromptAnswer, PromptBody, ServerConfig, SessionAnswer, SessionList, SessionListEntry, SessionListEvent, SessionRecord, SessionSnapshot, SessionStats, SessionSummary, SharedSession, ProviderBody, SettingsView, SignedIn, TrustChoice, UiAnswer } from '@bangent/protocol';
 
 /** A non-2xx answer: its status, the server's error code (`unknown` when the body has none) and the server's message. */
 export class ApiError extends Error {
@@ -159,6 +159,8 @@ export function createClient({ baseUrl = '', fetch: send = (input, init) => glob
         (await read<SessionAnswer>(paths.session(sessionId), jsonBody('PATCH', { project }))).session,
       delete: async (sessionId: string) => void (await call(paths.session(sessionId), { method: 'DELETE' })),
       preview: async (sessionId: string, path: string, options?: CallOptions) => (await call(paths.preview(sessionId, path), options)).blob(),
+      directory: async (sessionId: string, directory: string, options?: CallOptions) =>
+        (await read<DirectoryList>(`${paths.files(sessionId)}?dir=${encodeURIComponent(directory)}`, { ...options })).entries,
       files: async (sessionId: string, query: string, options?: CallOptions): Promise<Array<string>> =>
         (await read<FileList>(`${paths.files(sessionId)}?q=${encodeURIComponent(query)}`, { ...options })).files,
       /** Which of `paths` exist in the session's project and can be opened in the viewer. */

@@ -283,6 +283,7 @@ describe('projects', () => {
   test('a session works in a project directory under the workspace root; creating projects validates names and prevents duplicates', async () => {
     const base = tempBase()
     put(join(projectsOf(base), 'app', 'README.md'), '# app')
+    put(join(projectsOf(base), 'app', 'src', 'main.ts'), '')
     put(join(projectsOf(base), '.hidden', 'x'), 'x')
     const server = await start(base)
     const listed = await server.call<ProjectList>('GET', '/api/projects')
@@ -291,6 +292,10 @@ describe('projects', () => {
     const snapshot = await server.snapshot(id)
     expect(snapshot.session).toMatchObject({ project: 'app', cwd: join(projectsOf(base), 'app') })
     expect((await server.call('GET', `/api/sessions/${id}/files?q=read`)).body).toEqual({ files: ['README.md'] })
+    const files = `/api/sessions/${id}/files`
+    expect((await server.call('GET', `${files}?dir=`)).body).toEqual({ entries: [{ kind: 'folder', name: 'src' }, { kind: 'file', name: 'README.md' }] })
+    expect((await server.call('GET', `${files}?dir=src`)).body).toEqual({ entries: [{ kind: 'file', name: 'main.ts' }] })
+    expect((await server.call('GET', `${files}?dir=..`)).status).toBe(400)
     for (const project of ['.', '..', '../x', 'missing', '.hidden', '/etc']) {expect((await server.call('POST', '/api/sessions', { project })).status).toBe(400)}
 
     const made = await server.call<ProjectAnswer>('POST', '/api/projects', { name: 'notes' })

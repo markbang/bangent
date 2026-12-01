@@ -19,7 +19,7 @@ export {
   type IconTone,
 } from './icons'
 export { Menu, type MenuItem, type MenuProps } from './menu'
-export { SplitPane, type SplitPaneProps } from './resizable'
+export { Pane, PaneDivider, PaneGroup, SplitPane, type SplitPaneProps } from './resizable'
 export { SendButton, type SendButtonProps } from './send-button'
 export { Sheet, type SheetProps } from './sheet'
 export { Textarea, type TextareaProps } from './textarea'

@@ -1,7 +1,7 @@
 import { ApiError } from '@bangent/sdk';
-import type { ImageContent } from '@bangent/sdk';
-import { Button, IconButton, TextInput } from '@bangent/ui'
-import { border, color, size, space, type } from '@bangent/ui/tokens.stylex'
+import type { DirectoryEntry, ImageContent } from '@bangent/sdk';
+import { Button, Icon, IconButton, TextInput } from '@bangent/ui'
+import { border, color, pointer, size, space, type } from '@bangent/ui/tokens.stylex'
 import { create, props } from '@stylexjs/stylex'
 import { createContext, useContext, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { ReactNode, RefObject } from 'react';
@@ -19,7 +19,7 @@ const styles = create({
   thumb: { display: 'block', height: 'auto', paddingInline: 0, paddingBlock: 0, cursor: 'zoom-in' },
   thumbImage: { display: 'block', maxWidth: '100%', maxHeight: size.paneMinHeight, objectFit: 'contain' },
   panel: { minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column', flexGrow: 1, gap: space.sm, overflow: 'hidden' },
-  edge: { padding: space.lg, borderInlineStartWidth: border.hairline, borderInlineStartColor: color.hairline, borderInlineStartStyle: 'solid' },
+  edge: { padding: space.lg },
   toolbar: { display: 'flex', gap: space.sm, alignItems: 'center' },
   path: { flexGrow: 1, margin: 0, overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis', fontFamily: type.monoFont, fontSize: type.monoSize },
   frame: { flexGrow: 1, minHeight: 0, width: '100%', borderWidth: 0, backgroundColor: color.surface },
@@ -28,7 +28,12 @@ const styles = create({
   natural: { maxWidth: 'none', maxHeight: 'none' },
   text: { margin: 0, fontFamily: type.monoFont, fontSize: type.monoSize, lineHeight: type.monoLineHeight, whiteSpace: 'pre', tabSize: 2 },
   list: { margin: 0, padding: 0, listStyle: 'none', display: 'grid' },
-  file: { width: '100%', justifyContent: 'flex-start', minHeight: size.touchTarget, fontFamily: type.monoFont, fontSize: type.monoSize, overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis' },
+  branch: { marginInlineStart: space.md, borderInlineStartWidth: border.hairline, borderInlineStartColor: color.hairline, borderInlineStartStyle: 'solid' },
+  file: { minHeight: { default: size.iconButton, [pointer.coarse]: size.touchTarget }, paddingBlock: 0, fontSize: type.controlSize },
+  leaf: { paddingInlineStart: space.xl },
+  name: { overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis' },
+  caret: { display: 'inline-flex', transform: 'rotate(-90deg)' },
+  expanded: { transform: 'none' },
 })
 
 /** `path` as a button that opens the file, once the project is known to hold it; plain text otherwise. */
@@ -57,11 +62,40 @@ export function ToolImage({ image, label }: { image: ImageContent; label: string
 
 const fileQueryDelayMs = 150
 
-function FileList({ session, open }: { session: string; open: (target: PreviewTarget) => void }) {
+type TreeProps = { session: string; open: (target: PreviewTarget) => void; expanded: ReadonlySet<string>; toggle: (path: string) => void }
+
+function Directory({ path, ...tree }: TreeProps & { path: string }) {
+  const { t } = useI18n()
+  const [entries, setEntries] = useState<Array<DirectoryEntry> | 'error' | null>(null)
+  useEffect(() => {
+    const abort = new AbortController()
+    api.sessions.directory(tree.session, path, { signal: abort.signal }).then((result) => {
+      if (!abort.signal.aborted) {setEntries(result)}
+    }).catch(() => { if (!abort.signal.aborted) {setEntries('error')} })
+    return () => abort.abort()
+  }, [tree.session, path])
+  if (entries === 'error') {return <p role="alert">{t('files.listingFailed')}</p>}
+  if (!entries?.length) {return <p role="status">{t(entries ? 'files.none' : 'common.loading')}</p>}
+  return <ul aria-label={path || t('files.project')} {...props(styles.list, !!path && styles.branch)}>{entries.map(({ name, kind }) => {
+    const child = path ? `${path}/${name}` : name
+    const folder = kind === 'folder'
+    const expanded = tree.expanded.has(child)
+    return <li key={child}>
+      <Button block variant="quiet" title={child} aria-expanded={folder ? expanded : undefined} style={[styles.file, !folder && styles.leaf]} onClick={() => folder ? tree.toggle(child) : tree.open({ path: child })}>
+        {folder && <><span {...props(styles.caret, expanded && styles.expanded)}><Icon name="chevron-down" /></span><Icon name="folder" /></>}
+        <span {...props(styles.name)}>{name}</span>
+      </Button>
+      {folder && expanded && <Directory {...tree} path={child} />}
+    </li>
+  })}</ul>
+}
+
+function FileList({ session, open, expanded, toggle }: TreeProps) {
   const { t } = useI18n()
   const [query, setQuery] = useState('')
   const [files, setFiles] = useState<ReadonlyArray<string> | { error: string } | null>(null)
   useEffect(() => {
+    if (!query.trim()) {return}
     const abort = new AbortController()
     const timer = setTimeout(() => {
       api.sessions.files(session, query.trim(), { signal: abort.signal })
@@ -73,9 +107,9 @@ function FileList({ session, open }: { session: string; open: (target: PreviewTa
   return <>
     <TextInput label={t('files.search')} hideLabel placeholder={t('files.search')} autoFocus value={query} onChange={(event) => setQuery(event.target.value)} />
     <div {...props(styles.scroll)}>
-      {files === null ? <p role="status">{t('common.loading')}</p> : 'error' in files ? <p role="alert">{files.error}</p> : files.length === 0 ? <p role="status">{t('files.none')}</p> : (
+      {!query.trim() ? <Directory key={session} path="" session={session} open={open} expanded={expanded} toggle={toggle} /> : files === null ? <p role="status">{t('common.loading')}</p> : 'error' in files ? <p role="alert">{files.error}</p> : files.length === 0 ? <p role="status">{t('files.none')}</p> : (
         <ul aria-label={t('files.project')} {...props(styles.list)}>
-          {files.map((file) => <li key={file}><Button variant="quiet" title={file} style={styles.file} onClick={() => open({ path: file })}>{file}</Button></li>)}
+          {files.map((file) => <li key={file}><Button block variant="quiet" title={file} style={styles.file} onClick={() => open({ path: file })}><span {...props(styles.name)}>{file}</span></Button></li>)}
         </ul>
       )}
     </div>
@@ -100,6 +134,14 @@ export function FilePanel({ session, target, open, back, close, mobile }: {
   mobile: boolean
 }) {
   const { t } = useI18n()
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set())
+  function toggle(path: string) {
+    setExpanded((current) => {
+      const next = new Set(current)
+      if (!next.delete(path)) {next.add(path)}
+      return next
+    })
+  }
   const heading = useRef<HTMLHeadingElement>(null)
   useEffect(() => { if (!mobile && target) {heading.current?.focus({ preventScroll: true })} }, [target, mobile])
   return <section aria-label={t('nav.files')} onKeyDown={(event) => { if (!mobile && event.key === 'Escape') {close()} }} {...props(styles.panel, !mobile && styles.edge)}>
@@ -108,7 +150,7 @@ export function FilePanel({ session, target, open, back, close, mobile }: {
         <h2 {...props(styles.path)}>{t('nav.files')}</h2>
         {!mobile ? <IconButton name="x" label={t('nav.closeFiles')} onClick={close} /> : null}
       </div>
-      <FileList session={session} open={open} />
+      <FileList session={session} open={open} expanded={expanded} toggle={toggle} />
     </>}
   </section>
 }

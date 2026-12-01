@@ -59,6 +59,8 @@ const en = {
   'nav.openFiles': 'Open files',
   'nav.closeFiles': 'Close files',
   'nav.files': 'Files',
+  'nav.resizeSessions': 'Resize sessions pane',
+  'nav.resizeFiles': 'Resize files pane',
 
   'session.deleteQuestion': 'Delete this session?',
   'session.deleteProjectTitle': 'Delete project {name}?',
@@ -277,6 +279,8 @@ const zh: Record<MessageKey, string> = {
   'nav.openFiles': '打开文件',
   'nav.closeFiles': '关闭文件',
   'nav.files': '文件',
+  'nav.resizeSessions': '调整会话栏宽度',
+  'nav.resizeFiles': '调整文件栏宽度',
 
   'session.deleteQuestion': '删除这个对话？',
   'session.deleteProjectTitle': '删除项目 {name}？',

@@ -42,6 +42,12 @@ const styles = create({
   },
 })
 
+export { SplitView as PaneGroup, SplitViewPane as Pane }
+
+export function PaneDivider({ label }: { label: string }) {
+  return <SplitViewDivider aria-label={label} className={(state) => cx(styles.handle, focusRing.ring, (state.hovering || state.dragging) && styles.handleActive)} />
+}
+
 export function SplitPane({ start, end, handleLabel, onLayoutChange, handleTestId }: SplitPaneProps) {
   return (
     <SplitView orientation="horizontal" onLayoutChange={onLayoutChange} className={cx(styles.root)}>

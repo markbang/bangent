@@ -126,4 +126,6 @@ export type AttachmentUploadAnswer = { upload: AttachmentUpload; attachment?: At
 /** The offset the next chunk starts at; `attachment` is present when this chunk completed the file. */
 export type AttachmentChunkAnswer = { offset: number; attachment?: AttachmentReference }
 
+export type DirectoryEntry = { name: string; kind: 'folder' | 'file' }
+export type DirectoryList = { entries: Array<DirectoryEntry> }
 export type FileList = { files: Array<string> }

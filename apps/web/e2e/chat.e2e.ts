@@ -178,6 +178,21 @@ test('browse the project in the file panel and read a text file', async ({ page 
   const toggle = page.getByRole('button', { name: 'Open files' })
   await toggle.click()
   const panel = page.getByRole('region', { name: 'Files' })
+  for (const [label, pane, delta] of [['Resize sessions pane', '#sessions-pane', 60], ['Resize files pane', '#files-pane', -60]] as const) {
+    const handle = page.getByRole('separator', { name: label })
+    const bounds = (await handle.boundingBox())!
+    const width = (await page.locator(pane).boundingBox())!.width
+    await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + 100)
+    await page.mouse.down()
+    await page.mouse.move(bounds.x + bounds.width / 2 + delta, bounds.y + 100, { steps: 5 })
+    await page.mouse.up()
+    await expect.poll(async () => (await page.locator(pane).boundingBox())!.width).toBeGreaterThan(width + 20)
+  }
+  await panel.getByRole('button', { name: 'src', exact: true }).click()
+  await panel.getByRole('button', { name: 'answer.ts', exact: true }).click()
+  await expect(panel.getByText('export const answer = 42')).toBeVisible()
+  await panel.getByRole('button', { name: 'All files' }).click()
+  await expect(panel.getByRole('button', { name: 'answer.ts', exact: true })).toBeVisible()
   await panel.getByRole('textbox', { name: 'Search files' }).fill('answer')
   await panel.getByRole('button', { name: 'src/answer.ts' }).click()
   await expect(panel.getByText('export const answer = 42')).toBeVisible()

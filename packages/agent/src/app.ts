@@ -7,7 +7,7 @@ import { realpathSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { AttachmentTooLargeError, InvalidUploadError, MAX_ATTACHMENT_BYTES, UnknownAttachmentSessionError, UnknownUploadError, UploadOffsetError } from './attachments/attachment-store';
 import type { AttachmentStore } from './attachments/attachment-store';
-import { InvalidFileQueryError, listFiles } from './files/list-files'
+import { InvalidFileQueryError, listDirectory, listFiles } from './files/list-files'
 import { previewable, readPreview } from './files/preview'
 import { healthOf } from './health'
 import { AgentFileError } from './pi/agent-dir'
@@ -659,6 +659,8 @@ export function createAgentApp({ authorization, pi, sessions, attachments, heart
   app.get('/api/sessions/:id/files', (c) => {
     const row = rowOf(c)
     try {
+      const directory = c.req.query('dir')
+      if (directory !== undefined) {return jsonCached(c.req.raw, { entries: listDirectory(row.cwd, directory) })}
       return jsonCached(c.req.raw, { files: listFiles(c.req.query('q') ?? '', { root: row.cwd }) })
     } catch (error) {
       if (error instanceof InvalidFileQueryError) {throw new ApiError(400, 'invalid-query', error.message)}

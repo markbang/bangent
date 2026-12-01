@@ -1,5 +1,6 @@
 import { readdirSync, realpathSync } from 'node:fs'
 import { join } from 'node:path'
+import type { DirectoryEntry } from '@bangent/protocol'
 
 export const maxFiles = 50
 export const maxScannedEntries = 5000
@@ -22,6 +23,27 @@ export function assertSafeQuery(query: string): void {
   }
   if (query.split(/[\\/]/).includes('..')) {
     throw new InvalidFileQueryError(`Query ${JSON.stringify(query)} contains a ".." segment.`)
+  }
+}
+
+export function listDirectory(root: string, directory: string): Array<DirectoryEntry> {
+  assertSafeQuery(directory)
+  const segments = directory ? directory.split('/') : []
+  if (segments.some((name) => !name || name === '.' || ignoredDirectories.has(name) || name.includes('\0'))) {
+    throw new InvalidFileQueryError('Expected a project-relative directory.')
+  }
+  const path = join(realpathSync(root), ...segments)
+  try {
+    if (realpathSync(path) !== path) {throw new InvalidFileQueryError('Linked directories cannot be listed.')}
+    const entries: Array<DirectoryEntry> = []
+    for (const entry of readdirSync(path, { withFileTypes: true })) {
+      if (entry.isDirectory() && !ignoredDirectories.has(entry.name)) {entries.push({ name: entry.name, kind: 'folder' })}
+      else if (entry.isFile()) {entries.push({ name: entry.name, kind: 'file' })}
+    }
+    return entries.sort((a, b) => a.kind === b.kind ? a.name.localeCompare(b.name, 'en', { numeric: true }) : a.kind === 'folder' ? -1 : 1)
+  } catch (error) {
+    if (error instanceof InvalidFileQueryError) {throw error}
+    throw new InvalidFileQueryError('Cannot list this project directory.')
   }
 }
 

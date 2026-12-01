@@ -1,9 +1,8 @@
 import { Button, Disclosure } from '@bangent/ui'
-import { breakpoint, color, radius, size, space, type } from '@bangent/ui/tokens.stylex'
+import { breakpoint, color, radius, space, type } from '@bangent/ui/tokens.stylex'
 import type { SessionView } from '@bangent/sdk'
 import { create, props } from '@stylexjs/stylex'
 import { useMemo, useState } from 'react'
-import { BrandMark } from '../brand-mark'
 import { useI18n } from '../i18n/locale'
 import type { Submission } from './use-submissions'
 import { ReplyText } from './reply-text'
@@ -35,19 +34,7 @@ const styles = create({
     backgroundColor: color.surface2,
     textAlign: 'start',
   },
-  assistant: {
-    display: 'grid',
-    gridTemplateColumns: { default: `${size.markSmall} minmax(0, 1fr)`, [breakpoint.stack]: 'minmax(0, 1fr)' },
-    alignItems: 'start',
-    columnGap: space.sm,
-    minWidth: 0,
-  },
-  mark: {
-    display: { default: 'block', [breakpoint.stack]: 'none' },
-    paddingTop: space.xs,
-  },
-  markAtSummary: { paddingTop: { default: space.sm, [breakpoint.compact]: space.md } },
-  content: { gridColumn: { default: 2, [breakpoint.stack]: 1 }, minWidth: 0 },
+  assistant: { minWidth: 0 },
   text: {
     margin: 0,
     whiteSpace: 'pre-wrap',
@@ -146,8 +133,8 @@ export function SharedTranscript({ messages, userLabel }: { messages: ReadonlyAr
   const { t } = useI18n()
   return <ol {...props(styles.list)}>{messages.map(({ role, text }, i) => role === 'user'
     ? <li key={i} aria-label={userLabel} {...props(styles.user)}><p {...props(styles.text)}>{text}</p></li>
-    : <li key={i} aria-label={t('common.bangent')} {...props(styles.assistant)}><span {...props(styles.mark)}><BrandMark size="small" /></span>
-      <div {...props(styles.content)}><ReplyText text={text} streaming={i === messages.length - 1} /></div></li>)}
+    : <li key={i} aria-label={t('common.bangent')} {...props(styles.assistant)}>
+      <ReplyText text={text} streaming={i === messages.length - 1} /></li>)}
   </ol>
 }
 
@@ -171,17 +158,9 @@ export function MessageList({ view, pending = [], retry }: { view: SessionView; 
             </li>
           )
         }
-        const first = index === 0 || blocks[index - 1]?.kind === 'user'
         return (
           <li key={block.id} aria-label={t('common.bangent')} data-testid={block.kind === 'text' ? 'assistant-message' : undefined} {...props(styles.assistant)}>
-            {first ? (
-              <span {...props(styles.mark, block.kind === 'trace' && styles.markAtSummary)}>
-                <BrandMark size="small" />
-              </span>
-            ) : null}
-            <div {...props(styles.content)}>
-              <AssistantBlock block={block} last={index === blocks.length - 1} running={view.running} />
-            </div>
+            <AssistantBlock block={block} last={index === blocks.length - 1} running={view.running} />
           </li>
         )
       })}

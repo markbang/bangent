@@ -1,5 +1,5 @@
-import { Button, Dialog, Icon, IconButton, Menu, Sheet, TextInput, visuallyHidden } from '@bangent/ui'
-import { border, breakpoint, color, size, space, type } from '@bangent/ui/tokens.stylex'
+import { Button, Dialog, Icon, IconButton, Menu, Pane, PaneDivider, PaneGroup, Sheet, TextInput, visuallyHidden } from '@bangent/ui'
+import { breakpoint, color, size, space, type } from '@bangent/ui/tokens.stylex'
 import type { ModelsAnswer, ModelRef, PiCommandInfo, Project, ProjectList } from '@bangent/sdk';
 import { create, props } from '@stylexjs/stylex'
 import { useNavigate } from '@tanstack/react-router'
@@ -38,9 +38,7 @@ const choicesOf = (models: ModelsAnswer, commands: ReadonlyArray<PiCommandInfo>)
 const styles = create({
   shell: {
     position: 'relative',
-    display: 'grid',
-    gridTemplateColumns: { default: `${size.sessionRail} minmax(0, 1fr)`, [breakpoint.stack]: 'minmax(0, 1fr)' },
-    gridTemplateRows: 'minmax(0, 1fr)',
+    display: 'flex',
     boxSizing: 'border-box',
     height: '100dvh',
     paddingBlockStart: 'env(safe-area-inset-top)',
@@ -48,11 +46,8 @@ const styles = create({
     paddingInlineEnd: 'env(safe-area-inset-right)',
     overflow: 'hidden',
   },
-  shellCollapsed: {
-    gridTemplateColumns: 'minmax(0, 1fr)',
-  },
-  previewColumns: { gridTemplateColumns: `${size.sessionRail} minmax(0, 1fr) minmax(0, 1fr)` },
-  previewCollapsed: { gridTemplateColumns: 'repeat(2, minmax(0, 1fr))' },
+  group: { width: '100%', minWidth: 0 },
+  pane: { display: 'flex', flexDirection: 'column', minWidth: 0, minHeight: 0, overflow: 'hidden' },
   sidebar: {
     display: { default: 'flex', [breakpoint.stack]: 'none' },
     flexDirection: 'column',
@@ -62,9 +57,7 @@ const styles = create({
     overflow: 'hidden',
     paddingBlock: space.xl,
     paddingInline: space.lg,
-    borderInlineEndWidth: border.hairline,
-    borderInlineEndStyle: 'solid',
-    borderInlineEndColor: color.hairline,
+    flexGrow: 1,
   },
   sidebarHeader: {
     display: 'flex',
@@ -124,6 +117,7 @@ const styles = create({
     minWidth: 0,
   },
   main: {
+    flexGrow: 1,
     display: 'flex',
     flexDirection: 'column',
     minWidth: 0,
@@ -816,8 +810,9 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
   const statuses = Object.entries(view?.statuses ?? {})
 
   return (
-    <div data-testid="chat-page" {...props(styles.shell, collapsed && styles.shellCollapsed, preview && stacked === false && (collapsed ? styles.previewCollapsed : styles.previewColumns))}>
-      {collapsed ? null : (
+    <div data-testid="chat-page" {...props(styles.shell)}>
+      <PaneGroup orientation="horizontal" className={props(styles.group).className}>
+      {!collapsed && stacked === false && <Pane id="sessions-pane" defaultSize="256px" minSize="180px" maxSize="40%" className={props(styles.pane).className}>
         <aside {...props(styles.sidebar)}>
           <div {...props(styles.sidebarHeader)}>
             <p {...props(styles.brand)}>
@@ -852,8 +847,9 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
           </nav>
           {globalActions('open-settings')}
         </aside>
-      )}
-
+      </Pane>}
+      {!collapsed && stacked === false && <PaneDivider label={t('nav.resizeSessions')} />}
+      <Pane id="chat-pane" minSize="320px" className={props(styles.pane).className}>
       <main aria-busy={!ready} {...props(styles.main)}>
         <header {...props(page.column, styles.header)}>
           <div {...props(styles.mobileOnly)}>
@@ -1038,13 +1034,21 @@ export function ChatPage({ sessionId: routeId }: { sessionId?: string }) {
           </div>
         </footer>
       </main>
+      </Pane>
+      {preview && ready && sessionId && stacked === false && <>
+        <PaneDivider label={t('nav.resizeFiles')} />
+        <Pane id="files-pane" defaultSize={32} minSize="220px" className={props(styles.pane).className}>
+          <FilePanel key={sessionId} mobile={false} session={sessionId} target={preview.target} open={(target) => setPreview({ target })} back={() => setPreview({ target: null })} close={closePreview} />
+        </Pane>
+      </>}
+      </PaneGroup>
 
       {sharingId === activeId && sharingId ? <ShareSessionDialog id={sharingId} shared={!!(activeSession ?? snapshot?.session)?.shared} close={() => setSharingId(undefined)} /> : null}
-      {preview && ready && sessionId ? (stacked ? (
+      {preview && ready && sessionId && stacked ? (
         <Dialog fullScreen open title={t('nav.files')} closeLabel={t('nav.closeFiles')} onOpenChange={(open) => { if (!open) {closePreview()} }}>
           <FilePanel mobile session={sessionId} target={preview.target} open={(target) => setPreview({ target })} back={() => setPreview({ target: null })} close={closePreview} />
         </Dialog>
-      ) : <FilePanel mobile={false} session={sessionId} target={preview.target} open={(target) => setPreview({ target })} back={() => setPreview({ target: null })} close={closePreview} />) : null}
+      ) : null}
 
       {deleteTarget ? <DeleteProjectDialog project={deleteTarget} close={() => {
         setDeleteTarget(null)
