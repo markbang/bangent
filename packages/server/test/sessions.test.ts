@@ -219,11 +219,13 @@ describe('sessions outlive their Pi', () => {
     const server = await start(tempBase(), { idleMs: 300 })
     const id = await server.session()
     await server.prompt(id, 'Before the nap.')
-    await follow(server, id, settled)
+    const { view } = await follow(server, id, settled)
+    expect(view.turns.length).toBeGreaterThan(0)
     await eventually('the idle Pi to close', () => (server.pi.hosts.get(id) ? undefined : true), 10_000)
     const snapshot = await server.snapshot(id)
     expect(snapshot.view.host.status).toBe('running')
     expect(assistantText(snapshot.view)).toContain('ack: Before the nap.')
+    expect(snapshot.view.turns).toEqual(view.turns)
   }, 30_000)
 
   test("a changed AGENTS.md reaches the session's next prompt: the idle Pi starts again on it", async () => {

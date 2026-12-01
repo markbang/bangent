@@ -489,14 +489,22 @@ export class LiveSession {
   }
 
   #refreshMessages(): void {
-    this.#push(parseWireRecord(JSON.stringify({ type: 'bangent_messages', messages: this.#session.messages })))
+    const turns = this.#session.sessionManager.getBranch().flatMap((entry) => {
+      if (entry.type !== 'custom' || entry.customType !== 'bangent_turn') {return []}
+      const data = entry.data
+      if (!data || typeof data !== 'object' || !('timestamp' in data) || typeof data.timestamp !== 'number' || !('durationMs' in data) || typeof data.durationMs !== 'number') {return []}
+      return [{ timestamp: data.timestamp, durationMs: data.durationMs }]
+    })
+    this.#push(parseWireRecord(JSON.stringify({ type: 'bangent_messages', messages: this.#session.messages, turns })))
   }
 
   #receive(record: SessionRecord): void {
     if (record.type === 'turn_start') {this.#turnStartedAt = Date.now()}
     this.#push(record)
     if (record.type === 'turn_end' && this.#turnStartedAt !== undefined) {
-      this.#push({ type: 'bangent_turn', timestamp: record.message.timestamp, durationMs: Date.now() - this.#turnStartedAt })
+      const turn = { timestamp: record.message.timestamp, durationMs: Date.now() - this.#turnStartedAt }
+      this.#session.sessionManager.appendCustomEntry('bangent_turn', turn)
+      this.#push({ type: 'bangent_turn', ...turn })
       this.#turnStartedAt = undefined
     }
     if (record.type === 'compaction_end') {this.#refreshMessages()}

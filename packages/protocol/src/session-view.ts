@@ -215,7 +215,7 @@ export function applyRecord(view: SessionView, record: SessionRecord): SessionVi
     case 'bangent_host':
       return { ...view, host: { status: record.status, ...(record.error !== undefined && { error: record.error }) }, ...(record.status === 'exited' && { running: false, streaming: null, dialogs: [], bash: null }) }
     case 'bangent_messages':
-      return { ...view, messages: record.messages }
+      return { ...view, messages: record.messages, turns: record.turns ?? view.turns }
     case 'bangent_state':
       return { ...view, state: { ...view.state, ...record.state } }
     case 'bangent_ui_closed':
