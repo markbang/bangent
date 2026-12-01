@@ -111,6 +111,7 @@ const styles = create({
     minHeight: 0,
     overflowY: 'auto',
     overscrollBehavior: 'contain',
+    scrollbarGutter: 'stable',
   },
   globalActions: {
     display: 'flex',

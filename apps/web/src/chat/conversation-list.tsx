@@ -1,7 +1,7 @@
 import { Button, Icon, IconButton, Menu, TextInput, ThinkingIndicator } from '@bangent/ui'
 import { border, breakpoint, color, pointer, size, space, type } from '@bangent/ui/tokens.stylex'
 import type { Project, SessionListEntry as Session } from '@bangent/sdk'
-import { create, props } from '@stylexjs/stylex'
+import { create, props, when } from '@stylexjs/stylex'
 import { useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
 import { useI18n } from '../i18n/locale'
@@ -198,6 +198,11 @@ const styles = create({
     lineHeight: type.captionLineHeight,
     color: color.ink3,
   },
+  timeIdle: {
+    opacity: 0,
+    [when.ancestor(':hover')]: { opacity: 1 },
+    [when.ancestor(':focus-visible')]: { opacity: 1 },
+  },
   live: { color: color.iris, display: 'inline-flex' },
 })
 
@@ -349,10 +354,10 @@ export function ConversationList({
             onKeyDown={(event) => onRowKeyDown(event, session)}
           >
             <span {...props(styles.title, !session.hasMessages && styles.placeholder)}>{label}</span>
-            {session.running || (current && session.hasMessages) ? (
+            {session.running || session.hasMessages ? (
               <span {...props(styles.meta)}>
-                {current && session.hasMessages ? (
-                  <span data-testid="session-time" title={new Date(session.updatedAt).toLocaleString(locale === 'zh' ? 'zh-CN' : 'en-US')} {...props(styles.time)}>
+                {session.hasMessages ? (
+                  <span data-testid="session-time" title={new Date(session.updatedAt).toLocaleString(locale === 'zh' ? 'zh-CN' : 'en-US')} {...props(styles.time, !current && styles.timeIdle)}>
                     {relativeSessionTime(session.updatedAt, initialNow, t, locale)}
                   </span>
                 ) : null}
