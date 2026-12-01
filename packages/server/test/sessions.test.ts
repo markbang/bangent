@@ -190,7 +190,7 @@ describe('a session is the CLI in a project directory', () => {
     const server = await start(base)
     const id = await server.session()
     const models = await server.call<ModelsAnswer>('GET', `/api/sessions/${id}/models`)
-    expect(models.body.models).toContainEqual({ provider: 'fake', id: 'fake-1', name: 'Fake 1', contextWindow: 128_000 })
+    expect(models.body.models).toContainEqual({ provider: 'fake', id: 'fake-1', name: 'Fake 1', contextWindow: 128_000, thinkingLevels: ['off'], thinkingLevel: 'off' })
     expect(models.body.thinkingLevels).toContain('off')
     expect((await server.call<CommandsAnswer>('GET', `/api/sessions/${id}/commands`)).body.commands).toContainEqual({ name: 'review', description: 'Review the diff', source: 'prompt' })
     const choices = await server.call<ChoicesAnswer>('GET', `/api/sessions/${id}/choices`)

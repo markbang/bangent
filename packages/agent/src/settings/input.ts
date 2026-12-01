@@ -50,7 +50,7 @@ export function modelOverridesOf(body: { modelOverrides?: unknown }): JsonObject
   return modelOverrides
 }
 
-/** `{ "provider": string, "model": string }`, which must be one of `models`, the models Pi can use. */
+/** `{ "provider": string, "model": string, "thinking"?: string }`, which must be one of `models`, the models Pi can use. */
 export function modelOf(body: { model?: unknown; provider?: unknown }, models: ReadonlyArray<{ provider: string; id: string }>) {
   const { provider, model } = body
   if (typeof provider !== 'string' || typeof model !== 'string' || !providerPattern.test(provider) || !modelPattern.test(model)) {
@@ -60,4 +60,15 @@ export function modelOf(body: { model?: unknown; provider?: unknown }, models: R
     throw new SettingsInputError(`Pi cannot use ${provider}/${model}; choose one of the models it lists.`)
   }
   return { provider, id: model }
+}
+
+/** `thinking` of `{ provider, model, thinking? }`: a level `levels` offers, or nothing to leave the model's level as it is. */
+export function thinkingOf(body: { thinking?: unknown }, levels: ReadonlyArray<string>): string | undefined {
+  const { thinking } = body
+  if (thinking === undefined) {return undefined}
+  if (typeof thinking !== 'string') {throw new SettingsInputError('"thinking" must be a string.')}
+  if (!levels.includes(thinking)) {
+    throw new SettingsInputError(`Choose a thinking level Pi offers this model: ${levels.join(', ')}.`)
+  }
+  return thinking
 }

@@ -142,7 +142,7 @@ export function createAgentApp({ authorization, pi, sessions, attachments, heart
   })
 
   app.put(paths.settingsModel, async (c) => {
-    const body = await readJson(c, '{ "provider": string, "model": string }', 'invalid-settings')
+    const body = await readJson(c, '{ "provider": string, "model": string, "thinking"?: string }', 'invalid-settings')
     return c.json(await settingsChange(settings.setModel(body)))
   })
 

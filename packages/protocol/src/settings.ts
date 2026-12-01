@@ -12,6 +12,10 @@ export type CatalogModel = ModelRef & {
   name?: string
   /** Effective token capacity reported by this Pi runtime, not usage or the manufacturer's maximum. */
   contextWindow?: number
+  /** The thinking levels Pi offers this model, `off` first; empty when Pi has no model. */
+  thinkingLevels?: Array<string>
+  /** The level a new session of this model starts on. */
+  thinkingLevel?: string
 }
 
 export const modelKey = ({ provider, id }: ModelRef): string => `${provider}/${id}`
@@ -49,7 +53,8 @@ export type ProviderBody = {
 }
 
 
-export type DefaultModelBody = { provider: string; model: string }
+/** The model a new chat starts on, and the thinking level it starts at. */
+export type DefaultModelBody = { provider: string; model: string; thinking?: string }
 
 /** `GET /api/config`. Never a key. */
 export type ServerConfig = {

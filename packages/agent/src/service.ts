@@ -16,7 +16,7 @@ import { probePi } from './pi/probe';
 import type { PiProbe } from './pi/probe';
 import { ProjectTrust } from './pi/trust'
 import { Projects } from './projects/projects'
-import { modelOf, modelOverridesOf, providerEditOf, providerIdOf, SettingsInputError } from './settings/input'
+import { modelOf, modelOverridesOf, providerEditOf, providerIdOf, SettingsInputError, thinkingOf } from './settings/input'
 import { moveSavedSettings } from './settings/legacy'
 
 type Env = Record<string, string | undefined>
@@ -138,8 +138,8 @@ export interface Settings {
   setProvider(provider: string, body: Parameters<typeof providerEditOf>[0]): Promise<SettingsView>
   /** Removes `providers.<id>` from `models.json`. */
   removeProvider(provider: string): Promise<SettingsView>
-  /** Sets `defaultProvider` and `defaultModel` in `settings.json` from `{ provider, model }`, a model Pi can use. */
-  setModel(body: Parameters<typeof modelOf>[0]): Promise<SettingsView>
+  /** Sets `defaultProvider` and `defaultModel` in `settings.json` from `{ provider, model }`, a model Pi can use, and its level from `thinking` when given. */
+  setModel(body: Parameters<typeof modelOf>[0] & { thinking?: unknown }): Promise<SettingsView>
   /** Replaces the top-level `modelOverrides` in `models.json`. */
   setModelOverrides(body: Parameters<typeof modelOverridesOf>[0]): Promise<SettingsView>
 }
@@ -402,8 +402,11 @@ export async function startPiService({ env = process.env, cwd = process.cwd(), d
       setModel: (body) =>
         change(async () => {
           await refresh()
-          const model = modelOf(body, probed?.models ?? [])
+          const models = probed?.models ?? []
+          const model = modelOf(body, models)
+          const thinking = thinkingOf(body, models.find((entry) => entry.provider === model.provider && entry.id === model.id)?.thinkingLevels ?? [])
           agent.setDefaultModel(model.provider, model.id)
+          if (thinking !== undefined) {agent.setModelThinkingLevel(model.provider, model.id, thinking)}
         }),
       setModelOverrides: (body) => change(() => agent.setModelOverrides(modelOverridesOf(body))),
     },

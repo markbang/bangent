@@ -112,7 +112,8 @@ export function createClient({ baseUrl = '', fetch: send = (input, init) => glob
       saveProvider: (provider: string, body: ProviderBody) => read<SettingsView>(paths.settingsProvider(provider), jsonBody('PUT', body)),
       saveKey: (provider: string, apiKey: string) => read<SettingsView>(paths.settingsProvider(provider), jsonBody('PUT', { apiKey })),
       removeProvider: (provider: string) => read<SettingsView>(paths.settingsProvider(provider), { method: 'DELETE' }),
-      saveModel: (model: ModelRef) => read<SettingsView>(paths.settingsModel, jsonBody('PUT', { provider: model.provider, model: model.id })),
+      saveModel: (model: ModelRef, thinking?: string) =>
+        read<SettingsView>(paths.settingsModel, jsonBody('PUT', { provider: model.provider, model: model.id, ...(thinking !== undefined && { thinking }) })),
       saveModelOverrides: (modelOverrides: SettingsView['modelOverrides']) => read<SettingsView>(paths.settingsModelOverrides, jsonBody('PUT', { modelOverrides })),
     },
 

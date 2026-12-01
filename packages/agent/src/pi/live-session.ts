@@ -3,7 +3,7 @@ import type { ImageContent, ModelRef, ModelsAnswer, PiCommandInfo, PiStateInfo, 
 import { getSupportedThinkingLevels } from '@earendil-works/pi-ai/compat'
 import { createLocalBashOperations, initTheme } from '@earendil-works/pi-coding-agent';
 import type { AgentSession, AgentSessionEvent, AgentSessionRuntime, BashOperations } from '@earendil-works/pi-coding-agent';
-import { catalogModel } from './probe'
+import { catalogModel } from './catalog'
 import { openPiRuntime } from './runtime';
 import type { HostExtension } from './runtime';
 import { interruptedRun, interruptedText, resumeNote } from './resume';
@@ -323,7 +323,10 @@ export class LiveSession {
 
   async models(): Promise<ModelsAnswer> {
     const session = this.#session
-    return { models: session.modelRuntime.getAvailableSnapshot().map(catalogModel), thinkingLevels: session.getAvailableThinkingLevels() }
+    return {
+      models: session.modelRuntime.getAvailableSnapshot().map((model) => catalogModel(model, session.settingsManager)),
+      thinkingLevels: session.getAvailableThinkingLevels(),
+    }
   }
 
   /** Extension commands, prompt templates and skills, as `get_commands` lists them. */

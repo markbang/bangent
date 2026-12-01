@@ -125,6 +125,13 @@ export class AgentDir {
     writeJsonFile(this.settingsPath, { ...settings, defaultProvider: provider, defaultModel: model })
   }
 
+  /** Sets `modelThinkingLevels["provider/model"]`, the level a new session of that model starts at, as Pi reads it. */
+  setModelThinkingLevel(provider: string, model: string, level: string): void {
+    const settings = existsSync(this.settingsPath) ? this.settings() : { $schema: settingsSchema }
+    const levels = isJsonObject(settings.modelThinkingLevels) ? settings.modelThinkingLevels : {}
+    writeJsonFile(this.settingsPath, { ...settings, modelThinkingLevels: { ...levels, [`${provider}/${model}`]: level } })
+  }
+
   /** Literal key and header values of `models.json`, to redact from Pi's error text; `$NAME` and `!command` forms are not secrets. */
   secrets(): Array<string> {
     let models: ModelsFile

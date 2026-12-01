@@ -54,13 +54,14 @@ const styles = create({
 
 const empty = '—'
 
-/** Session tokens, cost and cache share, behind the context count so the composer stays quiet. */
-export function UsagePopover({ stats }: { stats: SessionStats }) {
+/** Session tokens, speed, cost and cache share, behind the context count so the composer stays quiet. */
+export function UsagePopover({ stats, speed }: { stats: SessionStats; speed?: number }) {
   const { t, locale } = useI18n()
   const context = stats.contextUsage
   const contextInfo = context ? contextText(context, t, locale) : undefined
   const hit = cacheHitRate(stats.tokens)
-  const rows: ReadonlyArray<[string, string]> = [
+  const rows: Array<[string, string]> = [
+    ...(speed === undefined ? [] : [[t('usage.speed'), `${Math.round(speed)} tok/s`] as [string, string]]),
     [t('usage.cacheHit'), hit === null ? empty : `${hit}%`],
     [t('usage.cacheRead'), formatTokens(stats.tokens.cacheRead)],
     [t('usage.cacheWrite'), formatTokens(stats.tokens.cacheWrite)],

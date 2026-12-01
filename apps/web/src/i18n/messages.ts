@@ -109,6 +109,7 @@ const en = {
   'usage.input': 'Input',
   'usage.output': 'Output',
   'usage.cost': 'Cost',
+  'usage.speed': 'Speed',
 
   'model.list': 'Models',
   'model.choose': 'Choose model',
@@ -321,6 +322,7 @@ const zh: Record<MessageKey, string> = {
   'usage.input': '输入',
   'usage.output': '输出',
   'usage.cost': '费用',
+  'usage.speed': '速度',
 
   'model.list': '模型',
   'model.choose': '选择模型',

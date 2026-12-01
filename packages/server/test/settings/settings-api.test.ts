@@ -93,7 +93,7 @@ describe('settings API on Pi files', () => {
     expect(unset).toEqual({ status: 200, body: { provider: 'pi', status: 'needs-setup', model: null, providers: [], models: [], modelOverrides: {}, agentDir: agentDirOf(empty), error: noModel(empty) } })
     expect(configured).toEqual({
       status: 200,
-      body: { provider: 'pi', status: 'ready', model: 'fake/fake-1', providers: [{ id: 'fake', key: true, config: { baseUrl: fakeUrl, api: 'openai-completions', models: readyModels } }], models: [{ provider: 'fake', id: 'fake-1', name: 'Local editor', contextWindow: 96_000 }], modelOverrides: {}, agentDir: agentDirOf(ready) },
+      body: { provider: 'pi', status: 'ready', model: 'fake/fake-1', providers: [{ id: 'fake', key: true, config: { baseUrl: fakeUrl, api: 'openai-completions', models: readyModels } }], models: [{ provider: 'fake', id: 'fake-1', name: 'Local editor', contextWindow: 96_000, thinkingLevels: ['off'], thinkingLevel: 'off' }], modelOverrides: {}, agentDir: agentDirOf(ready) },
     })
   }, 30_000)
 
@@ -113,7 +113,7 @@ describe('settings API on Pi files', () => {
     expect(beforeChat.refused).toBeString()
     expect(saved).toEqual({
       status: 200,
-      body: { provider: 'pi', status: 'ready', model: 'fake/fake-1', providers: [{ id: 'fake', key: true, config: fakeEntry() }], models: [{ provider: 'fake', id: 'fake-1', contextWindow: 128_000 }], modelOverrides: {}, agentDir: agentDirOf(base) },
+      body: { provider: 'pi', status: 'ready', model: 'fake/fake-1', providers: [{ id: 'fake', key: true, config: fakeEntry() }], models: [{ provider: 'fake', id: 'fake-1', contextWindow: 128_000, thinkingLevels: ['off'], thinkingLevel: 'off' }], modelOverrides: {}, agentDir: agentDirOf(base) },
     })
     expect(file).toEqual({ providers: { fake: { ...fakeEntry(), apiKey: key } } })
     expect(statSync(join(agentDirOf(base), 'models.json')).mode & 0o777).toBe(0o600)
@@ -184,6 +184,34 @@ describe('settings API on Pi files', () => {
     expect(refused).toEqual({ status: 400, body: { error: { code: 'invalid-settings', message: 'Pi cannot use fake/fake-3; choose one of the models it lists.' } } })
     expect(reply).toEqual({ text: 'ack: which model', model: 'fake-2' })
     expect(used).toBe('fake-2')
+  }, 60_000)
+
+  test("a thinking level saved with the default model is the one that model's new chats start at, kept in settings.json", async () => {
+    const { base } = tempBase()
+    const thinker = { ...fakeModel('fake-thinker'), reasoning: true }
+    writeAgentFile(base, 'models.json', { providers: { fake: { ...fakeEntry(), apiKey: key, models: [thinker] } } })
+    writeAgentFile(base, 'settings.json', { defaultProvider: 'fake', defaultModel: 'fake-thinker' })
+    const server = await start(base)
+    const before = await call(server, 'GET', '/api/settings')
+    const levels: Array<string> = before.body.models[0].thinkingLevels
+    const saved = await call(server, 'PUT', '/api/settings/model', { provider: 'fake', model: 'fake-thinker', thinking: 'high' })
+    const started = await server.snapshot(await server.session())
+    const restarted = await start(base)
+    const after = await call(restarted, 'GET', '/api/settings')
+    expect(levels).toEqual(['off', 'minimal', 'low', 'medium', 'high'])
+    expect(before.body.models[0].thinkingLevel).toBe('medium')
+    expect(saved.body.models[0].thinkingLevel).toBe('high')
+    expect(readAgentFile(base, 'settings.json')).toEqual({ defaultProvider: 'fake', defaultModel: 'fake-thinker', modelThinkingLevels: { 'fake/fake-thinker': 'high' } })
+    expect(started.view.state.thinkingLevel).toBe('high')
+    expect(after.body.models[0].thinkingLevel).toBe('high')
+    expect(await call(server, 'PUT', '/api/settings/model', { provider: 'fake', model: 'fake-thinker', thinking: 'max' })).toEqual({
+      status: 400,
+      body: { error: { code: 'invalid-settings', message: `Choose a thinking level Pi offers this model: ${levels.join(', ')}.` } },
+    })
+    expect(await call(server, 'PUT', '/api/settings/model', { provider: 'fake', model: 'fake-thinker', thinking: 3 })).toEqual({
+      status: 400,
+      body: { error: { code: 'invalid-settings', message: '"thinking" must be a string.' } },
+    })
   }, 60_000)
 
   test("the composer's model switch changes the model Pi calls for that session only; a model Pi lacks sends nothing", async () => {

@@ -1,4 +1,4 @@
-import type { ContextUsage, TokenTotals } from '@bangent/protocol'
+import type { AgentMessage, ContextUsage, SessionView, TokenTotals } from '@bangent/protocol'
 import { translator } from '../i18n/translate'
 import type { Locale, Translate } from '../i18n/translate'
 
@@ -17,6 +17,22 @@ export function formatCost(cost: number): string {
 export function cacheHitRate(tokens: TokenTotals): number | null {
   const prompt = tokens.input + tokens.cacheRead + tokens.cacheWrite
   return prompt === 0 ? null : Math.round((tokens.cacheRead / prompt) * 100)
+}
+
+/**
+ * Output tokens per second of the newest finished turn: the output its messages report over the time the server measured Pi
+ * spending on it. Undefined until a turn has finished with output tokens.
+ */
+export function outputSpeed(view: Pick<SessionView, 'turns' | 'messages'>): number | undefined {
+  const turn = view.turns.at(-1)
+  if (turn === undefined || turn.durationMs <= 0) {return undefined}
+  const before = view.turns.at(-2)?.timestamp ?? -Infinity
+  const output = view.messages.reduce(
+    (total, message: AgentMessage) =>
+      message.role === 'assistant' && message.timestamp > before && message.timestamp <= turn.timestamp ? total + (message.usage?.output ?? 0) : total,
+    0,
+  )
+  return output === 0 ? undefined : (output * 1000) / turn.durationMs
 }
 
 export function contextText(context: ContextUsage, t: Translate = translator('en'), locale: Locale = 'en') {

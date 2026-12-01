@@ -1,7 +1,7 @@
 import { Button, Dialog, Icon, IconButton, Menu, Pane, PaneDivider, PaneGroup, Sheet, TextInput, visuallyHidden } from '@bangent/ui'
 import { breakpoint, color, radius, size, space, type } from '@bangent/ui/tokens.stylex'
 import { modelKey } from '@bangent/sdk';
-import type { ChoicesAnswer, ModelRef, Project, ProjectList, SettingsView } from '@bangent/sdk';
+import type { CatalogModel, ChoicesAnswer, Project, ProjectList, SettingsView } from '@bangent/sdk';
 import { create, props } from '@stylexjs/stylex'
 import { useNavigate } from '@tanstack/react-router'
 import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
@@ -27,6 +27,7 @@ import { MessageList } from './message-list'
 import { ScrollRail } from './scroll-rail'
 import { ThemeToggle, useTheme } from './theme-toggle'
 import { useSession } from './use-session'
+import { outputSpeed } from './usage'
 import { useSessionStats } from './use-session-stats'
 import { useSubmissions } from './use-submissions'
 import { useLiveSessions } from './session-list-provider'
@@ -454,7 +455,8 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
   const [starting, setStarting] = useState(false)
   const [startError, setStartError] = useState<string>()
   const [settings, setSettings] = useState<SettingsView>()
-  const [chosenModel, setChosenModel] = useState<ModelRef>()
+  const [chosenModel, setChosenModel] = useState<CatalogModel>()
+  const [chosenThinking, setChosenThinking] = useState<string>()
   const creation = useRef(0)
   const sessionId = routeId
   const { sessions, rename } = useLiveSessions()
@@ -535,6 +537,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
   if (previousRoute !== routeId) {
     setPreviousRoute(routeId)
     setChoices(undefined)
+    setChosenThinking(undefined)
     setSharingId(undefined)
     setAttachments([])
     setPreview(null)
@@ -569,6 +572,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
 
   const running = view?.running ?? false
   const compacting = view?.compacting !== null && view?.compacting !== undefined
+  const speed = view === undefined ? undefined : outputSpeed(view)
   const stats = useSessionStats(sessionId, ready && snapshot?.trust === undefined, running, compacting, view?.state.model?.id)
   const recheckFiles = useEffectEvent(() => fileIndex?.recheck())
   useEffect(() => {
@@ -602,6 +606,9 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
   }, [activeLabel])
   const currentProject = sessionId === undefined ? (routeProject ?? '.') : (snapshot?.session.project ?? '.')
   const settingsModel = settings?.models.find((entry) => modelKey(entry) === settings.model)
+  /** The model and thinking level a new chat starts on: the picker's choice for this page, else the saved default. */
+  const startModel = chosenModel ?? settingsModel
+  const startThinking = chosenThinking ?? startModel?.thinkingLevel
   const orderedProjects = useMemo(() => orderProjects(projects), [projects])
   const activeProject = projects.find((project) => project.id === currentProject)
   const newProjectAction = t('nav.newProjectEllipsis')
@@ -778,9 +785,10 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
     }
   }
 
-  const changeModel = (model: ModelRef) => {
+  const changeModel = (model: CatalogModel) => {
     if (sessionId === undefined) {
       setChosenModel(model)
+      setChosenThinking(undefined)
       void api.settings
         .saveModel(model)
         .then((saved) => {
@@ -796,8 +804,20 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
   }
 
   const changeThinking = (level: string) => {
-    if (sessionId === undefined) {return}
-    void api.sessions.setThinkingLevel(sessionId, level).catch((error: unknown) => setComposerError(message(error)))
+    if (sessionId !== undefined) {
+      void api.sessions.setThinkingLevel(sessionId, level).catch((error: unknown) => setComposerError(message(error)))
+      return
+    }
+    setChosenThinking(level)
+    const model = startModel
+    if (model === undefined) {return}
+    void api.settings
+      .saveModel(model, level)
+      .then((saved) => {
+        remember('settings', saved)
+        setSettings(saved)
+      })
+      .catch((error: unknown) => setComposerError(message(error)))
   }
 
   /** The first message: starts a session for it, then sends it from the session page, where Pi's own questions can open. */
@@ -1097,6 +1117,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
               attachments={attachments}
               error={composerError}
               stats={stats}
+              speed={speed}
               onAttach={(files) => {
                 setComposerError(undefined)
                 setAttachments((current) => [...current, ...files])
@@ -1110,9 +1131,9 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
               onSend={(behavior) => void send(behavior)}
               onStop={stop}
               running={running || Boolean(view?.bash)}
-              model={view?.state.model ?? chosenModel ?? settingsModel}
-              thinkingLevel={view?.state.thinkingLevel}
-              thinkingLevels={view?.state.thinkingLevels}
+              model={view?.state.model ?? startModel}
+              thinkingLevel={view?.state.thinkingLevel ?? startThinking}
+              thinkingLevels={view?.state.thinkingLevels ?? startModel?.thinkingLevels}
               choices={choices ?? (sessionId === undefined && settings ? { models: settings.models, commands: [] } : rememberedChoices)}
               onLoadChoices={loadChoices}
               onModelChange={changeModel}

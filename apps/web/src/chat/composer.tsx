@@ -37,7 +37,7 @@ export interface ComposerProps {
   choices: PiChoices | null | undefined
   /** Asks Pi for its choices again, when a menu opens. */
   onLoadChoices: () => void
-  onModelChange: (model: ModelRef) => void
+  onModelChange: (model: CatalogModel) => void
   onThinkingChange: (level: string) => void
   onCommand: (command: BuiltinCommand) => void
   attachments: ReadonlyArray<File>
@@ -45,6 +45,8 @@ export interface ComposerProps {
   onRemoveAttachment: (index: number) => void
   /** Pi's usage for this session; omitted until it reports it. */
   stats?: SessionStats
+  /** Output tokens per second of the newest finished turn; omitted until there is one. */
+  speed?: number
   /** Why the last send did not go out; shown above the input until the next attach or send. */
   error?: string
 }
@@ -185,6 +187,7 @@ export function Composer({
   onAttach,
   onRemoveAttachment,
   stats,
+  speed,
   error,
 }: ComposerProps) {
   const { t } = useI18n()
@@ -439,7 +442,7 @@ export function Composer({
             </Button>
           ) : null}
         </div>
-        {stats ? <UsagePopover stats={stats} /> : null}
+        {stats ? <UsagePopover stats={stats} speed={speed} /> : null}
         {running ? <SendButton mode="stop" label={t('compose.stop')} data-testid="stop-button" onClick={onStop} /> : null}
         {!running || !blank ? <SendButton mode="send" label={t('compose.send')} data-testid="send-button" disabled={blank || sendDisabled} /> : null}
       </div>
