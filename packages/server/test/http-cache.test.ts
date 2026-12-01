@@ -26,3 +26,18 @@ test('read-only answers carry a validator and answer 304 through the proxy', asy
     await server.close()
   }
 })
+
+test('a compressed answer revalidates against the weak tag the compressor added', async () => {
+  const server = await boot(tempBase())
+  try {
+    const first = await server.request('GET', paths.config, undefined, { 'accept-encoding': 'gzip' })
+    expect(first.status).toBe(200)
+    expect(first.headers.get('content-encoding')).toBe('gzip')
+    const tag = first.headers.get('etag')
+    expect(tag?.startsWith('W/')).toBe(true)
+    const second = await server.request('GET', paths.config, undefined, { 'accept-encoding': 'gzip', 'if-none-match': tag! })
+    expect(second.status).toBe(304)
+  } finally {
+    await server.close()
+  }
+})

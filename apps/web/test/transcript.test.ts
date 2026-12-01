@@ -295,3 +295,18 @@ test('a finished run ends with the server-measured duration, tokens and cost', (
   expect(blocksOf(done)[2]).toEqual({ kind: 'metrics', id: 'metrics-m1:0', metrics: { durationMs: 1234, tokens: 1200, cost: 0.003 } })
   expect(blocksOf({ ...done, running: true }).map((block) => block.kind)).toEqual(['user', 'text'])
 })
+
+const twoMessages = () => createSessionView({
+  messages: [
+    { role: 'user', content: 'first', timestamp: 1 },
+    { role: 'assistant', content: [{ type: 'text', text: 'answer' }], stopReason: 'stop', timestamp: 2 },
+  ],
+})
+
+describe('a page loaded before the newest one keeps every id it had', () => {
+  test('ids count from the page base, so a prepended page shifts nothing', () => {
+    expect(blocksOf(twoMessages()).map((block) => block.id)).toEqual(['m0', 'm1:0'])
+    expect(blocksOf(twoMessages(), undefined, 4).map((block) => block.id)).toEqual(['m4', 'm5:0'])
+    expect(blocksOf({ ...twoMessages(), streaming: { role: 'assistant', content: [{ type: 'text', text: 'more' }], stopReason: 'stop', timestamp: 3 } }, undefined, 4).map((block) => block.id)).toContain('m6:0')
+  })
+})

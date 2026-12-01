@@ -35,6 +35,11 @@ const styles = create({
     textAlign: 'start',
   },
   assistant: { minWidth: 0 },
+  earlier: {
+    display: 'flex',
+    justifyContent: 'center',
+    paddingBlockEnd: space.sm,
+  },
   text: {
     margin: 0,
     whiteSpace: 'pre-wrap',
@@ -138,11 +143,34 @@ export function SharedTranscript({ messages, userLabel }: { messages: ReadonlyAr
   </ol>
 }
 
-export function MessageList({ view, pending = [], retry }: { view: SessionView; pending?: ReadonlyArray<Submission>; retry?: (item: Submission) => void }) {
+export function MessageList({
+  view,
+  base = 0,
+  earlier,
+  loadingEarlier = false,
+  pending = [],
+  retry,
+}: {
+  view: SessionView
+  /** Pi's index of `view.messages[0]`, so block ids stay absolute across a page loaded before this one. */
+  base?: number
+  /** Loads the page of messages before this one; absent while the whole transcript is loaded. */
+  earlier?: () => void
+  loadingEarlier?: boolean
+  pending?: ReadonlyArray<Submission>
+  retry?: (item: Submission) => void
+}) {
   const { t } = useI18n()
-  const blocks = useMemo(() => blocksOf(view, t), [view, t])
+  const blocks = useMemo(() => blocksOf(view, t, base), [view, t, base])
   return (
     <ol data-testid="message-list" aria-live="polite" {...props(styles.list)}>
+      {earlier ? (
+        <li {...props(styles.earlier)}>
+          <Button variant="quiet" onClick={earlier} disabled={loadingEarlier} data-testid="load-earlier">
+            {loadingEarlier ? t('transcript.loadingEarlier') : t('transcript.loadEarlier')}
+          </Button>
+        </li>
+      ) : null}
       {blocks.map((block, index) => {
         if (block.kind === 'user') {
           return (

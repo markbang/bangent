@@ -21,6 +21,7 @@ export const paths = {
   sharedSession: (sessionId: string) => `/api/shared/sessions/${segment(sessionId)}`,
   session: (sessionId: string) => `/api/sessions/${segment(sessionId)}`,
   events: (sessionId: string) => `/api/sessions/${segment(sessionId)}/events`,
+  history: (sessionId: string) => `/api/sessions/${segment(sessionId)}/history`,
   prompt: (sessionId: string) => `/api/sessions/${segment(sessionId)}/prompt`,
   bash: (sessionId: string) => `/api/sessions/${segment(sessionId)}/bash`,
   abort: (sessionId: string) => `/api/sessions/${segment(sessionId)}/abort`,

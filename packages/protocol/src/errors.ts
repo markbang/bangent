@@ -4,6 +4,7 @@ export type ApiErrorCode =
   | 'cross-origin'
   | 'csrf'
   | 'invalid-cursor'
+  | 'stale-cursor'
   | 'invalid-body'
   | 'invalid-session-id'
   | 'session-not-found'

@@ -505,11 +505,12 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
 
   const goTo = (id: string, replace = false) => navigate({ to: '/s/$sessionId', params: { sessionId: id }, replace })
 
-  const { load, reload, history } = useSession(sessionId, { onMoved: (id) => void goTo(id, true) })
+  const { load, reload, loadEarlier, history } = useSession(sessionId, { onMoved: (id) => void goTo(id, true) })
   const ready = load.status === 'ready' && load.snapshot.session.id === sessionId
   const view = ready ? load.view : undefined
   const snapshot = ready ? load.snapshot : undefined
-  const transcript = view ?? history
+  const transcript = view ?? history?.view
+  const base = ready ? load.base : (history?.base ?? 0)
   const { pending, submit } = useSubmissions(sessionId, view?.promptReceipts, snapshot?.cursor === null ? reload : undefined, t)
   const fileIndex = useMemo(() => (sessionId ? new FileIndex((paths) => api.sessions.checkFiles(sessionId, paths)) : undefined), [sessionId])
   const cwd = snapshot?.session.cwd
@@ -590,6 +591,23 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
     [trust, dialogs, localAsks],
   )
   const { ref: scrollRef, onScroll, atBottom, toBottom, observeContent } = useStickToBottom(transcript?.messages, view?.streaming, view?.bash, asks.length, pending.length)
+  const [loadingEarlier, setLoadingEarlier] = useState(false)
+  /** The scroll the reader had when they asked for an earlier page, restored once it is in the list. */
+  const earlierAnchor = useRef<{ base: number; fromBottom: number } | null>(null)
+  const loadOlder = () => {
+    const node = scrollRef.current
+    if (!node || load.status !== 'ready' || load.before === null || loadingEarlier) {return}
+    earlierAnchor.current = { base: load.base, fromBottom: node.scrollHeight - node.scrollTop }
+    setLoadingEarlier(true)
+    void loadEarlier.current().finally(() => setLoadingEarlier(false))
+  }
+  useLayoutEffect(() => {
+    const node = scrollRef.current
+    const anchor = earlierAnchor.current
+    if (!node || !anchor || anchor.base === base) {return}
+    node.scrollTop = node.scrollHeight - anchor.fromBottom
+    earlierAnchor.current = null
+  }, [base, scrollRef])
   const hasMessages = pending.length > 0 || (transcript?.messages.some((entry) => entry.role !== 'system') ?? false) || Boolean(view?.streaming || view?.bash)
   const firstPrompt = sessionId === undefined || (ready && !hasMessages && asks.length === 0)
   const visibleSessions = sessions.filter((session) => session.archived || session.hasMessages || session.id === activeId)
@@ -1022,7 +1040,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
           <div ref={scrollRef} onScroll={onScroll} {...props(styles.scroll, firstPrompt && styles.emptyScroll)}>
             {transcript && hasMessages ? (
               <div ref={observeContent} {...props(page.column, styles.messages)}>
-                <PreviewContext value={previewContext}><MessageList view={transcript} pending={pending} retry={(item) => void submit(item)} /></PreviewContext>
+                <PreviewContext value={previewContext}><MessageList view={transcript} base={base} earlier={load.status === 'ready' && load.before !== null ? loadOlder : undefined} loadingEarlier={loadingEarlier} pending={pending} retry={(item) => void submit(item)} /></PreviewContext>
               </div>
             ) : null}
           </div>

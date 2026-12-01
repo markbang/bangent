@@ -1,5 +1,5 @@
 import { createSessionView, formatCursor, maxAttachmentChunkBytes, maxFileChecks, parseCursor, paths } from '@bangent/protocol';
-import type { ImageContent, SessionListEntry, SessionSnapshot, SessionSummary, UiAnswer } from '@bangent/protocol';
+import type { ImageContent, SessionHistory, SessionListEntry, SessionSnapshot, SessionSummary, UiAnswer } from '@bangent/protocol';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { streamSSE } from 'hono/streaming'
@@ -17,6 +17,7 @@ import { ProjectActivity } from './projects/project-activity'
 import { ProjectError, ProjectExistsError } from './projects/projects'
 import type { PiService } from './service'
 import { sharedSession } from './sessions/shared-session'
+import { pageStart } from './sessions/transcript-page'
 import { sessionListStream } from './sessions/list-stream'
 import type { OwnerSessions, SessionRow, SessionStore } from './sessions/session-store'
 import { SettingsInputError } from './settings/input'
@@ -68,6 +69,9 @@ const reference = (sessionId: string, attachment: { id: string; filename: string
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
 const specOf = (row: SessionRow) => ({ cwd: row.cwd, ...(row.piSessionFile && { sessionFile: row.piSessionFile }) })
+
+/** The cursor of the page before one that starts at Pi message `start`; `null` when that page is the first. */
+const beforeCursor = (epoch: string, start: number) => (start > 0 ? formatCursor({ epoch, seq: start }) : null)
 
 /** Settings errors are the user's to fix: bad input, or a file of Pi's the server will not rewrite. Neither quotes a key. */
 const settingsChange = async <T>(change: Promise<T>) => {
@@ -277,14 +281,34 @@ export function createAgentApp({ authorization, pi, sessions, attachments, heart
   app.get('/api/sessions/:id', async (c) => {
     const row = rowOf(c)
     const base = { session: { ...summary(row), cwd: row.cwd }, draft: row.draft }
+    const empty = { ...base, view: createSessionView(), cursor: null, history: { before: null } }
     const question = hosts.get(row.id) ? undefined : await trust.question(row.cwd)
-    if (question) {return c.json({ ...base, view: createSessionView(), cursor: null, trust: question } satisfies SessionSnapshot)}
+    if (question) {return c.json({ ...empty, trust: question } satisfies SessionSnapshot)}
     try {
       const live = await ensure(c, row)
-      return c.json({ ...base, view: live.view, cursor: live.cursor } satisfies SessionSnapshot)
+      const { messages } = live.view
+      const start = pageStart(messages, messages.length)
+      return c.json({
+        ...base,
+        view: { ...live.view, messages: messages.slice(start) },
+        cursor: live.cursor,
+        history: { before: beforeCursor(live.epoch, start) },
+      } satisfies SessionSnapshot)
     } catch (error) {
-      return c.json({ ...base, view: createSessionView({ host: { status: 'exited', error: message(error) } }), cursor: null } satisfies SessionSnapshot)
+      return c.json({ ...empty, view: createSessionView({ host: { status: 'exited', error: message(error) } }) } satisfies SessionSnapshot)
     }
+  })
+
+  app.get('/api/sessions/:id/history', async (c) => {
+    const row = rowOf(c)
+    const raw = c.req.query('before')
+    const cursor = raw === undefined ? undefined : parseCursor(raw)
+    if (!cursor) {throw new ApiError(400, 'invalid-cursor', 'Send ?before= with the `history.before` cursor of the page to load the one before it.')}
+    const live = await ensure(c, row)
+    const { messages } = live.view
+    if (cursor.epoch !== live.epoch || cursor.seq > messages.length) {throw new ApiError(409, 'stale-cursor', 'The session restarted; load its snapshot again.')}
+    const start = pageStart(messages, cursor.seq)
+    return c.json({ messages: messages.slice(start, cursor.seq), before: beforeCursor(live.epoch, start) } satisfies SessionHistory)
   })
 
   app.get('/api/sessions/:id/events', (c) => {

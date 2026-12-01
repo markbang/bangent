@@ -1,17 +1,30 @@
-import { ApiError, applyRecord, createSessionView } from '@bangent/sdk';
+import { ApiError, applyRecord, createSessionView, parseCursor } from '@bangent/sdk';
 import type { SessionSnapshot, SessionView } from '@bangent/sdk';
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
 import { api } from '../api'
+import { warn } from '../warn'
 
 export type SessionLoad =
   | { status: 'loading' }
   | { status: 'missing' }
-  | { status: 'ready'; snapshot: SessionSnapshot; view: SessionView; connected: boolean }
+  | {
+      status: 'ready'
+      snapshot: SessionSnapshot
+      view: SessionView
+      connected: boolean
+      /** Pi's index of `view.messages[0]`: a page loaded before it is prepended here, so block ids stay absolute. */
+      base: number
+      /** The cursor of the page before `view`, or `null` once the whole transcript is loaded. */
+      before: string | null
+    }
 
 const retryMs = 1000
 
 /** A visited transcript outlives the page that showed it; a snapshot replaces it on the next visit. */
-const history = new Map<string, SessionView>()
+const history = new Map<string, { view: SessionView; base: number }>()
+
+/** The Pi message index a history cursor names; `null` means the whole transcript is loaded. */
+const startOf = (cursor: string | null) => (cursor === null ? 0 : (parseCursor(cursor)?.seq ?? 0))
 
 /**
  * A session as the server keeps it: the snapshot, then every record after its cursor folded into the view. A dropped stream
@@ -23,6 +36,7 @@ export function useSession(sessionId: string | undefined, { onMoved }: { onMoved
   const generation = useRef(0)
   const notifyMoved = useEffectEvent(onMoved)
   const restart = useRef<() => void>(() => {})
+  const loadEarlier = useRef<() => Promise<void>>(async () => {})
 
   useEffect(() => {
     if (sessionId === undefined) {return}
@@ -32,13 +46,15 @@ export function useSession(sessionId: string | undefined, { onMoved }: { onMoved
     let view: SessionView = createSessionView()
     let snapshot: SessionSnapshot | undefined
     let cursor: string | null = null
+    let base = 0
+    let before: string | null = null
     let connected = false
     let frame = 0
     let wake: (() => void) | undefined
 
     const publish = () => {
       if (!live() || !snapshot) {return}
-      setLoad({ status: 'ready', snapshot, view, connected })
+      setLoad({ status: 'ready', snapshot, view, connected, base, before })
     }
     const schedule = () => {
       if (frame !== 0) {return}
@@ -60,6 +76,8 @@ export function useSession(sessionId: string | undefined, { onMoved }: { onMoved
       }
       view = snapshot.view
       cursor = snapshot.cursor
+      base = startOf(snapshot.history.before)
+      before = snapshot.history.before
       publish()
       return true
     }
@@ -75,6 +93,10 @@ export function useSession(sessionId: string | undefined, { onMoved }: { onMoved
         if (record.type === 'bangent_moved') {
           notifyMoved(record.sessionId)
           return 'moved'
+        }
+        if (record.type === 'bangent_messages') {
+          base = 0
+          before = null
         }
         view = applyRecord(view, record)
         if (next !== undefined) {cursor = next}
@@ -95,6 +117,23 @@ export function useSession(sessionId: string | undefined, { onMoved }: { onMoved
     restart.current = () => {
       cursor = null
       wake?.()
+    }
+
+    loadEarlier.current = async () => {
+      if (before === null || !live()) {return}
+      try {
+        const page = await api.sessions.history(sessionId, before, { signal: abort.signal })
+        if (!live()) {return}
+        // Records may have arrived while the page was in flight: prepend to the view as it is now, and keep its ids absolute.
+        view = { ...view, messages: [...page.messages, ...view.messages] }
+        base = startOf(page.before)
+        before = page.before
+        publish()
+      } catch (error) {
+        if (!live()) {return}
+        if (error instanceof ApiError && error.status === 409) {return restart.current()}
+        warn('Loading earlier messages failed', error)
+      }
     }
 
     const onVisible = () => {
@@ -132,7 +171,7 @@ export function useSession(sessionId: string | undefined, { onMoved }: { onMoved
     return () => {
       if (snapshot) {
         history.delete(sessionId)
-        history.set(sessionId, view)
+        history.set(sessionId, { view, base })
         if (history.size > 8) {
           const oldest = history.keys().next()
           if (!oldest.done) {history.delete(oldest.value)}
@@ -149,5 +188,5 @@ export function useSession(sessionId: string | undefined, { onMoved }: { onMoved
   /** Reads the session again from a snapshot: after a trust decision, or a prompt that started its Pi. */
   const reload = useCallback(() => restart.current(), [])
 
-  return { load, reload, history: sessionId ? history.get(sessionId) : undefined }
+  return { load, reload, loadEarlier, history: sessionId ? history.get(sessionId) : undefined }
 }

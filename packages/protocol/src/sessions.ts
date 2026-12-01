@@ -1,4 +1,4 @@
-import type { ModelRef, PiCommandInfo, UiAnswer } from './pi'
+import type { AgentMessage, ModelRef, PiCommandInfo, UiAnswer } from './pi'
 import type { SessionView } from './session-view'
 import type { CatalogModel } from './settings'
 
@@ -33,14 +33,24 @@ export type SessionAnswer = { session: SessionSummary }
 /**
  * `GET /api/sessions/:id`: the session's view as the server has folded it, and the cursor to follow it from. `trust` asks the
  * user whether Pi may load the project's own settings, extensions and skills before it starts there.
+ *
+ * `view.messages` holds only the newest page of the transcript: `history.before` is the cursor of the page before it, or `null`
+ * once the whole transcript is loaded.
  */
 export type SessionSnapshot = {
   session: SessionSummary & { cwd: string }
   draft: string
   view: SessionView
   cursor: string | null
+  history: { before: string | null }
   trust?: TrustQuestion
 }
+
+/**
+ * `GET /api/sessions/:id/history?before=<cursor>`: a page of the messages before the one a snapshot or another page carried, and
+ * the cursor of the page before it. The cursor names a Pi message index in the same epoch as a record cursor.
+ */
+export type SessionHistory = { messages: Array<AgentMessage>; before: string | null }
 
 /** Pi's own trust choices (`pi docs/security.md`): this folder, its parent, or neither. */
 export type TrustQuestion = { cwd: string; parent?: string }

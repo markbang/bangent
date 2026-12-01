@@ -1,5 +1,5 @@
 import { paths } from '@bangent/protocol';
-import type { ApiErrorBody, AttachmentAnswer, AttachmentChunkAnswer, AttachmentReference, AttachmentUpload, AttachmentUploadAnswer, AuthState, BeginUploadBody, ChoicesAnswer, CommandsAnswer, CreateProjectBody, CreateSessionBody, Credentials, DirectoryList, FileList, ForkPoints, HealthStatus, ModelRef, ModelsAnswer, Ok, PiStateInfo, Project, ProjectAnswer, ProjectList, PromptAnswer, PromptBody, ServerConfig, SessionAnswer, SessionList, SessionListEntry, SessionListEvent, SessionRecord, SessionSnapshot, SessionStats, SessionSummary, SharedSession, ProviderBody, SettingsView, SignedIn, TrustChoice, UiAnswer } from '@bangent/protocol';
+import type { ApiErrorBody, AttachmentAnswer, AttachmentChunkAnswer, AttachmentReference, AttachmentUpload, AttachmentUploadAnswer, AuthState, BeginUploadBody, ChoicesAnswer, CommandsAnswer, CreateProjectBody, CreateSessionBody, Credentials, DirectoryList, FileList, ForkPoints, HealthStatus, ModelRef, ModelsAnswer, Ok, PiStateInfo, Project, ProjectAnswer, ProjectList, PromptAnswer, PromptBody, ServerConfig, SessionAnswer, SessionList, SessionListEntry, SessionListEvent, SessionRecord, SessionHistory, SessionSnapshot, SessionStats, SessionSummary, SharedSession, ProviderBody, SettingsView, SignedIn, TrustChoice, UiAnswer } from '@bangent/protocol';
 
 /** A non-2xx answer: its status, the server's error code (`unknown` when the body has none) and the server's message. */
 export class ApiError extends Error {
@@ -135,6 +135,9 @@ export function createClient({ baseUrl = '', fetch: send = (input, init) => glob
       create: async (body: CreateSessionBody = {}): Promise<SessionSummary> => (await read<SessionAnswer>(paths.sessions, jsonBody('POST', body))).session,
       /** The session's view and the cursor to follow it from; starts its Pi unless the project's trust is undecided. */
       get: (sessionId: string, options?: CallOptions) => read<SessionSnapshot>(paths.session(sessionId), { ...options }),
+      /** The page of messages before `before`, the cursor a snapshot or the page before it carried. */
+      history: (sessionId: string, before: string, options?: CallOptions) =>
+        read<SessionHistory>(`${paths.history(sessionId)}?before=${encodeURIComponent(before)}`, { ...options }),
       /** The session's records after `cursor`; ends with `bangent_reset` when the cursor cannot be continued. */
       async *events(sessionId: string, cursor: string, options?: CallOptions): AsyncGenerator<StreamedRecord> {
         yield* readRecords(await call(paths.events(sessionId), { ...options, headers: { accept: 'text/event-stream', 'last-event-id': cursor } }))

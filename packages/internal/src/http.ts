@@ -37,11 +37,16 @@ export function assertNoQuery(c: Context): void {
 /** A strong entity tag for `body`, quoted as HTTP requires. */
 export const entityTag = (body: string): string => `"${new Bun.CryptoHasher('sha256').update(body).digest('base64url').slice(0, 27)}"`
 
-/** Whether an `If-None-Match` header names `tag`, or any representation with `*`. */
+/** A weak tag compares equal to its strong form: a client that stored a compressed body revalidates with the `W/` its compressor added. */
+const strongTag = (value: string) => (value.startsWith('W/') ? value.slice(2) : value)
+
+/**
+ * Whether an `If-None-Match` header names `tag`, or any representation with `*`.
+ */
 export function ifNoneMatch(header: string | null, tag: string): boolean {
   for (const part of header?.split(',') ?? []) {
     const value = part.trim()
-    if (value === '*' || value === tag) {return true}
+    if (value === '*' || strongTag(value) === strongTag(tag)) {return true}
   }
   return false
 }

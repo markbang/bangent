@@ -66,8 +66,10 @@ function parsedArgs(raw: string | undefined): ToolCall['arguments'] {
  * The conversation as the page shows it: prompts, collapsible turn traces (thinking, intermediate replies and tool calls),
  * final replies, `!` commands and summaries, in order. Within one assistant turn, everything before the trailing reply folds
  * into a single trace so only the final reply stays visible. System messages and other roles are left out.
+ *
+ * `base` is Pi's index of `view.messages[0]`: ids count from it, so loading a page before this one leaves every id alone.
  */
-export function blocksOf(view: SessionView, t: Translate = translator('en')): Array<Block> {
+export function blocksOf(view: SessionView, t: Translate = translator('en'), base = 0): Array<Block> {
   const results = new Map<string, ToolResultMessage>()
   for (const message of view.messages) {
     if (message.role === 'toolResult') {results.set(message.toolCallId, message)}
@@ -135,7 +137,7 @@ export function blocksOf(view: SessionView, t: Translate = translator('en')): Ar
   }
 
   view.messages.forEach((message: AgentMessage, index) => {
-    const id = `m${index}`
+    const id = `m${base + index}`
     switch (message.role) {
       case 'user':
         flush()
@@ -172,7 +174,7 @@ export function blocksOf(view: SessionView, t: Translate = translator('en')): Ar
         return
     }
   })
-  if (view.streaming) {assistant(view.streaming, `m${view.messages.length}`, true)}
+  if (view.streaming) {assistant(view.streaming, `m${base + view.messages.length}`, true)}
   flush(true)
   if (view.bash) {blocks.push({ kind: 'bash', id: `bash-${view.bash.id}`, command: view.bash.command, output: view.bash.output, running: true, cancelled: false })}
   return blocks

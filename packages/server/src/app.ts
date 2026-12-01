@@ -1,5 +1,6 @@
 import { paths } from '@bangent/protocol'
 import { Hono } from 'hono'
+import { compress } from 'hono/compress'
 import { ApiError, assertNoQuery, finishRoutes, readJson } from '@bangent/internal/http'
 import type { PlatformAccess } from '@bangent/internal/platform-access'
 import type { AuthService } from './auth/auth'
@@ -14,6 +15,8 @@ export type ChatAppOptions = {
 
 export function createChatApp({ auth, access, agent }: ChatAppOptions) {
   const app = new Hono<AuthEnv>()
+  // A transcript snapshot leaves here compressed; the session stream carries `no-transform` and passes through untouched.
+  app.use(compress())
   app.get('/api/shared/sessions/:id', (c) => agent(c.req.raw))
   app.use('*', requireOwner(auth, access))
   app.get(paths.health, (c) => c.json({ ok: true }))
