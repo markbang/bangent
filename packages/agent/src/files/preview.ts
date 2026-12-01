@@ -3,30 +3,25 @@ import { constants } from 'node:fs'
 import { open, realpath, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 
-/** Files the viewer never opens, such as Pi's keys in the agent directory, by absolute path. */
-export type PreviewOptions = { secrets?: ReadonlyArray<string> }
-
+/** The viewer opens any file inside the session's project, unless it leaves the project through a link. */
 async function real(path: string): Promise<string | undefined> {
   try { return await realpath(path) } catch { return undefined }
 }
 
-/** The file's absolute path when the viewer may open it: inside the root, not through a link, not a secret. */
-async function resolve(root: string, path: string, { secrets = [] }: PreviewOptions): Promise<string | undefined> {
+/** The file's absolute path when the viewer may open it: inside the root, not through a link. */
+async function resolve(root: string, path: string): Promise<string | undefined> {
   if (!isPreviewPath(path)) {return undefined}
   const base = await real(root)
   if (!base) {return undefined}
   const absolute = join(base, path)
   if (await real(absolute) !== absolute) {return undefined}
-  for (const secret of secrets) {
-    if (await real(secret) === absolute) { return undefined }
-  }
   return absolute
 }
 
 /** Which of `paths` the viewer can open, in their order. */
-export async function previewable(root: string, paths: ReadonlyArray<string>, options: PreviewOptions = {}): Promise<Array<string>> {
+export async function previewable(root: string, paths: ReadonlyArray<string>): Promise<Array<string>> {
   const found = await Promise.all(paths.map(async (path) => {
-    const absolute = await resolve(root, path, options)
+    const absolute = await resolve(root, path)
     return absolute !== undefined && (await stat(absolute).catch(() => undefined))?.isFile() === true
   }))
   return paths.filter((_, index) => found[index])
@@ -35,10 +30,10 @@ export async function previewable(root: string, paths: ReadonlyArray<string>, op
 const missing = () => new Response('No preview for this file.', { status: 404 })
 
 /** Always a download, never an executable document on the application's origin. A file without a known type is text unless it holds a NUL byte. */
-export async function readPreview(root: string, path: string, options: PreviewOptions = {}): Promise<Response> {
+export async function readPreview(root: string, path: string): Promise<Response> {
   const known = previewType(path)
   try {
-    const absolute = await resolve(root, path, options)
+    const absolute = await resolve(root, path)
     if (!absolute) {return missing()}
     const file = await open(absolute, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
     try {

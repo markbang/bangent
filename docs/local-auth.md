@@ -18,11 +18,11 @@ Pi reads the agent service's environment. Set a provider variable such as `ANTHR
 
 模型密钥直接使用 Compose 的 agent 服务环境变量即可，无需另建文件。修改后重建 agent 容器生效。 A change to `models.json` or `settings.json` applies from the next prompt; a running prompt is not cut.
 
-### Before deploying the read-only platform mount / 部署前检查
+### The platform project is a project / 平台目录也是普通项目
 
-Sandbox commands can read the **entire** `/workspace/platform` directory. Read-only prevents writes, not disclosure. Before recreating the sandbox, remove stored credentials from that directory (including `auth.json`, literal provider keys and headers, backups, and repository history). Use agent environment variables instead, and keep `deploy/.env` outside all sandbox-visible workspaces. Do not save literal keys through Settings or use `pi auth login` in the shared platform directory after deployment. This mount requires Compose with `volume.subpath` support and Docker Engine 26 or newer.
+The agent's tools act in the sandbox, so sandbox commands read **and write** the whole platform directory: `models.json`, `settings.json`, `auth.json`, extensions and sessions are reachable and changeable like any other project's files (`docs/decisions/0025-the-platform-project-runs-commands.md`). Keep keys in the agent's environment instead of in files there; a literal key in `models.json` is exactly as private as the session that can read it. Sandbox commands cannot see `deploy/.env`, the agent's environment or `/data`.
 
-沙箱可以读取整个 `/workspace/platform`。部署前请移出所有凭据，之后也不要在共享目录中保存密钥或登录信息。
+平台的配置目录现在是普通项目：沙箱命令可以读写其中的 `models.json`、`settings.json`、`auth.json` 等文件。密钥请放在 agent 的环境变量里，不要写进这些文件；沙箱仍然看不到 `deploy/.env`、agent 环境和 `/data`。
 
 ## Edit the platform configuration / 修改平台配置
 

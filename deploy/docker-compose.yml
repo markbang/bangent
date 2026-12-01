@@ -59,17 +59,8 @@ services:
     depends_on:
       - sandbox
 
-  # Docker requires a volume subpath to exist before it can mount it.
-  workspace-init:
-    image: bangent-sandbox:local
-    pull_policy: never
-    entrypoint: ["mkdir", "-p", "/workspace/platform"]
-    healthcheck:
-      disable: true
-    volumes:
-      - workspace:/workspace
-
-  # Sandbox commands can read all platform files. Keep credentials outside this directory.
+  # The platform project is a project like every other: commands run in it, and the sandbox sees and writes it with the agent.
+  # Keep credentials out of it: `deploy/.env` and the agent's environment, never `models.json` or `auth.json`.
   # The machine keeps its state (ADR 0020): /usr, /etc, /var, /opt, /home and /root are volumes, so what the agent installs and
   # every login survive deploys. Recreating it on a new image updates only the service in /app; commands running then are lost.
   sandbox:
@@ -84,22 +75,12 @@ services:
       BANGENT_SANDBOX_TOKEN: ${BANGENT_SANDBOX_TOKEN:?set BANGENT_SANDBOX_TOKEN in deploy/.env, e.g. openssl rand -hex 32}
     volumes:
       - workspace:/workspace
-      - type: volume
-        source: workspace
-        target: /workspace/platform
-        read_only: true
-        volume:
-          nocopy: true
-          subpath: platform
       - sandbox-usr:/usr
       - sandbox-etc:/etc
       - sandbox-var:/var
       - sandbox-opt:/opt
       - sandbox-home:/home
       - sandbox-root:/root
-    depends_on:
-      workspace-init:
-        condition: service_completed_successfully
     networks:
       - default
 

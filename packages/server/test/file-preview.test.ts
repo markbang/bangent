@@ -30,7 +30,7 @@ test('only an owner can download a bounded static file from the selected project
   } finally { await server.close(); cleanup() }
 })
 
-test('any text file opens as plain text; binary files, large text and Pi\'s keys do not', async () => {
+test('any text file opens as plain text; binary files and large text do not, and Pi\'s own files are ordinary', async () => {
   const base = tempBase()
   const root = projectsOf(base)
   put(join(root, 'app/src/main.ts'), 'export const answer = 42\n')
@@ -52,7 +52,9 @@ test('any text file opens as plain text; binary files, large text and Pi\'s keys
     expect((await server.request('GET', paths.preview(id, 'huge.log'))).status).toBe(413)
 
     const platform = await server.session('platform')
-    expect((await server.request('GET', paths.preview(platform, 'models.json'))).status).toBe(404)
+    const models = await server.request('GET', paths.preview(platform, 'models.json'))
+    expect(models.status).toBe(200)
+    expect(await models.text()).toBe('{"providers":{"x":{"apiKey":"secret"}}}')
   } finally { await server.close(); cleanup() }
 })
 

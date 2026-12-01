@@ -4,7 +4,6 @@ import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { streamSSE } from 'hono/streaming'
 import { realpathSync, readFileSync, rmSync } from 'node:fs'
-import { join } from 'node:path'
 import { AttachmentTooLargeError, InvalidUploadError, MAX_ATTACHMENT_BYTES, UnknownAttachmentSessionError, UnknownUploadError, UploadOffsetError } from './attachments/attachment-store';
 import type { AttachmentStore } from './attachments/attachment-store';
 import { InvalidFileQueryError, listDirectory, listFiles } from './files/list-files'
@@ -650,17 +649,14 @@ export function createAgentApp({ authorization, pi, sessions, attachments, heart
     })
   })
 
-  /** Pi's credentials stay out of the viewer even in the platform project, where they are ordinary files. */
-  const previewOptions = { secrets: [join(pi.agentDir, 'models.json'), join(pi.agentDir, 'auth.json')] }
-
-  app.get('/api/sessions/:id/preview', (c) => readPreview(rowOf(c).cwd, c.req.query('path') ?? '', previewOptions))
+  app.get('/api/sessions/:id/preview', (c) => readPreview(rowOf(c).cwd, c.req.query('path') ?? ''))
 
   app.post('/api/sessions/:id/files/check', async (c) => {
     const row = rowOf(c)
     const shape = `{ "paths": string[] } with at most ${maxFileChecks} paths`
     const { paths: asked } = await readJson(c, shape, 'invalid-query')
     if (!Array.isArray(asked) || asked.length > maxFileChecks || !asked.every((path) => typeof path === 'string')) {throw new ApiError(400, 'invalid-query', `Body must be JSON: ${shape}.`)}
-    return c.json({ files: await previewable(row.cwd, asked, previewOptions) })
+    return c.json({ files: await previewable(row.cwd, asked) })
   })
 
   app.get('/api/sessions/:id/files', (c) => {

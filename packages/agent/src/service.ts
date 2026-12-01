@@ -199,12 +199,12 @@ function describe(config: ServerConfig, sandboxUrl: string | undefined): string 
  * The sandbox Pi's tools act in, from `BANGENT_SANDBOX_URL` and `BANGENT_SANDBOX_TOKEN` (ADR 0019); none when the URL is unset,
  * and Pi's tools act in this process, as the CLI's do. A URL without a usable token stops the start.
  */
-function sandboxOf(env: Env, agentDir: string, fetcher?: (request: Request) => Promise<Response>): Sandbox | undefined {
+function sandboxOf(env: Env, fetcher?: (request: Request) => Promise<Response>): Sandbox | undefined {
   const url = env.BANGENT_SANDBOX_URL ?? ''
   if (url === '') {return undefined}
   const token = env.BANGENT_SANDBOX_TOKEN ?? ''
   if (token.length < 16) {throw new Error('BANGENT_SANDBOX_URL is set but BANGENT_SANDBOX_TOKEN is missing or shorter than 16 characters; set the secret the sandbox expects.')}
-  return { client: new SandboxClient({ url, token, ...(fetcher && { fetch: fetcher }) }), privateDir: agentDir }
+  return { client: new SandboxClient({ url, token, ...(fetcher && { fetch: fetcher }) }) }
 }
 
 /** Files Pi reads only when it starts, besides `models.json` and `settings.json` (`pi docs/configuration.md`). */
@@ -229,7 +229,7 @@ export async function startPiService({ env = process.env, cwd = process.cwd(), d
   const moved = moveSavedSettings({ databasePath, dataDir, agent })
   if (moved !== undefined) {log(moved)}
 
-  const sandbox = sandboxOf(env, agent.path, sandboxFetch)
+  const sandbox = sandboxOf(env, sandboxFetch)
   const platformAccess = new PlatformAccess(env.BANGENT_API_KEY)
   const baseUrl = platformOrigin(env.BANGENT_BASE_URL || `http://127.0.0.1:${apiPort}`)
   const fake = requested === 'fake' ? startFakeModel() : undefined

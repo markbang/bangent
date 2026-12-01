@@ -1,31 +1,25 @@
 import { tmpdir } from 'node:os'
-import { basename, dirname, isAbsolute, resolve, sep } from 'node:path'
+import { basename, dirname, resolve } from 'node:path'
 import { localFs, readLocal } from '@bangent/sandbox';
 import type { FsRequest, SandboxClient } from '@bangent/sandbox';
 import { createBashToolDefinition, createEditToolDefinition, createFindToolDefinition, createGrepToolDefinition, createLsToolDefinition, createReadToolDefinition, createWriteToolDefinition, defineTool } from '@earendil-works/pi-coding-agent';
 import type { BashOperations, EditOperations, LsOperations, ReadOperations, ToolDefinition, WriteOperations } from '@earendil-works/pi-coding-agent';
 
 /**
- * Where Pi's tools act when the server runs beside a sandbox (ADR 0019). Every path is the sandbox's, except `privateDir` (the
- * platform's agent directory): the sandbox cannot see it, so `read`, `write`, `edit`, `ls`, `grep` and `find` work on it in the
- * server, and no command runs there.
+ * Where Pi's tools act when the server runs beside a sandbox (ADR 0019). Every path is the sandbox's; the one exception is the
+ * file Pi's bash tool writes in the server when it truncates a command's output, which the next `read` must reach.
  */
 export type CommandEnvironment = () => Record<'BANGENT_BASE_URL' | 'BANGENT_API_KEY' | 'BANGENT_SESSION_ID' | 'BANGENT_PROJECT_ID', string>
-export type Sandbox = { client: SandboxClient; privateDir: string; commandEnv?: CommandEnvironment }
-
-const within = (dir: string, path: string) => path === dir || path.startsWith(dir.endsWith(sep) ? dir : dir + sep)
+export type Sandbox = { client: SandboxClient; commandEnv?: CommandEnvironment }
 
 /** Pi's bash tool saves a truncated command's full output in the server's temp directory and names it in the result. */
 const piOutputFile = (path: string) => dirname(path) === resolve(tmpdir()) && basename(path).startsWith('pi-')
 
-/** The fs side of a tool: the server's own filesystem for private paths, the sandbox's for every other. */
-function router({ client, privateDir }: Sandbox) {
-  const root = resolve(privateDir)
-  const local = (path: string) => within(root, resolve(path)) || piOutputFile(resolve(path))
+/** The fs side of a tool: the sandbox's filesystem, except for Pi's truncated output, which stays in the server. */
+function router({ client }: Sandbox) {
   return {
-    local,
-    read: (path: string) => (local(path) ? readLocal(path) : client.readFile(path)),
-    fs: <Op extends FsRequest['op']>(request: Extract<FsRequest, { op: Op }>) => local(request.path) ? localFs<Op>(request) : client.fs<Op>(request),
+    read: (path: string) => (piOutputFile(resolve(path)) ? readLocal(path) : client.readFile(path)),
+    fs: <Op extends FsRequest['op']>(request: Extract<FsRequest, { op: Op }>) => piOutputFile(resolve(request.path)) ? localFs<Op>(request) : client.fs<Op>(request),
   }
 }
 
@@ -37,12 +31,8 @@ export const bashJobId = (sessionId: string, toolCallId: string) => `${sessionId
  * The server's own environment, keys included, never crosses. With `attach` it only reads a job that already runs.
  */
 export function sandboxBashOperations(sandbox: Sandbox, jobId: string = crypto.randomUUID(), { attach = false }: { attach?: boolean } = {}): BashOperations {
-  const { local } = router(sandbox)
   return {
     exec: async (command, cwd, { onData, signal, timeout, env }) => {
-      if (local(cwd)) {
-        throw new Error(`Commands run in the sandbox, which cannot see ${cwd}. Use read, edit and write for the files here.`)
-      }
       const sessionEnv = Object.fromEntries(Object.entries(env ?? {}).filter((entry): entry is [string, string] => entry[0].startsWith('PI_') && entry[1] !== undefined))
       const request = { id: jobId, command, cwd, ...(timeout !== undefined && { timeout }), env: { ...sessionEnv, ...sandbox.commandEnv?.() }, ...(attach && { attach }) }
       return sandbox.client.exec(request, { onData, ...(signal && { signal }) })
@@ -96,14 +86,11 @@ export function sandboxTools(sandbox: Sandbox, { cwd, commandPrefix, autoResizeI
     readdir: (path) => route.fs({ op: 'readdir', path }),
   }
 
-  /** Pi's grep and find spawn ripgrep and fd: they run whole in the sandbox, or here for private paths. */
+  /** Pi's grep and find spawn ripgrep and fd: they run whole in the sandbox (`/tool`). */
   const remoteSearch = (definition: ToolDefinition, name: 'grep' | 'find'): ToolDefinition => ({
     ...definition,
     defaultActive: false,
-    async execute(id, params: { path?: unknown }, signal, onUpdate, ctx) {
-      const path = typeof params?.path === 'string' && params.path !== '' ? params.path : '.'
-      const target = isAbsolute(path) ? path : resolve(cwd, path)
-      if (route.local(target)) {return definition.execute(id, params, signal, onUpdate, ctx)}
+    async execute(id, params, signal, onUpdate, ctx) {
       const result = await sandbox.client.tool(name, cwd, params, signal)
       return { ...result, details: result.details }
     },

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { SessionView } from '@bangent/protocol'
 import { sandboxPaths } from '@bangent/sandbox'
@@ -80,21 +80,22 @@ describe('with a sandbox, Pi thinks in the server and its tools act in the sandb
     expect(view.bash).toBeNull()
   }, 30_000)
 
-  test('the platform project is edited in the server, and no command runs there', async () => {
+  test('the platform project is a project like any other: its commands and files go to the sandbox', async () => {
     const { server, calls } = await withSandbox({ agentDir: null })
     const platform = join(projectsOf(server.base), 'platform')
     const id = await server.session('platform')
     const snapshot = await server.snapshot(id)
-    await server.prompt(id, 'Note it. [[write: notes.md|kept in the server]]')
-    await follow(server, id, settled, { from: snapshot })
-    expect(readFileSync(join(platform, 'notes.md'), 'utf8')).toBe('kept in the server')
-    expect(calls).toEqual([])
+    await server.prompt(id, "Make it. [[bash: printf 'from the sandbox' > made.txt && echo done]]")
+    const { view } = await follow(server, id, settled, { from: snapshot })
+    expect(assistantText(view)).toContain('Tool said: done')
+    expect(readFileSync(join(platform, 'made.txt'), 'utf8')).toBe('from the sandbox')
+    expect(calls).toContain(sandboxPaths.exec)
 
-    await server.prompt(id, "Try a command. [[bash: echo nope > ran.txt]]")
-    const { view } = await follow(server, id, settled)
-    expect(existsSync(join(platform, 'ran.txt'))).toBe(false)
-    expect(calls).toEqual([])
-    expect(toolErrors(view).join('\n')).toContain('Commands run in the sandbox, which cannot see')
+    const before = calls.length
+    await server.prompt(id, 'Write it. [[write: notes.md|alpha line]]')
+    await follow(server, id, settled)
+    expect(readFileSync(join(platform, 'notes.md'), 'utf8')).toBe('alpha line')
+    expect(calls.slice(before)).toContain(sandboxPaths.fs)
   }, 30_000)
 
   test('an unreachable sandbox fails the tool call with a reason, and the server keeps answering', async () => {
