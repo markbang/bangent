@@ -252,6 +252,8 @@ const styles = create({
   projectBar: {
     display: 'flex',
     alignItems: 'center',
+    minHeight: '34px',
+    boxSizing: 'border-box',
     paddingBottom: space.xs,
   },
   projectPicker: {
@@ -1150,9 +1152,9 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
             </h1>
           ) : null}
           <div {...props(styles.writingArea)}>
-            {(sessionId === undefined || (ready && !hasMessages)) && orderedProjects.length > 0 ? (
+            {sessionId === undefined || (ready && !hasMessages) ? (
               <div {...props(styles.projectBar)}>
-                <Menu
+                {orderedProjects.length > 0 ? <Menu
                   triggerTestId="project-picker"
                   trigger={
                     <Button variant="quiet" style={styles.projectPicker}>
@@ -1171,7 +1173,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
                     const target = orderedProjects.find((project) => project.name === item)
                     if (target && target.id !== currentProject) {void switchProject(target.id)}
                   }}
-                />
+                /> : null}
               </div>
             ) : null}
             <AskStack asks={asks} onAnswer={answer} />
