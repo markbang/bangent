@@ -351,10 +351,6 @@ function useStickToBottom(sessionId: string | undefined, messages: unknown, stre
     const node = ref.current
     if (node && pinned.current) {node.scrollTop = node.scrollHeight}
   }, [messages, streaming, bash, asks, pending])
-  useEffect(() => {
-    const node = ref.current
-    requestAnimationFrame(() => console.log("FRAME", node === ref.current, node?.scrollTop, node?.childNodes.length, node?.scrollHeight))
-  })
   const onScroll = () => {
     const node = ref.current
     if (!node) {return}
