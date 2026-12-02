@@ -464,10 +464,12 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
   const { t } = useI18n()
   const navigate = useNavigate()
   const [created, setCreated] = useState<string>()
-  const [focusRequest, setFocusRequest] = useState<number>()
+  /** The new-session page is for writing: a desk opens it with the cursor in the composer; a phone waits for a tap rather than raise its keyboard. */
+  const [focusRequest, setFocusRequest] = useState<number | undefined>(() =>
+    routeId === undefined && typeof window !== 'undefined' && window.matchMedia('(pointer: fine)').matches ? 0 : undefined)
   const [starting, setStarting] = useState(false)
   const [startError, setStartError] = useState<string>()
-  const [settings, setSettings] = useState<SettingsView>()
+  const [settings, setSettings] = useState<SettingsView | undefined>(() => peek<SettingsView>('settings'))
   const [chosenModel, setChosenModel] = useState<CatalogModel>()
   const [chosenThinking, setChosenThinking] = useState<string>()
   const creation = useRef(0)
@@ -645,12 +647,13 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
   useEffect(() => {
     document.title = activeLabel === '' ? 'bangent' : `${activeLabel} · bangent`
   }, [activeLabel])
-  const currentProject = sessionId === undefined ? (routeProject ?? '.') : (snapshot?.session.project ?? '.')
+  const orderedProjects = useMemo(() => orderProjects(projects), [projects])
+  /** Without one in the URL, a new chat goes where the server would put it: the first project, else the workspace root. */
+  const currentProject = sessionId === undefined ? (routeProject ?? orderedProjects[0]?.id ?? '.') : (snapshot?.session.project ?? '.')
   const settingsModel = settings?.models.find((entry) => modelKey(entry) === settings.model)
   /** The model and thinking level a new chat starts on: the picker's choice for this page, else the saved default. */
   const startModel = chosenModel ?? settingsModel
   const startThinking = chosenThinking ?? startModel?.thinkingLevel
-  const orderedProjects = useMemo(() => orderProjects(projects), [projects])
   const activeProject = projects.find((project) => project.id === currentProject)
   const newProjectAction = t('nav.newProjectEllipsis')
 
@@ -925,6 +928,26 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
 
   const openSettings = () => void navigate({ to: '/settings' })
 
+  const searchRef = useRef<HTMLInputElement>(null)
+  const onShortcut = useEffectEvent((event: KeyboardEvent) => {
+    if (!(event.metaKey || event.ctrlKey) || event.altKey || event.isComposing) {return}
+    const key = event.key.toLowerCase()
+    if (key === 'k' && !event.shiftKey) {
+      event.preventDefault()
+      if (stacked || collapsed) {setSheetOpen(true)}
+      else {searchRef.current?.select()}
+    } else if (key === 'o' && event.shiftKey) {
+      event.preventDefault()
+      newSession()
+      setFocusRequest((count) => (count ?? 0) + 1)
+    }
+  })
+  useEffect(() => {
+    const listener = (event: KeyboardEvent) => onShortcut(event)
+    window.addEventListener('keydown', listener)
+    return () => window.removeEventListener('keydown', listener)
+  }, [])
+
   /** Settings and the theme belong to no session: they sit at the foot of the rail. */
   const globalActions = (settingsTestId: string) => (
     <div data-testid="sidebar-footer" {...props(styles.globalActions)}>
@@ -980,6 +1003,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
                 hideLabel
                 placeholder={t('nav.searchSessions')}
                 testId="session-search"
+                inputRef={searchRef}
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
                 onKeyDown={(event) => {
@@ -1091,7 +1115,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
             </h1>
           ) : null}
           <div {...props(styles.writingArea)}>
-            {sessionId === undefined || (ready && !hasMessages && orderedProjects.length > 0) ? (
+            {(sessionId === undefined || (ready && !hasMessages)) && orderedProjects.length > 0 ? (
               <div {...props(styles.projectBar)}>
                 <Menu
                   triggerTestId="project-picker"
