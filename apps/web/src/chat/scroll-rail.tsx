@@ -14,15 +14,6 @@ const styles = create({
     zIndex: 1,
     display: { default: 'block', [breakpoint.stack]: 'none' },
   },
-  track: {
-    position: 'absolute',
-    insetBlock: 0,
-    insetInlineStart: 3,
-    borderInlineStartWidth: border.hairline,
-    borderInlineStartStyle: 'dotted',
-    borderInlineStartColor: color.ink3,
-    opacity: 0.45,
-  },
   mark: {
     position: 'absolute',
     insetInlineStart: 0,
@@ -49,14 +40,14 @@ const styles = create({
   },
   dash: {
     display: 'block',
-    width: 8,
+    width: 10,
     height: 2,
     borderRadius: radius.pill,
     backgroundColor: color.ink3,
     transitionProperty: 'width, background-color',
     transitionDuration: '120ms',
   },
-  dashActive: { width: 16, backgroundColor: color.ink },
+  dashActive: { width: 18, backgroundColor: color.ink },
   card: {
     position: 'absolute',
     insetInlineStart: 22,
@@ -176,7 +167,6 @@ export function ScrollRail({ container }: { container: RefObject<HTMLDivElement 
   const anchor = preview < 15 ? 'translateY(0)' : preview > 55 ? 'translateY(-100%)' : 'translateY(-50%)'
   return (
     <nav aria-label={t('transcript.map')} {...props(styles.rail)}>
-      <div aria-hidden="true" {...props(styles.track)} />
       {turns.map((turn, index) => (
         <span key={turn.key} {...props(styles.mark)} style={{ top: `${percent(turn.top)}%` }}>
           <Button
