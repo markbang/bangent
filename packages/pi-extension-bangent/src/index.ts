@@ -3,6 +3,7 @@ import type { ClientOptions, JsonObject, JsonValue } from '@bangent/sdk';
 import { Type } from 'typebox';
 import type { Static } from 'typebox';
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
+import { createUploadExtension } from './upload'
 
 export interface PlatformConnection {
   baseUrl: string
@@ -149,8 +150,12 @@ export function createBangentExtension(connection: PlatformConnection) {
   })
 }
 
+export { createUploadExtension } from './upload'
+export type { UploadOptions } from './upload'
+
 export default function bangent(pi: ExtensionAPI) {
   const { BANGENT_BASE_URL: baseUrl, BANGENT_API_KEY: apiKey, BANGENT_SESSION_ID: sessionId, BANGENT_PROJECT_ID: projectId } = process.env
   if (!baseUrl || !apiKey) {throw new Error('Set BANGENT_BASE_URL and BANGENT_API_KEY to connect to bangent.')}
   createBangentExtension({ baseUrl, apiKey, context: () => ({ sessionId, projectId }) })(pi)
+  createUploadExtension({ readFile: (path) => Bun.file(path).bytes() })(pi)
 }

@@ -3,7 +3,7 @@ import type { CatalogModel, ModelRef, PiExtension, ProviderName, ServerConfig, S
 import { existsSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
-import { createBangentExtension, platformOrigin } from '@bangent/pi-extension-bangent';
+import { createBangentExtension, createUploadExtension, platformOrigin } from '@bangent/pi-extension-bangent';
 import type { PlatformConnection } from '@bangent/pi-extension-bangent';
 import { PlatformAccess } from '@bangent/internal/platform-access'
 import { SandboxClient } from '@bangent/sandbox'
@@ -263,6 +263,7 @@ export async function startPiService({ env = process.env, cwd = process.cwd(), d
   const platformAccess = new PlatformAccess(env.BANGENT_API_KEY)
   const baseUrl = platformOrigin(env.BANGENT_BASE_URL || `http://127.0.0.1:${apiPort}`)
   const fake = requested === 'fake' ? startFakeModel() : undefined
+  const upload = createUploadExtension({ readFile: (path) => (sandbox ? sandbox.client.readFile(path) : Bun.file(path).bytes()) })
   const host = { extensions: fake ? [fake.extension] : [], ...(fake && { model: fake.model }), ...(sandbox && { sandbox }) }
 
   const config: ServerConfig = { provider: requested, requestedProvider: requested, status: 'ready', agentDir: agent.path, workspaceRoot: projects.root, workspaceRootSource: workspaces.source }
@@ -354,7 +355,7 @@ export async function startPiService({ env = process.env, cwd = process.cwd(), d
       const context = () => ({ sessionId: sessionId(), projectId })
       const commandEnv = () => ({ BANGENT_BASE_URL: baseUrl, BANGENT_API_KEY: platformAccess.sessionKey(sessionId()), BANGENT_SESSION_ID: sessionId(), BANGENT_PROJECT_ID: projectId })
       const factory = createBangentExtension({ baseUrl, apiKey: platformAccess.ownerKey, context, fetch: platformFetch })
-      return { ...host, agentDir: agent.path, redact, extensions: [...host.extensions, { name: 'bangent', factory }], commandEnv, ...(sandbox && { sandbox: { ...sandbox, commandEnv } }) }
+      return { ...host, agentDir: agent.path, redact, extensions: [...host.extensions, { name: 'bangent', factory }, { name: 'upload', factory: upload }], commandEnv, ...(sandbox && { sandbox: { ...sandbox, commandEnv } }) }
     },
     version: (sessionCwd) => [agentVersion(), ...agentStartFiles.map((name) => fileStamp(join(agent.path, name))), ...projectStartFiles.map((name) => fileStamp(join(sessionCwd, name)))].join('|'),
     idleMs: idleMs ?? (Number(env.BANGENT_PI_IDLE_MS) || 10 * 60_000),

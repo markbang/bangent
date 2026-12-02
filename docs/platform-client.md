@@ -15,6 +15,10 @@ Omit `project` on start to inherit the caller's project. Omit `sessionId` on a t
 
 新建时省略 `project` 会沿用当前项目；操作已有 Chat 时省略 `sessionId` 表示当前 Chat。`session.start` 返回网页相对链接，不等待回答完成；用 `session.read` 查看 `running` 和 `reply`。如果新建后配置或发送失败，错误会给出已有 Chat 的 ID，重试前先查看它。项目信任和扩展弹窗仍在网页里确认。
 
+## Upload
+
+Hosted Chats also load an `upload` tool: `{"path":"out/report.pdf","expire":86400}` stores the file on [tmpfiles.org](https://tmpfiles.org/) and returns a direct link to it. The link is public to anyone who has it. Files are deleted after `expire` seconds (default 3600, at most 172800) and may be at most 100 MB. In a hosted Chat the path is read from the sandbox.
+
 ## Standalone Pi / 本地 Pi
 
 1. Set `BANGENT_API_KEY` for both `server` and `agent` (`openssl rand -hex 32`), restart both and complete owner setup in the browser. Without it hosted Chats use a key derived from `BANGENT_AGENT_TOKEN`. / 为两个服务配置相同的 key，重启后在网页完成 owner 初始化。不配置也能使用托管 Chat，默认 key 从 `BANGENT_AGENT_TOKEN` 派生。
