@@ -1,4 +1,4 @@
-import { Button, SegmentedControl, TextInput, focusRing } from '@bangent/ui'
+import { Button, Combobox, SegmentedControl, TextInput, focusRing } from '@bangent/ui'
 import type { PiExtension, SettingsView } from '@bangent/protocol'
 import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
@@ -37,7 +37,6 @@ const styles = create({
   },
   row: { display: 'flex', flexWrap: 'wrap', alignItems: 'end', gap: space.sm },
   field: { display: 'flex', flexDirection: 'column', gap: space.xs, maxWidth: size.modelPicker },
-  label: { fontSize: type.captionSize, lineHeight: type.captionLineHeight, color: color.ink2 },
   select: { minHeight: size.control, paddingInline: space.sm, borderWidth: border.hairline, borderStyle: 'solid', borderColor: color.fieldEdge, borderRadius: 6, backgroundColor: color.surface, color: color.ink, fontFamily: type.font, fontSize: type.controlSize },
   list: { display: 'flex', flexDirection: 'column', gap: space.xs, maxWidth: '42rem', listStyle: 'none', margin: 0, padding: 0 },
   extension: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: space.md, minHeight: size.control },
@@ -62,6 +61,7 @@ export function SettingsPage() {
   const { t, preference: locale, setPreference: setLocale } = useI18n()
   const { preference: theme, setPreference: setTheme } = useTheme()
   const [settings, setSettings] = useState<SettingsView>()
+  const modelOptions = (settings?.models ?? []).map((model) => ({ value: `${model.provider}/${model.id}`, label: model.name ?? model.id, detail: model.provider }))
   const [extensions, setExtensions] = useState<Array<PiExtension>>([])
   const [packageName, setPackageName] = useState('')
   const [busy, setBusy] = useState(false)
@@ -146,18 +146,21 @@ export function SettingsPage() {
         {loadError && <p role="alert" {...props(styles.error)}>{loadError}</p>}
         {!settings && !loadError && <p {...props(styles.help)}>{t('common.loading')}</p>}
         {settings && <div {...props(styles.field)}>
-          <label htmlFor="settings-model" {...props(styles.label)}>{t('settings.defaultModel')}</label>
-          <select id="settings-model" value={settings.model ?? ''} disabled={modelBusy || settings.models.length === 0} {...props(styles.select)} onChange={(event) => {
-            const [provider, ...id] = event.target.value.split('/')
-            if (provider && id.length) {
+          <Combobox
+            label={t('settings.defaultModel')}
+            placeholder={t('settings.defaultModel')}
+            emptyText={t('settings.noModels')}
+            options={modelOptions}
+            defaultValue={modelOptions.find((option) => option.value === settings.model)}
+            inputTestId="settings-model"
+            onValueChange={(option) => {
+              if (!option || modelBusy) {return}
+              const [provider, ...id] = option.value.split('/')
               setModelBusy(true)
               setModelError(undefined)
               void api.settings.saveModel({ provider, id: id.join('/') }).then(setSettings).catch((error: unknown) => setModelError(error instanceof Error ? error.message : String(error))).finally(() => setModelBusy(false))
-            }
-          }}>
-            {!settings.model && <option value="">{t('settings.noModels')}</option>}
-            {settings.models.map((model) => <option key={`${model.provider}/${model.id}`} value={`${model.provider}/${model.id}`}>{model.name ?? model.id} · {model.provider}</option>)}
-          </select>
+            }}
+          />
           <p {...props(styles.help)}>{t('settings.defaultModelHint')}</p>
           {modelError && <p role="alert" {...props(styles.error)}>{modelError}</p>}
         </div>}
