@@ -1,5 +1,5 @@
 import { Button, Dialog, Icon, IconButton, Menu, Pane, PaneDivider, PaneGroup, Sheet, TextInput, visuallyHidden } from '@bangent/ui'
-import { breakpoint, color, radius, size, space, type } from '@bangent/ui/tokens.stylex'
+import { breakpoint, border, color, pointer, radius, size, space, type } from '@bangent/ui/tokens.stylex'
 import { modelKey } from '@bangent/sdk';
 import type { CatalogModel, ChoicesAnswer, Project, ProjectList, SettingsView } from '@bangent/sdk';
 import { create, props } from '@stylexjs/stylex'
@@ -202,11 +202,14 @@ const styles = create({
   },
   jumpButton: {
     pointerEvents: 'auto',
-    minWidth: 36,
-    paddingInline: space.sm,
-    borderRadius: radius.pill,
+    width: { default: size.control, [breakpoint.compact]: size.touchTarget, [breakpoint.stack]: size.touchTarget, [pointer.coarse]: size.touchTarget },
+    height: { default: size.control, [breakpoint.compact]: size.touchTarget, [breakpoint.stack]: size.touchTarget, [pointer.coarse]: size.touchTarget },
+    borderWidth: border.hairline,
+    borderStyle: 'solid',
     borderColor: color.fieldEdge,
-    color: color.ink2,
+    borderRadius: radius.pill,
+    backgroundColor: color.surface,
+    color: color.ink,
   },
   emptyScroll: { display: 'none' },
   messages: {
@@ -1047,9 +1050,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
           {!firstPrompt && hasMessages ? <ScrollRail container={scrollRef} /> : null}
           {!firstPrompt && hasMessages && !atBottom ? (
             <div {...props(styles.jumpWrap)}>
-              <Button variant="line" aria-label={t('transcript.jumpToLatest')} title={t('transcript.jumpToLatest')} onClick={toBottom} style={styles.jumpButton} data-testid="jump-to-latest">
-                <Icon name="arrow-down" />
-              </Button>
+              <IconButton label={t('transcript.jumpToLatest')} name="arrow-down" size={20} onClick={toBottom} style={styles.jumpButton} data-testid="jump-to-latest" />
             </div>
           ) : null}
         </div>

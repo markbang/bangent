@@ -4,6 +4,7 @@ import {
   LoaderCircle, Moon, PanelLeft, PanelRight, Paperclip, Pencil, Play, Plus,
   RotateCcw, Search, Share2, SlidersHorizontal, Square, Sun, Trash2, X,
 } from 'lucide-react'
+import type { StyleXStyles } from '@stylexjs/stylex'
 import type { LucideIcon } from 'lucide-react'
 import type { ButtonHTMLAttributes, Ref } from 'react'
 import type { IconName } from './icon-names'
@@ -147,12 +148,14 @@ export interface IconButtonProps
   tone?: Exclude<IconTone, 'inherit'>
   /** Pressed or current: ink instead of ink-3. */
   active?: boolean
+  /** Page-level layout for this button, applied after the shared styles. */
+  style?: StyleXStyles
   ref?: Ref<HTMLButtonElement>
   'data-testid'?: string
 }
 
 /** A square action that is only an icon; the label is its accessible name. */
-export function IconButton({ label, name, size: pixels = 16, tone = 'muted', active = false, ...props }: IconButtonProps) {
+export function IconButton({ label, name, size: pixels = 16, tone = 'muted', active = false, style, ...props }: IconButtonProps) {
   return (
     <button
       type="button"
@@ -160,7 +163,7 @@ export function IconButton({ label, name, size: pixels = 16, tone = 'muted', act
       aria-label={label}
       title={props.title ?? label}
       data-icon-only=""
-      {...stylexProps(surface.iconButton, active && styles.buttonActive, tone === 'danger' && styles.buttonDanger, props.disabled && styles.disabled, focusRing.ring)}
+      {...stylexProps(surface.iconButton, active && styles.buttonActive, tone === 'danger' && styles.buttonDanger, props.disabled && styles.disabled, focusRing.ring, style)}
     >
       <Icon name={name} size={pixels} tone="inherit" />
     </button>
