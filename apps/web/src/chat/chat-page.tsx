@@ -254,7 +254,7 @@ const styles = create({
   projectBar: {
     display: 'flex',
     alignItems: 'center',
-    minHeight: '34px',
+    minHeight: size.projectBar,
     boxSizing: 'border-box',
     paddingBottom: space.xs,
   },

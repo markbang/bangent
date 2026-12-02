@@ -106,6 +106,7 @@ export const size = defineConsts({
   readingMax: '768px',
   sessionRail: '256px',
   railInset: '8px',
+  projectBar: '34px',
   chatPaneMin: '320px',
   filesPaneMin: '220px',
   touchTarget: '44px',
