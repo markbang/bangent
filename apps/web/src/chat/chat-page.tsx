@@ -460,19 +460,21 @@ function DeleteProjectDialog({ project, close, removed }: { project: Project; cl
   )
 }
 
-/**
- * The session a pointer picked on a desk: its composer takes the cursor once it can take input. Held outside the page, which
- * remounts when the pick leaves the new-session page.
- */
-let focusOnLoad: string | undefined
+const desk = () => typeof window !== 'undefined' && window.matchMedia('(pointer: fine)').matches
+
+/** The session a pointer picked on a desk. Held outside the page, which remounts when the pick leaves the new-session page. */
+let picked: string | undefined
 
 export function ChatPage({ sessionId: routeId, project: routeProject }: { sessionId?: string; project?: string }) {
   const { t } = useI18n()
   const navigate = useNavigate()
   const [created, setCreated] = useState<string>()
-  /** The new-session page is for writing: a desk opens it with the cursor in the composer; a phone waits for a tap rather than raise its keyboard. */
+  /**
+   * On a desk, the new-session page and a session picked with the pointer open with the cursor in the composer; a phone waits
+   * for a tap rather than raise its keyboard.
+   */
   const [focusRequest, setFocusRequest] = useState<number | undefined>(() =>
-    routeId === undefined && typeof window !== 'undefined' && window.matchMedia('(pointer: fine)').matches ? 0 : undefined)
+    desk() && (routeId === undefined || routeId === picked) ? 0 : undefined)
   const [starting, setStarting] = useState(false)
   const [startError, setStartError] = useState<string>()
   const [settings, setSettings] = useState<SettingsView | undefined>(() => peek<SettingsView>('settings'))
@@ -663,14 +665,9 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
   const activeProject = projects.find((project) => project.id === currentProject)
   const newProjectAction = t('nav.newProjectEllipsis')
 
-  useEffect(() => {
-    if (!loaded || focusOnLoad !== sessionId) {return}
-    focusOnLoad = undefined
-    setFocusRequest((count) => (count ?? 0) + 1)
-  }, [loaded, sessionId])
-
   const selectSession = (id: string, pointer = false) => {
-    focusOnLoad = pointer && window.matchMedia('(pointer: fine)').matches ? id : undefined
+    picked = pointer && desk() ? id : undefined
+    if (picked !== undefined) {setFocusRequest((count) => (count ?? 0) + 1)}
     creation.current++
     setCreated(undefined)
     setStartError(undefined)
