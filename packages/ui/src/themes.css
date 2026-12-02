@@ -22,7 +22,6 @@
   caret-color: var(--bangent-color-iris);
   --bangent-scrollbar-thumb: var(--bangent-color-field-edge);
   --bangent-scrollbar-track: transparent;
-  scrollbar-color: var(--bangent-scrollbar-thumb) var(--bangent-scrollbar-track);
 }
 
 @media (prefers-contrast: more) {
@@ -46,27 +45,40 @@
   box-sizing: border-box;
 }
 
-* {
-  scrollbar-width: thin;
-}
-
-@supports not (scrollbar-color: auto) {
-  * {
-    scrollbar-width: auto;
-  }
-
+/* One inset pill: the platform track and arrow buttons would draw two more rules. */
+@supports selector(::-webkit-scrollbar) {
   *::-webkit-scrollbar {
-    width: 8px;
-    height: 8px;
+    width: 10px;
+    height: 10px;
   }
 
   *::-webkit-scrollbar-thumb {
     background: var(--bangent-scrollbar-thumb);
+    background-clip: padding-box;
+    border: 2px solid transparent;
     border-radius: 999px;
   }
 
   *::-webkit-scrollbar-track {
     background: var(--bangent-scrollbar-track);
+  }
+
+  *::-webkit-scrollbar-button {
+    display: none;
+    width: 0;
+    height: 0;
+  }
+
+  *::-webkit-scrollbar-corner {
+    background: transparent;
+  }
+}
+
+/* Firefox keeps the platform scrollbar, slimmed and tinted. */
+@supports not selector(::-webkit-scrollbar) {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--bangent-scrollbar-thumb) var(--bangent-scrollbar-track);
   }
 }
 
