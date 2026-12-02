@@ -736,19 +736,20 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
     }
     setCreatingProject(true)
     setProjectError(undefined)
-    try {
-      const created = await api.createProject({ name: trimmed })
+    const moveCurrent = ready && !hasMessages && sessionId !== undefined
+    const created = await api.createProject({ name: trimmed }).catch((error: unknown) => {
+      setProjectError(message(error))
+      return undefined
+    })
+    if (created !== undefined) {
       forget('projects')
       setProjects((current) => [...current.filter((entry) => entry.id !== created.id), created].sort((a, b) => a.name.localeCompare(b.name)))
       setNewProjectOpen(false)
       setProjectName('')
-      if (ready && !hasMessages && sessionId !== undefined) {await switchProject(created.id)}
+      if (moveCurrent) {await switchProject(created.id)}
       else {newSession(created.id)}
-    } catch (error) {
-      setProjectError(message(error))
-    } finally {
-      setCreatingProject(false)
     }
+    setCreatingProject(false)
   }
 
   const deleteSession = async (id: string) => {
@@ -882,25 +883,23 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
     const attempt = ++creation.current
     setStarting(true)
     setStartError(undefined)
-    try {
-      const session = created === undefined
-        ? await api.sessions.create(currentProject === '.' ? {} : { project: currentProject })
-        : { id: created }
-      const { id } = session
-      if (creation.current !== attempt) {
-        if (created === undefined) {void api.sessions.delete(id).catch((error: unknown) => warn('Deleting the unused session failed', error))}
-        return
-      }
+    const reuse = created
+    const body = currentProject === '.' ? {} : { project: currentProject }
+    const id = reuse ?? await api.sessions.create(body).then(({ id: made }) => made, (error: unknown) => {
+      if (creation.current === attempt) {setStartError(message(error))}
+      return undefined
+    })
+    if (id !== undefined && creation.current !== attempt && reuse === undefined) {
+      void api.sessions.delete(id).catch((error: unknown) => warn('Deleting the unused session failed', error))
+    }
+    if (id !== undefined && creation.current === attempt) {
       setCreated(id)
       setDraft('')
       setAttachments([])
       void submit({ id: crypto.randomUUID(), session: id, text, files, behavior })
-      await goTo(id)
-    } catch (error) {
-      if (creation.current === attempt) {setStartError(message(error))}
-    } finally {
-      if (creation.current === attempt) {setStarting(false)}
+      await goTo(id).catch((error: unknown) => { if (creation.current === attempt) {setStartError(message(error))} })
     }
+    if (creation.current === attempt) {setStarting(false)}
   }
 
   const send = (behavior?: 'followUp') => {
