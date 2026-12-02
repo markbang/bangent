@@ -460,6 +460,12 @@ function DeleteProjectDialog({ project, close, removed }: { project: Project; cl
   )
 }
 
+/**
+ * The session a pointer picked on a desk: its composer takes the cursor once it can take input. Held outside the page, which
+ * remounts when the pick leaves the new-session page.
+ */
+let focusOnLoad: string | undefined
+
 export function ChatPage({ sessionId: routeId, project: routeProject }: { sessionId?: string; project?: string }) {
   const { t } = useI18n()
   const navigate = useNavigate()
@@ -657,7 +663,14 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
   const activeProject = projects.find((project) => project.id === currentProject)
   const newProjectAction = t('nav.newProjectEllipsis')
 
-  const selectSession = (id: string) => {
+  useEffect(() => {
+    if (!loaded || focusOnLoad !== sessionId) {return}
+    focusOnLoad = undefined
+    setFocusRequest((count) => (count ?? 0) + 1)
+  }, [loaded, sessionId])
+
+  const selectSession = (id: string, pointer = false) => {
+    focusOnLoad = pointer && window.matchMedia('(pointer: fine)').matches ? id : undefined
     creation.current++
     setCreated(undefined)
     setStartError(undefined)

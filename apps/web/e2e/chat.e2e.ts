@@ -798,6 +798,11 @@ test('a desk opens a new chat ready to type in its project; shortcuts reach sear
   await expect(page.getByTestId('session-search')).toBeFocused()
   await page.keyboard.press('ControlOrMeta+Shift+O')
   await expect(composerInput(page)).toBeFocused()
+  await send(page, 'remember the cursor')
+  await newChat(page)
+  await page.getByTestId('session-row').filter({ hasText: 'remember the cursor' }).click()
+  await expect(page.getByTestId('user-message')).toHaveText('remember the cursor')
+  await expect(composerInput(page)).toBeFocused()
 })
 
 test('no horizontal overflow at 1440, 768 and 375; the phone opens sessions from the title row', async ({ page }) => {
