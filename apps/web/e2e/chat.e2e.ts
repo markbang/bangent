@@ -688,9 +688,9 @@ test('rename rolls back and a visited transcript renders before its snapshot', a
   await expect(page.locator('main h1')).toHaveText('original title')
   await expect(page.getByTestId('composer-error')).toBeVisible()
   const snapshot = Promise.withResolvers<void>()
-  await page.route(`**/sessions/${first}`, async (route) => { await snapshot.promise; await route.continue() }, { times: 1 })
+  await page.route((url) => url.pathname === `/api/sessions/${first}`, async (route) => { await snapshot.promise; await route.continue() }, { times: 1 })
   await sidebar(page).getByTestId('session-row').filter({ hasText: 'cached conversation' }).click()
-  await expect(page.locator('main')).toHaveAttribute('aria-busy', 'true')
+  await expect(page.getByTestId('transcript-skeleton')).toHaveCount(0)
   await expect(lastAssistantText(page)).toHaveText('ack: cached conversation')
   snapshot.resolve()
   await sessionReady(page)
@@ -713,6 +713,35 @@ test('attachments: an image goes with the prompt and shows in it; an oversize fi
   await page.getByTestId('send-button').click()
   await expect(page.getByTestId('composer-error')).toContainText('big.bin is 10.0 MB; the maximum is 10 MB.')
   await expect(composerInput(page)).toHaveValue('too big')
+})
+
+test('a cold reload loads the transcript and session list independently', async ({ page }) => {
+  await open(page)
+  await newChat(page)
+  await send(page, 'slow reload')
+  const id = await sessionReady(page)
+  await expect(lastAssistantText(page)).toHaveText('ack: slow reload')
+
+  const list = Promise.withResolvers<void>()
+  const snapshot = Promise.withResolvers<void>()
+  await page.route((url) => url.pathname === '/api/sessions', async (route) => {
+    if (route.request().headers().accept?.includes('text/event-stream') !== true) {return route.continue()}
+    await list.promise
+    await route.continue()
+  })
+  await page.route((url) => url.pathname === `/api/sessions/${id}`, async (route) => { await snapshot.promise; await route.continue() }, { times: 1 })
+  await page.reload({ waitUntil: 'domcontentloaded' })
+  await expect(sidebar(page).getByTestId('sessions-skeleton')).toBeVisible()
+  await expect(sidebar(page).getByText('No sessions')).toHaveCount(0)
+  await expect(page.getByTestId('transcript-skeleton')).toBeVisible()
+
+  snapshot.resolve()
+  await expect(lastAssistantText(page)).toHaveText('ack: slow reload')
+  await expect(page.getByTestId('transcript-skeleton')).toHaveCount(0)
+
+  list.resolve()
+  await expect(sidebar(page).getByTestId('session-row').filter({ hasText: 'slow reload' })).toBeVisible()
+  await expect(sidebar(page).getByTestId('sessions-skeleton')).toHaveCount(0)
 })
 
 test('a session keeps its conversation and draft across reloads; an unknown one falls back', async ({ page }) => {

@@ -23,6 +23,7 @@ import { FileIndex } from './file-index'
 import { FilePanel, PreviewContext } from './file-preview';
 import type { PreviewTarget } from './file-preview';
 import { ShareSessionDialog } from './share-session-dialog'
+import { LoadingSkeleton, LoadingStatus } from './loading-skeleton'
 import { MessageList } from './message-list'
 import { ScrollRail } from './scroll-rail'
 import { ScrollThumb } from './scroll-thumb'
@@ -485,7 +486,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
   const [chosenThinking, setChosenThinking] = useState<string>()
   const creation = useRef(0)
   const sessionId = routeId
-  const { sessions, rename } = useLiveSessions()
+  const { sessions, loading: sessionsLoading, rename } = useLiveSessions()
   const [projects, setProjects] = useState<ReadonlyArray<Project>>(() => peek<ProjectList>('projects')?.projects ?? [])
   const [sheetOpen, setSheetOpen] = useState(false)
   /** The file panel: closed, open on the file list (`target` null), or open on one file. */
@@ -536,7 +537,8 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
   const ready = load.status === 'ready' && load.snapshot.session.id === sessionId
   const view = ready ? load.view : undefined
   const snapshot = ready ? load.snapshot : undefined
-  const transcript = view ?? history?.view
+  const transcript = view ?? (load.status !== 'missing' ? history?.view : undefined)
+  const transcriptLoading = sessionId !== undefined && !ready && load.status !== 'missing' && transcript === undefined
   const base = ready ? load.base : (history?.base ?? 0)
   const { pending, submit } = useSubmissions(sessionId, view?.promptReceipts, snapshot?.cursor === null ? reload : undefined, t)
   const fileIndex = useMemo(() => (sessionId ? new FileIndex((paths) => api.sessions.checkFiles(sessionId, paths)) : undefined), [sessionId])
@@ -992,6 +994,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
     <ConversationList
       projects={projects}
       sessions={visibleSessions}
+      loading={sessionsLoading}
       query={filter}
       renameSignal={renameSignal}
       renameOnMount={renameOnMount}
@@ -1117,7 +1120,9 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
         </header>
 
         <div {...props(styles.viewport)}>
-          <div ref={scrollRef} onScroll={onScroll} {...props(styles.scroll, firstPrompt && styles.emptyScroll)}>
+          <LoadingStatus loading={transcriptLoading} label={t('transcript.loading')} />
+          <div ref={scrollRef} onScroll={onScroll} aria-busy={transcriptLoading} {...props(styles.scroll, firstPrompt && styles.emptyScroll)}>
+            {transcriptLoading ? <div {...props(page.column, styles.messages)}><LoadingSkeleton kind="transcript" /></div> : null}
             {transcript && hasMessages ? (
               <div ref={observeContent} {...props(page.column, styles.messages)}>
                 <PreviewContext value={previewContext}><MessageList view={transcript} sessionId={sessionId} base={base} earlier={earlier === 'failed' ? () => setEarlier('idle') : undefined} pending={pending} retry={(item) => void submit(item)} /></PreviewContext>

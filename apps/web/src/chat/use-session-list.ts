@@ -15,6 +15,7 @@ function applyListEvent(rows: ReadonlyArray<SessionListEntry>, event: SessionLis
 /** The rail follows row changes independently of which transcript is open. */
 export function useSessionList(enabled: boolean) {
   const [sessions, setSessions] = useState<ReadonlyArray<SessionListEntry>>([])
+  const [loading, setLoading] = useState(true)
   const [titles, setTitles] = useState<Record<string, { title: string; token: symbol }>>({})
   const rename = async (id: string, title: string) => {
     const token = Symbol()
@@ -39,6 +40,7 @@ export function useSessionList(enabled: boolean) {
         for await (const event of api.sessions.watchList({ signal: abort.signal })) {
           if (abort.signal.aborted) {return}
           setSessions((rows) => applyListEvent(rows, event))
+          if (event.type === 'snapshot') {setLoading(false)}
         }
       } catch (error) {
         if (!abort.signal.aborted) {warn('Watching sessions failed', error)}
@@ -48,5 +50,5 @@ export function useSessionList(enabled: boolean) {
     void follow()
     return () => { abort.abort(); clearTimeout(timer) }
   }, [enabled])
-  return { sessions: sessions.map((row) => titles[row.id] ? { ...row, title: titles[row.id].title } : row), rename }
+  return { loading, sessions: sessions.map((row) => titles[row.id] ? { ...row, title: titles[row.id].title } : row), rename }
 }

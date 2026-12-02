@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { cached, forget, peek } from '../src/request-cache'
+import { cached, forget, peek, remember } from '../src/request-cache'
 
 /** The error a promise rejects with, so a test can assert on it without `await expect`. */
 async function rejection(promise: Promise<unknown>): Promise<Error> {
@@ -61,6 +61,32 @@ describe('request cache', () => {
     forget('session:a:')
     expect(peek('session:a:models')).toBeUndefined()
     expect(peek('session:b:models')).toBe(3)
+  })
+
+  test('a pending load cannot repopulate a forgotten key', async () => {
+    const deferred = Promise.withResolvers<string>()
+    const pending = cached('forgotten:pending', () => deferred.promise, 1000)
+    forget('forgotten:')
+    deferred.resolve('old')
+    expect(await pending).toBe('old')
+    expect(peek('forgotten:pending')).toBeUndefined()
+  })
+
+  test.each([true, false])('a pending load cannot overwrite a newer write (succeeds: %s)', async (succeeds) => {
+    const key = `remembered:${succeeds}`
+    remember(key, 'previous')
+    const deferred = Promise.withResolvers<string>()
+    const pending = cached(key, () => deferred.promise, 0)
+    remember(key, 'new')
+    if (succeeds) {
+      deferred.resolve('old')
+      expect(await pending).toBe('old')
+    } else {
+      const failed = rejection(pending)
+      deferred.reject(new Error('offline'))
+      expect((await failed).message).toBe('offline')
+    }
+    expect(peek(key)).toBe('new')
   })
 
   test('a failed load is not cached and leaves the previous answer in place', async () => {

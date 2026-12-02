@@ -30,17 +30,21 @@ export function cached<T>(key: string, load: () => Promise<T>, maxAgeMs: number)
   if (entry?.pending) {return entry.pending as Promise<T>}
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Same erasure: a hit returns what the loader produced.
   if (entry !== undefined && Date.now() - entry.at < maxAgeMs) {return Promise.resolve(entry.value as T)}
+  const next: Entry = { value: entry?.value, at: entry?.at ?? 0 }
   const pending = Promise.resolve().then(load).then(
     (value) => {
-      entries.set(key, { value, at: Date.now() })
+      if (entries.get(key) === next) {entries.set(key, { value, at: Date.now() })}
       return value
     },
     (error: unknown) => {
-      if (entry === undefined) {entries.delete(key)}
-      else {entries.set(key, { value: entry.value, at: entry.at })}
+      if (entries.get(key) === next) {
+        if (entry === undefined) {entries.delete(key)}
+        else {entries.set(key, entry)}
+      }
       throw error
     },
   )
-  entries.set(key, { value: entry?.value, at: entry?.at ?? 0, pending })
+  next.pending = pending
+  entries.set(key, next)
   return pending
 }

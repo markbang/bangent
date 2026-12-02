@@ -7,6 +7,7 @@ import type { KeyboardEvent } from 'react'
 import { useI18n } from '../i18n/locale'
 import { translator } from '../i18n/translate'
 import type { Translate } from '../i18n/translate'
+import { LoadingSkeleton, LoadingStatus } from './loading-skeleton'
 import { relativeSessionTime } from './session-time'
 
 /** The scope that shows every project's sessions. */
@@ -15,6 +16,7 @@ export const allProjects = 'all'
 export interface ConversationListProps {
   projects: ReadonlyArray<Project>
   sessions: ReadonlyArray<Session>
+  loading: boolean
   activeId: string
   /** The project the list is scoped to, or `all` for every project. */
   scope: string
@@ -295,6 +297,7 @@ function ScopePicker({ projects, counts, scope, onSelect, onNewProject }: ScopeP
 export function ConversationList({
   projects,
   sessions: allSessions,
+  loading,
   activeId,
   scope,
   onSelectScope,
@@ -488,7 +491,8 @@ export function ConversationList({
           />
         ) : null}
       </div>
-      {shown.length > 0 ? (
+      <LoadingStatus loading={loading} label={t('nav.loadingSessions')} />
+      {loading ? <LoadingSkeleton kind="sessions" /> : shown.length > 0 ? (
         <ul data-testid="session-list" {...props(styles.list)}>
           {shown.map(renderSessionRow)}
         </ul>
