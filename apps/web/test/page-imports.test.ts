@@ -9,7 +9,7 @@ async function importsOf(relativePath: string): Promise<Array<string>> {
   return transpiler.scanImports(source).map((entry) => entry.path)
 }
 
-const forbidden = (path: string) => path.startsWith('@base-ui/react') || path.startsWith('@ui-sdk/')
+const forbidden = (path: string) => path.startsWith('@ui-sdk/')
 
 describe('apps/web widget ownership', () => {
   test('routes/_chat.index.tsx renders the local ChatPage and no widget library', async () => {
@@ -62,7 +62,7 @@ describe('apps/web widget ownership', () => {
     expect(offenders).toEqual([])
   })
 
-  test('no apps/web source imports Base UI or UI SDK directly', async () => {
+  test('no apps/web source imports UI SDK directly', async () => {
     const files = await Array.fromAsync(new Bun.Glob('**/*.{ts,tsx}').scan(srcDir))
     const offenders: Array<string> = []
     for (const file of files) {

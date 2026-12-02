@@ -1,11 +1,9 @@
-import { Menu as BaseMenu } from '@base-ui/react/menu'
+import { Menu as SdkMenu, MenuContent, MenuItem as SdkMenuItem, MenuSeparator, MenuTrigger } from '@ui-sdk/react/menu'
 import { create, props as stylexProps } from '@stylexjs/stylex'
 import type { ReactElement } from 'react'
 import { buttonStyles } from './button'
 import { Icon } from './icons'
 import type { IconName } from './icons'
-import { useSheetHost } from './sheet'
-import { usePortalHost } from './theme-scope'
 import { cx, focusRing, surface } from './styles'
 import { space } from './tokens.stylex'
 
@@ -35,56 +33,51 @@ interface MenuBaseProps {
 export type MenuProps = MenuBaseProps & ({ label: string; trigger?: never } | { trigger: ReactElement; label?: never })
 
 export function Menu({ label, trigger, items, onSelect, triggerTestId, align = 'start' }: MenuProps) {
-  const sheetHost = useSheetHost()
-  const portalHost = usePortalHost()
-  const host = sheetHost ?? portalHost
   return (
-    <BaseMenu.Root>
+    <SdkMenu>
       {trigger ? (
-        <BaseMenu.Trigger data-testid={triggerTestId} render={trigger} />
+        <MenuTrigger data-testid={triggerTestId} render={trigger} />
       ) : (
-        <BaseMenu.Trigger
+        <MenuTrigger
           data-testid={triggerTestId}
           className={cx(buttonStyles.base, buttonStyles.line, focusRing.ring)}
         >
           {label}
-        </BaseMenu.Trigger>
+        </MenuTrigger>
       )}
-      <BaseMenu.Portal container={host}>
-        <BaseMenu.Positioner sideOffset={8} align={align}>
-          <BaseMenu.Popup {...stylexProps(surface.popup)}>
-            {items.map((item, index) => {
-              if (typeof item !== 'string' && 'separator' in item) {
-                return <BaseMenu.Separator key={`separator-${index}`} {...stylexProps(surface.separator)} />
+      <MenuContent sideOffset={8} align={align} {...stylexProps(surface.popup)}>
+        {items.map((item, index) => {
+          if (typeof item !== 'string' && 'separator' in item) {
+            return <MenuSeparator key={`separator-${index}`} {...stylexProps(surface.separator)} />
+          }
+          const entry = typeof item === 'string' ? { label: item } : item
+          return (
+            <SdkMenuItem
+              key={entry.label}
+              label={entry.label}
+              destructive={entry.tone === 'danger'}
+              onSelect={() => onSelect(entry.label)}
+              className={(state) =>
+                cx(
+                  surface.item,
+                  state.highlighted && surface.itemHighlighted,
+                  entry.tone === 'danger' && surface.itemDanger,
+                  state.disabled && surface.itemDisabled,
+                  focusRing.ring,
+                )
               }
-              const entry = typeof item === 'string' ? { label: item } : item
-              return (
-                <BaseMenu.Item
-                  key={entry.label}
-                  onClick={() => onSelect(entry.label)}
-                  className={(state) =>
-                    cx(
-                      surface.item,
-                      state.highlighted && surface.itemHighlighted,
-                      entry.tone === 'danger' && surface.itemDanger,
-                      state.disabled && surface.itemDisabled,
-                      focusRing.ring,
-                    )
-                  }
-                >
-                  {entry.icon ? (
-                    <span {...stylexProps(styles.label)}>
-                      <Icon name={entry.icon} tone={entry.tone === 'danger' ? 'inherit' : 'muted'} />
-                      <span {...stylexProps(styles.text)}>{entry.label}</span>
-                    </span>
-                  ) : entry.label}
-                  {entry.shortcut ? <kbd {...stylexProps(surface.kbd)}>{entry.shortcut}</kbd> : null}
-                </BaseMenu.Item>
-              )
-            })}
-          </BaseMenu.Popup>
-        </BaseMenu.Positioner>
-      </BaseMenu.Portal>
-    </BaseMenu.Root>
+            >
+              {entry.icon ? (
+                <span {...stylexProps(styles.label)}>
+                  <Icon name={entry.icon} tone={entry.tone === 'danger' ? 'inherit' : 'muted'} />
+                  <span {...stylexProps(styles.text)}>{entry.label}</span>
+                </span>
+              ) : entry.label}
+              {entry.shortcut ? <kbd {...stylexProps(surface.kbd)}>{entry.shortcut}</kbd> : null}
+            </SdkMenuItem>
+          )
+        })}
+      </MenuContent>
+    </SdkMenu>
   )
 }

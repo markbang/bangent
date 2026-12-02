@@ -1,9 +1,8 @@
-import { Popover } from '@base-ui/react/popover'
+import { Popover, PopoverContent } from '@ui-sdk/react/popover'
 import { create, props as stylexProps } from '@stylexjs/stylex'
-import { useEffect } from 'react';
+import { useEffect, useMemo } from 'react';
 import type { RefObject } from 'react';
 import { Icon } from './icons'
-import { usePortalHost } from './theme-scope'
 import { surface } from './styles'
 import { border, breakpoint, color, radius, size, space, type } from './tokens.stylex'
 
@@ -37,17 +36,12 @@ const visibleRows = 8
 export const composerOptionId = (menuId: string, index: number) => `${menuId}-option-${index}`
 
 const styles = create({
-  positioner: {
-    width: `min(${size.dialogWidth}, var(--anchor-width))`,
-    maxWidth: 'var(--available-width)',
-    paddingBottom: space.xs,
-    zIndex: 1,
-  },
   popup: {
     boxSizing: 'border-box',
-    width: '100%',
+    width: `min(${size.dialogWidth}, var(--anchor-width))`,
+    maxWidth: 'var(--available-width)',
     minWidth: 0,
-    maxHeight: `min(calc(${size.control} * ${visibleRows} + ${space.md}), var(--available-height) - ${space.xs})`,
+    maxHeight: `min(calc(${size.control} * ${visibleRows} + ${space.md}), var(--available-height))`,
     overflowY: 'auto',
   },
   option: {
@@ -113,13 +107,13 @@ export function ComposerMenu({
   onSelect,
   onClose,
 }: ComposerMenuProps) {
-  const host = usePortalHost()
+  const anchorRect = useMemo(() => ({ getBoundingClientRect: () => anchor.current?.getBoundingClientRect() ?? new DOMRect() }), [anchor])
   useEffect(() => {
     if (open) {document.getElementById(composerOptionId(id, activeIndex))?.scrollIntoView({ block: 'nearest' })}
   }, [open, id, activeIndex])
 
   return (
-    <Popover.Root
+    <Popover
       open={open}
       onOpenChange={(next, details) => {
         if (next) {return}
@@ -131,54 +125,47 @@ export function ComposerMenu({
         onClose()
       }}
     >
-      <Popover.Portal container={host}>
-        <Popover.Positioner
-          anchor={anchor}
-          side="top"
-          align="start"
-          sideOffset={0}
-          collisionPadding={0}
-          collisionAvoidance={{ side: 'none', align: 'shift' }}
-          {...stylexProps(styles.positioner)}
-        >
-          <Popover.Popup
-            data-testid="composer-menu"
-            initialFocus={false}
-            finalFocus={false}
-            onMouseDown={(event) => event.preventDefault()}
-            {...stylexProps(surface.popup, styles.popup)}
-          >
-            <div role="listbox" id={id} aria-label={label}>
-              {options.length === 0 && (
-                <p role="option" aria-disabled="true" data-testid="composer-menu-empty" {...stylexProps(styles.empty)}>{emptyText}</p>
-              )}
-              {options.map((option, index) => (
-                <div
-                  key={option.id}
-                  id={composerOptionId(id, index)}
-                  role="option"
-                  aria-selected={option.checked ?? (index === activeIndex)}
-                  data-selected={index === activeIndex ? 'true' : undefined}
-                  data-testid="composer-option"
-                  data-separated={option.separated ? 'true' : undefined}
-                  onPointerMove={() => {
-                    if (index !== activeIndex) {onActiveChange(index)}
-                  }}
-                  onClick={() => onSelect(index)}
-                  {...stylexProps(styles.option, option.separated && styles.separated, index === activeIndex && surface.itemHighlighted)}
-                >
-                  <span {...stylexProps(styles.label, option.mono && styles.mono)}>{option.label}</span>
-                  {(option.checked ?? (index === activeIndex)) ? (
-                    <span data-testid="composer-option-check" aria-hidden="true" {...stylexProps(styles.check)}>
-                      <Icon name="check" tone="inherit" />
-                    </span>
-                  ) : null}
-                </div>
-              ))}
+      <PopoverContent
+        anchor={anchorRect}
+        side="top"
+        align="start"
+        sideOffset={4}
+        collisionPadding={0}
+        data-testid="composer-menu"
+        initialFocus="none"
+        finalFocus="none"
+        onMouseDown={(event) => event.preventDefault()}
+        {...stylexProps(surface.popup, styles.popup)}
+      >
+        <div role="listbox" id={id} aria-label={label}>
+          {options.length === 0 && (
+            <p role="option" aria-disabled="true" data-testid="composer-menu-empty" {...stylexProps(styles.empty)}>{emptyText}</p>
+          )}
+          {options.map((option, index) => (
+            <div
+              key={option.id}
+              id={composerOptionId(id, index)}
+              role="option"
+              aria-selected={option.checked ?? (index === activeIndex)}
+              data-selected={index === activeIndex ? 'true' : undefined}
+              data-testid="composer-option"
+              data-separated={option.separated ? 'true' : undefined}
+              onPointerMove={() => {
+                if (index !== activeIndex) {onActiveChange(index)}
+              }}
+              onClick={() => onSelect(index)}
+              {...stylexProps(styles.option, option.separated && styles.separated, index === activeIndex && surface.itemHighlighted)}
+            >
+              <span {...stylexProps(styles.label, option.mono && styles.mono)}>{option.label}</span>
+              {(option.checked ?? (index === activeIndex)) ? (
+                <span data-testid="composer-option-check" aria-hidden="true" {...stylexProps(styles.check)}>
+                  <Icon name="check" tone="inherit" />
+                </span>
+              ) : null}
             </div>
-          </Popover.Popup>
-        </Popover.Positioner>
-      </Popover.Portal>
-    </Popover.Root>
+          ))}
+        </div>
+      </PopoverContent>
+    </Popover>
   )
 }

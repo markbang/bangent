@@ -13,8 +13,8 @@ A single-user, self-hosted personal agent. Phone-first web UI, real isolation fo
 - E2B as the sandbox API. Embed when the host has KVM; E2B Cloud otherwise. We do not implement our own VM layer.
 - Bun + Hono outside, TanStack Start inside for SSR. Two entries in dev (vite, bun) is accepted.
 - AI SDK UI for chat state and streams; the contract is Pi events → UIMessage parts plus a resumable cursor.
-- Base UI for every standard widget (dialog, menu, select, tabs, switch, tooltip, popover, slider): it is the component layer we do not rebuild.
-- UI SDK only for behavior Base UI does not ship — canvas selection, split-pane drag and resize, mobile swipe sheets, focus recovery, and agent-generated surfaces. It never re-implements a widget Base UI already has.
+- Base UI for every standard widget (dialog, menu, select, tabs, switch, tooltip, popover, slider): it is the component layer we do not rebuild. *Superseded by 0026: UI SDK owns every widget.*
+- UI SDK only for behavior Base UI does not ship — canvas selection, split-pane drag and resize, mobile swipe sheets, focus recovery, and agent-generated surfaces. It never re-implements a widget Base UI already has. *Superseded by 0026.*
 - StyleX for styling both. Tailwind is excluded: it would duplicate the styling layer.
 - `@pierre/diffs` and `@pierre/trees` for code and file rendering.
 - SQLite and files; no Postgres, no Redis.
@@ -57,4 +57,4 @@ The decisions above stay as history. Where they conflict with this amendment, th
 
 Date: 2026-11-29
 
-Use [Vercel Geist](https://vercel.com/geist/introduction) for typography, colours, control states and materials, through Bangent’s existing StyleX tokens. It is a visual reference, not a second widget runtime. Base UI and UI SDK retain the ownership above. Ship the two licensed WOFF2 files with the app instead of introducing a Next.js or external font-service dependency. [Page rules and adaptations](../../DESIGN.md#page-rules).
+Use [Vercel Geist](https://vercel.com/geist/introduction) for typography, colours, control states and materials, through Bangent’s existing StyleX tokens. It is a visual reference, not a second widget runtime. UI SDK owns the widgets (0026). Ship the two licensed WOFF2 files with the app instead of introducing a Next.js or external font-service dependency. [Page rules and adaptations](../../DESIGN.md#page-rules).

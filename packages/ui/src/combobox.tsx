@@ -1,11 +1,22 @@
-import { Combobox as BaseCombobox } from '@base-ui/react/combobox'
+import {
+  Combobox as SdkCombobox,
+  ComboboxClear,
+  ComboboxContent,
+  ComboboxEmpty,
+  ComboboxInput,
+  ComboboxItem,
+  ComboboxItemIndicator,
+  ComboboxLabel,
+  ComboboxList,
+  ComboboxTrigger,
+} from '@ui-sdk/react/combobox'
+import type { ListData, ListItem } from '@ui-sdk/react/combobox'
 import { create, props as stylexProps } from '@stylexjs/stylex'
 import { fuzzyScore, matchRanges, matchSegments } from '@ui-sdk/core/text-match'
-import { useId, useMemo, useRef, useState } from 'react';
-import type { ReactElement, RefObject } from 'react';
+import { useId, useMemo, useRef, useState } from 'react'
+import type { ReactElement, RefObject } from 'react'
 import { Icon } from './icons'
 import { cx, focusRing, surface } from './styles'
-import { usePortalHost } from './theme-scope'
 import { border, color, focus, radius, size, space, type } from './tokens.stylex'
 
 export interface ComboboxOption {
@@ -40,16 +51,12 @@ const styles = create({
     gap: space.xs,
     paddingInlineEnd: space.xs,
   },
-  list: {
+  popup: {
     maxHeight: 'var(--available-height)',
     overflowY: 'auto',
   },
-  positioner: {
-    width: `min(${size.modelPicker}, calc(100vw - ${space.lg} * 2), var(--available-width))`,
-    zIndex: 1,
-    paddingBlock: space.xs,
-  },
   picker: {
+    width: `min(${size.modelPicker}, calc(100vw - ${space.lg} * 2), var(--available-width))`,
     display: 'flex',
     flexDirection: 'column',
     minWidth: 0,
@@ -112,59 +119,55 @@ export function Combobox({
   showOptionsLabel = 'Show options',
   inputTestId,
 }: ComboboxProps) {
-  const inputId = useId()
-  const host = usePortalHost()
+  const items = useMemo(() => options.map(toItem), [options])
   return (
-    <BaseCombobox.Root
-      items={options}
-      defaultValue={defaultValue}
-      itemToStringLabel={(option: ComboboxOption) => option.label}
-      onValueChange={(option: ComboboxOption | null) => onValueChange(option)}
+    <SdkCombobox
+      items={items}
+      defaultValue={defaultValue?.value ?? null}
+      onValueChange={(value) => onValueChange(options.find((option) => option.value === value) ?? null)}
     >
       <div {...stylexProps(styles.field)}>
-        <label htmlFor={inputId} {...stylexProps(surface.label)}>
-          {label}
-        </label>
-        <BaseCombobox.InputGroup {...stylexProps(surface.field, styles.inputGroup, focusRing.field)}>
-          <BaseCombobox.Input
-            id={inputId}
-            placeholder={placeholder}
-            data-testid={inputTestId}
-            {...stylexProps(surface.input, surface.embedded)}
-          />
-          <BaseCombobox.Clear aria-label={clearLabel} data-icon-only="" {...stylexProps(surface.iconButton, focusRing.ring)}>
+        <ComboboxLabel {...stylexProps(surface.label)}>{label}</ComboboxLabel>
+        <div {...stylexProps(surface.field, styles.inputGroup, focusRing.field)}>
+          <ComboboxInput placeholder={placeholder} data-testid={inputTestId} {...stylexProps(surface.input, surface.embedded)} />
+          <ComboboxClear aria-label={clearLabel} data-icon-only="" {...stylexProps(surface.iconButton, focusRing.ring)}>
             <Icon name="x" tone="inherit" />
-          </BaseCombobox.Clear>
-          <BaseCombobox.Trigger
-            aria-label={showOptionsLabel}
-            data-icon-only=""
-            {...stylexProps(surface.iconButton, focusRing.ring)}
-          >
+          </ComboboxClear>
+          <ComboboxTrigger aria-label={showOptionsLabel} data-icon-only="" {...stylexProps(surface.iconButton, focusRing.ring)}>
             <Icon name="chevron-down" tone="inherit" />
-          </BaseCombobox.Trigger>
-        </BaseCombobox.InputGroup>
+          </ComboboxTrigger>
+        </div>
       </div>
-      <BaseCombobox.Portal container={host}>
-        <BaseCombobox.Positioner sideOffset={8} align="start">
-          <BaseCombobox.Popup {...stylexProps(surface.popup)}>
-            <BaseCombobox.Empty {...stylexProps(styles.empty)}>{emptyText}</BaseCombobox.Empty>
-            <BaseCombobox.List {...stylexProps(styles.list)}>
-              {(option: ComboboxOption) => <OptionRow key={option.value} option={option} />}
-            </BaseCombobox.List>
-          </BaseCombobox.Popup>
-        </BaseCombobox.Positioner>
-      </BaseCombobox.Portal>
-    </BaseCombobox.Root>
+      <ComboboxContent sideOffset={8} align="start" {...stylexProps(surface.popup, styles.popup)}>
+        <ComboboxEmpty {...stylexProps(styles.empty)}>{emptyText}</ComboboxEmpty>
+        <ComboboxList>
+          {({ items: shown }) => shown.map((item) => {
+            const option = options.find((entry) => entry.value === valueOf(item))
+            return option ? <OptionRow key={option.value} option={option} /> : null
+          })}
+        </ComboboxList>
+      </ComboboxContent>
+    </SdkCombobox>
   )
+}
+
+function toItem(option: ComboboxOption): ListItem {
+  return { value: option.value, label: option.label, keywords: [option.value] }
+}
+
+function valueOf(item: ListData<unknown>[number]): string | null {
+  if (typeof item === 'string') {return item}
+  return 'value' in item && typeof item.value === 'string' ? item.value : null
 }
 
 function OptionRow({ option, query, picker = false }: { option: ComboboxOption; query?: string; picker?: boolean }) {
   const descriptionId = useId()
   const parts = query ? matchSegments(option.label, matchRanges(option.label, query, 'fuzzy')) : null
-  const check = <BaseCombobox.ItemIndicator {...stylexProps(styles.indicator)}><Icon name="check" tone="inherit" /></BaseCombobox.ItemIndicator>
+  const check = <ComboboxItemIndicator {...stylexProps(styles.indicator)}><Icon name="check" tone="inherit" /></ComboboxItemIndicator>
   return (
-    <BaseCombobox.Item
-      value={option}
+    <ComboboxItem
+      value={option.value}
+      label={option.label}
       aria-describedby={option.figure ? descriptionId : undefined}
       className={(state) => cx(surface.item, picker && styles.pickerRow, state.highlighted && (picker ? styles.cursor : surface.itemHighlighted), state.disabled && surface.itemDisabled)}
     >
@@ -176,7 +179,7 @@ function OptionRow({ option, query, picker = false }: { option: ComboboxOption; 
       {option.figure && <span aria-hidden="true" title={option.figure.description} {...stylexProps(styles.figure)}>{option.figure.text}</span>}
       {option.figure && <span id={descriptionId} hidden>{option.figure.description}</span>}
       {!picker && check}
-    </BaseCombobox.Item>
+    </ComboboxItem>
   )
 }
 
@@ -202,74 +205,65 @@ export interface SearchPickerProps {
 export function SearchPicker({
   trigger, anchor, returnFocus, open, onOpenChange, options, value, onValueChange, label, lang, searchLabel, scope, align = 'start', figureLabel, emptyText, noMatchText,
 }: SearchPickerProps) {
-  const host = usePortalHost()
-  const input = useRef<HTMLInputElement>(null)
-  const popup = useRef<HTMLDivElement>(null)
   const [query, setQuery] = useState('')
-  const filtered = useMemo(() => {
-    if (!query.trim()) {return options}
-    return options
-      .map((option) => ({ option, score: Math.max(fuzzyScore(option.label, query), fuzzyScore(option.value, query)) }))
-      .filter(({ score }) => score > 0)
-      .sort((a, b) => b.score - a.score)
-      .map(({ option }) => option)
-  }, [options, query])
+  const [touch, setTouch] = useState(false)
+  const input = useRef<HTMLInputElement>(null)
+  const items = useMemo(() => options.map(toItem), [options])
+  const byValue = useMemo(() => new Map(options.map((option) => [option.value, option])), [options])
+  const anchorRect = useMemo(() => ({
+    getBoundingClientRect: () => anchor.current?.getBoundingClientRect() ?? new DOMRect(),
+  }), [anchor])
   return (
-    <BaseCombobox.Root
-      items={options}
-      filteredItems={filtered}
+    <SdkCombobox
+      items={items}
+      filter={(item, text) => Math.max(fuzzyScore(item.label, text), fuzzyScore(item.value, text))}
       autoHighlight
       open={open}
-      onOpenChange={(next) => {
-        if (!next) {setQuery('')}
+      onOpenChange={(next, details) => {
+        if (next) {setTouch(details.source === 'touch')}
+        else {setQuery('')}
         onOpenChange(next)
       }}
-      inputValue={query}
-      onInputValueChange={(text, { reason }) => {
-        if (reason === 'input-change' || reason === 'input-clear') {setQuery(text)}
+      onOpenChangeComplete={(next) => {
+        if (touch) {return}
+        (next ? input : returnFocus).current?.focus()
       }}
-      value={options.find((item) => item.value === value) ?? null}
-      isItemEqualToValue={(a, b) => a.value === b.value}
-      onValueChange={(item) => { if (item) {onValueChange(item.value)} }}
+      query={query}
+      onQueryChange={(text, { reason }) => setQuery(reason === 'input-change' ? text : '')}
+      value={value}
+      onValueChange={(next) => { if (next !== null) {onValueChange(next)} }}
     >
-      <BaseCombobox.Trigger lang={lang} render={trigger} />
-      <BaseCombobox.Portal container={host}>
-        <BaseCombobox.Positioner anchor={anchor} side="top" align={align} {...stylexProps(styles.positioner)}>
-          <BaseCombobox.Popup
-            ref={popup}
-            lang={lang}
-            aria-label={label}
-            initialFocus={(kind) => kind === 'touch' ? popup.current : input.current}
-            finalFocus={(kind) => kind === 'touch' ? true : returnFocus.current}
-            {...stylexProps(surface.popup, styles.picker)}
-          >
-            <div {...stylexProps(styles.search)}>
-              <Icon name="search" />
-              <BaseCombobox.Input
-                ref={input}
-                aria-label={searchLabel}
-                placeholder={scope && figureLabel ? `${searchLabel} · ${scope}` : searchLabel}
-                autoComplete="off"
-                spellCheck={false}
-                onKeyDown={(event) => {
-                  if (event.key !== 'Enter') {return}
-                  if (event.nativeEvent.isComposing || event.keyCode === 229) {return event.preventBaseUIHandler()}
-                  if (filtered.length === 0) {
-                    event.preventDefault()
-                    event.preventBaseUIHandler()
-                  }
-                }}
-                {...stylexProps(surface.input, surface.embedded, styles.searchInput)}
-              />
-              {(figureLabel || scope) && <span {...stylexProps(styles.caption)}>{figureLabel || scope}</span>}
-            </div>
-            <BaseCombobox.Empty {...stylexProps(styles.empty)}>{options.length ? noMatchText : emptyText}</BaseCombobox.Empty>
-            <BaseCombobox.List aria-label={label} {...stylexProps(styles.pickerList)}>
-              {(option: ComboboxOption) => <OptionRow key={option.value} option={option} picker query={query} />}
-            </BaseCombobox.List>
-          </BaseCombobox.Popup>
-        </BaseCombobox.Positioner>
-      </BaseCombobox.Portal>
-    </BaseCombobox.Root>
+      <ComboboxTrigger lang={lang} aria-haspopup="dialog" render={trigger} />
+      <ComboboxContent
+        anchor={anchorRect}
+        side="top"
+        align={align}
+        sideOffset={0}
+        lang={lang}
+        role="dialog"
+        aria-label={label}
+        {...stylexProps(surface.popup, styles.picker)}
+      >
+        <div {...stylexProps(styles.search)}>
+          <Icon name="search" />
+          <ComboboxInput
+            ref={input}
+            aria-label={searchLabel}
+            placeholder={scope && figureLabel ? `${searchLabel} · ${scope}` : searchLabel}
+            autoComplete="off"
+            spellCheck={false}
+            {...stylexProps(surface.input, surface.embedded, styles.searchInput)}
+          />
+          {(figureLabel || scope) && <span {...stylexProps(styles.caption)}>{figureLabel || scope}</span>}
+        </div>
+        <ComboboxEmpty {...stylexProps(styles.empty)}>{options.length ? noMatchText : emptyText}</ComboboxEmpty>
+        <ComboboxList aria-label={label} {...stylexProps(styles.pickerList)}>
+          {({ items: shown }) => shown.map((item) => {
+            const option = byValue.get(valueOf(item) ?? '')
+            return option ? <OptionRow key={option.value} option={option} picker query={query} /> : null
+          })}
+        </ComboboxList>
+      </ComboboxContent>
+    </SdkCombobox>
   )
 }

@@ -1,4 +1,4 @@
-import { Collapsible } from '@base-ui/react/collapsible'
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from '@ui-sdk/react/collapsible'
 import { create, props as stylexProps } from '@stylexjs/stylex'
 import type { ReactNode } from 'react'
 import { buttonStyles } from './button'
@@ -55,21 +55,21 @@ export function Disclosure({
   panelTestId,
 }: DisclosureProps) {
   return (
-    <Collapsible.Root
+    <Collapsible
       defaultOpen={defaultOpen}
       open={open}
       onOpenChange={onOpenChange ? (next) => onOpenChange(next) : undefined}
       {...stylexProps(styles.root)}
     >
-      <Collapsible.Trigger
+      <CollapsibleTrigger
         data-testid={triggerTestId}
         className={cx(buttonStyles.base, inline ? styles.inlineTrigger : buttonStyles.block, styles.trigger, focusRing.ring)}
       >
         {trigger}
-      </Collapsible.Trigger>
-      <Collapsible.Panel data-testid={panelTestId} {...stylexProps(styles.panel)}>
+      </CollapsibleTrigger>
+      <CollapsiblePanel data-testid={panelTestId} {...stylexProps(styles.panel)}>
         {children}
-      </Collapsible.Panel>
-    </Collapsible.Root>
+      </CollapsiblePanel>
+    </Collapsible>
   )
 }

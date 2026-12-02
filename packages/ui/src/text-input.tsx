@@ -1,4 +1,4 @@
-import { Input } from '@base-ui/react/input'
+import { Input } from '@ui-sdk/react/input'
 import { create, props as stylexProps } from '@stylexjs/stylex'
 import type { StyleXStyles } from '@stylexjs/stylex'
 import { useId } from 'react';

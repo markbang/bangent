@@ -11,4 +11,4 @@ In Bangent, the model and thinking level in the composer apply to this session. 
 | [Claude Code effort](https://code.claude.com/docs/en/model-config#set-the-effort-level) | Change effort without choosing the model again. 调整档位不必重新选择模型。 |
 | [Beautiful UI Prompt Bar](https://www.beautifului.dev/#prompt-bar) | Text and tools share one boundary as a draft grows. 多行草稿和工具栏仍在同一个输入框内。 |
 
-Bangent uses [Base UI Combobox](https://base-ui.com/react/components/combobox#input-inside-popup) for focus and selection and [UI SDK text matching](https://ui-sdk.dev/docs/react/components/command#highlight-matches) for search. See the picker with test data: [简体中文，浅色](evidence/model-search-zh.webp) · [English, dark](evidence/model-search-dark.webp).
+Bangent uses [UI SDK Combobox](https://ui-sdk.dev/docs/react/components/combobox#input-in-the-popup) for focus and selection and [UI SDK text matching](https://ui-sdk.dev/docs/react/components/command#highlight-matches) for search. See the picker with test data: [简体中文，浅色](evidence/model-search-zh.webp) · [English, dark](evidence/model-search-dark.webp).

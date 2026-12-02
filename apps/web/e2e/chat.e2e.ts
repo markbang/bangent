@@ -175,7 +175,7 @@ test('preview a generated page and tool image without leaving the draft', async 
   await page.setViewportSize({ width: 390, height: 844 })
   await expect(page.getByRole('dialog', { name: 'Files' })).toBeVisible()
   await shot(page, 'file-preview-phone')
-  await page.getByRole('button', { name: 'Close files' }).click()
+  await page.getByRole('dialog', { name: 'Files' }).getByRole('button', { name: 'Close files' }).click()
   await expect(composerInput(page)).toHaveValue('Make the title smaller')
   await send(page, '[[read: pixel.png]]')
   await page.getByRole('button', { name: /^read pixel\.png, / }).click()

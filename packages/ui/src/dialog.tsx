@@ -1,8 +1,15 @@
-import { Dialog as BaseDialog } from '@base-ui/react/dialog'
+import {
+  Dialog as SdkDialog,
+  DialogBackdrop,
+  DialogClose,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+  DialogTrigger,
+} from '@ui-sdk/react/dialog'
 import { create, defaultMarker, props as stylexProps } from '@stylexjs/stylex'
 import type { ReactNode } from 'react'
 import { buttonStyles } from './button'
-import { usePortalHost } from './theme-scope'
 import { cx, focusRing } from './styles'
 import { border, color, radius, shadow, size, space, type } from './tokens.stylex'
 
@@ -33,19 +40,16 @@ const styles = create({
     inset: 0,
     backgroundColor: color.scrim,
   },
-  viewport: {
+  popup: {
     position: 'fixed',
     inset: 0,
-    display: 'flex',
-    alignItems: 'center',
-    justifyContent: 'center',
-    padding: space.lg,
-  },
-  popup: {
+    margin: 'auto',
+    height: 'fit-content',
+    maxHeight: `calc(100dvh - 2 * ${space.lg})`,
     display: 'flex',
     flexDirection: 'column',
     gap: space.lg,
-    width: `min(${size.dialogWidth}, 100%)`,
+    width: `min(${size.dialogWidth}, calc(100% - 2 * ${space.lg}))`,
     padding: space.xl,
     borderWidth: border.hairline,
     borderStyle: 'solid',
@@ -57,9 +61,8 @@ const styles = create({
     outline: 'none',
   },
   wide: {
-    width: 'min(90vw, 100%)',
+    width: `min(90vw, calc(100% - 2 * ${space.lg}))`,
     maxWidth: size.pageMax,
-    maxHeight: '100%',
     boxSizing: 'border-box',
     borderWidth: 0,
     borderTopWidth: border.hairline,
@@ -68,7 +71,7 @@ const styles = create({
     backgroundColor: color.paper,
     boxShadow: 'none',
   },
-  fullScreen: { position: 'absolute', inset: 0, width: '100%', height: '100%', boxSizing: 'border-box', borderWidth: 0, borderRadius: 0, padding: space.lg },
+  fullScreen: { margin: 0, width: '100%', height: '100%', maxHeight: 'none', boxSizing: 'border-box', borderWidth: 0, borderRadius: 0, padding: space.lg },
   fullBody: { display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0 },
   textTrigger: {
     minHeight: 0,
@@ -124,40 +127,35 @@ export function Dialog({
   fullScreen = false,
   triggerVariant = 'button',
 }: DialogProps) {
-  const host = usePortalHost()
   return (
-    <BaseDialog.Root open={open} onOpenChange={onOpenChange}>
+    <SdkDialog open={open} onOpenChange={onOpenChange ? (next) => onOpenChange(next) : undefined}>
       {trigger !== undefined || triggerLabel !== undefined ? (
-        <BaseDialog.Trigger
+        <DialogTrigger
           data-testid={testIds.trigger}
           aria-label={trigger === undefined ? undefined : triggerLabel}
           className={triggerVariant === 'text' ? textTriggerClass : triggerClass}
         >
           {trigger ?? triggerLabel}
-        </BaseDialog.Trigger>
+        </DialogTrigger>
       ) : null}
-      <BaseDialog.Portal container={host}>
-        <BaseDialog.Backdrop {...stylexProps(styles.backdrop)} />
-        <BaseDialog.Viewport {...stylexProps(styles.viewport)}>
-          <BaseDialog.Popup data-testid={testIds.popup} {...stylexProps(styles.popup, wide && styles.wide, fullScreen && styles.fullScreen)}>
-            <BaseDialog.Title {...stylexProps(styles.title)}>{title}</BaseDialog.Title>
-            {description ? (
-              <BaseDialog.Description {...stylexProps(styles.description)}>{description}</BaseDialog.Description>
+      <DialogBackdrop {...stylexProps(styles.backdrop)} />
+      <DialogContent data-testid={testIds.popup} {...stylexProps(styles.popup, wide && styles.wide, fullScreen && styles.fullScreen)}>
+        <DialogTitle {...stylexProps(styles.title)}>{title}</DialogTitle>
+        {description ? (
+          <DialogDescription {...stylexProps(styles.description)}>{description}</DialogDescription>
+        ) : null}
+        {wide || fullScreen ? <div {...stylexProps(styles.body, fullScreen && styles.fullBody)}>{children}</div> : children}
+        {closeLabel !== undefined || actions !== undefined ? (
+          <div {...stylexProps(styles.actions)}>
+            {closeLabel !== undefined ? (
+              <DialogClose data-testid={testIds.close} className={triggerClass}>
+                {closeLabel}
+              </DialogClose>
             ) : null}
-            {wide || fullScreen ? <div {...stylexProps(styles.body, fullScreen && styles.fullBody)}>{children}</div> : children}
-            {closeLabel !== undefined || actions !== undefined ? (
-              <div {...stylexProps(styles.actions)}>
-                {closeLabel !== undefined ? (
-                  <BaseDialog.Close data-testid={testIds.close} className={triggerClass}>
-                    {closeLabel}
-                  </BaseDialog.Close>
-                ) : null}
-                {actions}
-              </div>
-            ) : null}
-          </BaseDialog.Popup>
-        </BaseDialog.Viewport>
-      </BaseDialog.Portal>
-    </BaseDialog.Root>
+            {actions}
+          </div>
+        ) : null}
+      </DialogContent>
+    </SdkDialog>
   )
 }

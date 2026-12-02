@@ -11,7 +11,7 @@
 ## Code
 
 - `packages/server` (Hono) owns `/api`, SSE and auth; `apps/web` (TanStack Start) owns HTML. `packages/protocol` and `packages/sdk` import only each other at run time.
-- Widgets come from Base UI, wrapped once in `packages/ui`. Styles are StyleX on the shared tokens.
+- Widgets come from UI SDK, wrapped once in `packages/ui`. Styles are StyleX on the shared tokens.
 - Use Bun's API over `node:` builtins; `bun test` enforces it.
 - Pin dependency versions exactly.
 - Before changing a page or shared control, follow [DESIGN.md](DESIGN.md#page-rules). If a page needs explaining, change the layout.

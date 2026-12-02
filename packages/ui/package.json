@@ -8,7 +8,6 @@
     "./tokens.stylex": "./src/tokens.stylex.ts"
   },
   "dependencies": {
-    "@base-ui/react": "1.9.0",
     "@stylexjs/stylex": "0.19.2",
     "@ui-sdk/core": "0.1.0-beta.17",
     "@ui-sdk/react": "0.1.0-beta.17",

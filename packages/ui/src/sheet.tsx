@@ -7,8 +7,7 @@ import {
   DrawerTrigger,
 } from '@ui-sdk/react/drawer'
 import { create } from '@stylexjs/stylex'
-import { createContext, useContext, useRef } from 'react';
-import type { ReactElement, ReactNode, RefObject } from 'react';
+import type { ReactElement, ReactNode } from 'react'
 import { Button } from './button'
 import { cx } from './styles'
 import { border, color, size, space, type } from './tokens.stylex'
@@ -26,11 +25,6 @@ interface SheetBaseProps {
 }
 
 export type SheetProps = SheetBaseProps & ({ triggerLabel: string; trigger?: never } | { trigger: ReactElement; triggerLabel?: never })
-
-const SheetHost = createContext<RefObject<HTMLDivElement | null> | undefined>(undefined)
-
-/** The element a popup opened inside a sheet should portal into, so the sheet's top layer cannot cover it. */
-export const useSheetHost = () => useContext(SheetHost)
 
 const styles = create({
   backdrop: {
@@ -91,24 +85,21 @@ const styles = create({
 })
 
 export function Sheet({ trigger, triggerLabel, side = 'end', title, closeLabel, children, footer, open, onOpenChange, testIds = {} }: SheetProps) {
-  const host = useRef<HTMLDivElement>(null)
   return (
     <Drawer side={side} open={open} onOpenChange={onOpenChange ? (next) => onOpenChange(next) : undefined} preventEdgeSwipe>
       <DrawerTrigger data-testid={testIds.trigger} render={trigger ?? <Button>{triggerLabel}</Button>} />
       <DrawerBackdrop className={cx(styles.backdrop)} />
       <DrawerContent data-testid={testIds.popup} className={cx(styles.popup, side === 'start' ? styles.start : styles.end)}>
-        <SheetHost value={host}>
-          <div ref={host} className={cx(styles.content)}>
-            <div className={cx(styles.header)}>
-              <DrawerTitle className={cx(styles.title)}>{title}</DrawerTitle>
-              <DrawerClose data-testid={testIds.close} render={<Button variant="quiet" />}>
-                {closeLabel}
-              </DrawerClose>
-            </div>
-            <div className={cx(styles.body)}>{children}</div>
-            {footer === undefined ? null : <div className={cx(styles.footer)}>{footer}</div>}
+        <div className={cx(styles.content)}>
+          <div className={cx(styles.header)}>
+            <DrawerTitle className={cx(styles.title)}>{title}</DrawerTitle>
+            <DrawerClose data-testid={testIds.close} render={<Button variant="quiet" />}>
+              {closeLabel}
+            </DrawerClose>
           </div>
-        </SheetHost>
+          <div className={cx(styles.body)}>{children}</div>
+          {footer === undefined ? null : <div className={cx(styles.footer)}>{footer}</div>}
+        </div>
       </DrawerContent>
     </Drawer>
   )
