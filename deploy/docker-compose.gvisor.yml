@@ -1,0 +1,12 @@
+# Opt-in kernel isolation for the sandbox. gVisor does not limit CPU or
+# memory; the cgroup caps in docker-compose.yml do. It only moves the
+# sandbox's syscalls into a user-space kernel.
+#
+#   sudo runsc install -- --allow-suid
+#   sudo systemctl restart docker
+#   docker compose -f docker-compose.yml -f docker-compose.gvisor.yml up -d
+#
+# --allow-suid keeps passwordless sudo working inside the sandbox (0017).
+services:
+  sandbox:
+    runtime: runsc
