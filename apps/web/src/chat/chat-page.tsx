@@ -18,7 +18,7 @@ import { oversizeMessage } from './attachments-client'
 import { Composer } from './composer';
 import type { PiChoices } from './composer';
 import type { BuiltinCommand } from './composer-model';
-import { ConversationList, orderProjects, sessionLabel } from './conversation-list'
+import { ConversationList, allProjects, orderProjects, sessionLabel } from './conversation-list'
 import { FileIndex } from './file-index'
 import { FilePanel, PreviewContext } from './file-preview';
 import type { PreviewTarget } from './file-preview';
@@ -465,6 +465,9 @@ const desk = () => typeof window !== 'undefined' && window.matchMedia('(pointer:
 /** The session a pointer picked on a desk. Held outside the page, which remounts when the pick leaves the new-session page. */
 let picked: string | undefined
 
+/** The rail's project scope. Held outside the page for the same reason: the page remounts between the new-session page and a session. */
+let scopePreference: string | undefined
+
 export function ChatPage({ sessionId: routeId, project: routeProject }: { sessionId?: string; project?: string }) {
   const { t } = useI18n()
   const navigate = useNavigate()
@@ -499,6 +502,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
   }
   const [collapsed, setCollapsed] = useState(false)
   const [query, setQuery] = useState('')
+  const [scope, setScope] = useState(() => routeProject ?? scopePreference ?? allProjects)
   const [sheetQuery, setSheetQuery] = useState('')
   const [sharingId, setSharingId] = useState<string>()
   const [renameSignal, setRenameSignal] = useState(0)
@@ -663,6 +667,9 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
   const startModel = chosenModel ?? settingsModel
   const startThinking = chosenThinking ?? startModel?.thinkingLevel
   const activeProject = projects.find((project) => project.id === currentProject)
+  /** A remembered scope whose project is gone falls back to every project. */
+  const activeScope = projects.some((project) => project.id === scope) ? scope : allProjects
+  const newChatProject = activeScope === allProjects ? currentProject : activeScope
   const newProjectAction = t('nav.newProjectEllipsis')
 
   const selectSession = (id: string, pointer = false) => {
@@ -679,7 +686,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
   }
 
   const newSession = (project?: string) => {
-    const target = project ?? currentProject
+    const target = project ?? newChatProject
     creation.current++
     draftSave.flush()
     setCreated(undefined)
@@ -700,11 +707,11 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
   const switchProject = async (project: string) => {
     if (hasMessages) {return}
     setComposerError(undefined)
+    selectScope(project)
     if (sessionId === undefined) {
       setCreated(undefined)
       setStartError(undefined)
       setFocusRequest((count) => (count ?? 0) + 1)
-      void navigate({ to: '/', search: project === '.' ? {} : { project }, replace: true })
       return
     }
     draftSave.flush()
@@ -716,6 +723,17 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
     } catch (error) {
       setComposerError(message(error))
     }
+  }
+
+  /**
+   * The rail's scope is a way of looking, not a property of the session: it never moves a session between projects. On the
+   * new-session page it also points the composer at what the rail shows, so one message goes there. Changing the session's
+   * own project comes back through here, so the rail never hides the conversation it is showing.
+   */
+  const selectScope = (next: string) => {
+    scopePreference = next
+    setScope(next)
+    if (sessionId === undefined) {void navigate({ to: '/', search: next === allProjects || next === '.' ? {} : { project: next }, replace: true })}
   }
 
   const openNewProject = () => {
@@ -743,6 +761,8 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
       setProjects((current) => [...current.filter((entry) => entry.id !== created.id), created].sort((a, b) => a.name.localeCompare(b.name)))
       setNewProjectOpen(false)
       setProjectName('')
+      scopePreference = created.id
+      setScope(created.id)
       if (moveCurrent) {await switchProject(created.id)}
       else {newSession(created.id)}
     }
@@ -976,7 +996,8 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
       renameSignal={renameSignal}
       renameOnMount={renameOnMount}
       activeId={activeId}
-      activeProject={currentProject}
+      scope={activeScope}
+      onSelectScope={selectScope}
       onSelect={selectSession}
       onRename={renameSession}
       onNewSession={(project) => newSession(project)}
@@ -1021,7 +1042,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
               />
             </div>
             <div {...props(styles.sessionsWrap)}>
-              <nav aria-label={t('nav.projects')} ref={sessionsRef} {...props(styles.sessions)}>
+              <nav aria-label={t('nav.sessions')} ref={sessionsRef} {...props(styles.sessions)}>
                 {list(query)}
               </nav>
               <ScrollThumb container={sessionsRef} testId="session-scroll-thumb" />
@@ -1259,6 +1280,10 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
         setProjects((current) => current.filter((item) => item.id !== deleteTarget.id))
         forget('projects')
         setDeleteTarget(null)
+        if (activeScope === deleteTarget.id) {
+          scopePreference = allProjects
+          setScope(allProjects)
+        }
         if (currentProject === deleteTarget.id) {
           creation.current++
           setCreated(undefined)

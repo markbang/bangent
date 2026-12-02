@@ -1,19 +1,24 @@
-import { Button, Icon, IconButton, Menu, TextInput, ThinkingIndicator } from '@bangent/ui'
+import { Button, Icon, IconButton, Menu, Popover, TextInput, ThinkingIndicator } from '@bangent/ui'
 import { border, breakpoint, color, pointer, size, space, type } from '@bangent/ui/tokens.stylex'
 import type { Project, SessionListEntry as Session } from '@bangent/sdk'
 import { create, props, when } from '@stylexjs/stylex'
-import { useEffect, useRef, useState } from 'react';
-import type { KeyboardEvent } from 'react';
+import { useEffect, useRef, useState } from 'react'
+import type { KeyboardEvent } from 'react'
 import { useI18n } from '../i18n/locale'
 import { translator } from '../i18n/translate'
 import type { Translate } from '../i18n/translate'
 import { relativeSessionTime } from './session-time'
 
+/** The scope that shows every project's sessions. */
+export const allProjects = 'all'
+
 export interface ConversationListProps {
   projects: ReadonlyArray<Project>
   sessions: ReadonlyArray<Session>
   activeId: string
-  activeProject?: string
+  /** The project the list is scoped to, or `all` for every project. */
+  scope: string
+  onSelectScope: (scope: string) => void
   /** `pointer` is true for a click, false for Enter or Space, which keep the keyboard in the list. */
   onSelect: (id: string, pointer: boolean) => void
   onRename: (id: string, title: string) => void
@@ -33,7 +38,6 @@ export const maxTitleLength = 200
 /** The title the server stores until the first message or a rename names the session. */
 export const untitled = 'Untitled'
 export const newSessionLabel = 'New session'
-const collapsedPreviewLimit = 5
 const initialNow = Date.now()
 
 /** The list's clock: the value it renders with until mount, then a tick, so "now" grows old without a reload. */
@@ -67,68 +71,67 @@ const styles = create({
     gap: space.md,
     minWidth: 0,
   },
-  sectionHeader: {
-    display: 'flex',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: space.xs,
-    paddingTop: space.xs,
-  },
-  sectionTitle: {
-    margin: 0,
-    fontSize: type.captionSize,
-    lineHeight: type.captionLineHeight,
-    fontWeight: type.controlWeight,
-    color: color.ink3,
-  },
-  groups: {
-    display: 'flex',
-    flexDirection: 'column',
-    gap: space.lg,
-    minWidth: 0,
-  },
-  group: {
-    display: 'flex',
-    flexDirection: 'column',
-    gap: 0,
-    minWidth: 0,
-  },
-  groupHeader: {
+  scopeRow: {
     display: 'flex',
     alignItems: 'center',
     gap: space.xs,
     minWidth: 0,
   },
-  projectButton: {
+  scopeButton: {
     flexGrow: 1,
+    justifyContent: 'flex-start',
+    gap: space.sm,
     minWidth: 0,
-    paddingInline: space.xs,
-    color: color.ink2,
-    fontWeight: type.controlWeight,
-  },
-  projectButtonActive: {
     color: color.ink,
   },
-  projectName: {
+  scopeName: {
+    flexGrow: 1,
+    minWidth: 0,
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+    textAlign: 'start',
+  },
+  panel: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: space.xs,
+    boxSizing: 'border-box',
+    width: size.modelPicker,
+    maxWidth: 'calc(100vw - 2rem)',
+    minWidth: 0,
+  },
+  options: {
+    display: 'flex',
+    flexDirection: 'column',
+    maxHeight: '40dvh',
+    margin: 0,
+    padding: 0,
+    overflowY: 'auto',
+    listStyle: 'none',
+    minWidth: 0,
+  },
+  option: {
+    flexGrow: 1,
+    justifyContent: 'flex-start',
+    minWidth: 0,
+    color: color.ink2,
+  },
+  optionCurrent: {
+    backgroundColor: color.surface2,
+    color: color.ink,
+  },
+  optionName: {
     flexGrow: 1,
     minWidth: 0,
     overflow: 'hidden',
     textOverflow: 'ellipsis',
     whiteSpace: 'nowrap',
   },
-  caret: {
-    display: 'inline-flex',
+  optionCount: {
     flexShrink: 0,
-  },
-  caretCollapsed: {
-    transform: 'rotate(-90deg)',
-  },
-  otherLabel: {
-    margin: 0,
-    paddingInline: space.xs,
+    fontVariantNumeric: 'tabular-nums',
     fontSize: type.captionSize,
-    lineHeight: type.captionLineHeight,
-    fontWeight: type.controlWeight,
     color: color.ink3,
   },
   list: {
@@ -136,7 +139,6 @@ const styles = create({
     flexDirection: 'column',
     margin: 0,
     padding: 0,
-    paddingInlineStart: space.md,
     listStyle: 'none',
     minWidth: 0,
   },
@@ -178,21 +180,10 @@ const styles = create({
   },
   empty: {
     margin: 0,
-    paddingInlineStart: space.xl,
+    paddingInlineStart: space.xs,
     paddingBlock: space.xs,
     fontSize: type.captionSize,
     lineHeight: type.captionLineHeight,
-    color: color.ink3,
-  },
-  more: {
-    justifyContent: 'flex-start',
-    paddingInlineStart: space.sm,
-    fontSize: type.captionSize,
-    color: color.ink3,
-  },
-  noMatches: {
-    margin: 0,
-    fontSize: type.captionSize,
     color: color.ink3,
   },
   meta: {
@@ -201,6 +192,16 @@ const styles = create({
     flexShrink: 0,
     gap: space.sm,
     marginInlineStart: space.sm,
+  },
+  project: {
+    flexShrink: 0,
+    maxWidth: '7rem',
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+    fontSize: type.captionSize,
+    lineHeight: type.captionLineHeight,
+    color: color.ink3,
   },
   time: {
     flexShrink: 0,
@@ -217,11 +218,86 @@ const styles = create({
   live: { color: color.iris, display: 'inline-flex' },
 })
 
+interface ScopePickerProps {
+  projects: ReadonlyArray<Project>
+  counts: ReadonlyMap<string, number>
+  scope: string
+  onSelect: (scope: string) => void
+  onNewProject: () => void
+}
+
+/** The project list behind the scope row: searchable, with the session count that makes a project worth opening. */
+function ScopePicker({ projects, counts, scope, onSelect, onNewProject }: ScopePickerProps) {
+  const { t } = useI18n()
+  const [draft, setDraft] = useState('')
+  const needle = draft.trim().toLowerCase()
+  const shown = projects.filter((project) => needle === '' || project.id.toLowerCase().includes(needle) || project.name.toLowerCase().includes(needle))
+  const pick = (next: string) => {
+    onSelect(next)
+    setDraft('')
+  }
+  return (
+    <div {...props(styles.panel)}>
+      <TextInput
+        label={t('nav.searchProjects')}
+        hideLabel
+        placeholder={t('nav.searchProjects')}
+        testId="scope-search"
+        value={draft}
+        autoFocus
+        onChange={(event) => setDraft(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === 'Escape') {event.stopPropagation(); setDraft('')}
+        }}
+      />
+      <ul {...props(styles.options)}>
+        <li>
+          <Button
+            block
+            variant="quiet"
+            data-testid="scope-option"
+            data-scope={allProjects}
+            aria-current={scope === allProjects ? 'true' : undefined}
+            style={[styles.option, scope === allProjects && styles.optionCurrent]}
+            onClick={() => pick(allProjects)}
+          >
+            <span {...props(styles.optionName)}>{t('nav.allProjects')}</span>
+            <span {...props(styles.optionCount)}>{[...counts.values()].reduce((sum, count) => sum + count, 0)}</span>
+          </Button>
+        </li>
+        {shown.map((project) => (
+          <li key={project.id}>
+            <Button
+              block
+              variant="quiet"
+              data-testid="scope-option"
+              data-scope={project.id}
+              title={project.path}
+              aria-current={scope === project.id ? 'true' : undefined}
+              style={[styles.option, scope === project.id && styles.optionCurrent]}
+              onClick={() => pick(project.id)}
+            >
+              <span {...props(styles.optionName)}>{project.name}</span>
+              {counts.get(project.id) ? <span {...props(styles.optionCount)}>{counts.get(project.id)}</span> : null}
+            </Button>
+          </li>
+        ))}
+      </ul>
+      {shown.length === 0 ? <p {...props(styles.empty)}>{t('nav.noMatchingProjects')}</p> : null}
+      <Button block variant="quiet" data-testid="scope-new-project" style={styles.option} onClick={onNewProject}>
+        <Icon name="plus" />
+        {t('nav.newProject')}
+      </Button>
+    </div>
+  )
+}
+
 export function ConversationList({
   projects,
   sessions: allSessions,
   activeId,
-  activeProject,
+  scope,
+  onSelectScope,
   onSelect,
   onRename,
   onNewSession,
@@ -234,17 +310,13 @@ export function ConversationList({
   const { locale, t } = useI18n()
   const now = useNow()
   const [archiveOpen, setArchiveOpen] = useState(false)
-  const sessions = allSessions.filter((session) => !session.archived)
-  const needle = query.trim().toLowerCase()
+  const [pickerOpen, setPickerOpen] = useState(false)
   const [editing, setEditing] = useState<{ id: string; value: string; initial: string } | null>(null)
-  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set())
-  const [expandedAll, setExpandedAll] = useState<ReadonlySet<string>>(() => new Set())
   const settled = useRef<typeof editing>(null)
   const inputRef = useRef<HTMLInputElement>(null)
   const rowRefs = useRef(new Map<string, HTMLButtonElement>())
   const editingId = editing?.id
   const [handledSignal, setHandledSignal] = useState(renameOnMount ? Number.NaN : renameSignal)
-  const [previousProject, setPreviousProject] = useState(activeProject)
 
   useEffect(() => {
     const input = inputRef.current
@@ -252,15 +324,6 @@ export function ConversationList({
     input.focus()
     input.select()
   }, [editingId])
-
-  if (activeProject !== previousProject) {
-    setPreviousProject(activeProject)
-    if (activeProject !== undefined && collapsed.has(activeProject)) {
-      const next = new Set(collapsed)
-      next.delete(activeProject)
-      setCollapsed(next)
-    }
-  }
 
   const startEditing = (session: Session) => {
     const initial = session.title === untitled && !session.hasMessages ? '' : session.title
@@ -304,33 +367,27 @@ export function ConversationList({
     }
   }
 
-  const toggleProject = (id: string) => {
-    setCollapsed((current) => {
-      const next = new Set(current)
-      if (next.has(id)) {next.delete(id)}
-      else {next.add(id)}
-      return next
-    })
-  }
-
-  const toggleShowAll = (id: string) => {
-    setExpandedAll((current) => {
-      const next = new Set(current)
-      if (next.has(id)) {next.delete(id)}
-      else {next.add(id)}
-      return next
-    })
-  }
-
   const ordered = orderProjects(projects)
-  const knownIds = new Set(ordered.map((project) => project.id))
-  const sessionMatches = (session: Session) =>
-    !needle || sessionLabel(session.title, session.hasMessages, t).toLowerCase().includes(needle) || session.project.toLowerCase().includes(needle)
+  const scopeProject = ordered.find((project) => project.id === scope)
+  const activeScope = scopeProject?.id ?? allProjects
+  const needle = query.trim().toLowerCase()
+  const projectName = (id: string) => projects.find((project) => project.id === id)?.name ?? id
+  const matches = (session: Session) =>
+    !needle || sessionLabel(session.title, session.hasMessages, t).toLowerCase().includes(needle) || projectName(session.project).toLowerCase().includes(needle)
 
-  const archived = allSessions.filter((session) => session.archived && sessionMatches(session))
+  const live = allSessions.filter((session) => !session.archived)
+  const counts = new Map<string, number>()
+  for (const session of live) {counts.set(session.project, (counts.get(session.project) ?? 0) + 1)}
+  const shown = (needle ? live.filter(matches) : live.filter((session) => activeScope === allProjects || session.project === activeScope)).sort(
+    (a, b) => b.updatedAt - a.updatedAt,
+  )
+  const archived = allSessions.filter((session) => session.archived && matches(session))
+  const labelled = activeScope === allProjects || needle !== ''
+
   const renderSessionRow = (session: Session) => {
     const label = sessionLabel(session.title, session.hasMessages, t)
     const current = session.id === activeId
+    const project = labelled ? projectName(session.project) : undefined
     return (
       <li key={session.id}>
         {editing?.id === session.id ? (
@@ -354,20 +411,24 @@ export function ConversationList({
             block
             variant="quiet"
             data-testid="session-row"
-            title={label}
+            title={project ? `${label} — ${project}` : label}
             aria-current={current ? 'page' : undefined}
             style={[styles.row, current && styles.current]}
             ref={(node: HTMLButtonElement | null) => {
               if (node) {rowRefs.current.set(session.id, node)}
               else {rowRefs.current.delete(session.id)}
             }}
-            onClick={(event) => onSelect(session.id, event.detail > 0)}
+            onClick={(event) => {
+              onSelect(session.id, event.detail > 0)
+              if (needle !== '') {onSelectScope(session.project)}
+            }}
             onDoubleClick={() => startEditing(session)}
             onKeyDown={(event) => onRowKeyDown(event, session)}
           >
             <span {...props(styles.title, !session.hasMessages && styles.placeholder)}>{label}</span>
-            {session.running || session.hasMessages ? (
+            {project || session.hasMessages || session.running ? (
               <span {...props(styles.meta)}>
+                {project ? <span data-testid="session-project" {...props(styles.project)}>{project}</span> : null}
                 {session.hasMessages ? (
                   <span data-testid="session-time" title={new Date(session.updatedAt).toLocaleString(locale === 'zh' ? 'zh-CN' : 'en-US')} {...props(styles.time, !current && styles.timeIdle)}>
                     {relativeSessionTime(session.updatedAt, now, t, locale)}
@@ -382,103 +443,67 @@ export function ConversationList({
     )
   }
 
-  const projectTarget = activeProject !== undefined && knownIds.has(activeProject) ? activeProject : ordered[0]?.id
-  const ungrouped = sessions.filter((session) => !knownIds.has(session.project)).filter(sessionMatches)
-  const visibleGroups = ordered
-    .map((project) => {
-      const all = sessions.filter((session) => session.project === project.id)
-      const matched = needle ? all.filter(sessionMatches) : all
-      const nameMatched = needle !== '' && project.name.toLowerCase().includes(needle)
-      return { project, items: nameMatched && matched.length === 0 ? all : matched, show: !needle || matched.length > 0 || nameMatched }
-    })
-    .filter((entry) => entry.show)
-  const totalVisibleSessions = visibleGroups.reduce((sum, entry) => sum + entry.items.length, 0) + ungrouped.length
-
   return (
     <div data-testid="conversation-list" {...props(styles.root)}>
-      <Button block variant="quiet" data-testid="new-chat" onClick={() => onNewSession(projectTarget)}>
+      <Button block variant="quiet" data-testid="new-chat" onClick={() => onNewSession(activeScope === allProjects ? undefined : activeScope)}>
         <Icon name="plus" />
         {t('nav.newChat')}
       </Button>
-      <div {...props(styles.sectionHeader)}>
-        <h2 {...props(styles.sectionTitle)}>{t('nav.projects')}</h2>
-        <IconButton name="plus" label={t('nav.newProject')} data-testid="new-project" onClick={onNewProject} />
-      </div>
-      <div {...props(styles.groups)}>
-        {visibleGroups.map(({ project, items }) => {
-          const isOpen = needle !== '' || !collapsed.has(project.id)
-          const isCurrent = project.id === activeProject
-          const activeIndex = items.findIndex((session) => session.id === activeId)
-          const showAll = needle !== '' || expandedAll.has(project.id) || activeIndex >= collapsedPreviewLimit
-          const displayed = showAll ? items : items.slice(0, collapsedPreviewLimit)
-          const hiddenCount = items.length - displayed.length
-          return (
-            <section key={project.id} data-testid="project-group" data-project={project.id} {...props(styles.group)}>
-              <div {...props(styles.groupHeader)}>
-                <Button
-                  block
-                  variant="quiet"
-                  data-testid="project-toggle"
-                  aria-expanded={isOpen}
-                  title={project.path}
-                  style={[styles.projectButton, isCurrent && styles.projectButtonActive]}
-                  onClick={() => toggleProject(project.id)}
-                >
-                  <span {...props(styles.caret, !isOpen && styles.caretCollapsed)}>
-                    <Icon name="chevron-down" />
-                  </span>
-                  <span {...props(styles.projectName)}>{project.name}</span>
-                </Button>
-                <Menu
-                  align="end"
-                  triggerTestId="project-actions"
-                  trigger={<IconButton name="more-horizontal" label={t('nav.projectActions', { name: project.name })} />}
-                  items={project.id !== 'platform' && project.id !== '.'
-                    ? [{ label: t('nav.newChat'), icon: 'plus' as const }, { separator: true }, { label: t('nav.deleteProject'), tone: 'danger' as const, icon: 'trash' as const }]
-                    : [{ label: t('nav.newChat'), icon: 'plus' as const }]}
-                  onSelect={(item) => (item === t('nav.deleteProject') ? onDeleteProject(project) : onNewSession(project.id))}
-                />
-              </div>
-              {isOpen ? (
-                items.length > 0 ? (
-                  <ul {...props(styles.list)}>
-                    {displayed.map(renderSessionRow)}
-                    {hiddenCount > 0 ? (
-                      <li>
-                        <Button block variant="quiet" style={styles.more} onClick={() => toggleShowAll(project.id)}>
-                          {t('nav.showMore', { count: hiddenCount })}
-                        </Button>
-                      </li>
-                    ) : items.length > collapsedPreviewLimit && expandedAll.has(project.id) && !needle ? (
-                      <li>
-                        <Button block variant="quiet" style={styles.more} onClick={() => toggleShowAll(project.id)}>
-                          {t('nav.showFewer')}
-                        </Button>
-                      </li>
-                    ) : null}
-                  </ul>
-                ) : !needle ? (
-                  <p {...props(styles.empty)}>{t('nav.noSessions')}</p>
-                ) : null
-              ) : null}
-            </section>
-          )
-        })}
-        {ungrouped.length > 0 ? (
-          <section data-testid="project-group" data-project="." {...props(styles.group)}>
-            <p {...props(styles.otherLabel)}>{t('nav.other')}</p>
-            <ul {...props(styles.list)}>{ungrouped.map(renderSessionRow)}</ul>
-          </section>
+      <div {...props(styles.scopeRow)}>
+        <Popover
+          label={t('nav.projectScope')}
+          triggerTestId="scope-trigger"
+          popupTestId="scope-picker"
+          open={pickerOpen}
+          onOpenChange={setPickerOpen}
+          trigger={
+            <Button block variant="quiet" aria-haspopup="dialog" style={styles.scopeButton}>
+              <Icon name="folder" tone="muted" />
+              <span {...props(styles.scopeName)}>{scopeProject?.name ?? t('nav.allProjects')}</span>
+              <Icon name="chevron-down" tone="muted" />
+            </Button>
+          }
+        >
+          <ScopePicker
+            projects={ordered}
+            counts={counts}
+            scope={activeScope}
+            onSelect={(next) => {
+              onSelectScope(next)
+              setPickerOpen(false)
+            }}
+            onNewProject={() => {
+              setPickerOpen(false)
+              onNewProject()
+            }}
+          />
+        </Popover>
+        {scopeProject && scopeProject.id !== '.' && scopeProject.id !== 'platform' ? (
+          <Menu
+            align="end"
+            triggerTestId="project-actions"
+            trigger={<IconButton name="more-horizontal" label={t('nav.projectActions', { name: scopeProject.name })} />}
+            items={[{ label: t('nav.deleteProject'), tone: 'danger' as const, icon: 'trash' as const }]}
+            onSelect={() => onDeleteProject(scopeProject)}
+          />
         ) : null}
       </div>
-      {archived.length > 0 ? <section>
-        <Button variant="quiet" aria-expanded={archiveOpen} onClick={() => setArchiveOpen(!archiveOpen)}>{t('nav.archived', { count: archived.length })}</Button>
-        {archiveOpen ? <ul {...props(styles.list)}>{archived.map(renderSessionRow)}</ul> : null}
-      </section> : null}
-      {needle && totalVisibleSessions === 0 && visibleGroups.length === 0 && archived.length === 0 ? (
-        <p role="status" {...props(styles.noMatches)}>
-          {t('nav.noMatchingSessions')}
+      {shown.length > 0 ? (
+        <ul data-testid="session-list" {...props(styles.list)}>
+          {shown.map(renderSessionRow)}
+        </ul>
+      ) : (
+        <p role={needle ? 'status' : undefined} {...props(styles.empty)}>
+          {needle ? t('nav.noMatchingSessions') : t('nav.noSessions')}
         </p>
+      )}
+      {archived.length > 0 ? (
+        <section>
+          <Button variant="quiet" aria-expanded={archiveOpen} onClick={() => setArchiveOpen(!archiveOpen)}>
+            {t('nav.archived', { count: archived.length })}
+          </Button>
+          {archiveOpen ? <ul {...props(styles.list)}>{archived.map(renderSessionRow)}</ul> : null}
+        </section>
       ) : null}
     </div>
   )

@@ -24,6 +24,6 @@ describe('translation', () => {
   })
 
   test('fills named values', () => {
-    expect(translate('zh', 'nav.showMore', { count: 3 })).toBe('再显示 3 个')
+    expect(translate('zh', 'nav.archived', { count: 3 })).toBe('已归档（3）')
   })
 })

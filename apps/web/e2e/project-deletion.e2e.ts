@@ -12,19 +12,23 @@ for (const active of [false, true]) {
     if (!active) {await page.setViewportSize({ width: 390, height: 844 })}
     await page.goto('/')
     await expect(page.locator('main')).toHaveAttribute('aria-busy', 'false')
-    const list = active ? page.locator('aside') : page.getByTestId('sessions-sheet')
+    const rail = active ? page.locator('aside') : page.getByTestId('sessions-sheet')
     if (!active) {await page.getByTestId('sessions-trigger').click()}
-    const group = list.locator(`[data-project="${name}"]`)
-    if (active) {
-      await group.getByTestId('project-actions').click()
-      await page.getByRole('menuitem', { name: 'New chat', exact: true }).click()
-      await expect(page.getByTestId('project-picker')).toHaveText(name)
+
+    /** Points the rail at `project`, the only place a project's actions live. */
+    const scope = async (project: string) => {
+      await rail.getByTestId('scope-trigger').click()
+      await page.getByTestId('scope-picker').locator(`[data-scope="${project}"]`).click()
+      await expect(page.getByTestId('scope-picker')).toHaveCount(0)
     }
-    const before = page.url()
     const remove = async () => {
-      await group.getByTestId('project-actions').click()
+      await rail.getByTestId('project-actions').click()
       await page.getByRole('menuitem', { name: 'Delete project', exact: true }).click()
     }
+
+    await scope(name)
+    await expect(rail.getByTestId('scope-trigger')).toHaveText(name)
+    await expect(page.getByTestId('project-picker')).toHaveText(name)
     await remove()
     const dialog = page.getByRole('dialog', { name: `Delete project ${name}?`, exact: true })
     const confirm = dialog.getByRole('button', { name: 'Delete permanently' })
@@ -37,16 +41,15 @@ for (const active of [false, true]) {
     await dialog.getByRole('textbox').fill(name)
     await confirm.click()
     await expect(dialog).toHaveCount(0)
-    await expect(group).toHaveCount(0)
     expect(existsSync(path)).toBe(false)
-    if (active) {await expect(page).not.toHaveURL(before)}
-    else {await expect(page).toHaveURL(before)}
-    await expect(page).toHaveURL((url) => url.pathname === '/')
+    await expect(page).toHaveURL((url) => url.pathname === '/' && url.searchParams.get('project') === null)
+    if (!active) {await page.getByTestId('sessions-trigger').click()}
+    await expect(rail.getByTestId('scope-trigger')).toHaveText('All projects')
     await expect(page.locator('main')).toHaveAttribute('aria-busy', 'false')
     await expect(page.getByTestId('empty-state')).toBeVisible()
     await page.reload()
     if (!active) {await page.getByTestId('sessions-trigger').click()}
-    await expect(list.getByTestId('project-toggle').first()).toBeVisible()
-    await expect(group).toHaveCount(0)
+    await rail.getByTestId('scope-trigger').click()
+    await expect(page.getByTestId('scope-picker').locator(`[data-scope="${name}"]`)).toHaveCount(0)
   })
 }

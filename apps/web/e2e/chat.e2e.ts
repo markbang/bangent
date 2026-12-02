@@ -44,10 +44,20 @@ async function newSessionPage(page: Page) {
   await expect(page.getByTestId('empty-state')).toBeVisible()
 }
 
-/** Starts a session in `project` from that project's actions menu in the sidebar or sheet. */
+/** Points the rail at one project, which is also where a new chat in that project starts. */
+async function pickScope(page: Page, project: string) {
+  await sidebarOrSheet(page).getByTestId('scope-trigger').click()
+  await page.getByTestId('scope-picker').locator(`[data-scope="${project}"]`).click()
+  await expect(page.getByTestId('scope-picker')).toHaveCount(0)
+}
+
+/** The scopes the project picker offers, in order. */
+const scopes = (page: Page) => page.getByTestId('scope-picker').locator('[data-scope]')
+
+/** Starts a session in `project` from the rail's project picker. */
 async function newChatIn(page: Page, project: string) {
-  await sidebarOrSheet(page).locator(`[data-testid="project-group"][data-project="${project}"]`).getByTestId('project-actions').click()
-  await page.getByRole('menuitem', { name: 'New chat', exact: true }).click()
+  await pickScope(page, project)
+  await sidebarOrSheet(page).getByTestId('new-chat').click()
 }
 
 /** Opens the new-session page for `project` (`app` by default). */
@@ -501,41 +511,52 @@ test('a phone can start a session in another project from inside the sessions sh
   await page.getByTestId('sessions-trigger').click()
   const sheet = page.getByTestId('sessions-sheet')
   await expect(sheet).toBeVisible()
-  await expect(sheet.getByTestId('project-toggle')).toHaveText(['app', 'trusty'])
-  await newChatIn(page, 'app')
+  await sheet.getByTestId('scope-trigger').click()
+  await expect(scopes(page)).toHaveText([/^All projects/, /^app/, /^trusty/])
+  await expect(page.getByTestId('scope-picker').locator('[data-scope="app"]')).toBeVisible()
+  await page.getByTestId('scope-picker').locator('[data-scope="app"]').click()
+  await sheet.getByTestId('new-chat').click()
   await expect(page).toHaveURL((url) => url.pathname === '/')
   await expect(sheet).toHaveCount(0)
   await expect(page.getByTestId('empty-state')).toBeVisible()
   await expect(page.locator('main > header h1')).toHaveCount(0)
 })
 
-test('projects: sessions group by project, a new project can be created, and one with Pi files asks for trust first', async ({ page }) => {
+test('projects: the rail scopes to one project, a new project can be created, and one with Pi files asks for trust first', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   await open(page)
-  await expect(sidebar(page).getByTestId('project-toggle')).toHaveText(['app', 'trusty'])
+  await sidebar(page).getByTestId('scope-trigger').click()
+  await expect(scopes(page)).toHaveText([/^All projects/, /^app/, /^trusty/])
+  await page.getByTestId('scope-picker').locator('[data-scope="app"]').click()
   await newChat(page, 'app')
   await send(page, "Where am I? [[bash: pwd]]")
   await expect(lastAssistantText(page)).toHaveText(`Tool said: ${join(e2eWorkspace, 'app')}`)
-  await expect(sidebar(page).locator('[data-testid="project-group"][data-project="app"] [aria-current="page"]')).toHaveCount(1)
+  await expect(sidebar(page).getByTestId('scope-trigger')).toHaveText('app')
+  await expect(sidebar(page).locator('[data-testid="session-row"][aria-current="page"]')).toHaveCount(1)
 
-  await sidebar(page).getByTestId('new-project').click()
+  await sidebar(page).getByTestId('scope-trigger').click()
+  await page.getByTestId('scope-new-project').click()
   await expect(page.getByTestId('new-project-dialog')).toBeVisible()
   await page.getByTestId('new-project-name').fill('fresh')
   await page.getByTestId('new-project-submit').click()
   await expect(page.getByTestId('new-project-dialog')).toHaveCount(0)
   await newSessionPage(page)
-  await expect(sidebar(page).getByTestId('project-toggle')).toHaveText(['app', 'fresh', 'trusty'])
+  await expect(sidebar(page).getByTestId('scope-trigger')).toHaveText('fresh')
   expect(existsSync(join(e2eWorkspace, 'fresh'))).toBe(true)
   await expect(page.getByTestId('project-picker')).toHaveText('fresh')
+  await sidebar(page).getByTestId('scope-trigger').click()
+  await expect(scopes(page)).toHaveText([/^All projects/, /^app/, /^fresh/, /^trusty/])
+  await page.keyboard.press('Escape')
+  await expect(page.getByTestId('scope-picker')).toHaveCount(0)
 
   await newChat(page, 'app')
   await expect(page.getByTestId('project-picker')).toHaveText('app')
   await page.getByTestId('project-picker').click()
   await page.getByRole('menuitem', { name: 'fresh', exact: true }).click()
   await expect(page.getByTestId('project-picker')).toHaveText('fresh')
-  await expect(sidebar(page).locator('[data-testid="project-group"][data-project="fresh"]')).toHaveCount(1)
   await send(page, "Where now? [[bash: pwd]]")
-  await expect(sidebar(page).locator('[data-testid="project-group"][data-project="fresh"] [aria-current="page"]')).toHaveCount(1)
+  await expect(sidebar(page).getByTestId('scope-trigger')).toHaveText('fresh')
+  await expect(sidebar(page).locator('[data-testid="session-row"][aria-current="page"]')).toHaveCount(1)
   await expect(lastAssistantText(page)).toHaveText(`Tool said: ${join(e2eWorkspace, 'fresh')}`)
   await expect(page.getByTestId('project-picker')).toHaveCount(0)
 
@@ -729,7 +750,7 @@ test('archive and restore a session from the same URL', async ({ page }) => {
   await sidebar(page).getByRole('button', { name: /^Archived/ }).click()
   await expect(row).toBeVisible()
   await sessionAction(page, 'Restore session')
-  await expect(sidebar(page).locator('[data-project="app"]').getByTestId('session-row').filter({ hasText: 'archive this conversation' })).toBeVisible()
+  await expect(sidebar(page).getByTestId('session-row').filter({ hasText: 'archive this conversation' })).toBeVisible()
   expect(await sessionReady(page)).toBe(id)
 })
 
@@ -1056,7 +1077,7 @@ test('a session brings in the pages before its newest one in the background', as
 test('the session list shows its scrollbar only while it scrolls', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 400 })
   await open(page)
-  const nav = sidebar(page).getByRole('navigation', { name: 'Projects' })
+  const nav = sidebar(page).getByRole('navigation', { name: 'Sessions' })
   const rows = sidebar(page).getByTestId('session-row')
   for (let index = 0; index < 20 && (await rows.count()) < 6; index++) {
     await newChat(page)
