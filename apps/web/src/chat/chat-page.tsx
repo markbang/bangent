@@ -333,16 +333,28 @@ function useStacked(): boolean {
 }
 
 /** Keeps the scroll container pinned to the bottom while the reader is already there. */
-function useStickToBottom(messages: unknown, streaming: unknown, bash: unknown, asks: number, pending: number) {
+function useStickToBottom(sessionId: string | undefined, messages: unknown, streaming: unknown, bash: unknown, asks: number, pending: number) {
   const ref = useRef<HTMLDivElement>(null)
   const pinned = useRef(true)
   const flying = useRef(false)
   const content = useRef<ResizeObserver | null>(null)
-  const [atBottom, setAtBottom] = useState(true)
-  useEffect(() => {
+  const [bottom, setBottom] = useState<{ session: string | undefined; at: boolean }>({ session: sessionId, at: true })
+  const atBottom = bottom.session === sessionId ? bottom.at : true
+  // A session opens at its latest message: the pin belongs to the session, not to the container it shares with the last one.
+  useLayoutEffect(() => {
+    pinned.current = true
+    flying.current = false
+    const node = ref.current
+    if (node) {node.scrollTop = node.scrollHeight}
+  }, [sessionId])
+  useLayoutEffect(() => {
     const node = ref.current
     if (node && pinned.current) {node.scrollTop = node.scrollHeight}
   }, [messages, streaming, bash, asks, pending])
+  useEffect(() => {
+    const node = ref.current
+    requestAnimationFrame(() => console.log("FRAME", node === ref.current, node?.scrollTop, node?.childNodes.length, node?.scrollHeight))
+  })
   const onScroll = () => {
     const node = ref.current
     if (!node) {return}
@@ -353,7 +365,7 @@ function useStickToBottom(messages: unknown, streaming: unknown, bash: unknown, 
     }
     if (pinned.current !== near) {
       pinned.current = near
-      setAtBottom(near)
+      setBottom({ session: sessionId, at: near })
     }
   }
   const toBottom = () => {
@@ -361,7 +373,7 @@ function useStickToBottom(messages: unknown, streaming: unknown, bash: unknown, 
     if (!node) {return}
     pinned.current = true
     flying.current = true
-    setAtBottom(true)
+    setBottom({ session: sessionId, at: true })
     node.scrollTo({ top: node.scrollHeight, behavior: 'smooth' })
   }
   /** Pins the bottom again when the content itself grows, e.g. images decoding after load. */
@@ -593,7 +605,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
     ],
     [trust, dialogs, localAsks],
   )
-  const { ref: scrollRef, onScroll, atBottom, toBottom, observeContent } = useStickToBottom(transcript?.messages, view?.streaming, view?.bash, asks.length, pending.length)
+  const { ref: scrollRef, onScroll, atBottom, toBottom, observeContent } = useStickToBottom(sessionId, transcript?.messages, view?.streaming, view?.bash, asks.length, pending.length)
   const [loadingEarlier, setLoadingEarlier] = useState(false)
   /** The scroll the reader had when they asked for an earlier page, restored once it is in the list. */
   const earlierAnchor = useRef<{ base: number; fromBottom: number } | null>(null)
