@@ -1,6 +1,6 @@
 import { Button, Dialog, Icon, IconButton, Menu, Pane, PaneDivider, PaneGroup, Sheet, TextInput, visuallyHidden } from '@bangent/ui'
 import { breakpoint, border, color, pointer, radius, size, space, type } from '@bangent/ui/tokens.stylex'
-import { modelKey } from '@bangent/sdk';
+import { createSessionView, modelKey } from '@bangent/sdk';
 import type { CatalogModel, ChoicesAnswer, Project, ProjectList, SettingsView } from '@bangent/sdk';
 import { create, props } from '@stylexjs/stylex'
 import { useNavigate } from '@tanstack/react-router'
@@ -39,6 +39,8 @@ const choicesOf = ({ models, commands }: ChoicesAnswer): PiChoices => ({
   models,
   commands: commands.map((command) => command.name),
 })
+
+const emptyTranscript = createSessionView()
 
 const styles = create({
   shell: {
@@ -155,6 +157,13 @@ const styles = create({
     flexShrink: 0,
     gap: space.sm,
     paddingBlock: { default: space.lg, [breakpoint.compact]: 0 },
+    /** Holds the height of the action icons, which only render once the session has loaded. */
+    minBlockSize: {
+      default: `calc(${space.lg} * 2 + ${size.iconButton})`,
+      [breakpoint.compact]: size.touchTarget,
+      [breakpoint.stack]: size.touchTarget,
+      [pointer.coarse]: size.touchTarget,
+    },
   },
   title: {
     flexGrow: 1,
@@ -165,6 +174,8 @@ const styles = create({
     whiteSpace: 'nowrap',
     fontSize: type.headingSize,
     lineHeight: type.headingLineHeight,
+    /** A label that arrives late must not change the header's height. */
+    minBlockSize: `calc(${type.headingSize} * ${type.headingLineHeight})`,
     letterSpacing: type.headingTracking,
     fontWeight: type.headingWeight,
   },
@@ -307,7 +318,12 @@ const styles = create({
   },
   statuses: {
     display: 'flex',
-    flexWrap: 'wrap',
+    overflowX: 'auto',
+    scrollbarWidth: 'none',
+    whiteSpace: 'nowrap',
+    minBlockSize: `calc(${type.captionSize} * ${type.captionLineHeight})`,
+    marginBlockStart: space.xs,
+    fontVariantNumeric: 'tabular-nums',
     gap: space.md,
     minWidth: 0,
     fontFamily: type.monoFont,
@@ -652,7 +668,15 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
     earlierAnchor.current = null
   }, [base, scrollRef])
   const hasMessages = pending.length > 0 || (transcript?.messages.some((entry) => entry.role !== 'system') ?? false) || Boolean(view?.streaming || view?.bash)
-  const firstPrompt = sessionId === undefined || (ready && !hasMessages && asks.length === 0)
+  const snapshotHasMessages = snapshot?.view.messages.some((entry) => entry.role !== 'system') ?? false
+  /**
+   * A session that has shown a message stays past its entry screen: a receipt can land before Pi has recorded the
+   * message, and the entry title must not flash back in that gap.
+   */
+  const [contentSession, setContentSession] = useState<string>()
+  const hadContent = sessionId !== undefined && (sessionId === contentSession || hasMessages || snapshotHasMessages)
+  if (hadContent && sessionId !== contentSession) {setContentSession(sessionId)}
+  const firstPrompt = sessionId === undefined || (ready && !hadContent && asks.length === 0)
   const visibleSessions = sessions.filter((session) => session.archived || session.hasMessages || session.id === activeId)
   const activeSession = sessions.find((session) => session.id === activeId)
   const shareAction = t('nav.shareSession')
@@ -1126,10 +1150,10 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
         <div {...props(styles.viewport)}>
           <LoadingStatus loading={transcriptLoading} label={t('transcript.loading')} />
           <div ref={scrollRef} onScroll={onScroll} aria-busy={transcriptLoading} {...props(styles.scroll, firstPrompt && styles.emptyScroll)}>
-            {transcriptLoading ? <div {...props(page.column, styles.messages)}><LoadingSkeleton kind="transcript" /></div> : null}
-            {transcript && hasMessages ? (
+            {transcriptLoading && pending.length === 0 ? <div {...props(page.column, styles.messages)}><LoadingSkeleton kind="transcript" /></div> : null}
+            {hasMessages ? (
               <div ref={observeContent} {...props(page.column, styles.messages)}>
-                <PreviewContext value={previewContext}><MessageList view={transcript} sessionId={sessionId} base={base} earlier={earlier === 'failed' ? () => setEarlier('idle') : undefined} pending={pending} retry={(item) => void submit(item)} /></PreviewContext>
+                <PreviewContext value={previewContext}><MessageList view={transcript ?? emptyTranscript} sessionId={sessionId} base={base} earlier={earlier === 'failed' ? () => setEarlier('idle') : undefined} pending={pending} retry={(item) => void submit(item)} /></PreviewContext>
               </div>
             ) : null}
           </div>
@@ -1154,7 +1178,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
             </h1>
           ) : null}
           <div {...props(styles.writingArea)}>
-            {sessionId === undefined || (ready && !hasMessages) ? (
+            {firstPrompt ? (
               <div {...props(styles.projectBar)}>
                 {orderedProjects.length > 0 ? <Menu
                   triggerTestId="project-picker"
@@ -1245,7 +1269,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
               onThinkingChange={changeThinking}
               onCommand={runCommand}
             />
-            {widgets.some(([, widget]) => widget.placement === 'belowEditor') || statuses.length > 0 ? (
+            {widgets.some(([, widget]) => widget.placement === 'belowEditor') ? (
               <div {...props(styles.footerLines)}>
                 {widgets
                   .filter(([, widget]) => widget.placement === 'belowEditor')
@@ -1254,15 +1278,11 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
                       {widget.lines.join('\n')}
                     </pre>
                   ))}
-                {statuses.length > 0 ? (
-                  <div data-testid="statuses" {...props(styles.statuses)}>
-                    {statuses.map(([key, text]) => (
-                      <span key={key}>{text}</span>
-                    ))}
-                  </div>
-                ) : null}
               </div>
             ) : null}
+            <div data-testid={statuses.length > 0 ? 'statuses' : undefined} {...props(styles.statuses)}>
+              {statuses.map(([key, text]) => <span key={key}>{text}</span>)}
+            </div>
           </div>
         </footer>
       </main>

@@ -3,7 +3,7 @@ import type { PiExtension, SettingsView } from '@bangent/protocol'
 import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
 import { api } from '../api'
-import { border, color, size, space, type } from '@bangent/ui/tokens.stylex'
+import { border, breakpoint, color, size, space, type } from '@bangent/ui/tokens.stylex'
 import { create, props } from '@stylexjs/stylex'
 import { Link } from '@tanstack/react-router'
 import type { ReactNode } from 'react'
@@ -35,9 +35,16 @@ const styles = create({
   control: {
     maxWidth: size.modelPicker,
   },
-  row: { display: 'flex', flexWrap: 'wrap', alignItems: 'end', gap: space.sm },
+  row: {
+    display: 'grid',
+    gridTemplateColumns: { default: 'minmax(0, 1fr) max-content', [breakpoint.compact]: 'minmax(0, 1fr)' },
+    alignItems: 'end',
+    gap: space.sm,
+    maxWidth: '42rem',
+  },
+  install: { justifySelf: 'start' },
   field: { display: 'flex', flexDirection: 'column', gap: space.xs, maxWidth: size.modelPicker },
-  select: { minHeight: size.control, paddingInline: space.sm, borderWidth: border.hairline, borderStyle: 'solid', borderColor: color.fieldEdge, borderRadius: 6, backgroundColor: color.surface, color: color.ink, fontFamily: type.font, fontSize: type.controlSize },
+  select: { minWidth: 0, minHeight: size.control, paddingInline: space.sm, borderWidth: border.hairline, borderStyle: 'solid', borderColor: color.fieldEdge, borderRadius: 6, backgroundColor: color.surface, color: color.ink, fontFamily: type.font, fontSize: type.controlSize },
   list: { display: 'flex', flexDirection: 'column', gap: space.xs, maxWidth: '42rem', listStyle: 'none', margin: 0, padding: 0 },
   extension: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: space.md, minHeight: size.control },
   name: { color: color.ink, fontSize: type.bodySize, overflowWrap: 'anywhere' },
@@ -143,15 +150,13 @@ export function SettingsPage() {
       </Section>
 
       <Section id="settings-default-model" title={t('settings.defaultModel')}>
-        {loadError && <p role="alert" {...props(styles.error)}>{loadError}</p>}
-        {!settings && !loadError && <p {...props(styles.help)}>{t('common.loading')}</p>}
-        {settings && <div {...props(styles.field)}>
+        <div aria-busy={!settings && !loadError} {...props(styles.field)}>
           <Combobox
             label={t('settings.defaultModel')}
             placeholder={t('settings.defaultModel')}
             emptyText={t('settings.noModels')}
             options={modelOptions}
-            defaultValue={modelOptions.find((option) => option.value === settings.model)}
+            defaultValue={modelOptions.find((option) => option.value === settings?.model)}
             inputTestId="settings-model"
             onValueChange={(option) => {
               if (!option || modelBusy) {return}
@@ -162,23 +167,23 @@ export function SettingsPage() {
             }}
           />
           <p {...props(styles.help)}>{t('settings.defaultModelHint')}</p>
-          {modelError && <p role="alert" {...props(styles.error)}>{modelError}</p>}
-        </div>}
+          {(loadError ?? modelError) && <p role="alert" {...props(styles.error)}>{loadError ?? modelError}</p>}
+        </div>
       </Section>
 
       <Section id="settings-extensions" title={t('settings.extensions')}>
         <p {...props(styles.help)}>{t('settings.extensionsHint')}</p>
-        <ul {...props(styles.list)}>
+        <form onSubmit={(event) => void addExtension(event)} aria-busy={busy} {...props(styles.row)}>
+          <TextInput label={t('settings.extensionPackage')} value={packageName} onChange={(event) => setPackageName(event.target.value)} placeholder="@scope/pi-extension" style={styles.select} />
+          <Button type="submit" variant="fill" style={styles.install} disabled={busy || !settings || packageName.trim() === ''}>{t('settings.addExtension')}</Button>
+        </form>
+        {extensionError && <p role="alert" {...props(styles.error)}>{extensionError}</p>}
+        {extensions.length > 0 && <ul {...props(styles.list)}>
           {extensions.map((extension) => <li key={extension.name} {...props(styles.extension)}>
             <span><span {...props(styles.name)}>{extension.name}</span> <span {...props(styles.detail)}>{extension.version}</span></span>
             <Button variant="quiet" disabled={busy} onClick={() => void removeExtension(extension)}>{t('common.remove')}</Button>
           </li>)}
-        </ul>
-        <form onSubmit={(event) => void addExtension(event)} {...props(styles.row)}>
-          <TextInput label={t('settings.extensionPackage')} value={packageName} onChange={(event) => setPackageName(event.target.value)} placeholder="@scope/pi-extension" style={styles.select} />
-          <Button type="submit" variant="fill" disabled={busy || packageName.trim() === ''}>{busy ? t('common.loading') : t('settings.addExtension')}</Button>
-        </form>
-        {extensionError && <p role="alert" {...props(styles.error)}>{extensionError}</p>}
+        </ul>}
       </Section>
 
     </main>

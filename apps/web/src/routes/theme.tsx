@@ -124,6 +124,13 @@ const styles = create({
     alignItems: 'center',
     gap: space.sm,
   },
+  applySlot: { display: 'inline-grid' },
+  apply: { gridArea: '1 / 1' },
+  hidden: { visibility: 'hidden' },
+  diffSlot: {
+    fontSize: type.monoSize,
+    minBlockSize: `calc(5 * ${type.monoLineHeight} * 1em)`,
+  },
   statusItem: {
     display: 'inline-flex',
     alignItems: 'center',
@@ -233,15 +240,18 @@ function Pane({ theme, copy }: { theme: Theme; copy: SpecimenCopy }) {
           }}
         />
         <div {...props(styles.row)}>
-          <Button variant="fill" disabled={!file || applied} onClick={() => setApplied(true)}>
-            {applied && <Icon name="check" tone="inherit" />}{applied ? copy.applied : copy.apply}
-          </Button>
+          <div {...props(styles.applySlot)}>
+            <Button variant="fill" style={[styles.apply, applied && styles.hidden]} disabled={!file || applied} onClick={() => setApplied(true)}>{copy.apply}</Button>
+            <Button variant="fill" style={[styles.apply, !applied && styles.hidden]} disabled>
+              <Icon name="check" tone="inherit" />{copy.applied}
+            </Button>
+          </div>
           {file ? (
             <Dialog triggerLabel={copy.review} title={file.value} closeLabel={copy.close}>
               <DiffView title={file.value} diff={specimenDiff(file)} />
             </Dialog>
           ) : <Button disabled>{copy.review}</Button>}
-          {applied && <Button variant="quiet" onClick={() => setApplied(false)}>{copy.undo}</Button>}
+          <Button variant="quiet" style={!applied ? styles.hidden : undefined} disabled={!applied} onClick={() => setApplied(false)}>{copy.undo}</Button>
         </div>
       </Section>
 
@@ -258,9 +268,11 @@ function Pane({ theme, copy }: { theme: Theme; copy: SpecimenCopy }) {
             />
             <span {...props(styles.mono)}>{file.value}</span>
           </div>
-          {terminal ? (
-            <pre {...props(styles.term)}>{`$ cat ${file.value}\n${applied ? file.after : file.before}\n$ `}<span {...props(styles.caret)} /></pre>
-          ) : applied ? <pre {...props(styles.pre)}>{file.after}</pre> : <DiffView title={file.value} diff={specimenDiff(file)} />}
+          <div {...props(styles.diffSlot)}>
+            {terminal ? (
+              <pre {...props(styles.term)}>{`$ cat ${file.value}\n${applied ? file.after : file.before}\n$ `}<span {...props(styles.caret)} /></pre>
+            ) : applied ? <pre {...props(styles.pre)}>{file.after}</pre> : <DiffView title={file.value} diff={specimenDiff(file)} />}
+          </div>
         </section>
       )}
 

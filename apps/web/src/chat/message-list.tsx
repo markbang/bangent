@@ -48,7 +48,7 @@ const styles = create({
     lineHeight: type.bodyLineHeight,
   },
   images: { display: 'flex', flexWrap: 'wrap', gap: space.sm, marginBlockStart: space.sm },
-  image: { display: 'block', maxWidth: '12rem', maxHeight: '8rem', borderRadius: radius.sm, objectFit: 'contain' },
+  image: { display: 'block', width: '12rem', maxWidth: '100%', height: 'auto', aspectRatio: '3 / 2', borderRadius: radius.sm, objectFit: 'contain' },
   mono: {
     margin: 0,
     minWidth: 0,
@@ -179,7 +179,7 @@ export function MessageList({
               {block.images.length > 0 ? (
                 <div {...props(styles.images)}>
                   {block.images.map((image, at) => (
-                    <img key={at} data-testid="user-image" alt="" src={`data:${image.mimeType};base64,${image.data}`} {...props(styles.image)} />
+                    <img key={at} data-testid="user-image" alt="" width={192} height={128} src={`data:${image.mimeType};base64,${image.data}`} {...props(styles.image)} />
                   ))}
                 </div>
               ) : null}

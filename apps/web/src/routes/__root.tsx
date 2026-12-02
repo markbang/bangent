@@ -27,6 +27,7 @@ export const Route = createRootRoute({
     ],
     links: [
       { rel: 'stylesheet', href: appCss },
+      { rel: 'preload', as: 'font', href: '/assets/geist-1.9.2/Geist.woff2', type: 'font/woff2', crossOrigin: 'anonymous' },
       { rel: 'icon', href: '/favicon.svg', type: 'image/svg+xml' },
       { rel: 'icon', href: '/favicon-32.png', sizes: '32x32', type: 'image/png' },
       { rel: 'icon', href: '/favicon-16.png', sizes: '16x16', type: 'image/png' },
@@ -73,7 +74,6 @@ const styles = create({
     backgroundColor: color.paper,
     color: color.ink,
     fontFamily: type.font,
-    fontSizeAdjust: 'from-font',
     fontSize: type.bodySize,
     lineHeight: type.bodyLineHeight,
     WebkitFontSmoothing: 'antialiased',

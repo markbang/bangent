@@ -17,7 +17,7 @@ import { useId, useMemo, useRef, useState } from 'react'
 import type { ReactElement, RefObject } from 'react'
 import { Icon } from './icons'
 import { cx, focusRing, surface } from './styles'
-import { border, color, focus, radius, size, space, type } from './tokens.stylex'
+import { border, breakpoint, color, focus, pointer, radius, size, space, type } from './tokens.stylex'
 
 export interface ComboboxOption {
   value: string
@@ -44,6 +44,13 @@ const styles = create({
     display: 'flex',
     flexDirection: 'column',
     gap: space.xs,
+  },
+  triggerSlot: {
+    display: 'inline-flex',
+    flexShrink: 0,
+    /** Holds the trigger's square while the SDK mounts it, so the clear button beside it never slides. */
+    inlineSize: { default: size.iconButton, [breakpoint.compact]: size.touchTarget, [breakpoint.stack]: size.touchTarget, [pointer.coarse]: size.touchTarget },
+    blockSize: { default: size.iconButton, [breakpoint.compact]: size.touchTarget, [breakpoint.stack]: size.touchTarget, [pointer.coarse]: size.touchTarget },
   },
   inputGroup: {
     display: 'flex',
@@ -133,9 +140,11 @@ export function Combobox({
           <ComboboxClear aria-label={clearLabel} data-icon-only="" {...stylexProps(surface.iconButton, focusRing.ring)}>
             <Icon name="x" tone="inherit" />
           </ComboboxClear>
-          <ComboboxTrigger aria-label={showOptionsLabel} data-icon-only="" {...stylexProps(surface.iconButton, focusRing.ring)}>
-            <Icon name="chevron-down" tone="inherit" />
-          </ComboboxTrigger>
+          <span {...stylexProps(styles.triggerSlot)}>
+            <ComboboxTrigger aria-label={showOptionsLabel} data-icon-only="" {...stylexProps(surface.iconButton, focusRing.ring)}>
+              <Icon name="chevron-down" tone="inherit" />
+            </ComboboxTrigger>
+          </span>
         </div>
       </div>
       <ComboboxContent sideOffset={8} align="start" {...stylexProps(surface.popup, styles.popup)}>

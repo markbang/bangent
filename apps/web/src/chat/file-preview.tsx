@@ -17,7 +17,7 @@ export const PreviewContext = createContext<{ cwd: string; files: FileIndex; ope
 const styles = create({
   link: { paddingInline: space.xs, color: color.iris, fontFamily: type.monoFont, fontSize: type.monoSize, whiteSpace: 'normal', overflowWrap: 'anywhere', textAlign: 'start' },
   thumb: { display: 'block', height: 'auto', paddingInline: 0, paddingBlock: 0, cursor: 'zoom-in' },
-  thumbImage: { display: 'block', maxWidth: '100%', maxHeight: size.paneMinHeight, objectFit: 'contain' },
+  thumbImage: { display: 'block', width: '18rem', maxWidth: '100%', height: 'auto', aspectRatio: '3 / 2', objectFit: 'contain' },
   panel: { minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column', flexGrow: 1, gap: space.sm, overflow: 'hidden' },
   edge: { padding: space.lg },
   toolbar: { display: 'flex', gap: space.sm, alignItems: 'center' },
@@ -56,7 +56,7 @@ const noSubscription = () => () => {}
 export function ToolImage({ image, label }: { image: ImageContent; label: string }) {
   const preview = useContext(PreviewContext)
   if (!isPreviewImage(image.mimeType)) {return null}
-  const thumbnail = <img alt={label} src={`data:${image.mimeType};base64,${image.data}`} {...props(styles.thumbImage)} />
+  const thumbnail = <img alt={label} width={288} height={192} src={`data:${image.mimeType};base64,${image.data}`} {...props(styles.thumbImage)} />
   return preview ? <Button variant="quiet" aria-label={label} style={styles.thumb} onClick={() => preview.open({ image, label })}>{thumbnail}</Button> : thumbnail
 }
 

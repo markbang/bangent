@@ -20,13 +20,14 @@ const styles = create({
   },
   text: {
     margin: 0,
-    maxHeight: '60dvh',
-    overflow: 'auto',
+    whiteSpace: 'pre-wrap',
+    overflowWrap: 'anywhere',
     fontFamily: type.monoFont,
     fontSize: type.monoSize,
     lineHeight: type.monoLineHeight,
     color: color.ink2,
   },
+  scrollable: { maxHeight: '60dvh', overflow: 'auto', whiteSpace: 'pre', overflowWrap: 'normal' },
   error: { color: color.bad },
   stack: { display: 'grid', gap: space.sm, minWidth: 0 },
 })
@@ -57,7 +58,7 @@ function Copyable({ text, children }: { text: string; children: ReactNode }) {
 }
 
 /** What a tool call returned: an edit's diff with its signs, else the text Pi gave the model. */
-export function ToolOutput({ step }: { step: ToolStep }) {
+export function ToolOutput({ step, scrollable }: { step: ToolStep; scrollable: boolean }) {
   const { t } = useI18n()
   const diff = step.status === 'done' ? stepDiff(step) : undefined
   if (diff !== undefined) {
@@ -73,7 +74,7 @@ export function ToolOutput({ step }: { step: ToolStep }) {
     <div {...props(styles.stack)}>
       {text ? (
         <Copyable text={text}>
-          <pre {...props(styles.text, step.status === 'failed' && styles.error)}>{text}</pre>
+          <pre {...props(styles.text, scrollable && styles.scrollable, step.status === 'failed' && styles.error)}>{text}</pre>
         </Copyable>
       ) : null}
       {images.map((image, index) => <ToolImage key={index} image={image} label={t('files.image', { label: stepTarget(step) ?? step.name, index: index + 1 })} />)}

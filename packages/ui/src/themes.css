@@ -5,7 +5,7 @@
   src: url('/assets/geist-1.9.2/Geist.woff2') format('woff2');
   font-weight: 100 900;
   font-style: normal;
-  font-display: swap;
+  font-display: optional;
 }
 
 @font-face {
@@ -13,7 +13,20 @@
   src: url('/assets/geist-1.9.2/GeistMono.woff2') format('woff2');
   font-weight: 100 900;
   font-style: normal;
-  font-display: swap;
+  font-display: optional;
+}
+
+/**
+ * The fallback that Geist is measured against. Its metrics are scaled to Geist's, so line boxes and text widths hold
+ * when the webfont is applied after the first paint, whatever the platform substitutes for Arial.
+ */
+@font-face {
+  font-family: 'Geist Fallback';
+  src: local('Arial'), local('Liberation Sans'), local('Helvetica Neue'), local('Helvetica'), local('Nimbus Sans'), local('Arimo');
+  size-adjust: 102.7%;
+  ascent-override: 100.5%;
+  descent-override: 29.5%;
+  line-gap-override: 0%;
 }
 
 :root,

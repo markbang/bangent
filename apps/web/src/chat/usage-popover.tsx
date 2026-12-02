@@ -1,6 +1,6 @@
 import { Button, Popover } from '@bangent/ui'
 import { create, props } from '@stylexjs/stylex'
-import { color, space, type } from '@bangent/ui/tokens.stylex'
+import { breakpoint, color, pointer, space, type } from '@bangent/ui/tokens.stylex'
 import type { SessionStats } from '@bangent/protocol'
 import { useI18n } from '../i18n/locale'
 import { cacheHitRate, contextText, formatCost, formatTokens } from './usage'
@@ -14,8 +14,15 @@ const styles = create({
     color: color.ink3,
     whiteSpace: 'nowrap',
     fontVariantNumeric: 'tabular-nums',
+    boxSizing: 'border-box',
+    flexShrink: 0,
+    inlineSize: { default: 'calc(15ch + 2 * 0.25rem)', [breakpoint.compact]: 'calc(5ch + 2 * 0.25rem)', [breakpoint.stack]: 'calc(5ch + 2 * 0.25rem)', [pointer.coarse]: 'calc(5ch + 2 * 0.25rem)' },
+    justifyContent: 'flex-end',
   },
   full: {
+    minWidth: 0,
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
     display: { default: 'inline', '@container (max-width: 24em)': 'none' },
   },
   percent: {
@@ -25,7 +32,8 @@ const styles = create({
     display: 'flex',
     flexDirection: 'column',
     gap: space.xs,
-    minWidth: 200,
+    inlineSize: '16rem',
+    maxInlineSize: '100%',
     margin: 0,
     paddingBlock: space.xs,
   },
@@ -55,13 +63,14 @@ const styles = create({
 const empty = '—'
 
 /** Session tokens, speed, cost and cache share, behind the context count so the composer stays quiet. */
-export function UsagePopover({ stats, speed }: { stats: SessionStats; speed?: number }) {
+export function UsagePopover({ stats, speed }: { stats?: SessionStats; speed?: number }) {
   const { t, locale } = useI18n()
+  if (!stats) {return <span aria-hidden="true" {...props(styles.trigger)} />}
   const context = stats.contextUsage
   const contextInfo = context ? contextText(context, t, locale) : undefined
   const hit = cacheHitRate(stats.tokens)
   const rows: Array<[string, string]> = [
-    ...(speed === undefined ? [] : [[t('usage.speed'), `${Math.round(speed)} tok/s`] as [string, string]]),
+    [t('usage.speed'), speed === undefined ? empty : `${Math.round(speed)} tok/s`],
     [t('usage.cacheHit'), hit === null ? empty : `${hit}%`],
     [t('usage.cacheRead'), formatTokens(stats.tokens.cacheRead)],
     [t('usage.cacheWrite'), formatTokens(stats.tokens.cacheWrite)],
@@ -75,7 +84,7 @@ export function UsagePopover({ stats, speed }: { stats: SessionStats; speed?: nu
       label={t('usage.title')}
       triggerTestId="context-usage"
       trigger={
-        <Button variant="quiet" style={styles.trigger} title={t('usage.title')} aria-label={t('usage.title')}>
+        <Button variant="quiet" style={styles.trigger} title={contextInfo?.label ?? t('usage.title')} aria-label={t('usage.title')}>
           <span {...props(styles.full)}>{contextInfo?.full ?? empty}</span>
           <span {...props(styles.percent)}>{contextInfo?.percent ?? empty}</span>
         </Button>

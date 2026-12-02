@@ -174,6 +174,14 @@ const styles = create({
     paddingInlineStart: space.xl,
     paddingBottom: space.sm,
   },
+  deferredOutput: {
+    fontSize: type.monoSize,
+    lineHeight: type.monoLineHeight,
+    blockSize: '10em',
+    maxBlockSize: '40dvh',
+    overflow: 'auto',
+    scrollbarGutter: 'stable',
+  },
   thoughtBody: {
     margin: 0,
     minWidth: 0,
@@ -296,12 +304,14 @@ function ToolStepRow({ step, sessionId }: { step: ToolStep; sessionId: string | 
           trigger={<StepLine step={output ? { ...step, output } : step} />}
         >
           {open ? <div {...props(styles.stepPanel)}>
-            {output ? <ToolOutput step={{ ...step, output }} /> : loaded === 'failed' ? (
-              <>
-                <p role="alert" {...props(styles.failed)}>{t('trace.outputUnavailable')}</p>
-                <Button variant="quiet" onClick={() => setLoaded(undefined)}>{t('common.retry')}</Button>
-              </>
-            ) : <Spinner label={t('common.loading')} />}
+            <div aria-busy={needsOutput} {...props(deferred && styles.deferredOutput)}>
+              {output ? <ToolOutput step={{ ...step, output }} scrollable={!deferred} /> : loaded === 'failed' ? (
+                <>
+                  <p role="alert" {...props(styles.failed)}>{t('trace.outputUnavailable')}</p>
+                  <Button variant="quiet" onClick={() => setLoaded(undefined)}>{t('common.retry')}</Button>
+                </>
+              ) : <Spinner label={t('common.loading')} />}
+            </div>
           </div> : null}
         </Disclosure>
       ) : (

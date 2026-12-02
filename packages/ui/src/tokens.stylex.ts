@@ -45,7 +45,7 @@ export const radius = defineVars({
 })
 
 export const type = defineVars({
-  font: 'Geist, Arial, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif',
+  font: 'Geist, "Geist Fallback", Arial, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif',
   monoFont: '"Geist Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, "Noto Sans Mono CJK SC", monospace',
   displaySize: '2rem',
   displayLineHeight: '1.25',

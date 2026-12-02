@@ -201,6 +201,8 @@ const styles = create({
   },
   time: {
     flexShrink: 0,
+    minInlineSize: '4ch',
+    textAlign: 'end',
     fontVariantNumeric: 'tabular-nums',
     fontSize: type.captionSize,
     lineHeight: type.captionLineHeight,

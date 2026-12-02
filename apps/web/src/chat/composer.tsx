@@ -89,13 +89,21 @@ const styles = create({
     minWidth: 0,
     marginInlineEnd: 'auto',
   },
+  stopSlot: {
+    flexShrink: 0,
+    inlineSize: { default: size.composerSend, [breakpoint.compact]: size.touchTarget, [breakpoint.stack]: size.touchTarget, [pointer.coarse]: size.touchTarget },
+  },
   model: {
-    minWidth: { default: 0, [breakpoint.compact]: size.touchTarget, [breakpoint.stack]: size.touchTarget, [pointer.coarse]: size.touchTarget },
+    justifyContent: 'flex-start',
+    boxSizing: 'border-box',
+    inlineSize: { default: '10rem', [breakpoint.compact]: '8rem', [breakpoint.stack]: '8rem', [pointer.coarse]: '8rem' },
+    minWidth: 0,
+    overflow: 'hidden',
     paddingInline: space.xs,
     color: color.ink2,
     backgroundColor: { default: 'transparent', ':enabled:hover': { default: 'transparent', '@media (hover: hover)': color.surface2 }, ':enabled:active': color.surfacePressed },
   },
-  caret: { display: 'inline-flex' },
+  caret: { display: 'inline-flex', marginInlineStart: 'auto' },
   caretOpen: { transform: 'rotate(180deg)' },
   modelLabel: {
     overflow: 'hidden',
@@ -446,9 +454,11 @@ export function Composer({
             </Button>
           ) : null}
         </div>
-        {stats ? <UsagePopover stats={stats} speed={speed} /> : null}
-        {running ? <SendButton mode="stop" label={t('compose.stop')} data-testid="stop-button" onClick={onStop} /> : null}
-        {!running || !blank ? <SendButton mode="send" label={t('compose.send')} data-testid="send-button" disabled={blank || sendDisabled} /> : null}
+        <UsagePopover stats={stats} speed={speed} />
+        <div {...props(styles.stopSlot)}>
+          {running ? <SendButton mode="stop" label={t('compose.stop')} data-testid="stop-button" onClick={onStop} /> : null}
+        </div>
+        <SendButton mode="send" label={t('compose.send')} data-testid="send-button" disabled={blank || sendDisabled} />
       </div>
       <ComposerMenu
         id={menuId}
