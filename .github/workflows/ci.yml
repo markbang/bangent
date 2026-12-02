@@ -34,13 +34,13 @@ jobs:
           BANGENT_AGENT_TOKEN=$(openssl rand -hex 32) BANGENT_SANDBOX_TOKEN=$(openssl rand -hex 32) docker compose config --quiet
 
   images:
-    if: github.event_name == 'push' && github.repository == 'markbang/bangent'
+    if: github.ref_type == 'tag' && github.repository == 'markbang/bangent'
     needs: check
     runs-on: ubuntu-24.04
     permissions:
       contents: read
       packages: write
-    concurrency: ${{ github.ref_type == 'tag' && 'ghcr-release' || 'main-image-check' }}
+    concurrency: ghcr-release
     env:
       BANGENT_VERSION: ${{ github.ref_name }}
     defaults:
@@ -78,7 +78,6 @@ jobs:
           post "sessions/$id/bash" '{"command":"touch /tmp/bangent-smoke-ok"}' > /dev/null
           docker compose exec -T sandbox timeout 30 sh -c 'until test -f /tmp/bangent-smoke-ok; do sleep 0.2; done'
       - name: Publish versioned images, then latest
-        if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
