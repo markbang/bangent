@@ -14,8 +14,8 @@ const storageKey = 'bangent.locale'
 const listeners = new Set<() => void>()
 
 let state: LocaleState = { preference: 'system', locale: 'en' }
-let hydrated = false
 let listening = false
+let queued = false
 
 /** Chinese when the browser asks for it, English otherwise. */
 export function localeFromLanguages(languages: ReadonlyArray<string>): Locale {
@@ -66,17 +66,24 @@ function notify() {
 
 function subscribe(listener: () => void) {
   listeners.add(listener)
-  hydrated = true
   if (!listening && typeof window !== 'undefined') {
     listening = true
     window.addEventListener('storage', onStorage)
+    window.addEventListener('languagechange', notify)
   }
-  queueMicrotask(notify)
+  if (!queued) {
+    queued = true
+    queueMicrotask(() => {
+      queued = false
+      notify()
+    })
+  }
   return () => {
     listeners.delete(listener)
     if (listeners.size === 0 && listening && typeof window !== 'undefined') {
       listening = false
       window.removeEventListener('storage', onStorage)
+      window.removeEventListener('languagechange', notify)
     }
   }
 }
@@ -85,8 +92,9 @@ function onStorage(event: StorageEvent) {
   if (event.key === storageKey) {notify()}
 }
 
+/** Storage and the browser's languages are read when they can change, not on every render. */
 function snapshot(): LocaleState {
-  return hydrated ? refresh() : state
+  return state
 }
 
 function serverSnapshot(): LocaleState {
@@ -98,7 +106,6 @@ export function localePreference(): LocalePreference {
 }
 
 export function setLocalePreference(preference: LocalePreference) {
-  hydrated = true
   try {
     localStorage.setItem(storageKey, preference)
   } catch {

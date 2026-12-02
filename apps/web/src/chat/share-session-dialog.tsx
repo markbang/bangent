@@ -25,7 +25,8 @@ export function ShareSessionDialog({ id, shared, close }: { id: string; shared: 
       if (!enabled) {close()}
     } catch (error_) {
       setError(error_ instanceof Error ? error_.message : String(error_))
-    } finally { setBusy(false) }
+    }
+    setBusy(false)
   }
   const copy = async () => {
     try {

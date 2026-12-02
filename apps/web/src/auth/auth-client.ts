@@ -18,10 +18,20 @@ export async function signOut(): Promise<void> {
 
 export const setupRequired = async () => (await auth.state()).setupRequired
 
-/** Whether this browser has a live session, without leaving the page when it has none. */
+let owner = false
+
+/** True once this page has confirmed its session, so a page can render for the owner without waiting a turn. */
+export const knownOwner = () => owner
+
+/**
+ * Whether this browser has a live session, without leaving the page when it has none. A yes holds for the page's life: a
+ * session that ends later answers the next request with 401, which leaves for sign-in.
+ */
 export async function signedIn(): Promise<boolean> {
+  if (owner) {return true}
   try {
     await auth.me()
+    owner = true
     return true
   } catch (error) {
     if (error instanceof ApiError) {return false}

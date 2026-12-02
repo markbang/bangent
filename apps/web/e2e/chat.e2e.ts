@@ -789,6 +789,22 @@ test('keyboard reaches the composer with a visible focus ring; Shift+Enter keeps
   await expect(input).toHaveValue('')
 })
 
+test('a desk opens a new chat ready to type in its project; shortcuts reach search and a new chat', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await open(page)
+  await expect(composerInput(page)).toBeFocused()
+  await expect(page.getByTestId('project-picker')).toHaveText('app')
+  await page.keyboard.press('ControlOrMeta+K')
+  await expect(page.getByTestId('session-search')).toBeFocused()
+  await page.keyboard.press('ControlOrMeta+Shift+O')
+  await expect(composerInput(page)).toBeFocused()
+  await send(page, 'remember the cursor')
+  await newChat(page)
+  await page.getByTestId('session-row').filter({ hasText: 'remember the cursor' }).click()
+  await expect(page.getByTestId('user-message')).toHaveText('remember the cursor')
+  await expect(composerInput(page)).toBeFocused()
+})
+
 test('no horizontal overflow at 1440, 768 and 375; the phone opens sessions from the title row', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   await open(page)

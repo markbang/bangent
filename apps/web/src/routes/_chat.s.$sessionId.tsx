@@ -1,6 +1,6 @@
 import { createFileRoute } from '@tanstack/react-router'
 import { useEffect, useState } from 'react'
-import { signedIn } from '../auth/auth-client'
+import { knownOwner, signedIn } from '../auth/auth-client'
 import { SharedSessionPage } from '../chat/shared-session-page'
 import { ChatPage } from '../chat/chat-page'
 
@@ -11,8 +11,9 @@ export const Route = createFileRoute('/_chat/s/$sessionId')({
 
 function SessionPage() {
   const { sessionId } = Route.useParams()
-  const [viewer, setViewer] = useState<'owner' | 'guest'>()
+  const [viewer, setViewer] = useState<'owner' | 'guest' | undefined>(() => (knownOwner() ? 'owner' : undefined))
   useEffect(() => {
+    if (knownOwner()) {return}
     let mounted = true
     void signedIn().then((owner) => { if (mounted) {setViewer(owner ? 'owner' : 'guest')} }, () => { if (mounted) {setViewer('guest')} })
     return () => { mounted = false }

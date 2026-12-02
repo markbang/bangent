@@ -14,7 +14,8 @@ export interface ConversationListProps {
   sessions: ReadonlyArray<Session>
   activeId: string
   activeProject?: string
-  onSelect: (id: string) => void
+  /** `pointer` is true for a click, false for Enter or Space, which keep the keyboard in the list. */
+  onSelect: (id: string, pointer: boolean) => void
   onRename: (id: string, title: string) => void
   onNewSession: (project?: string) => void
   onNewProject: () => void
@@ -360,7 +361,7 @@ export function ConversationList({
               if (node) {rowRefs.current.set(session.id, node)}
               else {rowRefs.current.delete(session.id)}
             }}
-            onClick={() => onSelect(session.id)}
+            onClick={(event) => onSelect(session.id, event.detail > 0)}
             onDoubleClick={() => startEditing(session)}
             onKeyDown={(event) => onRowKeyDown(event, session)}
           >

@@ -25,7 +25,7 @@ export interface ComposerProps {
   sendDisabled?: boolean
   /** The page is not ready for a message yet, e.g. while the first one starts its session. */
   disabled?: boolean
-  /** Focuses the composer whenever this changes, e.g. after the new-session page is opened from a menu. */
+  /** Focuses the composer whenever this changes, as soon as it can take input, e.g. after the new-session page is opened from a menu. */
   focusRequest?: number
   onStop: () => void
   /** Pi is answering: Stop is offered, and a message sent now steers it. */
@@ -194,12 +194,16 @@ export function Composer({
   const menuId = useId()
   const formRef = useRef<HTMLFormElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
+  const served = useRef<number>(undefined)
   useEffect(() => {
-    if (focusRequest === undefined) {return}
+    if (focusRequest === undefined || disabled || served.current === focusRequest) {return}
     // A frame later, so a menu that opened this page hands focus over rather than taking it back.
-    const frame = requestAnimationFrame(() => inputRef.current?.focus())
+    const frame = requestAnimationFrame(() => {
+      served.current = focusRequest
+      inputRef.current?.focus()
+    })
     return () => cancelAnimationFrame(frame)
-  }, [focusRequest])
+  }, [focusRequest, disabled])
   const [guard] = useState(createSendGuard)
   const pendingCaret = useRef<number | null>(null)
   const [caret, setCaret] = useState(0)

@@ -460,14 +460,24 @@ function DeleteProjectDialog({ project, close, removed }: { project: Project; cl
   )
 }
 
+const desk = () => typeof window !== 'undefined' && window.matchMedia('(pointer: fine)').matches
+
+/** The session a pointer picked on a desk. Held outside the page, which remounts when the pick leaves the new-session page. */
+let picked: string | undefined
+
 export function ChatPage({ sessionId: routeId, project: routeProject }: { sessionId?: string; project?: string }) {
   const { t } = useI18n()
   const navigate = useNavigate()
   const [created, setCreated] = useState<string>()
-  const [focusRequest, setFocusRequest] = useState<number>()
+  /**
+   * On a desk, the new-session page and a session picked with the pointer open with the cursor in the composer; a phone waits
+   * for a tap rather than raise its keyboard.
+   */
+  const [focusRequest, setFocusRequest] = useState<number | undefined>(() =>
+    desk() && (routeId === undefined || routeId === picked) ? 0 : undefined)
   const [starting, setStarting] = useState(false)
   const [startError, setStartError] = useState<string>()
-  const [settings, setSettings] = useState<SettingsView>()
+  const [settings, setSettings] = useState<SettingsView | undefined>(() => peek<SettingsView>('settings'))
   const [chosenModel, setChosenModel] = useState<CatalogModel>()
   const [chosenThinking, setChosenThinking] = useState<string>()
   const creation = useRef(0)
@@ -645,16 +655,19 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
   useEffect(() => {
     document.title = activeLabel === '' ? 'bangent' : `${activeLabel} · bangent`
   }, [activeLabel])
-  const currentProject = sessionId === undefined ? (routeProject ?? '.') : (snapshot?.session.project ?? '.')
+  const orderedProjects = useMemo(() => orderProjects(projects), [projects])
+  /** Without one in the URL, a new chat goes where the server would put it: the first project, else the workspace root. */
+  const currentProject = sessionId === undefined ? (routeProject ?? orderedProjects[0]?.id ?? '.') : (snapshot?.session.project ?? '.')
   const settingsModel = settings?.models.find((entry) => modelKey(entry) === settings.model)
   /** The model and thinking level a new chat starts on: the picker's choice for this page, else the saved default. */
   const startModel = chosenModel ?? settingsModel
   const startThinking = chosenThinking ?? startModel?.thinkingLevel
-  const orderedProjects = useMemo(() => orderProjects(projects), [projects])
   const activeProject = projects.find((project) => project.id === currentProject)
   const newProjectAction = t('nav.newProjectEllipsis')
 
-  const selectSession = (id: string) => {
+  const selectSession = (id: string, pointer = false) => {
+    picked = pointer && desk() ? id : undefined
+    if (picked !== undefined) {setFocusRequest((count) => (count ?? 0) + 1)}
     creation.current++
     setCreated(undefined)
     setStartError(undefined)
@@ -720,19 +733,20 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
     }
     setCreatingProject(true)
     setProjectError(undefined)
-    try {
-      const created = await api.createProject({ name: trimmed })
+    const moveCurrent = ready && !hasMessages && sessionId !== undefined
+    const created = await api.createProject({ name: trimmed }).catch((error: unknown) => {
+      setProjectError(message(error))
+      return undefined
+    })
+    if (created !== undefined) {
       forget('projects')
       setProjects((current) => [...current.filter((entry) => entry.id !== created.id), created].sort((a, b) => a.name.localeCompare(b.name)))
       setNewProjectOpen(false)
       setProjectName('')
-      if (ready && !hasMessages && sessionId !== undefined) {await switchProject(created.id)}
+      if (moveCurrent) {await switchProject(created.id)}
       else {newSession(created.id)}
-    } catch (error) {
-      setProjectError(message(error))
-    } finally {
-      setCreatingProject(false)
     }
+    setCreatingProject(false)
   }
 
   const deleteSession = async (id: string) => {
@@ -866,25 +880,23 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
     const attempt = ++creation.current
     setStarting(true)
     setStartError(undefined)
-    try {
-      const session = created === undefined
-        ? await api.sessions.create(currentProject === '.' ? {} : { project: currentProject })
-        : { id: created }
-      const { id } = session
-      if (creation.current !== attempt) {
-        if (created === undefined) {void api.sessions.delete(id).catch((error: unknown) => warn('Deleting the unused session failed', error))}
-        return
-      }
+    const reuse = created
+    const body = currentProject === '.' ? {} : { project: currentProject }
+    const id = reuse ?? await api.sessions.create(body).then(({ id: made }) => made, (error: unknown) => {
+      if (creation.current === attempt) {setStartError(message(error))}
+      return undefined
+    })
+    if (id !== undefined && creation.current !== attempt && reuse === undefined) {
+      void api.sessions.delete(id).catch((error: unknown) => warn('Deleting the unused session failed', error))
+    }
+    if (id !== undefined && creation.current === attempt) {
       setCreated(id)
       setDraft('')
       setAttachments([])
       void submit({ id: crypto.randomUUID(), session: id, text, files, behavior })
-      await goTo(id)
-    } catch (error) {
-      if (creation.current === attempt) {setStartError(message(error))}
-    } finally {
-      if (creation.current === attempt) {setStarting(false)}
+      await goTo(id).catch((error: unknown) => { if (creation.current === attempt) {setStartError(message(error))} })
     }
+    if (creation.current === attempt) {setStarting(false)}
   }
 
   const send = (behavior?: 'followUp') => {
@@ -924,6 +936,26 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
     void rename(id, title).catch((error: unknown) => setComposerError(message(error)))
 
   const openSettings = () => void navigate({ to: '/settings' })
+
+  const searchRef = useRef<HTMLInputElement>(null)
+  const onShortcut = useEffectEvent((event: KeyboardEvent) => {
+    if (!(event.metaKey || event.ctrlKey) || event.altKey || event.isComposing) {return}
+    const key = event.key.toLowerCase()
+    if (key === 'k' && !event.shiftKey) {
+      event.preventDefault()
+      if (stacked || collapsed) {setSheetOpen(true)}
+      else {searchRef.current?.select()}
+    } else if (key === 'o' && event.shiftKey) {
+      event.preventDefault()
+      newSession()
+      setFocusRequest((count) => (count ?? 0) + 1)
+    }
+  })
+  useEffect(() => {
+    const listener = (event: KeyboardEvent) => onShortcut(event)
+    window.addEventListener('keydown', listener)
+    return () => window.removeEventListener('keydown', listener)
+  }, [])
 
   /** Settings and the theme belong to no session: they sit at the foot of the rail. */
   const globalActions = (settingsTestId: string) => (
@@ -980,6 +1012,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
                 hideLabel
                 placeholder={t('nav.searchSessions')}
                 testId="session-search"
+                inputRef={searchRef}
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
                 onKeyDown={(event) => {
@@ -1091,7 +1124,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
             </h1>
           ) : null}
           <div {...props(styles.writingArea)}>
-            {sessionId === undefined || (ready && !hasMessages && orderedProjects.length > 0) ? (
+            {(sessionId === undefined || (ready && !hasMessages)) && orderedProjects.length > 0 ? (
               <div {...props(styles.projectBar)}>
                 <Menu
                   triggerTestId="project-picker"
