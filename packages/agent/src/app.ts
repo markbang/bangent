@@ -155,6 +155,18 @@ export function createAgentApp({ authorization, pi, sessions, attachments, heart
     return c.json(await settingsChange(settings.setModelOverrides(body)))
   })
 
+  app.get(paths.extensions, async (c) => c.json({ extensions: await settingsChange(settings.extensions()) }))
+
+  app.on(['POST', 'DELETE'], paths.extensions, async (c) => {
+    assertNoQuery(c)
+    const { name } = await readJson(c, '{ "name": string }', 'invalid-settings')
+    if (typeof name !== 'string') {throw new ApiError(400, 'invalid-settings', '"name" must be an npm package name.')}
+    if (c.req.method === 'POST') {
+      return c.json({ extensions: await settingsChange(settings.addExtension(name)) }, 201)
+    }
+    return c.json({ extensions: await settingsChange(settings.removeExtension(name)) })
+  })
+
   app.get(paths.projects, (c) => jsonCached(c.req.raw, { root: projects.root, projects: projects.list() }))
 
   app.post(paths.projects, async (c) => {

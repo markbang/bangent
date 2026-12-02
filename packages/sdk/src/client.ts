@@ -1,6 +1,6 @@
 import { paths } from '@bangent/protocol';
 import type { ToolResult } from '@bangent/protocol'
-import type { ApiErrorBody, AttachmentAnswer, AttachmentChunkAnswer, AttachmentReference, AttachmentUpload, AttachmentUploadAnswer, AuthState, BeginUploadBody, ChoicesAnswer, CommandsAnswer, CreateProjectBody, CreateSessionBody, Credentials, DirectoryList, FileList, ForkPoints, HealthStatus, ModelRef, ModelsAnswer, Ok, PiStateInfo, Project, ProjectAnswer, ProjectList, PromptAnswer, PromptBody, ServerConfig, SessionAnswer, SessionList, SessionListEntry, SessionListEvent, SessionRecord, SessionHistory, SessionSnapshot, SessionStats, SessionSummary, SharedSession, ProviderBody, SettingsView, SignedIn, TrustChoice, UiAnswer } from '@bangent/protocol';
+import type { ApiErrorBody, AttachmentAnswer, AttachmentChunkAnswer, AttachmentReference, AttachmentUpload, AttachmentUploadAnswer, AuthState, BeginUploadBody, ChoicesAnswer, CommandsAnswer, CreateProjectBody, CreateSessionBody, Credentials, DirectoryList, FileList, ForkPoints, HealthStatus, ModelRef, ModelsAnswer, Ok, PiStateInfo, Project, ProjectAnswer, ProjectList, PromptAnswer, PromptBody, ServerConfig, SessionAnswer, SessionList, SessionListEntry, SessionListEvent, SessionRecord, SessionHistory, SessionSnapshot, SessionStats, SessionSummary, SharedSession, ProviderBody, SettingsView, PiExtensionList, SignedIn, TrustChoice, UiAnswer } from '@bangent/protocol';
 
 /** A non-2xx answer: its status, the server's error code (`unknown` when the body has none) and the server's message. */
 export class ApiError extends Error {
@@ -118,6 +118,9 @@ export function createClient({ baseUrl = '', fetch: send = (input, init) => glob
       saveModel: (model: ModelRef, thinking?: string) =>
         read<SettingsView>(paths.settingsModel, jsonBody('PUT', { provider: model.provider, model: model.id, ...(thinking !== undefined && { thinking }) })),
       saveModelOverrides: (modelOverrides: SettingsView['modelOverrides']) => read<SettingsView>(paths.settingsModelOverrides, jsonBody('PUT', { modelOverrides })),
+      extensions: (options?: CallOptions) => read<PiExtensionList>(paths.extensions, { ...options }),
+      addExtension: (name: string) => read<PiExtensionList>(paths.extensions, jsonBody('POST', { name })),
+      removeExtension: (name: string) => read<PiExtensionList>(paths.extensions, jsonBody('DELETE', { name })),
     },
 
     deleteProject: async (projectId: string): Promise<void> => void (await call(paths.project(projectId), { method: 'DELETE' })),

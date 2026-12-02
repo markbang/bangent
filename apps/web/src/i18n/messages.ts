@@ -30,6 +30,14 @@ const en = {
   'appearance.light': 'Light',
   'appearance.dark': 'Dark',
 
+  'settings.defaultModel': 'Default model',
+  'settings.defaultModelHint': 'Used when you start a new chat.',
+  'settings.noModels': 'No models available',
+  'settings.extensions': 'Pi extensions',
+  'settings.extensionsHint': 'Extensions run with Pi’s full permissions, including access to prompts and credentials. Install only packages you trust. New chats load them.',
+  'settings.extensionPackage': 'npm package',
+  'settings.addExtension': 'Install extension',
+
   'nav.searchSessions': 'Search sessions',
   'nav.collapseSidebar': 'Collapse sidebar',
   'nav.expandSidebar': 'Expand sidebar',
@@ -246,6 +254,14 @@ const zh: Record<MessageKey, string> = {
   'appearance.system': '跟随系统',
   'appearance.light': '浅色',
   'appearance.dark': '深色',
+
+  'settings.defaultModel': '默认模型',
+  'settings.defaultModelHint': '创建新对话时使用。',
+  'settings.noModels': '没有可用模型',
+  'settings.extensions': 'Pi 扩展',
+  'settings.extensionsHint': '扩展运行时拥有 Pi 的全部权限，包括读取提示词和凭据。仅安装可信的包，新对话会加载它们。',
+  'settings.extensionPackage': 'npm 包名',
+  'settings.addExtension': '安装扩展',
 
   'nav.searchSessions': '搜索对话',
   'nav.collapseSidebar': '收起侧边栏',

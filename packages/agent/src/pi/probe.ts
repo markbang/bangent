@@ -1,6 +1,7 @@
 import type { CatalogModel, ModelRef } from '@bangent/protocol'
 import { createAgentSessionFromServices, createAgentSessionServices, SessionManager, SettingsManager } from '@earendil-works/pi-coding-agent'
 import { catalogModel } from './catalog'
+import { packageExtensionPaths } from './npm-extensions'
 import type { HostExtension } from './runtime'
 
 /** What Pi makes of its agent directory: the model a new session starts on, the models it can use, and its own warnings. */
@@ -20,7 +21,7 @@ export async function probePi({ cwd, agentDir, extensions = [], model }: { cwd: 
     agentDir,
     settingsManager: SettingsManager.create(cwd, agentDir, { projectTrusted: false }),
     modelRuntimeSignal: AbortSignal.timeout(15_000),
-    resourceLoaderOptions: { extensionFactories: [...extensions], noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true },
+    resourceLoaderOptions: { extensionFactories: [...extensions], additionalExtensionPaths: packageExtensionPaths(agentDir), noSkills: true, noPromptTemplates: true, noThemes: true, noContextFiles: true },
   })
   const { modelRuntime, settingsManager } = services
   const forced = model && modelRuntime.getModel(model.provider, model.id)

@@ -1,6 +1,6 @@
 import { modelKey } from '@bangent/protocol';
-import type { CatalogModel, ModelRef, ProviderName, ServerConfig, SettingsView, WorkspaceRootSource } from '@bangent/protocol';
-import { existsSync, realpathSync, writeFileSync } from 'node:fs'
+import type { CatalogModel, ModelRef, PiExtension, ProviderName, ServerConfig, SettingsView, WorkspaceRootSource } from '@bangent/protocol';
+import { existsSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { createBangentExtension, platformOrigin } from '@bangent/pi-extension-bangent';
@@ -8,10 +8,11 @@ import type { PlatformConnection } from '@bangent/pi-extension-bangent';
 import { PlatformAccess } from '@bangent/internal/platform-access'
 import { SandboxClient } from '@bangent/sandbox'
 import { startFakeModel } from './fake'
-import { AgentDir, fileStamp } from './pi/agent-dir'
+import { AgentDir, AgentFileError, fileStamp } from './pi/agent-dir'
 import { assertPiVersion } from './pi/cli'
 import type { Sandbox } from './pi/sandbox-tools'
 import { SessionHosts } from './pi/hosts'
+import { installedExtensions, isPackageName, packageExtensionPaths } from './pi/npm-extensions'
 import { probePi } from './pi/probe';
 import type { PiProbe } from './pi/probe';
 import { ProjectTrust } from './pi/trust'
@@ -142,6 +143,9 @@ export interface Settings {
   setModel(body: Parameters<typeof modelOf>[0] & { thinking?: unknown }): Promise<SettingsView>
   /** Replaces the top-level `modelOverrides` in `models.json`. */
   setModelOverrides(body: Parameters<typeof modelOverridesOf>[0]): Promise<SettingsView>
+  extensions(): Promise<Array<PiExtension>>
+  addExtension(name: string): Promise<Array<PiExtension>>
+  removeExtension(name: string): Promise<Array<PiExtension>>
 }
 
 export interface PiServiceStart {
@@ -181,6 +185,31 @@ export interface PiService {
 }
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
+
+function extensionNameOf(value: string): string {
+  const name = value.trim()
+  if (!isPackageName(name)) {
+    throw new SettingsInputError('Enter a valid npm package name, such as @scope/pi-extension.')
+  }
+  return name
+}
+
+function ensureNpmProject(npmDir: string): void {
+  mkdirSync(npmDir, { recursive: true, mode: 0o700 })
+  const manifestPath = join(npmDir, 'package.json')
+  if (!existsSync(manifestPath)) {writeFileSync(manifestPath, '{\n  "name": "pi-extensions",\n  "private": true,\n  "dependencies": {}\n}\n', { mode: 0o600 })}
+}
+
+function readExtensions(npmDir: string): Array<PiExtension> {
+  return installedExtensions(npmDir).map(({ name, version }) => ({ name, version }))
+}
+
+async function npm(args: Array<string>, cwd: string): Promise<void> {
+  const child = Bun.spawn(['npm', ...args], { cwd, env: { PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? '' }, stdout: 'ignore', stderr: 'ignore' })
+  if (await child.exited !== 0) {
+    throw new AgentFileError(`npm ${args[0]} failed. Check the package name, npm registry access, and write permissions in ${cwd}.`)
+  }
+}
 
 const joined = (reasons: Array<string | undefined>) =>
   reasons
@@ -224,6 +253,7 @@ export async function startPiService({ env = process.env, cwd = process.cwd(), d
   const workspaces = workspaceRoot(env, cwd, { ...(platform && { platform }), ...(home !== undefined && { home }) })
   const projects = new Projects(workspaces.root)
   const agent = new AgentDir(agentDirOption ?? platformAgentDir(env, workspaces.root, home))
+  const npmDir = join(agent.path, 'npm')
   if (agentDirOption === undefined && (env.PI_CODING_AGENT_DIR ?? '') === '') {ensurePlatformProject(agent.path)}
   assertNoRemovedVariables(env, agent)
   const moved = moveSavedSettings({ databasePath, dataDir, agent })
@@ -247,6 +277,7 @@ export async function startPiService({ env = process.env, cwd = process.cwd(), d
   let lastLine: string | undefined
   let writes: Promise<unknown> = Promise.resolve()
 
+  const agentVersion = () => [agent.version(), fileStamp(join(npmDir, 'package.json')), fileStamp(join(npmDir, 'package-lock.json')), ...packageExtensionPaths(agent.path)].join('|')
   const noModel = () => `no model is available: add a provider and its key in Settings or in ${agent.modelsPath}`
   const redact = (text: string) => agent.secrets().reduce((out, secret) => out.split(secret).join('[redacted]'), text)
 
@@ -268,7 +299,7 @@ export async function startPiService({ env = process.env, cwd = process.cwd(), d
 
   /** Reads Pi's files and asks Pi about them; a file the server cannot parse is named by the server, never quoted by Pi. */
   async function probeOnce(): Promise<void> {
-    const version = agent.version()
+    const version = agentVersion()
     const problems: Array<string> = []
     let modelsParsed = true
     try {
@@ -303,7 +334,7 @@ export async function startPiService({ env = process.env, cwd = process.cwd(), d
   /** Probes again while Pi's files differ from the ones last probed. */
   async function refresh(): Promise<void> {
     if (startProblem !== undefined) {return}
-    for (let round = 0; round < 3 && probed?.version !== agent.version(); round++) {
+    for (let round = 0; round < 3 && probed?.version !== agentVersion(); round++) {
       probing ??= probeOnce().finally(() => {
         probing = undefined
       })
@@ -325,7 +356,7 @@ export async function startPiService({ env = process.env, cwd = process.cwd(), d
       const factory = createBangentExtension({ baseUrl, apiKey: platformAccess.ownerKey, context, fetch: platformFetch })
       return { ...host, agentDir: agent.path, redact, extensions: [...host.extensions, { name: 'bangent', factory }], commandEnv, ...(sandbox && { sandbox: { ...sandbox, commandEnv } }) }
     },
-    version: (sessionCwd) => [agent.version(), ...agentStartFiles.map((name) => fileStamp(join(agent.path, name))), ...projectStartFiles.map((name) => fileStamp(join(sessionCwd, name)))].join('|'),
+    version: (sessionCwd) => [agentVersion(), ...agentStartFiles.map((name) => fileStamp(join(agent.path, name))), ...projectStartFiles.map((name) => fileStamp(join(sessionCwd, name)))].join('|'),
     idleMs: idleMs ?? (Number(env.BANGENT_PI_IDLE_MS) || 10 * 60_000),
     log,
   })
@@ -363,6 +394,16 @@ export async function startPiService({ env = process.env, cwd = process.cwd(), d
       agentDir: agent.path,
       ...(error !== undefined && { error }),
     }
+  }
+
+  function changeExtensions(apply: () => Promise<Array<PiExtension>>): Promise<Array<PiExtension>> {
+    const next = writes.then(async () => {
+      const result = await apply()
+      await refresh()
+      return result
+    })
+    writes = next.catch(() => {})
+    return next
   }
 
   /** One change to Pi's files at a time, each followed by a probe of the result. */
@@ -409,6 +450,25 @@ export async function startPiService({ env = process.env, cwd = process.cwd(), d
           if (thinking !== undefined) {agent.setModelThinkingLevel(model.provider, model.id, thinking)}
         }),
       setModelOverrides: (body) => change(() => agent.setModelOverrides(modelOverridesOf(body))),
+      extensions: async () => readExtensions(npmDir),
+      addExtension: (name) => changeExtensions(async () => {
+        const packageName = extensionNameOf(name)
+        ensureNpmProject(npmDir)
+        await npm(['install', '--ignore-scripts', '--save', '--save-exact', packageName], npmDir)
+        const extensions = readExtensions(npmDir)
+        if (!extensions.some((extension) => extension.name === packageName)) {
+          await npm(['uninstall', '--ignore-scripts', packageName], npmDir)
+          throw new SettingsInputError(`${packageName} is not a Pi extension package.`)
+        }
+        return extensions
+      }),
+      removeExtension: (name) => changeExtensions(async () => {
+        const packageName = extensionNameOf(name)
+        const extensions = readExtensions(npmDir)
+        if (!extensions.some((extension) => extension.name === packageName)) {throw new SettingsInputError(`${packageName} is not an installed Pi extension.`)}
+        await npm(['uninstall', '--ignore-scripts', packageName], npmDir)
+        return readExtensions(npmDir)
+      }),
     },
     async close() {
       await writes

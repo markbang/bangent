@@ -56,6 +56,9 @@ export type ProviderBody = {
 /** The model a new chat starts on, and the thinking level it starts at. */
 export type DefaultModelBody = { provider: string; model: string; thinking?: string }
 
+export type PiExtension = { name: string; version: string }
+export type PiExtensionList = { extensions: Array<PiExtension> }
+
 /** `GET /api/config`. Never a key. */
 export type ServerConfig = {
   provider: ProviderName

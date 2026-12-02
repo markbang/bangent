@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { createAgentSessionFromServices, createAgentSessionRuntime, createAgentSessionServices, createBashToolDefinition, createCodemodeExtension, createMcpExtension, createToolSearchExtension, defineTool, hasTrustRequiringProjectResources, ProjectTrustStore, resolveModelScopeWithDiagnostics, SessionManager, SettingsManager } from '@earendil-works/pi-coding-agent';
 import type { AgentSessionRuntime, AgentSessionRuntimeDiagnostic, CreateAgentSessionRuntimeFactory, ExtensionFactory } from '@earendil-works/pi-coding-agent';
+import { packageExtensionPaths } from './npm-extensions'
 import { sandboxTools } from './sandbox-tools';
 import type { CommandEnvironment, Sandbox } from './sandbox-tools';
 
@@ -61,6 +62,7 @@ export async function projectTranscripts(cwd: string, agentDir: string): Promise
  */
 export async function openPiRuntime({ cwd, agentDir, sessionFile, extensions = [], model, sandbox, commandEnv }: PiRuntimeOptions): Promise<AgentSessionRuntime> {
   const factories = [...builtIn(), ...extensions]
+  const additionalExtensionPaths = packageExtensionPaths(agentDir)
   const createRuntime: CreateAgentSessionRuntimeFactory = async ({ cwd, agentDir, sessionManager, sessionStartEvent }) => {
     const settingsManager = SettingsManager.create(cwd, agentDir, { projectTrusted: projectTrusted(cwd, agentDir) })
     const services = await createAgentSessionServices({
@@ -68,7 +70,7 @@ export async function openPiRuntime({ cwd, agentDir, sessionFile, extensions = [
       agentDir,
       settingsManager,
       modelRuntimeSignal: AbortSignal.timeout(15_000),
-      resourceLoaderOptions: { extensionFactories: factories },
+      resourceLoaderOptions: { extensionFactories: factories, additionalExtensionPaths },
     })
     const { modelRuntime, resourceLoader } = services
     const diagnostics: Array<AgentSessionRuntimeDiagnostic> = [
