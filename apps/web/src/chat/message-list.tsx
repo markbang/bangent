@@ -96,13 +96,13 @@ function Collapsed({ label, text, testId }: { label: string; text: string; testI
   )
 }
 
-function AssistantBlock({ block, last, running }: { block: Exclude<Block, { kind: 'user' }>; last: boolean; running: boolean }) {
+function AssistantBlock({ block, last, running, sessionId }: { block: Exclude<Block, { kind: 'user' }>; last: boolean; running: boolean; sessionId: string | undefined }) {
   const { t } = useI18n()
   switch (block.kind) {
     case 'text':
       return <ReplyText text={block.text} streaming={block.streaming} />
     case 'trace':
-      return <ToolTrace items={block.items} pending={running && last} />
+      return <ToolTrace items={block.items} pending={running && last} {...(sessionId !== undefined && { sessionId })} />
     case 'bash':
       return (
         <div data-testid="bash-run">
@@ -145,12 +145,14 @@ export function SharedTranscript({ messages, userLabel }: { messages: ReadonlyAr
 
 export function MessageList({
   view,
+  sessionId,
   base = 0,
   earlier,
   pending = [],
   retry,
 }: {
   view: SessionView
+  sessionId?: string | undefined
   /** Pi's index of `view.messages[0]`, so block ids stay absolute across a page loaded before this one. */
   base?: number
   /** Retries the page of messages before this one; absent unless loading it failed. */
@@ -186,7 +188,7 @@ export function MessageList({
         }
         return (
           <li key={block.id} aria-label={t('common.bangent')} data-testid={block.kind === 'text' ? 'assistant-message' : undefined} {...props(styles.assistant)}>
-            <AssistantBlock block={block} last={index === blocks.length - 1} running={view.running} />
+            <AssistantBlock block={block} last={index === blocks.length - 1} running={view.running} sessionId={sessionId} />
           </li>
         )
       })}

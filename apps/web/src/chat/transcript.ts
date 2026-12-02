@@ -11,6 +11,7 @@ export type ToolStep = {
   args: ToolCall['arguments']
   status: StepStatus
   output?: ToolResult
+  outputDeferred?: true
   durationMs?: number
 }
 
@@ -120,10 +121,10 @@ export function blocksOf(view: SessionView, t: Translate = translator('en'), bas
         const run = view.tools[block.id]
         const args = streaming && Object.keys(block.arguments).length === 0 ? parsedArgs(view.partialArgs[index]) : block.arguments
         const status: StepStatus = result ? (result.isError ? 'failed' : 'done') : run ? (run.running ? 'running' : run.isError ? 'failed' : 'done') : streaming ? 'streaming' : open && view.running ? 'running' : 'failed'
-        const output = result ? { content: result.content, details: result.details } : (run?.result ?? run?.partialResult)
+        const output = result && !result.outputDeferred ? { content: result.content, details: result.details } : (run?.result ?? run?.partialResult)
         turn.push({
           kind: 'tool',
-          step: { id: block.id, name: block.name, args, status, ...(output && { output }), ...(run?.durationMs !== undefined && { durationMs: run.durationMs }) },
+          step: { id: block.id, name: block.name, args, status, ...(output && { output }), ...(result?.outputDeferred && { outputDeferred: true }), ...(run?.durationMs !== undefined && { durationMs: run.durationMs }) },
         })
       }
     })

@@ -41,6 +41,8 @@ export type ToolResultMessage = {
   details?: unknown
   isError: boolean
   timestamp: number
+  /** A compact transcript page carries the status but leaves the original output on the server. */
+  outputDeferred?: true
 }
 export type BashExecutionMessage = {
   role: 'bashExecution'

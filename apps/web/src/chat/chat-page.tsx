@@ -1120,7 +1120,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
           <div ref={scrollRef} onScroll={onScroll} {...props(styles.scroll, firstPrompt && styles.emptyScroll)}>
             {transcript && hasMessages ? (
               <div ref={observeContent} {...props(page.column, styles.messages)}>
-                <PreviewContext value={previewContext}><MessageList view={transcript} base={base} earlier={earlier === 'failed' ? () => setEarlier('idle') : undefined} pending={pending} retry={(item) => void submit(item)} /></PreviewContext>
+                <PreviewContext value={previewContext}><MessageList view={transcript} sessionId={sessionId} base={base} earlier={earlier === 'failed' ? () => setEarlier('idle') : undefined} pending={pending} retry={(item) => void submit(item)} /></PreviewContext>
               </div>
             ) : null}
           </div>

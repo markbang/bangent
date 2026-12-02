@@ -147,6 +147,7 @@ const en = {
   'trace.statusDone': 'Done',
   'trace.statusFailed': 'Failed',
 
+  'trace.outputUnavailable': 'Could not load tool output.',
   'transcript.error': 'The model returned an error.',
   'transcript.stopped': 'Stopped.',
   'transcript.compacted': 'Earlier messages compacted',
@@ -361,6 +362,7 @@ const zh: Record<MessageKey, string> = {
   'trace.statusDone': '完成',
   'trace.statusFailed': '失败',
 
+  'trace.outputUnavailable': '无法加载工具输出。',
   'transcript.error': '模型返回了错误。',
   'transcript.stopped': '已停止。',
   'transcript.compacted': '较早的消息已压缩',

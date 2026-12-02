@@ -1,4 +1,5 @@
 import { paths } from '@bangent/protocol';
+import type { ToolResult } from '@bangent/protocol'
 import type { ApiErrorBody, AttachmentAnswer, AttachmentChunkAnswer, AttachmentReference, AttachmentUpload, AttachmentUploadAnswer, AuthState, BeginUploadBody, ChoicesAnswer, CommandsAnswer, CreateProjectBody, CreateSessionBody, Credentials, DirectoryList, FileList, ForkPoints, HealthStatus, ModelRef, ModelsAnswer, Ok, PiStateInfo, Project, ProjectAnswer, ProjectList, PromptAnswer, PromptBody, ServerConfig, SessionAnswer, SessionList, SessionListEntry, SessionListEvent, SessionRecord, SessionHistory, SessionSnapshot, SessionStats, SessionSummary, SharedSession, ProviderBody, SettingsView, SignedIn, TrustChoice, UiAnswer } from '@bangent/protocol';
 
 /** A non-2xx answer: its status, the server's error code (`unknown` when the body has none) and the server's message. */
@@ -24,6 +25,8 @@ export type ClientOptions = {
 
 /** Per call: an `AbortSignal`, and `keepalive` for a request that must outlive the page. */
 export type CallOptions = Pick<RequestInit, 'signal' | 'keepalive'>
+
+type TranscriptOptions = CallOptions & { compact?: boolean }
 
 /** One record of a session's stream and the cursor after it; records without an id (`bangent_reset`) carry none. */
 export type StreamedRecord = { cursor?: string; record: SessionRecord }
@@ -134,13 +137,15 @@ export function createClient({ baseUrl = '', fetch: send = (input, init) => glob
       },
       create: async (body: CreateSessionBody = {}): Promise<SessionSummary> => (await read<SessionAnswer>(paths.sessions, jsonBody('POST', body))).session,
       /** The session's view and the cursor to follow it from; starts its Pi unless the project's trust is undecided. */
-      get: (sessionId: string, options?: CallOptions) => read<SessionSnapshot>(paths.session(sessionId), { ...options }),
+      get: (sessionId: string, { compact, ...options }: TranscriptOptions = {}) =>
+        read<SessionSnapshot>(`${paths.session(sessionId)}${compact ? '?compact=1' : ''}`, options),
       /** The page of messages before `before`, the cursor a snapshot or the page before it carried. */
-      history: (sessionId: string, before: string, options?: CallOptions) =>
-        read<SessionHistory>(`${paths.history(sessionId)}?before=${encodeURIComponent(before)}`, { ...options }),
+      history: (sessionId: string, before: string, { compact, ...options }: TranscriptOptions = {}) =>
+        read<SessionHistory>(`${paths.history(sessionId)}?before=${encodeURIComponent(before)}${compact ? '&compact=1' : ''}`, options),
+      toolResult: (sessionId: string, callId: string, options?: CallOptions) => read<ToolResult>(paths.toolResult(sessionId, callId), options),
       /** The session's records after `cursor`; ends with `bangent_reset` when the cursor cannot be continued. */
-      async *events(sessionId: string, cursor: string, options?: CallOptions): AsyncGenerator<StreamedRecord> {
-        yield* readRecords(await call(paths.events(sessionId), { ...options, headers: { accept: 'text/event-stream', 'last-event-id': cursor } }))
+      async *events(sessionId: string, cursor: string, { compact, ...options }: TranscriptOptions = {}): AsyncGenerator<StreamedRecord> {
+        yield* readRecords(await call(`${paths.events(sessionId)}${compact ? '?compact=1' : ''}`, { ...options, headers: { accept: 'text/event-stream', 'last-event-id': cursor } }))
       },
       prompt: (sessionId: string, body: PromptBody) => read<PromptAnswer>(paths.prompt(sessionId), jsonBody('POST', body)),
       bash: (sessionId: string, command: string, excludeFromContext = false) => read<Ok>(paths.bash(sessionId), jsonBody('POST', { command, ...(excludeFromContext && { excludeFromContext }) })),

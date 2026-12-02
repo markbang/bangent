@@ -153,6 +153,39 @@ test('the first prompt: Pi answers, the session is titled, and a tool runs in th
   expect(errors).toEqual([])
 })
 
+test('on session reload, tool output only loads when its row opens and can be retried', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await open(page)
+  await send(page, '[[bash: echo deferred detail]]')
+  const id = await sessionReady(page)
+  await expect(lastAssistantText(page)).toHaveText('Tool said: deferred detail')
+  let requests = 0
+  await page.route(`**/api/sessions/${id}/tool-result?*`, async (route) => {
+    requests++
+    if (requests === 1) {await route.abort()}
+    else {await route.continue()}
+  })
+  await page.reload()
+  await expect(lastAssistantText(page)).toHaveText('Tool said: deferred detail')
+  const summary = page.getByTestId('tool-summary').last()
+  await expect(summary).toBeVisible()
+  expect(requests).toBe(0)
+  await summary.click()
+  const row = page.getByTestId('tool-step-trigger').last()
+  await expect(row).toBeVisible()
+  expect(requests).toBe(0)
+  await row.click()
+  const panel = page.getByTestId('tool-step-panel').last()
+  await expect(panel.getByRole('alert')).toHaveText('Could not load tool output.')
+  await panel.getByRole('button', { name: 'Retry' }).click()
+  await expect(panel).toHaveText('deferred detail')
+  await row.click()
+  await row.click()
+  await expect(panel).toHaveText('deferred detail')
+  expect(requests).toBe(2)
+  await expectNoHorizontalOverflow(page)
+})
+
 test('preview a generated page and tool image without leaving the draft', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   await open(page)

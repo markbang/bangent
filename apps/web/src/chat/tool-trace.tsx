@@ -1,7 +1,9 @@
-import { Disclosure, Icon, Spinner, ThinkingIndicator, visuallyHidden } from '@bangent/ui'
+import { Button, Disclosure, Icon, Spinner, ThinkingIndicator, visuallyHidden } from '@bangent/ui'
+import type { ToolResult } from '@bangent/sdk'
 import { border, color, motion, radius, size, space, type } from '@bangent/ui/tokens.stylex'
 import { create, keyframes, props } from '@stylexjs/stylex'
 import { useEffect, useRef, useState } from 'react'
+import { api } from '../api'
 import { useI18n } from '../i18n/locale'
 import type { Translate } from '../i18n/translate'
 import { ReplyText } from './reply-text'
@@ -264,22 +266,43 @@ function StepLine({ step }: { step: ToolStep }) {
   )
 }
 
-function ToolStepRow({ step }: { step: ToolStep }) {
+function ToolStepRow({ step, sessionId }: { step: ToolStep; sessionId: string | undefined }) {
+  const { t } = useI18n()
   const [open, setOpen] = useState(false)
+  const [loaded, setLoaded] = useState<ToolResult | 'failed'>()
   const failed = step.status === 'failed'
+  const deferred = step.outputDeferred && sessionId !== undefined
+  const output = step.output ?? (loaded === 'failed' ? undefined : loaded)
+  const needsOutput = open && deferred && !output && loaded !== 'failed'
+  const callId = step.id
+  useEffect(() => {
+    if (!needsOutput || sessionId === undefined) {return}
+    const controller = new AbortController()
+    const { signal } = controller
+    void api.sessions.toolResult(sessionId, callId, { signal }).then(
+      (result) => {if (!signal.aborted) {setLoaded(result)}},
+      () => {if (!signal.aborted) {setLoaded('failed')}},
+    )
+    return () => controller.abort()
+  }, [needsOutput, sessionId, callId])
   return (
     <li data-testid="tool-step" {...props(styles.step)}>
-      {step.output ? (
+      {step.output || deferred ? (
         <Disclosure
           open={open}
           onOpenChange={setOpen}
           triggerTestId={failed ? 'tool-step-failed' : 'tool-step-trigger'}
           panelTestId="tool-step-panel"
-          trigger={<StepLine step={step} />}
+          trigger={<StepLine step={output ? { ...step, output } : step} />}
         >
-          <div {...props(styles.stepPanel)}>
-            <ToolOutput step={step} />
-          </div>
+          {open ? <div {...props(styles.stepPanel)}>
+            {output ? <ToolOutput step={{ ...step, output }} /> : loaded === 'failed' ? (
+              <>
+                <p role="alert" {...props(styles.failed)}>{t('trace.outputUnavailable')}</p>
+                <Button variant="quiet" onClick={() => setLoaded(undefined)}>{t('common.retry')}</Button>
+              </>
+            ) : <Spinner label={t('common.loading')} />}
+          </div> : null}
         </Disclosure>
       ) : (
         <div {...props(styles.plainRow)}>
@@ -360,11 +383,12 @@ function MessageStepRow({ step }: { step: MessageStep }) {
 
 export interface ToolTraceProps {
   items: ReadonlyArray<TraceItem>
+  sessionId?: string
   /** The trailing trace of a response still streaming: more steps may follow. */
   pending?: boolean
 }
 
-export function ToolTrace({ items, pending = false }: ToolTraceProps) {
+export function ToolTrace({ items, sessionId, pending = false }: ToolTraceProps) {
   const { t } = useI18n()
   const stats = traceStats(items)
   const live = stats.running || pending
@@ -416,7 +440,7 @@ export function ToolTrace({ items, pending = false }: ToolTraceProps) {
                 ) : item.kind === 'message' ? (
                   <MessageStepRow key={item.step.id} step={item.step} />
                 ) : (
-                  <ToolStepRow key={item.step.id} step={item.step} />
+                  <ToolStepRow key={`${sessionId ?? ''}:${item.step.id}`} step={item.step} sessionId={sessionId} />
                 ),
               )}
             </ol>

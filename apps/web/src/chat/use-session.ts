@@ -66,7 +66,7 @@ export function useSession(sessionId: string | undefined, { onMoved }: { onMoved
 
     const fetchSnapshot = async () => {
       try {
-        snapshot = await api.sessions.get(sessionId, { signal: abort.signal })
+        snapshot = await api.sessions.get(sessionId, { compact: true, signal: abort.signal })
       } catch (error) {
         if (error instanceof ApiError && (error.status === 404 || error.status === 400)) {
           if (live()) {setLoad({ status: 'missing' })}
@@ -84,7 +84,7 @@ export function useSession(sessionId: string | undefined, { onMoved }: { onMoved
 
     const follow = async (): Promise<'reset' | 'moved' | 'dropped'> => {
       if (cursor === null) {return 'dropped'}
-      for await (const { cursor: next, record } of api.sessions.events(sessionId, cursor, { signal: abort.signal })) {
+      for await (const { cursor: next, record } of api.sessions.events(sessionId, cursor, { compact: true, signal: abort.signal })) {
         if (!connected) {
           connected = true
           schedule()
@@ -123,8 +123,9 @@ export function useSession(sessionId: string | undefined, { onMoved }: { onMoved
     loadEarlier.current = async () => {
       if (before === null || !live()) {return false}
       try {
-        const page = await api.sessions.history(sessionId, before, { signal: abort.signal })
-        if (!live()) {return false}
+        const requested = before
+        const page = await api.sessions.history(sessionId, requested, { compact: true, signal: abort.signal })
+        if (!live() || before !== requested) {return false}
         // Records may have arrived while the page was in flight: prepend to the view as it is now, and keep its ids absolute.
         view = { ...view, messages: [...page.messages, ...view.messages] }
         base = startOf(page.before)

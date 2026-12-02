@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { formatCursor } from '@bangent/protocol'
-import type { SessionHistory } from '@bangent/protocol'
+import { formatCursor, parseCursor, paths } from '@bangent/protocol'
+import type { SessionHistory, SessionSnapshot } from '@bangent/protocol'
 import { boot, cleanup, follow, settled, tempBase } from './helpers'
 import type { Booted } from './helpers'
 
@@ -59,6 +59,34 @@ describe('a long transcript arrives a page at a time', () => {
     const server = await start()
     const id = await server.session()
     expect((await server.snapshot(id)).history.before).toBeNull()
+  }, 30_000)
+
+  test('compact history keeps the tool status and loads the original output from its own session', async () => {
+    const server = await start()
+    const id = await server.session()
+    const from = await server.snapshot(id)
+    await server.prompt(id, '[[bash: echo detail && exit 1]]')
+    await follow(server, id, settled, { from })
+    const full = await server.snapshot(id)
+    const result = full.view.messages.find((entry) => entry.role === 'toolResult')
+    if (!result) {throw new Error('The test tool did not produce a result.')}
+    expect(result.isError).toBe(true)
+    expect(JSON.stringify(result.content)).toContain('detail')
+
+    const url = paths.session(id)
+    const compact = await server.call<SessionSnapshot>('GET', `${url}?compact=1`)
+    expect(compact.status).toBe(200)
+    const stub = compact.body.view.messages.find((entry) => entry.role === 'toolResult')
+    expect(stub).toMatchObject({ toolCallId: result.toolCallId, isError: true, content: [], outputDeferred: true })
+    const cursor = parseCursor(full.cursor ?? '')
+    if (!cursor) {throw new Error('The test session did not have an event cursor.')}
+    const end = formatCursor({ epoch: cursor.epoch, seq: full.view.messages.length })
+    const history = await server.call<SessionHistory>('GET', `${url}/history?before=${encodeURIComponent(end)}&compact=1`)
+    expect(history.status).toBe(200)
+    expect(history.body.messages.find((entry) => entry.role === 'toolResult')).toEqual(stub)
+    expect((await server.call('GET', paths.toolResult(id, result.toolCallId))).body).toMatchObject({ content: result.content })
+    const other = await server.session()
+    expect((await server.request('GET', paths.toolResult(other, result.toolCallId))).status).toBe(404)
   }, 30_000)
 
   test('a cursor it cannot continue is refused, and a malformed one too', async () => {

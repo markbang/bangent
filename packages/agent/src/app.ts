@@ -17,7 +17,7 @@ import { ProjectActivity } from './projects/project-activity'
 import { ProjectError, ProjectExistsError } from './projects/projects'
 import type { PiService } from './service'
 import { sharedSession } from './sessions/shared-session'
-import { pageStart } from './sessions/transcript-page'
+import { compactMessage, pageBytes, pageStart } from './sessions/transcript-page'
 import { sessionListStream } from './sessions/list-stream'
 import type { OwnerSessions, SessionRow, SessionStore } from './sessions/session-store'
 import { SettingsInputError } from './settings/input'
@@ -286,11 +286,21 @@ export function createAgentApp({ authorization, pi, sessions, attachments, heart
     if (question) {return c.json({ ...empty, trust: question } satisfies SessionSnapshot)}
     try {
       const live = await ensure(c, row)
-      const { messages } = live.view
-      const start = pageStart(messages, messages.length)
+      const { messages, tools } = live.view
+      const compact = c.req.query('compact') === '1'
+      const start = pageStart(messages, messages.length, pageBytes, compact)
+      const page = messages.slice(start)
+      const saved = compact ? new Set(page.flatMap((entry) => entry.role === 'toolResult' ? [entry.toolCallId] : [])) : undefined
       return c.json({
         ...base,
-        view: { ...live.view, messages: messages.slice(start) },
+        view: {
+          ...live.view,
+          messages: compact ? page.map(compactMessage) : page,
+          // Keep unsaved live results; saved calls already have a deferred result in the transcript.
+          tools: saved ? Object.fromEntries(Object.entries(tools).map(([id, run]) => [id, saved.has(id) ? {
+            toolCallId: run.toolCallId, toolName: run.toolName, args: undefined, running: run.running, durationMs: run.durationMs,
+          } : run])) : tools,
+        },
         cursor: live.cursor,
         history: { before: beforeCursor(live.epoch, start) },
       } satisfies SessionSnapshot)
@@ -307,8 +317,24 @@ export function createAgentApp({ authorization, pi, sessions, attachments, heart
     const live = await ensure(c, row)
     const { messages } = live.view
     if (cursor.epoch !== live.epoch || cursor.seq > messages.length) {throw new ApiError(409, 'stale-cursor', 'The session restarted; load its snapshot again.')}
-    const start = pageStart(messages, cursor.seq)
-    return c.json({ messages: messages.slice(start, cursor.seq), before: beforeCursor(live.epoch, start) } satisfies SessionHistory)
+    const compact = c.req.query('compact') === '1'
+    const start = pageStart(messages, cursor.seq, pageBytes, compact)
+    const page = messages.slice(start, cursor.seq)
+    return c.json({ messages: compact ? page.map(compactMessage) : page, before: beforeCursor(live.epoch, start) } satisfies SessionHistory)
+  })
+
+  app.get('/api/sessions/:id/tool-result', async (c) => {
+    const row = rowOf(c)
+    const id = c.req.query('call')
+    if (!id) {throw new ApiError(400, 'invalid-query', 'Send the tool call ID in ?call=.')}
+    const { messages } = (await hostOf(c, row)).view
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const entry = messages[i]
+      if (entry.role === 'toolResult' && entry.toolCallId === id) {
+        return c.json({ content: entry.content, details: entry.details })
+      }
+    }
+    throw new ApiError(404, 'not-found', 'No output for that tool call in this session.')
   })
 
   app.get('/api/sessions/:id/events', (c) => {
@@ -317,6 +343,7 @@ export function createAgentApp({ authorization, pi, sessions, attachments, heart
     const cursor = raw === undefined || raw === '' ? undefined : parseCursor(raw)
     if (raw !== undefined && raw !== '' && !cursor) {throw new ApiError(400, 'invalid-cursor', `Cursor ${JSON.stringify(raw)} must be "<epoch>:<seq>".`)}
     const live = hosts.get(row.id)
+    const compact = c.req.query('compact') === '1'
     const response = streamSSE(c, async (sse) => {
       const reset = () => sse.writeSSE({ data: JSON.stringify({ type: 'bangent_reset' }) })
       const backlog = live && cursor && cursor.epoch === live.epoch ? live.since(cursor.seq) : 'reset'
@@ -343,6 +370,7 @@ export function createAgentApp({ authorization, pi, sessions, attachments, heart
             wake = undefined
             continue
           }
+          if (compact && entry.record.type === 'bangent_messages') {await reset(); break}
           await sse.writeSSE({ id: formatCursor({ epoch: live.epoch, seq: entry.seq }), data: JSON.stringify(entry.record) })
           if (entry.record.type === 'bangent_moved') {break}
           if (entry.record.type === 'bangent_host' && entry.record.status === 'exited') {

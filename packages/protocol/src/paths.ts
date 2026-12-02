@@ -22,6 +22,7 @@ export const paths = {
   session: (sessionId: string) => `/api/sessions/${segment(sessionId)}`,
   events: (sessionId: string) => `/api/sessions/${segment(sessionId)}/events`,
   history: (sessionId: string) => `/api/sessions/${segment(sessionId)}/history`,
+  toolResult: (sessionId: string, callId: string) => `/api/sessions/${segment(sessionId)}/tool-result?call=${segment(callId)}`,
   prompt: (sessionId: string) => `/api/sessions/${segment(sessionId)}/prompt`,
   bash: (sessionId: string) => `/api/sessions/${segment(sessionId)}/bash`,
   abort: (sessionId: string) => `/api/sessions/${segment(sessionId)}/abort`,
