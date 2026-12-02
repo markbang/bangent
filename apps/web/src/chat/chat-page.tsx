@@ -25,6 +25,7 @@ import type { PreviewTarget } from './file-preview';
 import { ShareSessionDialog } from './share-session-dialog'
 import { LoadingSkeleton, LoadingStatus } from './loading-skeleton'
 import { MessageList } from './message-list'
+import { railStyles } from './rail-styles'
 import { ScrollRail } from './scroll-rail'
 import { ScrollThumb } from './scroll-thumb'
 import { ThemeToggle, useTheme } from './theme-toggle'
@@ -89,6 +90,7 @@ const styles = create({
     letterSpacing: type.headingTracking,
     fontWeight: type.headingWeight,
   },
+  railBrand: { paddingInlineStart: size.railInset },
   brandName: {
     minWidth: 0,
     overflow: 'hidden',
@@ -984,7 +986,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
   /** Settings and the theme belong to no session: they sit at the foot of the rail. */
   const globalActions = (settingsTestId: string) => (
     <div data-testid="sidebar-footer" {...props(styles.globalActions)}>
-      <Button variant="quiet" data-testid={settingsTestId} style={styles.settingsButton} onClick={openSettings}>
+      <Button variant="quiet" data-testid={settingsTestId} style={[railStyles.item, styles.settingsButton]} onClick={openSettings}>
         <Icon name="sliders" tone="muted" />
         {t('common.settings')}
       </Button>
@@ -1025,7 +1027,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
       {!collapsed && stacked === false && <Pane id="sessions-pane" defaultSize={size.sessionRail} minSize={size.paneMinHeight} maxSize="40%" className={props(styles.railOnly).className}>
         <aside {...props(styles.sidebar)}>
           <div {...props(styles.sidebarHeader)}>
-            <p {...props(styles.brand)}>
+            <p {...props(styles.brand, styles.railBrand)}>
               <BrandMark />
               bangent
             </p>

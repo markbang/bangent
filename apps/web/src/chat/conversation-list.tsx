@@ -1,5 +1,5 @@
 import { Button, Icon, IconButton, Menu, Popover, TextInput, ThinkingIndicator } from '@bangent/ui'
-import { border, breakpoint, color, pointer, size, space, type } from '@bangent/ui/tokens.stylex'
+import { breakpoint, color, pointer, size, space, type } from '@bangent/ui/tokens.stylex'
 import type { Project, SessionListEntry as Session } from '@bangent/sdk'
 import { create, props, when } from '@stylexjs/stylex'
 import { useEffect, useRef, useState } from 'react'
@@ -8,6 +8,7 @@ import { useI18n } from '../i18n/locale'
 import { translator } from '../i18n/translate'
 import type { Translate } from '../i18n/translate'
 import { LoadingSkeleton, LoadingStatus } from './loading-skeleton'
+import { railStyles } from './rail-styles'
 import { relativeSessionTime } from './session-time'
 
 /** The scope that shows every project's sessions. */
@@ -147,15 +148,7 @@ const styles = create({
   row: {
     boxSizing: 'border-box',
     minWidth: 0,
-    paddingInlineStart: space.sm,
     borderRadius: 0,
-    borderLeftWidth: border.rule,
-    borderLeftStyle: 'solid',
-    borderLeftColor: 'transparent',
-  },
-  current: {
-    borderLeftColor: color.ink,
-    backgroundColor: color.surface2,
   },
   editing: {
     display: 'flex',
@@ -188,6 +181,7 @@ const styles = create({
     lineHeight: type.captionLineHeight,
     color: color.ink3,
   },
+  listEmpty: { paddingInlineStart: size.railInset },
   meta: {
     display: 'inline-flex',
     alignItems: 'center',
@@ -394,7 +388,7 @@ export function ConversationList({
     return (
       <li key={session.id}>
         {editing?.id === session.id ? (
-          <div data-testid="session-row-editing" {...props(styles.row, styles.editing, current && styles.current)}>
+          <div data-testid="session-row-editing" {...props(railStyles.item, styles.row, styles.editing, current && railStyles.current)}>
             <TextInput
               label={t('nav.sessionTitle')}
               hideLabel
@@ -416,7 +410,7 @@ export function ConversationList({
             data-testid="session-row"
             title={project ? `${label} — ${project}` : label}
             aria-current={current ? 'page' : undefined}
-            style={[styles.row, current && styles.current]}
+            style={[railStyles.item, styles.row, current && railStyles.current]}
             ref={(node: HTMLButtonElement | null) => {
               if (node) {rowRefs.current.set(session.id, node)}
               else {rowRefs.current.delete(session.id)}
@@ -448,7 +442,7 @@ export function ConversationList({
 
   return (
     <div data-testid="conversation-list" {...props(styles.root)}>
-      <Button block variant="quiet" data-testid="new-chat" onClick={() => onNewSession(activeScope === allProjects ? undefined : activeScope)}>
+      <Button block variant="quiet" data-testid="new-chat" style={railStyles.item} onClick={() => onNewSession(activeScope === allProjects ? undefined : activeScope)}>
         <Icon name="plus" />
         {t('nav.newChat')}
       </Button>
@@ -460,7 +454,7 @@ export function ConversationList({
           open={pickerOpen}
           onOpenChange={setPickerOpen}
           trigger={
-            <Button block variant="quiet" aria-haspopup="dialog" style={styles.scopeButton}>
+            <Button block variant="quiet" aria-haspopup="dialog" style={[railStyles.item, styles.scopeButton]}>
               <Icon name="folder" tone="muted" />
               <span {...props(styles.scopeName)}>{scopeProject?.name ?? t('nav.allProjects')}</span>
               <Icon name="chevron-down" tone="muted" />
@@ -497,13 +491,13 @@ export function ConversationList({
           {shown.map(renderSessionRow)}
         </ul>
       ) : (
-        <p role={needle ? 'status' : undefined} {...props(styles.empty)}>
+        <p role={needle ? 'status' : undefined} {...props(styles.empty, styles.listEmpty)}>
           {needle ? t('nav.noMatchingSessions') : t('nav.noSessions')}
         </p>
       )}
       {archived.length > 0 ? (
         <section>
-          <Button variant="quiet" aria-expanded={archiveOpen} onClick={() => setArchiveOpen(!archiveOpen)}>
+          <Button variant="quiet" style={railStyles.item} aria-expanded={archiveOpen} onClick={() => setArchiveOpen(!archiveOpen)}>
             {t('nav.archived', { count: archived.length })}
           </Button>
           {archiveOpen ? <ul {...props(styles.list)}>{archived.map(renderSessionRow)}</ul> : null}
