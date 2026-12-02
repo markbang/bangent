@@ -35,6 +35,16 @@ export const newSessionLabel = 'New session'
 const collapsedPreviewLimit = 5
 const initialNow = Date.now()
 
+/** The list's clock: the value it renders with until mount, then a tick, so "now" grows old without a reload. */
+function useNow(): number {
+  const [now, setNow] = useState(initialNow)
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 30_000)
+    return () => clearInterval(timer)
+  }, [])
+  return now
+}
+
 export const sessionLabel = (title: string, hasMessages: boolean, t: Translate = translator('en')) =>
   title === untitled && !hasMessages ? t('nav.newSession') : title
 
@@ -221,6 +231,7 @@ export function ConversationList({
   query = '',
 }: ConversationListProps) {
   const { locale, t } = useI18n()
+  const now = useNow()
   const [archiveOpen, setArchiveOpen] = useState(false)
   const sessions = allSessions.filter((session) => !session.archived)
   const needle = query.trim().toLowerCase()
@@ -358,7 +369,7 @@ export function ConversationList({
               <span {...props(styles.meta)}>
                 {session.hasMessages ? (
                   <span data-testid="session-time" title={new Date(session.updatedAt).toLocaleString(locale === 'zh' ? 'zh-CN' : 'en-US')} {...props(styles.time, !current && styles.timeIdle)}>
-                    {relativeSessionTime(session.updatedAt, initialNow, t, locale)}
+                    {relativeSessionTime(session.updatedAt, now, t, locale)}
                   </span>
                 ) : null}
                 {session.running ? <span {...props(styles.live)}><ThinkingIndicator label={t('nav.running')} /></span> : null}
