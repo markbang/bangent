@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 jobs:
-  check:
+  lint:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
@@ -23,15 +23,124 @@ jobs:
         with:
           bun-version: 1.4.5
       - run: bun install --frozen-lockfile
-      - run: bun run lint && bun run typecheck && bun run test && bun run contrast
+      - run: bun run lint
+      - run: bun run contrast
+      - run: bun scripts/check-server-boundary.ts
       - run: bun audit --prod
+
+  typecheck:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24.22.3
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - run: bun install --frozen-lockfile
+      - run: bun run typecheck
+
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24.22.3
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - run: bun install --frozen-lockfile
+      - run: bun run build
+
+  test:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24.22.3
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - run: bun install --frozen-lockfile
+      - uses: actions/cache/restore@v4
+        with:
+          path: .ci/timings.json
+          key: test-timings-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: test-timings-v1-
+      - run: bun test --shard=${{ matrix.shard }}/${{ strategy.job-total }} --timings=.ci/timings.json --update-timings
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: timings-shard-${{ matrix.shard }}
+          path: .ci/timings.json
+          if-no-files-found: warn
+
+  timings:
+    needs: test
+    if: always() && !cancelled()
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: timings-shard-*
+          path: .ci/shards
+      - run: bun scripts/test-timings.ts .ci/timings.json .ci/shards/*/timings.json
+      - uses: actions/cache/save@v4
+        with:
+          path: .ci/timings.json
+          key: test-timings-v1-${{ github.run_id }}-${{ github.run_attempt }}
+
+  e2e:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24.22.3
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - run: bun install --frozen-lockfile
       - run: bun x --no-install playwright install --with-deps --only-shell chromium
       - run: bun run test:e2e
+
+  check:
+    if: always() && !cancelled()
+    needs: [lint, typecheck, build, test, e2e]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
       - name: Validate the Compose template
         working-directory: deploy
         run: |
           cp .env.example .env
           BANGENT_AGENT_TOKEN=$(openssl rand -hex 32) BANGENT_SANDBOX_TOKEN=$(openssl rand -hex 32) docker compose config --quiet
+      - name: Any check that did not pass fails this gate
+        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped')
+        run: exit 1
 
   images:
     if: github.ref_type == 'tag' && github.repository == 'markbang/bangent'

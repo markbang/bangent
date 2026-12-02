@@ -36,6 +36,8 @@ Test observable behavior, not implementation details. Pick the cheapest check th
 
 Do not write CSS snapshots or UI snapshot tests.
 
+CI runs lint, typecheck, build and the tests in parallel, and splits the tests into three shards balanced by the previous run's recorded file times. `bun test --shard=1/3` runs one shard locally.
+
 ## Commits and pull requests
 
 - [Conventional commits](https://www.conventionalcommits.org/en/v1.0.0/).
