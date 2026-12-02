@@ -1,5 +1,5 @@
-import { Button, ChoiceList, focusRing } from '@bangent/ui'
-import { border, color, space, type } from '@bangent/ui/tokens.stylex'
+import { Button, SegmentedControl, focusRing } from '@bangent/ui'
+import { border, color, size, space, type } from '@bangent/ui/tokens.stylex'
 import { create, props } from '@stylexjs/stylex'
 import { Link } from '@tanstack/react-router'
 import type { ReactNode } from 'react'
@@ -26,6 +26,10 @@ const styles = create({
     lineHeight: type.headingLineHeight,
     fontWeight: type.headingWeight,
     color: color.ink,
+  },
+  /** A three-way choice reads as one control, not as a row that spans the page. */
+  control: {
+    maxWidth: size.modelPicker,
   },
 })
 
@@ -68,7 +72,7 @@ export function SettingsPage() {
       </header>
 
       <Section id="settings-appearance" title={t('appearance.title')}>
-        <ChoiceList
+        <SegmentedControl
           labelledBy="settings-appearance"
           options={themeOptions}
           value={theme}
@@ -76,16 +80,18 @@ export function SettingsPage() {
             if (isThemePreference(value)) {setTheme(value)}
           }}
           testId="settings-theme"
+          style={styles.control}
         />
       </Section>
 
       <Section id="settings-language" title={t('common.language')}>
-        <ChoiceList
+        <SegmentedControl
           labelledBy="settings-language"
           options={languageOptions}
           value={locale}
           onChange={(value) => { if (isLocalePreference(value)) {setLocale(value)} }}
           testId="settings-language"
+          style={styles.control}
         />
       </Section>
     </main>

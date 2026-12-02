@@ -1,5 +1,4 @@
 export { Button, type ButtonProps, type ButtonVariant } from './button'
-export { ChoiceList, type ChoiceListOption, type ChoiceListProps } from './choice-list'
 export { ComposerMenu, composerOptionId, type ComposerMenuOption, type ComposerMenuProps } from './composer-menu'
 export { Combobox, SearchPicker, type ComboboxOption, type ComboboxProps, type SearchPickerProps } from './combobox'
 export { Dialog, type DialogProps } from './dialog'
@@ -21,6 +20,7 @@ export {
 export { Menu, type MenuItem, type MenuProps } from './menu'
 export { Pane, PaneDivider, PaneGroup, SplitPane, type SplitPaneProps } from './resizable'
 export { Popover, type PopoverProps } from './popover'
+export { SegmentedControl, type SegmentedControlOption, type SegmentedControlProps } from './segmented-control'
 export { SendButton, type SendButtonProps } from './send-button'
 export { Sheet, type SheetProps } from './sheet'
 export { Textarea, type TextareaProps } from './textarea'
