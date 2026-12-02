@@ -36,7 +36,7 @@ export function useSession(sessionId: string | undefined, { onMoved }: { onMoved
   const generation = useRef(0)
   const notifyMoved = useEffectEvent(onMoved)
   const restart = useRef<() => void>(() => {})
-  const loadEarlier = useRef<() => Promise<void>>(async () => {})
+  const loadEarlier = useRef<() => Promise<boolean>>(async () => false)
 
   useEffect(() => {
     if (sessionId === undefined) {return}
@@ -119,20 +119,23 @@ export function useSession(sessionId: string | undefined, { onMoved }: { onMoved
       wake?.()
     }
 
+    /** Loads the page before `view`, and reports whether the view grew: the reader retries only what failed. */
     loadEarlier.current = async () => {
-      if (before === null || !live()) {return}
+      if (before === null || !live()) {return false}
       try {
         const page = await api.sessions.history(sessionId, before, { signal: abort.signal })
-        if (!live()) {return}
+        if (!live()) {return false}
         // Records may have arrived while the page was in flight: prepend to the view as it is now, and keep its ids absolute.
         view = { ...view, messages: [...page.messages, ...view.messages] }
         base = startOf(page.before)
         before = page.before
         publish()
+        return true
       } catch (error) {
-        if (!live()) {return}
-        if (error instanceof ApiError && error.status === 409) {return restart.current()}
-        warn('Loading earlier messages failed', error)
+        if (!live()) {return false}
+        if (error instanceof ApiError && error.status === 409) {restart.current()}
+        else {warn('Loading earlier messages failed', error)}
+        return false
       }
     }
 

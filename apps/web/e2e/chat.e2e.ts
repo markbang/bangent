@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { expect, test } from '@playwright/test';
 import type { Locator, Page } from '@playwright/test';
 import { iconNames } from '../../../packages/ui/src/icon-names'
+import { createClient, csrfCookie, csrfHeader } from '@bangent/sdk'
 import { e2eWorkspace } from './owner'
 
 const screenshotDir = process.env.CHAT_UI_SCREENSHOT_DIR ?? join(process.cwd(), 'docs/spikes/artifacts/chat-ui')
@@ -59,6 +60,7 @@ async function newChat(page: Page, project = 'app') {
 const sidebar = (page: Page) => page.locator('aside')
 const sidebarOrSheet = (page: Page) => page.locator('aside, [data-testid="sessions-sheet"]').first()
 const composerInput = (page: Page) => page.getByTestId('composer-input')
+
 const lastAssistantText = (page: Page) => page.getByTestId('assistant-message').last().getByTestId('assistant-text').last()
 
 /** Fills until React owns the input (hydrated), then sends with the button. */
@@ -989,4 +991,68 @@ test('a session reopens at its newest message, wherever the reader left the last
   await row('one the quick').click()
   await expect(jump).toBeHidden()
   await expect(page.getByTestId('assistant-message').last()).toBeInViewport()
+})
+
+test('a session brings in the pages before its newest one in the background', async ({ page }) => {
+  test.setTimeout(180_000)
+  const errors = trackErrors(page)
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await open(page)
+  // Two prompts this size fill more than one 300 kB page, so the newest page cannot hold the first one.
+  const cookies = await page.context().cookies()
+  const csrf = cookies.find((cookie) => cookie.name === csrfCookie)?.value ?? ''
+  // The API as the signed-in owner: the page's cookies, its origin and the CSRF header a page request would add.
+  const api = createClient({
+    baseUrl: 'http://127.0.0.1:3100',
+    fetch: (input, init) => {
+      const headers = new Headers(init.headers)
+      headers.set('cookie', cookies.map((cookie) => `${cookie.name}=${cookie.value}`).join('; '))
+      headers.set('origin', 'http://127.0.0.1:3100')
+      headers.set(csrfHeader, csrf)
+      return fetch(input, { ...init, headers })
+    },
+  })
+  const session = await api.sessions.create({ project: 'app' })
+  for (const [text, messages] of [[`oldest ${'x'.repeat(150_000)}`, 2], [`newest ${'y'.repeat(150_000)}`, 4]] as const) {
+    await api.sessions.prompt(session.id, { text })
+    for (let poll = 0; poll < 300; poll++) {
+      const { view } = await api.sessions.get(session.id)
+      if (view.messages.length >= messages && !view.running) {break}
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 100)
+      })
+    }
+  }
+  // The snapshot the page opens with holds the newest page only, so the first prompt is one request away.
+  const snapshot = await api.sessions.get(session.id)
+  expect(snapshot.view.messages.length).toBe(3)
+  expect(snapshot.history.before).not.toBeNull()
+  await page.goto(`/s/${session.id}`)
+  await sessionReady(page)
+  await expect(lastAssistantText(page)).toContainText('ack: newest')
+  await expect(page.getByTestId('user-message')).toHaveCount(2, { timeout: 20_000 })
+  const first = await page.getByTestId('user-message').first().textContent()
+  expect(first?.slice(0, 6)).toBe('oldest')
+  await expect(page.getByTestId('load-earlier')).toHaveCount(0)
+  expect(errors).toEqual([])
+})
+
+test('the session list shows its scrollbar only while it scrolls', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 400 })
+  await open(page)
+  const nav = sidebar(page).getByRole('navigation', { name: 'Projects' })
+  const rows = sidebar(page).getByTestId('session-row')
+  for (let index = 0; index < 20 && (await rows.count()) < 6; index++) {
+    await newChat(page)
+    await send(page, `session ${index}`)
+  }
+  await expect(rows.first()).toBeVisible()
+  expect(await nav.evaluate((node) => node.scrollHeight > node.clientHeight)).toBe(true)
+  await expect(nav).toHaveCSS('scrollbar-width', 'none')
+  const thumb = page.getByTestId('session-scroll-thumb')
+  await expect(thumb).toHaveAttribute('data-shown', 'false')
+  await nav.hover()
+  await page.mouse.wheel(0, 120)
+  await expect(thumb).toHaveAttribute('data-shown', 'true')
+  await expect.poll(() => thumb.getAttribute('data-shown'), { timeout: 5000 }).toBe('false')
 })

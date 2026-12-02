@@ -25,6 +25,7 @@ import type { PreviewTarget } from './file-preview';
 import { ShareSessionDialog } from './share-session-dialog'
 import { MessageList } from './message-list'
 import { ScrollRail } from './scroll-rail'
+import { ScrollThumb } from './scroll-thumb'
 import { ThemeToggle, useTheme } from './theme-toggle'
 import { useSession } from './use-session'
 import { outputSpeed } from './usage'
@@ -113,6 +114,7 @@ const styles = create({
     minHeight: 0,
   },
   search: { flexShrink: 0 },
+  sessionsWrap: { position: 'relative', display: 'flex', flexDirection: 'column', flexGrow: 1, minWidth: 0, minHeight: 0 },
   sessions: {
     display: 'flex',
     flexDirection: 'column',
@@ -122,7 +124,7 @@ const styles = create({
     minHeight: 0,
     overflowY: 'auto',
     overscrollBehavior: 'contain',
-    scrollbarGutter: 'stable',
+    scrollbarWidth: 'none',
   },
   globalActions: {
     display: 'flex',
@@ -602,16 +604,26 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
     [trust, dialogs, localAsks],
   )
   const { ref: scrollRef, onScroll, atBottom, toBottom, observeContent } = useStickToBottom(sessionId, transcript?.messages, view?.streaming, view?.bash, asks.length, pending.length)
-  const [loadingEarlier, setLoadingEarlier] = useState(false)
-  /** The scroll the reader had when they asked for an earlier page, restored once it is in the list. */
+  /** Earlier pages follow one another in the background; only a page that failed asks the reader to retry it. */
+  const [earlier, setEarlier] = useState<'idle' | 'loading' | 'failed'>('idle')
+  const sessionsRef = useRef<HTMLElement>(null)
+  const loadingEarlier = useRef(false)
+  /** The scroll the reader had before an earlier page is prepended, restored once it is in the list. */
   const earlierAnchor = useRef<{ base: number; fromBottom: number } | null>(null)
-  const loadOlder = () => {
+  const loadOlder = useEffectEvent(() => {
     const node = scrollRef.current
-    if (!node || load.status !== 'ready' || load.before === null || loadingEarlier) {return}
+    if (loadingEarlier.current || !node || load.status !== 'ready' || load.before === null) {return}
+    loadingEarlier.current = true
     earlierAnchor.current = { base: load.base, fromBottom: node.scrollHeight - node.scrollTop }
-    setLoadingEarlier(true)
-    void loadEarlier.current().finally(() => setLoadingEarlier(false))
-  }
+    setEarlier('loading')
+    void loadEarlier.current().then((loaded) => {
+      loadingEarlier.current = false
+      setEarlier(loaded ? 'idle' : 'failed')
+    })
+  })
+  useEffect(() => {
+    if (earlier === 'idle' && load.status === 'ready' && load.before !== null) {loadOlder()}
+  }, [earlier, load])
   useLayoutEffect(() => {
     const node = scrollRef.current
     const anchor = earlierAnchor.current
@@ -975,9 +987,12 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
                 }}
               />
             </div>
-            <nav aria-label={t('nav.projects')} {...props(styles.sessions)}>
-              {list(query)}
-            </nav>
+            <div {...props(styles.sessionsWrap)}>
+              <nav aria-label={t('nav.projects')} ref={sessionsRef} {...props(styles.sessions)}>
+                {list(query)}
+              </nav>
+              <ScrollThumb container={sessionsRef} testId="session-scroll-thumb" />
+            </div>
           </div>
           {globalActions('open-settings')}
         </aside>
@@ -1051,7 +1066,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
           <div ref={scrollRef} onScroll={onScroll} {...props(styles.scroll, firstPrompt && styles.emptyScroll)}>
             {transcript && hasMessages ? (
               <div ref={observeContent} {...props(page.column, styles.messages)}>
-                <PreviewContext value={previewContext}><MessageList view={transcript} base={base} earlier={load.status === 'ready' && load.before !== null ? loadOlder : undefined} loadingEarlier={loadingEarlier} pending={pending} retry={(item) => void submit(item)} /></PreviewContext>
+                <PreviewContext value={previewContext}><MessageList view={transcript} base={base} earlier={earlier === 'failed' ? () => setEarlier('idle') : undefined} pending={pending} retry={(item) => void submit(item)} /></PreviewContext>
               </div>
             ) : null}
           </div>

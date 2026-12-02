@@ -147,16 +147,14 @@ export function MessageList({
   view,
   base = 0,
   earlier,
-  loadingEarlier = false,
   pending = [],
   retry,
 }: {
   view: SessionView
   /** Pi's index of `view.messages[0]`, so block ids stay absolute across a page loaded before this one. */
   base?: number
-  /** Loads the page of messages before this one; absent while the whole transcript is loaded. */
+  /** Retries the page of messages before this one; absent unless loading it failed. */
   earlier?: () => void
-  loadingEarlier?: boolean
   pending?: ReadonlyArray<Submission>
   retry?: (item: Submission) => void
 }) {
@@ -166,8 +164,8 @@ export function MessageList({
     <ol data-testid="message-list" aria-live="polite" {...props(styles.list)}>
       {earlier ? (
         <li {...props(styles.earlier)}>
-          <Button variant="quiet" onClick={earlier} disabled={loadingEarlier} data-testid="load-earlier">
-            {loadingEarlier ? t('transcript.loadingEarlier') : t('transcript.loadEarlier')}
+          <Button variant="quiet" onClick={earlier} data-testid="load-earlier">
+            {t('transcript.loadEarlier')}
           </Button>
         </li>
       ) : null}
