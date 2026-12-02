@@ -41,6 +41,16 @@ services:
   sandbox:
     image: ghcr.io/markbang/bangent-sandbox:${BANGENT_VERSION:-latest}
     restart: unless-stopped
+    # One sandbox may not take the host. These are cgroup caps, not
+    # reservations: cpus is cores, memory is a ceiling, pids is host threads.
+    # Override them in .env on a larger or smaller VPS; the defaults below
+    # are safe for a 4 GB host.
+    cpus: ${BANGENT_SANDBOX_CPUS:-2}
+    cpu_shares: 512
+    mem_limit: ${BANGENT_SANDBOX_MEMORY:-3g}
+    memswap_limit: ${BANGENT_SANDBOX_MEMORY:-3g}
+    pids_limit: ${BANGENT_SANDBOX_PIDS:-4096}
+    oom_score_adj: 500
     environment:
       BANGENT_SANDBOX_PORT: ${BANGENT_SANDBOX_PORT:-49123}
       BANGENT_SANDBOX_TOKEN: ${BANGENT_SANDBOX_TOKEN:?set BANGENT_SANDBOX_TOKEN in deploy/.env, e.g. openssl rand -hex 32}
