@@ -955,7 +955,7 @@ test('a long conversation offers a map of its turns and a way back to the latest
   await expect(ticks).toHaveCount(3)
 
   await ticks.nth(1).hover()
-  await expect(ticks.nth(1).locator('span')).toHaveCSS('width', '16px')
+  await expect(ticks.nth(1).locator('span')).toHaveCSS('width', '18px')
   await expect(rail.getByText('two the quick brown fox')).toBeVisible()
 
   await ticks.first().click()
@@ -963,9 +963,30 @@ test('a long conversation offers a map of its turns and a way back to the latest
   await expect(jump).toBeVisible()
   await jump.click()
   await expect(jump).toBeHidden()
-  await expect(ticks.last().locator('span')).toHaveCSS('width', '16px')
+  await expect(ticks.last().locator('span')).toHaveCSS('width', '18px')
 
   await page.setViewportSize({ width: 390, height: 812 })
   await expect(rail).toHaveCount(0)
   expect(errors).toEqual([])
+})
+
+test('a session reopens at its newest message, wherever the reader left the last one', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await open(page)
+  await newChat(page)
+  for (const tag of ['one', 'two', 'three']) {await send(page, long(tag))}
+  await sessionReady(page)
+  const jump = page.getByTestId('jump-to-latest')
+  await expect(jump).toBeHidden()
+
+  await newChat(page)
+  await send(page, 'a short one')
+  await sessionReady(page)
+  const row = (text: string) => sidebar(page).getByTestId('session-row').filter({ hasText: text }).first()
+  await row('one the quick').click()
+  await expect(jump).toBeHidden()
+  await row('a short one').click()
+  await row('one the quick').click()
+  await expect(jump).toBeHidden()
+  await expect(page.getByTestId('assistant-message').last()).toBeInViewport()
 })
