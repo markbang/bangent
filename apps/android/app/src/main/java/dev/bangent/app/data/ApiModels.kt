@@ -1,0 +1,187 @@
+package dev.bangent.app.data
+
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+
+@Serializable
+data class HealthDto(val ok: Boolean = false)
+
+@Serializable
+data class AuthStateDto(val setupRequired: Boolean = false)
+
+@Serializable
+data class UserDto(val email: String = "")
+
+@Serializable
+data class UserEnvelope(val user: UserDto = UserDto())
+
+@Serializable
+data class LoginBody(val email: String, val password: String)
+
+@Serializable
+data class ProjectDto(val id: String = "", val name: String = "", val path: String = "")
+
+@Serializable
+data class ProjectsDto(val root: String = "", val projects: List<ProjectDto> = emptyList())
+
+@Serializable
+data class ProjectEnvelope(val project: ProjectDto = ProjectDto())
+
+@Serializable
+data class CreateProjectBody(val name: String)
+
+@Serializable
+data class SessionSummaryDto(
+    val id: String = "",
+    val title: String = "",
+    val project: String = "",
+    val archived: Boolean = false,
+    val shared: Boolean = false,
+    val hasMessages: Boolean = false,
+    val running: Boolean = false,
+    val updatedAt: Long = 0,
+    val cwd: String? = null,
+)
+
+@Serializable
+data class SessionsDto(val sessions: List<SessionSummaryDto> = emptyList())
+
+@Serializable
+data class SessionEnvelope(val session: SessionSummaryDto = SessionSummaryDto())
+
+@Serializable
+data class SessionListEvent(
+    val type: String = "",
+    val sessions: List<SessionSummaryDto>? = null,
+    val session: SessionSummaryDto? = null,
+    val id: String? = null,
+)
+
+@Serializable
+data class CreateSessionBody(val project: String? = null)
+
+@Serializable
+data class PatchSessionBody(
+    val title: String? = null,
+    val archived: Boolean? = null,
+    val shared: Boolean? = null,
+)
+
+@Serializable
+data class HistoryCursorDto(val before: String? = null)
+
+@Serializable
+data class TrustDto(val cwd: String = "", val parent: String? = null)
+
+@Serializable
+data class HostDto(val status: String = "stopped", val error: String? = null)
+
+@Serializable
+data class QueueDto(val steering: List<String> = emptyList(), val followUp: List<String> = emptyList())
+
+@Serializable
+data class RetryDto(val attempt: Int = 0, val maxAttempts: Int = 0, val errorMessage: String = "")
+
+@Serializable
+data class BashViewDto(val id: String = "", val command: String = "", val output: String = "")
+
+@Serializable
+data class WidgetDto(val lines: List<String> = emptyList(), val placement: String = "aboveEditor")
+
+@Serializable
+data class NoticeDto(val id: String = "", val message: String = "", val kind: String = "info")
+
+@Serializable
+data class EditorTextDto(val id: String = "", val text: String = "")
+
+@Serializable
+data class TurnDto(val timestamp: Long = 0, val durationMs: Long = 0)
+
+@Serializable
+data class ViewDto(
+    val host: HostDto = HostDto(),
+    val messages: List<JsonObject> = emptyList(),
+    val streaming: JsonObject? = null,
+    val tools: Map<String, JsonObject> = emptyMap(),
+    val running: Boolean = false,
+    val awaitingResponse: Boolean = false,
+    @SerialName("promptReceipts") val promptReceipts: List<String> = emptyList(),
+    val queue: QueueDto = QueueDto(),
+    val compacting: String? = null,
+    val retry: RetryDto? = null,
+    val bash: BashViewDto? = null,
+    val dialogs: List<JsonObject> = emptyList(),
+    val statuses: Map<String, String> = emptyMap(),
+    val widgets: Map<String, WidgetDto> = emptyMap(),
+    val notices: List<NoticeDto> = emptyList(),
+    @SerialName("noticeCount") val noticeCount: Int = 0,
+    val editorText: EditorTextDto? = null,
+    val turns: List<TurnDto> = emptyList(),
+    val state: JsonObject = JsonObject(emptyMap()),
+)
+
+@Serializable
+data class SnapshotDto(
+    val session: SessionSummaryDto = SessionSummaryDto(),
+    val draft: String = "",
+    val view: ViewDto = ViewDto(),
+    val cursor: String? = null,
+    val history: HistoryCursorDto = HistoryCursorDto(),
+    val trust: TrustDto? = null,
+)
+
+@Serializable
+data class PromptBody(
+    val text: String,
+    val requestId: String? = null,
+    val behavior: String? = null,
+)
+
+@Serializable
+data class PromptAnswer(val disposition: String = "started")
+
+@Serializable
+data class DraftBody(val draft: String)
+
+@Serializable
+data class CompactBody(val instructions: String? = null)
+
+@Serializable
+data class TrustBody(val choice: String)
+
+@Serializable
+data class ModelBody(val provider: String, val id: String, val thinking: String? = null)
+
+@Serializable
+data class ThinkingBody(val level: String)
+
+@Serializable
+data class ModelStateDto(val state: JsonObject = JsonObject(emptyMap()))
+
+@Serializable
+data class ModelDto(
+    val provider: String = "",
+    val id: String = "",
+    val name: String? = null,
+    val contextWindow: Int? = null,
+    val thinkingLevels: List<String> = emptyList(),
+    val thinkingLevel: String? = null,
+)
+
+@Serializable
+data class ChoicesDto(val models: List<ModelDto> = emptyList(), val commands: List<JsonObject> = emptyList())
+
+@Serializable
+data class ContextUsageDto(val tokens: Long? = null, val contextWindow: Long = 0, val percent: Double? = null)
+
+@Serializable
+data class StatsDto(val tokens: JsonObject? = null, val cost: Double = 0.0, val contextUsage: ContextUsageDto? = null)
+
+@Serializable
+data class ToolResultAnswer(
+    val content: JsonArray = JsonArray(emptyList()),
+    val details: JsonElement? = null,
+)

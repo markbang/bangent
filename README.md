@@ -34,6 +34,10 @@ From `deploy/`, run `docker compose stop` before taking a backup. Back up `.env`
 
 To upgrade, choose the new image tag and run `docker compose pull && docker compose up -d --wait`. Existing three-service deployments keep their volume names. If your old template provided a public route, configure that route separately before switching. To roll back, select the previous tag; restore the matching backup if a database migration changed the schema.
 
+## Android
+
+`apps/android` is a native Kotlin and Material 3 client for the same API: connect to your instance, sign in, then browse and chat with sessions. Build it with the [Android guide](apps/android/README.md); signed builds are published on the Releases page for `android-v*` tags.
+
 ## Local development
 
 With Bun 1.4.5 and Node.js 22.19 or newer:

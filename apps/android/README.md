@@ -1,0 +1,94 @@
+# Bangent for Android
+
+A native client for a self-hosted Bangent server: Kotlin, Jetpack Compose and Material 3.
+
+## What it does
+
+- Connects to any Bangent instance by URL, then signs in or creates the server's first account.
+- Keeps the chat list live over server-sent events; start, rename, archive and delete chats, and filter by project.
+- Folds live Pi events into a conversation: assistant text, thinking, tool cards with lazily fetched output, extension dialogs, trust prompts, queued prompts and compaction notices.
+- Saves drafts, switches model and thinking level, shows context usage, and supports the server's compact, stop, trust and logout actions.
+- Light/dark/system theming with Material You dynamic color on Android 12+, and localized English and Simplified Chinese strings.
+
+The client speaks the same `/api` as the web app. It stores the instance URL, account email, theme and a cookie snapshot locally; no transcript is cached.
+
+## Build
+
+Requirements: JDK 21, Android SDK with platform 36 and build-tools 36.0.0.
+
+```sh
+cd apps/android
+export JAVA_HOME=/path/to/jdk-21
+export ANDROID_HOME=/path/to/android-sdk
+./gradlew :app:assembleDebug
+```
+
+The debug APK lands in `app/build/outputs/apk/debug/app-debug.apk`. Install it with `adb install -r app/build/outputs/apk/debug/app-debug.apk`.
+
+Run the unit tests (SSE parsing, URL normalization, chat-event folding):
+
+```sh
+./gradlew :app:testDebugUnitTest
+```
+
+## Release
+
+A release build is signed with a keystore that never enters the repository. Create one and keep it somewhere safe: losing it means installed devices cannot receive updates.
+
+```sh
+keytool -genkeypair -v -keystore release.jks -alias bangent \
+  -keyalg RSA -keysize 4096 -validity 10000 -dname "CN=Bangent"
+```
+
+Point the build at it with a gitignored `apps/android/keystore.properties`:
+
+```properties
+storeFile=/absolute/path/to/release.jks
+storePassword=change-me
+keyAlias=bangent
+keyPassword=change-me
+```
+
+Relative `storeFile` paths resolve against `apps/android`.
+
+Or with environment variables, which is what CI uses: `BANGENT_KEYSTORE_PATH`, `BANGENT_KEYSTORE_PASSWORD`, `BANGENT_KEY_ALIAS`, `BANGENT_KEY_PASSWORD`. Set all four or none: a partial set fails the build with an explicit message, and no set leaves the release build unsigned (`app-release-unsigned.apk`).
+
+```sh
+./gradlew :app:assembleRelease :app:bundleRelease \
+  -PversionName=0.1.0 -PversionCode=100
+```
+
+The signed APK is `app/build/outputs/apk/release/app-release.apk`; the bundle for Play is `app/build/outputs/bundle/release/app-release.aab`.
+
+`.github/workflows/android.yml` runs the unit tests plus debug and release builds on every change under `apps/android`. `.github/workflows/android-release.yml` publishes a GitHub release when an `android-v<major>.<minor>.<patch>` tag is pushed. Add these repository secrets first:
+
+| Secret | Value |
+| --- | --- |
+| `ANDROID_KEYSTORE_BASE64` | `base64 -w0 release.jks` |
+| `ANDROID_KEYSTORE_PASSWORD` | `storePassword` |
+| `ANDROID_KEY_ALIAS` | `keyAlias` |
+| `ANDROID_KEY_PASSWORD` | `keyPassword` |
+
+```sh
+git tag android-v0.1.0
+git push origin android-v0.1.0
+```
+
+The workflow derives `versionName` from the tag and `versionCode` as `major * 10000 + minor * 100 + patch`, then attaches the signed APK and AAB to the release.
+
+## Connecting
+
+Enter the origin of your server, for example `http://192.168.1.20:3000` or `https://bangent.example.com`. No path, query or credentials. The app checks `/api/health` and `/api/auth/state` before showing the login form.
+
+Cleartext HTTP is enabled so a LAN instance works without TLS. Use HTTPS when the server is reachable beyond your network.
+
+## Layout
+
+```
+app/src/main/java/dev/bangent/app/
+  data/        HTTP client, cookie jar, SSE parser, DTOs and the event folding reducer
+  ui/          App root, connect/login, chat list, chat, settings and shared components
+  BangentApp.kt  Application, container, auth and theme state
+```
+
+Material 3 Expressive APIs are still internal in the pinned `material3` 1.4.0, so the app owns its expressive motion (`ui/theme/Motion.kt`), dot-lattice loader and larger shapes instead of calling framework-internal composables.

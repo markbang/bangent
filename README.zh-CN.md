@@ -34,6 +34,10 @@ bangent 是为单个使用者设计的自托管 [Pi](https://pi.dev) 网页客�
 
 升级时选择新版本标签，运行 `docker compose pull && docker compose up -d --wait`。已有三容器部署沿用原卷名；如果旧模板负责公网路由，请在切换前另行配置反代。回滚时选择上一版本的标签；若数据库结构已迁移，还需要恢复配套的备份。
 
+## Android
+
+`apps/android` 是使用 Kotlin 和 Material 3 编写的原生客户端，连接同一套 API：填写实例地址、登录，然后浏览会话并对话。构建方法见 [Android 说明](apps/android/README.md)；推送 `android-v*` 标签后，带签名的安装包会发布到 Releases 页面。
+
 ## 本地开发
 
 安装 Bun 1.4.5 和 Node.js 22.19 或更高版本后，运行：
