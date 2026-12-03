@@ -1,4 +1,4 @@
-import { Button, Disclosure } from '@bangent/ui'
+import { Button, Disclosure, Spinner } from '@bangent/ui'
 import { breakpoint, color, radius, space, type } from '@bangent/ui/tokens.stylex'
 import type { SessionView } from '@bangent/sdk'
 import { create, props } from '@stylexjs/stylex'
@@ -35,6 +35,14 @@ const styles = create({
     textAlign: 'start',
   },
   assistant: { minWidth: 0 },
+  awaiting: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: space.xs,
+    fontSize: type.captionSize,
+    lineHeight: type.captionLineHeight,
+    color: color.ink2,
+  },
   earlier: {
     display: 'flex',
     justifyContent: 'center',
@@ -149,6 +157,7 @@ export function MessageList({
   base = 0,
   earlier,
   pending = [],
+  awaiting = false,
   retry,
 }: {
   view: SessionView
@@ -158,6 +167,8 @@ export function MessageList({
   /** Retries the page of messages before this one; absent unless loading it failed. */
   earlier?: () => void
   pending?: ReadonlyArray<Submission>
+  /** A run has started but Pi has not written anything yet: the reply's own row stands in. */
+  awaiting?: boolean
   retry?: (item: Submission) => void
 }) {
   const { t } = useI18n()
@@ -199,6 +210,14 @@ export function MessageList({
           {item.error ? <><p role="alert" {...props(styles.caption, styles.error)}>{item.error}</p><Button variant="quiet" onClick={() => retry?.(item)}>{t('transcript.retry')}</Button></> : <p {...props(styles.caption)}>{t('transcript.sending')}</p>}
         </li>
       ))}
+      {awaiting ? (
+        <li aria-label={t('common.bangent')} data-testid="awaiting-response" {...props(styles.assistant)}>
+          <span {...props(styles.awaiting)}>
+            <span aria-hidden="true"><Spinner pattern="pulse" /></span>
+            {t('status.awaitingResponse')}
+          </span>
+        </li>
+      ) : null}
     </ol>
   )
 }

@@ -9,8 +9,6 @@ export {
   IconButton,
   iconLabels,
   iconNames,
-  Spinner,
-  ThinkingIndicator,
   type IconButtonProps,
   type IconName,
   type IconProps,
@@ -22,6 +20,7 @@ export { Pane, PaneDivider, PaneGroup, SplitPane, type SplitPaneProps } from './
 export { Popover, type PopoverProps } from './popover'
 export { SegmentedControl, type SegmentedControlOption, type SegmentedControlProps } from './segmented-control'
 export { SendButton, type SendButtonProps } from './send-button'
+export { Spinner, type SpinnerPattern, type SpinnerProps } from './spinner'
 export { Sheet, type SheetProps } from './sheet'
 export { Textarea, type TextareaProps } from './textarea'
 export { TextInput, type TextInputProps } from './text-input'

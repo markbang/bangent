@@ -1,4 +1,4 @@
-import { Button, Disclosure, Icon, Spinner, ThinkingIndicator, visuallyHidden } from '@bangent/ui'
+import { Button, Disclosure, Icon, Spinner, visuallyHidden } from '@bangent/ui'
 import type { ToolResult } from '@bangent/sdk'
 import { border, color, motion, radius, size, space, type } from '@bangent/ui/tokens.stylex'
 import { create, keyframes, props } from '@stylexjs/stylex'
@@ -177,7 +177,6 @@ const styles = create({
   deferredOutput: {
     fontSize: type.monoSize,
     lineHeight: type.monoLineHeight,
-    blockSize: '10em',
     maxBlockSize: '40dvh',
     overflow: 'auto',
     scrollbarGutter: 'stable',
@@ -310,7 +309,7 @@ function ToolStepRow({ step, sessionId }: { step: ToolStep; sessionId: string | 
                   <p role="alert" {...props(styles.failed)}>{t('trace.outputUnavailable')}</p>
                   <Button variant="quiet" onClick={() => setLoaded(undefined)}>{t('common.retry')}</Button>
                 </>
-              ) : <Spinner label={t('common.loading')} />}
+              ) : <Spinner pattern="pulse" label={t('common.loading')} />}
             </div>
           </div> : null}
         </Disclosure>
@@ -337,7 +336,7 @@ function ThinkingStepRow({ step }: { step: ThinkingStep }) {
         trigger={
           <span {...props(styles.row, styles.proseRow)}>
             <span {...props(styles.cell, step.streaming && styles.cellLive)}>
-              {step.streaming ? <ThinkingIndicator label={t('trace.thinking')} /> : <span aria-hidden {...props(styles.dot)} />}
+              {step.streaming ? <Spinner pattern="breathe" label={t('trace.thinking')} /> : <span aria-hidden {...props(styles.dot)} />}
             </span>
             <span {...props(styles.proseLabel, step.streaming && styles.shimmerText)}>{step.streaming ? t('trace.thinkingEllipsis') : t('trace.thought')}</span>
             {preview ? <span {...props(styles.prosePreview)}>{preview}</span> : null}
@@ -420,7 +419,7 @@ export function ToolTrace({ items, sessionId, pending = false }: ToolTraceProps)
           <span {...props(styles.row, styles.summary, live && styles.summaryLive)}>
             {live ? (
               <span {...props(styles.cell, styles.cellLive)}>
-                <ThinkingIndicator label={stats.currentTool ? t('trace.running') : t('trace.thinking')} />
+                <Spinner pattern={stats.currentTool ? 'orbit' : 'breathe'} label={stats.currentTool ? t('trace.running') : t('trace.thinking')} />
               </span>
             ) : null}
             <span {...props(live && styles.shimmerText)}>{formatTraceSummary(stats, items, pending, t)}</span>

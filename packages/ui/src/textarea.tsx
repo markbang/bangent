@@ -26,8 +26,6 @@ export interface TextareaProps {
   embedded?: boolean
   /** Machine text, such as JSON: Geist Mono. */
   mono?: boolean
-  /** A taller field for a document, such as JSON. */
-  roomy?: boolean
   placeholder?: string
   rows?: number
   disabled?: boolean
@@ -45,13 +43,9 @@ const styles = create({
     fontSize: type.monoSize,
     lineHeight: type.monoLineHeight,
   },
-  roomy: {
-    minHeight: '12rem',
-    maxHeight: '50dvh',
-  },
 })
 
-export function Textarea({ testId, rows = 1, popup, embedded = false, mono = false, roomy = false, ...props }: TextareaProps) {
+export function Textarea({ testId, rows = 1, popup, embedded = false, mono = false, ...props }: TextareaProps) {
   const combobox = popup
     ? {
         role: 'combobox',
@@ -69,7 +63,7 @@ export function Textarea({ testId, rows = 1, popup, embedded = false, mono = fal
       data-testid={testId}
       {...combobox}
       {...props}
-      {...stylexProps(surface.textarea, embedded ? [surface.embedded, surface.embeddedTextarea] : [surface.field, focusRing.ring], mono && styles.mono, roomy && styles.roomy, popup?.open && surface.textareaRaised)}
+      {...stylexProps(surface.textarea, embedded ? [surface.embedded, surface.embeddedTextarea] : [surface.field, focusRing.ring], mono && styles.mono, popup?.open && surface.textareaRaised)}
     />
   )
 }

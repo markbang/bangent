@@ -7,7 +7,7 @@ export const specimenCopy = {
     controls: 'Controls', file: 'File', noFiles: 'No files', show: 'Show options', clear: 'Clear', fileHint: 'Find a file',
     review: 'Review diff', close: 'Close', apply: 'Apply', applied: 'Applied', undo: 'Undo', diff: 'Diff', terminal: 'Terminal',
     conversation: 'Conversation', title: 'Restore the selection', reply: 'The cursor returns to the saved position.',
-    icon: 'Icons', type: 'Typography', session: 'Session history', ready: 'Ready', running: 'Running',
+    icon: 'Icons', type: 'Typography', session: 'Session history', ready: 'Ready', running: 'Running', thinking: 'Thinking', waiting: 'Waiting',
     typeRoles: { title: 'Page title', heading: 'Heading', body: 'Body', label: 'Label' },
   },
   zh: {
@@ -15,7 +15,7 @@ export const specimenCopy = {
     controls: '控件', file: '文件', noFiles: '没有匹配的文件', show: '显示选项', clear: '清除', fileHint: '查找文件',
     review: '查看差异', close: '关闭', apply: '应用', applied: '已应用', undo: '撤销', diff: '差异', terminal: '终端',
     conversation: '对话', title: '恢复编辑器选区', reply: '再次打开文件时，光标会回到保存的位置。',
-    icon: '图标', type: '字体', session: '会话记录', ready: '就绪', running: '运行中',
+    icon: '图标', type: '字体', session: '会话记录', ready: '就绪', running: '运行中', thinking: '思考中', waiting: '等待中',
     typeRoles: { title: '页标题', heading: '标题', body: '正文', label: '标签' },
   },
 } as const

@@ -331,11 +331,14 @@ const styles = create({
     lineHeight: type.captionLineHeight,
     color: color.ink3,
   },
-  responseStatus: {
+  entryStatus: {
     display: 'inline-flex',
     alignItems: 'center',
     gap: space.xs,
+    margin: 0,
     fontFamily: type.font,
+    fontSize: type.captionSize,
+    lineHeight: type.captionLineHeight,
     color: color.ink2,
   },
 })
@@ -1053,8 +1056,11 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
   const hostError = view?.host.status === 'exited' ? view.host.error : undefined
   const widgets = Object.entries(view?.widgets ?? {})
   const statuses = Object.entries(view?.statuses ?? {})
-  const responseStatus = asks.length > 0 || view?.host.status === 'exited' || view?.retry || compacting || view?.bash ? undefined
-    : view?.awaitingResponse ? t('status.awaitingResponse')
+  const awaitingResponse = view?.awaitingResponse === true
+    && asks.length === 0 && !view.retry && !compacting && !view.bash && view.host.status !== 'exited'
+  // The entry page hides the transcript, so its own progress stands under the composer instead.
+  const startStatus = !firstPrompt ? undefined
+    : awaitingResponse ? t('status.awaitingResponse')
     : !running && (starting || pending.some((item) => !item.error)) ? t('transcript.sending')
     : undefined
 
@@ -1166,7 +1172,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
             {transcriptLoading && pending.length === 0 ? <div {...props(page.column, styles.messages)}><LoadingSkeleton kind="transcript" /></div> : null}
             {hasMessages ? (
               <div ref={observeContent} {...props(page.column, styles.messages)}>
-                <PreviewContext value={previewContext}><MessageList view={transcript ?? emptyTranscript} sessionId={sessionId} base={base} earlier={earlier === 'failed' ? () => setEarlier('idle') : undefined} pending={pending} retry={(item) => void submit(item)} /></PreviewContext>
+                <PreviewContext value={previewContext}><MessageList view={transcript ?? emptyTranscript} sessionId={sessionId} base={base} earlier={earlier === 'failed' ? () => setEarlier('idle') : undefined} pending={pending} awaiting={awaitingResponse} retry={(item) => void submit(item)} /></PreviewContext>
               </div>
             ) : null}
           </div>
@@ -1294,12 +1300,11 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
               </div>
             ) : null}
             <div data-testid={statuses.length > 0 ? 'statuses' : undefined} {...props(styles.statuses)}>
-              {responseStatus ? (
-                <div {...props(styles.responseStatus)}>
-                  <progress aria-label={responseStatus} {...props(visuallyHidden.root)} />
-                  <span aria-hidden="true"><Spinner /></span>
-                  <span aria-hidden="true">{responseStatus}</span>
-                </div>
+              {startStatus ? (
+                <p data-testid="start-status" {...props(styles.entryStatus)}>
+                  <span aria-hidden="true"><Spinner pattern="pulse" /></span>
+                  {startStatus}
+                </p>
               ) : null}
               {statuses.map(([key, text]) => <span key={key}>{text}</span>)}
             </div>

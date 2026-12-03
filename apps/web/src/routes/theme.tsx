@@ -136,6 +136,15 @@ const styles = create({
     alignItems: 'center',
     gap: space.sm,
   },
+  loaders: {
+    display: 'flex',
+    flexWrap: 'wrap',
+    gap: space.lg,
+    margin: 0,
+    marginTop: space.md,
+    padding: 0,
+    listStyle: 'none',
+  },
   pre: {
     margin: 0,
     whiteSpace: 'pre',
@@ -298,10 +307,14 @@ function Pane({ theme, copy }: { theme: Theme; copy: SpecimenCopy }) {
             </li>
           ))}
         </ul>
-        <span {...props(styles.statusItem, styles.caption)}>
-          <Spinner label={copy.running} />
-          {copy.running}
-        </span>
+        <ul {...props(styles.loaders, styles.caption)}>
+          {([['orbit', copy.running], ['pulse', copy.waiting], ['breathe', copy.thinking]] as const).map(([pattern, title]) => (
+            <li key={pattern} {...props(styles.statusItem)}>
+              <Spinner pattern={pattern} label={title} />
+              {title}
+            </li>
+          ))}
+        </ul>
       </Section>
     </section>
   )

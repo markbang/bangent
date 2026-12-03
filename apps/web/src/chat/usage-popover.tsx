@@ -16,7 +16,7 @@ const styles = create({
     fontVariantNumeric: 'tabular-nums',
     boxSizing: 'border-box',
     flexShrink: 0,
-    inlineSize: { default: 'calc(15ch + 2 * 0.25rem)', [breakpoint.compact]: 'calc(5ch + 2 * 0.25rem)', [breakpoint.stack]: 'calc(5ch + 2 * 0.25rem)', [pointer.coarse]: 'calc(5ch + 2 * 0.25rem)' },
+    inlineSize: { default: 'calc(13ch + 2 * 0.25rem)', [breakpoint.compact]: 'calc(5ch + 2 * 0.25rem)', [breakpoint.stack]: 'calc(5ch + 2 * 0.25rem)', [pointer.coarse]: 'calc(5ch + 2 * 0.25rem)' },
     justifyContent: 'flex-end',
   },
   full: {
@@ -32,7 +32,7 @@ const styles = create({
     display: 'flex',
     flexDirection: 'column',
     gap: space.xs,
-    inlineSize: '16rem',
+    inlineSize: '12rem',
     maxInlineSize: '100%',
     margin: 0,
     paddingBlock: space.xs,
@@ -41,7 +41,7 @@ const styles = create({
     display: 'flex',
     alignItems: 'baseline',
     justifyContent: 'space-between',
-    gap: space.xl,
+    gap: space.lg,
     paddingInline: space.sm,
   },
   term: {

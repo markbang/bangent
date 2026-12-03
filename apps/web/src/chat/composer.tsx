@@ -96,14 +96,14 @@ const styles = create({
   model: {
     justifyContent: 'flex-start',
     boxSizing: 'border-box',
-    inlineSize: { default: '10rem', [breakpoint.compact]: '8rem', [breakpoint.stack]: '8rem', [pointer.coarse]: '8rem' },
+    maxInlineSize: { default: '10rem', [breakpoint.compact]: '8rem', [breakpoint.stack]: '8rem', [pointer.coarse]: '8rem' },
     minWidth: 0,
     overflow: 'hidden',
     paddingInline: space.xs,
     color: color.ink2,
     backgroundColor: { default: 'transparent', ':enabled:hover': { default: 'transparent', '@media (hover: hover)': color.surface2 }, ':enabled:active': color.surfacePressed },
   },
-  caret: { display: 'inline-flex', marginInlineStart: 'auto' },
+  caret: { display: 'inline-flex' },
   caretOpen: { transform: 'rotate(180deg)' },
   modelLabel: {
     overflow: 'hidden',
@@ -441,7 +441,6 @@ export function Composer({
           {thinkingShown ? (
             <Button
               variant="quiet"
-              style={styles.model}
               data-testid="thinking-button"
               aria-label={thinkingLabel}
               title={thinkingLabel}

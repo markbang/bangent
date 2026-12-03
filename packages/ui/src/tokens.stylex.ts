@@ -103,6 +103,8 @@ export const size = defineConsts({
   control: '36px',
   mark: '34px',
   dot: '6px',
+  /** The one design constant a 3×3 lattice needs: 3 × 4px + 2 × 2px = the 16px icon box. */
+  dotGap: '2px',
   splitHandle: '8px',
   paneMinHeight: '180px',
   menuMinWidth: '180px',

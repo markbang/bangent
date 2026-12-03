@@ -1,4 +1,4 @@
-import { Button, Icon, IconButton, Menu, Popover, TextInput, ThinkingIndicator } from '@bangent/ui'
+import { Button, Icon, IconButton, Menu, Popover, Spinner, TextInput } from '@bangent/ui'
 import { breakpoint, color, pointer, size, space, type } from '@bangent/ui/tokens.stylex'
 import type { Project, SessionListEntry as Session } from '@bangent/sdk'
 import { create, props, when } from '@stylexjs/stylex'
@@ -433,7 +433,7 @@ export function ConversationList({
                     {relativeSessionTime(session.updatedAt, now, t, locale)}
                   </span>
                 ) : null}
-                {session.running ? <span {...props(styles.live)}><ThinkingIndicator label={t('nav.running')} /></span> : null}
+                {session.running ? <span {...props(styles.live)}><Spinner label={t('nav.running')} /></span> : null}
               </span>
             ) : null}
           </Button>
