@@ -81,7 +81,7 @@ export function createBangentExtension(connection: PlatformConnection) {
           case 'platform.inspect': return { ...context, projects: (await client.projects()).projects, models: (await client.settings.get()).models }
           case 'project.list': return client.projects()
           case 'project.create': return client.createProject({ name: required(p.project, 'project') })
-          case 'session.list': return s.list()
+          case 'session.list': return (await s.list({ limit: 100 })).sessions
           case 'session.create': return s.create({ project: p.project ?? context.projectId })
           case 'session.start': {
             const prompt = required(p.prompt, 'prompt')

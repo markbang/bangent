@@ -14,6 +14,7 @@ test('deleteProject removes the project, archived chats, Pi history, attachments
     const project = await api.createProject({ name: 'delete me' })
     const keep = await api.createProject({ name: 'keep' })
     const other = await s.session(keep.id)
+    s.store.forOwner(s.ownerId).prompted(other, 'keep me')
     put(join(keep.path, 'safe'), 'keep')
     symlinkSync(keep.path, join(project.path, 'link'))
     put(join(project.path, '.git', 'config'), 'test')
@@ -33,7 +34,7 @@ test('deleteProject removes the project, archived chats, Pi history, attachments
     await api.deleteProject(project.id)
     for (const path of [file, orphan, dir, project.path]) {expect(existsSync(path)).toBe(false)}
     expect(existsSync(join(keep.path, 'safe'))).toBe(true)
-    expect((await api.sessions.list()).map(row => row.id)).toEqual([other])
+    expect((await api.sessions.list()).sessions.map(row => row.id)).toEqual([other])
     expect((await api.projects()).projects.map(row => row.id)).toEqual([keep.id])
     expect((await s.request('GET', paths.session(id))).status).toBe(404)
   } finally { await s.close() }

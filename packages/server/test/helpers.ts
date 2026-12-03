@@ -158,7 +158,7 @@ export type Booted = Awaited<ReturnType<typeof boot>>
 export type Frame = { id?: string; record: SessionRecord }
 
 /** The SSE frames of a response, as they arrive; comments are skipped. */
-export async function* frames(response: Response): AsyncGenerator<Frame> {
+export async function* frames<T = SessionRecord>(response: Response): AsyncGenerator<{ id?: string; record: T }> {
   if (!response.body) {throw new Error('Expected an SSE response body')}
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
   let buffer = ''
@@ -176,7 +176,7 @@ export async function* frames(response: Response): AsyncGenerator<Frame> {
           if (line.startsWith('id:')) {id = line.slice(3).trim()}
           else if (line.startsWith('data:')) {data.push(line.slice(5).replace(/^ /, ''))}
         }
-        if (data.length > 0) {yield { ...(id !== undefined && { id }), record: parseTestBody<SessionRecord>(data.join('\n')) }}
+        if (data.length > 0) {yield { ...(id !== undefined && { id }), record: parseTestBody<T>(data.join('\n')) }}
       }
     }
   } finally {

@@ -149,11 +149,14 @@ describe('setup', () => {
   test('data made before the account belongs to the owner', async () => {
     const s = server()
     const raw = new Database(s.path)
-    raw.run("INSERT INTO sessions (session_id, title, cwd, created_at, updated_at) VALUES ('session-legacy', 'Old chat', '/tmp', 1, 1)")
+    raw.run("INSERT INTO sessions (session_id, title, cwd, prompted, created_at, updated_at) VALUES ('session-legacy', 'Old chat', '/tmp', 1, 1, 1)")
     raw.close()
     const { session } = await setUp(s)
     const listed = await body(await as(s, session, '/api/sessions'))
-    expect(listed).toEqual({ status: 200, body: { sessions: [{ id: 'session-legacy', title: 'Old chat', project: '/tmp', hasMessages: false, running: false, updatedAt: 1 }] } })
+    expect(listed).toEqual({
+      status: 200,
+      body: { sessions: [{ id: 'session-legacy', title: 'Old chat', project: '/tmp', hasMessages: true, running: false, updatedAt: 1 }], nextCursor: null, counts: { '/tmp': 1 }, archivedCount: 0 },
+    })
     expect(statSync(s.path).mode & 0o777).toBe(0o600)
   })
 })
@@ -290,7 +293,7 @@ describe('ownership', () => {
     other.run("INSERT INTO sessions (session_id, user_id, title, cwd, created_at, updated_at) VALUES ('session-other', 'user-other', 'Theirs', '/tmp', 1, 1)")
     other.close()
 
-    expect(await body(await as(s, session, '/api/sessions'))).toEqual({ status: 200, body: { sessions: [] } })
+    expect(await body(await as(s, session, '/api/sessions'))).toEqual({ status: 200, body: { sessions: [], nextCursor: null, counts: {}, archivedCount: 0 } })
     expect((await as(s, session, '/api/sessions/session-other')).status).toBe(404)
     expect((await as(s, session, '/api/sessions/session-other/events')).status).toBe(404)
     expect((await as(s, session, '/api/sessions/session-other/abort', { method: 'POST' })).status).toBe(404)

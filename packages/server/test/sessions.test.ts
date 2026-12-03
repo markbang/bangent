@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { applyRecord, parseCursor } from '@bangent/protocol';
-import type { AttachmentAnswer, ChoicesAnswer, CommandsAnswer, ForkPoints, ModelsAnswer, PiStateInfo, ProjectAnswer, ProjectList, SessionAnswer, SessionList, SessionRecord } from '@bangent/protocol';
+import type { AttachmentAnswer, ChoicesAnswer, CommandsAnswer, ForkPoints, ModelsAnswer, PiStateInfo, ProjectAnswer, ProjectList, SessionAnswer, SessionListEvent, SessionListPage, SessionRecord } from '@bangent/protocol';
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { agentDirOf, assistantText, boot, cleanup, follow, frames, parseTestBody, projectsOf, put, settled, tempBase } from './helpers';
@@ -43,7 +43,7 @@ describe('a session is the CLI in a project directory', () => {
     expect(readFileSync(join(projectsOf(server.base), 'made.txt'), 'utf8')).toBe('written by pi')
     expect(view.messages.map((message) => message.role).filter((role) => role !== 'system')).toEqual(['user', 'assistant', 'toolResult', 'assistant'])
     expect(assistantText(view)).toContain('Tool said: done')
-    const list = await server.call<SessionList>('GET', '/api/sessions')
+    const list = await server.call<SessionListPage>('GET', '/api/sessions')
     expect(list.body.sessions).toEqual([expect.objectContaining({ id, title: "Write a file. [[bash: printf 'written by pi'…", hasMessages: true, running: false })])
   }, 30_000)
 
@@ -51,12 +51,14 @@ describe('a session is the CLI in a project directory', () => {
     const server = await start()
     const id = await server.session()
     expect(id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+    server.store.forOwner(server.ownerId).prompted(id, 'archive me')
     const path = `/api/sessions/${id}`
     expect((await server.call('PUT', `${path}/draft`, { draft: 'keep this' })).status).toBe(200)
     for (const archived of [true, false]) {
       expect((await server.call('PATCH', path, { archived })).status).toBe(200)
-      const { sessions } = (await server.call<SessionList>('GET', '/api/sessions')).body
-      expect(sessions.map((row) => [row.id, !!row.archived])).toEqual([[id, archived]])
+      const list = await server.call<SessionListPage>('GET', `/api/sessions${archived ? '?archived=1' : ''}`)
+      expect(list.body.sessions.map((row) => [row.id, !!row.archived])).toEqual([[id, archived]])
+      expect(list.body.archivedCount).toBe(archived ? 1 : 0)
       expect((await server.snapshot(id)).draft).toBe('keep this')
     }
   })
@@ -370,4 +372,80 @@ describe('the view a client folds equals the view the server keeps', () => {
     const folded = records.reduce(applyRecord, snapshot.view)
     expect(folded).toEqual((await server.snapshot(id)).view)
   }, 30_000)
+})
+
+/** A conversation per word, newest last: created and prompted without starting Pi, so a page is cheap to build. */
+const fill = (server: Booted, cwd: string, words: ReadonlyArray<string>) => {
+  const owner = server.store.forOwner(server.ownerId)
+  return words.map((word) => {
+    const row = owner.create({ cwd })
+    owner.prompted(row.id, word)
+    return row.id
+  })
+}
+const page = async (server: Booted, query: string) => (await server.call<SessionListPage>('GET', `/api/sessions${query}`)).body
+
+describe('the rail reads one page at a time', () => {
+  test('pages continue after the cursor, newest first, and stop at the end', async () => {
+    const server = await start()
+    const project = server.pi.projects.create('paged')
+    const ids = fill(server, project.path, ['alpha', 'bravo', 'charlie', 'delta', 'echo'])
+
+    const first = await page(server, '?scope=paged&limit=2')
+    expect(first.sessions.map((entry) => entry.id)).toEqual([ids[4], ids[3]])
+    expect(first.nextCursor).not.toBeNull()
+    expect(first.counts).toEqual({ paged: 5 })
+    expect(first.archivedCount).toBe(0)
+
+    const second = await page(server, `?scope=paged&limit=2&before=${encodeURIComponent(first.nextCursor!)}`)
+    expect(second.sessions.map((entry) => entry.id)).toEqual([ids[2], ids[1]])
+
+    const last = await page(server, `?scope=paged&limit=2&before=${encodeURIComponent(second.nextCursor!)}`)
+    expect(last.sessions.map((entry) => entry.id)).toEqual([ids[0]])
+    expect(last.nextCursor).toBeNull()
+  })
+
+  test('a search and the archive are pages too, and archived rows leave the live counts', async () => {
+    const server = await start()
+    const project = server.pi.projects.create('searched')
+    const ids = fill(server, project.path, ['alpha', 'bravo', 'charlie'])
+
+    expect((await page(server, '?scope=searched&q=brav')).sessions.map((entry) => entry.id)).toEqual([ids[1]])
+    expect((await page(server, '?q=charl')).sessions.map((entry) => entry.id)).toEqual([ids[2]])
+
+    await server.call('PATCH', `/api/sessions/${ids[0]}`, { archived: true })
+    const live = await page(server, '?scope=searched')
+    expect(live.sessions.map((entry) => entry.id)).toEqual([ids[2], ids[1]])
+    expect(live.counts).toEqual({ searched: 2 })
+    expect(live.archivedCount).toBe(1)
+    const archived = await page(server, '?archived=1')
+    expect(archived.sessions.map((entry) => entry.id)).toEqual([ids[0]])
+    expect(archived.nextCursor).toBeNull()
+  })
+
+  test('a bad cursor, a bad limit and an unknown project are refused', async () => {
+    const server = await start()
+    expect((await server.call('GET', '/api/sessions?before=nonsense')).status).toBe(400)
+    expect((await server.call('GET', '/api/sessions?limit=0')).status).toBe(400)
+    expect((await server.call('GET', '/api/sessions?limit=101')).status).toBe(400)
+    expect((await server.call('GET', '/api/sessions?scope=no-such-project')).status).toBe(400)
+  })
+
+  test('the stream says it listens first, then carries only what changed', async () => {
+    const server = await start()
+    const id = await server.session()
+    const response = await server.app.fetch(new Request('http://localhost/api/sessions', { headers: { accept: 'text/event-stream' } }))
+    const events = frames<SessionListEvent>(response)
+    const first = await events[Symbol.asyncIterator]().next()
+    expect(first.value?.record).toEqual({ type: 'ready' })
+    await server.call('PATCH', `/api/sessions/${id}`, { title: 'Renamed in the rail' })
+    for await (const frame of events) {
+      const record = frame.record
+      if (record.type === 'upsert' && record.session.id === id) {
+        expect(record.session.title).toBe('Renamed in the rail')
+        return
+      }
+    }
+    throw new Error('the stream did not carry the rename')
+  }, 15_000)
 })

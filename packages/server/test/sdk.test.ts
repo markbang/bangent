@@ -34,7 +34,7 @@ test('the SDK drives the real API: projects, a session, a prompt followed to its
     }
     expect(assistantText(view)).toBe('ack: through the sdk')
     expect((await api.sessions.rename(session.id, 'Named')).title).toBe('Named')
-    expect((await api.sessions.list()).map((entry) => [entry.title, entry.hasMessages])).toEqual([['Named', true]])
+    expect((await api.sessions.list()).sessions.map((entry) => [entry.title, entry.hasMessages])).toEqual([['Named', true]])
     await api.sessions.delete(session.id)
     const missing = await api.sessions.get(session.id).catch((error: unknown) => error)
     expect(missing).toBeInstanceOf(ApiError)

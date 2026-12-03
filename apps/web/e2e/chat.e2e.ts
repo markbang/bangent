@@ -91,6 +91,22 @@ async function expectNoHorizontalOverflow(page: Page) {
   expect(scrollWidth, `scrollWidth ${scrollWidth} must fit innerWidth ${innerWidth}`).toBeLessThanOrEqual(innerWidth)
 }
 
+/** The API as the signed-in owner: the page's cookies, its origin and the CSRF header a page request would add. */
+async function ownerApi(page: Page) {
+  const cookies = await page.context().cookies()
+  const csrf = cookies.find((cookie) => cookie.name === csrfCookie)?.value ?? ''
+  return createClient({
+    baseUrl: 'http://127.0.0.1:3100',
+    fetch: (input, init) => {
+      const headers = new Headers(init.headers)
+      headers.set('cookie', cookies.map((cookie) => `${cookie.name}=${cookie.value}`).join('; '))
+      headers.set('origin', 'http://127.0.0.1:3100')
+      headers.set(csrfHeader, csrf)
+      return fetch(input, { ...init, headers })
+    },
+  })
+}
+
 async function expectFocusRing(node: Locator) {
   await expect(node).toBeFocused()
   expect(await node.evaluate((element) => getComputedStyle(element).outlineStyle)).not.toBe('none')
@@ -350,9 +366,10 @@ test('one rail connection follows a run after switching sessions', async ({ page
   await newChat(page)
   await send(page, 'Background run [[slow]]')
   const id = await sessionReady(page)
-  const lists: Array<string> = []
+  const streams: Array<string> = []
   page.on('request', (request) => {
-    if (request.method() === 'GET' && new URL(request.url()).pathname === '/api/sessions') {lists.push(request.headers().accept ?? '')}
+    if (request.method() !== 'GET' || new URL(request.url()).pathname !== '/api/sessions') {return}
+    if (request.headers().accept?.includes('text/event-stream')) {streams.push(request.headers().accept)}
   })
   await page.reload()
   expect(await sessionReady(page)).toBe(id)
@@ -367,7 +384,7 @@ test('one rail connection follows a run after switching sessions', async ({ page
   expect(await indicator.evaluate((el) => el.getAnimations({ subtree: true }).length)).toBe(0)
   await expect(indicator).toHaveCount(0, { timeout: 15_000 })
   await expect(row).toBeVisible()
-  expect(lists).toEqual(['text/event-stream'])
+  expect(streams).toEqual(['text/event-stream'])
 })
 
 test("the model's error ends the reply in place", async ({ page }) => {
@@ -756,8 +773,10 @@ test('a cold reload loads the transcript and session list independently', async 
 
   const list = Promise.withResolvers<void>()
   const snapshot = Promise.withResolvers<void>()
+  let held = false
   await page.route((url) => url.pathname === '/api/sessions', async (route) => {
-    if (route.request().headers().accept?.includes('text/event-stream') !== true) {return route.continue()}
+    if (held || route.request().headers().accept?.includes('text/event-stream') === true) {return route.continue()}
+    held = true
     await list.promise
     await route.continue()
   })
@@ -1130,19 +1149,7 @@ test('a session brings in the pages before its newest one in the background', as
   await page.setViewportSize({ width: 1440, height: 900 })
   await open(page)
   // Two prompts this size fill more than one 300 kB page, so the newest page cannot hold the first one.
-  const cookies = await page.context().cookies()
-  const csrf = cookies.find((cookie) => cookie.name === csrfCookie)?.value ?? ''
-  // The API as the signed-in owner: the page's cookies, its origin and the CSRF header a page request would add.
-  const api = createClient({
-    baseUrl: 'http://127.0.0.1:3100',
-    fetch: (input, init) => {
-      const headers = new Headers(init.headers)
-      headers.set('cookie', cookies.map((cookie) => `${cookie.name}=${cookie.value}`).join('; '))
-      headers.set('origin', 'http://127.0.0.1:3100')
-      headers.set(csrfHeader, csrf)
-      return fetch(input, { ...init, headers })
-    },
-  })
+  const api = await ownerApi(page)
   const session = await api.sessions.create({ project: 'app' })
   for (const [text, messages] of [[`oldest ${'x'.repeat(150_000)}`, 2], [`newest ${'y'.repeat(150_000)}`, 4]] as const) {
     await api.sessions.prompt(session.id, { text })
@@ -1186,4 +1193,54 @@ test('the session list shows its scrollbar only while it scrolls', async ({ page
   await page.mouse.wheel(0, 120)
   await expect(thumb).toHaveAttribute('data-shown', 'true')
   await expect.poll(() => thumb.getAttribute('data-shown'), { timeout: 5000 }).toBe('false')
+})
+
+test('a rail whose stream came back reads its first page again', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  const api = await ownerApi(page)
+  const session = await api.sessions.create({ project: 'app' })
+  await api.sessions.prompt(session.id, { text: 'named by its prompt' })
+  for (let poll = 0; poll < 300; poll++) {
+    if (!(await api.sessions.get(session.id)).view.running) {break}
+    await new Promise<void>((resolve) => { setTimeout(resolve, 100) })
+  }
+
+  // The first stream ends as soon as it says it listens, so the rail is blind until it reconnects a second later.
+  let first = true
+  await page.route((url) => url.pathname === '/api/sessions', async (route) => {
+    if (!first || route.request().headers().accept?.includes('text/event-stream') !== true) {return route.continue()}
+    first = false
+    return route.fulfill({ status: 200, headers: { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' }, body: 'data: {"type":"ready"}\n\n' })
+  })
+  await open(page)
+  await expect(sidebar(page).getByTestId('session-row').filter({ hasText: 'named by its prompt' })).toBeVisible()
+
+  await api.sessions.rename(session.id, 'renamed while the stream was away')
+  await expect(sidebar(page).getByTestId('session-row').filter({ hasText: 'renamed while the stream was away' })).toBeVisible({ timeout: 15_000 })
+})
+
+test('the session list reads the next page when the reader reaches the end', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 400 })
+  const older = Array.from({ length: 20 }, (_, at) => ({ id: `older-${at}`, title: `Older chat ${at + 1}`, project: 'app', hasMessages: true, running: false, updatedAt: 1000 - at }))
+  const last = [{ id: 'the-last-chat', title: 'The last chat', project: 'app', hasMessages: true, running: false, updatedAt: 10 }]
+  const asked: Array<string | null> = []
+  await page.route((url) => url.pathname === '/api/sessions', async (route) => {
+    if (route.request().headers().accept?.includes('text/event-stream') === true) {return route.continue()}
+    const cursor = new URL(route.request().url()).searchParams.get('before')
+    asked.push(cursor)
+    const body = cursor === null ? { sessions: older, nextCursor: 'next-page', counts: { app: 21 }, archivedCount: 0 } : { sessions: last, nextCursor: null, counts: { app: 21 }, archivedCount: 0 }
+    await route.fulfill({ json: body })
+  })
+  await open(page)
+  const nav = sidebar(page).getByRole('navigation', { name: 'Sessions' })
+  const rows = sidebar(page).getByTestId('session-row')
+  await expect(rows).toHaveCount(20)
+  await expect(rows.filter({ hasText: 'The last chat' })).toHaveCount(0)
+  expect(asked).toEqual([null])
+
+  await nav.hover()
+  await page.mouse.wheel(0, 4000)
+  await expect(rows).toHaveCount(21)
+  await expect(rows.filter({ hasText: 'The last chat' })).toBeVisible()
+  expect(asked).toEqual([null, 'next-page'])
 })

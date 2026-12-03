@@ -1,6 +1,6 @@
 import { paths } from '@bangent/protocol';
 import type { ToolResult } from '@bangent/protocol'
-import type { ApiErrorBody, AttachmentAnswer, AttachmentChunkAnswer, AttachmentReference, AttachmentUpload, AttachmentUploadAnswer, AuthState, BeginUploadBody, ChoicesAnswer, CommandsAnswer, CreateProjectBody, CreateSessionBody, Credentials, DirectoryList, FileList, ForkPoints, HealthStatus, ModelRef, ModelsAnswer, Ok, PiStateInfo, Project, ProjectAnswer, ProjectList, PromptAnswer, PromptBody, ServerConfig, SessionAnswer, SessionList, SessionListEntry, SessionListEvent, SessionRecord, SessionHistory, SessionSnapshot, SessionStats, SessionSummary, SharedSession, ProviderBody, SettingsView, PiExtensionList, SignedIn, TrustChoice, UiAnswer, UsageReport } from '@bangent/protocol';
+import type { ApiErrorBody, AttachmentAnswer, AttachmentChunkAnswer, AttachmentReference, AttachmentUpload, AttachmentUploadAnswer, AuthState, BeginUploadBody, ChoicesAnswer, CommandsAnswer, CreateProjectBody, CreateSessionBody, Credentials, DirectoryList, FileList, ForkPoints, HealthStatus, ModelRef, ModelsAnswer, Ok, PiStateInfo, Project, ProjectAnswer, ProjectList, PromptAnswer, PromptBody, ServerConfig, SessionAnswer, SessionListPage, SessionListEvent, SessionRecord, SessionHistory, SessionSnapshot, SessionStats, SessionSummary, SharedSession, ProviderBody, SettingsView, PiExtensionList, SignedIn, TrustChoice, UiAnswer, UsageReport } from '@bangent/protocol';
 
 /** A non-2xx answer: its status, the server's error code (`unknown` when the body has none) and the server's message. */
 export class ApiError extends Error {
@@ -27,6 +27,19 @@ export type ClientOptions = {
 export type CallOptions = Pick<RequestInit, 'signal' | 'keepalive'>
 
 type TranscriptOptions = CallOptions & { compact?: boolean }
+
+/** One page of the rail: a project id or `all` (the default), an optional search, and the cursor of the page before. */
+export type SessionListQuery = { scope?: string; q?: string; archived?: boolean; before?: string; limit?: number }
+
+function pageQuery({ scope, q, archived, before, limit }: SessionListQuery): string {
+  const search = new URLSearchParams()
+  if (scope !== undefined) {search.set('scope', scope)}
+  if (q !== undefined && q !== '') {search.set('q', q)}
+  if (archived) {search.set('archived', '1')}
+  if (before !== undefined) {search.set('before', before)}
+  if (limit !== undefined) {search.set('limit', String(limit))}
+  return search.size === 0 ? '' : `?${search}`
+}
 
 /** One record of a session's stream and the cursor after it; records without an id (`bangent_reset`) carry none. */
 export type StreamedRecord = { cursor?: string; record: SessionRecord }
@@ -135,7 +148,8 @@ export function createClient({ baseUrl = '', fetch: send = (input, init) => glob
 
     sessions: {
       setShared: async (id: string, shared: boolean): Promise<SessionSummary> => (await read<SessionAnswer>(paths.session(id), jsonBody('PATCH', { shared }))).session,
-      list: async (options?: CallOptions): Promise<Array<SessionListEntry>> => (await read<SessionList>(paths.sessions, { ...options })).sessions,
+      list: (query: SessionListQuery = {}, options?: CallOptions): Promise<SessionListPage> =>
+        read<SessionListPage>(`${paths.sessions}${pageQuery(query)}`, { ...options }),
       async *watchList(options?: CallOptions): AsyncGenerator<SessionListEvent> {
         const response = await call(paths.sessions, { ...options, headers: { accept: 'text/event-stream' } })
         for await (const { record } of readFrames<SessionListEvent>(response)) {yield record}

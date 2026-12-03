@@ -1,36 +1,242 @@
 import type { SessionListEntry, SessionListEvent } from '@bangent/sdk'
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
 import { api } from '../api'
 import { warn } from '../warn'
 
-function applyListEvent(rows: ReadonlyArray<SessionListEntry>, event: SessionListEvent): ReadonlyArray<SessionListEntry> {
-  if (event.type === 'snapshot') {return event.sessions}
-  if (event.type === 'remove') {return rows.filter((row) => row.id !== event.id)}
-  const next = event.session
-  const index = rows.findIndex((row) => row.id === next.id)
-  if (rows[index]?.updatedAt === next.updatedAt) {return rows.map((row, at) => at === index ? next : row)}
-  return [next, ...rows.filter((row) => row.id !== next.id)].sort((a, b) => b.updatedAt - a.updatedAt)
+/** Sessions in one page: enough to fill the rail, few enough to read in one query. */
+const pageSize = 30
+
+/** What the rail shows: one project (none: all of them) and the search text. */
+type SessionView = { scope: string | undefined; q: string }
+
+type Page = { rows: ReadonlyArray<SessionListEntry>; cursor: string | null }
+
+const empty: Page = { rows: [], cursor: null }
+
+const withTitles = (rows: ReadonlyArray<SessionListEntry>, titles: Record<string, { title: string }>) =>
+  rows.map((row) => (titles[row.id] ? { ...row, title: titles[row.id].title } : row))
+
+const needleOf = (view: SessionView) => view.q.trim().toLowerCase()
+
+const named = (entry: SessionListEntry, view: SessionView) => {
+  const needle = needleOf(view)
+  return needle === '' || entry.title.toLowerCase().includes(needle) || entry.project.toLowerCase().includes(needle)
 }
 
-/** The rail follows row changes independently of which transcript is open. */
+/** Archived rows ignore the scope: the archive holds every project's. */
+const inLive = (entry: SessionListEntry, view: SessionView) =>
+  !entry.archived && named(entry, view) && (view.scope === undefined || entry.project === view.scope)
+
+const inArchive = (entry: SessionListEntry, view: SessionView) => entry.archived === true && named(entry, view)
+
+/** Replaces the row in place, or puts it on top when it moves up; equally old rows keep their order. */
+function place(rows: ReadonlyArray<SessionListEntry>, entry: SessionListEntry): ReadonlyArray<SessionListEntry> {
+  const index = rows.findIndex((row) => row.id === entry.id)
+  const next = index === -1 ? [entry, ...rows] : rows.map((row, at) => (at === index ? entry : row))
+  return [...next].sort((a, b) => b.updatedAt - a.updatedAt)
+}
+
+/** A page after another: a row that moved up while the page loaded must not appear twice. */
+function merge(rows: ReadonlyArray<SessionListEntry>, more: ReadonlyArray<SessionListEntry>): ReadonlyArray<SessionListEntry> {
+  const seen = new Set(rows.map((row) => row.id))
+  return [...rows, ...more.filter((row) => !seen.has(row.id))]
+}
+
+/** The page, with the rows the stream changed meanwhile: a session created while the page loaded is not dropped again. */
+function merged(rows: ReadonlyArray<SessionListEntry>, page: ReadonlyArray<SessionListEntry>): ReadonlyArray<SessionListEntry> {
+  return [...merge(rows, page)].sort((a, b) => b.updatedAt - a.updatedAt)
+}
+
+/** The first page again, and the pages the rail already read below it: rows above it that it no longer lists are gone. */
+function resynced(rows: ReadonlyArray<SessionListEntry>, page: ReadonlyArray<SessionListEntry>): ReadonlyArray<SessionListEntry> {
+  const oldest = page.at(-1)?.updatedAt ?? Number.POSITIVE_INFINITY
+  return [...page, ...rows.filter((row) => row.updatedAt < oldest)].sort((a, b) => b.updatedAt - a.updatedAt)
+}
+
+function placeIn(page: Page, entry: SessionListEntry, belongs: boolean): Page {
+  const present = page.rows.some((row) => row.id === entry.id)
+  if (!belongs) {return present ? { ...page, rows: page.rows.filter((row) => row.id !== entry.id) } : page}
+  // A row older than the last page loaded belongs below it: renaming it does not bring it to the top.
+  const last = page.rows.at(-1)
+  if (!present && page.cursor !== null && last !== undefined && entry.updatedAt < last.updatedAt) {return page}
+  return { ...page, rows: place(page.rows, entry) }
+}
+
+/**
+ * The rail's rows: one page at a time, newest first, for the project and search the page shows. The stream only carries the
+ * rows that changed, so a page read and the stream together decide what the rail holds; `ready` says the stream listens, so
+ * no change falls between the two.
+ */
 export function useSessionList(enabled: boolean) {
-  const [sessions, setSessions] = useState<ReadonlyArray<SessionListEntry>>([])
+  const [view, setViewState] = useState<SessionView>()
+  const [live, setLive] = useState<Page>(empty)
+  const [archived, setArchived] = useState<Page>(empty)
+  const [counts, setCounts] = useState<Record<string, number>>({})
+  const [archivedCount, setArchivedCount] = useState(0)
+  const [archiveOpen, setArchiveOpenState] = useState(false)
+  const [ready, setReady] = useState(false)
   const [loading, setLoading] = useState(true)
+  const [loadingMore, setLoadingMore] = useState(false)
+  const [archivedLoading, setArchivedLoading] = useState(false)
+  const [archivedLoadingMore, setArchivedLoadingMore] = useState(false)
   const [titles, setTitles] = useState<Record<string, { title: string; token: symbol }>>({})
-  const rename = async (id: string, title: string) => {
-    const token = Symbol()
-    setTitles((current) => ({ ...current, [id]: { token, title: title.trim() || 'Untitled' } }))
-    try {
-      const saved = await api.sessions.rename(id, title)
-      setSessions((rows) => rows.map((row) => row.id === id ? { ...row, title: saved.title } : row))
-    } finally {
-      setTitles((current) => {
-        if (current[id]?.token !== token) {return current}
-        const { [id]: _done, ...rest } = current
-        return rest
-      })
+  const generation = useRef(0)
+  const archiveGeneration = useRef(0)
+  const liveRef = useRef(live)
+  const archivedRef = useRef(archived)
+  const viewRef = useRef(view)
+  const more = useRef(false)
+  const moreArchived = useRef(false)
+  const countsTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const listening = useRef(false)
+  useEffect(() => {
+    liveRef.current = live
+    archivedRef.current = archived
+  }, [live, archived])
+
+  /** A new view starts empty: its page arrives in one query, and the stream adds what changes meanwhile. */
+  const setView = useCallback((scope: string | undefined, q: string) => {
+    const current = viewRef.current
+    if (current !== undefined && current.scope === scope && current.q === q) {return}
+    viewRef.current = { scope, q }
+    setViewState({ scope, q })
+    setLive(empty)
+    setArchived(empty)
+    setLoading(true)
+    setArchivedLoading(true)
+  }, [])
+
+  const setArchiveOpen = useCallback((open: boolean) => {
+    setArchiveOpenState(open)
+    if (open) {
+      setArchived(empty)
+      setArchivedLoading(true)
     }
-  }
+  }, [])
+
+  useEffect(() => {
+    if (!enabled || !ready || view === undefined) {return}
+    const abort = new AbortController()
+    const mine = ++generation.current
+    api.sessions.list({ scope: view.scope, q: view.q, limit: pageSize }, { signal: abort.signal }).then(
+      (page) => {
+        if (generation.current !== mine) {return}
+        setLive((now) => ({ rows: merged(now.rows, page.sessions), cursor: page.nextCursor }))
+        setCounts(page.counts)
+        setArchivedCount(page.archivedCount)
+        setLoading(false)
+      },
+      (error: unknown) => {
+        if (generation.current !== mine) {return}
+        setLoading(false)
+        if (!abort.signal.aborted) {warn('Reading the session list failed', error)}
+      },
+    )
+    return () => abort.abort()
+  }, [enabled, ready, view])
+
+  useEffect(() => {
+    if (!enabled || !ready || view === undefined || !archiveOpen) {return}
+    const abort = new AbortController()
+    const mine = ++archiveGeneration.current
+    api.sessions.list({ q: view.q, archived: true, limit: pageSize }, { signal: abort.signal }).then(
+      (page) => {
+        if (archiveGeneration.current !== mine) {return}
+        setArchived((now) => ({ rows: merged(now.rows, page.sessions), cursor: page.nextCursor }))
+        setArchivedLoading(false)
+      },
+      (error: unknown) => {
+        if (archiveGeneration.current !== mine) {return}
+        setArchivedLoading(false)
+        if (!abort.signal.aborted) {warn('Reading the archived sessions failed', error)}
+      },
+    )
+    return () => abort.abort()
+  }, [enabled, ready, view, archiveOpen])
+
+  const loadMore = useCallback(async () => {
+    const current = viewRef.current
+    const page = liveRef.current
+    if (more.current || current === undefined || page.cursor === null) {return}
+    more.current = true
+    setLoadingMore(true)
+    const mine = generation.current
+    try {
+      const next = await api.sessions.list({ scope: current.scope, q: current.q, before: page.cursor, limit: pageSize })
+      if (generation.current === mine) {setLive((now) => ({ rows: merge(now.rows, next.sessions), cursor: next.nextCursor }))}
+    } catch (error) {
+      warn('Reading the next page of sessions failed', error)
+    } finally {
+      more.current = false
+      setLoadingMore(false)
+    }
+  }, [])
+
+  const loadMoreArchived = useCallback(async () => {
+    const current = viewRef.current
+    const page = archivedRef.current
+    if (moreArchived.current || current === undefined || page.cursor === null) {return}
+    moreArchived.current = true
+    setArchivedLoadingMore(true)
+    const mine = archiveGeneration.current
+    try {
+      const next = await api.sessions.list({ q: current.q, archived: true, before: page.cursor, limit: pageSize })
+      if (archiveGeneration.current === mine) {setArchived((now) => ({ rows: merge(now.rows, next.sessions), cursor: next.nextCursor }))}
+    } catch (error) {
+      warn('Reading the next page of archived sessions failed', error)
+    } finally {
+      moreArchived.current = false
+      setArchivedLoadingMore(false)
+    }
+  }, [])
+
+  /** One row is enough to read the counts a page carries, and is cheaper than recounting by hand from merges. */
+  const refreshCounts = useCallback(() => {
+    clearTimeout(countsTimer.current)
+    countsTimer.current = setTimeout(() => {
+      void api.sessions
+        .list({ limit: 1 })
+        .then((page) => {
+          setCounts(page.counts)
+          setArchivedCount(page.archivedCount)
+        })
+        .catch((error: unknown) => warn('Reading the session counts failed', error))
+    }, 400)
+  }, [])
+  useEffect(() => () => clearTimeout(countsTimer.current), [])
+
+  /** A reconnected stream missed what changed while it was away: the first page tells, without dropping the pages below. */
+  const resync = useEffectEvent(() => {
+    const current = viewRef.current
+    if (current === undefined) {return}
+    api.sessions.list({ scope: current.scope, q: current.q, limit: pageSize }).then(
+      (page) => {
+        setCounts(page.counts)
+        setArchivedCount(page.archivedCount)
+        setLive((now) => (now.cursor === null
+          ? { rows: page.sessions, cursor: page.nextCursor }
+          : { rows: resynced(now.rows, page.sessions), cursor: now.cursor }))
+      },
+      (error: unknown) => warn('Refreshing the session list failed', error),
+    )
+  })
+
+  const apply = useEffectEvent((event: SessionListEvent) => {
+    if (event.type === 'ready') {return}
+    if (event.type === 'remove') {
+      setLive((page) => (page.rows.some((row) => row.id === event.id) ? { ...page, rows: page.rows.filter((row) => row.id !== event.id) } : page))
+      setArchived((page) => (page.rows.some((row) => row.id === event.id) ? { ...page, rows: page.rows.filter((row) => row.id !== event.id) } : page))
+      refreshCounts()
+      return
+    }
+    const current = viewRef.current
+    if (current === undefined) {return}
+    const { session } = event
+    setLive((page) => placeIn(page, session, inLive(session, current)))
+    setArchived((page) => placeIn(page, session, inArchive(session, current)))
+    refreshCounts()
+  })
+
   useEffect(() => {
     if (!enabled) {return}
     const abort = new AbortController()
@@ -39,8 +245,10 @@ export function useSessionList(enabled: boolean) {
       try {
         for await (const event of api.sessions.watchList({ signal: abort.signal })) {
           if (abort.signal.aborted) {return}
-          setSessions((rows) => applyListEvent(rows, event))
-          if (event.type === 'snapshot') {setLoading(false)}
+          if (event.type !== 'ready') {apply(event); continue}
+          if (listening.current) {resync()}
+          listening.current = true
+          setReady(true)
         }
       } catch (error) {
         if (!abort.signal.aborted) {warn('Watching sessions failed', error)}
@@ -48,7 +256,44 @@ export function useSessionList(enabled: boolean) {
       if (!abort.signal.aborted) {timer = setTimeout(() => void follow(), 1000)}
     }
     void follow()
-    return () => { abort.abort(); clearTimeout(timer) }
+    return () => {
+      abort.abort()
+      clearTimeout(timer)
+    }
   }, [enabled])
-  return { loading, sessions: sessions.map((row) => titles[row.id] ? { ...row, title: titles[row.id].title } : row), rename }
+
+  const rename = async (id: string, title: string) => {
+    const token = Symbol()
+    setTitles((current) => ({ ...current, [id]: { token, title: title.trim() || 'Untitled' } }))
+    try {
+      const saved = await api.sessions.rename(id, title)
+      setLive((page) => ({ ...page, rows: page.rows.map((row) => (row.id === id ? { ...row, title: saved.title } : row)) }))
+      setArchived((page) => ({ ...page, rows: page.rows.map((row) => (row.id === id ? { ...row, title: saved.title } : row)) }))
+    } finally {
+      setTitles((current) => {
+        if (current[id]?.token !== token) {return current}
+        const { [id]: _done, ...rest } = current
+        return rest
+      })
+    }
+  }
+
+  return {
+    loading,
+    sessions: withTitles(live.rows, titles),
+    hasMore: live.cursor !== null,
+    loadingMore,
+    loadMore,
+    archived: withTitles(archived.rows, titles),
+    archivedCount,
+    archivedLoading,
+    archivedLoadingMore,
+    archivedHasMore: archived.cursor !== null,
+    loadMoreArchived,
+    archiveOpen,
+    setArchiveOpen,
+    counts,
+    setView,
+    rename,
+  }
 }

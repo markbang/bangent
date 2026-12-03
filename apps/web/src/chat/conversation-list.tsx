@@ -2,7 +2,7 @@ import { Button, Icon, IconButton, Menu, Popover, Spinner, TextInput } from '@ba
 import { breakpoint, color, pointer, size, space, type } from '@bangent/ui/tokens.stylex'
 import type { Project, SessionListEntry as Session } from '@bangent/sdk'
 import { create, props, when } from '@stylexjs/stylex'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import type { KeyboardEvent } from 'react'
 import { useI18n } from '../i18n/locale'
 import { translator } from '../i18n/translate'
@@ -16,8 +16,23 @@ export const allProjects = 'all'
 
 export interface ConversationListProps {
   projects: ReadonlyArray<Project>
+  /** The page of live sessions the rail shows: the server has already matched the scope and the search. */
   sessions: ReadonlyArray<Session>
   loading: boolean
+  /** Whether a page follows, and the list asks for it when the reader reaches the end. */
+  hasMore: boolean
+  loadingMore: boolean
+  onLoadMore: () => void
+  archived: ReadonlyArray<Session>
+  archivedCount: number
+  archivedLoading: boolean
+  archivedLoadingMore: boolean
+  archivedHasMore: boolean
+  onLoadArchivedMore: () => void
+  archiveOpen: boolean
+  onArchiveOpenChange: (open: boolean) => void
+  /** Live sessions per project id: the scope picker's counts. */
+  counts: Readonly<Record<string, number>>
   activeId: string
   /** The project the list is scoped to, or `all` for every project. */
   scope: string
@@ -214,11 +229,35 @@ const styles = create({
     [when.ancestor(':focus-visible')]: { opacity: 1 },
   },
   live: { color: color.iris, display: 'inline-flex' },
+  more: {
+    paddingBlock: space.sm,
+    textAlign: 'center',
+    fontSize: type.captionSize,
+    lineHeight: type.captionLineHeight,
+    color: color.ink3,
+  },
 })
+
+/** The end of a page: the next one is asked for as it comes into view, so the rail fills as the reader scrolls. */
+function LoadMore({ onVisible, loading }: { onVisible: () => void; loading: boolean }) {
+  const { t } = useI18n()
+  const ref = useRef<HTMLLIElement>(null)
+  const reach = useEffectEvent(onVisible)
+  useEffect(() => {
+    const node = ref.current
+    if (!node || loading) {return}
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) {reach()}
+    })
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [loading])
+  return <li ref={ref} data-testid="session-list-more" {...props(styles.more)}>{loading ? t('common.loading') : null}</li>
+}
 
 interface ScopePickerProps {
   projects: ReadonlyArray<Project>
-  counts: ReadonlyMap<string, number>
+  counts: Readonly<Record<string, number>>
   scope: string
   onSelect: (scope: string) => void
   onNewProject: () => void
@@ -260,7 +299,7 @@ function ScopePicker({ projects, counts, scope, onSelect, onNewProject }: ScopeP
             onClick={() => pick(allProjects)}
           >
             <span {...props(styles.optionName)}>{t('nav.allProjects')}</span>
-            <span {...props(styles.optionCount)}>{[...counts.values()].reduce((sum, count) => sum + count, 0)}</span>
+            <span {...props(styles.optionCount)}>{Object.values(counts).reduce((sum, count) => sum + count, 0)}</span>
           </Button>
         </li>
         {shown.map((project) => (
@@ -276,7 +315,7 @@ function ScopePicker({ projects, counts, scope, onSelect, onNewProject }: ScopeP
               onClick={() => pick(project.id)}
             >
               <span {...props(styles.optionName)}>{project.name}</span>
-              {counts.get(project.id) ? <span {...props(styles.optionCount)}>{counts.get(project.id)}</span> : null}
+              {counts[project.id] ? <span {...props(styles.optionCount)}>{counts[project.id]}</span> : null}
             </Button>
           </li>
         ))}
@@ -294,6 +333,18 @@ export function ConversationList({
   projects,
   sessions: allSessions,
   loading,
+  hasMore,
+  loadingMore,
+  onLoadMore,
+  archived,
+  archivedCount,
+  archivedLoading,
+  archivedLoadingMore,
+  archivedHasMore,
+  onLoadArchivedMore,
+  archiveOpen,
+  onArchiveOpenChange,
+  counts,
   activeId,
   scope,
   onSelectScope,
@@ -308,7 +359,6 @@ export function ConversationList({
 }: ConversationListProps) {
   const { locale, t } = useI18n()
   const now = useNow()
-  const [archiveOpen, setArchiveOpen] = useState(false)
   const [pickerOpen, setPickerOpen] = useState(false)
   const [editing, setEditing] = useState<{ id: string; value: string; initial: string } | null>(null)
   const settled = useRef<typeof editing>(null)
@@ -329,11 +379,13 @@ export function ConversationList({
     setEditing({ id: session.id, value: initial, initial })
   }
 
+  // A signal waits for its row: an archived session's row arrives with the archive's first page.
   if (handledSignal !== renameSignal) {
-    setHandledSignal(renameSignal)
-    const session = allSessions.find((entry) => entry.id === activeId)
-    if (session?.archived) {setArchiveOpen(true)}
-    if (session) {startEditing(session)}
+    const session = allSessions.find((entry) => entry.id === activeId) ?? archived.find((entry) => entry.id === activeId)
+    if (session) {
+      setHandledSignal(renameSignal)
+      startEditing(session)
+    }
   }
 
   const finish = (save: boolean, refocus: boolean) => {
@@ -371,16 +423,9 @@ export function ConversationList({
   const activeScope = scopeProject?.id ?? allProjects
   const needle = query.trim().toLowerCase()
   const projectName = (id: string) => projects.find((project) => project.id === id)?.name ?? id
-  const matches = (session: Session) =>
-    !needle || sessionLabel(session.title, session.hasMessages, t).toLowerCase().includes(needle) || projectName(session.project).toLowerCase().includes(needle)
 
-  const live = allSessions.filter((session) => !session.archived)
-  const counts = new Map<string, number>()
-  for (const session of live) {counts.set(session.project, (counts.get(session.project) ?? 0) + 1)}
-  const shown = (needle ? live.filter(matches) : live.filter((session) => activeScope === allProjects || session.project === activeScope)).sort(
-    (a, b) => b.updatedAt - a.updatedAt,
-  )
-  const archived = allSessions.filter((session) => session.archived && matches(session))
+  /** The page the server matched: the rail neither filters nor sorts it, it only follows the stream's changes. */
+  const shown = allSessions.filter((session) => !session.archived)
   const labelled = activeScope === allProjects || needle !== ''
 
   const renderSessionRow = (session: Session) => {
@@ -491,18 +536,26 @@ export function ConversationList({
       {loading ? <LoadingSkeleton kind="sessions" /> : shown.length > 0 ? (
         <ul data-testid="session-list" {...props(styles.list)}>
           {shown.map(renderSessionRow)}
+          {hasMore ? <LoadMore onVisible={onLoadMore} loading={loadingMore} /> : null}
         </ul>
       ) : (
         <p role={needle ? 'status' : undefined} {...props(styles.empty, styles.listEmpty)}>
           {needle ? t('nav.noMatchingSessions') : t('nav.noSessions')}
         </p>
       )}
-      {archived.length > 0 ? (
+      {archivedCount > 0 ? (
         <section>
-          <Button variant="quiet" style={railStyles.item} aria-expanded={archiveOpen} onClick={() => setArchiveOpen(!archiveOpen)}>
-            {t('nav.archived', { count: archived.length })}
+          <Button variant="quiet" style={railStyles.item} aria-expanded={archiveOpen} onClick={() => onArchiveOpenChange(!archiveOpen)}>
+            {t('nav.archived', { count: archivedCount })}
           </Button>
-          {archiveOpen ? <ul {...props(styles.list)}>{archived.map(renderSessionRow)}</ul> : null}
+          {archiveOpen ? (
+            archivedLoading && archived.length === 0 ? <LoadingSkeleton kind="sessions" /> : (
+              <ul {...props(styles.list)}>
+                {archived.map(renderSessionRow)}
+                {archivedHasMore ? <LoadMore onVisible={onLoadArchivedMore} loading={archivedLoadingMore} /> : null}
+              </ul>
+            )
+          ) : null}
         </section>
       ) : null}
     </div>

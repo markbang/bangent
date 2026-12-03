@@ -14,11 +14,34 @@ export type SessionRow = {
   shared: boolean
   hasMessages: boolean
   updatedAt: number
+  createdAt: number
 }
 
-type Row = { session_id: string; title: string; cwd: string | null; pi_session_file: string | null; draft: string; archived: 0 | 1; shared: 0 | 1; prompted: 0 | 1; updated_at: number }
+/** The last row of a page: the position the next page continues after. */
+export type SessionCursor = { updatedAt: number; createdAt: number; id: string }
 
-const columns = 'session_id, title, cwd, pi_session_file, draft, archived, shared, prompted, updated_at'
+/** A page of the rail, and where the page after it starts unless this is the last one. */
+export type SessionPage = { rows: Array<SessionRow>; next: SessionCursor | undefined }
+
+export type SessionQuery = { archived: boolean; cwd?: string; q?: string; before?: SessionCursor; limit: number }
+
+export type SessionCounts = { counts: Array<{ cwd: string; count: number }>; archived: number }
+
+type Row = { session_id: string; title: string; cwd: string | null; pi_session_file: string | null; draft: string; archived: 0 | 1; shared: 0 | 1; prompted: 0 | 1; updated_at: number; created_at: number }
+
+const columns = 'session_id, title, cwd, pi_session_file, draft, archived, shared, prompted, updated_at, created_at'
+
+/** A page cursor as it travels in a query string: three numbers and an id, joined by `:`, which an id cannot hold. */
+export function formatPageCursor({ updatedAt, createdAt, id }: SessionCursor): string {
+  return `${updatedAt}:${createdAt}:${id}`
+}
+
+export function parsePageCursor(raw: string): SessionCursor | undefined {
+  const [updatedAt, createdAt, ...rest] = raw.split(':')
+  const id = rest.join(':')
+  if (!/^\d{1,16}$/.test(updatedAt) || !/^\d{1,16}$/.test(createdAt) || !/^[A-Za-z0-9_-]{1,80}$/.test(id)) {return undefined}
+  return { updatedAt: Number(updatedAt), createdAt: Number(createdAt), id }
+}
 
 /** Durable sessions in SQLite, each owned by one account. Pi keeps the conversation; a row names its file and directory. */
 export class SessionStore {
@@ -103,11 +126,48 @@ export class OwnerSessions {
     this.#clock = clock
   }
 
+  /** Every session of the account, newest first: project deletion and other whole-account reads. */
   list(): Array<SessionRow> {
     return this.#db
-      .query<Row, [string]>(`SELECT ${columns} FROM sessions WHERE user_id = ? AND cwd IS NOT NULL ORDER BY updated_at DESC, created_at DESC, rowid DESC`)
+      .query<Row, [string]>(`SELECT ${columns} FROM sessions WHERE user_id = ? AND cwd IS NOT NULL ORDER BY updated_at DESC, created_at DESC, session_id DESC`)
       .all(this.userId)
       .map(toSession)
+  }
+
+  /**
+   * One page of the rail: live sessions that have messages (or archived ones), in one project or all, whose title or
+   * directory holds `q`. Newest first, continuing after `before`.
+   */
+  page({ archived, cwd, q, before, limit }: SessionQuery): SessionPage {
+    const sql = [
+      `SELECT ${columns} FROM sessions WHERE user_id = ? AND cwd IS NOT NULL AND ${archived ? 'archived = 1' : 'archived = 0 AND prompted = 1'}`,
+      cwd === undefined ? '' : ' AND cwd = ?',
+      q === undefined ? '' : ' AND (instr(lower(title), ?) > 0 OR instr(lower(cwd), ?) > 0)',
+      before === undefined ? '' : ' AND (updated_at, created_at, session_id) < (?, ?, ?)',
+      ' ORDER BY updated_at DESC, created_at DESC, session_id DESC LIMIT ?',
+    ].join('')
+    const args: Array<string | number> = [this.userId]
+    if (cwd !== undefined) {args.push(cwd)}
+    if (q !== undefined) {args.push(q, q)}
+    if (before !== undefined) {args.push(before.updatedAt, before.createdAt, before.id)}
+    args.push(limit + 1)
+    const rows = this.#db.query<Row, Array<string | number>>(sql).all(...args).map(toSession)
+    const page = rows.slice(0, limit)
+    const last = page.at(-1)
+    return { rows: page, next: rows.length > limit && last ? { updatedAt: last.updatedAt, createdAt: last.createdAt, id: last.id } : undefined }
+  }
+
+  /** Live sessions per directory, and how many are archived: the scope picker's counts, read without the rows. */
+  counts(): SessionCounts {
+    const counts = this.#db
+      .query<{ cwd: string; count: number }, [string]>(
+        'SELECT cwd, count(*) AS count FROM sessions WHERE user_id = ? AND cwd IS NOT NULL AND archived = 0 AND prompted = 1 GROUP BY cwd',
+      )
+      .all(this.userId)
+    const { count: archived } = this.#db
+      .query<{ count: number }, [string]>('SELECT count(*) AS count FROM sessions WHERE user_id = ? AND cwd IS NOT NULL AND archived = 1')
+      .get(this.userId) ?? { count: 0 }
+    return { counts, archived }
   }
 
   /** A title given at creation counts as a manual one, so the first prompt does not replace it. */
@@ -192,5 +252,6 @@ function toSession(row: Row): SessionRow {
     shared: row.shared === 1,
     hasMessages: row.prompted === 1,
     updatedAt: row.updated_at,
+    createdAt: row.created_at,
   }
 }

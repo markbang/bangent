@@ -1,5 +1,5 @@
 import { createSessionView, formatCursor, maxAttachmentChunkBytes, maxFileChecks, parseCursor, paths } from '@bangent/protocol';
-import type { ImageContent, SessionHistory, SessionListEntry, SessionSnapshot, SessionSummary, UiAnswer } from '@bangent/protocol';
+import type { ImageContent, SessionHistory, SessionListEntry, SessionListPage, SessionSnapshot, SessionSummary, UiAnswer } from '@bangent/protocol';
 import { Hono } from 'hono';
 import type { Context } from 'hono';
 import { streamSSE } from 'hono/streaming'
@@ -19,7 +19,8 @@ import type { PiService } from './service'
 import { sharedSession } from './sessions/shared-session'
 import { compactMessage, pageBytes, pageStart } from './sessions/transcript-page'
 import { sessionListStream } from './sessions/list-stream'
-import type { OwnerSessions, SessionRow, SessionStore } from './sessions/session-store'
+import type { OwnerSessions, SessionQuery, SessionRow, SessionStore } from './sessions/session-store'
+import { formatPageCursor, parsePageCursor } from './sessions/session-store'
 import { SettingsInputError } from './settings/input'
 import { dayFormat } from './usage/usage-store'
 import type { UsageStore } from './usage/usage-store'
@@ -34,6 +35,9 @@ const requestIdPattern = /^[A-Za-z0-9_.:-]{1,128}$/
 const maxPromptLength = 200_000
 const maxDraftLength = 100_000
 const maxTitleLength = 200
+/** Sessions in one page of the rail; a client asks for more with the page's cursor. */
+const pageSize = 30
+const maxPageSize = 100
 /** Room for the multipart boundary and headers around a file at the size limit. */
 const multipartOverhead = 64 * 1024
 const imageTypes = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp'])
@@ -207,6 +211,32 @@ export function createAgentApp({ authorization, pi, sessions, attachments, usage
   const rail = sessionListStream(listEntry, heartbeatMs)
   const observe = (live: LiveSession, owner: OwnerSessions, id: string) => { live.onActivityChange = () => rail.changed(owner, id) }
 
+  /** The rail's page request: `scope` is a project id or `all`, `archived=1` the archive, `q` the search text. */
+  function pageQuery(c: Context<AgentEnv>): SessionQuery {
+    const rawLimit = c.req.query('limit')
+    const limit = rawLimit === undefined ? pageSize : Number(rawLimit)
+    if (!Number.isInteger(limit) || limit < 1 || limit > maxPageSize) {
+      throw new ApiError(400, 'invalid-query', `"limit" must be a whole number from 1 to ${maxPageSize}.`)
+    }
+    const rawBefore = c.req.query('before')
+    const before = rawBefore === undefined ? undefined : parsePageCursor(rawBefore)
+    if (rawBefore !== undefined && before === undefined) {
+      throw new ApiError(400, 'invalid-cursor', '"before" must be the cursor of an earlier page, not a session id.')
+    }
+    const scope = c.req.query('scope') ?? 'all'
+    let cwd: string | undefined
+    if (scope !== 'all') {
+      try {
+        cwd = projects.resolve(scope).path
+      } catch (error) {
+        if (error instanceof ProjectError) {throw new ApiError(400, 'invalid-project', error.message)}
+        throw error
+      }
+    }
+    const q = c.req.query('q')?.trim().toLowerCase() ?? ''
+    return { archived: c.req.query('archived') === '1', ...(cwd !== undefined && { cwd }), ...(q !== '' && { q }), ...(before && { before }), limit }
+  }
+
   app.delete('/api/projects/:projectId', async (c) => {
     assertNoQuery(c)
     const owner = ownerSessions(c)
@@ -274,7 +304,20 @@ export function createAgentApp({ authorization, pi, sessions, attachments, usage
 
   app.get(paths.sessions, (c) => {
     const owner = ownerSessions(c)
-    return c.req.header('accept') === 'text/event-stream' ? rail.open(c, owner) : jsonCached(c.req.raw, { sessions: owner.list().map(listEntry) })
+    if (c.req.header('accept') === 'text/event-stream') {return rail.open(c, owner)}
+    const page = owner.page(pageQuery(c))
+    const { counts, archived } = owner.counts()
+    const perProject: Record<string, number> = {}
+    for (const { cwd, count } of counts) {
+      const id = projects.idOf(cwd)
+      perProject[id] = (perProject[id] ?? 0) + count
+    }
+    return jsonCached(c.req.raw, {
+      sessions: page.rows.map(listEntry),
+      nextCursor: page.next ? formatPageCursor(page.next) : null,
+      counts: perProject,
+      archivedCount: archived,
+    } satisfies SessionListPage)
   })
 
   app.post(paths.sessions, async (c) => {

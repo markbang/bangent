@@ -516,7 +516,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
   const [chosenThinking, setChosenThinking] = useState<string>()
   const creation = useRef(0)
   const sessionId = routeId
-  const { sessions, loading: sessionsLoading, rename } = useLiveSessions()
+  const { sessions, loading: sessionsLoading, rename, setView, ...rail } = useLiveSessions()
   const [projects, setProjects] = useState<ReadonlyArray<Project>>(() => peek<ProjectList>('projects')?.projects ?? [])
   const [sheetOpen, setSheetOpen] = useState(false)
   /** The file panel: closed, open on the file list (`target` null), or open on one file. */
@@ -607,8 +607,8 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
   const recoverMissingSession = useEffectEvent(() => {
     if (!sessionId) {return}
     void (async () => {
-      const list = await api.sessions.list()
-      const fallback = list.find((entry) => !entry.archived && entry.hasMessages && entry.id !== sessionId)
+      const list = await api.sessions.list({ limit: 50 })
+      const fallback = list.sessions.find((entry) => !entry.archived && entry.hasMessages && entry.id !== sessionId)
       if (fallback) {await goTo(fallback.id, true)}
       else {await navigate({ to: '/', replace: true })}
     })().catch((error: unknown) => warn('Opening another session failed', error))
@@ -711,6 +711,12 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
   const activeScope = projects.some((project) => project.id === scope) ? scope : allProjects
   const newChatProject = activeScope === allProjects ? currentProject : activeScope
   const newProjectAction = t('nav.newProjectEllipsis')
+
+  /** The rail reads one page for one project and one search; the sheet is the rail on a phone, so it reads its own search. */
+  const listQuery = stacked || collapsed ? sheetQuery : query
+  useEffect(() => {
+    setView(activeScope === allProjects ? undefined : activeScope, listQuery)
+  }, [activeScope, listQuery, setView])
 
   const selectSession = (id: string, pointer = false) => {
     picked = pointer && desk() ? id : undefined
@@ -986,6 +992,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
   }
 
   const startRename = () => {
+    if (archived) {rail.setArchiveOpen(true)}
     if (window.matchMedia(stackQuery).matches) {
       setSheetRename(true)
       setSheetOpen(true)
@@ -1035,6 +1042,18 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
       projects={projects}
       sessions={visibleSessions}
       loading={sessionsLoading}
+      hasMore={rail.hasMore}
+      loadingMore={rail.loadingMore}
+      onLoadMore={() => void rail.loadMore()}
+      archived={rail.archived}
+      archivedCount={rail.archivedCount}
+      archivedLoading={rail.archivedLoading}
+      archivedLoadingMore={rail.archivedLoadingMore}
+      archivedHasMore={rail.archivedHasMore}
+      onLoadArchivedMore={() => void rail.loadMoreArchived()}
+      archiveOpen={rail.archiveOpen}
+      onArchiveOpenChange={rail.setArchiveOpen}
+      counts={rail.counts}
       query={filter}
       renameSignal={renameSignal}
       renameOnMount={renameOnMount}

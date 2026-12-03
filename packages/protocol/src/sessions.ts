@@ -17,11 +17,21 @@ export type SharedSession = { title: string; messages: Array<{ role: 'user' | 'a
 
 export type SessionListEntry = SessionSummary & { hasMessages: boolean; running: boolean; updatedAt: number }
 
-export type SessionList = { sessions: Array<SessionListEntry> }
+/**
+ * `GET /api/sessions`: one page of the rail, newest first, with the counts the scope picker shows. `nextCursor` continues
+ * after the page; `null` means there is no page after it.
+ */
+export type SessionListPage = {
+  sessions: Array<SessionListEntry>
+  nextCursor: string | null
+  /** Live sessions per project id, archived ones left out. */
+  counts: Record<string, number>
+  archivedCount: number
+}
 
-/** Each connection starts with a fresh ordered list, then only the rows that changed. */
+/** `ready` first, once the connection listens; then only the rows that changed. */
 export type SessionListEvent =
-  | { type: 'snapshot'; sessions: Array<SessionListEntry> }
+  | { type: 'ready' }
   | { type: 'upsert'; session: SessionListEntry }
   | { type: 'remove'; id: string }
 

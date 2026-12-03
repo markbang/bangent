@@ -25,7 +25,7 @@ export function sessionListStream(entry: (row: SessionRow) => SessionListEntry, 
         sse.onAbort(() => wake?.())
         const heartbeat = setInterval(() => void sse.write(': ping\n\n'), heartbeatMs)
         try {
-          await send({ type: 'snapshot', sessions: owner.list().map(entry) })
+          await send({ type: 'ready' })
           while (!sse.aborted) {
             if (!pending.size) {await new Promise<void>((resolve) => { wake = resolve })}
             if (sse.aborted) {break}
