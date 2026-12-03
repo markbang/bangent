@@ -19,6 +19,16 @@ import dev.bangent.app.data.string
 import dev.bangent.app.data.toolResultText
 import dev.bangent.app.data.with
 import dev.bangent.app.data.cursorStart
+import dev.bangent.app.R
+import dev.bangent.app.data.BuiltinCommand
+import dev.bangent.app.data.ComposerModel
+import dev.bangent.app.data.ForkPointDto
+import dev.bangent.app.data.MAX_ATTACHMENT_BYTES
+import dev.bangent.app.data.PickedFile
+import dev.bangent.app.data.ProjectDto
+import dev.bangent.app.data.formatMegabytes
+import dev.bangent.app.data.uploadAttachment
+import dev.bangent.app.data.uploads
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -45,7 +55,21 @@ data class ChatUiState(
     val deleted: Boolean = false,
     val historyBefore: String? = null,
     val loadingEarlier: Boolean = false,
+    val cwd: String = "",
+    val shared: Boolean = false,
+    val attachments: List<PickedFile> = emptyList(),
+    val sending: Boolean = false,
+    /** Earlier prompts to fork from, while the user picks one. */
+    val forkPoints: List<ForkPointDto>? = null,
+    /** A session this chat just made (fork, clone, new) for the screen to open. */
+    val opened: String? = null,
+    val mentionFiles: List<String> = emptyList(),
+    val projects: List<ProjectDto> = emptyList(),
+    /** Which mentioned paths exist in the project, as far as the server has said. */
+    val files: Map<String, Boolean> = emptyMap(),
 ) {
+    val hasMessages: Boolean get() = view.messages.isNotEmpty() || historyBefore != null
+
     val running: Boolean get() = view.running
     val awaitingResponse: Boolean get() = view.awaitingResponse
     val model: String? get() = view.state.obj("model")?.let { it.string("id") ?: it.string("name") }
@@ -61,7 +85,21 @@ data class ChatUiState(
 interface ChatActions {
     fun loadEarlier()
     fun onDraftChange(text: String)
-    fun send(text: String)
+    /** `followUp` waits for the run to finish instead of steering it. */
+    fun send(behavior: String? = null)
+    fun attach(files: List<PickedFile>)
+    fun removeAttachment(index: Int)
+    fun runCommand(command: BuiltinCommand)
+    /** null dismisses the fork question. */
+    fun chooseFork(entryId: String?)
+    fun setShared(shared: Boolean)
+    fun loadProjects()
+    fun moveTo(project: String)
+    /** null stops looking for files to mention. */
+    fun searchMentions(query: String?)
+    fun askFile(path: String)
+    fun consumeOpened()
+    fun sharedPage(): String
     fun abort()
     fun trust(choice: String)
     fun answerValue(dialogId: String, value: String)
@@ -91,6 +129,9 @@ class ChatViewModel(
     private var cursor: String? = null
     private var listenJob: Job? = null
     private var draftJob: Job? = null
+    private var mentionJob: Job? = null
+    private val queuedFiles = mutableSetOf<String>()
+    private var fileJob: Job? = null
 
     init {
         viewModelScope.launch { refresh() }
@@ -115,6 +156,8 @@ class ChatViewModel(
                     view = snapshot.view,
                     title = snapshot.session.title,
                     project = snapshot.session.project,
+                    cwd = snapshot.session.cwd.orEmpty(),
+                    shared = snapshot.session.shared,
                     draft = snapshot.draft,
                     trust = snapshot.trust,
                     historyBefore = snapshot.history.before,
@@ -151,7 +194,9 @@ class ChatViewModel(
                             AppPreferences.json.parseToJsonElement(event.data).jsonObject
                         }.getOrNull() ?: return@collect
                         if (record.string("type") == "bangent_reset") throw ResetSignal()
+                        val wasRunning = _state.value.view.running
                         _state.update { st -> st.copy(view = ChatReducer.fold(st.view, record).view) }
+                        if (wasRunning && !_state.value.view.running) recheckFiles()
                     }
                 } catch (signal: ResetSignal) {
                     reset = true
@@ -217,21 +262,199 @@ class ChatViewModel(
         _state.update { it.copy(draft = text) }
     }
 
-    override fun send(text: String) {
-        val body = text.trim()
-        if (body.isEmpty()) return
+    override fun send(behavior: String?) {
         val client = api ?: return
+        val current = _state.value
+        val text = current.draft.trim()
+        val files = current.attachments
+        if ((text.isEmpty() && files.isEmpty()) || current.sending) return
+        files.firstOrNull { it.size > MAX_ATTACHMENT_BYTES }?.let {
+            fail(container.text(R.string.file_too_large, it.name, formatMegabytes(it.size), (MAX_ATTACHMENT_BYTES / (1024 * 1024)).toInt()))
+            return
+        }
+        draftJob?.cancel()
+        _state.update { it.copy(sending = true, error = null) }
         viewModelScope.launch {
             try {
-                client.prompt(sessionId, body, java.util.UUID.randomUUID().toString())
-                _state.update { it.copy(draft = "", error = null) }
+                val shell = if (files.isEmpty()) ComposerModel.shellCommand(text) else null
+                if (shell != null) {
+                    client.bash(sessionId, shell.command, shell.excludeFromContext)
+                } else {
+                    val ids = files.map { file -> upload(file) }
+                    client.prompt(sessionId, text, java.util.UUID.randomUUID().toString(), ids, behavior)
+                }
+                _state.update { it.copy(draft = "", attachments = emptyList(), sending = false) }
                 runCatching { client.saveDraft(sessionId, "") }
             } catch (failure: Throwable) {
                 if (failure is CancellationException) throw failure
-                _state.update { it.copy(error = failure.message ?: "Could not send that message.") }
+                _state.update { it.copy(sending = false) }
+                if (failure is AppFailure.Http && failure.code == "trust-required") refresh()
+                fail(failure.message ?: "Could not send that message.")
             }
         }
     }
+
+    private suspend fun upload(file: PickedFile): String {
+        val client = api ?: throw AppFailure.Unauthorized
+        return try {
+            uploadAttachment(client.uploads(sessionId), file).id
+        } catch (failure: AppFailure.Http) {
+            val detail = if (failure.status == 413) {
+                container.text(R.string.file_too_large, file.name, formatMegabytes(file.size), (MAX_ATTACHMENT_BYTES / (1024 * 1024)).toInt())
+            } else {
+                container.text(R.string.upload_failed, file.name, failure.message ?: failure.code)
+            }
+            throw AppFailure.Network(detail)
+        } catch (failure: java.io.IOException) {
+            throw AppFailure.Network(container.text(R.string.file_unreadable, file.name))
+        }
+    }
+
+    override fun attach(files: List<PickedFile>) {
+        if (files.isEmpty()) return
+        val next = _state.value.attachments + files
+        if (next.size > MAX_ATTACHMENTS) {
+            fail(container.plural(R.plurals.too_many_files, MAX_ATTACHMENTS))
+            return
+        }
+        next.firstOrNull { it.size > MAX_ATTACHMENT_BYTES }?.let {
+            fail(container.text(R.string.file_too_large, it.name, formatMegabytes(it.size), (MAX_ATTACHMENT_BYTES / (1024 * 1024)).toInt()))
+        }
+        _state.update { it.copy(attachments = next.filter { file -> file.size <= MAX_ATTACHMENT_BYTES }) }
+    }
+
+    override fun removeAttachment(index: Int) =
+        _state.update { it.copy(attachments = it.attachments.filterIndexed { at, _ -> at != index }) }
+
+    override fun runCommand(command: BuiltinCommand) {
+        val client = api ?: return
+        when (command) {
+            BuiltinCommand.Model, BuiltinCommand.Thinking -> loadChoices()
+            BuiltinCommand.Compact -> compact()
+            BuiltinCommand.Clone -> open { client.clone(sessionId).session.id }
+            BuiltinCommand.New -> open {
+                val project = _state.value.project.takeIf { it.isNotEmpty() && it != "." }
+                client.createSession(project).session.id
+            }
+            BuiltinCommand.Fork -> viewModelScope.launch {
+                try {
+                    val points = client.forkPoints(sessionId).messages
+                    if (points.isEmpty()) fail(container.text(R.string.no_earlier_prompt))
+                    else _state.update { it.copy(forkPoints = points) }
+                } catch (failure: Throwable) {
+                    if (failure is CancellationException) throw failure
+                    fail(failure.message ?: "Could not list earlier prompts.")
+                }
+            }
+        }
+    }
+
+    override fun chooseFork(entryId: String?) {
+        _state.update { it.copy(forkPoints = null) }
+        val client = api ?: return
+        if (entryId != null) open { client.fork(sessionId, entryId).session.id }
+    }
+
+    private fun open(make: suspend () -> String) {
+        viewModelScope.launch {
+            try {
+                val id = make()
+                _state.update { it.copy(opened = id) }
+            } catch (failure: Throwable) {
+                if (failure is CancellationException) throw failure
+                fail(failure.message ?: "Could not open that chat.")
+            }
+        }
+    }
+
+    override fun consumeOpened() = _state.update { it.copy(opened = null) }
+
+    override fun setShared(shared: Boolean) {
+        val client = api ?: return
+        viewModelScope.launch {
+            try {
+                val session = client.shareSession(sessionId, shared).session
+                _state.update { it.copy(shared = session.shared) }
+            } catch (failure: Throwable) {
+                if (failure is CancellationException) throw failure
+                fail(failure.message ?: "Could not change sharing.")
+            }
+        }
+    }
+
+    override fun sharedPage(): String = api?.sharedPage(sessionId).orEmpty()
+
+    override fun loadProjects() {
+        val client = api ?: return
+        viewModelScope.launch {
+            runCatching { client.projects().projects }
+                .onSuccess { projects -> _state.update { it.copy(projects = projects) } }
+                .onFailure { if (it !is CancellationException) fail(it.message ?: "Could not load projects.") }
+        }
+    }
+
+    override fun moveTo(project: String) {
+        val client = api ?: return
+        viewModelScope.launch {
+            try {
+                client.moveSession(sessionId, project)
+                queuedFiles.clear()
+                _state.update { it.copy(choices = null, files = emptyMap(), mentionFiles = emptyList()) }
+                refresh()
+            } catch (failure: Throwable) {
+                if (failure is CancellationException) throw failure
+                fail(failure.message ?: "Could not move this chat.")
+            }
+        }
+    }
+
+    override fun searchMentions(query: String?) {
+        mentionJob?.cancel()
+        val client = api ?: return
+        if (query == null) return
+        mentionJob = viewModelScope.launch {
+            delay(150)
+            val files = runCatching { client.searchFiles(sessionId, query).files }.getOrElse {
+                if (it is CancellationException) throw it
+                emptyList()
+            }
+            _state.update { it.copy(mentionFiles = files.take(ComposerModel.MAX_MENTION_FILES)) }
+        }
+    }
+
+    override fun askFile(path: String) {
+        if (_state.value.files.containsKey(path) || !queuedFiles.add(path)) return
+        if (fileJob?.isActive == true) return
+        fileJob = viewModelScope.launch {
+            delay(50)
+            checkQueuedFiles()
+        }
+    }
+
+    /** Asks about every path not known to exist again: a run may have written it since. */
+    private fun recheckFiles() {
+        val missing = _state.value.files.filterValues { !it }.keys
+        if (missing.isEmpty()) return
+        queuedFiles += missing
+        if (fileJob?.isActive == true) return
+        fileJob = viewModelScope.launch { checkQueuedFiles() }
+    }
+
+    private suspend fun checkQueuedFiles() {
+        val client = api ?: return
+        val paths = queuedFiles.toList()
+        queuedFiles.clear()
+        for (batch in paths.chunked(MAX_FILE_CHECKS)) {
+            val found = try {
+                client.checkFiles(sessionId, batch).files.toSet()
+            } catch (failure: AppFailure) {
+                continue
+            }
+            _state.update { st -> st.copy(files = st.files + batch.associateWith { it in found }) }
+        }
+    }
+
+    private fun fail(message: String) = _state.update { it.copy(error = message) }
 
     override fun abort() {
         val client = api ?: return
@@ -401,3 +624,6 @@ class ChatViewModel(
 }
 
 private class ResetSignal : Exception()
+
+private const val MAX_ATTACHMENTS = 20
+private const val MAX_FILE_CHECKS = 200

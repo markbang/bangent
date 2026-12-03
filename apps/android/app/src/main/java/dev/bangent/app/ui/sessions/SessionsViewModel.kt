@@ -49,6 +49,7 @@ interface SessionsActions {
     fun setShowArchived(show: Boolean)
     fun createSession(onCreated: (String) -> Unit)
     fun createProject(name: String)
+    fun deleteProject(id: String)
     fun rename(id: String, title: String)
     fun archive(id: String, archived: Boolean)
     fun delete(id: String)
@@ -205,6 +206,26 @@ class SessionsViewModel(private val container: AppContainer) : ViewModel(), Sess
             } catch (failure: Throwable) {
                 if (failure is CancellationException) throw failure
                 _state.update { it.copy(error = failure.message ?: "Could not create that project.") }
+            }
+        }
+    }
+
+    override fun deleteProject(id: String) {
+        val client = api ?: return
+        viewModelScope.launch {
+            try {
+                client.deleteProject(id)
+                _state.update { state ->
+                    state.copy(
+                        projects = state.projects.filterNot { it.id == id },
+                        project = state.project.takeIf { it != id },
+                        sessions = state.sessions.filterNot { it.project == id },
+                    )
+                }
+                loadFirstPage(client)
+            } catch (failure: Throwable) {
+                if (failure is CancellationException) throw failure
+                _state.update { it.copy(error = failure.message ?: "Could not delete that project.") }
             }
         }
     }

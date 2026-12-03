@@ -16,9 +16,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -37,10 +34,16 @@ import dev.bangent.app.ui.chat.ChatScreen
 import dev.bangent.app.ui.chat.ChatViewModel
 import dev.bangent.app.ui.components.DotLattice
 import dev.bangent.app.ui.components.BrandMark
+import android.net.Uri
 import dev.bangent.app.ui.connect.ConnectScreen
+import dev.bangent.app.ui.files.FilesScreen
+import dev.bangent.app.ui.files.FilesViewModel
 import dev.bangent.app.ui.sessions.SessionsScreen
 import dev.bangent.app.ui.sessions.SessionsViewModel
-import dev.bangent.app.ui.settings.SettingsSheet
+import dev.bangent.app.ui.settings.SettingsScreen
+import dev.bangent.app.ui.settings.SettingsViewModel
+import dev.bangent.app.ui.usage.UsageScreen
+import dev.bangent.app.ui.usage.UsageViewModel
 import dev.bangent.app.ui.theme.BangentTheme
 import dev.bangent.app.ui.theme.Bangent
 import dev.bangent.app.ui.theme.Motion
@@ -89,15 +92,23 @@ private fun Splash() {
 private fun MainNavigation(container: AppContainer, signedIn: AuthState.SignedIn) {
     val navController = rememberNavController()
     val sessions: SessionsViewModel = viewModel(factory = SessionsViewModel.Factory(container))
-    var settings by remember { mutableStateOf(false) }
 
     NavHost(navController = navController, startDestination = "sessions") {
         composable("sessions") {
             SessionsScreen(
                 viewModel = sessions,
                 onOpen = { navController.navigate("chat/$it") },
-                onSettings = { settings = true },
+                onSettings = { navController.navigate("settings") },
+                onUsage = { navController.navigate("usage") },
             )
+        }
+        composable("settings") {
+            val settings: SettingsViewModel = viewModel(factory = SettingsViewModel.Factory(container))
+            SettingsScreen(container, settings, signedIn, onBack = { navController.popBackStack() })
+        }
+        composable("usage") {
+            val usage: UsageViewModel = viewModel(factory = UsageViewModel.Factory(container))
+            UsageScreen(usage, onBack = { navController.popBackStack() })
         }
         composable(
             route = "chat/{sessionId}",
@@ -105,11 +116,24 @@ private fun MainNavigation(container: AppContainer, signedIn: AuthState.SignedIn
         ) { entry ->
             val sessionId = entry.arguments?.getString("sessionId") ?: return@composable
             val chat: ChatViewModel = viewModel(factory = ChatViewModel.Factory(container, sessionId))
-            ChatScreen(viewModel = chat, onBack = { navController.popBackStack() })
+            ChatScreen(
+                viewModel = chat,
+                onBack = { navController.popBackStack() },
+                onOpen = { navController.navigate("chat/$it") { popUpTo("sessions") } },
+                onFiles = { path -> navController.navigate("chat/$sessionId/files" + (path?.let { "?path=" + Uri.encode(it) } ?: "")) },
+            )
         }
-    }
-
-    if (settings) {
-        SettingsSheet(container = container, signedIn = signedIn, onDismiss = { settings = false })
+        composable(
+            route = "chat/{sessionId}/files?path={path}",
+            arguments = listOf(
+                navArgument("sessionId") { type = NavType.StringType },
+                navArgument("path") { type = NavType.StringType; nullable = true; defaultValue = null },
+            ),
+        ) { entry ->
+            val sessionId = entry.arguments?.getString("sessionId") ?: return@composable
+            val path = entry.arguments?.getString("path")
+            val files: FilesViewModel = viewModel(factory = FilesViewModel.Factory(container, sessionId, path))
+            FilesScreen(viewModel = files, onClose = { navController.popBackStack() })
+        }
     }
 }

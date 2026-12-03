@@ -1,6 +1,15 @@
 package dev.bangent.app.ui.chat
 
+import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -25,6 +34,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.LinearProgressIndicator
@@ -47,10 +57,15 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.bangent.app.R
 import dev.bangent.app.data.Block
+import dev.bangent.app.data.BuiltinCommand
+import dev.bangent.app.data.ProjectDto
+import dev.bangent.app.data.pickedFile
 import dev.bangent.app.data.Transcript
 import dev.bangent.app.data.string
 import dev.bangent.app.data.stringList
 import dev.bangent.app.ui.components.DotLattice
+import dev.bangent.app.ui.components.FileLinks
+import dev.bangent.app.ui.components.LocalFileLinks
 import dev.bangent.app.ui.components.Field
 import dev.bangent.app.ui.components.IconAction
 import dev.bangent.app.ui.components.Menu
@@ -65,18 +80,36 @@ import kotlinx.serialization.json.JsonObject
 import java.text.NumberFormat
 
 @Composable
-fun ChatScreen(viewModel: ChatViewModel, onBack: () -> Unit) {
+fun ChatScreen(viewModel: ChatViewModel, onBack: () -> Unit, onOpen: (String) -> Unit, onFiles: (String?) -> Unit) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    ChatScreen(state = state, actions = viewModel, onBack = onBack)
+    ChatScreen(state = state, actions = viewModel, onBack = onBack, onOpen = onOpen, onFiles = onFiles)
 }
 
 @Composable
-fun ChatScreen(state: ChatUiState, actions: ChatActions, onBack: () -> Unit) {
+fun ChatScreen(
+    state: ChatUiState,
+    actions: ChatActions,
+    onBack: () -> Unit,
+    onOpen: (String) -> Unit,
+    onFiles: (String?) -> Unit,
+) {
     val snackbar = remember { SnackbarHostState() }
+    val context = LocalContext.current
     var renaming by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
     var usage by remember { mutableStateOf(false) }
     var modelPicker by remember { mutableStateOf(false) }
+    var sharing by remember { mutableStateOf(false) }
+    var moving by remember { mutableStateOf(false) }
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        actions.attach(uris.mapNotNull { uri -> runCatching { pickedFile(context, uri) }.getOrNull() })
+    }
+
+    LaunchedEffect(state.opened) {
+        val id = state.opened ?: return@LaunchedEffect
+        actions.consumeOpened()
+        onOpen(id)
+    }
 
     LaunchedEffect(state.error) {
         val message = state.error ?: return@LaunchedEffect
@@ -97,13 +130,23 @@ fun ChatScreen(state: ChatUiState, actions: ChatActions, onBack: () -> Unit) {
                 onBack = onBack,
                 onRename = { renaming = true },
                 onCompact = actions::compact,
+                onFiles = { onFiles(null) },
+                onShare = { sharing = true },
+                onFork = { actions.runCommand(BuiltinCommand.Fork) },
+                onClone = { actions.runCommand(BuiltinCommand.Clone) },
+                onMove = if (state.hasMessages) null else ({
+                    moving = true
+                    actions.loadProjects()
+                }),
                 onArchive = {
                     actions.archive(true)
                     onBack()
                 },
                 onDelete = { deleting = true },
             )
-            Thread(state, actions, Modifier.weight(1f))
+            CompositionLocalProvider(LocalFileLinks provides FileLinks(state.cwd, state.files, actions::askFile) { onFiles(it) }) {
+                Thread(state, actions, Modifier.weight(1f))
+            }
             Column(
                 Modifier
                     .fillMaxWidth()
@@ -125,13 +168,22 @@ fun ChatScreen(state: ChatUiState, actions: ChatActions, onBack: () -> Unit) {
                 val selected = state.choices?.models?.firstOrNull { it.provider == state.provider && (it.id == state.model || it.name == state.model) }
                 Composer(
                     draft = state.draft,
+                    attachments = state.attachments,
                     running = state.view.running,
+                    sending = state.sending,
                     model = selected?.name ?: state.modelName,
                     thinkingLevel = state.thinkingLevel,
                     contextPercent = state.stats?.contextUsage?.takeIf { it.contextWindow > 0 }?.percent?.toInt(),
+                    commands = state.choices?.commands.orEmpty(),
+                    mentionFiles = state.mentionFiles,
                     onDraftChange = actions::onDraftChange,
-                    onSend = { actions.send(state.draft) },
+                    onSend = actions::send,
                     onStop = actions::abort,
+                    onAttach = { pick.launch(arrayOf("*/*")) },
+                    onRemoveAttachment = actions::removeAttachment,
+                    onCommand = actions::runCommand,
+                    onWantCommands = actions::loadChoices,
+                    onMentionQuery = actions::searchMentions,
                     onModel = {
                         modelPicker = true
                         actions.loadChoices()
@@ -197,6 +249,101 @@ fun ChatScreen(state: ChatUiState, actions: ChatActions, onBack: () -> Unit) {
     if (usage) {
         UsageDialog(state, onDismiss = { usage = false })
     }
+
+    if (sharing) {
+        ShareDialog(
+            shared = state.shared,
+            link = actions.sharedPage(),
+            onShare = actions::setShared,
+            onDismiss = { sharing = false },
+        )
+    }
+
+    if (moving) {
+        MoveDialog(
+            current = state.project,
+            projects = state.projects,
+            onMove = {
+                moving = false
+                actions.moveTo(it)
+            },
+            onDismiss = { moving = false },
+        )
+    }
+}
+
+@Composable
+private fun ShareDialog(shared: Boolean, link: String, onShare: (Boolean) -> Unit, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    var copied by remember { mutableStateOf(false) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.share_title), style = TextStyles.heading) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(stringResource(R.string.share_body), style = TextStyles.body, color = Bangent.colors.ink2)
+                if (shared) {
+                    SelectionContainer { Text(link, style = TextStyles.mono, color = Bangent.colors.iris) }
+                }
+            }
+        },
+        confirmButton = {
+            if (shared) {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    QuietButton(stringResource(if (copied) R.string.copied else R.string.share_copy), onClick = {
+                        clipboard.setText(AnnotatedString(link))
+                        copied = true
+                    })
+                    PrimaryButton(stringResource(R.string.share_send), onClick = {
+                        val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, link)
+                        context.startActivity(Intent.createChooser(send, null))
+                    })
+                }
+            } else {
+                PrimaryButton(stringResource(R.string.share_create), onClick = { onShare(true) })
+            }
+        },
+        dismissButton = {
+            Row {
+                if (shared) QuietButton(stringResource(R.string.share_stop), onClick = { onShare(false) })
+                QuietButton(stringResource(R.string.close), onClick = onDismiss)
+            }
+        },
+    )
+}
+
+/** Only a chat without messages moves; it then starts in the chosen project's folder. */
+@Composable
+private fun MoveDialog(current: String, projects: List<ProjectDto>, onMove: (String) -> Unit, onDismiss: () -> Unit) {
+    val colors = Bangent.colors
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.move_to_project), style = TextStyles.heading) },
+        text = {
+            if (projects.isEmpty()) {
+                DotLattice(size = 20.dp, color = colors.ink2, label = stringResource(R.string.loading))
+            } else {
+                Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
+                    projects.forEach { project ->
+                        val chosen = project.id == current
+                        Text(
+                            project.name,
+                            style = TextStyles.body,
+                            color = colors.ink,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 44.dp)
+                                .background(if (chosen) colors.surface2 else colors.surface, Radius.sm)
+                                .selectable(selected = chosen, role = Role.RadioButton) { if (!chosen) onMove(project.id) }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = { QuietButton(stringResource(R.string.cancel), onClick = onDismiss) },
+    )
 }
 
 @Composable
@@ -205,6 +352,11 @@ private fun ChatTopBar(
     onBack: () -> Unit,
     onRename: () -> Unit,
     onCompact: () -> Unit,
+    onFiles: () -> Unit,
+    onShare: () -> Unit,
+    onFork: () -> Unit,
+    onClone: () -> Unit,
+    onMove: (() -> Unit)?,
     onArchive: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -233,10 +385,15 @@ private fun ChatTopBar(
                 Text(status, style = TextStyles.caption, color = colors.ink2, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
+        IconAction(Icons.Outlined.FolderOpen, stringResource(R.string.open_files), onFiles)
         Box {
             IconAction(Icons.Outlined.MoreHoriz, stringResource(R.string.more), onClick = { menu = true })
             Menu(expanded = menu, onDismiss = { menu = false }) {
                 MenuItem(stringResource(R.string.rename), onClick = { menu = false; onRename() })
+                MenuItem(stringResource(R.string.share), onClick = { menu = false; onShare() })
+                MenuItem(stringResource(R.string.fork), onClick = { menu = false; onFork() })
+                MenuItem(stringResource(R.string.clone), onClick = { menu = false; onClone() })
+                if (onMove != null) MenuItem(stringResource(R.string.move_to_project), onClick = { menu = false; onMove() })
                 MenuItem(stringResource(R.string.compact), onClick = { menu = false; onCompact() })
                 MenuItem(stringResource(R.string.archive), onClick = { menu = false; onArchive() })
                 MenuItem(stringResource(R.string.delete), danger = true, onClick = { menu = false; onDelete() })
@@ -354,6 +511,7 @@ private fun StatusLine(title: String, detail: String?, color: Color, live: Boole
 private fun Ask(state: ChatUiState, actions: ChatActions) {
     val trust = state.trust
     val dialog = state.view.dialogs.firstOrNull()
+    val forkPoints = state.forkPoints
     when {
         trust != null -> AskFrame(
             title = stringResource(R.string.trust_title),
@@ -365,6 +523,38 @@ private fun Ask(state: ChatUiState, actions: ChatActions) {
         }
 
         dialog != null -> DialogAsk(dialog, actions)
+
+        forkPoints != null -> AskFrame(
+            title = stringResource(R.string.fork_question),
+            body = null,
+            content = {
+                Options(forkPoints.map { it.entryId to it.text.lineSequence().firstOrNull().orEmpty().take(120) }) { actions.chooseFork(it) }
+            },
+        ) { QuietButton(stringResource(R.string.cancel), onClick = { actions.chooseFork(null) }) }
+    }
+}
+
+/** A short list of choices inside an ask, each a full-width touch target. */
+@Composable
+private fun Options(options: List<Pair<String, String>>, onChoose: (String) -> Unit) {
+    val colors = Bangent.colors
+    Column(
+        Modifier.heightIn(max = 280.dp).verticalScroll(rememberScrollState()),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        options.forEach { (value, label) ->
+            Text(
+                label,
+                style = TextStyles.body,
+                color = colors.ink,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 44.dp)
+                    .background(colors.surface2, Radius.sm)
+                    .clickable(role = Role.Button) { onChoose(value) }
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+            )
+        }
     }
 }
 
@@ -401,26 +591,7 @@ private fun DialogAsk(dialog: JsonObject, actions: ChatActions) {
         "select" -> AskFrame(
             title = title,
             body = dialog.string("message"),
-            content = {
-                Column(
-                    Modifier.heightIn(max = 280.dp).verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    dialog.stringList("options").forEach { option ->
-                        Text(
-                            option,
-                            style = TextStyles.body,
-                            color = colors.ink,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 44.dp)
-                                .background(colors.surface2, Radius.sm)
-                                .clickable(role = Role.Button) { actions.answerValue(id, option) }
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                        )
-                    }
-                }
-            },
+            content = { Options(dialog.stringList("options").map { it to it }) { actions.answerValue(id, it) } },
         ) { cancel() }
 
         "input", "editor" -> AskFrame(

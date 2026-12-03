@@ -35,8 +35,13 @@ class BangentApp : Application() {
  * App-wide identity, API and appearance. It holds the one instance URL the app talks to and turns a 401 from any request
  * into the sign-in screen, so screens never have to think about cookie lifetimes.
  */
-class AppContainer(application: Application) {
+class AppContainer(private val application: Application) {
     val preferences = AppPreferences(application)
+
+    /** A localized message for a view model, which has no context of its own. */
+    fun text(@androidx.annotation.StringRes id: Int, vararg args: Any): String = application.getString(id, *args)
+
+    fun plural(@androidx.annotation.PluralsRes id: Int, count: Int): String = application.resources.getQuantityString(id, count, count)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     val appScope: CoroutineScope get() = scope
     private val cookies = PersistentCookieJar(preferences)
@@ -91,7 +96,7 @@ class AppContainer(application: Application) {
         val origin = originOf(normalized)
         if (api?.baseUrl != normalized) {
             cookies.clear()
-            api = ApiClient(normalized, client, streamClient, cookies) { onUnauthorized() }
+            api = ApiClient(normalized, client, streamClient, { cookies.value(ApiClient.CSRF_COOKIE) }) { onUnauthorized() }
         }
         val client = api ?: return
         preferences.instanceUrl = origin

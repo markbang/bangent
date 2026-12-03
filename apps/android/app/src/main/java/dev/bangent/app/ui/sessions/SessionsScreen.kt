@@ -19,6 +19,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.MoreHoriz
@@ -45,6 +46,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.bangent.app.R
+import dev.bangent.app.data.ProjectDto
 import dev.bangent.app.data.SessionSummaryDto
 import dev.bangent.app.ui.components.DotLattice
 import dev.bangent.app.ui.components.Field
@@ -63,9 +65,10 @@ fun SessionsScreen(
     viewModel: SessionsViewModel,
     onOpen: (String) -> Unit,
     onSettings: () -> Unit,
+    onUsage: () -> Unit,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    SessionsScreen(state = state, actions = viewModel, onOpen = onOpen, onSettings = onSettings)
+    SessionsScreen(state = state, actions = viewModel, onOpen = onOpen, onSettings = onSettings, onUsage = onUsage)
 }
 
 @Composable
@@ -74,12 +77,14 @@ fun SessionsScreen(
     actions: SessionsActions,
     onOpen: (String) -> Unit,
     onSettings: () -> Unit,
+    onUsage: () -> Unit,
 ) {
     val colors = Bangent.colors
     val snackbar = remember { SnackbarHostState() }
     var renaming by remember { mutableStateOf<SessionSummaryDto?>(null) }
     var deleting by remember { mutableStateOf<SessionSummaryDto?>(null) }
     var creatingProject by remember { mutableStateOf(false) }
+    var deletingProject by remember { mutableStateOf<ProjectDto?>(null) }
 
     LaunchedEffect(state.error) {
         val message = state.error ?: return@LaunchedEffect
@@ -95,6 +100,7 @@ fun SessionsScreen(
             ) {
                 Text(stringResource(R.string.sessions_title), style = TextStyles.title, color = colors.ink, modifier = Modifier.weight(1f))
                 IconAction(Icons.Outlined.Refresh, stringResource(R.string.refresh), actions::refresh)
+                IconAction(Icons.Outlined.BarChart, stringResource(R.string.usage), onUsage)
                 IconAction(Icons.Outlined.Settings, stringResource(R.string.settings), onSettings)
             }
             Field(
@@ -110,7 +116,7 @@ fun SessionsScreen(
                 },
                 modifier = Modifier.padding(horizontal = 16.dp),
             )
-            ScopeRow(state, actions, onNewProject = { creatingProject = true })
+            ScopeRow(state, actions, onNewProject = { creatingProject = true }, onDeleteProject = { deletingProject = it })
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 when {
                     state.loading && state.sessions.isEmpty() -> DotLattice(
@@ -195,6 +201,27 @@ fun SessionsScreen(
         )
     }
 
+    deletingProject?.let { target ->
+        var name by remember(target.id) { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { deletingProject = null },
+            title = { Text(stringResource(R.string.delete_project_title, target.name), style = TextStyles.heading) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(stringResource(R.string.delete_project_body), style = TextStyles.body, color = colors.ink2)
+                    Field(value = name, onValueChange = { name = it }, label = stringResource(R.string.type_to_confirm, target.name))
+                }
+            },
+            confirmButton = {
+                QuietButton(stringResource(R.string.delete_permanently), danger = true, enabled = name == target.name, onClick = {
+                    actions.deleteProject(target.id)
+                    deletingProject = null
+                })
+            },
+            dismissButton = { QuietButton(stringResource(R.string.cancel), onClick = { deletingProject = null }) },
+        )
+    }
+
     if (creatingProject) {
         var name by remember { mutableStateOf("") }
         AlertDialog(
@@ -214,7 +241,7 @@ fun SessionsScreen(
 
 /** Names the project the list shows, and opens the choice of project, a new one, or archived chats. */
 @Composable
-private fun ScopeRow(state: SessionsUiState, actions: SessionsActions, onNewProject: () -> Unit) {
+private fun ScopeRow(state: SessionsUiState, actions: SessionsActions, onNewProject: () -> Unit, onDeleteProject: (ProjectDto) -> Unit) {
     val colors = Bangent.colors
     var open by remember { mutableStateOf(false) }
     val scope = state.projects.firstOrNull { it.id == state.project }?.name ?: stringResource(R.string.all_projects)
@@ -238,6 +265,10 @@ private fun ScopeRow(state: SessionsUiState, actions: SessionsActions, onNewProj
             }
             Hairline(Modifier.padding(vertical = 4.dp))
             MenuItem(stringResource(R.string.new_project), onClick = { open = false; onNewProject() })
+            val scoped = state.projects.firstOrNull { it.id == state.project }
+            if (scoped != null && scoped.id != "." && scoped.id != "platform") {
+                MenuItem(stringResource(R.string.delete_project), danger = true, onClick = { open = false; onDeleteProject(scoped) })
+            }
             MenuItem(
                 stringResource(if (state.showArchived) R.string.hide_archived else R.string.show_archived),
                 onClick = { open = false; actions.setShowArchived(!state.showArchived) },

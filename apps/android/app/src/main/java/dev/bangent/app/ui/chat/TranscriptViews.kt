@@ -1,17 +1,23 @@
 package dev.bangent.app.ui.chat
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.util.Base64
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -39,10 +45,13 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.pluralStringResource
@@ -69,6 +78,7 @@ import dev.bangent.app.data.ToolStep
 import dev.bangent.app.data.TraceItem
 import dev.bangent.app.data.TraceLabels
 import dev.bangent.app.data.TurnMetrics
+import dev.bangent.app.data.UserImage
 import dev.bangent.app.data.diffStats
 import dev.bangent.app.data.firstLine
 import dev.bangent.app.data.formatCost
@@ -126,12 +136,46 @@ private fun UserPrompt(block: Block.User) {
             if (block.text.isNotBlank()) {
                 SelectionContainer { Text(block.text, style = TextStyles.body, color = colors.ink) }
             }
-            if (block.images > 0) {
-                Text(pluralStringResource(R.plurals.images, block.images, block.images), style = TextStyles.caption, color = colors.ink2)
-            }
+            UserImages(block.images)
         }
     }
 }
+
+/** Attached pictures, as small as a feed allows: decoded once, kept small, and never able to widen the row. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun UserImages(images: List<UserImage>) {
+    if (images.isEmpty()) return
+    val bitmaps = remember(images) { images.map { thumbnail(it.data) } }
+    val shown = bitmaps.filterNotNull()
+    if (shown.isEmpty()) {
+        Text(pluralStringResource(R.plurals.images, images.size, images.size), style = TextStyles.caption, color = Bangent.colors.ink2)
+        return
+    }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        shown.forEach { bitmap ->
+            Image(
+                bitmap = bitmap.asImageBitmap(),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.widthIn(max = 200.dp).heightIn(max = 132.dp).clip(RoundedCornerShape(8.dp)),
+            )
+        }
+    }
+}
+
+private const val THUMB_WIDTH = 512
+private const val THUMB_HEIGHT = 384
+
+/** A base64 image at about thumbnail size; sampling halves it until neither side needs more. */
+private fun thumbnail(data: String): Bitmap? = runCatching {
+    val bytes = Base64.decode(data, Base64.DEFAULT)
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    var sample = 1
+    while (bounds.outWidth / (sample * 2) >= THUMB_WIDTH || bounds.outHeight / (sample * 2) >= THUMB_HEIGHT) sample *= 2
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+}.getOrNull()
 
 private val UserShape = RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp, bottomEnd = 6.dp, bottomStart = 12.dp)
 

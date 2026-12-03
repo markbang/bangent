@@ -101,7 +101,7 @@ fun ModelPickerSheet(
 }
 
 @Composable
-private fun ModelRow(model: ModelDto, selected: Boolean, onClick: () -> Unit) {
+internal fun ModelRow(model: ModelDto, selected: Boolean, onClick: () -> Unit) {
     val colors = Bangent.colors
     Row(
         Modifier

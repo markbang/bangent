@@ -73,6 +73,7 @@ data class PatchSessionBody(
     val title: String? = null,
     val archived: Boolean? = null,
     val shared: Boolean? = null,
+    val project: String? = null,
 )
 
 @Serializable
@@ -148,8 +149,21 @@ data class SnapshotDto(
 data class PromptBody(
     val text: String,
     val requestId: String? = null,
+    val attachments: List<String> = emptyList(),
     val behavior: String? = null,
 )
+
+@Serializable
+data class BashBody(val command: String, val excludeFromContext: Boolean = false)
+
+@Serializable
+data class ForkPointDto(val entryId: String = "", val text: String = "")
+
+@Serializable
+data class ForkPointsDto(val messages: List<ForkPointDto> = emptyList())
+
+@Serializable
+data class ForkBody(val entryId: String)
 
 @Serializable
 data class PromptAnswer(val disposition: String = "started")
@@ -183,7 +197,10 @@ data class ModelDto(
 )
 
 @Serializable
-data class ChoicesDto(val models: List<ModelDto> = emptyList(), val commands: List<JsonObject> = emptyList())
+data class CommandDto(val name: String = "", val description: String? = null, val source: String = "")
+
+@Serializable
+data class ChoicesDto(val models: List<ModelDto> = emptyList(), val commands: List<CommandDto> = emptyList())
 
 @Serializable
 data class ContextUsageDto(val tokens: Long? = null, val contextWindow: Long = 0, val percent: Double? = null)
@@ -195,4 +212,100 @@ data class StatsDto(val tokens: JsonObject? = null, val cost: Double = 0.0, val 
 data class ToolResultAnswer(
     val content: JsonArray = JsonArray(emptyList()),
     val details: JsonElement? = null,
+)
+
+@Serializable
+data class DirectoryEntryDto(val name: String = "", val kind: String = "file") {
+    val folder: Boolean get() = kind == "folder"
+}
+
+@Serializable
+data class DirectoryDto(val entries: List<DirectoryEntryDto> = emptyList())
+
+@Serializable
+data class FileListDto(val files: List<String> = emptyList())
+
+@Serializable
+data class FileCheckBody(val paths: List<String>)
+
+class PreviewFile(val mediaType: String, val bytes: ByteArray)
+
+@Serializable
+data class AttachmentDto(
+    val id: String = "",
+    val filename: String = "",
+    val mediaType: String = "",
+    val size: Long = 0,
+    val url: String = "",
+)
+
+@Serializable
+data class BeginUploadBody(val filename: String, val mediaType: String, val size: Long)
+
+@Serializable
+data class UploadDto(val id: String = "", val filename: String = "", val mediaType: String = "", val size: Long = 0, val offset: Long = 0)
+
+@Serializable
+data class UploadAnswerDto(val upload: UploadDto = UploadDto(), val attachment: AttachmentDto? = null)
+
+@Serializable
+data class ChunkAnswerDto(val offset: Long = 0, val attachment: AttachmentDto? = null)
+
+@Serializable
+data class SettingsDto(
+    val status: String = "",
+    val model: String? = null,
+    val models: List<ModelDto> = emptyList(),
+    val agentDir: String = "",
+    val error: String? = null,
+)
+
+@Serializable
+data class DefaultModelBody(val provider: String, val model: String)
+
+@Serializable
+data class ExtensionDto(val name: String = "", val version: String = "")
+
+@Serializable
+data class ExtensionsDto(val extensions: List<ExtensionDto> = emptyList())
+
+@Serializable
+data class ExtensionBody(val name: String)
+
+@Serializable
+data class TokenTotalsDto(
+    val input: Long = 0,
+    val output: Long = 0,
+    val cacheRead: Long = 0,
+    val cacheWrite: Long = 0,
+    val total: Long = 0,
+)
+
+@Serializable
+data class UsageTotalsDto(val tokens: TokenTotalsDto = TokenTotalsDto(), val cost: Double = 0.0, val calls: Long = 0)
+
+@Serializable
+data class UsageDayDto(val date: String = "", val tokens: TokenTotalsDto = TokenTotalsDto(), val cost: Double = 0.0, val calls: Long = 0)
+
+@Serializable
+data class ModelUsageDto(
+    val provider: String = "",
+    val model: String = "",
+    val tokens: TokenTotalsDto = TokenTotalsDto(),
+    val cost: Double = 0.0,
+    val calls: Long = 0,
+)
+
+@Serializable
+data class ProjectUsageDto(val project: String = "", val tokens: TokenTotalsDto = TokenTotalsDto(), val cost: Double = 0.0, val calls: Long = 0)
+
+@Serializable
+data class UsageReportDto(
+    val timeZone: String = "",
+    val from: String = "",
+    val to: String = "",
+    val total: UsageTotalsDto = UsageTotalsDto(),
+    val days: List<UsageDayDto> = emptyList(),
+    val models: List<ModelUsageDto> = emptyList(),
+    val projects: List<ProjectUsageDto> = emptyList(),
 )

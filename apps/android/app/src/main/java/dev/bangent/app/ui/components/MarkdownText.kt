@@ -9,6 +9,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.withLink
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
@@ -56,18 +60,35 @@ fun MarkdownText(
     color: Color = Bangent.colors.ink,
 ) {
     val codeWash = Bangent.colors.surface2
+    val links = LocalFileLinks.current
+    val linkStyle = TextLinkStyles(SpanStyle(color = Bangent.colors.iris))
+    val unknown = mutableListOf<String>()
     Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         for (segment in segments(text)) {
             if (segment.code != null) {
                 CodeBlock(segment.code, segment.language)
             } else if (segment.body.isNotBlank()) {
+                val link: ((String) -> LinkAnnotation?)? = links?.let { files ->
+                    { code ->
+                        val path = files.pathOf(code)
+                        when (path?.let(files::exists)) {
+                            true -> LinkAnnotation.Clickable(path, linkStyle) { files.open(path) }
+                            null -> { if (path != null) unknown += path; null }
+                            false -> null
+                        }
+                    }
+                }
                 Text(
-                    text = inline(segment.body.trim('\n'), codeWash),
+                    text = inline(segment.body.trim('\n'), codeWash, link),
                     style = TextStyles.body,
                     color = color,
                 )
             }
         }
+    }
+    if (links != null && unknown.isNotEmpty()) {
+        val asked = unknown.toList()
+        LaunchedEffect(asked) { asked.forEach(links.ask) }
     }
 }
 
@@ -94,19 +115,19 @@ private fun CodeBlock(code: String, language: String) {
 
 private val Heading = Regex("^#{1,6}\\s+")
 
-private fun inline(source: String, codeWash: Color): AnnotatedString = buildAnnotatedString {
+private fun inline(source: String, codeWash: Color, link: ((String) -> LinkAnnotation?)?): AnnotatedString = buildAnnotatedString {
     source.lines().forEachIndexed { number, line ->
         if (number > 0) append('\n')
         val heading = Heading.find(line)
         if (heading != null) {
-            withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { spans(line.substring(heading.range.last + 1), codeWash) }
+            withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { spans(line.substring(heading.range.last + 1), codeWash, link) }
         } else {
-            spans(line, codeWash)
+            spans(line, codeWash, link)
         }
     }
 }
 
-private fun AnnotatedString.Builder.spans(source: String, codeWash: Color) {
+private fun AnnotatedString.Builder.spans(source: String, codeWash: Color, link: ((String) -> LinkAnnotation?)?) {
     var index = 0
     while (index < source.length) {
         when {
@@ -124,8 +145,10 @@ private fun AnnotatedString.Builder.spans(source: String, codeWash: Color) {
                 if (end < 0) {
                     append(source.substring(index)); return
                 }
+                val code = source.substring(index + 1, end)
+                val annotation = link?.invoke(code)
                 withStyle(SpanStyle(fontFamily = GeistMono, fontSize = TextStyles.mono.fontSize, background = codeWash)) {
-                    append(source.substring(index + 1, end))
+                    if (annotation != null) withLink(annotation) { append(code) } else append(code)
                 }
                 index = end + 1
             }

@@ -61,10 +61,13 @@ enum class NoteKind { Error, Stopped, Custom }
 
 enum class SummaryKind { Compacted, Branch }
 
+/** An image the human attached, as Pi stores it: base64 data and its media type. */
+data class UserImage(val mimeType: String, val data: String)
+
 sealed interface Block {
     val id: String
 
-    data class User(override val id: String, val text: String, val images: Int) : Block
+    data class User(override val id: String, val text: String, val images: List<UserImage>) : Block
     data class Text(override val id: String, val text: String, val streaming: Boolean) : Block
     data class Trace(override val id: String, val items: List<TraceItem>) : Block
     data class Bash(
@@ -179,7 +182,9 @@ object Transcript {
                     blocks += Block.User(
                         id = id,
                         text = parts.filter { it.blockType() == "text" }.joinToString("\n") { it.blockText() },
-                        images = parts.count { it.blockType() == "image" },
+                        images = parts.filter { it.blockType() == "image" }.map {
+                            UserImage(mimeType = it.string("mimeType").orEmpty(), data = it.string("data").orEmpty())
+                        },
                     )
                 }
 

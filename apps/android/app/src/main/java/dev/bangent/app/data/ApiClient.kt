@@ -21,6 +21,7 @@ import okhttp3.HttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import java.io.IOException
@@ -40,11 +41,12 @@ class ApiClient(
     val baseUrl: HttpUrl,
     private val client: OkHttpClient,
     private val streamClient: OkHttpClient,
-    private val cookieJar: PersistentCookieJar,
+    private val csrfToken: () -> String?,
     private val onUnauthorized: () -> Unit,
 ) {
     private val json = AppPreferences.json
     private val origin = originOf(baseUrl)
+    private val slowClient: OkHttpClient by lazy { client.newBuilder().readTimeout(10, java.util.concurrent.TimeUnit.MINUTES).build() }
 
     private fun url(path: String): HttpUrl =
         baseUrl.resolve(path) ?: throw AppFailure.InvalidUrl(UrlProblem.HOST)
@@ -57,16 +59,27 @@ class ApiClient(
         .header("referer", "$origin/")
         .header("user-agent", "Bangent-Android/${BuildConfig.VERSION_NAME}")
 
-    private suspend fun execute(request: Request, authenticated: Boolean): String {
-        val response = awaitCall(client.newCall(request))
+    private suspend fun execute(request: Request, authenticated: Boolean, http: OkHttpClient = client): String =
+        executeRaw(request, authenticated, http) { it.body?.string().orEmpty() }
+
+    private suspend fun <T> executeRaw(
+        request: Request,
+        authenticated: Boolean,
+        http: OkHttpClient = client,
+        read: (Response) -> T,
+    ): T {
+        val response = awaitCall(http.newCall(request))
         response.use {
-            val text = it.body?.string().orEmpty()
             if (!it.isSuccessful) {
-                val failure = failureFrom(it.code, text)
+                val failure = failureFrom(it.code, it.body?.string().orEmpty())
                 if (it.code == 401 && authenticated) onUnauthorized()
                 throw failure
             }
-            return text
+            return try {
+                read(it)
+            } catch (e: IOException) {
+                throw ioFailure(e)
+            }
         }
     }
 
@@ -125,38 +138,34 @@ class ApiClient(
     private suspend inline fun <reified T> get(target: HttpUrl): T =
         decode(execute(builder(target).get().build(), true))
 
+    /** Every write carries the origin headers and, once the server issued one, the CSRF token. */
+    private fun write(method: String, target: HttpUrl, body: RequestBody?, headers: Map<String, String> = emptyMap()): Request {
+        val builder = builder(target).header("accept", "application/json")
+        csrfToken()?.let { builder.header(CSRF_HEADER, it) }
+        headers.forEach { (name, value) -> builder.header(name, value) }
+        return builder.method(method, body).build()
+    }
+
+    private fun jsonBody(body: String) = body.ifEmpty { "{}" }.toRequestBody(JSON)
+
     private suspend inline fun <reified T> send(
         method: String,
         path: String,
         body: String = "",
         authenticated: Boolean = true,
-    ): T {
-        val csrf = cookieJar.value(CSRF_COOKIE)
-        val builder = builder(path).header("accept", "application/json")
-        if (method != "GET") {
-            builder.header("content-type", "application/json")
-            if (csrf != null) builder.header(CSRF_HEADER, csrf)
-        }
-        val request = builder.method(method, requestBody(method, body)).build()
-        return decode(execute(request, authenticated))
-    }
+    ): T = decode(execute(write(method, url(path), jsonBody(body)), authenticated))
 
-    private suspend fun sendEmpty(method: String, path: String, body: String = "") {
-        val csrf = cookieJar.value(CSRF_COOKIE)
-        val builder = builder(path).header("accept", "application/json")
-        if (method != "GET") {
-            builder.header("content-type", "application/json")
-            if (csrf != null) builder.header(CSRF_HEADER, csrf)
-        }
-        val request = builder.method(method, requestBody(method, body)).build()
-        execute(request, true)
-    }
+    private suspend inline fun <reified T> send(method: String, target: HttpUrl, body: String = "", http: OkHttpClient = client): T =
+        decode(execute(write(method, target, jsonBody(body)), true, http))
 
-    private fun requestBody(method: String, body: String) = when {
-        method == "GET" || method == "DELETE" -> null
-        body.isEmpty() -> "{}".toRequestBody(JSON)
-        else -> body.toRequestBody(JSON)
-    }
+    /** `/api/sessions/<id>/<rest>` with every id and name as an escaped path segment. */
+    private fun sessionUrl(sessionId: String, vararg rest: String): HttpUrl = baseUrl.newBuilder()
+        .addPathSegments("api/sessions")
+        .addPathSegment(sessionId)
+        .apply { rest.forEach { addPathSegment(it) } }
+        .build()
+
+    private fun apiUrl(segments: String): HttpUrl = baseUrl.newBuilder().addPathSegments(segments).build()
 
     suspend fun health(): HealthDto = get("api/health", authenticated = false)
 
@@ -178,7 +187,7 @@ class ApiClient(
         authenticated = false,
     )
 
-    suspend fun logout() = sendEmpty("POST", "api/auth/logout")
+    suspend fun logout() = post(url("api/auth/logout"))
 
     suspend fun sessions(
         before: String? = null,
@@ -186,7 +195,7 @@ class ApiClient(
         query: String? = null,
         limit: Int = 100,
     ): SessionsDto = get(
-        url("api/sessions").newBuilder().apply {
+        apiUrl("api/sessions").newBuilder().apply {
             if (before != null) addQueryParameter("before", before)
             if (archived) addQueryParameter("archived", "1")
             if (!query.isNullOrBlank()) addQueryParameter("q", query)
@@ -195,103 +204,169 @@ class ApiClient(
     )
 
     suspend fun history(sessionId: String, before: String?): HistoryDto = get(
-        url("api/sessions/$sessionId/history").newBuilder().apply {
+        sessionUrl(sessionId, "history").newBuilder().apply {
             if (before != null) addQueryParameter("before", before)
         }.build(),
     )
 
-    fun sessionListEvents(): Flow<SseEvent> = events("api/sessions")
+    fun sessionListEvents(): Flow<SseEvent> = events(apiUrl("api/sessions"))
 
     suspend fun projects(): ProjectsDto = get("api/projects")
 
     suspend fun createProject(name: String): ProjectEnvelope = send(
         "POST",
         "api/projects",
-        json.encodeToString(CreateProjectBody.serializer(), CreateProjectBody(name)),
+        encode(CreateProjectBody.serializer(), CreateProjectBody(name)),
     )
+
+    suspend fun deleteProject(projectId: String) {
+        execute(write("DELETE", apiUrl("api/projects").newBuilder().addPathSegment(projectId).build(), null), true)
+    }
 
     suspend fun createSession(project: String?): SessionEnvelope = send(
         "POST",
         "api/sessions",
-        json.encodeToString(CreateSessionBody.serializer(), CreateSessionBody(project)),
+        encode(CreateSessionBody.serializer(), CreateSessionBody(project)),
     )
 
-    suspend fun snapshot(sessionId: String): SnapshotDto = get("api/sessions/$sessionId")
+    suspend fun snapshot(sessionId: String): SnapshotDto = get(sessionUrl(sessionId))
 
-    suspend fun renameSession(sessionId: String, title: String): SessionEnvelope = send(
-        "PATCH",
-        "api/sessions/$sessionId",
-        json.encodeToString(PatchSessionBody.serializer(), PatchSessionBody(title = title)),
-    )
+    private suspend fun patchSession(sessionId: String, body: PatchSessionBody): SessionEnvelope =
+        send("PATCH", sessionUrl(sessionId), encode(PatchSessionBody.serializer(), body))
 
-    suspend fun archiveSession(sessionId: String, archived: Boolean): SessionEnvelope = send(
-        "PATCH",
-        "api/sessions/$sessionId",
-        json.encodeToString(PatchSessionBody.serializer(), PatchSessionBody(archived = archived)),
-    )
+    suspend fun renameSession(sessionId: String, title: String) = patchSession(sessionId, PatchSessionBody(title = title))
 
-    suspend fun deleteSession(sessionId: String) = sendEmpty("DELETE", "api/sessions/$sessionId")
+    suspend fun archiveSession(sessionId: String, archived: Boolean) = patchSession(sessionId, PatchSessionBody(archived = archived))
 
-    suspend fun prompt(sessionId: String, text: String, requestId: String): PromptAnswer = send(
-        "POST",
-        "api/sessions/$sessionId/prompt",
-        json.encodeToString(PromptBody.serializer(), PromptBody(text = text, requestId = requestId)),
-    )
+    suspend fun shareSession(sessionId: String, shared: Boolean) = patchSession(sessionId, PatchSessionBody(shared = shared))
 
-    suspend fun abort(sessionId: String) = sendEmpty("POST", "api/sessions/$sessionId/abort")
+    /** Only a session without messages may move; the server refuses the rest. */
+    suspend fun moveSession(sessionId: String, project: String) = patchSession(sessionId, PatchSessionBody(project = project))
 
-    suspend fun compact(sessionId: String, instructions: String?) = sendEmpty(
-        "POST",
-        "api/sessions/$sessionId/compact",
-        json.encodeToString(CompactBody.serializer(), CompactBody(instructions)),
-    )
-
-    suspend fun trust(sessionId: String, choice: String) = sendEmpty(
-        "POST",
-        "api/sessions/$sessionId/trust",
-        json.encodeToString(TrustBody.serializer(), TrustBody(choice)),
-    )
-
-    suspend fun answerUi(sessionId: String, requestId: String, answer: JsonObject) = sendEmpty(
-        "POST",
-        "api/sessions/$sessionId/ui/$requestId",
-        json.encodeToString(JsonObject.serializer(), answer),
-    )
-
-    suspend fun saveDraft(sessionId: String, draft: String) = sendEmpty(
-        "PUT",
-        "api/sessions/$sessionId/draft",
-        json.encodeToString(DraftBody.serializer(), DraftBody(draft)),
-    )
-
-    suspend fun choices(sessionId: String): ChoicesDto = get("api/sessions/$sessionId/choices")
-
-    suspend fun setModel(sessionId: String, provider: String, modelId: String, thinking: String?): ModelStateDto = send(
-        "POST",
-        "api/sessions/$sessionId/model",
-        json.encodeToString(ModelBody.serializer(), ModelBody(provider, modelId, thinking)),
-    )
-
-    suspend fun setThinking(sessionId: String, level: String): ModelStateDto = send(
-        "POST",
-        "api/sessions/$sessionId/thinking",
-        json.encodeToString(ThinkingBody.serializer(), ThinkingBody(level)),
-    )
-
-    suspend fun stats(sessionId: String): StatsDto = get("api/sessions/$sessionId/stats")
-
-    suspend fun toolResult(sessionId: String, callId: String): ToolResultAnswer {
-        val target = baseUrl.newBuilder()
-            .addPathSegments("api/sessions/$sessionId/tool-result")
-            .addQueryParameter("call", callId)
-            .build()
-        return decode(execute(builder(target).get().build(), true))
+    suspend fun deleteSession(sessionId: String) {
+        execute(write("DELETE", sessionUrl(sessionId), null), true)
     }
 
-    fun sessionEvents(sessionId: String, cursor: String?): Flow<SseEvent> = events("api/sessions/$sessionId/events", cursor)
+    /** The public page the owner hands out once a session is shared. */
+    fun sharedPage(sessionId: String): String = baseUrl.newBuilder().addPathSegment("s").addPathSegment(sessionId).build().toString()
 
-    private fun events(path: String, cursor: String? = null): Flow<SseEvent> = flow {
-        val requestBuilder = builder(path)
+    suspend fun prompt(
+        sessionId: String,
+        text: String,
+        requestId: String,
+        attachments: List<String> = emptyList(),
+        behavior: String? = null,
+    ): PromptAnswer = send(
+        "POST",
+        sessionUrl(sessionId, "prompt"),
+        encode(PromptBody.serializer(), PromptBody(text = text, requestId = requestId, attachments = attachments, behavior = behavior)),
+    )
+
+    suspend fun bash(sessionId: String, command: String, excludeFromContext: Boolean) {
+        execute(write("POST", sessionUrl(sessionId, "bash"), jsonBody(encode(BashBody.serializer(), BashBody(command, excludeFromContext)))), true)
+    }
+
+    suspend fun abort(sessionId: String) = post(sessionUrl(sessionId, "abort"))
+
+    suspend fun compact(sessionId: String, instructions: String?) =
+        post(sessionUrl(sessionId, "compact"), encode(CompactBody.serializer(), CompactBody(instructions)))
+
+    suspend fun forkPoints(sessionId: String): ForkPointsDto = get(sessionUrl(sessionId, "fork-points"))
+
+    suspend fun fork(sessionId: String, entryId: String): SessionEnvelope =
+        send("POST", sessionUrl(sessionId, "fork"), encode(ForkBody.serializer(), ForkBody(entryId)))
+
+    suspend fun clone(sessionId: String): SessionEnvelope = send("POST", sessionUrl(sessionId, "clone"))
+
+    suspend fun trust(sessionId: String, choice: String) =
+        post(sessionUrl(sessionId, "trust"), encode(TrustBody.serializer(), TrustBody(choice)))
+
+    suspend fun answerUi(sessionId: String, requestId: String, answer: JsonObject) =
+        post(sessionUrl(sessionId, "ui", requestId), encode(JsonObject.serializer(), answer))
+
+    suspend fun saveDraft(sessionId: String, draft: String) {
+        execute(write("PUT", sessionUrl(sessionId, "draft"), jsonBody(encode(DraftBody.serializer(), DraftBody(draft)))), true)
+    }
+
+    suspend fun choices(sessionId: String): ChoicesDto = get(sessionUrl(sessionId, "choices"))
+
+    suspend fun setModel(sessionId: String, provider: String, modelId: String, thinking: String?): ModelStateDto =
+        send("POST", sessionUrl(sessionId, "model"), encode(ModelBody.serializer(), ModelBody(provider, modelId, thinking)))
+
+    suspend fun setThinking(sessionId: String, level: String): ModelStateDto =
+        send("POST", sessionUrl(sessionId, "thinking"), encode(ThinkingBody.serializer(), ThinkingBody(level)))
+
+    suspend fun stats(sessionId: String): StatsDto = get(sessionUrl(sessionId, "stats"))
+
+    suspend fun toolResult(sessionId: String, callId: String): ToolResultAnswer =
+        get(sessionUrl(sessionId, "tool-result").newBuilder().addQueryParameter("call", callId).build())
+
+    suspend fun directory(sessionId: String, dir: String): DirectoryDto =
+        get(sessionUrl(sessionId, "files").newBuilder().addQueryParameter("dir", dir).build())
+
+    suspend fun searchFiles(sessionId: String, query: String): FileListDto =
+        get(sessionUrl(sessionId, "files").newBuilder().addQueryParameter("q", query).build())
+
+    /** Which of [paths] exist in the session's project and open in the viewer. */
+    suspend fun checkFiles(sessionId: String, paths: List<String>): FileListDto =
+        send("POST", sessionUrl(sessionId, "files", "check"), encode(FileCheckBody.serializer(), FileCheckBody(paths)))
+
+    /** A project file's bytes and the type the server reads them as. */
+    suspend fun preview(sessionId: String, path: String): PreviewFile = executeRaw(
+        builder(sessionUrl(sessionId, "preview").newBuilder().addQueryParameter("path", path).build()).get().build(),
+        authenticated = true,
+    ) {
+        val body = it.body ?: throw AppFailure.Network("The server sent an empty file.")
+        PreviewFile(body.contentType()?.let { type -> "${type.type}/${type.subtype}" } ?: "application/octet-stream", body.bytes())
+    }
+
+    suspend fun beginUpload(sessionId: String, body: BeginUploadBody): UploadAnswerDto =
+        send("POST", sessionUrl(sessionId, "attachments", "uploads"), encode(BeginUploadBody.serializer(), body))
+
+    suspend fun uploadState(sessionId: String, uploadId: String): UploadAnswerDto =
+        get(sessionUrl(sessionId, "attachments", "uploads", uploadId))
+
+    /** Appends the chunk that starts at [offset]; the attachment arrives with the last one. */
+    suspend fun appendUpload(sessionId: String, uploadId: String, chunk: ByteArray, offset: Long): ChunkAnswerDto = decode(
+        execute(
+            write(
+                "PATCH",
+                sessionUrl(sessionId, "attachments", "uploads", uploadId),
+                chunk.toRequestBody(OCTETS),
+                mapOf("upload-offset" to offset.toString()),
+            ),
+            true,
+        ),
+    )
+
+    suspend fun settings(): SettingsDto = get("api/settings")
+
+    suspend fun saveDefaultModel(provider: String, modelId: String): SettingsDto =
+        send("PUT", apiUrl("api/settings/model"), encode(DefaultModelBody.serializer(), DefaultModelBody(provider, modelId)))
+
+    suspend fun extensions(): ExtensionsDto = get("api/settings/extensions")
+
+    /** Installing a package runs npm on the server, which can outlast an ordinary read. */
+    suspend fun addExtension(name: String): ExtensionsDto =
+        send("POST", apiUrl("api/settings/extensions"), encode(ExtensionBody.serializer(), ExtensionBody(name)), slowClient)
+
+    suspend fun removeExtension(name: String): ExtensionsDto =
+        send("DELETE", apiUrl("api/settings/extensions"), encode(ExtensionBody.serializer(), ExtensionBody(name)), slowClient)
+
+    suspend fun usage(timeZone: String): UsageReportDto =
+        get(apiUrl("api/usage").newBuilder().addQueryParameter("tz", timeZone).build())
+
+    private suspend fun post(target: HttpUrl, body: String = "") {
+        execute(write("POST", target, jsonBody(body)), true)
+    }
+
+    private fun <T> encode(serializer: kotlinx.serialization.SerializationStrategy<T>, value: T): String =
+        json.encodeToString(serializer, value)
+
+    fun sessionEvents(sessionId: String, cursor: String?): Flow<SseEvent> = events(sessionUrl(sessionId, "events"), cursor)
+
+    private fun events(target: HttpUrl, cursor: String? = null): Flow<SseEvent> = flow {
+        val requestBuilder = builder(target)
             .header("accept", "text/event-stream")
             .header("accept-encoding", "identity")
             .header("cache-control", "no-cache")
@@ -327,8 +402,9 @@ class ApiClient(
     }.flowOn(Dispatchers.IO)
 
     companion object {
-        private const val CSRF_COOKIE = "bangent_csrf"
+        const val CSRF_COOKIE = "bangent_csrf"
         private const val CSRF_HEADER = "x-csrf-token"
         private val JSON = "application/json; charset=utf-8".toMediaType()
+        private val OCTETS = "application/octet-stream".toMediaType()
     }
 }

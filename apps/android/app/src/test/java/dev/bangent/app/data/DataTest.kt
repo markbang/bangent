@@ -217,6 +217,18 @@ class TranscriptTest {
     }
 
     @Test
+    fun `an image someone sent keeps its data and media type`() {
+        val blocks = Transcript.blocks(
+            view(
+                """[{"role":"user","content":[{"type":"text","text":"look"},{"type":"image","data":"QUJD","mimeType":"image/png"}]}]""",
+            ),
+        )
+        val sent = blocks.single() as Block.User
+        assertEquals("look", sent.text)
+        assertEquals(listOf(UserImage("image/png", "QUJD")), sent.images)
+    }
+
+    @Test
     fun `ids count from the page base so earlier pages keep them`() {
         val blocks = Transcript.blocks(view(turn), base = 40)
         assertEquals("m40", blocks[0].id)

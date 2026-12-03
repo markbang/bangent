@@ -27,6 +27,8 @@ data class BangentColors(
     val bad: Color,
     val termBg: Color,
     val termInk: Color,
+    /** The usage heatmap's four steps above `surface2`, from the shared tokens. */
+    val heat: List<Color>,
     val dark: Boolean,
 )
 
@@ -48,6 +50,7 @@ val LightTokens = BangentColors(
     bad = Color(0xFFCE2C31),
     termBg = Color(0xFF111111),
     termInk = Color(0xFFEEEEEE),
+    heat = listOf(Color(0xFFADDDC0), Color(0xFF5BB98B), Color(0xFF218358), Color(0xFF193B2D)),
     dark = false,
 )
 
@@ -69,6 +72,7 @@ val DarkTokens = BangentColors(
     bad = Color(0xFFFF9592),
     termBg = Color(0xFF111111),
     termInk = Color(0xFFEEEEEE),
+    heat = listOf(Color(0xFF174933), Color(0xFF28684A), Color(0xFF30A46C), Color(0xFF3DD68C)),
     dark = true,
 )
 

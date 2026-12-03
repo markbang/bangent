@@ -5,9 +5,11 @@ A native client for a self-hosted Bangent server: Kotlin and Jetpack Compose, dr
 ## What it does
 
 - Connects to any Bangent instance by URL, then signs in or creates the server's first account.
-- Keeps the chat list live over server-sent events; start, rename, archive and delete chats, and filter by project.
-- Folds live Pi events into a conversation the way the web client does: each turn's thinking, intermediate replies and tool calls collapse into one summary line above the final reply, and expand in place with lazily fetched output. Extension dialogs and trust prompts sit inline above the composer, one at a time.
-- Saves drafts, switches model and thinking level, shows context usage, and supports the server's compact, stop, trust and logout actions.
+- Keeps the chat list live over server-sent events; start, rename, archive, move (before first message) and delete chats, and create, filter by, or delete projects.
+- Folds live Pi events into a conversation the way the web client does: each turn's thinking, intermediate replies and tool calls collapse into one summary line above the final reply, and expand in place with lazily fetched output. Extension dialogs, trust prompts and fork-point pickers sit inline above the composer, one at a time.
+- Full composer and session actions: resumable chunked file attachments (pictures shown inline), `!` / `!!` shell commands, `/` slash-command and `@` file-mention autocomplete, steer or follow-up queuing while running, fork, clone, share links, drafts, model and thinking-level switching, context usage, compact, stop and trust.
+- Project file browser and read-only preview (text, raster images and inert HTML), with clickable file paths inside replies.
+- Full Settings (appearance, default model and Pi extension install/remove) and Usage (12-month heatmap, totals, per-model and per-project tables) screens.
 - Light/dark/system theming and localized English and Simplified Chinese strings. Geist 1.9.2 ships in `res/font` under the SIL Open Font License (`assets/licenses/geist-OFL.txt`).
 
 The client speaks the same `/api` as the web app. It stores the instance URL, account email, theme and a cookie snapshot locally; no transcript is cached.
@@ -25,7 +27,7 @@ export ANDROID_HOME=/path/to/android-sdk
 
 The debug APK lands in `app/build/outputs/apk/debug/app-debug.apk`. Install it with `adb install -r app/build/outputs/apk/debug/app-debug.apk`.
 
-Run the unit tests (SSE parsing, URL normalization, chat-event folding):
+Run the unit tests (SSE parsing, URL normalization, chat-event folding, composer triggers, resumable uploads, usage calendar, API wire format):
 
 ```sh
 ./gradlew :app:testDebugUnitTest
@@ -86,8 +88,8 @@ Cleartext HTTP is enabled so a LAN instance works without TLS. Use HTTPS when th
 
 ```
 app/src/main/java/dev/bangent/app/
-  data/        HTTP client, cookie jar, SSE parser, DTOs and the event folding reducer
-  ui/          App root, connect/login, chat list, chat, settings and shared components
+  data/        HTTP client, cookie jar, SSE parser, DTOs, uploads, composer model, usage calendar and event reducer
+  ui/          App root, connect/login, chat list, chat, files, settings, usage and shared components
   BangentApp.kt  Application, container, auth and theme state
 ```
 
