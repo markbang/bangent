@@ -14,12 +14,12 @@ export interface SpinnerProps {
 
 const reducedMotion = '@media (prefers-reduced-motion: reduce)'
 
-const floor = 0.22
+const floor = 0.3
 
 /** One highlight travels around the eight perimeter dots; the centre stays quiet. */
 const orbit = keyframes({
   '0%': { opacity: 1 },
-  '35%': { opacity: floor },
+  '50%': { opacity: floor },
   '100%': { opacity: floor },
 })
 
@@ -86,7 +86,7 @@ const cells: ReadonlyArray<Cell> = [
 /** The frame a still loader shows: the same gradient, frozen where the animation would be. */
 function still(pattern: SpinnerPattern, cell: Cell): number {
   switch (pattern) {
-    case 'orbit': return floor + (1 - floor) * Math.max(0, 1 - cell.step / 0.35)
+    case 'orbit': return floor + (1 - floor) * Math.max(0, 1 - cell.step / 0.5)
     case 'pulse': return floor + (1 - floor) * (1 - cell.radius)
     case 'breathe': return 0.55
   }
