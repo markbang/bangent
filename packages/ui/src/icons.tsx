@@ -1,6 +1,6 @@
 import { create, keyframes, props as stylexProps, when } from '@stylexjs/stylex'
 import {
-  Archive, ArchiveArrowUp, ArrowDown, ArrowLeft, ArrowUp, ArrowUpRight, Check, ChevronDown, Copy, Ellipsis, Folder,
+  Archive, ArchiveArrowUp, ArrowDown, ChartColumn, ArrowLeft, ArrowUp, ArrowUpRight, Check, ChevronDown, Copy, Ellipsis, Folder,
   LoaderCircle, Moon, PanelLeft, PanelRight, Paperclip, Pencil, Play, Plus,
   RotateCcw, Search, Share2, SlidersHorizontal, Square, Sun, Trash2, X,
 } from 'lucide-react'
@@ -41,6 +41,7 @@ const icons = {
   share: Share2,
   archive: Archive,
   'archive-restore': ArchiveArrowUp,
+  chart: ChartColumn,
 } satisfies Record<IconName, LucideIcon>
 
 export type IconSize = 16 | 20

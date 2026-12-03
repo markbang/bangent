@@ -23,6 +23,11 @@ export const color = defineConsts({
   termBg: 'var(--bangent-color-term-bg)',
   termInk: 'var(--bangent-color-term-ink)',
   termCaret: 'var(--bangent-color-term-caret)',
+  /** Usage heatmap steps, least to most; an empty day is `surface2`. Radix Green 6, 8, 11, 12 light and 5, 7, 9, 11 dark. */
+  heat1: 'var(--bangent-color-heat-1)',
+  heat2: 'var(--bangent-color-heat-2)',
+  heat3: 'var(--bangent-color-heat-3)',
+  heat4: 'var(--bangent-color-heat-4)',
 })
 
 export const space = defineVars({
@@ -118,6 +123,9 @@ export const size = defineConsts({
   icon: '16px',
   iconLarge: '20px',
   iconButton: '28px',
+  /** A day in the usage heatmap and the gap between days: 53 weeks fit the reading column. */
+  heatCell: '10px',
+  heatGap: '3px',
   iconGap: '6px',
   markSmall: '20px',
 } as const)

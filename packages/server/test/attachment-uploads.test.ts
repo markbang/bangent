@@ -7,6 +7,7 @@ import { maxAttachmentBytes } from '@bangent/protocol'
 import { AttachmentStore } from '../../agent/src/attachments/attachment-store'
 import { AuthService } from '../src/auth/auth'
 import { SessionStore } from '../../agent/src/sessions/session-store'
+import { UsageStore } from '../../agent/src/usage/usage-store'
 import { signedIn, ownerEmail, ownerPassword } from './auth/helpers'
 import { idlePi, parseTestBody, testApp } from './helpers'
 
@@ -28,9 +29,10 @@ async function server() {
   const auth = new AuthService({ path })
   const sessions = new SessionStore({ path })
   const attachments = new AttachmentStore({ path, root })
+  const usage = new UsageStore({ path })
   const pi = idlePi(join(dir, 'projects'), join(dir, 'agent'))
-  closers.push(() => auth.close(), () => sessions.close(), () => attachments.close(), () => void pi.close())
-  const application = testApp({ auth, pi, sessions, attachments })
+  closers.push(() => auth.close(), () => sessions.close(), () => attachments.close(), () => usage.close(), () => void pi.close())
+  const application = testApp({ auth, pi, sessions, attachments, usage })
 
   await auth.setup({ email: ownerEmail, password: ownerPassword })
   const login = await auth.login({ email: ownerEmail, password: ownerPassword, ip: 'test' })

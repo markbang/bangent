@@ -31,6 +31,14 @@ describe('apps/web widget ownership', () => {
     expect(tree).toContain("path: '/theme'")
   })
 
+  test('/usage is a registered route whose page takes widgets only from @bangent/ui', async () => {
+    const tree = await Bun.file(join(srcDir, 'routeTree.gen.ts')).text()
+    expect(tree).toContain("path: '/usage'")
+    expect(await importsOf('routes/usage.tsx')).toContain('../usage/usage-page')
+    expect((await importsOf('usage/usage-page.tsx')).filter(forbidden)).toEqual([])
+    expect((await importsOf('usage/heatmap.tsx')).filter(forbidden)).toEqual([])
+  })
+
   test('/settings is a registered route whose page takes widgets only from @bangent/ui', async () => {
     const tree = await Bun.file(join(srcDir, 'routeTree.gen.ts')).text()
     expect(tree).toContain("path: '/settings'")

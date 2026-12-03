@@ -23,6 +23,10 @@
   --bangent-color-term-bg: #111111;
   --bangent-color-term-ink: #EEEEEE;
   --bangent-color-term-caret: #70B8FF;
+  --bangent-color-heat-1: #ADDDC0;
+  --bangent-color-heat-2: #5BB98B;
+  --bangent-color-heat-3: #218358;
+  --bangent-color-heat-4: #193B2D;
 }
 
 [data-theme="dark"] {
@@ -49,6 +53,10 @@
   --bangent-color-term-bg: #111111;
   --bangent-color-term-ink: #EEEEEE;
   --bangent-color-term-caret: #70B8FF;
+  --bangent-color-heat-1: #174933;
+  --bangent-color-heat-2: #28684A;
+  --bangent-color-heat-3: #30A46C;
+  --bangent-color-heat-4: #3DD68C;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -76,5 +84,9 @@
     --bangent-color-term-bg: #111111;
     --bangent-color-term-ink: #EEEEEE;
     --bangent-color-term-caret: #70B8FF;
+    --bangent-color-heat-1: #174933;
+    --bangent-color-heat-2: #28684A;
+    --bangent-color-heat-3: #30A46C;
+    --bangent-color-heat-4: #3DD68C;
   }
 }

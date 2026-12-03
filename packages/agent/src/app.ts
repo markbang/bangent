@@ -21,6 +21,8 @@ import { compactMessage, pageBytes, pageStart } from './sessions/transcript-page
 import { sessionListStream } from './sessions/list-stream'
 import type { OwnerSessions, SessionRow, SessionStore } from './sessions/session-store'
 import { SettingsInputError } from './settings/input'
+import { dayFormat } from './usage/usage-store'
+import type { UsageStore } from './usage/usage-store'
 
 import { ApiError, assertNoQuery, finishRoutes, jsonCached, readJson } from '@bangent/internal/http'
 import { authorized, ownerHeader } from '@bangent/internal/agent-link'
@@ -99,11 +101,12 @@ export type AgentAppOptions = {
   pi: PiService
   sessions: SessionStore
   attachments: AttachmentStore
+  usage: UsageStore
   /** Interval of the `: ping` SSE comment that keeps idle proxies and Bun from closing a quiet stream. */
   heartbeatMs?: number
 }
 
-export function createAgentApp({ authorization, pi, sessions, attachments, heartbeatMs = 15_000 }: AgentAppOptions) {
+export function createAgentApp({ authorization, pi, sessions, attachments, usage, heartbeatMs = 15_000 }: AgentAppOptions) {
   const app = new Hono<AgentEnv>()
   const { hosts, projects, trust, settings } = pi
 
@@ -165,6 +168,16 @@ export function createAgentApp({ authorization, pi, sessions, attachments, heart
       return c.json({ extensions: await settingsChange(settings.addExtension(name)) }, 201)
     }
     return c.json({ extensions: await settingsChange(settings.removeExtension(name)) })
+  })
+
+  app.get('/api/usage', (c) => {
+    const timeZone = c.req.query('tz') ?? 'UTC'
+    try {
+      dayFormat(timeZone)
+    } catch {
+      throw new ApiError(400, 'invalid-query', `${JSON.stringify(timeZone)} is not an IANA time zone, such as Asia/Shanghai.`)
+    }
+    return jsonCached(c.req.raw, usage.report(userOf(c), timeZone, (cwd) => projects.idOf(cwd)))
   })
 
   app.get(paths.projects, (c) => jsonCached(c.req.raw, { root: projects.root, projects: projects.list() }))

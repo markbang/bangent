@@ -25,6 +25,7 @@ export class SessionHosts {
   readonly #starting = new Map<string, Promise<LiveSession>>()
   readonly #sweeper: ReturnType<typeof setInterval>
   readonly #runListeners = new Set<(id: string, running: boolean) => void>()
+  readonly #spentListeners = new Set<(id: string, live: LiveSession) => void>()
   #closed = false
 
   constructor(options: SessionHostsOptions) {
@@ -38,6 +39,15 @@ export class SessionHosts {
   onRun(listener: (id: string, running: boolean) => void): () => void {
     this.#runListeners.add(listener)
     return () => this.#runListeners.delete(listener)
+  }
+
+  /**
+   * Calls `listener` whenever a session's Pi may have written new usage: a run settled, a compaction ended, or the Pi is about
+   * to close, which covers a session that is deleted or stopped in the middle of a run.
+   */
+  onSpent(listener: (id: string, live: LiveSession) => void): () => void {
+    this.#spentListeners.add(listener)
+    return () => this.#spentListeners.delete(listener)
   }
 
   /** The session's Pi, if one is up. */
@@ -82,6 +92,7 @@ export class SessionHosts {
   async stop(id: string): Promise<void> {
     const host = this.#hosts.get(id)
     this.#hosts.delete(id)
+    if (host) {this.#spent(id, host.live)}
     await host?.live.close()
   }
 
@@ -115,6 +126,10 @@ export class SessionHosts {
     await Promise.all(idle.map((id) => this.stop(id)))
   }
 
+  #spent(id: string, live: LiveSession): void {
+    for (const listener of this.#spentListeners) {listener(id, live)}
+  }
+
   #version(cwd: string): string {
     return this.#options.version?.(cwd) ?? ''
   }
@@ -130,7 +145,8 @@ export class SessionHosts {
     const onRun = (running: boolean) => {
       for (const listener of this.#runListeners) {listener(identity.id, running)}
     }
-    const live: LiveSession = await LiveSession.start({ ...this.#options.start(spec, () => identity.id), cwd: spec.cwd, ...(sessionFile && { sessionFile }), onRun })
+    const onSpent = () => this.#spent(identity.id, live)
+    const live: LiveSession = await LiveSession.start({ ...this.#options.start(spec, () => identity.id), cwd: spec.cwd, ...(sessionFile && { sessionFile }), onRun, onSpent })
     this.#hosts.set(id, { live, version, identity })
     void live.ended.then(() => {
       if (this.#hosts.get(identity.id)?.live === live && !this.#starting.has(identity.id)) {this.#hosts.delete(identity.id)}

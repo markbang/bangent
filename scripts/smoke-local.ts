@@ -16,6 +16,7 @@ import { AttachmentStore } from '../packages/agent/src/attachments/attachment-st
 import { AuthService } from '../packages/server/src/auth/auth'
 import { platformAgentDir, startPiService, workspaceRoot } from '../packages/agent/src/service'
 import { SessionStore } from '../packages/agent/src/sessions/session-store'
+import { UsageStore } from '../packages/agent/src/usage/usage-store'
 
 const base = mkdtempSync(join(tmpdir(), 'bangent-smoke-'))
 const db = join(base, 'data', 'bangent.sqlite')
@@ -45,7 +46,8 @@ const login = await auth.login({ email: 'smoke@example.test', password: 'smoke-p
 if (!login.ok) {throw new Error('smoke-local: signing in failed')}
 const sessions = new SessionStore({ path: db })
 const attachments = new AttachmentStore({ path: db, root: join(base, 'data', 'attachments') })
-const app = testApp({ auth, pi, sessions, attachments })
+const usage = new UsageStore({ path: db })
+const app = testApp({ auth, pi, sessions, attachments, usage })
 const send = async (url: string, init: RequestInit) => {
   const headers = new Headers(init.headers)
   headers.set('cookie', `bangent_session=${login.session.sessionId}; bangent_csrf=${login.session.csrfToken}`)
@@ -75,5 +77,6 @@ process.stdout.write(`tools: ${view.messages.flatMap((message) => (message.role 
 process.stdout.write(`reply: ${JSON.stringify(reply.slice(0, 300))}\n`)
 sessions.close()
 attachments.close()
+usage.close()
 auth.close()
 await done(written === 'hello from pi' ? 0 : 1)

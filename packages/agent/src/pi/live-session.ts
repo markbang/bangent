@@ -4,6 +4,8 @@ import { getSupportedThinkingLevels } from '@earendil-works/pi-ai/compat'
 import { createLocalBashOperations, initTheme } from '@earendil-works/pi-coding-agent';
 import type { AgentSession, AgentSessionEvent, AgentSessionRuntime, BashOperations } from '@earendil-works/pi-coding-agent';
 import { catalogModel } from './catalog'
+import { usageOf } from '../usage/entries'
+import type { UsageRecord } from '../usage/entries'
 import { openPiRuntime } from './runtime';
 import type { HostExtension } from './runtime';
 import { interruptedRun, interruptedText, resumeNote } from './resume';
@@ -33,6 +35,8 @@ export interface LiveSessionStart {
   commandEnv?: CommandEnvironment
   /** Pi started (`true`) or settled (`false`) a run. */
   onRun?: (running: boolean) => void
+  /** Pi finished spending tokens for now: a run settled or a compaction ended. */
+  onSpent?: () => void
 }
 
 const bufferLimit = 5000
@@ -112,6 +116,7 @@ export class LiveSession {
   readonly #sandbox: Sandbox | undefined
   readonly #commandEnv: CommandEnvironment | undefined
   readonly #onRun: ((running: boolean) => void) | undefined
+  readonly #onSpent: (() => void) | undefined
   /** Set while a run the previous server stopped is being picked up, before Pi runs again. */
   #resuming: AbortController | undefined
   #runtime!: AgentSessionRuntime
@@ -125,12 +130,13 @@ export class LiveSession {
   #lastActive = Date.now()
   #turnStartedAt: number | undefined
 
-  private constructor({ cwd, redact = (text) => text, sandbox, commandEnv, onRun }: LiveSessionStart) {
+  private constructor({ cwd, redact = (text) => text, sandbox, commandEnv, onRun, onSpent }: LiveSessionStart) {
     this.cwd = cwd
     this.#redact = redact
     this.#sandbox = sandbox
     this.#commandEnv = commandEnv
     this.#onRun = onRun
+    this.#onSpent = onSpent
     this.ended = new Promise((resolve) => {
       this.#end = resolve
     })
@@ -214,6 +220,11 @@ export class LiveSession {
   stats(): SessionStats {
     const stats = this.#session.getSessionStats()
     return { tokens: stats.tokens, cost: stats.cost, ...(stats.contextUsage && { contextUsage: stats.contextUsage }) }
+  }
+
+  /** Every model call this session's file records, for the usage table. */
+  usage(): Array<UsageRecord> {
+    return usageOf(this.#session.sessionManager.getEntries())
   }
 
   /**
@@ -532,5 +543,6 @@ export class LiveSession {
     this.#lastActive = Date.now()
     const listeners = [...this.#listeners]
     for (const listener of listeners) {listener(entry)}
+    if (record.type === 'agent_settled' || record.type === 'compaction_end') {this.#onSpent?.()}
   }
 }

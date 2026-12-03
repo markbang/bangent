@@ -14,6 +14,8 @@ import type { PiService } from '../../agent/src/service';
 import { adoptEarlierSessions } from '../../agent/src/sessions/legacy'
 import { resumeInterruptedRuns } from '../../agent/src/sessions/resume-runs'
 import { SessionStore } from '../../agent/src/sessions/session-store'
+import { trackUsage } from '../../agent/src/usage/track-usage'
+import { UsageStore } from '../../agent/src/usage/usage-store'
 import { ownerEmail, ownerPassword, signedIn } from './auth/helpers'
 
 import { createAgentApp } from '../../agent/src/app';
@@ -81,7 +83,9 @@ export async function boot(
   const adopted = adoptEarlierSessions({ store: sessionStore, dataDir, workspaceRoot: pi.projects.root })
   if (adopted) {logs.push(adopted)}
   const attachments = new AttachmentStore({ path: databasePath, root: join(dataDir, 'attachments') })
-  const api = testApp({ auth, pi, sessions: sessionStore, attachments, heartbeatMs: 1000 })
+  const usage = new UsageStore({ path: databasePath })
+  const api = testApp({ auth, pi, sessions: sessionStore, attachments, usage, heartbeatMs: 1000 })
+  const tracked = trackUsage({ usage, hosts: pi.hosts, log: (line) => logs.push(line) })
   const resumed = resumeInterruptedRuns({ store: sessionStore, hosts: pi.hosts, log: (line) => logs.push(line) })
   const app = signedIn(api, login.session)
   const request = async (method: string, path: string, body?: unknown, headers: Record<string, string> = {}) => {
@@ -116,23 +120,28 @@ export async function boot(
       app.fetch(new Request(`http://localhost/api/sessions/${id}/events`, { headers: { 'last-event-id': cursor }, ...(signal && { signal }) })),
     /** Picked up every run the previous server stopped in the middle of. */
     resumed,
+    /** Read the usage of every session written before usage was recorded. */
+    tracked,
+    usage,
     async close() {
       if (closed) {return}
       closed = true
-      await resumed
+      await Promise.all([resumed, tracked])
       await pi.close()
       sessionStore.close()
       attachments.close()
+      usage.close()
       auth.close()
     },
     /** Exits as a deployment stops the server: idle Pis close, running ones are left in flight for the next boot. */
     async stopForRestart() {
       if (closed) {return}
       closed = true
-      await resumed
+      await Promise.all([resumed, tracked])
       await pi.suspend()
       sessionStore.close()
       attachments.close()
+      usage.close()
       auth.close()
     },
   }

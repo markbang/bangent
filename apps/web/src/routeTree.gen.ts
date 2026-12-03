@@ -14,6 +14,7 @@ import { Route as LoginRouteImport } from './routes/login'
 import { Route as SettingsRouteImport } from './routes/settings'
 import { Route as SetupRouteImport } from './routes/setup'
 import { Route as ThemeRouteImport } from './routes/theme'
+import { Route as UsageRouteImport } from './routes/usage'
 import { Route as ChatIndexRouteImport } from './routes/_chat.index'
 import { Route as ChatSSessionIdRouteImport } from './routes/_chat.s.$sessionId'
 
@@ -41,6 +42,11 @@ const ThemeRoute = ThemeRouteImport.update({
   path: '/theme',
   getParentRoute: () => rootRouteImport,
 } as any)
+const UsageRoute = UsageRouteImport.update({
+  id: '/usage',
+  path: '/usage',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ChatIndexRoute = ChatIndexRouteImport.update({
   id: '/',
   path: '/',
@@ -58,6 +64,7 @@ export interface FileRoutesByFullPath {
   '/settings': typeof SettingsRoute
   '/setup': typeof SetupRoute
   '/theme': typeof ThemeRoute
+  '/usage': typeof UsageRoute
   '/s/$sessionId': typeof ChatSSessionIdRoute
 }
 export interface FileRoutesByTo {
@@ -65,6 +72,7 @@ export interface FileRoutesByTo {
   '/settings': typeof SettingsRoute
   '/setup': typeof SetupRoute
   '/theme': typeof ThemeRoute
+  '/usage': typeof UsageRoute
   '/': typeof ChatIndexRoute
   '/s/$sessionId': typeof ChatSSessionIdRoute
 }
@@ -75,15 +83,29 @@ export interface FileRoutesById {
   '/settings': typeof SettingsRoute
   '/setup': typeof SetupRoute
   '/theme': typeof ThemeRoute
+  '/usage': typeof UsageRoute
   '/_chat/': typeof ChatIndexRoute
   '/_chat/s/$sessionId': typeof ChatSSessionIdRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
-    '/' | '/login' | '/settings' | '/setup' | '/theme' | '/s/$sessionId'
+    | '/'
+    | '/login'
+    | '/settings'
+    | '/setup'
+    | '/theme'
+    | '/usage'
+    | '/s/$sessionId'
   fileRoutesByTo: FileRoutesByTo
-  to: '/login' | '/settings' | '/setup' | '/theme' | '/' | '/s/$sessionId'
+  to:
+    | '/login'
+    | '/settings'
+    | '/setup'
+    | '/theme'
+    | '/usage'
+    | '/'
+    | '/s/$sessionId'
   id:
     | '__root__'
     | '/_chat'
@@ -91,6 +113,7 @@ export interface FileRouteTypes {
     | '/settings'
     | '/setup'
     | '/theme'
+    | '/usage'
     | '/_chat/'
     | '/_chat/s/$sessionId'
   fileRoutesById: FileRoutesById
@@ -101,6 +124,7 @@ export interface RootRouteChildren {
   SettingsRoute: typeof SettingsRoute
   SetupRoute: typeof SetupRoute
   ThemeRoute: typeof ThemeRoute
+  UsageRoute: typeof UsageRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -140,6 +164,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ThemeRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/usage': {
+      id: '/usage'
+      path: '/usage'
+      fullPath: '/usage'
+      preLoaderRoute: typeof UsageRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/_chat/': {
       id: '/_chat/'
       path: '/'
@@ -175,6 +206,7 @@ const rootRouteChildren: RootRouteChildren = {
   SettingsRoute: SettingsRoute,
   SetupRoute: SetupRoute,
   ThemeRoute: ThemeRoute,
+  UsageRoute: UsageRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

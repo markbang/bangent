@@ -986,6 +986,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
     void rename(id, title).catch((error: unknown) => setComposerError(message(error)))
 
   const openSettings = () => void navigate({ to: '/settings' })
+  const openUsage = () => void navigate({ to: '/usage' })
 
   const searchRef = useRef<HTMLInputElement>(null)
   const onShortcut = useEffectEvent((event: KeyboardEvent) => {
@@ -1007,13 +1008,14 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
     return () => window.removeEventListener('keydown', listener)
   }, [])
 
-  /** Settings and the theme belong to no session: they sit at the foot of the rail. */
+  /** Settings, usage and the theme belong to no session: they sit at the foot of the rail. */
   const globalActions = (settingsTestId: string) => (
     <div data-testid="sidebar-footer" {...props(styles.globalActions)}>
       <Button variant="quiet" data-testid={settingsTestId} style={[railStyles.item, styles.settingsButton]} onClick={openSettings}>
         <Icon name="sliders" tone="muted" />
         {t('common.settings')}
       </Button>
+      <IconButton data-testid="open-usage" label={t('common.usage')} name="chart" onClick={openUsage} />
       <ThemeToggle {...theme} />
     </div>
   )
