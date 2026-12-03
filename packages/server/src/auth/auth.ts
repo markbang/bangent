@@ -15,7 +15,7 @@ export type AuthLimits = {
 export type AuthOptions = {
   /** SQLite file, or `:memory:`. Defaults to `BANGENT_DB` or `<cwd>/.data/bangent.sqlite`. */
   path?: string
-  /** A session unused for this long is gone. Default 12 hours. */
+  /** A session unused for this long is gone. Default 7 days. */
   idleMs?: number
   /** A session older than this is gone, however active. Default 30 days. */
   absoluteMs?: number
@@ -29,7 +29,7 @@ export type LoginResult = { ok: true; session: IssuedSession } | { ok: false; re
 
 export type SetupResult = { ok: true; session: IssuedSession } | { ok: false; reason: 'complete' | 'weak-password' | 'invalid-email' }
 
-export const defaultIdleMs = 12 * 60 * 60 * 1000
+export const defaultIdleMs = 7 * 24 * 60 * 60 * 1000
 export const defaultAbsoluteMs = 30 * 24 * 60 * 60 * 1000
 export const defaultLimits: AuthLimits = { account: 5, ip: 20, windowMs: 15 * 60 * 1000 }
 export { minPasswordLength }

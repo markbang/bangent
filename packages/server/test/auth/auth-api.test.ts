@@ -233,13 +233,13 @@ describe('sessions', () => {
     }
   })
 
-  test('the default timeouts are 12 hours idle and 30 days absolute, checked against stored timestamps', async () => {
+  test('the default timeouts are 7 days idle and 30 days absolute, checked against stored timestamps', async () => {
     const s = server()
     const { session } = await setUp(s)
     const db = new Database(s.path)
-    db.run(`UPDATE auth_sessions SET last_seen_at = ${Date.now() - 12 * 60 * 60 * 1000 + 60_000}`)
+    db.run(`UPDATE auth_sessions SET last_seen_at = ${Date.now() - 7 * 24 * 60 * 60 * 1000 + 60_000}`)
     expect((await as(s, session, '/api/sessions')).status).toBe(200)
-    db.run(`UPDATE auth_sessions SET last_seen_at = ${Date.now() - 12 * 60 * 60 * 1000 - 1}`)
+    db.run(`UPDATE auth_sessions SET last_seen_at = ${Date.now() - 7 * 24 * 60 * 60 * 1000 - 1}`)
     expect((await as(s, session, '/api/sessions')).status).toBe(401)
     const login = await s.json('POST', '/api/auth/login', { email, password })
     const fresh = { sessionId: cookieOf(login, 'bangent_session')!, csrfToken: cookieOf(login, 'bangent_csrf')! }
