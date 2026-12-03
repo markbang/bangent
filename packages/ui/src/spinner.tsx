@@ -23,10 +23,9 @@ const orbit = keyframes({
   '100%': { opacity: floor },
 })
 
-/** A ring leaves the centre and dies at the corners. */
+/** A ring leaves the centre, turns as it arrives, and dies at the corners. */
 const pulse = keyframes({
   '0%': { opacity: 1 },
-  '45%': { opacity: floor },
   '100%': { opacity: floor },
 })
 
@@ -75,19 +74,34 @@ const styles = create({
   },
 })
 
-type Cell = { x: number; y: number; step: number; radius: number }
+type Cell = { x: number; y: number; step: number; radius: number; angle: number }
 
 /** Clockwise from the top-left corner, then the centre: the order an orbit steps through. */
 const cells: ReadonlyArray<Cell> = [
   { x: 0, y: 0 }, { x: 1, y: 0 }, { x: 2, y: 0 }, { x: 2, y: 1 },
   { x: 2, y: 2 }, { x: 1, y: 2 }, { x: 0, y: 2 }, { x: 0, y: 1 }, { x: 1, y: 1 },
-].map(({ x, y }, step) => ({ x, y, step: step / 8, radius: Math.hypot(x - 1, y - 1) / Math.SQRT2 }))
+].map(({ x, y }, step) => ({
+  x,
+  y,
+  step: step / 8,
+  radius: Math.hypot(x - 1, y - 1) / Math.SQRT2,
+  angle: Math.atan2(y - 1, x - 1) / (2 * Math.PI) + 0.5,
+}))
+
+/** Every dot animates on its own beat: the lattice must never freeze into a flat grid. */
+function phase(pattern: SpinnerPattern, cell: Cell): number {
+  switch (pattern) {
+    case 'orbit': return cell.step
+    case 'pulse': return 0.5 * cell.radius + 0.5 * cell.angle
+    case 'breathe': return cell.step
+  }
+}
 
 /** The frame a still loader shows: the same gradient, frozen where the animation would be. */
 function still(pattern: SpinnerPattern, cell: Cell): number {
   switch (pattern) {
     case 'orbit': return floor + (1 - floor) * Math.max(0, 1 - cell.step / 0.5)
-    case 'pulse': return floor + (1 - floor) * (1 - cell.radius)
+    case 'pulse': return floor + (1 - floor) * (1 - phase('pulse', cell))
     case 'breathe': return 0.55
   }
 }
@@ -97,13 +111,12 @@ export function Spinner({ label = 'Loading', pattern = 'orbit' }: SpinnerProps) 
     <span role="img" aria-label={label} {...stylexProps(styles.root)}>
       {cells.map((cell) => {
         const idle = pattern === 'orbit' && cell.radius === 0
-        const phase = pattern === 'pulse' ? cell.radius : cell.step
         const dot: CSSProperties = {
           gridColumnStart: cell.x + 1,
           gridRowStart: cell.y + 1,
           opacity: still(pattern, cell),
         }
-        if (!idle) {dot.animationDelay = `${-phase * duration[pattern]}ms`}
+        if (!idle) {dot.animationDelay = `${-phase(pattern, cell) * duration[pattern]}ms`}
         return (
           <span
             key={`${cell.x}-${cell.y}`}
