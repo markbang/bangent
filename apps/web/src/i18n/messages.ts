@@ -37,6 +37,8 @@ const en = {
   'settings.extensionsHint': 'Extensions run with Pi’s full permissions, including access to prompts and credentials. Install only packages you trust. New chats load them.',
   'settings.extensionPackage': 'npm package',
   'settings.addExtension': 'Install extension',
+  'settings.installing': 'Installing extension…',
+  'settings.removing': 'Removing extension…',
 
   'nav.searchSessions': 'Search sessions',
   'nav.collapseSidebar': 'Collapse sidebar',
@@ -278,6 +280,8 @@ const zh: Record<MessageKey, string> = {
   'settings.extensionsHint': '扩展运行时拥有 Pi 的全部权限，包括读取提示词和凭据。仅安装可信的包，新对话会加载它们。',
   'settings.extensionPackage': 'npm 包名',
   'settings.addExtension': '安装扩展',
+  'settings.installing': '正在安装扩展…',
+  'settings.removing': '正在移除扩展…',
 
   'nav.searchSessions': '搜索对话',
   'nav.collapseSidebar': '收起侧边栏',

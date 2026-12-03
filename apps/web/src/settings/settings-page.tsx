@@ -1,4 +1,4 @@
-import { Button, Combobox, SegmentedControl, TextInput, focusRing } from '@bangent/ui'
+import { Button, Combobox, SegmentedControl, Spinner, TextInput, focusRing } from '@bangent/ui'
 import type { PiExtension, SettingsView } from '@bangent/protocol'
 import { useEffect, useState } from 'react'
 import type { FormEvent } from 'react'
@@ -71,7 +71,7 @@ export function SettingsPage() {
   const modelOptions = (settings?.models ?? []).map((model) => ({ value: `${model.provider}/${model.id}`, label: model.name ?? model.id, detail: model.provider }))
   const [extensions, setExtensions] = useState<Array<PiExtension>>([])
   const [packageName, setPackageName] = useState('')
-  const [busy, setBusy] = useState(false)
+  const [busy, setBusy] = useState<'install' | 'remove'>()
   const [modelBusy, setModelBusy] = useState(false)
   const [extensionError, setExtensionError] = useState<string>()
   const [modelError, setModelError] = useState<string>()
@@ -86,21 +86,23 @@ export function SettingsPage() {
 
   async function addExtension(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    setBusy(true)
+    setBusy('install')
     setExtensionError(undefined)
     try {
       const result = await api.settings.addExtension(packageName)
       setExtensions(result.extensions)
       setPackageName('')
-    } catch (error) {setExtensionError(error instanceof Error ? error.message : String(error))} finally {setBusy(false)}
+    } catch (error) {setExtensionError(error instanceof Error ? error.message : String(error))} finally {setBusy(undefined)}
   }
 
   async function removeExtension(extension: PiExtension) {
-    setBusy(true)
+    setBusy('remove')
     setExtensionError(undefined)
     try {setExtensions((await api.settings.removeExtension(extension.name)).extensions)}
-    catch (error) {setExtensionError(error instanceof Error ? error.message : String(error))} finally {setBusy(false)}
+    catch (error) {setExtensionError(error instanceof Error ? error.message : String(error))} finally {setBusy(undefined)}
   }
+
+  const busyLabel = busy === 'install' ? t('settings.installing') : busy === 'remove' ? t('settings.removing') : undefined
 
   const themeOptions = [
     { value: 'system', label: t('appearance.system') },
@@ -151,21 +153,28 @@ export function SettingsPage() {
 
       <Section id="settings-default-model" title={t('settings.defaultModel')}>
         <div aria-busy={!settings && !loadError} {...props(styles.field)}>
-          <Combobox
-            label={t('settings.defaultModel')}
-            placeholder={t('settings.defaultModel')}
-            emptyText={t('settings.noModels')}
-            options={modelOptions}
-            defaultValue={modelOptions.find((option) => option.value === settings?.model)}
-            inputTestId="settings-model"
-            onValueChange={(option) => {
-              if (!option || modelBusy) {return}
-              const [provider, ...id] = option.value.split('/')
-              setModelBusy(true)
-              setModelError(undefined)
-              void api.settings.saveModel({ provider, id: id.join('/') }).then(setSettings).catch((error: unknown) => setModelError(error instanceof Error ? error.message : String(error))).finally(() => setModelBusy(false))
-            }}
-          />
+          {settings || loadError ? (
+            <Combobox
+              label={t('settings.defaultModel')}
+              placeholder={t('settings.defaultModel')}
+              emptyText={t('settings.noModels')}
+              options={modelOptions}
+              defaultValue={modelOptions.find((option) => option.value === settings?.model)}
+              inputTestId="settings-model"
+              onValueChange={(option) => {
+                if (!option || modelBusy) {return}
+                const [provider, ...id] = option.value.split('/')
+                setModelBusy(true)
+                setModelError(undefined)
+                void api.settings.saveModel({ provider, id: id.join('/') }).then(setSettings).catch((error: unknown) => setModelError(error instanceof Error ? error.message : String(error))).finally(() => setModelBusy(false))
+              }}
+            />
+          ) : (
+            <p data-testid="settings-loading" {...props(page.loading)}>
+              <span aria-hidden="true"><Spinner pattern="pulse" /></span>
+              {t('model.loading')}
+            </p>
+          )}
           <p {...props(styles.help)}>{t('settings.defaultModelHint')}</p>
           {(loadError ?? modelError) && <p role="alert" {...props(styles.error)}>{loadError ?? modelError}</p>}
         </div>
@@ -173,15 +182,21 @@ export function SettingsPage() {
 
       <Section id="settings-extensions" title={t('settings.extensions')}>
         <p {...props(styles.help)}>{t('settings.extensionsHint')}</p>
-        <form onSubmit={(event) => void addExtension(event)} aria-busy={busy} {...props(styles.row)}>
+        <form onSubmit={(event) => void addExtension(event)} aria-busy={busy !== undefined} {...props(styles.row)}>
           <TextInput label={t('settings.extensionPackage')} value={packageName} onChange={(event) => setPackageName(event.target.value)} placeholder="@scope/pi-extension" style={styles.select} />
-          <Button type="submit" variant="fill" style={styles.install} disabled={busy || !settings || packageName.trim() === ''}>{t('settings.addExtension')}</Button>
+          <Button type="submit" variant="fill" style={styles.install} disabled={busy !== undefined || !settings || packageName.trim() === ''}>{t('settings.addExtension')}</Button>
         </form>
+        {busyLabel ? (
+          <p data-testid="extensions-loading" {...props(page.loading)}>
+            <span aria-hidden="true"><Spinner pattern="pulse" /></span>
+            {busyLabel}
+          </p>
+        ) : null}
         {extensionError && <p role="alert" {...props(styles.error)}>{extensionError}</p>}
         {extensions.length > 0 && <ul {...props(styles.list)}>
           {extensions.map((extension) => <li key={extension.name} {...props(styles.extension)}>
             <span><span {...props(styles.name)}>{extension.name}</span> <span {...props(styles.detail)}>{extension.version}</span></span>
-            <Button variant="quiet" disabled={busy} onClick={() => void removeExtension(extension)}>{t('common.remove')}</Button>
+            <Button variant="quiet" disabled={busy !== undefined} onClick={() => void removeExtension(extension)}>{t('common.remove')}</Button>
           </li>)}
         </ul>}
       </Section>

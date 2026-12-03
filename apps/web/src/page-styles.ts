@@ -59,4 +59,14 @@ export const page = create({
     fontSize: type.monoSize,
     lineHeight: type.monoLineHeight,
   },
+  /** A page's own status: the dot lattice, then what the page is waiting for. */
+  loading: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: space.sm,
+    margin: 0,
+    color: color.ink2,
+    fontSize: type.captionSize,
+    lineHeight: type.captionLineHeight,
+  },
 })

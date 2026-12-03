@@ -1,4 +1,4 @@
-import { focusRing } from '@bangent/ui'
+import { Spinner, focusRing } from '@bangent/ui'
 import { border, color, space, type } from '@bangent/ui/tokens.stylex'
 import type { UsageReport, UsageTotals } from '@bangent/protocol'
 import { create, props } from '@stylexjs/stylex'
@@ -129,14 +129,21 @@ export function UsagePage() {
 
       <section aria-labelledby="usage-year" {...props(page.section)}>
         <h2 id="usage-year" {...props(page.heading)}>{t('usageReport.lastYear')}</h2>
-        <dl {...props(styles.figures)}>
-          {figures.map(([label, value]) => (
-            <div key={label} {...props(styles.figure)}>
-              <dt {...props(styles.label)}>{label}</dt>
-              <dd data-testid="usage-figure" {...props(styles.value)}>{value}</dd>
-            </div>
-          ))}
-        </dl>
+        {!report && !error ? (
+          <p data-testid="usage-loading" {...props(page.loading)}>
+            <span aria-hidden="true"><Spinner pattern="pulse" /></span>
+            {t('common.loading')}
+          </p>
+        ) : (
+          <dl {...props(styles.figures)}>
+            {figures.map(([label, value]) => (
+              <div key={label} {...props(styles.figure)}>
+                <dt {...props(styles.label)}>{label}</dt>
+                <dd data-testid="usage-figure" {...props(styles.value)}>{value}</dd>
+              </div>
+            ))}
+          </dl>
+        )}
         <Heatmap report={report} t={t} locale={intlLocale} />
         {error && <p role="alert" {...props(styles.error)}>{error}</p>}
         {report && report.total.calls === 0 && <p {...props(styles.empty)}>{t('usageReport.empty')}</p>}
