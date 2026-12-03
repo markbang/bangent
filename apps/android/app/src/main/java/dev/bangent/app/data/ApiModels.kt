@@ -47,7 +47,12 @@ data class SessionSummaryDto(
 )
 
 @Serializable
-data class SessionsDto(val sessions: List<SessionSummaryDto> = emptyList())
+data class SessionsDto(
+    val sessions: List<SessionSummaryDto> = emptyList(),
+    val nextCursor: String? = null,
+    val counts: Map<String, Int> = emptyMap(),
+    val archivedCount: Int = 0,
+)
 
 @Serializable
 data class SessionEnvelope(val session: SessionSummaryDto = SessionSummaryDto())
@@ -72,6 +77,12 @@ data class PatchSessionBody(
 
 @Serializable
 data class HistoryCursorDto(val before: String? = null)
+
+@Serializable
+data class HistoryDto(
+    val messages: List<JsonObject> = emptyList(),
+    val before: String? = null,
+)
 
 @Serializable
 data class TrustDto(val cwd: String = "", val parent: String? = null)

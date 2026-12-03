@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -29,6 +30,7 @@ import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Terminal
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -209,6 +211,19 @@ fun ChatScreen(viewModel: ChatViewModel, onBack: () -> Unit) {
                 ) {
                     if (itemCount == 0 && state.view.dialogs.isEmpty()) {
                         item(key = "empty") { EmptyChat() }
+                    }
+                    if (state.historyBefore != null) {
+                        item(key = "earlier") {
+                            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                                if (state.loadingEarlier) {
+                                    CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+                                } else {
+                                    TextButton(onClick = viewModel::loadEarlier) {
+                                        Text(stringResource(R.string.load_earlier))
+                                    }
+                                }
+                            }
+                        }
                     }
                     items(messages.size, key = { index -> "message-$index" }) { index ->
                         MessageBubble(

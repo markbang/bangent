@@ -28,6 +28,8 @@ data class SessionsUiState(
     val query: String = "",
     val showArchived: Boolean = false,
     val creating: Boolean = false,
+    val loadingMore: Boolean = false,
+    val nextCursor: String? = null,
     val error: String? = null,
 ) {
     val visible: List<SessionSummaryDto>
@@ -44,6 +46,8 @@ class SessionsViewModel(private val container: AppContainer) : ViewModel() {
 
     private val api: ApiClient? get() = container.api
     private var listenJob: Job? = null
+    private var pageJob: Job? = null
+    private var queryJob: Job? = null
 
     init {
         refresh()
@@ -53,16 +57,30 @@ class SessionsViewModel(private val container: AppContainer) : ViewModel() {
     fun refresh() {
         val client = api ?: return
         _state.update { it.copy(loading = true) }
-        viewModelScope.launch {
+        loadFirstPage(client)
+        listen(client)
+    }
+
+    private fun loadFirstPage(client: ApiClient) {
+        pageJob?.cancel()
+        pageJob = viewModelScope.launch {
             try {
-                val sessions = client.sessions().sessions
-                _state.update { it.copy(sessions = sessions, loading = false, error = null) }
+                val current = _state.value
+                val page = client.sessions(query = current.query, limit = PageSize)
+                val archived = if (current.showArchived) {
+                    client.sessions(archived = true, query = current.query, limit = PageSize).sessions
+                } else {
+                    emptyList()
+                }
+                val merged = (page.sessions + archived).distinctBy { it.id }
+                _state.update {
+                    it.copy(sessions = merged, nextCursor = page.nextCursor, loading = false, loadingMore = false, error = null)
+                }
             } catch (failure: Throwable) {
                 if (failure is CancellationException) throw failure
-                _state.update { it.copy(loading = false, error = failure.message ?: "Could not load chats.") }
+                _state.update { it.copy(loading = false, loadingMore = false, error = failure.message ?: "Could not load chats.") }
             }
         }
-        listen(client)
     }
 
     private fun listen(client: ApiClient) {
@@ -88,17 +106,37 @@ class SessionsViewModel(private val container: AppContainer) : ViewModel() {
     }
 
     private fun apply(event: SessionListEvent) {
-        _state.update { state ->
-            when (event.type) {
-                "snapshot" -> state.copy(sessions = event.sessions ?: state.sessions, loading = false)
-                "upsert" -> {
-                    val session = event.session ?: return@update state
-                    val next = state.sessions.filterNot { it.id == session.id } + session
-                    state.copy(sessions = next.sortedByDescending { it.updatedAt }, loading = false)
-                }
+        when (event.type) {
+            "ready" -> api?.let { loadFirstPage(it) }
+            "upsert" -> _state.update { state ->
+                val session = event.session ?: return@update state
+                val next = state.sessions.filterNot { it.id == session.id } + session
+                state.copy(sessions = next.sortedByDescending { it.updatedAt }, loading = false)
+            }
 
-                "remove" -> state.copy(sessions = state.sessions.filterNot { it.id == event.id })
-                else -> state
+            "remove" -> _state.update { state -> state.copy(sessions = state.sessions.filterNot { it.id == event.id }) }
+        }
+    }
+
+    fun loadMore() {
+        val client = api ?: return
+        val current = _state.value
+        val cursor = current.nextCursor ?: return
+        if (current.loadingMore) return
+        _state.update { it.copy(loadingMore = true) }
+        viewModelScope.launch {
+            try {
+                val page = client.sessions(before = cursor, query = current.query, limit = PageSize)
+                _state.update { state ->
+                    state.copy(
+                        sessions = (state.sessions + page.sessions).distinctBy { it.id },
+                        nextCursor = page.nextCursor,
+                        loadingMore = false,
+                    )
+                }
+            } catch (failure: Throwable) {
+                if (failure is CancellationException) throw failure
+                _state.update { it.copy(loadingMore = false, error = failure.message ?: "Could not load more chats.") }
             }
         }
     }
@@ -111,9 +149,19 @@ class SessionsViewModel(private val container: AppContainer) : ViewModel() {
 
     fun setProject(project: String?) = _state.update { it.copy(project = project) }
 
-    fun setQuery(query: String) = _state.update { it.copy(query = query) }
+    fun setQuery(query: String) {
+        _state.update { it.copy(query = query) }
+        queryJob?.cancel()
+        queryJob = viewModelScope.launch {
+            delay(350)
+            api?.let { loadFirstPage(it) }
+        }
+    }
 
-    fun setShowArchived(show: Boolean) = _state.update { it.copy(showArchived = show) }
+    fun setShowArchived(show: Boolean) {
+        _state.update { it.copy(showArchived = show) }
+        api?.let { loadFirstPage(it) }
+    }
 
     fun createSession(onCreated: (String) -> Unit) {
         val client = api ?: return
@@ -175,5 +223,9 @@ class SessionsViewModel(private val container: AppContainer) : ViewModel() {
     class Factory(private val container: AppContainer) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T = SessionsViewModel(container) as T
+    }
+
+    private companion object {
+        const val PageSize = 100
     }
 }

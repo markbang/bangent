@@ -122,6 +122,9 @@ class ApiClient(
     private suspend inline fun <reified T> get(path: String, authenticated: Boolean = true): T =
         decode(execute(builder(path).get().build(), authenticated))
 
+    private suspend inline fun <reified T> get(target: HttpUrl): T =
+        decode(execute(builder(target).get().build(), true))
+
     private suspend inline fun <reified T> send(
         method: String,
         path: String,
@@ -177,7 +180,25 @@ class ApiClient(
 
     suspend fun logout() = sendEmpty("POST", "api/auth/logout")
 
-    suspend fun sessions(): SessionsDto = get("api/sessions")
+    suspend fun sessions(
+        before: String? = null,
+        archived: Boolean = false,
+        query: String? = null,
+        limit: Int = 100,
+    ): SessionsDto = get(
+        url("api/sessions").newBuilder().apply {
+            if (before != null) addQueryParameter("before", before)
+            if (archived) addQueryParameter("archived", "1")
+            if (!query.isNullOrBlank()) addQueryParameter("q", query)
+            addQueryParameter("limit", limit.toString())
+        }.build(),
+    )
+
+    suspend fun history(sessionId: String, before: String?): HistoryDto = get(
+        url("api/sessions/$sessionId/history").newBuilder().apply {
+            if (before != null) addQueryParameter("before", before)
+        }.build(),
+    )
 
     fun sessionListEvents(): Flow<SseEvent> = events("api/sessions")
 

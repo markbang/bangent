@@ -42,6 +42,8 @@ data class ChatUiState(
     val stats: StatsDto? = null,
     val error: String? = null,
     val deleted: Boolean = false,
+    val historyBefore: String? = null,
+    val loadingEarlier: Boolean = false,
 ) {
     val running: Boolean get() = view.running
     val awaitingResponse: Boolean get() = view.awaitingResponse
@@ -87,6 +89,7 @@ class ChatViewModel(
                     project = snapshot.session.project,
                     draft = snapshot.draft,
                     trust = snapshot.trust,
+                    historyBefore = snapshot.history.before,
                     error = null,
                 )
             }
@@ -144,6 +147,30 @@ class ChatViewModel(
                 if (reset) {
                     loadSnapshot()
                     current = cursor
+                }
+            }
+        }
+    }
+
+    fun loadEarlier() {
+        val client = api ?: return
+        val before = _state.value.historyBefore ?: return
+        if (_state.value.loadingEarlier) return
+        _state.update { it.copy(loadingEarlier = true) }
+        viewModelScope.launch {
+            try {
+                val page = client.history(sessionId, before)
+                _state.update {
+                    it.copy(
+                        view = it.view.copy(messages = page.messages + it.view.messages),
+                        historyBefore = page.before,
+                        loadingEarlier = false,
+                    )
+                }
+            } catch (failure: Throwable) {
+                if (failure is CancellationException) throw failure
+                _state.update {
+                    it.copy(loadingEarlier = false, error = failure.message ?: "Could not load earlier messages.")
                 }
             }
         }

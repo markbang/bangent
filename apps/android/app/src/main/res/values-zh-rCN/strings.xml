@@ -119,4 +119,6 @@
     <string name="thinking_off">关闭</string>
     <string name="compacting">正在压缩上下文…</string>
     <string name="stopped_hint">服务器上的 agent 已停止。</string>
+    <string name="load_more">加载更多</string>
+    <string name="load_earlier">加载更早的消息</string>
 </resources>

@@ -119,4 +119,6 @@
     <string name="thinking_off">Off</string>
     <string name="compacting">Compacting context…</string>
     <string name="stopped_hint">The agent stopped on the server.</string>
+    <string name="load_more">Load more</string>
+    <string name="load_earlier">Load earlier messages</string>
 </resources>
