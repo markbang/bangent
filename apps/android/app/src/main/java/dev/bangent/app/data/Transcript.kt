@@ -1,0 +1,361 @@
+package dev.bangent.app.data
+
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.doubleOrNull
+import java.util.Locale
+
+enum class StepStatus { Streaming, Running, Done, Failed }
+
+data class ToolStep(
+    /** Where the call sits in the transcript; unique even while Pi has not named the call yet. */
+    val key: String,
+    /** Pi's tool call id, which names the result to fetch. */
+    val id: String,
+    val name: String,
+    val args: JsonObject,
+    val status: StepStatus,
+    val output: String? = null,
+    val diff: String? = null,
+    val outputDeferred: Boolean = false,
+    val durationMs: Long? = null,
+) {
+    val live: Boolean get() = status == StepStatus.Running || status == StepStatus.Streaming
+
+    /** What the step worked on: the file it touched, else the command or pattern it ran. */
+    val target: String?
+        get() = listOf("path", "file_path", "command", "pattern")
+            .firstNotNullOfOrNull { key -> args.string(key)?.takeIf { it.isNotEmpty() } }
+            ?.lineSequence()?.first()
+
+    val text: String get() = target?.let { "$name $it" } ?: name
+}
+
+data class ThinkingStep(val id: String, val text: String, val streaming: Boolean)
+
+data class MessageStep(val id: String, val text: String)
+
+sealed interface TraceItem {
+    val id: String
+
+    data class Thinking(val step: ThinkingStep) : TraceItem {
+        override val id: String get() = step.id
+    }
+
+    data class Message(val step: MessageStep) : TraceItem {
+        override val id: String get() = step.id
+    }
+
+    data class Tool(val step: ToolStep) : TraceItem {
+        override val id: String get() = step.key
+    }
+}
+
+data class TurnMetrics(val durationMs: Long? = null, val tokens: Long? = null, val cost: Double? = null) {
+    val empty: Boolean get() = durationMs == null && tokens == null
+}
+
+enum class NoteKind { Error, Stopped, Custom }
+
+enum class SummaryKind { Compacted, Branch }
+
+sealed interface Block {
+    val id: String
+
+    data class User(override val id: String, val text: String, val images: Int) : Block
+    data class Text(override val id: String, val text: String, val streaming: Boolean) : Block
+    data class Trace(override val id: String, val items: List<TraceItem>) : Block
+    data class Bash(
+        override val id: String,
+        val command: String,
+        val output: String,
+        val exitCode: Int?,
+        val running: Boolean,
+        val cancelled: Boolean,
+    ) : Block
+
+    data class Summary(override val id: String, val kind: SummaryKind, val text: String) : Block
+    data class Note(override val id: String, val kind: NoteKind, val text: String) : Block
+    data class Metrics(override val id: String, val metrics: TurnMetrics) : Block
+}
+
+/**
+ * The conversation as the screen shows it, mirroring the web client's `blocksOf`: prompts, one collapsible trace per turn
+ * (thinking, intermediate replies and tool calls), final replies, `!` commands and summaries, in order. Within one assistant
+ * turn everything before the trailing reply folds into a single trace, so only the final reply stays open.
+ *
+ * `base` is Pi's index of `view.messages[0]`: ids count from it, so loading an earlier page leaves every id alone.
+ */
+object Transcript {
+    private sealed interface Part {
+        val id: String
+
+        data class Step(val item: TraceItem) : Part {
+            override val id: String get() = item.id
+        }
+
+        data class Reply(val text: Block.Text) : Part {
+            override val id: String get() = text.id
+        }
+    }
+
+    fun blocks(view: ViewDto, base: Long = 0): List<Block> {
+        val results = view.messages.filter { it.role() == "toolResult" }.associateBy { it.string("toolCallId").orEmpty() }
+        val turns = view.turns.associate { it.timestamp to it.durationMs }
+        val blocks = mutableListOf<Block>()
+        val turn = mutableListOf<Part>()
+        var metrics = TurnMetrics()
+
+        fun flush(atEnd: Boolean = false) {
+            if (turn.isEmpty()) return
+            val finalText = (turn.last() as? Part.Reply)?.text
+            val prefix = if (finalText != null) turn.dropLast(1) else turn.toList()
+            if (prefix.isNotEmpty()) {
+                val items = prefix.map { part ->
+                    when (part) {
+                        is Part.Reply -> TraceItem.Message(MessageStep(part.id, part.text.text))
+                        is Part.Step -> part.item
+                    }
+                }
+                blocks += Block.Trace("trace-${items.first().id}", items)
+            }
+            if (finalText != null) blocks += finalText
+            if ((!atEnd || !view.running) && !metrics.empty) {
+                blocks += Block.Metrics("metrics-${finalText?.id ?: turn.first().id}", metrics)
+            }
+            metrics = TurnMetrics()
+            turn.clear()
+        }
+
+        // Only the newest assistant message can still have a tool running: one followed by anything but tool results was
+        // cut off, e.g. by a server restart, and its unanswered calls will never get a result.
+        var newest = view.messages.size - 1
+        while (newest >= 0 && view.messages[newest].role() == "toolResult") newest--
+
+        fun assistant(message: JsonObject, id: String, streaming: Boolean, open: Boolean) {
+            message.long("timestamp")?.let { turns[it] }?.let { metrics = metrics.copy(durationMs = (metrics.durationMs ?: 0) + it) }
+            message.obj("usage")?.let { usage ->
+                val tokens = usage.long("totalTokens") ?: 0
+                val cost = (usage.obj("cost")?.get("total") as? JsonPrimitive)?.doubleOrNull ?: 0.0
+                metrics = metrics.copy(tokens = (metrics.tokens ?: 0) + tokens, cost = (metrics.cost ?: 0.0) + cost)
+            }
+            val content = message.contentBlocks()
+            content.forEachIndexed { index, block ->
+                val last = index == content.size - 1
+                val blockId = "$id:$index"
+                when (block.blockType()) {
+                    "text" -> if (block.blockText().isNotBlank()) {
+                        turn += Part.Reply(Block.Text(blockId, block.blockText(), streaming && last))
+                    }
+
+                    "thinking" -> if (block.blockText().isNotBlank()) {
+                        turn += Part.Step(TraceItem.Thinking(ThinkingStep(blockId, block.blockText(), streaming && last)))
+                    }
+
+                    "toolCall" -> turn += Part.Step(TraceItem.Tool(toolStep(blockId, block, results, view, streaming, open)))
+                }
+            }
+            when (message.string("stopReason")) {
+                "error" -> {
+                    flush()
+                    blocks += Block.Note("$id:error", NoteKind.Error, message.string("errorMessage").orEmpty())
+                }
+
+                "aborted" -> {
+                    flush()
+                    blocks += Block.Note("$id:aborted", NoteKind.Stopped, "")
+                }
+            }
+        }
+
+        view.messages.forEachIndexed { index, message ->
+            val id = "m${base + index}"
+            when (message.role()) {
+                "user" -> {
+                    flush()
+                    val parts = message.contentBlocks()
+                    blocks += Block.User(
+                        id = id,
+                        text = parts.filter { it.blockType() == "text" }.joinToString("\n") { it.blockText() },
+                        images = parts.count { it.blockType() == "image" },
+                    )
+                }
+
+                "assistant" -> assistant(message, id, streaming = false, open = index == newest && view.streaming == null)
+                "bashExecution" -> {
+                    flush()
+                    blocks += Block.Bash(
+                        id = id,
+                        command = message.string("command").orEmpty(),
+                        output = message.string("output").orEmpty(),
+                        exitCode = message.int("exitCode"),
+                        running = false,
+                        cancelled = message.bool("cancelled") == true,
+                    )
+                }
+
+                "custom" -> if (message.bool("display") == true) {
+                    flush()
+                    blocks += Block.Note(id, NoteKind.Custom, toolResultText(message))
+                }
+
+                "compactionSummary" -> {
+                    flush()
+                    blocks += Block.Summary(id, SummaryKind.Compacted, message.string("summary").orEmpty())
+                }
+
+                "branchSummary" -> {
+                    flush()
+                    blocks += Block.Summary(id, SummaryKind.Branch, message.string("summary").orEmpty())
+                }
+            }
+        }
+        view.streaming?.let { assistant(it, "m${base + view.messages.size}", streaming = true, open = true) }
+        flush(atEnd = true)
+        view.bash?.let { blocks += Block.Bash("bash-${it.id}", it.command, it.output, null, running = true, cancelled = false) }
+        return blocks
+    }
+
+    private fun toolStep(
+        key: String,
+        block: JsonObject,
+        results: Map<String, JsonObject>,
+        view: ViewDto,
+        streaming: Boolean,
+        open: Boolean,
+    ): ToolStep {
+        val id = block.string("id").orEmpty()
+        val result = results[id]
+        val run = view.tools[id]
+        val status = when {
+            result != null -> if (result.bool("isError") == true) StepStatus.Failed else StepStatus.Done
+            run != null -> when {
+                run.bool("running") == true -> StepStatus.Running
+                run.bool("isError") == true -> StepStatus.Failed
+                else -> StepStatus.Done
+            }
+
+            streaming -> StepStatus.Streaming
+            open && view.running -> StepStatus.Running
+            else -> StepStatus.Failed
+        }
+        val deferred = result?.bool("outputDeferred") == true
+        val payload: JsonElement? = when {
+            result != null && !deferred -> result
+            else -> run?.get("result")?.takeUnless { it is JsonNull } ?: run?.get("partialResult")
+        }
+        val output = toolResultText(payload).takeIf { it.isNotEmpty() }
+        val details = (payload as? JsonObject)?.obj("details")
+        return ToolStep(
+            key = key,
+            id = id,
+            name = block.string("name").orEmpty(),
+            args = toolArguments(block["arguments"]),
+            status = status,
+            output = output,
+            diff = details?.string("patch")?.takeIf { it.isNotEmpty() },
+            outputDeferred = deferred,
+            durationMs = run?.long("durationMs"),
+        )
+    }
+}
+
+data class DiffStats(val added: Int, val removed: Int)
+
+/** Added and removed line counts from a unified patch, if it changed anything. */
+fun diffStats(patch: String?): DiffStats? {
+    if (patch.isNullOrEmpty()) return null
+    var added = 0
+    var removed = 0
+    for (line in patch.lineSequence()) {
+        if (line.startsWith("+++") || line.startsWith("---")) continue
+        if (line.startsWith("+")) added++ else if (line.startsWith("-")) removed++
+    }
+    return if (added > 0 || removed > 0) DiffStats(added, removed) else null
+}
+
+data class TraceStats(
+    val toolCount: Int,
+    val thoughtCount: Int,
+    val messageCount: Int,
+    val thinking: Boolean,
+    val running: Boolean,
+    val failures: Int,
+    val durationMs: Long?,
+    val currentTool: ToolStep?,
+)
+
+fun traceStats(items: List<TraceItem>): TraceStats {
+    val tools = items.mapNotNull { (it as? TraceItem.Tool)?.step }
+    val thoughts = items.mapNotNull { (it as? TraceItem.Thinking)?.step }
+    val current = tools.lastOrNull { it.live }
+    val thinking = thoughts.any { it.streaming }
+    val running = thinking || current != null
+    val durations = tools.mapNotNull { it.durationMs }
+    return TraceStats(
+        toolCount = tools.size,
+        thoughtCount = thoughts.size,
+        messageCount = items.count { it is TraceItem.Message },
+        thinking = thinking,
+        running = running,
+        failures = if (running) 0 else tools.count { it.status == StepStatus.Failed },
+        durationMs = durations.takeIf { it.isNotEmpty() }?.sum(),
+        currentTool = current,
+    )
+}
+
+/** The words a trace summary is made of, so the line itself can be built and tested without Android resources. */
+data class TraceLabels(
+    val thought: String,
+    val thinking: String,
+    val calls: (Int) -> String,
+    val messages: (Int) -> String,
+)
+
+/** One line for a folded turn, e.g. `Thought · read src/app.ts` or `Thinking… · 4 tool calls · 2.1s · bash`. */
+fun traceSummary(stats: TraceStats, items: List<TraceItem>, pending: Boolean, labels: TraceLabels): String {
+    val thinkingWord = if (stats.thinking || pending) labels.thinking else labels.thought
+    if (stats.toolCount == 0) {
+        if (stats.messageCount == 0) return thinkingWord
+        val messages = labels.messages(stats.messageCount)
+        return if (stats.thoughtCount == 0) messages else "$thinkingWord · $messages"
+    }
+    val tools = items.mapNotNull { (it as? TraceItem.Tool)?.step }
+    val only = tools.singleOrNull()
+    val head = when {
+        only != null && only.text.isNotBlank() && only.text.length <= 40 -> only.text
+        only != null && only.name.isNotBlank() -> only.name
+        else -> labels.calls(stats.toolCount)
+    }
+    val parts = mutableListOf(if (stats.messageCount > 0) "$head, ${labels.messages(stats.messageCount)}" else head)
+    stats.durationMs?.let { parts += formatDuration(it) }
+    if (stats.currentTool != null && stats.toolCount > 1) parts += stats.currentTool.name
+    val summary = parts.joinToString(" · ")
+    if (stats.thoughtCount == 0 || stats.currentTool != null) return summary
+    return "$thinkingWord · $summary"
+}
+
+/** First meaningful line of a block of prose, collapsed to single spaces. */
+fun firstLine(text: String): String =
+    text.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }?.replace(Regex("\\s+"), " ").orEmpty()
+
+fun formatDuration(ms: Long): String =
+    if (ms < 1000) "${ms}ms" else String.format(Locale.ROOT, "%.1fs", ms / 1000.0)
+
+fun formatTokens(tokens: Long): String = when {
+    tokens < 1000 -> tokens.toString()
+    tokens < 10_000 -> trimZero(String.format(Locale.ROOT, "%.1f", tokens / 1000.0)) + "k"
+    tokens < 1_000_000 -> String.format(Locale.ROOT, "%.0f", tokens / 1000.0) + "k"
+    else -> trimZero(String.format(Locale.ROOT, "%.1f", tokens / 1_000_000.0)) + "M"
+}
+
+fun formatCost(cost: Double): String =
+    if (cost < 0.01) String.format(Locale.ROOT, "$%.4f", cost) else String.format(Locale.ROOT, "$%.2f", cost)
+
+private fun trimZero(value: String): String = if (value.endsWith(".0")) value.dropLast(2) else value
+
+/** The message index a history cursor (`epoch:seq`) names, which is where the loaded transcript starts. */
+fun cursorStart(cursor: String?): Long =
+    cursor?.let { Regex("^[A-Za-z0-9_-]{1,64}:(\\d{1,15})$").find(it.trim())?.groupValues?.get(1)?.toLongOrNull() } ?: 0

@@ -22,10 +22,6 @@ class AppPreferences(context: Context) {
         get() = prefs.getString(KEY_THEME, ThemeMode.System.name).orEmpty()
         set(value) = prefs.edit().putString(KEY_THEME, value).apply()
 
-    var dynamicColor: Boolean
-        get() = prefs.getBoolean(KEY_DYNAMIC_COLOR, true)
-        set(value) = prefs.edit().putBoolean(KEY_DYNAMIC_COLOR, value).apply()
-
     var draftPrefix: String
         get() = prefs.getString(KEY_DRAFT_PREFIX, "").orEmpty()
         set(value) = prefs.edit().putString(KEY_DRAFT_PREFIX, value).apply()
@@ -34,11 +30,10 @@ class AppPreferences(context: Context) {
         cookieState = ""
     }
 
-    fun themePrefs(): ThemePrefs = ThemePrefs(ThemeMode.parse(themeMode), dynamicColor)
+    fun themePrefs(): ThemePrefs = ThemePrefs(ThemeMode.parse(themeMode))
 
     fun saveTheme(prefs: ThemePrefs) {
         themeMode = prefs.mode.name
-        dynamicColor = prefs.dynamicColor
     }
 
     companion object {
@@ -46,7 +41,6 @@ class AppPreferences(context: Context) {
         private const val KEY_EMAIL = "email"
         private const val KEY_COOKIES = "cookies"
         private const val KEY_THEME = "theme_mode"
-        private const val KEY_DYNAMIC_COLOR = "dynamic_color"
         private const val KEY_DRAFT_PREFIX = "draft_"
 
         val json: Json = Json {

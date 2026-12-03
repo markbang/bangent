@@ -1,13 +1,12 @@
 package dev.bangent.app.ui.components
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -15,16 +14,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import dev.bangent.app.ui.theme.Bangent
+import dev.bangent.app.ui.theme.GeistMono
+import dev.bangent.app.ui.theme.Radius
+import dev.bangent.app.ui.theme.TextStyles
 
 private data class Segment(val code: String?, val language: String, val body: String)
-
-private val CodeBackground = Color(0xFF14151B)
-private val CodeForeground = Color(0xFFE7E5EE)
-private val CodeMuted = Color(0xFF9D9DAB)
 
 private fun segments(text: String): List<Segment> {
     val result = mutableListOf<Segment>()
@@ -50,21 +48,22 @@ private fun segments(text: String): List<Segment> {
     return result
 }
 
-/** Markdown light enough for a chat bubble: fenced code, inline code and bold. */
+/** Markdown light enough for a reply: fenced code, headings, inline code and bold. */
 @Composable
 fun MarkdownText(
     text: String,
     modifier: Modifier = Modifier,
-    color: Color = MaterialTheme.colorScheme.onSurface,
+    color: Color = Bangent.colors.ink,
 ) {
-    Column(modifier) {
+    val codeWash = Bangent.colors.surface2
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         for (segment in segments(text)) {
             if (segment.code != null) {
                 CodeBlock(segment.code, segment.language)
-            } else if (segment.body.isNotEmpty()) {
+            } else if (segment.body.isNotBlank()) {
                 Text(
-                    text = inline(segment.body),
-                    style = MaterialTheme.typography.bodyLarge,
+                    text = inline(segment.body.trim('\n'), codeWash),
+                    style = TextStyles.body,
                     color = color,
                 )
             }
@@ -74,62 +73,60 @@ fun MarkdownText(
 
 @Composable
 private fun CodeBlock(code: String, language: String) {
-    Surface(
-        shape = MaterialTheme.shapes.medium,
-        color = CodeBackground,
-        modifier = Modifier
+    val colors = Bangent.colors
+    Column(
+        Modifier
             .fillMaxWidth()
-            .padding(vertical = 6.dp),
+            .background(colors.surface2, Radius.md)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Column(Modifier.padding(14.dp)) {
-            if (language.isNotBlank()) {
-                Text(
-                    text = language,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = CodeMuted,
-                )
-            }
-            Text(
-                text = code.trimEnd(),
-                style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace, lineHeight = 20.sp),
-                color = CodeForeground,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-            )
+        if (language.isNotBlank()) Text(language, style = TextStyles.caption, color = colors.ink2)
+        Text(
+            text = code.trimEnd(),
+            style = TextStyles.mono,
+            color = colors.ink,
+            softWrap = false,
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        )
+    }
+}
+
+private val Heading = Regex("^#{1,6}\\s+")
+
+private fun inline(source: String, codeWash: Color): AnnotatedString = buildAnnotatedString {
+    source.lines().forEachIndexed { number, line ->
+        if (number > 0) append('\n')
+        val heading = Heading.find(line)
+        if (heading != null) {
+            withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { spans(line.substring(heading.range.last + 1), codeWash) }
+        } else {
+            spans(line, codeWash)
         }
     }
 }
 
-private fun inline(source: String): AnnotatedString = buildAnnotatedString {
+private fun AnnotatedString.Builder.spans(source: String, codeWash: Color) {
     var index = 0
     while (index < source.length) {
         when {
             source.startsWith("**", index) -> {
                 val end = source.indexOf("**", index + 2)
                 if (end < 0) {
-                    append(source.substring(index)); break
+                    append(source.substring(index)); return
                 }
-                pushStyle(SpanStyle(fontWeight = FontWeight.SemiBold))
-                append(source.substring(index + 2, end))
-                pop()
+                withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) { append(source.substring(index + 2, end)) }
                 index = end + 2
             }
 
             source[index] == '`' -> {
                 val end = source.indexOf('`', index + 1)
                 if (end < 0) {
-                    append(source.substring(index)); break
+                    append(source.substring(index)); return
                 }
-                pushStyle(
-                    SpanStyle(
-                        fontFamily = FontFamily.Monospace,
-                        background = Color(0x1A000000),
-                        fontSize = 14.sp,
-                    ),
-                )
-                append(source.substring(index + 1, end))
-                pop()
+                withStyle(SpanStyle(fontFamily = GeistMono, fontSize = TextStyles.mono.fontSize, background = codeWash)) {
+                    append(source.substring(index + 1, end))
+                }
                 index = end + 1
             }
 
@@ -139,10 +136,4 @@ private fun inline(source: String): AnnotatedString = buildAnnotatedString {
             }
         }
     }
-}
-
-/** Selection support for long assistant answers. */
-@Composable
-fun SelectableMarkdown(text: String, modifier: Modifier = Modifier) {
-    SelectionContainer(modifier) { MarkdownText(text) }
 }

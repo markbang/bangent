@@ -1,0 +1,463 @@
+package dev.bangent.app.ui.chat
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.dp
+import dev.bangent.app.R
+import dev.bangent.app.data.Block
+import dev.bangent.app.data.MessageStep
+import dev.bangent.app.data.NoteKind
+import dev.bangent.app.data.StepStatus
+import dev.bangent.app.data.SummaryKind
+import dev.bangent.app.data.ThinkingStep
+import dev.bangent.app.data.ToolStep
+import dev.bangent.app.data.TraceItem
+import dev.bangent.app.data.TraceLabels
+import dev.bangent.app.data.TurnMetrics
+import dev.bangent.app.data.diffStats
+import dev.bangent.app.data.firstLine
+import dev.bangent.app.data.formatCost
+import dev.bangent.app.data.formatDuration
+import dev.bangent.app.data.formatTokens
+import dev.bangent.app.data.string
+import dev.bangent.app.data.traceStats
+import dev.bangent.app.data.traceSummary
+import dev.bangent.app.ui.components.DotLattice
+import dev.bangent.app.ui.components.MarkdownText
+import dev.bangent.app.ui.theme.Bangent
+import dev.bangent.app.ui.theme.Motion
+import dev.bangent.app.ui.theme.Radius
+import dev.bangent.app.ui.theme.TextStyles
+
+/** One row of the conversation. `pending` marks the trailing trace of a reply that is still coming. */
+@Composable
+fun TranscriptBlock(block: Block, pending: Boolean, loadResult: suspend (String) -> String?) {
+    when (block) {
+        is Block.User -> UserPrompt(block)
+        is Block.Text -> SelectionContainer { MarkdownText(block.text) }
+        is Block.Trace -> TurnTrace(block.items, pending, loadResult)
+        is Block.Bash -> BashRun(block)
+        is Block.Summary -> Folded(
+            label = stringResource(if (block.kind == SummaryKind.Compacted) R.string.transcript_compacted else R.string.transcript_branch),
+        ) { MonoPanel(block.text) }
+
+        is Block.Note -> Text(
+            when {
+                block.kind == NoteKind.Stopped -> stringResource(R.string.transcript_stopped)
+                block.text.isBlank() -> stringResource(R.string.transcript_error)
+                else -> block.text
+            },
+            style = TextStyles.caption,
+            color = if (block.kind == NoteKind.Error) Bangent.colors.bad else Bangent.colors.ink2,
+        )
+
+        is Block.Metrics -> TurnMetricsLine(block.metrics)
+    }
+}
+
+/** The human's words, exactly as written, in a soft content-width tint. */
+@Composable
+private fun UserPrompt(block: Block.User) {
+    val colors = Bangent.colors
+    val width = LocalConfiguration.current.screenWidthDp.dp
+    Box(Modifier.fillMaxWidth().padding(top = 8.dp), contentAlignment = Alignment.CenterEnd) {
+        Column(
+            Modifier
+                .widthIn(max = minOf(width * 0.85f, 560.dp))
+                .background(colors.surface2, UserShape)
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            if (block.text.isNotBlank()) {
+                SelectionContainer { Text(block.text, style = TextStyles.body, color = colors.ink) }
+            }
+            if (block.images > 0) {
+                Text(pluralStringResource(R.plurals.images, block.images, block.images), style = TextStyles.caption, color = colors.ink2)
+            }
+        }
+    }
+}
+
+private val UserShape = RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp, bottomEnd = 6.dp, bottomStart = 12.dp)
+
+@Composable
+private fun traceLabels(): TraceLabels {
+    val thought = stringResource(R.string.trace_thought)
+    val thinking = stringResource(R.string.trace_thinking)
+    val configuration = LocalConfiguration.current
+    val resources = LocalContext.current.resources
+    return remember(thought, thinking, configuration) {
+        TraceLabels(
+            thought = thought,
+            thinking = thinking,
+            calls = { resources.getQuantityString(R.plurals.trace_calls, it, it) },
+            messages = { resources.getQuantityString(R.plurals.trace_messages, it, it) },
+        )
+    }
+}
+
+/** Everything Pi did before its reply, folded into one quiet line until asked for. */
+@Composable
+private fun TurnTrace(items: List<TraceItem>, pending: Boolean, loadResult: suspend (String) -> String?) {
+    val colors = Bangent.colors
+    val stats = traceStats(items)
+    val live = stats.running || pending
+    val summary = traceSummary(stats, items, pending, traceLabels())
+    var open by rememberSaveable { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth()) {
+        DisclosureRow(open = open, onToggle = { open = !open }) {
+            if (live) {
+                DotLattice(size = 14.dp, color = colors.ink2, label = null, modifier = Modifier.padding(end = 8.dp))
+            }
+            Text(
+                buildAnnotatedString {
+                    append(summary)
+                    if (stats.failures > 0) {
+                        withStyle(SpanStyle(color = colors.bad)) {
+                            append(" · ")
+                            append(pluralStringResource(R.plurals.trace_failed, stats.failures, stats.failures))
+                        }
+                    }
+                },
+                style = TextStyles.caption,
+                color = if (live) colors.ink else colors.ink2,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+        }
+        Reveal(open) {
+            Column(Modifier.fillMaxWidth().rail().padding(start = 12.dp, bottom = 4.dp)) {
+                val single = items.singleOrNull()
+                when {
+                    single is TraceItem.Thinking -> ThoughtBody(single.step.text)
+                    single is TraceItem.Message -> MarkdownText(single.step.text)
+                    else -> items.forEach { item ->
+                        when (item) {
+                            is TraceItem.Thinking -> ThinkingStepRow(item.step)
+                            is TraceItem.Message -> MessageStepRow(item.step)
+                            is TraceItem.Tool -> ToolStepRow(item.step, loadResult)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ToolStepRow(step: ToolStep, loadResult: suspend (String) -> String?) {
+    val colors = Bangent.colors
+    var open by rememberSaveable(step.key) { mutableStateOf(false) }
+    var fetched by remember(step.key) { mutableStateOf<String?>(null) }
+    var failed by remember(step.key) { mutableStateOf(false) }
+    val output = step.output ?: fetched
+    val expandable = output != null || (!step.live && step.id.isNotEmpty())
+    LaunchedEffect(open, step.id, failed) {
+        if (open && output == null && !step.live && step.id.isNotEmpty() && !failed) {
+            val loaded = loadResult(step.id)
+            if (loaded == null) failed = true else fetched = loaded
+        }
+    }
+    val statusLabel = stringResource(
+        when (step.status) {
+            StepStatus.Done -> R.string.trace_status_done
+            StepStatus.Failed -> R.string.trace_status_failed
+            else -> R.string.trace_status_running
+        },
+    )
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .heightIn(min = 40.dp)
+                .then(if (expandable) Modifier.clickable(role = Role.Button) { open = !open } else Modifier)
+                .semantics { stateDescription = statusLabel },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(Modifier.size(16.dp), contentAlignment = Alignment.Center) {
+                when (step.status) {
+                    StepStatus.Running, StepStatus.Streaming -> DotLattice(size = 14.dp, color = colors.ink2, label = null)
+                    StepStatus.Done -> Icon(Icons.Outlined.Check, null, tint = colors.ink2, modifier = Modifier.size(16.dp))
+                    StepStatus.Failed -> Icon(Icons.Outlined.Close, null, tint = colors.bad, modifier = Modifier.size(16.dp))
+                }
+            }
+            Text(
+                buildAnnotatedString {
+                    withStyle(SpanStyle(color = colors.ink)) { append(step.name) }
+                    step.target?.let { withStyle(SpanStyle(color = colors.ink2)) { append(" "); append(it) } }
+                },
+                style = TextStyles.mono,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            diffStats(step.diff)?.let { stats ->
+                Text(
+                    buildAnnotatedString {
+                        if (stats.added > 0) withStyle(SpanStyle(color = colors.ok)) { append("+${stats.added}") }
+                        if (stats.added > 0 && stats.removed > 0) append(" ")
+                        if (stats.removed > 0) withStyle(SpanStyle(color = colors.bad)) { append("−${stats.removed}") }
+                    },
+                    style = TextStyles.mono,
+                )
+            }
+            step.durationMs?.let { Text(formatDuration(it), style = TextStyles.mono, color = colors.ink2) }
+        }
+        Reveal(open) {
+            Box(Modifier.padding(start = 24.dp, bottom = 8.dp)) {
+                val command = step.args.string("command")?.takeIf { it.isNotBlank() }
+                when {
+                    step.diff != null && step.status == StepStatus.Done -> DiffPanel(step.diff)
+                    output != null -> MonoPanel(
+                        listOfNotNull(command?.let { "$ $it" }, output).joinToString("\n"),
+                        color = if (step.status == StepStatus.Failed) colors.bad else colors.ink,
+                    )
+                    failed -> Text(stringResource(R.string.trace_output_unavailable), style = TextStyles.caption, color = colors.bad)
+                    else -> DotLattice(size = 14.dp, color = colors.ink2, label = null)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ThinkingStepRow(step: ThinkingStep) {
+    val colors = Bangent.colors
+    var open by rememberSaveable(step.id) { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth()) {
+        DisclosureRow(open = open, onToggle = { open = !open }) {
+            Box(Modifier.size(16.dp), contentAlignment = Alignment.Center) {
+                if (step.streaming) DotLattice(size = 14.dp, color = colors.ink2, label = null)
+                else Box(Modifier.size(6.dp).background(colors.ink2, CircleShape))
+            }
+            Text(
+                stringResource(if (step.streaming) R.string.trace_thinking else R.string.trace_thought),
+                style = TextStyles.caption,
+                color = colors.ink,
+                modifier = Modifier.padding(start = 8.dp, end = 8.dp),
+            )
+            Text(firstLine(step.text), style = TextStyles.caption, color = colors.ink2, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        }
+        Reveal(open) { Box(Modifier.padding(start = 24.dp, bottom = 8.dp)) { ThoughtBody(step.text) } }
+    }
+}
+
+@Composable
+private fun MessageStepRow(step: MessageStep) {
+    val colors = Bangent.colors
+    var open by rememberSaveable(step.id) { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth()) {
+        DisclosureRow(open = open, onToggle = { open = !open }) {
+            Box(Modifier.size(16.dp), contentAlignment = Alignment.Center) {
+                Box(
+                    Modifier.size(6.dp).drawBehind {
+                        drawCircle(colors.ink2, radius = size.minDimension / 2 - 0.5.dp.toPx(), style = Stroke(1.dp.toPx()))
+                    },
+                )
+            }
+            Text(stringResource(R.string.trace_message), style = TextStyles.caption, color = colors.ink, modifier = Modifier.padding(start = 8.dp, end = 8.dp))
+            Text(firstLine(step.text), style = TextStyles.caption, color = colors.ink2, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        }
+        Reveal(open) { Box(Modifier.padding(start = 24.dp, bottom = 8.dp)) { MarkdownText(step.text) } }
+    }
+}
+
+@Composable
+private fun ThoughtBody(text: String) {
+    Text(
+        text,
+        style = TextStyles.caption,
+        color = Bangent.colors.ink2,
+        modifier = Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
+    )
+}
+
+/** A `!` command and what it printed, as a terminal would show it. */
+@Composable
+private fun BashRun(block: Block.Bash) {
+    val colors = Bangent.colors
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        MonoPanel(
+            buildString {
+                append("$ ").append(block.command)
+                if (block.output.isNotEmpty()) append('\n').append(block.output.trimEnd('\n'))
+            },
+        )
+        when {
+            block.running -> DotLattice(size = 14.dp, color = colors.ink2, label = null)
+            block.cancelled -> Text(stringResource(R.string.transcript_cancelled), style = TextStyles.caption, color = colors.bad)
+            block.exitCode != null && block.exitCode != 0 ->
+                Text(stringResource(R.string.transcript_exit, block.exitCode), style = TextStyles.caption, color = colors.bad)
+        }
+    }
+}
+
+/** A finished turn's one quiet line: elapsed time, tokens, and cost when known. */
+@Composable
+private fun TurnMetricsLine(metrics: TurnMetrics) {
+    val tokens = metrics.tokens?.let { stringResource(R.string.tokens, formatTokens(it)) }
+    val parts = listOfNotNull(
+        metrics.durationMs?.let(::formatDuration),
+        tokens,
+        metrics.cost?.takeIf { it > 0 }?.let(::formatCost),
+    )
+    Text(parts.joinToString(" · "), style = TextStyles.mono, color = Bangent.colors.ink2)
+}
+
+@Composable
+private fun Folded(label: String, content: @Composable () -> Unit) {
+    var open by rememberSaveable { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth()) {
+        DisclosureRow(open = open, onToggle = { open = !open }) {
+            Text(label, style = TextStyles.caption, color = Bangent.colors.ink2, modifier = Modifier.weight(1f, fill = false))
+        }
+        Reveal(open) { content() }
+    }
+}
+
+/** An edit's unified diff, keeping its signs and their colours. */
+@Composable
+private fun DiffPanel(patch: String) {
+    val colors = Bangent.colors
+    MonoPanel(
+        buildAnnotatedString {
+            patch.trimEnd('\n').lines().forEachIndexed { index, line ->
+                if (index > 0) append('\n')
+                val tone = when {
+                    line.startsWith("+++") || line.startsWith("---") || line.startsWith("@@") -> colors.ink2
+                    line.startsWith("+") -> colors.ok
+                    line.startsWith("-") -> colors.bad
+                    else -> colors.ink
+                }
+                withStyle(SpanStyle(color = tone)) { append(line) }
+            }
+        },
+    )
+}
+
+/** Code and tool output: mono, scrolling inside itself so the page never moves sideways. */
+@Composable
+fun MonoPanel(text: String, modifier: Modifier = Modifier, color: Color = Bangent.colors.ink) {
+    MonoPanel(AnnotatedString(text), modifier, color)
+}
+
+@Composable
+private fun MonoPanel(text: AnnotatedString, modifier: Modifier = Modifier, color: Color = Bangent.colors.ink) {
+    val colors = Bangent.colors
+    Box(
+        modifier
+            .fillMaxWidth()
+            .background(colors.surface2, Radius.md)
+            .heightIn(max = 320.dp)
+            .verticalScroll(rememberScrollState()),
+    ) {
+        SelectionContainer {
+            Text(
+                text,
+                style = TextStyles.mono,
+                color = color,
+                softWrap = false,
+                modifier = Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 10.dp),
+            )
+        }
+    }
+}
+
+/** A full-width row that opens and closes what follows it, with a chevron that turns. */
+@Composable
+private fun DisclosureRow(open: Boolean, onToggle: () -> Unit, content: @Composable RowScope.() -> Unit) {
+    val expand = stringResource(R.string.expand)
+    val collapse = stringResource(R.string.collapse)
+    val turn by animateFloatAsState(if (open) 180f else 0f, Motion.fast(), label = "chevron")
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 40.dp)
+            .clickable(role = Role.Button, onClick = onToggle)
+            .semantics { contentDescription = if (open) collapse else expand },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        content()
+        Icon(
+            Icons.Outlined.KeyboardArrowDown,
+            contentDescription = null,
+            tint = Bangent.colors.ink2,
+            modifier = Modifier.padding(start = 4.dp).size(16.dp).rotate(turn),
+        )
+    }
+}
+
+@Composable
+private fun Reveal(open: Boolean, content: @Composable () -> Unit) {
+    AnimatedVisibility(
+        visible = open,
+        enter = expandVertically(Motion.base()) + fadeIn(Motion.base()),
+        exit = shrinkVertically(Motion.base()) + fadeOut(Motion.fast()),
+    ) { content() }
+}
+
+/** A single hairline on the leading edge, tying expanded steps to their summary. */
+@Composable
+private fun Modifier.rail(): Modifier {
+    val color = Bangent.colors.hairline
+    return this.padding(start = 7.dp).drawBehind {
+        drawLine(color, Offset(0f, 0f), Offset(0f, size.height), strokeWidth = 1.dp.toPx())
+    }
+}

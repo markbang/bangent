@@ -1,14 +1,14 @@
 # Bangent for Android
 
-A native client for a self-hosted Bangent server: Kotlin, Jetpack Compose and Material 3.
+A native client for a self-hosted Bangent server: Kotlin and Jetpack Compose, drawn with the same design tokens, Geist type and Radix palette as the web app (see [DESIGN.md](../../DESIGN.md)).
 
 ## What it does
 
 - Connects to any Bangent instance by URL, then signs in or creates the server's first account.
 - Keeps the chat list live over server-sent events; start, rename, archive and delete chats, and filter by project.
-- Folds live Pi events into a conversation: assistant text, thinking, tool cards with lazily fetched output, extension dialogs, trust prompts, queued prompts and compaction notices.
+- Folds live Pi events into a conversation the way the web client does: each turn's thinking, intermediate replies and tool calls collapse into one summary line above the final reply, and expand in place with lazily fetched output. Extension dialogs and trust prompts sit inline above the composer, one at a time.
 - Saves drafts, switches model and thinking level, shows context usage, and supports the server's compact, stop, trust and logout actions.
-- Light/dark/system theming with Material You dynamic color on Android 12+, and localized English and Simplified Chinese strings.
+- Light/dark/system theming and localized English and Simplified Chinese strings. Geist 1.9.2 ships in `res/font` under the SIL Open Font License (`assets/licenses/geist-OFL.txt`).
 
 The client speaks the same `/api` as the web app. It stores the instance URL, account email, theme and a cookie snapshot locally; no transcript is cached.
 

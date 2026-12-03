@@ -95,22 +95,3 @@ fun toolArguments(element: JsonElement?): JsonObject = when (element) {
 }
 
 private val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
-
-/** A short human summary of a tool call's arguments. */
-fun toolSummary(name: String, args: JsonElement?): String {
-    val obj = toolArguments(args)
-    val value = obj.string("path")
-        ?: obj.string("file_path")
-        ?: obj.string("command")
-        ?: obj.string("pattern")
-        ?: obj.string("query")
-        ?: obj.string("url")
-        ?: obj.string("name")
-        ?: return ""
-    return value.lineSequence().firstOrNull()?.trim().orEmpty()
-}
-
-fun prettyJson(element: JsonElement?): String {
-    if (element == null) return ""
-    return runCatching { json.encodeToString(JsonElement.serializer(), element) }.getOrDefault(element.toString())
-}

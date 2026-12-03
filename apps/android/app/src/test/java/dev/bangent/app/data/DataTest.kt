@@ -2,9 +2,7 @@ package dev.bangent.app.data
 
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.put
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -168,10 +166,106 @@ class ChatReducerTest {
         ).view
         assertEquals(1, view.messages.size)
     }
+}
+
+class TranscriptTest {
+    private val json = Json { ignoreUnknownKeys = true }
+    private fun view(messages: String, extra: String = ""): ViewDto =
+        json.decodeFromString(ViewDto.serializer(), """{"messages":$messages$extra}""")
+
+    private val labels = TraceLabels(
+        thought = "Thought",
+        thinking = "Thinking…",
+        calls = { "$it tool calls" },
+        messages = { if (it == 1) "$it message" else "$it messages" },
+    )
+
+    private val turn = """[
+        {"role":"user","content":"fix it"},
+        {"role":"assistant","timestamp":1,"usage":{"totalTokens":1200,"cost":{"total":0.002}},"content":[
+            {"type":"thinking","thinking":"look first"},
+            {"type":"text","text":"Reading the file."},
+            {"type":"toolCall","id":"a","name":"read","arguments":{"path":"src/app.ts"}}
+        ]},
+        {"role":"toolResult","toolCallId":"a","isError":false,"content":[{"type":"text","text":"ok"}]},
+        {"role":"assistant","timestamp":2,"content":[
+            {"type":"toolCall","id":"b","name":"bash","arguments":{"command":"bun test"}}
+        ]},
+        {"role":"toolResult","toolCallId":"b","isError":true,"content":[{"type":"text","text":"1 failed"}]},
+        {"role":"assistant","timestamp":3,"content":[{"type":"text","text":"Done."}]}
+    ]"""
 
     @Test
-    fun `tool summary reads the first argument line`() {
-        val args = buildJsonObject { put("command", "echo hi\necho bye") }
-        assertEquals("echo hi", toolSummary("bash", args))
+    fun `a finished turn folds every step before the reply into one trace`() {
+        val blocks = Transcript.blocks(view(turn, ""","turns":[{"timestamp":1,"durationMs":1500}]"""))
+        assertEquals(listOf("User", "Trace", "Text", "Metrics"), blocks.map { it::class.simpleName })
+        val trace = blocks[1] as Block.Trace
+        assertEquals(listOf("Thinking", "Message", "Tool", "Tool"), trace.items.map { it::class.simpleName })
+        assertEquals("Done.", (blocks[2] as Block.Text).text)
+        assertEquals(TurnMetrics(durationMs = 1500, tokens = 1200, cost = 0.002), (blocks[3] as Block.Metrics).metrics)
+    }
+
+    @Test
+    fun `a failed tool result survives once the live run is gone`() {
+        val trace = Transcript.blocks(view(turn))[1] as Block.Trace
+        val bash = (trace.items[3] as TraceItem.Tool).step
+        assertEquals(StepStatus.Failed, bash.status)
+        assertEquals("1 failed", bash.output)
+        val stats = traceStats(trace.items)
+        assertEquals(1, stats.failures)
+        assertEquals("Thought · 2 tool calls, 1 message", traceSummary(stats, trace.items, pending = false, labels))
+    }
+
+    @Test
+    fun `ids count from the page base so earlier pages keep them`() {
+        val blocks = Transcript.blocks(view(turn), base = 40)
+        assertEquals("m40", blocks[0].id)
+        assertEquals("trace-m41:0", blocks[1].id)
+        assertEquals(40, cursorStart("e1:40"))
+        assertEquals(0, cursorStart(null))
+    }
+
+    @Test
+    fun `a streaming turn keeps its trace open-ended and holds back metrics`() {
+        val streaming = ""","running":true,"streaming":{"role":"assistant","content":[
+            {"type":"thinking","thinking":"hmm"},
+            {"type":"toolCall","id":"c","name":"grep","arguments":{"pattern":"TODO"}}
+        ]}"""
+        val blocks = Transcript.blocks(view("""[{"role":"user","content":"go"}]""", streaming))
+        assertEquals(listOf("User", "Trace"), blocks.map { it::class.simpleName })
+        val items = (blocks[1] as Block.Trace).items
+        val stats = traceStats(items)
+        assertTrue(stats.running)
+        assertEquals(StepStatus.Streaming, (items[1] as TraceItem.Tool).step.status)
+        assertEquals("grep TODO", traceSummary(stats, items, pending = true, labels))
+    }
+
+    @Test
+    fun `calls Pi has not named yet keep distinct keys and still read as a summary`() {
+        val streaming = ""","running":true,"streaming":{"role":"assistant","content":[
+            {"type":"toolCall","id":"","name":"","arguments":{}},
+            {"type":"toolCall","id":"","name":"","arguments":{}}
+        ]}"""
+        val first = (Transcript.blocks(view("""[{"role":"user","content":"a"}]""", streaming)).last() as Block.Trace).items
+        assertEquals(2, first.map { it.id }.toSet().size)
+        val single = listOf(first.first())
+        assertEquals("1 tool calls", traceSummary(traceStats(single), single, pending = true, labels))
+    }
+
+    @Test
+    fun `stopped and errored turns end with a note`() {
+        val blocks = Transcript.blocks(
+            view("""[{"role":"assistant","stopReason":"aborted","content":[{"type":"text","text":"partial"}]}]"""),
+        )
+        assertEquals(NoteKind.Stopped, (blocks.last() as Block.Note).kind)
+    }
+
+    @Test
+    fun `durations, tokens and diffs read like the web client`() {
+        assertEquals("850ms", formatDuration(850))
+        assertEquals("2.1s", formatDuration(2100))
+        assertEquals("1.2k", formatTokens(1200))
+        assertEquals("45k", formatTokens(45_000))
+        assertEquals(DiffStats(1, 1), diffStats("--- a\n+++ b\n-old\n+new"))
     }
 }

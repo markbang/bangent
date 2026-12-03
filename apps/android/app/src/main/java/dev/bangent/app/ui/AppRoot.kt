@@ -42,7 +42,10 @@ import dev.bangent.app.ui.sessions.SessionsScreen
 import dev.bangent.app.ui.sessions.SessionsViewModel
 import dev.bangent.app.ui.settings.SettingsSheet
 import dev.bangent.app.ui.theme.BangentTheme
+import dev.bangent.app.ui.theme.Bangent
 import dev.bangent.app.ui.theme.Motion
+import dev.bangent.app.R
+import androidx.compose.ui.res.stringResource
 
 @Composable
 fun AppRoot(container: AppContainer) {
@@ -53,12 +56,12 @@ fun AppRoot(container: AppContainer) {
         ThemeMode.Light -> false
         ThemeMode.Dark -> true
     }
-    BangentTheme(darkTheme = dark, dynamicColor = theme.dynamicColor) {
+    BangentTheme(darkTheme = dark) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             AnimatedContent(
                 targetState = auth,
                 contentKey = { it::class },
-                transitionSpec = { fadeIn(Motion.effects()) togetherWith fadeOut(Motion.effects()) },
+                transitionSpec = { fadeIn(Motion.base()) togetherWith fadeOut(Motion.base()) },
                 label = "auth",
             ) { state ->
                 when (state) {
@@ -76,8 +79,8 @@ fun AppRoot(container: AppContainer) {
 private fun Splash() {
     Box(Modifier.fillMaxSize().safeDrawingPadding(), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(24.dp)) {
-            BrandMark(size = 64.dp)
-            DotLattice(label = "Loading")
+            BrandMark(size = 48.dp)
+            DotLattice(size = 20.dp, color = Bangent.colors.ink2, label = stringResource(R.string.working))
         }
     }
 }
@@ -91,9 +94,7 @@ private fun MainNavigation(container: AppContainer, signedIn: AuthState.SignedIn
     NavHost(navController = navController, startDestination = "sessions") {
         composable("sessions") {
             SessionsScreen(
-                container = container,
                 viewModel = sessions,
-                signedIn = signedIn,
                 onOpen = { navController.navigate("chat/$it") },
                 onSettings = { settings = true },
             )

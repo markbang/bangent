@@ -21,4 +21,4 @@ enum class ThemeMode {
     }
 }
 
-data class ThemePrefs(val mode: ThemeMode = ThemeMode.System, val dynamicColor: Boolean = true)
+data class ThemePrefs(val mode: ThemeMode = ThemeMode.System)

@@ -2,22 +2,13 @@ package dev.bangent.app.ui.theme
 
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FiniteAnimationSpec
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 
-/**
- * Material 3 Expressive motion: spatial changes settle with a soft spring, effects fade with a quick ease.
- * Material3 1.4 keeps its MotionScheme API internal, so the app carries the same two curves itself.
- */
+/** The shared motion tokens: 120 ms for small state changes, 180 ms for panels, one ease. */
 object Motion {
-    val Emphasized = CubicBezierEasing(0.2f, 0f, 0f, 1f)
+    val Ease = CubicBezierEasing(0.2f, 0f, 0f, 1f)
 
-    fun <T> spatial(): FiniteAnimationSpec<T> =
-        spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow)
+    fun <T> fast(): FiniteAnimationSpec<T> = tween(durationMillis = 120, easing = Ease)
 
-    fun <T> fastSpatial(): FiniteAnimationSpec<T> =
-        spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMedium)
-
-    fun <T> effects(): FiniteAnimationSpec<T> = tween(durationMillis = 220, easing = Emphasized)
+    fun <T> base(): FiniteAnimationSpec<T> = tween(durationMillis = 180, easing = Ease)
 }

@@ -190,12 +190,6 @@ class AppContainer(application: Application) {
         preferences.saveTheme(next)
     }
 
-    fun setDynamicColor(enabled: Boolean) {
-        val next = _theme.value.copy(dynamicColor = enabled)
-        _theme.value = next
-        preferences.saveTheme(next)
-    }
-
     private fun asFailure(failure: Throwable): AppFailure = failure as? AppFailure
         ?: AppFailure.Network(failure.message ?: failure.javaClass.simpleName)
 }

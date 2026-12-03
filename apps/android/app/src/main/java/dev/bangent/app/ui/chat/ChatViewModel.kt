@@ -18,6 +18,7 @@ import dev.bangent.app.data.obj
 import dev.bangent.app.data.string
 import dev.bangent.app.data.toolResultText
 import dev.bangent.app.data.with
+import dev.bangent.app.data.cursorStart
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -48,14 +49,41 @@ data class ChatUiState(
     val running: Boolean get() = view.running
     val awaitingResponse: Boolean get() = view.awaitingResponse
     val model: String? get() = view.state.obj("model")?.let { it.string("id") ?: it.string("name") }
+    val modelName: String? get() = view.state.obj("model")?.let { it.string("name") ?: it.string("id") }
     val provider: String? get() = view.state.obj("model")?.string("provider")
     val thinkingLevel: String? get() = view.state.string("thinkingLevel")
+
+    /** Pi's index of the first loaded message, so transcript ids stay put when an earlier page is prepended. */
+    val base: Long get() = cursorStart(historyBefore)
+}
+
+/** What the chat screen can ask for; the screen itself holds no session state. */
+interface ChatActions {
+    fun loadEarlier()
+    fun onDraftChange(text: String)
+    fun send(text: String)
+    fun abort()
+    fun trust(choice: String)
+    fun answerValue(dialogId: String, value: String)
+    fun answerConfirmed(dialogId: String, confirmed: Boolean)
+    fun cancelDialog(dialogId: String)
+    fun loadChoices()
+    fun selectModel(provider: String, modelId: String)
+    fun selectThinking(level: String)
+    /** `quiet` for a refresh nobody asked for: a failure then stays out of the way. */
+    fun loadStats(quiet: Boolean = false)
+    fun rename(title: String)
+    fun archive(archived: Boolean)
+    fun delete()
+    fun compact()
+    fun dismissError()
+    suspend fun loadToolResult(callId: String): String?
 }
 
 class ChatViewModel(
     private val container: AppContainer,
     private val sessionId: String,
-) : ViewModel() {
+) : ViewModel(), ChatActions {
     private val _state = MutableStateFlow(ChatUiState())
     val state: StateFlow<ChatUiState> = _state.asStateFlow()
 
@@ -152,7 +180,7 @@ class ChatViewModel(
         }
     }
 
-    fun loadEarlier() {
+    override fun loadEarlier() {
         val client = api ?: return
         val before = _state.value.historyBefore ?: return
         if (_state.value.loadingEarlier) return
@@ -176,7 +204,7 @@ class ChatViewModel(
         }
     }
 
-    fun onDraftChange(text: String) {
+    override fun onDraftChange(text: String) {
         _state.update { it.copy(draft = text) }
         draftJob?.cancel()
         draftJob = viewModelScope.launch {
@@ -189,7 +217,7 @@ class ChatViewModel(
         _state.update { it.copy(draft = text) }
     }
 
-    fun send(text: String) {
+    override fun send(text: String) {
         val body = text.trim()
         if (body.isEmpty()) return
         val client = api ?: return
@@ -205,7 +233,7 @@ class ChatViewModel(
         }
     }
 
-    fun abort() {
+    override fun abort() {
         val client = api ?: return
         viewModelScope.launch {
             runCatching { client.abort(sessionId) }
@@ -213,7 +241,7 @@ class ChatViewModel(
         }
     }
 
-    fun trust(choice: String) {
+    override fun trust(choice: String) {
         val client = api ?: return
         viewModelScope.launch {
             try {
@@ -235,17 +263,14 @@ class ChatViewModel(
         }
     }
 
-    fun answerValue(dialogId: String, value: String) = answer(dialogId, JsonObject(mapOf("value" to JsonPrimitive(value))))
+    override fun answerValue(dialogId: String, value: String) = answer(dialogId, JsonObject(mapOf("value" to JsonPrimitive(value))))
 
-    fun answerConfirmed(dialogId: String, confirmed: Boolean) = answer(dialogId, JsonObject(mapOf("confirmed" to JsonPrimitive(confirmed))))
+    override fun answerConfirmed(dialogId: String, confirmed: Boolean) = answer(dialogId, JsonObject(mapOf("confirmed" to JsonPrimitive(confirmed))))
 
-    fun cancelDialog(dialogId: String) = answer(dialogId, JsonObject(mapOf("cancelled" to JsonPrimitive(true))))
+    override fun cancelDialog(dialogId: String) = answer(dialogId, JsonObject(mapOf("cancelled" to JsonPrimitive(true))))
 
-    fun loadChoices(onDone: (() -> Unit)? = null) {
-        if (_state.value.choices != null) {
-            onDone?.invoke()
-            return
-        }
+    override fun loadChoices() {
+        if (_state.value.choices != null) return
         val client = api ?: return
         viewModelScope.launch {
             try {
@@ -255,11 +280,10 @@ class ChatViewModel(
                 if (failure is CancellationException) throw failure
                 _state.update { it.copy(error = failure.message ?: "Could not load models.") }
             }
-            onDone?.invoke()
         }
     }
 
-    fun selectModel(provider: String, modelId: String) {
+    override fun selectModel(provider: String, modelId: String) {
         val client = api ?: return
         viewModelScope.launch {
             try {
@@ -272,7 +296,7 @@ class ChatViewModel(
         }
     }
 
-    fun selectThinking(level: String) {
+    override fun selectThinking(level: String) {
         val client = api ?: return
         viewModelScope.launch {
             try {
@@ -293,7 +317,7 @@ class ChatViewModel(
         }
     }
 
-    fun loadStats() {
+    override fun loadStats(quiet: Boolean) {
         val client = api ?: return
         viewModelScope.launch {
             try {
@@ -301,12 +325,12 @@ class ChatViewModel(
                 _state.update { it.copy(stats = stats) }
             } catch (failure: Throwable) {
                 if (failure is CancellationException) throw failure
-                _state.update { it.copy(error = failure.message ?: "Could not load usage.") }
+                if (!quiet) _state.update { it.copy(error = failure.message ?: "Could not load usage.") }
             }
         }
     }
 
-    fun rename(title: String) {
+    override fun rename(title: String) {
         val client = api ?: return
         val next = title.trim()
         if (next.isEmpty()) return
@@ -321,7 +345,7 @@ class ChatViewModel(
         }
     }
 
-    fun archive(archived: Boolean) {
+    override fun archive(archived: Boolean) {
         val client = api ?: return
         viewModelScope.launch {
             runCatching { client.archiveSession(sessionId, archived) }
@@ -329,7 +353,7 @@ class ChatViewModel(
         }
     }
 
-    fun delete() {
+    override fun delete() {
         val client = api ?: return
         viewModelScope.launch {
             try {
@@ -342,9 +366,9 @@ class ChatViewModel(
         }
     }
 
-    fun dismissError() = _state.update { it.copy(error = null) }
+    override fun dismissError() = _state.update { it.copy(error = null) }
 
-    suspend fun loadToolResult(callId: String): String? = try {
+    override suspend fun loadToolResult(callId: String): String? = try {
         val answer = api?.toolResult(sessionId, callId) ?: return null
         toolResultText(answer.content)
     } catch (failure: CancellationException) {
@@ -353,7 +377,7 @@ class ChatViewModel(
         null
     }
 
-    fun compact() {
+    override fun compact() {
         val client = api ?: return
         viewModelScope.launch {
             runCatching { client.compact(sessionId, null) }

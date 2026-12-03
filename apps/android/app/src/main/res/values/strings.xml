@@ -7,8 +7,6 @@
     <string name="instance_url">Instance URL</string>
     <string name="instance_hint">http://192.168.1.20:3000</string>
     <string name="connect">Connect</string>
-    <string name="connecting">Connecting…</string>
-    <string name="connect_privacy">Login stays on this device.</string>
 
     <string name="login_title">Welcome back</string>
     <string name="setup_title">Create your account</string>
@@ -22,7 +20,6 @@
     <string name="password_hint">At least 8 characters</string>
 
     <string name="sessions_title">Chats</string>
-    <string name="sessions_subtitle">%1$s on %2$s</string>
     <string name="new_chat">New chat</string>
     <string name="search_chats">Search chats</string>
     <string name="all_projects">All projects</string>
@@ -30,7 +27,6 @@
     <string name="no_chats_body">Start one and it will appear here.</string>
     <string name="no_results">Nothing matches that search.</string>
     <string name="archived">Archived</string>
-    <string name="active">Active</string>
     <string name="show_archived">Show archived</string>
     <string name="hide_archived">Hide archived</string>
     <string name="rename">Rename</string>
@@ -47,13 +43,9 @@
     <string name="theme_system">System</string>
     <string name="theme_light">Light</string>
     <string name="theme_dark">Dark</string>
-    <string name="dynamic_color">Use wallpaper colors</string>
-    <string name="dynamic_color_body">Material You theming on Android 12 and later.</string>
     <string name="account">Account</string>
     <string name="sign_out">Sign out</string>
     <string name="version">Version %1$s</string>
-    <string name="instance">Instance</string>
-    <string name="project">Project</string>
     <string name="new_project">New project</string>
     <string name="project_name">Project name</string>
     <string name="create">Create</string>
@@ -62,12 +54,9 @@
     <string name="send">Send</string>
     <string name="stop">Stop</string>
     <string name="working">Working…</string>
-    <string name="thinking">Thinking</string>
     <string name="thinking_level">Thinking level</string>
     <string name="model">Model</string>
-    <string name="context_usage">Context</string>
     <string name="usage_title">Context window</string>
-    <string name="usage_unknown">Usage appears after the first reply.</string>
     <string name="retrying">Retrying (%1$d/%2$d)…</string>
     <string name="trust_title">Trust this folder?</string>
     <string name="trust_body">%1$s runs commands here. Trust it once, or let this folder inherit its parent.</string>
@@ -80,15 +69,9 @@
     <string name="status_running">Running</string>
     <string name="status_exited">Stopped</string>
     <string name="session_expired">Session expired. Sign in again.</string>
-    <string name="error_generic">Something went wrong.</string>
-    <string name="copy">Copy</string>
-    <string name="copied">Copied</string>
     <string name="expand">Show more</string>
     <string name="collapse">Show less</string>
     <string name="compact">Compact context</string>
-    <string name="compact_hint">Summarize the conversation to free space.</string>
-    <string name="messages">Messages</string>
-    <string name="open_settings">Open settings</string>
     <string name="back">Back</string>
     <string name="error_unreachable">Can\u2019t reach that server. Check the address and your network.</string>
     <string name="error_invalid_url">Use an http:// or https:// address without a path.</string>
@@ -103,22 +86,46 @@
     <string name="refresh">Refresh</string>
     <string name="close">Close</string>
     <string name="chat_empty_title">Say hello</string>
-    <string name="chat_empty_body">Your agent runs on your server. Ask it to read code, run commands or explain a decision.</string>
-    <string name="tool_input">Input</string>
-    <string name="tool_output">Output</string>
-    <string name="tool_failed">Failed</string>
-    <string name="tool_running">Running</string>
     <string name="context_used">%1$s of %2$s tokens</string>
-    <string name="context_percent">%1$d%% of the context window</string>
     <string name="show_usage">Context usage</string>
-    <string name="archived_chat">Archived</string>
-    <string name="signed_in_as">Signed in as %1$s</string>
     <string name="dialog_select">Choose an option</string>
     <string name="dialog_submit">Continue</string>
-    <string name="model_picker">Model</string>
-    <string name="thinking_off">Off</string>
     <string name="compacting">Compacting context…</string>
     <string name="stopped_hint">The agent stopped on the server.</string>
     <string name="load_more">Load more</string>
     <string name="load_earlier">Load earlier messages</string>
+    <string name="more">More</string>
+    <string name="awaiting_response">Waiting for a response…</string>
+    <string name="trace_thought">Thought</string>
+    <string name="trace_thinking">Thinking…</string>
+    <string name="trace_message">Message</string>
+    <string name="trace_status_running">Running</string>
+    <string name="trace_status_done">Done</string>
+    <string name="trace_status_failed">Failed</string>
+    <string name="trace_output_unavailable">Could not load tool output.</string>
+    <string name="transcript_error">The model returned an error.</string>
+    <string name="transcript_stopped">Stopped.</string>
+    <string name="transcript_compacted">Earlier messages compacted</string>
+    <string name="transcript_branch">Summary of another branch</string>
+    <string name="transcript_cancelled">Cancelled</string>
+    <string name="transcript_exit">Exit %1$d</string>
+    <string name="tokens">%1$s tokens</string>
+    <plurals name="images">
+        <item quantity="one">%d image</item>
+        <item quantity="other">%d images</item>
+    </plurals>
+    <plurals name="trace_calls">
+        <item quantity="one">%d tool call</item>
+        <item quantity="other">%d tool calls</item>
+    </plurals>
+    <plurals name="trace_messages">
+        <item quantity="one">%d message</item>
+        <item quantity="other">%d messages</item>
+    </plurals>
+    <plurals name="trace_failed">
+        <item quantity="one">%d failed</item>
+        <item quantity="other">%d failed</item>
+    </plurals>
+    <string name="show_password">Show password</string>
+    <string name="hide_password">Hide password</string>
 </resources>

@@ -40,7 +40,22 @@ data class SessionsUiState(
             .sortedByDescending { it.updatedAt }
 }
 
-class SessionsViewModel(private val container: AppContainer) : ViewModel() {
+/** What the chat list can ask for; the screen itself holds no list state. */
+interface SessionsActions {
+    fun refresh()
+    fun loadMore()
+    fun setProject(project: String?)
+    fun setQuery(query: String)
+    fun setShowArchived(show: Boolean)
+    fun createSession(onCreated: (String) -> Unit)
+    fun createProject(name: String)
+    fun rename(id: String, title: String)
+    fun archive(id: String, archived: Boolean)
+    fun delete(id: String)
+    fun dismissError()
+}
+
+class SessionsViewModel(private val container: AppContainer) : ViewModel(), SessionsActions {
     private val _state = MutableStateFlow(SessionsUiState())
     val state: StateFlow<SessionsUiState> = _state.asStateFlow()
 
@@ -54,7 +69,7 @@ class SessionsViewModel(private val container: AppContainer) : ViewModel() {
         viewModelScope.launch { loadProjects() }
     }
 
-    fun refresh() {
+    override fun refresh() {
         val client = api ?: return
         _state.update { it.copy(loading = true) }
         loadFirstPage(client)
@@ -118,7 +133,7 @@ class SessionsViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
-    fun loadMore() {
+    override fun loadMore() {
         val client = api ?: return
         val current = _state.value
         val cursor = current.nextCursor ?: return
@@ -147,9 +162,9 @@ class SessionsViewModel(private val container: AppContainer) : ViewModel() {
             .onSuccess { projects -> _state.update { it.copy(projects = projects) } }
     }
 
-    fun setProject(project: String?) = _state.update { it.copy(project = project) }
+    override fun setProject(project: String?) = _state.update { it.copy(project = project) }
 
-    fun setQuery(query: String) {
+    override fun setQuery(query: String) {
         _state.update { it.copy(query = query) }
         queryJob?.cancel()
         queryJob = viewModelScope.launch {
@@ -158,12 +173,12 @@ class SessionsViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
-    fun setShowArchived(show: Boolean) {
+    override fun setShowArchived(show: Boolean) {
         _state.update { it.copy(showArchived = show) }
         api?.let { loadFirstPage(it) }
     }
 
-    fun createSession(onCreated: (String) -> Unit) {
+    override fun createSession(onCreated: (String) -> Unit) {
         val client = api ?: return
         if (_state.value.creating) return
         _state.update { it.copy(creating = true) }
@@ -179,7 +194,7 @@ class SessionsViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
-    fun createProject(name: String) {
+    override fun createProject(name: String) {
         val client = api ?: return
         val trimmed = name.trim()
         if (trimmed.isEmpty()) return
@@ -194,7 +209,7 @@ class SessionsViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
-    fun rename(id: String, title: String) {
+    override fun rename(id: String, title: String) {
         val client = api ?: return
         viewModelScope.launch {
             runCatching { client.renameSession(id, title) }
@@ -202,7 +217,7 @@ class SessionsViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
-    fun archive(id: String, archived: Boolean) {
+    override fun archive(id: String, archived: Boolean) {
         val client = api ?: return
         viewModelScope.launch {
             runCatching { client.archiveSession(id, archived) }
@@ -210,7 +225,7 @@ class SessionsViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
-    fun delete(id: String) {
+    override fun delete(id: String) {
         val client = api ?: return
         viewModelScope.launch {
             runCatching { client.deleteSession(id) }
@@ -218,7 +233,7 @@ class SessionsViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
-    fun dismissError() = _state.update { it.copy(error = null) }
+    override fun dismissError() = _state.update { it.copy(error = null) }
 
     class Factory(private val container: AppContainer) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")

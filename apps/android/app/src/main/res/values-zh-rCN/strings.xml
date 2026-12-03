@@ -7,8 +7,6 @@
     <string name="instance_url">实例地址</string>
     <string name="instance_hint">http://192.168.1.20:3000</string>
     <string name="connect">连接</string>
-    <string name="connecting">正在连接…</string>
-    <string name="connect_privacy">登录信息只保存在本机。</string>
 
     <string name="login_title">欢迎回来</string>
     <string name="setup_title">创建你的账号</string>
@@ -22,7 +20,6 @@
     <string name="password_hint">至少 8 个字符</string>
 
     <string name="sessions_title">对话</string>
-    <string name="sessions_subtitle">%1$s · %2$s</string>
     <string name="new_chat">新对话</string>
     <string name="search_chats">搜索对话</string>
     <string name="all_projects">所有项目</string>
@@ -30,7 +27,6 @@
     <string name="no_chats_body">开始一个对话，它会出现在这里。</string>
     <string name="no_results">没有匹配的对话。</string>
     <string name="archived">已归档</string>
-    <string name="active">进行中</string>
     <string name="show_archived">显示已归档</string>
     <string name="hide_archived">隐藏已归档</string>
     <string name="rename">重命名</string>
@@ -47,13 +43,9 @@
     <string name="theme_system">跟随系统</string>
     <string name="theme_light">浅色</string>
     <string name="theme_dark">深色</string>
-    <string name="dynamic_color">使用壁纸颜色</string>
-    <string name="dynamic_color_body">Android 12 及以上的 Material You 主题。</string>
     <string name="account">账号</string>
     <string name="sign_out">退出登录</string>
     <string name="version">版本 %1$s</string>
-    <string name="instance">实例</string>
-    <string name="project">项目</string>
     <string name="new_project">新建项目</string>
     <string name="project_name">项目名称</string>
     <string name="create">创建</string>
@@ -62,12 +54,9 @@
     <string name="send">发送</string>
     <string name="stop">停止</string>
     <string name="working">正在工作…</string>
-    <string name="thinking">思考</string>
     <string name="thinking_level">思考等级</string>
     <string name="model">模型</string>
-    <string name="context_usage">上下文</string>
     <string name="usage_title">上下文窗口</string>
-    <string name="usage_unknown">收到第一条回复后显示用量。</string>
     <string name="retrying">正在重试（%1$d/%2$d）…</string>
     <string name="trust_title">信任这个目录？</string>
     <string name="trust_body">%1$s 会在这里执行命令。可以信任一次，或让这个目录继承上级目录的信任。</string>
@@ -80,15 +69,9 @@
     <string name="status_running">运行中</string>
     <string name="status_exited">已停止</string>
     <string name="session_expired">登录已过期，请重新登录。</string>
-    <string name="error_generic">出了点问题。</string>
-    <string name="copy">复制</string>
-    <string name="copied">已复制</string>
     <string name="expand">展开</string>
     <string name="collapse">收起</string>
     <string name="compact">压缩上下文</string>
-    <string name="compact_hint">总结对话以释放空间。</string>
-    <string name="messages">消息</string>
-    <string name="open_settings">打开设置</string>
     <string name="back">返回</string>
     <string name="error_unreachable">连接不上服务器，请检查地址和网络。</string>
     <string name="error_invalid_url">请使用 http:// 或 https:// 开头的地址，不要带路径。</string>
@@ -103,22 +86,46 @@
     <string name="refresh">刷新</string>
     <string name="close">关闭</string>
     <string name="chat_empty_title">打个招呼</string>
-    <string name="chat_empty_body">你的 agent 运行在自己的服务器上。让它读代码、跑命令，或者解释一个决定。</string>
-    <string name="tool_input">输入</string>
-    <string name="tool_output">输出</string>
-    <string name="tool_failed">失败</string>
-    <string name="tool_running">运行中</string>
     <string name="context_used">%1$s / %2$s tokens</string>
-    <string name="context_percent">已用上下文窗口的 %1$d%%</string>
     <string name="show_usage">上下文用量</string>
-    <string name="archived_chat">已归档</string>
-    <string name="signed_in_as">已登录：%1$s</string>
     <string name="dialog_select">选择一个选项</string>
     <string name="dialog_submit">继续</string>
-    <string name="model_picker">模型</string>
-    <string name="thinking_off">关闭</string>
     <string name="compacting">正在压缩上下文…</string>
     <string name="stopped_hint">服务器上的 agent 已停止。</string>
     <string name="load_more">加载更多</string>
     <string name="load_earlier">加载更早的消息</string>
+    <string name="more">更多</string>
+    <string name="awaiting_response">正在等待回复…</string>
+    <string name="trace_thought">已思考</string>
+    <string name="trace_thinking">思考中…</string>
+    <string name="trace_message">消息</string>
+    <string name="trace_status_running">运行中</string>
+    <string name="trace_status_done">完成</string>
+    <string name="trace_status_failed">失败</string>
+    <string name="trace_output_unavailable">无法加载工具输出。</string>
+    <string name="transcript_error">模型返回了错误。</string>
+    <string name="transcript_stopped">已停止。</string>
+    <string name="transcript_compacted">较早的消息已压缩</string>
+    <string name="transcript_branch">另一分支的摘要</string>
+    <string name="transcript_cancelled">已取消</string>
+    <string name="transcript_exit">退出码 %1$d</string>
+    <string name="tokens">%1$s tokens</string>
+    <plurals name="images">
+        <item quantity="one">%d 张图片</item>
+        <item quantity="other">%d 张图片</item>
+    </plurals>
+    <plurals name="trace_calls">
+        <item quantity="one">%d 个工具调用</item>
+        <item quantity="other">%d 个工具调用</item>
+    </plurals>
+    <plurals name="trace_messages">
+        <item quantity="one">%d 条消息</item>
+        <item quantity="other">%d 条消息</item>
+    </plurals>
+    <plurals name="trace_failed">
+        <item quantity="one">%d 个失败</item>
+        <item quantity="other">%d 个失败</item>
+    </plurals>
+    <string name="show_password">显示密码</string>
+    <string name="hide_password">隐藏密码</string>
 </resources>
