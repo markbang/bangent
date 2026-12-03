@@ -49,6 +49,11 @@ import dev.bangent.app.R
 import dev.bangent.app.data.ProjectDto
 import dev.bangent.app.data.SessionSummaryDto
 import dev.bangent.app.ui.components.DotLattice
+import dev.bangent.app.ui.components.settling
+import dev.bangent.app.ui.components.pressScale
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import dev.bangent.app.ui.components.Field
 import dev.bangent.app.ui.components.Hairline
 import dev.bangent.app.ui.components.IconAction
@@ -145,6 +150,7 @@ fun SessionsScreen(
                                 onRename = { renaming = session },
                                 onArchive = { actions.archive(session.id, !session.archived) },
                                 onDelete = { deleting = session },
+                                modifier = settling(),
                             )
                         }
                         if (state.nextCursor != null) {
@@ -286,11 +292,12 @@ private fun SessionRow(
     onRename: () -> Unit,
     onArchive: () -> Unit,
     onDelete: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     val colors = Bangent.colors
     var menu by remember { mutableStateOf(false) }
     Row(
-        Modifier
+        modifier
             .fillMaxWidth()
             .heightIn(min = 60.dp)
             .clickable(onClick = onClick)
@@ -341,12 +348,15 @@ private fun SessionRow(
 @Composable
 private fun NewChatButton(onClick: () -> Unit, busy: Boolean, modifier: Modifier = Modifier) {
     val colors = Bangent.colors
+    val source = remember { MutableInteractionSource() }
     Row(
         modifier
             .heightIn(min = 48.dp)
+            .clickable(source, indication = null, enabled = !busy, role = Role.Button, onClick = onClick)
+            .pressScale(source)
             .clip(Radius.lg)
             .background(colors.ink)
-            .clickable(enabled = !busy, role = Role.Button, onClick = onClick)
+            .indication(source, LocalIndication.current)
             .padding(start = 14.dp, end = 18.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),

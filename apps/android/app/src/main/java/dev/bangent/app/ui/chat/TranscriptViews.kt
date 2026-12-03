@@ -1,5 +1,7 @@
 package dev.bangent.app.ui.chat
 
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.animation.core.VisibilityThreshold
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Base64
@@ -492,8 +494,8 @@ private fun DisclosureRow(open: Boolean, onToggle: () -> Unit, content: @Composa
 private fun Reveal(open: Boolean, content: @Composable () -> Unit) {
     AnimatedVisibility(
         visible = open,
-        enter = expandVertically(Motion.base()) + fadeIn(Motion.base()),
-        exit = shrinkVertically(Motion.base()) + fadeOut(Motion.fast()),
+        enter = expandVertically(Motion.size(IntSize.VisibilityThreshold)) + fadeIn(Motion.base()),
+        exit = shrinkVertically(Motion.size(IntSize.VisibilityThreshold)) + fadeOut(Motion.fast()),
     ) { content() }
 }
 

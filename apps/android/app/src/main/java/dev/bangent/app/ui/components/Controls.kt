@@ -3,6 +3,8 @@ package dev.bangent.app.ui.components
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -11,6 +13,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -19,9 +22,9 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.ripple
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MenuDefaults
@@ -37,11 +40,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import dev.bangent.app.R
 import dev.bangent.app.ui.theme.Bangent
 import dev.bangent.app.ui.theme.Radius
 import dev.bangent.app.ui.theme.TextStyles
@@ -49,7 +55,7 @@ import dev.bangent.app.ui.theme.TextStyles
 private val ControlHeight = 44.dp
 private val ControlPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
 
-/** The page's one inverted, solid action. */
+/** The page's one inverted, solid action. It gives slightly under the finger; its 48 dp touch target does not move. */
 @Composable
 fun PrimaryButton(
     text: String,
@@ -59,24 +65,27 @@ fun PrimaryButton(
     busy: Boolean = false,
 ) {
     val colors = Bangent.colors
-    Button(
-        onClick = onClick,
-        enabled = enabled && !busy,
-        modifier = modifier.heightIn(min = ControlHeight),
-        shape = Radius.sm,
-        contentPadding = ControlPadding,
-        colors = ButtonDefaults.buttonColors(
-            containerColor = colors.ink,
-            contentColor = colors.surface,
-            disabledContainerColor = if (busy) colors.ink else colors.surface2,
-            disabledContentColor = if (busy) colors.surface else colors.ink2,
-        ),
-        elevation = null,
+    val solid = enabled || busy
+    val ink = if (solid) colors.surface else colors.ink2
+    val source = remember { MutableInteractionSource() }
+    Row(
+        modifier
+            .heightIn(min = ControlHeight)
+            .minimumInteractiveComponentSize()
+            .clickable(source, indication = null, enabled = enabled && !busy, role = Role.Button, onClick = onClick)
+            .pressScale(source)
+            .clip(Radius.sm)
+            .background(if (solid) colors.ink else colors.surface2)
+            .indication(source, ripple(color = ink))
+            .defaultMinSize(minWidth = ButtonDefaults.MinWidth, minHeight = ButtonDefaults.MinHeight)
+            .padding(ControlPadding),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
     ) {
         if (busy) {
-            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = colors.surface)
+            DotLattice(size = 16.dp, color = ink, label = stringResource(R.string.working))
         } else {
-            Text(text, style = TextStyles.control)
+            Text(text, style = TextStyles.control, color = ink)
         }
     }
 }

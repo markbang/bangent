@@ -3,6 +3,11 @@ package dev.bangent.app.ui
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.core.VisibilityThreshold
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -64,7 +69,7 @@ fun AppRoot(container: AppContainer) {
             AnimatedContent(
                 targetState = auth,
                 contentKey = { it::class },
-                transitionSpec = { fadeIn(Motion.base()) togetherWith fadeOut(Motion.base()) },
+                transitionSpec = { (fadeIn(Motion.base()) + scaleIn(Motion.spatial(), initialScale = 0.94f)) togetherWith fadeOut(Motion.fast()) },
                 label = "auth",
             ) { state ->
                 when (state) {
@@ -93,7 +98,14 @@ private fun MainNavigation(container: AppContainer, signedIn: AuthState.SignedIn
     val navController = rememberNavController()
     val sessions: SessionsViewModel = viewModel(factory = SessionsViewModel.Factory(container))
 
-    NavHost(navController = navController, startDestination = "sessions") {
+    NavHost(
+        navController = navController,
+        startDestination = "sessions",
+        enterTransition = { slideInHorizontally(Motion.spatial(IntOffset.VisibilityThreshold)) { it / 5 } + fadeIn(Motion.base()) },
+        exitTransition = { slideOutHorizontally(Motion.spatial(IntOffset.VisibilityThreshold)) { -it / 10 } + fadeOut(Motion.fast()) },
+        popEnterTransition = { slideInHorizontally(Motion.spatial(IntOffset.VisibilityThreshold)) { -it / 10 } + fadeIn(Motion.base()) },
+        popExitTransition = { slideOutHorizontally(Motion.spatial(IntOffset.VisibilityThreshold)) { it / 5 } + fadeOut(Motion.fast()) },
+    ) {
         composable("sessions") {
             SessionsScreen(
                 viewModel = sessions,

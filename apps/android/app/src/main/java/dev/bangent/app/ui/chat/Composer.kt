@@ -59,6 +59,9 @@ import dev.bangent.app.data.PickedFile
 import dev.bangent.app.data.Trigger
 import dev.bangent.app.data.formatMegabytes
 import dev.bangent.app.ui.components.DotLattice
+import dev.bangent.app.ui.components.pressScale
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import dev.bangent.app.ui.components.Hairline
 import dev.bangent.app.ui.components.IconAction
 import dev.bangent.app.ui.theme.Bangent
@@ -321,16 +324,18 @@ private fun RoundAction(
     enabled: Boolean = true,
     edge: Color? = null,
 ) {
+    val source = remember { MutableInteractionSource() }
     Box(
         Modifier
             .size(44.dp)
-            .clickable(enabled = enabled, role = Role.Button, onClickLabel = label, onClick = onClick)
+            .clickable(source, LocalIndication.current, enabled = enabled, role = Role.Button, onClickLabel = label, onClick = onClick)
             .semantics { contentDescription = label },
         contentAlignment = Alignment.Center,
     ) {
         Box(
             Modifier
                 .size(36.dp)
+                .pressScale(source)
                 .background(fill, CircleShape)
                 .then(if (edge != null) Modifier.border(1.dp, edge, CircleShape) else Modifier),
             contentAlignment = Alignment.Center,

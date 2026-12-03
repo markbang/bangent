@@ -93,4 +93,4 @@ app/src/main/java/dev/bangent/app/
   BangentApp.kt  Application, container, auth and theme state
 ```
 
-Material 3 Expressive APIs are still internal in the pinned `material3` 1.4.0, so the app owns its expressive motion (`ui/theme/Motion.kt`), dot-lattice loader and larger shapes instead of calling framework-internal composables.
+Material 3 Expressive APIs are still internal in the pinned `material3` 1.4.0, so the app owns its expressive motion (`ui/theme/Motion.kt`: springs for spatial change and pressed controls) and dot-lattice loader instead of calling framework-internal composables. Shapes keep the shared 6, 8 and 12 dp corner scale.

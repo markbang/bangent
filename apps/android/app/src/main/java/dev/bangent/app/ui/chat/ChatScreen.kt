@@ -1,5 +1,9 @@
 package dev.bangent.app.ui.chat
 
+import dev.bangent.app.ui.theme.Motion
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.animation.core.Animatable
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -407,6 +411,9 @@ private fun Thread(state: ChatUiState, actions: ChatActions, modifier: Modifier)
     val colors = Bangent.colors
     val blocks = remember(state.view, state.base) { Transcript.blocks(state.view, state.base) }
     val listState = rememberLazyListState()
+    val arrivals = remember { Arrivals() }
+    val loaded = !state.loading && (blocks.isNotEmpty() || state.error == null)
+    remember(blocks, loaded) { arrivals.next(blocks.map { it.id }, loaded) }
     val last = blocks.lastOrNull()
     val tail = when (last) {
         is Block.Text -> last.text.length
@@ -453,15 +460,21 @@ private fun Thread(state: ChatUiState, actions: ChatActions, modifier: Modifier)
                 }
             }
             items(blocks, key = { it.id }, contentType = { it::class }) { block ->
-                TranscriptBlock(
-                    block = block,
-                    pending = state.view.running && block === last,
-                    loadResult = actions::loadToolResult,
-                )
+                Box(Modifier.animateItem(fadeInSpec = Motion.base(), placementSpec = null, fadeOutSpec = null).rise { arrivals.take(block.id) }) {
+                    TranscriptBlock(
+                        block = block,
+                        pending = state.view.running && block === last,
+                        loadResult = actions::loadToolResult,
+                    )
+                }
             }
             if (state.view.awaitingResponse) {
                 item(key = "awaiting") {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.heightIn(min = 40.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.animateItem(fadeInSpec = Motion.base(), placementSpec = null, fadeOutSpec = null).heightIn(min = 40.dp),
+                    ) {
                         DotLattice(size = 14.dp, color = colors.ink2, label = null)
                         Text(stringResource(R.string.awaiting_response), style = TextStyles.caption, color = colors.ink2)
                     }
@@ -662,3 +675,12 @@ private fun UsageDialog(state: ChatUiState, onDismiss: () -> Unit) {
 }
 
 private fun format(value: Number): String = NumberFormat.getIntegerInstance().format(value)
+
+/** A row that arrived while the chat was open rises the last few dp into place. */
+@Composable
+private fun Modifier.rise(arriving: () -> Boolean): Modifier {
+    val distance = with(LocalDensity.current) { 16.dp.toPx() }
+    val offset = remember { Animatable(if (arriving()) distance else 0f) }
+    LaunchedEffect(Unit) { offset.animateTo(0f, Motion.spatial()) }
+    return graphicsLayer { translationY = offset.value }
+}
