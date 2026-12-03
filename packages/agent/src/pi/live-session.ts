@@ -241,7 +241,7 @@ export class LiveSession {
       let taken = false
       const accept = (disposition: 'started' | 'queued' | 'handled') => {
         taken = true
-        if (requestId) {this.#push({ type: 'bangent_prompt_taken', requestId })}
+        if (requestId) {this.#push({ type: 'bangent_prompt_taken', requestId, ...(disposition === 'started' && { started: true }) })}
         resolve(disposition)
       }
       this.#session

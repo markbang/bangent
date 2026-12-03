@@ -40,6 +40,8 @@ export type SessionView = {
   tools: Record<string, ToolRun>
   /** Between `agent_start` and `agent_settled`. */
   running: boolean
+  /** A new run has been accepted or started but has no visible assistant output yet. */
+  awaitingResponse: boolean
   /** Recent client submissions Pi accepted, including queued and extension-handled input. */
   promptReceipts: Array<string>
   queue: { steering: Array<string>; followUp: Array<string> }
@@ -75,6 +77,7 @@ export function createSessionView(init: Partial<Pick<SessionView, 'messages' | '
     partialArgs: {},
     tools: {},
     running: false,
+    awaitingResponse: false,
     promptReceipts: [],
     queue: { steering: [], followUp: [] },
     compacting: null,
@@ -133,6 +136,11 @@ function applyDelta(view: SessionView, event: AssistantMessageEvent): SessionVie
   }
 }
 
+function hasVisibleOutput(message: AssistantMessage): boolean {
+  return message.stopReason === 'error' || message.stopReason === 'aborted' ||
+    message.content.some((block) => block.type === 'toolCall' || (block.type === 'text' ? block.text : block.thinking).trim() !== '')
+}
+
 function applyUi(view: SessionView, request: UiRequest): SessionView {
   if (isDialog(request)) {return view.dialogs.some((dialog) => dialog.id === request.id) ? view : { ...view, dialogs: [...view.dialogs, request] }}
   switch (request.method) {
@@ -162,19 +170,21 @@ function finishedTools(tools: Record<string, ToolRun>): Record<string, ToolRun> 
 export function applyRecord(view: SessionView, record: SessionRecord): SessionView {
   switch (record.type) {
     case 'agent_start':
-      return { ...view, running: true }
+      return { ...view, running: true, awaitingResponse: !view.running || view.awaitingResponse }
     case 'agent_settled':
-      return { ...view, running: false, retry: null, streaming: null, partialArgs: {}, tools: finishedTools(view.tools) }
+      return { ...view, running: false, awaitingResponse: false, retry: null, streaming: null, partialArgs: {}, tools: finishedTools(view.tools) }
     case 'message_start':
       if (record.message.role !== 'assistant') {return view}
-      return { ...view, streaming: { ...record.message, content: [...record.message.content] }, partialArgs: {} }
-    case 'message_update':
-      return applyDelta(view, record.assistantMessageEvent)
+      return { ...view, awaitingResponse: view.awaitingResponse && !hasVisibleOutput(record.message), streaming: { ...record.message, content: [...record.message.content] }, partialArgs: {} }
+    case 'message_update': {
+      const next = applyDelta(view, record.assistantMessageEvent)
+      return view.awaitingResponse && next.streaming && hasVisibleOutput(next.streaming) ? { ...next, awaitingResponse: false } : next
+    }
     case 'message_end':
-      if (record.message.role === 'assistant') {return { ...view, streaming: null, partialArgs: {}, messages: [...view.messages, record.message] }}
+      if (record.message.role === 'assistant') {return { ...view, awaitingResponse: view.awaitingResponse && !hasVisibleOutput(record.message), streaming: null, partialArgs: {}, messages: [...view.messages, record.message] }}
       return { ...view, messages: [...view.messages, record.message] }
     case 'tool_execution_start':
-      return { ...view, tools: { ...view.tools, [record.toolCallId]: { toolCallId: record.toolCallId, toolName: record.toolName, args: record.args, running: true } } }
+      return { ...view, awaitingResponse: false, tools: { ...view.tools, [record.toolCallId]: { toolCallId: record.toolCallId, toolName: record.toolName, args: record.args, running: true } } }
     case 'tool_execution_update': {
       const run = view.tools[record.toolCallId] ?? { toolCallId: record.toolCallId, toolName: record.toolName, args: record.args, running: true }
       return { ...view, tools: { ...view.tools, [record.toolCallId]: { ...run, partialResult: record.partialResult } } }
@@ -185,7 +195,7 @@ export function applyRecord(view: SessionView, record: SessionRecord): SessionVi
       return { ...view, tools: { ...view.tools, [record.toolCallId]: ended } }
     }
     case 'bangent_prompt_taken':
-      return { ...view, promptReceipts: [...view.promptReceipts.slice(-63), record.requestId] }
+      return { ...view, awaitingResponse: view.awaitingResponse || (record.started === true && !view.running), promptReceipts: [...view.promptReceipts.slice(-63), record.requestId] }
     case 'queue_update':
       return { ...view, queue: { steering: record.steering, followUp: record.followUp } }
     case 'session_info_changed': {
@@ -213,7 +223,7 @@ export function applyRecord(view: SessionView, record: SessionRecord): SessionVi
     case 'extension_ui_request':
       return applyUi(view, record)
     case 'bangent_host':
-      return { ...view, host: { status: record.status, ...(record.error !== undefined && { error: record.error }) }, ...(record.status === 'exited' && { running: false, streaming: null, dialogs: [], bash: null }) }
+      return { ...view, host: { status: record.status, ...(record.error !== undefined && { error: record.error }) }, ...(record.status === 'exited' && { running: false, awaitingResponse: false, streaming: null, dialogs: [], bash: null }) }
     case 'bangent_messages':
       return { ...view, messages: record.messages, turns: record.turns ?? view.turns }
     case 'bangent_state':

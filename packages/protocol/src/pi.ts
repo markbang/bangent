@@ -152,7 +152,7 @@ export type BangentRecord =
   | { type: 'bangent_state'; state: PiStateInfo }
   /** A dialog was answered, by this client or another, or ran out of time. */
   | { type: 'bangent_ui_closed'; id: string }
-  | { type: 'bangent_prompt_taken'; requestId: string }
+  | { type: 'bangent_prompt_taken'; requestId: string; started?: true }
   | { type: 'bangent_bash'; id: string; command: string; done: boolean }
   /** How long a run took, measured by the server and keyed by its last assistant message. */
   | { type: 'bangent_turn'; timestamp: number; durationMs: number }

@@ -1,4 +1,4 @@
-import { Button, Dialog, Icon, IconButton, Menu, Pane, PaneDivider, PaneGroup, Sheet, TextInput, visuallyHidden } from '@bangent/ui'
+import { Button, Dialog, Icon, IconButton, Menu, Pane, PaneDivider, PaneGroup, Sheet, Spinner, TextInput, visuallyHidden } from '@bangent/ui'
 import { breakpoint, border, color, pointer, radius, size, space, type } from '@bangent/ui/tokens.stylex'
 import { createSessionView, modelKey } from '@bangent/sdk';
 import type { CatalogModel, ChoicesAnswer, Project, ProjectList, SettingsView } from '@bangent/sdk';
@@ -330,6 +330,13 @@ const styles = create({
     fontSize: type.captionSize,
     lineHeight: type.captionLineHeight,
     color: color.ink3,
+  },
+  responseStatus: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: space.xs,
+    fontFamily: type.font,
+    color: color.ink2,
   },
 })
 
@@ -1046,6 +1053,10 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
   const hostError = view?.host.status === 'exited' ? view.host.error : undefined
   const widgets = Object.entries(view?.widgets ?? {})
   const statuses = Object.entries(view?.statuses ?? {})
+  const responseStatus = asks.length > 0 || view?.host.status === 'exited' || view?.retry || compacting || view?.bash ? undefined
+    : view?.awaitingResponse ? t('status.awaitingResponse')
+    : !running && (starting || pending.some((item) => !item.error)) ? t('transcript.sending')
+    : undefined
 
   return (
     <div data-testid="chat-page" {...props(styles.shell)}>
@@ -1283,6 +1294,13 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
               </div>
             ) : null}
             <div data-testid={statuses.length > 0 ? 'statuses' : undefined} {...props(styles.statuses)}>
+              {responseStatus ? (
+                <div {...props(styles.responseStatus)}>
+                  <progress aria-label={responseStatus} {...props(visuallyHidden.root)} />
+                  <span aria-hidden="true"><Spinner /></span>
+                  <span aria-hidden="true">{responseStatus}</span>
+                </div>
+              ) : null}
               {statuses.map(([key, text]) => <span key={key}>{text}</span>)}
             </div>
           </div>

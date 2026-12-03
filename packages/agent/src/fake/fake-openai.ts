@@ -42,6 +42,7 @@ const textOf = (content: unknown): string =>
  *   [[write: PATH|TEXT]]   -> text then one `write` tool call
  *   [[http:N]]             -> HTTP N error body
  *   [[slow]]               -> 60 text deltas, 100 ms apart
+ *   [[slow-start]]         -> the same stream, with a 3 second wait for its first chunk
  *   [[echo]]               -> the prompt itself, without the marker, as the reply
  *   anything else          -> text "ack: <prompt>", stop
  */
@@ -105,11 +106,12 @@ export class FakeProvider {
     if (bash) {return this.sse(reply, ['Running ', 'the command.'], { name: 'bash', arguments: JSON.stringify({ command: bash[1] }) })}
     if (write) {return this.sse(reply, ['Writing ', 'the file.'], { name: 'write', arguments: JSON.stringify({ path: write[1], content: write[2] }) })}
     if (text.includes('[[echo]]')) {return this.sse(reply, [text.replace('[[echo]]', '').trim()])}
-    if (text.includes('[[slow]]')) {return this.sse(reply, Array.from({ length: 60 }, (_, i) => `w${i} `), undefined, 100)}
+    const slowStart = text.includes('[[slow-start]]')
+    if (slowStart || text.includes('[[slow]]')) {return this.sse(reply, Array.from({ length: 60 }, (_, i) => `w${i} `), undefined, 100, slowStart ? 3000 : 100)}
     return this.sse(reply, ['ack: ', text.slice(0, 60)])
   }
 
-  private sse(reply: number, deltas: Array<string>, toolCall?: { name: string; arguments: string }, delayMs = 0) {
+  private sse(reply: number, deltas: Array<string>, toolCall?: { name: string; arguments: string }, delayMs = 0, firstDelayMs = delayMs) {
     const id = `fake-reply-${reply}`
     const base = { id, object: 'chat.completion.chunk', created: 0, model: 'fake-1' }
     const chunks: Array<JsonObject> = deltas.map((content, i) => {
@@ -134,7 +136,7 @@ export class FakeProvider {
               controller.close()
             }
             done()
-          }, delayMs)
+          }, index === 0 ? firstDelayMs : delayMs)
         }),
       cancel: () => clearTimeout(timer),
     })

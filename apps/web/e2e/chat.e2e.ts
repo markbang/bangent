@@ -119,6 +119,36 @@ test('the new-session page creates nothing until its first message is sent', asy
   await expect(lastAssistantText(page)).toHaveText('ack: first words')
 })
 
+test('sending shows progress until the first visible reply', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await open(page)
+  const create = Promise.withResolvers<void>()
+  await page.route('**/api/sessions', async (route) => {
+    if (route.request().method() !== 'POST') {return route.fallback()}
+    await create.promise
+    await route.continue()
+  })
+  const progress = page.getByRole('progressbar', { name: 'Sending…' })
+  await expect(progress).toHaveCount(0)
+  await composerInput(page).fill('Hello [[slow-start]]')
+  await page.getByTestId('send-button').click()
+  await expect(progress).toBeVisible()
+  await expect(page.getByText('Sending…', { exact: true })).toBeVisible()
+  create.resolve()
+
+  await sessionReady(page)
+  await expect(page.getByTestId('pending-message')).toHaveCount(0)
+  await expect(page.getByTestId('user-message')).toHaveText('Hello [[slow-start]]')
+  const waiting = page.getByRole('progressbar', { name: 'Waiting for a response…' })
+  await expect(waiting).toBeVisible()
+  await expect(page.getByText('Waiting for a response…', { exact: true })).toBeVisible()
+  await expect(lastAssistantText(page)).toHaveCount(0)
+  await shot(page, 'awaiting-response-1440')
+  await expect(lastAssistantText(page)).toContainText('w0')
+  await expect(waiting).toHaveCount(0)
+  await page.getByTestId('stop-button').click()
+})
+
 test('the first prompt: Pi answers, the session is titled, and a tool runs in the project itself', async ({ page }) => {
   const errors = trackErrors(page)
   await page.setViewportSize({ width: 1440, height: 900 })
@@ -631,6 +661,7 @@ test('a failed create keeps the text and retries from the new-session page', asy
   gate.resolve()
   const alert = page.getByRole('alert').filter({ hasText: 'failed with 503' })
   await expect(alert).toBeVisible()
+  await expect(page.getByRole('progressbar', { name: 'Sending…' })).toHaveCount(0)
   await expect(composerInput(page)).toHaveValue('typed before create')
   await alert.getByRole('button', { name: 'Retry' }).click()
   const id = await sessionReady(page)

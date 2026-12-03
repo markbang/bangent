@@ -73,6 +73,48 @@ describe('a captured Pi run folds into the conversation Pi kept', () => {
   })
 })
 
+describe('waiting for the first reply', () => {
+  const accepted = { type: 'bangent_prompt_taken', requestId: 'prompt-1', started: true } as const
+  const start = { type: 'agent_start' } as const
+  const settled = { type: 'agent_settled', aborted: false } as const
+  const assistant = { role: 'assistant', content: [], stopReason: 'pending', timestamp: 1 } as const
+
+  test('a started receipt bridges the gap before Pi starts but other receipts do not', () => {
+    expect(fold([{ type: 'bangent_prompt_taken', requestId: 'other' }]).awaitingResponse).toBe(false)
+    const acknowledged = fold([accepted])
+    expect(acknowledged.running).toBe(false)
+    expect(acknowledged.awaitingResponse).toBe(true)
+    expect(fold([start], acknowledged).awaitingResponse).toBe(true)
+  })
+
+  test('blank deltas and old messages do not count; the first text clears the wait until the next run', () => {
+    const waiting = fold([
+      start,
+      { type: 'message_update', assistantMessageEvent: { type: 'text_start', contentIndex: 0 } },
+      { type: 'message_update', assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: ' \n' } },
+    ], createSessionView({ messages: [{ ...assistant, content: [{ type: 'text', text: 'previous reply' }] }] }))
+    expect(waiting.awaitingResponse).toBe(true)
+    const answering = fold([{ type: 'message_update', assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: 'hello' } }], waiting)
+    expect(answering.awaitingResponse).toBe(false)
+    expect(fold([{ type: 'message_end', message: { ...assistant, content: [{ type: 'text', text: 'hello' }] } }, start], answering).awaitingResponse).toBe(false)
+    expect(fold([settled, start], answering).awaitingResponse).toBe(true)
+  })
+
+  const firstOutput: Array<SessionRecord> = [
+    { type: 'message_update', assistantMessageEvent: { type: 'thinking_delta', contentIndex: 0, delta: 'thinking' } },
+    { type: 'message_update', assistantMessageEvent: { type: 'toolcall_start', contentIndex: 0, id: 'tool-1', toolName: 'read' } },
+    { type: 'message_end', message: { ...assistant, content: [], stopReason: 'error', errorMessage: 'Unavailable' } },
+    { type: 'agent_settled', aborted: true },
+    { type: 'bangent_host', status: 'exited' },
+  ]
+  for (const record of firstOutput) {
+    const name = record.type === 'message_update' ? record.assistantMessageEvent.type : record.type
+    test(`${name} clears the wait even without reply text`, () => {
+      expect(fold([accepted, start, record]).awaitingResponse).toBe(false)
+    })
+  }
+})
+
 test('server-measured run durations are kept by assistant message timestamp', () => {
   const view = fold([
     { type: 'bangent_turn', timestamp: 1000, durationMs: 2500 },
