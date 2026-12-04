@@ -1,5 +1,6 @@
 package dev.bangent.app
 
+import android.content.res.Configuration
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -15,6 +16,13 @@ class MainActivity : ComponentActivity() {
         container = (application as BangentApp).container
         setContent {
             AppRoot(container)
+        }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (::container.isInitialized) {
+            container.onSystemConfigurationChanged()
         }
     }
 

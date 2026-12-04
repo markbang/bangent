@@ -43,6 +43,10 @@
     <string name="theme_system">跟随系统</string>
     <string name="theme_light">浅色</string>
     <string name="theme_dark">深色</string>
+    <string name="language">语言</string>
+    <string name="language_system">跟随系统</string>
+    <string name="language_english">English</string>
+    <string name="language_chinese">简体中文</string>
     <string name="account">账号</string>
     <string name="accounts">账号</string>
     <string name="add_account">添加账号</string>
@@ -200,6 +204,14 @@
     <string name="reconnecting">正在重新连接…</string>
     <string name="draft_save_failed">草稿保存失败，将自动重试。</string>
     <string name="usage_tokens_in_out">输入 %1$s · 输出 %2$s</string>
+    <string name="context_waiting">— / %1$s tokens</string>
+    <string name="usage_speed">速度</string>
+    <string name="usage_speed_value">%1$d tok/s</string>
+    <string name="usage_cache_read">缓存读取</string>
+    <string name="usage_cache_write">缓存写入</string>
+    <string name="usage_input">输入</string>
+    <string name="usage_output">输出</string>
+    <string name="usage_unavailable">暂无用量数据。</string>
     <string name="diff_truncated">仅显示前 %1$d / %2$d 行</string>
     <string name="diff_show_all">展开完整差异</string>
     <string name="error_load_chats">无法加载对话列表。</string>
