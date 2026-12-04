@@ -1,0 +1,293 @@
+package dev.bangent.app.ui.chat
+
+import android.app.Application
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
+import com.github.takahirom.roborazzi.captureRoboImage
+import dev.bangent.app.data.AppPreferences
+import dev.bangent.app.data.BuiltinCommand
+import dev.bangent.app.data.ChoicesDto
+import dev.bangent.app.data.CommandDto
+import dev.bangent.app.data.ContextUsageDto
+import dev.bangent.app.data.ModelDto
+import dev.bangent.app.data.PickedFile
+import dev.bangent.app.data.StatsDto
+import dev.bangent.app.data.ToolOutput
+import dev.bangent.app.data.TraceRange
+import dev.bangent.app.data.ViewDto
+import dev.bangent.app.ui.BangentPreviewSurface
+import dev.bangent.app.ui.DeviceQualifiers
+import dev.bangent.app.ui.assertMinTouchHeight
+import dev.bangent.app.ui.assertMinTouchTarget
+import dev.bangent.app.ui.previewFile
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [35], application = Application::class)
+class ChatScreenUiTest {
+    @get:Rule
+    val composeRule = createComposeRule()
+
+    private val json = AppPreferences.json
+
+    @Test
+    @Config(qualifiers = DeviceQualifiers.EN_LIGHT_412)
+    fun chatScreen_codeBlockAndDeferredTraceAndDiffExpansion_lightEn412() {
+        val actions = FakeChatActions()
+        val deferredTraceContent = json.parseToJsonElement(
+            """
+            [
+              {"type":"thinking","contentIndex":0,"thinking":"Inspecting fixed retry delay in SessionSync.kt."},
+              {"type":"toolCall","contentIndex":1,"id":"call-edit-1","name":"edit","arguments":{"path":"apps/android/app/src/main/java/dev/bangent/app/ui/chat/SessionSync.kt"}}
+            ]
+            """.trimIndent(),
+        ).jsonArray.map { it.jsonObject }
+        actions.tracePayload = mapOf(21L to deferredTraceContent)
+        actions.toolOutputs["call-edit-1"] = ToolOutput(
+            text = "Updated retry backoff",
+            diff = """
+                --- a/SessionSync.kt
+                +++ b/SessionSync.kt
+                @@ -28,2 +28,4 @@
+                -private const val RETRY_MS = 1500L
+                +private const val INITIAL_RETRY_MS = 1000L
+                +private const val MAX_RETRY_MS = 15000L
+            """.trimIndent(),
+        )
+
+        val view = json.decodeFromString(
+            ViewDto.serializer(),
+            """
+            {
+              "host": {"status": "running"},
+              "messages": [
+                {"role": "user", "content": "Add bounded exponential backoff to SessionSync."},
+                {
+                  "role": "assistant",
+                  "timestamp": 1000,
+                  "usage": {"totalTokens": 2450, "cost": {"total": 0.0042}},
+                  "content": [
+                    {"type": "traceSummary", "contentIndex": 0, "endIndex": 2, "calls": ["call-edit-1"], "thoughts": 1}
+                  ]
+                },
+                {
+                  "role": "toolResult",
+                  "toolCallId": "call-edit-1",
+                  "toolName": "edit",
+                  "isError": false,
+                  "content": [],
+                  "outputDeferred": true
+                },
+                {
+                  "role": "assistant",
+                  "timestamp": 2000,
+                  "content": [
+                    {
+                      "type": "text",
+                      "contentIndex": 0,
+                      "text": "Updated `SessionSync.kt` to use bounded exponential backoff:\n\n```kotlin\nfun nextReconnectDelayMs(attempt: Int, initialMs: Long = 1000L, maxMs: Long = 15_000L): Long = (initialMs shl attempt.coerceAtMost(4)).coerceAtMost(maxMs)\n```"
+                    }
+                  ]
+                }
+              ],
+              "turns": [{"timestamp": 1000, "durationMs": 1400}],
+              "state": {"model": {"provider": "anthropic", "id": "claude-sonnet-4", "name": "Claude Sonnet 4"}, "thinkingLevel": "medium"}
+            }
+            """.trimIndent(),
+        )
+
+        val state = ChatUiState(
+            loading = false,
+            view = view,
+            title = "SessionSync backoff",
+            project = "bangent",
+            historyBefore = "e1:20",
+            traceEpoch = "e1",
+            cwd = "/workspace/bangent",
+            stats = StatsDto(contextUsage = ContextUsageDto(tokens = 38_000, contextWindow = 200_000, percent = 19.0)),
+            choices = ChoicesDto(
+                models = listOf(ModelDto(provider = "anthropic", id = "claude-sonnet-4", name = "Claude Sonnet 4")),
+            ),
+        )
+
+        composeRule.setContent {
+            BangentPreviewSurface(darkTheme = false) {
+                ChatScreen(
+                    state = state,
+                    actions = actions,
+                    onBack = {},
+                    onOpen = {},
+                    onFiles = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("SessionSync backoff").assertIsDisplayed()
+        composeRule.onNodeWithText("nextReconnectDelayMs", substring = true).assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Add files").assertMinTouchTarget()
+        composeRule.onNodeWithContentDescription("Send").assertMinTouchTarget()
+        composeRule.onNodeWithText("Claude Sonnet 4").assertMinTouchHeight()
+
+        composeRule.onNodeWithContentDescription("Show more").performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf("e1" to TraceRange(21, 22)), actions.traceCalls)
+
+        composeRule.onNodeWithText("edit apps/android/app/src/main/java/dev/bangent/app/ui/chat/SessionSync.kt")
+            .assertIsDisplayed()
+            .assertMinTouchHeight()
+            .performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(listOf("call-edit-1"), actions.toolResultCalls)
+        composeRule.onNodeWithText("+private const val INITIAL_RETRY_MS = 1000L", substring = true)
+            .assertIsDisplayed()
+
+        composeRule.onRoot().captureRoboImage(previewFile("chat_diff_code_light_en_412"))
+    }
+
+    @Test
+    @Config(qualifiers = DeviceQualifiers.ZH_DARK_360)
+    fun chatScreen_composerCommandsAndMentions_darkZh360() {
+        val actions = FakeChatActions()
+        val view = json.decodeFromString(
+            ViewDto.serializer(),
+            """
+            {
+              "host": {"status": "running"},
+              "messages": [
+                {"role": "user", "content": "请检查 DESIGN.md 中的触控热区与暗色 token。"},
+                {
+                  "role": "assistant",
+                  "content": [
+                    {
+                      "type": "text",
+                      "contentIndex": 0,
+                      "text": "已核对暗色主题 paper `#111111` 与 44dp 热区规范：\n\n```kotlin\nprivate val ControlHeight = 44.dp\n```"
+                    }
+                  ]
+                }
+              ],
+              "state": {"model": {"provider": "anthropic", "id": "claude-sonnet-4", "name": "Claude Sonnet 4"}}
+            }
+            """.trimIndent(),
+        )
+
+        var uiState by mutableStateOf(
+            ChatUiState(
+                loading = false,
+                view = view,
+                title = "暗色主题与热区核对",
+                project = "bangent",
+                choices = ChoicesDto(
+                    models = listOf(ModelDto(provider = "anthropic", id = "claude-sonnet-4", name = "Claude Sonnet 4")),
+                    commands = listOf(CommandDto(name = "review", description = "审查当前改动", source = "skill")),
+                ),
+                mentionFiles = listOf(
+                    "DESIGN.md",
+                    "docs/design/tokens.json",
+                    "apps/android/app/build.gradle.kts",
+                ),
+            ),
+        )
+        actions.onDraft = { uiState = uiState.copy(draft = it) }
+
+        composeRule.setContent {
+            BangentPreviewSurface(darkTheme = true) {
+                ChatScreen(
+                    state = uiState,
+                    actions = actions,
+                    onBack = {},
+                    onOpen = {},
+                    onFiles = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("暗色主题与热区核对").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("添加文件").assertMinTouchTarget()
+        composeRule.onNodeWithContentDescription("发送").assertMinTouchTarget()
+
+        composeRule.onNodeWithContentDescription("给 Bangent 发消息…").performTextInput("/co")
+        composeRule.onNodeWithText("/compact").assertIsDisplayed().performClick()
+        assertEquals(listOf(BuiltinCommand.Compact), actions.commandsRun)
+        assertTrue(actions.loadChoicesCalls > 0)
+
+        composeRule.onNodeWithContentDescription("给 Bangent 发消息…").performTextInput("参考 @DE")
+        composeRule.onNodeWithText("DESIGN.md").assertIsDisplayed()
+        assertTrue("DE" in actions.mentionQueries)
+
+        composeRule.onRoot().captureRoboImage(previewFile("chat_composer_dark_zh_360"))
+    }
+
+    private class FakeChatActions : ChatActions {
+        var onDraft: (String) -> Unit = {}
+        var tracePayload: Map<Long, List<JsonObject>>? = null
+        val toolOutputs = mutableMapOf<String, ToolOutput>()
+        val traceCalls = mutableListOf<Pair<String, TraceRange>>()
+        val toolResultCalls = mutableListOf<String>()
+        val commandsRun = mutableListOf<BuiltinCommand>()
+        val mentionQueries = mutableListOf<String?>()
+        var loadChoicesCalls = 0
+
+        override fun onDraftChange(text: String) = onDraft(text)
+        override fun send(behavior: String?) = Unit
+        override fun attach(files: List<PickedFile>) = Unit
+        override fun removeAttachment(index: Int) = Unit
+        override fun runCommand(command: BuiltinCommand) {
+            commandsRun += command
+        }
+        override fun chooseFork(entryId: String?) = Unit
+        override fun setShared(shared: Boolean) = Unit
+        override fun loadProjects() = Unit
+        override fun moveTo(project: String) = Unit
+        override fun searchMentions(query: String?) {
+            mentionQueries += query
+        }
+        override fun askFile(path: String) = Unit
+        override fun consumeOpened() = Unit
+        override fun sharedPage(): String = "https://pi.home.lan/s/s1"
+        override fun abort() = Unit
+        override fun trust(choice: String) = Unit
+        override fun answerValue(dialogId: String, value: String) = Unit
+        override fun answerConfirmed(dialogId: String, confirmed: Boolean) = Unit
+        override fun cancelDialog(dialogId: String) = Unit
+        override fun loadChoices() {
+            loadChoicesCalls++
+        }
+        override fun selectModel(provider: String, modelId: String) = Unit
+        override fun selectThinking(level: String) = Unit
+        override fun loadStats(quiet: Boolean) = Unit
+        override fun rename(title: String) = Unit
+        override fun archive(archived: Boolean) = Unit
+        override fun delete() = Unit
+        override fun compact() = Unit
+        override fun dismissError() = Unit
+        override suspend fun loadTrace(epoch: String, range: TraceRange): Map<Long, List<JsonObject>>? {
+            traceCalls += epoch to range
+            return tracePayload
+        }
+        override suspend fun loadToolResult(callId: String): ToolOutput? {
+            toolResultCalls += callId
+            return toolOutputs[callId]
+        }
+    }
+}
