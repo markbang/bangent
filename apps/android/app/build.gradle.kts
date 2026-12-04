@@ -6,6 +6,7 @@ plugins {
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
     id("org.jetbrains.kotlin.plugin.serialization")
+    id("io.github.takahirom.roborazzi")
 }
 
 val keystoreProperties = Properties().apply {
@@ -96,8 +97,23 @@ android {
     }
 
     testOptions {
-        unitTests.isReturnDefaultValues = true
+        unitTests {
+            isReturnDefaultValues = true
+            isIncludeAndroidResources = true
+            all {
+                it.maxHeapSize = "2048m"
+                it.systemProperty("robolectric.graphicsMode", "NATIVE")
+                it.systemProperty(
+                    "roborazzi.record.filePathStrategy",
+                    "relativePathFromRoborazziContextOutputDirectory",
+                )
+            }
+        }
     }
+}
+
+roborazzi {
+    outputDir.set(layout.buildDirectory.dir("outputs/roborazzi"))
 }
 
 kotlin {
@@ -128,8 +144,15 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:5.1.0")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
+    debugImplementation("androidx.compose.ui:ui-test-manifest")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("com.squareup.okhttp3:mockwebserver3:5.1.0")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
+    testImplementation("androidx.test.ext:junit:1.3.0")
+    testImplementation("androidx.compose.ui:ui-test-junit4")
+    testImplementation("org.robolectric:robolectric:4.18.1")
+    testImplementation("io.github.takahirom.roborazzi:roborazzi:1.81.0")
+    testImplementation("io.github.takahirom.roborazzi:roborazzi-compose:1.81.0")
+    testImplementation("io.github.takahirom.roborazzi:roborazzi-junit-rule:1.81.0")
 }
