@@ -1,0 +1,165 @@
+name: Android emulator QA
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Optional git ref (branch, tag, or commit SHA) to test
+        required: false
+        default: ''
+        type: string
+  pull_request:
+    paths:
+      - '.github/workflows/android-emulator-qa.yml'
+      - 'apps/android/scripts/emulator-qa.sh'
+      - 'apps/android/app/src/androidTest/**'
+      - 'apps/android/app/src/debug/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-emulator-qa-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  emulator-qa:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      GRADLE_OPTS: -Dorg.gradle.jvmargs=-Xmx2048m -XX:MaxMetaspaceSize=512m
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.inputs.ref || '' }}
+
+      - name: Verify KVM and ensure ffmpeg
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/android-emulator-qa"
+          echo "QA_OUT_DIR=${RUNNER_TEMP}/android-emulator-qa" >> "$GITHUB_ENV"
+          if [ ! -e /dev/kvm ]; then
+            echo "::error::/dev/kvm is not available on this runner"
+            exit 1
+          fi
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules >/dev/null
+          sudo udevadm control --reload-rules || true
+          sudo udevadm trigger --name-match=kvm || true
+          sudo chmod 666 /dev/kvm
+          ls -la /dev/kvm
+          if [ ! -r /dev/kvm ] || [ ! -w /dev/kvm ]; then
+            echo "::error::/dev/kvm is not readable and writable by $(id -un)"
+            exit 1
+          fi
+          if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v ffprobe >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
+          ffmpeg -version | head -n 1
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platforms;android-36 build-tools;36.0.0'
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Assemble debug and androidTest APKs
+        working-directory: apps/android
+        run: ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest --no-daemon
+
+      - name: Cache AVD
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.android/avd/*
+            ~/.android/adb*
+          key: avd-api35-google_apis-x86_64-pixel6-v1
+
+      - name: Run functional E2E and system rendering QA (animations disabled)
+        uses: reactivecircus/android-emulator-runner@v2.38.0
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          avd-name: bangent_qa_api35
+          force-avd-creation: false
+          disable-animations: true
+          disable-linux-hw-accel: false
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: bash apps/android/scripts/emulator-qa.sh e2e
+
+      - name: Run M3E motion showcase with screenrecord (animations enabled)
+        uses: reactivecircus/android-emulator-runner@v2.38.0
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          avd-name: bangent_qa_api35
+          force-avd-creation: false
+          disable-animations: false
+          disable-linux-hw-accel: false
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: bash apps/android/scripts/emulator-qa.sh m3e
+
+      - name: Generate M3E motion contact sheet
+        if: always()
+        run: |
+          set -euo pipefail
+          OUT_DIR="${QA_OUT_DIR:-${RUNNER_TEMP}/android-emulator-qa}"
+          MP4="${OUT_DIR}/bangent-m3e-motion.mp4"
+          SHEET="${OUT_DIR}/m3e-motion-contact-sheet.png"
+          if [ -s "$MP4" ]; then
+            duration=$(ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 "$MP4" || true)
+            echo "Recorded M3E motion video duration: ${duration:-unknown}s"
+            fps=$(awk -v d="${duration:-10}" 'BEGIN { if (d + 0 <= 0.5) d = 10; printf "%.6f", 9.5 / d }')
+            ffmpeg -y -v warning -i "$MP4" \
+              -vf "fps=${fps},scale=360:-2:flags=lanczos,tile=3x3:padding=8:margin=8:color=0x1C1C1C" \
+              -frames:v 1 "$SHEET"
+            ls -lh "$SHEET"
+          else
+            echo "::warning::M3E motion recording not found or empty at $MP4"
+          fi
+
+      - name: Upload emulator QA artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bangent-android-emulator-qa
+          path: ${{ runner.temp }}/android-emulator-qa
+          if-no-files-found: error
+
+      - name: Verify required screenshots and M3E contact sheet
+        run: |
+          set -euo pipefail
+          required=(
+            "${QA_OUT_DIR}/screenshots/01_connect.png"
+            "${QA_OUT_DIR}/screenshots/02_login.png"
+            "${QA_OUT_DIR}/screenshots/03_sessions.png"
+            "${QA_OUT_DIR}/screenshots/04_chat_code_and_tool.png"
+            "${QA_OUT_DIR}/screenshots/05_chat_ime_compose.png"
+            "${QA_OUT_DIR}/screenshots/06_chat_sent_reply.png"
+            "${QA_OUT_DIR}/screenshots/07_settings_en_light.png"
+            "${QA_OUT_DIR}/screenshots/08_settings_zh_dark.png"
+            "${QA_OUT_DIR}/screenshots/09_usage_zh_dark.png"
+            "${QA_OUT_DIR}/bangent-m3e-motion.mp4"
+            "${QA_OUT_DIR}/m3e-motion-contact-sheet.png"
+          )
+          missing=0
+          for file in "${required[@]}"; do
+            if [ ! -s "$file" ]; then
+              echo "::error::Required QA artifact missing or empty: $file"
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then
+            exit 1
+          fi
+          echo "Verified all ${#required[@]} required emulator QA artifacts."
