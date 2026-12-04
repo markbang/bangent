@@ -5,7 +5,10 @@ import dev.bangent.app.data.SseEvent
 import dev.bangent.app.data.string
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
@@ -156,6 +159,40 @@ class SessionEventsTest {
         )
         assertTrue(unauthorized)
         assertEquals(1, authAttempts)
+    }
+
+    @Test
+    fun `cancelling followSessionEvents promptly closes the upstream stream without reconnecting`() = runTest {
+        var attempts = 0
+        var closed = false
+        val started = CompletableDeferred<Unit>()
+
+        val job = launch {
+            followSessionEvents(
+                initialCursor = "e1:1",
+                retryDelayMs = 100L,
+                events = {
+                    attempts++
+                    callbackFlow {
+                        started.complete(Unit)
+                        awaitClose { closed = true }
+                    }
+                },
+                onRecord = {},
+                onReset = { ResetResult.Stop },
+                onMoved = {},
+                onUnauthorized = {},
+                onMissing = {},
+            )
+        }
+
+        started.await()
+        assertFalse(closed)
+
+        job.cancel()
+        advanceUntilIdle()
+        assertTrue(closed)
+        assertEquals(1, attempts)
     }
 }
 

@@ -129,11 +129,11 @@ class ChatViewModel(
     private var mentionJob: Job? = null
     private val draftSaver = DraftSaver(
         scope = viewModelScope,
-        save = { draft -> api?.saveDraft(sessionId, draft) ?: throw AppFailure.Unauthorized },
+        save = { draft -> api.saveDraft(sessionId, draft) },
     )
     private val fileChecks = FileCheckQueue(
         scope = viewModelScope,
-        check = { batch -> (api ?: throw AppFailure.Unauthorized).checkFiles(sessionId, batch).files.toSet() },
+        check = { batch -> api.checkFiles(sessionId, batch).files.toSet() },
         onResolved = { resolved -> _state.update { st -> st.copy(files = st.files + resolved) } },
     )
 
@@ -557,8 +557,7 @@ class ChatViewModel(
     override fun dismissError() = _state.update { it.copy(error = null) }
 
     override suspend fun loadToolResult(callId: String): ToolOutput? = try {
-        val answer = api?.toolResult(sessionId, callId) ?: return null
-        toolOutput(answer)
+        toolOutput(api.toolResult(sessionId, callId))
     } catch (failure: CancellationException) {
         throw failure
     } catch (failure: Throwable) {
