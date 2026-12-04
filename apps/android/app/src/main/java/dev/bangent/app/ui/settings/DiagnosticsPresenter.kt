@@ -22,7 +22,7 @@ enum class DiagnosticsRowId(val tag: String) {
     Model("model"),
 }
 
-enum class DiagnosticsError(@StringRes val messageRes: Int) {
+enum class DiagnosticsError(@param:StringRes val messageRes: Int) {
     Unreachable(R.string.diagnostics_error_unreachable),
     Unauthorized(R.string.session_expired),
     RateLimited(R.string.error_rate_limited),
@@ -31,12 +31,12 @@ enum class DiagnosticsError(@StringRes val messageRes: Int) {
 
 data class DiagnosticsRowSpec(
     val id: DiagnosticsRowId,
-    @StringRes val labelRes: Int,
-    @StringRes val statusRes: Int,
+    @param:StringRes val labelRes: Int,
+    @param:StringRes val statusRes: Int,
     val tone: DiagnosticsTone,
     val rawStatus: String,
-    @StringRes val modeRes: Int? = null,
-    @StringRes val reasonRes: Int? = null,
+    @param:StringRes val modeRes: Int? = null,
+    @param:StringRes val reasonRes: Int? = null,
     val modelRef: String? = null,
     val latencyMs: Long? = null,
 )
