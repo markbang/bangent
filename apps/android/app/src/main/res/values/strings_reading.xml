@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="reading_copy_code">Copy code</string>
+    <string name="reading_copy_message">Copy message</string>
+    <string name="reading_copy_prompt">Copy prompt</string>
+    <string name="reading_copied">Copied</string>
+    <string name="reading_scroll_to_bottom">Scroll to bottom</string>
+    <string name="reading_streaming_live">Generating response</string>
+    <string name="reading_preview_image">Preview image</string>
+    <string name="reading_image_attachment">Attached image %1$d</string>
+    <string name="reading_close_preview">Close image preview</string>
+    <string name="reading_image_unavailable">Image could not be displayed.</string>
+</resources>

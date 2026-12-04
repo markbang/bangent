@@ -9,7 +9,11 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.rememberTransformableState
+import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,10 +21,12 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -33,10 +39,12 @@ import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -50,6 +58,7 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -66,6 +75,8 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import dev.bangent.app.R
 import dev.bangent.app.data.Block
 import dev.bangent.app.data.DiffLineKind
@@ -90,10 +101,12 @@ import dev.bangent.app.data.parseDiff
 import dev.bangent.app.data.string
 import dev.bangent.app.data.traceStats
 import dev.bangent.app.data.traceSummary
+import dev.bangent.app.ui.components.CopyActionButton
 import dev.bangent.app.ui.components.DotLattice
 import dev.bangent.app.ui.components.MarkdownText
 import dev.bangent.app.ui.components.QuietButton
 import dev.bangent.app.ui.components.Reveal
+import dev.bangent.app.ui.components.pressScale
 import dev.bangent.app.ui.theme.Bangent
 import dev.bangent.app.ui.theme.Motion
 import dev.bangent.app.ui.theme.Radius
@@ -105,10 +118,16 @@ import java.security.MessageDigest
 
 /** One row of the conversation. `pending` marks the trailing trace of a reply that is still coming. */
 @Composable
-fun TranscriptBlock(block: Block, pending: Boolean, traceEpoch: String?, actions: ChatActions) {
+fun TranscriptBlock(
+    block: Block,
+    pending: Boolean,
+    traceEpoch: String?,
+    actions: ChatActions,
+    onPreviewImage: (UserImage) -> Unit = {},
+) {
     when (block) {
-        is Block.User -> UserPrompt(block)
-        is Block.Text -> SelectionContainer { MarkdownText(block.text) }
+        is Block.User -> UserPrompt(block, onPreviewImage)
+        is Block.Text -> AssistantReply(block)
         is Block.Trace -> TurnTrace(block, pending, traceEpoch, actions)
         is Block.Bash -> BashRun(block)
         is Block.Summary -> Folded(
@@ -129,15 +148,45 @@ fun TranscriptBlock(block: Block, pending: Boolean, traceEpoch: String?, actions
     }
 }
 
+@Composable
+private fun AssistantReply(block: Block.Text) {
+    Column(Modifier.fillMaxWidth()) {
+        SelectionContainer { MarkdownText(block.text) }
+        if (!block.streaming && block.text.isNotBlank()) {
+            CopyActionButton(
+                textToCopy = block.text,
+                copyDescription = stringResource(R.string.reading_copy_message),
+                copiedDescription = stringResource(R.string.reading_copied),
+            )
+        }
+    }
+}
+
 /** The human's words, exactly as written, in a soft content-width tint. */
 @Composable
-private fun UserPrompt(block: Block.User) {
+private fun UserPrompt(block: Block.User, onPreviewImage: (UserImage) -> Unit) {
     val colors = Bangent.colors
     val width = LocalConfiguration.current.screenWidthDp.dp
-    Box(Modifier.fillMaxWidth().padding(top = 8.dp), contentAlignment = Alignment.CenterEnd) {
+    val maxBubbleWidth = if (block.text.isNotBlank()) {
+        minOf(width * 0.82f, (width - 80.dp).coerceAtLeast(180.dp), 560.dp)
+    } else {
+        minOf(width * 0.85f, 560.dp)
+    }
+    Row(
+        Modifier.fillMaxWidth().padding(top = 8.dp),
+        horizontalArrangement = Arrangement.End,
+        verticalAlignment = Alignment.Bottom,
+    ) {
+        if (block.text.isNotBlank()) {
+            CopyActionButton(
+                textToCopy = block.text,
+                copyDescription = stringResource(R.string.reading_copy_prompt),
+                copiedDescription = stringResource(R.string.reading_copied),
+            )
+        }
         Column(
             Modifier
-                .widthIn(max = minOf(width * 0.85f, 560.dp))
+                .widthIn(max = maxBubbleWidth)
                 .background(colors.surface2, UserShape)
                 .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -145,7 +194,7 @@ private fun UserPrompt(block: Block.User) {
             if (block.text.isNotBlank()) {
                 SelectionContainer { Text(block.text, style = TextStyles.body, color = colors.ink) }
             }
-            UserImages(block.images)
+            UserImages(block.images, onPreview = onPreviewImage)
         }
     }
 }
@@ -159,7 +208,7 @@ private sealed interface ThumbnailState {
 /** Attached pictures: decoded asynchronously on Dispatchers.Default with a process-wide LruCache and fixed-size placeholder. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun UserImages(images: List<UserImage>) {
+private fun UserImages(images: List<UserImage>, onPreview: (UserImage) -> Unit) {
     if (images.isEmpty()) return
     val colors = Bangent.colors
     val keys = remember(images) { images.map { ThumbnailCache.key(it.data) } }
@@ -186,7 +235,7 @@ private fun UserImages(images: List<UserImage>) {
         return
     }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        states.forEach { state ->
+        states.forEachIndexed { index, state ->
             when (state) {
                 ThumbnailState.Loading -> Box(
                     Modifier
@@ -198,11 +247,24 @@ private fun UserImages(images: List<UserImage>) {
 
                 is ThumbnailState.Ready -> {
                     val imageBitmap = remember(state.bitmap) { state.bitmap.asImageBitmap() }
+                    val source = remember { MutableInteractionSource() }
+                    val previewAction = stringResource(R.string.reading_preview_image)
                     Image(
                         bitmap = imageBitmap,
-                        contentDescription = null,
+                        contentDescription = stringResource(R.string.reading_image_attachment, index + 1),
                         contentScale = ContentScale.Crop,
-                        modifier = Modifier.size(width = THUMB_BOX_WIDTH, height = THUMB_BOX_HEIGHT).clip(Radius.md),
+                        modifier = Modifier
+                            .size(width = THUMB_BOX_WIDTH, height = THUMB_BOX_HEIGHT)
+                            .clickable(
+                                interactionSource = source,
+                                indication = null,
+                                role = Role.Button,
+                                onClickLabel = previewAction,
+                                onClick = { onPreview(images[index]) },
+                            )
+                            .pressScale(source)
+                            .clip(Radius.md)
+                            .indication(source, ripple(color = colors.ink)),
                     )
                 }
 
@@ -216,6 +278,7 @@ private val THUMB_BOX_WIDTH = 160.dp
 private val THUMB_BOX_HEIGHT = 120.dp
 private const val THUMB_WIDTH = 512
 private const val THUMB_HEIGHT = 384
+private const val PREVIEW_MAX_DIMENSION = 2048
 
 private object ThumbnailCache {
     private val maxKb = (Runtime.getRuntime().maxMemory() / 1024L / 8L).toInt().coerceIn(4 * 1024, 16 * 1024)
@@ -239,19 +302,132 @@ private object ThumbnailCache {
 
     fun decode(key: String, data: String): Bitmap? {
         cache.get(key)?.let { return it }
-        return thumbnail(data)?.also { cache.put(key, it) }
+        return decodeImage(data, THUMB_WIDTH, THUMB_HEIGHT)?.also { cache.put(key, it) }
     }
 }
 
-/** A base64 image at about thumbnail size; sampling halves it until neither side needs more. */
-private fun thumbnail(data: String): Bitmap? = runCatching {
+/** Decodes a base64 image sampled down to fit within [maxWidth] × [maxHeight]. */
+private fun decodeImage(data: String, maxWidth: Int, maxHeight: Int): Bitmap? = runCatching {
     val bytes = Base64.decode(data, Base64.DEFAULT)
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
     var sample = 1
-    while (bounds.outWidth / (sample * 2) >= THUMB_WIDTH || bounds.outHeight / (sample * 2) >= THUMB_HEIGHT) sample *= 2
+    while (bounds.outWidth / (sample * 2) >= maxWidth || bounds.outHeight / (sample * 2) >= maxHeight) sample *= 2
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
 }.getOrNull()
+
+/** Fullscreen preview for an attached user image, with pinch-to-zoom and >=44dp close action. */
+@Composable
+internal fun ImagePreviewDialog(image: UserImage, onDismiss: () -> Unit) {
+    val colors = Bangent.colors
+    val key = remember(image.data) { ThumbnailCache.key(image.data) }
+    val state by produceState<ThumbnailState>(
+        initialValue = ThumbnailCache.get(key)?.let(ThumbnailState::Ready) ?: ThumbnailState.Loading,
+        key1 = key,
+    ) {
+        val decoded = withContext(Dispatchers.Default) {
+            decodeImage(image.data, PREVIEW_MAX_DIMENSION, PREVIEW_MAX_DIMENSION)
+        }
+        value = decoded?.let(ThumbnailState::Ready)
+            ?: ThumbnailCache.get(key)?.let(ThumbnailState::Ready)
+            ?: ThumbnailState.Failed
+    }
+    var scale by remember(key) { mutableFloatStateOf(1f) }
+    var offset by remember(key) { mutableStateOf(Offset.Zero) }
+    val transformState = rememberTransformableState { zoomChange, panChange, _ ->
+        val nextScale = (scale * zoomChange).coerceIn(1f, 4f)
+        scale = nextScale
+        offset = if (nextScale > 1f) offset + panChange else Offset.Zero
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(colors.termBg.copy(alpha = 0.95f)),
+        ) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onDismiss,
+                    ),
+            )
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .padding(16.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                when (val current = state) {
+                    ThumbnailState.Loading -> DotLattice(
+                        size = 24.dp,
+                        color = colors.termInk,
+                        label = stringResource(R.string.loading),
+                    )
+
+                    is ThumbnailState.Ready -> {
+                        val imageBitmap = remember(current.bitmap) { current.bitmap.asImageBitmap() }
+                        Image(
+                            bitmap = imageBitmap,
+                            contentDescription = stringResource(R.string.reading_preview_image),
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    scaleX = scale
+                                    scaleY = scale
+                                    translationX = offset.x
+                                    translationY = offset.y
+                                }
+                                .transformable(state = transformState),
+                        )
+                    }
+
+                    ThumbnailState.Failed -> Text(
+                        text = stringResource(R.string.reading_image_unavailable),
+                        style = TextStyles.body,
+                        color = colors.termInk,
+                    )
+                }
+            }
+            val closeSource = remember { MutableInteractionSource() }
+            val closeLabel = stringResource(R.string.reading_close_preview)
+            Box(
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .statusBarsPadding()
+                    .padding(16.dp)
+                    .size(48.dp)
+                    .clickable(
+                        interactionSource = closeSource,
+                        indication = null,
+                        role = Role.Button,
+                        onClick = onDismiss,
+                    )
+                    .pressScale(closeSource)
+                    .clip(CircleShape)
+                    .background(colors.termBg.copy(alpha = 0.72f))
+                    .border(1.dp, colors.termInk.copy(alpha = 0.24f), CircleShape)
+                    .indication(closeSource, ripple(color = colors.termInk))
+                    .semantics { contentDescription = closeLabel },
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Close,
+                    contentDescription = null,
+                    tint = colors.termInk,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        }
+    }
+}
 
 private val UserShape = RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp, bottomEnd = 6.dp, bottomStart = 12.dp)
 
@@ -371,12 +547,23 @@ private fun ToolStepRow(step: ToolStep, loadResult: suspend (String) -> ToolOutp
             else -> R.string.trace_status_running
         },
     )
+    val source = remember { MutableInteractionSource() }
     Column(Modifier.fillMaxWidth()) {
         Row(
             Modifier
                 .fillMaxWidth()
                 .heightIn(min = 44.dp)
-                .then(if (expandable) Modifier.clickable(role = Role.Button) { open = !open } else Modifier)
+                .then(
+                    if (expandable) {
+                        Modifier
+                            .clickable(interactionSource = source, indication = null, role = Role.Button) { open = !open }
+                            .pressScale(source)
+                            .clip(Radius.sm)
+                            .indication(source, ripple(color = colors.ink))
+                    } else {
+                        Modifier
+                    },
+                )
                 .semantics { stateDescription = statusLabel },
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -617,14 +804,19 @@ private fun MonoPanel(text: AnnotatedString, modifier: Modifier = Modifier, colo
 /** A full-width row that opens and closes what follows it, with a chevron that turns. */
 @Composable
 private fun DisclosureRow(open: Boolean, onToggle: () -> Unit, content: @Composable RowScope.() -> Unit) {
+    val colors = Bangent.colors
     val expand = stringResource(R.string.expand)
     val collapse = stringResource(R.string.collapse)
     val turn by animateFloatAsState(if (open) 180f else 0f, Motion.fast(), label = "chevron")
+    val source = remember { MutableInteractionSource() }
     Row(
         Modifier
             .fillMaxWidth()
-            .heightIn(min = 40.dp)
-            .clickable(role = Role.Button, onClick = onToggle)
+            .heightIn(min = 44.dp)
+            .clickable(interactionSource = source, indication = null, role = Role.Button, onClick = onToggle)
+            .pressScale(source)
+            .clip(Radius.sm)
+            .indication(source, ripple(color = colors.ink))
             .semantics { contentDescription = if (open) collapse else expand },
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -632,7 +824,7 @@ private fun DisclosureRow(open: Boolean, onToggle: () -> Unit, content: @Composa
         Icon(
             Icons.Outlined.KeyboardArrowDown,
             contentDescription = null,
-            tint = Bangent.colors.ink2,
+            tint = colors.ink2,
             modifier = Modifier.padding(start = 4.dp).size(16.dp).rotate(turn),
         )
     }
