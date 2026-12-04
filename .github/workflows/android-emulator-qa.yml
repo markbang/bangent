@@ -1,0 +1,217 @@
+name: Android emulator QA
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Optional git ref (branch, tag, or commit SHA) to test
+        required: false
+        default: ''
+        type: string
+  pull_request:
+    paths:
+      - '.github/workflows/android-emulator-qa.yml'
+      - 'apps/android/app/src/androidTest/**'
+      - 'apps/android/app/src/debug/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-emulator-qa-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  emulator-qa:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      GRADLE_OPTS: -Dorg.gradle.jvmargs=-Xmx2048m -XX:MaxMetaspaceSize=512m
+      QA_OUT_DIR: ${{ runner.temp }}/android-emulator-qa
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.ref || '' }}
+
+      - name: Verify KVM and ensure ffmpeg
+        run: |
+          set -euo pipefail
+          if [ ! -e /dev/kvm ]; then
+            echo "::error::/dev/kvm is not available on this runner"
+            exit 1
+          fi
+          if ! command -v ffmpeg >/dev/null 2>&1 || ! command -v ffprobe >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
+          ffmpeg -version | head -n 1
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platforms;android-36 build-tools;36.0.0'
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Assemble debug and androidTest APKs
+        working-directory: apps/android
+        run: ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest --no-daemon
+
+      - name: Cache AVD
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.android/avd/*
+            ~/.android/adb*
+          key: avd-api35-google_apis-x86_64-pixel6-v1
+
+      - name: Run functional E2E and system rendering QA (animations disabled)
+        uses: reactivecircus/android-emulator-runner@v2.38.0
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          avd-name: bangent_qa_api35
+          force-avd-creation: false
+          disable-animations: true
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: |
+            set -euo pipefail
+            SHOT_DIR="${QA_OUT_DIR}/screenshots"
+            mkdir -p "$SHOT_DIR"
+
+            adb shell settings put secure show_ime_with_hard_keyboard 1 || true
+            adb logcat -c || true
+            adb shell rm -rf /sdcard/Android/data/dev.bangent.app/files/qa-screenshots /sdcard/Download/bangent-qa || true
+
+            set +e
+            (
+              cd apps/android
+              ./gradlew :app:connectedDebugAndroidTest \
+                -Pandroid.testInstrumentationRunnerArguments.class=dev.bangent.app.qa.BangentEmulatorE2eTest \
+                --no-daemon
+            )
+            TEST_EXIT=$?
+            set -e
+
+            adb logcat -d > "${QA_OUT_DIR}/logcat-e2e.txt" || true
+            adb pull /sdcard/Android/data/dev.bangent.app/files/qa-screenshots/. "$SHOT_DIR/" || true
+            if [ -z "$(ls -A "$SHOT_DIR" 2>/dev/null)" ]; then
+              adb pull /sdcard/Download/bangent-qa/. "$SHOT_DIR/" || true
+            fi
+            ls -lh "$SHOT_DIR" || true
+
+            exit "$TEST_EXIT"
+
+      - name: Run M3E motion showcase with screenrecord (animations enabled)
+        uses: reactivecircus/android-emulator-runner@v2.38.0
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          avd-name: bangent_qa_api35
+          force-avd-creation: false
+          disable-animations: false
+          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: |
+            set -euo pipefail
+            mkdir -p "${QA_OUT_DIR}"
+
+            adb shell settings put global window_animation_scale 1.0
+            adb shell settings put global transition_animation_scale 1.0
+            adb shell settings put global animator_duration_scale 1.0
+            adb shell settings put secure show_ime_with_hard_keyboard 1 || true
+
+            (
+              cd apps/android
+              ./gradlew :app:installDebug :app:installDebugAndroidTest --no-daemon
+            )
+
+            adb logcat -c || true
+            adb shell rm -f /sdcard/bangent-m3e-motion.mp4 || true
+
+            adb shell screenrecord --bit-rate 4000000 --time-limit 90 /sdcard/bangent-m3e-motion.mp4 &
+            REC_PID=$!
+            sleep 1
+
+            set +e
+            adb shell am instrument -w \
+              -e class dev.bangent.app.qa.BangentM3eMotionTest \
+              dev.bangent.app.test/androidx.test.runner.AndroidJUnitRunner | tee "${QA_OUT_DIR}/m3e-instrument.log"
+            INSTR_EXIT=$?
+            set -e
+
+            sleep 1
+            adb shell "pkill -2 screenrecord || kill -2 \$(pidof screenrecord) || true"
+            wait "$REC_PID" || true
+            sleep 1
+
+            adb logcat -d > "${QA_OUT_DIR}/logcat-m3e.txt" || true
+            adb pull /sdcard/bangent-m3e-motion.mp4 "${QA_OUT_DIR}/bangent-m3e-motion.mp4" || true
+            ls -lh "${QA_OUT_DIR}/bangent-m3e-motion.mp4" || true
+
+            if [ "$INSTR_EXIT" -ne 0 ] || grep -qE "FAILURES!!!|INSTRUMENTATION_FAILED|Process crashed" "${QA_OUT_DIR}/m3e-instrument.log" || ! grep -q "OK (1 test)" "${QA_OUT_DIR}/m3e-instrument.log"; then
+              echo "::error::M3E motion instrumentation test failed"
+              exit 1
+            fi
+
+      - name: Generate M3E motion contact sheet
+        if: always()
+        run: |
+          set -euo pipefail
+          MP4="${QA_OUT_DIR}/bangent-m3e-motion.mp4"
+          SHEET="${QA_OUT_DIR}/m3e-motion-contact-sheet.png"
+          if [ -s "$MP4" ]; then
+            duration=$(ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 "$MP4" || true)
+            echo "Recorded M3E motion video duration: ${duration:-unknown}s"
+            fps=$(awk -v d="${duration:-10}" 'BEGIN { if (d + 0 <= 0.5) d = 10; printf "%.6f", 9.5 / d }')
+            ffmpeg -y -v warning -i "$MP4" \
+              -vf "fps=${fps},scale=360:-2:flags=lanczos,tile=3x3:padding=8:margin=8:color=0x1C1C1C" \
+              -frames:v 1 "$SHEET"
+            ls -lh "$SHEET"
+          else
+            echo "::warning::M3E motion recording not found or empty at $MP4"
+          fi
+
+      - name: Upload emulator QA artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bangent-android-emulator-qa
+          path: ${{ runner.temp }}/android-emulator-qa
+          if-no-files-found: error
+
+      - name: Verify required screenshots and M3E contact sheet
+        run: |
+          set -euo pipefail
+          required=(
+            "${QA_OUT_DIR}/screenshots/01_connect.png"
+            "${QA_OUT_DIR}/screenshots/02_login.png"
+            "${QA_OUT_DIR}/screenshots/03_sessions.png"
+            "${QA_OUT_DIR}/screenshots/04_chat_code_and_tool.png"
+            "${QA_OUT_DIR}/screenshots/05_chat_ime_compose.png"
+            "${QA_OUT_DIR}/screenshots/06_chat_sent_reply.png"
+            "${QA_OUT_DIR}/screenshots/07_settings_en_light.png"
+            "${QA_OUT_DIR}/screenshots/08_settings_zh_dark.png"
+            "${QA_OUT_DIR}/screenshots/09_usage_zh_dark.png"
+            "${QA_OUT_DIR}/bangent-m3e-motion.mp4"
+            "${QA_OUT_DIR}/m3e-motion-contact-sheet.png"
+          )
+          missing=0
+          for file in "${required[@]}"; do
+            if [ ! -s "$file" ]; then
+              echo "::error::Required QA artifact missing or empty: $file"
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then
+            exit 1
+          fi
+          echo "Verified all ${#required[@]} required emulator QA artifacts."
