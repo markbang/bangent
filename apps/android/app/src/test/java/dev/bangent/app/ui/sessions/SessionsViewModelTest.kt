@@ -191,20 +191,22 @@ class SessionsViewModelTest {
                 }
                 path == "/api/sessions" && request.method == "GET" -> {
                     val builder = MockResponse.Builder()
-                    if (failLoad.get()) {
-                        builder.code(500).body("""{"error":{"code":"internal","message":""}}""")
-                    } else if (request.url.queryParameter("archived") == "1") {
-                        builder.body(
-                            """{"sessions":[
-                                {"id":"s2","title":"Beta duplicate","project":"beta","updatedAt":200},
-                                {"id":"s-arch","title":"Old chat","project":"beta","archived":true,"updatedAt":50}
-                            ]}""",
-                        )
-                    } else if (request.url.queryParameter("before") == "c2") {
-                        builder.body("""{"sessions":[{"id":"s-more","title":"Page 2","project":"beta","updatedAt":25}]}""")
-                    } else {
-                        val alphaSessions = if ("alpha" in deletedProjects) "" else """{"id":"s1","title":"Alpha chat","project":"alpha","updatedAt":100},"""
-                        builder.body("""{"sessions":[$alphaSessions{"id":"s2","title":"Beta chat","project":"beta","updatedAt":200}],"nextCursor":"c2"}""")
+                    when {
+                        failLoad.get() ->
+                            builder.code(500).body("""{"error":{"code":"internal","message":""}}""")
+                        request.url.queryParameter("archived") == "1" ->
+                            builder.body(
+                                """{"sessions":[
+                                    {"id":"s2","title":"Beta duplicate","project":"beta","updatedAt":200},
+                                    {"id":"s-arch","title":"Old chat","project":"beta","archived":true,"updatedAt":50}
+                                ]}""",
+                            )
+                        request.url.queryParameter("before") == "c2" ->
+                            builder.body("""{"sessions":[{"id":"s-more","title":"Page 2","project":"beta","updatedAt":25}]}""")
+                        else -> {
+                            val alphaSessions = if ("alpha" in deletedProjects) "" else """{"id":"s1","title":"Alpha chat","project":"alpha","updatedAt":100},"""
+                            builder.body("""{"sessions":[$alphaSessions{"id":"s2","title":"Beta chat","project":"beta","updatedAt":200}],"nextCursor":"c2"}""")
+                        }
                     }.build()
                 }
                 path == "/api/projects" && request.method == "GET" ->
