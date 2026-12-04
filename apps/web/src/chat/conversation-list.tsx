@@ -1,5 +1,5 @@
 import { Button, Icon, IconButton, Menu, Popover, Spinner, TextInput } from '@bangent/ui'
-import { breakpoint, color, pointer, size, space, type } from '@bangent/ui/tokens.stylex'
+import { border, breakpoint, color, motion, pointer, size, space, type } from '@bangent/ui/tokens.stylex'
 import type { Project, SessionListEntry as Session } from '@bangent/sdk'
 import { create, props, when } from '@stylexjs/stylex'
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
@@ -40,6 +40,8 @@ export interface ConversationListProps {
   /** `pointer` is true for a click, false for Enter or Space, which keep the keyboard in the list. */
   onSelect: (id: string, pointer: boolean) => void
   onRename: (id: string, title: string) => void
+  onRestore?: (id: string) => void
+  restoringIds?: ReadonlySet<string>
   onNewSession: (project?: string) => void
   onNewProject: () => void
   onDeleteProject: (project: Project) => void
@@ -225,6 +227,44 @@ const styles = create({
     lineHeight: type.captionLineHeight,
     color: color.ink3,
   },
+  archiveSection: {
+    display: 'flex',
+    flexDirection: 'column',
+    gap: space.xs,
+    paddingTop: space.sm,
+    borderTopWidth: border.hairline,
+    borderTopStyle: 'solid',
+    borderTopColor: color.hairline,
+    minWidth: 0,
+  },
+  archiveToggle: {
+    justifyContent: 'flex-start',
+    gap: space.sm,
+    color: color.ink2,
+  },
+  archiveChevron: {
+    display: 'inline-flex',
+    flexShrink: 0,
+    transform: 'rotate(-90deg)',
+    transitionProperty: 'transform',
+    transitionDuration: motion.fast,
+    transitionTimingFunction: motion.ease,
+  },
+  archiveChevronOpen: {
+    transform: 'rotate(0deg)',
+  },
+  archivedItem: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: space.xs,
+    minWidth: 0,
+  },
+  archivedRowButton: {
+    width: 'auto',
+    flexGrow: 1,
+    flexShrink: 1,
+    minWidth: 0,
+  },
 })
 
 /** The end of a page: the next one is asked for as it comes into view, so the rail fills as the reader scrolls. */
@@ -339,6 +379,8 @@ export function ConversationList({
   onSelectScope,
   onSelect,
   onRename,
+  onRestore,
+  restoringIds,
   onNewSession,
   onNewProject,
   onDeleteProject,
@@ -417,11 +459,45 @@ export function ConversationList({
   const shown = allSessions.filter((session) => !session.archived)
   const labelled = activeScope === allProjects || needle !== ''
 
-  const renderSessionRow = (session: Session) => {
+  const renderSessionRow = (session: Session, isArchivedRow = false) => {
     const label = sessionLabel(session.title, session.hasMessages, t)
     const current = session.id === activeId
     const project = labelled ? projectName(session.project) : undefined
     const time = session.hasMessages ? sessionTimePresentation(session.updatedAt, now, t, locale) : undefined
+    const rowButton = (
+      <Button
+        block
+        variant="quiet"
+        data-testid="session-row"
+        data-archived={isArchivedRow ? 'true' : undefined}
+        title={project ? `${label} — ${project}` : label}
+        aria-current={current ? 'page' : undefined}
+        style={[railStyles.item, styles.row, isArchivedRow && onRestore !== undefined && styles.archivedRowButton, current && railStyles.current]}
+        ref={(node: HTMLButtonElement | null) => {
+          if (node) {rowRefs.current.set(session.id, node)}
+          else {rowRefs.current.delete(session.id)}
+        }}
+        onClick={(event) => {
+          onSelect(session.id, event.detail > 0)
+          if (needle !== '') {onSelectScope(session.project)}
+        }}
+        onDoubleClick={() => startEditing(session)}
+        onKeyDown={(event) => onRowKeyDown(event, session)}
+      >
+        <span {...props(styles.title, !session.hasMessages && styles.placeholder)}>{label}</span>
+        {project || session.hasMessages || session.running ? (
+          <span {...props(styles.meta)}>
+            {project ? <span data-testid="session-project" {...props(styles.project)}>{project}</span> : null}
+            {time ? (
+              <span data-testid="session-time" title={time.title} {...props(styles.time, !current && styles.timeIdle)}>
+                {time.label}
+              </span>
+            ) : null}
+            {session.running ? <span {...props(styles.live)}><Spinner label={t('nav.running')} /></span> : null}
+          </span>
+        ) : null}
+      </Button>
+    )
     return (
       <li key={session.id}>
         {editing?.id === session.id ? (
@@ -440,39 +516,19 @@ export function ConversationList({
               onBlur={() => finish(true, false)}
             />
           </div>
-        ) : (
-          <Button
-            block
-            variant="quiet"
-            data-testid="session-row"
-            title={project ? `${label} — ${project}` : label}
-            aria-current={current ? 'page' : undefined}
-            style={[railStyles.item, styles.row, current && railStyles.current]}
-            ref={(node: HTMLButtonElement | null) => {
-              if (node) {rowRefs.current.set(session.id, node)}
-              else {rowRefs.current.delete(session.id)}
-            }}
-            onClick={(event) => {
-              onSelect(session.id, event.detail > 0)
-              if (needle !== '') {onSelectScope(session.project)}
-            }}
-            onDoubleClick={() => startEditing(session)}
-            onKeyDown={(event) => onRowKeyDown(event, session)}
-          >
-            <span {...props(styles.title, !session.hasMessages && styles.placeholder)}>{label}</span>
-            {project || session.hasMessages || session.running ? (
-              <span {...props(styles.meta)}>
-                {project ? <span data-testid="session-project" {...props(styles.project)}>{project}</span> : null}
-                {time ? (
-                  <span data-testid="session-time" title={time.title} {...props(styles.time, !current && styles.timeIdle)}>
-                    {time.label}
-                  </span>
-                ) : null}
-                {session.running ? <span {...props(styles.live)}><Spinner label={t('nav.running')} /></span> : null}
-              </span>
-            ) : null}
-          </Button>
-        )}
+        ) : isArchivedRow && onRestore ? (
+          <div data-testid="archived-row-item" {...props(styles.archivedItem)}>
+            {rowButton}
+            <IconButton
+              name="archive-restore"
+              label={t('nav.restoreSessionNamed', { title: label })}
+              title={t('nav.restoreSession')}
+              data-testid="restore-archived-session"
+              disabled={restoringIds?.has(session.id)}
+              onClick={() => onRestore(session.id)}
+            />
+          </div>
+        ) : rowButton}
       </li>
     )
   }
@@ -525,7 +581,7 @@ export function ConversationList({
       <LoadingStatus loading={loading} label={t('nav.loadingSessions')} />
       {loading ? <LoadingSkeleton kind="sessions" /> : shown.length > 0 ? (
         <ul data-testid="session-list" {...props(styles.list)}>
-          {shown.map(renderSessionRow)}
+          {shown.map((session) => renderSessionRow(session, false))}
           {hasMore ? <LoadMore onVisible={onLoadMore} loading={loadingMore} /> : null}
         </ul>
       ) : (
@@ -534,16 +590,29 @@ export function ConversationList({
         </p>
       )}
       {archivedCount > 0 ? (
-        <section>
-          <Button variant="quiet" style={railStyles.item} aria-expanded={archiveOpen} onClick={() => onArchiveOpenChange(!archiveOpen)}>
-            {t('nav.archived', { count: archivedCount })}
+        <section data-testid="archived-section" {...props(styles.archiveSection)}>
+          <Button
+            block
+            variant="quiet"
+            data-testid="archived-toggle"
+            style={[railStyles.item, styles.archiveToggle]}
+            aria-expanded={archiveOpen}
+            onClick={() => onArchiveOpenChange(!archiveOpen)}
+          >
+            <Icon name="archive" tone="muted" />
+            <span {...props(styles.scopeName)}>{t('nav.archived', { count: archivedCount })}</span>
+            <span aria-hidden="true" {...props(styles.archiveChevron, archiveOpen && styles.archiveChevronOpen)}>
+              <Icon name="chevron-down" tone="muted" />
+            </span>
           </Button>
           {archiveOpen ? (
-            archivedLoading && archived.length === 0 ? <LoadingSkeleton kind="sessions" /> : (
-              <ul {...props(styles.list)}>
-                {archived.map(renderSessionRow)}
+            archivedLoading && archived.length === 0 ? <LoadingSkeleton kind="sessions" /> : archived.length > 0 ? (
+              <ul data-testid="archived-session-list" {...props(styles.list)}>
+                {archived.map((session) => renderSessionRow(session, true))}
                 {archivedHasMore ? <LoadMore onVisible={onLoadArchivedMore} loading={archivedLoadingMore} /> : null}
               </ul>
+            ) : (
+              <p {...props(styles.empty, styles.listEmpty)}>{t('nav.noMatchingSessions')}</p>
             )
           ) : null}
         </section>

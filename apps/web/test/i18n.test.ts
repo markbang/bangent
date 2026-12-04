@@ -57,4 +57,15 @@ describe('translation', () => {
     expect(translate('en', 'transcript.collapseDiff')).toBe('Show less')
     expect(translate('zh', 'transcript.collapseDiff')).toBe('收起')
   })
+
+  test('diagnostics and archived restore controls provide complete bilingual copy', () => {
+    expect(translate('en', 'diagnostics.title')).toBe('System connectivity')
+    expect(translate('zh', 'diagnostics.title')).toBe('系统连通性')
+    expect(translate('en', 'diagnostics.run')).toBe('Check connectivity')
+    expect(translate('zh', 'diagnostics.run')).toBe('一键体检')
+    expect(translate('en', 'session.archivedBanner')).toBe('Archived session')
+    expect(translate('zh', 'session.archivedBanner')).toBe('此对话已归档')
+    expect(translate('en', 'nav.restoreSessionNamed', { title: 'Demo' })).toBe('Restore Demo')
+    expect(translate('zh', 'nav.restoreSessionNamed', { title: 'Demo' })).toBe('恢复对话 Demo')
+  })
 })

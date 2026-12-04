@@ -1,5 +1,5 @@
 import { modelKey } from '@bangent/protocol';
-import type { CatalogModel, ModelRef, PiExtension, ProviderName, ServerConfig, SettingsView, WorkspaceRootSource } from '@bangent/protocol';
+import type { CatalogModel, DiagnosticsReport, ModelRef, PiExtension, ProviderName, ServerConfig, SettingsView, WorkspaceRootSource } from '@bangent/protocol';
 import { existsSync, mkdirSync, realpathSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
@@ -131,10 +131,14 @@ export function workspaceRoot(env: Env, cwd: string, { platform = process.platfo
   return { root, source }
 }
 
+export type AgentDiagnostics = Pick<DiagnosticsReport, 'agent' | 'sandbox' | 'model'>
+
 export interface Settings {
   /** The configuration, after Pi's files are read again if they changed. */
   config(): Promise<ServerConfig>
   view(): Promise<SettingsView>
+  /** Sanitized readiness & connectivity check for agent, sandbox and default model. Never includes secrets, URLs or paths. */
+  diagnostics(options?: { signal?: AbortSignal }): Promise<AgentDiagnostics>
   /** Edits `providers.<id>` in `models.json`; throws `SettingsInputError`. */
   setProvider(provider: string, body: Parameters<typeof providerEditOf>[0]): Promise<SettingsView>
   /** Removes `providers.<id>` from `models.json`. */
@@ -163,6 +167,8 @@ export interface PiServiceStart {
   idleMs?: number
   /** Timeout for `npm install`/`npm uninstall` when managing Pi extensions; `BANGENT_NPM_TIMEOUT_MS`, default 120s. */
   npmTimeoutMs?: number
+  /** Timeout for probing remote sandbox `/health` during diagnostics; default 2.5s. */
+  diagnosticsTimeoutMs?: number
   /** How requests reach the sandbox named by `BANGENT_SANDBOX_URL`; tests pass its handler. Default: the network. */
   sandboxFetch?: (request: Request) => Promise<Response>
   platformFetch?: PlatformConnection['fetch']
@@ -243,13 +249,24 @@ const projectStartFiles = ['AGENTS.override.md', 'AGENTS.md', 'CLAUDE.md', '.pi'
 
 type Probed = { version: string; model?: ModelRef; models: Array<CatalogModel>; problem?: string }
 
+const DEFAULT_DIAGNOSTICS_TIMEOUT_MS = 2500
+
+type SplitModelRef = Pick<DiagnosticsReport['model'], 'provider' | 'model'>
+
+function splitModelRef(value: string | undefined): SplitModelRef {
+  if (!value) {return { provider: null, model: null }}
+  const slash = value.indexOf('/')
+  if (slash <= 0 || slash === value.length - 1) {return { provider: null, model: null }}
+  return { provider: value.slice(0, slash), model: value.slice(slash + 1) }
+}
+
 /**
  * Pi in the server, through its SDK, composed as the `pi` CLI composes it: in the session's project directory, with the
  * platform's agent directory and the server's environment, every built-in tool, extension, skill and prompt template on.
  * `BANGENT_PROVIDER=fake` runs the same Pi on a local stub model. The server asks Pi which model it starts on at start and
  * whenever its files change, and logs one line naming the result.
  */
-export async function startPiService({ env = process.env, cwd = process.cwd(), dataDir, databasePath, agentDir: agentDirOption, platform, home, idleMs, npmTimeoutMs, sandboxFetch, platformFetch, apiPort = Number(env.PORT ?? 3000), log = (line) => { process.stdout.write(`${line}\n`) } }: PiServiceStart): Promise<PiService> {
+export async function startPiService({ env = process.env, cwd = process.cwd(), dataDir, databasePath, agentDir: agentDirOption, platform, home, idleMs, npmTimeoutMs, diagnosticsTimeoutMs = DEFAULT_DIAGNOSTICS_TIMEOUT_MS, sandboxFetch, platformFetch, apiPort = Number(env.PORT ?? 3000), log = (line) => { process.stdout.write(`${line}\n`) } }: PiServiceStart): Promise<PiService> {
   const npmOptions = { env: { PATH: env.PATH ?? process.env.PATH, HOME: home ?? env.HOME ?? process.env.HOME }, timeoutMs: npmTimeoutOf(env, npmTimeoutMs) }
   const requested = requestedProvider(env)
   const workspaces = workspaceRoot(env, cwd, { ...(platform && { platform }), ...(home !== undefined && { home }) })
@@ -420,6 +437,75 @@ export async function startPiService({ env = process.env, cwd = process.cwd(), d
     return next
   }
 
+  async function probeSandbox(signal?: AbortSignal): Promise<DiagnosticsReport['sandbox']> {
+    if (!sandbox) {
+      return { status: 'ok', mode: 'local', latencyMs: 0, code: 'local' }
+    }
+    const startedAt = performance.now()
+    const controller = new AbortController()
+    let timedOut = false
+    const onAbort = () => controller.abort()
+    if (signal?.aborted) {controller.abort()}
+    else {signal?.addEventListener('abort', onAbort, { once: true })}
+    try {
+      const ok = await new Promise<boolean>((resolvePromise, rejectPromise) => {
+        const timer = setTimeout(() => {
+          timedOut = true
+          controller.abort()
+          rejectPromise(new Error('timeout'))
+        }, diagnosticsTimeoutMs)
+        sandbox.client.health({ signal: controller.signal }).then(
+          (value) => {
+            clearTimeout(timer)
+            resolvePromise(value)
+          },
+          (error: unknown) => {
+            clearTimeout(timer)
+            rejectPromise(error instanceof Error ? error : new Error('sandbox-unreachable'))
+          },
+        )
+      })
+      const latencyMs = Math.max(0, Math.round(performance.now() - startedAt))
+      return ok
+        ? { status: 'ok', mode: 'remote', latencyMs, code: 'remote' }
+        : { status: 'unreachable', mode: 'remote', latencyMs, code: 'sandbox-unreachable' }
+    } catch {
+      const latencyMs = Math.max(0, Math.round(performance.now() - startedAt))
+      return {
+        status: 'unreachable',
+        mode: 'remote',
+        latencyMs,
+        code: timedOut ? 'timeout' : 'sandbox-unreachable',
+      }
+    } finally {
+      signal?.removeEventListener('abort', onAbort)
+    }
+  }
+
+  async function diagnostics(options?: { signal?: AbortSignal }): Promise<AgentDiagnostics> {
+    const [, sandboxResult] = await Promise.all([refresh(), probeSandbox(options?.signal)])
+    if (config.status === 'ready') {
+      const { provider, model } = splitModelRef(config.model)
+      return {
+        agent: { status: 'ok', latencyMs: 0, code: 'ready' },
+        sandbox: sandboxResult,
+        model: { status: 'ready', provider, model, code: 'ready' },
+      }
+    }
+    if (config.status === 'needs-setup') {
+      return {
+        agent: { status: 'needs-setup', latencyMs: 0, code: 'needs-setup' },
+        sandbox: sandboxResult,
+        model: { status: 'needs-setup', provider: null, model: null, code: 'needs-setup' },
+      }
+    }
+    return {
+      agent: { status: 'unreachable', latencyMs: 0, code: 'pi-unavailable' },
+      sandbox: sandboxResult,
+      model: { status: 'unavailable', provider: null, model: null, code: 'pi-unavailable' },
+    }
+  }
+
   return {
     config,
     platformAccess,
@@ -437,6 +523,7 @@ export async function startPiService({ env = process.env, cwd = process.cwd(), d
         await refresh()
         return view()
       },
+      diagnostics,
       setProvider: (id, body) => change(() => agent.setProvider(providerIdOf(id), providerEditOf(body))),
       removeProvider: (id) =>
         change(() => {

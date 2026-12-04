@@ -232,7 +232,22 @@ export function idlePi(root: string, agentDir: string): PiService {
     projects,
     trust: new ProjectTrust(agentDir, () => undefined),
     agentDir,
-    settings: { config: async () => ({ ...config }), view, setProvider: view, removeProvider: view, setModel: view, setModelOverrides: view, extensions: async () => [], addExtension: async () => [], removeExtension: async () => [] },
+    settings: {
+      config: async () => ({ ...config }),
+      view,
+      diagnostics: async () => ({
+        agent: { status: 'ok', latencyMs: 0, code: 'ready' },
+        sandbox: { status: 'ok', mode: 'local', latencyMs: 0, code: 'local' },
+        model: { status: 'ready', provider: 'fake', model: 'fake-1', code: 'ready' },
+      }),
+      setProvider: view,
+      removeProvider: view,
+      setModel: view,
+      setModelOverrides: view,
+      extensions: async () => [],
+      addExtension: async () => [],
+      removeExtension: async () => [],
+    },
     close: () => hosts.close(),
     suspend: () => hosts.suspend(),
   }

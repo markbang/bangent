@@ -215,6 +215,32 @@ const styles = create({
     marginInlineStart: 'auto',
     gap: space.xs,
   },
+  archivedStrip: {
+    flexShrink: 0,
+    backgroundColor: color.paper,
+    borderTopWidth: border.hairline,
+    borderTopStyle: 'solid',
+    borderTopColor: color.hairline,
+    borderBottomWidth: border.hairline,
+    borderBottomStyle: 'solid',
+    borderBottomColor: color.hairline,
+  },
+  archivedBar: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    flexWrap: 'wrap',
+    gap: space.sm,
+    paddingBlock: space.sm,
+  },
+  archivedLabel: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: space.sm,
+    color: color.ink2,
+    fontSize: type.captionSize,
+    lineHeight: type.captionLineHeight,
+  },
   scroll: {
     flexGrow: 1,
     minWidth: 0,
@@ -883,9 +909,9 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
   if (hadContent && sessionId !== contentSession) {setContentSession(sessionId)}
   const firstPrompt = sessionId === undefined || (ready && !hadContent && asks.length === 0)
   const visibleSessions = sessions.filter((session) => session.archived || session.hasMessages || session.id === activeId)
-  const activeSession = sessions.find((session) => session.id === activeId)
+  const activeSession = sessions.find((session) => session.id === activeId) ?? rail.archived.find((session) => session.id === activeId)
   const shareAction = t('nav.shareSession')
-  const archived = (activeSession ?? snapshot?.session)?.archived ?? false
+  const archived = rail.archivedState[activeId] ?? (activeSession ?? snapshot?.session)?.archived ?? false
   const archiveAction = archived ? t('nav.restoreSession') : t('nav.archiveSession')
   const renameAction = t('nav.renameSession')
   const deleteAction = t('nav.deleteSession')
@@ -1199,6 +1225,9 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
   const renameSession = (id: string, title: string) =>
     void rename(id, title).catch((error: unknown) => setComposerError(message(error)))
 
+  const setSessionArchived = (id: string, nextArchived: boolean) =>
+    void rail.setArchived(id, nextArchived).catch((error: unknown) => setComposerError(message(error)))
+
   const openSettings = () => void navigate({ to: '/settings' })
   const openUsage = () => void navigate({ to: '/usage' })
 
@@ -1259,6 +1288,8 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
       onSelectScope={selectScope}
       onSelect={selectSession}
       onRename={renameSession}
+      onRestore={(id) => setSessionArchived(id, false)}
+      restoringIds={rail.archivingIds}
       onNewSession={(project) => newSession(project)}
       onNewProject={openNewProject}
       onDeleteProject={(project) => {
@@ -1375,12 +1406,32 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
               onSelect={(item) => {
                 if (item === shareAction) {setSharingId(activeId)}
                 else if (item === renameAction) {startRename()}
-                else if (item === archiveAction) {void api.sessions.setArchived(activeId, !archived).catch((error: unknown) => setComposerError(message(error)))}
+                else if (item === archiveAction) {setSessionArchived(activeId, !archived)}
                 else if (item === deleteAction) {askDelete()}
               }}
             /> : null}
           </div>
         </header>
+
+        {ready && archived ? (
+          <div role="status" data-testid="archived-banner" {...props(styles.archivedStrip)}>
+            <div {...props(page.column, styles.archivedBar)}>
+              <span {...props(styles.archivedLabel)}>
+                <Icon name="archive" tone="muted" />
+                <span>{t('session.archivedBanner')}</span>
+              </span>
+              <Button
+                variant="line"
+                data-testid="restore-active-session"
+                disabled={rail.archivingIds.has(activeId)}
+                onClick={() => setSessionArchived(activeId, false)}
+              >
+                <Icon name="archive-restore" tone="inherit" />
+                {t('nav.restoreSession')}
+              </Button>
+            </div>
+          </div>
+        ) : null}
 
         <div {...props(styles.viewport)}>
           <LoadingStatus loading={transcriptLoading} label={t('transcript.loading')} />

@@ -12,6 +12,7 @@ export const paths = {
   me: '/api/auth/me',
   config: '/api/config',
   settings: '/api/settings',
+  settingsDiagnostics: '/api/settings/diagnostics',
   settingsProvider: (provider: string) => `/api/settings/providers/${segment(provider)}`,
   settingsModel: '/api/settings/model',
   settingsModelOverrides: '/api/settings/model-overrides',

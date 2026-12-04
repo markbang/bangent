@@ -76,3 +76,43 @@ export type ServerConfig = {
 
 /** `GET /api/health`: 200 with `ok: true`, or 503 with `ok: false`. */
 export type HealthStatus = { ok: boolean }
+
+export type DiagnosticsServerStatus = 'ok'
+export type DiagnosticsServerCode = 'ready'
+
+export type DiagnosticsAgentStatus = 'ok' | 'needs-setup' | 'unreachable' | 'unknown'
+export type DiagnosticsAgentCode = 'ready' | 'needs-setup' | 'pi-unavailable' | 'agent-unreachable' | 'timeout'
+
+export type DiagnosticsSandboxStatus = 'ok' | 'unreachable' | 'unknown'
+export type DiagnosticsSandboxMode = 'remote' | 'local' | 'unknown'
+export type DiagnosticsSandboxCode = 'remote' | 'local' | 'sandbox-unreachable' | 'agent-unreachable' | 'timeout'
+
+export type DiagnosticsModelStatus = 'ready' | 'needs-setup' | 'unavailable' | 'unknown'
+export type DiagnosticsModelCode = 'ready' | 'needs-setup' | 'pi-unavailable' | 'agent-unreachable'
+
+/** `GET /api/settings/diagnostics`: sanitized connectivity check across Server, Agent, Sandbox and default model. Never includes secrets, URLs or paths. */
+export type DiagnosticsReport = {
+  checkedAt: number
+  server: {
+    status: DiagnosticsServerStatus
+    latencyMs: number
+    code: DiagnosticsServerCode
+  }
+  agent: {
+    status: DiagnosticsAgentStatus
+    latencyMs: number
+    code: DiagnosticsAgentCode
+  }
+  sandbox: {
+    status: DiagnosticsSandboxStatus
+    mode: DiagnosticsSandboxMode
+    latencyMs: number
+    code: DiagnosticsSandboxCode
+  }
+  model: {
+    status: DiagnosticsModelStatus
+    provider: string | null
+    model: string | null
+    code: DiagnosticsModelCode
+  }
+}

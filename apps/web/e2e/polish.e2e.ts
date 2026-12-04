@@ -809,3 +809,217 @@ test.describe('reading flow: scroll lock, live jump pill, streaming code fences,
     }
   })
 })
+
+test.describe('Round 6: diagnostics check and archived session restore workflow', () => {
+  test('settings one-click three-service diagnostics on desktop EN light and mobile ZH dark', async ({ browser, baseURL }) => {
+    const cases = [
+      {
+        width: 1440,
+        height: 900,
+        isMobile: false,
+        hasTouch: false,
+        locale: 'en-US',
+        colorScheme: 'light' as const,
+        sandboxMode: 'Local',
+        healthyText: 'Healthy',
+        readyText: 'Ready',
+        rerunText: 'Check again',
+      },
+      {
+        width: 390,
+        height: 844,
+        isMobile: true,
+        hasTouch: true,
+        locale: 'zh-CN',
+        colorScheme: 'dark' as const,
+        sandboxMode: '本地模式',
+        healthyText: '正常',
+        readyText: '就绪',
+        rerunText: '重新体检',
+      },
+    ]
+
+    for (const c of cases) {
+      const context = await browser.newContext({
+        baseURL,
+        viewport: { width: c.width, height: c.height },
+        isMobile: c.isMobile,
+        hasTouch: c.hasTouch,
+        locale: c.locale,
+        colorScheme: c.colorScheme,
+        storageState: ownerState,
+      })
+      try {
+        const page = await context.newPage()
+        const errors = trackErrors(page)
+
+        await page.goto('/settings', { waitUntil: 'load' })
+        await expect(page.getByTestId('settings-page')).toBeVisible()
+
+        const runButton = page.getByTestId('diagnostics-run')
+        await expect(runButton).toBeVisible()
+        if (c.hasTouch) {
+          const box = await runButton.evaluate((el) => el.getBoundingClientRect())
+          expect(box.height).toBeGreaterThanOrEqual(43.5)
+        }
+
+        await runButton.click()
+        const list = page.getByTestId('diagnostics-list')
+        await expect(list).toBeVisible({ timeout: 10_000 })
+        await expect(page.getByTestId('diagnostics-checked-at')).toBeVisible()
+        await expect(runButton).toHaveText(c.rerunText)
+
+        await expect(page.getByTestId('diagnostics-item-server')).toHaveAttribute('data-status', 'ok')
+        await expect(page.getByTestId('diagnostics-status-server')).toContainText(c.healthyText)
+        await expect(page.getByTestId('diagnostics-item-agent')).toHaveAttribute('data-status', 'ok')
+        await expect(page.getByTestId('diagnostics-status-agent')).toContainText(c.healthyText)
+        await expect(page.getByTestId('diagnostics-item-sandbox')).toHaveAttribute('data-status', 'ok')
+        await expect(page.getByTestId('diagnostics-detail-sandbox')).toContainText(c.sandboxMode)
+        await expect(page.getByTestId('diagnostics-item-model')).toHaveAttribute('data-status', 'ready')
+        await expect(page.getByTestId('diagnostics-status-model')).toContainText(c.readyText)
+        await expect(page.getByTestId('diagnostics-detail-model')).toContainText('fake/fake-1')
+
+        // Diagnostics must not expose internal URLs, tokens, or filesystem paths.
+        const listText = (await list.textContent()) ?? ''
+        expect(listText).not.toContain('http://')
+        expect(listText).not.toContain('https://')
+        expect(listText).not.toContain('Bearer')
+        expect(listText).not.toContain('apiKey')
+        expect(listText).not.toContain('/tmp/')
+
+        // Other settings controls stay interactive and unblocked.
+        await expect(page.getByTestId('settings-theme')).toBeVisible()
+        await expect(page.getByTestId('settings-language')).toBeVisible()
+
+        expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBe(0)
+        expect(errors).toEqual([])
+      } finally {
+        await context.close()
+      }
+    }
+  })
+
+  test('archive viewing and one-click restore from rail and active banner on desktop EN light and mobile ZH dark', async ({ browser, baseURL }) => {
+    // 1. Desktop 1440px, EN, Light: restore from sidebar archived row AND from active archived banner.
+    const deskContext = await browser.newContext({
+      baseURL,
+      viewport: { width: 1440, height: 900 },
+      locale: 'en-US',
+      colorScheme: 'light',
+      storageState: ownerState,
+    })
+    try {
+      const page = await deskContext.newPage()
+      const errors = trackErrors(page)
+
+      await page.goto('/', { waitUntil: 'load' })
+      const title = 'r6-archive-desktop-en'
+      await sendPrompt(page, title)
+      await expect(page.getByText(`ack: ${title}`)).toBeVisible({ timeout: 10_000 })
+      await expect(page).toHaveURL(/\/s\/[A-Za-z0-9_-]+$/)
+
+      const rail = page.locator('aside')
+      const liveRow = rail.getByTestId('session-list').getByTestId('session-row').filter({ hasText: title })
+      await expect(liveRow).toBeVisible()
+
+      // Archive via session menu -> banner and archived section appear immediately.
+      await page.getByTestId('session-actions').click()
+      await page.getByRole('menuitem', { name: 'Archive session' }).click()
+      await expect(page.getByTestId('archived-banner')).toBeVisible()
+      await expect(page.getByTestId('archived-banner')).toContainText('Archived session')
+      await expect(liveRow).toHaveCount(0)
+
+      // Expand archived list and one-click restore directly from the rail row.
+      const toggle = rail.getByTestId('archived-toggle')
+      await expect(toggle).toBeVisible()
+      await toggle.click()
+      const archivedItem = rail.getByTestId('archived-session-list').getByTestId('archived-row-item').filter({ hasText: title })
+      await expect(archivedItem).toBeVisible()
+      await archivedItem.getByTestId('restore-archived-session').click()
+
+      await expect(page.getByTestId('archived-banner')).toHaveCount(0)
+      await expect(liveRow).toBeVisible()
+      await expect(archivedItem).toHaveCount(0)
+
+      // Archive again, leave session, reopen from archived section, and restore via top banner.
+      await page.getByTestId('session-actions').click()
+      await page.getByRole('menuitem', { name: 'Archive session' }).click()
+      await expect(page.getByTestId('archived-banner')).toBeVisible()
+      await rail.getByTestId('new-chat').click()
+      await expect(page.getByTestId('empty-state')).toBeVisible()
+      if ((await toggle.getAttribute('aria-expanded')) !== 'true') {
+        await toggle.click()
+      }
+      await rail.getByTestId('archived-session-list').getByTestId('session-row').filter({ hasText: title }).click()
+      await expect(page.getByTestId('archived-banner')).toBeVisible()
+      await page.getByTestId('restore-active-session').click()
+      await expect(page.getByTestId('archived-banner')).toHaveCount(0)
+      await expect(liveRow).toBeVisible()
+
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBe(0)
+      expect(errors).toEqual([])
+    } finally {
+      await deskContext.close()
+    }
+
+    // 2. Mobile 390px, ZH, Dark, coarse touch: verify >=44px hit targets and one-click restore from sheet.
+    const mobileContext = await browser.newContext({
+      baseURL,
+      viewport: { width: 390, height: 844 },
+      isMobile: true,
+      hasTouch: true,
+      locale: 'zh-CN',
+      colorScheme: 'dark',
+      storageState: ownerState,
+    })
+    try {
+      const page = await mobileContext.newPage()
+      const errors = trackErrors(page)
+
+      await page.goto('/', { waitUntil: 'load' })
+      const title = 'r6-archive-mobile-zh'
+      await sendPrompt(page, title)
+      await expect(page.getByText(`ack: ${title}`)).toBeVisible({ timeout: 10_000 })
+      await expect(page).toHaveURL(/\/s\/[A-Za-z0-9_-]+$/)
+
+      await page.getByTestId('session-actions').click()
+      await page.getByRole('menuitem', { name: '归档对话' }).click()
+
+      const banner = page.getByTestId('archived-banner')
+      await expect(banner).toBeVisible()
+      await expect(banner).toContainText('此对话已归档')
+      const bannerRestore = page.getByTestId('restore-active-session')
+      const bannerRestoreBox = await bannerRestore.evaluate((el) => el.getBoundingClientRect())
+      expect(bannerRestoreBox.height).toBeGreaterThanOrEqual(43.5)
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBe(0)
+
+      // Open mobile sheet, verify >=44px toggle & restore button, restore directly from archived list.
+      await page.getByTestId('sessions-trigger').click()
+      const sheet = page.getByTestId('sessions-sheet')
+      const toggle = sheet.getByTestId('archived-toggle')
+      await expect(toggle).toBeVisible()
+      await expect(toggle).toContainText('已归档')
+      const toggleBox = await toggle.evaluate((el) => el.getBoundingClientRect())
+      expect(toggleBox.height).toBeGreaterThanOrEqual(43.5)
+      await toggle.click()
+
+      const archivedItem = sheet.getByTestId('archived-session-list').getByTestId('archived-row-item').filter({ hasText: title })
+      await expect(archivedItem).toBeVisible()
+      const rowRestore = archivedItem.getByTestId('restore-archived-session')
+      const rowRestoreBox = await rowRestore.evaluate((el) => el.getBoundingClientRect())
+      expect(rowRestoreBox.width).toBeGreaterThanOrEqual(43.5)
+      expect(rowRestoreBox.height).toBeGreaterThanOrEqual(43.5)
+
+      await rowRestore.click()
+      await expect(sheet.getByTestId('session-list').getByTestId('session-row').filter({ hasText: title })).toBeVisible()
+      await expect(archivedItem).toHaveCount(0)
+
+      await page.getByTestId('sessions-close').click()
+      await expect(banner).toHaveCount(0)
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBe(0)
+      expect(errors).toEqual([])
+    } finally {
+      await mobileContext.close()
+    }
+  })
+})
