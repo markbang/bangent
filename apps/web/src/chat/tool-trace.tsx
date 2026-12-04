@@ -36,12 +36,17 @@ const styles = create({
   summary: {
     alignItems: 'center',
     justifyContent: 'flex-start',
-    flexWrap: 'wrap',
+    flexWrap: 'nowrap',
     color: color.ink3,
     fontFamily: type.font,
     fontSize: type.captionSize,
     lineHeight: type.captionLineHeight,
     fontVariantNumeric: 'tabular-nums',
+  },
+  summaryText: {
+    minWidth: 0,
+    flexShrink: 1,
+    overflowWrap: 'anywhere',
   },
   summaryLive: {
     color: color.ink2,
@@ -422,8 +427,10 @@ export function ToolTrace({ items, sessionId, pending = false }: ToolTraceProps)
                 <Spinner pattern={stats.currentTool ? 'orbit' : 'breathe'} label={stats.currentTool ? t('trace.running') : t('trace.thinking')} />
               </span>
             ) : null}
-            <span {...props(live && styles.shimmerText)}>{formatTraceSummary(stats, items, pending, t)}</span>
-            {stats.failures > 0 && <span {...props(styles.failed)}> · {t('trace.failed', { count: stats.failures })}</span>}
+            <span {...props(styles.summaryText)}>
+              <span {...props(live && styles.shimmerText)}>{formatTraceSummary(stats, items, pending, t)}</span>
+              {stats.failures > 0 && <span {...props(styles.failed)}> · {t('trace.failed', { count: stats.failures })}</span>}
+            </span>
             <span aria-hidden {...props(styles.cell)}>
               <span {...props(styles.chevron, open && styles.chevronOpen)}>
                 <Icon name="chevron-down" tone="inherit" />

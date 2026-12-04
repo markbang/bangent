@@ -1,4 +1,4 @@
-import { border, breakpoint, color, size, space, type } from '@bangent/ui/tokens.stylex'
+import { border, breakpoint, color, pointer, size, space, type } from '@bangent/ui/tokens.stylex'
 import { create } from '@stylexjs/stylex'
 
 export const page = create({
@@ -30,7 +30,12 @@ export const page = create({
     fontWeight: type.titleWeight,
   },
   link: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    minHeight: { default: size.control, [breakpoint.compact]: size.touchTarget, [breakpoint.stack]: size.touchTarget, [pointer.coarse]: size.touchTarget },
+    paddingInline: space.xs,
     fontSize: type.controlSize,
+    lineHeight: type.controlLineHeight,
     color: color.ink2,
     textDecorationLine: 'underline',
     textDecorationColor: 'currentColor',

@@ -5,13 +5,14 @@ import { api } from '../api'
 import { warn } from '../warn'
 
 export type SessionLoad =
-  | { status: 'loading' }
+  | { status: 'loading'; restarting?: boolean }
   | { status: 'missing' }
   | {
       status: 'ready'
       snapshot: SessionSnapshot
       view: SessionView
       connected: boolean
+      restarting: boolean
       /** Pi's index of `view.messages[0]`: a page loaded before it is prepended here, so block ids stay absolute. */
       base: number
       /** The cursor of the page before `view`, or `null` once the whole transcript is loaded. */
@@ -19,6 +20,8 @@ export type SessionLoad =
     }
 
 const retryMs = 1000
+const isAgentRestarting = (error: unknown): boolean =>
+  error instanceof ApiError && error.status === 503 && error.code === 'pi-unavailable'
 
 /** A visited transcript outlives the page that showed it; a snapshot replaces it on the next visit. */
 const history = new Map<string, { view: SessionView; base: number }>()
@@ -49,12 +52,17 @@ export function useSession(sessionId: string | undefined, { onMoved }: { onMoved
     let base = 0
     let before: string | null = null
     let connected = false
+    let restarting = false
     let frame = 0
     let wake: (() => void) | undefined
 
     const publish = () => {
-      if (!live() || !snapshot) {return}
-      setLoad({ status: 'ready', snapshot, view, connected, base, before })
+      if (!live()) {return}
+      if (!snapshot) {
+        setLoad(restarting ? { status: 'loading', restarting: true } : { status: 'loading' })
+        return
+      }
+      setLoad({ status: 'ready', snapshot, view, connected, restarting, base, before })
     }
     const schedule = () => {
       if (frame !== 0) {return}
@@ -74,6 +82,7 @@ export function useSession(sessionId: string | undefined, { onMoved }: { onMoved
         }
         throw error
       }
+      restarting = false
       view = snapshot.view
       cursor = snapshot.cursor
       base = startOf(snapshot.history.before)
@@ -85,8 +94,9 @@ export function useSession(sessionId: string | undefined, { onMoved }: { onMoved
     const follow = async (): Promise<'reset' | 'moved' | 'dropped'> => {
       if (cursor === null) {return 'dropped'}
       for await (const { cursor: next, record } of api.sessions.events(sessionId, cursor, { compact: true, signal: abort.signal })) {
-        if (!connected) {
+        if (!connected || restarting) {
           connected = true
+          restarting = false
           schedule()
         }
         if (record.type === 'bangent_reset') {return 'reset'}
@@ -165,7 +175,9 @@ export function useSession(sessionId: string | undefined, { onMoved }: { onMoved
         } catch (error) {
           if (!live()) {return}
           connected = false
-          schedule()
+          restarting = isAgentRestarting(error)
+          if (restarting) {cursor = null}
+          publish()
           if (error instanceof ApiError && error.status === 404) {return setLoad({ status: 'missing' })}
           await pause(retryMs)
         }
