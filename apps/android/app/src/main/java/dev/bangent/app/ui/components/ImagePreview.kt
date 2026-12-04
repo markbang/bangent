@@ -159,7 +159,7 @@ fun BitmapPreviewDialog(
                     .background(colors.termBg.copy(alpha = 0.72f))
                     .border(1.dp, colors.termInk.copy(alpha = 0.24f), CircleShape)
                     .indication(closeSource, ripple(color = colors.termInk))
-                    .semantics { contentDescription = closeLabel },
+                    .semantics { this.contentDescription = closeLabel },
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
