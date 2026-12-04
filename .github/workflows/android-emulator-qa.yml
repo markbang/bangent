@@ -11,6 +11,7 @@ on:
   pull_request:
     paths:
       - '.github/workflows/android-emulator-qa.yml'
+      - 'apps/android/scripts/emulator-qa.sh'
       - 'apps/android/app/src/androidTest/**'
       - 'apps/android/app/src/debug/**'
 
@@ -92,34 +93,7 @@ jobs:
           disable-animations: true
           disable-linux-hw-accel: false
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
-          script: |
-            bash -euo pipefail <<'SCRIPT'
-            SHOT_DIR="${QA_OUT_DIR}/screenshots"
-            mkdir -p "$SHOT_DIR"
-
-            adb shell settings put secure show_ime_with_hard_keyboard 1 || true
-            adb logcat -c || true
-            adb shell rm -rf /sdcard/Android/data/dev.bangent.app/files/qa-screenshots /sdcard/Download/bangent-qa || true
-
-            set +e
-            (
-              cd apps/android
-              ./gradlew :app:connectedDebugAndroidTest \
-                -Pandroid.testInstrumentationRunnerArguments.class=dev.bangent.app.qa.BangentEmulatorE2eTest \
-                --no-daemon
-            )
-            TEST_EXIT=$?
-            set -e
-
-            adb logcat -d > "${QA_OUT_DIR}/logcat-e2e.txt" || true
-            adb pull /sdcard/Android/data/dev.bangent.app/files/qa-screenshots/. "$SHOT_DIR/" || true
-            if [ -z "$(ls -A "$SHOT_DIR" 2>/dev/null)" ]; then
-              adb pull /sdcard/Download/bangent-qa/. "$SHOT_DIR/" || true
-            fi
-            ls -lh "$SHOT_DIR" || true
-
-            exit "$TEST_EXIT"
-            SCRIPT
+          script: bash apps/android/scripts/emulator-qa.sh e2e
 
       - name: Run M3E motion showcase with screenrecord (animations enabled)
         uses: reactivecircus/android-emulator-runner@v2.38.0
@@ -133,48 +107,7 @@ jobs:
           disable-animations: false
           disable-linux-hw-accel: false
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
-          script: |
-            bash -euo pipefail <<'SCRIPT'
-            mkdir -p "${QA_OUT_DIR}"
-
-            adb shell settings put global window_animation_scale 1.0
-            adb shell settings put global transition_animation_scale 1.0
-            adb shell settings put global animator_duration_scale 1.0
-            adb shell settings put secure show_ime_with_hard_keyboard 1 || true
-
-            (
-              cd apps/android
-              ./gradlew :app:installDebug :app:installDebugAndroidTest --no-daemon
-            )
-
-            adb logcat -c || true
-            adb shell rm -f /sdcard/bangent-m3e-motion.mp4 || true
-
-            adb shell screenrecord --bit-rate 4000000 --time-limit 90 /sdcard/bangent-m3e-motion.mp4 &
-            REC_PID=$!
-            sleep 1
-
-            set +e
-            adb shell am instrument -w \
-              -e class dev.bangent.app.qa.BangentM3eMotionTest \
-              dev.bangent.app.test/androidx.test.runner.AndroidJUnitRunner | tee "${QA_OUT_DIR}/m3e-instrument.log"
-            INSTR_EXIT=$?
-            set -e
-
-            sleep 1
-            adb shell "pkill -2 screenrecord || kill -2 \$(pidof screenrecord) || true"
-            wait "$REC_PID" || true
-            sleep 1
-
-            adb logcat -d > "${QA_OUT_DIR}/logcat-m3e.txt" || true
-            adb pull /sdcard/bangent-m3e-motion.mp4 "${QA_OUT_DIR}/bangent-m3e-motion.mp4" || true
-            ls -lh "${QA_OUT_DIR}/bangent-m3e-motion.mp4" || true
-
-            if [ "$INSTR_EXIT" -ne 0 ] || grep -qE "FAILURES!!!|INSTRUMENTATION_FAILED|Process crashed" "${QA_OUT_DIR}/m3e-instrument.log" || ! grep -q "OK (1 test)" "${QA_OUT_DIR}/m3e-instrument.log"; then
-              echo "::error::M3E motion instrumentation test failed"
-              exit 1
-            fi
-            SCRIPT
+          script: bash apps/android/scripts/emulator-qa.sh m3e
 
       - name: Generate M3E motion contact sheet
         if: always()
