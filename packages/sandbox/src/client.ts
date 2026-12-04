@@ -96,6 +96,19 @@ export class SandboxClient {
     return response
   }
 
+  async health({ signal }: { signal?: AbortSignal } = {}): Promise<boolean> {
+    const response = await this.#fetch(
+      new Request(`${this.#url}${sandboxPaths.health}`, {
+        method: 'GET',
+        headers: { accept: 'application/json' },
+        ...(signal && { signal }),
+      }),
+    )
+    if (!response.ok) {return false}
+    const body: unknown = await response.json().catch(() => null)
+    return record(body) && body.ok === true
+  }
+
   async readFile(path: string): Promise<Buffer> {
     return Buffer.from(await (await this.#post(sandboxPaths.read, { path })).arrayBuffer())
   }

@@ -1,9 +1,9 @@
 import { Button, Combobox, SegmentedControl, Spinner, TextInput, focusRing } from '@bangent/ui'
-import type { PiExtension, SettingsView } from '@bangent/protocol'
-import { useEffect, useState } from 'react'
+import type { DiagnosticsReport, PiExtension, SettingsView } from '@bangent/protocol'
+import { useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { api } from '../api'
-import { border, breakpoint, color, size, space, type } from '@bangent/ui/tokens.stylex'
+import { border, breakpoint, color, radius, size, space, type } from '@bangent/ui/tokens.stylex'
 import { create, props } from '@stylexjs/stylex'
 import { Link } from '@tanstack/react-router'
 import type { ReactNode } from 'react'
@@ -12,6 +12,8 @@ import { isThemePreference } from '../appearance'
 import { isLocalePreference, useI18n } from '../i18n/locale'
 import { page } from '../page-styles'
 import { useTheme } from '../theme/use-theme'
+import { diagnosticsRows, formatCheckedAt } from './diagnostics'
+import type { DiagnosticsTone } from './diagnostics'
 
 const styles = create({
   section: {
@@ -50,7 +52,88 @@ const styles = create({
   detail: { color: color.ink2, fontSize: type.captionSize },
   help: { color: color.ink2, fontSize: type.captionSize, lineHeight: type.captionLineHeight, margin: 0 },
   error: { color: color.bad, fontSize: type.captionSize, lineHeight: type.captionLineHeight, margin: 0 },
+  diagnosticsActions: {
+    display: 'flex',
+    alignItems: 'center',
+    flexWrap: 'wrap',
+    gap: space.md,
+  },
+  checkedAt: {
+    fontFamily: type.monoFont,
+    fontSize: type.monoSize,
+    lineHeight: type.monoLineHeight,
+    fontVariantNumeric: 'tabular-nums',
+    color: color.ink2,
+  },
+  diagnosticsList: {
+    display: 'flex',
+    flexDirection: 'column',
+    margin: 0,
+    padding: 0,
+    maxWidth: '42rem',
+  },
+  diagnosticsRow: {
+    display: 'flex',
+    alignItems: 'baseline',
+    justifyContent: 'space-between',
+    flexWrap: 'wrap',
+    gap: space.sm,
+    paddingBlock: space.sm,
+    borderBottomWidth: border.hairline,
+    borderBottomStyle: 'solid',
+    borderBottomColor: color.hairline,
+  },
+  diagnosticsLabel: {
+    color: color.ink,
+    fontSize: type.bodySize,
+    lineHeight: type.bodyLineHeight,
+  },
+  diagnosticsValue: {
+    display: 'flex',
+    alignItems: 'baseline',
+    flexWrap: 'wrap',
+    justifyContent: 'flex-end',
+    gap: space.sm,
+    margin: 0,
+    minWidth: 0,
+  },
+  diagnosticsStatus: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: space.xs,
+    fontSize: type.captionSize,
+    lineHeight: type.captionLineHeight,
+    fontWeight: type.controlWeight,
+  },
+  diagnosticsDot: {
+    width: size.dot,
+    height: size.dot,
+    borderRadius: radius.pill,
+    flexShrink: 0,
+  },
+  diagnosticsDetail: {
+    fontFamily: type.monoFont,
+    fontSize: type.monoSize,
+    lineHeight: type.monoLineHeight,
+    fontVariantNumeric: 'tabular-nums',
+    color: color.ink2,
+    overflowWrap: 'anywhere',
+  },
+  toneOk: { color: color.ok },
+  toneWarn: { color: color.ember },
+  toneBad: { color: color.bad },
+  toneMuted: { color: color.ink2 },
+  dotOk: { backgroundColor: color.ok },
+  dotWarn: { backgroundColor: color.ember },
+  dotBad: { backgroundColor: color.bad },
+  dotMuted: { backgroundColor: color.ink3 },
 })
+
+const toneTextStyle = (tone: DiagnosticsTone) =>
+  tone === 'ok' ? styles.toneOk : tone === 'warn' ? styles.toneWarn : tone === 'bad' ? styles.toneBad : styles.toneMuted
+
+const toneDotStyle = (tone: DiagnosticsTone) =>
+  tone === 'ok' ? styles.dotOk : tone === 'warn' ? styles.dotWarn : tone === 'bad' ? styles.dotBad : styles.dotMuted
 
 function Section({ id, title, children }: { id: string; title: string; children: ReactNode }) {
   return (
@@ -64,7 +147,7 @@ function Section({ id, title, children }: { id: string; title: string; children:
 }
 
 export function SettingsPage() {
-  const { t, preference: locale, setPreference: setLocale } = useI18n()
+  const { locale: resolvedLocale, t, preference: locale, setPreference: setLocale } = useI18n()
   const { preference: theme, setPreference: setTheme } = useTheme()
   const [settings, setSettings] = useState<SettingsView>()
   const modelOptions = (settings?.models ?? []).map((model) => ({ value: `${model.provider}/${model.id}`, label: model.name ?? model.id, detail: model.provider }))
@@ -75,6 +158,10 @@ export function SettingsPage() {
   const [extensionError, setExtensionError] = useState<string>()
   const [modelError, setModelError] = useState<string>()
   const [loadError, setLoadError] = useState<string>()
+  const [diagnostics, setDiagnostics] = useState<DiagnosticsReport>()
+  const [diagnosticsBusy, setDiagnosticsBusy] = useState(false)
+  const [diagnosticsFailed, setDiagnosticsFailed] = useState(false)
+  const diagnosticsAbort = useRef<AbortController | undefined>(undefined)
 
   useEffect(() => {
     void Promise.all([api.settings.get(), api.settings.extensions()]).then(([view, list]) => {
@@ -82,6 +169,26 @@ export function SettingsPage() {
       setExtensions(list.extensions)
     }).catch((error: unknown) => setLoadError(error instanceof Error ? error.message : String(error)))
   }, [])
+
+  useEffect(() => () => {
+    diagnosticsAbort.current?.abort()
+  }, [])
+
+  async function runDiagnostics() {
+    diagnosticsAbort.current?.abort()
+    const abort = new AbortController()
+    diagnosticsAbort.current = abort
+    setDiagnosticsBusy(true)
+    setDiagnosticsFailed(false)
+    try {
+      const report = await api.settings.diagnostics({ signal: abort.signal })
+      if (!abort.signal.aborted) {setDiagnostics(report)}
+    } catch {
+      if (!abort.signal.aborted) {setDiagnosticsFailed(true)}
+    } finally {
+      if (diagnosticsAbort.current === abort) {setDiagnosticsBusy(false)}
+    }
+  }
 
   async function addExtension(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -178,6 +285,58 @@ export function SettingsPage() {
           <p {...props(styles.help)}>{t('settings.defaultModelHint')}</p>
           {(loadError ?? modelError) && <p role="alert" {...props(styles.error)}>{loadError ?? modelError}</p>}
         </div>
+      </Section>
+
+      <Section id="settings-diagnostics" title={t('diagnostics.title')}>
+        <div {...props(styles.diagnosticsActions)}>
+          <Button
+            variant="line"
+            data-testid="diagnostics-run"
+            aria-busy={diagnosticsBusy}
+            disabled={diagnosticsBusy}
+            onClick={() => void runDiagnostics()}
+          >
+            {diagnosticsBusy ? (
+              <>
+                <span aria-hidden="true"><Spinner pattern="pulse" /></span>
+                {t('diagnostics.running')}
+              </>
+            ) : diagnostics ? t('diagnostics.rerun') : t('diagnostics.run')}
+          </Button>
+          {diagnostics ? (
+            <span data-testid="diagnostics-checked-at" {...props(styles.checkedAt)}>
+              {t('diagnostics.checkedAt', { time: formatCheckedAt(diagnostics.checkedAt, resolvedLocale) })}
+            </span>
+          ) : null}
+        </div>
+        {diagnosticsFailed ? (
+          <p role="alert" data-testid="diagnostics-error" {...props(styles.error)}>
+            {t('diagnostics.failed')}
+          </p>
+        ) : null}
+        {diagnostics ? (
+          <dl data-testid="diagnostics-list" {...props(styles.diagnosticsList)}>
+            {diagnosticsRows(diagnostics, t).map((row) => (
+              <div
+                key={row.id}
+                data-testid={`diagnostics-item-${row.id}`}
+                data-status={row.rawStatus}
+                {...props(styles.diagnosticsRow)}
+              >
+                <dt {...props(styles.diagnosticsLabel)}>{row.label}</dt>
+                <dd {...props(styles.diagnosticsValue)}>
+                  <span data-testid={`diagnostics-status-${row.id}`} {...props(styles.diagnosticsStatus, toneTextStyle(row.tone))}>
+                    <span aria-hidden="true" {...props(styles.diagnosticsDot, toneDotStyle(row.tone))} />
+                    {row.status}
+                  </span>
+                  <span data-testid={`diagnostics-detail-${row.id}`} {...props(styles.diagnosticsDetail)}>
+                    {row.detail}
+                  </span>
+                </dd>
+              </div>
+            ))}
+          </dl>
+        ) : null}
       </Section>
 
       <Section id="settings-extensions" title={t('settings.extensions')}>

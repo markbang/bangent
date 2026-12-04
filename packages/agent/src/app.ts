@@ -146,6 +146,11 @@ export function createAgentApp({ authorization, pi, sessions, attachments, usage
 
   app.get(paths.settings, async (c) => jsonCached(c.req.raw, await settings.view()))
 
+  app.get(paths.settingsDiagnostics, async (c) => {
+    c.header('cache-control', 'no-store')
+    return c.json(await settings.diagnostics({ signal: c.req.raw.signal }))
+  })
+
   app.put('/api/settings/providers/:id', async (c) => {
     assertNoQuery(c)
     const body = await readJson(c, '{ "apiKey"?: string, "config"?: object }', 'invalid-settings')
