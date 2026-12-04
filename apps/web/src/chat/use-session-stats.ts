@@ -2,6 +2,7 @@ import type { SessionStats } from '@bangent/sdk'
 import { useEffect, useState } from 'react'
 import { api } from '../api'
 import { warn } from '../warn'
+import { isAgentRestarting } from './agent-restart'
 
 /** How often the readout follows a run, in milliseconds. */
 const tick = 1000
@@ -22,7 +23,7 @@ export function useSessionStats(sessionId: string | undefined, ready: boolean, r
           if (!abort.signal.aborted) {setStats({ sessionId, stats: answer })}
         })
         .catch((error: unknown) => {
-          if (!abort.signal.aborted) {warn('Reading session stats failed', error)}
+          if (!abort.signal.aborted && !isAgentRestarting(error)) {warn('Reading session stats failed', error)}
         })
     void read()
     if (!running && !compacting) {return () => abort.abort()}

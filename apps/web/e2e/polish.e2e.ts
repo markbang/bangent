@@ -349,6 +349,7 @@ test('503 pi-unavailable shows restarting notice in status line and clears autom
   await expect(page.getByTestId('assistant-message')).toHaveCount(1)
   await expect(page.getByTestId('agent-restarting')).toBeVisible()
   await expect(page.getByTestId('agent-restarting')).toHaveText('Agent is restarting; will resume automatically')
+  await expect(page.getByTestId('chat-status')).toHaveAttribute('role', 'status')
 
   unavailable = false
   await expect(page.getByTestId('agent-restarting')).toHaveCount(0, { timeout: 10_000 })
@@ -356,4 +357,115 @@ test('503 pi-unavailable shows restarting notice in status line and clears autom
 
   // Ignore the intentionally mocked 503 console resource log, verify zero pageerrors.
   expect(errors.filter((line) => line.startsWith('pageerror:'))).toEqual([])
+})
+
+test('503 pi-unavailable on first-load entry and session list shows restrained Chinese notice and recovers seamlessly', async ({ browser, baseURL }) => {
+  const context = await browser.newContext({
+    baseURL,
+    locale: 'zh-CN',
+    viewport: { width: 1440, height: 900 },
+    storageState: ownerState,
+  })
+  try {
+    const page = await context.newPage()
+    const errors = trackErrors(page)
+
+    // Ensure at least one session exists so the rail populates after recovery.
+    await page.goto('/', { waitUntil: 'load' })
+    await sendPrompt(page, '[[echo]] zh restart check')
+    await expect(page).toHaveURL(/\/s\/[0-9a-f-]{36}$/)
+    await expect(page.getByTestId('assistant-message')).toHaveCount(1)
+    const sessionPath = new URL(page.url()).pathname
+
+    // Case 1: First-load `/` when session list stream & endpoints return 503 pi-unavailable.
+    let unavailable = true
+    const piUnavailableBody = JSON.stringify({
+      error: { code: 'pi-unavailable', message: 'The agent is unavailable. Try again when it is running.' },
+    })
+    await page.route('**/api/**', async (route) => {
+      const { pathname } = new URL(route.request().url())
+      if (unavailable && (pathname === '/api/sessions' || pathname.startsWith('/api/sessions/') || pathname === '/api/projects' || pathname === '/api/settings')) {
+        await route.fulfill({
+          status: 503,
+          contentType: 'application/json',
+          body: piUnavailableBody,
+        })
+        return
+      }
+      await route.continue()
+    })
+
+    await page.goto('/', { waitUntil: 'load' })
+    await expect(page.getByTestId('agent-restarting')).toBeVisible()
+    await expect(page.getByTestId('agent-restarting')).toHaveText('Agent 正在重启，连接恢复后自动继续')
+    await expect(page.getByTestId('chat-status')).toHaveAttribute('role', 'status')
+    await expect(page.getByRole('alert')).toHaveCount(0)
+    await expect(page.getByText('暂无对话')).toHaveCount(0)
+
+    unavailable = false
+    await expect(page.getByTestId('agent-restarting')).toHaveCount(0, { timeout: 10_000 })
+    await expect(page.getByTestId('session-row').first()).toBeVisible({ timeout: 10_000 })
+
+    // Case 2: First-load `/s/:id` directly while initial snapshot returns 503 pi-unavailable.
+    unavailable = true
+    await page.goto(sessionPath, { waitUntil: 'load' })
+    await expect(page.getByTestId('agent-restarting')).toBeVisible()
+    await expect(page.getByTestId('agent-restarting')).toHaveText('Agent 正在重启，连接恢复后自动继续')
+    await expect(page.getByRole('alert')).toHaveCount(0)
+
+    unavailable = false
+    await expect(page.getByTestId('agent-restarting')).toHaveCount(0, { timeout: 10_000 })
+    await expect(page.getByTestId('assistant-message')).toHaveCount(1, { timeout: 10_000 })
+
+    await page.unroute('**/api/**')
+    expect(errors.filter((line) => line.startsWith('pageerror:'))).toEqual([])
+  } finally {
+    await context.close()
+  }
+})
+
+test('session time hydrates cleanly across timezones and refreshes immediately on visibility return', async ({ browser, baseURL }) => {
+  const context = await browser.newContext({
+    baseURL,
+    locale: 'en-US',
+    timezoneId: 'America/Los_Angeles',
+    viewport: { width: 1440, height: 900 },
+    storageState: ownerState,
+  })
+  try {
+    const page = await context.newPage()
+    const errors = trackErrors(page)
+    const consoleWarnings: Array<string> = []
+    page.on('console', (message) => {
+      if (message.type() === 'warning') {consoleWarnings.push(message.text())}
+    })
+
+    await page.goto('/', { waitUntil: 'load' })
+    await sendPrompt(page, '[[echo]] timezone clock check')
+    await expect(page).toHaveURL(/\/s\/[0-9a-f-]{36}$/)
+    await expect(page.getByTestId('assistant-message')).toHaveCount(1)
+
+    await page.reload({ waitUntil: 'load' })
+    const activeTime = page.locator('[data-testid="session-row"][aria-current="page"]').getByTestId('session-time')
+    await expect(activeTime).toBeVisible()
+    await expect(activeTime).toHaveText('now')
+    await expect(activeTime).toHaveAttribute('title', /\d/)
+
+    // Advance Date.now by 5 minutes and simulate returning to the tab: relative time must refresh immediately without waiting 30s.
+    await page.evaluate(() => {
+      const offset = 5 * 60_000
+      const realNow = Date.now.bind(Date)
+      Date.now = () => realNow() + offset
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' })
+      document.dispatchEvent(new Event('visibilitychange'))
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+      document.dispatchEvent(new Event('visibilitychange'))
+    })
+    await expect(activeTime).toHaveText('5m', { timeout: 2000 })
+
+    expect(errors).toEqual([])
+    expect(consoleWarnings.filter((line) => /hydration|mismatch|#418/i.test(line))).toEqual([])
+  } finally {
+    await context.close()
+  }
 })

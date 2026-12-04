@@ -9,7 +9,7 @@ import { translator } from '../i18n/translate'
 import type { Translate } from '../i18n/translate'
 import { LoadingSkeleton, LoadingStatus } from './loading-skeleton'
 import { railStyles } from './rail-styles'
-import { relativeSessionTime } from './session-time'
+import { sessionTimePresentation, useSessionNow } from './session-time'
 
 /** The scope that shows every project's sessions. */
 export const allProjects = 'all'
@@ -56,17 +56,6 @@ export const maxTitleLength = 200
 /** The title the server stores until the first message or a rename names the session. */
 export const untitled = 'Untitled'
 export const newSessionLabel = 'New session'
-const initialNow = Date.now()
-
-/** The list's clock: the value it renders with until mount, then a tick, so "now" grows old without a reload. */
-function useNow(): number {
-  const [now, setNow] = useState(initialNow)
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 30_000)
-    return () => clearInterval(timer)
-  }, [])
-  return now
-}
 
 export const sessionLabel = (title: string, hasMessages: boolean, t: Translate = translator('en')) =>
   title === untitled && !hasMessages ? t('nav.newSession') : title
@@ -358,7 +347,7 @@ export function ConversationList({
   query = '',
 }: ConversationListProps) {
   const { locale, t } = useI18n()
-  const now = useNow()
+  const now = useSessionNow()
   const [pickerOpen, setPickerOpen] = useState(false)
   const [editing, setEditing] = useState<{ id: string; value: string; initial: string } | null>(null)
   const settled = useRef<typeof editing>(null)
@@ -432,6 +421,7 @@ export function ConversationList({
     const label = sessionLabel(session.title, session.hasMessages, t)
     const current = session.id === activeId
     const project = labelled ? projectName(session.project) : undefined
+    const time = session.hasMessages ? sessionTimePresentation(session.updatedAt, now, t, locale) : undefined
     return (
       <li key={session.id}>
         {editing?.id === session.id ? (
@@ -473,9 +463,9 @@ export function ConversationList({
             {project || session.hasMessages || session.running ? (
               <span {...props(styles.meta)}>
                 {project ? <span data-testid="session-project" {...props(styles.project)}>{project}</span> : null}
-                {session.hasMessages ? (
-                  <span data-testid="session-time" title={new Date(session.updatedAt).toLocaleString(locale === 'zh' ? 'zh-CN' : 'en-US')} {...props(styles.time, !current && styles.timeIdle)}>
-                    {relativeSessionTime(session.updatedAt, now, t, locale)}
+                {time ? (
+                  <span data-testid="session-time" title={time.title} {...props(styles.time, !current && styles.timeIdle)}>
+                    {time.label}
                   </span>
                 ) : null}
                 {session.running ? <span {...props(styles.live)}><Spinner label={t('nav.running')} /></span> : null}
