@@ -29,6 +29,7 @@ import androidx.compose.ui.unit.dp
 import dev.bangent.app.AppContainer
 import dev.bangent.app.R
 import dev.bangent.app.data.AuthState
+import dev.bangent.app.ui.auth.SavedAccountsLink
 import dev.bangent.app.ui.components.BrandMark
 import dev.bangent.app.ui.components.Field
 import dev.bangent.app.ui.components.PrimaryButton
@@ -38,11 +39,13 @@ import dev.bangent.app.ui.theme.TextStyles
 
 @Composable
 fun ConnectScreen(container: AppContainer, state: AuthState.Server) {
-    ConnectContent(state, onConnect = container::connect)
+    ConnectContent(state, onConnect = container.session::connect) {
+        SavedAccountsLink(container, enabled = !state.busy)
+    }
 }
 
 @Composable
-fun ConnectContent(state: AuthState.Server, onConnect: (String) -> Unit) {
+fun ConnectContent(state: AuthState.Server, onConnect: (String) -> Unit, footer: @Composable () -> Unit = {}) {
     var url by rememberSaveable { mutableStateOf(state.baseUrl) }
     val focus = LocalFocusManager.current
     val error = failureText(state.error)
@@ -73,6 +76,7 @@ fun ConnectContent(state: AuthState.Server, onConnect: (String) -> Unit) {
             enabled = url.isNotBlank(),
             modifier = Modifier.fillMaxWidth().padding(top = 16.dp),
         )
+        footer()
     }
 }
 

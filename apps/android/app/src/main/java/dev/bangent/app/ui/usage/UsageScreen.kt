@@ -43,7 +43,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
-import dev.bangent.app.AppContainer
+import dev.bangent.app.data.ApiClient
 import dev.bangent.app.R
 import dev.bangent.app.data.UsageCalendar
 import dev.bangent.app.data.UsageReportDto
@@ -70,29 +70,26 @@ import java.time.format.FormatStyle
 data class UsageUiState(val report: UsageReportDto? = null, val root: String? = null, val error: String? = null)
 
 /** Every model call of the account over the last 53 weeks, in the phone's time zone. */
-class UsageViewModel(container: AppContainer) : ViewModel() {
+class UsageViewModel(client: ApiClient) : ViewModel() {
     private val _state = MutableStateFlow(UsageUiState())
     val state: StateFlow<UsageUiState> = _state.asStateFlow()
 
     init {
-        val client = container.api
-        if (client != null) {
-            viewModelScope.launch {
-                _state.value = try {
-                    val report = async { client.usage(ZoneId.systemDefault().id) }
-                    val projects = async { client.projects() }
-                    UsageUiState(report = report.await(), root = projects.await().root)
-                } catch (failure: Throwable) {
-                    if (failure is CancellationException) throw failure
-                    UsageUiState(error = failure.message ?: failure.javaClass.simpleName)
-                }
+        viewModelScope.launch {
+            _state.value = try {
+                val report = async { client.usage(ZoneId.systemDefault().id) }
+                val projects = async { client.projects() }
+                UsageUiState(report = report.await(), root = projects.await().root)
+            } catch (failure: Throwable) {
+                if (failure is CancellationException) throw failure
+                UsageUiState(error = failure.message ?: failure.javaClass.simpleName)
             }
         }
     }
 
-    class Factory(private val container: AppContainer) : ViewModelProvider.Factory {
+    class Factory(private val api: ApiClient) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
-        override fun <T : ViewModel> create(modelClass: Class<T>): T = UsageViewModel(container) as T
+        override fun <T : ViewModel> create(modelClass: Class<T>): T = UsageViewModel(api) as T
     }
 }
 

@@ -120,12 +120,12 @@ interface ChatActions {
 
 class ChatViewModel(
     private val container: AppContainer,
+    private val api: ApiClient,
     private val sessionId: String,
 ) : ViewModel(), ChatActions {
     private val _state = MutableStateFlow(ChatUiState())
     val state: StateFlow<ChatUiState> = _state.asStateFlow()
 
-    private val api: ApiClient? get() = container.api
     private var cursor: String? = null
     private var listenJob: Job? = null
     private var draftJob: Job? = null
@@ -617,9 +617,9 @@ class ChatViewModel(
         }
     }
 
-    class Factory(private val container: AppContainer, private val sessionId: String) : ViewModelProvider.Factory {
+    class Factory(private val container: AppContainer, private val api: ApiClient, private val sessionId: String) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
-        override fun <T : ViewModel> create(modelClass: Class<T>): T = ChatViewModel(container, sessionId) as T
+        override fun <T : ViewModel> create(modelClass: Class<T>): T = ChatViewModel(container, api, sessionId) as T
     }
 }
 

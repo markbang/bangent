@@ -16,7 +16,8 @@ fun failureText(failure: AppFailure?): String? {
                 stringResource(R.string.error_invalid_url)
         }
 
-        is AppFailure.Unauthorized -> stringResource(R.string.session_expired)
+        AppFailure.Unauthorized -> stringResource(R.string.session_expired)
+        AppFailure.AccountStorage -> stringResource(R.string.error_account_storage)
         is AppFailure.Network -> stringResource(R.string.error_network, failure.detail)
         is AppFailure.Http -> when (failure.code) {
             "invalid-credentials" -> stringResource(R.string.error_invalid_credentials)

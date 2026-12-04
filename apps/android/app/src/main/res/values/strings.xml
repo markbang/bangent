@@ -44,6 +44,11 @@
     <string name="theme_light">Light</string>
     <string name="theme_dark">Dark</string>
     <string name="account">Account</string>
+    <string name="accounts">Accounts</string>
+    <string name="add_account">Add account</string>
+    <string name="saved_accounts">Saved accounts</string>
+    <string name="retry_account_storage">Retry</string>
+    <string name="error_account_storage">Couldn’t access saved sign-ins. Check your device storage and try again.</string>
     <string name="sign_out">Sign out</string>
     <string name="version">Version %1$s</string>
     <string name="new_project">New project</string>

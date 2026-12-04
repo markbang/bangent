@@ -44,6 +44,11 @@
     <string name="theme_light">浅色</string>
     <string name="theme_dark">深色</string>
     <string name="account">账号</string>
+    <string name="accounts">账号</string>
+    <string name="add_account">添加账号</string>
+    <string name="saved_accounts">已保存的账号</string>
+    <string name="retry_account_storage">重试</string>
+    <string name="error_account_storage">无法访问已保存的登录信息。请检查设备存储空间后重试。</string>
     <string name="sign_out">退出登录</string>
     <string name="version">版本 %1$s</string>
     <string name="new_project">新建项目</string>

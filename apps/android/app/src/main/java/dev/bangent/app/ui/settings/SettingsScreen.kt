@@ -41,6 +41,7 @@ import dev.bangent.app.R
 import dev.bangent.app.data.AuthState
 import dev.bangent.app.data.ModelDto
 import dev.bangent.app.data.ThemeMode
+import dev.bangent.app.ui.auth.AccountsSheet
 import dev.bangent.app.ui.chat.ModelRow
 import dev.bangent.app.ui.components.DotLattice
 import dev.bangent.app.ui.components.Field
@@ -58,6 +59,7 @@ import dev.bangent.app.ui.theme.TextStyles
 fun SettingsScreen(container: AppContainer, viewModel: SettingsViewModel, signedIn: AuthState.SignedIn, onBack: () -> Unit) {
     val theme by container.theme.collectAsStateWithLifecycle()
     val state by viewModel.state.collectAsStateWithLifecycle()
+    var choosingAccount by remember { mutableStateOf(false) }
     SettingsContent(
         signedIn = signedIn,
         mode = theme.mode,
@@ -67,8 +69,10 @@ fun SettingsScreen(container: AppContainer, viewModel: SettingsViewModel, signed
         onModel = viewModel::saveModel,
         onAddExtension = viewModel::addExtension,
         onRemoveExtension = viewModel::removeExtension,
-        onSignOut = container::signOut,
+        onSignOut = container.session::signOut,
+        onAccounts = { choosingAccount = true },
     )
+    if (choosingAccount) AccountsSheet(container, signedIn.baseUrl) { choosingAccount = false }
 }
 
 /** Active configuration first: who and where, appearance, then what Pi starts new chats with. No cards, no rules. */
@@ -83,6 +87,7 @@ fun SettingsContent(
     onAddExtension: (String, () -> Unit) -> Unit,
     onRemoveExtension: (String) -> Unit,
     onSignOut: () -> Unit,
+    onAccounts: () -> Unit,
 ) {
     val colors = Bangent.colors
     var choosing by remember { mutableStateOf(false) }
@@ -106,8 +111,17 @@ fun SettingsContent(
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 SectionLabel(stringResource(R.string.account))
-                Text(signedIn.email, style = TextStyles.body, color = colors.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(signedIn.baseUrl, style = TextStyles.mono, color = colors.ink2, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 56.dp)
+                        .clickable(role = Role.Button, onClickLabel = stringResource(R.string.accounts), onClick = onAccounts),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text(signedIn.email, style = TextStyles.body, color = colors.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(signedIn.baseUrl, style = TextStyles.mono, color = colors.ink2, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    Icon(Icons.Outlined.KeyboardArrowDown, contentDescription = null, tint = colors.ink2, modifier = Modifier.size(20.dp))
+                }
             }
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 SectionLabel(stringResource(R.string.appearance))

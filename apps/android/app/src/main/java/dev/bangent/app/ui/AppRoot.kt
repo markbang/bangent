@@ -20,11 +20,17 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -34,6 +40,7 @@ import androidx.navigation.navArgument
 import dev.bangent.app.AppContainer
 import dev.bangent.app.data.AuthState
 import dev.bangent.app.data.ThemeMode
+import dev.bangent.app.ui.auth.AccountsScreen
 import dev.bangent.app.ui.auth.LoginScreen
 import dev.bangent.app.ui.chat.ChatScreen
 import dev.bangent.app.ui.chat.ChatViewModel
@@ -57,7 +64,7 @@ import androidx.compose.ui.res.stringResource
 
 @Composable
 fun AppRoot(container: AppContainer) {
-    val auth by container.auth.collectAsStateWithLifecycle()
+    val auth by container.session.auth.collectAsStateWithLifecycle()
     val theme by container.theme.collectAsStateWithLifecycle()
     val dark = when (theme.mode) {
         ThemeMode.System -> isSystemInDarkTheme()
@@ -68,15 +75,16 @@ fun AppRoot(container: AppContainer) {
         Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
             AnimatedContent(
                 targetState = auth,
-                contentKey = { it::class },
+                contentKey = { if (it is AuthState.SignedIn) it.api else it::class },
                 transitionSpec = { (fadeIn(Motion.base()) + scaleIn(Motion.spatial(), initialScale = 0.94f)) togetherWith fadeOut(Motion.fast()) },
                 label = "auth",
             ) { state ->
                 when (state) {
                     AuthState.Loading -> Splash()
+                    is AuthState.Accounts -> AccountsScreen(container, state)
                     is AuthState.Server -> ConnectScreen(container, state)
                     is AuthState.Credentials -> LoginScreen(container, state)
-                    is AuthState.SignedIn -> MainNavigation(container, state)
+                    is AuthState.SignedIn -> SignedInNavigation(container, state)
                 }
             }
         }
@@ -94,9 +102,21 @@ private fun Splash() {
 }
 
 @Composable
+private fun SignedInNavigation(container: AppContainer, signedIn: AuthState.SignedIn) {
+    val owner = remember(signedIn.api) {
+        object : ViewModelStoreOwner { override val viewModelStore = ViewModelStore() }
+    }
+    DisposableEffect(owner) { onDispose { owner.viewModelStore.clear() } }
+    CompositionLocalProvider(LocalViewModelStoreOwner provides owner) {
+        MainNavigation(container, signedIn)
+    }
+}
+
+@Composable
 private fun MainNavigation(container: AppContainer, signedIn: AuthState.SignedIn) {
     val navController = rememberNavController()
-    val sessions: SessionsViewModel = viewModel(factory = SessionsViewModel.Factory(container))
+    val api = signedIn.api
+    val sessions: SessionsViewModel = viewModel(factory = SessionsViewModel.Factory(api))
 
     NavHost(
         navController = navController,
@@ -115,11 +135,11 @@ private fun MainNavigation(container: AppContainer, signedIn: AuthState.SignedIn
             )
         }
         composable("settings") {
-            val settings: SettingsViewModel = viewModel(factory = SettingsViewModel.Factory(container))
+            val settings: SettingsViewModel = viewModel(factory = SettingsViewModel.Factory(api))
             SettingsScreen(container, settings, signedIn, onBack = { navController.popBackStack() })
         }
         composable("usage") {
-            val usage: UsageViewModel = viewModel(factory = UsageViewModel.Factory(container))
+            val usage: UsageViewModel = viewModel(factory = UsageViewModel.Factory(api))
             UsageScreen(usage, onBack = { navController.popBackStack() })
         }
         composable(
@@ -127,7 +147,7 @@ private fun MainNavigation(container: AppContainer, signedIn: AuthState.SignedIn
             arguments = listOf(navArgument("sessionId") { type = NavType.StringType }),
         ) { entry ->
             val sessionId = entry.arguments?.getString("sessionId") ?: return@composable
-            val chat: ChatViewModel = viewModel(factory = ChatViewModel.Factory(container, sessionId))
+            val chat: ChatViewModel = viewModel(factory = ChatViewModel.Factory(container, api, sessionId))
             ChatScreen(
                 viewModel = chat,
                 onBack = { navController.popBackStack() },
@@ -144,7 +164,7 @@ private fun MainNavigation(container: AppContainer, signedIn: AuthState.SignedIn
         ) { entry ->
             val sessionId = entry.arguments?.getString("sessionId") ?: return@composable
             val path = entry.arguments?.getString("path")
-            val files: FilesViewModel = viewModel(factory = FilesViewModel.Factory(container, sessionId, path))
+            val files: FilesViewModel = viewModel(factory = FilesViewModel.Factory(api, sessionId, path))
             FilesScreen(viewModel = files, onClose = { navController.popBackStack() })
         }
     }

@@ -14,6 +14,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -41,19 +42,17 @@ import dev.bangent.app.ui.theme.TextStyles
 
 @Composable
 fun LoginScreen(container: AppContainer, state: AuthState.Credentials) {
-    LoginContent(
-        state = state,
-        onSubmit = { email, password -> if (state.setupRequired) container.setup(email, password) else container.login(email, password) },
-        onChangeServer = container::changeServer,
-    )
+    LoginContent(state, container.session::submit, container.session::changeServer) {
+        SavedAccountsLink(container, enabled = !state.busy)
+    }
 }
 
 /** Sign-in and first-account setup are the same page: mark, one title, two labelled fields, one action. */
 @Composable
-fun LoginContent(state: AuthState.Credentials, onSubmit: (String, String) -> Unit, onChangeServer: () -> Unit) {
+fun LoginContent(state: AuthState.Credentials, onSubmit: (String, String) -> Unit, onChangeServer: () -> Unit, footer: @Composable () -> Unit = {}) {
     val colors = Bangent.colors
-    var email by rememberSaveable { mutableStateOf(state.email) }
-    var password by rememberSaveable { mutableStateOf("") }
+    var email by rememberSaveable(state.baseUrl, state.email) { mutableStateOf(state.email) }
+    var password by remember(state.baseUrl) { mutableStateOf("") }
     var revealed by rememberSaveable { mutableStateOf(false) }
     val setup = state.setupRequired
     val canSubmit = email.isNotBlank() && password.isNotBlank() && !state.busy
@@ -100,7 +99,8 @@ fun LoginContent(state: AuthState.Credentials, onSubmit: (String, String) -> Uni
         )
         Row(Modifier.fillMaxWidth().padding(top = 24.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(state.baseUrl, style = TextStyles.mono, color = colors.ink2, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-            QuietButton(stringResource(R.string.change_server), onClick = onChangeServer)
+            QuietButton(stringResource(R.string.change_server), onClick = onChangeServer, enabled = !state.busy)
         }
+        footer()
     }
 }

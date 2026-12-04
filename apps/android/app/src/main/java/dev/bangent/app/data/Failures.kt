@@ -7,6 +7,7 @@ sealed class AppFailure(message: String? = null, cause: Throwable? = null) : Exc
     data class Http(val status: Int, val code: String, val serverMessage: String) : AppFailure(serverMessage)
     data class Network(val detail: String) : AppFailure(detail)
     data object Unauthorized : AppFailure()
+    data object AccountStorage : AppFailure()
 }
 
 enum class UrlProblem { EMPTY, SCHEME, CREDENTIALS, PATH, QUERY, HOST }

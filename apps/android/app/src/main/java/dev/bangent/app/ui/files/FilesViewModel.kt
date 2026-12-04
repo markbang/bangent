@@ -5,7 +5,7 @@ import android.graphics.BitmapFactory
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
-import dev.bangent.app.AppContainer
+import dev.bangent.app.data.ApiClient
 import dev.bangent.app.R
 import dev.bangent.app.data.AppFailure
 import dev.bangent.app.data.DirectoryEntryDto
@@ -46,7 +46,7 @@ data class FilesUiState(
 )
 
 /** The session's project files, read-only: a tree, a search, and one file at a time. */
-class FilesViewModel(private val container: AppContainer, private val sessionId: String, initial: String?) : ViewModel(), FilesActions {
+class FilesViewModel(private val api: ApiClient, private val sessionId: String, initial: String?) : ViewModel(), FilesActions {
     private val _state = MutableStateFlow(FilesUiState())
     val state: StateFlow<FilesUiState> = _state.asStateFlow()
     private var searchJob: Job? = null
@@ -58,11 +58,10 @@ class FilesViewModel(private val container: AppContainer, private val sessionId:
     }
 
     private fun load(dir: String) {
-        val client = container.api ?: return
         _state.update { it.copy(directories = it.directories + (dir to Listing.Loading)) }
         viewModelScope.launch {
             val listing = try {
-                Listing.Loaded(client.directory(sessionId, dir).entries)
+                Listing.Loaded(api.directory(sessionId, dir).entries)
             } catch (failure: AppFailure) {
                 Listing.Failed
             }
@@ -79,12 +78,11 @@ class FilesViewModel(private val container: AppContainer, private val sessionId:
     override fun setQuery(query: String) {
         _state.update { it.copy(query = query, results = null, searchFailed = false) }
         searchJob?.cancel()
-        val client = container.api ?: return
         if (query.isBlank()) return
         searchJob = viewModelScope.launch {
             delay(150)
             try {
-                val files = client.searchFiles(sessionId, query.trim()).files
+                val files = api.searchFiles(sessionId, query.trim()).files
                 _state.update { it.copy(results = files) }
             } catch (failure: AppFailure) {
                 _state.update { it.copy(results = emptyList(), searchFailed = true) }
@@ -95,10 +93,9 @@ class FilesViewModel(private val container: AppContainer, private val sessionId:
     override fun open(path: String) {
         _state.update { it.copy(viewing = path, content = FileContent.Loading) }
         fileJob?.cancel()
-        val client = container.api ?: return
         fileJob = viewModelScope.launch {
             val content = try {
-                val file = client.preview(sessionId, path)
+                val file = api.preview(sessionId, path)
                 withContext(Dispatchers.Default) { read(file.mediaType, file.bytes) }
             } catch (failure: CancellationException) {
                 throw failure
@@ -134,9 +131,9 @@ class FilesViewModel(private val container: AppContainer, private val sessionId:
         else -> FileContent.Failed(R.string.files_unavailable)
     }
 
-    class Factory(private val container: AppContainer, private val sessionId: String, private val initial: String?) : ViewModelProvider.Factory {
+    class Factory(private val api: ApiClient, private val sessionId: String, private val initial: String?) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
-        override fun <T : ViewModel> create(modelClass: Class<T>): T = FilesViewModel(container, sessionId, initial) as T
+        override fun <T : ViewModel> create(modelClass: Class<T>): T = FilesViewModel(api, sessionId, initial) as T
     }
 
     private companion object {

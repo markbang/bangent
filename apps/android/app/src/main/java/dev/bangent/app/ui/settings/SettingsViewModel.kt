@@ -3,7 +3,7 @@ package dev.bangent.app.ui.settings
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
-import dev.bangent.app.AppContainer
+import dev.bangent.app.data.ApiClient
 import dev.bangent.app.data.ExtensionDto
 import dev.bangent.app.data.ModelDto
 import dev.bangent.app.data.SettingsDto
@@ -28,28 +28,24 @@ data class SettingsUiState(
 )
 
 /** What Pi makes of its agent directory: the model a new chat starts on, and the extensions it loads. */
-class SettingsViewModel(private val container: AppContainer) : ViewModel() {
+class SettingsViewModel(private val client: ApiClient) : ViewModel() {
     private val _state = MutableStateFlow(SettingsUiState())
     val state: StateFlow<SettingsUiState> = _state.asStateFlow()
 
     init {
-        val client = container.api
-        if (client != null) {
-            viewModelScope.launch {
-                try {
-                    val settings = async { client.settings() }
-                    val extensions = async { client.extensions() }
-                    _state.update { it.copy(settings = settings.await(), extensions = extensions.await().extensions) }
-                } catch (failure: Throwable) {
-                    if (failure is CancellationException) throw failure
-                    _state.update { it.copy(loadError = failure.message ?: failure.javaClass.simpleName) }
-                }
+        viewModelScope.launch {
+            try {
+                val settings = async { client.settings() }
+                val extensions = async { client.extensions() }
+                _state.update { it.copy(settings = settings.await(), extensions = extensions.await().extensions) }
+            } catch (failure: Throwable) {
+                if (failure is CancellationException) throw failure
+                _state.update { it.copy(loadError = failure.message ?: failure.javaClass.simpleName) }
             }
         }
     }
 
     fun saveModel(model: ModelDto) {
-        val client = container.api ?: return
         if (_state.value.modelBusy) return
         _state.update { it.copy(modelBusy = true, modelError = null) }
         viewModelScope.launch {
@@ -68,7 +64,6 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
     fun removeExtension(name: String) = change(ExtensionWork.Removing, {}) { client -> client.removeExtension(name) }
 
     private fun change(work: ExtensionWork, onDone: () -> Unit, call: suspend (dev.bangent.app.data.ApiClient) -> dev.bangent.app.data.ExtensionsDto) {
-        val client = container.api ?: return
         if (_state.value.extensionWork != null) return
         _state.update { it.copy(extensionWork = work, extensionError = null) }
         viewModelScope.launch {
@@ -83,8 +78,8 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
-    class Factory(private val container: AppContainer) : ViewModelProvider.Factory {
+    class Factory(private val api: ApiClient) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
-        override fun <T : ViewModel> create(modelClass: Class<T>): T = SettingsViewModel(container) as T
+        override fun <T : ViewModel> create(modelClass: Class<T>): T = SettingsViewModel(api) as T
     }
 }

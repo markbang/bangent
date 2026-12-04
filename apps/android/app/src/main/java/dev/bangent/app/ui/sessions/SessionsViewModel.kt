@@ -3,7 +3,6 @@ package dev.bangent.app.ui.sessions
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
-import dev.bangent.app.AppContainer
 import dev.bangent.app.data.ApiClient
 import dev.bangent.app.data.AppFailure
 import dev.bangent.app.data.AppPreferences
@@ -56,11 +55,10 @@ interface SessionsActions {
     fun dismissError()
 }
 
-class SessionsViewModel(private val container: AppContainer) : ViewModel(), SessionsActions {
+class SessionsViewModel(private val api: ApiClient) : ViewModel(), SessionsActions {
     private val _state = MutableStateFlow(SessionsUiState())
     val state: StateFlow<SessionsUiState> = _state.asStateFlow()
 
-    private val api: ApiClient? get() = container.api
     private var listenJob: Job? = null
     private var pageJob: Job? = null
     private var queryJob: Job? = null
@@ -256,9 +254,9 @@ class SessionsViewModel(private val container: AppContainer) : ViewModel(), Sess
 
     override fun dismissError() = _state.update { it.copy(error = null) }
 
-    class Factory(private val container: AppContainer) : ViewModelProvider.Factory {
+    class Factory(private val api: ApiClient) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
-        override fun <T : ViewModel> create(modelClass: Class<T>): T = SessionsViewModel(container) as T
+        override fun <T : ViewModel> create(modelClass: Class<T>): T = SessionsViewModel(api) as T
     }
 
     private companion object {

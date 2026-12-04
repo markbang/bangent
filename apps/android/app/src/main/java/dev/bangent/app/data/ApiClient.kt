@@ -2,11 +2,10 @@ package dev.bangent.app.data
 
 import dev.bangent.app.BuildConfig
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.SerializationException
@@ -30,7 +29,6 @@ import java.net.ConnectException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import javax.net.ssl.SSLException
-import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 /**
@@ -96,7 +94,7 @@ class ApiClient(
                     response.close()
                     return
                 }
-                cont.resume(response)
+                cont.resume(response) { _, abandoned, _ -> abandoned.close() }
             }
         })
     }
@@ -365,41 +363,40 @@ class ApiClient(
 
     fun sessionEvents(sessionId: String, cursor: String?): Flow<SseEvent> = events(sessionUrl(sessionId, "events"), cursor)
 
-    private fun events(target: HttpUrl, cursor: String? = null): Flow<SseEvent> = flow {
+    private fun events(target: HttpUrl, cursor: String? = null): Flow<SseEvent> = callbackFlow {
         val requestBuilder = builder(target)
             .header("accept", "text/event-stream")
             .header("accept-encoding", "identity")
             .header("cache-control", "no-cache")
         if (cursor != null) requestBuilder.header("last-event-id", cursor)
         val call = streamClient.newCall(requestBuilder.get().build())
-        val job = currentCoroutineContext()[Job]
-        val handle = job?.invokeOnCompletion { call.cancel() }
-        try {
-            val response = call.execute()
-            response.use {
-                if (it.code == 401) {
-                    onUnauthorized()
-                    throw AppFailure.Unauthorized
+        launch(Dispatchers.IO) {
+            try {
+                awaitCall(call).use {
+                    if (it.code == 401) {
+                        onUnauthorized()
+                        throw AppFailure.Unauthorized
+                    }
+                    if (!it.isSuccessful) {
+                        throw failureFrom(it.code, it.body?.string().orEmpty())
+                    }
+                    val source = it.body?.source() ?: throw AppFailure.Network("The server sent an empty stream.")
+                    val parser = SseParser()
+                    while (true) {
+                        val line = source.readUtf8Line() ?: break
+                        val event = parser.feed(line) ?: continue
+                        send(event)
+                    }
                 }
-                if (!it.isSuccessful) {
-                    throw failureFrom(it.code, it.body?.string().orEmpty())
-                }
-                val source = it.body?.source() ?: throw AppFailure.Network("The server sent an empty stream.")
-                val parser = SseParser()
-                while (true) {
-                    val line = source.readUtf8Line() ?: break
-                    val event = parser.feed(line) ?: continue
-                    emit(event)
-                }
+                close()
+            } catch (e: IOException) {
+                close(AppFailure.Unreachable)
+            } catch (failure: AppFailure) {
+                close(failure)
             }
-        } catch (e: IOException) {
-            if (job?.isActive == false) throw kotlinx.coroutines.CancellationException()
-            throw AppFailure.Unreachable
-        } finally {
-            handle?.dispose()
-            call.cancel()
         }
-    }.flowOn(Dispatchers.IO)
+        awaitClose { call.cancel() }
+    }
 
     companion object {
         const val CSRF_COOKIE = "bangent_csrf"
