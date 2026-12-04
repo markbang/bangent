@@ -1,18 +1,26 @@
 import { isSessionPage } from '@bangent/sdk'
 import { color, type } from '@bangent/ui/tokens.stylex'
 import { create, props } from '@stylexjs/stylex'
-import { createRootRoute, HeadContent, Outlet, Scripts, useLocation } from '@tanstack/react-router'
+import { createRootRoute, HeadContent, Outlet, Scripts, useLocation, useRouterState } from '@tanstack/react-router'
+import { createIsomorphicFn } from '@tanstack/react-start'
+import { getCookie, getRequestHeader } from '@tanstack/react-start/server'
 import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import { restoreThemeScript, subscribeTheme, syncThemeTabs } from '../appearance'
 import appCss from '../app.css?url'
 import { goToLogin } from '../api-fetch'
 import { setupRequired, signedIn } from '../auth/auth-client'
-import { useI18n } from '../i18n/locale'
+import { defaultLocaleState, localeCookieName, LocaleProvider, resolveServerLocale, useI18n } from '../i18n/locale'
+import type { LocaleState } from '../i18n/locale'
 import { warn } from '../warn'
 import { StylexDevRuntime } from '../stylex-dev-runtime'
 
+const getInitialLocale = createIsomorphicFn()
+  .server((): LocaleState => resolveServerLocale(getCookie(localeCookieName), getRequestHeader('accept-language')))
+  .client((): LocaleState => defaultLocaleState)
+
 export const Route = createRootRoute({
+  loader: () => ({ initialLocale: getInitialLocale() }),
   head: () => ({
     meta: [
       { charSet: 'utf8' },
@@ -98,7 +106,7 @@ function useServiceWorker() {
   }, [])
 }
 
-function RootDocument({ children }: { children: ReactNode }) {
+function RootDocumentShell({ children }: { children: ReactNode }) {
   const { locale } = useI18n()
   useEffect(syncThemeTabs, [])
   useThemeColor()
@@ -117,5 +125,19 @@ function RootDocument({ children }: { children: ReactNode }) {
         <Scripts />
       </body>
     </html>
+  )
+}
+
+function RootDocument({ children }: { children: ReactNode }) {
+  const initialLocale = useRouterState({
+    select: (state) => {
+      const root = state.matches[0]
+      return (root?.loaderData as { initialLocale?: LocaleState } | undefined)?.initialLocale
+    },
+  }) ?? defaultLocaleState
+  return (
+    <LocaleProvider initial={initialLocale}>
+      <RootDocumentShell>{children}</RootDocumentShell>
+    </LocaleProvider>
   )
 }

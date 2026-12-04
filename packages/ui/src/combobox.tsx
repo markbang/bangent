@@ -16,7 +16,7 @@ import { fuzzyScore, matchRanges, matchSegments } from '@ui-sdk/core/text-match'
 import { useId, useMemo, useRef, useState } from 'react'
 import type { ReactElement, RefObject } from 'react'
 import { Icon } from './icons'
-import { cx, focusRing, surface } from './styles'
+import { cx, focusRing, surface, visuallyHidden } from './styles'
 import { border, breakpoint, color, focus, pointer, radius, size, space, type } from './tokens.stylex'
 
 export interface ComboboxOption {
@@ -28,6 +28,7 @@ export interface ComboboxOption {
 
 export interface ComboboxProps {
   label: string
+  hideLabel?: boolean
   placeholder: string
   options: ReadonlyArray<ComboboxOption>
   emptyText: string
@@ -40,6 +41,7 @@ export interface ComboboxProps {
 
 const styles = create({
   field: {
+    position: 'relative',
     width: '100%',
     display: 'flex',
     flexDirection: 'column',
@@ -117,6 +119,7 @@ const styles = create({
 
 export function Combobox({
   label,
+  hideLabel = false,
   placeholder,
   options,
   emptyText,
@@ -134,7 +137,7 @@ export function Combobox({
       onValueChange={(value) => onValueChange(options.find((option) => option.value === value) ?? null)}
     >
       <div {...stylexProps(styles.field)}>
-        <ComboboxLabel {...stylexProps(surface.label)}>{label}</ComboboxLabel>
+        <ComboboxLabel {...stylexProps(hideLabel ? visuallyHidden.root : surface.label)}>{label}</ComboboxLabel>
         <div {...stylexProps(surface.field, styles.inputGroup, focusRing.field)}>
           <ComboboxInput placeholder={placeholder} data-testid={inputTestId} {...stylexProps(surface.input, surface.embedded)} />
           <ComboboxClear aria-label={clearLabel} data-icon-only="" {...stylexProps(surface.iconButton, focusRing.ring)}>

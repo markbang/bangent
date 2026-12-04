@@ -1,0 +1,359 @@
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { expect, test } from '@playwright/test'
+import type { Page } from '@playwright/test'
+import { e2eWorkspace, ownerState } from './owner'
+
+function trackErrors(page: Page): Array<string> {
+  const errors: Array<string> = []
+  page.on('pageerror', (error) => errors.push(`pageerror: ${error.message}`))
+  page.on('console', (message) => {
+    if (message.type() === 'error') {errors.push(`console: ${message.text()}`)}
+  })
+  return errors
+}
+
+async function sendPrompt(page: Page, text: string) {
+  const input = page.getByTestId('composer-input')
+  const button = page.getByTestId('send-button')
+  await expect(async () => {
+    await input.fill(text)
+    await expect(button).toBeEnabled({ timeout: 500 })
+  }).toPass()
+  await page.keyboard.press('Escape')
+  await button.click()
+  await expect(input).toHaveValue('')
+}
+
+test.describe('i18n SSR hydration and zero-flash locale', () => {
+  test('Accept-Language zh-CN renders Chinese on SSR first frame with zero hydration errors', async ({ browser, baseURL }) => {
+    const context = await browser.newContext({
+      baseURL,
+      locale: 'zh-CN',
+      storageState: ownerState,
+    })
+    try {
+      const ssrHtml = await (await context.request.get('/settings', { headers: { 'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8' } })).text()
+      expect(ssrHtml).toContain('<html lang="zh-CN"')
+      expect(ssrHtml).toContain('>设置<')
+
+      const page = await context.newPage()
+      const errors = trackErrors(page)
+      for (const route of ['/', '/settings', '/usage', '/theme']) {
+        await page.goto(route, { waitUntil: 'load' })
+        await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN')
+      }
+      await page.goto('/settings', { waitUntil: 'load' })
+      await expect(page.getByRole('heading', { level: 1, name: '设置' })).toBeVisible()
+      await page.goto('/usage', { waitUntil: 'load' })
+      await expect(page.getByRole('heading', { level: 1, name: '用量' })).toBeVisible()
+      expect(errors).toEqual([])
+    } finally {
+      await context.close()
+    }
+  })
+
+  test('switching language syncs bangent_locale cookie, preserves zero-flash SSR reloads, and clears on system', async ({ browser, baseURL }) => {
+    const context = await browser.newContext({
+      baseURL,
+      locale: 'en-US',
+      storageState: ownerState,
+    })
+    try {
+      const page = await context.newPage()
+      const errors = trackErrors(page)
+
+      await page.goto('/settings', { waitUntil: 'load' })
+      await expect(page.getByRole('heading', { level: 1, name: 'Settings' })).toBeVisible()
+
+      await page.getByTestId('settings-language').getByText('中文').click()
+      await expect(page.getByRole('heading', { level: 1, name: '设置' })).toBeVisible()
+
+      const zhCookies = await context.cookies()
+      expect(zhCookies.find((cookie) => cookie.name === 'bangent_locale')?.value).toBe('zh')
+      expect(await page.evaluate(() => localStorage.getItem('bangent.locale'))).toBe('zh')
+
+      // SSR first byte already returns Chinese without waiting for client JS.
+      const ssrZh = await (await context.request.get('/settings')).text()
+      expect(ssrZh).toContain('<html lang="zh-CN"')
+      expect(ssrZh).toContain('>设置<')
+
+      for (const route of ['/', '/settings', '/usage', '/theme']) {
+        await page.goto(route, { waitUntil: 'load' })
+        await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN')
+      }
+
+      // Legacy localStorage-only user (cookie removed) still hydrates cleanly with zero #418 and migrates the cookie.
+      await context.clearCookies({ name: 'bangent_locale' })
+      for (const route of ['/', '/settings', '/usage', '/theme']) {
+        await page.goto(route, { waitUntil: 'load' })
+      }
+      await page.goto('/settings', { waitUntil: 'load' })
+      await expect(page.getByRole('heading', { level: 1, name: '设置' })).toBeVisible()
+      await expect.poll(async () => (await context.cookies()).find((cookie) => cookie.name === 'bangent_locale')?.value).toBe('zh')
+
+      // Switching to English updates cookie; switching back to System clears cookie.
+      await page.getByTestId('settings-language').getByText('English').click()
+      await expect(page.getByRole('heading', { level: 1, name: 'Settings' })).toBeVisible()
+      expect((await context.cookies()).find((cookie) => cookie.name === 'bangent_locale')?.value).toBe('en')
+
+      const ssrEn = await (await context.request.get('/settings')).text()
+      expect(ssrEn).toContain('<html lang="en"')
+      expect(ssrEn).toContain('>Settings<')
+
+      await page.getByTestId('settings-language').getByText('System').click()
+      expect((await context.cookies()).find((cookie) => cookie.name === 'bangent_locale')).toBeUndefined()
+      expect(errors).toEqual([])
+    } finally {
+      await context.close()
+    }
+  })
+})
+
+test.describe('touch targets, deduplication, and narrow-screen layout', () => {
+  test('coarse-pointer touch targets reach 44px across 390/768/1440 with deduplicated headers and labels', async ({ browser, baseURL }) => {
+    const longPath = 'packages/very-long-nested-directory-name-for-polish-e2e/subpath/long-filename-check-component.ts'
+    const fullPath = join(e2eWorkspace, 'app', longPath)
+    mkdirSync(join(fullPath, '..'), { recursive: true })
+    writeFileSync(fullPath, 'export const polishAudit = true\n')
+
+    // Populate a session with a long file path + Chinese period and a failing bash tool trace.
+    const deskContext = await browser.newContext({
+      baseURL,
+      viewport: { width: 1440, height: 900 },
+      storageState: ownerState,
+    })
+    let sessionPath: string
+    try {
+      const page = await deskContext.newPage()
+      const errors = trackErrors(page)
+      await page.goto('/', { waitUntil: 'load' })
+      await sendPrompt(page, `[[echo]] 这里是一段中英文混排的回复，引用长路径 \`${longPath}\`。`)
+      await expect(page).toHaveURL(/\/s\/[0-9a-f-]{36}$/)
+      await expect(page.getByTestId('assistant-message')).toHaveCount(1)
+      await expect(page.getByTestId('stop-button')).toHaveCount(0)
+      sessionPath = new URL(page.url()).pathname
+
+      // W-05 (1440px): long inline FileLink fragments across lines and keeps trailing Chinese period on the last line, and activates via keyboard.
+      const deskFileButton = page.getByTestId('assistant-text').first().getByRole('button', { name: longPath })
+      await expect(deskFileButton).toBeVisible()
+      const deskPunctuation = await deskFileButton.evaluate((button) => {
+        const code = button.closest('code') ?? button
+        const next = code.nextSibling
+        if (!next || next.nodeType !== Node.TEXT_NODE) {return null}
+        const range = document.createRange()
+        range.setStart(next, 0)
+        range.setEnd(next, 1)
+        const punctRect = range.getBoundingClientRect()
+        const linkRects = Array.from(button.getClientRects())
+        const lastLinkRect = linkRects.at(-1)
+        if (!lastLinkRect) {return null}
+        return {
+          fragmentCount: linkRects.length,
+          punctLeft: punctRect.left,
+          punctMidY: punctRect.top + punctRect.height / 2,
+          lastLinkRight: lastLinkRect.right,
+          lastLinkMidY: lastLinkRect.top + lastLinkRect.height / 2,
+        }
+      })
+      expect(deskPunctuation).not.toBeNull()
+      expect(deskPunctuation!.fragmentCount).toBeGreaterThan(1)
+      expect(deskPunctuation!.punctLeft).toBeGreaterThanOrEqual(deskPunctuation!.lastLinkRight - 2)
+      expect(Math.abs(deskPunctuation!.punctMidY - deskPunctuation!.lastLinkMidY)).toBeLessThan(12)
+
+      await deskFileButton.focus()
+      await page.keyboard.press('Enter')
+      await expect(page.locator('section[aria-label="Files"] h2', { hasText: longPath })).toBeVisible()
+      await page.locator('section[aria-label="Files"]').getByRole('button', { name: 'Close files' }).click()
+
+      await sendPrompt(page, '[[bash: ls /nonexistent-polish-regression-path-xyz]]')
+      await expect(page.getByTestId('assistant-message')).toHaveCount(2)
+      await expect(page.getByTestId('stop-button')).toHaveCount(0)
+
+      // Desktop Files sidebar still renders its Files heading.
+      await page.getByRole('button', { name: 'Open files' }).click()
+      await expect(page.locator('section[aria-label="Files"] h2', { hasText: 'Files' })).toBeVisible()
+
+      // Desktop /settings has only one visible "Default model" text while keeping the accessible combobox name.
+      await page.goto('/settings', { waitUntil: 'load' })
+      await expect(page.getByRole('combobox', { name: 'Default model' })).toBeVisible()
+      const visibleDefaultModelCount = await page.evaluate(() => {
+        let count = 0
+        for (const el of document.querySelectorAll('h2, label')) {
+          if (el.textContent?.trim() !== 'Default model') {continue}
+          const rect = el.getBoundingClientRect()
+          if (rect.width > 4 && rect.height > 4) {count++}
+        }
+        return count
+      })
+      expect(visibleDefaultModelCount).toBe(1)
+
+      // Desktop /usage fits all 53 weeks without scroll fades.
+      await page.goto('/usage', { waitUntil: 'load' })
+      await expect(page.getByTestId('usage-heatmap').getByRole('button').first()).toBeAttached()
+      await expect(page.getByTestId('usage-heatmap-fade-start')).toHaveCount(0)
+      await expect(page.getByTestId('usage-heatmap-fade-end')).toHaveCount(0)
+      expect(errors).toEqual([])
+    } finally {
+      await deskContext.close()
+    }
+
+    // Check 390px phone and 768px tablet coarse-pointer targets and layout regressions.
+    for (const [width, height, isMobile] of [[390, 844, true], [768, 1024, false]] as const) {
+      const context = await browser.newContext({
+        baseURL,
+        viewport: { width, height },
+        hasTouch: true,
+        isMobile,
+        storageState: ownerState,
+      })
+      try {
+        const page = await context.newPage()
+        const errors = trackErrors(page)
+
+        // W-01 empty-state project picker >= 44px.
+        await page.goto('/', { waitUntil: 'load' })
+        await expect(page.getByTestId('empty-state')).toBeVisible()
+        const projectPickerHeight = await page.getByTestId('project-picker').evaluate((el) => el.getBoundingClientRect().height)
+        expect(projectPickerHeight).toBeGreaterThanOrEqual(43.5)
+        expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBe(0)
+
+        // W-01 /settings Back to chat >= 44px & aligned with Sign out, npm package input >= 44px.
+        await page.goto('/settings', { waitUntil: 'load' })
+        const backRect = await page.getByRole('link', { name: 'Back to chat' }).evaluate((el) => el.getBoundingClientRect())
+        const signOutRect = await page.getByTestId('sign-out').evaluate((el) => el.getBoundingClientRect())
+        const npmRect = await page.getByLabel('npm package').evaluate((el) => el.getBoundingClientRect())
+        expect(backRect.height).toBeGreaterThanOrEqual(43.5)
+        expect(Math.abs((backRect.top + backRect.height / 2) - (signOutRect.top + signOutRect.height / 2))).toBeLessThanOrEqual(2)
+        expect(npmRect.height).toBeGreaterThanOrEqual(43.5)
+        expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBe(0)
+
+        // W-01 + W-04 /usage Back to chat >= 44px; at 390px heatmap exposes left-edge fade and toggles right-edge fade when scrolled.
+        await page.goto('/usage', { waitUntil: 'load' })
+        expect(await page.getByRole('link', { name: 'Back to chat' }).evaluate((el) => el.getBoundingClientRect().height)).toBeGreaterThanOrEqual(43.5)
+        if (width === 390) {
+          const heatmap = page.getByTestId('usage-heatmap')
+          await expect(heatmap.getByRole('button').first()).toBeAttached()
+          await expect(page.getByTestId('usage-heatmap-fade-start')).toBeVisible()
+          await expect(page.getByTestId('usage-heatmap-fade-end')).toHaveCount(0)
+          await heatmap.evaluate((el) => { el.scrollLeft = 0 })
+          await expect(page.getByTestId('usage-heatmap-fade-start')).toHaveCount(0)
+          await expect(page.getByTestId('usage-heatmap-fade-end')).toBeVisible()
+        }
+        expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBe(0)
+
+        // W-01 /theme Back to chat >= 44px.
+        await page.goto('/theme', { waitUntil: 'load' })
+        expect(await page.getByRole('link', { name: 'Back to chat' }).evaluate((el) => el.getBoundingClientRect().height)).toBeGreaterThanOrEqual(43.5)
+        expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBe(0)
+
+        // W-02, W-05, W-06 on populated session at 390px.
+        if (width === 390) {
+          await page.goto(sessionPath, { waitUntil: 'load' })
+          await expect(page.getByTestId('assistant-message')).toHaveCount(2)
+
+          // W-05 (390px): inline FileLink fragments across lines and keeps trailing Chinese period on the same line (not orphaned).
+          const fileButton = page.getByTestId('assistant-text').first().getByRole('button', { name: longPath })
+          await expect(fileButton).toBeVisible()
+          const punctuationMetrics = await fileButton.evaluate((button) => {
+            const code = button.closest('code') ?? button
+            const next = code.nextSibling
+            if (!next || next.nodeType !== Node.TEXT_NODE) {return null}
+            const range = document.createRange()
+            range.setStart(next, 0)
+            range.setEnd(next, 1)
+            const punctRect = range.getBoundingClientRect()
+            const linkRects = Array.from(button.getClientRects())
+            const lastLinkRect = linkRects.at(-1)
+            if (!lastLinkRect) {return null}
+            return {
+              fragmentCount: linkRects.length,
+              punctLeft: punctRect.left,
+              punctMidY: punctRect.top + punctRect.height / 2,
+              lastLinkRight: lastLinkRect.right,
+              lastLinkMidY: lastLinkRect.top + lastLinkRect.height / 2,
+            }
+          })
+          expect(punctuationMetrics).not.toBeNull()
+          expect(punctuationMetrics!.fragmentCount).toBeGreaterThan(1)
+          expect(punctuationMetrics!.punctLeft).toBeGreaterThanOrEqual(punctuationMetrics!.lastLinkRight - 2)
+          expect(Math.abs(punctuationMetrics!.punctMidY - punctuationMetrics!.lastLinkMidY)).toBeLessThan(12)
+
+          // W-06: tool-trace summary chevron stays on the same horizontal row, never wrapped below the text.
+          const summary = page.getByTestId('tool-summary').last()
+          await expect(summary).toBeVisible()
+          const chevronLayout = await summary.evaluate((button) => {
+            const spans = Array.from(button.querySelectorAll(':scope > span > span'))
+            const textSpan = spans[0]
+            const chevronSpan = spans.at(-1)
+            if (!textSpan || !chevronSpan) {return null}
+            const textRect = textSpan.getBoundingClientRect()
+            const chevronRect = chevronSpan.getBoundingClientRect()
+            return {
+              textLeft: textRect.left,
+              textBottom: textRect.bottom,
+              chevronLeft: chevronRect.left,
+              chevronTop: chevronRect.top,
+            }
+          })
+          expect(chevronLayout).not.toBeNull()
+          expect(chevronLayout!.chevronLeft).toBeGreaterThan(chevronLayout!.textLeft)
+          expect(chevronLayout!.chevronTop).toBeLessThan(chevronLayout!.textBottom)
+
+          // W-02: mobile Files drawer renders only the Dialog title, without a second Files heading inside FilePanel.
+          await page.getByRole('button', { name: 'Open files' }).click()
+          const dialog = page.getByRole('dialog', { name: 'Files' })
+          await expect(dialog).toBeVisible()
+          await expect(dialog.locator('section[aria-label="Files"] h2')).toHaveCount(0)
+          await page.keyboard.press('Escape')
+          expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBe(0)
+        }
+        expect(errors).toEqual([])
+      } finally {
+        await context.close()
+      }
+    }
+  })
+})
+
+test('503 pi-unavailable shows restarting notice in status line and clears automatically on recovery', async ({ page }) => {
+  const errors = trackErrors(page)
+  await page.goto('/', { waitUntil: 'load' })
+  await sendPrompt(page, '[[echo]] hello before restart')
+  await expect(page).toHaveURL(/\/s\/[0-9a-f-]{36}$/)
+  await expect(page.getByTestId('assistant-message')).toHaveCount(1)
+  await expect(page.getByTestId('stop-button')).toHaveCount(0)
+  const sessionUrl = page.url()
+
+  let unavailable = true
+  let initialSnapshotServed = false
+  await page.route('**/api/sessions/**', async (route) => {
+    const url = route.request().url()
+    if (unavailable) {
+      if (!initialSnapshotServed && !url.includes('/events') && route.request().method() === 'GET') {
+        initialSnapshotServed = true
+        await route.continue()
+        return
+      }
+      await route.fulfill({
+        status: 503,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: { code: 'pi-unavailable', message: 'The agent is unavailable. Try again when it is running.' } }),
+      })
+      return
+    }
+    await route.continue()
+  })
+
+  await page.goto(sessionUrl, { waitUntil: 'load' })
+  await expect(page.getByTestId('assistant-message')).toHaveCount(1)
+  await expect(page.getByTestId('agent-restarting')).toBeVisible()
+  await expect(page.getByTestId('agent-restarting')).toHaveText('Agent is restarting; will resume automatically')
+
+  unavailable = false
+  await expect(page.getByTestId('agent-restarting')).toHaveCount(0, { timeout: 10_000 })
+  await page.unroute('**/api/sessions/**')
+
+  // Ignore the intentionally mocked 503 console resource log, verify zero pageerrors.
+  expect(errors.filter((line) => line.startsWith('pageerror:'))).toEqual([])
+})

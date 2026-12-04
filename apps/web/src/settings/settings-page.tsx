@@ -44,7 +44,6 @@ const styles = create({
   },
   install: { justifySelf: 'start' },
   field: { display: 'flex', flexDirection: 'column', gap: space.xs, maxWidth: size.modelPicker },
-  select: { minWidth: 0, minHeight: size.control, paddingInline: space.sm, borderWidth: border.hairline, borderStyle: 'solid', borderColor: color.fieldEdge, borderRadius: 6, backgroundColor: color.surface, color: color.ink, fontFamily: type.font, fontSize: type.controlSize },
   list: { display: 'flex', flexDirection: 'column', gap: space.xs, maxWidth: '42rem', listStyle: 'none', margin: 0, padding: 0 },
   extension: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: space.md, minHeight: size.control },
   name: { color: color.ink, fontSize: type.bodySize, overflowWrap: 'anywhere' },
@@ -156,6 +155,7 @@ export function SettingsPage() {
           {settings || loadError ? (
             <Combobox
               label={t('settings.defaultModel')}
+              hideLabel
               placeholder={t('settings.defaultModel')}
               emptyText={t('settings.noModels')}
               options={modelOptions}
@@ -183,7 +183,7 @@ export function SettingsPage() {
       <Section id="settings-extensions" title={t('settings.extensions')}>
         <p {...props(styles.help)}>{t('settings.extensionsHint')}</p>
         <form onSubmit={(event) => void addExtension(event)} aria-busy={busy !== undefined} {...props(styles.row)}>
-          <TextInput label={t('settings.extensionPackage')} value={packageName} onChange={(event) => setPackageName(event.target.value)} placeholder="@scope/pi-extension" style={styles.select} />
+          <TextInput label={t('settings.extensionPackage')} value={packageName} onChange={(event) => setPackageName(event.target.value)} placeholder="@scope/pi-extension" />
           <Button type="submit" variant="fill" style={styles.install} disabled={busy !== undefined || !settings || packageName.trim() === ''}>{t('settings.addExtension')}</Button>
         </form>
         {busyLabel ? (

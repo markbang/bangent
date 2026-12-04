@@ -94,6 +94,7 @@ const en = {
   'status.retrying': 'Retrying {attempt}/{max}: {error}',
   'status.compacting': 'Compacting…',
   'status.awaitingResponse': 'Waiting for a response…',
+  'status.agentRestarting': 'Agent is restarting; will resume automatically',
   'status.queued': 'Queued: {items}',
 
   'compose.label': 'Compose message',
@@ -337,6 +338,7 @@ const zh: Record<MessageKey, string> = {
   'status.retrying': '第 {attempt}/{max} 次重试：{error}',
   'status.compacting': '正在压缩…',
   'status.awaitingResponse': '正在等待回复…',
+  'status.agentRestarting': 'Agent 正在重启，连接恢复后自动继续',
   'status.queued': '排队中：{items}',
 
   'compose.label': '编写消息',

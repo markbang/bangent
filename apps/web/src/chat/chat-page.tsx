@@ -270,7 +270,7 @@ const styles = create({
     paddingBottom: space.xs,
   },
   projectPicker: {
-    minHeight: 0,
+    minHeight: { default: 0, [breakpoint.compact]: size.touchTarget, [breakpoint.stack]: size.touchTarget, [pointer.coarse]: size.touchTarget },
     paddingBlock: space.xs,
     paddingInline: space.sm,
     fontSize: type.captionSize,
@@ -1072,6 +1072,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
   )
 
   const notices = (view?.notices ?? []).filter((notice) => !hiddenNotices.has(notice.id))
+  const agentRestarting = load.status === 'ready' ? load.restarting : load.status === 'loading' && load.restarting === true
   const hostError = view?.host.status === 'exited' ? view.host.error : undefined
   const widgets = Object.entries(view?.widgets ?? {})
   const statuses = Object.entries(view?.statuses ?? {})
@@ -1250,6 +1251,11 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
                     {t('common.restart')}
                   </Button>
                 </div>
+              ) : null}
+              {agentRestarting ? (
+                <p data-testid="agent-restarting" {...props(styles.notice)}>
+                  {t('status.agentRestarting')}
+                </p>
               ) : null}
               {view?.retry ? (
                 <p {...props(styles.notice)}>

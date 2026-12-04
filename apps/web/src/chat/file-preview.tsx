@@ -1,7 +1,7 @@
 import { ApiError } from '@bangent/sdk';
 import type { DirectoryEntry, ImageContent } from '@bangent/sdk';
-import { Button, Icon, IconButton, TextInput } from '@bangent/ui'
-import { border, color, pointer, size, space, type } from '@bangent/ui/tokens.stylex'
+import { Button, focusRing, Icon, IconButton, TextInput } from '@bangent/ui'
+import { border, breakpoint, color, pointer, radius, size, space, type } from '@bangent/ui/tokens.stylex'
 import { create, props } from '@stylexjs/stylex'
 import { createContext, useContext, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { ReactNode, RefObject } from 'react';
@@ -15,7 +15,23 @@ import { isPreviewImage, staticDocument } from './static-preview'
 export type PreviewTarget = { path: string } | { image: ImageContent; label: string }
 export const PreviewContext = createContext<{ cwd: string; files: FileIndex; open: (target: PreviewTarget) => void } | null>(null)
 const styles = create({
-  link: { paddingInline: space.xs, color: color.iris, fontFamily: type.monoFont, fontSize: type.monoSize, whiteSpace: 'normal', overflowWrap: 'anywhere', textAlign: 'start' },
+  link: {
+    display: 'inline',
+    paddingBlock: { default: 0, [breakpoint.compact]: space.lg, [breakpoint.stack]: space.lg, [pointer.coarse]: space.lg },
+    paddingInline: space.xs,
+    borderRadius: radius.sm,
+    backgroundColor: { default: 'transparent', ':hover': color.surface2, ':active': color.surfacePressed },
+    color: color.iris,
+    fontFamily: type.monoFont,
+    fontSize: type.monoSize,
+    lineHeight: 'inherit',
+    fontWeight: 'normal',
+    textDecorationLine: { default: 'none', ':hover': 'underline' },
+    textUnderlineOffset: '0.16em',
+    overflowWrap: 'anywhere',
+    cursor: 'pointer',
+    boxDecorationBreak: 'clone',
+  },
   thumb: { display: 'block', height: 'auto', paddingInline: 0, paddingBlock: 0, cursor: 'zoom-in' },
   thumbImage: { display: 'block', width: '18rem', maxWidth: '100%', height: 'auto', aspectRatio: '3 / 2', objectFit: 'contain' },
   panel: { minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column', flexGrow: 1, gap: space.sm, overflow: 'hidden' },
@@ -47,7 +63,23 @@ export function FileLink({ path, children }: { path: string; children?: ReactNod
     () => false,
   )
   if (!preview || !relative || !exists) {return <>{children ?? path}</>}
-  return <Button variant="quiet" style={styles.link} onClick={() => preview.open({ path: relative })}>{children ?? path}</Button>
+  const open = () => preview.open({ path: relative })
+  return (
+    <span
+      role="button"
+      tabIndex={0}
+      onClick={open}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault()
+          open()
+        }
+      }}
+      {...props(styles.link, focusRing.ring)}
+    >
+      {children ?? path}
+    </span>
+  )
 }
 
 const noSubscription = () => () => {}
@@ -146,10 +178,12 @@ export function FilePanel({ session, target, open, back, close, mobile }: {
   useEffect(() => { if (!mobile && target) {heading.current?.focus({ preventScroll: true })} }, [target, mobile])
   return <section aria-label={t('nav.files')} onKeyDown={(event) => { if (!mobile && event.key === 'Escape') {close()} }} {...props(styles.panel, !mobile && styles.edge)}>
     {target ? <FileView session={session} target={target} back={back} close={close} mobile={mobile} heading={heading} /> : <>
-      <div {...props(styles.toolbar)}>
-        <h2 {...props(styles.path)}>{t('nav.files')}</h2>
-        {!mobile ? <IconButton name="x" label={t('nav.closeFiles')} onClick={close} /> : null}
-      </div>
+      {!mobile ? (
+        <div {...props(styles.toolbar)}>
+          <h2 {...props(styles.path)}>{t('nav.files')}</h2>
+          <IconButton name="x" label={t('nav.closeFiles')} onClick={close} />
+        </div>
+      ) : null}
       <FileList session={session} open={open} expanded={expanded} toggle={toggle} />
     </>}
   </section>
