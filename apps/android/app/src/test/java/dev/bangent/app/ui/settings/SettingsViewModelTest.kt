@@ -2,6 +2,10 @@ package dev.bangent.app.ui.settings
 
 import android.app.Application
 import android.content.Context
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.viewModelScope
 import androidx.test.core.app.ApplicationProvider
 import dev.bangent.app.AppContainer
 import dev.bangent.app.R
@@ -12,8 +16,11 @@ import dev.bangent.app.data.ExtensionDto
 import dev.bangent.app.data.ModelDto
 import dev.bangent.app.data.ThemeMode
 import dev.bangent.app.data.ThemePrefs
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -53,6 +60,11 @@ class SettingsViewModelTest {
         get() = ApplicationProvider.getApplicationContext()
 
     private lateinit var initialLocale: Locale
+    private val stores = mutableListOf<ViewModelStore>()
+    private val viewModelJobs = mutableListOf<Job>()
+    private val scopes = mutableListOf<CoroutineScope>()
+    private val httpClients = mutableListOf<OkHttpClient>()
+    private val latches = mutableListOf<CountDownLatch>()
 
     @Before
     fun setUp() {
@@ -64,6 +76,25 @@ class SettingsViewModelTest {
 
     @After
     fun tearDown() {
+        latches.forEach { latch -> while (latch.count > 0) latch.countDown() }
+        latches.clear()
+        stores.forEach { it.clear() }
+        stores.clear()
+        httpClients.forEach { it.dispatcher.cancelAll() }
+        runBlocking {
+            withTimeout(5_000) {
+                viewModelJobs.forEach { it.cancelAndJoin() }
+                viewModelJobs.clear()
+                scopes.forEach { it.coroutineContext[Job]?.cancelAndJoin() }
+                scopes.clear()
+            }
+        }
+        httpClients.forEach { client ->
+            client.dispatcher.executorService.shutdown()
+            client.dispatcher.executorService.awaitTermination(5, TimeUnit.SECONDS)
+            client.connectionPool.evictAll()
+        }
+        httpClients.clear()
         Locale.setDefault(initialLocale)
         Dispatchers.resetMain()
     }
@@ -71,8 +102,8 @@ class SettingsViewModelTest {
     @Test
     fun `initial load populates settings and extensions and saveModel guards concurrency and errors`() = runBlocking {
         val seenRequests = CopyOnWriteArrayList<Pair<String, String>>()
-        val modelGate = CountDownLatch(1)
-        val modelStarted = CountDownLatch(1)
+        val modelGate = CountDownLatch(1).also { latches += it }
+        val modelStarted = CountDownLatch(1).also { latches += it }
         var failNextModelSave = false
 
         val api = fakeApi { request ->
@@ -103,7 +134,7 @@ class SettingsViewModelTest {
             }
         }
 
-        val vm = SettingsViewModel(api)
+        val vm = createViewModel(api)
         withTimeout(5_000) { vm.state.first { it.settings != null } }
 
         assertEquals("anthropic/claude-sonnet-4", vm.state.value.settings?.model)
@@ -138,10 +169,10 @@ class SettingsViewModelTest {
     @Test
     fun `extension work state machine enforces mutual exclusion across install and remove`() = runBlocking {
         val seenRequests = CopyOnWriteArrayList<Pair<String, String>>()
-        val installStarted = CountDownLatch(1)
-        val releaseInstall = CountDownLatch(1)
-        val removeStarted = CountDownLatch(1)
-        val releaseRemove = CountDownLatch(1)
+        val installStarted = CountDownLatch(1).also { latches += it }
+        val releaseInstall = CountDownLatch(1).also { latches += it }
+        val removeStarted = CountDownLatch(1).also { latches += it }
+        val releaseRemove = CountDownLatch(1).also { latches += it }
 
         val api = fakeApi { request ->
             val key = "${request.method} ${request.url.encodedPath}"
@@ -164,7 +195,7 @@ class SettingsViewModelTest {
             }
         }
 
-        val vm = SettingsViewModel(api)
+        val vm = createViewModel(api)
         withTimeout(5_000) { vm.state.first { it.settings != null } }
 
         var installedDone = false
@@ -208,7 +239,7 @@ class SettingsViewModelTest {
             jsonResponse(request, """{"error":{"code":"internal","message":"Settings offline"}}""", code = 503)
         }
 
-        val vm = SettingsViewModel(api)
+        val vm = createViewModel(api)
         withTimeout(5_000) { vm.state.first { it.loadError != null } }
         assertNull(vm.state.value.settings)
         assertEquals("Settings offline", vm.state.value.loadError)
@@ -273,7 +304,7 @@ class SettingsViewModelTest {
     @Test
     fun `AppContainer updates localized strings and preserves AccountViewModelStores across language switches`() {
         val app = ApplicationProvider.getApplicationContext<Application>()
-        val container = AppContainer(app)
+        val container = AppContainer(app).also { scopes += it.appScope }
         val api = fakeApi { request -> jsonResponse(request, "{}") }
         val ownerBefore = container.viewModelStoreOwner(api)
 
@@ -294,10 +325,22 @@ class SettingsViewModelTest {
         assertSame(ownerBefore, container.viewModelStoreOwner(api))
     }
 
+    private fun createViewModel(api: ApiClient): SettingsViewModel {
+        val store = ViewModelStore().also { stores += it }
+        val factory = object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T = SettingsViewModel(api) as T
+        }
+        val vm = ViewModelProvider(store, factory)[SettingsViewModel::class.java]
+        vm.viewModelScope.coroutineContext[Job]?.let { viewModelJobs += it }
+        return vm
+    }
+
     private fun fakeApi(handler: (Request) -> Response): ApiClient {
         val http = OkHttpClient.Builder()
             .addInterceptor(Interceptor { chain -> handler(chain.request()) })
             .build()
+            .also { httpClients += it }
         return ApiClient("http://host:3000/".toHttpUrl(), http, http, { "csrf" }) {}
     }
 

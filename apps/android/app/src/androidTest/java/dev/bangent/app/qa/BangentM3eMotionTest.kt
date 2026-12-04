@@ -161,9 +161,14 @@ class BangentM3eMotionTest {
         sendButton.performTouchInput { up() }
 
         hideSoftKeyboard(composeRule.activity)
+        waitUntilImeHidden(composeRule.activity)
         composeRule.waitUntilText(FakeBangentServer.DEFAULT_REPLY, substring = true)
         composeRule.waitForIdle()
         composeRule.onNodeWithText(FakeBangentServer.DEFAULT_REPLY, substring = true).assertIsDisplayed()
         SystemClock.sleep(450L)
+        assertTrue(
+            "Expected no Reconnecting banner after M3E SSE reply",
+            composeRule.onAllNodes(hasText("Reconnecting", substring = true)).fetchSemanticsNodes().isEmpty(),
+        )
     }
 }

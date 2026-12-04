@@ -171,15 +171,12 @@ internal class FakeBangentServer(
         if (lastEventId == "e1:4") {
             return keepAliveSse(": settled\n\n")
         }
-        if (latestPrompt.get() == null) {
-            promptLatch.await(2, TimeUnit.SECONDS)
+        while (!closing.get() && latestPrompt.get() == null) {
+            promptLatch.await(500, TimeUnit.MILLISECONDS)
         }
         val promptText = latestPrompt.get()
-        if (closing.get()) {
+        if (closing.get() || promptText == null) {
             return sseImmediate(": closed\n\n")
-        }
-        if (promptText == null) {
-            return sseImmediate(": ping\n\n")
         }
         val userJson = JsonPrimitive(promptText).toString()
         val replyJson = JsonPrimitive(replyText).toString()
@@ -194,7 +191,7 @@ internal class FakeBangentServer(
             append("""data: {"type":"agent_settled"}""")
             append("\n\n")
         }
-        return sseImmediate(payload)
+        return keepAliveSse(payload)
     }
 
     private fun sseImmediate(payload: String): MockResponse =
@@ -206,10 +203,12 @@ internal class FakeBangentServer(
 
     private fun keepAliveSse(payload: String): MockResponse {
         val bytes = payload.toByteArray(Charsets.UTF_8).size.toLong().coerceAtLeast(1L)
+        val keepAliveLine = ": keepalive\n\n"
+        val repeatCount = ((bytes * 36) / keepAliveLine.length + 1).toInt()
         return MockResponse.Builder()
             .code(200)
             .addHeader("Content-Type", "text/event-stream")
-            .body(payload + " ".repeat((bytes * 6).toInt()))
+            .body(payload + keepAliveLine.repeat(repeatCount))
             .throttleBody(bytes, 5, TimeUnit.SECONDS)
             .build()
     }
@@ -342,7 +341,7 @@ internal class FakeBangentServer(
                   {
                     "type": "text",
                     "contentIndex": 0,
-                    "text": "Updated `SessionSync.kt` with bounded exponential backoff（中文与代码混排验证）：\n\n```kotlin\nfun nextReconnectDelayMs(attempt: Int, initialMs: Long = 1000L, maxMs: Long = 15_000L): Long =\n    (initialMs shl attempt.coerceAtMost(4)).coerceAtMost(maxMs)\n```"
+                    "text": "Updated `SessionSync.kt` with bounded exponential backoff（中文与代码混排验证）：\n\n| Retry | Delay | Scope |\n| :--- | :---: | ---: |\n| Attempt 1 | `1.5s` | Foreground |\n| Cap | `15s` | Bounded |\n\n```kotlin\nfun nextReconnectDelayMs(attempt: Int, initialMs: Long = 1000L, maxMs: Long = 15_000L): Long =\n    (initialMs shl attempt.coerceAtMost(4)).coerceAtMost(maxMs)\n```"
                   }
                 ]
               }$extraMessages

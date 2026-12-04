@@ -3,6 +3,7 @@ package dev.bangent.app.ui.sessions
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
 import dev.bangent.app.R
 import dev.bangent.app.data.ApiClient
 import dev.bangent.app.data.AppFailure
@@ -14,7 +15,9 @@ import dev.bangent.app.data.SseEvent
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.ExecutorCoroutineDispatcher
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.callbackFlow
@@ -30,6 +33,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
@@ -53,7 +57,10 @@ import java.util.concurrent.atomic.AtomicBoolean
 class SessionsViewModelTest {
     private lateinit var mainDispatcher: ExecutorCoroutineDispatcher
     private val stores = mutableListOf<ViewModelStore>()
+    private val viewModelJobs = mutableListOf<Job>()
     private val servers = mutableListOf<MockWebServer>()
+    private val httpClients = mutableListOf<OkHttpClient>()
+    private val latches = mutableListOf<CountDownLatch>()
 
     @Before
     fun setUp() {
@@ -63,12 +70,28 @@ class SessionsViewModelTest {
 
     @After
     fun tearDown() {
+        latches.forEach { latch -> while (latch.count > 0) latch.countDown() }
+        latches.clear()
         runBlocking(mainDispatcher) {
             stores.forEach { it.clear() }
             stores.clear()
         }
-        servers.forEach { it.close() }
+        httpClients.forEach { it.dispatcher.cancelAll() }
+        servers.forEach { runCatching { it.close() } }
         servers.clear()
+        runBlocking {
+            withTimeout(5_000) {
+                viewModelJobs.forEach { it.cancelAndJoin() }
+                viewModelJobs.clear()
+            }
+        }
+        httpClients.forEach { client ->
+            client.dispatcher.executorService.shutdown()
+            client.dispatcher.executorService.awaitTermination(5, TimeUnit.SECONDS)
+            client.connectionPool.evictAll()
+        }
+        httpClients.clear()
+        runBlocking(mainDispatcher) { yield() }
         Dispatchers.resetMain()
         mainDispatcher.close()
     }
@@ -179,7 +202,7 @@ class SessionsViewModelTest {
     fun `deleting selected project resets scope, removes its chats, and merges archived pages without duplicates`() = runBlocking {
         val deletedProjects = ConcurrentHashMap.newKeySet<String>()
         val failLoad = AtomicBoolean(false)
-        val allowLiveEvent = CountDownLatch(1)
+        val allowLiveEvent = CountDownLatch(1).also { latches += it }
         val livePayload = "data: {\"type\":\"upsert\",\"session\":{\"id\":\"s-live\",\"title\":\"Live\",\"project\":\"beta\",\"updatedAt\":500}}\n\n"
         val server = startServer { request ->
             val accept = request.headers["Accept"].orEmpty()
@@ -286,7 +309,7 @@ class SessionsViewModelTest {
         server: MockWebServer,
         foreground: MutableStateFlow<Boolean> = MutableStateFlow(true),
     ): SessionsViewModel {
-        val http = OkHttpClient.Builder().connectionSpecs(listOf(ConnectionSpec.CLEARTEXT)).build()
+        val http = OkHttpClient.Builder().connectionSpecs(listOf(ConnectionSpec.CLEARTEXT)).build().also { httpClients += it }
         val api = ApiClient(server.url("/"), http, http, { "csrf" }) {}
         val store = ViewModelStore().also { stores += it }
         val factory = object : ViewModelProvider.Factory {
@@ -304,6 +327,8 @@ class SessionsViewModelTest {
                 backoffFactory = { ReconnectBackoff(initialMs = 50L, maxMs = 200L, jitterRatio = 0.0) },
             ) as T
         }
-        return ViewModelProvider(store, factory)[SessionsViewModel::class.java]
+        val vm = ViewModelProvider(store, factory)[SessionsViewModel::class.java]
+        vm.viewModelScope.coroutineContext[Job]?.let { viewModelJobs += it }
+        return vm
     }
 }

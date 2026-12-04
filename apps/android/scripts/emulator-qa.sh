@@ -5,6 +5,55 @@ mode="${1:-}"
 out_dir="${QA_OUT_DIR:-${RUNNER_TEMP:-/tmp}/android-emulator-qa}"
 mkdir -p "$out_dir"
 
+dismiss_system_dialogs() {
+  adb shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS >/dev/null 2>&1 || true
+  for _ in 1 2 3; do
+    win_dump="$(adb shell dumpsys window windows 2>/dev/null || adb shell dumpsys window 2>/dev/null || true)"
+    if ! printf '%s' "$win_dump" | grep -qE "Application Not Responding|Application Error"; then
+      break
+    fi
+    offending="$(printf '%s\n' "$win_dump" | grep -oE "Application Not Responding: [A-Za-z0-9._]+" | awk '{print $NF}' | sort -u || true)"
+    for pkg in $offending; do
+      if [ -n "$pkg" ] && [ "$pkg" != "dev.bangent.app" ] && [ "$pkg" != "android" ]; then
+        adb shell am force-stop "$pkg" >/dev/null 2>&1 || true
+      fi
+    done
+    adb shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS >/dev/null 2>&1 || true
+    if adb shell dumpsys window 2>/dev/null | grep -qE "Application Not Responding|Application Error"; then
+      adb shell uiautomator dump /data/local/tmp/qa-uidump.xml >/dev/null 2>&1 || true
+      bounds="$(adb shell cat /data/local/tmp/qa-uidump.xml 2>/dev/null | grep -oE 'resource-id="android:id/(aerr_close|aerr_wait|button1)"[^>]*bounds="\[[0-9]+,[0-9]+\]\[[0-9]+,[0-9]+\]"' | head -n 1 | grep -oE '\[[0-9]+,[0-9]+\]\[[0-9]+,[0-9]+\]' || true)"
+      if [ -n "$bounds" ]; then
+        coords="$(printf '%s' "$bounds" | tr -cs '0-9' ' ' | awk '{printf "%d %d", ($1+$3)/2, ($2+$4)/2}')"
+        if [ -n "$coords" ]; then
+          # shellcheck disable=SC2086
+          adb shell input tap $coords >/dev/null 2>&1 || true
+        fi
+      fi
+      adb shell rm -f /data/local/tmp/qa-uidump.xml >/dev/null 2>&1 || true
+    fi
+    sleep 1
+  done
+}
+
+prepare_device() {
+  adb wait-for-device
+  for _ in $(seq 1 60); do
+    if [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
+      break
+    fi
+    sleep 1
+  done
+
+  adb shell settings put global hide_error_dialogs 1 || true
+  adb shell settings put global show_first_crash_dialog 0 || true
+  adb shell settings put secure anr_show_background 0 || true
+  adb shell settings put secure show_ime_with_hard_keyboard 1 || true
+  adb shell settings put global stay_on_while_plugged_in 7 || true
+  adb shell input keyevent KEYCODE_WAKEUP || true
+  adb shell wm dismiss-keyguard || true
+  dismiss_system_dialogs
+}
+
 case "$mode" in
   e2e)
     shot_dir="${out_dir}/screenshots"
@@ -15,7 +64,10 @@ case "$mode" in
       ./gradlew :app:installDebug :app:installDebugAndroidTest --no-daemon
     )
 
-    adb shell settings put secure show_ime_with_hard_keyboard 1 || true
+    prepare_device
+    adb shell settings put global window_animation_scale 0.0 || true
+    adb shell settings put global transition_animation_scale 0.0 || true
+    adb shell settings put global animator_duration_scale 0.0 || true
     adb logcat -c || true
     adb shell rm -rf /sdcard/Android/data/dev.bangent.app/files/qa-screenshots /sdcard/Download/bangent-qa || true
 
@@ -40,15 +92,15 @@ case "$mode" in
     ;;
 
   m3e)
-    adb shell settings put global window_animation_scale 1.0
-    adb shell settings put global transition_animation_scale 1.0
-    adb shell settings put global animator_duration_scale 1.0
-    adb shell settings put secure show_ime_with_hard_keyboard 1 || true
-
     (
       cd apps/android
       ./gradlew :app:installDebug :app:installDebugAndroidTest --no-daemon
     )
+
+    prepare_device
+    adb shell settings put global window_animation_scale 1.0
+    adb shell settings put global transition_animation_scale 1.0
+    adb shell settings put global animator_duration_scale 1.0
 
     adb logcat -c || true
     adb shell rm -f /sdcard/bangent-m3e-motion.mp4 || true
