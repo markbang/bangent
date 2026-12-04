@@ -155,6 +155,14 @@ export class AttachmentStore {
     return attachment
   }
 
+  /** Whether an attachment record exists for `sessionId` and `attachmentId`, regardless of where its file lives on disk. */
+  has(sessionId: string, attachmentId: string): boolean {
+    if (!sessionIdPattern.test(sessionId) || !attachmentIdPattern.test(attachmentId)) {return false}
+    return this.#db
+      .query('SELECT 1 FROM attachments WHERE attachment_id = ? AND session_id = ?')
+      .get(attachmentId, sessionId) !== null
+  }
+
   /** The attachment when it belongs to `sessionId` and its file is a regular file inside that session's directory. */
   get(sessionId: string, attachmentId: string): StoredAttachment | undefined {
     if (!sessionIdPattern.test(sessionId) || !attachmentIdPattern.test(attachmentId)) {return undefined}

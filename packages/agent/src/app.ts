@@ -128,7 +128,10 @@ export function createAgentApp({ authorization, pi, sessions, attachments, usage
     const row = sessions.shared(id)
     if (!row) {throw new ApiError(404, 'session-not-found', 'Shared session not found.')}
     const host = hosts.get(id)
-    return c.json(sharedSession(row, host?.sessionFile === row.pi_session_file ? host?.view : undefined))
+    return c.json(sharedSession(row, host?.sessionFile === row.pi_session_file ? host?.view : undefined, {
+      attachmentsRoot: attachments.root,
+      hasAttachment: (sessionId, attachmentId) => attachments.has(sessionId, attachmentId),
+    }))
   })
   app.use('*', async (c, next) => {
     const owner = c.req.header(ownerHeader)

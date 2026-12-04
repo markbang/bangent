@@ -58,7 +58,7 @@ export function put(path: string, content: unknown): void {
  */
 export async function boot(
   base: string,
-  { env = {}, idleMs, agentDir = agentDirOf(base), sandboxFetch }: { env?: Record<string, string>; idleMs?: number; agentDir?: string | null; sandboxFetch?: (request: Request) => Promise<Response> } = {},
+  { env = {}, idleMs, agentDir = agentDirOf(base), attachmentsRoot, sandboxFetch }: { env?: Record<string, string>; idleMs?: number; agentDir?: string | null; attachmentsRoot?: string; sandboxFetch?: (request: Request) => Promise<Response> } = {},
 ) {
   const dataDir = join(base, 'data')
   const databasePath = join(dataDir, 'bangent.sqlite')
@@ -82,7 +82,7 @@ export async function boot(
   const sessionStore = new SessionStore({ path: databasePath })
   const adopted = adoptEarlierSessions({ store: sessionStore, dataDir, workspaceRoot: pi.projects.root })
   if (adopted) {logs.push(adopted)}
-  const attachments = new AttachmentStore({ path: databasePath, root: join(dataDir, 'attachments') })
+  const attachments = new AttachmentStore({ path: databasePath, root: attachmentsRoot ?? join(dataDir, 'attachments') })
   const usage = new UsageStore({ path: databasePath })
   const api = testApp({ auth, pi, sessions: sessionStore, attachments, usage, heartbeatMs: 1000 })
   const tracked = trackUsage({ usage, hosts: pi.hosts, log: (line) => logs.push(line) })
