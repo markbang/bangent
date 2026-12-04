@@ -57,6 +57,7 @@ import dev.bangent.app.ui.theme.Bangent
 import dev.bangent.app.ui.theme.TextStyles
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -77,9 +78,11 @@ class UsageViewModel(client: ApiClient) : ViewModel() {
     init {
         viewModelScope.launch {
             _state.value = try {
-                val report = async { client.usage(ZoneId.systemDefault().id) }
-                val projects = async { client.projects() }
-                UsageUiState(report = report.await(), root = projects.await().root)
+                coroutineScope {
+                    val report = async { client.usage(ZoneId.systemDefault().id) }
+                    val projects = async { client.projects() }
+                    UsageUiState(report = report.await(), root = projects.await().root)
+                }
             } catch (failure: Throwable) {
                 if (failure is CancellationException) throw failure
                 UsageUiState(error = failure.message ?: failure.javaClass.simpleName)
