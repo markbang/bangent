@@ -73,7 +73,7 @@ USER bun
 WORKDIR /workspace
 EXPOSE 49123
 HEALTHCHECK --interval=15s --timeout=5s --start-period=10s --start-interval=2s --retries=3 \
-  CMD ["/app/bin/bun", "-e", "fetch(`http://127.0.0.1:${process.env.BANGENT_SANDBOX_PORT}/health`).then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+  CMD ["/app/bin/bun", "-e", "fetch(`http://127.0.0.1:${process.env.BANGENT_SANDBOX_PORT ?? 49123}/health`).then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
 ENTRYPOINT ["/app/bin/tini", "--", "/app/bin/bun", "/app/packages/sandbox/src/serve.ts"]
 
 FROM runtime AS backend

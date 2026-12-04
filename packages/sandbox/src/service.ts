@@ -13,6 +13,14 @@ export interface SandboxServiceOptions {
   env?: Record<string, string | undefined>
   /** How long a finished command's output waits for an agent that comes back for it. Default 1 hour. */
   keepMs?: number
+  /** Maximum output bytes kept per job before older output is dropped. Default 16 MiB. */
+  maxOutputBytes?: number
+  /** Total output bytes kept across all jobs before least-recently-used finished jobs are evicted. Default 128 MiB. */
+  maxTotalOutputBytes?: number
+  /** How often expired finished jobs are swept in the background. Default 60 s. */
+  sweepIntervalMs?: number
+  /** Clock source for job expiry and eviction ordering. Default: `Date.now`. */
+  now?: () => number
   /** Maximum bytes `readLocal` will return in one `/fs/read` response. Default 32 MiB. */
   maxReadBytes?: number
   /** Maximum bytes accepted for a JSON request body. Default 32 MiB. */
@@ -140,12 +148,22 @@ export function createSandboxService({
   token,
   env = process.env,
   keepMs,
+  maxOutputBytes,
+  maxTotalOutputBytes,
+  sweepIntervalMs = 60_000,
+  now,
   maxReadBytes = MAX_LOCAL_READ_BYTES,
   maxBodyBytes = MAX_LOCAL_READ_BYTES,
 }: SandboxServiceOptions) {
   if (token.length < 16) {throw new Error('BANGENT_SANDBOX_TOKEN must be at least 16 characters')}
-  const jobs = new Jobs({ env, ...(keepMs !== undefined && { keepMs }) })
-  const sweeper = setInterval(() => jobs.sweep(), 60_000)
+  const jobs = new Jobs({
+    env,
+    ...(keepMs !== undefined && { keepMs }),
+    ...(maxOutputBytes !== undefined && { maxOutputBytes }),
+    ...(maxTotalOutputBytes !== undefined && { maxTotalOutputBytes }),
+    ...(now !== undefined && { now }),
+  })
+  const sweeper = setInterval(() => jobs.sweep(), sweepIntervalMs)
   sweeper.unref()
   const expected = digest(`Bearer ${token}`)
   const authorized = (request: Request) => constantTimeEqual(digest(request.headers.get('authorization') ?? ''), expected)

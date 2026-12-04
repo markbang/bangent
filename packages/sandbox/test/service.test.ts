@@ -15,7 +15,18 @@ afterEach(async () => {
   for (const dir of dirs.splice(0)) {rmSync(dir, { recursive: true, force: true })}
 })
 
-function setup(clientToken = token, options: { maxReadBytes?: number; maxBodyBytes?: number } = {}) {
+function setup(
+  clientToken = token,
+  options: {
+    keepMs?: number
+    maxOutputBytes?: number
+    maxTotalOutputBytes?: number
+    sweepIntervalMs?: number
+    now?: () => number
+    maxReadBytes?: number
+    maxBodyBytes?: number
+  } = {},
+) {
   const dir = mkdtempSync(join(tmpdir(), 'bangent-sandbox-'))
   dirs.push(dir)
   const service = createSandboxService({ token, env: { PATH: process.env.PATH, HOME: dir, FROM_SANDBOX: 'yes' }, ...options })
@@ -154,7 +165,7 @@ describe('the sandbox service', () => {
     expect(await client.fs({ op: 'mime', path: fifo })).toBeNull()
   })
 
-  test('rejects invalid numeric parameters, oversized JSON bodies, and non-JSON client responses', async () => {
+  test('rejects invalid numeric parameters and oversized JSON bodies', async () => {
     const { dir, service } = setup(token, { maxBodyBytes: 256 })
     const post = (path: string, rawBody: string | ReadableStream<Uint8Array>) =>
       service.fetch(new Request(`http://sandbox.test${path}`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: rawBody }))
@@ -166,16 +177,113 @@ describe('the sandbox service', () => {
     expect((await post('/tool', JSON.stringify({ name: 'grep', cwd: dir, params: { pattern: 'x', limit: 0 } }))).status).toBe(422)
     expect((await post('/tool', JSON.stringify({ name: 'grep', cwd: dir, params: { pattern: 'x', context: -1 } }))).status).toBe(422)
     expect((await post('/fs', JSON.stringify({ op: 'write', path: join(dir, 'x'), content: 'a'.repeat(512) }))).status).toBe(413)
+  })
 
-    const badClient = new SandboxClient({
+  test('client preserves HTTP status without throwing bare SyntaxError on non-JSON error responses', async () => {
+    const cases: Array<{ label: string; response: () => Response; status: number; snippet?: string }> = [
+      { label: '502 HTML', response: () => new Response('<html>502 Bad Gateway</html>', { status: 502 }), status: 502, snippet: '502 Bad Gateway' },
+      { label: '502 empty', response: () => new Response('', { status: 502 }), status: 502 },
+      { label: '400 malformed JSON', response: () => new Response('{not-json', { status: 400 }), status: 400, snippet: '{not-json' },
+      { label: '422 HTML', response: () => new Response('<html>502 Bad Gateway</html>', { status: 422 }), status: 422, snippet: 'non-JSON' },
+      { label: '422 empty', response: () => new Response('', { status: 422 }), status: 422, snippet: 'non-JSON' },
+      { label: '200 empty', response: () => new Response('', { status: 200 }), status: 200, snippet: 'non-JSON' },
+    ]
+    for (const item of cases) {
+      const badClient = new SandboxClient({ url: 'http://sandbox.test', token, fetch: async () => item.response() })
+      const err = await badClient.fs({ op: 'exists', path: '/tmp' }).catch((error: unknown) => error)
+      expect(err, item.label).toBeInstanceOf(SandboxUnavailableError)
+      expect(err, item.label).not.toBeInstanceOf(SyntaxError)
+      if (!(err instanceof SandboxUnavailableError)) {throw new Error(`expected SandboxUnavailableError for ${item.label}`)}
+      expect(err.status, item.label).toBe(item.status)
+      expect(err.message, item.label).toContain(String(item.status))
+      if (item.snippet) {expect(err.message, item.label).toContain(item.snippet)}
+    }
+
+    const badStreamClient = new SandboxClient({
       url: 'http://sandbox.test',
       token,
-      fetch: async () => new Response('<html>502 Bad Gateway</html>', { status: 422 }),
+      fetch: async () => new Response('<html>not ndjson</html>\n', { status: 200 }),
     })
-    const nonJson = await badClient.fs({ op: 'exists', path: dir }).catch((error: unknown) => error)
-    if (!(nonJson instanceof SandboxUnavailableError)) {throw new Error('expected SandboxUnavailableError')}
-    expect(nonJson.message).toContain('non-JSON')
-    expect(nonJson.message).toContain('422')
+    const streamErr = await run(badStreamClient, 'true', '/tmp').catch((error: unknown) => error)
+    expect(streamErr).toBeInstanceOf(SandboxUnavailableError)
+    expect(streamErr).not.toBeInstanceOf(SyntaxError)
+    if (!(streamErr instanceof SandboxUnavailableError)) {throw new Error('expected SandboxUnavailableError for non-JSON exec stream')}
+    expect(streamErr.status).toBe(200)
+    expect(streamErr.message).toContain('200')
+    expect(streamErr.message).toContain('non-JSON')
+  })
+
+  test('evicts least-recently-used finished jobs over maxTotalOutputBytes while keeping running jobs', async () => {
+    let clock = 1000
+    const { dir, client } = setup(token, { maxTotalOutputBytes: 120, now: () => clock })
+
+    expect(await run(client, `printf '${'a'.repeat(50)}'`, dir, { id: 'lru-a' })).toEqual({ exitCode: 0, output: 'a'.repeat(50) })
+    clock += 10
+    expect(await run(client, `printf '${'b'.repeat(50)}'`, dir, { id: 'lru-b' })).toEqual({ exitCode: 0, output: 'b'.repeat(50) })
+    clock += 10
+    // Re-reading lru-a makes lru-b the least recently used finished job.
+    expect(await run(client, '', dir, { id: 'lru-a', attach: true })).toEqual({ exitCode: 0, output: 'a'.repeat(50) })
+    clock += 10
+    expect(await run(client, `printf '${'c'.repeat(50)}'`, dir, { id: 'lru-c' })).toEqual({ exitCode: 0, output: 'c'.repeat(50) })
+
+    const evicted = await run(client, '', dir, { id: 'lru-b', attach: true }).catch((error: unknown) => error)
+    expect(evicted).toBeInstanceOf(SandboxOperationError)
+    expect(evicted).toHaveProperty('code', 'ENOJOB')
+    expect(await run(client, '', dir, { id: 'lru-a', attach: true })).toEqual({ exitCode: 0, output: 'a'.repeat(50) })
+    expect(await run(client, '', dir, { id: 'lru-c', attach: true })).toEqual({ exitCode: 0, output: 'c'.repeat(50) })
+
+    // A running job exceeding the total byte budget evicts finished jobs but is never evicted itself.
+    const gate = join(dir, 'release-running')
+    let seenRunning = ''
+    clock += 10
+    const running = client.exec(
+      { id: 'lru-running', command: `printf '${'r'.repeat(80)}'; while [ ! -f ${gate} ]; do sleep 0.02; done; printf done`, cwd: dir },
+      { onData: (data) => (seenRunning += data.toString()) },
+    )
+    while (seenRunning.length < 80) {await Bun.sleep(15)}
+    const olderEvicted = await run(client, '', dir, { id: 'lru-a', attach: true }).catch((error: unknown) => error)
+    expect(olderEvicted).toBeInstanceOf(SandboxOperationError)
+    expect(olderEvicted).toHaveProperty('code', 'ENOJOB')
+    writeFileSync(gate, '')
+    expect(await running).toEqual({ exitCode: 0 })
+    expect(await run(client, '', dir, { id: 'lru-running', attach: true })).toEqual({ exitCode: 0, output: `${'r'.repeat(80)}done` })
+  })
+
+  test('sweeps expired finished jobs periodically, stops the sweeper on close, and unrefs its timer', async () => {
+    let clock = 1000
+    let clockReads = 0
+    const { dir, client, service } = setup(token, {
+      keepMs: 50,
+      sweepIntervalMs: 20,
+      now: () => {
+        clockReads += 1
+        return clock
+      },
+    })
+    expect(await run(client, 'echo temp', dir, { id: 'sweep-me' })).toEqual({ exitCode: 0, output: 'temp\n' })
+    expect(await run(client, '', dir, { id: 'sweep-me', attach: true })).toEqual({ exitCode: 0, output: 'temp\n' })
+
+    clock += 100
+    await Bun.sleep(80)
+    const swept = await run(client, '', dir, { id: 'sweep-me', attach: true }).catch((error: unknown) => error)
+    expect(swept).toBeInstanceOf(SandboxOperationError)
+    expect(swept).toHaveProperty('code', 'ENOJOB')
+
+    await service.close()
+    const readsAfterClose = clockReads
+    await Bun.sleep(80)
+    expect(clockReads).toBe(readsAfterClose)
+
+    // Verify sweeper.unref() lets a process exit cleanly without calling service.close().
+    const servicePath = join(import.meta.dir, '../src/service.ts')
+    const started = Date.now()
+    const child = Bun.spawn([
+      process.execPath,
+      '-e',
+      `import { createSandboxService } from ${JSON.stringify(servicePath)}; createSandboxService({ token: ${JSON.stringify(token)}, sweepIntervalMs: 60000 })`,
+    ], { stdout: 'pipe', stderr: 'pipe' })
+    expect(await child.exited).toBe(0)
+    expect(Date.now() - started).toBeLessThan(3000)
   })
 
   test('closing the sandbox service aborts running jobs and cancelling a stream cleans up', async () => {
