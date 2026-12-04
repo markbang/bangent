@@ -50,6 +50,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -64,11 +65,12 @@ import dev.bangent.app.data.Block
 import dev.bangent.app.data.BuiltinCommand
 import dev.bangent.app.data.ProjectDto
 import dev.bangent.app.data.pickedFile
-import dev.bangent.app.data.Transcript
+import dev.bangent.app.data.TranscriptCache
 import dev.bangent.app.data.string
 import dev.bangent.app.data.stringList
 import dev.bangent.app.ui.components.DotLattice
 import dev.bangent.app.ui.components.FileLinks
+import dev.bangent.app.ui.components.InlineError
 import dev.bangent.app.ui.components.LocalFileLinks
 import dev.bangent.app.ui.components.Field
 import dev.bangent.app.ui.components.IconAction
@@ -76,6 +78,7 @@ import dev.bangent.app.ui.components.Menu
 import dev.bangent.app.ui.components.MenuItem
 import dev.bangent.app.ui.components.PrimaryButton
 import dev.bangent.app.ui.components.QuietButton
+import dev.bangent.app.ui.components.ReconnectingBanner
 import dev.bangent.app.ui.components.SecondaryButton
 import dev.bangent.app.ui.theme.Bangent
 import dev.bangent.app.ui.theme.Radius
@@ -99,12 +102,12 @@ fun ChatScreen(
 ) {
     val snackbar = remember { SnackbarHostState() }
     val context = LocalContext.current
-    var renaming by remember { mutableStateOf(false) }
-    var deleting by remember { mutableStateOf(false) }
-    var usage by remember { mutableStateOf(false) }
-    var modelPicker by remember { mutableStateOf(false) }
-    var sharing by remember { mutableStateOf(false) }
-    var moving by remember { mutableStateOf(false) }
+    var renaming by rememberSaveable { mutableStateOf(false) }
+    var deleting by rememberSaveable { mutableStateOf(false) }
+    var usage by rememberSaveable { mutableStateOf(false) }
+    var modelPicker by rememberSaveable { mutableStateOf(false) }
+    var sharing by rememberSaveable { mutableStateOf(false) }
+    var moving by rememberSaveable { mutableStateOf(false) }
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         actions.attach(uris.mapNotNull { uri -> runCatching { pickedFile(context, uri) }.getOrNull() })
     }
@@ -148,7 +151,11 @@ fun ChatScreen(
                 },
                 onDelete = { deleting = true },
             )
-            CompositionLocalProvider(LocalFileLinks provides FileLinks(state.cwd, state.files, actions::askFile) { onFiles(it) }) {
+            ReconnectingBanner(visible = state.reconnecting)
+            val fileLinks = remember(state.cwd, state.files, actions, onFiles) {
+                FileLinks(state.cwd, state.files, actions::askFile) { onFiles(it) }
+            }
+            CompositionLocalProvider(LocalFileLinks provides fileLinks) {
                 Thread(state, actions, Modifier.weight(1f))
             }
             Column(
@@ -212,7 +219,7 @@ fun ChatScreen(
     }
 
     if (renaming) {
-        var title by remember { mutableStateOf(state.title) }
+        var title by rememberSaveable { mutableStateOf(state.title) }
         AlertDialog(
             onDismissRequest = { renaming = false },
             title = { Text(stringResource(R.string.rename_chat), style = TextStyles.heading) },
@@ -409,10 +416,11 @@ private fun ChatTopBar(
 @Composable
 private fun Thread(state: ChatUiState, actions: ChatActions, modifier: Modifier) {
     val colors = Bangent.colors
-    val blocks = remember(state.view, state.base) { Transcript.blocks(state.view, state.base) }
+    val transcriptCache = remember { TranscriptCache() }
+    val blocks = remember(state.view, state.base) { transcriptCache.blocks(state.view, state.base) }
     val listState = rememberLazyListState()
     val arrivals = remember { Arrivals() }
-    val loaded = !state.loading && (blocks.isNotEmpty() || state.error == null)
+    val loaded = !state.loading && (blocks.isNotEmpty() || (state.error == null && state.loadError == null))
     remember(blocks, loaded) { arrivals.next(blocks.map { it.id }, loaded) }
     val last = blocks.lastOrNull()
     val tail = when (last) {
@@ -437,6 +445,22 @@ private fun Thread(state: ChatUiState, actions: ChatActions, modifier: Modifier)
     when {
         blocks.isEmpty() && state.loading -> Box(modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
             DotLattice(size = 24.dp, color = colors.ink2, label = stringResource(R.string.working))
+        }
+
+        blocks.isEmpty() && state.loadError != null -> Box(
+            modifier.fillMaxWidth().padding(horizontal = 24.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                InlineError(state.loadError)
+                SecondaryButton(
+                    text = stringResource(R.string.retry),
+                    onClick = actions::retry,
+                )
+            }
         }
 
         blocks.isEmpty() && !state.view.awaitingResponse -> Box(
@@ -490,6 +514,9 @@ private fun StatusLines(state: ChatUiState) {
     }
     if (state.view.host.status == "exited") {
         StatusLine(stringResource(R.string.stopped_hint), state.view.host.error, colors.ink2, live = false)
+    }
+    if (state.draftSaveFailed) {
+        StatusLine(stringResource(R.string.draft_save_failed), null, colors.ember, live = false)
     }
     state.view.notices.lastOrNull()?.let { notice ->
         StatusLine(notice.message, null, if (notice.kind == "error") colors.bad else colors.ink2, live = false)
@@ -592,7 +619,7 @@ private fun DialogAsk(dialog: JsonObject, actions: ChatActions) {
     val id = dialog.string("id").orEmpty()
     val method = dialog.string("method") ?: "confirm"
     val title = dialog.string("title") ?: stringResource(R.string.dialog_select)
-    var text by remember(id) { mutableStateOf(dialog.string("prefill") ?: "") }
+    var text by rememberSaveable(id) { mutableStateOf(dialog.string("prefill") ?: "") }
     val cancel = @Composable { QuietButton(stringResource(R.string.cancel), onClick = { actions.cancelDialog(id) }) }
     when (method) {
         "select" -> AskFrame(
@@ -657,7 +684,11 @@ private fun UsageDialog(state: ChatUiState, onDismiss: () -> Unit) {
                 }
                 stats?.tokens?.let { tokens ->
                     Text(
-                        "in ${tokens.string("input") ?: "0"} · out ${tokens.string("output") ?: "0"}",
+                        stringResource(
+                            R.string.usage_tokens_in_out,
+                            tokens.string("input") ?: "0",
+                            tokens.string("output") ?: "0",
+                        ),
                         style = TextStyles.mono,
                         color = colors.ink2,
                     )

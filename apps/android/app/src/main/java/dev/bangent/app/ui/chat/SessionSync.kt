@@ -1,8 +1,12 @@
 package dev.bangent.app.ui.chat
 
+import dev.bangent.app.data.AlwaysActive
 import dev.bangent.app.data.AppFailure
 import dev.bangent.app.data.AppPreferences
+import dev.bangent.app.data.ReconnectBackoff
 import dev.bangent.app.data.SseEvent
+import dev.bangent.app.data.awaitActive
+import dev.bangent.app.data.runWhileActive
 import dev.bangent.app.data.string
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -10,10 +14,12 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
+import kotlin.random.Random
 
 internal sealed interface ResetResult {
     data class Continue(val cursor: String?) : ResetResult
@@ -23,12 +29,18 @@ internal sealed interface ResetResult {
 
 /**
  * Follows a session's SSE stream until cancelled, moved to another session, missing, or unauthorized.
- * A `bangent_reset` or HTTP 409 reloads the snapshot and resumes from the new cursor; `bangent_moved`
- * stops the old stream immediately without reconnecting.
+ * Uses exponential backoff with jitter on reconnects, pauses cleanly while [active] is false, and
+ * resets backoff immediately when returning to foreground or receiving healthy stream data.
  */
 internal suspend fun followSessionEvents(
     initialCursor: String?,
-    retryDelayMs: Long = 1500L,
+    retryDelayMs: Long = ReconnectBackoff.DEFAULT_INITIAL_MS,
+    maxRetryDelayMs: Long = ReconnectBackoff.DEFAULT_MAX_MS,
+    jitterRatio: Double = ReconnectBackoff.DEFAULT_JITTER_RATIO,
+    randomUnit: () -> Double = { Random.nextDouble(-1.0, 1.0) },
+    backoff: ReconnectBackoff = ReconnectBackoff(retryDelayMs, maxRetryDelayMs, jitterRatio, randomUnit),
+    active: StateFlow<Boolean> = AlwaysActive,
+    onReconnecting: (Boolean) -> Unit = {},
     events: (cursor: String?) -> Flow<SseEvent>,
     onRecord: (JsonObject) -> Unit,
     onReset: suspend () -> ResetResult,
@@ -38,65 +50,88 @@ internal suspend fun followSessionEvents(
 ) {
     var current = initialCursor
     var pendingReset = false
-    while (currentCoroutineContext().isActive) {
-        if (pendingReset) {
-            when (val outcome = onReset()) {
-                is ResetResult.Continue -> {
-                    current = outcome.cursor
-                    pendingReset = false
-                }
-                ResetResult.Retry -> {
-                    delay(retryDelayMs)
-                    continue
-                }
-                ResetResult.Stop -> return
+    try {
+        while (currentCoroutineContext().isActive) {
+            if (!active.value) {
+                onReconnecting(false)
+                awaitActive(active)
+                backoff.reset()
             }
-        }
-        var backedOff = false
-        try {
-            events(current).collect { event ->
-                if (event.id != null) current = event.id
-                if (event.data.isBlank()) return@collect
-                val record = runCatching {
-                    AppPreferences.json.parseToJsonElement(event.data).jsonObject
-                }.getOrNull() ?: return@collect
-                when (record.string("type")) {
-                    "bangent_reset" -> throw ResetSignal()
-                    "bangent_moved" -> throw MovedSignal(record.string("sessionId")?.takeIf { it.isNotEmpty() })
-                }
-                onRecord(record)
-            }
-        } catch (_: ResetSignal) {
-            pendingReset = true
-            continue
-        } catch (signal: MovedSignal) {
-            onMoved(signal.sessionId)
-            return
-        } catch (failure: CancellationException) {
-            throw failure
-        } catch (failure: AppFailure) {
-            when {
-                failure is AppFailure.Unauthorized -> {
-                    onUnauthorized()
-                    return
-                }
-                failure is AppFailure.Http && failure.status == 404 -> {
-                    onMissing()
-                    return
-                }
-                failure is AppFailure.Http && failure.status == 409 -> {
-                    pendingReset = true
-                    continue
-                }
-                else -> {
-                    backedOff = true
-                    delay(retryDelayMs)
+            if (pendingReset) {
+                when (val outcome = onReset()) {
+                    is ResetResult.Continue -> {
+                        current = outcome.cursor
+                        pendingReset = false
+                        backoff.reset()
+                        onReconnecting(false)
+                    }
+                    ResetResult.Retry -> {
+                        if (!active.value) continue
+                        onReconnecting(true)
+                        runWhileActive(active) { delay(backoff.nextDelayMs()) }
+                        continue
+                    }
+                    ResetResult.Stop -> return
                 }
             }
+            var backedOff = false
+            var paused = false
+            try {
+                paused = !runWhileActive(active) {
+                    events(current).collect { event ->
+                        backoff.reset()
+                        onReconnecting(false)
+                        if (event.id != null) current = event.id
+                        if (event.data.isBlank()) return@collect
+                        val record = runCatching {
+                            AppPreferences.json.parseToJsonElement(event.data).jsonObject
+                        }.getOrNull() ?: return@collect
+                        when (record.string("type")) {
+                            "bangent_reset" -> throw ResetSignal()
+                            "bangent_moved" -> throw MovedSignal(record.string("sessionId")?.takeIf { it.isNotEmpty() })
+                        }
+                        onRecord(record)
+                    }
+                }
+            } catch (_: ResetSignal) {
+                pendingReset = true
+                continue
+            } catch (signal: MovedSignal) {
+                onMoved(signal.sessionId)
+                return
+            } catch (failure: CancellationException) {
+                throw failure
+            } catch (failure: AppFailure) {
+                when {
+                    failure is AppFailure.Unauthorized -> {
+                        onUnauthorized()
+                        return
+                    }
+                    failure is AppFailure.Http && failure.status == 404 -> {
+                        onMissing()
+                        return
+                    }
+                    failure is AppFailure.Http && failure.status == 409 -> {
+                        pendingReset = true
+                        continue
+                    }
+                    else -> {
+                        backedOff = true
+                        if (!active.value) continue
+                        onReconnecting(true)
+                        runWhileActive(active) { delay(backoff.nextDelayMs()) }
+                    }
+                }
+            }
+            if (paused) continue
+            if (!backedOff) {
+                if (!active.value) continue
+                onReconnecting(true)
+                runWhileActive(active) { delay(backoff.nextDelayMs()) }
+            }
         }
-        if (!backedOff) {
-            delay(retryDelayMs)
-        }
+    } finally {
+        onReconnecting(false)
     }
 }
 
@@ -174,19 +209,27 @@ internal class FileCheckQueue(
 }
 
 /**
- * Debounces draft saves, preserves local edits against late or unavailable snapshots, and skips
- * `PUT /draft` whenever the draft already matches what was last saved.
+ * Debounces draft saves, preserves local edits against late or unavailable snapshots, retries
+ * transient save failures with exponential backoff, surfaces repeated failures via
+ * [onFailureStateChanged], and skips `PUT /draft` whenever unchanged or after account sign-out.
  */
 internal class DraftSaver(
     private val scope: CoroutineScope,
     private val debounceMs: Long = 700L,
+    private val retryInitialMs: Long = 1_500L,
+    private val retryMaxMs: Long = 15_000L,
+    private val maxAutoRetries: Int = 3,
+    private val failureAlertThreshold: Int = 2,
     private val save: suspend (String) -> Unit,
+    private val onFailureStateChanged: (Boolean) -> Unit = {},
 ) {
     private var touched = false
     private var revision = 0L
     private var lastSaved: String? = null
     private var activeSave: Any? = null
     private var job: Job? = null
+    private var consecutiveFailures = 0
+    private var failureReported = false
 
     fun snapshotToken(): Long = if (hasPendingSave()) -1L else revision
 
@@ -204,6 +247,7 @@ internal class DraftSaver(
         activeSave = null
         touched = false
         lastSaved = draft
+        clearFailureState()
     }
 
     fun onChange(draft: String) {
@@ -212,10 +256,13 @@ internal class DraftSaver(
         if (!hadPending && draft == lastSaved) return
         revision++
         touched = true
-        if (!shouldSave(draft)) return
+        if (!shouldSave(draft)) {
+            clearFailureState()
+            return
+        }
         job = scope.launch {
             if (debounceMs > 0) delay(debounceMs)
-            persist(draft)
+            persistWithRetry(draft)
         }
     }
 
@@ -233,39 +280,94 @@ internal class DraftSaver(
     suspend fun flushNow(draft: String) {
         cancelPending()
         revision++
-        if (!shouldSave(draft)) return
+        if (!shouldSave(draft)) {
+            clearFailureState()
+            return
+        }
         touched = true
         persist(draft)
     }
 
-    fun flushOnClose(targetScope: CoroutineScope, draft: String) {
+    fun flushOnClose(targetScope: CoroutineScope, draft: String, canFlush: () -> Boolean = { true }) {
         cancelPending()
-        if (!shouldSave(draft)) return
-        targetScope.launch { persist(draft) }
+        if (!canFlush() || !shouldSave(draft)) return
+        targetScope.launch {
+            if (!canFlush()) return@launch
+            persist(draft)
+        }
     }
 
     private fun hasPendingSave(): Boolean = job?.isActive == true || activeSave != null
 
     private fun shouldSave(draft: String): Boolean = (touched || lastSaved != null) && draft != lastSaved
 
-    private suspend fun persist(draft: String) {
-        if (!shouldSave(draft)) return
+    private fun clearFailureState() {
+        consecutiveFailures = 0
+        if (failureReported) {
+            failureReported = false
+            onFailureStateChanged(false)
+        }
+    }
+
+    private fun recordFailure() {
+        consecutiveFailures++
+        if (!failureReported && consecutiveFailures >= failureAlertThreshold) {
+            failureReported = true
+            onFailureStateChanged(true)
+        }
+    }
+
+    private suspend fun persistWithRetry(draft: String) {
+        var retries = 0
+        var pause = retryInitialMs.coerceAtLeast(1L)
+        while (shouldSave(draft)) {
+            when (persist(draft)) {
+                PersistOutcome.Saved -> return
+                PersistOutcome.PermanentFailure -> return
+                PersistOutcome.TransientFailure -> {
+                    if (retries >= maxAutoRetries) return
+                    retries++
+                    delay(pause)
+                    pause = if (pause > retryMaxMs / 2L) retryMaxMs else (pause * 2L).coerceAtMost(retryMaxMs)
+                }
+            }
+        }
+    }
+
+    private suspend fun persist(draft: String): PersistOutcome {
+        if (!shouldSave(draft)) {
+            clearFailureState()
+            return PersistOutcome.Saved
+        }
         val token = Any()
         activeSave = token
-        try {
+        return try {
             save(draft)
             if (activeSave === token) {
                 lastSaved = draft
                 revision++
+                clearFailureState()
             }
+            PersistOutcome.Saved
         } catch (failure: CancellationException) {
             throw failure
-        } catch (_: Throwable) {
-            // Keep lastSaved unchanged so a later change or close can retry.
+        } catch (failure: Throwable) {
+            if (activeSave === token) {
+                recordFailure()
+            }
+            if (isPermanentFailure(failure)) PersistOutcome.PermanentFailure else PersistOutcome.TransientFailure
         } finally {
             if (activeSave === token) activeSave = null
         }
     }
+
+    private fun isPermanentFailure(failure: Throwable): Boolean = when (failure) {
+        is AppFailure.Unauthorized -> true
+        is AppFailure.Http -> failure.status in 400..499 && failure.status !in setOf(408, 429)
+        else -> false
+    }
+
+    private enum class PersistOutcome { Saved, TransientFailure, PermanentFailure }
 }
 
 private class ResetSignal : Exception()

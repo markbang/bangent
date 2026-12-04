@@ -1,17 +1,27 @@
 package dev.bangent.app.data
 
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
 
 /** Each request starts only after the more recent page has been published. */
 internal suspend fun backfillHistory(
     initial: String?,
     loadPage: suspend (String) -> HistoryDto,
+    active: StateFlow<Boolean> = AlwaysActive,
     publish: (HistoryDto) -> Unit,
 ) {
     var before = initial ?: return
     var pause = 250L
     while (true) {
-        delay(pause)
+        if (!active.value) {
+            awaitActive(active)
+            pause = 250L
+        }
+        if (!runWhileActive(active) { delay(pause) }) {
+            pause = 250L
+            continue
+        }
+        if (!active.value) continue
         val page = try {
             loadPage(before)
         } catch (failure: AppFailure) {

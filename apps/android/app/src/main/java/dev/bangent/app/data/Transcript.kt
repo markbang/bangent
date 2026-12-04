@@ -153,10 +153,99 @@ object Transcript {
         }
     }
 
-    fun blocks(view: ViewDto, base: Long = 0): List<Block> {
-        val results = view.messages.filter { it.role() == "toolResult" }.associateBy { it.string("toolCallId").orEmpty() }
-        val turns = view.turns.associate { it.timestamp to it.durationMs }
+    fun blocks(view: ViewDto, base: Long = 0): List<Block> = buildRange(
+        messages = view.messages,
+        startIndex = 0,
+        endIndex = view.messages.size,
+        base = base,
+        turns = view.turns.associate { it.timestamp to it.durationMs },
+        tools = view.tools,
+        running = view.running,
+        streaming = view.streaming,
+        bash = view.bash,
+        newest = newestMessageIndex(view.messages),
+        flushAtEnd = true,
+    ).blocks
+
+    internal data class BuiltRange(val blocks: List<Block>, val callIds: Set<String>)
+
+    internal fun findTailStart(messages: List<JsonObject>): Int {
+        for (i in messages.size - 1 downTo 0) {
+            if (isTurnBoundary(messages[i])) return i + 1
+        }
+        return 0
+    }
+
+    internal fun buildPrefix(
+        messages: List<JsonObject>,
+        tailStart: Int,
+        base: Long,
+        turns: List<TurnDto>,
+        tools: Map<String, JsonObject>,
+    ): BuiltRange = buildRange(
+        messages = messages,
+        startIndex = 0,
+        endIndex = tailStart,
+        base = base,
+        turns = turns.associate { it.timestamp to it.durationMs },
+        tools = tools,
+        running = false,
+        streaming = null,
+        bash = null,
+        newest = -1,
+        flushAtEnd = false,
+    )
+
+    internal fun buildTail(view: ViewDto, tailStart: Int, base: Long): List<Block> = buildRange(
+        messages = view.messages,
+        startIndex = tailStart,
+        endIndex = view.messages.size,
+        base = base,
+        turns = view.turns.associate { it.timestamp to it.durationMs },
+        tools = view.tools,
+        running = view.running,
+        streaming = view.streaming,
+        bash = view.bash,
+        newest = newestMessageIndex(view.messages),
+        flushAtEnd = true,
+    ).blocks
+
+    private fun isTurnBoundary(message: JsonObject): Boolean = when (message.role()) {
+        "user", "bashExecution", "compactionSummary", "branchSummary" -> true
+        "custom" -> message.bool("display") == true
+        else -> false
+    }
+
+    private fun newestMessageIndex(messages: List<JsonObject>): Int {
+        // Only the newest assistant message can still have a tool running: one followed by anything but tool results was
+        // cut off, e.g. by a server restart, and its unanswered calls will never get a result.
+        var newest = messages.size - 1
+        while (newest >= 0 && messages[newest].role() == "toolResult") newest--
+        return newest
+    }
+
+    private fun buildRange(
+        messages: List<JsonObject>,
+        startIndex: Int,
+        endIndex: Int,
+        base: Long,
+        turns: Map<Long, Long>,
+        tools: Map<String, JsonObject>,
+        running: Boolean,
+        streaming: JsonObject?,
+        bash: BashViewDto?,
+        newest: Int,
+        flushAtEnd: Boolean,
+    ): BuiltRange {
+        val results = HashMap<String, JsonObject>()
+        for (i in startIndex until endIndex) {
+            val message = messages[i]
+            if (message.role() == "toolResult") {
+                results[message.string("toolCallId").orEmpty()] = message
+            }
+        }
         val blocks = mutableListOf<Block>()
+        val callIds = HashSet<String>()
         val turn = mutableListOf<Part>()
         var metrics = TurnMetrics()
 
@@ -174,19 +263,14 @@ object Transcript {
                 blocks += Block.Trace("trace-${items.first().id}", items)
             }
             if (finalText != null) blocks += finalText
-            if ((!atEnd || !view.running) && !metrics.empty) {
+            if ((!atEnd || !running) && !metrics.empty) {
                 blocks += Block.Metrics("metrics-${finalText?.id ?: turn.first().id}", metrics)
             }
             metrics = TurnMetrics()
             turn.clear()
         }
 
-        // Only the newest assistant message can still have a tool running: one followed by anything but tool results was
-        // cut off, e.g. by a server restart, and its unanswered calls will never get a result.
-        var newest = view.messages.size - 1
-        while (newest >= 0 && view.messages[newest].role() == "toolResult") newest--
-
-        fun assistant(message: JsonObject, messageIndex: Long, streaming: Boolean, open: Boolean) {
+        fun assistant(message: JsonObject, messageIndex: Long, isStreaming: Boolean, open: Boolean) {
             val id = "m$messageIndex"
             message.long("timestamp")?.let { turns[it] }?.let { metrics = metrics.copy(durationMs = (metrics.durationMs ?: 0) + it) }
             message.obj("usage")?.let { usage ->
@@ -201,14 +285,18 @@ object Transcript {
                 val blockId = "$id:$contentIndex"
                 when (block.blockType()) {
                     "text" -> if (block.blockText().isNotBlank()) {
-                        turn += Part.Reply(Block.Text(blockId, block.blockText(), streaming && last))
+                        turn += Part.Reply(Block.Text(blockId, block.blockText(), isStreaming && last))
                     }
 
-                    "thinking" -> if (streaming || block.blockText().isNotBlank()) {
-                        turn += Part.Step(TraceItem.Thinking(ThinkingStep(blockId, block.blockText(), streaming && last)))
+                    "thinking" -> if (isStreaming || block.blockText().isNotBlank()) {
+                        turn += Part.Step(TraceItem.Thinking(ThinkingStep(blockId, block.blockText(), isStreaming && last)))
                     }
 
-                    "toolCall" -> turn += Part.Step(TraceItem.Tool(toolStep(blockId, block.string("id").orEmpty(), results, view, streaming, open, block)))
+                    "toolCall" -> {
+                        val callId = block.string("id").orEmpty()
+                        if (callId.isNotEmpty()) callIds += callId
+                        turn += Part.Step(TraceItem.Tool(toolStep(blockId, callId, results, tools, running, isStreaming, open, block)))
+                    }
 
                     "traceSummary" -> turn += Part.Step(
                         TraceItem.Deferred(
@@ -217,7 +305,8 @@ object Transcript {
                             contentIndex = contentIndex,
                             endIndex = block.int("endIndex") ?: contentIndex + 1,
                             calls = block.stringList("calls").mapIndexed { callIndex, callId ->
-                                toolStep("$blockId:$callIndex", callId, results, view, streaming, open)
+                                if (callId.isNotEmpty()) callIds += callId
+                                toolStep("$blockId:$callIndex", callId, results, tools, running, isStreaming, open)
                             },
                             thoughts = block.int("thoughts") ?: 0,
                         ),
@@ -237,7 +326,8 @@ object Transcript {
             }
         }
 
-        view.messages.forEachIndexed { index, message ->
+        for (index in startIndex until endIndex) {
+            val message = messages[index]
             val id = "m${base + index}"
             when (message.role()) {
                 "user" -> {
@@ -252,7 +342,7 @@ object Transcript {
                     )
                 }
 
-                "assistant" -> assistant(message, base + index, streaming = false, open = index == newest && view.streaming == null)
+                "assistant" -> assistant(message, base + index, isStreaming = false, open = index == newest && streaming == null)
                 "bashExecution" -> {
                     flush()
                     blocks += Block.Bash(
@@ -281,23 +371,24 @@ object Transcript {
                 }
             }
         }
-        view.streaming?.let { assistant(it, base + view.messages.size, streaming = true, open = true) }
-        flush(atEnd = true)
-        view.bash?.let { blocks += Block.Bash("bash-${it.id}", it.command, it.output, null, running = true, cancelled = false) }
-        return blocks
+        streaming?.let { assistant(it, base + messages.size, isStreaming = true, open = true) }
+        flush(atEnd = flushAtEnd)
+        bash?.let { blocks += Block.Bash("bash-${it.id}", it.command, it.output, null, running = true, cancelled = false) }
+        return BuiltRange(blocks, callIds)
     }
 
     private fun toolStep(
         key: String,
         id: String,
         results: Map<String, JsonObject>,
-        view: ViewDto,
+        tools: Map<String, JsonObject>,
+        running: Boolean,
         streaming: Boolean,
         open: Boolean,
         block: JsonObject? = null,
     ): ToolStep {
         val result = results[id]
-        val run = view.tools[id]
+        val run = tools[id]
         val status = when {
             result != null -> if (result.bool("isError") == true) StepStatus.Failed else StepStatus.Done
             run != null -> when {
@@ -307,7 +398,7 @@ object Transcript {
             }
 
             streaming -> StepStatus.Streaming
-            open && view.running -> StepStatus.Running
+            open && running -> StepStatus.Running
             else -> StepStatus.Failed
         }
         val deferred = result?.bool("outputDeferred") == true
@@ -329,6 +420,109 @@ object Transcript {
             durationMs = run?.long("durationMs"),
         )
     }
+}
+
+/**
+ * Layered transcript cache: keeps completed historical turn [Block] references intact across
+ * streaming deltas and live tool updates, while cleanly rebuilding when history backfill prepends
+ * earlier pages or changes [base].
+ */
+class TranscriptCache {
+    private var cachedMessages: List<JsonObject>? = null
+    private var cachedBase: Long = -1L
+    private var cachedTurns: List<TurnDto>? = null
+    private var cachedTailStart: Int = 0
+    private var cachedPrefix: List<Block> = emptyList()
+    private var cachedPrefixCallIds: Set<String> = emptySet()
+
+    fun blocks(view: ViewDto, base: Long = 0): List<Block> {
+        val messages = view.messages
+        val tailStart = Transcript.findTailStart(messages)
+        if (tailStart == 0) {
+            cachedMessages = null
+            cachedPrefix = emptyList()
+            cachedPrefixCallIds = emptySet()
+            cachedTailStart = 0
+            return Transcript.buildTail(view, 0, base)
+        }
+
+        val canReusePrefix = cachedBase == base &&
+            cachedTurns === view.turns &&
+            cachedTailStart == tailStart &&
+            prefixUnchanged(cachedMessages, messages, tailStart) &&
+            (view.tools.isEmpty() || cachedPrefixCallIds.none { it in view.tools })
+
+        val prefix = if (canReusePrefix) {
+            cachedPrefix
+        } else {
+            val built = Transcript.buildPrefix(messages, tailStart, base, view.turns, view.tools)
+            if (view.tools.isEmpty() || built.callIds.none { it in view.tools }) {
+                cachedMessages = messages
+                cachedBase = base
+                cachedTurns = view.turns
+                cachedTailStart = tailStart
+                cachedPrefix = built.blocks
+                cachedPrefixCallIds = built.callIds
+            } else {
+                cachedMessages = null
+            }
+            built.blocks
+        }
+
+        val tail = Transcript.buildTail(view, tailStart, base)
+        if (prefix.isEmpty()) return tail
+        if (tail.isEmpty()) return prefix
+        return ArrayList<Block>(prefix.size + tail.size).apply {
+            addAll(prefix)
+            addAll(tail)
+        }
+    }
+
+    private fun prefixUnchanged(previous: List<JsonObject>?, current: List<JsonObject>, tailStart: Int): Boolean {
+        if (previous == null) return false
+        if (previous === current) return true
+        if (previous.size < tailStart || current.size < tailStart) return false
+        for (i in 0 until tailStart) {
+            if (previous[i] !== current[i]) return false
+        }
+        return true
+    }
+}
+
+const val MAX_DIFF_PREVIEW_LINES = 200
+
+enum class DiffLineKind { Meta, Added, Removed, Context }
+
+data class DiffLine(val text: String, val kind: DiffLineKind)
+
+data class ParsedDiff(
+    val lines: List<DiffLine>,
+    val totalLines: Int,
+    val truncated: Boolean,
+)
+
+/** Parses a unified diff patch with optional line cap so huge edits stay responsive until expanded. */
+fun parseDiff(patch: String, maxLines: Int? = MAX_DIFF_PREVIEW_LINES): ParsedDiff {
+    val trimmed = patch.trimEnd('\n')
+    if (trimmed.isEmpty()) return ParsedDiff(emptyList(), totalLines = 0, truncated = false)
+    val all = trimmed.lines()
+    val limit = if (maxLines != null && maxLines > 0 && all.size > maxLines) maxLines else all.size
+    val parsed = ArrayList<DiffLine>(limit)
+    for (i in 0 until limit) {
+        val line = all[i]
+        val kind = when {
+            line.startsWith("+++") || line.startsWith("---") || line.startsWith("@@") || line.startsWith("diff ") || line.startsWith("index ") -> DiffLineKind.Meta
+            line.startsWith("+") -> DiffLineKind.Added
+            line.startsWith("-") -> DiffLineKind.Removed
+            else -> DiffLineKind.Context
+        }
+        parsed += DiffLine(line, kind)
+    }
+    return ParsedDiff(
+        lines = parsed,
+        totalLines = all.size,
+        truncated = limit < all.size,
+    )
 }
 
 data class DiffStats(val added: Int, val removed: Int)

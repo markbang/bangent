@@ -9,6 +9,7 @@ import dev.bangent.app.data.ModelDto
 import dev.bangent.app.data.SettingsDto
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -35,9 +36,12 @@ class SettingsViewModel(private val client: ApiClient) : ViewModel() {
     init {
         viewModelScope.launch {
             try {
-                val settings = async { client.settings() }
-                val extensions = async { client.extensions() }
-                _state.update { it.copy(settings = settings.await(), extensions = extensions.await().extensions) }
+                val (settings, extensions) = coroutineScope {
+                    val settings = async { client.settings() }
+                    val extensions = async { client.extensions() }
+                    settings.await() to extensions.await().extensions
+                }
+                _state.update { it.copy(settings = settings, extensions = extensions) }
             } catch (failure: Throwable) {
                 if (failure is CancellationException) throw failure
                 _state.update { it.copy(loadError = failure.message ?: failure.javaClass.simpleName) }
