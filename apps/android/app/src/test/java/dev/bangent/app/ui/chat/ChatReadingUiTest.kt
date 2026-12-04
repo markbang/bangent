@@ -21,6 +21,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.printToString
 import androidx.test.core.app.ApplicationProvider
 import com.github.takahirom.roborazzi.captureRoboImage
 import dev.bangent.app.data.AppPreferences
@@ -248,10 +249,7 @@ class ChatReadingUiTest {
         composeRule.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
         advanceFrames(500)
         composeRule.onNodeWithText("历史消息 1：请核对长列表阅读锁位。", substring = true).assertIsDisplayed()
-        composeRule.onNodeWithContentDescription("回到底部")
-            .assertExists()
-            .assertIsDisplayed()
-            .assertMinTouchTarget()
+        assertPillDisplayed("回到底部")
 
         // Capture visual evidence with scrolled-up live pill (dark, zh-rCN, 360dp).
         composeRule.onRoot().captureRoboImage(previewFile("chat_reading_pill_dark_zh_360"))
@@ -296,10 +294,7 @@ class ChatReadingUiTest {
         composeRule.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
         composeRule.waitForIdle()
         composeRule.onNodeWithContentDescription("Show more").assertIsDisplayed().assertMinTouchHeight()
-        composeRule.onNodeWithContentDescription("Scroll to bottom")
-            .assertExists()
-            .assertIsDisplayed()
-            .assertMinTouchTarget()
+        assertPillDisplayed("Scroll to bottom")
         composeRule.onAllNodesWithContentDescription("Copy code")[0].assertMinTouchTarget()
 
         composeRule.onRoot().captureRoboImage(previewFile("chat_reading_dense_dark_en_412"))
@@ -331,13 +326,24 @@ class ChatReadingUiTest {
         composeRule.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
         composeRule.waitForIdle()
         composeRule.onNodeWithContentDescription("展开").assertIsDisplayed().assertMinTouchHeight()
-        composeRule.onNodeWithContentDescription("回到底部")
-            .assertExists()
-            .assertIsDisplayed()
-            .assertMinTouchTarget()
+        assertPillDisplayed("回到底部")
         composeRule.onAllNodesWithContentDescription("复制代码")[0].assertMinTouchTarget()
 
         composeRule.onRoot().captureRoboImage(previewFile("chat_reading_dense_light_zh_360"))
+    }
+
+    private fun assertPillDisplayed(description: String) {
+        val matches = composeRule.onAllNodesWithContentDescription(description).fetchSemanticsNodes()
+        if (matches.isEmpty()) {
+            val tree = composeRule.onRoot(useUnmergedTree = false).printToString()
+            throw AssertionError(
+                "Expected bottom pill '$description' in semantics tree, found 0 nodes.\nSemantics tree:\n$tree",
+            )
+        }
+        composeRule.onNodeWithContentDescription(description)
+            .assertExists()
+            .assertIsDisplayed()
+            .assertMinTouchTarget()
     }
 
     private fun advanceFrames(totalMs: Long) {

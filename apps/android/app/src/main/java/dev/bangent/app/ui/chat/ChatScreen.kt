@@ -33,7 +33,6 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -498,17 +497,12 @@ private fun Thread(
         }
     }
 
-    LaunchedEffect(listState, bottomThresholdPx) {
-        var previous: ViewportMetrics? = null
-        snapshotFlow {
-            Triple(listState.viewportMetrics(), scrollState.hasPositionedInitial, jumpingToBottom)
-        }.collect { (current, positioned, jumping) ->
-            if (!positioned || jumping) {
-                if (positioned && current.totalItemsCount > 0) {
-                    previous = current
-                }
-                return@collect
-            }
+    ThreadViewportObserver(
+        listState = listState,
+        bottomThresholdPx = bottomThresholdPx,
+        hasPositionedInitial = scrollState.hasPositionedInitial,
+        jumpingToBottom = jumpingToBottom,
+        onMetrics = { previous, current ->
             scrollState = onViewportChanged(
                 state = scrollState,
                 previous = previous,
@@ -516,11 +510,8 @@ private fun Thread(
                 thresholdPx = bottomThresholdPx,
                 jumpingToBottom = false,
             )
-            if (current.totalItemsCount > 0) {
-                previous = current
-            }
-        }
-    }
+        },
+    )
 
     LaunchedEffect(end, awaiting, tail, blocks.size) {
         val count = blocks.size + if (awaiting) 1 else 0
@@ -644,6 +635,33 @@ private fun Thread(
                     .align(Alignment.BottomEnd)
                     .padding(end = 16.dp, bottom = 12.dp),
             )
+        }
+    }
+}
+
+@Composable
+private fun ThreadViewportObserver(
+    listState: LazyListState,
+    bottomThresholdPx: Int,
+    hasPositionedInitial: Boolean,
+    jumpingToBottom: Boolean,
+    onMetrics: (previous: ViewportMetrics?, current: ViewportMetrics) -> Unit,
+) {
+    val metrics by remember(listState) {
+        derivedStateOf { listState.viewportMetrics() }
+    }
+    var previous by remember(listState) { mutableStateOf<ViewportMetrics?>(null) }
+
+    LaunchedEffect(metrics, hasPositionedInitial, jumpingToBottom, bottomThresholdPx) {
+        if (!hasPositionedInitial || jumpingToBottom) {
+            if (hasPositionedInitial && metrics.totalItemsCount > 0) {
+                previous = metrics
+            }
+            return@LaunchedEffect
+        }
+        onMetrics(previous, metrics)
+        if (metrics.totalItemsCount > 0) {
+            previous = metrics
         }
     }
 }
