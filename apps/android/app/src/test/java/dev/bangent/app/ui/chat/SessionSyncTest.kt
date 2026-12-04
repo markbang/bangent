@@ -383,4 +383,88 @@ class DraftSaverTest {
         assertEquals(listOf("unsaved"), saved)
         assertFalse(saver.isDirty("unsaved"))
     }
+
+    @Test
+    fun `edits made before the first snapshot loads are preserved and persisted on debounce or close`() = runTest {
+        val saved = mutableListOf<String>()
+        val saver = DraftSaver(scope = this, debounceMs = 700L, save = { saved += it })
+
+        // First snapshot is requested while the draft is still empty.
+        val firstSnapshot = saver.snapshotToken()
+
+        // User edits before the snapshot returns; snapshot arrives before debounce fires.
+        saver.onChange("early draft")
+        advanceTimeBy(200L)
+        assertFalse(saver.applyServerSnapshot(firstSnapshot, serverDraft = "older server draft", currentDraft = "early draft"))
+        assertTrue(saver.isDirty("early draft"))
+
+        // Pending debounced save still runs and persists the local edit.
+        advanceTimeBy(500L)
+        runCurrent()
+        assertEquals(listOf("early draft"), saved)
+        assertFalse(saver.isDirty("early draft"))
+
+        // If snapshot never loads at all and the user leaves after editing, flushOnClose persists the edit.
+        val offlineSaved = mutableListOf<String>()
+        val offline = DraftSaver(scope = this, debounceMs = 700L, save = { offlineSaved += it })
+        offline.onChange("offline edit")
+        advanceTimeBy(200L)
+        offline.flushOnClose(this, "offline edit")
+        advanceUntilIdle()
+        assertEquals(listOf("offline edit"), offlineSaved)
+    }
+
+    @Test
+    fun `a snapshot requested before an edit does not clobber newer local text even after save completes`() = runTest {
+        val saved = mutableListOf<String>()
+        val saver = DraftSaver(scope = this, debounceMs = 100L, save = { saved += it })
+
+        val initialToken = saver.snapshotToken()
+        assertTrue(saver.applyServerSnapshot(initialToken, serverDraft = "v1", currentDraft = ""))
+
+        // A refresh snapshot starts while the server still has "v1".
+        val staleToken = saver.snapshotToken()
+
+        // User edits to "v2" and the save completes before the refresh snapshot returns.
+        saver.onChange("v2")
+        advanceTimeBy(100L)
+        runCurrent()
+        assertEquals(listOf("v2"), saved)
+        assertFalse(saver.isDirty("v2"))
+
+        // Late snapshot carrying "v1" must not clobber "v2" or force a redundant save on close.
+        assertFalse(saver.applyServerSnapshot(staleToken, serverDraft = "v1", currentDraft = "v2"))
+        saver.flushOnClose(this, "v2")
+        advanceUntilIdle()
+        assertEquals(listOf("v2"), saved)
+
+        // A fresh snapshot requested after the completed save can adopt a newer server draft.
+        val freshToken = saver.snapshotToken()
+        assertTrue(saver.applyServerSnapshot(freshToken, serverDraft = "v3 from web", currentDraft = "v2"))
+        saver.flushOnClose(this, "v3 from web")
+        advanceUntilIdle()
+        assertEquals(listOf("v2"), saved)
+    }
+
+    @Test
+    fun `clearing a loaded or saved draft persists empty text and resists stale snapshots`() = runTest {
+        val saved = mutableListOf<String>()
+        val saver = DraftSaver(scope = this, debounceMs = 100L, save = { saved += it })
+
+        val initialToken = saver.snapshotToken()
+        assertTrue(saver.applyServerSnapshot(initialToken, serverDraft = "existing", currentDraft = ""))
+
+        // A snapshot requested before clearing must not resurrect "existing" after the user clears it.
+        val staleToken = saver.snapshotToken()
+        saver.onChange("")
+        advanceTimeBy(100L)
+        runCurrent()
+        assertEquals(listOf(""), saved)
+        assertFalse(saver.applyServerSnapshot(staleToken, serverDraft = "existing", currentDraft = ""))
+
+        // Closing after clearing already saved "" issues no redundant PUT.
+        saver.flushOnClose(this, "")
+        advanceUntilIdle()
+        assertEquals(listOf(""), saved)
+    }
 }

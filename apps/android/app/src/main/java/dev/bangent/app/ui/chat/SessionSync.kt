@@ -174,31 +174,45 @@ internal class FileCheckQueue(
 }
 
 /**
- * Debounces draft saves and skips `PUT /draft` whenever the draft matches what was last saved.
+ * Debounces draft saves, preserves local edits against late or unavailable snapshots, and skips
+ * `PUT /draft` whenever the draft already matches what was last saved.
  */
 internal class DraftSaver(
     private val scope: CoroutineScope,
     private val debounceMs: Long = 700L,
     private val save: suspend (String) -> Unit,
 ) {
-    private var loaded = false
+    private var touched = false
+    private var revision = 0L
     private var lastSaved: String? = null
     private var activeSave: Any? = null
     private var job: Job? = null
 
-    fun isDirty(currentDraft: String): Boolean = loaded && currentDraft != lastSaved
+    fun snapshotToken(): Long = revision
+
+    fun isDirty(currentDraft: String): Boolean = shouldSave(currentDraft)
+
+    fun applyServerSnapshot(token: Long, serverDraft: String, currentDraft: String): Boolean {
+        if (revision != token || isDirty(currentDraft)) return false
+        syncFromServer(serverDraft)
+        return true
+    }
 
     fun syncFromServer(draft: String) {
         job?.cancel()
         job = null
-        loaded = true
         activeSave = null
+        touched = false
         lastSaved = draft
     }
 
     fun onChange(draft: String) {
+        val hadPending = job != null || activeSave != null
         cancelPending()
-        if (!loaded || draft == lastSaved) return
+        if (!hadPending && draft == lastSaved) return
+        revision++
+        touched = true
+        if (!shouldSave(draft)) return
         job = scope.launch {
             if (debounceMs > 0) delay(debounceMs)
             persist(draft)
@@ -212,23 +226,28 @@ internal class DraftSaver(
         if (wasInFlight) {
             activeSave = null
             lastSaved = null
+            touched = true
         }
     }
 
     suspend fun flushNow(draft: String) {
         cancelPending()
-        if (!loaded || draft == lastSaved) return
+        revision++
+        if (!shouldSave(draft)) return
+        touched = true
         persist(draft)
     }
 
     fun flushOnClose(targetScope: CoroutineScope, draft: String) {
         cancelPending()
-        if (!loaded || draft == lastSaved) return
+        if (!shouldSave(draft)) return
         targetScope.launch { persist(draft) }
     }
 
+    private fun shouldSave(draft: String): Boolean = (touched || lastSaved != null) && draft != lastSaved
+
     private suspend fun persist(draft: String) {
-        if (!loaded || draft == lastSaved) return
+        if (!shouldSave(draft)) return
         val token = Any()
         activeSave = token
         try {

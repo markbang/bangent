@@ -151,11 +151,11 @@ class ChatViewModel(
     private suspend fun loadSnapshot(): Boolean {
         val client = api ?: return false
         _state.update { it.copy(loading = true) }
+        val draftToken = draftSaver.snapshotToken()
         try {
             val snapshot = client.snapshot(sessionId)
             cursor = snapshot.cursor
-            val preserveDraft = draftSaver.isDirty(_state.value.draft)
-            if (!preserveDraft) draftSaver.syncFromServer(snapshot.draft)
+            val adoptDraft = draftSaver.applyServerSnapshot(draftToken, snapshot.draft, _state.value.draft)
             _state.update {
                 it.copy(
                     loading = false,
@@ -164,7 +164,7 @@ class ChatViewModel(
                     project = snapshot.session.project,
                     cwd = snapshot.session.cwd.orEmpty(),
                     shared = snapshot.session.shared,
-                    draft = if (preserveDraft) it.draft else snapshot.draft,
+                    draft = if (adoptDraft) snapshot.draft else it.draft,
                     trust = snapshot.trust,
                     historyBefore = snapshot.history.before,
                     error = null,
