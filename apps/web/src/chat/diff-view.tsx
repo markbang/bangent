@@ -1,24 +1,25 @@
-import { Dialog, Icon } from '@bangent/ui'
-import { breakpoint, color, space, type } from '@bangent/ui/tokens.stylex'
+import { Button, Dialog, Icon } from '@bangent/ui'
+import { breakpoint, color, motion, space, type } from '@bangent/ui/tokens.stylex'
 import { create, props } from '@stylexjs/stylex'
 import { useEffect, useState } from 'react'
 import { useI18n } from '../i18n/locale'
-import { diffPreview, diffPreviewLimits } from './diff-preview';
-import type { DiffPreviewLimit } from './diff-preview';
+import { diffPreviewLimits, foldDiffLines } from './diff-preview'
+import type { DiffPreviewLimit } from './diff-preview'
 
 const compactQuery = breakpoint.compact.replace(/^@media\s+/, '')
+const reducedMotion = '@media (prefers-reduced-motion: reduce)'
 
 /** Preview length follows the viewport; SSR renders the desktop length. */
-function usePreviewLimit(): DiffPreviewLimit {
-  const [limit, setLimit] = useState<DiffPreviewLimit>(diffPreviewLimits.desktop)
+export function useDiffLimit(limits: { desktop: DiffPreviewLimit; compact: DiffPreviewLimit } = diffPreviewLimits): DiffPreviewLimit {
+  const [compact, setCompact] = useState(false)
   useEffect(() => {
     const media = window.matchMedia(compactQuery)
-    const update = () => setLimit(media.matches ? diffPreviewLimits.compact : diffPreviewLimits.desktop)
+    const update = () => setCompact(media.matches)
     update()
     media.addEventListener('change', update)
     return () => media.removeEventListener('change', update)
   }, [])
-  return limit
+  return compact ? limits.compact : limits.desktop
 }
 
 export interface DiffViewProps {
@@ -32,14 +33,18 @@ const styles = create({
     flexDirection: 'column',
     alignItems: 'flex-start',
     gap: space.sm,
+    width: '100%',
+    maxWidth: '100%',
     minWidth: 0,
   },
   pre: {
     boxSizing: 'border-box',
     width: '100%',
     maxWidth: '100%',
+    minWidth: 0,
     margin: 0,
     overflowX: 'auto',
+    whiteSpace: 'pre',
     fontFamily: type.monoFont,
     fontSize: type.monoSize,
     lineHeight: type.monoLineHeight,
@@ -51,12 +56,42 @@ const styles = create({
   added: { color: color.ok },
   removed: { color: color.bad },
   meta: { color: color.ink3 },
+  actions: {
+    display: 'flex',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: space.sm,
+    maxWidth: '100%',
+  },
+  toggle: {
+    paddingInline: space.sm,
+    fontSize: type.captionSize,
+    lineHeight: type.captionLineHeight,
+    color: color.ink2,
+  },
+  chevron: {
+    display: 'inline-flex',
+    transitionProperty: 'transform',
+    transitionDuration: { default: motion.fast, [reducedMotion]: '0s' },
+    transitionTimingFunction: motion.ease,
+  },
+  chevronOpen: {
+    transform: 'rotate(180deg)',
+  },
 })
 
+export function diffLineTone(line: string): 'meta' | 'added' | 'removed' | null {
+  if (line.startsWith('+++') || line.startsWith('---') || line.startsWith('@@') || line.startsWith('diff ') || line.startsWith('index ')) {return 'meta'}
+  if (line.startsWith('+')) {return 'added'}
+  if (line.startsWith('-')) {return 'removed'}
+  return null
+}
+
 function lineStyle(line: string) {
-  if (line.startsWith('+++') || line.startsWith('---') || line.startsWith('@@') || line.startsWith('diff ') || line.startsWith('index ')) {return styles.meta}
-  if (line.startsWith('+')) {return styles.added}
-  if (line.startsWith('-')) {return styles.removed}
+  const tone = diffLineTone(line)
+  if (tone === 'meta') {return styles.meta}
+  if (tone === 'added') {return styles.added}
+  if (tone === 'removed') {return styles.removed}
   return null
 }
 
@@ -74,30 +109,44 @@ function DiffLines({ lines, testId }: { lines: ReadonlyArray<string>; testId?: s
 
 export function DiffView({ diff, title }: DiffViewProps) {
   const { t } = useI18n()
-  const limit = usePreviewLimit()
+  const limit = useDiffLimit(diffPreviewLimits)
+  const [expanded, setExpanded] = useState(false)
   const lines = diff.split('\n')
-  const preview = diffPreview(lines, limit)
-  const truncated = preview.truncated
+  const fold = foldDiffLines(lines, limit, expanded)
   return (
-    <div {...props(styles.root)}>
-      <DiffLines lines={preview.lines} testId="diff-preview" />
-      {truncated ? (
-        <Dialog
-          wide
-          triggerVariant="text"
-          triggerLabel={t('files.openPanel')}
-          trigger={
-            <>
-              <Icon name="arrow-up-right" />
-              {t('files.openPanel')}
-            </>
-          }
-          title={title}
-          closeLabel={t('common.close')}
-          testIds={{ trigger: 'diff-open', popup: 'diff-panel', close: 'diff-close' }}
-        >
-          <DiffLines lines={lines} />
-        </Dialog>
+    <div data-folded={fold.foldable && !expanded ? 'true' : 'false'} {...props(styles.root)}>
+      <DiffLines lines={fold.lines} testId="diff-preview" />
+      {fold.foldable ? (
+        <div {...props(styles.actions)}>
+          <Button
+            variant="quiet"
+            data-testid="diff-toggle"
+            aria-expanded={expanded}
+            style={styles.toggle}
+            onClick={() => setExpanded((open) => !open)}
+          >
+            <span aria-hidden="true" {...props(styles.chevron, expanded && styles.chevronOpen)}>
+              <Icon name="chevron-down" tone="inherit" />
+            </span>
+            {expanded ? t('transcript.collapseDiff') : t('transcript.expandDiff', { count: fold.hiddenCount })}
+          </Button>
+          <Dialog
+            wide
+            triggerVariant="text"
+            triggerLabel={t('files.openPanel')}
+            trigger={
+              <>
+                <Icon name="arrow-up-right" />
+                {t('files.openPanel')}
+              </>
+            }
+            title={title}
+            closeLabel={t('common.close')}
+            testIds={{ trigger: 'diff-open', popup: 'diff-panel', close: 'diff-close' }}
+          >
+            <DiffLines lines={lines} />
+          </Dialog>
+        </div>
       ) : null}
     </div>
   )

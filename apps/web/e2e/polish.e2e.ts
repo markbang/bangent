@@ -469,3 +469,343 @@ test('session time hydrates cleanly across timezones and refreshes immediately o
     await context.close()
   }
 })
+
+function longTurn(tag: string): string {
+  return `${tag} ${'the quick brown fox jumps over the lazy dog '.repeat(14)}`
+}
+
+function formatSse(events: Array<{ id: number; data: unknown }>): string {
+  return events.map(({ id, data }) => `id: ${id}\ndata: ${JSON.stringify(data)}\n\n`).join('')
+}
+
+test.describe('reading flow: scroll lock, live jump pill, streaming code fences, and diff folding', () => {
+  for (const config of [
+    { name: 'desktop light en (1440px)', width: 1440, height: 900, isMobile: false, hasTouch: false, colorScheme: 'light' as const, locale: 'en-US', expectedLive: 'Jump to latest · Generating response', expectedIdle: 'Jump to latest' },
+    { name: 'mobile dark zh (390px)', width: 390, height: 844, isMobile: true, hasTouch: true, colorScheme: 'dark' as const, locale: 'zh-CN', expectedLive: '回到底部 · 正在生成回复', expectedIdle: '回到底部' },
+  ]) {
+    test(`locks scroll during streaming, shows >=44px live pill, and re-pins on click or send — ${config.name}`, async ({ browser, baseURL }) => {
+      test.setTimeout(60_000)
+      const context = await browser.newContext({
+        baseURL,
+        viewport: { width: config.width, height: config.height },
+        isMobile: config.isMobile,
+        hasTouch: config.hasTouch,
+        colorScheme: config.colorScheme,
+        locale: config.locale,
+        storageState: ownerState,
+      })
+      try {
+        const page = await context.newPage()
+        const errors = trackErrors(page)
+
+        await page.goto('/', { waitUntil: 'load' })
+        await expect(page.locator('html')).toHaveCSS('color-scheme', config.colorScheme)
+
+        // Build a long conversation that overflows the viewport cleanly.
+        for (const tag of ['alpha', 'beta', 'gamma']) {
+          await sendPrompt(page, `[[echo]] ${longTurn(tag)}`)
+          await expect(page.getByTestId('assistant-message').last()).toContainText(tag)
+        }
+        await expect(page.getByTestId('stop-button')).toHaveCount(0)
+
+        const scroll = page.getByTestId('transcript-scroll')
+        const overflow = await scroll.evaluate((node) => node.scrollHeight - node.clientHeight)
+        expect(overflow).toBeGreaterThan(240)
+
+        // Start a real live stream, scroll up into history, and verify incoming tokens never steal scrollTop.
+        await sendPrompt(page, '[[slow]]')
+        await expect(page.getByTestId('stop-button')).toBeVisible()
+        await expect(page.getByTestId('assistant-message').last()).toContainText('w2 ')
+
+        const targetTop = Math.max(40, Math.floor(overflow * 0.2))
+        await scroll.evaluate((node, top) => {
+          node.scrollTop = top
+        }, targetTop)
+
+        const jump = page.getByTestId('jump-to-latest')
+        await expect(jump).toBeVisible()
+        await expect(jump).toHaveAttribute('data-streaming', 'true')
+        await expect(jump).toHaveAttribute('aria-label', config.expectedLive)
+        await expect(jump.getByTestId('jump-live-indicator')).toBeVisible()
+
+        const liveBox = await jump.boundingBox()
+        expect(liveBox).not.toBeNull()
+        expect(liveBox!.width).toBeGreaterThanOrEqual(44)
+        expect(liveBox!.height).toBeGreaterThanOrEqual(44)
+
+        const lockedTop = await scroll.evaluate((node) => node.scrollTop)
+        // Wait for multiple additional streaming deltas to land while locked.
+        await expect(page.getByTestId('assistant-message').last()).toContainText('w10 ', { timeout: 10_000 })
+        const afterStreamTop = await scroll.evaluate((node) => node.scrollTop)
+        expect(Math.abs(afterStreamTop - lockedTop)).toBeLessThanOrEqual(2)
+
+        // Click the jump pill: hides immediately and returns to the live bottom.
+        await jump.click()
+        await expect(jump).toBeHidden()
+        await expect.poll(
+          () => scroll.evaluate((node) => node.scrollHeight - node.scrollTop - node.clientHeight),
+          { timeout: 3000 },
+        ).toBeLessThanOrEqual(32)
+
+        // Stop the slow run to keep the test fast, then verify idle pill and send-to-bottom.
+        await page.getByTestId('stop-button').click()
+        await expect(page.getByTestId('stop-button')).toHaveCount(0)
+
+        await scroll.evaluate((node, top) => {
+          node.scrollTop = top
+        }, targetTop)
+        await expect(jump).toBeVisible()
+        await expect(jump).toHaveAttribute('data-streaming', 'false')
+        await expect(jump).toHaveAttribute('aria-label', config.expectedIdle)
+        await expect(jump.getByTestId('jump-live-indicator')).toHaveCount(0)
+
+        const idleBox = await jump.boundingBox()
+        expect(idleBox).not.toBeNull()
+        expect(idleBox!.width).toBeGreaterThanOrEqual(44)
+        expect(idleBox!.height).toBeGreaterThanOrEqual(44)
+
+        // Sending a new prompt while reading history hides the pill and returns smoothly to bottom.
+        await sendPrompt(page, '[[echo]] returned to bottom on send')
+        await expect(jump).toBeHidden()
+        await expect(page.getByTestId('assistant-message').last()).toContainText('returned to bottom on send')
+        await expect.poll(
+          () => scroll.evaluate((node) => node.scrollHeight - node.scrollTop - node.clientHeight),
+          { timeout: 3000 },
+        ).toBeLessThanOrEqual(32)
+
+        expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBe(0)
+        expect(errors).toEqual([])
+      } finally {
+        await context.close()
+      }
+    })
+  }
+
+  test('streaming unclosed code fence renders with zero height jump on close, and large diffs fold cleanly across 1440px/390px Light/Dark', async ({ browser, baseURL }) => {
+    test.setTimeout(60_000)
+
+    const longToken = 'very_long_unbroken_identifier_segment_'.repeat(6)
+    const diffLines = [
+      'diff --git a/apps/web/src/chat/reply-text.tsx b/apps/web/src/chat/reply-text.tsx',
+      'index 1234567..89abcde 100644',
+      '--- a/apps/web/src/chat/reply-text.tsx',
+      '+++ b/apps/web/src/chat/reply-text.tsx',
+      '@@ -1,24 +1,24 @@',
+      ...Array.from({ length: 24 }, (_, i) => (
+        i === 2
+          ? `+const wideDiffLine_${i} = "${longToken}"`
+          : i % 2 === 0
+            ? `-const beforeLine_${i} = ${i}`
+            : `+const afterLine_${i} = ${i}`
+      )),
+    ]
+    const codeAndDiffPrompt = [
+      '[[echo]] Here is a wide code snippet and a large diff:',
+      '',
+      '```ts',
+      `const wideCodeLine = "${longToken}"`,
+      'export const ok = true',
+      '```',
+      '',
+      '```diff',
+      ...diffLines,
+      '```',
+    ].join('\n')
+
+    // Step 1: Create a real session containing both the wide code block and the large diff.
+    let sessionPath: string
+    const seedContext = await browser.newContext({
+      baseURL,
+      viewport: { width: 1440, height: 900 },
+      storageState: ownerState,
+    })
+    try {
+      const page = await seedContext.newPage()
+      await page.goto('/', { waitUntil: 'load' })
+      await sendPrompt(page, codeAndDiffPrompt)
+      await expect(page).toHaveURL(/\/s\/[0-9a-f-]{36}$/)
+      await expect(page.getByTestId('diff-block')).toBeVisible()
+      await expect(page.getByTestId('stop-button')).toHaveCount(0)
+      sessionPath = new URL(page.url()).pathname
+    } finally {
+      await seedContext.close()
+    }
+
+    // Step 2: Verify large diff folding, local horizontal scroll, zero page overflow, and >=44px coarse targets across 1440/390 & Light/Dark.
+    for (const check of [
+      { width: 1440, height: 900, isMobile: false, hasTouch: false, colorScheme: 'light' as const, locale: 'en-US', expectedFoldedLines: 18 },
+      { width: 1440, height: 900, isMobile: false, hasTouch: false, colorScheme: 'dark' as const, locale: 'zh-CN', expectedFoldedLines: 18 },
+      { width: 390, height: 844, isMobile: true, hasTouch: true, colorScheme: 'light' as const, locale: 'en-US', expectedFoldedLines: 13 },
+      { width: 390, height: 844, isMobile: true, hasTouch: true, colorScheme: 'dark' as const, locale: 'zh-CN', expectedFoldedLines: 13 },
+    ]) {
+      const context = await browser.newContext({
+        baseURL,
+        viewport: { width: check.width, height: check.height },
+        isMobile: check.isMobile,
+        hasTouch: check.hasTouch,
+        colorScheme: check.colorScheme,
+        locale: check.locale,
+        storageState: ownerState,
+      })
+      try {
+        const page = await context.newPage()
+        const errors = trackErrors(page)
+        await page.goto(sessionPath, { waitUntil: 'load' })
+        await expect(page.locator('html')).toHaveCSS('color-scheme', check.colorScheme)
+
+        const codeBlock = page.getByTestId('code-block').first()
+        const diffBlock = page.getByTestId('diff-block').first()
+        await expect(codeBlock).toBeVisible()
+        await expect(diffBlock).toBeVisible()
+
+        // Default folded state and exact line count.
+        await expect(diffBlock).toHaveAttribute('data-folded', 'true')
+        const toggle = diffBlock.getByTestId('diff-fold-toggle')
+        await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+        const foldedCount = await diffBlock.getByTestId('diff-block-content').locator('code > span').count()
+        expect(foldedCount).toBe(check.expectedFoldedLines)
+
+        // Wide diff and code scroll locally inside <pre>, never overflowing the page.
+        const diffScroll = await diffBlock.getByTestId('diff-block-content').evaluate((node) => ({
+          scrollWidth: node.scrollWidth,
+          clientWidth: node.clientWidth,
+        }))
+        expect(diffScroll.scrollWidth).toBeGreaterThan(diffScroll.clientWidth)
+        expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBe(0)
+
+        // Coarse pointer touch targets on code copy & diff fold toggle must be >= 44px.
+        if (check.hasTouch) {
+          const smallTargets = await page.evaluate(() => {
+            const offenders: Array<string> = []
+            for (const el of document.querySelectorAll<HTMLElement>('[data-testid="code-copy"], [data-testid="diff-fold-toggle"]')) {
+              const rect = el.getBoundingClientRect()
+              if (rect.width === 0 || rect.height === 0) {continue}
+              if (Math.min(rect.width, rect.height) < 43.5) {
+                offenders.push(`${el.dataset.testid}: ${Math.round(rect.width)}x${Math.round(rect.height)}`)
+              }
+            }
+            return offenders
+          })
+          expect(smallTargets).toEqual([])
+        }
+
+        // Expand and collapse with one click, verifying zero horizontal overflow while expanded too.
+        await toggle.click()
+        await expect(diffBlock).toHaveAttribute('data-folded', 'false')
+        await expect(toggle).toHaveAttribute('aria-expanded', 'true')
+        expect(await diffBlock.getByTestId('diff-block-content').locator('code > span').count()).toBe(diffLines.length)
+        expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBe(0)
+
+        await toggle.click()
+        await expect(diffBlock).toHaveAttribute('data-folded', 'true')
+        await expect(toggle).toHaveAttribute('aria-expanded', 'false')
+        expect(await diffBlock.getByTestId('diff-block-content').locator('code > span').count()).toBe(check.expectedFoldedLines)
+
+        expect(errors).toEqual([])
+      } finally {
+        await context.close()
+      }
+    }
+
+    // Step 3: Verify live streaming unclosed code fence -> partial close -> closed with 0px height jump and 0 DOM remount.
+    const streamContext = await browser.newContext({
+      baseURL,
+      viewport: { width: 1440, height: 900 },
+      colorScheme: 'light',
+      locale: 'en-US',
+      storageState: ownerState,
+    })
+    try {
+      const page = await streamContext.newPage()
+      const errors = trackErrors(page)
+      const streamSessionId = sessionPath.split('/').at(-1)!
+      let stage = 0
+
+      const assistantBase = { role: 'assistant', content: [], stopReason: 'pending', timestamp: Date.now() }
+      const fullCode = 'const alpha = "streaming_line_one"\nconst beta = "streaming_line_two"'
+      const fullMarkdown = `Intro\n\n\`\`\`ts\n${fullCode}\n\`\`\``
+
+      await page.route(`**/api/sessions/${streamSessionId}/events*`, async (route) => {
+        stage += 1
+        if (stage === 1) {
+          await route.fulfill({
+            status: 200,
+            contentType: 'text/event-stream',
+            body: formatSse([
+              { id: 1001, data: { type: 'agent_start' } },
+              { id: 1002, data: { type: 'message_start', message: assistantBase } },
+              { id: 1003, data: { type: 'message_update', assistantMessageEvent: { type: 'text_start', contentIndex: 0 } } },
+              { id: 1004, data: { type: 'message_update', assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: `Intro\n\n\`\`\`ts\n${fullCode}` } } },
+            ]),
+          })
+          return
+        }
+        if (stage === 2) {
+          await route.fulfill({
+            status: 200,
+            contentType: 'text/event-stream',
+            body: formatSse([
+              { id: 1005, data: { type: 'message_update', assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: '\n``' } } },
+            ]),
+          })
+          return
+        }
+        if (stage === 3) {
+          await route.fulfill({
+            status: 200,
+            contentType: 'text/event-stream',
+            body: formatSse([
+              { id: 1006, data: { type: 'message_update', assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: '`' } } },
+              { id: 1007, data: { type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: fullMarkdown }], stopReason: 'stop', timestamp: Date.now() } } },
+              { id: 1008, data: { type: 'agent_settled' } },
+            ]),
+          })
+          return
+        }
+        await route.fulfill({ status: 200, contentType: 'text/event-stream', body: ': keepalive\n\n' })
+      })
+
+      await page.goto(sessionPath, { waitUntil: 'load' })
+      const streamedCode = page.getByTestId('code-block').last()
+      await expect(streamedCode).toContainText('streaming_line_two', { timeout: 5000 })
+      await expect(streamedCode).toHaveAttribute('data-language', 'ts')
+
+      // Mark the live DOM node and capture its height while the fence is still unclosed.
+      const heightUnclosed = await streamedCode.evaluate((node) => {
+        node.setAttribute('data-stable-node', '1')
+        return node.getBoundingClientRect().height
+      })
+
+      // Stage 2: partial closing fence (`\n``) arrives -> zero height jump, zero remount, no stray backticks.
+      await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+      await expect.poll(() => stage, { timeout: 5000 }).toBeGreaterThanOrEqual(2)
+      await page.waitForTimeout(100)
+      const stage2 = await streamedCode.evaluate((node) => ({
+        height: node.getBoundingClientRect().height,
+        sameNode: node.getAttribute('data-stable-node'),
+        text: node.querySelector('code')?.textContent ?? '',
+      }))
+      expect(stage2.sameNode).toBe('1')
+      expect(Math.abs(stage2.height - heightUnclosed)).toBeLessThanOrEqual(1)
+      expect(stage2.text).toBe(fullCode)
+
+      // Stage 3: closing backtick + message_end + agent_end arrives -> still zero height jump and same DOM node.
+      await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+      await expect.poll(() => stage, { timeout: 5000 }).toBeGreaterThanOrEqual(3)
+      await expect(page.getByTestId('stop-button')).toHaveCount(0, { timeout: 5000 })
+      const stage3 = await streamedCode.evaluate((node) => ({
+        height: node.getBoundingClientRect().height,
+        sameNode: node.getAttribute('data-stable-node'),
+        text: node.querySelector('code')?.textContent ?? '',
+      }))
+      expect(stage3.sameNode).toBe('1')
+      expect(Math.abs(stage3.height - heightUnclosed)).toBeLessThanOrEqual(1)
+      expect(stage3.text).toBe(fullCode)
+
+      await page.unroute(`**/api/sessions/${streamSessionId}/events*`)
+      expect(errors).toEqual([])
+    } finally {
+      await streamContext.close()
+    }
+  })
+})

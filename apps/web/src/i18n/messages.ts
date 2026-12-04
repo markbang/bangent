@@ -189,6 +189,10 @@ const en = {
   'transcript.map': 'Conversation map',
   'transcript.gotoTurn': 'Go to message {index}',
   'transcript.jumpToLatest': 'Jump to latest',
+  'transcript.jumpToLatestLive': 'Jump to latest · Generating response',
+  'transcript.copyCode': 'Copy code',
+  'transcript.expandDiff': 'Show {count} more lines',
+  'transcript.collapseDiff': 'Show less',
 
   'files.search': 'Search files',
   'files.listingFailed': 'Listing files failed.',
@@ -432,7 +436,11 @@ const zh: Record<MessageKey, string> = {
   'transcript.loadEarlier': '加载更早的消息',
   'transcript.map': '对话定位',
   'transcript.gotoTurn': '跳到第 {index} 条消息',
-  'transcript.jumpToLatest': '跳到最新',
+  'transcript.jumpToLatest': '回到底部',
+  'transcript.jumpToLatestLive': '回到底部 · 正在生成回复',
+  'transcript.copyCode': '复制代码',
+  'transcript.expandDiff': '展开剩余 {count} 行',
+  'transcript.collapseDiff': '收起',
 
   'files.search': '搜索文件',
   'files.listingFailed': '列出文件失败。',
