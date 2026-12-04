@@ -68,24 +68,25 @@ fun toolResultText(element: JsonElement?): String {
     if (root == null) {
         return when (element) {
             is JsonPrimitive -> element.contentOrNull ?: ""
-            is JsonArray -> element.joinToString("\n") { toolResultText(it) }
-            else -> ""
-        }
-    }
-    root["content"]?.let { content ->
-        return when (content) {
-            is JsonArray -> content.mapNotNull { part ->
+            is JsonArray -> element.mapNotNull { part ->
                 when (part) {
                     is JsonPrimitive -> part.contentOrNull
                     is JsonObject -> part.string("text") ?: part.string("content")
                     else -> null
                 }
-            }.joinToString("")
-            is JsonPrimitive -> content.contentOrNull ?: ""
+            }.joinToString("\n")
             else -> ""
         }
     }
+    root["content"]?.let { return toolResultText(it) }
     return root.string("text") ?: root.string("message") ?: root.string("output") ?: ""
+}
+
+/** The unified diff inside a tool result's `details`, preferring `patch` over `diff` when both are present. */
+fun toolResultDiff(details: JsonElement?): String? {
+    val obj = details as? JsonObject ?: return null
+    return obj.string("patch")?.takeIf { it.isNotEmpty() }
+        ?: obj.string("diff")?.takeIf { it.isNotEmpty() }
 }
 
 fun toolArguments(element: JsonElement?): JsonObject = when (element) {

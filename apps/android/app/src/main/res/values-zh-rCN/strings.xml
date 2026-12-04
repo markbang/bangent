@@ -108,6 +108,7 @@
     <string name="trace_status_done">完成</string>
     <string name="trace_status_failed">失败</string>
     <string name="trace_output_unavailable">无法加载工具输出。</string>
+    <string name="retry">重试</string>
     <string name="transcript_error">模型返回了错误。</string>
     <string name="transcript_stopped">已停止。</string>
     <string name="transcript_compacted">较早的消息已压缩</string>

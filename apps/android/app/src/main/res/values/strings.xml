@@ -108,6 +108,7 @@
     <string name="trace_status_done">Done</string>
     <string name="trace_status_failed">Failed</string>
     <string name="trace_output_unavailable">Could not load tool output.</string>
+    <string name="retry">Retry</string>
     <string name="transcript_error">The model returned an error.</string>
     <string name="transcript_stopped">Stopped.</string>
     <string name="transcript_compacted">Earlier messages compacted</string>

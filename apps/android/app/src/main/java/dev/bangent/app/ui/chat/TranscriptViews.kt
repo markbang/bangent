@@ -76,6 +76,7 @@ import dev.bangent.app.data.NoteKind
 import dev.bangent.app.data.StepStatus
 import dev.bangent.app.data.SummaryKind
 import dev.bangent.app.data.ThinkingStep
+import dev.bangent.app.data.ToolOutput
 import dev.bangent.app.data.ToolStep
 import dev.bangent.app.data.TraceItem
 import dev.bangent.app.data.TraceLabels
@@ -91,6 +92,7 @@ import dev.bangent.app.data.traceStats
 import dev.bangent.app.data.traceSummary
 import dev.bangent.app.ui.components.DotLattice
 import dev.bangent.app.ui.components.MarkdownText
+import dev.bangent.app.ui.components.QuietButton
 import dev.bangent.app.ui.theme.Bangent
 import dev.bangent.app.ui.theme.Motion
 import dev.bangent.app.ui.theme.Radius
@@ -98,7 +100,7 @@ import dev.bangent.app.ui.theme.TextStyles
 
 /** One row of the conversation. `pending` marks the trailing trace of a reply that is still coming. */
 @Composable
-fun TranscriptBlock(block: Block, pending: Boolean, loadResult: suspend (String) -> String?) {
+fun TranscriptBlock(block: Block, pending: Boolean, loadResult: suspend (String) -> ToolOutput?) {
     when (block) {
         is Block.User -> UserPrompt(block)
         is Block.Text -> SelectionContainer { MarkdownText(block.text) }
@@ -199,7 +201,7 @@ private fun traceLabels(): TraceLabels {
 
 /** Everything Pi did before its reply, folded into one quiet line until asked for. */
 @Composable
-private fun TurnTrace(items: List<TraceItem>, pending: Boolean, loadResult: suspend (String) -> String?) {
+private fun TurnTrace(items: List<TraceItem>, pending: Boolean, loadResult: suspend (String) -> ToolOutput?) {
     val colors = Bangent.colors
     val stats = traceStats(items)
     val live = stats.running || pending
@@ -247,15 +249,19 @@ private fun TurnTrace(items: List<TraceItem>, pending: Boolean, loadResult: susp
 }
 
 @Composable
-private fun ToolStepRow(step: ToolStep, loadResult: suspend (String) -> String?) {
+private fun ToolStepRow(step: ToolStep, loadResult: suspend (String) -> ToolOutput?) {
     val colors = Bangent.colors
     var open by rememberSaveable(step.key) { mutableStateOf(false) }
-    var fetched by remember(step.key) { mutableStateOf<String?>(null) }
-    var failed by remember(step.key) { mutableStateOf(false) }
-    val output = step.output ?: fetched
-    val expandable = output != null || (!step.live && step.id.isNotEmpty())
-    LaunchedEffect(open, step.id, failed) {
-        if (open && output == null && !step.live && step.id.isNotEmpty() && !failed) {
+    var fetched by remember(step.key, step.id) { mutableStateOf<ToolOutput?>(null) }
+    var failed by remember(step.key, step.id) { mutableStateOf(false) }
+    val output = step.output ?: fetched?.text
+    val diff = step.diff ?: fetched?.diff
+    val hasInline = step.output != null || (step.diff != null && step.status == StepStatus.Done)
+    val deferred = step.outputDeferred && !step.live && step.id.isNotEmpty()
+    val needsFetch = open && deferred && !hasInline && fetched == null && !failed
+    val expandable = hasInline || deferred || output != null || (diff != null && step.status == StepStatus.Done)
+    LaunchedEffect(needsFetch, step.id) {
+        if (needsFetch) {
             val loaded = loadResult(step.id)
             if (loaded == null) failed = true else fetched = loaded
         }
@@ -294,7 +300,7 @@ private fun ToolStepRow(step: ToolStep, loadResult: suspend (String) -> String?)
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            diffStats(step.diff)?.let { stats ->
+            diffStats(diff?.takeIf { step.status == StepStatus.Done })?.let { stats ->
                 Text(
                     buildAnnotatedString {
                         if (stats.added > 0) withStyle(SpanStyle(color = colors.ok)) { append("+${stats.added}") }
@@ -310,12 +316,26 @@ private fun ToolStepRow(step: ToolStep, loadResult: suspend (String) -> String?)
             Box(Modifier.padding(start = 24.dp, bottom = 8.dp)) {
                 val command = step.args.string("command")?.takeIf { it.isNotBlank() }
                 when {
-                    step.diff != null && step.status == StepStatus.Done -> DiffPanel(step.diff)
+                    diff != null && step.status == StepStatus.Done -> DiffPanel(diff)
                     output != null -> MonoPanel(
                         listOfNotNull(command?.let { "$ $it" }, output).joinToString("\n"),
                         color = if (step.status == StepStatus.Failed) colors.bad else colors.ink,
                     )
-                    failed -> Text(stringResource(R.string.trace_output_unavailable), style = TextStyles.caption, color = colors.bad)
+                    failed -> Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            stringResource(R.string.trace_output_unavailable),
+                            style = TextStyles.caption,
+                            color = colors.bad,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        QuietButton(stringResource(R.string.retry), onClick = { failed = false })
+                    }
+                    fetched != null -> {
+                        if (command != null) MonoPanel("$ $command")
+                    }
                     else -> DotLattice(size = 14.dp, color = colors.ink2, label = null)
                 }
             }
@@ -427,7 +447,7 @@ private fun DiffPanel(patch: String) {
             patch.trimEnd('\n').lines().forEachIndexed { index, line ->
                 if (index > 0) append('\n')
                 val tone = when {
-                    line.startsWith("+++") || line.startsWith("---") || line.startsWith("@@") -> colors.ink2
+                    line.startsWith("+++") || line.startsWith("---") || line.startsWith("@@") || line.startsWith("diff ") || line.startsWith("index ") -> colors.ink2
                     line.startsWith("+") -> colors.ok
                     line.startsWith("-") -> colors.bad
                     else -> colors.ink
