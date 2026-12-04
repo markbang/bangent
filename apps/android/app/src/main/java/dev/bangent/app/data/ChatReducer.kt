@@ -81,7 +81,8 @@ object ChatReducer {
                     .with("running", JsonPrimitive(false))
                     .with("result", record["result"] ?: JsonNull)
                     .with("isError", JsonPrimitive(record.bool("isError") == true))
-                FoldResult(view.copy(tools = view.tools + (id to ended)))
+                val timed = record["durationMs"]?.let { ended.with("durationMs", it) } ?: ended
+                FoldResult(view.copy(tools = view.tools + (id to timed)))
             }
 
             "bangent_prompt_taken" -> FoldResult(
@@ -322,7 +323,10 @@ object ChatReducer {
         if (stopReason == "error" || stopReason == "aborted") return true
         return (message.array("content") ?: JsonArray(emptyList())).any { element ->
             val block = element as? JsonObject ?: return@any false
-            block.string("type") == "toolCall" || block.blockText().isNotBlank()
+            when (block.blockType()) {
+                "toolCall", "traceSummary", "thinking" -> true
+                else -> block.blockText().isNotBlank()
+            }
         }
     }
 

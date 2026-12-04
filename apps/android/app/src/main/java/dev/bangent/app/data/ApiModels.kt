@@ -143,7 +143,14 @@ data class SnapshotDto(
     val cursor: String? = null,
     val history: HistoryCursorDto = HistoryCursorDto(),
     val trust: TrustDto? = null,
+    val traceEpoch: String? = null,
 )
+
+@Serializable
+data class TraceDetailsDto(val assistants: List<TraceAssistantDto> = emptyList(), val next: Long? = null)
+
+@Serializable
+data class TraceAssistantDto(val index: Long, val content: List<JsonObject>)
 
 @Serializable
 data class PromptBody(

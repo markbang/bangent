@@ -98,7 +98,6 @@
     <string name="compacting">正在压缩上下文…</string>
     <string name="stopped_hint">服务器上的 agent 已停止。</string>
     <string name="load_more">加载更多</string>
-    <string name="load_earlier">加载更早的消息</string>
     <string name="more">更多</string>
     <string name="awaiting_response">正在等待回复…</string>
     <string name="trace_thought">已思考</string>
@@ -107,6 +106,8 @@
     <string name="trace_status_running">运行中</string>
     <string name="trace_status_done">完成</string>
     <string name="trace_status_failed">失败</string>
+    <string name="history_unavailable">无法加载更早的消息。</string>
+    <string name="trace_details_unavailable">无法加载过程详情，请收起后重新展开。</string>
     <string name="trace_output_unavailable">无法加载工具输出。</string>
     <string name="retry">重试</string>
     <string name="transcript_error">模型返回了错误。</string>

@@ -1,4 +1,4 @@
-import type { AgentMessage, ModelRef, PiCommandInfo, UiAnswer } from './pi'
+import type { AgentMessage, AssistantMessage, ModelRef, PiCommandInfo, TextContent, ThinkingContent, ToolCall, UiAnswer } from './pi'
 import type { SessionView } from './session-view'
 import type { CatalogModel } from './settings'
 
@@ -61,6 +61,33 @@ export type SessionSnapshot = {
  * the cursor of the page before it. The cursor names a Pi message index in the same epoch as a record cursor.
  */
 export type SessionHistory = { messages: Array<AgentMessage>; before: string | null }
+
+/** `trace=summary` keeps Pi message positions and visible text, but replaces folded tool/thinking spans. */
+export type TraceSummaryContent = {
+  type: 'traceSummary'
+  contentIndex: number
+  endIndex: number
+  calls: Array<string>
+  thoughts: number
+}
+
+export type TraceMessage = AgentMessage | (Omit<AssistantMessage, 'content'> & {
+  content: Array<(TextContent & { contentIndex: number }) | TraceSummaryContent>
+})
+
+export type TraceSnapshot = Omit<SessionSnapshot, 'view'> & {
+  view: Omit<SessionView, 'messages'> & { messages: Array<TraceMessage> }
+  /** Unlike the SSE epoch, changes when Pi replaces the transcript without restarting. */
+  traceEpoch: string
+}
+
+export type TraceHistory = { messages: Array<TraceMessage>; before: string | null }
+
+/** `GET /api/sessions/:id/trace?from=<trace cursor>&end=<exclusive Pi message index>`. Tool output stays on `tool-result`. */
+export type TraceDetails = {
+  assistants: Array<{ index: number; content: Array<(ThinkingContent | ToolCall) & { contentIndex: number }> }>
+  next: number | null
+}
 
 /** Pi's own trust choices (`pi docs/security.md`): this folder, its parent, or neither. */
 export type TrustQuestion = { cwd: string; parent?: string }

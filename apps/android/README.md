@@ -6,7 +6,7 @@ A native client for a self-hosted Bangent server: Kotlin and Jetpack Compose, dr
 
 - Connects to any Bangent instance by URL, then signs in or creates the server's first account. Add or switch saved sign-ins in Settings → Account; each instance still has one owner.
 - Keeps the chat list live over server-sent events; start, rename, archive, move (before first message) and delete chats, and create, filter by, or delete projects.
-- Folds live Pi events into a conversation the way the web client does: each turn's thinking, intermediate replies and tool calls collapse into one summary line above the final reply, and expand in place with lazily fetched output. Extension dialogs, trust prompts and fork-point pickers sit inline above the composer, one at a time.
+- Opens chats on the latest messages and fills in earlier history in the background. Each turn's thinking, intermediate replies and tool calls fold into one line above the final reply. With a current server, the app fetches tool and thinking details only when you expand that line, and tool output only when you open the individual call. Extension dialogs, trust prompts and fork-point pickers sit inline above the composer, one at a time.
 - Full composer and session actions: resumable chunked file attachments (pictures shown inline), `!` / `!!` shell commands, `/` slash-command and `@` file-mention autocomplete, steer or follow-up queuing while running, fork, clone, share links, drafts, model and thinking-level switching, context usage, compact, stop and trust.
 - Project file browser and read-only preview (text, raster images and inert HTML), with clickable file paths inside replies.
 - Full Settings (appearance, default model and Pi extension install/remove) and Usage (12-month heatmap, totals, per-model and per-project tables) screens.
@@ -27,7 +27,7 @@ export ANDROID_HOME=/path/to/android-sdk
 
 The debug APK lands in `app/build/outputs/apk/debug/app-debug.apk`. Install it with `adb install -r app/build/outputs/apk/debug/app-debug.apk`.
 
-Run the unit tests (account switching and restoration, SSE parsing, URL normalization, chat-event folding, composer triggers, resumable uploads, usage calendar, API wire format):
+Run the unit tests (account switching and restoration, SSE parsing, URL normalization, chat history and event folding, composer triggers, resumable uploads, usage calendar, API wire format):
 
 ```sh
 ./gradlew :app:testDebugUnitTest

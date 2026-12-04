@@ -370,7 +370,7 @@ class ApiWireTest {
     }
 
     @Test
-    fun `session snapshot, history and events request compact transcripts`() = runBlocking {
+    fun `session snapshot, history and events request trace summaries with compact fallback`() = runBlocking {
         val http = OkHttpClient.Builder().addInterceptor(Interceptor { chain ->
             val request = chain.request()
             seen += request
@@ -390,14 +390,13 @@ class ApiWireTest {
         val events = api.sessionEvents("s1", "e1:20").toList()
 
         assertEquals("/api/sessions/s1", seen[0].url.encodedPath)
-        assertEquals("1", seen[0].url.queryParameter("compact"))
-
         assertEquals("/api/sessions/s1/history", seen[1].url.encodedPath)
         assertEquals("e1:20", seen[1].url.queryParameter("before"))
-        assertEquals("1", seen[1].url.queryParameter("compact"))
-
         assertEquals("/api/sessions/s1/events", seen[2].url.encodedPath)
-        assertEquals("1", seen[2].url.queryParameter("compact"))
+        for (request in seen) {
+            assertEquals("summary", request.url.queryParameter("trace"))
+            assertEquals("1", request.url.queryParameter("compact"))
+        }
         assertEquals("e1:20", seen[2].header("last-event-id"))
         assertEquals(listOf(SseEvent("e1:21", """{"type":"bangent_moved","sessionId":"s2"}""")), events)
     }

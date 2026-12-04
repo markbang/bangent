@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { formatCursor, parseCursor, paths } from '@bangent/protocol'
-import type { SessionHistory, SessionSnapshot } from '@bangent/protocol'
-import { boot, cleanup, follow, settled, tempBase } from './helpers'
+import type { JsonObject, SessionHistory, SessionSnapshot, TraceDetails, TraceHistory, TraceSnapshot } from '@bangent/protocol'
+import { boot, cleanup, follow, frames, settled, tempBase } from './helpers'
 import type { Booted } from './helpers'
 
 const servers: Array<Booted> = []
@@ -87,6 +87,92 @@ describe('a long transcript arrives a page at a time', () => {
     expect((await server.call('GET', paths.toolResult(id, result.toolCallId))).body).toMatchObject({ content: result.content })
     const other = await server.session()
     expect((await server.request('GET', paths.toolResult(other, result.toolCallId))).status).toBe(404)
+  }, 30_000)
+
+  test('summary mode opens on the newest page and backfills every earlier message in order', async () => {
+    const server = await start()
+    const id = await longSession(server)
+    const url = paths.session(id)
+    const snapshot = await server.call<TraceSnapshot>('GET', `${url}?trace=summary`)
+    expect(snapshot.status).toBe(200)
+    expect(snapshot.body.history.before).not.toBeNull()
+    expect(snapshot.body.view.messages.at(-1)?.role).toBe('assistant')
+
+    const messages = [...snapshot.body.view.messages]
+    let before = snapshot.body.history.before
+    while (before !== null) {
+      expect(parseCursor(before)?.epoch).toBe(snapshot.body.traceEpoch)
+      const older = await server.call<TraceHistory>('GET', `${url}/history?trace=summary&before=${encodeURIComponent(before)}`)
+      expect(older.status).toBe(200)
+      expect(older.body.messages.length).toBeGreaterThan(0)
+      expect(older.body.before).not.toBe(before)
+      messages.unshift(...older.body.messages)
+      before = older.body.before
+    }
+    expect(messages.map((message) => message.role)).toEqual(['system', 'user', 'assistant', 'user', 'assistant'])
+  }, 120_000)
+
+  test('summary streams and snapshots keep the reply and call status but defer tool details and output', async () => {
+    const server = await start()
+    const id = await server.session()
+    const url = paths.session(id)
+    const command = 'printf deferred; exit 1'
+    const initial = (await server.call<TraceSnapshot>('GET', `${url}?trace=summary`)).body
+    await server.prompt(id, `[[bash: ${command}]]`)
+
+    const events = (cursor: string) => server.app.fetch(new Request(`http://localhost${url}/events?trace=summary`, {
+      headers: { 'last-event-id': cursor },
+      signal: AbortSignal.timeout(15_000),
+    }))
+    const records: Array<JsonObject> = []
+    for await (const { record } of frames<JsonObject>(await events(initial.cursor ?? ''))) {
+      records.push(record)
+      if (record.type === 'agent_settled') {break}
+    }
+    expect(records.at(-1)?.type).toBe('agent_settled')
+    expect(records.find((record) => record.type === 'tool_execution_start')?.args).toEqual({})
+    expect(records.find((record) => record.type === 'tool_execution_end')).toMatchObject({ isError: true })
+    expect(records.find((record) => record.type === 'tool_execution_end')?.result).toBeUndefined()
+    expect(records).not.toContainEqual(expect.objectContaining({ type: 'tool_execution_update' }))
+    expect(records).not.toContainEqual(expect.objectContaining({
+      type: 'message_update', assistantMessageEvent: expect.objectContaining({ type: 'toolcall_delta' }),
+    }))
+
+    const snapshot = await server.call<TraceSnapshot>('GET', `${url}?trace=summary`)
+    expect(snapshot.status).toBe(200)
+    expect(snapshot.body.history.before).toBeNull()
+    const { messages } = snapshot.body.view
+    const result = messages.find((entry) => entry.role === 'toolResult')
+    if (!result) {throw new Error('The test tool did not produce a result.')}
+    expect(result).toMatchObject({ content: [], isError: true, outputDeferred: true })
+    const content = [
+      { type: 'text', text: 'Running the command.', contentIndex: 0 },
+      { type: 'traceSummary', contentIndex: 1, endIndex: 2, calls: [result.toolCallId], thoughts: 0 },
+    ]
+    expect(records).toContainEqual(expect.objectContaining({ type: 'message_end', message: expect.objectContaining({ role: 'assistant', content }) }))
+    expect(records).toContainEqual(expect.objectContaining({ type: 'message_end', message: result }))
+    expect(messages).toContainEqual(expect.objectContaining({ role: 'assistant', content }))
+    expect(messages.at(-1)).toMatchObject({ role: 'assistant', content: [{ type: 'text', text: expect.stringContaining('Tool said:') }] })
+
+    const from = formatCursor({ epoch: snapshot.body.traceEpoch, seq: 0 })
+    const details = `${url}/trace?from=${encodeURIComponent(from)}&end=${messages.length}`
+    const unfolded = await server.call<TraceDetails>('GET', details)
+    expect(unfolded.status).toBe(200)
+    expect(unfolded.body).toEqual({
+      assistants: [{ index: 2, content: [{ type: 'toolCall', contentIndex: 1, id: result.toolCallId, name: 'bash', arguments: { command } }] }],
+      next: null,
+    })
+    expect((await server.call('GET', paths.toolResult(id, result.toolCallId))).body).toMatchObject({
+      content: [{ type: 'text', text: expect.stringContaining('deferred') }],
+    })
+
+    expect((await server.request('POST', `${url}/bash`, { command: 'printf new-entry' })).status).toBe(202)
+    const replacements: Array<JsonObject> = []
+    for await (const { record } of frames<JsonObject>(await events(snapshot.body.cursor ?? ''))) {replacements.push(record)}
+    expect(replacements.at(-1)).toEqual({ type: 'bangent_reset' })
+    expect((await server.request('GET', details)).status).toBe(409)
+    const before = formatCursor({ epoch: snapshot.body.traceEpoch, seq: messages.length })
+    expect((await server.request('GET', `${url}/history?trace=summary&before=${encodeURIComponent(before)}`)).status).toBe(409)
   }, 30_000)
 
   test('a cursor it cannot continue is refused, and a malformed one too', async () => {

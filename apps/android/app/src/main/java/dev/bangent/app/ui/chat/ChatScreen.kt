@@ -417,17 +417,21 @@ private fun Thread(state: ChatUiState, actions: ChatActions, modifier: Modifier)
     val last = blocks.lastOrNull()
     val tail = when (last) {
         is Block.Text -> last.text.length
-        is Block.Trace -> last.items.size
         is Block.Bash -> last.output.length
         else -> 0
     }
-    LaunchedEffect(last?.id, state.view.awaitingResponse) {
-        if (blocks.isNotEmpty()) listState.scrollToItem(listState.layoutInfo.totalItemsCount.coerceAtLeast(1) - 1, Int.MAX_VALUE / 2)
-    }
-    LaunchedEffect(tail) {
+    val end = state.base + state.view.messages.size
+    val awaiting = state.view.awaitingResponse
+    var positioned by remember { mutableStateOf(false) }
+    LaunchedEffect(end, awaiting, tail, last != null) {
+        val count = blocks.size + if (awaiting) 1 else 0
+        if (count == 0) return@LaunchedEffect
         val info = listState.layoutInfo
         val nearEnd = (info.visibleItemsInfo.lastOrNull()?.index ?: 0) >= info.totalItemsCount - 2
-        if (nearEnd && info.totalItemsCount > 0) listState.scrollToItem(info.totalItemsCount - 1, Int.MAX_VALUE / 2)
+        if (!positioned || nearEnd) {
+            listState.scrollToItem(count - 1, Int.MAX_VALUE / 2)
+            positioned = true
+        }
     }
 
     when {
@@ -448,23 +452,13 @@ private fun Thread(state: ChatUiState, actions: ChatActions, modifier: Modifier)
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            if (state.historyBefore != null) {
-                item(key = "earlier") {
-                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        if (state.loadingEarlier) {
-                            DotLattice(size = 16.dp, color = colors.ink2, label = null, modifier = Modifier.padding(12.dp))
-                        } else {
-                            QuietButton(stringResource(R.string.load_earlier), onClick = actions::loadEarlier)
-                        }
-                    }
-                }
-            }
             items(blocks, key = { it.id }, contentType = { it::class }) { block ->
                 Box(Modifier.animateItem(fadeInSpec = Motion.base(), placementSpec = null, fadeOutSpec = null).rise { arrivals.take(block.id) }) {
                     TranscriptBlock(
                         block = block,
                         pending = state.view.running && block === last,
-                        loadResult = actions::loadToolResult,
+                        traceEpoch = state.traceEpoch,
+                        actions = actions,
                     )
                 }
             }

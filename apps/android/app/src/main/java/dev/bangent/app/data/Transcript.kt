@@ -62,7 +62,18 @@ sealed interface TraceItem {
     data class Tool(val step: ToolStep) : TraceItem {
         override val id: String get() = step.key
     }
+
+    data class Deferred(
+        override val id: String,
+        val messageIndex: Long,
+        val contentIndex: Int,
+        val endIndex: Int,
+        val calls: List<ToolStep>,
+        val thoughts: Int,
+    ) : TraceItem
 }
+
+data class TraceRange(val from: Long, val end: Long)
 
 data class TurnMetrics(val durationMs: Long? = null, val tokens: Long? = null, val cost: Double? = null) {
     val empty: Boolean get() = durationMs == null && tokens == null
@@ -80,7 +91,34 @@ sealed interface Block {
 
     data class User(override val id: String, val text: String, val images: List<UserImage>) : Block
     data class Text(override val id: String, val text: String, val streaming: Boolean) : Block
-    data class Trace(override val id: String, val items: List<TraceItem>) : Block
+    data class Trace(override val id: String, val items: List<TraceItem>) : Block {
+        val range: TraceRange?
+            get() {
+                val from = items.firstNotNullOfOrNull { (it as? TraceItem.Deferred)?.messageIndex } ?: return null
+                val end = items.asReversed().firstNotNullOfOrNull { (it as? TraceItem.Deferred)?.messageIndex } ?: from
+                return TraceRange(from, end + 1)
+            }
+
+        fun expand(details: Map<Long, List<JsonObject>>): List<TraceItem> = items.flatMap { item ->
+            if (item !is TraceItem.Deferred) listOf(item) else {
+                val calls = item.calls.associateBy { it.id }
+                details[item.messageIndex].orEmpty().mapNotNull { block ->
+                    val index = block.int("contentIndex") ?: return@mapNotNull null
+                    if (index !in item.contentIndex until item.endIndex) return@mapNotNull null
+                    val id = "m${item.messageIndex}:$index"
+                    when (block.blockType()) {
+                        "thinking" -> block.blockText().takeIf { it.isNotBlank() }?.let {
+                            TraceItem.Thinking(ThinkingStep(id, it, streaming = false))
+                        }
+                        "toolCall" -> calls[block.string("id")]?.let {
+                            TraceItem.Tool(it.copy(key = id, name = block.string("name").orEmpty(), args = toolArguments(block["arguments"])))
+                        }
+                        else -> null
+                    }
+                }
+            }
+        }
+    }
     data class Bash(
         override val id: String,
         val command: String,
@@ -148,7 +186,8 @@ object Transcript {
         var newest = view.messages.size - 1
         while (newest >= 0 && view.messages[newest].role() == "toolResult") newest--
 
-        fun assistant(message: JsonObject, id: String, streaming: Boolean, open: Boolean) {
+        fun assistant(message: JsonObject, messageIndex: Long, streaming: Boolean, open: Boolean) {
+            val id = "m$messageIndex"
             message.long("timestamp")?.let { turns[it] }?.let { metrics = metrics.copy(durationMs = (metrics.durationMs ?: 0) + it) }
             message.obj("usage")?.let { usage ->
                 val tokens = usage.long("totalTokens") ?: 0
@@ -158,17 +197,31 @@ object Transcript {
             val content = message.contentBlocks()
             content.forEachIndexed { index, block ->
                 val last = index == content.size - 1
-                val blockId = "$id:$index"
+                val contentIndex = block.int("contentIndex") ?: index
+                val blockId = "$id:$contentIndex"
                 when (block.blockType()) {
                     "text" -> if (block.blockText().isNotBlank()) {
                         turn += Part.Reply(Block.Text(blockId, block.blockText(), streaming && last))
                     }
 
-                    "thinking" -> if (block.blockText().isNotBlank()) {
+                    "thinking" -> if (streaming || block.blockText().isNotBlank()) {
                         turn += Part.Step(TraceItem.Thinking(ThinkingStep(blockId, block.blockText(), streaming && last)))
                     }
 
-                    "toolCall" -> turn += Part.Step(TraceItem.Tool(toolStep(blockId, block, results, view, streaming, open)))
+                    "toolCall" -> turn += Part.Step(TraceItem.Tool(toolStep(blockId, block.string("id").orEmpty(), results, view, streaming, open, block)))
+
+                    "traceSummary" -> turn += Part.Step(
+                        TraceItem.Deferred(
+                            id = blockId,
+                            messageIndex = messageIndex,
+                            contentIndex = contentIndex,
+                            endIndex = block.int("endIndex") ?: contentIndex + 1,
+                            calls = block.stringList("calls").mapIndexed { callIndex, callId ->
+                                toolStep("$blockId:$callIndex", callId, results, view, streaming, open)
+                            },
+                            thoughts = block.int("thoughts") ?: 0,
+                        ),
+                    )
                 }
             }
             when (message.string("stopReason")) {
@@ -199,7 +252,7 @@ object Transcript {
                     )
                 }
 
-                "assistant" -> assistant(message, id, streaming = false, open = index == newest && view.streaming == null)
+                "assistant" -> assistant(message, base + index, streaming = false, open = index == newest && view.streaming == null)
                 "bashExecution" -> {
                     flush()
                     blocks += Block.Bash(
@@ -228,7 +281,7 @@ object Transcript {
                 }
             }
         }
-        view.streaming?.let { assistant(it, "m${base + view.messages.size}", streaming = true, open = true) }
+        view.streaming?.let { assistant(it, base + view.messages.size, streaming = true, open = true) }
         flush(atEnd = true)
         view.bash?.let { blocks += Block.Bash("bash-${it.id}", it.command, it.output, null, running = true, cancelled = false) }
         return blocks
@@ -236,13 +289,13 @@ object Transcript {
 
     private fun toolStep(
         key: String,
-        block: JsonObject,
+        id: String,
         results: Map<String, JsonObject>,
         view: ViewDto,
         streaming: Boolean,
         open: Boolean,
+        block: JsonObject? = null,
     ): ToolStep {
-        val id = block.string("id").orEmpty()
         val result = results[id]
         val run = view.tools[id]
         val status = when {
@@ -267,8 +320,8 @@ object Transcript {
         return ToolStep(
             key = key,
             id = id,
-            name = block.string("name").orEmpty(),
-            args = toolArguments(block["arguments"]),
+            name = block?.string("name") ?: run?.string("toolName") ?: result?.string("toolName").orEmpty(),
+            args = toolArguments(block?.get("arguments")),
             status = status,
             output = output,
             diff = toolResultDiff(details),
@@ -304,7 +357,13 @@ data class TraceStats(
 )
 
 fun traceStats(items: List<TraceItem>): TraceStats {
-    val tools = items.mapNotNull { (it as? TraceItem.Tool)?.step }
+    val tools = items.flatMap {
+        when (it) {
+            is TraceItem.Tool -> listOf(it.step)
+            is TraceItem.Deferred -> it.calls
+            else -> emptyList()
+        }
+    }
     val thoughts = items.mapNotNull { (it as? TraceItem.Thinking)?.step }
     val current = tools.lastOrNull { it.live }
     val thinking = thoughts.any { it.streaming }
@@ -312,7 +371,7 @@ fun traceStats(items: List<TraceItem>): TraceStats {
     val durations = tools.mapNotNull { it.durationMs }
     return TraceStats(
         toolCount = tools.size,
-        thoughtCount = thoughts.size,
+        thoughtCount = thoughts.size + items.sumOf { (it as? TraceItem.Deferred)?.thoughts ?: 0 },
         messageCount = items.count { it is TraceItem.Message },
         thinking = thinking,
         running = running,
@@ -338,8 +397,7 @@ fun traceSummary(stats: TraceStats, items: List<TraceItem>, pending: Boolean, la
         val messages = labels.messages(stats.messageCount)
         return if (stats.thoughtCount == 0) messages else "$thinkingWord · $messages"
     }
-    val tools = items.mapNotNull { (it as? TraceItem.Tool)?.step }
-    val only = tools.singleOrNull()
+    val only = if (stats.toolCount == 1) items.firstNotNullOfOrNull { (it as? TraceItem.Tool)?.step } else null
     val head = when {
         only != null && only.text.isNotBlank() && only.text.length <= 40 -> only.text
         only != null && only.name.isNotBlank() -> only.name
@@ -347,7 +405,7 @@ fun traceSummary(stats: TraceStats, items: List<TraceItem>, pending: Boolean, la
     }
     val parts = mutableListOf(if (stats.messageCount > 0) "$head, ${labels.messages(stats.messageCount)}" else head)
     stats.durationMs?.let { parts += formatDuration(it) }
-    if (stats.currentTool != null && stats.toolCount > 1) parts += stats.currentTool.name
+    if (stats.toolCount > 1) stats.currentTool?.name?.takeIf { it.isNotBlank() }?.let { parts += it }
     val summary = parts.joinToString(" · ")
     if (stats.thoughtCount == 0 || stats.currentTool != null) return summary
     return "$thinkingWord · $summary"

@@ -41,6 +41,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -97,14 +98,15 @@ import dev.bangent.app.ui.theme.Bangent
 import dev.bangent.app.ui.theme.Motion
 import dev.bangent.app.ui.theme.Radius
 import dev.bangent.app.ui.theme.TextStyles
+import kotlinx.serialization.json.JsonObject
 
 /** One row of the conversation. `pending` marks the trailing trace of a reply that is still coming. */
 @Composable
-fun TranscriptBlock(block: Block, pending: Boolean, loadResult: suspend (String) -> ToolOutput?) {
+fun TranscriptBlock(block: Block, pending: Boolean, traceEpoch: String?, actions: ChatActions) {
     when (block) {
         is Block.User -> UserPrompt(block)
         is Block.Text -> SelectionContainer { MarkdownText(block.text) }
-        is Block.Trace -> TurnTrace(block.items, pending, loadResult)
+        is Block.Trace -> TurnTrace(block, pending, traceEpoch, actions)
         is Block.Bash -> BashRun(block)
         is Block.Summary -> Folded(
             label = stringResource(if (block.kind == SummaryKind.Compacted) R.string.transcript_compacted else R.string.transcript_branch),
@@ -201,12 +203,22 @@ private fun traceLabels(): TraceLabels {
 
 /** Everything Pi did before its reply, folded into one quiet line until asked for. */
 @Composable
-private fun TurnTrace(items: List<TraceItem>, pending: Boolean, loadResult: suspend (String) -> ToolOutput?) {
+private fun TurnTrace(block: Block.Trace, pending: Boolean, epoch: String?, actions: ChatActions) {
     val colors = Bangent.colors
-    val stats = traceStats(items)
+    val stats = remember(block.items) { traceStats(block.items) }
     val live = stats.running || pending
-    val summary = traceSummary(stats, items, pending, traceLabels())
+    val summary = traceSummary(stats, block.items, pending, traceLabels())
+    val range = block.range
     var open by rememberSaveable { mutableStateOf(false) }
+    var details by remember(epoch, range) { mutableStateOf<Map<Long, List<JsonObject>>?>(null) }
+    var failed by remember(epoch, range) { mutableStateOf(false) }
+    LaunchedEffect(open, epoch, range) {
+        if (open && epoch != null && range != null && details == null) {
+            failed = false
+            details = actions.loadTrace(epoch, range)
+            failed = details == null
+        }
+    }
     Column(Modifier.fillMaxWidth()) {
         DisclosureRow(open = open, onToggle = { open = !open }) {
             if (live) {
@@ -231,15 +243,31 @@ private fun TurnTrace(items: List<TraceItem>, pending: Boolean, loadResult: susp
         }
         Reveal(open) {
             Column(Modifier.fillMaxWidth().rail().padding(start = 12.dp, bottom = 4.dp)) {
+                val loaded = details
+                val items = remember(block, loaded) {
+                    if (loaded == null) block.items else block.expand(loaded)
+                }
                 val single = items.singleOrNull()
                 when {
-                    single is TraceItem.Thinking -> ThoughtBody(single.step.text)
+                    range != null && loaded == null -> if (failed) {
+                        Text(stringResource(R.string.trace_details_unavailable), style = TextStyles.caption, color = colors.bad)
+                    } else {
+                        DotLattice(size = 14.dp, color = colors.ink2, label = stringResource(R.string.working))
+                    }
+                    single is TraceItem.Thinking -> if (single.step.text.isNotEmpty()) {
+                        ThoughtBody(single.step.text)
+                    } else {
+                        DotLattice(size = 14.dp, color = colors.ink2, label = stringResource(R.string.trace_thinking))
+                    }
                     single is TraceItem.Message -> MarkdownText(single.step.text)
                     else -> items.forEach { item ->
-                        when (item) {
-                            is TraceItem.Thinking -> ThinkingStepRow(item.step)
-                            is TraceItem.Message -> MessageStepRow(item.step)
-                            is TraceItem.Tool -> ToolStepRow(item.step, loadResult)
+                        key(item.id) {
+                            when (item) {
+                                is TraceItem.Thinking -> ThinkingStepRow(item.step)
+                                is TraceItem.Message -> MessageStepRow(item.step)
+                                is TraceItem.Tool -> ToolStepRow(item.step, actions::loadToolResult)
+                                is TraceItem.Deferred -> Unit
+                            }
                         }
                     }
                 }
@@ -277,7 +305,7 @@ private fun ToolStepRow(step: ToolStep, loadResult: suspend (String) -> ToolOutp
         Row(
             Modifier
                 .fillMaxWidth()
-                .heightIn(min = 40.dp)
+                .heightIn(min = 44.dp)
                 .then(if (expandable) Modifier.clickable(role = Role.Button) { open = !open } else Modifier)
                 .semantics { stateDescription = statusLabel },
             verticalAlignment = Alignment.CenterVertically,

@@ -98,7 +98,6 @@
     <string name="compacting">Compacting context…</string>
     <string name="stopped_hint">The agent stopped on the server.</string>
     <string name="load_more">Load more</string>
-    <string name="load_earlier">Load earlier messages</string>
     <string name="more">More</string>
     <string name="awaiting_response">Waiting for a response…</string>
     <string name="trace_thought">Thought</string>
@@ -107,6 +106,8 @@
     <string name="trace_status_running">Running</string>
     <string name="trace_status_done">Done</string>
     <string name="trace_status_failed">Failed</string>
+    <string name="history_unavailable">Could not load earlier messages.</string>
+    <string name="trace_details_unavailable">Could not load trace details. Close and reopen to retry.</string>
     <string name="trace_output_unavailable">Could not load tool output.</string>
     <string name="retry">Retry</string>
     <string name="transcript_error">The model returned an error.</string>

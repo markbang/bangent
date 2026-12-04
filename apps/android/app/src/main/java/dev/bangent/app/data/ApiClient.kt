@@ -29,6 +29,7 @@ import java.net.ConnectException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import javax.net.ssl.SSLException
+import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 /**
@@ -65,20 +66,33 @@ class ApiClient(
         authenticated: Boolean,
         http: OkHttpClient = client,
         read: (Response) -> T,
-    ): T {
-        val response = awaitCall(http.newCall(request))
-        response.use {
-            if (!it.isSuccessful) {
-                val failure = failureFrom(it.code, it.body?.string().orEmpty())
-                if (it.code == 401 && authenticated) onUnauthorized()
-                throw failure
+    ): T = suspendCancellableCoroutine { cont ->
+        val call = http.newCall(request)
+        cont.invokeOnCancellation { call.cancel() }
+        call.enqueue(object : Callback {
+            override fun onFailure(call: Call, e: IOException) {
+                cont.resumeWithException(ioFailure(e))
             }
-            return try {
-                read(it)
-            } catch (e: IOException) {
-                throw ioFailure(e)
+
+            override fun onResponse(call: Call, response: Response) {
+                try {
+                    val value = response.use {
+                        if (!cont.isActive) return
+                        if (!it.isSuccessful) {
+                            val failure = failureFrom(it.code, it.body?.string().orEmpty())
+                            if (it.code == 401 && authenticated) onUnauthorized()
+                            throw failure
+                        }
+                        read(it)
+                    }
+                    cont.resume(value)
+                } catch (e: IOException) {
+                    cont.resumeWithException(ioFailure(e))
+                } catch (e: Exception) {
+                    cont.resumeWithException(e)
+                }
             }
-        }
+        })
     }
 
     private suspend fun awaitCall(call: Call): Response = suspendCancellableCoroutine { cont ->
@@ -134,7 +148,7 @@ class ApiClient(
         decode(execute(builder(path).get().build(), authenticated))
 
     private suspend inline fun <reified T> get(target: HttpUrl): T =
-        decode(execute(builder(target).get().build(), true))
+        executeRaw(builder(target).get().build(), true) { decode(it.body?.string().orEmpty()) }
 
     /** Every write carries the origin headers and, once the server issued one, the CSRF token. */
     private fun write(method: String, target: HttpUrl, body: RequestBody?, headers: Map<String, String> = emptyMap()): Request {
@@ -204,7 +218,7 @@ class ApiClient(
     suspend fun history(sessionId: String, before: String?, compact: Boolean = true): HistoryDto = get(
         sessionUrl(sessionId, "history").newBuilder().apply {
             if (before != null) addQueryParameter("before", before)
-            if (compact) addQueryParameter("compact", "1")
+            if (compact) addQueryParameter("trace", "summary").addQueryParameter("compact", "1")
         }.build(),
     )
 
@@ -230,7 +244,7 @@ class ApiClient(
 
     suspend fun snapshot(sessionId: String, compact: Boolean = true): SnapshotDto = get(
         sessionUrl(sessionId).newBuilder().apply {
-            if (compact) addQueryParameter("compact", "1")
+            if (compact) addQueryParameter("trace", "summary").addQueryParameter("compact", "1")
         }.build(),
     )
 
@@ -301,6 +315,13 @@ class ApiClient(
 
     suspend fun stats(sessionId: String): StatsDto = get(sessionUrl(sessionId, "stats"))
 
+    suspend fun trace(sessionId: String, epoch: String, from: Long, end: Long): TraceDetailsDto = get(
+        sessionUrl(sessionId, "trace").newBuilder()
+            .addQueryParameter("from", "$epoch:$from")
+            .addQueryParameter("end", end.toString())
+            .build(),
+    )
+
     suspend fun toolResult(sessionId: String, callId: String): ToolResultAnswer =
         get(sessionUrl(sessionId, "tool-result").newBuilder().addQueryParameter("call", callId).build())
 
@@ -368,7 +389,7 @@ class ApiClient(
 
     fun sessionEvents(sessionId: String, cursor: String?, compact: Boolean = true): Flow<SseEvent> = events(
         sessionUrl(sessionId, "events").newBuilder().apply {
-            if (compact) addQueryParameter("compact", "1")
+            if (compact) addQueryParameter("trace", "summary").addQueryParameter("compact", "1")
         }.build(),
         cursor,
     )

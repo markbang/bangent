@@ -11,9 +11,12 @@ import dev.bangent.app.data.ChoicesDto
 import dev.bangent.app.data.HostDto
 import dev.bangent.app.data.ModelStateDto
 import dev.bangent.app.data.StatsDto
+import dev.bangent.app.data.SnapshotDto
 import dev.bangent.app.data.ToolOutput
+import dev.bangent.app.data.TraceRange
 import dev.bangent.app.data.TrustDto
 import dev.bangent.app.data.ViewDto
+import dev.bangent.app.data.backfillHistory
 import dev.bangent.app.data.obj
 import dev.bangent.app.data.string
 import dev.bangent.app.data.toolOutput
@@ -31,6 +34,7 @@ import dev.bangent.app.data.uploadAttachment
 import dev.bangent.app.data.uploads
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -52,7 +56,7 @@ data class ChatUiState(
     val error: String? = null,
     val deleted: Boolean = false,
     val historyBefore: String? = null,
-    val loadingEarlier: Boolean = false,
+    val traceEpoch: String? = null,
     val cwd: String = "",
     val shared: Boolean = false,
     val attachments: List<PickedFile> = emptyList(),
@@ -81,7 +85,6 @@ data class ChatUiState(
 
 /** What the chat screen can ask for; the screen itself holds no session state. */
 interface ChatActions {
-    fun loadEarlier()
     fun onDraftChange(text: String)
     /** `followUp` waits for the run to finish instead of steering it. */
     fun send(behavior: String? = null)
@@ -113,6 +116,7 @@ interface ChatActions {
     fun delete()
     fun compact()
     fun dismissError()
+    suspend fun loadTrace(epoch: String, range: TraceRange): Map<Long, List<JsonObject>>?
     suspend fun loadToolResult(callId: String): ToolOutput?
 }
 
@@ -124,8 +128,7 @@ class ChatViewModel(
     private val _state = MutableStateFlow(ChatUiState())
     val state: StateFlow<ChatUiState> = _state.asStateFlow()
 
-    private var cursor: String? = null
-    private var listenJob: Job? = null
+    private var syncJob: Job? = null
     private var mentionJob: Job? = null
     private val draftSaver = DraftSaver(
         scope = viewModelScope,
@@ -138,23 +141,63 @@ class ChatViewModel(
     )
 
     init {
-        viewModelScope.launch { refresh() }
+        refresh()
     }
 
     fun refresh() {
-        listenJob?.cancel()
-        viewModelScope.launch {
-            if (loadSnapshot()) startListening()
+        syncJob?.cancel()
+        syncJob = viewModelScope.launch {
+            val snapshot = loadSnapshot() ?: return@launch
+            val cursor = snapshot.cursor ?: return@launch
+            fun startHistory(before: String?): Job? = before?.let { launch { loadHistory(it) } }
+
+            var historyJob = startHistory(snapshot.history.before)
+            try {
+                followSessionEvents(
+                    initialCursor = cursor,
+                    events = { current -> api.sessionEvents(sessionId, current) },
+                    onRecord = { record ->
+                        val wasRunning = _state.value.view.running
+                        val replacedMessages = record.string("type") == "bangent_messages"
+                        if (replacedMessages) historyJob?.cancel()
+                        _state.update { st ->
+                            st.copy(
+                                view = ChatReducer.fold(st.view, record).view,
+                                historyBefore = if (replacedMessages) null else st.historyBefore,
+                                traceEpoch = if (replacedMessages) null else st.traceEpoch,
+                            )
+                        }
+                        if (wasRunning && !_state.value.view.running) recheckFiles()
+                    },
+                    onReset = {
+                        historyJob?.cancelAndJoin()
+                        val next = loadSnapshot()
+                        when {
+                            next?.cursor != null -> {
+                                historyJob = startHistory(next.history.before)
+                                ResetResult.Continue(next.cursor)
+                            }
+                            next != null || _state.value.deleted -> ResetResult.Stop
+                            else -> ResetResult.Retry
+                        }
+                    },
+                    onMoved = { target ->
+                        if (target != null && target != sessionId) _state.update { it.copy(opened = target) }
+                    },
+                    onUnauthorized = { _state.update { it.copy(error = "Your session expired. Sign in again.") } },
+                    onMissing = { _state.update { it.copy(error = "This chat no longer exists.", deleted = true) } },
+                )
+            } finally {
+                historyJob?.cancel()
+            }
         }
     }
 
-    private suspend fun loadSnapshot(): Boolean {
-        val client = api ?: return false
+    private suspend fun loadSnapshot(): SnapshotDto? {
         _state.update { it.copy(loading = true) }
         val draftToken = draftSaver.snapshotToken()
-        try {
-            val snapshot = client.snapshot(sessionId)
-            cursor = snapshot.cursor
+        return try {
+            val snapshot = api.snapshot(sessionId)
             val adoptDraft = draftSaver.applyServerSnapshot(draftToken, snapshot.draft, _state.value.draft)
             _state.update {
                 it.copy(
@@ -167,10 +210,11 @@ class ChatViewModel(
                     draft = if (adoptDraft) snapshot.draft else it.draft,
                     trust = snapshot.trust,
                     historyBefore = snapshot.history.before,
+                    traceEpoch = snapshot.traceEpoch,
                     error = null,
                 )
             }
-            return true
+            snapshot
         } catch (failure: Throwable) {
             if (failure is CancellationException) throw failure
             val missing = failure is AppFailure.Http && failure.status == 404
@@ -181,66 +225,25 @@ class ChatViewModel(
                     deleted = it.deleted || missing,
                 )
             }
-            return false
+            null
         }
     }
 
-    private fun startListening() {
-        val client = api ?: return
-        listenJob?.cancel()
-        listenJob = viewModelScope.launch {
-            followSessionEvents(
-                initialCursor = cursor,
-                events = { current -> client.sessionEvents(sessionId, current) },
-                onRecord = { record ->
-                    val wasRunning = _state.value.view.running
-                    val replacedMessages = record.string("type") == "bangent_messages"
-                    _state.update { st ->
-                        st.copy(
-                            view = ChatReducer.fold(st.view, record).view,
-                            historyBefore = if (replacedMessages) null else st.historyBefore,
-                        )
-                    }
-                    if (wasRunning && !_state.value.view.running) recheckFiles()
-                },
-                onReset = {
-                    if (loadSnapshot()) ResetResult.Continue(cursor)
-                    else if (_state.value.deleted) ResetResult.Stop
-                    else ResetResult.Retry
-                },
-                onMoved = { target ->
-                    if (target != null && target != sessionId) _state.update { it.copy(opened = target) }
-                },
-                onUnauthorized = { _state.update { it.copy(error = "Your session expired. Sign in again.") } },
-                onMissing = { _state.update { it.copy(error = "This chat no longer exists.", deleted = true) } },
-            )
-        }
-    }
-
-    override fun loadEarlier() {
-        val client = api ?: return
-        val before = _state.value.historyBefore ?: return
-        if (_state.value.loadingEarlier) return
-        _state.update { it.copy(loadingEarlier = true) }
-        viewModelScope.launch {
-            try {
-                val page = client.history(sessionId, before)
-                _state.update {
-                    if (it.historyBefore != before) it.copy(loadingEarlier = false)
-                    else it.copy(
-                        view = it.view.copy(messages = page.messages + it.view.messages),
+    private suspend fun loadHistory(before: String) {
+        try {
+            backfillHistory(before, { api.history(sessionId, it) }) { page ->
+                _state.update { st ->
+                    st.copy(
+                        view = st.view.copy(messages = page.messages + st.view.messages),
                         historyBefore = page.before,
-                        loadingEarlier = false,
                     )
                 }
-            } catch (failure: Throwable) {
-                if (failure is CancellationException) throw failure
-                _state.update { it.copy(loadingEarlier = false) }
-                if (failure is AppFailure.Http && failure.status == 409) {
-                    refresh()
-                } else {
-                    _state.update { it.copy(error = failure.message ?: "Could not load earlier messages.") }
-                }
+            }
+        } catch (failure: AppFailure) {
+            if (failure is AppFailure.Http && failure.code == "stale-cursor") {
+                refresh()
+            } else {
+                fail(failure.message ?: container.text(R.string.history_unavailable))
             }
         }
     }
@@ -556,11 +559,30 @@ class ChatViewModel(
 
     override fun dismissError() = _state.update { it.copy(error = null) }
 
+    override suspend fun loadTrace(epoch: String, range: TraceRange): Map<Long, List<JsonObject>>? {
+        if (epoch != _state.value.traceEpoch) return null
+        val details = mutableMapOf<Long, List<JsonObject>>()
+        var next = range.from
+        try {
+            while (next < range.end) {
+                val page = api.trace(sessionId, epoch, next, range.end)
+                page.assistants.forEach { details[it.index] = it.content }
+                val after = page.next ?: break
+                if (after <= next || after >= range.end) return null
+                next = after
+            }
+        } catch (failure: AppFailure) {
+            if (failure is AppFailure.Http && failure.code == "stale-cursor" && epoch == _state.value.traceEpoch) refresh()
+            return null
+        }
+        return details.takeIf { epoch == _state.value.traceEpoch }
+    }
+
     override suspend fun loadToolResult(callId: String): ToolOutput? = try {
         toolOutput(api.toolResult(sessionId, callId))
     } catch (failure: CancellationException) {
         throw failure
-    } catch (failure: Throwable) {
+    } catch (_: Throwable) {
         null
     }
 
@@ -574,7 +596,7 @@ class ChatViewModel(
 
     override fun onCleared() {
         super.onCleared()
-        listenJob?.cancel()
+        syncJob?.cancel()
         fileChecks.clear()
         draftSaver.flushOnClose(container.appScope, _state.value.draft)
     }

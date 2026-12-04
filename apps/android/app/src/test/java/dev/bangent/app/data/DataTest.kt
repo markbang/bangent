@@ -2,6 +2,7 @@ package dev.bangent.app.data
 
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.Assert.assertEquals
@@ -224,6 +225,41 @@ class TranscriptTest {
         val stats = traceStats(trace.items)
         assertEquals(1, stats.failures)
         assertEquals("Thought · 2 tool calls, 1 message", traceSummary(stats, trace.items, pending = false, labels))
+    }
+
+    @Test
+    fun `a deferred trace counts failed calls and expands with the original step positions`() {
+        val messages = """[
+          {"role":"user","content":"check"},
+          {"role":"assistant","content":[
+            {"type":"traceSummary","contentIndex":0,"endIndex":1,"calls":[],"thoughts":1},
+            {"type":"text","contentIndex":1,"text":"Checking."},
+            {"type":"traceSummary","contentIndex":2,"endIndex":3,"calls":["a"],"thoughts":0}
+          ]},
+          {"role":"toolResult","toolCallId":"a","isError":true,"content":[],"outputDeferred":true},
+          {"role":"assistant","content":[{"type":"text","contentIndex":0,"text":"Done."}]}
+        ]"""
+        val blocks = Transcript.blocks(view(messages), base = 20)
+        val trace = blocks[1] as Block.Trace
+        val stats = traceStats(trace.items)
+        assertEquals(1, stats.toolCount)
+        assertEquals(1, stats.thoughtCount)
+        assertEquals(1, stats.failures)
+        assertEquals("Done.", (blocks[2] as Block.Text).text)
+        assertEquals(TraceRange(21, 22), trace.range)
+
+        val content = json.parseToJsonElement("""[
+          {"type":"thinking","contentIndex":0,"thinking":"Check one thing"},
+          {"type":"toolCall","contentIndex":2,"id":"a","name":"read","arguments":{"path":"example.txt"}}
+        ]""").jsonArray.map { it.jsonObject }
+        val steps = trace.expand(mapOf(21L to content))
+        assertEquals(listOf("m21:0", "m21:1", "m21:2"), steps.map { it.id })
+        assertEquals("Check one thing", (steps[0] as TraceItem.Thinking).step.text)
+        val call = (steps[2] as TraceItem.Tool).step
+        assertEquals("read example.txt", call.text)
+        assertEquals(StepStatus.Failed, call.status)
+        assertTrue(call.outputDeferred)
+        assertNull(call.output)
     }
 
     @Test

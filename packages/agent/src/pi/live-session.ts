@@ -109,6 +109,7 @@ export class LiveSession {
   sessionId = ''
   #view: SessionView = createSessionView({ host: { status: 'starting' } })
   #seq = 0
+  #transcriptRevision = 0
   #buffer: Array<BufferedRecord> = []
   readonly #listeners = new Set<Listener>()
   readonly #ui = new PiUi((record) => this.#push(record))
@@ -179,6 +180,10 @@ export class LiveSession {
 
   get cursor(): string {
     return formatCursor({ epoch: this.epoch, seq: this.#seq })
+  }
+
+  get transcriptEpoch(): string {
+    return `${this.epoch}-${this.#transcriptRevision}`
   }
 
   get exited(): boolean {
@@ -535,6 +540,7 @@ export class LiveSession {
     if (record.type === 'agent_start' && !this.#view.running) {this.#onRun?.(true)}
     if (record.type === 'agent_settled' && this.#view.running) {this.#onRun?.(false)}
     const entry = { seq: ++this.#seq, record }
+    if (record.type === 'bangent_messages') {this.#transcriptRevision = entry.seq}
     const wasActive = this.active
     this.#view = applyRecord(this.#view, record)
     if (this.active !== wasActive) {this.onActivityChange?.()}

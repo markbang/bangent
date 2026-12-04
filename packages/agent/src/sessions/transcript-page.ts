@@ -1,9 +1,10 @@
-import type { AgentMessage, JsonObject } from '@bangent/protocol'
+import type { AgentMessage, AssistantMessage, JsonObject, SessionRecord, SessionView, TextContent, TraceDetails, TraceMessage, TraceSummaryContent } from '@bangent/protocol'
 
 /** JSON bytes of one page of Pi's messages: a few hundred KB to send, not the whole transcript. */
 export const pageBytes = 300_000
 
-const bytesOf = (message: AgentMessage) => JSON.stringify(message).length
+const bytesOf = (message: unknown) => JSON.stringify(message).length
+const summaryPageMessages = 64
 
 /** Keep the call, its display target, and its result status, not the payloads. */
 export function compactMessage(message: AgentMessage): AgentMessage {
@@ -24,6 +25,106 @@ export function compactMessage(message: AgentMessage): AgentMessage {
     }
     return { ...block, arguments: args }
   }) }
+}
+
+/** Keep the original message positions and reply text; replace each folded span with counts. */
+export function summarizeMessage(message: AgentMessage): TraceMessage {
+  if (message.role !== 'assistant') {return compactMessage(message)}
+  const content: Array<(TextContent & { contentIndex: number }) | TraceSummaryContent> = []
+  message.content.forEach((block, contentIndex) => {
+    if (block.type === 'text') {
+      if (block.text.trim() !== '') {content.push({ type: 'text', text: block.text, contentIndex })}
+      return
+    }
+    if (block.type === 'thinking' && block.thinking.trim() === '') {return}
+    const last = content.at(-1)
+    const span: TraceSummaryContent = last?.type === 'traceSummary' ? last : { type: 'traceSummary', contentIndex, endIndex: contentIndex, calls: [], thoughts: 0 }
+    if (span !== last) {content.push(span)}
+    span.endIndex = contentIndex + 1
+    if (block.type === 'toolCall') {span.calls.push(block.id)} else {span.thoughts++}
+  })
+  return { ...message, content }
+}
+
+export function summaryView(view: SessionView): SessionView {
+  return {
+    ...view,
+    streaming: view.streaming && lightStreaming(view.streaming),
+    partialArgs: {},
+    tools: Object.fromEntries(Object.entries(view.tools).map(([id, { toolName, running, isError, durationMs }]) =>
+      [id, { toolCallId: id, toolName, running, isError, durationMs, args: {} }],
+    )),
+  }
+}
+
+function lightStreaming(message: AssistantMessage): AssistantMessage {
+  return { ...message, content: message.content.map((block) => {
+    if (block.type === 'toolCall') {return { type: block.type, id: block.id, name: block.name, arguments: {} }}
+    if (block.type === 'thinking') {return { type: block.type, thinking: '' }}
+    return block
+  }) }
+}
+
+export function traceDetails(messages: ReadonlyArray<AgentMessage>, from: number, end: number): TraceDetails {
+  const assistants: TraceDetails['assistants'] = []
+  let next = from
+  let bytes = 0
+  for (; next < end && next - from < summaryPageMessages; next++) {
+    const entryAtIndex = messages[next]
+    if (entryAtIndex.role !== 'assistant') {continue}
+    const content = entryAtIndex.content.flatMap((block, contentIndex) => block.type === 'text' ? [] : [{ ...block, contentIndex }])
+    if (!content.length) {continue}
+    const entry = { index: next, content }
+    const size = bytesOf(entry)
+    if (bytes > 0 && bytes + size > pageBytes) {break}
+    bytes += size
+    assistants.push(entry)
+  }
+  return { assistants, next: next < end ? next : null }
+}
+
+export function lightRecord(record: SessionRecord) {
+  switch (record.type) {
+    case 'message_end': return { ...record, message: summarizeMessage(record.message) }
+    case 'message_start': return record.message.role === 'assistant' ? { ...record, message: lightStreaming(record.message) } : undefined
+    case 'message_update': {
+      const event = record.assistantMessageEvent
+      if (event.type === 'toolcall_delta' || event.type === 'thinking_delta') {return undefined}
+      if (event.type === 'thinking_end') {return { ...record, assistantMessageEvent: { ...event, content: '' } }}
+      if (event.type === 'toolcall_end') {
+        const { id, name } = event.toolCall
+        return { ...record, assistantMessageEvent: { ...event, toolCall: { type: 'toolCall', id, name, arguments: {} } } }
+      }
+      return record
+    }
+    case 'tool_execution_start': return { ...record, args: {} }
+    case 'tool_execution_end': {
+      const { toolCallId, toolName, isError, durationMs } = record
+      return { type: record.type, toolCallId, toolName, isError, durationMs }
+    }
+    case 'tool_execution_update':
+    case 'agent_end':
+    case 'turn_end': return undefined
+    default: return record
+  }
+}
+
+/** Keep work on the newest page bounded by message count even when most rows are small stubs. */
+export function summaryPage(messages: ReadonlyArray<AgentMessage>, end: number) {
+  const page: Array<TraceMessage> = []
+  let start = end
+  let bytes = 0
+  while (start > 0 && page.length < summaryPageMessages) {
+    const entry = summarizeMessage(messages[start - 1])
+    const size = bytesOf(entry)
+    if (bytes > 0 && bytes + size > pageBytes) {break}
+    start--
+    bytes += size
+    page.push(entry)
+  }
+  // Results belong with the assistant whose calls they answer, as in the raw and compact pages.
+  while (start > 0 && messages[start].role === 'toolResult') {page.push(summarizeMessage(messages[--start]))}
+  return { start, messages: page.reverse() }
 }
 
 /**
