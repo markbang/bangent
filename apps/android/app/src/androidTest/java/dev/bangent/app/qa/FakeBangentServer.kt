@@ -1,5 +1,6 @@
 package dev.bangent.app.qa
 
+import android.util.Log
 import dev.bangent.app.data.AppPreferences
 import dev.bangent.app.data.originOf
 import kotlinx.serialization.json.JsonPrimitive
@@ -56,6 +57,7 @@ internal class FakeBangentServer(
         val path = request.url.encodedPath
         val method = request.method
         val accept = request.headers["Accept"].orEmpty()
+        Log.i(TAG, "$method $path")
 
         return when {
             path == "/api/health" && method == "GET" -> {
@@ -163,13 +165,21 @@ internal class FakeBangentServer(
 
     private fun sessionEventsResponse(request: RecordedRequest): MockResponse {
         val lastEventId = request.headers["Last-Event-Id"]
-        if (lastEventId == "e1:4" || closing.get()) {
+        if (closing.get()) {
+            return sseImmediate(": closed\n\n")
+        }
+        if (lastEventId == "e1:4") {
             return keepAliveSse(": settled\n\n")
         }
-        promptLatch.await(45, TimeUnit.SECONDS)
+        if (latestPrompt.get() == null) {
+            promptLatch.await(2, TimeUnit.SECONDS)
+        }
         val promptText = latestPrompt.get()
-        if (closing.get() || promptText == null) {
-            return keepAliveSse(": closed\n\n")
+        if (closing.get()) {
+            return sseImmediate(": closed\n\n")
+        }
+        if (promptText == null) {
+            return sseImmediate(": ping\n\n")
         }
         val userJson = JsonPrimitive(promptText).toString()
         val replyJson = JsonPrimitive(replyText).toString()
@@ -184,16 +194,23 @@ internal class FakeBangentServer(
             append("""data: {"type":"agent_settled"}""")
             append("\n\n")
         }
-        return keepAliveSse(payload)
+        return sseImmediate(payload)
     }
+
+    private fun sseImmediate(payload: String): MockResponse =
+        MockResponse.Builder()
+            .code(200)
+            .addHeader("Content-Type", "text/event-stream")
+            .body(payload)
+            .build()
 
     private fun keepAliveSse(payload: String): MockResponse {
         val bytes = payload.toByteArray(Charsets.UTF_8).size.toLong().coerceAtLeast(1L)
         return MockResponse.Builder()
             .code(200)
             .addHeader("Content-Type", "text/event-stream")
-            .body(payload + " ".repeat((bytes * 3).toInt()))
-            .throttleBody(bytes, 60, TimeUnit.SECONDS)
+            .body(payload + " ".repeat((bytes * 6).toInt()))
+            .throttleBody(bytes, 5, TimeUnit.SECONDS)
             .build()
     }
 
@@ -257,6 +274,30 @@ internal class FakeBangentServer(
 
     private fun snapshotJson(): String {
         val updatedAt = System.currentTimeMillis() - 120_000L
+        val sent = latestPrompt.get()
+        val extraMessages = if (sent != null) {
+            val userJson = JsonPrimitive(sent).toString()
+            val replyJson = JsonPrimitive(replyText).toString()
+            """,
+              {
+                "role": "user",
+                "content": $userJson
+              },
+              {
+                "role": "assistant",
+                "timestamp": 3000,
+                "content": [
+                  {
+                    "type": "text",
+                    "contentIndex": 0,
+                    "text": $replyJson
+                  }
+                ]
+              }"""
+        } else {
+            ""
+        }
+        val cursor = if (sent != null) "e1:4" else "e1:1"
         return """
         {
           "session": {
@@ -304,7 +345,7 @@ internal class FakeBangentServer(
                     "text": "Updated `SessionSync.kt` with bounded exponential backoff（中文与代码混排验证）：\n\n```kotlin\nfun nextReconnectDelayMs(attempt: Int, initialMs: Long = 1000L, maxMs: Long = 15_000L): Long =\n    (initialMs shl attempt.coerceAtMost(4)).coerceAtMost(maxMs)\n```"
                   }
                 ]
-              }
+              }$extraMessages
             ],
             "turns": [{"timestamp": 1000, "durationMs": 1400}],
             "state": {
@@ -312,7 +353,7 @@ internal class FakeBangentServer(
               "thinkingLevel": "medium"
             }
           },
-          "cursor": "e1:1",
+          "cursor": "$cursor",
           "history": {"before": null},
           "traceEpoch": "e1"
         }
@@ -355,6 +396,7 @@ internal class FakeBangentServer(
         const val SECONDARY_SESSION_TITLE = "Android M3E 动效与发布门禁"
         const val DEFAULT_REPLY = "已验证 Edge-to-edge 边距、IME 避让与系统 CJK 字体渲染。"
 
+        private const val TAG = "FakeBangentServer"
         private const val SESSION_TOKEN = "qa-session-token"
         private const val CSRF_TOKEN = "qa-csrf-token"
 

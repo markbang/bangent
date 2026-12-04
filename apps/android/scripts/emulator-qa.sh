@@ -10,18 +10,20 @@ case "$mode" in
     shot_dir="${out_dir}/screenshots"
     mkdir -p "$shot_dir"
 
+    (
+      cd apps/android
+      ./gradlew :app:installDebug :app:installDebugAndroidTest --no-daemon
+    )
+
     adb shell settings put secure show_ime_with_hard_keyboard 1 || true
     adb logcat -c || true
     adb shell rm -rf /sdcard/Android/data/dev.bangent.app/files/qa-screenshots /sdcard/Download/bangent-qa || true
 
     set +e
-    (
-      cd apps/android
-      ./gradlew :app:connectedDebugAndroidTest \
-        -Pandroid.testInstrumentationRunnerArguments.class=dev.bangent.app.qa.BangentEmulatorE2eTest \
-        --no-daemon
-    )
-    test_exit=$?
+    adb shell am instrument -w \
+      -e class dev.bangent.app.qa.BangentEmulatorE2eTest \
+      dev.bangent.app.test/androidx.test.runner.AndroidJUnitRunner | tee "${out_dir}/e2e-instrument.log"
+    instr_exit=$?
     set -e
 
     adb logcat -d > "${out_dir}/logcat-e2e.txt" || true
@@ -31,7 +33,10 @@ case "$mode" in
     fi
     ls -lh "$shot_dir" || true
 
-    exit "$test_exit"
+    if [ "$instr_exit" -ne 0 ] || grep -qE "FAILURES!!!|INSTRUMENTATION_FAILED|Process crashed" "${out_dir}/e2e-instrument.log" || ! grep -q "OK (1 test)" "${out_dir}/e2e-instrument.log"; then
+      echo "::error::E2E instrumentation test failed"
+      exit 1
+    fi
     ;;
 
   m3e)

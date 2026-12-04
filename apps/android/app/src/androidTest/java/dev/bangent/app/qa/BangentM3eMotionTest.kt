@@ -160,8 +160,8 @@ class BangentM3eMotionTest {
         SystemClock.sleep(180L)
         sendButton.performTouchInput { up() }
 
-        composeRule.waitUntilText(FakeBangentServer.DEFAULT_REPLY, substring = true)
         hideSoftKeyboard(composeRule.activity)
+        composeRule.waitUntilText(FakeBangentServer.DEFAULT_REPLY, substring = true)
         composeRule.waitForIdle()
         composeRule.onNodeWithText(FakeBangentServer.DEFAULT_REPLY, substring = true).assertIsDisplayed()
         SystemClock.sleep(450L)

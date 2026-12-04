@@ -124,11 +124,11 @@ class BangentEmulatorE2eTest {
         captureDeviceScreenshot("05_chat_ime_compose")
 
         sendButton.performClick()
+        hideSoftKeyboard(composeRule.activity)
+        SystemClock.sleep(250L)
         composeRule.waitUntilText(FakeBangentServer.DEFAULT_REPLY, substring = true)
         assertTrue("Expected prompt to be sent to server", server.sentPrompts.contains(prompt))
         assertTrue("Expected authenticated write to carry CSRF header", server.authenticatedWriteCsrfSeen.get())
-        hideSoftKeyboard(composeRule.activity)
-        SystemClock.sleep(250L)
         composeRule.waitForIdle()
         composeRule.onNodeWithText(FakeBangentServer.DEFAULT_REPLY, substring = true).assertIsDisplayed()
         captureDeviceScreenshot("06_chat_sent_reply")
