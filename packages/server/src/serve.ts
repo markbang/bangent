@@ -9,8 +9,8 @@ const api = startApiServer()
 const server = Bun.serve({
   port,
   hostname: '127.0.0.1',
-  // Seconds. Bun's default of 10 closes an SSE stream before the 15 s heartbeat can keep it open.
-  idleTimeout: 30,
+  // Seconds. Long enough for SSE heartbeats and slow non-streaming requests such as extension installs.
+  idleTimeout: 180,
   fetch(request, server) {
     if (isApi(new URL(request.url).pathname)) {return api.app.fetch(request, { ip: clientIpOf(request, server.requestIP(request)?.address) })}
     return Response.json({ error: { code: 'not-found', message: 'The dev API serves /api only; open the Vite URL for the UI.' } }, { status: 404 })

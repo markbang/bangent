@@ -1,17 +1,22 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { SessionView } from '@bangent/protocol'
 import { sandboxPaths } from '@bangent/sandbox'
 import { createSandboxService } from '@bangent/sandbox/service'
-import { assistantText, boot, cleanup, follow, projectsOf, settled, tempBase } from './helpers';
+import { assistantText, boot, cleanup, follow, parseTestBody, projectsOf, settled, tempBase } from './helpers';
 import type { Booted } from './helpers';
 
 const token = 'test-sandbox-token-0123456789'
 const servers: Array<Booted> = []
+const services: Array<ReturnType<typeof createSandboxService>> = []
+const extraFiles: Array<string> = []
 
 afterEach(async () => {
   for (const server of servers.splice(0)) {await server.close()}
+  for (const service of services.splice(0)) {await service.close()}
+  for (const file of extraFiles.splice(0)) {rmSync(file, { recursive: true, force: true })}
   cleanup()
 })
 
@@ -21,6 +26,7 @@ afterEach(async () => {
  */
 async function withSandbox(options: Parameters<typeof boot>[1] = {}) {
   const service = createSandboxService({ token, env: { PATH: process.env.PATH, HOME: process.env.HOME } })
+  services.push(service)
   const calls: Array<string> = []
   const server = await boot(tempBase(), {
     ...options,
@@ -114,6 +120,81 @@ describe('with a sandbox, Pi thinks in the server and its tools act in the sandb
 
   test('a sandbox URL without a usable token stops the start and says what to set', () =>
     expect(boot(tempBase(), { env: { BANGENT_SANDBOX_URL: 'http://sandbox.test', BANGENT_SANDBOX_TOKEN: 'short' } })).rejects.toThrow('BANGENT_SANDBOX_TOKEN'))
+
+  test('/tmp/pi-* allows read-only access to local truncated output files, but routes write, edit and mkdir to the sandbox', async () => {
+    const sandboxTmp = join(tempBase(), 'sandbox-tmp')
+    mkdirSync(sandboxTmp, { recursive: true })
+    const service = createSandboxService({ token, env: { PATH: process.env.PATH, HOME: process.env.HOME } })
+    services.push(service)
+    const seen: Array<{ pathname: string; op?: string; path?: string; write?: boolean }> = []
+    const hostTmp = tmpdir()
+    const remap = (path: string) => (path.startsWith(`${hostTmp}/pi-escape-`) ? join(sandboxTmp, path.slice(hostTmp.length + 1)) : path)
+    const server = await boot(tempBase(), {
+      env: { BANGENT_SANDBOX_URL: 'http://sandbox.test', BANGENT_SANDBOX_TOKEN: token },
+      sandboxFetch: async (request) => {
+        const pathname = new URL(request.url).pathname
+        if (pathname === sandboxPaths.fs || pathname === sandboxPaths.read) {
+          const body = parseTestBody<{ op?: string; path?: string; write?: boolean; content?: string }>(await request.text())
+          const rawPath = typeof body.path === 'string' ? body.path : undefined
+          seen.push({
+            pathname,
+            ...(typeof body.op === 'string' && { op: body.op }),
+            ...(rawPath !== undefined && { path: rawPath }),
+            ...(typeof body.write === 'boolean' && { write: body.write }),
+          })
+          const next = rawPath !== undefined ? { ...body, path: remap(rawPath) } : body
+          return service.fetch(new Request(request.url, { method: request.method, headers: request.headers, body: JSON.stringify(next) }))
+        }
+        seen.push({ pathname })
+        return service.fetch(request)
+      },
+    })
+    servers.push(server)
+    const id = await server.session()
+
+    const tag = crypto.randomUUID().slice(0, 8)
+    const writePath = join(hostTmp, `pi-escape-write-${tag}.txt`)
+    const nestedPath = join(hostTmp, `pi-escape-dir-${tag}`, 'sub', 'nested.txt')
+    const editPath = join(hostTmp, `pi-escape-edit-${tag}.txt`)
+    const localTruncated = join(hostTmp, `pi-bash-readonly-${tag}.log`)
+    extraFiles.push(writePath, join(hostTmp, `pi-escape-dir-${tag}`), editPath, localTruncated)
+
+    // 1. write to /tmp/pi-* must hit sandbox, never agent local tmpdir.
+    const snap1 = await server.snapshot(id)
+    await server.prompt(id, `Write it. [[write: ${writePath}|sandbox-only]]`)
+    await follow(server, id, settled, { from: snap1 })
+    expect(existsSync(writePath)).toBe(false)
+    expect(readFileSync(remap(writePath), 'utf8')).toBe('sandbox-only')
+    expect(seen.some((entry) => entry.pathname === sandboxPaths.fs && entry.op === 'write' && entry.path === writePath)).toBe(true)
+
+    // 2. mkdir + write under /tmp/pi-* must hit sandbox, never agent local tmpdir.
+    const snap2 = await server.snapshot(id)
+    await server.prompt(id, `Nest it. [[write: ${nestedPath}|nested-sandbox]]`)
+    await follow(server, id, settled, { from: snap2 })
+    expect(existsSync(join(hostTmp, `pi-escape-dir-${tag}`))).toBe(false)
+    expect(readFileSync(remap(nestedPath), 'utf8')).toBe('nested-sandbox')
+    expect(seen.some((entry) => entry.pathname === sandboxPaths.fs && entry.op === 'mkdir')).toBe(true)
+
+    // 3. edit on /tmp/pi-* must read/access/write in sandbox and never touch a local agent file of the same name.
+    writeFileSync(editPath, 'agent-secret-value')
+    writeFileSync(remap(editPath), 'sandbox-before')
+    const snap3 = await server.snapshot(id)
+    await server.prompt(id, `Edit it. [[edit: ${editPath}|sandbox-before|sandbox-after]]`)
+    await follow(server, id, settled, { from: snap3 })
+    expect(readFileSync(editPath, 'utf8')).toBe('agent-secret-value')
+    expect(readFileSync(remap(editPath), 'utf8')).toBe('sandbox-after')
+    expect(seen.some((entry) => entry.pathname === sandboxPaths.fs && entry.op === 'access' && entry.write === true && entry.path === editPath)).toBe(true)
+    expect(seen.some((entry) => entry.pathname === sandboxPaths.read && entry.path === editPath)).toBe(true)
+
+    // 4. read on Pi's local truncated output file in tmpdir() stays local (no sandbox /fs/read call).
+    writeFileSync(localTruncated, 'full-truncated-bash-output-line')
+    const beforeRead = seen.length
+    const snap4 = await server.snapshot(id)
+    await server.prompt(id, `Read it. [[read: ${localTruncated}]]`)
+    const { view } = await follow(server, id, settled, { from: snap4 })
+    expect(assistantText(view)).toContain('full-truncated-bash-output-line')
+    expect(seen.slice(beforeRead).some((entry) => entry.pathname === sandboxPaths.read && entry.path === localTruncated)).toBe(false)
+  }, 30_000)
 })
 
 const never = () => new Promise<never>(() => {})
@@ -146,6 +227,7 @@ function killable(fetcher: (request: Request) => Promise<Response>) {
 
 async function interrupted(gate: string) {
   const service = createSandboxService({ token, env: { PATH: process.env.PATH, HOME: process.env.HOME } })
+  services.push(service)
   const first = killable((request) => service.fetch(request))
   const base = tempBase()
   const env = { BANGENT_SANDBOX_URL: 'http://sandbox.test', BANGENT_SANDBOX_TOKEN: token }
@@ -179,8 +261,10 @@ describe('a deployment restarts the server in the middle of a run', () => {
 
   test('when the sandbox lost the command too, the call is marked interrupted and Pi still continues', async () => {
     const gate = join(tempBase(), 'go')
-    const { base, env, id } = await interrupted(gate)
+    const { base, env, id, service } = await interrupted(gate)
+    await service.close()
     const fresh = createSandboxService({ token, env: { PATH: process.env.PATH, HOME: process.env.HOME } })
+    services.push(fresh)
     const after = await boot(base, { env, sandboxFetch: (request) => fresh.fetch(request) })
     servers.push(after)
     await after.resumed

@@ -12,14 +12,24 @@ import type { BashOperations, EditOperations, LsOperations, ReadOperations, Tool
 export type CommandEnvironment = () => Record<'BANGENT_BASE_URL' | 'BANGENT_API_KEY' | 'BANGENT_SESSION_ID' | 'BANGENT_PROJECT_ID', string>
 export type Sandbox = { client: SandboxClient; commandEnv?: CommandEnvironment }
 
-/** Pi's bash tool saves a truncated command's full output in the server's temp directory and names it in the result. */
+/** Pi's bash tool saves a truncated command's full output in the agent's temp directory and names it in the result. */
 const piOutputFile = (path: string) => dirname(path) === resolve(tmpdir()) && basename(path).startsWith('pi-')
 
-/** The fs side of a tool: the sandbox's filesystem, except for Pi's truncated output, which stays in the server. */
+const isReadOnlyFs = (request: FsRequest): boolean =>
+  request.op === 'stat' ||
+  request.op === 'exists' ||
+  request.op === 'mime' ||
+  (request.op === 'access' && request.write !== true)
+
+/**
+ * The fs side of a tool: every write, edit, mkdir and write-access check always goes to the sandbox. Only read-only access
+ * to Pi's truncated output files stays local to the agent process.
+ */
 function router({ client }: Sandbox) {
   return {
     read: (path: string) => (piOutputFile(resolve(path)) ? readLocal(path) : client.readFile(path)),
-    fs: <Op extends FsRequest['op']>(request: Extract<FsRequest, { op: Op }>) => piOutputFile(resolve(request.path)) ? localFs<Op>(request) : client.fs<Op>(request),
+    fs: <Op extends FsRequest['op']>(request: Extract<FsRequest, { op: Op }>) =>
+      isReadOnlyFs(request) && piOutputFile(resolve(request.path)) ? localFs<Op>(request) : client.fs<Op>(request),
   }
 }
 
@@ -64,26 +74,26 @@ export function sandboxTools(sandbox: Sandbox, { cwd, commandPrefix, autoResizeI
   }
   const writeOps: WriteOperations = {
     writeFile: async (path, content) => {
-      await route.fs({ op: 'write', path, content })
+      await sandbox.client.fs({ op: 'write', path, content })
     },
     mkdir: async (path) => {
-      await route.fs({ op: 'mkdir', path })
+      await sandbox.client.fs({ op: 'mkdir', path })
     },
   }
   const editOps: EditOperations = {
-    readFile: route.read,
+    readFile: (path) => sandbox.client.readFile(path),
     writeFile: writeOps.writeFile,
     access: async (path) => {
-      await route.fs({ op: 'access', path, write: true })
+      await sandbox.client.fs({ op: 'access', path, write: true })
     },
   }
   const lsOps: LsOperations = {
-    exists: (path) => route.fs({ op: 'exists', path }),
+    exists: (path) => sandbox.client.fs({ op: 'exists', path }),
     stat: async (path) => {
-      const { directory } = await route.fs({ op: 'stat', path })
+      const { directory } = await sandbox.client.fs({ op: 'stat', path })
       return { isDirectory: () => directory }
     },
-    readdir: (path) => route.fs({ op: 'readdir', path }),
+    readdir: (path) => sandbox.client.fs({ op: 'readdir', path }),
   }
 
   /** Pi's grep and find spawn ripgrep and fd: they run whole in the sandbox (`/tool`). */

@@ -1,7 +1,9 @@
 # Local runtime
 
+> **Superseded:** This design document describes the removed single-process local runtime (`Workspace`, `Executor`, tool bridge, `pi_sessions`, and `packages/server/src/pi/`). For the current three-service architecture (`packages/server` + `packages/agent` + `packages/sandbox`), see [ADR 0019 (Tools act in a sandbox)](../decisions/0019-tools-act-in-a-sandbox.md), [ADR 0020 (Runs survive a deploy)](../decisions/0020-runs-survive-a-deploy.md), and [ADR 0022 (Agent service)](../decisions/0022-agent-service.md).
+
 Date: 2026-11-27
-Status: superseded by ADR 0013. The Workspace, Executor, runtime facade, tool bridge and chat layers it describes were removed; this stays as the record of what was built and measured.
+Status: superseded by [ADR 0013](../decisions/0013-pi-in-the-server.md) and the current three-service architecture ([ADR 0019](../decisions/0019-tools-act-in-a-sandbox.md), [ADR 0020](../decisions/0020-runs-survive-a-deploy.md), [ADR 0022](../decisions/0022-agent-service.md)). The Workspace, Executor, runtime facade, tool bridge and chat layers it describes were removed; this stays as the historical record of what was built and measured.
 
 The runtime runs a personal agent's commands on the user's own computer, in the user's own project directory, as the user. It has two parts with one job each:
 

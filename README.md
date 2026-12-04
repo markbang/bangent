@@ -34,13 +34,22 @@ From `deploy/`, run `docker compose stop` before taking a backup. Back up `.env`
 
 To upgrade, choose the new image tag and run `docker compose pull && docker compose up -d --wait`. Existing three-service deployments keep their volume names. If your old template provided a public route, configure that route separately before switching. To roll back, select the previous tag; restore the matching backup if a database migration changed the schema.
 
+The `bangent_sandbox-*` volumes (`/usr`, `/etc`, `/var`, `/opt`, `/home`, `/root`) keep software and logins installed inside the sandbox across upgrades. Because Docker only populates named volumes when they are empty, OS-level updates from a newer `bangent-sandbox` image (such as Node.js, `ca-certificates`, `ripgrep`, `fd`, or `/etc/sudoers.d/bun`) do not overwrite existing sandbox system volumes automatically — only `/app` updates. To refresh those system volumes from the new image without touching `bangent_data` or `bangent_workspace` (this clears packages and logins installed inside the sandbox):
+
+```sh
+docker compose stop sandbox
+docker compose rm -f sandbox
+docker volume rm bangent_sandbox-usr bangent_sandbox-etc bangent_sandbox-var bangent_sandbox-opt bangent_sandbox-home bangent_sandbox-root
+docker compose up -d --wait
+```
+
 ## Android
 
 `apps/android` is a native Kotlin and Material 3 client for the same API: connect to your instance, sign in, then browse and chat with sessions. Build it with the [Android guide](apps/android/README.md); signed builds are published on the Releases page for `android-v*` tags.
 
 ## Local development
 
-With Bun 1.4.5 and Node.js 22.19 or newer:
+With Bun 1.4.5 and Node.js 24.22.3 (CI and container baseline; 22.19+ minimum):
 
 ```sh
 bun install --frozen-lockfile
