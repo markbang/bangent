@@ -4,10 +4,12 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import dev.bangent.app.data.ApiClient
+import dev.bangent.app.data.DiagnosticsReportDto
 import dev.bangent.app.data.ExtensionDto
 import dev.bangent.app.data.ModelDto
 import dev.bangent.app.data.SettingsDto
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -26,12 +28,17 @@ data class SettingsUiState(
     val modelError: String? = null,
     val extensionWork: ExtensionWork? = null,
     val extensionError: String? = null,
+    val diagnostics: DiagnosticsReportDto? = null,
+    val diagnosticsBusy: Boolean = false,
+    val diagnosticsError: DiagnosticsError? = null,
 )
 
 /** What Pi makes of its agent directory: the model a new chat starts on, and the extensions it loads. */
 class SettingsViewModel(private val client: ApiClient) : ViewModel() {
     private val _state = MutableStateFlow(SettingsUiState())
     val state: StateFlow<SettingsUiState> = _state.asStateFlow()
+
+    private var diagnosticsJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -59,6 +66,21 @@ class SettingsViewModel(private val client: ApiClient) : ViewModel() {
             } catch (failure: Throwable) {
                 if (failure is CancellationException) throw failure
                 _state.update { it.copy(modelBusy = false, modelError = failure.message ?: failure.javaClass.simpleName) }
+            }
+        }
+    }
+
+    fun runDiagnostics() {
+        if (_state.value.diagnosticsBusy) return
+        diagnosticsJob?.cancel()
+        _state.update { it.copy(diagnosticsBusy = true, diagnosticsError = null) }
+        diagnosticsJob = viewModelScope.launch {
+            try {
+                val report = client.diagnostics()
+                _state.update { it.copy(diagnostics = report, diagnosticsBusy = false, diagnosticsError = null) }
+            } catch (failure: Throwable) {
+                if (failure is CancellationException) throw failure
+                _state.update { it.copy(diagnosticsBusy = false, diagnosticsError = diagnosticsErrorOf(failure)) }
             }
         }
     }

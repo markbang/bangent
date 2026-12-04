@@ -172,7 +172,14 @@ private fun MainNavigation(container: AppContainer, signedIn: AuthState.SignedIn
             arguments = listOf(navArgument("sessionId") { type = NavType.StringType }),
         ) { entry ->
             val sessionId = entry.arguments?.getString("sessionId") ?: return@composable
-            val chat: ChatViewModel = viewModel(factory = ChatViewModel.Factory(container, api, sessionId))
+            val chat: ChatViewModel = viewModel(
+                factory = ChatViewModel.Factory(
+                    container = container,
+                    api = api,
+                    sessionId = sessionId,
+                    onSessionArchived = sessions::applySessionArchiveUpdate,
+                ),
+            )
             ChatScreen(
                 viewModel = chat,
                 onBack = { navController.popBackStack() },

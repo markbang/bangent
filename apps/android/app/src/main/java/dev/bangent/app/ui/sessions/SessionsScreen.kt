@@ -1,8 +1,12 @@
 package dev.bangent.app.ui.sessions
 
 import android.text.format.DateUtils
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -34,6 +38,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -41,6 +46,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
@@ -50,11 +58,6 @@ import dev.bangent.app.R
 import dev.bangent.app.data.ProjectDto
 import dev.bangent.app.data.SessionSummaryDto
 import dev.bangent.app.ui.components.DotLattice
-import dev.bangent.app.ui.components.settling
-import dev.bangent.app.ui.components.pressScale
-import androidx.compose.foundation.LocalIndication
-import androidx.compose.foundation.indication
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import dev.bangent.app.ui.components.Field
 import dev.bangent.app.ui.components.Hairline
 import dev.bangent.app.ui.components.IconAction
@@ -63,7 +66,12 @@ import dev.bangent.app.ui.components.MenuItem
 import dev.bangent.app.ui.components.PrimaryButton
 import dev.bangent.app.ui.components.QuietButton
 import dev.bangent.app.ui.components.ReconnectingBanner
+import dev.bangent.app.ui.components.Reveal
+import dev.bangent.app.ui.components.animationsEnabled
+import dev.bangent.app.ui.components.pressScale
+import dev.bangent.app.ui.components.settling
 import dev.bangent.app.ui.theme.Bangent
+import dev.bangent.app.ui.theme.Motion
 import dev.bangent.app.ui.theme.Radius
 import dev.bangent.app.ui.theme.TextStyles
 
@@ -129,6 +137,10 @@ fun SessionsScreen(
             )
             ScopeRow(state, actions, onNewProject = { creatingProject = true }, onDeleteProject = { deletingProjectId = it.id })
             Box(Modifier.weight(1f).fillMaxWidth()) {
+                val active = state.activeVisible
+                val archived = state.archivedVisible
+                val archivedCount = state.effectiveArchivedCount
+                val showArchivedSection = archivedCount > 0 || state.showArchived
                 when {
                     state.loading && state.sessions.isEmpty() -> DotLattice(
                         size = 24.dp,
@@ -137,7 +149,7 @@ fun SessionsScreen(
                         modifier = Modifier.align(Alignment.Center),
                     )
 
-                    state.visible.isEmpty() -> Column(
+                    active.isEmpty() && !showArchivedSection -> Column(
                         Modifier.align(Alignment.TopStart).padding(horizontal = 16.dp, vertical = 24.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
@@ -147,17 +159,33 @@ fun SessionsScreen(
                     }
 
                     else -> LazyColumn(contentPadding = PaddingValues(bottom = 96.dp)) {
-                        items(state.visible, key = { it.id }) { session ->
-                            SessionRow(
-                                session = session,
-                                project = state.projects.firstOrNull { it.id == session.project }?.name ?: session.project,
-                                showProject = state.project == null || state.query.isNotBlank(),
-                                onClick = { onOpen(session.id) },
-                                onRename = { renamingId = session.id },
-                                onArchive = { actions.archive(session.id, !session.archived) },
-                                onDelete = { deletingId = session.id },
-                                modifier = settling(),
-                            )
+                        if (active.isEmpty()) {
+                            item(key = "active-empty") {
+                                Column(
+                                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    val searched = state.query.isNotBlank() || state.project != null
+                                    Text(
+                                        stringResource(if (searched) R.string.no_results else R.string.no_chats),
+                                        style = TextStyles.body,
+                                        color = colors.ink2,
+                                    )
+                                }
+                            }
+                        } else {
+                            items(active, key = { it.id }) { session ->
+                                SessionRow(
+                                    session = session,
+                                    project = state.projects.firstOrNull { it.id == session.project }?.name ?: session.project,
+                                    showProject = state.project == null || state.query.isNotBlank(),
+                                    onClick = { onOpen(session.id) },
+                                    onRename = { renamingId = session.id },
+                                    onArchive = { actions.archive(session.id, true) },
+                                    onDelete = { deletingId = session.id },
+                                    modifier = settling(),
+                                )
+                            }
                         }
                         if (state.nextCursor != null) {
                             item(key = "more") {
@@ -166,6 +194,55 @@ fun SessionsScreen(
                                         DotLattice(size = 16.dp, color = colors.ink2, label = null, modifier = Modifier.padding(14.dp))
                                     } else {
                                         QuietButton(stringResource(R.string.load_more), onClick = actions::loadMore)
+                                    }
+                                }
+                            }
+                        }
+                        if (showArchivedSection) {
+                            item(key = "archived-section") {
+                                Column(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                                    Hairline(Modifier.padding(horizontal = 16.dp))
+                                    ArchivedSectionHeader(
+                                        count = archivedCount,
+                                        expanded = state.showArchived,
+                                        loading = state.archivedLoading,
+                                        onToggle = { actions.setShowArchived(!state.showArchived) },
+                                    )
+                                    Reveal(open = state.showArchived) {
+                                        Column(Modifier.fillMaxWidth()) {
+                                            when {
+                                                archived.isEmpty() && state.archivedLoading -> Row(
+                                                    Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                ) {
+                                                    DotLattice(size = 16.dp, color = colors.ink2, label = stringResource(R.string.loading))
+                                                }
+
+                                                archived.isEmpty() -> Text(
+                                                    stringResource(R.string.no_archived_chats),
+                                                    style = TextStyles.caption,
+                                                    color = colors.ink2,
+                                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                                                )
+
+                                                else -> archived.forEach { session ->
+                                                    key(session.id) {
+                                                        SessionRow(
+                                                            session = session,
+                                                            project = state.projects.firstOrNull { it.id == session.project }?.name ?: session.project,
+                                                            showProject = state.project == null || state.query.isNotBlank(),
+                                                            onClick = { onOpen(session.id) },
+                                                            onRename = { renamingId = session.id },
+                                                            onArchive = { actions.archive(session.id, false) },
+                                                            onDelete = { deletingId = session.id },
+                                                            restoring = session.id in state.archivingIds,
+                                                            onRestore = { actions.archive(session.id, false) },
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -267,7 +344,6 @@ private fun ScopeRow(state: SessionsUiState, actions: SessionsActions, onNewProj
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Text(scope, style = TextStyles.control, color = colors.ink)
-            if (state.showArchived) Text("· " + stringResource(R.string.archived), style = TextStyles.control, color = colors.ink2)
             Icon(Icons.Outlined.KeyboardArrowDown, null, tint = colors.ink2, modifier = Modifier.size(16.dp))
         }
         Menu(expanded = open, onDismiss = { open = false }) {
@@ -290,6 +366,66 @@ private fun ScopeRow(state: SessionsUiState, actions: SessionsActions, onNewProj
 }
 
 @Composable
+private fun ArchivedSectionHeader(
+    count: Int,
+    expanded: Boolean,
+    loading: Boolean,
+    onToggle: () -> Unit,
+) {
+    val colors = Bangent.colors
+    val context = LocalContext.current
+    val animated = remember(context) { animationsEnabled(context) }
+    val targetAngle = if (expanded) 180f else 0f
+    val chevronAngle by animateFloatAsState(
+        targetValue = targetAngle,
+        animationSpec = Motion.fast(),
+        label = "archived_chevron",
+    )
+    val source = remember { MutableInteractionSource() }
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .testTag(ARCHIVED_TOGGLE_TAG)
+            .clickable(source, indication = null, role = Role.Button, onClick = onToggle)
+            .pressScale(source)
+            .indication(source, LocalIndication.current)
+            .padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Icon(
+            Icons.Outlined.KeyboardArrowDown,
+            contentDescription = null,
+            tint = colors.ink2,
+            modifier = Modifier
+                .size(18.dp)
+                .graphicsLayer { rotationZ = if (animated) chevronAngle else targetAngle },
+        )
+        Text(
+            stringResource(R.string.archived),
+            style = TextStyles.control,
+            color = colors.ink2,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            count.toString(),
+            style = TextStyles.mono,
+            color = colors.ink2,
+            modifier = Modifier.testTag(ARCHIVED_COUNT_TAG),
+        )
+        Box(Modifier.weight(1f))
+        if (loading) {
+            DotLattice(size = 14.dp, color = colors.ink2, label = null)
+        }
+    }
+}
+
+internal const val ARCHIVED_TOGGLE_TAG = "sessions_archived_toggle"
+internal const val ARCHIVED_COUNT_TAG = "sessions_archived_count"
+
+@Composable
 private fun SessionRow(
     session: SessionSummaryDto,
     project: String,
@@ -299,6 +435,8 @@ private fun SessionRow(
     onArchive: () -> Unit,
     onDelete: () -> Unit,
     modifier: Modifier = Modifier,
+    restoring: Boolean = false,
+    onRestore: (() -> Unit)? = null,
 ) {
     val colors = Bangent.colors
     var menu by remember { mutableStateOf(false) }
@@ -309,7 +447,7 @@ private fun SessionRow(
             .clickable(onClick = onClick)
             .padding(start = 16.dp, end = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Column(Modifier.weight(1f).padding(vertical = 8.dp)) {
             Text(
@@ -332,18 +470,30 @@ private fun SessionRow(
             val details = listOfNotNull(
                 project.takeIf { showProject && it.isNotBlank() },
                 time.takeIf { it.isNotBlank() },
-                stringResource(R.string.archived).takeIf { session.archived },
             ).joinToString(" · ")
             if (details.isNotEmpty()) {
                 Text(details, style = TextStyles.caption, color = colors.ink2, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
         if (session.running) DotLattice(size = 14.dp, color = colors.ink2, label = stringResource(R.string.status_running))
+        if (onRestore != null) {
+            if (restoring) {
+                Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
+                    DotLattice(size = 14.dp, color = colors.ink2, label = null)
+                }
+            } else {
+                QuietButton(
+                    text = stringResource(R.string.restore),
+                    onClick = onRestore,
+                    modifier = Modifier.testTag("restore_session_${session.id}"),
+                )
+            }
+        }
         Box {
             IconAction(Icons.Outlined.MoreHoriz, stringResource(R.string.more), onClick = { menu = true })
             Menu(expanded = menu, onDismiss = { menu = false }) {
                 MenuItem(stringResource(R.string.rename), onClick = { menu = false; onRename() })
-                MenuItem(stringResource(if (session.archived) R.string.unarchive else R.string.archive), onClick = { menu = false; onArchive() })
+                MenuItem(stringResource(if (session.archived) R.string.restore else R.string.archive), onClick = { menu = false; onArchive() })
                 MenuItem(stringResource(R.string.delete), danger = true, onClick = { menu = false; onDelete() })
             }
         }

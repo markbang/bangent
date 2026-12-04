@@ -71,6 +71,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.MoreHoriz
@@ -92,6 +93,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
@@ -118,12 +120,14 @@ import dev.bangent.app.ui.components.FileLinks
 import dev.bangent.app.ui.components.InlineError
 import dev.bangent.app.ui.components.LocalFileLinks
 import dev.bangent.app.ui.components.Field
+import dev.bangent.app.ui.components.Hairline
 import dev.bangent.app.ui.components.IconAction
 import dev.bangent.app.ui.components.Menu
 import dev.bangent.app.ui.components.MenuItem
 import dev.bangent.app.ui.components.PrimaryButton
 import dev.bangent.app.ui.components.QuietButton
 import dev.bangent.app.ui.components.ReconnectingBanner
+import dev.bangent.app.ui.components.Reveal
 import dev.bangent.app.ui.components.SecondaryButton
 import dev.bangent.app.ui.components.pressScale
 import dev.bangent.app.ui.theme.Bangent
@@ -228,13 +232,15 @@ fun ChatScreen(
                     moving = true
                     actions.loadProjects()
                 }),
-                onArchive = {
-                    actions.archive(true)
-                    onBack()
-                },
+                onArchive = { actions.archive(!state.archived) },
                 onDelete = { deleting = true },
             )
             ReconnectingBanner(visible = state.reconnecting)
+            ArchivedSessionBanner(
+                visible = state.archived,
+                busy = state.archiving,
+                onRestore = { actions.archive(false) },
+            )
             val fileLinks = remember(state.cwd, state.files, actions, onFiles) {
                 FileLinks(state.cwd, state.files, actions::askFile) { onFiles(it) }
             }
@@ -526,12 +532,63 @@ private fun ChatTopBar(
                 MenuItem(stringResource(R.string.clone), onClick = { menu = false; onClone() })
                 if (onMove != null) MenuItem(stringResource(R.string.move_to_project), onClick = { menu = false; onMove() })
                 MenuItem(stringResource(R.string.compact), onClick = { menu = false; onCompact() })
-                MenuItem(stringResource(R.string.archive), onClick = { menu = false; onArchive() })
+                MenuItem(
+                    stringResource(if (state.archived) R.string.restore else R.string.archive),
+                    onClick = { menu = false; onArchive() },
+                )
                 MenuItem(stringResource(R.string.delete), danger = true, onClick = { menu = false; onDelete() })
             }
         }
     }
 }
+
+@Composable
+private fun ArchivedSessionBanner(
+    visible: Boolean,
+    busy: Boolean,
+    onRestore: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = Bangent.colors
+    Reveal(open = visible) {
+        Column(modifier.fillMaxWidth().background(colors.surface2).testTag(CHAT_ARCHIVED_BANNER_TAG)) {
+            Hairline()
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(
+                    Icons.Outlined.Archive,
+                    contentDescription = null,
+                    tint = colors.ink2,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    stringResource(R.string.archived_chat_banner),
+                    style = TextStyles.caption,
+                    color = colors.ink2,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                SecondaryButton(
+                    text = stringResource(R.string.restore),
+                    onClick = onRestore,
+                    enabled = !busy,
+                    busy = busy,
+                    modifier = Modifier.testTag(CHAT_ARCHIVED_RESTORE_TAG),
+                )
+            }
+            Hairline()
+        }
+    }
+}
+
+internal const val CHAT_ARCHIVED_BANNER_TAG = "chat_archived_banner"
+internal const val CHAT_ARCHIVED_RESTORE_TAG = "chat_archived_restore"
 
 @Composable
 private fun Thread(

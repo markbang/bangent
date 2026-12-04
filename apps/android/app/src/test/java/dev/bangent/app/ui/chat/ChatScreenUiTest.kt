@@ -4,9 +4,14 @@ import android.app.Application
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
@@ -238,8 +243,170 @@ class ChatScreenUiTest {
         composeRule.onRoot().captureRoboImage(previewFile("chat_composer_dark_zh_360"))
     }
 
+    @Test
+    @Config(qualifiers = DeviceQualifiers.EN_LIGHT_360)
+    fun chatScreen_archivedBannerMenuToggleAndRestore_lightEn360() {
+        val actions = FakeChatActions()
+        var uiState by mutableStateOf(archivedChatState("Archived release checklist"))
+        actions.onArchive = { next -> uiState = uiState.copy(archived = next) }
+
+        composeRule.setContent {
+            BangentPreviewSurface(darkTheme = false) {
+                ChatScreen(
+                    state = uiState,
+                    actions = actions,
+                    onBack = {},
+                    onOpen = {},
+                    onFiles = {},
+                )
+            }
+        }
+
+        // Archived status banner and >=44dp Restore button are displayed.
+        composeRule.onNodeWithTag(CHAT_ARCHIVED_BANNER_TAG).assertIsDisplayed()
+        composeRule.onNodeWithText("This chat is archived").assertIsDisplayed()
+        composeRule.onNodeWithTag(CHAT_ARCHIVED_RESTORE_TAG).assertIsDisplayed().assertMinTouchHeight()
+        composeRule.onRoot().captureRoboImage(previewFile("chat_archived_light_en_360"))
+
+        // Overflow menu shows Restore (not Archive) while archived, and selecting it restores the chat.
+        composeRule.onNodeWithContentDescription("More").performClick()
+        composeRule.onNodeWithText("Rename").assertIsDisplayed()
+        composeRule.onNodeWithText("Archive").assertDoesNotExist()
+        composeRule.onAllNodesWithText("Restore").assertCountEquals(2)
+        composeRule.onNode(hasText("Restore").and(hasTestTag(CHAT_ARCHIVED_RESTORE_TAG).not())).performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf(false), actions.archiveCalls)
+        composeRule.onNodeWithTag(CHAT_ARCHIVED_BANNER_TAG).assertDoesNotExist()
+    }
+
+    @Test
+    @Config(qualifiers = DeviceQualifiers.EN_LIGHT_360)
+    fun chatScreen_archivedRestoreBannerAndMenuSwitch_en360() {
+        val actions = FakeChatActions()
+        var uiState by mutableStateOf(archivedChatState("Archived release checklist"))
+        actions.onArchive = { next -> uiState = uiState.copy(archived = next) }
+
+        composeRule.setContent {
+            BangentPreviewSurface(darkTheme = false) {
+                ChatScreen(
+                    state = uiState,
+                    actions = actions,
+                    onBack = {},
+                    onOpen = {},
+                    onFiles = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag(CHAT_ARCHIVED_RESTORE_TAG).assertIsDisplayed().assertMinTouchHeight().performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf(false), actions.archiveCalls)
+        composeRule.onNodeWithTag(CHAT_ARCHIVED_BANNER_TAG).assertDoesNotExist()
+
+        // Overflow menu now shows Archive instead of Restore.
+        composeRule.onNodeWithContentDescription("More").performClick()
+        composeRule.onNodeWithText("Archive").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf(false, true), actions.archiveCalls)
+        composeRule.onNodeWithTag(CHAT_ARCHIVED_BANNER_TAG).assertIsDisplayed()
+    }
+
+    @Test
+    @Config(qualifiers = DeviceQualifiers.EN_DARK_360)
+    fun chatScreen_archivedBanner_darkEn360() {
+        composeRule.setContent {
+            BangentPreviewSurface(darkTheme = true) {
+                ChatScreen(
+                    state = archivedChatState("Archived release checklist"),
+                    actions = FakeChatActions(),
+                    onBack = {},
+                    onOpen = {},
+                    onFiles = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag(CHAT_ARCHIVED_BANNER_TAG).assertIsDisplayed()
+        composeRule.onNodeWithText("This chat is archived").assertIsDisplayed()
+        composeRule.onNodeWithTag(CHAT_ARCHIVED_RESTORE_TAG).assertIsDisplayed().assertMinTouchHeight()
+        composeRule.onRoot().captureRoboImage(previewFile("chat_archived_dark_en_360"))
+    }
+
+    @Test
+    @Config(qualifiers = DeviceQualifiers.ZH_LIGHT_360)
+    fun chatScreen_archivedBanner_lightZh360() {
+        composeRule.setContent {
+            BangentPreviewSurface(darkTheme = false) {
+                ChatScreen(
+                    state = archivedChatState("归档发布清单"),
+                    actions = FakeChatActions(),
+                    onBack = {},
+                    onOpen = {},
+                    onFiles = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag(CHAT_ARCHIVED_BANNER_TAG).assertIsDisplayed()
+        composeRule.onNodeWithText("此对话已归档").assertIsDisplayed()
+        composeRule.onNodeWithText("恢复").assertIsDisplayed().assertMinTouchHeight()
+        composeRule.onRoot().captureRoboImage(previewFile("chat_archived_light_zh_360"))
+    }
+
+    @Test
+    @Config(qualifiers = DeviceQualifiers.ZH_DARK_360)
+    fun chatScreen_archivedBanner_darkZh360() {
+        composeRule.setContent {
+            BangentPreviewSurface(darkTheme = true) {
+                ChatScreen(
+                    state = archivedChatState("归档发布清单"),
+                    actions = FakeChatActions(),
+                    onBack = {},
+                    onOpen = {},
+                    onFiles = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag(CHAT_ARCHIVED_BANNER_TAG).assertIsDisplayed()
+        composeRule.onNodeWithText("此对话已归档").assertIsDisplayed()
+        composeRule.onNodeWithText("恢复").assertIsDisplayed().assertMinTouchHeight()
+        composeRule.onRoot().captureRoboImage(previewFile("chat_archived_dark_zh_360"))
+    }
+
+    private fun archivedChatState(title: String): ChatUiState {
+        val view = json.decodeFromString(
+            ViewDto.serializer(),
+            """
+            {
+              "host": {"status": "ready"},
+              "messages": [
+                {"role": "user", "content": "Review the release checklist before archiving."},
+                {
+                  "role": "assistant",
+                  "timestamp": 1000,
+                  "content": [
+                    {"type": "text", "contentIndex": 0, "text": "All release artifacts and checksums are verified."}
+                  ]
+                }
+              ]
+            }
+            """.trimIndent(),
+        )
+        return ChatUiState(
+            loading = false,
+            loaded = true,
+            view = view,
+            title = title,
+            project = "bangent",
+            archived = true,
+        )
+    }
+
     private class FakeChatActions : ChatActions {
         var onDraft: (String) -> Unit = {}
+        var onArchive: (Boolean) -> Unit = {}
+        val archiveCalls = mutableListOf<Boolean>()
         var tracePayload: Map<Long, List<JsonObject>>? = null
         val toolOutputs = mutableMapOf<String, ToolOutput>()
         val traceCalls = mutableListOf<Pair<String, TraceRange>>()
@@ -277,7 +444,10 @@ class ChatScreenUiTest {
         override fun selectThinking(level: String) = Unit
         override fun loadStats(quiet: Boolean) = Unit
         override fun rename(title: String) = Unit
-        override fun archive(archived: Boolean) = Unit
+        override fun archive(archived: Boolean) {
+            archiveCalls += archived
+            onArchive(archived)
+        }
         override fun delete() = Unit
         override fun compact() = Unit
         override fun dismissError() = Unit

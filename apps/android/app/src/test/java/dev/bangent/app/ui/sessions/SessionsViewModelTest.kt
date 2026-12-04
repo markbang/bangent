@@ -52,6 +52,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class SessionsViewModelTest {
@@ -287,6 +288,131 @@ class SessionsViewModelTest {
         assertEquals("res:error_load_chats", failed.error)
     }
 
+    @Test
+    fun `archived count, optimistic restore with rollback, and cross-screen sync stay consistent`() = runBlocking {
+        val patchStarted = CountDownLatch(1).also { latches += it }
+        val releasePatch = CountDownLatch(1).also { latches += it }
+        val allowUpsert = CountDownLatch(1).also { latches += it }
+        val patchAttempts = AtomicInteger(0)
+        val failNextPatch = AtomicBoolean(false)
+
+        val server = startServer { request ->
+            val path = request.url.encodedPath
+            when {
+                path == "/api/projects" -> MockResponse.Builder().body("""{"root":"/w","projects":[{"id":"alpha","name":"Alpha"}]}""").build()
+                path == "/api/sessions" && request.headers["Accept"] == "text/event-stream" -> {
+                    allowUpsert.await(5, TimeUnit.SECONDS)
+                    sseResponse(
+                        """data: {"type":"upsert","session":{"id":"s-arch-1","title":"Archived 1 synced","project":"alpha","archived":false,"updatedAt":550}}""" + "\n\n",
+                    )
+                }
+                path == "/api/sessions" && request.url.queryParameter("archived") == "1" -> MockResponse.Builder().body(
+                    """
+                    {
+                      "sessions": [
+                        {"id":"s-arch-1","title":"Archived 1","project":"alpha","archived":true,"updatedAt":150},
+                        {"id":"s-arch-2","title":"Archived 2","project":"alpha","archived":true,"updatedAt":100}
+                      ],
+                      "nextCursor": null,
+                      "archivedCount": 2
+                    }
+                    """.trimIndent(),
+                ).build()
+                path == "/api/sessions" -> MockResponse.Builder().body(
+                    """
+                    {
+                      "sessions": [
+                        {"id":"s-live-1","title":"Live 1","project":"alpha","archived":false,"updatedAt":300}
+                      ],
+                      "nextCursor": null,
+                      "archivedCount": 2
+                    }
+                    """.trimIndent(),
+                ).build()
+                path == "/api/sessions/s-arch-1" && request.method == "PATCH" -> {
+                    patchAttempts.incrementAndGet()
+                    patchStarted.countDown()
+                    releasePatch.await(5, TimeUnit.SECONDS)
+                    MockResponse.Builder().body(
+                        """{"session":{"id":"s-arch-1","title":"Archived 1","project":"alpha","archived":false,"updatedAt":500}}""",
+                    ).build()
+                }
+                path == "/api/sessions/s-arch-2" && request.method == "PATCH" -> {
+                    if (failNextPatch.get()) {
+                        MockResponse.Builder().code(500).body("""{"error":{"code":"boom","message":""}}""").build()
+                    } else {
+                        MockResponse.Builder().body(
+                            """{"session":{"id":"s-arch-2","title":"Archived 2","project":"alpha","archived":false,"updatedAt":510}}""",
+                        ).build()
+                    }
+                }
+                else -> MockResponse.Builder().code(404).build()
+            }
+        }
+
+        val vm = withContext(mainDispatcher) { createViewModel(server) }
+        val initial = withTimeout(5_000) { vm.state.first { !it.loading && it.effectiveArchivedCount == 2 } }
+        assertEquals(listOf("s-live-1"), initial.activeVisible.map { it.id })
+        assertTrue(initial.archivedVisible.isEmpty())
+
+        // Expand archived section -> loads archived rows without losing active list.
+        withContext(mainDispatcher) { vm.setShowArchived(true) }
+        val expanded = withTimeout(5_000) {
+            vm.state.first { it.showArchived && !it.archivedLoading && it.archivedVisible.size == 2 }
+        }
+        assertEquals(2, expanded.effectiveArchivedCount)
+        assertEquals(listOf("s-arch-1", "s-arch-2"), expanded.archivedVisible.map { it.id })
+
+        // Optimistic restore updates lists & count immediately and guards duplicate taps.
+        withContext(mainDispatcher) {
+            vm.archive("s-arch-1", false)
+            vm.archive("s-arch-1", false)
+        }
+        assertTrue(patchStarted.await(5, TimeUnit.SECONDS))
+        val optimistic = vm.state.value
+        assertEquals(1, optimistic.effectiveArchivedCount)
+        assertTrue("s-arch-1" in optimistic.archivingIds)
+        assertTrue(optimistic.activeVisible.any { it.id == "s-arch-1" })
+        assertTrue(optimistic.archivedVisible.none { it.id == "s-arch-1" })
+
+        releasePatch.countDown()
+        val settled = withTimeout(5_000) { vm.state.first { "s-arch-1" !in it.archivingIds } }
+        assertEquals(1, patchAttempts.get())
+        assertEquals(1, settled.effectiveArchivedCount)
+
+        // Matching SSE upsert does not double-decrement archivedCount.
+        allowUpsert.countDown()
+        val afterUpsert = withTimeout(5_000) {
+            vm.state.first { it.activeVisible.firstOrNull()?.title == "Archived 1 synced" }
+        }
+        assertEquals(1, afterUpsert.effectiveArchivedCount)
+
+        // Failed restore rolls back item & count and surfaces localized error.
+        failNextPatch.set(true)
+        withContext(mainDispatcher) { vm.archive("s-arch-2", false) }
+        val rolledBack = withTimeout(5_000) { vm.state.first { it.error != null && "s-arch-2" !in it.archivingIds } }
+        assertEquals("res:error_restore_chat", rolledBack.error)
+        assertEquals(1, rolledBack.effectiveArchivedCount)
+        assertEquals(listOf("s-arch-2"), rolledBack.archivedVisible.map { it.id })
+
+        // Cross-screen update from ChatViewModel syncs active/archived lists and count idempotently.
+        val restoredFromChat = SessionSummaryDto(
+            id = "s-arch-2",
+            title = "Archived 2",
+            project = "alpha",
+            archived = false,
+            updatedAt = 600,
+        )
+        withContext(mainDispatcher) {
+            vm.applySessionArchiveUpdate(restoredFromChat)
+            vm.applySessionArchiveUpdate(restoredFromChat)
+        }
+        val synced = vm.state.value
+        assertEquals(0, synced.effectiveArchivedCount)
+        assertTrue(synced.archivedVisible.isEmpty())
+        assertEquals("s-arch-2", synced.activeVisible.first().id)
+    }
+
     private fun sseResponse(payload: String): MockResponse {
         val bytes = payload.toByteArray(Charsets.UTF_8).size.toLong().coerceAtLeast(1L)
         return MockResponse.Builder()
@@ -320,6 +446,8 @@ class SessionsViewModelTest {
                 text = { id ->
                     when (id) {
                         R.string.error_load_chats -> "res:error_load_chats"
+                        R.string.error_archive_chat -> "res:error_archive_chat"
+                        R.string.error_restore_chat -> "res:error_restore_chat"
                         R.string.error_unreachable -> "res:unreachable"
                         else -> "res:$id"
                     }

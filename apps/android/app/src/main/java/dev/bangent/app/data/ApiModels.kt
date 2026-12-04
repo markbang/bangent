@@ -280,6 +280,45 @@ data class ExtensionsDto(val extensions: List<ExtensionDto> = emptyList())
 data class ExtensionBody(val name: String)
 
 @Serializable
+data class DiagnosticsServerDto(
+    val status: String = "unknown",
+    val latencyMs: Long = 0,
+    val code: String = "unknown",
+)
+
+@Serializable
+data class DiagnosticsAgentDto(
+    val status: String = "unknown",
+    val latencyMs: Long = 0,
+    val code: String = "unknown",
+)
+
+@Serializable
+data class DiagnosticsSandboxDto(
+    val status: String = "unknown",
+    val mode: String = "unknown",
+    val latencyMs: Long = 0,
+    val code: String = "unknown",
+)
+
+@Serializable
+data class DiagnosticsModelDto(
+    val status: String = "unknown",
+    val provider: String? = null,
+    val model: String? = null,
+    val code: String = "unknown",
+)
+
+@Serializable
+data class DiagnosticsReportDto(
+    val checkedAt: Long = 0,
+    val server: DiagnosticsServerDto = DiagnosticsServerDto(),
+    val agent: DiagnosticsAgentDto = DiagnosticsAgentDto(),
+    val sandbox: DiagnosticsSandboxDto = DiagnosticsSandboxDto(),
+    val model: DiagnosticsModelDto = DiagnosticsModelDto(),
+)
+
+@Serializable
 data class TokenTotalsDto(
     val input: Long = 0,
     val output: Long = 0,
