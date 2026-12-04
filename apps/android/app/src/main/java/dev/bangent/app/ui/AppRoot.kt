@@ -25,6 +25,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
@@ -35,8 +38,12 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import dev.bangent.app.AppContainer
+import dev.bangent.app.data.AppLanguage
 import dev.bangent.app.data.AuthState
 import dev.bangent.app.data.ThemeMode
+import dev.bangent.app.data.localizedConfiguration
+import dev.bangent.app.data.unwrapLocalized
+import dev.bangent.app.data.withAppLanguage
 import dev.bangent.app.ui.auth.AccountsScreen
 import dev.bangent.app.ui.auth.LoginScreen
 import dev.bangent.app.ui.chat.ChatScreen
@@ -60,28 +67,52 @@ import dev.bangent.app.R
 import androidx.compose.ui.res.stringResource
 
 @Composable
+fun LocalizedAppContent(
+    language: AppLanguage,
+    content: @Composable () -> Unit,
+) {
+    val baseContext = LocalContext.current.unwrapLocalized()
+    val baseConfig = LocalConfiguration.current
+    val effectiveConfig = remember(baseConfig, language) {
+        localizedConfiguration(baseConfig, language)
+    }
+    val effectiveContext = remember(baseContext, effectiveConfig, language) {
+        baseContext.withAppLanguage(language, baseConfig)
+    }
+    CompositionLocalProvider(
+        LocalContext provides effectiveContext,
+        LocalConfiguration provides effectiveConfig,
+        LocalResources provides effectiveContext.resources,
+        content = content,
+    )
+}
+
+@Composable
 fun AppRoot(container: AppContainer) {
     val auth by container.session.auth.collectAsStateWithLifecycle()
     val theme by container.theme.collectAsStateWithLifecycle()
+    val language by container.language.collectAsStateWithLifecycle()
     val dark = when (theme.mode) {
         ThemeMode.System -> isSystemInDarkTheme()
         ThemeMode.Light -> false
         ThemeMode.Dark -> true
     }
-    BangentTheme(darkTheme = dark) {
-        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-            AnimatedContent(
-                targetState = auth,
-                contentKey = { if (it is AuthState.SignedIn) it.api else it::class },
-                transitionSpec = { (fadeIn(Motion.base()) + scaleIn(Motion.spatial(), initialScale = 0.94f)) togetherWith fadeOut(Motion.fast()) },
-                label = "auth",
-            ) { state ->
-                when (state) {
-                    AuthState.Loading -> Splash()
-                    is AuthState.Accounts -> AccountsScreen(container, state)
-                    is AuthState.Server -> ConnectScreen(container, state)
-                    is AuthState.Credentials -> LoginScreen(container, state)
-                    is AuthState.SignedIn -> SignedInNavigation(container, state)
+    LocalizedAppContent(language = language) {
+        BangentTheme(darkTheme = dark) {
+            Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                AnimatedContent(
+                    targetState = auth,
+                    contentKey = { if (it is AuthState.SignedIn) it.api else it::class },
+                    transitionSpec = { (fadeIn(Motion.base()) + scaleIn(Motion.spatial(), initialScale = 0.94f)) togetherWith fadeOut(Motion.fast()) },
+                    label = "auth",
+                ) { state ->
+                    when (state) {
+                        AuthState.Loading -> Splash()
+                        is AuthState.Accounts -> AccountsScreen(container, state)
+                        is AuthState.Server -> ConnectScreen(container, state)
+                        is AuthState.Credentials -> LoginScreen(container, state)
+                        is AuthState.SignedIn -> SignedInNavigation(container, state)
+                    }
                 }
             }
         }

@@ -659,47 +659,8 @@ private fun DialogAsk(dialog: JsonObject, actions: ChatActions) {
 
 @Composable
 private fun UsageDialog(state: ChatUiState, onDismiss: () -> Unit) {
-    val colors = Bangent.colors
-    val stats = state.stats
-    val usage = stats?.contextUsage
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.usage_title), style = TextStyles.heading) },
-        text = {
-            Column(Modifier.widthIn(min = 240.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (usage != null) {
-                    val percent = usage.percent ?: 0.0
-                    LinearProgressIndicator(
-                        progress = { (percent / 100.0).toFloat().coerceIn(0f, 1f) },
-                        modifier = Modifier.fillMaxWidth(),
-                        color = colors.ink,
-                        trackColor = colors.surface2,
-                        drawStopIndicator = {},
-                    )
-                    Text(
-                        stringResource(R.string.context_used, format(usage.tokens ?: 0), format(usage.contextWindow)),
-                        style = TextStyles.mono,
-                        color = colors.ink,
-                    )
-                }
-                stats?.tokens?.let { tokens ->
-                    Text(
-                        stringResource(
-                            R.string.usage_tokens_in_out,
-                            tokens.string("input") ?: "0",
-                            tokens.string("output") ?: "0",
-                        ),
-                        style = TextStyles.mono,
-                        color = colors.ink2,
-                    )
-                }
-            }
-        },
-        confirmButton = { QuietButton(stringResource(R.string.close), onClick = onDismiss) },
-    )
+    dev.bangent.app.ui.usage.SessionUsageDialog(state = state, onDismiss = onDismiss)
 }
-
-private fun format(value: Number): String = NumberFormat.getIntegerInstance().format(value)
 
 /** A row that arrived while the chat was open rises the last few dp into place. */
 @Composable

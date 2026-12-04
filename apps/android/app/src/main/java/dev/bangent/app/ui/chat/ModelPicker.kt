@@ -2,12 +2,15 @@ package dev.bangent.app.ui.chat
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -15,7 +18,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Check
@@ -23,9 +25,14 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
@@ -34,6 +41,7 @@ import dev.bangent.app.R
 import dev.bangent.app.data.ModelDto
 import dev.bangent.app.ui.components.DotLattice
 import dev.bangent.app.ui.components.SectionLabel
+import dev.bangent.app.ui.components.pressScale
 import dev.bangent.app.ui.theme.Bangent
 import dev.bangent.app.ui.theme.Radius
 import dev.bangent.app.ui.theme.TextStyles
@@ -47,11 +55,12 @@ fun ModelPickerSheet(
     onDismiss: () -> Unit,
 ) {
     val colors = Bangent.colors
+    val haptic = LocalHapticFeedback.current
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = colors.surface,
         tonalElevation = 0.dp,
-        shape = RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp),
+        shape = Radius.sheetTop,
     ) {
         Column(
             Modifier
@@ -82,17 +91,34 @@ fun ModelPickerSheet(
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     levels.forEach { option ->
                         val chosen = option == level
-                        Text(
-                            option,
-                            style = TextStyles.control,
-                            color = if (chosen) colors.ink else colors.ink2,
+                        val source = remember(option) { MutableInteractionSource() }
+                        Box(
                             modifier = Modifier
-                                .heightIn(min = 40.dp)
-                                .background(if (chosen) colors.surface2 else colors.surface, Radius.sm)
+                                .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
+                                .selectable(
+                                    selected = chosen,
+                                    interactionSource = source,
+                                    indication = null,
+                                    role = Role.RadioButton,
+                                ) {
+                                    if (!chosen) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onSelectThinking(option)
+                                }
+                                .pressScale(source)
+                                .clip(Radius.sm)
+                                .background(if (chosen) colors.surface2 else colors.surface)
                                 .border(1.dp, if (chosen) colors.fieldEdge else colors.hairline, Radius.sm)
-                                .selectable(selected = chosen, role = Role.RadioButton) { onSelectThinking(option) }
+                                .indication(source, ripple(color = colors.ink))
                                 .padding(horizontal = 14.dp, vertical = 10.dp),
-                        )
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                option,
+                                style = TextStyles.control,
+                                color = if (chosen) colors.ink else colors.ink2,
+                                maxLines = 1,
+                            )
+                        }
                     }
                 }
             }
@@ -103,12 +129,26 @@ fun ModelPickerSheet(
 @Composable
 internal fun ModelRow(model: ModelDto, selected: Boolean, onClick: () -> Unit) {
     val colors = Bangent.colors
+    val haptic = LocalHapticFeedback.current
+    val source = remember(model.provider, model.id) { MutableInteractionSource() }
     Row(
         Modifier
             .fillMaxWidth()
             .heightIn(min = 52.dp)
-            .background(if (selected) colors.surface2 else colors.surface, Radius.sm)
-            .selectable(selected = selected, role = Role.RadioButton, onClick = onClick)
+            .selectable(
+                selected = selected,
+                interactionSource = source,
+                indication = null,
+                role = Role.RadioButton,
+                onClick = {
+                    if (!selected) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onClick()
+                },
+            )
+            .pressScale(source)
+            .clip(Radius.sm)
+            .background(if (selected) colors.surface2 else colors.surface)
+            .indication(source, ripple(color = colors.ink))
             .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),

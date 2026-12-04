@@ -2,6 +2,7 @@ package dev.bangent.app.ui.usage
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -19,12 +20,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -34,26 +37,38 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
-import dev.bangent.app.data.ApiClient
 import dev.bangent.app.R
+import dev.bangent.app.data.ApiClient
 import dev.bangent.app.data.UsageCalendar
 import dev.bangent.app.data.UsageReportDto
 import dev.bangent.app.data.UsageTotalsDto
 import dev.bangent.app.data.formatTokens
+import dev.bangent.app.data.primaryLocale
+import dev.bangent.app.ui.chat.ChatUiState
 import dev.bangent.app.ui.components.DotLattice
 import dev.bangent.app.ui.components.IconAction
 import dev.bangent.app.ui.components.InlineError
+import dev.bangent.app.ui.components.QuietButton
 import dev.bangent.app.ui.components.SectionLabel
 import dev.bangent.app.ui.theme.Bangent
+import dev.bangent.app.ui.theme.Radius
 import dev.bangent.app.ui.theme.TextStyles
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
@@ -63,7 +78,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import java.text.NumberFormat
-import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
@@ -151,11 +165,13 @@ private fun projectName(project: String, root: String?): String =
 @Composable
 private fun Figures(total: UsageTotalsDto) {
     val colors = Bangent.colors
+    val locale = LocalConfiguration.current.primaryLocale()
+    val integerFormat = remember(locale) { NumberFormat.getIntegerInstance(locale) }
     val hit = UsageCalendar.cacheHitRate(total.tokens)
     val figures = listOf(
         stringResource(R.string.usage_tokens) to formatTokens(total.tokens.total),
         stringResource(R.string.usage_cost) to UsageCalendar.costText(total.cost),
-        stringResource(R.string.usage_calls) to NumberFormat.getIntegerInstance().format(total.calls),
+        stringResource(R.string.usage_calls) to integerFormat.format(total.calls),
         stringResource(R.string.usage_cache_hit) to (hit?.let { "$it%" } ?: "—"),
     )
     FlowRow(horizontalArrangement = Arrangement.spacedBy(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -170,85 +186,261 @@ private fun Figures(total: UsageTotalsDto) {
 
 private val Cell = 14.dp
 private val Gap = 3.dp
+internal const val HEATMAP_GRID_TAG = "usage_heatmap_grid"
+internal const val HEATMAP_READOUT_TAG = "usage_heatmap_readout"
 
 /**
- * 53 Sunday-first weeks, one column each, scrolled to the newest. Tapping a day reads it out on the line below; the weekday
- * labels stay put while the weeks scroll.
+ * 53 Sunday-first weeks, one column each, scrolled to the newest. Tapping or press-and-drag scrubbing
+ * reads the day out on the line below with subtle per-cell haptics; weekday labels stay put while the
+ * weeks scroll.
  */
 @Composable
 private fun Heatmap(report: UsageReportDto) {
     val colors = Bangent.colors
-    val weeks = remember(report) { UsageCalendar.weeksOf(report.from, report.to) }
+    val locale = LocalConfiguration.current.primaryLocale()
+    val density = LocalDensity.current
+    val layoutDirection = LocalLayoutDirection.current
+    val haptic = LocalHapticFeedback.current
+    val weeks = remember(report) { UsageCalendar.safeWeeksOf(report.from, report.to) }
     val levels = remember(report) { UsageCalendar.levelsOf(report.days) }
     val byDate = remember(report) { report.days.associateBy { it.date } }
-    var selected by remember(report) { mutableStateOf(report.to) }
+    val initialSelected = remember(report, weeks) { UsageCalendar.initialSelectedDate(report, weeks) }
+    val selectedState = remember(report, initialSelected) { mutableStateOf(initialSelected) }
+    val selected = selectedState.value
+    var scrubbing by remember(report) { mutableStateOf(false) }
     val scroll = rememberScrollState()
     LaunchedEffect(scroll.maxValue) { scroll.scrollTo(scroll.maxValue) }
     val steps = listOf(colors.surface2) + colors.heat
-    val dayFormat = remember { DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM) }
-    val shape = RoundedCornerShape(2.dp)
+    val dayFormat = remember(locale) { DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(locale) }
+    val integerFormat = remember(locale) { NumberFormat.getIntegerInstance(locale) }
+    val shape = Radius.xs
+    val cellPx = with(density) { Cell.toPx() }
+    val gapPx = with(density) { Gap.toPx() }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row {
-            Column(Modifier.padding(end = 4.dp), verticalArrangement = Arrangement.spacedBy(Gap)) {
-                val names = remember { java.time.DayOfWeek.entries }
-                for (index in 0 until 7) {
-                    val day = names[(index + 6) % 7]
-                    Box(Modifier.height(Cell), contentAlignment = Alignment.CenterStart) {
-                        if (index % 2 == 1) {
-                            Text(day.getDisplayName(java.time.format.TextStyle.SHORT, java.util.Locale.getDefault()), style = TextStyles.caption, color = colors.ink2, maxLines = 1)
+        if (weeks.isNotEmpty()) {
+            Row {
+                Column(Modifier.padding(end = 4.dp), verticalArrangement = Arrangement.spacedBy(Gap)) {
+                    val names = remember { java.time.DayOfWeek.entries }
+                    for (index in 0 until 7) {
+                        val day = names[(index + 6) % 7]
+                        Box(Modifier.height(Cell), contentAlignment = Alignment.CenterStart) {
+                            if (index % 2 == 1) {
+                                Text(day.getDisplayName(java.time.format.TextStyle.SHORT, locale), style = TextStyles.caption, color = colors.ink2, maxLines = 1)
+                            }
                         }
                     }
                 }
-            }
-            Row(Modifier.horizontalScroll(scroll), horizontalArrangement = Arrangement.spacedBy(Gap)) {
-                weeks.forEach { week ->
-                    Column(verticalArrangement = Arrangement.spacedBy(Gap)) {
-                        week.forEach { date ->
-                            if (date == null) {
-                                Spacer(Modifier.size(Cell))
-                            } else {
-                                val chosen = date == selected
-                                Box(
-                                    Modifier
-                                        .size(Cell)
-                                        .background(steps[levels[date] ?: 0], shape)
-                                        .then(if (chosen) Modifier.border(1.dp, colors.ink, shape) else Modifier)
-                                        .selectable(selected = chosen, role = Role.RadioButton) { selected = date },
+                Box(Modifier.horizontalScroll(scroll).testTag(HEATMAP_GRID_TAG)) {
+                    Row(
+                        modifier = Modifier
+                            .pointerInput(weeks, cellPx, gapPx, layoutDirection, selectedState) {
+                                fun pick(x: Float, y: Float, forceHaptic: Boolean) {
+                                    val effectiveX = if (layoutDirection == LayoutDirection.Rtl) size.width - x else x
+                                    val target = UsageCalendar.dateAtOffset(weeks, effectiveX, y, cellPx, gapPx) ?: return
+                                    if (target != selectedState.value) {
+                                        selectedState.value = target
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    } else if (forceHaptic) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    }
+                                }
+                                detectDragGesturesAfterLongPress(
+                                    onDragStart = { offset ->
+                                        scrubbing = true
+                                        pick(offset.x, offset.y, forceHaptic = true)
+                                    },
+                                    onDragEnd = { scrubbing = false },
+                                    onDragCancel = { scrubbing = false },
+                                    onDrag = { change, _ ->
+                                        change.consume()
+                                        pick(change.position.x, change.position.y, forceHaptic = false)
+                                    },
                                 )
+                            },
+                        horizontalArrangement = Arrangement.spacedBy(Gap),
+                    ) {
+                        weeks.forEach { week ->
+                            Column(verticalArrangement = Arrangement.spacedBy(Gap)) {
+                                week.forEach { date ->
+                                    if (date == null) {
+                                        Spacer(Modifier.size(Cell))
+                                    } else {
+                                        val chosen = date == selected
+                                        val borderWidth = if (scrubbing) 1.5.dp else 1.dp
+                                        Box(
+                                            Modifier
+                                                .size(Cell)
+                                                .background(steps[levels[date] ?: 0], shape)
+                                                .then(if (chosen) Modifier.border(borderWidth, colors.ink, shape) else Modifier)
+                                                .selectable(selected = chosen, role = Role.RadioButton) {
+                                                    if (selectedState.value != date) {
+                                                        selectedState.value = date
+                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    }
+                                                },
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
                 }
             }
         }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            val day = byDate[selected]
-            val label = LocalDate.parse(selected).format(dayFormat)
-            Text(
-                if (day == null) {
-                    stringResource(R.string.usage_no_day, label)
+        if (selected.isNotBlank() || weeks.isNotEmpty()) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                val day = byDate[selected]
+                val label = UsageCalendar.formatDate(selected, dayFormat)
+                Text(
+                    if (day == null) {
+                        stringResource(R.string.usage_no_day, label)
+                    } else {
+                        stringResource(
+                            R.string.usage_day,
+                            label,
+                            formatTokens(day.tokens.total),
+                            UsageCalendar.costText(day.cost),
+                            integerFormat.format(day.calls),
+                        )
+                    },
+                    style = TextStyles.mono,
+                    color = colors.ink2,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).testTag(HEATMAP_READOUT_TAG),
+                )
+            }
+        }
+        if (weeks.isNotEmpty()) {
+            Row(horizontalArrangement = Arrangement.spacedBy(Gap), verticalAlignment = Alignment.CenterVertically) {
+                Text(stringResource(R.string.usage_less), style = TextStyles.caption, color = colors.ink2, modifier = Modifier.padding(end = 4.dp))
+                steps.forEach { Box(Modifier.size(Cell).background(it, shape)) }
+                Text(stringResource(R.string.usage_more), style = TextStyles.caption, color = colors.ink2, modifier = Modifier.padding(start = 4.dp))
+            }
+        }
+    }
+}
+
+/** Complete session usage diagnostics dialog invoked from the chat screen. */
+@Composable
+internal fun SessionUsageDialog(state: ChatUiState, onDismiss: () -> Unit) {
+    val colors = Bangent.colors
+    val locale = LocalConfiguration.current.primaryLocale()
+    val integerFormat = remember(locale) { NumberFormat.getIntegerInstance(locale) }
+    val diagnostics = remember(state.stats, state.view) {
+        UsageCalendar.sessionDiagnostics(state.stats, state.view)
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = Radius.lg,
+        containerColor = colors.surface,
+        tonalElevation = 0.dp,
+        title = { Text(stringResource(R.string.usage_title), style = TextStyles.heading, color = colors.ink) },
+        text = {
+            Column(Modifier.widthIn(min = 240.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (!diagnostics.hasAnyData) {
+                    Text(stringResource(R.string.usage_unavailable), style = TextStyles.body, color = colors.ink2)
                 } else {
-                    stringResource(
-                        R.string.usage_day,
-                        label,
-                        formatTokens(day.tokens.total),
-                        UsageCalendar.costText(day.cost),
-                        NumberFormat.getIntegerInstance().format(day.calls),
-                    )
-                },
-                style = TextStyles.mono,
-                color = colors.ink2,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(Gap), verticalAlignment = Alignment.CenterVertically) {
-            Text(stringResource(R.string.usage_less), style = TextStyles.caption, color = colors.ink2, modifier = Modifier.padding(end = 4.dp))
-            steps.forEach { Box(Modifier.size(Cell).background(it, shape)) }
-            Text(stringResource(R.string.usage_more), style = TextStyles.caption, color = colors.ink2, modifier = Modifier.padding(start = 4.dp))
-        }
+                    diagnostics.contextWindow?.let { window ->
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            val percent = diagnostics.contextPercent ?: 0.0
+                            LinearProgressIndicator(
+                                progress = { (percent / 100.0).toFloat().coerceIn(0f, 1f) },
+                                modifier = Modifier.fillMaxWidth(),
+                                color = colors.ink,
+                                trackColor = colors.surface2,
+                                drawStopIndicator = {},
+                            )
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                val summary = diagnostics.contextTokens?.let { used ->
+                                    stringResource(
+                                        R.string.context_used,
+                                        integerFormat.format(used),
+                                        integerFormat.format(window),
+                                    )
+                                } ?: stringResource(R.string.context_waiting, integerFormat.format(window))
+                                Text(
+                                    summary,
+                                    style = TextStyles.mono,
+                                    color = colors.ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                diagnostics.contextPercent?.let { pct ->
+                                    Text(
+                                        "${Math.round(pct)}%",
+                                        style = TextStyles.mono,
+                                        color = colors.ink2,
+                                        modifier = Modifier.padding(start = 8.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        UsageMetricRow(
+                            label = stringResource(R.string.usage_speed),
+                            value = diagnostics.speedTokPerSec?.let {
+                                stringResource(R.string.usage_speed_value, Math.round(it))
+                            } ?: "—",
+                        )
+                        UsageMetricRow(
+                            label = stringResource(R.string.usage_cache_hit),
+                            value = diagnostics.cacheHitPercent?.let { "$it%" } ?: "—",
+                        )
+                        diagnostics.tokens?.let { tokens ->
+                            UsageMetricRow(
+                                label = stringResource(R.string.usage_cache_read),
+                                value = formatTokens(tokens.cacheRead),
+                            )
+                            UsageMetricRow(
+                                label = stringResource(R.string.usage_cache_write),
+                                value = formatTokens(tokens.cacheWrite),
+                            )
+                            UsageMetricRow(
+                                label = stringResource(R.string.usage_input),
+                                value = formatTokens(tokens.input),
+                            )
+                            UsageMetricRow(
+                                label = stringResource(R.string.usage_output),
+                                value = formatTokens(tokens.output),
+                            )
+                        }
+                        UsageMetricRow(
+                            label = stringResource(R.string.usage_cost),
+                            value = UsageCalendar.costText(diagnostics.cost ?: 0.0),
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = { QuietButton(stringResource(R.string.close), onClick = onDismiss) },
+    )
+}
+
+@Composable
+private fun UsageMetricRow(label: String, value: String) {
+    val colors = Bangent.colors
+    Row(
+        Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            label,
+            style = TextStyles.caption,
+            color = colors.ink2,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f).padding(end = 12.dp),
+        )
+        Text(value, style = TextStyles.mono, color = colors.ink, maxLines = 1)
     }
 }
 
@@ -256,7 +448,8 @@ private fun Heatmap(report: UsageReportDto) {
 @Composable
 private fun Table(title: String, column: String, rows: List<Triple<String, String?, UsageTotalsDto>>) {
     val colors = Bangent.colors
-    val count = NumberFormat.getIntegerInstance()
+    val locale = LocalConfiguration.current.primaryLocale()
+    val count = remember(locale) { NumberFormat.getIntegerInstance(locale) }
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(title, style = TextStyles.heading, color = colors.ink, modifier = Modifier.padding(bottom = 4.dp))
         Row(Modifier.fillMaxWidth()) {

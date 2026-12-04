@@ -3,7 +3,10 @@ package dev.bangent.app.ui.settings
 import android.app.Application
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import dev.bangent.app.AppContainer
+import dev.bangent.app.R
 import dev.bangent.app.data.ApiClient
+import dev.bangent.app.data.AppLanguage
 import dev.bangent.app.data.AppPreferences
 import dev.bangent.app.data.ExtensionDto
 import dev.bangent.app.data.ModelDto
@@ -30,12 +33,14 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.util.Locale
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -47,14 +52,19 @@ class SettingsViewModelTest {
     private val context: Context
         get() = ApplicationProvider.getApplicationContext()
 
+    private lateinit var initialLocale: Locale
+
     @Before
     fun setUp() {
+        initialLocale = Locale.getDefault()
         Dispatchers.setMain(UnconfinedTestDispatcher())
         context.getSharedPreferences("bangent", Context.MODE_PRIVATE).edit().clear().commit()
+        context.getSharedPreferences("bangent_accounts", Context.MODE_PRIVATE).edit().clear().commit()
     }
 
     @After
     fun tearDown() {
+        Locale.setDefault(initialLocale)
         Dispatchers.resetMain()
     }
 
@@ -233,6 +243,55 @@ class SettingsViewModelTest {
 
         prefs.removeLegacyAccounts()
         assertTrue(prefs.legacyAccounts().entries.isEmpty())
+    }
+
+    @Test
+    fun `AppPreferences persists AppLanguage, migrates locale tags, and falls back on unknown values`() {
+        val prefs = AppPreferences(context)
+        assertEquals(AppLanguage.System, prefs.appLanguage())
+
+        prefs.saveLanguage(AppLanguage.Chinese)
+        assertEquals(AppLanguage.Chinese.name, prefs.appLanguageRaw)
+        assertEquals(AppLanguage.Chinese, AppPreferences(context).appLanguage())
+
+        prefs.saveLanguage(AppLanguage.English)
+        assertEquals(AppLanguage.English, AppPreferences(context).appLanguage())
+
+        // Legacy or BCP-47 tags migrate cleanly to the corresponding AppLanguage.
+        assertEquals(AppLanguage.Chinese, AppLanguage.parse("zh-CN"))
+        assertEquals(AppLanguage.Chinese, AppLanguage.parse("zh_CN"))
+        assertEquals(AppLanguage.Chinese, AppLanguage.parse("zh-Hans"))
+        assertEquals(AppLanguage.English, AppLanguage.parse("en-US"))
+        assertEquals(AppLanguage.System, AppLanguage.parse("auto"))
+        assertEquals(AppLanguage.System, AppLanguage.parse(""))
+        assertEquals(AppLanguage.System, AppLanguage.parse(null))
+
+        prefs.appLanguageRaw = "CorruptedLocale"
+        assertEquals(AppLanguage.System, prefs.appLanguage())
+    }
+
+    @Test
+    fun `AppContainer updates localized strings and preserves AccountViewModelStores across language switches`() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val container = AppContainer(app)
+        val api = fakeApi { request -> jsonResponse(request, "{}") }
+        val ownerBefore = container.viewModelStoreOwner(api)
+
+        container.setLanguage(AppLanguage.Chinese)
+        assertEquals(AppLanguage.Chinese, container.language.value)
+        assertEquals("设置", container.text(R.string.settings))
+        assertEquals(AppLanguage.Chinese, AppPreferences(app).appLanguage())
+        assertSame(ownerBefore, container.viewModelStoreOwner(api))
+
+        container.setLanguage(AppLanguage.English)
+        assertEquals(AppLanguage.English, container.language.value)
+        assertEquals("Settings", container.text(R.string.settings))
+        assertEquals(AppLanguage.English, AppPreferences(app).appLanguage())
+        assertSame(ownerBefore, container.viewModelStoreOwner(api))
+
+        container.setLanguage(AppLanguage.System)
+        assertEquals(AppLanguage.System, container.language.value)
+        assertSame(ownerBefore, container.viewModelStoreOwner(api))
     }
 
     private fun fakeApi(handler: (Request) -> Response): ApiClient {

@@ -24,11 +24,15 @@ val GeistMono = FontFamily(
     Font(R.font.geist_mono_medium, FontWeight.Medium),
 )
 
-/** One 6 dp corner for controls, 8 for small panels, 12 for a menu, sheet or dialog. */
+/** Shared corner scale from `docs/design/tokens.json`: 6 dp controls, 8 dp panels, 12 dp menus/sheets/dialogs, 16 dp xl, pill. */
 object Radius {
+    val xs = RoundedCornerShape(2.dp)
     val sm = RoundedCornerShape(6.dp)
     val md = RoundedCornerShape(8.dp)
     val lg = RoundedCornerShape(12.dp)
+    val xl = RoundedCornerShape(16.dp)
+    val pill = RoundedCornerShape(999.dp)
+    val sheetTop = RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp)
 }
 
 val BangentShapes = Shapes(

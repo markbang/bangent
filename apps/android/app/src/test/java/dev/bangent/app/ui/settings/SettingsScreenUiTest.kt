@@ -1,19 +1,28 @@
 package dev.bangent.app.ui.settings
 
 import android.app.Application
+import android.content.Context
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.test.core.app.ApplicationProvider
 import com.github.takahirom.roborazzi.captureRoboImage
 import dev.bangent.app.data.ApiClient
+import dev.bangent.app.data.AppLanguage
+import dev.bangent.app.data.AppPreferences
 import dev.bangent.app.data.AuthState
 import dev.bangent.app.data.ExtensionDto
 import dev.bangent.app.data.ModelDto
@@ -21,6 +30,7 @@ import dev.bangent.app.data.SettingsDto
 import dev.bangent.app.data.ThemeMode
 import dev.bangent.app.ui.BangentPreviewSurface
 import dev.bangent.app.ui.DeviceQualifiers
+import dev.bangent.app.ui.LocalizedAppContent
 import dev.bangent.app.ui.assertMinTouchHeight
 import dev.bangent.app.ui.assertMinTouchTarget
 import dev.bangent.app.ui.previewFile
@@ -97,9 +107,15 @@ class SettingsScreenUiTest {
         assertEquals(LightTokens, observedColors)
         composeRule.onNodeWithText("设置").assertIsDisplayed()
         composeRule.onNodeWithText("外观").assertIsDisplayed()
-        composeRule.onNodeWithText("跟随系统").assertIsDisplayed()
-        composeRule.onNodeWithText("浅色").assertIsDisplayed()
-        composeRule.onNodeWithText("深色").assertIsDisplayed()
+        composeRule.onNodeWithText("语言").assertIsDisplayed()
+        val systemOptions = composeRule.onAllNodesWithText("跟随系统")
+        systemOptions.assertCountEquals(2)
+        systemOptions[0].assertIsDisplayed().assertMinTouchHeight()
+        systemOptions[1].assertIsDisplayed().assertMinTouchHeight()
+        composeRule.onNodeWithText("浅色").assertIsDisplayed().assertMinTouchHeight()
+        composeRule.onNodeWithText("深色").assertIsDisplayed().assertMinTouchHeight()
+        composeRule.onNodeWithText("English").assertIsDisplayed().assertMinTouchHeight()
+        composeRule.onNodeWithText("简体中文").assertIsDisplayed().assertMinTouchHeight()
         composeRule.onNodeWithText("默认模型").assertIsDisplayed()
         composeRule.onNodeWithText("Claude Sonnet 4").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("返回").assertMinTouchTarget()
@@ -143,9 +159,15 @@ class SettingsScreenUiTest {
         assertEquals(DarkTokens, observedColors)
         composeRule.onNodeWithText("Settings").assertIsDisplayed()
         composeRule.onNodeWithText("Appearance").assertIsDisplayed()
-        composeRule.onNodeWithText("System").assertIsDisplayed()
-        composeRule.onNodeWithText("Light").assertIsDisplayed()
-        composeRule.onNodeWithText("Dark").assertIsDisplayed()
+        composeRule.onNodeWithText("Language").assertIsDisplayed()
+        val systemOptions = composeRule.onAllNodesWithText("System")
+        systemOptions.assertCountEquals(2)
+        systemOptions[0].assertIsDisplayed().assertMinTouchHeight()
+        systemOptions[1].assertIsDisplayed().assertMinTouchHeight()
+        composeRule.onNodeWithText("Light").assertIsDisplayed().assertMinTouchHeight()
+        composeRule.onNodeWithText("Dark").assertIsDisplayed().assertMinTouchHeight()
+        composeRule.onNodeWithText("English").assertIsDisplayed().assertMinTouchHeight()
+        composeRule.onNodeWithText("简体中文").assertIsDisplayed().assertMinTouchHeight()
         composeRule.onNodeWithText("Default model").assertIsDisplayed()
         composeRule.onNodeWithText("Pi extensions").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithText("@bangent/pi-tools").performScrollTo().assertIsDisplayed()
@@ -154,5 +176,55 @@ class SettingsScreenUiTest {
 
         composeRule.onNodeWithText("Remove").performScrollTo().assertMinTouchHeight().performClick()
         assertEquals("@bangent/pi-tools", removedExtension)
+    }
+
+    @Test
+    @Config(qualifiers = DeviceQualifiers.EN_LIGHT_360)
+    fun settingsScreen_inAppLanguageSwitch_updatesImmediatelyAndPersists() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        context.getSharedPreferences("bangent", Context.MODE_PRIVATE).edit().clear().commit()
+        val prefs = AppPreferences(context)
+        var language by mutableStateOf(AppLanguage.System)
+
+        composeRule.setContent {
+            LocalizedAppContent(language = language) {
+                BangentPreviewSurface(darkTheme = false) {
+                    SettingsContent(
+                        signedIn = signedIn(),
+                        mode = ThemeMode.System,
+                        language = language,
+                        state = sampleState(),
+                        onBack = {},
+                        onMode = {},
+                        onLanguage = { next ->
+                            language = next
+                            prefs.saveLanguage(next)
+                        },
+                        onModel = {},
+                        onAddExtension = { _, _ -> },
+                        onRemoveExtension = {},
+                        onSignOut = {},
+                        onAccounts = {},
+                    )
+                }
+            }
+        }
+
+        composeRule.onNodeWithText("Settings").assertIsDisplayed()
+        composeRule.onNodeWithText("Language").assertIsDisplayed()
+        composeRule.onRoot().captureRoboImage(previewFile("settings_language_light_en_360"))
+
+        composeRule.onNodeWithText("简体中文").performClick()
+        composeRule.waitForIdle()
+        assertEquals(AppLanguage.Chinese, prefs.appLanguage())
+        composeRule.onNodeWithText("设置").assertIsDisplayed()
+        composeRule.onNodeWithText("语言").assertIsDisplayed()
+        composeRule.onRoot().captureRoboImage(previewFile("settings_language_light_zh_360"))
+
+        composeRule.onNodeWithText("English").performClick()
+        composeRule.waitForIdle()
+        assertEquals(AppLanguage.English, prefs.appLanguage())
+        composeRule.onNodeWithText("Settings").assertIsDisplayed()
+        composeRule.onNodeWithText("Language").assertIsDisplayed()
     }
 }

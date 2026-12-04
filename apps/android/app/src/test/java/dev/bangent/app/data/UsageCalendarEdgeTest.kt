@@ -1,11 +1,16 @@
 package dev.bangent.app.data
 
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.format.DateTimeFormatter
 import java.time.format.DateTimeParseException
+import java.util.Locale
 
 class UsageCalendarEdgeTest {
     @Test
@@ -101,5 +106,137 @@ class UsageCalendarEdgeTest {
             }
             assertTrue("Expected DateTimeParseException for ($from, $to)", threw)
         }
+    }
+
+    @Test
+    fun `safeWeeksOf, formatDate, and initialSelectedDate recover gracefully on empty or invalid dates`() {
+        assertEquals(emptyList<List<String?>>(), UsageCalendar.safeWeeksOf("", "2026-01-01"))
+        assertEquals(emptyList<List<String?>>(), UsageCalendar.safeWeeksOf("2026-01-01", "not-a-date"))
+        assertEquals(emptyList<List<String?>>(), UsageCalendar.safeWeeksOf("2025-02-29", "2025-03-01"))
+
+        val fmt = DateTimeFormatter.ofPattern("yyyy/MM/dd", Locale.US)
+        assertEquals("2026/12/04", UsageCalendar.formatDate("2026-12-04", fmt))
+        assertEquals("—", UsageCalendar.formatDate("", fmt))
+        assertEquals("—", UsageCalendar.formatDate("   ", fmt))
+        assertEquals("not-a-date", UsageCalendar.formatDate("not-a-date", fmt))
+        assertEquals("2025-02-29", UsageCalendar.formatDate("2025-02-29", fmt))
+
+        val validWeeks = UsageCalendar.safeWeeksOf("2025-11-30", "2026-12-04")
+        assertEquals(UsageCalendar.WEEK_COUNT, validWeeks.size)
+        val validReport = UsageReportDto(from = "2025-11-30", to = "2026-12-04")
+        assertEquals("2026-12-04", UsageCalendar.initialSelectedDate(validReport, validWeeks))
+
+        // Invalid `to` falls back to last non-null grid date, or last day entry when grid is empty.
+        val badToReport = UsageReportDto(from = "2025-11-30", to = "bad-date")
+        assertEquals("2026-12-04", UsageCalendar.initialSelectedDate(badToReport, validWeeks))
+
+        val emptyGridReport = UsageReportDto(
+            from = "",
+            to = "",
+            days = listOf(UsageDayDto(date = "2026-11-20", tokens = TokenTotalsDto(total = 100))),
+        )
+        assertEquals("2026-11-20", UsageCalendar.initialSelectedDate(emptyGridReport, emptyList()))
+        assertEquals("", UsageCalendar.initialSelectedDate(UsageReportDto(), emptyList()))
+    }
+
+    @Test
+    fun `dateAtOffset maps grid coordinates, gaps, bounds clamping, and trailing nulls accurately`() {
+        val weeks = UsageCalendar.weeksOf(from = "2025-11-30", to = "2026-12-04")
+        val cell = 14f
+        val gap = 3f
+        val stride = cell + gap
+
+        // Week 0, Sunday -> 2025-11-30; Week 0, Tuesday -> 2025-12-02.
+        assertEquals("2025-11-30", UsageCalendar.dateAtOffset(weeks, 5f, 5f, cell, gap))
+        assertEquals("2025-12-02", UsageCalendar.dateAtOffset(weeks, 5f, stride * 2 + 4f, cell, gap))
+
+        // Pointer resting in the 3px gap resolves cleanly without returning null.
+        assertEquals("2025-12-07", UsageCalendar.dateAtOffset(weeks, stride + cell + 1f, 2f, cell, gap))
+
+        // Negative / out-of-bounds offsets clamp cleanly to edges.
+        assertEquals("2025-11-30", UsageCalendar.dateAtOffset(weeks, -50f, -20f, cell, gap))
+
+        // Week 52 ends on Friday 2026-12-04 (weekday index 5); Saturday (index 6) is null -> clamps to Friday.
+        assertNull(weeks[52][6])
+        assertEquals("2026-12-04", UsageCalendar.dateAtOffset(weeks, stride * 52 + 7f, stride * 6 + 7f, cell, gap))
+        assertEquals("2026-12-04", UsageCalendar.dateAtOffset(weeks, stride * 80f, stride * 20f, cell, gap))
+
+        // Degenerate inputs return null cleanly.
+        assertNull(UsageCalendar.dateAtOffset(emptyList(), 5f, 5f, cell, gap))
+        assertNull(UsageCalendar.dateAtOffset(weeks, 5f, 5f, 0f, gap))
+        assertNull(UsageCalendar.dateAtOffset(weeks, Float.NaN, 5f, cell, gap))
+    }
+
+    @Test
+    fun `tokensFrom, outputSpeed, and sessionDiagnostics compute complete usage metrics safely`() {
+        val tokensJson = JsonObject(
+            mapOf(
+                "input" to JsonPrimitive(200),
+                "output" to JsonPrimitive(160),
+                "cacheRead" to JsonPrimitive(800),
+                "cacheWrite" to JsonPrimitive(0),
+                "total" to JsonPrimitive(1160),
+            ),
+        )
+        val parsed = UsageCalendar.tokensFrom(tokensJson)
+        assertNotNull(parsed)
+        assertEquals(TokenTotalsDto(input = 200, output = 160, cacheRead = 800, cacheWrite = 0, total = 1160), parsed)
+        assertNull(UsageCalendar.tokensFrom(null))
+
+        val view = ViewDto(
+            turns = listOf(
+                TurnDto(timestamp = 1_000L, durationMs = 1_000L),
+                TurnDto(timestamp = 4_000L, durationMs = 2_000L),
+            ),
+            messages = listOf(
+                JsonObject(
+                    mapOf(
+                        "role" to JsonPrimitive("assistant"),
+                        "timestamp" to JsonPrimitive(900L),
+                        "usage" to JsonObject(mapOf("output" to JsonPrimitive(500))),
+                    ),
+                ),
+                JsonObject(
+                    mapOf(
+                        "role" to JsonPrimitive("assistant"),
+                        "timestamp" to JsonPrimitive(2_500L),
+                        "usage" to JsonObject(mapOf("output" to JsonPrimitive(100))),
+                    ),
+                ),
+                JsonObject(
+                    mapOf(
+                        "role" to JsonPrimitive("assistant"),
+                        "timestamp" to JsonPrimitive(4_000L),
+                        "usage" to JsonObject(mapOf("output" to JsonPrimitive(60))),
+                    ),
+                ),
+            ),
+        )
+        // Newest turn spans (1_000, 4_000] with 100 + 60 = 160 output tokens over 2000ms -> 80 tok/s.
+        assertEquals(80.0, UsageCalendar.outputSpeed(view)!!, 0.001)
+
+        // Zero duration or no turns yields null speed.
+        assertNull(UsageCalendar.outputSpeed(ViewDto()))
+        assertNull(UsageCalendar.outputSpeed(view.copy(turns = listOf(TurnDto(timestamp = 4_000L, durationMs = 0L)))))
+
+        val stats = StatsDto(
+            tokens = tokensJson,
+            cost = 0.045,
+            contextUsage = ContextUsageDto(tokens = 25_000, contextWindow = 100_000, percent = null),
+        )
+        val diagnostics = UsageCalendar.sessionDiagnostics(stats, view)
+        assertTrue(diagnostics.hasAnyData)
+        assertEquals(25_000L, diagnostics.contextTokens)
+        assertEquals(100_000L, diagnostics.contextWindow)
+        assertEquals(25.0, diagnostics.contextPercent!!, 0.001)
+        assertEquals(80.0, diagnostics.speedTokPerSec!!, 0.001)
+        assertEquals(80, diagnostics.cacheHitPercent)
+        assertEquals(0.045, diagnostics.cost!!, 0.0001)
+
+        val empty = UsageCalendar.sessionDiagnostics(null, ViewDto())
+        assertFalse(empty.hasAnyData)
+        assertNull(empty.speedTokPerSec)
+        assertNull(empty.cacheHitPercent)
+        assertNull(empty.contextPercent)
     }
 }

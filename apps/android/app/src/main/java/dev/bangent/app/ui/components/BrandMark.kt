@@ -2,7 +2,6 @@ package dev.bangent.app.ui.components
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.size
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -11,9 +10,9 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import dev.bangent.app.ui.theme.Bangent
 
 private val BrandInk = Color(0xFF0E0E10)
 private val BrandPaper = Color(0xFFF7F6F3)
@@ -21,7 +20,7 @@ private val BrandBlue = Color(0xFF2F6FE4)
 
 @Composable
 fun BrandMark(modifier: Modifier = Modifier, size: Dp = 48.dp) {
-    val ink = if (MaterialTheme.colorScheme.background.luminance() < 0.5f) BrandPaper else BrandInk
+    val ink = if (Bangent.colors.dark) BrandPaper else BrandInk
     Canvas(modifier.size(size)) {
         val scale = this.size.minDimension / 256f
         val translateX = (this.size.width - 256f * scale) / 2f + (128f - 144.5f) * scale

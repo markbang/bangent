@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
@@ -38,6 +37,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.bangent.app.AppContainer
 import dev.bangent.app.BuildConfig
 import dev.bangent.app.R
+import dev.bangent.app.data.AppLanguage
 import dev.bangent.app.data.AuthState
 import dev.bangent.app.data.ModelDto
 import dev.bangent.app.data.ThemeMode
@@ -58,14 +58,17 @@ import dev.bangent.app.ui.theme.TextStyles
 @Composable
 fun SettingsScreen(container: AppContainer, viewModel: SettingsViewModel, signedIn: AuthState.SignedIn, onBack: () -> Unit) {
     val theme by container.theme.collectAsStateWithLifecycle()
+    val language by container.language.collectAsStateWithLifecycle()
     val state by viewModel.state.collectAsStateWithLifecycle()
     var choosingAccount by rememberSaveable { mutableStateOf(false) }
     SettingsContent(
         signedIn = signedIn,
         mode = theme.mode,
+        language = language,
         state = state,
         onBack = onBack,
         onMode = container::setThemeMode,
+        onLanguage = container::setLanguage,
         onModel = viewModel::saveModel,
         onAddExtension = viewModel::addExtension,
         onRemoveExtension = viewModel::removeExtension,
@@ -75,7 +78,7 @@ fun SettingsScreen(container: AppContainer, viewModel: SettingsViewModel, signed
     if (choosingAccount) AccountsSheet(container, signedIn.baseUrl) { choosingAccount = false }
 }
 
-/** Active configuration first: who and where, appearance, then what Pi starts new chats with. No cards, no rules. */
+/** Active configuration first: who and where, appearance, language, then what Pi starts new chats with. No cards, no rules. */
 @Composable
 fun SettingsContent(
     signedIn: AuthState.SignedIn,
@@ -88,6 +91,8 @@ fun SettingsContent(
     onRemoveExtension: (String) -> Unit,
     onSignOut: () -> Unit,
     onAccounts: () -> Unit,
+    language: AppLanguage = AppLanguage.System,
+    onLanguage: (AppLanguage) -> Unit = {},
 ) {
     val colors = Bangent.colors
     var choosing by rememberSaveable { mutableStateOf(false) }
@@ -135,6 +140,24 @@ fun SettingsContent(
                                 ThemeMode.System -> R.string.theme_system
                                 ThemeMode.Light -> R.string.theme_light
                                 ThemeMode.Dark -> R.string.theme_dark
+                            },
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                SectionLabel(stringResource(R.string.language))
+                Segmented(
+                    options = AppLanguage.entries,
+                    selected = language,
+                    onSelect = onLanguage,
+                    label = {
+                        stringResource(
+                            when (it) {
+                                AppLanguage.System -> R.string.language_system
+                                AppLanguage.English -> R.string.language_english
+                                AppLanguage.Chinese -> R.string.language_chinese
                             },
                         )
                     },
@@ -204,7 +227,7 @@ private fun DefaultModelSheet(models: List<ModelDto>, current: String?, onChoose
         onDismissRequest = onDismiss,
         containerColor = Bangent.colors.surface,
         tonalElevation = 0.dp,
-        shape = RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp),
+        shape = Radius.sheetTop,
     ) {
         Column(
             Modifier
