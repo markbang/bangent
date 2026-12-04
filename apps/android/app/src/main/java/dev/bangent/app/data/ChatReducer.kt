@@ -13,7 +13,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 
-data class FoldResult(val view: ViewDto, val reset: Boolean = false)
+data class FoldResult(val view: ViewDto, val reset: Boolean = false, val movedTo: String? = null)
 
 /** Folds one Pi/bangent record into a session view, mirroring the web client's reducer. */
 object ChatReducer {
@@ -198,6 +198,8 @@ object ChatReducer {
             )
 
             "bangent_reset" -> FoldResult(view, reset = true)
+
+            "bangent_moved" -> FoldResult(view, movedTo = record.string("sessionId")?.takeIf { it.isNotEmpty() })
 
             else -> FoldResult(view)
         }

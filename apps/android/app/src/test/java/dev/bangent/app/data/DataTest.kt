@@ -143,6 +143,16 @@ class ChatReducerTest {
     fun `reset asks the caller to resnapshot`() {
         val result = ChatReducer.fold(ViewDto(), record("""{"type":"bangent_reset"}"""))
         assertTrue(result.reset)
+        assertNull(result.movedTo)
+    }
+
+    @Test
+    fun `moved names the replacement session without asking for a reset`() {
+        val moved = ChatReducer.fold(ViewDto(), record("""{"type":"bangent_moved","sessionId":"s-next"}"""))
+        assertFalse(moved.reset)
+        assertEquals("s-next", moved.movedTo)
+        val blank = ChatReducer.fold(ViewDto(), record("""{"type":"bangent_moved","sessionId":""}"""))
+        assertNull(blank.movedTo)
     }
 
     @Test
@@ -279,5 +289,53 @@ class TranscriptTest {
         assertEquals("1.2k", formatTokens(1200))
         assertEquals("45k", formatTokens(45_000))
         assertEquals(DiffStats(1, 1), diffStats("--- a\n+++ b\n-old\n+new"))
+    }
+
+    @Test
+    fun `deferred tool results keep status and wait for on-demand fetch`() {
+        val compact = """[
+            {"role":"user","content":"edit it"},
+            {"role":"assistant","timestamp":1,"content":[
+                {"type":"toolCall","id":"c1","name":"edit","arguments":{"path":"a.kt"}},
+                {"type":"toolCall","id":"c2","name":"bash","arguments":{"command":"test"}}
+            ]},
+            {"role":"toolResult","toolCallId":"c1","isError":false,"content":[],"outputDeferred":true},
+            {"role":"toolResult","toolCallId":"c2","isError":true,"content":[],"outputDeferred":true}
+        ]"""
+        val trace = Transcript.blocks(view(compact))[1] as Block.Trace
+        val edit = (trace.items[0] as TraceItem.Tool).step
+        val bash = (trace.items[1] as TraceItem.Tool).step
+        assertTrue(edit.outputDeferred)
+        assertEquals(StepStatus.Done, edit.status)
+        assertNull(edit.output)
+        assertNull(edit.diff)
+        assertTrue(bash.outputDeferred)
+        assertEquals(StepStatus.Failed, bash.status)
+        assertNull(bash.output)
+    }
+
+    @Test
+    fun `inline and fetched edit results read details diff and prefer patch when both exist`() {
+        val inline = """[
+            {"role":"user","content":"edit"},
+            {"role":"assistant","timestamp":1,"content":[
+                {"type":"toolCall","id":"e1","name":"edit","arguments":{"path":"a.kt"}},
+                {"type":"toolCall","id":"e2","name":"edit","arguments":{"path":"b.kt"}}
+            ]},
+            {"role":"toolResult","toolCallId":"e1","isError":false,"content":[{"type":"text","text":"ok"}],"details":{"diff":"--- a.kt\n+++ a.kt\n-old\n+new"}},
+            {"role":"toolResult","toolCallId":"e2","isError":false,"content":[{"type":"text","text":"ok"}],"details":{"diff":" 1 a","patch":"--- b.kt\n+++ b.kt\n-a\n+b"}}
+        ]"""
+        val trace = Transcript.blocks(view(inline))[1] as Block.Trace
+        assertEquals("--- a.kt\n+++ a.kt\n-old\n+new", (trace.items[0] as TraceItem.Tool).step.diff)
+        assertEquals("--- b.kt\n+++ b.kt\n-a\n+b", (trace.items[1] as TraceItem.Tool).step.diff)
+
+        val fetchedDiff = json.decodeFromString(
+            ToolResultAnswer.serializer(),
+            """{"content":[{"type":"text","text":"line 1"},{"type":"text","text":"line 2"}],"details":{"diff":"-a\n+b"}}""",
+        )
+        assertEquals(ToolOutput(text = "line 1\nline 2", diff = "-a\n+b"), toolOutput(fetchedDiff))
+
+        val fetchedEmpty = json.decodeFromString(ToolResultAnswer.serializer(), """{"content":[]}""")
+        assertEquals(ToolOutput(text = null, diff = null), toolOutput(fetchedEmpty))
     }
 }

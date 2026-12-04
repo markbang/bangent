@@ -1,0 +1,386 @@
+package dev.bangent.app.ui.chat
+
+import dev.bangent.app.data.AppFailure
+import dev.bangent.app.data.SseEvent
+import dev.bangent.app.data.string
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class SessionEventsTest {
+    @Test
+    fun `bangent_moved stops the old stream and navigates to the new session without reconnecting`() = runTest {
+        val cursors = mutableListOf<String?>()
+        val seenRecords = mutableListOf<String?>()
+        val moved = mutableListOf<String?>()
+        var resets = 0
+
+        followSessionEvents(
+            initialCursor = "e1:5",
+            retryDelayMs = 100L,
+            events = { cursor ->
+                cursors += cursor
+                flow {
+                    emit(SseEvent("e1:6", """{"type":"agent_start"}"""))
+                    emit(SseEvent("e1:7", """{"type":"bangent_moved","sessionId":"s-new"}"""))
+                    emit(SseEvent("e1:8", """{"type":"agent_end"}"""))
+                }
+            },
+            onRecord = { seenRecords += it.string("type") },
+            onReset = {
+                resets++
+                ResetResult.Stop
+            },
+            onMoved = { moved += it },
+            onUnauthorized = {},
+            onMissing = {},
+        )
+
+        assertEquals(listOf("e1:5"), cursors)
+        assertEquals(listOf("agent_start"), seenRecords)
+        assertEquals(listOf("s-new"), moved)
+        assertEquals(0, resets)
+    }
+
+    @Test
+    fun `bangent_reset reloads the snapshot and reconnects with the fresh cursor`() = runTest {
+        val cursors = mutableListOf<String?>()
+        val moved = mutableListOf<String?>()
+        var resets = 0
+
+        followSessionEvents(
+            initialCursor = "e1:1",
+            retryDelayMs = 100L,
+            events = { cursor ->
+                cursors += cursor
+                flow {
+                    if (cursor == "e1:1") {
+                        emit(SseEvent(null, """{"type":"bangent_reset"}"""))
+                    } else {
+                        emit(SseEvent("e2:2", """{"type":"bangent_moved","sessionId":"s-done"}"""))
+                    }
+                }
+            },
+            onRecord = {},
+            onReset = {
+                resets++
+                ResetResult.Continue("e2:0")
+            },
+            onMoved = { moved += it },
+            onUnauthorized = {},
+            onMissing = {},
+        )
+
+        assertEquals(1, resets)
+        assertEquals(listOf("e1:1", "e2:0"), cursors)
+        assertEquals(listOf("s-done"), moved)
+    }
+
+    @Test
+    fun `transient reset failure retries onReset before reconnecting to events`() = runTest {
+        val cursors = mutableListOf<String?>()
+        val moved = mutableListOf<String?>()
+        var resets = 0
+
+        followSessionEvents(
+            initialCursor = "e1:1",
+            retryDelayMs = 100L,
+            events = { cursor ->
+                cursors += cursor
+                flow {
+                    if (cursor == "e1:1") {
+                        throw AppFailure.Http(409, "stale-cursor", "reload")
+                    } else {
+                        emit(SseEvent("e2:1", """{"type":"bangent_moved","sessionId":"s-next"}"""))
+                    }
+                }
+            },
+            onRecord = {},
+            onReset = {
+                resets++
+                if (resets == 1) ResetResult.Retry else ResetResult.Continue("e2:0")
+            },
+            onMoved = { moved += it },
+            onUnauthorized = {},
+            onMissing = {},
+        )
+
+        assertEquals(2, resets)
+        assertEquals(listOf("e1:1", "e2:0"), cursors)
+        assertEquals(listOf("s-next"), moved)
+    }
+
+    @Test
+    fun `404 and 401 stop the stream without reconnecting`() = runTest {
+        var missing = false
+        var missingAttempts = 0
+        followSessionEvents(
+            initialCursor = "e1:1",
+            retryDelayMs = 100L,
+            events = {
+                missingAttempts++
+                flow { throw AppFailure.Http(404, "not-found", "gone") }
+            },
+            onRecord = {},
+            onReset = { ResetResult.Stop },
+            onMoved = {},
+            onUnauthorized = {},
+            onMissing = { missing = true },
+        )
+        assertTrue(missing)
+        assertEquals(1, missingAttempts)
+
+        var unauthorized = false
+        var authAttempts = 0
+        followSessionEvents(
+            initialCursor = "e1:1",
+            retryDelayMs = 100L,
+            events = {
+                authAttempts++
+                flow { throw AppFailure.Unauthorized }
+            },
+            onRecord = {},
+            onReset = { ResetResult.Stop },
+            onMoved = {},
+            onUnauthorized = { unauthorized = true },
+            onMissing = {},
+        )
+        assertTrue(unauthorized)
+        assertEquals(1, authAttempts)
+    }
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class FileCheckQueueTest {
+    @Test
+    fun `paths queued while a batch is in flight are all drained in follow-up batches`() = runTest {
+        val gate1 = CompletableDeferred<Set<String>>()
+        val gate2 = CompletableDeferred<Set<String>>()
+        val requests = mutableListOf<List<String>>()
+        val resolved = linkedMapOf<String, Boolean>()
+
+        val queue = FileCheckQueue(
+            scope = this,
+            batchSize = 200,
+            debounceMs = 50L,
+            check = { batch ->
+                requests += batch
+                when (requests.size) {
+                    1 -> gate1.await()
+                    2 -> gate2.await()
+                    else -> batch.toSet()
+                }
+            },
+            onResolved = { resolved.putAll(it) },
+        )
+
+        queue.enqueue("a.kt", resolved)
+        advanceTimeBy(50L)
+        runCurrent()
+        assertEquals(listOf(listOf("a.kt")), requests)
+
+        // Enqueue multiple paths concurrently while batch 1 is still in flight.
+        queue.enqueue("b.kt", resolved)
+        queue.enqueue("c.kt", resolved)
+        queue.enqueue("a.kt", resolved) // already in flight, must not duplicate
+
+        gate1.complete(setOf("a.kt"))
+        runCurrent()
+        assertEquals(listOf(listOf("a.kt"), listOf("b.kt", "c.kt")), requests)
+
+        // Queue another path while batch 2 is in flight.
+        queue.enqueue("d.kt", resolved)
+        gate2.complete(setOf("b.kt"))
+        advanceUntilIdle()
+
+        assertEquals(listOf(listOf("a.kt"), listOf("b.kt", "c.kt"), listOf("d.kt")), requests)
+        assertEquals(mapOf("a.kt" to true, "b.kt" to true, "c.kt" to false, "d.kt" to true), resolved)
+    }
+
+    @Test
+    fun `recheck while a batch is in flight drains afterward and respects batch limits`() = runTest {
+        val gate = CompletableDeferred<Set<String>>()
+        val requests = mutableListOf<List<String>>()
+        val resolved = linkedMapOf<String, Boolean>()
+
+        val queue = FileCheckQueue(
+            scope = this,
+            batchSize = 2,
+            debounceMs = 50L,
+            check = { batch ->
+                requests += batch
+                if (requests.size == 1) gate.await() else batch.toSet()
+            },
+            onResolved = { resolved.putAll(it) },
+        )
+
+        queue.recheck(listOf("p1", "p2", "p3"))
+        runCurrent()
+        assertEquals(listOf(listOf("p1", "p2")), requests)
+
+        // Recheck p1 (in flight) and p4 while batch 1 is running.
+        queue.recheck(listOf("p1", "p4"))
+        gate.complete(emptySet())
+        advanceUntilIdle()
+
+        assertEquals(listOf(listOf("p1", "p2"), listOf("p3", "p1"), listOf("p4")), requests)
+        assertEquals(mapOf("p1" to true, "p2" to false, "p3" to true, "p4" to true), resolved)
+    }
+
+    @Test
+    fun `a failed batch does not strand newly queued paths and clear drops stale results`() = runTest {
+        val requests = mutableListOf<List<String>>()
+        val resolved = linkedMapOf<String, Boolean>()
+        val gate = CompletableDeferred<Set<String>>()
+
+        val queue = FileCheckQueue(
+            scope = this,
+            batchSize = 1,
+            debounceMs = 0L,
+            check = { batch ->
+                requests += batch
+                when (batch.single()) {
+                    "bad" -> throw AppFailure.Unreachable
+                    "stale" -> gate.await()
+                    else -> batch.toSet()
+                }
+            },
+            onResolved = { resolved.putAll(it) },
+        )
+
+        queue.enqueue("bad", resolved)
+        queue.enqueue("good", resolved)
+        advanceUntilIdle()
+        assertEquals(listOf(listOf("bad"), listOf("good")), requests)
+        assertEquals(mapOf("good" to true), resolved)
+
+        queue.enqueue("stale", resolved)
+        runCurrent()
+        queue.clear()
+        gate.complete(setOf("stale"))
+        advanceUntilIdle()
+        assertFalse(resolved.containsKey("stale"))
+    }
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class DraftSaverTest {
+    @Test
+    fun `skips redundant saves when draft is unchanged from server or last save`() = runTest {
+        val saved = mutableListOf<String>()
+        val saver = DraftSaver(scope = this, debounceMs = 700L, save = { saved += it })
+
+        // Before snapshot loads, closing must not overwrite the server's draft.
+        saver.flushOnClose(this, "")
+        advanceUntilIdle()
+        assertTrue(saved.isEmpty())
+
+        // Initial snapshot sync issues no PUT, and closing unchanged issues no PUT.
+        saver.syncFromServer("hello")
+        saver.onChange("hello")
+        advanceTimeBy(1000L)
+        runCurrent()
+        saver.flushOnClose(this, "hello")
+        advanceUntilIdle()
+        assertTrue(saved.isEmpty())
+
+        // Editing saves once after debounce; repeating the same text or closing skips PUT.
+        saver.onChange("hello world")
+        advanceTimeBy(700L)
+        runCurrent()
+        assertEquals(listOf("hello world"), saved)
+
+        saver.onChange("hello world")
+        advanceTimeBy(1000L)
+        runCurrent()
+        saver.flushOnClose(this, "hello world")
+        advanceUntilIdle()
+        assertEquals(listOf("hello world"), saved)
+    }
+
+    @Test
+    fun `reverting back to the last saved draft before debounce cancels the save`() = runTest {
+        val saved = mutableListOf<String>()
+        val saver = DraftSaver(scope = this, debounceMs = 700L, save = { saved += it })
+        saver.syncFromServer("initial")
+
+        saver.onChange("initial edit")
+        advanceTimeBy(300L)
+        saver.onChange("initial")
+        advanceTimeBy(1000L)
+        runCurrent()
+
+        assertTrue(saved.isEmpty())
+    }
+
+    @Test
+    fun `flushing empty draft after send skips PUT when server already has empty, but clears after a saved or in-flight draft`() = runTest {
+        val saved = mutableListOf<String>()
+        val saver = DraftSaver(scope = this, debounceMs = 700L, save = { saved += it })
+        saver.syncFromServer("")
+
+        // User types and sends before debounce fires: server never received text, so flushNow("") skips PUT.
+        saver.onChange("quick")
+        advanceTimeBy(200L)
+        saver.cancelPending()
+        saver.flushNow("")
+        assertTrue(saved.isEmpty())
+
+        // User types, debounce saves it, then sends: flushNow("") must clear server draft.
+        saver.onChange("saved draft")
+        advanceTimeBy(700L)
+        runCurrent()
+        assertEquals(listOf("saved draft"), saved)
+        saver.cancelPending()
+        saver.flushNow("")
+        assertEquals(listOf("saved draft", ""), saved)
+
+        // If a PUT is already in flight when cancelled, flushNow("") still clears to stay consistent with the server.
+        val gate = CompletableDeferred<Unit>()
+        val inFlightSaved = mutableListOf<String>()
+        val racing = DraftSaver(scope = this, debounceMs = 100L, save = { text ->
+            inFlightSaved += text
+            if (text == "racing") gate.await()
+        })
+        racing.syncFromServer("")
+        racing.onChange("racing")
+        advanceTimeBy(100L)
+        runCurrent()
+        assertEquals(listOf("racing"), inFlightSaved)
+        racing.cancelPending()
+        racing.flushNow("")
+        assertEquals(listOf("racing", ""), inFlightSaved)
+    }
+
+    @Test
+    fun `a failed save leaves the draft dirty so a later flush retries`() = runTest {
+        var attempts = 0
+        val saved = mutableListOf<String>()
+        val saver = DraftSaver(scope = this, debounceMs = 100L, save = { text ->
+            attempts++
+            if (attempts == 1) throw AppFailure.Unreachable
+            saved += text
+        })
+        saver.syncFromServer("")
+
+        saver.onChange("unsaved")
+        advanceTimeBy(100L)
+        runCurrent()
+        assertTrue(saved.isEmpty())
+        assertTrue(saver.isDirty("unsaved"))
+
+        saver.flushOnClose(this, "unsaved")
+        advanceUntilIdle()
+        assertEquals(listOf("unsaved"), saved)
+        assertFalse(saver.isDirty("unsaved"))
+    }
+}

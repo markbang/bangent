@@ -1,5 +1,6 @@
 package dev.bangent.app.data
 
+import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Interceptor
@@ -366,5 +367,49 @@ class ApiWireTest {
         assertEquals("image/png", file.mediaType)
         assertArrayEquals(byteArrayOf(1, 2), file.bytes)
         assertEquals("img/a b.png", seen.single().url.queryParameter("path"))
+    }
+
+    @Test
+    fun `session snapshot, history and events request compact transcripts`() = runBlocking {
+        val http = OkHttpClient.Builder().addInterceptor(Interceptor { chain ->
+            val request = chain.request()
+            seen += request
+            val isEvents = request.url.encodedPath.endsWith("/events")
+            val body = if (isEvents) {
+                "id: e1:21\ndata: {\"type\":\"bangent_moved\",\"sessionId\":\"s2\"}\n\n"
+                    .toResponseBody("text/event-stream".toMediaType())
+            } else {
+                "{}".toResponseBody("application/json".toMediaType())
+            }
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("OK").body(body).build()
+        }).build()
+        val api = ApiClient("http://host:3000/".toHttpUrl(), http, http, { "token" }) {}
+
+        api.snapshot("s1")
+        api.history("s1", "e1:20")
+        val events = api.sessionEvents("s1", "e1:20").toList()
+
+        assertEquals("/api/sessions/s1", seen[0].url.encodedPath)
+        assertEquals("1", seen[0].url.queryParameter("compact"))
+
+        assertEquals("/api/sessions/s1/history", seen[1].url.encodedPath)
+        assertEquals("e1:20", seen[1].url.queryParameter("before"))
+        assertEquals("1", seen[1].url.queryParameter("compact"))
+
+        assertEquals("/api/sessions/s1/events", seen[2].url.encodedPath)
+        assertEquals("1", seen[2].url.queryParameter("compact"))
+        assertEquals("e1:20", seen[2].header("last-event-id"))
+        assertEquals(listOf(SseEvent("e1:21", """{"type":"bangent_moved","sessionId":"s2"}""")), events)
+    }
+
+    @Test
+    fun `toolResult queries by call id and decodes text and diff details`() = runBlocking {
+        val api = client { """{"content":[{"type":"text","text":"Edited"}],"details":{"diff":"-old\n+new"}}""" }
+        val answer = api.toolResult("s1", "call/1")
+        val request = seen.single()
+        assertEquals("GET", request.method)
+        assertEquals("/api/sessions/s1/tool-result", request.url.encodedPath)
+        assertEquals("call/1", request.url.queryParameter("call"))
+        assertEquals(ToolOutput(text = "Edited", diff = "-old\n+new"), toolOutput(answer))
     }
 }

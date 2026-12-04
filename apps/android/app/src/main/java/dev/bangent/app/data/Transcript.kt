@@ -9,6 +9,17 @@ import java.util.Locale
 
 enum class StepStatus { Streaming, Running, Done, Failed }
 
+/** What a tool call produced, whether inline in the transcript or fetched when expanded. */
+data class ToolOutput(
+    val text: String? = null,
+    val diff: String? = null,
+)
+
+fun toolOutput(answer: ToolResultAnswer): ToolOutput = ToolOutput(
+    text = toolResultText(answer.content).takeIf { it.isNotEmpty() },
+    diff = toolResultDiff(answer.details),
+)
+
 data class ToolStep(
     /** Where the call sits in the transcript; unique even while Pi has not named the call yet. */
     val key: String,
@@ -252,7 +263,7 @@ object Transcript {
             else -> run?.get("result")?.takeUnless { it is JsonNull } ?: run?.get("partialResult")
         }
         val output = toolResultText(payload).takeIf { it.isNotEmpty() }
-        val details = (payload as? JsonObject)?.obj("details")
+        val details = (payload as? JsonObject)?.get("details")
         return ToolStep(
             key = key,
             id = id,
@@ -260,7 +271,7 @@ object Transcript {
             args = toolArguments(block["arguments"]),
             status = status,
             output = output,
-            diff = details?.string("patch")?.takeIf { it.isNotEmpty() },
+            diff = toolResultDiff(details),
             outputDeferred = deferred,
             durationMs = run?.long("durationMs"),
         )

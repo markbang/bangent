@@ -201,9 +201,10 @@ class ApiClient(
         }.build(),
     )
 
-    suspend fun history(sessionId: String, before: String?): HistoryDto = get(
+    suspend fun history(sessionId: String, before: String?, compact: Boolean = true): HistoryDto = get(
         sessionUrl(sessionId, "history").newBuilder().apply {
             if (before != null) addQueryParameter("before", before)
+            if (compact) addQueryParameter("compact", "1")
         }.build(),
     )
 
@@ -227,7 +228,11 @@ class ApiClient(
         encode(CreateSessionBody.serializer(), CreateSessionBody(project)),
     )
 
-    suspend fun snapshot(sessionId: String): SnapshotDto = get(sessionUrl(sessionId))
+    suspend fun snapshot(sessionId: String, compact: Boolean = true): SnapshotDto = get(
+        sessionUrl(sessionId).newBuilder().apply {
+            if (compact) addQueryParameter("compact", "1")
+        }.build(),
+    )
 
     private suspend fun patchSession(sessionId: String, body: PatchSessionBody): SessionEnvelope =
         send("PATCH", sessionUrl(sessionId), encode(PatchSessionBody.serializer(), body))
@@ -361,7 +366,12 @@ class ApiClient(
     private fun <T> encode(serializer: kotlinx.serialization.SerializationStrategy<T>, value: T): String =
         json.encodeToString(serializer, value)
 
-    fun sessionEvents(sessionId: String, cursor: String?): Flow<SseEvent> = events(sessionUrl(sessionId, "events"), cursor)
+    fun sessionEvents(sessionId: String, cursor: String?, compact: Boolean = true): Flow<SseEvent> = events(
+        sessionUrl(sessionId, "events").newBuilder().apply {
+            if (compact) addQueryParameter("compact", "1")
+        }.build(),
+        cursor,
+    )
 
     private fun events(target: HttpUrl, cursor: String? = null): Flow<SseEvent> = callbackFlow {
         val requestBuilder = builder(target)

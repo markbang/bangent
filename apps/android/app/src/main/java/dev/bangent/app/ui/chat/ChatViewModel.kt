@@ -6,17 +6,17 @@ import androidx.lifecycle.viewModelScope
 import dev.bangent.app.AppContainer
 import dev.bangent.app.data.ApiClient
 import dev.bangent.app.data.AppFailure
-import dev.bangent.app.data.AppPreferences
 import dev.bangent.app.data.ChatReducer
 import dev.bangent.app.data.ChoicesDto
 import dev.bangent.app.data.HostDto
 import dev.bangent.app.data.ModelStateDto
 import dev.bangent.app.data.StatsDto
+import dev.bangent.app.data.ToolOutput
 import dev.bangent.app.data.TrustDto
 import dev.bangent.app.data.ViewDto
 import dev.bangent.app.data.obj
 import dev.bangent.app.data.string
-import dev.bangent.app.data.toolResultText
+import dev.bangent.app.data.toolOutput
 import dev.bangent.app.data.with
 import dev.bangent.app.data.cursorStart
 import dev.bangent.app.R
@@ -36,11 +36,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.jsonObject
 
 data class ChatUiState(
     val loading: Boolean = true,
@@ -115,7 +113,7 @@ interface ChatActions {
     fun delete()
     fun compact()
     fun dismissError()
-    suspend fun loadToolResult(callId: String): String?
+    suspend fun loadToolResult(callId: String): ToolOutput?
 }
 
 class ChatViewModel(
@@ -128,10 +126,16 @@ class ChatViewModel(
 
     private var cursor: String? = null
     private var listenJob: Job? = null
-    private var draftJob: Job? = null
     private var mentionJob: Job? = null
-    private val queuedFiles = mutableSetOf<String>()
-    private var fileJob: Job? = null
+    private val draftSaver = DraftSaver(
+        scope = viewModelScope,
+        save = { draft -> api?.saveDraft(sessionId, draft) ?: throw AppFailure.Unauthorized },
+    )
+    private val fileChecks = FileCheckQueue(
+        scope = viewModelScope,
+        check = { batch -> (api ?: throw AppFailure.Unauthorized).checkFiles(sessionId, batch).files.toSet() },
+        onResolved = { resolved -> _state.update { st -> st.copy(files = st.files + resolved) } },
+    )
 
     init {
         viewModelScope.launch { refresh() }
@@ -150,6 +154,8 @@ class ChatViewModel(
         try {
             val snapshot = client.snapshot(sessionId)
             cursor = snapshot.cursor
+            val preserveDraft = draftSaver.isDirty(_state.value.draft)
+            if (!preserveDraft) draftSaver.syncFromServer(snapshot.draft)
             _state.update {
                 it.copy(
                     loading = false,
@@ -158,7 +164,7 @@ class ChatViewModel(
                     project = snapshot.session.project,
                     cwd = snapshot.session.cwd.orEmpty(),
                     shared = snapshot.session.shared,
-                    draft = snapshot.draft,
+                    draft = if (preserveDraft) it.draft else snapshot.draft,
                     trust = snapshot.trust,
                     historyBefore = snapshot.history.before,
                     error = null,
@@ -183,45 +189,31 @@ class ChatViewModel(
         val client = api ?: return
         listenJob?.cancel()
         listenJob = viewModelScope.launch {
-            var current = cursor
-            while (isActive) {
-                var reset = false
-                try {
-                    client.sessionEvents(sessionId, current).collect { event ->
-                        if (event.id != null) current = event.id
-                        if (event.data.isBlank()) return@collect
-                        val record = runCatching {
-                            AppPreferences.json.parseToJsonElement(event.data).jsonObject
-                        }.getOrNull() ?: return@collect
-                        if (record.string("type") == "bangent_reset") throw ResetSignal()
-                        val wasRunning = _state.value.view.running
-                        _state.update { st -> st.copy(view = ChatReducer.fold(st.view, record).view) }
-                        if (wasRunning && !_state.value.view.running) recheckFiles()
+            followSessionEvents(
+                initialCursor = cursor,
+                events = { current -> client.sessionEvents(sessionId, current) },
+                onRecord = { record ->
+                    val wasRunning = _state.value.view.running
+                    val replacedMessages = record.string("type") == "bangent_messages"
+                    _state.update { st ->
+                        st.copy(
+                            view = ChatReducer.fold(st.view, record).view,
+                            historyBefore = if (replacedMessages) null else st.historyBefore,
+                        )
                     }
-                } catch (signal: ResetSignal) {
-                    reset = true
-                } catch (failure: CancellationException) {
-                    throw failure
-                } catch (failure: AppFailure) {
-                    if (failure is AppFailure.Unauthorized) {
-                        _state.update { it.copy(error = "Your session expired. Sign in again.") }
-                        return@launch
-                    }
-                    if (failure is AppFailure.Http && failure.status == 404) {
-                        _state.update { it.copy(error = "This chat no longer exists.", deleted = true) }
-                        return@launch
-                    }
-                    if (failure is AppFailure.Http && failure.status == 409) {
-                        reset = true
-                    } else {
-                        delay(1500)
-                    }
-                }
-                if (reset) {
-                    loadSnapshot()
-                    current = cursor
-                }
-            }
+                    if (wasRunning && !_state.value.view.running) recheckFiles()
+                },
+                onReset = {
+                    if (loadSnapshot()) ResetResult.Continue(cursor)
+                    else if (_state.value.deleted) ResetResult.Stop
+                    else ResetResult.Retry
+                },
+                onMoved = { target ->
+                    if (target != null && target != sessionId) _state.update { it.copy(opened = target) }
+                },
+                onUnauthorized = { _state.update { it.copy(error = "Your session expired. Sign in again.") } },
+                onMissing = { _state.update { it.copy(error = "This chat no longer exists.", deleted = true) } },
+            )
         }
     }
 
@@ -234,7 +226,8 @@ class ChatViewModel(
             try {
                 val page = client.history(sessionId, before)
                 _state.update {
-                    it.copy(
+                    if (it.historyBefore != before) it.copy(loadingEarlier = false)
+                    else it.copy(
                         view = it.view.copy(messages = page.messages + it.view.messages),
                         historyBefore = page.before,
                         loadingEarlier = false,
@@ -242,8 +235,11 @@ class ChatViewModel(
                 }
             } catch (failure: Throwable) {
                 if (failure is CancellationException) throw failure
-                _state.update {
-                    it.copy(loadingEarlier = false, error = failure.message ?: "Could not load earlier messages.")
+                _state.update { it.copy(loadingEarlier = false) }
+                if (failure is AppFailure.Http && failure.status == 409) {
+                    refresh()
+                } else {
+                    _state.update { it.copy(error = failure.message ?: "Could not load earlier messages.") }
                 }
             }
         }
@@ -251,11 +247,7 @@ class ChatViewModel(
 
     override fun onDraftChange(text: String) {
         _state.update { it.copy(draft = text) }
-        draftJob?.cancel()
-        draftJob = viewModelScope.launch {
-            delay(700)
-            runCatching { api?.saveDraft(sessionId, text) }
-        }
+        draftSaver.onChange(text)
     }
 
     fun setDraft(text: String) {
@@ -272,7 +264,7 @@ class ChatViewModel(
             fail(container.text(R.string.file_too_large, it.name, formatMegabytes(it.size), (MAX_ATTACHMENT_BYTES / (1024 * 1024)).toInt()))
             return
         }
-        draftJob?.cancel()
+        draftSaver.cancelPending()
         _state.update { it.copy(sending = true, error = null) }
         viewModelScope.launch {
             try {
@@ -284,7 +276,7 @@ class ChatViewModel(
                     client.prompt(sessionId, text, java.util.UUID.randomUUID().toString(), ids, behavior)
                 }
                 _state.update { it.copy(draft = "", attachments = emptyList(), sending = false) }
-                runCatching { client.saveDraft(sessionId, "") }
+                draftSaver.flushNow("")
             } catch (failure: Throwable) {
                 if (failure is CancellationException) throw failure
                 _state.update { it.copy(sending = false) }
@@ -398,7 +390,7 @@ class ChatViewModel(
         viewModelScope.launch {
             try {
                 client.moveSession(sessionId, project)
-                queuedFiles.clear()
+                fileChecks.clear()
                 _state.update { it.copy(choices = null, files = emptyMap(), mentionFiles = emptyList()) }
                 refresh()
             } catch (failure: Throwable) {
@@ -422,37 +414,10 @@ class ChatViewModel(
         }
     }
 
-    override fun askFile(path: String) {
-        if (_state.value.files.containsKey(path) || !queuedFiles.add(path)) return
-        if (fileJob?.isActive == true) return
-        fileJob = viewModelScope.launch {
-            delay(50)
-            checkQueuedFiles()
-        }
-    }
+    override fun askFile(path: String) = fileChecks.enqueue(path, _state.value.files)
 
     /** Asks about every path not known to exist again: a run may have written it since. */
-    private fun recheckFiles() {
-        val missing = _state.value.files.filterValues { !it }.keys
-        if (missing.isEmpty()) return
-        queuedFiles += missing
-        if (fileJob?.isActive == true) return
-        fileJob = viewModelScope.launch { checkQueuedFiles() }
-    }
-
-    private suspend fun checkQueuedFiles() {
-        val client = api ?: return
-        val paths = queuedFiles.toList()
-        queuedFiles.clear()
-        for (batch in paths.chunked(MAX_FILE_CHECKS)) {
-            val found = try {
-                client.checkFiles(sessionId, batch).files.toSet()
-            } catch (failure: AppFailure) {
-                continue
-            }
-            _state.update { st -> st.copy(files = st.files + batch.associateWith { it in found }) }
-        }
-    }
+    private fun recheckFiles() = fileChecks.recheck(_state.value.files.filterValues { !it }.keys)
 
     private fun fail(message: String) = _state.update { it.copy(error = message) }
 
@@ -591,9 +556,9 @@ class ChatViewModel(
 
     override fun dismissError() = _state.update { it.copy(error = null) }
 
-    override suspend fun loadToolResult(callId: String): String? = try {
+    override suspend fun loadToolResult(callId: String): ToolOutput? = try {
         val answer = api?.toolResult(sessionId, callId) ?: return null
-        toolResultText(answer.content)
+        toolOutput(answer)
     } catch (failure: CancellationException) {
         throw failure
     } catch (failure: Throwable) {
@@ -611,10 +576,8 @@ class ChatViewModel(
     override fun onCleared() {
         super.onCleared()
         listenJob?.cancel()
-        val draft = _state.value.draft
-        if (draft.isNotEmpty()) {
-            container.appScope.launch { runCatching { api?.saveDraft(sessionId, draft) } }
-        }
+        fileChecks.clear()
+        draftSaver.flushOnClose(container.appScope, _state.value.draft)
     }
 
     class Factory(private val container: AppContainer, private val api: ApiClient, private val sessionId: String) : ViewModelProvider.Factory {
@@ -623,7 +586,4 @@ class ChatViewModel(
     }
 }
 
-private class ResetSignal : Exception()
-
 private const val MAX_ATTACHMENTS = 20
-private const val MAX_FILE_CHECKS = 200
