@@ -1,8 +1,8 @@
 import { Button, Dialog, Icon, IconButton, Menu, Pane, PaneDivider, PaneGroup, Sheet, Spinner, TextInput, visuallyHidden } from '@bangent/ui'
-import { breakpoint, border, color, pointer, radius, size, space, type } from '@bangent/ui/tokens.stylex'
+import { breakpoint, border, color, motion, pointer, radius, size, space, type } from '@bangent/ui/tokens.stylex'
 import { createSessionView, modelKey } from '@bangent/sdk';
 import type { CatalogModel, ChoicesAnswer, Project, ProjectList, SettingsView } from '@bangent/sdk';
-import { create, props } from '@stylexjs/stylex'
+import { create, keyframes, props } from '@stylexjs/stylex'
 import { useNavigate } from '@tanstack/react-router'
 import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { FormEvent } from 'react';
@@ -30,6 +30,20 @@ import { railStyles } from './rail-styles'
 import { ScrollRail } from './scroll-rail'
 import { ScrollThumb } from './scroll-thumb'
 import { ThemeToggle, useTheme } from './theme-toggle'
+import {
+  distanceToBottom,
+  initialThreadScrollState,
+  onContentResize,
+  onJumpSettled,
+  onJumpToBottom,
+  onPromptSubmitted,
+  onSessionChange,
+  onUpwardIntent,
+  onViewportScroll,
+  shouldAutoFollow,
+  threadScrollThresholds,
+} from './thread-scroll'
+import type { ThreadScrollState, ViewportMetrics } from './thread-scroll'
 import { useSession } from './use-session'
 import { outputSpeed } from './usage'
 import { useSessionStats } from './use-session-stats'
@@ -42,6 +56,14 @@ const choicesOf = ({ models, commands }: ChoicesAnswer): PiChoices => ({
 })
 
 const emptyTranscript = createSessionView()
+
+const reducedMotion = '@media (prefers-reduced-motion: reduce)'
+const reducedMotionQuery = '(prefers-reduced-motion: reduce)'
+
+const jumpAppear = keyframes({
+  '0%': { opacity: 0, transform: 'translateY(0.375rem)' },
+  '100%': { opacity: 1, transform: 'translateY(0)' },
+})
 
 const styles = create({
   shell: {
@@ -216,17 +238,32 @@ const styles = create({
     display: 'flex',
     justifyContent: 'center',
     pointerEvents: 'none',
+    zIndex: 2,
   },
   jumpButton: {
     pointerEvents: 'auto',
-    width: { default: size.control, [breakpoint.compact]: size.touchTarget, [breakpoint.stack]: size.touchTarget, [pointer.coarse]: size.touchTarget },
-    height: { default: size.control, [breakpoint.compact]: size.touchTarget, [breakpoint.stack]: size.touchTarget, [pointer.coarse]: size.touchTarget },
+    minWidth: size.touchTarget,
+    minHeight: size.touchTarget,
+    paddingBlock: space.xs,
+    paddingInline: space.sm,
+    gap: space.sm,
     borderWidth: border.hairline,
     borderStyle: 'solid',
     borderColor: color.fieldEdge,
     borderRadius: radius.pill,
-    backgroundColor: color.surface,
+    backgroundColor: { default: color.surface, ':enabled:hover': color.surface2, ':enabled:active': color.surfacePressed },
     color: color.ink,
+    animationName: { default: jumpAppear, [reducedMotion]: 'none' },
+    animationDuration: motion.fast,
+    animationTimingFunction: motion.ease,
+  },
+  jumpButtonLive: {
+    paddingInline: space.md,
+  },
+  jumpLive: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    color: color.ink2,
   },
   emptyScroll: { display: 'none' },
   messages: {
@@ -366,54 +403,205 @@ function useStacked(): boolean {
   )
 }
 
-/** Keeps the scroll container pinned to the bottom while the reader is already there. */
+function readViewportMetrics(node: HTMLDivElement): ViewportMetrics {
+  return {
+    scrollTop: node.scrollTop,
+    scrollHeight: node.scrollHeight,
+    clientHeight: node.clientHeight,
+  }
+}
+
+function resolveScrollBehavior(mode: 'smooth' | 'instant'): ScrollBehavior {
+  if (mode === 'instant') {return 'auto'}
+  if (typeof window !== 'undefined' && window.matchMedia(reducedMotionQuery).matches) {return 'auto'}
+  return 'smooth'
+}
+
+/** Keeps the scroll container strictly locked when reading history, and pinned to bottom while following live output. */
 function useStickToBottom(sessionId: string | undefined, messages: unknown, streaming: unknown, bash: unknown, asks: number, pending: number) {
   const ref = useRef<HTMLDivElement>(null)
-  const pinned = useRef(true)
-  const flying = useRef(false)
+  const sessionRef = useRef(sessionId)
+  const stateRef = useRef<ThreadScrollState>(initialThreadScrollState())
+  const lastMetricsRef = useRef<ViewportMetrics | null>(null)
+  const settleTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const content = useRef<ResizeObserver | null>(null)
-  const [bottom, setBottom] = useState<{ session: string | undefined; at: boolean }>({ session: sessionId, at: true })
-  const atBottom = bottom.session === sessionId ? bottom.at : true
+  const [jumpState, setJumpState] = useState<{ session: string | undefined; showJump: boolean }>({ session: sessionId, showJump: false })
+  const showJump = jumpState.session === sessionId ? jumpState.showJump : false
+
+  const clearSettleTimer = () => {
+    if (settleTimerRef.current !== undefined) {
+      clearTimeout(settleTimerRef.current)
+      settleTimerRef.current = undefined
+    }
+  }
+
+  const commit = (next: ThreadScrollState) => {
+    stateRef.current = next
+    const activeSession = sessionRef.current
+    setJumpState((prev) => (prev.session === activeSession && prev.showJump === next.showJump ? prev : { session: activeSession, showJump: next.showJump }))
+  }
+
+  const settleJump = () => {
+    clearSettleTimer()
+    const node = ref.current
+    if (!node || !stateRef.current.jumping) {return}
+    const metrics = readViewportMetrics(node)
+    if (stateRef.current.pinned && distanceToBottom(metrics) > threadScrollThresholds.repinDistance) {
+      node.scrollTop = node.scrollHeight
+    }
+    const settled = readViewportMetrics(node)
+    lastMetricsRef.current = settled
+    commit(onJumpSettled(stateRef.current, settled))
+  }
+
+  const followBottom = (node: HTMLDivElement, mode: 'smooth' | 'instant') => {
+    const behavior = resolveScrollBehavior(mode)
+    if (behavior === 'auto') {
+      clearSettleTimer()
+      node.scrollTop = node.scrollHeight
+      lastMetricsRef.current = readViewportMetrics(node)
+      if (stateRef.current.jumping) {
+        commit({ pinned: true, jumping: false, showJump: false })
+      }
+      return
+    }
+    node.scrollTo({ top: node.scrollHeight, behavior: 'smooth' })
+    clearSettleTimer()
+    settleTimerRef.current = setTimeout(settleJump, 450)
+  }
+
+  const syncAfterContentUpdate = useEffectEvent(() => {
+    const node = ref.current
+    if (!node) {return}
+    if (shouldAutoFollow(stateRef.current)) {
+      followBottom(node, stateRef.current.jumping ? 'smooth' : 'instant')
+    } else {
+      const metrics = readViewportMetrics(node)
+      lastMetricsRef.current = metrics
+      commit(onContentResize(stateRef.current, metrics))
+    }
+  })
+
   // A session opens at its latest message: the pin belongs to the session, not to the container it shares with the last one.
   useLayoutEffect(() => {
-    pinned.current = true
-    flying.current = false
+    sessionRef.current = sessionId
+    clearSettleTimer()
+    stateRef.current = onSessionChange()
     const node = ref.current
-    if (node) {node.scrollTop = node.scrollHeight}
+    if (node) {
+      node.scrollTop = node.scrollHeight
+      lastMetricsRef.current = readViewportMetrics(node)
+    } else {
+      lastMetricsRef.current = null
+    }
   }, [sessionId])
+
   useLayoutEffect(() => {
-    const node = ref.current
-    if (node && pinned.current) {node.scrollTop = node.scrollHeight}
+    syncAfterContentUpdate()
   }, [messages, streaming, bash, asks, pending])
+
+  const handleUpwardIntent = useEffectEvent(() => {
+    const node = ref.current
+    if (!node) {return}
+    clearSettleTimer()
+    const metrics = readViewportMetrics(node)
+    lastMetricsRef.current = metrics
+    commit(onUpwardIntent(stateRef.current, metrics))
+  })
+
+  const handleScrollEnd = useEffectEvent(() => {
+    settleJump()
+  })
+
+  useEffect(() => {
+    const node = ref.current
+    if (!node) {return}
+    let touchStartY: number | null = null
+    const onWheel = (event: WheelEvent) => {
+      if (event.deltaY < 0) {handleUpwardIntent()}
+    }
+    const onTouchStart = (event: TouchEvent) => {
+      touchStartY = event.touches[0]?.clientY ?? null
+    }
+    const onTouchMove = (event: TouchEvent) => {
+      const currentY = event.touches[0]?.clientY
+      if (touchStartY !== null && currentY !== undefined && currentY - touchStartY > 4) {
+        handleUpwardIntent()
+      }
+    }
+    const onTouchEnd = () => {
+      touchStartY = null
+    }
+    const onScrollEnd = () => {
+      handleScrollEnd()
+    }
+    node.addEventListener('wheel', onWheel, { passive: true })
+    node.addEventListener('touchstart', onTouchStart, { passive: true })
+    node.addEventListener('touchmove', onTouchMove, { passive: true })
+    node.addEventListener('touchend', onTouchEnd, { passive: true })
+    node.addEventListener('touchcancel', onTouchEnd, { passive: true })
+    node.addEventListener('scrollend', onScrollEnd)
+    return () => {
+      clearSettleTimer()
+      node.removeEventListener('wheel', onWheel)
+      node.removeEventListener('touchstart', onTouchStart)
+      node.removeEventListener('touchmove', onTouchMove)
+      node.removeEventListener('touchend', onTouchEnd)
+      node.removeEventListener('touchcancel', onTouchEnd)
+      node.removeEventListener('scrollend', onScrollEnd)
+    }
+  }, [sessionId])
+
   const onScroll = () => {
     const node = ref.current
     if (!node) {return}
-    const near = node.scrollHeight - node.scrollTop - node.clientHeight < node.clientHeight / 4
-    if (flying.current) {
-      if (!near) {return}
-      flying.current = false
-    }
-    if (pinned.current !== near) {
-      pinned.current = near
-      setBottom({ session: sessionId, at: near })
-    }
+    const current = readViewportMetrics(node)
+    const next = onViewportScroll(stateRef.current, lastMetricsRef.current, current)
+    lastMetricsRef.current = current
+    if (!next.jumping) {clearSettleTimer()}
+    commit(next)
   }
+
   const toBottom = () => {
     const node = ref.current
     if (!node) {return}
-    pinned.current = true
-    flying.current = true
-    setBottom({ session: sessionId, at: true })
-    node.scrollTo({ top: node.scrollHeight, behavior: 'smooth' })
+    const metrics = readViewportMetrics(node)
+    const { state: next, scrollMode } = onJumpToBottom(stateRef.current, metrics)
+    lastMetricsRef.current = metrics
+    commit(next)
+    if (scrollMode !== 'none') {
+      followBottom(node, scrollMode)
+    }
   }
-  /** Pins the bottom again when the content itself grows, e.g. images decoding after load. */
+
+  const scrollOnSend = () => {
+    const node = ref.current
+    if (!node) {
+      stateRef.current = initialThreadScrollState()
+      return
+    }
+    const metrics = readViewportMetrics(node)
+    const { state: next, scrollMode } = onPromptSubmitted(stateRef.current, metrics)
+    lastMetricsRef.current = metrics
+    commit(next)
+    followBottom(node, scrollMode)
+  }
+
+  /** Follows the bottom when pinned and content grows (e.g. streaming or images decoding); never steals scroll when locked. */
   const observeContent = (node: HTMLDivElement | null) => {
     content.current?.disconnect()
     content.current = null
     if (!node) {return}
     const observer = new ResizeObserver(() => {
       const scroll = ref.current
-      if (scroll && pinned.current) {scroll.scrollTop = scroll.scrollHeight}
+      if (!scroll) {return}
+      if (shouldAutoFollow(stateRef.current)) {
+        followBottom(scroll, stateRef.current.jumping ? 'smooth' : 'instant')
+      } else {
+        const metrics = readViewportMetrics(scroll)
+        lastMetricsRef.current = metrics
+        commit(onContentResize(stateRef.current, metrics))
+      }
     })
     observer.observe(node)
     const scroll = ref.current
@@ -421,7 +609,7 @@ function useStickToBottom(sessionId: string | undefined, messages: unknown, stre
     content.current = observer
   }
   useEffect(() => () => content.current?.disconnect(), [])
-  return { ref, onScroll, atBottom, toBottom, observeContent }
+  return { ref, onScroll, showJump, toBottom, scrollOnSend, observeContent }
 }
 
 /** Saves the draft a moment after it changes, and at once when the page goes away. */
@@ -656,7 +844,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
     ],
     [trust, dialogs, localAsks],
   )
-  const { ref: scrollRef, onScroll, atBottom, toBottom, observeContent } = useStickToBottom(sessionId, transcript?.messages, view?.streaming, view?.bash, asks.length, pending.length)
+  const { ref: scrollRef, onScroll, showJump, toBottom, scrollOnSend, observeContent } = useStickToBottom(sessionId, transcript?.messages, view?.streaming, view?.bash, asks.length, pending.length)
   /** Earlier pages follow one another in the background; only a page that failed asks the reader to retry it. */
   const [earlier, setEarlier] = useState<'idle' | 'loading' | 'failed'>('idle')
   const sessionsRef = useRef<HTMLElement>(null)
@@ -987,6 +1175,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
     setHiddenNotices(new Set(view?.notices.map((notice) => notice.id)))
     setDraft('')
     setAttachments([])
+    scrollOnSend()
     void submit({ id: crypto.randomUUID(), session: sessionId, text, files: attachments, behavior })
   }
 
@@ -1195,7 +1384,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
 
         <div {...props(styles.viewport)}>
           <LoadingStatus loading={transcriptLoading} label={t('transcript.loading')} />
-          <div ref={scrollRef} onScroll={onScroll} aria-busy={transcriptLoading} {...props(styles.scroll, firstPrompt && styles.emptyScroll)}>
+          <div ref={scrollRef} onScroll={onScroll} data-testid="transcript-scroll" aria-busy={transcriptLoading} {...props(styles.scroll, firstPrompt && styles.emptyScroll)}>
             {transcriptLoading && pending.length === 0 ? <div {...props(page.column, styles.messages)}><LoadingSkeleton kind="transcript" /></div> : null}
             {hasMessages ? (
               <div ref={observeContent} {...props(page.column, styles.messages)}>
@@ -1204,9 +1393,24 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
             ) : null}
           </div>
           {!firstPrompt && hasMessages ? <ScrollRail container={scrollRef} /> : null}
-          {!firstPrompt && hasMessages && !atBottom ? (
+          {!firstPrompt && hasMessages && showJump ? (
             <div {...props(styles.jumpWrap)}>
-              <IconButton label={t('transcript.jumpToLatest')} name="arrow-down" size={20} onClick={toBottom} style={styles.jumpButton} data-testid="jump-to-latest" />
+              <Button
+                variant="line"
+                aria-label={running ? t('transcript.jumpToLatestLive') : t('transcript.jumpToLatest')}
+                title={running ? t('transcript.jumpToLatestLive') : t('transcript.jumpToLatest')}
+                data-testid="jump-to-latest"
+                data-streaming={running ? 'true' : 'false'}
+                style={[styles.jumpButton, running && styles.jumpButtonLive]}
+                onClick={toBottom}
+              >
+                {running ? (
+                  <span aria-hidden="true" data-testid="jump-live-indicator" {...props(styles.jumpLive)}>
+                    <Spinner pattern="pulse" />
+                  </span>
+                ) : null}
+                <Icon name="arrow-down" size={20} tone="inherit" />
+              </Button>
             </div>
           ) : null}
         </div>

@@ -1,6 +1,11 @@
 import { describe, expect, test } from 'bun:test'
 import { isLocalePreference, localeFromLanguages } from '../src/i18n/locale'
+import { messages } from '../src/i18n/messages'
 import { translate } from '../src/i18n/translate'
+
+function placeholders(template: string): Array<string> {
+  return Array.from(template.matchAll(/\{(\w+)\}/g), (match) => match[1]).sort()
+}
 
 describe('locale', () => {
   test('follows the first Chinese language the browser asks for', () => {
@@ -25,5 +30,31 @@ describe('translation', () => {
 
   test('fills named values', () => {
     expect(translate('zh', 'nav.archived', { count: 3 })).toBe('已归档（3）')
+  })
+
+  test('en and zh catalogs have identical keys, non-empty strings, and matching placeholders', () => {
+    const enEntries = Object.entries(messages.en)
+    const zhMap = new Map(Object.entries(messages.zh))
+    expect(Array.from(zhMap.keys()).sort()).toEqual(enEntries.map(([key]) => key).sort())
+
+    for (const [key, enText] of enEntries) {
+      const zhText = zhMap.get(key) ?? ''
+      expect(enText.trim().length, `empty en copy for ${key}`).toBeGreaterThan(0)
+      expect(zhText.trim().length, `empty zh copy for ${key}`).toBeGreaterThan(0)
+      expect(placeholders(zhText), `placeholder mismatch for ${key}`).toEqual(placeholders(enText))
+    }
+  })
+
+  test('reading flow controls provide complete bilingual copy', () => {
+    expect(translate('en', 'transcript.jumpToLatest')).toBe('Jump to latest')
+    expect(translate('zh', 'transcript.jumpToLatest')).toBe('回到底部')
+    expect(translate('en', 'transcript.jumpToLatestLive')).toContain('Generating')
+    expect(translate('zh', 'transcript.jumpToLatestLive')).toContain('正在生成')
+    expect(translate('en', 'transcript.copyCode')).toBe('Copy code')
+    expect(translate('zh', 'transcript.copyCode')).toBe('复制代码')
+    expect(translate('en', 'transcript.expandDiff', { count: 14 })).toBe('Show 14 more lines')
+    expect(translate('zh', 'transcript.expandDiff', { count: 14 })).toBe('展开剩余 14 行')
+    expect(translate('en', 'transcript.collapseDiff')).toBe('Show less')
+    expect(translate('zh', 'transcript.collapseDiff')).toBe('收起')
   })
 })
