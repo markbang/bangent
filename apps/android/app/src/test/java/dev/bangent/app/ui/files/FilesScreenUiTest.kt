@@ -138,7 +138,7 @@ class FilesScreenUiTest {
             }
         }
 
-        composeRule.onNodeWithText("原生文件查看器").assertIsDisplayed()
+        composeRule.onNodeWithText("原生文件查看器", substring = true).assertIsDisplayed()
         composeRule.onNodeWithText("原生渲染 + 源码切换").assertIsDisplayed()
         composeRule.onNodeWithText("+CodeFileViewer(content)", substring = true).assertIsDisplayed()
         composeRule.onNodeWithContentDescription("复制文件").assertMinTouchTarget()

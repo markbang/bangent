@@ -91,9 +91,11 @@ fun attachmentTypeLabel(name: String, mediaType: String): String {
         "image/png" -> "PNG"
         "image/webp" -> "WEBP"
         "image/gif" -> "GIF"
+        "application/octet-stream" -> "FILE"
         else -> {
-            val subtype = normalized.substringAfter('/', "").substringAfterLast('+').substringAfterLast('-')
-            if (subtype.isNotEmpty() && subtype != "octet-stream" && subtype.length <= 6 && subtype.all { it.isLetterOrDigit() }) {
+            val rawSubtype = normalized.substringAfter('/', "")
+            val subtype = rawSubtype.substringAfterLast('+').substringAfterLast('-')
+            if (rawSubtype != "octet-stream" && subtype.isNotEmpty() && subtype.length <= 6 && subtype.all { it.isLetterOrDigit() }) {
                 subtype.uppercase(java.util.Locale.ROOT)
             } else {
                 "FILE"
