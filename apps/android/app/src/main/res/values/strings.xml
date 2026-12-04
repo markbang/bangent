@@ -141,6 +141,10 @@
     <string name="hide_password">Hide password</string>
 
     <string name="attach">Add files</string>
+    <string name="attach_photos">Add photos</string>
+    <string name="paste_clipboard_image">Paste image</string>
+    <string name="attachment_preview_image">Preview %1$s</string>
+    <string name="attachment_clipboard_unreadable">Could not read image from clipboard.</string>
     <string name="remove_file">Remove %1$s</string>
     <string name="send_after_run">Send when done</string>
     <string name="no_commands">No matching commands</string>
@@ -172,9 +176,22 @@
     <string name="files_listing_failed">Listing files failed.</string>
     <string name="files_none">No files</string>
     <string name="files_too_large">File too large to preview.</string>
+    <string name="files_too_large_detail">This file exceeds the preview size limit.</string>
     <string name="files_binary">Binary file.</string>
+    <string name="files_binary_detail">Binary files cannot be displayed as text.</string>
     <string name="files_unavailable">Preview unavailable.</string>
+    <string name="files_unavailable_detail">Try refreshing or check that the file is still in the workspace.</string>
     <string name="files_refresh">Refresh preview</string>
+    <string name="files_copy">Copy file</string>
+    <string name="files_source">Source</string>
+    <string name="files_rendered">Preview</string>
+    <string name="files_fit">Fit</string>
+    <string name="files_actual_size">1:1</string>
+    <string name="files_zoom_image">View image full screen</string>
+    <string name="files_empty">Empty file.</string>
+    <string name="files_retry">Retry</string>
+    <string name="files_lines">%1$d lines</string>
+    <string name="files_truncated">Showing first %1$d of %2$d lines (%3$s total).</string>
     <string name="default_model">Default model</string>
     <string name="default_model_hint">Used when you start a new chat.</string>
     <string name="no_models">No models available</string>

@@ -141,6 +141,10 @@
     <string name="hide_password">隐藏密码</string>
 
     <string name="attach">添加文件</string>
+    <string name="attach_photos">选择图片</string>
+    <string name="paste_clipboard_image">粘贴剪贴板图片</string>
+    <string name="attachment_preview_image">预览 %1$s</string>
+    <string name="attachment_clipboard_unreadable">无法读取剪贴板中的图片。</string>
     <string name="remove_file">移除 %1$s</string>
     <string name="send_after_run">完成后发送</string>
     <string name="no_commands">没有匹配的命令</string>
@@ -172,9 +176,22 @@
     <string name="files_listing_failed">列出文件失败。</string>
     <string name="files_none">没有文件</string>
     <string name="files_too_large">文件过大，无法预览。</string>
+    <string name="files_too_large_detail">该文件超出预览大小上限。</string>
     <string name="files_binary">二进制文件。</string>
+    <string name="files_binary_detail">二进制文件无法以纯文本预览。</string>
     <string name="files_unavailable">无法预览。</string>
+    <string name="files_unavailable_detail">请刷新重试，或确认文件仍在工作区中。</string>
     <string name="files_refresh">刷新预览</string>
+    <string name="files_copy">复制文件</string>
+    <string name="files_source">源码</string>
+    <string name="files_rendered">预览</string>
+    <string name="files_fit">适应</string>
+    <string name="files_actual_size">1:1</string>
+    <string name="files_zoom_image">全屏查看图片</string>
+    <string name="files_empty">空文件。</string>
+    <string name="files_retry">重试</string>
+    <string name="files_lines">%1$d 行</string>
+    <string name="files_truncated">仅显示前 %1$d / %2$d 行（共 %3$s）。</string>
     <string name="default_model">默认模型</string>
     <string name="default_model_hint">创建新对话时使用。</string>
     <string name="no_models">没有可用模型</string>

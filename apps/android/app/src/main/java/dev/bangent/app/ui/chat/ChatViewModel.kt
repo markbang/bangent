@@ -28,6 +28,7 @@ import dev.bangent.app.R
 import dev.bangent.app.data.BuiltinCommand
 import dev.bangent.app.data.ComposerModel
 import dev.bangent.app.data.ForkPointDto
+import dev.bangent.app.data.MAX_ATTACHMENTS
 import dev.bangent.app.data.MAX_ATTACHMENT_BYTES
 import dev.bangent.app.data.PickedFile
 import dev.bangent.app.data.ProjectDto
@@ -679,5 +680,3 @@ class ChatViewModel internal constructor(
         override fun <T : ViewModel> create(modelClass: Class<T>): T = ChatViewModel(container, api, sessionId) as T
     }
 }
-
-private const val MAX_ATTACHMENTS = 20

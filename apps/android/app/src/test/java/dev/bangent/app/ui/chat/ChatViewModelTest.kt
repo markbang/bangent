@@ -8,7 +8,11 @@ import dev.bangent.app.AccountViewModelStores
 import dev.bangent.app.R
 import dev.bangent.app.data.ApiClient
 import dev.bangent.app.data.AuthState
+import dev.bangent.app.data.MAX_ATTACHMENTS
+import dev.bangent.app.data.MAX_ATTACHMENT_BYTES
+import dev.bangent.app.data.PickedFile
 import dev.bangent.app.data.ReconnectBackoff
+import dev.bangent.app.data.pickedFileFromBytes
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -304,6 +308,41 @@ class ChatViewModelTest {
         // Signing out clears the active account's store immediately.
         stores.sync(AuthState.Loading)
         assertEquals(2, clearedCount)
+    }
+
+    @Test
+    fun `attachments support images and files, remove by index, filter oversize, and enforce max count`() = runBlocking {
+        val server = startServer { request ->
+            when {
+                request.url.encodedPath.endsWith("/events") -> sseResponse(": open\n\n")
+                else -> MockResponse.Builder()
+                    .code(200)
+                    .addHeader("Content-Type", "application/json")
+                    .body(snapshotJson("s-att", "Attachments", cursor = null))
+                    .build()
+            }
+        }
+        val (vm, _) = createViewModel(server, "s-att")
+        withTimeout(5_000) { vm.state.first { it.loaded } }
+
+        val image = pickedFileFromBytes("pasted-image.png", "image/png", byteArrayOf(1, 2, 3, 4))
+        val doc = pickedFileFromBytes("design.pdf", "application/pdf", byteArrayOf(5, 6, 7))
+        val tooLarge = PickedFile("huge.bin", "application/octet-stream", MAX_ATTACHMENT_BYTES + 1L) { _, _ -> ByteArray(0) }
+
+        vm.attach(listOf(image, tooLarge, doc))
+        assertEquals(listOf("pasted-image.png", "design.pdf"), vm.state.value.attachments.map { it.name })
+        assertTrue(vm.state.value.error?.contains("res:${R.string.file_too_large}") == true)
+        vm.dismissError()
+
+        vm.removeAttachment(0)
+        assertEquals(listOf("design.pdf"), vm.state.value.attachments.map { it.name })
+
+        val overflow = (1..MAX_ATTACHMENTS).map { idx ->
+            pickedFileFromBytes("f$idx.txt", "text/plain", byteArrayOf(idx.toByte()))
+        }
+        vm.attach(overflow)
+        assertEquals(listOf("design.pdf"), vm.state.value.attachments.map { it.name })
+        assertEquals("plural:${R.plurals.too_many_files}:$MAX_ATTACHMENTS", vm.state.value.error)
     }
 
     private fun snapshotJson(id: String, title: String, cursor: String?): String = """{

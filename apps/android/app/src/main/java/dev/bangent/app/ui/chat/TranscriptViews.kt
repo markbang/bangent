@@ -1,7 +1,6 @@
 package dev.bangent.app.ui.chat
 
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.util.Base64
 import android.util.LruCache
 import androidx.compose.animation.core.animateFloatAsState
@@ -9,8 +8,6 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.rememberTransformableState
-import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -21,12 +18,10 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -44,7 +39,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -58,7 +52,6 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -75,8 +68,6 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import dev.bangent.app.R
 import dev.bangent.app.data.Block
 import dev.bangent.app.data.DiffLineKind
@@ -101,11 +92,13 @@ import dev.bangent.app.data.parseDiff
 import dev.bangent.app.data.string
 import dev.bangent.app.data.traceStats
 import dev.bangent.app.data.traceSummary
+import dev.bangent.app.ui.components.BitmapPreviewDialog
 import dev.bangent.app.ui.components.CopyActionButton
 import dev.bangent.app.ui.components.DotLattice
 import dev.bangent.app.ui.components.MarkdownText
 import dev.bangent.app.ui.components.QuietButton
 import dev.bangent.app.ui.components.Reveal
+import dev.bangent.app.ui.components.decodeSampledBitmap
 import dev.bangent.app.ui.components.pressScale
 import dev.bangent.app.ui.theme.Bangent
 import dev.bangent.app.ui.theme.Motion
@@ -309,17 +302,12 @@ private object ThumbnailCache {
 /** Decodes a base64 image sampled down to fit within [maxWidth] × [maxHeight]. */
 private fun decodeImage(data: String, maxWidth: Int, maxHeight: Int): Bitmap? = runCatching {
     val bytes = Base64.decode(data, Base64.DEFAULT)
-    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-    var sample = 1
-    while (bounds.outWidth / (sample * 2) >= maxWidth || bounds.outHeight / (sample * 2) >= maxHeight) sample *= 2
-    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+    decodeSampledBitmap(bytes, maxWidth, maxHeight)
 }.getOrNull()
 
 /** Fullscreen preview for an attached user image, with pinch-to-zoom and >=44dp close action. */
 @Composable
 internal fun ImagePreviewDialog(image: UserImage, onDismiss: () -> Unit) {
-    val colors = Bangent.colors
     val key = remember(image.data) { ThumbnailCache.key(image.data) }
     val state by produceState<ThumbnailState>(
         initialValue = ThumbnailCache.get(key)?.let(ThumbnailState::Ready) ?: ThumbnailState.Loading,
@@ -332,101 +320,13 @@ internal fun ImagePreviewDialog(image: UserImage, onDismiss: () -> Unit) {
             ?: ThumbnailCache.get(key)?.let(ThumbnailState::Ready)
             ?: ThumbnailState.Failed
     }
-    var scale by remember(key) { mutableFloatStateOf(1f) }
-    var offset by remember(key) { mutableStateOf(Offset.Zero) }
-    val transformState = rememberTransformableState { zoomChange, panChange, _ ->
-        val nextScale = (scale * zoomChange).coerceIn(1f, 4f)
-        scale = nextScale
-        offset = if (nextScale > 1f) offset + panChange else Offset.Zero
-    }
-
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-    ) {
-        Box(
-            Modifier
-                .fillMaxSize()
-                .background(colors.termBg.copy(alpha = 0.95f)),
-        ) {
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = onDismiss,
-                    ),
-            )
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .padding(16.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                when (val current = state) {
-                    ThumbnailState.Loading -> DotLattice(
-                        size = 24.dp,
-                        color = colors.termInk,
-                        label = stringResource(R.string.loading),
-                    )
-
-                    is ThumbnailState.Ready -> {
-                        val imageBitmap = remember(current.bitmap) { current.bitmap.asImageBitmap() }
-                        Image(
-                            bitmap = imageBitmap,
-                            contentDescription = stringResource(R.string.reading_preview_image),
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .graphicsLayer {
-                                    scaleX = scale
-                                    scaleY = scale
-                                    translationX = offset.x
-                                    translationY = offset.y
-                                }
-                                .transformable(state = transformState),
-                        )
-                    }
-
-                    ThumbnailState.Failed -> Text(
-                        text = stringResource(R.string.reading_image_unavailable),
-                        style = TextStyles.body,
-                        color = colors.termInk,
-                    )
-                }
-            }
-            val closeSource = remember { MutableInteractionSource() }
-            val closeLabel = stringResource(R.string.reading_close_preview)
-            Box(
-                Modifier
-                    .align(Alignment.TopEnd)
-                    .statusBarsPadding()
-                    .padding(16.dp)
-                    .size(48.dp)
-                    .clickable(
-                        interactionSource = closeSource,
-                        indication = null,
-                        role = Role.Button,
-                        onClick = onDismiss,
-                    )
-                    .pressScale(closeSource)
-                    .clip(CircleShape)
-                    .background(colors.termBg.copy(alpha = 0.72f))
-                    .border(1.dp, colors.termInk.copy(alpha = 0.24f), CircleShape)
-                    .indication(closeSource, ripple(color = colors.termInk))
-                    .semantics { contentDescription = closeLabel },
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Close,
-                    contentDescription = null,
-                    tint = colors.termInk,
-                    modifier = Modifier.size(20.dp),
-                )
-            }
-        }
-    }
+    BitmapPreviewDialog(
+        bitmap = (state as? ThumbnailState.Ready)?.bitmap,
+        loading = state is ThumbnailState.Loading,
+        contentDescription = stringResource(R.string.reading_preview_image),
+        onDismiss = onDismiss,
+        key = key,
+    )
 }
 
 private val UserShape = RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp, bottomEnd = 6.dp, bottomStart = 12.dp)

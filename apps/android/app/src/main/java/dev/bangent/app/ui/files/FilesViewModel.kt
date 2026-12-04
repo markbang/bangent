@@ -1,7 +1,6 @@
 package dev.bangent.app.ui.files
 
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -9,6 +8,7 @@ import dev.bangent.app.data.ApiClient
 import dev.bangent.app.R
 import dev.bangent.app.data.AppFailure
 import dev.bangent.app.data.DirectoryEntryDto
+import dev.bangent.app.ui.components.decodeSampledBitmap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -28,9 +28,23 @@ sealed interface Listing {
 
 sealed interface FileContent {
     data object Loading : FileContent
-    data class Text(val text: String) : FileContent
-    data class Html(val html: String) : FileContent
-    class Image(val bitmap: Bitmap) : FileContent
+    data class Text(
+        val text: String,
+        val kind: TextPreviewKind = TextPreviewKind.Plain,
+        val language: String? = null,
+        val totalLines: Int = 0,
+        val shownLines: Int = 0,
+        val totalBytes: Int = 0,
+        val truncated: Boolean = false,
+    ) : FileContent
+
+    class Image(
+        val bitmap: Bitmap,
+        val width: Int = bitmap.width,
+        val height: Int = bitmap.height,
+        val totalBytes: Int = 0,
+    ) : FileContent
+
     data class Failed(val message: Int) : FileContent
 }
 
@@ -96,7 +110,7 @@ class FilesViewModel(private val api: ApiClient, private val sessionId: String, 
         fileJob = viewModelScope.launch {
             val content = try {
                 val file = api.preview(sessionId, path)
-                withContext(Dispatchers.Default) { read(file.mediaType, file.bytes) }
+                withContext(Dispatchers.Default) { read(path, file.mediaType, file.bytes) }
             } catch (failure: CancellationException) {
                 throw failure
             } catch (failure: AppFailure.Http) {
@@ -123,13 +137,37 @@ class FilesViewModel(private val api: ApiClient, private val sessionId: String, 
         _state.update { it.copy(viewing = null, content = FileContent.Loading) }
     }
 
-    private fun read(type: String, bytes: ByteArray): FileContent = when {
-        type == "text/html" -> FileContent.Html(bytes.decodeToString())
-        type.startsWith("text/") -> FileContent.Text(bytes.decodeToString())
-        type in rasterTypes -> BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.let(FileContent::Image)
-            ?: FileContent.Failed(R.string.files_unavailable)
-        else -> FileContent.Failed(R.string.files_unavailable)
-    }
+    private fun read(path: String, type: String, bytes: ByteArray): FileContent =
+        when (val classified = classifyPreview(path, type, bytes)) {
+            is PreviewClassification.Text -> {
+                val r = classified.result
+                FileContent.Text(
+                    text = r.text,
+                    kind = r.kind,
+                    language = r.language,
+                    totalLines = r.totalLines,
+                    shownLines = r.shownLines,
+                    totalBytes = r.totalBytes,
+                    truncated = r.truncated,
+                )
+            }
+
+            PreviewClassification.RasterImage -> decodeSampledBitmap(
+                bytes = bytes,
+                maxWidth = MAX_IMAGE_PREVIEW_DIMENSION,
+                maxHeight = MAX_IMAGE_PREVIEW_DIMENSION,
+            )?.let { bitmap ->
+                FileContent.Image(
+                    bitmap = bitmap,
+                    width = bitmap.width,
+                    height = bitmap.height,
+                    totalBytes = bytes.size,
+                )
+            } ?: FileContent.Failed(R.string.files_unavailable)
+
+            PreviewClassification.Binary -> FileContent.Failed(R.string.files_binary)
+            PreviewClassification.Unsupported -> FileContent.Failed(R.string.files_unavailable)
+        }
 
     class Factory(private val api: ApiClient, private val sessionId: String, private val initial: String?) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
@@ -137,6 +175,6 @@ class FilesViewModel(private val api: ApiClient, private val sessionId: String, 
     }
 
     private companion object {
-        val rasterTypes = setOf("image/png", "image/jpeg", "image/gif", "image/webp")
+        const val MAX_IMAGE_PREVIEW_DIMENSION = 2048
     }
 }
