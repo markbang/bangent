@@ -81,6 +81,7 @@ import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -145,6 +146,7 @@ fun ChatScreen(
     var sharing by rememberSaveable { mutableStateOf(false) }
     var moving by rememberSaveable { mutableStateOf(false) }
     var previewImage by remember { mutableStateOf<UserImage?>(null) }
+    var scrollToBottomTrigger by remember { mutableIntStateOf(0) }
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         actions.attach(uris.mapNotNull { uri -> runCatching { pickedFile(context, uri) }.getOrNull() })
     }
@@ -196,6 +198,7 @@ fun ChatScreen(
                 Thread(
                     state = state,
                     actions = actions,
+                    scrollToBottomTrigger = scrollToBottomTrigger,
                     onPreviewImage = { previewImage = it },
                     modifier = Modifier.weight(1f),
                 )
@@ -230,7 +233,10 @@ fun ChatScreen(
                     commands = state.choices?.commands.orEmpty(),
                     mentionFiles = state.mentionFiles,
                     onDraftChange = actions::onDraftChange,
-                    onSend = actions::send,
+                    onSend = { behavior ->
+                        scrollToBottomTrigger++
+                        actions.send(behavior)
+                    },
                     onStop = actions::abort,
                     onAttach = { pick.launch(arrayOf("*/*")) },
                     onRemoveAttachment = actions::removeAttachment,
@@ -463,6 +469,7 @@ private fun ChatTopBar(
 private fun Thread(
     state: ChatUiState,
     actions: ChatActions,
+    scrollToBottomTrigger: Int,
     onPreviewImage: (UserImage) -> Unit,
     modifier: Modifier,
 ) {
@@ -484,6 +491,7 @@ private fun Thread(
     val bottomThresholdPx = with(LocalDensity.current) { 48.dp.roundToPx() }
     var scrollState by remember { mutableStateOf(ThreadScrollState()) }
     var jumpingToBottom by remember { mutableStateOf(false) }
+    var lastHandledScrollTrigger by remember { mutableIntStateOf(scrollToBottomTrigger) }
     val coroutineScope = rememberCoroutineScope()
 
     val nestedScroll = remember(listState) {
@@ -513,7 +521,12 @@ private fun Thread(
         },
     )
 
-    LaunchedEffect(end, awaiting, tail, blocks.size) {
+    LaunchedEffect(end, awaiting, tail, blocks.size, scrollToBottomTrigger) {
+        val submitted = scrollToBottomTrigger != lastHandledScrollTrigger
+        if (submitted) {
+            lastHandledScrollTrigger = scrollToBottomTrigger
+            scrollState = onPromptSubmitted(scrollState)
+        }
         val count = blocks.size + if (awaiting) 1 else 0
         if (count == 0) return@LaunchedEffect
         if (!scrollState.hasPositionedInitial) {
@@ -524,7 +537,7 @@ private fun Thread(
                 jumpingToBottom = false
             }
             scrollState = scrollState.copy(hasPositionedInitial = true, pinnedToBottom = true)
-        } else if (shouldAutoFollow(scrollState, listState.isScrollInProgress)) {
+        } else if (submitted || shouldAutoFollow(scrollState, listState.isScrollInProgress)) {
             jumpingToBottom = true
             try {
                 listState.scrollToItem(count - 1, Int.MAX_VALUE / 2)

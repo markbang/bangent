@@ -1,10 +1,16 @@
 package dev.bangent.app.ui.files
 
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.viewModelScope
 import dev.bangent.app.R
 import dev.bangent.app.data.ApiClient
 import dev.bangent.app.data.DirectoryEntryDto
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -36,8 +42,26 @@ import java.util.concurrent.TimeUnit
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class FilesViewModelTest {
+    private val stores = mutableListOf<ViewModelStore>()
+    private val viewModelJobs = mutableListOf<Job>()
+    private val httpClients = mutableListOf<OkHttpClient>()
+
     @After
     fun tearDown() {
+        stores.forEach { it.clear() }
+        stores.clear()
+        httpClients.forEach { it.dispatcher.cancelAll() }
+        runBlocking {
+            withTimeout(5_000) {
+                viewModelJobs.forEach { it.cancelAndJoin() }
+                viewModelJobs.clear()
+            }
+        }
+        httpClients.forEach { client ->
+            client.dispatcher.executorService.shutdown()
+            client.connectionPool.evictAll()
+        }
+        httpClients.clear()
         Dispatchers.resetMain()
     }
 
@@ -70,7 +94,7 @@ class FilesViewModelTest {
             }
         }
 
-        val vm = FilesViewModel(api, sessionId = "s1", initial = null)
+        val vm = createViewModel(api, sessionId = "s1", initial = null)
         advanceUntilIdle()
 
         val root = vm.state.value.directories[""] as Listing.Loaded
@@ -128,7 +152,7 @@ class FilesViewModelTest {
             }
         }
 
-        val vm = FilesViewModel(api, sessionId = "s1", initial = null)
+        val vm = createViewModel(api, sessionId = "s1", initial = null)
         advanceUntilIdle()
 
         // Typing quickly within the 150ms debounce window only dispatches the latest trimmed query.
@@ -193,7 +217,7 @@ class FilesViewModelTest {
             }
         }
 
-        val vm = FilesViewModel(api, sessionId = "s1", initial = "README.md")
+        val vm = createViewModel(api, sessionId = "s1", initial = "README.md")
         assertEquals(FileContent.Text("hello v1"), vm.awaitContent())
         assertEquals("README.md", vm.state.value.viewing)
 
@@ -223,11 +247,24 @@ class FilesViewModelTest {
     private suspend fun FilesViewModel.awaitContent(): FileContent =
         withTimeout(5_000) { state.first { it.content !is FileContent.Loading }.content }
 
+    private fun createViewModel(api: ApiClient, sessionId: String, initial: String?): FilesViewModel {
+        val store = ViewModelStore().also { stores += it }
+        val factory = object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : ViewModel> create(modelClass: Class<T>): T =
+                FilesViewModel(api, sessionId = sessionId, initial = initial) as T
+        }
+        val vm = ViewModelProvider(store, factory)[FilesViewModel::class.java]
+        vm.viewModelScope.coroutineContext[Job]?.let { viewModelJobs += it }
+        return vm
+    }
+
     private fun fakeApi(handler: (Request) -> Response): ApiClient {
         val http = OkHttpClient.Builder()
             .dispatcher(Dispatcher(DirectExecutorService()))
             .addInterceptor(Interceptor { chain -> handler(chain.request()) })
             .build()
+            .also { httpClients += it }
         return ApiClient("http://host:3000/".toHttpUrl(), http, http, { "csrf" }) {}
     }
 

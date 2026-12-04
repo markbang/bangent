@@ -22,6 +22,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 
 class AccountSessionTest {
     private val email = "owner@example.test"
@@ -35,8 +36,12 @@ class AccountSessionTest {
 
     @After
     fun close() {
+        http.dispatcher.cancelAll()
         firstServer.close()
         secondServer.close()
+        http.dispatcher.executorService.shutdown()
+        http.dispatcher.executorService.awaitTermination(5, TimeUnit.SECONDS)
+        http.connectionPool.evictAll()
     }
 
     @Test
@@ -151,7 +156,7 @@ class AccountSessionTest {
                     "/api/auth/me" -> if (authorized) response.body(user) else response.code(401).body("""{"error":"unauthorized"}""")
                     "/api/sessions" -> response.addHeader("Content-Type", "text/event-stream")
                         .body("data: {}\n\n" + " ".repeat(10))
-                        .throttleBody(10, 8, java.util.concurrent.TimeUnit.SECONDS)
+                        .throttleBody(10, 8, TimeUnit.SECONDS)
                     "/api/auth/logout" -> {
                         if (authorized && request.headers["x-csrf-token"] == "csrf-$port") sessions.remove(port)
                         response.code(204)

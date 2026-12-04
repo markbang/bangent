@@ -1,11 +1,11 @@
 package dev.bangent.app.qa
 
-import android.os.SystemClock
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -64,8 +64,13 @@ class BangentEmulatorE2eTest {
         composeRule.onNode(hasSetTextAction()).performTextInput(server.origin)
         composeRule.onNodeWithText("Connect").assertIsEnabled().performClick()
 
-        // 2. Login screen.
+        // 2. Login screen (wait until Connect transition has fully settled).
         composeRule.waitUntilText("Welcome back")
+        composeRule.waitUntilTextGone("Your agent, your server")
+        composeRule.onNodeWithText("Welcome back").assertIsDisplayed()
+        composeRule.onNodeWithText("Email").assertIsDisplayed()
+        composeRule.onNodeWithText("Password").assertIsDisplayed()
+        composeRule.onNodeWithText("Sign in").assertIsDisplayed()
         composeRule.onNodeWithText(server.origin).assertIsDisplayed()
         composeRule.waitForIdle()
         captureDeviceScreenshot("02_login")
@@ -82,29 +87,40 @@ class BangentEmulatorE2eTest {
         composeRule.waitForIdle()
         captureDeviceScreenshot("03_sessions")
 
-        // 4. Chat screen: code block + deferred trace & tool diff expansion.
+        // 4. Chat screen: GFM table, code block copy action, and deferred trace & tool diff expansion.
         composeRule.onNodeWithText(FakeBangentServer.PRIMARY_SESSION_TITLE).performClick()
         composeRule.waitUntilText("nextReconnectDelayMs", substring = true)
         composeRule.onNodeWithText(FakeBangentServer.PRIMARY_SESSION_TITLE).assertIsDisplayed()
+        composeRule.onNodeWithText("Attempt 1").assertIsDisplayed()
+        composeRule.onNodeWithText("Foreground").assertIsDisplayed()
+        composeRule.onNodeWithText("Bounded").assertIsDisplayed()
 
         composeRule.onNodeWithContentDescription("Show more").performClick()
         composeRule.waitUntilText("edit apps/android/app/src/main/java/dev/bangent/app/ui/chat/SessionSync.kt")
         composeRule.onNodeWithText("edit apps/android/app/src/main/java/dev/bangent/app/ui/chat/SessionSync.kt")
             .performClick()
         composeRule.waitUntilText("+private const val INITIAL_RETRY_MS = 1000L", substring = true)
+
+        composeRule.onNodeWithContentDescription("Copy code").assertIsDisplayed().performClick()
+        composeRule.waitUntilContentDescription("Copied")
+        val copied = clipboardText().orEmpty()
+        assertTrue("Expected code block copy to populate clipboard, got: $copied", copied.contains("nextReconnectDelayMs"))
         composeRule.waitForIdle()
         captureDeviceScreenshot("04_chat_code_and_tool")
 
         // 5. Chat composer: real IME / Edge-to-edge inset check + live SSE reply.
         val composer = composeRule.onNodeWithContentDescription("Message Bangent…")
         composer.performClick()
-        showSoftKeyboard(composeRule.activity)
         val prompt = "请确认 Edge-to-edge 与中文排版正常"
         composer.performTextInput(prompt)
-        composeRule.waitForIdle()
-        SystemClock.sleep(300L)
+        showSoftKeyboard(composeRule.activity)
+        val imeBottom = waitUntilImeVisible(composeRule.activity)
         composeRule.waitForIdle()
 
+        assertTrue(
+            "Expected IME soft keyboard inset to be visible on emulator, got $imeBottom",
+            imeBottom > 0,
+        )
         val sendButton = composeRule.onNodeWithContentDescription("Send")
         sendButton.assertIsDisplayed().assertIsEnabled()
         val rootHeightPx = composeRule.activity.window.decorView.height
@@ -113,24 +129,25 @@ class BangentEmulatorE2eTest {
             "Expected Send button inside window bounds: bottom=${sendBounds.bottom}, height=$rootHeightPx",
             sendBounds.bottom <= rootHeightPx.toFloat() + 4f,
         )
-        val imeBottom = imeInsetBottomPx(composeRule.activity)
-        if (imeBottom > 0) {
-            val imeTop = (rootHeightPx - imeBottom).toFloat()
-            assertTrue(
-                "Expected Send button above IME: bottom=${sendBounds.bottom}, imeTop=$imeTop",
-                sendBounds.bottom <= imeTop + 4f,
-            )
-        }
+        val imeTop = (rootHeightPx - imeBottom).toFloat()
+        assertTrue(
+            "Expected Send button above IME: bottom=${sendBounds.bottom}, imeTop=$imeTop",
+            sendBounds.bottom <= imeTop + 4f,
+        )
         captureDeviceScreenshot("05_chat_ime_compose")
 
         sendButton.performClick()
         hideSoftKeyboard(composeRule.activity)
-        SystemClock.sleep(250L)
+        waitUntilImeHidden(composeRule.activity)
         composeRule.waitUntilText(FakeBangentServer.DEFAULT_REPLY, substring = true)
         assertTrue("Expected prompt to be sent to server", server.sentPrompts.contains(prompt))
         assertTrue("Expected authenticated write to carry CSRF header", server.authenticatedWriteCsrfSeen.get())
         composeRule.waitForIdle()
         composeRule.onNodeWithText(FakeBangentServer.DEFAULT_REPLY, substring = true).assertIsDisplayed()
+        assertTrue(
+            "Expected no Reconnecting banner during healthy mock SSE",
+            composeRule.onAllNodes(hasText("Reconnecting", substring = true)).fetchSemanticsNodes().isEmpty(),
+        )
         captureDeviceScreenshot("06_chat_sent_reply")
 
         // 6. Settings: English/Light -> in-app Simplified Chinese + Dark appearance.

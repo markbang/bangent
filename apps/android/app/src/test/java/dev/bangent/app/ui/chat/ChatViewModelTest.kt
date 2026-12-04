@@ -3,6 +3,7 @@ package dev.bangent.app.ui.chat
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.viewModelScope
 import dev.bangent.app.AccountViewModelStores
 import dev.bangent.app.R
 import dev.bangent.app.data.ApiClient
@@ -13,9 +14,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.ExecutorCoroutineDispatcher
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
-import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -53,7 +55,10 @@ class ChatViewModelTest {
     private lateinit var mainDispatcher: ExecutorCoroutineDispatcher
     private lateinit var flushScope: CoroutineScope
     private val stores = mutableListOf<ViewModelStore>()
+    private val viewModelJobs = mutableListOf<Job>()
     private val servers = mutableListOf<MockWebServer>()
+    private val httpClients = mutableListOf<OkHttpClient>()
+    private val latches = mutableListOf<CountDownLatch>()
 
     @Before
     fun setUp() {
@@ -64,13 +69,29 @@ class ChatViewModelTest {
 
     @After
     fun tearDown() {
+        latches.forEach { latch -> while (latch.count > 0) latch.countDown() }
+        latches.clear()
         runBlocking(mainDispatcher) {
             stores.forEach { it.clear() }
             stores.clear()
         }
-        flushScope.cancel()
-        servers.forEach { it.close() }
+        httpClients.forEach { it.dispatcher.cancelAll() }
+        servers.forEach { runCatching { it.close() } }
         servers.clear()
+        runBlocking {
+            withTimeout(5_000) {
+                flushScope.coroutineContext[Job]?.cancelAndJoin()
+                viewModelJobs.forEach { it.cancelAndJoin() }
+                viewModelJobs.clear()
+            }
+        }
+        httpClients.forEach { client ->
+            client.dispatcher.executorService.shutdown()
+            client.dispatcher.executorService.awaitTermination(5, TimeUnit.SECONDS)
+            client.connectionPool.evictAll()
+        }
+        httpClients.clear()
+        runBlocking(mainDispatcher) { yield() }
         Dispatchers.resetMain()
         mainDispatcher.close()
     }
@@ -213,7 +234,7 @@ class ChatViewModelTest {
     @Test
     fun `consecutive draft save failures surface draftSaveFailed and clear once retry succeeds`() = runBlocking {
         val draftAttempts = AtomicInteger(0)
-        val releaseThirdAttempt = CountDownLatch(1)
+        val releaseThirdAttempt = CountDownLatch(1).also { latches += it }
         val server = startServer { request ->
             when {
                 request.url.encodedPath == "/api/sessions/s1" && request.method == "GET" ->
@@ -319,7 +340,7 @@ class ChatViewModelTest {
         draftDebounceMs: Long = 50L,
         draftRetryInitialMs: Long = 50L,
     ): Pair<ChatViewModel, ViewModelStore> {
-        val http = OkHttpClient.Builder().connectionSpecs(listOf(ConnectionSpec.CLEARTEXT)).build()
+        val http = OkHttpClient.Builder().connectionSpecs(listOf(ConnectionSpec.CLEARTEXT)).build().also { httpClients += it }
         val api = ApiClient(server.url("/"), http, http, { "csrf" }) {}
         val store = ViewModelStore().also { stores += it }
         val factory = object : ViewModelProvider.Factory {
@@ -345,7 +366,9 @@ class ChatViewModelTest {
                 draftRetryInitialMs = draftRetryInitialMs,
             ) as T
         }
-        return ViewModelProvider(store, factory)[ChatViewModel::class.java] to store
+        val vm = ViewModelProvider(store, factory)[ChatViewModel::class.java]
+        vm.viewModelScope.coroutineContext[Job]?.let { viewModelJobs += it }
+        return vm to store
     }
 
     private class ProbeViewModel(private val onClear: () -> Unit) : ViewModel() {

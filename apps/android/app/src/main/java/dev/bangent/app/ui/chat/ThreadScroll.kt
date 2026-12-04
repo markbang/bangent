@@ -88,6 +88,13 @@ fun onViewportChanged(
     }
 }
 
+/**
+ * Re-pins the thread to the bottom edge when the user explicitly submits a new message,
+ * even if they had previously scrolled up, expanded tool details, or opened the IME.
+ */
+fun onPromptSubmitted(state: ThreadScrollState): ThreadScrollState =
+    state.copy(pinnedToBottom = true)
+
 fun shouldAutoFollow(state: ThreadScrollState, isScrollInProgress: Boolean): Boolean =
     state.pinnedToBottom && !isScrollInProgress
 
