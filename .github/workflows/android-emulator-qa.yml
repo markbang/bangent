@@ -27,16 +27,17 @@ jobs:
     timeout-minutes: 45
     env:
       GRADLE_OPTS: -Dorg.gradle.jvmargs=-Xmx2048m -XX:MaxMetaspaceSize=512m
-      QA_OUT_DIR: ${{ runner.temp }}/android-emulator-qa
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-          ref: ${{ inputs.ref || '' }}
+          ref: ${{ github.event.inputs.ref || '' }}
 
       - name: Verify KVM and ensure ffmpeg
         run: |
           set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/android-emulator-qa"
+          echo "QA_OUT_DIR=${RUNNER_TEMP}/android-emulator-qa" >> "$GITHUB_ENV"
           if [ ! -e /dev/kvm ]; then
             echo "::error::/dev/kvm is not available on this runner"
             exit 1
@@ -166,8 +167,9 @@ jobs:
         if: always()
         run: |
           set -euo pipefail
-          MP4="${QA_OUT_DIR}/bangent-m3e-motion.mp4"
-          SHEET="${QA_OUT_DIR}/m3e-motion-contact-sheet.png"
+          OUT_DIR="${QA_OUT_DIR:-${RUNNER_TEMP}/android-emulator-qa}"
+          MP4="${OUT_DIR}/bangent-m3e-motion.mp4"
+          SHEET="${OUT_DIR}/m3e-motion-contact-sheet.png"
           if [ -s "$MP4" ]; then
             duration=$(ffprobe -v error -show_entries format=duration -of default=noprint_wrappers=1:nokey=1 "$MP4" || true)
             echo "Recorded M3E motion video duration: ${duration:-unknown}s"
