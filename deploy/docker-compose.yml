@@ -8,7 +8,7 @@ services:
     environment:
       BANGENT_DB: ${BANGENT_DB:-/data/bangent.sqlite}
       BANGENT_AGENT_URL: http://agent:3002
-      BANGENT_AGENT_TOKEN: ${BANGENT_AGENT_TOKEN:?generate BANGENT_AGENT_TOKEN with openssl rand -hex 32}
+      BANGENT_AGENT_TOKEN: ${BANGENT_AGENT_TOKEN:?set BANGENT_AGENT_TOKEN in deploy/.env, e.g. openssl rand -hex 32}
       BANGENT_API_KEY: ${BANGENT_API_KEY:-}
       BANGENT_SESSION_IDLE_MS: ${BANGENT_SESSION_IDLE_MS:-}
       BANGENT_SESSION_ABSOLUTE_MS: ${BANGENT_SESSION_ABSOLUTE_MS:-}
@@ -16,6 +16,9 @@ services:
       - "127.0.0.1:${PORT:-3000}:3000"
     volumes:
       - data:/data
+    depends_on:
+      agent:
+        condition: service_healthy
 
   agent:
     image: ghcr.io/markbang/bangent-agent:${BANGENT_VERSION:-latest}
@@ -28,7 +31,7 @@ services:
       BANGENT_SANDBOX_TOKEN: ${BANGENT_SANDBOX_TOKEN:?set BANGENT_SANDBOX_TOKEN in deploy/.env, e.g. openssl rand -hex 32}
       BANGENT_AGENT_HOST: 0.0.0.0
       BANGENT_AGENT_PORT: 3002
-      BANGENT_AGENT_TOKEN: ${BANGENT_AGENT_TOKEN:?generate BANGENT_AGENT_TOKEN with openssl rand -hex 32}
+      BANGENT_AGENT_TOKEN: ${BANGENT_AGENT_TOKEN:?set BANGENT_AGENT_TOKEN in deploy/.env, e.g. openssl rand -hex 32}
       BANGENT_SANDBOX_URL: http://sandbox:${BANGENT_SANDBOX_PORT:-49123}
       BANGENT_BASE_URL: ${BANGENT_BASE_URL:-http://server:3000}
     stop_grace_period: 30s
@@ -36,7 +39,8 @@ services:
       - data:/data
       - workspace:/workspace
     depends_on:
-      - sandbox
+      sandbox:
+        condition: service_healthy
 
   sandbox:
     image: ghcr.io/markbang/bangent-sandbox:${BANGENT_VERSION:-latest}

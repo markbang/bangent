@@ -24,7 +24,10 @@ const usage = new UsageStore({ path: databasePath })
 const app = createAgentApp({ authorization, pi, sessions, attachments, usage })
 const tracked = trackUsage({ usage, hosts: pi.hosts })
 const resumed = resumeInterruptedRuns({ store: sessions, hosts: pi.hosts })
-const server = Bun.serve({ hostname: process.env.BANGENT_AGENT_HOST ?? '127.0.0.1', port: Number(process.env.BANGENT_AGENT_PORT ?? 3002), idleTimeout: 30, fetch: app.fetch })
+const rawPort = process.env.BANGENT_AGENT_PORT
+const port = Number(rawPort ?? 3002)
+if (!Number.isSafeInteger(port) || port <= 0 || port > 65_535) {throw new Error(`BANGENT_AGENT_PORT must be a TCP port, got "${rawPort}".`)}
+const server = Bun.serve({ hostname: process.env.BANGENT_AGENT_HOST ?? '127.0.0.1', port, idleTimeout: 180, fetch: app.fetch })
 process.stdout.write(`bangent agent listening on ${server.url}\n`)
 closeOnSignal(server, { async close() {
   await Promise.all([resumed, tracked])

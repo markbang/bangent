@@ -8,17 +8,20 @@ import { createSandboxService } from '../src/service'
 
 const token = 'test-sandbox-token-0123456789'
 const dirs: Array<string> = []
+const services: Array<ReturnType<typeof createSandboxService>> = []
 
-afterEach(() => {
+afterEach(async () => {
+  for (const service of services.splice(0)) {await service.close()}
   for (const dir of dirs.splice(0)) {rmSync(dir, { recursive: true, force: true })}
 })
 
-function setup(clientToken = token) {
+function setup(clientToken = token, options: { maxReadBytes?: number; maxBodyBytes?: number } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'bangent-sandbox-'))
   dirs.push(dir)
-  const service = createSandboxService({ token, env: { PATH: process.env.PATH, HOME: dir, FROM_SANDBOX: 'yes' } })
+  const service = createSandboxService({ token, env: { PATH: process.env.PATH, HOME: dir, FROM_SANDBOX: 'yes' }, ...options })
+  services.push(service)
   const client = new SandboxClient({ url: 'http://sandbox.test', token: clientToken, fetch: (request) => service.fetch(request) })
-  return { dir, client }
+  return { dir, client, service }
 }
 
 async function run(client: SandboxClient, command: string, cwd: string, extra: { id?: string; attach?: boolean; timeout?: number; env?: Record<string, string>; signal?: AbortSignal } = {}) {
@@ -66,13 +69,14 @@ describe('the sandbox service', () => {
     expect(await reading).toEqual({ exitCode: 0 })
     expect(await run(direct, 'ignored: the job exists', dir, { id: 'job-1', attach: true })).toEqual({ exitCode: 0, output: 'started\nfinished\n' })
     expect(await run(client, 'true', dir, { id: 'job-1' })).toEqual({ exitCode: 0, output: '' })
-    service.close()
+    await service.close()
   })
 
   test('a command outlives the request that started it: after its reader goes away, a new one finds it mid-run', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'bangent-sandbox-'))
     dirs.push(dir)
     const service = createSandboxService({ token, env: { PATH: process.env.PATH, HOME: dir } })
+    services.push(service)
     const raw = (body: unknown, signal?: AbortSignal) =>
       service.fetch(new Request('http://sandbox.test/exec', { method: 'POST', headers: { authorization: `Bearer ${token}` }, body: JSON.stringify(body), ...(signal && { signal }) }))
     const gate = join(dir, 'go')
@@ -87,7 +91,7 @@ describe('the sandbox service', () => {
     await Bun.sleep(100)
     writeFileSync(gate, '')
     expect(await later).toEqual({ exitCode: 0, output: 'one\ntwo\n' })
-    service.close()
+    await service.close()
   })
 
   test('attaching to a job the sandbox does not know says so with ENOJOB, and kill stops a running one', async () => {
@@ -126,5 +130,84 @@ describe('the sandbox service', () => {
     expect(grep.content.map((block) => (block.type === 'text' ? block.text : '')).join('')).toContain('one.ts')
     const find = await client.tool('find', dir, { pattern: '*.md' })
     expect(find.content.map((block) => (block.type === 'text' ? block.text : '')).join('')).toContain('two.md')
+  })
+
+  test('readLocal rejects oversized files and non-regular files (FIFO) with 422 without hanging', async () => {
+    const { dir, client } = setup(token, { maxReadBytes: 64 })
+    const big = join(dir, 'big.bin')
+    writeFileSync(big, Buffer.alloc(65, 0x61))
+    const tooBig = await client.readFile(big).catch((error: unknown) => error)
+    expect(tooBig).toBeInstanceOf(SandboxOperationError)
+    expect(tooBig).toHaveProperty('code', 'EFBIG')
+
+    const exact = join(dir, 'exact.bin')
+    writeFileSync(exact, Buffer.alloc(64, 0x62))
+    expect((await client.readFile(exact)).byteLength).toBe(64)
+
+    const fifo = join(dir, 'pipe.fifo')
+    expect(Bun.spawnSync(['mkfifo', fifo]).exitCode).toBe(0)
+    const started = Date.now()
+    const fifoErr = await client.readFile(fifo).catch((error: unknown) => error)
+    expect(Date.now() - started).toBeLessThan(2000)
+    expect(fifoErr).toBeInstanceOf(SandboxOperationError)
+    expect(fifoErr).toHaveProperty('code', 'EINVAL')
+    expect(await client.fs({ op: 'mime', path: fifo })).toBeNull()
+  })
+
+  test('rejects invalid numeric parameters, oversized JSON bodies, and non-JSON client responses', async () => {
+    const { dir, service } = setup(token, { maxBodyBytes: 256 })
+    const post = (path: string, rawBody: string | ReadableStream<Uint8Array>) =>
+      service.fetch(new Request(`http://sandbox.test${path}`, { method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: rawBody }))
+
+    expect((await post('/exec', JSON.stringify({ id: 'j1', command: 'true', cwd: dir, from: -1 }))).status).toBe(400)
+    expect((await post('/exec', JSON.stringify({ id: 'j2', command: 'true', cwd: dir, from: 1.5 }))).status).toBe(400)
+    expect((await post('/exec', JSON.stringify({ id: 'j3', command: 'true', cwd: dir, timeout: 0 }))).status).toBe(400)
+    expect((await post('/exec', JSON.stringify({ id: 'j4', command: 'true', cwd: dir, timeout: -5 }))).status).toBe(400)
+    expect((await post('/tool', JSON.stringify({ name: 'grep', cwd: dir, params: { pattern: 'x', limit: 0 } }))).status).toBe(422)
+    expect((await post('/tool', JSON.stringify({ name: 'grep', cwd: dir, params: { pattern: 'x', context: -1 } }))).status).toBe(422)
+    expect((await post('/fs', JSON.stringify({ op: 'write', path: join(dir, 'x'), content: 'a'.repeat(512) }))).status).toBe(413)
+
+    const badClient = new SandboxClient({
+      url: 'http://sandbox.test',
+      token,
+      fetch: async () => new Response('<html>502 Bad Gateway</html>', { status: 422 }),
+    })
+    const nonJson = await badClient.fs({ op: 'exists', path: dir }).catch((error: unknown) => error)
+    if (!(nonJson instanceof SandboxUnavailableError)) {throw new Error('expected SandboxUnavailableError')}
+    expect(nonJson.message).toContain('non-JSON')
+    expect(nonJson.message).toContain('422')
+  })
+
+  test('closing the sandbox service aborts running jobs and cancelling a stream cleans up', async () => {
+    const { dir, service } = setup()
+    const marker = join(dir, 'should-not-exist')
+    const abort = new AbortController()
+    const response = await service.fetch(
+      new Request('http://sandbox.test/exec', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ id: 'close-test', command: `echo ready; sleep 10; touch ${marker}`, cwd: dir }),
+        signal: abort.signal,
+      }),
+    )
+    const reader = response.body!.getReader()
+    const first = await reader.read()
+    expect(first.done).toBe(false)
+    await reader.cancel()
+    await service.close()
+    await Bun.sleep(150)
+    expect(Bun.file(marker).size).toBe(0)
+  })
+
+  test('serve entrypoint rejects an invalid BANGENT_SANDBOX_PORT', async () => {
+    const child = Bun.spawn([process.execPath, join(import.meta.dir, '../src/serve.ts')], {
+      env: { ...process.env, BANGENT_SANDBOX_TOKEN: token, BANGENT_SANDBOX_PORT: 'not-a-port' },
+      stdout: 'pipe',
+      stderr: 'pipe',
+    })
+    const code = await child.exited
+    const stderr = await new Response(child.stderr).text()
+    expect(code).not.toBe(0)
+    expect(stderr).toContain('BANGENT_SANDBOX_PORT')
   })
 })

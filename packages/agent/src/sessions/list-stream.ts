@@ -18,27 +18,47 @@ export function sessionListStream(entry: (row: SessionRow) => SessionListEntry, 
         const send = (event: SessionListEvent) => sse.writeSSE({ data: JSON.stringify(event) })
         const pending = new Set<string>()
         let wake: (() => void) | undefined
-        const changed = (id: string) => { pending.add(id); wake?.() }
+        let open = true
+        let heartbeat: ReturnType<typeof setInterval> | undefined
+        const changed = (id: string) => {
+          if (!open) {return}
+          pending.add(id)
+          wake?.()
+        }
         const group = listeners.get(owner.userId) ?? new Set<Listener>()
         group.add(changed)
         listeners.set(owner.userId, group)
-        sse.onAbort(() => wake?.())
-        const heartbeat = setInterval(() => void sse.write(': ping\n\n'), heartbeatMs)
+        const close = () => {
+          if (!open) {return}
+          open = false
+          if (heartbeat !== undefined) {clearInterval(heartbeat); heartbeat = undefined}
+          group.delete(changed)
+          if (!group.size) {listeners.delete(owner.userId)}
+          wake?.()
+        }
+        sse.onAbort(close)
+        heartbeat = setInterval(() => {
+          if (!open) {return}
+          void sse.write(': ping\n\n').catch(close)
+        }, heartbeatMs)
         try {
           await send({ type: 'ready' })
-          while (!sse.aborted) {
-            if (!pending.size) {await new Promise<void>((resolve) => { wake = resolve })}
-            if (sse.aborted) {break}
+          while (open && !sse.aborted) {
+            if (!pending.size) {
+              await new Promise<void>((resolve) => { wake = resolve })
+              wake = undefined
+            }
+            if (!open || sse.aborted) {break}
             for (const id of pending) {
               pending.delete(id)
               const row = owner.get(id)
               await send(row ? { type: 'upsert', session: entry(row) } : { type: 'remove', id })
             }
           }
+        } catch {
+          close()
         } finally {
-          clearInterval(heartbeat)
-          group.delete(changed)
-          if (!group.size) {listeners.delete(owner.userId)}
+          close()
         }
       })
       response.headers.set('cache-control', 'no-cache, no-transform')

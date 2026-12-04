@@ -16,10 +16,65 @@ function isJsonObject(value: JsonValue): value is JsonObject {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
-export async function readJson(c: Context, shape: string, code: ApiErrorCode = 'invalid-body'): Promise<JsonObject> {
+export const MAX_JSON_BODY_BYTES = 1024 * 1024
+
+export class BodyTooLargeError extends Error {
+  constructor(
+    readonly bytes: number,
+    readonly limit: number,
+  ) {
+    super(`Request body exceeded ${limit} bytes.`)
+  }
+}
+
+/** Reads a request body while enforcing `maxBytes` incrementally so chunked bodies without `Content-Length` fail fast. */
+export async function readBodyWithLimit(request: Request, maxBytes: number): Promise<Uint8Array<ArrayBuffer>> {
+  const rawLength = request.headers.get('content-length')
+  if (rawLength !== null) {
+    const declared = Number(rawLength)
+    if (Number.isFinite(declared) && declared > maxBytes) {throw new BodyTooLargeError(declared, maxBytes)}
+  }
+  if (!request.body) {return new Uint8Array(0)}
+  const reader = request.body.getReader()
+  const chunks: Array<Uint8Array<ArrayBuffer>> = []
+  let total = 0
+  try {
+    for (;;) {
+      const { value, done } = await reader.read()
+      if (done) {break}
+      total += value.byteLength
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {})
+        throw new BodyTooLargeError(total, maxBytes)
+      }
+      chunks.push(value)
+    }
+  } finally {
+    reader.releaseLock()
+  }
+  if (chunks.length === 0) {return new Uint8Array(0)}
+  if (chunks.length === 1) {return chunks[0] ?? new Uint8Array(0)}
+  const merged = new Uint8Array(total)
+  let offset = 0
+  for (const chunk of chunks) {
+    merged.set(chunk, offset)
+    offset += chunk.byteLength
+  }
+  return merged
+}
+
+export async function readJson(c: Context, shape: string, code: ApiErrorCode = 'invalid-body', maxBytes: number = MAX_JSON_BODY_BYTES): Promise<JsonObject> {
+  let bytes: Uint8Array
+  try {
+    bytes = await readBodyWithLimit(c.req.raw, maxBytes)
+  } catch (error) {
+    if (error instanceof BodyTooLargeError) {throw new ApiError(413, code, `Body is too large (limit is ${maxBytes} bytes).`)}
+    throw new ApiError(400, code, `Body must be JSON: ${shape}.`)
+  }
   let body: JsonValue
   try {
-    body = await c.req.json<JsonValue>()
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Validated immediately by isJsonObject below.
+    body = JSON.parse(new TextDecoder().decode(bytes)) as JsonValue
   } catch {
     throw new ApiError(400, code, `Body must be JSON: ${shape}.`)
   }

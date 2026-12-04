@@ -103,10 +103,12 @@ COPY packages/pi-extension-bangent/package.json packages/pi-extension-bangent/
 COPY packages/pi-extension-bangent/src packages/pi-extension-bangent/src
 COPY packages/agent/package.json packages/agent/
 COPY packages/agent/src packages/agent/src
+ENV BANGENT_AGENT_PORT=3002
 USER bun
 EXPOSE 3002
-HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --retries=3 CMD ["curl", "-fsS", "http://127.0.0.1:3002/health"]
-ENTRYPOINT ["bun", "/app/packages/agent/src/serve.ts"]
+HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --start-interval=2s --retries=3 \
+  CMD ["bun", "-e", "fetch(`http://127.0.0.1:${process.env.BANGENT_AGENT_PORT ?? 3002}/health`).then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+ENTRYPOINT ["sh", "-c", "mkdir -p \"$HOME\" && exec bun /app/packages/agent/src/serve.ts"]
 
 FROM backend AS server
 COPY --link --from=prod-deps /app/apps/web/node_modules apps/web/node_modules

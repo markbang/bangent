@@ -25,7 +25,7 @@ import { SettingsInputError } from './settings/input'
 import { dayFormat } from './usage/usage-store'
 import type { UsageStore } from './usage/usage-store'
 
-import { ApiError, assertNoQuery, finishRoutes, jsonCached, readJson } from '@bangent/internal/http'
+import { ApiError, assertNoQuery, BodyTooLargeError, finishRoutes, jsonCached, readBodyWithLimit, readJson } from '@bangent/internal/http'
 import { authorized, ownerHeader } from '@bangent/internal/agent-link'
 
 export type AgentEnv = { Variables: { owner: string } }
@@ -108,9 +108,11 @@ export type AgentAppOptions = {
   usage: UsageStore
   /** Interval of the `: ping` SSE comment that keeps idle proxies and Bun from closing a quiet stream. */
   heartbeatMs?: number
+  /** Maximum queued events per SSE connection before sending `bangent_reset` and closing. */
+  sseQueueLimit?: number
 }
 
-export function createAgentApp({ authorization, pi, sessions, attachments, usage, heartbeatMs = 15_000 }: AgentAppOptions) {
+export function createAgentApp({ authorization, pi, sessions, attachments, usage, heartbeatMs = 15_000, sseQueueLimit = 1000 }: AgentAppOptions) {
   const app = new Hono<AgentEnv>()
   const { hosts, projects, trust, settings } = pi
 
@@ -451,23 +453,43 @@ export function createAgentApp({ authorization, pi, sessions, attachments, usage
     const response = streamSSE(c, async (sse) => {
       const reset = () => sse.writeSSE({ data: JSON.stringify({ type: 'bangent_reset' }) })
       const backlog = live && cursor && cursor.epoch === live.epoch ? live.since(cursor.seq) : 'reset'
-      if (backlog === 'reset' || !live) {return void (await reset())}
+      if (backlog === 'reset' || !live || backlog.length > sseQueueLimit) {return void (await reset().catch(() => {}))}
       const queue = [...backlog]
       let wake: (() => void) | undefined
       let open = true
-      const unsubscribe = live.subscribe((entry) => {
+      let overflowed = false
+      let unsubscribe: (() => void) | undefined
+      let heartbeat: ReturnType<typeof setInterval> | undefined
+      const close = () => {
+        if (!open) {return}
+        open = false
+        if (heartbeat !== undefined) {clearInterval(heartbeat); heartbeat = undefined}
+        if (unsubscribe) {const stop = unsubscribe; unsubscribe = undefined; stop()}
+        wake?.()
+      }
+      unsubscribe = live.subscribe((entry) => {
+        if (!open || overflowed) {return}
+        if (queue.length >= sseQueueLimit) {
+          overflowed = true
+          queue.length = 0
+          if (unsubscribe) {const stop = unsubscribe; unsubscribe = undefined; stop()}
+          wake?.()
+          return
+        }
         queue.push(entry)
         wake?.()
       })
-      sse.onAbort(() => {
-        open = false
-        wake?.()
-      })
-      const heartbeat = setInterval(() => {
-        if (open) {void sse.write(': ping\n\n')}
+      sse.onAbort(close)
+      heartbeat = setInterval(() => {
+        if (!open) {return}
+        void sse.write(': ping\n\n').catch(close)
       }, heartbeatMs)
       try {
         while (open) {
+          if (overflowed) {
+            await reset().catch(() => {})
+            break
+          }
           const entry = queue.shift()
           if (!entry) {
             await new Promise<void>((resolve) => { wake = resolve })
@@ -483,9 +505,10 @@ export function createAgentApp({ authorization, pi, sessions, attachments, usage
             break
           }
         }
+      } catch {
+        close()
       } finally {
-        unsubscribe()
-        clearInterval(heartbeat)
+        close()
       }
     })
     // After streamSSE, which sets its own `no-cache`: proxies and CDNs must neither compress nor buffer the stream.
@@ -709,15 +732,22 @@ export function createAgentApp({ authorization, pi, sessions, attachments, usage
 
   app.post('/api/sessions/:id/attachments', async (c) => {
     const row = rowOf(c)
-    const declared = Number(c.req.header('content-length') ?? 0)
-    if (declared > MAX_ATTACHMENT_BYTES + multipartOverhead) {throw tooLarge(declared - multipartOverhead)}
-    let file: File | string | undefined
+    const maxMultipartBytes = MAX_ATTACHMENT_BYTES + multipartOverhead
+    let rawBody: Uint8Array<ArrayBuffer>
     try {
-      file = (await c.req.parseBody())['file']
+      rawBody = await readBodyWithLimit(c.req.raw, maxMultipartBytes)
+    } catch (error) {
+      if (error instanceof BodyTooLargeError) {throw tooLarge(Math.max(MAX_ATTACHMENT_BYTES + 1, error.bytes - multipartOverhead))}
+      throw new ApiError(400, 'invalid-attachment', 'Body must be multipart/form-data with a "file" field.')
+    }
+    let file: File | string | null | undefined
+    try {
+      const form = await new Request(c.req.url, { method: 'POST', headers: c.req.raw.headers, body: rawBody }).formData()
+      file = form.get('file')
     } catch {
       throw new ApiError(400, 'invalid-attachment', 'Body must be multipart/form-data with a "file" field.')
     }
-    if (file === undefined || typeof file === 'string') {throw new ApiError(400, 'invalid-attachment', 'Body must be multipart/form-data with a "file" field.')}
+    if (file === undefined || file === null || typeof file === 'string') {throw new ApiError(400, 'invalid-attachment', 'Body must be multipart/form-data with a "file" field.')}
     if (file.size > MAX_ATTACHMENT_BYTES) {throw tooLarge(file.size)}
     try {
       const saved = attachments.save({ sessionId: row.id, filename: file.name, mediaType: file.type, size: file.size, data: new Uint8Array(await file.arrayBuffer()) })
@@ -760,18 +790,16 @@ export function createAgentApp({ authorization, pi, sessions, attachments, usage
   app.patch('/api/sessions/:id/attachments/uploads/:uploadId', async (c) => {
     const row = rowOf(c)
     const uploadId = c.req.param('uploadId')
-    const declared = Number(c.req.header('content-length') ?? 0)
-    if (declared > maxAttachmentChunkBytes) {throw chunkTooLarge()}
     const at = c.req.header('upload-offset')
     if (at !== undefined && !/^\d{1,10}$/.test(at)) {throw new ApiError(400, 'invalid-attachment', '"upload-offset" must be the byte a chunk starts at.')}
     let chunk: Uint8Array
     try {
-      chunk = new Uint8Array(await c.req.arrayBuffer())
-    } catch {
+      chunk = await readBodyWithLimit(c.req.raw, maxAttachmentChunkBytes)
+    } catch (error) {
+      if (error instanceof BodyTooLargeError) {throw chunkTooLarge()}
       throw new ApiError(400, 'invalid-attachment', 'Body must be the next bytes of the file.')
     }
     if (chunk.byteLength === 0) {throw new ApiError(400, 'invalid-attachment', 'Body must be the next bytes of the file.')}
-    if (chunk.byteLength > maxAttachmentChunkBytes) {throw chunkTooLarge()}
     try {
       const { offset, attachment } = attachments.appendUpload({ sessionId: row.id, uploadId, chunk, ...(at !== undefined && { offset: Number(at) }) })
       return c.json({ offset, ...(attachment && { attachment: reference(row.id, attachment) }) }, attachment ? 201 : 202)

@@ -22,7 +22,23 @@ export class SandboxOperationError extends Error {
 /** The sandbox could not be reached or refused the request; the operation did not run. */
 export class SandboxUnavailableError extends Error {}
 
-/** The server's side of the sandbox wire (ADR 0019). */
+const invalidPayload = Symbol('invalid-sandbox-payload')
+
+async function parseSandboxJson<T>(response: Response, context: string, extract: (body: unknown) => T | typeof invalidPayload): Promise<T> {
+  const text = await response.text()
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(text)
+  } catch {
+    const snippet = text.trim().slice(0, 200)
+    throw new SandboxUnavailableError(`the sandbox returned non-JSON for ${context} (${response.status})${snippet ? `: ${snippet}` : ''}`)
+  }
+  const value = extract(parsed)
+  if (value === invalidPayload) {throw new SandboxUnavailableError(`invalid sandbox ${context} response`)}
+  return value
+}
+
+/** The agent's side of the sandbox wire (ADR 0019). */
 export class SandboxClient {
   readonly #url: string
   readonly #token: string
@@ -50,9 +66,9 @@ export class SandboxClient {
       throw new SandboxUnavailableError(`the sandbox at ${this.#url} is unreachable: ${error instanceof Error ? error.message : String(error)}`)
     }
     if (response.status === 422) {
-      const body: unknown = await response.json()
-      if (!record(body) || !sandboxError(body.error)) { throw new SandboxUnavailableError('invalid sandbox error response') }
-      throw new SandboxOperationError(body.error)
+      const error = await parseSandboxJson(response, 'error', (body) =>
+        record(body) && sandboxError(body.error) ? body.error : invalidPayload)
+      throw new SandboxOperationError(error)
     }
     if (!response.ok) {
       const text = await response.text().catch(() => '')
@@ -66,22 +82,19 @@ export class SandboxClient {
   }
 
   async fs<Op extends FsRequest['op']>(request: Extract<FsRequest, { op: Op }>): Promise<FsResult[Op]> {
-    const body: unknown = await (await this.#post(sandboxPaths.fs, request)).json()
-    if (!record(body) || !fsResult<Op>(request.op, body.value)) { throw new SandboxUnavailableError(`invalid sandbox ${request.op} response`) }
-    return body.value
+    return parseSandboxJson(await this.#post(sandboxPaths.fs, request), request.op, (body) =>
+      record(body) && fsResult<Op>(request.op, body.value) ? body.value : invalidPayload)
   }
 
   async tool(name: ToolName, cwd: string, params: unknown, signal?: AbortSignal): Promise<ToolResult> {
-    const body: unknown = await (await this.#post(sandboxPaths.tool, { name, cwd, params }, signal)).json()
-    if (!record(body) || !toolResult(body.value)) { throw new SandboxUnavailableError(`invalid sandbox ${name} response`) }
-    return body.value
+    return parseSandboxJson(await this.#post(sandboxPaths.tool, { name, cwd, params }, signal), name, (body) =>
+      record(body) && toolResult(body.value) ? body.value : invalidPayload)
   }
 
   /** Stops job `id`; false when it has already ended or is unknown. */
   async kill(id: string): Promise<boolean> {
-    const body: unknown = await (await this.#post(sandboxPaths.kill, { id })).json()
-    if (!record(body) || typeof body.value !== 'boolean') { throw new SandboxUnavailableError('invalid sandbox kill response') }
-    return body.value
+    return parseSandboxJson(await this.#post(sandboxPaths.kill, { id }), 'kill', (body) =>
+      record(body) && typeof body.value === 'boolean' ? body.value : invalidPayload)
   }
 
   /**

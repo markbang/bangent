@@ -8,11 +8,11 @@ import type { PlatformConnection } from '@bangent/pi-extension-bangent';
 import { PlatformAccess } from '@bangent/internal/platform-access'
 import { SandboxClient } from '@bangent/sandbox'
 import { startFakeModel } from './fake'
-import { AgentDir, AgentFileError, fileStamp } from './pi/agent-dir'
+import { AgentDir, fileStamp } from './pi/agent-dir'
 import { assertPiVersion } from './pi/cli'
 import type { Sandbox } from './pi/sandbox-tools'
 import { SessionHosts } from './pi/hosts'
-import { installedExtensions, isPackageName, packageExtensionPaths } from './pi/npm-extensions'
+import { DEFAULT_NPM_TIMEOUT_MS, installedExtensions, isPackageName, packageExtensionPaths, runNpm } from './pi/npm-extensions'
 import { probePi } from './pi/probe';
 import type { PiProbe } from './pi/probe';
 import { ProjectTrust } from './pi/trust'
@@ -161,6 +161,8 @@ export interface PiServiceStart {
   home?: string
   /** How long an unwatched, idle Pi stays up; `BANGENT_PI_IDLE_MS`, default 10 minutes. */
   idleMs?: number
+  /** Timeout for `npm install`/`npm uninstall` when managing Pi extensions; `BANGENT_NPM_TIMEOUT_MS`, default 120s. */
+  npmTimeoutMs?: number
   /** How requests reach the sandbox named by `BANGENT_SANDBOX_URL`; tests pass its handler. Default: the network. */
   sandboxFetch?: (request: Request) => Promise<Response>
   platformFetch?: PlatformConnection['fetch']
@@ -204,11 +206,10 @@ function readExtensions(npmDir: string): Array<PiExtension> {
   return installedExtensions(npmDir).map(({ name, version }) => ({ name, version }))
 }
 
-async function npm(args: Array<string>, cwd: string): Promise<void> {
-  const child = Bun.spawn(['npm', ...args], { cwd, env: { PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? '' }, stdout: 'ignore', stderr: 'ignore' })
-  if (await child.exited !== 0) {
-    throw new AgentFileError(`npm ${args[0]} failed. Check the package name, npm registry access, and write permissions in ${cwd}.`)
-  }
+function npmTimeoutOf(env: Env, override?: number): number {
+  if (override !== undefined && Number.isFinite(override) && override > 0) {return override}
+  const parsed = Number(env.BANGENT_NPM_TIMEOUT_MS)
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_NPM_TIMEOUT_MS
 }
 
 const joined = (reasons: Array<string | undefined>) =>
@@ -248,7 +249,8 @@ type Probed = { version: string; model?: ModelRef; models: Array<CatalogModel>; 
  * `BANGENT_PROVIDER=fake` runs the same Pi on a local stub model. The server asks Pi which model it starts on at start and
  * whenever its files change, and logs one line naming the result.
  */
-export async function startPiService({ env = process.env, cwd = process.cwd(), dataDir, databasePath, agentDir: agentDirOption, platform, home, idleMs, sandboxFetch, platformFetch, apiPort = Number(env.PORT ?? 3000), log = (line) => { process.stdout.write(`${line}\n`) } }: PiServiceStart): Promise<PiService> {
+export async function startPiService({ env = process.env, cwd = process.cwd(), dataDir, databasePath, agentDir: agentDirOption, platform, home, idleMs, npmTimeoutMs, sandboxFetch, platformFetch, apiPort = Number(env.PORT ?? 3000), log = (line) => { process.stdout.write(`${line}\n`) } }: PiServiceStart): Promise<PiService> {
+  const npmOptions = { env: { PATH: env.PATH ?? process.env.PATH, HOME: home ?? env.HOME ?? process.env.HOME }, timeoutMs: npmTimeoutOf(env, npmTimeoutMs) }
   const requested = requestedProvider(env)
   const workspaces = workspaceRoot(env, cwd, { ...(platform && { platform }), ...(home !== undefined && { home }) })
   const projects = new Projects(workspaces.root)
@@ -455,10 +457,10 @@ export async function startPiService({ env = process.env, cwd = process.cwd(), d
       addExtension: (name) => changeExtensions(async () => {
         const packageName = extensionNameOf(name)
         ensureNpmProject(npmDir)
-        await npm(['install', '--ignore-scripts', '--save', '--save-exact', packageName], npmDir)
+        await runNpm(['install', '--ignore-scripts', '--save', '--save-exact', packageName], { cwd: npmDir, ...npmOptions })
         const extensions = readExtensions(npmDir)
         if (!extensions.some((extension) => extension.name === packageName)) {
-          await npm(['uninstall', '--ignore-scripts', packageName], npmDir)
+          await runNpm(['uninstall', '--ignore-scripts', packageName], { cwd: npmDir, ...npmOptions })
           throw new SettingsInputError(`${packageName} is not a Pi extension package.`)
         }
         return extensions
@@ -467,7 +469,7 @@ export async function startPiService({ env = process.env, cwd = process.cwd(), d
         const packageName = extensionNameOf(name)
         const extensions = readExtensions(npmDir)
         if (!extensions.some((extension) => extension.name === packageName)) {throw new SettingsInputError(`${packageName} is not an installed Pi extension.`)}
-        await npm(['uninstall', '--ignore-scripts', packageName], npmDir)
+        await runNpm(['uninstall', '--ignore-scripts', packageName], { cwd: npmDir, ...npmOptions })
         return readExtensions(npmDir)
       }),
     },

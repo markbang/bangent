@@ -14,12 +14,16 @@ const app = await import(serverEntry)
     throw new Error(`Cannot load ${serverEntry}. Run \`bun run build\` first.`, { cause: error })
   })
 
+const rawPort = process.env.PORT
+const port = Number(rawPort ?? 3000)
+if (!Number.isSafeInteger(port) || port <= 0 || port > 65_535) {throw new Error(`PORT must be a TCP port, got "${rawPort}".`)}
+
 const api = startApiServer()
 
 const server = Bun.serve({
-  port: Number(process.env.PORT ?? 3000),
-  // Seconds. Bun's default of 10 closes an SSE stream before the 15 s heartbeat can keep it open.
-  idleTimeout: 30,
+  port,
+  // Seconds. Long enough for SSE heartbeats and slow non-streaming requests such as extension installs.
+  idleTimeout: 180,
   async fetch(incoming, bun): Promise<Response> {
     const request = publicRequest(incoming)
     const { pathname } = new URL(request.url)

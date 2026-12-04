@@ -162,6 +162,59 @@ describe('resumable attachment uploads', () => {
     expect((await s.append(uploadId, bytes(''))).status).toBe(400)
   })
 
+  test('a chunked upload without Content-Length is rejected with 413 as soon as bytes exceed the limit', async () => {
+    const s = await server()
+    const uploadId = (await s.begin(2 * 1024 * 1024)).body.upload.id
+    let pulled = 0
+    const chunkSize = 128 * 1024
+    const totalChunks = 32
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (pulled >= totalChunks) {
+          controller.close()
+          return
+        }
+        pulled++
+        controller.enqueue(new Uint8Array(chunkSize))
+      },
+    })
+    const response = await s.send('PATCH', `/api/sessions/${s.id}/attachments/uploads/${uploadId}`, {
+      headers: { 'content-type': 'application/octet-stream', 'upload-offset': '0' },
+      body: stream,
+    })
+    const body = await answer<ApiErrorBody>(response)
+    expect(body.status).toBe(413)
+    expect(body.body.error.code).toBe('attachment-too-large')
+    expect(pulled).toBeLessThan(totalChunks)
+  })
+
+  test('an oversized streamed JSON body without Content-Length is rejected with 413', async () => {
+    const s = await server()
+    let pulled = 0
+    const piece = new TextEncoder().encode('a'.repeat(128 * 1024))
+    const totalPieces = 24
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('{"filename":"'))
+      },
+      pull(controller) {
+        if (pulled >= totalPieces) {
+          controller.enqueue(new TextEncoder().encode('","mediaType":"text/plain","size":1}'))
+          controller.close()
+          return
+        }
+        pulled++
+        controller.enqueue(piece)
+      },
+    })
+    const response = await s.send('POST', `/api/sessions/${s.id}/attachments/uploads`, {
+      headers: { 'content-type': 'application/json' },
+      body: stream,
+    })
+    expect(response.status).toBe(413)
+    expect(pulled).toBeLessThan(totalPieces)
+  })
+
   test('cancelling drops the part file and the upload', async () => {
     const s = await server()
     const uploadId = (await s.begin(4)).body.upload.id

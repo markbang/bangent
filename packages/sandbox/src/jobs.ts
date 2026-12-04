@@ -12,20 +12,23 @@ type Job = {
   finishedAt: number
   abort: AbortController
   listeners: Set<(frame: ExecFrame) => void>
+  done: Promise<void>
 }
 
 export interface JobsOptions {
   env: Record<string, string | undefined>
-  /** How long a finished job's output stays for a server that comes back for it. Default 1 hour. */
+  /** How long a finished job's output stays for an agent that comes back for it. Default 1 hour. */
   keepMs?: number
   /** Output kept per job; older output is dropped first. Default 16 MiB. */
   maxOutputBytes?: number
+  /** Total output kept across all finished jobs before the oldest finished jobs are evicted. Default 128 MiB. */
+  maxTotalOutputBytes?: number
   now?: () => number
 }
 
 /**
- * Commands that outlive the request that started them (ADR 0020). A job is named by its caller, the server uses the session
- * and tool call ids, so a server that restarts finds the same job, reads its output from the start and gets its exit. Only an
+ * Commands that outlive the request that started them (ADR 0020). A job is named by its caller, the agent uses the session
+ * and tool call ids, so an agent that restarts finds the same job, reads its output from the start and gets its exit. Only an
  * explicit kill stops one; a dropped connection only stops the reading.
  */
 export class Jobs {
@@ -34,12 +37,21 @@ export class Jobs {
   readonly #env: Record<string, string | undefined>
   readonly #keepMs: number
   readonly #maxOutputBytes: number
+  readonly #maxTotalOutputBytes: number
   readonly #now: () => number
+  #closed = false
 
-  constructor({ env, keepMs = 60 * 60_000, maxOutputBytes = 16 * 1024 * 1024, now = Date.now }: JobsOptions) {
+  constructor({
+    env,
+    keepMs = 60 * 60_000,
+    maxOutputBytes = 16 * 1024 * 1024,
+    maxTotalOutputBytes = 128 * 1024 * 1024,
+    now = Date.now,
+  }: JobsOptions) {
     this.#env = env
     this.#keepMs = keepMs
     this.#maxOutputBytes = maxOutputBytes
+    this.#maxTotalOutputBytes = maxTotalOutputBytes
     this.#now = now
   }
 
@@ -50,10 +62,15 @@ export class Jobs {
   /** Starts the job unless one with this id exists; either way the job is then read with `follow`. */
   start(id: string, request: ExecRequest): void {
     if (this.#jobs.has(id)) {return}
-    const job: Job = { chunks: [], kept: 0, dropped: 0, final: undefined, finishedAt: 0, abort: new AbortController(), listeners: new Set() }
+    const abort = new AbortController()
+    const job: Job = { chunks: [], kept: 0, dropped: 0, final: undefined, finishedAt: 0, abort, listeners: new Set(), done: Promise.resolve() }
     this.#jobs.set(id, job)
+    if (this.#closed) {
+      this.#finish(job, { error: { message: 'sandbox is shutting down', code: 'ESHUTDOWN' } })
+      return
+    }
     const env = Object.fromEntries(Object.entries({ ...this.#env, ...request.env }).filter((entry): entry is [string, string] => entry[1] !== undefined))
-    this.#shell
+    job.done = this.#shell
       .exec(request.command, request.cwd, {
         onData: (data) => this.#append(job, Buffer.from(data)),
         signal: job.abort.signal,
@@ -99,11 +116,48 @@ export class Jobs {
     return true
   }
 
-  /** Forgets finished jobs older than `keepMs`. */
+  /** Aborts every running job. */
+  killAll(): void {
+    for (const job of this.#jobs.values()) {
+      if (!job.final) {job.abort.abort()}
+    }
+  }
+
+  /** Stops accepting new jobs, aborts running jobs, and waits for them to exit. */
+  async close(): Promise<void> {
+    this.#closed = true
+    const running: Array<Promise<void>> = []
+    for (const job of this.#jobs.values()) {
+      if (!job.final) {
+        job.abort.abort()
+        running.push(job.done)
+      }
+    }
+    if (running.length > 0) {await Promise.allSettled(running)}
+  }
+
+  /** Forgets finished jobs older than `keepMs` and trims oldest finished jobs over `maxTotalOutputBytes`. */
   sweep(): void {
     const now = this.#now()
     for (const [id, job] of this.#jobs) {
       if (job.final && now - job.finishedAt > this.#keepMs) { this.#jobs.delete(id) }
+    }
+    this.#trimFinished()
+  }
+
+  #trimFinished(): void {
+    let total = 0
+    const finished: Array<[string, Job]> = []
+    for (const entry of this.#jobs) {
+      total += entry[1].kept
+      if (entry[1].final) {finished.push(entry)}
+    }
+    if (total <= this.#maxTotalOutputBytes || finished.length === 0) {return}
+    finished.sort((a, b) => a[1].finishedAt - b[1].finishedAt)
+    for (const [id, job] of finished) {
+      if (total <= this.#maxTotalOutputBytes) {break}
+      this.#jobs.delete(id)
+      total -= job.kept
     }
   }
 
@@ -125,6 +179,7 @@ export class Jobs {
     job.finishedAt = this.#now()
     for (const listener of job.listeners) {listener(final)}
     job.listeners.clear()
+    this.#trimFinished()
   }
 }
 

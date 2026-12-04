@@ -34,13 +34,22 @@ bangent 是为单个使用者设计的自托管 [Pi](https://pi.dev) 网页客�
 
 升级时选择新版本标签，运行 `docker compose pull && docker compose up -d --wait`。已有三容器部署沿用原卷名；如果旧模板负责公网路由，请在切换前另行配置反代。回滚时选择上一版本的标签；若数据库结构已迁移，还需要恢复配套的备份。
 
+`bangent_sandbox-*` 持久化卷（`/usr`、`/etc`、`/var`、`/opt`、`/home`、`/root`）用于在升级期间保留沙箱内自行安装的软件与登录态。由于 Docker 只会在命名卷首次为空时从镜像填充内容，新版 `bangent-sandbox` 镜像中的系统级更新（例如 Node.js、`ca-certificates`、`ripgrep`、`fd` 或 `/etc/sudoers.d/bun`）**不会**自动覆盖已有的沙箱系统卷，常规升级仅更新 `/app`。如需在不影响 `bangent_data` 与 `bangent_workspace` 的前提下从新镜像重置沙箱系统卷（会清空沙箱内手动安装的软件与登录态），请在 `deploy/` 目录执行：
+
+```sh
+docker compose stop sandbox
+docker compose rm -f sandbox
+docker volume rm bangent_sandbox-usr bangent_sandbox-etc bangent_sandbox-var bangent_sandbox-opt bangent_sandbox-home bangent_sandbox-root
+docker compose up -d --wait
+```
+
 ## Android
 
 `apps/android` 是使用 Kotlin 和 Material 3 编写的原生客户端，连接同一套 API：填写实例地址、登录，然后浏览会话并对话。构建方法见 [Android 说明](apps/android/README.md)；推送 `android-v*` 标签后，带签名的安装包会发布到 Releases 页面。
 
 ## 本地开发
 
-安装 Bun 1.4.5 和 Node.js 22.19 或更高版本后，运行：
+安装 Bun 1.4.5 和 Node.js 24.22.3（CI 与容器镜像基线；最低要求 22.19+）后，运行：
 
 ```sh
 bun install --frozen-lockfile
