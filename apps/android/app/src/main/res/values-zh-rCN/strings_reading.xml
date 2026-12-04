@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="reading_copy_code">复制代码</string>
+    <string name="reading_copy_message">复制消息</string>
+    <string name="reading_copy_prompt">复制提示词</string>
+    <string name="reading_copied">已复制</string>
+    <string name="reading_scroll_to_bottom">回到底部</string>
+    <string name="reading_streaming_live">正在生成回复</string>
+    <string name="reading_preview_image">查看大图</string>
+    <string name="reading_image_attachment">附件图片 %1$d</string>
+    <string name="reading_close_preview">关闭图片预览</string>
+    <string name="reading_image_unavailable">无法显示该图片。</string>
+</resources>

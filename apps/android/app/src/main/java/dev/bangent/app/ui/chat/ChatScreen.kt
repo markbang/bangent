@@ -1,18 +1,43 @@
 package dev.bangent.app.ui.chat
 
 import dev.bangent.app.ui.theme.Motion
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.VisibilityThreshold
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntOffset
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -29,9 +54,11 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -39,12 +66,15 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.FolderOpen
+import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -64,6 +94,7 @@ import dev.bangent.app.R
 import dev.bangent.app.data.Block
 import dev.bangent.app.data.BuiltinCommand
 import dev.bangent.app.data.ProjectDto
+import dev.bangent.app.data.UserImage
 import dev.bangent.app.data.pickedFile
 import dev.bangent.app.data.TranscriptCache
 import dev.bangent.app.data.string
@@ -80,9 +111,11 @@ import dev.bangent.app.ui.components.PrimaryButton
 import dev.bangent.app.ui.components.QuietButton
 import dev.bangent.app.ui.components.ReconnectingBanner
 import dev.bangent.app.ui.components.SecondaryButton
+import dev.bangent.app.ui.components.pressScale
 import dev.bangent.app.ui.theme.Bangent
 import dev.bangent.app.ui.theme.Radius
 import dev.bangent.app.ui.theme.TextStyles
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import java.text.NumberFormat
 
@@ -108,6 +141,7 @@ fun ChatScreen(
     var modelPicker by rememberSaveable { mutableStateOf(false) }
     var sharing by rememberSaveable { mutableStateOf(false) }
     var moving by rememberSaveable { mutableStateOf(false) }
+    var previewImage by remember { mutableStateOf<UserImage?>(null) }
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         actions.attach(uris.mapNotNull { uri -> runCatching { pickedFile(context, uri) }.getOrNull() })
     }
@@ -156,7 +190,12 @@ fun ChatScreen(
                 FileLinks(state.cwd, state.files, actions::askFile) { onFiles(it) }
             }
             CompositionLocalProvider(LocalFileLinks provides fileLinks) {
-                Thread(state, actions, Modifier.weight(1f))
+                Thread(
+                    state = state,
+                    actions = actions,
+                    onPreviewImage = { previewImage = it },
+                    modifier = Modifier.weight(1f),
+                )
             }
             Column(
                 Modifier
@@ -280,6 +319,10 @@ fun ChatScreen(
             },
             onDismiss = { moving = false },
         )
+    }
+
+    previewImage?.let { image ->
+        ImagePreviewDialog(image = image, onDismiss = { previewImage = null })
     }
 }
 
@@ -414,7 +457,12 @@ private fun ChatTopBar(
 }
 
 @Composable
-private fun Thread(state: ChatUiState, actions: ChatActions, modifier: Modifier) {
+private fun Thread(
+    state: ChatUiState,
+    actions: ChatActions,
+    onPreviewImage: (UserImage) -> Unit,
+    modifier: Modifier,
+) {
     val colors = Bangent.colors
     val transcriptCache = remember { TranscriptCache() }
     val blocks = remember(state.view, state.base) { transcriptCache.blocks(state.view, state.base) }
@@ -430,15 +478,60 @@ private fun Thread(state: ChatUiState, actions: ChatActions, modifier: Modifier)
     }
     val end = state.base + state.view.messages.size
     val awaiting = state.view.awaitingResponse
-    var positioned by remember { mutableStateOf(false) }
-    LaunchedEffect(end, awaiting, tail, last != null) {
+    val bottomThresholdPx = with(LocalDensity.current) { 48.dp.roundToPx() }
+    var scrollState by remember { mutableStateOf(ThreadScrollState()) }
+    var jumpingToBottom by remember { mutableStateOf(false) }
+    val coroutineScope = rememberCoroutineScope()
+
+    val nestedScroll = remember(listState) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput) {
+                    scrollState = onUserScrollDelta(scrollState, available.y, listState.canScrollBackward)
+                }
+                return Offset.Zero
+            }
+        }
+    }
+
+    LaunchedEffect(listState, bottomThresholdPx) {
+        var previous: ViewportMetrics? = null
+        snapshotFlow { listState.viewportMetrics() }.collect { current ->
+            scrollState = onViewportChanged(
+                state = scrollState,
+                previous = previous,
+                current = current,
+                thresholdPx = bottomThresholdPx,
+                jumpingToBottom = jumpingToBottom,
+            )
+            previous = current
+        }
+    }
+
+    LaunchedEffect(end, awaiting, tail, blocks.size) {
         val count = blocks.size + if (awaiting) 1 else 0
         if (count == 0) return@LaunchedEffect
-        val info = listState.layoutInfo
-        val nearEnd = (info.visibleItemsInfo.lastOrNull()?.index ?: 0) >= info.totalItemsCount - 2
-        if (!positioned || nearEnd) {
-            listState.scrollToItem(count - 1, Int.MAX_VALUE / 2)
-            positioned = true
+        if (!scrollState.hasPositionedInitial) {
+            jumpingToBottom = true
+            try {
+                listState.scrollToItem(count - 1, Int.MAX_VALUE / 2)
+            } finally {
+                jumpingToBottom = false
+            }
+            scrollState = scrollState.copy(hasPositionedInitial = true, pinnedToBottom = true)
+        } else if (shouldAutoFollow(scrollState, listState.isScrollInProgress)) {
+            jumpingToBottom = true
+            try {
+                listState.scrollToItem(count - 1, Int.MAX_VALUE / 2)
+            } finally {
+                jumpingToBottom = false
+            }
+        }
+    }
+
+    val showScrollToBottom by remember(listState, bottomThresholdPx) {
+        derivedStateOf {
+            shouldShowScrollToBottom(scrollState, listState.viewportMetrics(), bottomThresholdPx)
         }
     }
 
@@ -470,34 +563,152 @@ private fun Thread(state: ChatUiState, actions: ChatActions, modifier: Modifier)
             Text(stringResource(R.string.chat_empty_title), style = TextStyles.heading, color = colors.ink2)
         }
 
-        else -> LazyColumn(
-            state = listState,
-            modifier = modifier.fillMaxWidth(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            items(blocks, key = { it.id }, contentType = { it::class }) { block ->
-                Box(Modifier.animateItem(fadeInSpec = Motion.base(), placementSpec = null, fadeOutSpec = null).rise { arrivals.take(block.id) }) {
-                    TranscriptBlock(
-                        block = block,
-                        pending = state.view.running && block === last,
-                        traceEpoch = state.traceEpoch,
-                        actions = actions,
-                    )
+        else -> Box(modifier.fillMaxWidth()) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize().nestedScroll(nestedScroll),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                items(blocks, key = { it.id }, contentType = { it::class }) { block ->
+                    Box(Modifier.animateItem(fadeInSpec = Motion.base(), placementSpec = null, fadeOutSpec = null).rise { arrivals.take(block.id) }) {
+                        TranscriptBlock(
+                            block = block,
+                            pending = state.view.running && block === last,
+                            traceEpoch = state.traceEpoch,
+                            actions = actions,
+                            onPreviewImage = onPreviewImage,
+                        )
+                    }
                 }
-            }
-            if (state.view.awaitingResponse) {
-                item(key = "awaiting") {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.animateItem(fadeInSpec = Motion.base(), placementSpec = null, fadeOutSpec = null).heightIn(min = 40.dp),
-                    ) {
-                        DotLattice(size = 14.dp, color = colors.ink2, label = null)
-                        Text(stringResource(R.string.awaiting_response), style = TextStyles.caption, color = colors.ink2)
+                if (state.view.awaitingResponse) {
+                    item(key = "awaiting") {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.animateItem(fadeInSpec = Motion.base(), placementSpec = null, fadeOutSpec = null).heightIn(min = 40.dp),
+                        ) {
+                            DotLattice(size = 14.dp, color = colors.ink2, label = null)
+                            Text(stringResource(R.string.awaiting_response), style = TextStyles.caption, color = colors.ink2)
+                        }
                     }
                 }
             }
+
+            ScrollToBottomPill(
+                visible = showScrollToBottom,
+                streaming = state.view.running || state.view.awaitingResponse,
+                onClick = {
+                    val target = (blocks.size + if (awaiting) 1 else 0) - 1
+                    if (target >= 0) {
+                        coroutineScope.launch {
+                            jumpingToBottom = true
+                            scrollState = scrollState.copy(pinnedToBottom = true)
+                            try {
+                                jumpPreScrollIndex(listState.firstVisibleItemIndex, target)?.let {
+                                    listState.scrollToItem(it)
+                                }
+                                listState.animateScrollToItem(target)
+                                val info = listState.layoutInfo
+                                val lastItem = info.visibleItemsInfo.lastOrNull { it.index == target }
+                                if (lastItem != null) {
+                                    val viewportEnd = info.viewportEndOffset - info.afterContentPadding
+                                    val remaining = (lastItem.offset + lastItem.size - viewportEnd).coerceAtLeast(0)
+                                    if (remaining > 0) {
+                                        listState.animateScrollBy(remaining.toFloat(), Motion.spatial())
+                                    }
+                                } else if (listState.canScrollForward) {
+                                    listState.scrollToItem(target, Int.MAX_VALUE / 2)
+                                }
+                            } finally {
+                                jumpingToBottom = false
+                            }
+                        }
+                    }
+                },
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 16.dp, bottom = 12.dp),
+            )
+        }
+    }
+}
+
+private fun LazyListState.viewportMetrics(): ViewportMetrics {
+    val info = layoutInfo
+    val lastVisible = info.visibleItemsInfo.lastOrNull()
+    val viewportEnd = info.viewportEndOffset - info.afterContentPadding
+    val distanceToBottom = if (lastVisible == null) {
+        0
+    } else {
+        (lastVisible.offset + lastVisible.size - viewportEnd).coerceAtLeast(0)
+    }
+    return ViewportMetrics(
+        totalItemsCount = info.totalItemsCount,
+        firstVisibleIndex = firstVisibleItemIndex,
+        firstVisibleOffset = firstVisibleItemScrollOffset,
+        lastVisibleIndex = lastVisible?.index,
+        distanceToBottomPx = distanceToBottom,
+        canScrollForward = canScrollForward,
+        canScrollBackward = canScrollBackward,
+        isScrollInProgress = isScrollInProgress,
+    )
+}
+
+@Composable
+private fun ScrollToBottomPill(
+    visible: Boolean,
+    streaming: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = Bangent.colors
+    val label = stringResource(R.string.reading_scroll_to_bottom)
+    val liveLabel = stringResource(R.string.reading_streaming_live)
+    AnimatedVisibility(
+        visible = visible,
+        modifier = modifier,
+        enter = scaleIn(Motion.spatial(), initialScale = 0.72f) +
+            slideInVertically(Motion.spatial(IntOffset.VisibilityThreshold)) { it / 2 } +
+            fadeIn(Motion.base()),
+        exit = scaleOut(Motion.fast(), targetScale = 0.8f) +
+            slideOutVertically(Motion.fast()) { it / 2 } +
+            fadeOut(Motion.fast()),
+    ) {
+        val source = remember { MutableInteractionSource() }
+        Row(
+            Modifier
+                .heightIn(min = 44.dp)
+                .widthIn(min = 44.dp)
+                .clickable(
+                    interactionSource = source,
+                    indication = null,
+                    role = Role.Button,
+                    onClick = onClick,
+                )
+                .pressScale(source)
+                .clip(CircleShape)
+                .background(colors.surface)
+                .border(1.dp, colors.hairline, CircleShape)
+                .indication(source, ripple(color = colors.ink))
+                .animateContentSize(Motion.size())
+                .semantics {
+                    contentDescription = label
+                    if (streaming) stateDescription = liveLabel
+                }
+                .padding(horizontal = if (streaming) 12.dp else 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+        ) {
+            if (streaming) {
+                DotLattice(size = 12.dp, color = colors.ink2, label = null)
+            }
+            Icon(
+                imageVector = Icons.Outlined.KeyboardArrowDown,
+                contentDescription = null,
+                tint = colors.ink,
+                modifier = Modifier.size(20.dp),
+            )
         }
     }
 }
@@ -665,8 +876,10 @@ private fun UsageDialog(state: ChatUiState, onDismiss: () -> Unit) {
 /** A row that arrived while the chat was open rises the last few dp into place. */
 @Composable
 private fun Modifier.rise(arriving: () -> Boolean): Modifier {
+    val shouldRise = remember { arriving() }
+    if (!shouldRise) return this
     val distance = with(LocalDensity.current) { 16.dp.toPx() }
-    val offset = remember { Animatable(if (arriving()) distance else 0f) }
-    LaunchedEffect(Unit) { offset.animateTo(0f, Motion.spatial()) }
+    val offset = remember { Animatable(distance) }
+    LaunchedEffect(offset) { offset.animateTo(0f, Motion.spatial()) }
     return graphicsLayer { translationY = offset.value }
 }
