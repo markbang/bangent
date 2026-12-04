@@ -496,15 +496,25 @@ private fun Thread(
 
     LaunchedEffect(listState, bottomThresholdPx) {
         var previous: ViewportMetrics? = null
-        snapshotFlow { listState.viewportMetrics() }.collect { current ->
+        snapshotFlow {
+            Triple(listState.viewportMetrics(), scrollState.hasPositionedInitial, jumpingToBottom)
+        }.collect { (current, positioned, jumping) ->
+            if (!positioned || jumping) {
+                if (positioned && current.totalItemsCount > 0) {
+                    previous = current
+                }
+                return@collect
+            }
             scrollState = onViewportChanged(
                 state = scrollState,
                 previous = previous,
                 current = current,
                 thresholdPx = bottomThresholdPx,
-                jumpingToBottom = jumpingToBottom,
+                jumpingToBottom = false,
             )
-            previous = current
+            if (current.totalItemsCount > 0) {
+                previous = current
+            }
         }
     }
 
@@ -680,6 +690,10 @@ private fun ScrollToBottomPill(
             Modifier
                 .heightIn(min = 44.dp)
                 .widthIn(min = 44.dp)
+                .semantics(mergeDescendants = true) {
+                    contentDescription = label
+                    if (streaming) stateDescription = liveLabel
+                }
                 .clickable(
                     interactionSource = source,
                     indication = null,
@@ -692,10 +706,6 @@ private fun ScrollToBottomPill(
                 .border(1.dp, colors.hairline, CircleShape)
                 .indication(source, ripple(color = colors.ink))
                 .animateContentSize(Motion.size())
-                .semantics {
-                    contentDescription = label
-                    if (streaming) stateDescription = liveLabel
-                }
                 .padding(horizontal = if (streaming) 12.dp else 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),

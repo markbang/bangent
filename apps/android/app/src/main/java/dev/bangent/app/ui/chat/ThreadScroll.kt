@@ -55,6 +55,7 @@ fun onViewportChanged(
     thresholdPx: Int,
     jumpingToBottom: Boolean,
 ): ThreadScrollState {
+    if (!state.hasPositionedInitial) return state
     if (current.totalItemsCount <= 0) return state
     if (jumpingToBottom) return state
 
@@ -70,20 +71,20 @@ fun onViewportChanged(
 
     if (!state.pinnedToBottom) return state
 
-    val movedUpward = previous != null &&
-        current.totalItemsCount == previous.totalItemsCount &&
+    val grewAtBottom = !current.isScrollInProgress &&
+        previous != null &&
+        previous.totalItemsCount > 0 &&
+        current.firstVisibleIndex == previous.firstVisibleIndex &&
+        current.firstVisibleOffset == previous.firstVisibleOffset &&
         (
-            current.firstVisibleIndex < previous.firstVisibleIndex ||
-                (
-                    current.firstVisibleIndex == previous.firstVisibleIndex &&
-                        current.firstVisibleOffset < previous.firstVisibleOffset
-                    )
+            current.distanceToBottomPx > previous.distanceToBottomPx ||
+                current.totalItemsCount > previous.totalItemsCount
             )
 
-    return if (current.isScrollInProgress || movedUpward) {
-        state.copy(pinnedToBottom = false)
-    } else {
+    return if (grewAtBottom) {
         state
+    } else {
+        state.copy(pinnedToBottom = false)
     }
 }
 

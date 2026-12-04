@@ -175,6 +175,66 @@ class ThreadScrollTest {
     }
 
     @Test
+    fun `programmatic scroll away from bottom unpins even without prior bottom snapshot`() {
+        val initial = ThreadScrollState(pinnedToBottom = true, hasPositionedInitial = true)
+        val atTop = ViewportMetrics(
+            totalItemsCount = 19,
+            firstVisibleIndex = 0,
+            firstVisibleOffset = 0,
+            lastVisibleIndex = 4,
+            distanceToBottomPx = 1200,
+            canScrollForward = true,
+            canScrollBackward = false,
+            isScrollInProgress = false,
+        )
+
+        val unpinnedFromNull = onViewportChanged(
+            state = initial,
+            previous = null,
+            current = atTop,
+            thresholdPx = thresholdPx,
+            jumpingToBottom = false,
+        )
+        assertFalse(unpinnedFromNull.pinnedToBottom)
+        assertTrue(shouldShowScrollToBottom(unpinnedFromNull, atTop, thresholdPx))
+
+        val unpinnedFromStaleTop = onViewportChanged(
+            state = initial,
+            previous = atTop,
+            current = atTop,
+            thresholdPx = thresholdPx,
+            jumpingToBottom = false,
+        )
+        assertFalse(unpinnedFromStaleTop.pinnedToBottom)
+        assertTrue(shouldShowScrollToBottom(unpinnedFromStaleTop, atTop, thresholdPx))
+    }
+
+    @Test
+    fun `viewport updates before initial positioning never unpin or show pill`() {
+        val unpositioned = ThreadScrollState(pinnedToBottom = true, hasPositionedInitial = false)
+        val atTop = ViewportMetrics(
+            totalItemsCount = 19,
+            firstVisibleIndex = 0,
+            firstVisibleOffset = 0,
+            lastVisibleIndex = 4,
+            distanceToBottomPx = 1200,
+            canScrollForward = true,
+            canScrollBackward = false,
+            isScrollInProgress = false,
+        )
+
+        val next = onViewportChanged(
+            state = unpositioned,
+            previous = null,
+            current = atTop,
+            thresholdPx = thresholdPx,
+            jumpingToBottom = false,
+        )
+        assertTrue(next.pinnedToBottom)
+        assertFalse(shouldShowScrollToBottom(next, atTop, thresholdPx))
+    }
+
+    @Test
     fun `jumpPreScrollIndex pre-positions only across long distances`() {
         assertNull(jumpPreScrollIndex(firstVisibleIndex = 10, targetIndex = 20, maxSmoothSpan = 12))
         assertEquals(28, jumpPreScrollIndex(firstVisibleIndex = 2, targetIndex = 40, maxSmoothSpan = 12))
