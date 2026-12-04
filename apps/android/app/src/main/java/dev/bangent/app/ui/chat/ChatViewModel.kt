@@ -12,6 +12,7 @@ import dev.bangent.app.data.ChoicesDto
 import dev.bangent.app.data.HostDto
 import dev.bangent.app.data.ModelStateDto
 import dev.bangent.app.data.ReconnectBackoff
+import dev.bangent.app.data.SessionSummaryDto
 import dev.bangent.app.data.StatsDto
 import dev.bangent.app.data.SnapshotDto
 import dev.bangent.app.data.ToolOutput
@@ -63,6 +64,8 @@ data class ChatUiState(
     val traceEpoch: String? = null,
     val cwd: String = "",
     val shared: Boolean = false,
+    val archived: Boolean = false,
+    val archiving: Boolean = false,
     val attachments: List<PickedFile> = emptyList(),
     val sending: Boolean = false,
     /** Earlier prompts to fork from, while the user picks one. */
@@ -140,8 +143,14 @@ class ChatViewModel internal constructor(
     private val backoffFactory: () -> ReconnectBackoff = { ReconnectBackoff() },
     private val draftDebounceMs: Long = 700L,
     private val draftRetryInitialMs: Long = 1_500L,
+    private val onSessionArchived: (SessionSummaryDto) -> Unit = {},
 ) : ViewModel(), ChatActions {
-    constructor(container: AppContainer, api: ApiClient, sessionId: String) : this(
+    constructor(
+        container: AppContainer,
+        api: ApiClient,
+        sessionId: String,
+        onSessionArchived: (SessionSummaryDto) -> Unit = {},
+    ) : this(
         api = api,
         sessionId = sessionId,
         flushScope = container.appScope,
@@ -149,6 +158,7 @@ class ChatViewModel internal constructor(
         canFlush = { container.isActiveAccount(api) },
         text = { id, args -> container.text(id, *args) },
         plural = { id, count -> container.plural(id, count) },
+        onSessionArchived = onSessionArchived,
     )
 
     private val _state = MutableStateFlow(ChatUiState())
@@ -265,6 +275,7 @@ class ChatViewModel internal constructor(
                     project = snapshot.session.project,
                     cwd = snapshot.session.cwd.orEmpty(),
                     shared = snapshot.session.shared,
+                    archived = if (it.archiving) it.archived else snapshot.session.archived,
                     draft = if (adoptDraft) snapshot.draft else it.draft,
                     trust = snapshot.trust,
                     historyBefore = snapshot.history.before,
@@ -606,12 +617,24 @@ class ChatViewModel internal constructor(
     }
 
     override fun archive(archived: Boolean) {
-        viewModelScope.launch {
+        val current = _state.value
+        if (current.archiving || current.archived == archived) return
+        val previous = current.archived
+        _state.update { it.copy(archived = archived, archiving = true, error = null) }
+        flushScope.launch {
             try {
-                api.archiveSession(sessionId, archived)
+                val saved = api.archiveSession(sessionId, archived).session
+                _state.update { it.copy(archived = saved.archived, archiving = false) }
+                if (canFlush()) onSessionArchived(saved)
             } catch (failure: Throwable) {
                 if (failure is CancellationException) throw failure
-                _state.update { st -> st.copy(error = errorMessage(failure, R.string.error_archive_chat)) }
+                _state.update { st ->
+                    st.copy(
+                        archived = previous,
+                        archiving = false,
+                        error = errorMessage(failure, if (archived) R.string.error_archive_chat else R.string.error_restore_chat),
+                    )
+                }
             }
         }
     }
@@ -675,8 +698,14 @@ class ChatViewModel internal constructor(
         draftSaver.flushOnClose(flushScope, _state.value.draft, canFlush)
     }
 
-    class Factory(private val container: AppContainer, private val api: ApiClient, private val sessionId: String) : ViewModelProvider.Factory {
+    class Factory(
+        private val container: AppContainer,
+        private val api: ApiClient,
+        private val sessionId: String,
+        private val onSessionArchived: (SessionSummaryDto) -> Unit = {},
+    ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
-        override fun <T : ViewModel> create(modelClass: Class<T>): T = ChatViewModel(container, api, sessionId) as T
+        override fun <T : ViewModel> create(modelClass: Class<T>): T =
+            ChatViewModel(container, api, sessionId, onSessionArchived) as T
     }
 }

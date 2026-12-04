@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import java.util.concurrent.ConcurrentHashMap
 
 data class SessionsUiState(
     val loading: Boolean = true,
@@ -35,6 +36,9 @@ data class SessionsUiState(
     val project: String? = null,
     val query: String = "",
     val showArchived: Boolean = false,
+    val archivedCount: Int = 0,
+    val archivedLoading: Boolean = false,
+    val archivingIds: Set<String> = emptySet(),
     val creating: Boolean = false,
     val loadingMore: Boolean = false,
     val nextCursor: String? = null,
@@ -45,20 +49,43 @@ data class SessionsUiState(
      * Search ignores the selected project scope and spans every project (DESIGN.md).
      */
     val visible: List<SessionSummaryDto>
+        get() = filteredSessions(includeArchived = showArchived)
+
+    /** Active (non-archived) sessions in the current scope/query, newest first. */
+    val activeVisible: List<SessionSummaryDto>
+        get() = filteredSessions(includeArchived = false)
+
+    /** Archived sessions in the current scope/query, newest first. */
+    val archivedVisible: List<SessionSummaryDto>
         get() {
             val trimmed = query.trim()
             val searching = trimmed.isNotEmpty()
             return sessions
+                .filter { it.archived }
                 .filter { searching || project == null || it.project == project }
-                .filter { showArchived || !it.archived }
-                .filter {
-                    !searching ||
-                        it.title.contains(trimmed, ignoreCase = true) ||
-                        it.project.contains(trimmed, ignoreCase = true) ||
-                        projects.firstOrNull { p -> p.id == it.project }?.name?.contains(trimmed, ignoreCase = true) == true
-                }
+                .filter { matchesQuery(it, trimmed, searching) }
                 .sortedByDescending { it.updatedAt }
         }
+
+    /** Real-time archived session count (never below currently loaded archived rows). */
+    val effectiveArchivedCount: Int
+        get() = maxOf(archivedCount, sessions.count { it.archived })
+
+    private fun filteredSessions(includeArchived: Boolean): List<SessionSummaryDto> {
+        val trimmed = query.trim()
+        val searching = trimmed.isNotEmpty()
+        return sessions
+            .filter { searching || project == null || it.project == project }
+            .filter { includeArchived || !it.archived }
+            .filter { matchesQuery(it, trimmed, searching) }
+            .sortedByDescending { it.updatedAt }
+    }
+
+    private fun matchesQuery(session: SessionSummaryDto, trimmed: String, searching: Boolean): Boolean =
+        !searching ||
+            session.title.contains(trimmed, ignoreCase = true) ||
+            session.project.contains(trimmed, ignoreCase = true) ||
+            projects.firstOrNull { p -> p.id == session.project }?.name?.contains(trimmed, ignoreCase = true) == true
 }
 
 /**
@@ -150,7 +177,9 @@ class SessionsViewModel internal constructor(
 
     private var listenJob: Job? = null
     private var pageJob: Job? = null
+    private var archivedJob: Job? = null
     private var queryJob: Job? = null
+    private val optimisticArchive = ConcurrentHashMap<String, Boolean>()
 
     init {
         refresh()
@@ -165,22 +194,70 @@ class SessionsViewModel internal constructor(
 
     private fun loadFirstPage(client: ApiClient) {
         pageJob?.cancel()
+        archivedJob?.cancel()
         pageJob = viewModelScope.launch {
             try {
                 val current = _state.value
                 val page = client.sessions(query = current.query, limit = PageSize)
-                val archived = if (current.showArchived) {
-                    client.sessions(archived = true, query = current.query, limit = PageSize).sessions
+                val archivedPage = if (current.showArchived) {
+                    client.sessions(archived = true, query = current.query, limit = PageSize)
                 } else {
-                    emptyList()
+                    null
                 }
+                val archived = archivedPage?.sessions.orEmpty()
                 val merged = (page.sessions + archived).distinctBy { it.id }
+                val nextArchivedCount = archivedPage?.let { maxOf(it.archivedCount, it.sessions.size) } ?: page.archivedCount
+                optimisticArchive.clear()
                 _state.update {
-                    it.copy(sessions = merged, nextCursor = page.nextCursor, loading = false, loadingMore = false, error = null)
+                    it.copy(
+                        sessions = merged,
+                        nextCursor = page.nextCursor,
+                        archivedCount = nextArchivedCount,
+                        loading = false,
+                        archivedLoading = false,
+                        loadingMore = false,
+                        error = null,
+                    )
                 }
             } catch (failure: Throwable) {
                 if (failure is CancellationException) throw failure
-                _state.update { it.copy(loading = false, loadingMore = false, error = errorMessage(failure, R.string.error_load_chats)) }
+                _state.update {
+                    it.copy(
+                        loading = false,
+                        archivedLoading = false,
+                        loadingMore = false,
+                        error = errorMessage(failure, R.string.error_load_chats),
+                    )
+                }
+            }
+        }
+    }
+
+    private fun loadArchivedPage(client: ApiClient) {
+        archivedJob?.cancel()
+        archivedJob = viewModelScope.launch {
+            try {
+                val current = _state.value
+                val archivedPage = client.sessions(archived = true, query = current.query, limit = PageSize)
+                _state.update { state ->
+                    val preserved = state.sessions.filter { !it.archived || it.id in state.archivingIds }
+                    val incomingArchived = archivedPage.sessions.filterNot { it.id in state.archivingIds }
+                    val merged = (preserved + incomingArchived).distinctBy { it.id }
+                    state.copy(
+                        sessions = merged,
+                        archivedCount = maxOf(archivedPage.archivedCount, archivedPage.sessions.size),
+                        archivedLoading = false,
+                        error = null,
+                    )
+                }
+            } catch (failure: Throwable) {
+                if (failure is CancellationException) throw failure
+                _state.update {
+                    it.copy(
+                        archivedLoading = false,
+                        error = errorMessage(failure, R.string.error_load_chats),
+                    )
+                }
             }
         }
     }
@@ -214,15 +291,84 @@ class SessionsViewModel internal constructor(
         when (event.type) {
             "ready" -> loadFirstPage(api)
             "snapshot" -> event.sessions?.let { list ->
-                _state.update { it.copy(sessions = list.sortedByDescending { s -> s.updatedAt }, loading = false) }
+                _state.update { state ->
+                    state.copy(
+                        sessions = list.sortedByDescending { s -> s.updatedAt },
+                        archivedCount = maxOf(state.archivedCount, list.count { it.archived }),
+                        loading = false,
+                    )
+                }
             }
             "upsert" -> _state.update { state ->
                 val session = event.session ?: return@update state
-                val next = state.sessions.filterNot { it.id == session.id } + session
-                state.copy(sessions = next.sortedByDescending { it.updatedAt }, loading = false)
+                val prev = state.sessions.firstOrNull { it.id == session.id }
+                val nextSessions = if (!state.showArchived && session.archived && prev == null) {
+                    state.sessions
+                } else {
+                    (state.sessions.filterNot { it.id == session.id } + session).sortedByDescending { it.updatedAt }
+                }
+                val expected = optimisticArchive[session.id]
+                val nextArchivedCount = when {
+                    expected == session.archived -> {
+                        optimisticArchive.remove(session.id)
+                        state.archivedCount
+                    }
+                    prev != null && prev.archived != session.archived -> {
+                        if (session.archived) state.effectiveArchivedCount + 1
+                        else (state.effectiveArchivedCount - 1).coerceAtLeast(0)
+                    }
+                    prev == null && session.archived -> state.effectiveArchivedCount + 1
+                    else -> state.archivedCount
+                }
+                state.copy(sessions = nextSessions, archivedCount = nextArchivedCount, loading = false)
             }
 
-            "remove" -> _state.update { state -> state.copy(sessions = state.sessions.filterNot { it.id == event.id }) }
+            "remove" -> _state.update { state ->
+                val removedId = event.id ?: return@update state
+                val removed = state.sessions.firstOrNull { it.id == removedId }
+                optimisticArchive.remove(removedId)
+                val nextSessions = state.sessions.filterNot { it.id == removedId }
+                val nextArchivedCount = if (removed?.archived == true) {
+                    (state.archivedCount - 1).coerceAtLeast(0)
+                } else {
+                    state.archivedCount
+                }
+                state.copy(
+                    sessions = nextSessions,
+                    archivedCount = nextArchivedCount,
+                    showArchived = if (nextArchivedCount == 0 && nextSessions.none { it.archived }) false else state.showArchived,
+                )
+            }
+        }
+    }
+
+    /** Keeps list rows and archived count immediately synced when a chat screen archives or restores a session. */
+    fun applySessionArchiveUpdate(updated: SessionSummaryDto) {
+        _state.update { state ->
+            val existing = state.sessions.firstOrNull { it.id == updated.id }
+            val nextSessions = if (!state.showArchived && updated.archived && existing == null) {
+                state.sessions
+            } else {
+                (state.sessions.filterNot { it.id == updated.id } + updated).sortedByDescending { it.updatedAt }
+            }
+            val nextArchivedCount = when {
+                existing != null && existing.archived == updated.archived -> state.archivedCount
+                updated.archived -> state.effectiveArchivedCount + 1
+                else -> (state.effectiveArchivedCount - 1).coerceAtLeast(0)
+            }
+            if (existing == null || existing.archived != updated.archived) {
+                optimisticArchive[updated.id] = updated.archived
+            }
+            val nextShowArchived = if (!updated.archived && nextArchivedCount == 0 && nextSessions.none { it.archived }) {
+                false
+            } else {
+                state.showArchived
+            }
+            state.copy(
+                sessions = nextSessions,
+                archivedCount = nextArchivedCount,
+                showArchived = nextShowArchived,
+            )
         }
     }
 
@@ -265,8 +411,13 @@ class SessionsViewModel internal constructor(
     }
 
     override fun setShowArchived(show: Boolean) {
-        _state.update { it.copy(showArchived = show) }
-        loadFirstPage(api)
+        if (!show) {
+            archivedJob?.cancel()
+            _state.update { it.copy(showArchived = false, archivedLoading = false) }
+            return
+        }
+        _state.update { it.copy(showArchived = true, archivedLoading = true) }
+        loadArchivedPage(api)
     }
 
     override fun createSession(onCreated: (String) -> Unit) {
@@ -329,12 +480,74 @@ class SessionsViewModel internal constructor(
     }
 
     override fun archive(id: String, archived: Boolean) {
+        val snapshot = _state.value
+        if (id in snapshot.archivingIds) return
+        val existing = snapshot.sessions.firstOrNull { it.id == id }
+        val wasArchived = existing?.archived ?: !archived
+        val changed = wasArchived != archived
+        val wasShowingArchived = snapshot.showArchived
+
+        if (changed) {
+            optimisticArchive[id] = archived
+        }
+        _state.update { state ->
+            val updatedSessions = if (existing != null && changed) {
+                state.sessions.map { if (it.id == id) it.copy(archived = archived) else it }
+            } else {
+                state.sessions
+            }
+            val baseCount = state.effectiveArchivedCount
+            val nextArchivedCount = when {
+                !changed -> state.archivedCount
+                archived -> baseCount + 1
+                else -> (baseCount - 1).coerceAtLeast(0)
+            }
+            val nextShowArchived = if (!archived && nextArchivedCount == 0 && updatedSessions.none { it.archived }) {
+                false
+            } else {
+                state.showArchived
+            }
+            state.copy(
+                sessions = updatedSessions,
+                archivedCount = nextArchivedCount,
+                showArchived = nextShowArchived,
+                archivingIds = state.archivingIds + id,
+                error = null,
+            )
+        }
         viewModelScope.launch {
             try {
-                api.archiveSession(id, archived)
+                val saved = api.archiveSession(id, archived).session
+                _state.update { state ->
+                    val nextSessions = (state.sessions.filterNot { it.id == saved.id } + saved)
+                        .sortedByDescending { it.updatedAt }
+                    state.copy(
+                        sessions = nextSessions,
+                        archivingIds = state.archivingIds - id,
+                    )
+                }
             } catch (failure: Throwable) {
                 if (failure is CancellationException) throw failure
-                _state.update { state -> state.copy(error = errorMessage(failure, R.string.error_archive_chat)) }
+                optimisticArchive.remove(id)
+                _state.update { state ->
+                    val rolledBackSessions = if (existing != null && changed) {
+                        state.sessions.map { if (it.id == id) existing else it }
+                    } else {
+                        state.sessions
+                    }
+                    val rolledBackCount = if (changed) {
+                        if (archived) (state.archivedCount - 1).coerceAtLeast(0) else state.archivedCount + 1
+                    } else {
+                        state.archivedCount
+                    }
+                    state.copy(
+                        sessions = rolledBackSessions,
+                        archivedCount = rolledBackCount,
+                        showArchived = if (!archived && wasShowingArchived) true else state.showArchived,
+                        archivingIds = state.archivingIds - id,
+                        error = errorMessage(failure, if (archived) R.string.error_archive_chat else R.string.error_restore_chat),
+                    )
+                }
             }
         }
     }
@@ -343,6 +556,21 @@ class SessionsViewModel internal constructor(
         viewModelScope.launch {
             try {
                 api.deleteSession(id)
+                _state.update { state ->
+                    val removed = state.sessions.firstOrNull { it.id == id }
+                    optimisticArchive.remove(id)
+                    val nextSessions = state.sessions.filterNot { it.id == id }
+                    val nextArchivedCount = if (removed?.archived == true) {
+                        (state.archivedCount - 1).coerceAtLeast(0)
+                    } else {
+                        state.archivedCount
+                    }
+                    state.copy(
+                        sessions = nextSessions,
+                        archivedCount = nextArchivedCount,
+                        showArchived = if (nextArchivedCount == 0 && nextSessions.none { it.archived }) false else state.showArchived,
+                    )
+                }
             } catch (failure: Throwable) {
                 if (failure is CancellationException) throw failure
                 _state.update { state -> state.copy(error = errorMessage(failure, R.string.error_delete_chat)) }

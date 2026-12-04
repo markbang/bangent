@@ -365,6 +365,8 @@ class ApiClient(
 
     suspend fun settings(): SettingsDto = get("api/settings")
 
+    suspend fun diagnostics(): DiagnosticsReportDto = get("api/settings/diagnostics")
+
     suspend fun saveDefaultModel(provider: String, modelId: String): SettingsDto =
         send("PUT", apiUrl("api/settings/model"), encode(DefaultModelBody.serializer(), DefaultModelBody(provider, modelId)))
 

@@ -4,7 +4,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -14,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
@@ -29,6 +33,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
@@ -41,14 +48,18 @@ import dev.bangent.app.data.AppLanguage
 import dev.bangent.app.data.AuthState
 import dev.bangent.app.data.ModelDto
 import dev.bangent.app.data.ThemeMode
+import dev.bangent.app.data.primaryLocale
 import dev.bangent.app.ui.auth.AccountsSheet
 import dev.bangent.app.ui.chat.ModelRow
 import dev.bangent.app.ui.components.DotLattice
 import dev.bangent.app.ui.components.Field
+import dev.bangent.app.ui.components.Hairline
 import dev.bangent.app.ui.components.IconAction
 import dev.bangent.app.ui.components.InlineError
 import dev.bangent.app.ui.components.PrimaryButton
 import dev.bangent.app.ui.components.QuietButton
+import dev.bangent.app.ui.components.Reveal
+import dev.bangent.app.ui.components.SecondaryButton
 import dev.bangent.app.ui.components.SectionLabel
 import dev.bangent.app.ui.components.Segmented
 import dev.bangent.app.ui.theme.Bangent
@@ -74,6 +85,7 @@ fun SettingsScreen(container: AppContainer, viewModel: SettingsViewModel, signed
         onRemoveExtension = viewModel::removeExtension,
         onSignOut = container.session::signOut,
         onAccounts = { choosingAccount = true },
+        onRunDiagnostics = viewModel::runDiagnostics,
     )
     if (choosingAccount) AccountsSheet(container, signedIn.baseUrl) { choosingAccount = false }
 }
@@ -93,6 +105,7 @@ fun SettingsContent(
     onAccounts: () -> Unit,
     language: AppLanguage = AppLanguage.System,
     onLanguage: (AppLanguage) -> Unit = {},
+    onRunDiagnostics: () -> Unit = {},
 ) {
     val colors = Bangent.colors
     var choosing by rememberSaveable { mutableStateOf(false) }
@@ -165,6 +178,7 @@ fun SettingsContent(
                 )
             }
             DefaultModel(state, onChoose = { choosing = true })
+            ConnectivityDiagnostics(state, onRun = onRunDiagnostics)
             Extensions(state, onAddExtension, onRemoveExtension)
             Text(stringResource(R.string.version, BuildConfig.VERSION_NAME), style = TextStyles.caption, color = colors.ink2)
         }
@@ -240,6 +254,138 @@ private fun DefaultModelSheet(models: List<ModelDto>, current: String?, onChoose
         }
     }
 }
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ConnectivityDiagnostics(
+    state: SettingsUiState,
+    onRun: () -> Unit,
+) {
+    val colors = Bangent.colors
+    val locale = LocalConfiguration.current.primaryLocale()
+    val report = state.diagnostics
+    val buttonLabel = when {
+        state.diagnosticsBusy -> stringResource(R.string.diagnostics_running)
+        report != null -> stringResource(R.string.diagnostics_rerun)
+        else -> stringResource(R.string.diagnostics_run)
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        SectionLabel(stringResource(R.string.diagnostics_title))
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            SecondaryButton(
+                text = buttonLabel,
+                onClick = onRun,
+                enabled = !state.diagnosticsBusy,
+                busy = state.diagnosticsBusy,
+                modifier = Modifier.testTag(DIAGNOSTICS_RUN_TAG),
+            )
+            if (report != null) {
+                val checkedTime = formatDiagnosticsTime(report.checkedAt, locale)
+                if (checkedTime.isNotEmpty()) {
+                    Text(
+                        stringResource(R.string.diagnostics_checked_at, checkedTime),
+                        style = TextStyles.mono,
+                        color = colors.ink2,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .align(Alignment.CenterVertically)
+                            .testTag(DIAGNOSTICS_CHECKED_AT_TAG),
+                    )
+                }
+            }
+        }
+        Reveal(open = state.diagnosticsError != null) {
+            state.diagnosticsError?.let { error ->
+                InlineError(
+                    stringResource(error.messageRes),
+                    modifier = Modifier.testTag(DIAGNOSTICS_ERROR_TAG),
+                )
+            }
+        }
+        Reveal(open = report != null) {
+            if (report != null) {
+                val rows = buildDiagnosticsRows(report)
+                Column(Modifier.fillMaxWidth().testTag(DIAGNOSTICS_LIST_TAG)) {
+                    Hairline()
+                    rows.forEachIndexed { index, row ->
+                        DiagnosticsRowItem(row)
+                        if (index < rows.lastIndex) Hairline()
+                    }
+                    Hairline()
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DiagnosticsRowItem(row: DiagnosticsRowSpec) {
+    val colors = Bangent.colors
+    val toneColor = when (row.tone) {
+        DiagnosticsTone.Ok -> colors.ok
+        DiagnosticsTone.Warn -> colors.ember
+        DiagnosticsTone.Bad -> colors.bad
+        DiagnosticsTone.Muted -> colors.ink2
+    }
+    val detailParts = buildList {
+        row.modelRef?.let { add(it) }
+        row.modeRes?.let { add(stringResource(it)) }
+        row.reasonRes?.let { add(stringResource(it)) }
+        row.latencyMs?.let { add(stringResource(R.string.diagnostics_latency, it)) }
+    }
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .testTag("diagnostics_row_${row.id.tag}")
+            .padding(vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                stringResource(row.labelRes),
+                style = TextStyles.body,
+                color = colors.ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.size(6.dp).clip(CircleShape).background(toneColor))
+                Text(
+                    stringResource(row.statusRes),
+                    style = TextStyles.control,
+                    color = toneColor,
+                    maxLines = 1,
+                )
+            }
+        }
+        if (detailParts.isNotEmpty()) {
+            Text(
+                detailParts.joinToString(" · "),
+                style = TextStyles.mono,
+                color = colors.ink2,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+internal const val DIAGNOSTICS_RUN_TAG = "settings_diagnostics_run"
+internal const val DIAGNOSTICS_CHECKED_AT_TAG = "settings_diagnostics_checked_at"
+internal const val DIAGNOSTICS_ERROR_TAG = "settings_diagnostics_error"
+internal const val DIAGNOSTICS_LIST_TAG = "settings_diagnostics_list"
 
 @Composable
 private fun Extensions(state: SettingsUiState, onAdd: (String, () -> Unit) -> Unit, onRemove: (String) -> Unit) {

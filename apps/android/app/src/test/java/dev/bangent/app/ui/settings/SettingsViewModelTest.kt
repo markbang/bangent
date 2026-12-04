@@ -47,6 +47,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.net.ConnectException
 import java.util.Locale
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
@@ -243,6 +244,113 @@ class SettingsViewModelTest {
         withTimeout(5_000) { vm.state.first { it.loadError != null } }
         assertNull(vm.state.value.settings)
         assertEquals("Settings offline", vm.state.value.loadError)
+    }
+
+    @Test
+    fun `runDiagnostics is non-blocking, guards concurrency, maps errors safely, and supports retry`() = runBlocking {
+        val diagStarted = CountDownLatch(1).also { latches += it }
+        val releaseDiag = CountDownLatch(1).also { latches += it }
+        val diagCalls = CopyOnWriteArrayList<String>()
+        var nextDiagBehavior = "ok"
+
+        val api = fakeApi { request ->
+            val key = "${request.method} ${request.url.encodedPath}"
+            when (key) {
+                "GET /api/settings" -> jsonResponse(
+                    request,
+                    """{"status":"ready","model":"anthropic/claude-sonnet-4","models":[{"provider":"anthropic","id":"claude-sonnet-4"},{"provider":"openai","id":"gpt-5"}]}""",
+                )
+                "GET /api/settings/extensions" -> jsonResponse(request, """{"extensions":[]}""")
+                "PUT /api/settings/model" -> jsonResponse(
+                    request,
+                    """{"status":"ready","model":"openai/gpt-5","models":[{"provider":"anthropic","id":"claude-sonnet-4"},{"provider":"openai","id":"gpt-5"}]}""",
+                )
+                "GET /api/settings/diagnostics" -> {
+                    diagCalls += nextDiagBehavior
+                    when (nextDiagBehavior) {
+                        "ok" -> {
+                            diagStarted.countDown()
+                            releaseDiag.await(5, TimeUnit.SECONDS)
+                            jsonResponse(
+                                request,
+                                """
+                                {
+                                  "checkedAt": 1733331234567,
+                                  "server": {"status": "ok", "latencyMs": 1, "code": "ready"},
+                                  "agent": {"status": "ok", "latencyMs": 12, "code": "ready"},
+                                  "sandbox": {"status": "ok", "mode": "remote", "latencyMs": 8, "code": "remote"},
+                                  "model": {"status": "ready", "provider": "anthropic", "model": "claude-sonnet-4", "code": "ready"}
+                                }
+                                """.trimIndent(),
+                            )
+                        }
+                        "unreachable" -> throw ConnectException("Connection refused")
+                        "unauth" -> jsonResponse(request, """{"error":"unauthorized"}""", code = 401)
+                        "server-error" -> jsonResponse(request, """{"error":{"code":"boom","message":"sk-secret-must-not-leak"}}""", code = 500)
+                        else -> jsonResponse(
+                            request,
+                            """
+                            {
+                              "checkedAt": 1733331299999,
+                              "server": {"status": "ok", "latencyMs": 2, "code": "ready"},
+                              "agent": {"status": "needs-setup", "latencyMs": 15, "code": "needs-setup"},
+                              "sandbox": {"status": "ok", "mode": "local", "latencyMs": 0, "code": "local"},
+                              "model": {"status": "needs-setup", "provider": null, "model": null, "code": "needs-setup"}
+                            }
+                            """.trimIndent(),
+                        )
+                    }
+                }
+                else -> jsonResponse(request, "{}")
+            }
+        }
+
+        val vm = createViewModel(api)
+        withTimeout(5_000) { vm.state.first { it.settings != null } }
+
+        // Start diagnostics and verify duplicate call is ignored while other settings actions still run.
+        vm.runDiagnostics()
+        assertTrue(diagStarted.await(5, TimeUnit.SECONDS))
+        assertTrue(vm.state.value.diagnosticsBusy)
+        vm.runDiagnostics()
+
+        vm.saveModel(ModelDto(provider = "openai", id = "gpt-5"))
+        withTimeout(5_000) { vm.state.first { it.settings?.model == "openai/gpt-5" && !it.modelBusy } }
+        assertTrue(vm.state.value.diagnosticsBusy)
+
+        releaseDiag.countDown()
+        val firstResult = withTimeout(5_000) { vm.state.first { !it.diagnosticsBusy && it.diagnostics != null } }
+        assertEquals(1, diagCalls.size)
+        assertNull(firstResult.diagnosticsError)
+        assertEquals("remote", firstResult.diagnostics?.sandbox?.mode)
+        assertEquals("claude-sonnet-4", firstResult.diagnostics?.model?.model)
+
+        // Network unreachable maps to safe typed DiagnosticsError while preserving previous report.
+        nextDiagBehavior = "unreachable"
+        vm.runDiagnostics()
+        val unreachable = withTimeout(5_000) { vm.state.first { !it.diagnosticsBusy && it.diagnosticsError != null } }
+        assertEquals(DiagnosticsError.Unreachable, unreachable.diagnosticsError)
+        assertEquals(1733331234567L, unreachable.diagnostics?.checkedAt)
+
+        // 401 maps to Unauthorized.
+        nextDiagBehavior = "unauth"
+        vm.runDiagnostics()
+        val unauth = withTimeout(5_000) { vm.state.first { !it.diagnosticsBusy && it.diagnosticsError == DiagnosticsError.Unauthorized } }
+        assertEquals(DiagnosticsError.Unauthorized, unauth.diagnosticsError)
+
+        // 500 maps to Failed (never leaks raw message).
+        nextDiagBehavior = "server-error"
+        vm.runDiagnostics()
+        val failed = withTimeout(5_000) { vm.state.first { !it.diagnosticsBusy && it.diagnosticsError == DiagnosticsError.Failed } }
+        assertEquals(DiagnosticsError.Failed, failed.diagnosticsError)
+
+        // Retry succeeds, clears diagnosticsError, and updates report.
+        nextDiagBehavior = "recovered"
+        vm.runDiagnostics()
+        val recovered = withTimeout(5_000) { vm.state.first { !it.diagnosticsBusy && it.diagnostics?.checkedAt == 1733331299999L } }
+        assertNull(recovered.diagnosticsError)
+        assertEquals("local", recovered.diagnostics?.sandbox?.mode)
+        assertEquals("needs-setup", recovered.diagnostics?.agent?.status)
     }
 
     @Test

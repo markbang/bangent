@@ -12,6 +12,7 @@ import dev.bangent.app.data.MAX_ATTACHMENTS
 import dev.bangent.app.data.MAX_ATTACHMENT_BYTES
 import dev.bangent.app.data.PickedFile
 import dev.bangent.app.data.ReconnectBackoff
+import dev.bangent.app.data.SessionSummaryDto
 import dev.bangent.app.data.pickedFileFromBytes
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -345,8 +346,71 @@ class ChatViewModelTest {
         assertEquals("plural:${R.plurals.too_many_files}:$MAX_ATTACHMENTS", vm.state.value.error)
     }
 
-    private fun snapshotJson(id: String, title: String, cursor: String?): String = """{
-        "session":{"id":"$id","title":"$title","project":"alpha","cwd":"/workspace/alpha","shared":false},
+    @Test
+    fun `archived snapshot loads archived state, restores optimistically with callback, and rolls back on failure`() = runBlocking {
+        val failNextPatch = AtomicBoolean(true)
+        val patchBodies = CopyOnWriteArrayList<String>()
+        val syncedUpdates = CopyOnWriteArrayList<SessionSummaryDto>()
+
+        val server = startServer { request ->
+            val path = request.url.encodedPath
+            when {
+                path == "/api/sessions/s-arch" && request.method == "GET" ->
+                    MockResponse.Builder().body(snapshotJson("s-arch", "Archived chat", cursor = "e1:1", archived = true)).build()
+                path == "/api/sessions/s-arch/events" -> sseResponse("data: {}\n\n")
+                path == "/api/sessions/s-arch" && request.method == "PATCH" -> {
+                    val body = request.body?.utf8().orEmpty()
+                    patchBodies += body
+                    if (failNextPatch.get()) {
+                        MockResponse.Builder().code(500).body("""{"error":{"code":"boom","message":""}}""").build()
+                    } else {
+                        val archived = body.contains("\"archived\":true")
+                        MockResponse.Builder().body(
+                            """{"session":{"id":"s-arch","title":"Archived chat","project":"alpha","archived":$archived,"updatedAt":900}}""",
+                        ).build()
+                    }
+                }
+                else -> MockResponse.Builder().code(404).build()
+            }
+        }
+
+        val (vm, _) = withContext(mainDispatcher) {
+            createViewModel(server, sessionId = "s-arch", onSessionArchived = { syncedUpdates += it })
+        }
+        val initial = withTimeout(5_000) { vm.state.first { it.loaded } }
+        assertTrue(initial.archived)
+        assertFalse(initial.archiving)
+
+        // Failed restore rolls back archived=true and sets localized restore error.
+        withContext(mainDispatcher) { vm.archive(false) }
+        val rolledBack = withTimeout(5_000) { vm.state.first { !it.archiving && it.error != null } }
+        assertTrue(rolledBack.archived)
+        assertEquals("res:error_restore_chat", rolledBack.error)
+        assertTrue(syncedUpdates.isEmpty())
+
+        // Successful restore flips archived=false and notifies list callback.
+        failNextPatch.set(false)
+        withContext(mainDispatcher) {
+            vm.dismissError()
+            vm.archive(false)
+        }
+        val restored = withTimeout(5_000) { vm.state.first { !it.archiving && !it.archived } }
+        assertFalse(restored.archived)
+        assertNull(restored.error)
+        assertEquals(1, syncedUpdates.size)
+        assertFalse(syncedUpdates.single().archived)
+
+        // Re-archiving works and notifies list callback with archived=true.
+        withContext(mainDispatcher) { vm.archive(true) }
+        val reArchived = withTimeout(5_000) { vm.state.first { !it.archiving && it.archived } }
+        assertTrue(reArchived.archived)
+        assertEquals(2, syncedUpdates.size)
+        assertTrue(syncedUpdates.last().archived)
+        assertEquals(3, patchBodies.size)
+    }
+
+    private fun snapshotJson(id: String, title: String, cursor: String?, archived: Boolean = false): String = """{
+        "session":{"id":"$id","title":"$title","project":"alpha","cwd":"/workspace/alpha","shared":false,"archived":$archived},
         "draft":"",
         "view":{"host":{"status":"ready"},"messages":[{"role":"user","content":"hello"}]},
         "cursor":${if (cursor == null) "null" else "\"$cursor\""},
@@ -378,6 +442,7 @@ class ChatViewModelTest {
         canFlush: () -> Boolean = { true },
         draftDebounceMs: Long = 50L,
         draftRetryInitialMs: Long = 50L,
+        onSessionArchived: (SessionSummaryDto) -> Unit = {},
     ): Pair<ChatViewModel, ViewModelStore> {
         val http = OkHttpClient.Builder().connectionSpecs(listOf(ConnectionSpec.CLEARTEXT)).build().also { httpClients += it }
         val api = ApiClient(server.url("/"), http, http, { "csrf" }) {}
@@ -393,6 +458,8 @@ class ChatViewModelTest {
                 text = { id, _ ->
                     when (id) {
                         R.string.error_open_chat -> "res:error_open_chat"
+                        R.string.error_archive_chat -> "res:error_archive_chat"
+                        R.string.error_restore_chat -> "res:error_restore_chat"
                         R.string.error_unreachable -> "res:unreachable"
                         R.string.session_expired -> "res:session_expired"
                         R.string.error_not_found -> "res:error_not_found"
@@ -403,6 +470,7 @@ class ChatViewModelTest {
                 backoffFactory = { ReconnectBackoff(initialMs = 50L, maxMs = 200L, jitterRatio = 0.0) },
                 draftDebounceMs = draftDebounceMs,
                 draftRetryInitialMs = draftRetryInitialMs,
+                onSessionArchived = onSessionArchived,
             ) as T
         }
         val vm = ViewModelProvider(store, factory)[ChatViewModel::class.java]

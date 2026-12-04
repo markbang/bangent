@@ -4,6 +4,7 @@ import android.util.Log
 import dev.bangent.app.data.AppPreferences
 import dev.bangent.app.data.originOf
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -12,10 +13,12 @@ import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import mockwebserver3.RecordedRequest
 import java.io.Closeable
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -32,9 +35,18 @@ internal class FakeBangentServer(
     private val promptLatch = CountDownLatch(1)
     private val latestPrompt = AtomicReference<String?>(null)
     private val defaultModel = AtomicReference("anthropic/claude-sonnet-4")
+    private val archivedFlags = ConcurrentHashMap(
+        mapOf(
+            PRIMARY_SESSION_ID to false,
+            SECONDARY_SESSION_ID to false,
+            ARCHIVED_SESSION_ID to true,
+            ARCHIVED_SECONDARY_SESSION_ID to true,
+        ),
+    )
 
     val sentPrompts = CopyOnWriteArrayList<String>()
     val authenticatedWriteCsrfSeen = AtomicBoolean(false)
+    val diagnosticsRequestCount = AtomicInteger(0)
 
     val origin: String
         get() = originOf(server.url("/"))
@@ -95,10 +107,28 @@ internal class FakeBangentServer(
                 keepAliveSse(": session-list-open\n\n")
 
             path == "/api/sessions" && method == "GET" ->
-                jsonResponse(sessionsListJson())
+                jsonResponse(sessionsListJson(archived = request.url.queryParameter("archived") == "1"))
+
+            path.startsWith("/api/sessions/") && !path.removePrefix("/api/sessions/").contains('/') && method == "PATCH" ->
+                handlePatchSession(request, path.removePrefix("/api/sessions/"))
 
             path == "/api/sessions/$PRIMARY_SESSION_ID" && method == "GET" ->
                 jsonResponse(snapshotJson())
+
+            path == "/api/sessions/$ARCHIVED_SESSION_ID" && method == "GET" ->
+                jsonResponse(archivedSnapshotJson())
+
+            path == "/api/sessions/$ARCHIVED_SESSION_ID/events" && method == "GET" ->
+                keepAliveSse(": archived-session-open\n\n")
+
+            path == "/api/sessions/$ARCHIVED_SESSION_ID/draft" && method == "PUT" ->
+                MockResponse.Builder().code(204).build()
+
+            path == "/api/sessions/$ARCHIVED_SESSION_ID/stats" && method == "GET" ->
+                jsonResponse(STATS_JSON)
+
+            path == "/api/sessions/$ARCHIVED_SESSION_ID/choices" && method == "GET" ->
+                jsonResponse(CHOICES_JSON)
 
             path == "/api/sessions/$PRIMARY_SESSION_ID/events" && method == "GET" ->
                 sessionEventsResponse(request)
@@ -135,6 +165,20 @@ internal class FakeBangentServer(
 
             path == "/api/settings" && method == "GET" ->
                 jsonResponse(settingsJson(defaultModel.get()))
+
+            path == "/api/settings/diagnostics" && method == "GET" -> {
+                if (!hasSessionCookie(request)) {
+                    jsonResponse("""{"error":"unauthorized"}""", code = 401)
+                } else {
+                    diagnosticsRequestCount.incrementAndGet()
+                    MockResponse.Builder()
+                        .code(200)
+                        .addHeader("Content-Type", "application/json; charset=utf-8")
+                        .addHeader("Cache-Control", "no-store")
+                        .body(diagnosticsJson(defaultModel.get()))
+                        .build()
+                }
+            }
 
             path == "/api/settings/model" && method == "PUT" -> {
                 recordCsrf(request)
@@ -293,39 +337,162 @@ internal class FakeBangentServer(
             .body(body)
             .build()
 
-    private fun sessionsListJson(): String {
-        val now = System.currentTimeMillis()
-        val firstUpdated = now - 120_000L
-        val secondUpdated = now - 900_000L
+    private fun handlePatchSession(request: RecordedRequest, sessionId: String): MockResponse {
+        if (!hasSessionCookie(request)) {
+            return jsonResponse("""{"error":"unauthorized"}""", code = 401)
+        }
+        if (!archivedFlags.containsKey(sessionId)) {
+            return jsonResponse("""{"error":{"code":"not-found","message":"Session not found"}}""", code = 404)
+        }
+        recordCsrf(request)
+        val body = parseBodyObject(request)
+        body?.get("archived")?.jsonPrimitive?.booleanOrNull?.let { next ->
+            archivedFlags[sessionId] = next
+        }
+        val entry = sessionEntries(System.currentTimeMillis()).first { it.id == sessionId }
+        return jsonResponse("""{"session":${entry.toJson()}}""")
+    }
+
+    private data class FakeSessionEntry(
+        val id: String,
+        val title: String,
+        val project: String,
+        val archived: Boolean,
+        val updatedAt: Long,
+        val cwd: String,
+    ) {
+        fun toJson(): String = """
+            {
+              "id": "$id",
+              "title": ${JsonPrimitive(title)},
+              "project": "$project",
+              "archived": $archived,
+              "shared": false,
+              "hasMessages": true,
+              "running": false,
+              "updatedAt": $updatedAt,
+              "cwd": "$cwd"
+            }
+        """.trimIndent()
+    }
+
+    private fun sessionEntries(now: Long): List<FakeSessionEntry> = listOf(
+        FakeSessionEntry(
+            id = PRIMARY_SESSION_ID,
+            title = PRIMARY_SESSION_TITLE,
+            project = "bangent",
+            archived = archivedFlags[PRIMARY_SESSION_ID] == true,
+            updatedAt = now - 60_000L,
+            cwd = "/workspace/bangent",
+        ),
+        FakeSessionEntry(
+            id = SECONDARY_SESSION_ID,
+            title = SECONDARY_SESSION_TITLE,
+            project = "android-qa",
+            archived = archivedFlags[SECONDARY_SESSION_ID] == true,
+            updatedAt = now - 300_000L,
+            cwd = "/workspace/bangent/apps/android",
+        ),
+        FakeSessionEntry(
+            id = ARCHIVED_SESSION_ID,
+            title = ARCHIVED_SESSION_TITLE,
+            project = "bangent",
+            archived = archivedFlags[ARCHIVED_SESSION_ID] == true,
+            updatedAt = now - 900_000L,
+            cwd = "/workspace/bangent",
+        ),
+        FakeSessionEntry(
+            id = ARCHIVED_SECONDARY_SESSION_ID,
+            title = ARCHIVED_SECONDARY_SESSION_TITLE,
+            project = "android-qa",
+            archived = archivedFlags[ARCHIVED_SECONDARY_SESSION_ID] == true,
+            updatedAt = now - 1_500_000L,
+            cwd = "/workspace/bangent/apps/android",
+        ),
+    )
+
+    private fun sessionsListJson(archived: Boolean): String {
+        val entries = sessionEntries(System.currentTimeMillis())
+        val matching = entries.filter { it.archived == archived }
+        val activeCounts = entries.filterNot { it.archived }.groupingBy { it.project }.eachCount()
+        val countsJson = activeCounts.entries.joinToString(",") { (k, v) -> "\"$k\":$v" }
+        val archivedCount = entries.count { it.archived }
         return """
         {
-          "sessions": [
-            {
-              "id": "$PRIMARY_SESSION_ID",
-              "title": "$PRIMARY_SESSION_TITLE",
-              "project": "bangent",
-              "archived": false,
-              "shared": false,
-              "hasMessages": true,
-              "running": false,
-              "updatedAt": $firstUpdated,
-              "cwd": "/workspace/bangent"
-            },
-            {
-              "id": "s2",
-              "title": "$SECONDARY_SESSION_TITLE",
-              "project": "android-qa",
-              "archived": false,
-              "shared": false,
-              "hasMessages": true,
-              "running": false,
-              "updatedAt": $secondUpdated,
-              "cwd": "/workspace/bangent/apps/android"
-            }
-          ],
+          "sessions": [${matching.joinToString(",") { it.toJson() }}],
           "nextCursor": null,
-          "counts": {"bangent": 1, "android-qa": 1},
-          "archivedCount": 0
+          "counts": {$countsJson},
+          "archivedCount": $archivedCount
+        }
+        """.trimIndent()
+    }
+
+    private fun archivedSnapshotJson(): String {
+        val updatedAt = System.currentTimeMillis() - 900_000L
+        val archived = archivedFlags[ARCHIVED_SESSION_ID] == true
+        return """
+        {
+          "session": {
+            "id": "$ARCHIVED_SESSION_ID",
+            "title": ${JsonPrimitive(ARCHIVED_SESSION_TITLE)},
+            "project": "bangent",
+            "archived": $archived,
+            "shared": false,
+            "hasMessages": true,
+            "running": false,
+            "updatedAt": $updatedAt,
+            "cwd": "/workspace/bangent"
+          },
+          "draft": "",
+          "view": {
+            "host": {"status": "ready"},
+            "messages": [
+              {
+                "role": "user",
+                "content": "Archive this checklist after verifying release hashes."
+              },
+              {
+                "role": "assistant",
+                "timestamp": 1000,
+                "content": [
+                  {
+                    "type": "text",
+                    "contentIndex": 0,
+                    "text": "Release artifacts verified. You can restore this chat at any time to continue."
+                  }
+                ]
+              }
+            ],
+            "turns": [{"timestamp": 1000, "durationMs": 620}],
+            "state": {
+              "model": {"provider": "anthropic", "id": "claude-sonnet-4", "name": "Claude Sonnet 4"},
+              "thinkingLevel": "medium"
+            }
+          },
+          "cursor": "a1:1",
+          "history": {"before": null},
+          "traceEpoch": "a1"
+        }
+        """.trimIndent()
+    }
+
+    private fun diagnosticsJson(modelRef: String): String {
+        val checkedAt = System.currentTimeMillis()
+        val provider = modelRef.substringBefore('/', "")
+        val modelId = modelRef.substringAfter('/', "")
+        val ready = provider.isNotEmpty() && modelId.isNotEmpty()
+        return """
+        {
+          "checkedAt": $checkedAt,
+          "server": {"status": "ok", "latencyMs": 2, "code": "ready"},
+          "agent": {"status": "ok", "latencyMs": 11, "code": "ready"},
+          "sandbox": {"status": "ok", "mode": "remote", "latencyMs": 7, "code": "remote"},
+          "model": {
+            "status": "${if (ready) "ready" else "needs-setup"}",
+            "provider": ${if (ready) JsonPrimitive(provider) else "null"},
+            "model": ${if (ready) JsonPrimitive(modelId) else "null"},
+            "code": "${if (ready) "ready" else "needs-setup"}"
+          }
         }
         """.trimIndent()
     }
@@ -362,7 +529,7 @@ internal class FakeBangentServer(
             "id": "$PRIMARY_SESSION_ID",
             "title": "$PRIMARY_SESSION_TITLE",
             "project": "bangent",
-            "archived": false,
+            "archived": ${archivedFlags[PRIMARY_SESSION_ID] == true},
             "shared": false,
             "hasMessages": true,
             "running": false,
@@ -450,8 +617,13 @@ internal class FakeBangentServer(
         const val OWNER_EMAIL = "owner@bangent.test"
         const val OWNER_PASSWORD = "correct-horse-battery"
         const val PRIMARY_SESSION_ID = "s1"
+        const val SECONDARY_SESSION_ID = "s2"
+        const val ARCHIVED_SESSION_ID = "s-arch-1"
+        const val ARCHIVED_SECONDARY_SESSION_ID = "s-arch-2"
         const val PRIMARY_SESSION_TITLE = "SessionSync backoff & 代码评审"
         const val SECONDARY_SESSION_TITLE = "Android M3E 动效与发布门禁"
+        const val ARCHIVED_SESSION_TITLE = "Release checklist · 归档发布清单"
+        const val ARCHIVED_SECONDARY_SESSION_TITLE = "Legacy migration notes · 历史迁移记录"
         const val DEFAULT_REPLY = "已验证 Edge-to-edge 边距、IME 避让与系统 CJK 字体渲染。"
 
         val SAMPLE_CODE_FILE = """

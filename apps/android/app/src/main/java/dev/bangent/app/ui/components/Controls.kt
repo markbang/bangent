@@ -116,29 +116,33 @@ fun SecondaryButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    busy: Boolean = false,
 ) {
     val colors = Bangent.colors
     val haptic = LocalHapticFeedback.current
-    val ink = if (enabled) colors.ink else colors.ink2
+    val ink = if (enabled && !busy) colors.ink else colors.ink2
     val source = remember { MutableInteractionSource() }
     Row(
         modifier
             .heightIn(min = ControlHeight)
             .minimumInteractiveComponentSize()
-            .clickable(source, indication = null, enabled = enabled, role = Role.Button) {
+            .clickable(source, indication = null, enabled = enabled && !busy, role = Role.Button) {
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onClick()
             }
             .pressScale(source)
             .clip(Radius.sm)
-            .background(if (enabled) colors.surface else colors.surface2)
+            .background(if (enabled || busy) colors.surface else colors.surface2)
             .border(1.dp, colors.hairline, Radius.sm)
             .indication(source, ripple(color = ink))
             .defaultMinSize(minWidth = ButtonDefaults.MinWidth, minHeight = ControlHeight)
             .padding(ControlPadding),
-        horizontalArrangement = Arrangement.Center,
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        if (busy) {
+            DotLattice(size = 14.dp, color = ink, label = null)
+        }
         Text(text, style = TextStyles.control, color = ink)
     }
 }

@@ -5,6 +5,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -79,13 +80,50 @@ class BangentEmulatorE2eTest {
         composeRule.onAllNodes(hasSetTextAction())[1].performTextInput(FakeBangentServer.OWNER_PASSWORD)
         composeRule.onNodeWithText("Sign in").assertIsEnabled().performClick()
 
-        // 3. Sessions list with bilingual English + CJK titles.
+        // 3. Sessions list with bilingual English + CJK titles and archived count entry.
         composeRule.waitUntilText(FakeBangentServer.PRIMARY_SESSION_TITLE)
         composeRule.onNodeWithText("Chats").assertIsDisplayed()
         composeRule.onNodeWithText(FakeBangentServer.PRIMARY_SESSION_TITLE).assertIsDisplayed()
         composeRule.onNodeWithText(FakeBangentServer.SECONDARY_SESSION_TITLE).assertIsDisplayed()
+        composeRule.onNodeWithTag(SESSIONS_ARCHIVED_TOGGLE_TAG).assertIsDisplayed()
+        composeRule.onNodeWithText("Archived").assertIsDisplayed()
         composeRule.waitForIdle()
         captureDeviceScreenshot("03_sessions")
+
+        // 3b. Archived sessions: expand list, one-tap restore from list, open archived chat, restore from banner, sync back.
+        composeRule.onNodeWithTag(SESSIONS_ARCHIVED_TOGGLE_TAG).performClick()
+        composeRule.waitUntilText(FakeBangentServer.ARCHIVED_SESSION_TITLE)
+        composeRule.onNodeWithText(FakeBangentServer.ARCHIVED_SECONDARY_SESSION_TITLE).assertIsDisplayed()
+        val secondaryRestoreTag = "restore_session_${FakeBangentServer.ARCHIVED_SECONDARY_SESSION_ID}"
+        composeRule.onNodeWithTag(secondaryRestoreTag).assertIsDisplayed()
+        composeRule.waitForIdle()
+        captureDeviceScreenshot("13_sessions_archived_expanded")
+
+        composeRule.onNodeWithTag(secondaryRestoreTag).performClick()
+        composeRule.waitUntil(timeoutMillis = 15_000L) {
+            composeRule.onAllNodes(hasTestTag(secondaryRestoreTag)).fetchSemanticsNodes().isEmpty()
+        }
+        composeRule.onNodeWithText(FakeBangentServer.ARCHIVED_SECONDARY_SESSION_TITLE).assertIsDisplayed()
+        val remainingCount = composeRule.onNodeWithTag(SESSIONS_ARCHIVED_COUNT_TAG, useUnmergedTree = true)
+            .fetchSemanticsNode()
+            .config[SemanticsProperties.Text]
+            .joinToString("") { it.text }
+        assertTrue("Expected archived count to drop to 1 after list restore, got: $remainingCount", remainingCount == "1")
+
+        composeRule.onNodeWithText(FakeBangentServer.ARCHIVED_SESSION_TITLE).performClick()
+        composeRule.waitUntilText("This chat is archived")
+        composeRule.onNodeWithTag(CHAT_ARCHIVED_RESTORE_TAG).assertIsDisplayed()
+        composeRule.waitForIdle()
+        captureDeviceScreenshot("14_chat_archived_banner")
+
+        composeRule.onNodeWithTag(CHAT_ARCHIVED_RESTORE_TAG).performClick()
+        composeRule.waitUntilTextGone("This chat is archived")
+        composeRule.onNodeWithContentDescription("Back").performClick()
+        composeRule.waitUntilText(FakeBangentServer.PRIMARY_SESSION_TITLE)
+        composeRule.waitUntil(timeoutMillis = 15_000L) {
+            composeRule.onAllNodes(hasTestTag(SESSIONS_ARCHIVED_TOGGLE_TAG)).fetchSemanticsNodes().isEmpty()
+        }
+        composeRule.onNodeWithText(FakeBangentServer.ARCHIVED_SESSION_TITLE).assertIsDisplayed()
 
         // 4. Chat screen: GFM table, code block copy action, and deferred trace & tool diff expansion.
         composeRule.onNodeWithText(FakeBangentServer.PRIMARY_SESSION_TITLE).performClick()
@@ -188,7 +226,7 @@ class BangentEmulatorE2eTest {
         composeRule.waitUntilText(FakeBangentServer.PRIMARY_SESSION_TITLE)
         composeRule.waitUntilTextGone("README.md")
 
-        // 6. Settings: English/Light -> in-app Simplified Chinese + Dark appearance.
+        // 6. Settings: English/Light -> three-service diagnostics -> Simplified Chinese + Dark -> re-run diagnostics.
         composeRule.onNodeWithContentDescription("Back").performClick()
         composeRule.waitUntilContentDescription("Settings")
         composeRule.onNodeWithContentDescription("Settings").performClick()
@@ -197,9 +235,18 @@ class BangentEmulatorE2eTest {
         composeRule.waitForIdle()
         captureDeviceScreenshot("07_settings_en_light")
 
+        composeRule.onNodeWithTag(SETTINGS_DIAGNOSTICS_RUN_TAG).performScrollTo().assertIsDisplayed().performClick()
+        composeRule.waitUntilText("Remote · 7 ms")
+        composeRule.onNodeWithTag("diagnostics_row_model").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("anthropic/claude-sonnet-4").assertIsDisplayed()
+        assertTrue("Expected diagnostics endpoint to be called", server.diagnosticsRequestCount.get() >= 1)
+        composeRule.waitForIdle()
+        captureDeviceScreenshot("15_settings_diagnostics_en_light")
+
+        composeRule.onNodeWithText("Account").performScrollTo()
         composeRule.onNodeWithText("简体中文").performScrollTo().performClick()
         composeRule.waitUntilText("设置")
-        composeRule.onNodeWithText("外观").assertIsDisplayed()
+        composeRule.onNodeWithText("外观").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithText("语言").assertIsDisplayed()
         composeRule.onNodeWithText("退出登录").assertIsDisplayed()
 
@@ -208,6 +255,14 @@ class BangentEmulatorE2eTest {
         composeRule.onNodeWithText("简体中文").assertIsSelected()
         composeRule.onNodeWithText("深色").assertIsSelected()
         captureDeviceScreenshot("08_settings_zh_dark")
+
+        composeRule.onNodeWithTag(SETTINGS_DIAGNOSTICS_RUN_TAG).performScrollTo().assertIsDisplayed().performClick()
+        composeRule.waitUntilText("远端模式 · 7 ms")
+        composeRule.onNodeWithTag("diagnostics_row_model").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("就绪").assertIsDisplayed()
+        assertTrue("Expected diagnostics endpoint re-run in Chinese/Dark", server.diagnosticsRequestCount.get() >= 2)
+        composeRule.waitForIdle()
+        captureDeviceScreenshot("16_settings_diagnostics_zh_dark")
 
         // 7. Usage screen in Simplified Chinese + Dark theme.
         composeRule.onNodeWithContentDescription("返回").performClick()
@@ -229,5 +284,9 @@ class BangentEmulatorE2eTest {
 
     private companion object {
         const val HEATMAP_READOUT_TAG = "usage_heatmap_readout"
+        const val SESSIONS_ARCHIVED_TOGGLE_TAG = "sessions_archived_toggle"
+        const val SESSIONS_ARCHIVED_COUNT_TAG = "sessions_archived_count"
+        const val CHAT_ARCHIVED_RESTORE_TAG = "chat_archived_restore"
+        const val SETTINGS_DIAGNOSTICS_RUN_TAG = "settings_diagnostics_run"
     }
 }

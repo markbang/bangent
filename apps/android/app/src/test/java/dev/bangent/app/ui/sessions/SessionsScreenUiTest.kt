@@ -4,10 +4,12 @@ import android.app.Application
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assertDoesNotExist
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
@@ -153,6 +155,146 @@ class SessionsScreenUiTest {
         assertEquals(1, settingsOpened)
     }
 
+    @Test
+    @Config(qualifiers = DeviceQualifiers.EN_LIGHT_360)
+    fun sessionsScreen_archivedExpandAndOneTapRestore_lightEn360() {
+        val actions = FakeSessionsActions()
+        val now = System.currentTimeMillis()
+        var uiState by mutableStateOf(
+            SessionsUiState(
+                loading = false,
+                sessions = sampleSessions(now),
+                projects = sampleProjects(),
+                showArchived = false,
+                archivedCount = 1,
+            ),
+        )
+        actions.onShowArchived = { show -> uiState = uiState.copy(showArchived = show) }
+        actions.onArchive = { id, archived ->
+            val nextCount = if (archived) uiState.archivedCount + 1 else (uiState.archivedCount - 1).coerceAtLeast(0)
+            uiState = uiState.copy(
+                sessions = uiState.sessions.map { if (it.id == id) it.copy(archived = archived) else it },
+                archivedCount = nextCount,
+                showArchived = if (!archived && nextCount == 0) false else uiState.showArchived,
+            )
+        }
+
+        composeRule.setContent {
+            BangentPreviewSurface(darkTheme = false) {
+                SessionsScreen(
+                    state = uiState,
+                    actions = actions,
+                    onOpen = {},
+                    onSettings = {},
+                    onUsage = {},
+                )
+            }
+        }
+
+        // Archived entry with live count is visible while collapsed; archived row is hidden.
+        composeRule.onNodeWithTag(ARCHIVED_TOGGLE_TAG).assertIsDisplayed().assertMinTouchHeight()
+        composeRule.onNodeWithText("Archived").assertIsDisplayed()
+        composeRule.onNodeWithTag(ARCHIVED_COUNT_TAG, useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Release v0.9.0 checklist").assertDoesNotExist()
+
+        // Expand archived section and verify >=44dp one-tap Restore action.
+        composeRule.onNodeWithTag(ARCHIVED_TOGGLE_TAG).performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Release v0.9.0 checklist").assertIsDisplayed()
+        composeRule.onNodeWithTag("restore_session_s-arch-1").assertIsDisplayed().assertMinTouchHeight()
+        composeRule.onRoot().captureRoboImage(previewFile("sessions_archived_light_en_360"))
+
+        // One-tap Restore moves session back to active and removes archived section once count hits 0.
+        composeRule.onNodeWithTag("restore_session_s-arch-1").performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf("s-arch-1" to false), actions.archiveCalls)
+        composeRule.onNodeWithText("Release v0.9.0 checklist").assertIsDisplayed()
+        composeRule.onNodeWithTag("restore_session_s-arch-1").assertDoesNotExist()
+        composeRule.onNodeWithTag(ARCHIVED_TOGGLE_TAG).assertDoesNotExist()
+    }
+
+    @Test
+    @Config(qualifiers = DeviceQualifiers.EN_DARK_360)
+    fun sessionsScreen_archivedExpanded_darkEn360() {
+        val now = System.currentTimeMillis()
+        composeRule.setContent {
+            BangentPreviewSurface(darkTheme = true) {
+                SessionsScreen(
+                    state = SessionsUiState(
+                        loading = false,
+                        sessions = sampleSessions(now),
+                        projects = sampleProjects(),
+                        showArchived = true,
+                        archivedCount = 1,
+                    ),
+                    actions = FakeSessionsActions(),
+                    onOpen = {},
+                    onSettings = {},
+                    onUsage = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag(ARCHIVED_TOGGLE_TAG).assertIsDisplayed().assertMinTouchHeight()
+        composeRule.onNodeWithText("Release v0.9.0 checklist").assertIsDisplayed()
+        composeRule.onNodeWithTag("restore_session_s-arch-1").assertIsDisplayed().assertMinTouchHeight()
+        composeRule.onRoot().captureRoboImage(previewFile("sessions_archived_dark_en_360"))
+    }
+
+    @Test
+    @Config(qualifiers = DeviceQualifiers.ZH_LIGHT_360)
+    fun sessionsScreen_archivedExpanded_lightZh360() {
+        val now = System.currentTimeMillis()
+        composeRule.setContent {
+            BangentPreviewSurface(darkTheme = false) {
+                SessionsScreen(
+                    state = SessionsUiState(
+                        loading = false,
+                        sessions = sampleSessions(now),
+                        projects = sampleProjects(),
+                        showArchived = true,
+                        archivedCount = 1,
+                    ),
+                    actions = FakeSessionsActions(),
+                    onOpen = {},
+                    onSettings = {},
+                    onUsage = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("已归档").assertIsDisplayed()
+        composeRule.onNodeWithText("恢复").assertIsDisplayed().assertMinTouchHeight()
+        composeRule.onRoot().captureRoboImage(previewFile("sessions_archived_light_zh_360"))
+    }
+
+    @Test
+    @Config(qualifiers = DeviceQualifiers.ZH_DARK_360)
+    fun sessionsScreen_archivedExpanded_darkZh360() {
+        val now = System.currentTimeMillis()
+        composeRule.setContent {
+            BangentPreviewSurface(darkTheme = true) {
+                SessionsScreen(
+                    state = SessionsUiState(
+                        loading = false,
+                        sessions = sampleSessions(now),
+                        projects = sampleProjects(),
+                        showArchived = true,
+                        archivedCount = 1,
+                    ),
+                    actions = FakeSessionsActions(),
+                    onOpen = {},
+                    onSettings = {},
+                    onUsage = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("已归档").assertIsDisplayed()
+        composeRule.onNodeWithText("恢复").assertIsDisplayed().assertMinTouchHeight()
+        composeRule.onRoot().captureRoboImage(previewFile("sessions_archived_dark_zh_360"))
+    }
+
     private fun sampleProjects(): List<ProjectDto> = listOf(
         ProjectDto(id = "bangent", name = "bangent", path = "/workspace/bangent"),
         ProjectDto(id = "notes", name = "研究笔记", path = "/workspace/notes"),
@@ -193,7 +335,10 @@ class SessionsScreenUiTest {
     private class FakeSessionsActions : SessionsActions {
         var createSessionCalls = 0
         val queries = mutableListOf<String>()
+        val archiveCalls = mutableListOf<Pair<String, Boolean>>()
         var onQuery: (String) -> Unit = {}
+        var onShowArchived: (Boolean) -> Unit = {}
+        var onArchive: (String, Boolean) -> Unit = { _, _ -> }
 
         override fun refresh() = Unit
         override fun loadMore() = Unit
@@ -202,7 +347,9 @@ class SessionsScreenUiTest {
             queries += query
             onQuery(query)
         }
-        override fun setShowArchived(show: Boolean) = Unit
+        override fun setShowArchived(show: Boolean) {
+            onShowArchived(show)
+        }
         override fun createSession(onCreated: (String) -> Unit) {
             createSessionCalls++
             onCreated("s-created")
@@ -210,7 +357,10 @@ class SessionsScreenUiTest {
         override fun createProject(name: String) = Unit
         override fun deleteProject(id: String) = Unit
         override fun rename(id: String, title: String) = Unit
-        override fun archive(id: String, archived: Boolean) = Unit
+        override fun archive(id: String, archived: Boolean) {
+            archiveCalls += id to archived
+            onArchive(id, archived)
+        }
         override fun delete(id: String) = Unit
         override fun dismissError() = Unit
     }
