@@ -67,19 +67,34 @@ class AttachmentHelpersTest {
         val received = mutableListOf<Byte>()
         val api = object : UploadApi {
             override suspend fun begin(body: BeginUploadBody): UploadAnswerDto {
-                assertEquals("clip.png", body.name)
+                assertEquals("clip.png", body.filename)
                 assertEquals("image/png", body.mediaType)
                 assertEquals(128L, body.size)
-                return UploadAnswerDto(UploadDto("u1", 0L, 128L))
+                return UploadAnswerDto(
+                    UploadDto(
+                        id = "u1",
+                        filename = body.filename,
+                        mediaType = body.mediaType,
+                        size = body.size,
+                        offset = 0L,
+                    ),
+                )
             }
 
-            override suspend fun state(uploadId: String) = UploadAnswerDto(UploadDto(uploadId, received.size.toLong(), 128L))
+            override suspend fun state(uploadId: String) = UploadAnswerDto(
+                UploadDto(id = uploadId, size = 128L, offset = received.size.toLong()),
+            )
 
             override suspend fun append(uploadId: String, chunk: ByteArray, offset: Long): ChunkAnswerDto {
                 assertEquals(received.size.toLong(), offset)
                 chunk.forEach { received += it }
                 val done = if (received.size == payload.size) {
-                    AttachmentDto("att-1", "clip.png", "image/png", payload.size.toLong())
+                    AttachmentDto(
+                        id = "att-1",
+                        filename = "clip.png",
+                        mediaType = "image/png",
+                        size = payload.size.toLong(),
+                    )
                 } else {
                     null
                 }
