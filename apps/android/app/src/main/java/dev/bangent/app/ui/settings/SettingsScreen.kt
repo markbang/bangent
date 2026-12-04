@@ -26,7 +26,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -59,7 +59,7 @@ import dev.bangent.app.ui.theme.TextStyles
 fun SettingsScreen(container: AppContainer, viewModel: SettingsViewModel, signedIn: AuthState.SignedIn, onBack: () -> Unit) {
     val theme by container.theme.collectAsStateWithLifecycle()
     val state by viewModel.state.collectAsStateWithLifecycle()
-    var choosingAccount by remember { mutableStateOf(false) }
+    var choosingAccount by rememberSaveable { mutableStateOf(false) }
     SettingsContent(
         signedIn = signedIn,
         mode = theme.mode,
@@ -90,7 +90,7 @@ fun SettingsContent(
     onAccounts: () -> Unit,
 ) {
     val colors = Bangent.colors
-    var choosing by remember { mutableStateOf(false) }
+    var choosing by rememberSaveable { mutableStateOf(false) }
     Column(
         Modifier
             .fillMaxSize()
@@ -221,7 +221,7 @@ private fun DefaultModelSheet(models: List<ModelDto>, current: String?, onChoose
 @Composable
 private fun Extensions(state: SettingsUiState, onAdd: (String, () -> Unit) -> Unit, onRemove: (String) -> Unit) {
     val colors = Bangent.colors
-    var name by remember { mutableStateOf("") }
+    var name by rememberSaveable { mutableStateOf("") }
     val busy = state.extensionWork != null
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         SectionLabel(stringResource(R.string.extensions))

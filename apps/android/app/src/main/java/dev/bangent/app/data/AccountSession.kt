@@ -34,6 +34,8 @@ internal class AccountSession(
 
     init { restore() }
 
+    fun isActive(api: ApiClient): Boolean = (_auth.value as? AuthState.SignedIn)?.api === api
+
     private fun restore() {
         scope.launch {
             try {

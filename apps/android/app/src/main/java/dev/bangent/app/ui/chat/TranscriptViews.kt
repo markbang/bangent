@@ -1,18 +1,13 @@
 package dev.bangent.app.ui.chat
 
-import androidx.compose.ui.unit.IntSize
-import androidx.compose.animation.core.VisibilityThreshold
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Base64
-import androidx.compose.animation.AnimatedVisibility
+import android.util.LruCache
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -43,6 +38,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -72,6 +68,8 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import dev.bangent.app.R
 import dev.bangent.app.data.Block
+import dev.bangent.app.data.DiffLineKind
+import dev.bangent.app.data.MAX_DIFF_PREVIEW_LINES
 import dev.bangent.app.data.MessageStep
 import dev.bangent.app.data.NoteKind
 import dev.bangent.app.data.StepStatus
@@ -88,17 +86,22 @@ import dev.bangent.app.data.firstLine
 import dev.bangent.app.data.formatCost
 import dev.bangent.app.data.formatDuration
 import dev.bangent.app.data.formatTokens
+import dev.bangent.app.data.parseDiff
 import dev.bangent.app.data.string
 import dev.bangent.app.data.traceStats
 import dev.bangent.app.data.traceSummary
 import dev.bangent.app.ui.components.DotLattice
 import dev.bangent.app.ui.components.MarkdownText
 import dev.bangent.app.ui.components.QuietButton
+import dev.bangent.app.ui.components.Reveal
 import dev.bangent.app.ui.theme.Bangent
 import dev.bangent.app.ui.theme.Motion
 import dev.bangent.app.ui.theme.Radius
 import dev.bangent.app.ui.theme.TextStyles
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
+import java.security.MessageDigest
 
 /** One row of the conversation. `pending` marks the trailing trace of a reply that is still coming. */
 @Composable
@@ -147,31 +150,98 @@ private fun UserPrompt(block: Block.User) {
     }
 }
 
-/** Attached pictures, as small as a feed allows: decoded once, kept small, and never able to widen the row. */
+private sealed interface ThumbnailState {
+    data object Loading : ThumbnailState
+    data class Ready(val bitmap: Bitmap) : ThumbnailState
+    data object Failed : ThumbnailState
+}
+
+/** Attached pictures: decoded asynchronously on Dispatchers.Default with a process-wide LruCache and fixed-size placeholder. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun UserImages(images: List<UserImage>) {
     if (images.isEmpty()) return
-    val bitmaps = remember(images) { images.map { thumbnail(it.data) } }
-    val shown = bitmaps.filterNotNull()
-    if (shown.isEmpty()) {
-        Text(pluralStringResource(R.plurals.images, images.size, images.size), style = TextStyles.caption, color = Bangent.colors.ink2)
+    val colors = Bangent.colors
+    val keys = remember(images) { images.map { ThumbnailCache.key(it.data) } }
+    val states by produceState<List<ThumbnailState>>(
+        initialValue = keys.map { key -> ThumbnailCache.get(key)?.let(ThumbnailState::Ready) ?: ThumbnailState.Loading },
+        key1 = keys,
+    ) {
+        val current = keys.map { key ->
+            ThumbnailCache.get(key)?.let(ThumbnailState::Ready) ?: ThumbnailState.Loading
+        }.toMutableList()
+        value = current.toList()
+        for (index in images.indices) {
+            if (current[index] is ThumbnailState.Loading) {
+                val decoded = withContext(Dispatchers.Default) {
+                    ThumbnailCache.decode(keys[index], images[index].data)
+                }
+                current[index] = decoded?.let(ThumbnailState::Ready) ?: ThumbnailState.Failed
+                value = current.toList()
+            }
+        }
+    }
+    if (states.all { it is ThumbnailState.Failed }) {
+        Text(pluralStringResource(R.plurals.images, images.size, images.size), style = TextStyles.caption, color = colors.ink2)
         return
     }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        shown.forEach { bitmap ->
-            Image(
-                bitmap = bitmap.asImageBitmap(),
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.widthIn(max = 200.dp).heightIn(max = 132.dp).clip(RoundedCornerShape(8.dp)),
-            )
+        states.forEach { state ->
+            when (state) {
+                ThumbnailState.Loading -> Box(
+                    Modifier
+                        .size(width = THUMB_BOX_WIDTH, height = THUMB_BOX_HEIGHT)
+                        .clip(Radius.md)
+                        .background(colors.surface)
+                        .border(1.dp, colors.hairline, Radius.md),
+                )
+
+                is ThumbnailState.Ready -> {
+                    val imageBitmap = remember(state.bitmap) { state.bitmap.asImageBitmap() }
+                    Image(
+                        bitmap = imageBitmap,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.size(width = THUMB_BOX_WIDTH, height = THUMB_BOX_HEIGHT).clip(Radius.md),
+                    )
+                }
+
+                ThumbnailState.Failed -> Unit
+            }
         }
     }
 }
 
+private val THUMB_BOX_WIDTH = 160.dp
+private val THUMB_BOX_HEIGHT = 120.dp
 private const val THUMB_WIDTH = 512
 private const val THUMB_HEIGHT = 384
+
+private object ThumbnailCache {
+    private val maxKb = (Runtime.getRuntime().maxMemory() / 1024L / 8L).toInt().coerceIn(4 * 1024, 16 * 1024)
+    private val cache = object : LruCache<String, Bitmap>(maxKb) {
+        override fun sizeOf(key: String, value: Bitmap): Int = (value.allocationByteCount / 1024).coerceAtLeast(1)
+    }
+
+    fun key(data: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(data.toByteArray(Charsets.UTF_8))
+        val hex = CharArray(digest.size * 2)
+        val chars = "0123456789abcdef"
+        for (i in digest.indices) {
+            val v = digest[i].toInt() and 0xFF
+            hex[i * 2] = chars[v ushr 4]
+            hex[i * 2 + 1] = chars[v and 0x0F]
+        }
+        return String(hex)
+    }
+
+    fun get(key: String): Bitmap? = cache.get(key)
+
+    fun decode(key: String, data: String): Bitmap? {
+        cache.get(key)?.let { return it }
+        return thumbnail(data)?.also { cache.put(key, it) }
+    }
+}
 
 /** A base64 image at about thumbnail size; sampling halves it until neither side needs more. */
 private fun thumbnail(data: String): Bitmap? = runCatching {
@@ -328,12 +398,13 @@ private fun ToolStepRow(step: ToolStep, loadResult: suspend (String) -> ToolOutp
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            diffStats(diff?.takeIf { step.status == StepStatus.Done })?.let { stats ->
+            val stats = remember(diff, step.status) { diffStats(diff?.takeIf { step.status == StepStatus.Done }) }
+            stats?.let { diffCount ->
                 Text(
                     buildAnnotatedString {
-                        if (stats.added > 0) withStyle(SpanStyle(color = colors.ok)) { append("+${stats.added}") }
-                        if (stats.added > 0 && stats.removed > 0) append(" ")
-                        if (stats.removed > 0) withStyle(SpanStyle(color = colors.bad)) { append("−${stats.removed}") }
+                        if (diffCount.added > 0) withStyle(SpanStyle(color = colors.ok)) { append("+${diffCount.added}") }
+                        if (diffCount.added > 0 && diffCount.removed > 0) append(" ")
+                        if (diffCount.removed > 0) withStyle(SpanStyle(color = colors.bad)) { append("−${diffCount.removed}") }
                     },
                     style = TextStyles.mono,
                 )
@@ -466,24 +537,53 @@ private fun Folded(label: String, content: @Composable () -> Unit) {
     }
 }
 
-/** An edit's unified diff, keeping its signs and their colours. */
+/** An edit's unified diff, keeping its signs and their colours, cached and truncated when huge. */
 @Composable
 private fun DiffPanel(patch: String) {
     val colors = Bangent.colors
-    MonoPanel(
+    var expanded by rememberSaveable(patch.hashCode(), patch.length) { mutableStateOf(false) }
+    val parsed = remember(patch, expanded) {
+        parseDiff(patch, maxLines = if (expanded) null else MAX_DIFF_PREVIEW_LINES)
+    }
+    val styled = remember(parsed, colors.ink, colors.ink2, colors.ok, colors.bad) {
         buildAnnotatedString {
-            patch.trimEnd('\n').lines().forEachIndexed { index, line ->
+            parsed.lines.forEachIndexed { index, line ->
                 if (index > 0) append('\n')
-                val tone = when {
-                    line.startsWith("+++") || line.startsWith("---") || line.startsWith("@@") || line.startsWith("diff ") || line.startsWith("index ") -> colors.ink2
-                    line.startsWith("+") -> colors.ok
-                    line.startsWith("-") -> colors.bad
-                    else -> colors.ink
+                val tone = when (line.kind) {
+                    DiffLineKind.Meta -> colors.ink2
+                    DiffLineKind.Added -> colors.ok
+                    DiffLineKind.Removed -> colors.bad
+                    DiffLineKind.Context -> colors.ink
                 }
-                withStyle(SpanStyle(color = tone)) { append(line) }
+                withStyle(SpanStyle(color = tone)) { append(line.text) }
             }
-        },
-    )
+        }
+    }
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        MonoPanel(styled)
+        if (parsed.truncated || (expanded && parsed.totalLines > MAX_DIFF_PREVIEW_LINES)) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                if (parsed.truncated) {
+                    Text(
+                        stringResource(R.string.diff_truncated, parsed.lines.size, parsed.totalLines),
+                        style = TextStyles.caption,
+                        color = colors.ink2,
+                        modifier = Modifier.weight(1f),
+                    )
+                } else {
+                    Box(Modifier.weight(1f))
+                }
+                QuietButton(
+                    text = stringResource(if (expanded) R.string.collapse else R.string.diff_show_all),
+                    onClick = { expanded = !expanded },
+                )
+            }
+        }
+    }
 }
 
 /** Code and tool output: mono, scrolling inside itself so the page never moves sideways. */
@@ -536,15 +636,6 @@ private fun DisclosureRow(open: Boolean, onToggle: () -> Unit, content: @Composa
             modifier = Modifier.padding(start = 4.dp).size(16.dp).rotate(turn),
         )
     }
-}
-
-@Composable
-private fun Reveal(open: Boolean, content: @Composable () -> Unit) {
-    AnimatedVisibility(
-        visible = open,
-        enter = expandVertically(Motion.size(IntSize.VisibilityThreshold)) + fadeIn(Motion.base()),
-        exit = shrinkVertically(Motion.size(IntSize.VisibilityThreshold)) + fadeOut(Motion.fast()),
-    ) { content() }
 }
 
 /** A single hairline on the leading edge, tying expanded steps to their summary. */

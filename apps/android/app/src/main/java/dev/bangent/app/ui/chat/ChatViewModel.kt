@@ -4,12 +4,14 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import dev.bangent.app.AppContainer
+import dev.bangent.app.data.AlwaysActive
 import dev.bangent.app.data.ApiClient
 import dev.bangent.app.data.AppFailure
 import dev.bangent.app.data.ChatReducer
 import dev.bangent.app.data.ChoicesDto
 import dev.bangent.app.data.HostDto
 import dev.bangent.app.data.ModelStateDto
+import dev.bangent.app.data.ReconnectBackoff
 import dev.bangent.app.data.StatsDto
 import dev.bangent.app.data.SnapshotDto
 import dev.bangent.app.data.ToolOutput
@@ -33,6 +35,7 @@ import dev.bangent.app.data.formatMegabytes
 import dev.bangent.app.data.uploadAttachment
 import dev.bangent.app.data.uploads
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
@@ -69,6 +72,10 @@ data class ChatUiState(
     val projects: List<ProjectDto> = emptyList(),
     /** Which mentioned paths exist in the project, as far as the server has said. */
     val files: Map<String, Boolean> = emptyMap(),
+    val loaded: Boolean = false,
+    val loadError: String? = null,
+    val reconnecting: Boolean = false,
+    val draftSaveFailed: Boolean = false,
 ) {
     val hasMessages: Boolean get() = view.messages.isNotEmpty() || historyBefore != null
 
@@ -85,6 +92,7 @@ data class ChatUiState(
 
 /** What the chat screen can ask for; the screen itself holds no session state. */
 interface ChatActions {
+    fun retry() {}
     fun onDraftChange(text: String)
     /** `followUp` waits for the run to finish instead of steering it. */
     fun send(behavior: String? = null)
@@ -120,11 +128,28 @@ interface ChatActions {
     suspend fun loadToolResult(callId: String): ToolOutput?
 }
 
-class ChatViewModel(
-    private val container: AppContainer,
+class ChatViewModel internal constructor(
     private val api: ApiClient,
     private val sessionId: String,
+    private val flushScope: CoroutineScope,
+    private val foreground: StateFlow<Boolean> = AlwaysActive,
+    private val canFlush: () -> Boolean = { true },
+    private val text: (Int, Array<out Any>) -> String = { _, _ -> "" },
+    private val plural: (Int, Int) -> String = { _, _ -> "" },
+    private val backoffFactory: () -> ReconnectBackoff = { ReconnectBackoff() },
+    private val draftDebounceMs: Long = 700L,
+    private val draftRetryInitialMs: Long = 1_500L,
 ) : ViewModel(), ChatActions {
+    constructor(container: AppContainer, api: ApiClient, sessionId: String) : this(
+        api = api,
+        sessionId = sessionId,
+        flushScope = container.appScope,
+        foreground = container.foreground,
+        canFlush = { container.isActiveAccount(api) },
+        text = { id, args -> container.text(id, *args) },
+        plural = { id, count -> container.plural(id, count) },
+    )
+
     private val _state = MutableStateFlow(ChatUiState())
     val state: StateFlow<ChatUiState> = _state.asStateFlow()
 
@@ -132,7 +157,12 @@ class ChatViewModel(
     private var mentionJob: Job? = null
     private val draftSaver = DraftSaver(
         scope = viewModelScope,
+        debounceMs = draftDebounceMs,
+        retryInitialMs = draftRetryInitialMs,
         save = { draft -> api.saveDraft(sessionId, draft) },
+        onFailureStateChanged = { failed ->
+            _state.update { if (it.draftSaveFailed == failed) it else it.copy(draftSaveFailed = failed) }
+        },
     )
     private val fileChecks = FileCheckQueue(
         scope = viewModelScope,
@@ -142,10 +172,25 @@ class ChatViewModel(
 
     init {
         refresh()
+        viewModelScope.launch {
+            var wasActive = foreground.value
+            foreground.collect { active ->
+                if (!wasActive && active) {
+                    val current = _state.value
+                    if (!current.loaded && current.loadError != null && !current.deleted) {
+                        refresh()
+                    }
+                }
+                wasActive = active
+            }
+        }
     }
+
+    override fun retry() = refresh()
 
     fun refresh() {
         syncJob?.cancel()
+        val backoff = backoffFactory()
         syncJob = viewModelScope.launch {
             val snapshot = loadSnapshot() ?: return@launch
             val cursor = snapshot.cursor ?: return@launch
@@ -155,7 +200,17 @@ class ChatViewModel(
             try {
                 followSessionEvents(
                     initialCursor = cursor,
-                    events = { current -> api.sessionEvents(sessionId, current) },
+                    backoff = backoff,
+                    active = foreground,
+                    onReconnecting = { reconnecting ->
+                        _state.update { if (it.reconnecting == reconnecting) it else it.copy(reconnecting = reconnecting) }
+                    },
+                    events = { current ->
+                        api.sessionEvents(sessionId, current, onOpen = {
+                            backoff.reset()
+                            _state.update { if (it.reconnecting) it.copy(reconnecting = false) else it }
+                        })
+                    },
                     onRecord = { record ->
                         val wasRunning = _state.value.view.running
                         val replacedMessages = record.string("type") == "bangent_messages"
@@ -184,8 +239,8 @@ class ChatViewModel(
                     onMoved = { target ->
                         if (target != null && target != sessionId) _state.update { it.copy(opened = target) }
                     },
-                    onUnauthorized = { _state.update { it.copy(error = "Your session expired. Sign in again.") } },
-                    onMissing = { _state.update { it.copy(error = "This chat no longer exists.", deleted = true) } },
+                    onUnauthorized = { _state.update { it.copy(error = textOf(R.string.session_expired)) } },
+                    onMissing = { _state.update { it.copy(error = textOf(R.string.error_not_found), deleted = true) } },
                 )
             } finally {
                 historyJob?.cancel()
@@ -194,7 +249,7 @@ class ChatViewModel(
     }
 
     private suspend fun loadSnapshot(): SnapshotDto? {
-        _state.update { it.copy(loading = true) }
+        _state.update { it.copy(loading = !it.loaded, loadError = null) }
         val draftToken = draftSaver.snapshotToken()
         return try {
             val snapshot = api.snapshot(sessionId)
@@ -202,6 +257,8 @@ class ChatViewModel(
             _state.update {
                 it.copy(
                     loading = false,
+                    loaded = true,
+                    loadError = null,
                     view = snapshot.view,
                     title = snapshot.session.title,
                     project = snapshot.session.project,
@@ -218,10 +275,13 @@ class ChatViewModel(
         } catch (failure: Throwable) {
             if (failure is CancellationException) throw failure
             val missing = failure is AppFailure.Http && failure.status == 404
+            val message = errorMessage(failure, R.string.error_open_chat)
             _state.update {
+                val initialFailure = !it.loaded && !missing
                 it.copy(
                     loading = false,
-                    error = failure.message ?: "Could not open this chat.",
+                    loadError = if (initialFailure) message else it.loadError,
+                    error = if (initialFailure) null else message,
                     deleted = it.deleted || missing,
                 )
             }
@@ -231,7 +291,7 @@ class ChatViewModel(
 
     private suspend fun loadHistory(before: String) {
         try {
-            backfillHistory(before, { api.history(sessionId, it) }) { page ->
+            backfillHistory(before, loadPage = { api.history(sessionId, it) }, active = foreground) { page ->
                 _state.update { st ->
                     st.copy(
                         view = st.view.copy(messages = page.messages + st.view.messages),
@@ -243,7 +303,7 @@ class ChatViewModel(
             if (failure is AppFailure.Http && failure.code == "stale-cursor") {
                 refresh()
             } else {
-                fail(failure.message ?: container.text(R.string.history_unavailable))
+                fail(errorMessage(failure, R.string.history_unavailable))
             }
         }
     }
@@ -258,13 +318,12 @@ class ChatViewModel(
     }
 
     override fun send(behavior: String?) {
-        val client = api ?: return
         val current = _state.value
         val text = current.draft.trim()
         val files = current.attachments
         if ((text.isEmpty() && files.isEmpty()) || current.sending) return
         files.firstOrNull { it.size > MAX_ATTACHMENT_BYTES }?.let {
-            fail(container.text(R.string.file_too_large, it.name, formatMegabytes(it.size), (MAX_ATTACHMENT_BYTES / (1024 * 1024)).toInt()))
+            fail(textOf(R.string.file_too_large, it.name, formatMegabytes(it.size), (MAX_ATTACHMENT_BYTES / (1024 * 1024)).toInt()))
             return
         }
         draftSaver.cancelPending()
@@ -273,10 +332,10 @@ class ChatViewModel(
             try {
                 val shell = if (files.isEmpty()) ComposerModel.shellCommand(text) else null
                 if (shell != null) {
-                    client.bash(sessionId, shell.command, shell.excludeFromContext)
+                    api.bash(sessionId, shell.command, shell.excludeFromContext)
                 } else {
                     val ids = files.map { file -> upload(file) }
-                    client.prompt(sessionId, text, java.util.UUID.randomUUID().toString(), ids, behavior)
+                    api.prompt(sessionId, text, java.util.UUID.randomUUID().toString(), ids, behavior)
                 }
                 _state.update { it.copy(draft = "", attachments = emptyList(), sending = false) }
                 draftSaver.flushNow("")
@@ -284,24 +343,23 @@ class ChatViewModel(
                 if (failure is CancellationException) throw failure
                 _state.update { it.copy(sending = false) }
                 if (failure is AppFailure.Http && failure.code == "trust-required") refresh()
-                fail(failure.message ?: "Could not send that message.")
+                fail(errorMessage(failure, R.string.error_send_message))
             }
         }
     }
 
     private suspend fun upload(file: PickedFile): String {
-        val client = api ?: throw AppFailure.Unauthorized
         return try {
-            uploadAttachment(client.uploads(sessionId), file).id
+            uploadAttachment(api.uploads(sessionId), file).id
         } catch (failure: AppFailure.Http) {
             val detail = if (failure.status == 413) {
-                container.text(R.string.file_too_large, file.name, formatMegabytes(file.size), (MAX_ATTACHMENT_BYTES / (1024 * 1024)).toInt())
+                textOf(R.string.file_too_large, file.name, formatMegabytes(file.size), (MAX_ATTACHMENT_BYTES / (1024 * 1024)).toInt())
             } else {
-                container.text(R.string.upload_failed, file.name, failure.message ?: failure.code)
+                textOf(R.string.upload_failed, file.name, failure.message ?: failure.code)
             }
             throw AppFailure.Network(detail)
         } catch (failure: java.io.IOException) {
-            throw AppFailure.Network(container.text(R.string.file_unreadable, file.name))
+            throw AppFailure.Network(textOf(R.string.file_unreadable, file.name))
         }
     }
 
@@ -309,11 +367,11 @@ class ChatViewModel(
         if (files.isEmpty()) return
         val next = _state.value.attachments + files
         if (next.size > MAX_ATTACHMENTS) {
-            fail(container.plural(R.plurals.too_many_files, MAX_ATTACHMENTS))
+            fail(plural(R.plurals.too_many_files, MAX_ATTACHMENTS))
             return
         }
         next.firstOrNull { it.size > MAX_ATTACHMENT_BYTES }?.let {
-            fail(container.text(R.string.file_too_large, it.name, formatMegabytes(it.size), (MAX_ATTACHMENT_BYTES / (1024 * 1024)).toInt()))
+            fail(textOf(R.string.file_too_large, it.name, formatMegabytes(it.size), (MAX_ATTACHMENT_BYTES / (1024 * 1024)).toInt()))
         }
         _state.update { it.copy(attachments = next.filter { file -> file.size <= MAX_ATTACHMENT_BYTES }) }
     }
@@ -322,23 +380,22 @@ class ChatViewModel(
         _state.update { it.copy(attachments = it.attachments.filterIndexed { at, _ -> at != index }) }
 
     override fun runCommand(command: BuiltinCommand) {
-        val client = api ?: return
         when (command) {
             BuiltinCommand.Model, BuiltinCommand.Thinking -> loadChoices()
             BuiltinCommand.Compact -> compact()
-            BuiltinCommand.Clone -> open { client.clone(sessionId).session.id }
+            BuiltinCommand.Clone -> open { api.clone(sessionId).session.id }
             BuiltinCommand.New -> open {
                 val project = _state.value.project.takeIf { it.isNotEmpty() && it != "." }
-                client.createSession(project).session.id
+                api.createSession(project).session.id
             }
             BuiltinCommand.Fork -> viewModelScope.launch {
                 try {
-                    val points = client.forkPoints(sessionId).messages
-                    if (points.isEmpty()) fail(container.text(R.string.no_earlier_prompt))
+                    val points = api.forkPoints(sessionId).messages
+                    if (points.isEmpty()) fail(textOf(R.string.no_earlier_prompt))
                     else _state.update { it.copy(forkPoints = points) }
                 } catch (failure: Throwable) {
                     if (failure is CancellationException) throw failure
-                    fail(failure.message ?: "Could not list earlier prompts.")
+                    fail(errorMessage(failure, R.string.error_list_fork_points))
                 }
             }
         }
@@ -346,8 +403,7 @@ class ChatViewModel(
 
     override fun chooseFork(entryId: String?) {
         _state.update { it.copy(forkPoints = null) }
-        val client = api ?: return
-        if (entryId != null) open { client.fork(sessionId, entryId).session.id }
+        if (entryId != null) open { api.fork(sessionId, entryId).session.id }
     }
 
     private fun open(make: suspend () -> String) {
@@ -357,7 +413,7 @@ class ChatViewModel(
                 _state.update { it.copy(opened = id) }
             } catch (failure: Throwable) {
                 if (failure is CancellationException) throw failure
-                fail(failure.message ?: "Could not open that chat.")
+                fail(errorMessage(failure, R.string.error_open_other_chat))
             }
         }
     }
@@ -365,51 +421,51 @@ class ChatViewModel(
     override fun consumeOpened() = _state.update { it.copy(opened = null) }
 
     override fun setShared(shared: Boolean) {
-        val client = api ?: return
         viewModelScope.launch {
             try {
-                val session = client.shareSession(sessionId, shared).session
+                val session = api.shareSession(sessionId, shared).session
                 _state.update { it.copy(shared = session.shared) }
             } catch (failure: Throwable) {
                 if (failure is CancellationException) throw failure
-                fail(failure.message ?: "Could not change sharing.")
+                fail(errorMessage(failure, R.string.error_change_sharing))
             }
         }
     }
 
-    override fun sharedPage(): String = api?.sharedPage(sessionId).orEmpty()
+    override fun sharedPage(): String = api.sharedPage(sessionId)
 
     override fun loadProjects() {
-        val client = api ?: return
         viewModelScope.launch {
-            runCatching { client.projects().projects }
-                .onSuccess { projects -> _state.update { it.copy(projects = projects) } }
-                .onFailure { if (it !is CancellationException) fail(it.message ?: "Could not load projects.") }
+            try {
+                val projects = api.projects().projects
+                _state.update { it.copy(projects = projects) }
+            } catch (failure: Throwable) {
+                if (failure is CancellationException) throw failure
+                fail(errorMessage(failure, R.string.error_load_projects))
+            }
         }
     }
 
     override fun moveTo(project: String) {
-        val client = api ?: return
         viewModelScope.launch {
             try {
-                client.moveSession(sessionId, project)
+                api.moveSession(sessionId, project)
                 fileChecks.clear()
                 _state.update { it.copy(choices = null, files = emptyMap(), mentionFiles = emptyList()) }
                 refresh()
             } catch (failure: Throwable) {
                 if (failure is CancellationException) throw failure
-                fail(failure.message ?: "Could not move this chat.")
+                fail(errorMessage(failure, R.string.error_move_chat))
             }
         }
     }
 
     override fun searchMentions(query: String?) {
         mentionJob?.cancel()
-        val client = api ?: return
         if (query == null) return
         mentionJob = viewModelScope.launch {
             delay(150)
-            val files = runCatching { client.searchFiles(sessionId, query).files }.getOrElse {
+            val files = runCatching { api.searchFiles(sessionId, query).files }.getOrElse {
                 if (it is CancellationException) throw it
                 emptyList()
             }
@@ -424,33 +480,50 @@ class ChatViewModel(
 
     private fun fail(message: String) = _state.update { it.copy(error = message) }
 
+    private fun textOf(id: Int, vararg args: Any): String = text(id, args)
+
+    private fun errorMessage(failure: Throwable, fallbackRes: Int): String = when {
+        failure is AppFailure.Unreachable -> textOf(R.string.error_unreachable)
+        failure is AppFailure.Unauthorized -> textOf(R.string.session_expired)
+        failure is AppFailure.Http && failure.code == "not-found" -> textOf(R.string.error_not_found)
+        failure is AppFailure.Http && failure.code == "csrf" -> textOf(R.string.error_csrf)
+        failure is AppFailure.Http && failure.code == "rate-limited" -> textOf(R.string.error_rate_limited)
+        !failure.message.isNullOrBlank() -> failure.message!!
+        else -> textOf(fallbackRes)
+    }
+
     override fun abort() {
-        val client = api ?: return
         viewModelScope.launch {
-            runCatching { client.abort(sessionId) }
-                .onFailure { _state.update { state -> state.copy(error = it.message ?: "Could not stop the run.") } }
+            try {
+                api.abort(sessionId)
+            } catch (failure: Throwable) {
+                if (failure is CancellationException) throw failure
+                _state.update { state -> state.copy(error = errorMessage(failure, R.string.error_stop_run)) }
+            }
         }
     }
 
     override fun trust(choice: String) {
-        val client = api ?: return
         viewModelScope.launch {
             try {
-                client.trust(sessionId, choice)
+                api.trust(sessionId, choice)
                 refresh()
             } catch (failure: Throwable) {
                 if (failure is CancellationException) throw failure
-                _state.update { it.copy(error = failure.message ?: "Could not save that choice.") }
+                _state.update { it.copy(error = errorMessage(failure, R.string.error_save_choice)) }
             }
         }
     }
 
     fun answer(dialogId: String, answer: JsonObject) {
-        val client = api ?: return
         _state.update { st -> st.copy(view = st.view.copy(dialogs = st.view.dialogs.filter { it.string("id") != dialogId })) }
         viewModelScope.launch {
-            runCatching { client.answerUi(sessionId, dialogId, answer) }
-                .onFailure { _state.update { st -> st.copy(error = it.message ?: "Could not answer the request.") } }
+            try {
+                api.answerUi(sessionId, dialogId, answer)
+            } catch (failure: Throwable) {
+                if (failure is CancellationException) throw failure
+                _state.update { st -> st.copy(error = errorMessage(failure, R.string.error_answer_request)) }
+            }
         }
     }
 
@@ -462,40 +535,37 @@ class ChatViewModel(
 
     override fun loadChoices() {
         if (_state.value.choices != null) return
-        val client = api ?: return
         viewModelScope.launch {
             try {
-                val choices = client.choices(sessionId)
+                val choices = api.choices(sessionId)
                 _state.update { it.copy(choices = choices) }
             } catch (failure: Throwable) {
                 if (failure is CancellationException) throw failure
-                _state.update { it.copy(error = failure.message ?: "Could not load models.") }
+                _state.update { it.copy(error = errorMessage(failure, R.string.error_load_models)) }
             }
         }
     }
 
     override fun selectModel(provider: String, modelId: String) {
-        val client = api ?: return
         viewModelScope.launch {
             try {
-                val result = client.setModel(sessionId, provider, modelId, _state.value.thinkingLevel)
+                val result = api.setModel(sessionId, provider, modelId, _state.value.thinkingLevel)
                 mergeState(result)
             } catch (failure: Throwable) {
                 if (failure is CancellationException) throw failure
-                _state.update { it.copy(error = failure.message ?: "Could not switch models.") }
+                _state.update { it.copy(error = errorMessage(failure, R.string.error_switch_models)) }
             }
         }
     }
 
     override fun selectThinking(level: String) {
-        val client = api ?: return
         viewModelScope.launch {
             try {
-                val result = client.setThinking(sessionId, level)
+                val result = api.setThinking(sessionId, level)
                 mergeState(result)
             } catch (failure: Throwable) {
                 if (failure is CancellationException) throw failure
-                _state.update { it.copy(error = failure.message ?: "Could not change thinking level.") }
+                _state.update { it.copy(error = errorMessage(failure, R.string.error_change_thinking)) }
             }
         }
     }
@@ -509,50 +579,50 @@ class ChatViewModel(
     }
 
     override fun loadStats(quiet: Boolean) {
-        val client = api ?: return
         viewModelScope.launch {
             try {
-                val stats = client.stats(sessionId)
+                val stats = api.stats(sessionId)
                 _state.update { it.copy(stats = stats) }
             } catch (failure: Throwable) {
                 if (failure is CancellationException) throw failure
-                if (!quiet) _state.update { it.copy(error = failure.message ?: "Could not load usage.") }
+                if (!quiet) _state.update { it.copy(error = errorMessage(failure, R.string.error_load_usage)) }
             }
         }
     }
 
     override fun rename(title: String) {
-        val client = api ?: return
         val next = title.trim()
         if (next.isEmpty()) return
         viewModelScope.launch {
             try {
-                val session = client.renameSession(sessionId, next).session
+                val session = api.renameSession(sessionId, next).session
                 _state.update { it.copy(title = session.title) }
             } catch (failure: Throwable) {
                 if (failure is CancellationException) throw failure
-                _state.update { it.copy(error = failure.message ?: "Could not rename this chat.") }
+                _state.update { it.copy(error = errorMessage(failure, R.string.error_rename_chat)) }
             }
         }
     }
 
     override fun archive(archived: Boolean) {
-        val client = api ?: return
         viewModelScope.launch {
-            runCatching { client.archiveSession(sessionId, archived) }
-                .onFailure { _state.update { st -> st.copy(error = it.message ?: "Could not archive this chat.") } }
+            try {
+                api.archiveSession(sessionId, archived)
+            } catch (failure: Throwable) {
+                if (failure is CancellationException) throw failure
+                _state.update { st -> st.copy(error = errorMessage(failure, R.string.error_archive_chat)) }
+            }
         }
     }
 
     override fun delete() {
-        val client = api ?: return
         viewModelScope.launch {
             try {
-                client.deleteSession(sessionId)
+                api.deleteSession(sessionId)
                 _state.update { it.copy(deleted = true) }
             } catch (failure: Throwable) {
                 if (failure is CancellationException) throw failure
-                _state.update { it.copy(error = failure.message ?: "Could not delete this chat.") }
+                _state.update { it.copy(error = errorMessage(failure, R.string.error_delete_chat)) }
             }
         }
     }
@@ -587,10 +657,13 @@ class ChatViewModel(
     }
 
     override fun compact() {
-        val client = api ?: return
         viewModelScope.launch {
-            runCatching { client.compact(sessionId, null) }
-                .onFailure { _state.update { st -> st.copy(error = it.message ?: "Could not compact this chat.") } }
+            try {
+                api.compact(sessionId, null)
+            } catch (failure: Throwable) {
+                if (failure is CancellationException) throw failure
+                _state.update { st -> st.copy(error = errorMessage(failure, R.string.error_compact_chat)) }
+            }
         }
     }
 
@@ -598,7 +671,7 @@ class ChatViewModel(
         super.onCleared()
         syncJob?.cancel()
         fileChecks.clear()
-        draftSaver.flushOnClose(container.appScope, _state.value.draft)
+        draftSaver.flushOnClose(flushScope, _state.value.draft, canFlush)
     }
 
     class Factory(private val container: AppContainer, private val api: ApiClient, private val sessionId: String) : ViewModelProvider.Factory {

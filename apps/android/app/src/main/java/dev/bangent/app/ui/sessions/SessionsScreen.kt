@@ -36,6 +36,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -61,6 +62,7 @@ import dev.bangent.app.ui.components.Menu
 import dev.bangent.app.ui.components.MenuItem
 import dev.bangent.app.ui.components.PrimaryButton
 import dev.bangent.app.ui.components.QuietButton
+import dev.bangent.app.ui.components.ReconnectingBanner
 import dev.bangent.app.ui.theme.Bangent
 import dev.bangent.app.ui.theme.Radius
 import dev.bangent.app.ui.theme.TextStyles
@@ -86,10 +88,13 @@ fun SessionsScreen(
 ) {
     val colors = Bangent.colors
     val snackbar = remember { SnackbarHostState() }
-    var renaming by remember { mutableStateOf<SessionSummaryDto?>(null) }
-    var deleting by remember { mutableStateOf<SessionSummaryDto?>(null) }
-    var creatingProject by remember { mutableStateOf(false) }
-    var deletingProject by remember { mutableStateOf<ProjectDto?>(null) }
+    var renamingId by rememberSaveable { mutableStateOf<String?>(null) }
+    var deletingId by rememberSaveable { mutableStateOf<String?>(null) }
+    var creatingProject by rememberSaveable { mutableStateOf(false) }
+    var deletingProjectId by rememberSaveable { mutableStateOf<String?>(null) }
+    val renaming = renamingId?.let { id -> state.sessions.firstOrNull { it.id == id } }
+    val deleting = deletingId?.let { id -> state.sessions.firstOrNull { it.id == id } }
+    val deletingProject = deletingProjectId?.let { id -> state.projects.firstOrNull { it.id == id } }
 
     LaunchedEffect(state.error) {
         val message = state.error ?: return@LaunchedEffect
@@ -108,6 +113,7 @@ fun SessionsScreen(
                 IconAction(Icons.Outlined.BarChart, stringResource(R.string.usage), onUsage)
                 IconAction(Icons.Outlined.Settings, stringResource(R.string.settings), onSettings)
             }
+            ReconnectingBanner(visible = state.reconnecting)
             Field(
                 value = state.query,
                 onValueChange = actions::setQuery,
@@ -121,7 +127,7 @@ fun SessionsScreen(
                 },
                 modifier = Modifier.padding(horizontal = 16.dp),
             )
-            ScopeRow(state, actions, onNewProject = { creatingProject = true }, onDeleteProject = { deletingProject = it })
+            ScopeRow(state, actions, onNewProject = { creatingProject = true }, onDeleteProject = { deletingProjectId = it.id })
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 when {
                     state.loading && state.sessions.isEmpty() -> DotLattice(
@@ -145,11 +151,11 @@ fun SessionsScreen(
                             SessionRow(
                                 session = session,
                                 project = state.projects.firstOrNull { it.id == session.project }?.name ?: session.project,
-                                showProject = state.project == null,
+                                showProject = state.project == null || state.query.isNotBlank(),
                                 onClick = { onOpen(session.id) },
-                                onRename = { renaming = session },
+                                onRename = { renamingId = session.id },
                                 onArchive = { actions.archive(session.id, !session.archived) },
-                                onDelete = { deleting = session },
+                                onDelete = { deletingId = session.id },
                                 modifier = settling(),
                             )
                         }
@@ -177,40 +183,40 @@ fun SessionsScreen(
     }
 
     renaming?.let { target ->
-        var title by remember(target.id) { mutableStateOf(target.title) }
+        var title by rememberSaveable(target.id) { mutableStateOf(target.title) }
         AlertDialog(
-            onDismissRequest = { renaming = null },
+            onDismissRequest = { renamingId = null },
             title = { Text(stringResource(R.string.rename_chat), style = TextStyles.heading) },
             text = { Field(value = title, onValueChange = { title = it }, label = null) },
             confirmButton = {
                 PrimaryButton(stringResource(R.string.save), enabled = title.isNotBlank(), onClick = {
                     actions.rename(target.id, title)
-                    renaming = null
+                    renamingId = null
                 })
             },
-            dismissButton = { QuietButton(stringResource(R.string.cancel), onClick = { renaming = null }) },
+            dismissButton = { QuietButton(stringResource(R.string.cancel), onClick = { renamingId = null }) },
         )
     }
 
     deleting?.let { target ->
         AlertDialog(
-            onDismissRequest = { deleting = null },
+            onDismissRequest = { deletingId = null },
             title = { Text(stringResource(R.string.delete_chat_title), style = TextStyles.heading) },
             text = { Text(stringResource(R.string.delete_chat_body), style = TextStyles.body, color = colors.ink2) },
             confirmButton = {
                 QuietButton(stringResource(R.string.delete), danger = true, onClick = {
                     actions.delete(target.id)
-                    deleting = null
+                    deletingId = null
                 })
             },
-            dismissButton = { QuietButton(stringResource(R.string.cancel), onClick = { deleting = null }) },
+            dismissButton = { QuietButton(stringResource(R.string.cancel), onClick = { deletingId = null }) },
         )
     }
 
     deletingProject?.let { target ->
-        var name by remember(target.id) { mutableStateOf("") }
+        var name by rememberSaveable(target.id) { mutableStateOf("") }
         AlertDialog(
-            onDismissRequest = { deletingProject = null },
+            onDismissRequest = { deletingProjectId = null },
             title = { Text(stringResource(R.string.delete_project_title, target.name), style = TextStyles.heading) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -221,15 +227,15 @@ fun SessionsScreen(
             confirmButton = {
                 QuietButton(stringResource(R.string.delete_permanently), danger = true, enabled = name == target.name, onClick = {
                     actions.deleteProject(target.id)
-                    deletingProject = null
+                    deletingProjectId = null
                 })
             },
-            dismissButton = { QuietButton(stringResource(R.string.cancel), onClick = { deletingProject = null }) },
+            dismissButton = { QuietButton(stringResource(R.string.cancel), onClick = { deletingProjectId = null }) },
         )
     }
 
     if (creatingProject) {
-        var name by remember { mutableStateOf("") }
+        var name by rememberSaveable { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { creatingProject = false },
             title = { Text(stringResource(R.string.new_project), style = TextStyles.heading) },

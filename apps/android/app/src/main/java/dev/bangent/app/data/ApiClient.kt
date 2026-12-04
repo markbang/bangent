@@ -222,7 +222,7 @@ class ApiClient(
         }.build(),
     )
 
-    fun sessionListEvents(): Flow<SseEvent> = events(apiUrl("api/sessions"))
+    fun sessionListEvents(onOpen: () -> Unit = {}): Flow<SseEvent> = events(apiUrl("api/sessions"), onOpen = onOpen)
 
     suspend fun projects(): ProjectsDto = get("api/projects")
 
@@ -387,14 +387,20 @@ class ApiClient(
     private fun <T> encode(serializer: kotlinx.serialization.SerializationStrategy<T>, value: T): String =
         json.encodeToString(serializer, value)
 
-    fun sessionEvents(sessionId: String, cursor: String?, compact: Boolean = true): Flow<SseEvent> = events(
+    fun sessionEvents(
+        sessionId: String,
+        cursor: String?,
+        compact: Boolean = true,
+        onOpen: () -> Unit = {},
+    ): Flow<SseEvent> = events(
         sessionUrl(sessionId, "events").newBuilder().apply {
             if (compact) addQueryParameter("trace", "summary").addQueryParameter("compact", "1")
         }.build(),
         cursor,
+        onOpen = onOpen,
     )
 
-    private fun events(target: HttpUrl, cursor: String? = null): Flow<SseEvent> = callbackFlow {
+    private fun events(target: HttpUrl, cursor: String? = null, onOpen: () -> Unit = {}): Flow<SseEvent> = callbackFlow {
         val requestBuilder = builder(target)
             .header("accept", "text/event-stream")
             .header("accept-encoding", "identity")
@@ -412,6 +418,7 @@ class ApiClient(
                         throw failureFrom(it.code, it.body?.string().orEmpty())
                     }
                     val source = it.body?.source() ?: throw AppFailure.Network("The server sent an empty stream.")
+                    onOpen()
                     val parser = SseParser()
                     while (true) {
                         val line = source.readUtf8Line() ?: break

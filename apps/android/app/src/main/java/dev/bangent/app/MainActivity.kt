@@ -7,12 +7,26 @@ import androidx.activity.enableEdgeToEdge
 import dev.bangent.app.ui.AppRoot
 
 class MainActivity : ComponentActivity() {
+    private lateinit var container: AppContainer
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        val container = (application as BangentApp).container
+        container = (application as BangentApp).container
         setContent {
             AppRoot(container)
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        container.setForeground(true)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations) {
+            container.setForeground(false)
         }
     }
 }

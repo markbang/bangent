@@ -21,14 +21,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.ViewModelStore
-import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -103,10 +100,7 @@ private fun Splash() {
 
 @Composable
 private fun SignedInNavigation(container: AppContainer, signedIn: AuthState.SignedIn) {
-    val owner = remember(signedIn.api) {
-        object : ViewModelStoreOwner { override val viewModelStore = ViewModelStore() }
-    }
-    DisposableEffect(owner) { onDispose { owner.viewModelStore.clear() } }
+    val owner = remember(signedIn.api) { container.viewModelStoreOwner(signedIn.api) }
     CompositionLocalProvider(LocalViewModelStoreOwner provides owner) {
         MainNavigation(container, signedIn)
     }
@@ -116,7 +110,7 @@ private fun SignedInNavigation(container: AppContainer, signedIn: AuthState.Sign
 private fun MainNavigation(container: AppContainer, signedIn: AuthState.SignedIn) {
     val navController = rememberNavController()
     val api = signedIn.api
-    val sessions: SessionsViewModel = viewModel(factory = SessionsViewModel.Factory(api))
+    val sessions: SessionsViewModel = viewModel(factory = SessionsViewModel.Factory(container, api))
 
     NavHost(
         navController = navController,

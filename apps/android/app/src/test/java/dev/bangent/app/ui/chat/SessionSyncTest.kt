@@ -1,16 +1,19 @@
 package dev.bangent.app.ui.chat
 
 import dev.bangent.app.data.AppFailure
+import dev.bangent.app.data.ReconnectBackoff
 import dev.bangent.app.data.SseEvent
 import dev.bangent.app.data.string
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -716,5 +719,206 @@ class DraftSaverTest {
         saver.flushOnClose(this, localDraft)
         advanceUntilIdle()
         assertEquals(listOf("", ""), saved)
+    }
+
+    @Test
+    fun `transient draft save failures back off, notify after consecutive failures, and clear on recovery`() = runTest {
+        var attempts = 0
+        val attemptTimes = mutableListOf<Long>()
+        val alerts = mutableListOf<Boolean>()
+        val saved = mutableListOf<String>()
+
+        val saver = DraftSaver(
+            scope = this,
+            debounceMs = 700L,
+            retryInitialMs = 1_500L,
+            retryMaxMs = 15_000L,
+            maxAutoRetries = 3,
+            failureAlertThreshold = 2,
+            save = { text ->
+                attempts++
+                attemptTimes += currentTime
+                if (attempts <= 2) throw AppFailure.Unreachable
+                saved += text
+            },
+            onFailureStateChanged = { alerts += it },
+        )
+        saver.syncFromServer("")
+
+        saver.onChange("important draft")
+        advanceTimeBy(700L)
+        runCurrent()
+        assertEquals(1, attempts)
+        assertTrue(alerts.isEmpty())
+
+        // Retry 1 after 1500ms fails -> 2 consecutive failures triggers notice.
+        advanceTimeBy(1_500L)
+        runCurrent()
+        assertEquals(2, attempts)
+        assertEquals(listOf(true), alerts)
+
+        // Retry 2 after 3000ms succeeds -> notice clears and draft is no longer dirty.
+        advanceTimeBy(3_000L)
+        runCurrent()
+        assertEquals(3, attempts)
+        assertEquals(listOf(700L, 2_200L, 5_200L), attemptTimes)
+        assertEquals(listOf(true, false), alerts)
+        assertEquals(listOf("important draft"), saved)
+        assertFalse(saver.isDirty("important draft"))
+    }
+
+    @Test
+    fun `flushOnClose skips saving when account is no longer active`() = runTest {
+        val saved = mutableListOf<String>()
+        var accountActive = true
+        val saver = DraftSaver(scope = this, debounceMs = 700L, save = { saved += it })
+        saver.syncFromServer("")
+
+        saver.onChange("unsent draft")
+        advanceTimeBy(200L)
+        accountActive = false
+        saver.flushOnClose(this, "unsent draft", canFlush = { accountActive })
+        advanceUntilIdle()
+
+        assertTrue(saved.isEmpty())
+    }
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class SessionSyncBackoffTest {
+    @Test
+    fun `reconnects use exponential backoff capped at 15s and reset after healthy event`() = runTest {
+        val attemptTimes = mutableListOf<Long>()
+        val reconnecting = mutableListOf<Boolean>()
+        var attempts = 0
+
+        val job = launch {
+            followSessionEvents(
+                initialCursor = "e1:1",
+                retryDelayMs = 1_500L,
+                maxRetryDelayMs = 15_000L,
+                jitterRatio = 0.0,
+                onReconnecting = { reconnecting += it },
+                events = {
+                    attempts++
+                    attemptTimes += currentTime
+                    flow {
+                        when (attempts) {
+                            1, 2, 3, 4, 5, 6 -> throw AppFailure.Unreachable
+                            7 -> {
+                                emit(SseEvent("e1:2", """{"type":"agent_start"}"""))
+                                throw AppFailure.Unreachable
+                            }
+                            else -> emit(SseEvent("e1:3", """{"type":"bangent_moved","sessionId":"done"}"""))
+                        }
+                    }
+                },
+                onRecord = {},
+                onReset = { ResetResult.Stop },
+                onMoved = {},
+                onUnauthorized = {},
+                onMissing = {},
+            )
+        }
+
+        advanceUntilIdle()
+        job.join()
+
+        // Gaps: 1500, 3000, 6000, 12000, 15000, 15000, then reset -> 1500!
+        assertEquals(
+            listOf(0L, 1_500L, 4_500L, 10_500L, 22_500L, 37_500L, 52_500L, 54_000L),
+            attemptTimes,
+        )
+        assertTrue(reconnecting.contains(true))
+        assertFalse(reconnecting.last())
+    }
+
+    @Test
+    fun `backoff jitter stays within configured bounds`() {
+        val low = ReconnectBackoff(initialMs = 1_500L, maxMs = 15_000L, jitterRatio = 0.2, randomUnit = { -1.0 })
+        val high = ReconnectBackoff(initialMs = 1_500L, maxMs = 15_000L, jitterRatio = 0.2, randomUnit = { 1.0 })
+        assertEquals(1_200L, low.nextDelayMs())
+        assertEquals(1_800L, high.nextDelayMs())
+        assertEquals(2_400L, low.nextDelayMs())
+        assertEquals(3_600L, high.nextDelayMs())
+        low.reset()
+        assertEquals(1_200L, low.nextDelayMs())
+    }
+
+    @Test
+    fun `backgrounding pauses reconnect loop and returning to foreground resets backoff immediately`() = runTest {
+        val active = MutableStateFlow(true)
+        val attemptTimes = mutableListOf<Long>()
+        val reconnecting = mutableListOf<Boolean>()
+        var attempts = 0
+        var closedOnBackground = false
+
+        val job = launch {
+            followSessionEvents(
+                initialCursor = "e1:1",
+                retryDelayMs = 1_500L,
+                maxRetryDelayMs = 15_000L,
+                jitterRatio = 0.0,
+                active = active,
+                onReconnecting = { reconnecting += it },
+                events = {
+                    attempts++
+                    attemptTimes += currentTime
+                    when (attempts) {
+                        1, 2 -> flow { throw AppFailure.Unreachable }
+                        3 -> callbackFlow {
+                            send(SseEvent("e1:2", """{"type":"agent_start"}"""))
+                            awaitClose { closedOnBackground = true }
+                        }
+                        else -> flow {
+                            emit(SseEvent("e1:3", """{"type":"bangent_moved","sessionId":"done"}"""))
+                        }
+                    }
+                },
+                onRecord = {},
+                onReset = { ResetResult.Stop },
+                onMoved = {},
+                onUnauthorized = {},
+                onMissing = {},
+            )
+        }
+
+        // Attempt 1 fails at 0 -> waits 1500ms; attempt 2 fails at 1500 -> starts waiting 3000ms.
+        runCurrent()
+        assertEquals(listOf(0L), attemptTimes)
+        advanceTimeBy(1_500L)
+        runCurrent()
+        assertEquals(listOf(0L, 1_500L), attemptTimes)
+        assertTrue(reconnecting.last())
+
+        // Background at 2000ms (mid-backoff): pause cleanly, clear reconnecting, zero retries for 60s.
+        advanceTimeBy(500L)
+        active.value = false
+        runCurrent()
+        assertFalse(reconnecting.last())
+        advanceTimeBy(60_000L)
+        runCurrent()
+        assertEquals(listOf(0L, 1_500L), attemptTimes)
+
+        // Foreground at 62000ms: reconnects immediately at 0ms delay (backoff reset!).
+        active.value = true
+        runCurrent()
+        assertEquals(listOf(0L, 1_500L, 62_000L), attemptTimes)
+        assertFalse(closedOnBackground)
+
+        // Background while connected cancels upstream stream immediately.
+        active.value = false
+        runCurrent()
+        assertTrue(closedOnBackground)
+        advanceTimeBy(30_000L)
+        runCurrent()
+        assertEquals(3, attempts)
+
+        // Return to foreground again finishes cleanly via bangent_moved.
+        active.value = true
+        advanceUntilIdle()
+        job.join()
+        assertEquals(4, attempts)
+        assertEquals(92_000L, attemptTimes.last())
     }
 }

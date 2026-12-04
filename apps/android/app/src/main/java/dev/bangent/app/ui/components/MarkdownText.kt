@@ -10,6 +10,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.withLink
@@ -52,6 +53,12 @@ private fun segments(text: String): List<Segment> {
     return result
 }
 
+private data class RenderedMarkdown(
+    val segments: List<Segment>,
+    val inlineBlocks: List<AnnotatedString?>,
+    val unknownPaths: List<String>,
+)
+
 /** Markdown light enough for a reply: fenced code, headings, inline code and bold. */
 @Composable
 fun MarkdownText(
@@ -60,14 +67,16 @@ fun MarkdownText(
     color: Color = Bangent.colors.ink,
 ) {
     val codeWash = Bangent.colors.surface2
+    val iris = Bangent.colors.iris
     val links = LocalFileLinks.current
-    val linkStyle = TextLinkStyles(SpanStyle(color = Bangent.colors.iris))
-    val unknown = mutableListOf<String>()
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        for (segment in segments(text)) {
-            if (segment.code != null) {
-                CodeBlock(segment.code, segment.language)
-            } else if (segment.body.isNotBlank()) {
+    val parsedSegments = remember(text) { segments(text) }
+    val rendered = remember(parsedSegments, codeWash, iris, links) {
+        val linkStyle = TextLinkStyles(SpanStyle(color = iris))
+        val unknown = mutableListOf<String>()
+        val inlineBlocks = parsedSegments.map { segment ->
+            if (segment.code != null || segment.body.isBlank()) {
+                null
+            } else {
                 val link: ((String) -> LinkAnnotation?)? = links?.let { files ->
                     { code ->
                         val path = files.pathOf(code)
@@ -78,17 +87,30 @@ fun MarkdownText(
                         }
                     }
                 }
-                Text(
-                    text = inline(segment.body.trim('\n'), codeWash, link),
-                    style = TextStyles.body,
-                    color = color,
-                )
+                inline(segment.body.trim('\n'), codeWash, link)
+            }
+        }
+        RenderedMarkdown(parsedSegments, inlineBlocks, unknown.distinct())
+    }
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        rendered.segments.forEachIndexed { index, segment ->
+            if (segment.code != null) {
+                CodeBlock(segment.code, segment.language)
+            } else {
+                val styled = rendered.inlineBlocks[index]
+                if (styled != null) {
+                    Text(
+                        text = styled,
+                        style = TextStyles.body,
+                        color = color,
+                    )
+                }
             }
         }
     }
-    if (links != null && unknown.isNotEmpty()) {
-        val asked = unknown.toList()
-        LaunchedEffect(asked) { asked.forEach(links.ask) }
+    if (links != null && rendered.unknownPaths.isNotEmpty()) {
+        val asked = rendered.unknownPaths
+        LaunchedEffect(asked, links) { asked.forEach(links.ask) }
     }
 }
 

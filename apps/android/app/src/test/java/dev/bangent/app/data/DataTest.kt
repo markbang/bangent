@@ -8,6 +8,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -373,5 +374,103 @@ class TranscriptTest {
 
         val fetchedEmpty = json.decodeFromString(ToolResultAnswer.serializer(), """{"content":[]}""")
         assertEquals(ToolOutput(text = null, diff = null), toolOutput(fetchedEmpty))
+    }
+
+    @Test
+    fun `layered transcript cache reuses historical block references across streaming and preserves backfill`() {
+        val cache = TranscriptCache()
+        val initialMessages = """[
+            {"role":"user","content":"first question"},
+            {"role":"assistant","timestamp":1,"usage":{"totalTokens":500,"cost":{"total":0.001}},"content":[
+                {"type":"thinking","thinking":"plan"},
+                {"type":"toolCall","id":"c1","name":"read","arguments":{"path":"a.kt"}},
+                {"type":"text","text":"First answer."}
+            ]},
+            {"role":"toolResult","toolCallId":"c1","isError":false,"content":[{"type":"text","text":"file content"}]},
+            {"role":"user","content":"second question"}
+        ]"""
+        val baseView = view(initialMessages, ""","turns":[{"timestamp":1,"durationMs":800}],"running":true""")
+        val streaming1 = json.parseToJsonElement(
+            """{"role":"assistant","content":[{"type":"text","text":"Hel"}]}""",
+        ).jsonObject
+        val streaming2 = json.parseToJsonElement(
+            """{"role":"assistant","content":[{"type":"text","text":"Hello world"}]}""",
+        ).jsonObject
+
+        val firstPass = cache.blocks(baseView.copy(streaming = streaming1), base = 10)
+        val secondPass = cache.blocks(baseView.copy(streaming = streaming2), base = 10)
+
+        assertEquals(Transcript.blocks(baseView.copy(streaming = streaming1), base = 10), firstPass)
+        assertEquals(Transcript.blocks(baseView.copy(streaming = streaming2), base = 10), secondPass)
+        // First turn (User, Trace, Text, Metrics) + second User prompt are all historical prefix blocks.
+        assertEquals(6, firstPass.size)
+        assertEquals(6, secondPass.size)
+        for (i in 0 until 5) {
+            assertSame("expected historical block $i to keep identical reference", firstPass[i], secondPass[i])
+        }
+        assertEquals("Hello world", (secondPass.last() as Block.Text).text)
+
+        // Appending a tool step in the active trailing turn still keeps earlier turn references intact.
+        val midAssistant = json.parseToJsonElement(
+            """{"role":"assistant","content":[{"type":"toolCall","id":"live1","name":"bash","arguments":{"command":"ls"}}]}""",
+        ).jsonObject
+        val liveToolRun = json.parseToJsonElement(
+            """{"toolName":"bash","running":true,"partialResult":{"content":[{"type":"text","text":"running..."}]}}""",
+        ).jsonObject
+        val withLiveTool = baseView.copy(
+            messages = baseView.messages + midAssistant,
+            streaming = null,
+            tools = mapOf("live1" to liveToolRun),
+        )
+        val thirdPass = cache.blocks(withLiveTool, base = 10)
+        assertEquals(Transcript.blocks(withLiveTool, base = 10), thirdPass)
+        for (i in 0 until 5) {
+            assertSame("expected historical block $i to remain stable during live tool step", firstPass[i], thirdPass[i])
+        }
+
+        // History backfill prepends an earlier page and shifts base down; IDs of existing messages stay identical.
+        val earlier = json.parseToJsonElement("""{"role":"user","content":"older prompt"}""").jsonObject
+        val backfilledView = baseView.copy(
+            messages = listOf(earlier) + baseView.messages,
+            streaming = streaming2,
+        )
+        val backfilled = cache.blocks(backfilledView, base = 9)
+        assertEquals(Transcript.blocks(backfilledView, base = 9), backfilled)
+        assertEquals("m9", backfilled[0].id)
+        assertEquals(firstPass[0].id, backfilled[1].id)
+        assertEquals(firstPass[4].id, backfilled[5].id)
+    }
+
+    @Test
+    fun `large diff truncates cleanly for preview, expands completely, and reports full stats`() {
+        val patch = buildString {
+            appendLine("--- a/Big.kt")
+            appendLine("+++ b/Big.kt")
+            appendLine("@@ -1,600 +1,600 @@")
+            repeat(500) { i ->
+                appendLine(" context line $i")
+                appendLine("-removed line $i")
+                appendLine("+added line $i")
+            }
+        }
+        val expectedTotal = 3 + 500 * 3
+        val preview = parseDiff(patch, maxLines = MAX_DIFF_PREVIEW_LINES)
+        assertTrue(preview.truncated)
+        assertEquals(expectedTotal, preview.totalLines)
+        assertEquals(MAX_DIFF_PREVIEW_LINES, preview.lines.size)
+        assertEquals(DiffLineKind.Meta, preview.lines[0].kind)
+        assertEquals(DiffLineKind.Meta, preview.lines[1].kind)
+        assertEquals(DiffLineKind.Meta, preview.lines[2].kind)
+        assertEquals(DiffLineKind.Context, preview.lines[3].kind)
+        assertEquals(DiffLineKind.Removed, preview.lines[4].kind)
+        assertEquals(DiffLineKind.Added, preview.lines[5].kind)
+
+        val full = parseDiff(patch, maxLines = null)
+        assertFalse(full.truncated)
+        assertEquals(expectedTotal, full.totalLines)
+        assertEquals(expectedTotal, full.lines.size)
+
+        val stats = diffStats(patch)
+        assertEquals(DiffStats(added = 500, removed = 500), stats)
     }
 }

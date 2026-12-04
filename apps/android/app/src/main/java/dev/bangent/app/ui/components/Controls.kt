@@ -1,5 +1,11 @@
 package dev.bangent.app.ui.components
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.VisibilityThreshold
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -46,9 +52,12 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import dev.bangent.app.R
 import dev.bangent.app.ui.theme.Bangent
+import dev.bangent.app.ui.theme.Motion
 import dev.bangent.app.ui.theme.Radius
 import dev.bangent.app.ui.theme.TextStyles
 
@@ -295,4 +304,41 @@ fun MenuItem(text: String, onClick: () -> Unit, danger: Boolean = false) {
         colors = MenuDefaults.itemColors(textColor = if (danger) colors.bad else colors.ink),
         modifier = Modifier.heightIn(min = ControlHeight),
     )
+}
+
+/** Smooth M3E height-and-fade reveal without vertical overshoot. */
+@Composable
+fun Reveal(open: Boolean, content: @Composable () -> Unit) {
+    AnimatedVisibility(
+        visible = open,
+        enter = expandVertically(Motion.size(IntSize.VisibilityThreshold)) + fadeIn(Motion.base()),
+        exit = shrinkVertically(Motion.size(IntSize.VisibilityThreshold)) + fadeOut(Motion.fast()),
+    ) { content() }
+}
+
+/** Single-line restrained reconnect strip under the top bar; collapses silently once healthy. */
+@Composable
+fun ReconnectingBanner(visible: Boolean, modifier: Modifier = Modifier) {
+    val colors = Bangent.colors
+    Reveal(open = visible) {
+        Column(modifier.fillMaxWidth().background(colors.surface2)) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                DotLattice(size = 14.dp, color = colors.ink2, label = null)
+                Text(
+                    stringResource(R.string.reconnecting),
+                    style = TextStyles.caption,
+                    color = colors.ink2,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Hairline()
+        }
+    }
 }
