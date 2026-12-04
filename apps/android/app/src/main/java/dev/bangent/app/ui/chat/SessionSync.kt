@@ -188,12 +188,12 @@ internal class DraftSaver(
     private var activeSave: Any? = null
     private var job: Job? = null
 
-    fun snapshotToken(): Long = revision
+    fun snapshotToken(): Long = if (hasPendingSave()) -1L else revision
 
     fun isDirty(currentDraft: String): Boolean = shouldSave(currentDraft)
 
     fun applyServerSnapshot(token: Long, serverDraft: String, currentDraft: String): Boolean {
-        if (revision != token || isDirty(currentDraft)) return false
+        if (token < 0L || revision != token || hasPendingSave() || isDirty(currentDraft)) return false
         syncFromServer(serverDraft)
         return true
     }
@@ -207,7 +207,7 @@ internal class DraftSaver(
     }
 
     fun onChange(draft: String) {
-        val hadPending = job != null || activeSave != null
+        val hadPending = hasPendingSave()
         cancelPending()
         if (!hadPending && draft == lastSaved) return
         revision++
@@ -244,6 +244,8 @@ internal class DraftSaver(
         targetScope.launch { persist(draft) }
     }
 
+    private fun hasPendingSave(): Boolean = job?.isActive == true || activeSave != null
+
     private fun shouldSave(draft: String): Boolean = (touched || lastSaved != null) && draft != lastSaved
 
     private suspend fun persist(draft: String) {
@@ -252,7 +254,10 @@ internal class DraftSaver(
         activeSave = token
         try {
             save(draft)
-            if (activeSave === token) lastSaved = draft
+            if (activeSave === token) {
+                lastSaved = draft
+                revision++
+            }
         } catch (failure: CancellationException) {
             throw failure
         } catch (_: Throwable) {

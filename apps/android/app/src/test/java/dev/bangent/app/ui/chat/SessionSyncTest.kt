@@ -504,4 +504,217 @@ class DraftSaverTest {
         advanceUntilIdle()
         assertEquals(listOf(""), saved)
     }
+
+    @Test
+    fun `a snapshot started while a draft save is debouncing or in flight does not clobber the saved edit`() = runTest {
+        var serverDraft = "v1"
+        var localDraft = ""
+        val saved = mutableListOf<String>()
+        var saveStarted: CompletableDeferred<Unit>? = null
+        var saveGate: CompletableDeferred<Unit>? = null
+
+        val saver = DraftSaver(scope = this, debounceMs = 700L, save = { text ->
+            saveStarted?.complete(Unit)
+            saveGate?.await()
+            serverDraft = text
+            saved += text
+        })
+
+        // Initial load adopts server draft.
+        val initialToken = saver.snapshotToken()
+        assertTrue(saver.applyServerSnapshot(initialToken, serverDraft = serverDraft, currentDraft = localDraft))
+        localDraft = serverDraft
+        assertEquals("v1", localDraft)
+
+        // 1. User edits to "v2"; snapshot starts during debounce and reads old "v1" before save runs.
+        localDraft = "v2"
+        saver.onChange(localDraft)
+        val debounceSnapshotGate = CompletableDeferred<Unit>()
+        var debounceSnapshotRead: String? = null
+        val debounceSnapshotJob = launch {
+            val token = saver.snapshotToken()
+            val fetched = serverDraft
+            debounceSnapshotRead = fetched
+            debounceSnapshotGate.await()
+            if (saver.applyServerSnapshot(token, serverDraft = fetched, currentDraft = localDraft)) {
+                localDraft = fetched
+            }
+        }
+        runCurrent()
+        assertEquals("v1", debounceSnapshotRead)
+
+        // Debounce fires and save("v2") completes before the snapshot returns.
+        advanceTimeBy(700L)
+        runCurrent()
+        assertEquals("v2", serverDraft)
+        assertEquals(listOf("v2"), saved)
+        assertFalse(saver.isDirty(localDraft))
+
+        // Late snapshot carrying "v1" arrives after save completion; local "v2" must survive.
+        debounceSnapshotGate.complete(Unit)
+        debounceSnapshotJob.join()
+        assertEquals("v2", localDraft)
+
+        // 2. User edits to "v3"; debounce fires so save("v3") is in flight while snapshot reads old "v2".
+        val inFlightSaveStarted = CompletableDeferred<Unit>()
+        val inFlightSaveGate = CompletableDeferred<Unit>()
+        saveStarted = inFlightSaveStarted
+        saveGate = inFlightSaveGate
+
+        localDraft = "v3"
+        saver.onChange(localDraft)
+        advanceTimeBy(700L)
+        runCurrent()
+        assertTrue(inFlightSaveStarted.isCompleted)
+        assertEquals("v2", serverDraft)
+
+        val inFlightSnapshotGate = CompletableDeferred<Unit>()
+        var inFlightSnapshotRead: String? = null
+        val inFlightSnapshotJob = launch {
+            val token = saver.snapshotToken()
+            val fetched = serverDraft
+            inFlightSnapshotRead = fetched
+            inFlightSnapshotGate.await()
+            if (saver.applyServerSnapshot(token, serverDraft = fetched, currentDraft = localDraft)) {
+                localDraft = fetched
+            }
+        }
+        runCurrent()
+        assertEquals("v2", inFlightSnapshotRead)
+
+        // In-flight save("v3") completes before the snapshot returns.
+        inFlightSaveGate.complete(Unit)
+        runCurrent()
+        assertEquals("v3", serverDraft)
+        assertEquals(listOf("v2", "v3"), saved)
+        assertFalse(saver.isDirty(localDraft))
+
+        // Late snapshot carrying "v2" arrives after save completion; local "v3" must survive.
+        inFlightSnapshotGate.complete(Unit)
+        inFlightSnapshotJob.join()
+        assertEquals("v3", localDraft)
+
+        // 3. After save completes, a fresh snapshot still observes a newer draft edited on web.
+        serverDraft = "v4 from web"
+        val freshToken = saver.snapshotToken()
+        assertTrue(saver.applyServerSnapshot(freshToken, serverDraft = serverDraft, currentDraft = localDraft))
+        localDraft = serverDraft
+        assertEquals("v4 from web", localDraft)
+
+        // Closing without further edits issues no redundant PUT.
+        saveStarted = null
+        saveGate = null
+        saver.flushOnClose(this, localDraft)
+        advanceUntilIdle()
+        assertEquals(listOf("v2", "v3"), saved)
+    }
+
+    @Test
+    fun `a snapshot started while clearing a draft is debouncing or in flight does not resurrect the old draft`() = runTest {
+        var serverDraft = "existing"
+        var localDraft = ""
+        val saved = mutableListOf<String>()
+        var saveStarted: CompletableDeferred<Unit>? = null
+        var saveGate: CompletableDeferred<Unit>? = null
+
+        val saver = DraftSaver(scope = this, debounceMs = 700L, save = { text ->
+            saveStarted?.complete(Unit)
+            saveGate?.await()
+            serverDraft = text
+            saved += text
+        })
+
+        // Initial load adopts "existing".
+        val initialToken = saver.snapshotToken()
+        assertTrue(saver.applyServerSnapshot(initialToken, serverDraft = serverDraft, currentDraft = localDraft))
+        localDraft = serverDraft
+        assertEquals("existing", localDraft)
+
+        // 1. User clears draft; snapshot starts during debounce and reads old "existing".
+        localDraft = ""
+        saver.onChange(localDraft)
+        val debounceSnapshotGate = CompletableDeferred<Unit>()
+        var debounceSnapshotRead: String? = null
+        val debounceSnapshotJob = launch {
+            val token = saver.snapshotToken()
+            val fetched = serverDraft
+            debounceSnapshotRead = fetched
+            debounceSnapshotGate.await()
+            if (saver.applyServerSnapshot(token, serverDraft = fetched, currentDraft = localDraft)) {
+                localDraft = fetched
+            }
+        }
+        runCurrent()
+        assertEquals("existing", debounceSnapshotRead)
+
+        // Debounced clear completes before snapshot returns.
+        advanceTimeBy(700L)
+        runCurrent()
+        assertEquals("", serverDraft)
+        assertEquals(listOf(""), saved)
+        assertFalse(saver.isDirty(localDraft))
+
+        // Late snapshot carrying "existing" must not resurrect the cleared draft.
+        debounceSnapshotGate.complete(Unit)
+        debounceSnapshotJob.join()
+        assertEquals("", localDraft)
+
+        // 2. External update loads "again", then user clears and snapshot starts while clear PUT is in flight.
+        serverDraft = "again"
+        val reloadToken = saver.snapshotToken()
+        assertTrue(saver.applyServerSnapshot(reloadToken, serverDraft = serverDraft, currentDraft = localDraft))
+        localDraft = serverDraft
+        assertEquals("again", localDraft)
+
+        val inFlightSaveStarted = CompletableDeferred<Unit>()
+        val inFlightSaveGate = CompletableDeferred<Unit>()
+        saveStarted = inFlightSaveStarted
+        saveGate = inFlightSaveGate
+
+        localDraft = ""
+        saver.onChange(localDraft)
+        advanceTimeBy(700L)
+        runCurrent()
+        assertTrue(inFlightSaveStarted.isCompleted)
+        assertEquals("again", serverDraft)
+
+        val inFlightSnapshotGate = CompletableDeferred<Unit>()
+        var inFlightSnapshotRead: String? = null
+        val inFlightSnapshotJob = launch {
+            val token = saver.snapshotToken()
+            val fetched = serverDraft
+            inFlightSnapshotRead = fetched
+            inFlightSnapshotGate.await()
+            if (saver.applyServerSnapshot(token, serverDraft = fetched, currentDraft = localDraft)) {
+                localDraft = fetched
+            }
+        }
+        runCurrent()
+        assertEquals("again", inFlightSnapshotRead)
+
+        // In-flight clear completes before snapshot returns.
+        inFlightSaveGate.complete(Unit)
+        runCurrent()
+        assertEquals("", serverDraft)
+        assertEquals(listOf("", ""), saved)
+        assertFalse(saver.isDirty(localDraft))
+
+        // Late snapshot carrying "again" must not resurrect the cleared draft.
+        inFlightSnapshotGate.complete(Unit)
+        inFlightSnapshotJob.join()
+        assertEquals("", localDraft)
+
+        // 3. A subsequent snapshot after the clear completes can still adopt a newer web draft.
+        serverDraft = "typed on web"
+        val freshToken = saver.snapshotToken()
+        assertTrue(saver.applyServerSnapshot(freshToken, serverDraft = serverDraft, currentDraft = localDraft))
+        localDraft = serverDraft
+        assertEquals("typed on web", localDraft)
+
+        saveStarted = null
+        saveGate = null
+        saver.flushOnClose(this, localDraft)
+        advanceUntilIdle()
+        assertEquals(listOf("", ""), saved)
+    }
 }
