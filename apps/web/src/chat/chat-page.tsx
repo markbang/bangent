@@ -12,6 +12,7 @@ import { useI18n } from '../i18n/locale'
 import { page } from '../page-styles'
 import { cached, forget, peek, remember } from '../request-cache'
 import { warn } from '../warn'
+import { isAgentRestarting, isChatAgentRestarting } from './agent-restart'
 import { askId, AskStack } from './asks';
 import type { Ask, AskAnswer } from './asks';
 import { oversizeMessage } from './attachments-client'
@@ -579,19 +580,25 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
   )
   const loaded = ready && draftFor === sessionId
   const draftSave = useDraftSave(sessionId, draft, loaded, snapshot?.draft)
+  const agentRestarting = isChatAgentRestarting(sessionId, load, rail.restarting)
 
   useEffect(() => {
+    if (agentRestarting) {return}
     void cached('projects', () => api.projects(), 300_000)
       .then((list) => setProjects(list.projects))
-      .catch((error: unknown) => warn('Listing projects failed', error))
-  }, [])
+      .catch((error: unknown) => {
+        if (!isAgentRestarting(error)) {warn('Listing projects failed', error)}
+      })
+  }, [agentRestarting])
 
   useEffect(() => {
-    if (sessionId !== undefined) {return}
+    if (sessionId !== undefined || agentRestarting) {return}
     void cached('settings', () => api.settings.get(), 60_000)
       .then(setSettings)
-      .catch((error: unknown) => warn('Reading the default model failed', error))
-  }, [sessionId])
+      .catch((error: unknown) => {
+        if (!isAgentRestarting(error)) {warn('Reading the default model failed', error)}
+      })
+  }, [sessionId, agentRestarting])
 
   const [previousRoute, setPreviousRoute] = useState(routeId)
   if (previousRoute !== routeId) {
@@ -834,6 +841,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
         setChoices(result)
       })
       .catch((error: unknown) => {
+        if (isAgentRestarting(error)) {return}
         warn('Asking Pi for its models and commands failed', error)
         if (sessionRef.current === id) {setChoices(null)}
       })
@@ -842,8 +850,8 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
   const refreshChoices = useEffectEvent(loadChoices)
   const piUp = ready && snapshot?.cursor !== null
   useEffect(() => {
-    if (piUp) {refreshChoices()}
-  }, [piUp, sessionId])
+    if (piUp && !agentRestarting) {refreshChoices()}
+  }, [piUp, agentRestarting, sessionId])
 
   const answer = (ask: Ask, reply: AskAnswer) => {
     if (sessionId === undefined) {return}
@@ -1072,7 +1080,6 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
   )
 
   const notices = (view?.notices ?? []).filter((notice) => !hiddenNotices.has(notice.id))
-  const agentRestarting = load.status === 'ready' ? load.restarting : load.status === 'loading' && load.restarting === true
   const hostError = view?.host.status === 'exited' ? view.host.error : undefined
   const widgets = Object.entries(view?.widgets ?? {})
   const statuses = Object.entries(view?.statuses ?? {})

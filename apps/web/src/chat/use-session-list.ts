@@ -2,6 +2,16 @@ import type { SessionListEntry, SessionListEvent } from '@bangent/sdk'
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
 import { api } from '../api'
 import { warn } from '../warn'
+import {
+  anyChannelRestarting,
+  createRetryWaiter,
+  initialRestartChannels,
+  isAgentRestarting,
+  retryWhileAgentRestarting,
+  setRestartChannel,
+  watchSessionListLoop,
+} from './agent-restart'
+import type { RestartChannels } from './agent-restart'
 
 /** Sessions in one page: enough to fill the rail, few enough to read in one query. */
 const pageSize = 30
@@ -79,6 +89,7 @@ export function useSessionList(enabled: boolean) {
   const [loadingMore, setLoadingMore] = useState(false)
   const [archivedLoading, setArchivedLoading] = useState(false)
   const [archivedLoadingMore, setArchivedLoadingMore] = useState(false)
+  const [restartChannels, setRestartChannels] = useState<RestartChannels>(initialRestartChannels)
   const [titles, setTitles] = useState<Record<string, { title: string; token: symbol }>>({})
   const generation = useRef(0)
   const archiveGeneration = useRef(0)
@@ -88,7 +99,11 @@ export function useSessionList(enabled: boolean) {
   const more = useRef(false)
   const moreArchived = useRef(false)
   const countsTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const resyncAbort = useRef<AbortController | undefined>(undefined)
   const listening = useRef(false)
+  const markRestarting = useCallback((channel: keyof RestartChannels, value: boolean) => {
+    setRestartChannels((current) => setRestartChannel(current, channel, value))
+  }, [])
   useEffect(() => {
     liveRef.current = live
     archivedRef.current = archived
@@ -111,48 +126,69 @@ export function useSessionList(enabled: boolean) {
     if (open) {
       setArchived(empty)
       setArchivedLoading(true)
+    } else {
+      markRestarting('archived', false)
     }
-  }, [])
+  }, [markRestarting])
 
   useEffect(() => {
     if (!enabled || !ready || view === undefined) {return}
+    resyncAbort.current?.abort()
     const abort = new AbortController()
     const mine = ++generation.current
-    api.sessions.list({ scope: view.scope, q: view.q, limit: pageSize }, { signal: abort.signal }).then(
-      (page) => {
-        if (generation.current !== mine) {return}
+    void retryWhileAgentRestarting(
+      () => api.sessions.list({ scope: view.scope, q: view.q, limit: pageSize }, { signal: abort.signal }),
+      {
+        signal: abort.signal,
+        onRestarting: (value) => {
+          if (generation.current === mine) {markRestarting('list', value)}
+        },
+      },
+    ).then((result) => {
+      if (generation.current !== mine) {return}
+      if (result.ok) {
+        const page = result.value
         setLive((now) => ({ rows: merged(now.rows, page.sessions), cursor: page.nextCursor }))
         setCounts(page.counts)
         setArchivedCount(page.archivedCount)
         setLoading(false)
-      },
-      (error: unknown) => {
-        if (generation.current !== mine) {return}
+        return
+      }
+      if (!result.aborted) {
         setLoading(false)
-        if (!abort.signal.aborted) {warn('Reading the session list failed', error)}
-      },
-    )
+        warn('Reading the session list failed', result.error)
+      }
+    })
     return () => abort.abort()
-  }, [enabled, ready, view])
+  }, [enabled, ready, view, markRestarting])
 
   useEffect(() => {
     if (!enabled || !ready || view === undefined || !archiveOpen) {return}
     const abort = new AbortController()
     const mine = ++archiveGeneration.current
-    api.sessions.list({ q: view.q, archived: true, limit: pageSize }, { signal: abort.signal }).then(
-      (page) => {
-        if (archiveGeneration.current !== mine) {return}
+    void retryWhileAgentRestarting(
+      () => api.sessions.list({ q: view.q, archived: true, limit: pageSize }, { signal: abort.signal }),
+      {
+        signal: abort.signal,
+        onRestarting: (value) => {
+          if (archiveGeneration.current === mine) {markRestarting('archived', value)}
+        },
+      },
+    ).then((result) => {
+      if (archiveGeneration.current !== mine) {return}
+      if (result.ok) {
+        const page = result.value
         setArchived((now) => ({ rows: merged(now.rows, page.sessions), cursor: page.nextCursor }))
         setArchivedLoading(false)
-      },
-      (error: unknown) => {
-        if (archiveGeneration.current !== mine) {return}
+        return
+      }
+      if (!result.aborted) {
         setArchivedLoading(false)
-        if (!abort.signal.aborted) {warn('Reading the archived sessions failed', error)}
-      },
-    )
+        warn('Reading the archived sessions failed', result.error)
+      }
+    })
     return () => abort.abort()
-  }, [enabled, ready, view, archiveOpen])
+  }, [enabled, ready, view, archiveOpen, markRestarting])
 
   const loadMore = useCallback(async () => {
     const current = viewRef.current
@@ -165,7 +201,7 @@ export function useSessionList(enabled: boolean) {
       const next = await api.sessions.list({ scope: current.scope, q: current.q, before: page.cursor, limit: pageSize })
       if (generation.current === mine) {setLive((now) => ({ rows: merge(now.rows, next.sessions), cursor: next.nextCursor }))}
     } catch (error) {
-      warn('Reading the next page of sessions failed', error)
+      if (!isAgentRestarting(error)) {warn('Reading the next page of sessions failed', error)}
     } finally {
       more.current = false
       setLoadingMore(false)
@@ -183,7 +219,7 @@ export function useSessionList(enabled: boolean) {
       const next = await api.sessions.list({ q: current.q, archived: true, before: page.cursor, limit: pageSize })
       if (archiveGeneration.current === mine) {setArchived((now) => ({ rows: merge(now.rows, next.sessions), cursor: next.nextCursor }))}
     } catch (error) {
-      warn('Reading the next page of archived sessions failed', error)
+      if (!isAgentRestarting(error)) {warn('Reading the next page of archived sessions failed', error)}
     } finally {
       moreArchived.current = false
       setArchivedLoadingMore(false)
@@ -200,29 +236,49 @@ export function useSessionList(enabled: boolean) {
           setCounts(page.counts)
           setArchivedCount(page.archivedCount)
         })
-        .catch((error: unknown) => warn('Reading the session counts failed', error))
+        .catch((error: unknown) => {
+          if (!isAgentRestarting(error)) {warn('Reading the session counts failed', error)}
+        })
     }, 400)
   }, [])
-  useEffect(() => () => clearTimeout(countsTimer.current), [])
+  useEffect(() => () => {
+    clearTimeout(countsTimer.current)
+    resyncAbort.current?.abort()
+  }, [])
 
   /** A reconnected stream missed what changed while it was away: the first page tells, without dropping the pages below. */
   const resync = useEffectEvent(() => {
     const current = viewRef.current
     if (current === undefined) {return}
-    api.sessions.list({ scope: current.scope, q: current.q, limit: pageSize }).then(
-      (page) => {
+    resyncAbort.current?.abort()
+    const abort = new AbortController()
+    resyncAbort.current = abort
+    const mine = generation.current
+    void retryWhileAgentRestarting(
+      () => api.sessions.list({ scope: current.scope, q: current.q, limit: pageSize }, { signal: abort.signal }),
+      {
+        signal: abort.signal,
+        onRestarting: (value) => {
+          if (generation.current === mine) {markRestarting('list', value)}
+        },
+      },
+    ).then((result) => {
+      if (generation.current !== mine) {return}
+      if (result.ok) {
+        const page = result.value
         setCounts(page.counts)
         setArchivedCount(page.archivedCount)
         setLive((now) => (now.cursor === null
           ? { rows: page.sessions, cursor: page.nextCursor }
           : { rows: resynced(now.rows, page.sessions), cursor: now.cursor }))
-      },
-      (error: unknown) => warn('Refreshing the session list failed', error),
-    )
+        setLoading(false)
+        return
+      }
+      if (!result.aborted) {warn('Refreshing the session list failed', result.error)}
+    })
   })
 
-  const apply = useEffectEvent((event: SessionListEvent) => {
-    if (event.type === 'ready') {return}
+  const apply = useEffectEvent((event: Exclude<SessionListEvent, { type: 'ready' }>) => {
     if (event.type === 'remove') {
       setLive((page) => (page.rows.some((row) => row.id === event.id) ? { ...page, rows: page.rows.filter((row) => row.id !== event.id) } : page))
       setArchived((page) => (page.rows.some((row) => row.id === event.id) ? { ...page, rows: page.rows.filter((row) => row.id !== event.id) } : page))
@@ -240,27 +296,32 @@ export function useSessionList(enabled: boolean) {
   useEffect(() => {
     if (!enabled) {return}
     const abort = new AbortController()
-    let timer: ReturnType<typeof setTimeout>
-    const follow = async () => {
-      try {
-        for await (const event of api.sessions.watchList({ signal: abort.signal })) {
-          if (abort.signal.aborted) {return}
-          if (event.type !== 'ready') {apply(event); continue}
-          if (listening.current) {resync()}
-          listening.current = true
-          setReady(true)
-        }
-      } catch (error) {
-        if (!abort.signal.aborted) {warn('Watching sessions failed', error)}
-      }
-      if (!abort.signal.aborted) {timer = setTimeout(() => void follow(), 1000)}
+    const waiter = createRetryWaiter(abort.signal)
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {waiter.wake()}
     }
-    void follow()
+    document.addEventListener('visibilitychange', onVisible)
+    window.addEventListener('online', onVisible)
+    void watchSessionListLoop({
+      watch: (signal) => api.sessions.watchList({ signal }),
+      signal: abort.signal,
+      onReady: () => {
+        if (listening.current) {resync()}
+        listening.current = true
+        setReady(true)
+      },
+      onEvent: apply,
+      onRestarting: (value) => markRestarting('watch', value),
+      onError: (error) => warn('Watching sessions failed', error),
+      wait: waiter.wait,
+    })
     return () => {
       abort.abort()
-      clearTimeout(timer)
+      waiter.wake()
+      document.removeEventListener('visibilitychange', onVisible)
+      window.removeEventListener('online', onVisible)
     }
-  }, [enabled])
+  }, [enabled, markRestarting])
 
   const rename = async (id: string, title: string) => {
     const token = Symbol()
@@ -280,6 +341,7 @@ export function useSessionList(enabled: boolean) {
 
   return {
     loading,
+    restarting: anyChannelRestarting({ ...restartChannels, archived: archiveOpen && restartChannels.archived }),
     sessions: withTitles(live.rows, titles),
     hasMore: live.cursor !== null,
     loadingMore,
