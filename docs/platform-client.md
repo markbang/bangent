@@ -27,6 +27,6 @@ Hosted Chats also load an `upload` tool: `{"path":"out/report.pdf","expire":8640
 
 ## Commands / 命令环境
 
-Hosted `bash` and `!` receive `BANGENT_BASE_URL`, `BANGENT_SESSION_ID`, `BANGENT_PROJECT_ID` and `BANGENT_API_KEY`. This last value is a Chat credential for reading its snapshot, models or commands and posting prompts to it, not the extension's owner key. Do not print credentials. For a custom sandbox deployment choose a base URL reachable from both services. Compose uses its internal service name.
+Hosted `bash` and `!` receive `BANGENT_BASE_URL`, `BANGENT_SESSION_ID`, `BANGENT_PROJECT_ID` and `BANGENT_API_KEY`. This last value is a Chat credential for reading its snapshot, models or commands and posting prompts to it, not the extension's owner key. Do not print credentials. For a custom sandbox deployment choose a base URL reachable from both `agent` and `sandbox`. Compose uses `server`'s internal service name.
 
-托管 `bash` 和 `!` 会获得上述四个变量。命令拿到的是当前 Chat 专用凭证，可读取当前 Chat、模型、命令或发送消息；跨 Chat 的平台操作使用 `bangent` 工具。不要打印 key。自定义部署的 URL 必须能从 server 和 sandbox 访问。
+托管 `bash` 和 `!` 会获得上述四个变量。命令拿到的是当前 Chat 专用凭证，可读取当前 Chat、模型、命令或发送消息；跨 Chat 的平台操作使用 `bangent` 工具。不要打印 key。自定义部署的 URL 必须能从 `agent` 和 `sandbox` 访问。

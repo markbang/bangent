@@ -10,6 +10,8 @@ type Job = {
   dropped: number
   final: Final | undefined
   finishedAt: number
+  touchedAt: number
+  touchedSeq: number
   abort: AbortController
   listeners: Set<(frame: ExecFrame) => void>
   done: Promise<void>
@@ -39,6 +41,8 @@ export class Jobs {
   readonly #maxOutputBytes: number
   readonly #maxTotalOutputBytes: number
   readonly #now: () => number
+  #totalKept = 0
+  #accessSeq = 0
   #closed = false
 
   constructor({
@@ -63,7 +67,18 @@ export class Jobs {
   start(id: string, request: ExecRequest): void {
     if (this.#jobs.has(id)) {return}
     const abort = new AbortController()
-    const job: Job = { chunks: [], kept: 0, dropped: 0, final: undefined, finishedAt: 0, abort, listeners: new Set(), done: Promise.resolve() }
+    const job: Job = {
+      chunks: [],
+      kept: 0,
+      dropped: 0,
+      final: undefined,
+      finishedAt: 0,
+      touchedAt: 0,
+      touchedSeq: 0,
+      abort,
+      listeners: new Set(),
+      done: Promise.resolve(),
+    }
     this.#jobs.set(id, job)
     if (this.#closed) {
       this.#finish(job, { error: { message: 'sandbox is shutting down', code: 'ESHUTDOWN' } })
@@ -84,7 +99,7 @@ export class Jobs {
   }
 
   /**
-   * Sends the job's output from byte `from` (0, the start, when a server comes back), then everything as it comes, then its end.
+   * Sends the job's output from byte `from` (0, the start, when an agent comes back), then everything as it comes, then its end.
    * Returns a function that stops following; the job goes on.
    */
   follow(id: string, from: number, send: (frame: ExecFrame) => void): () => void {
@@ -92,6 +107,10 @@ export class Jobs {
     if (!job) {
       send({ error: { message: `No job ${id} in the sandbox: it ended too long ago, or the sandbox restarted since.`, code: 'ENOJOB' } })
       return () => {}
+    }
+    if (job.final) {
+      job.touchedAt = this.#now()
+      job.touchedSeq = ++this.#accessSeq
     }
     let at = job.dropped
     const backlog: Array<Buffer> = []
@@ -136,47 +155,57 @@ export class Jobs {
     if (running.length > 0) {await Promise.allSettled(running)}
   }
 
-  /** Forgets finished jobs older than `keepMs` and trims oldest finished jobs over `maxTotalOutputBytes`. */
+  /** Forgets finished jobs older than `keepMs` and trims least-recently-used finished jobs over `maxTotalOutputBytes`. */
   sweep(): void {
     const now = this.#now()
     for (const [id, job] of this.#jobs) {
-      if (job.final && now - job.finishedAt > this.#keepMs) { this.#jobs.delete(id) }
+      if (job.final && now - job.finishedAt > this.#keepMs) { this.#delete(id, job) }
     }
     this.#trimFinished()
   }
 
+  #delete(id: string, job: Job): void {
+    if (this.#jobs.delete(id)) {
+      this.#totalKept -= job.kept
+    }
+  }
+
   #trimFinished(): void {
-    let total = 0
+    if (this.#totalKept <= this.#maxTotalOutputBytes) {return}
     const finished: Array<[string, Job]> = []
     for (const entry of this.#jobs) {
-      total += entry[1].kept
       if (entry[1].final) {finished.push(entry)}
     }
-    if (total <= this.#maxTotalOutputBytes || finished.length === 0) {return}
-    finished.sort((a, b) => a[1].finishedAt - b[1].finishedAt)
+    if (finished.length === 0) {return}
+    finished.sort((a, b) => a[1].touchedAt - b[1].touchedAt || a[1].touchedSeq - b[1].touchedSeq)
     for (const [id, job] of finished) {
-      if (total <= this.#maxTotalOutputBytes) {break}
-      this.#jobs.delete(id)
-      total -= job.kept
+      if (this.#totalKept <= this.#maxTotalOutputBytes) {break}
+      this.#delete(id, job)
     }
   }
 
   #append(job: Job, chunk: Buffer): void {
     job.chunks.push(chunk)
     job.kept += chunk.length
+    this.#totalKept += chunk.length
     while (job.kept > this.#maxOutputBytes && job.chunks.length > 1) {
       const oldest = job.chunks.shift()
       if (!oldest) { break }
       job.kept -= oldest.length
+      this.#totalKept -= oldest.length
       job.dropped += oldest.length
     }
+    if (this.#totalKept > this.#maxTotalOutputBytes) {this.#trimFinished()}
     const frame: ExecFrame = { out: chunk.toString('base64') }
     for (const listener of job.listeners) {listener(frame)}
   }
 
   #finish(job: Job, final: Final): void {
+    const now = this.#now()
     job.final = final
-    job.finishedAt = this.#now()
+    job.finishedAt = now
+    job.touchedAt = now
+    job.touchedSeq = ++this.#accessSeq
     for (const listener of job.listeners) {listener(final)}
     job.listeners.clear()
     this.#trimFinished()

@@ -26,7 +26,7 @@ Runtime code uses the Bun API wherever Bun has one:
 
 `constantTimeEqual` lives in `packages/protocol/src/auth.ts` so the server, the sandbox and `packages/internal` compare secrets the same way; `packages/sandbox` depends on the protocol for it, which its image already carries (`deploy/Dockerfile` copies `packages/protocol/src`).
 
-`scripts/check-server-boundary.ts` (part of `bun test`) fails a runtime file that imports a `node:` specifier outside that allowlist and names the Bun API to use instead. Tests, scripts, and `scripts/pi-rpc-capture.ts` — which drives the real `node` binary to capture Pi's RPC fixtures — are outside the guard.
+`scripts/check-server-boundary.ts` (run by `bun run test` and via `apps/web/test/server-boundary.test.ts` in `bun test`) fails a runtime file that imports a `node:` specifier outside that allowlist and names the Bun API to use instead. Tests, scripts, and `scripts/pi-rpc-capture.ts` — which drives the real `node` binary to capture Pi's RPC fixtures — are outside the guard.
 
 ## Measured
 

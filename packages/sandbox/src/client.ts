@@ -20,9 +20,19 @@ export class SandboxOperationError extends Error {
 }
 
 /** The sandbox could not be reached or refused the request; the operation did not run. */
-export class SandboxUnavailableError extends Error {}
+export class SandboxUnavailableError extends Error {
+  readonly status: number | undefined
+  constructor(message: string, status?: number) {
+    super(message)
+    this.status = status
+  }
+}
 
 const invalidPayload = Symbol('invalid-sandbox-payload')
+
+function snippetOf(text: string): string {
+  return text.trim().slice(0, 200)
+}
 
 async function parseSandboxJson<T>(response: Response, context: string, extract: (body: unknown) => T | typeof invalidPayload): Promise<T> {
   const text = await response.text()
@@ -30,11 +40,16 @@ async function parseSandboxJson<T>(response: Response, context: string, extract:
   try {
     parsed = JSON.parse(text)
   } catch {
-    const snippet = text.trim().slice(0, 200)
-    throw new SandboxUnavailableError(`the sandbox returned non-JSON for ${context} (${response.status})${snippet ? `: ${snippet}` : ''}`)
+    const snippet = snippetOf(text)
+    throw new SandboxUnavailableError(
+      `the sandbox returned non-JSON for ${context} (${response.status})${snippet ? `: ${snippet}` : ''}`,
+      response.status,
+    )
   }
   const value = extract(parsed)
-  if (value === invalidPayload) {throw new SandboxUnavailableError(`invalid sandbox ${context} response`)}
+  if (value === invalidPayload) {
+    throw new SandboxUnavailableError(`invalid sandbox ${context} response (${response.status})`, response.status)
+  }
   return value
 }
 
@@ -72,7 +87,11 @@ export class SandboxClient {
     }
     if (!response.ok) {
       const text = await response.text().catch(() => '')
-      throw new SandboxUnavailableError(`the sandbox answered ${response.status}${text ? `: ${text}` : ''}`)
+      const snippet = snippetOf(text)
+      throw new SandboxUnavailableError(
+        `the sandbox answered ${response.status}${snippet ? `: ${snippet}` : ''}`,
+        response.status,
+      )
     }
     return response
   }
@@ -100,7 +119,7 @@ export class SandboxClient {
   /**
    * Starts job `request.id` (or follows it, with `attach`) and streams its output to `onData`. Resolves with the exit code;
    * rejects with `aborted` or `timeout:<seconds>`, as Pi's local shell does, so its bash tool reports them the same way. `signal`
-   * kills the job. A request that fails, or a server that goes away, leaves the job running (ADR 0020).
+   * kills the job. A request that fails, or an agent that goes away, leaves the job running (ADR 0020).
    */
   async exec(request: JobRequest, { onData, signal }: { onData: (data: Buffer) => void; signal?: AbortSignal }): Promise<{ exitCode: number | null }> {
     if (signal?.aborted) {throw new Error('aborted')}
@@ -112,7 +131,7 @@ export class SandboxClient {
     signal?.addEventListener('abort', onAbort, { once: true })
     try {
       const response = await this.#post(sandboxPaths.exec, request, reading.signal)
-      if (!response.body) { throw new SandboxUnavailableError('the sandbox returned no command stream') }
+      if (!response.body) { throw new SandboxUnavailableError(`the sandbox returned no command stream (${response.status})`, response.status) }
       const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
       let buffer = ''
       try {
@@ -122,9 +141,19 @@ export class SandboxClient {
           buffer += value
           let newline: number
           while ((newline = buffer.indexOf('\n')) >= 0) {
-            const frame: unknown = JSON.parse(buffer.slice(0, newline))
-            if (!execFrame(frame)) { throw new SandboxUnavailableError('invalid sandbox command frame') }
+            const line = buffer.slice(0, newline)
             buffer = buffer.slice(newline + 1)
+            let frame: unknown
+            try {
+              frame = JSON.parse(line)
+            } catch {
+              const snippet = snippetOf(line)
+              throw new SandboxUnavailableError(
+                `the sandbox returned non-JSON command frame (${response.status})${snippet ? `: ${snippet}` : ''}`,
+                response.status,
+              )
+            }
+            if (!execFrame(frame)) { throw new SandboxUnavailableError(`invalid sandbox command frame (${response.status})`, response.status) }
             if ('out' in frame) {onData(Buffer.from(frame.out, 'base64'))}
             else if ('exit' in frame) {return { exitCode: frame.exit }}
             else {throw new SandboxOperationError(frame.error)}
@@ -133,7 +162,7 @@ export class SandboxClient {
       } finally {
         reader.releaseLock()
       }
-      throw new SandboxUnavailableError('the sandbox closed the command stream before it ended')
+      throw new SandboxUnavailableError(`the sandbox closed the command stream before it ended (${response.status})`, response.status)
     } catch (error) {
       if (signal?.aborted) { throw new Error('aborted', { cause: error }) }
       throw error

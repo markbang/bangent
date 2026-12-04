@@ -1,5 +1,5 @@
 /**
- * The wire between the server, where Pi thinks, and the sandbox, where Pi's tools act (ADR 0019). Every request is a POST with a
+ * The wire between the agent, where Pi thinks, and the sandbox, where Pi's tools act (ADR 0019, ADR 0022). Every request is a POST with a
  * JSON body and `Authorization: Bearer <token>`. An operation that fails answers 422 with `{ error }`, carrying the
  * filesystem's `code` (`ENOENT`, `EACCES`, …) so Pi's tools report it as they would locally.
  */
