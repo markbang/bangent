@@ -2,13 +2,14 @@ package dev.bangent.app.ui.chat
 
 import dev.bangent.app.ui.theme.Motion
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.VisibilityThreshold
+import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.ui.geometry.Offset
@@ -18,6 +19,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -54,8 +56,10 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -675,50 +679,57 @@ private fun ScrollToBottomPill(
     val colors = Bangent.colors
     val label = stringResource(R.string.reading_scroll_to_bottom)
     val liveLabel = stringResource(R.string.reading_streaming_live)
-    AnimatedVisibility(
-        visible = visible,
-        modifier = modifier,
-        enter = scaleIn(Motion.spatial(), initialScale = 0.72f) +
-            slideInVertically(Motion.spatial(IntOffset.VisibilityThreshold)) { it / 2 } +
-            fadeIn(Motion.base()),
-        exit = scaleOut(Motion.fast(), targetScale = 0.8f) +
-            slideOutVertically(Motion.fast()) { it / 2 } +
-            fadeOut(Motion.fast()),
-    ) {
-        val source = remember { MutableInteractionSource() }
-        Row(
-            Modifier
-                .heightIn(min = 44.dp)
-                .widthIn(min = 44.dp)
-                .semantics(mergeDescendants = true) {
-                    contentDescription = label
-                    if (streaming) stateDescription = liveLabel
-                }
-                .clickable(
-                    interactionSource = source,
-                    indication = null,
-                    role = Role.Button,
-                    onClick = onClick,
-                )
-                .pressScale(source)
-                .clip(CircleShape)
-                .background(colors.surface)
-                .border(1.dp, colors.hairline, CircleShape)
-                .indication(source, ripple(color = colors.ink))
-                .animateContentSize(Motion.size())
-                .padding(horizontal = if (streaming) 12.dp else 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+    Box(modifier) {
+        AnimatedVisibility(
+            visible = visible,
+            enter = scaleIn(Motion.spatial(0.005f), initialScale = 0.82f) +
+                slideInVertically(Motion.spatial(IntOffset.VisibilityThreshold)) { it / 3 } +
+                fadeIn(Motion.base()),
+            exit = scaleOut(Motion.fast(), targetScale = 0.85f) +
+                slideOutVertically(Motion.fast()) { it / 3 } +
+                fadeOut(Motion.fast()),
         ) {
-            if (streaming) {
-                DotLattice(size = 12.dp, color = colors.ink2, label = null)
+            val source = remember { MutableInteractionSource() }
+            Row(
+                Modifier
+                    .heightIn(min = 44.dp)
+                    .widthIn(min = 44.dp)
+                    .semantics(mergeDescendants = true) {
+                        contentDescription = label
+                        if (streaming) stateDescription = liveLabel
+                    }
+                    .clickable(
+                        interactionSource = source,
+                        indication = null,
+                        role = Role.Button,
+                        onClick = onClick,
+                    )
+                    .pressScale(source)
+                    .clip(CircleShape)
+                    .background(colors.surface)
+                    .border(1.dp, colors.hairline, CircleShape)
+                    .indication(source, ripple(color = colors.ink))
+                    .padding(horizontal = if (streaming) 12.dp else 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+            ) {
+                AnimatedVisibility(
+                    visible = streaming,
+                    enter = expandHorizontally(Motion.size(IntSize.VisibilityThreshold)) + fadeIn(Motion.base()),
+                    exit = shrinkHorizontally(Motion.size(IntSize.VisibilityThreshold)) + fadeOut(Motion.fast()),
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        DotLattice(size = 12.dp, color = colors.ink2, label = null)
+                        Spacer(Modifier.width(6.dp))
+                    }
+                }
+                Icon(
+                    imageVector = Icons.Outlined.KeyboardArrowDown,
+                    contentDescription = null,
+                    tint = colors.ink,
+                    modifier = Modifier.size(20.dp),
+                )
             }
-            Icon(
-                imageVector = Icons.Outlined.KeyboardArrowDown,
-                contentDescription = null,
-                tint = colors.ink,
-                modifier = Modifier.size(20.dp),
-            )
         }
     }
 }

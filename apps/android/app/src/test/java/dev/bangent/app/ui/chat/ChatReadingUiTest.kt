@@ -249,6 +249,7 @@ class ChatReadingUiTest {
         advanceFrames(500)
         composeRule.onNodeWithText("历史消息 1：请核对长列表阅读锁位。", substring = true).assertIsDisplayed()
         composeRule.onNodeWithContentDescription("回到底部")
+            .assertExists()
             .assertIsDisplayed()
             .assertMinTouchTarget()
 
@@ -295,7 +296,10 @@ class ChatReadingUiTest {
         composeRule.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
         composeRule.waitForIdle()
         composeRule.onNodeWithContentDescription("Show more").assertIsDisplayed().assertMinTouchHeight()
-        composeRule.onNodeWithContentDescription("Scroll to bottom").assertIsDisplayed().assertMinTouchTarget()
+        composeRule.onNodeWithContentDescription("Scroll to bottom")
+            .assertExists()
+            .assertIsDisplayed()
+            .assertMinTouchTarget()
         composeRule.onAllNodesWithContentDescription("Copy code")[0].assertMinTouchTarget()
 
         composeRule.onRoot().captureRoboImage(previewFile("chat_reading_dense_dark_en_412"))
@@ -327,7 +331,10 @@ class ChatReadingUiTest {
         composeRule.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
         composeRule.waitForIdle()
         composeRule.onNodeWithContentDescription("展开").assertIsDisplayed().assertMinTouchHeight()
-        composeRule.onNodeWithContentDescription("回到底部").assertIsDisplayed().assertMinTouchTarget()
+        composeRule.onNodeWithContentDescription("回到底部")
+            .assertExists()
+            .assertIsDisplayed()
+            .assertMinTouchTarget()
         composeRule.onAllNodesWithContentDescription("复制代码")[0].assertMinTouchTarget()
 
         composeRule.onRoot().captureRoboImage(previewFile("chat_reading_dense_light_zh_360"))
