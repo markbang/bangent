@@ -20,8 +20,10 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import android.content.ClipboardManager
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.animateScrollBy
@@ -31,6 +33,7 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.draw.clip
@@ -93,13 +96,20 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.bangent.app.R
 import dev.bangent.app.data.Block
 import dev.bangent.app.data.BuiltinCommand
+import dev.bangent.app.data.MAX_ATTACHMENTS
+import dev.bangent.app.data.PickedFile
 import dev.bangent.app.data.ProjectDto
 import dev.bangent.app.data.UserImage
+import dev.bangent.app.data.hasClipboardImage
 import dev.bangent.app.data.pickedFile
+import dev.bangent.app.data.readClipboardImages
 import dev.bangent.app.data.TranscriptCache
 import dev.bangent.app.data.string
 import dev.bangent.app.data.stringList
@@ -119,7 +129,9 @@ import dev.bangent.app.ui.components.pressScale
 import dev.bangent.app.ui.theme.Bangent
 import dev.bangent.app.ui.theme.Radius
 import dev.bangent.app.ui.theme.TextStyles
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import java.text.NumberFormat
 
@@ -136,9 +148,14 @@ fun ChatScreen(
     onBack: () -> Unit,
     onOpen: (String) -> Unit,
     onFiles: (String?) -> Unit,
+    hasClipboardImageOverride: Boolean? = null,
+    onPasteClipboardImageOverride: (() -> Unit)? = null,
 ) {
     val snackbar = remember { SnackbarHostState() }
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val scope = rememberCoroutineScope()
+    val clipboardUnreadable = stringResource(R.string.attachment_clipboard_unreadable)
     var renaming by rememberSaveable { mutableStateOf(false) }
     var deleting by rememberSaveable { mutableStateOf(false) }
     var usage by rememberSaveable { mutableStateOf(false) }
@@ -146,8 +163,35 @@ fun ChatScreen(
     var sharing by rememberSaveable { mutableStateOf(false) }
     var moving by rememberSaveable { mutableStateOf(false) }
     var previewImage by remember { mutableStateOf<UserImage?>(null) }
+    var previewAttachment by remember { mutableStateOf<PickedFile?>(null) }
     var scrollToBottomTrigger by remember { mutableIntStateOf(0) }
+    var clipboardHasImage by remember(context) { mutableStateOf(hasClipboardImage(context)) }
+
+    DisposableEffect(context, lifecycleOwner, hasClipboardImageOverride) {
+        if (hasClipboardImageOverride != null) {
+            return@DisposableEffect onDispose {}
+        }
+        val clipboard = context.getSystemService(ClipboardManager::class.java)
+        val refreshClipboard = { clipboardHasImage = hasClipboardImage(context) }
+        val clipListener = ClipboardManager.OnPrimaryClipChangedListener { refreshClipboard() }
+        val lifecycleObserver = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) refreshClipboard()
+        }
+        runCatching { clipboard?.addPrimaryClipChangedListener(clipListener) }
+        lifecycleOwner.lifecycle.addObserver(lifecycleObserver)
+        refreshClipboard()
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(lifecycleObserver)
+            runCatching { clipboard?.removePrimaryClipChangedListener(clipListener) }
+        }
+    }
+
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        actions.attach(uris.mapNotNull { uri -> runCatching { pickedFile(context, uri) }.getOrNull() })
+    }
+    val pickPhotos = rememberLauncherForActivityResult(
+        ActivityResultContracts.PickMultipleVisualMedia(MAX_ATTACHMENTS),
+    ) { uris ->
         actions.attach(uris.mapNotNull { uri -> runCatching { pickedFile(context, uri) }.getOrNull() })
     }
 
@@ -239,6 +283,26 @@ fun ChatScreen(
                     },
                     onStop = actions::abort,
                     onAttach = { pick.launch(arrayOf("*/*")) },
+                    onAttachPhotos = {
+                        pickPhotos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                    },
+                    hasClipboardImage = hasClipboardImageOverride ?: clipboardHasImage,
+                    onPasteClipboardImage = {
+                        if (onPasteClipboardImageOverride != null) {
+                            onPasteClipboardImageOverride()
+                        } else {
+                            scope.launch {
+                                val files = withContext(Dispatchers.IO) { readClipboardImages(context) }
+                                if (files.isNotEmpty()) {
+                                    actions.attach(files)
+                                } else {
+                                    clipboardHasImage = hasClipboardImage(context)
+                                    snackbar.showSnackbar(clipboardUnreadable)
+                                }
+                            }
+                        }
+                    },
+                    onPreviewAttachment = { previewAttachment = it },
                     onRemoveAttachment = actions::removeAttachment,
                     onCommand = actions::runCommand,
                     onWantCommands = actions::loadChoices,
@@ -332,6 +396,10 @@ fun ChatScreen(
 
     previewImage?.let { image ->
         ImagePreviewDialog(image = image, onDismiss = { previewImage = null })
+    }
+
+    previewAttachment?.let { file ->
+        PendingAttachmentPreviewDialog(file = file, onDismiss = { previewAttachment = null })
     }
 }
 

@@ -19,6 +19,7 @@ internal object DeviceQualifiers {
     const val EN_LIGHT_412 = "en-rUS-w412dp-h915dp-port-notnight-xhdpi"
     const val EN_DARK_412 = "en-rUS-w412dp-h915dp-port-night-xhdpi"
     const val EN_LIGHT_360 = "en-rUS-w360dp-h780dp-port-notnight-xhdpi"
+    const val EN_DARK_360 = "en-rUS-w360dp-h780dp-port-night-xhdpi"
     const val ZH_LIGHT_412 = "zh-rCN-w412dp-h915dp-port-notnight-xhdpi"
     const val ZH_DARK_412 = "zh-rCN-w412dp-h915dp-port-night-xhdpi"
     const val ZH_LIGHT_360 = "zh-rCN-w360dp-h780dp-port-notnight-xhdpi"

@@ -4,6 +4,7 @@ import kotlinx.coroutines.delay
 
 const val MAX_ATTACHMENT_BYTES = 10L * 1024 * 1024
 const val MAX_ATTACHMENT_CHUNK_BYTES = 1024 * 1024
+const val MAX_ATTACHMENTS = 20
 
 /** The server calls an upload makes, so the resume logic runs against a fake in tests. */
 interface UploadApi {
@@ -24,7 +25,115 @@ class PickedFile(
     val mediaType: String,
     val size: Long,
     val read: suspend (offset: Long, length: Int) -> ByteArray,
+) {
+    val id: String = java.util.UUID.randomUUID().toString()
+    val isImage: Boolean get() = isImageAttachment(name, mediaType)
+}
+
+/** In-memory attachment backed by an already-read byte buffer (e.g. clipboard images whose URI grant is transient). */
+fun pickedFileFromBytes(name: String, mediaType: String, bytes: ByteArray): PickedFile {
+    val snapshot = bytes.copyOf()
+    return PickedFile(name = name, mediaType = mediaType, size = snapshot.size.toLong()) { offset, length ->
+        val start = offset.toInt().coerceIn(0, snapshot.size)
+        val end = (start + length).coerceIn(start, snapshot.size)
+        snapshot.copyOfRange(start, end)
+    }
+}
+
+private val rasterAttachmentTypes = setOf(
+    "image/png",
+    "image/jpeg",
+    "image/jpg",
+    "image/gif",
+    "image/webp",
+    "image/bmp",
+    "image/heic",
+    "image/heif",
 )
+
+private val rasterAttachmentExtensions = setOf(
+    "png",
+    "jpg",
+    "jpeg",
+    "gif",
+    "webp",
+    "bmp",
+    "heic",
+    "heif",
+)
+
+/** Whether a pending attachment should render a raster image thumbnail preview. */
+fun isImageAttachment(name: String, mediaType: String): Boolean {
+    val normalized = mediaType.substringBefore(';').trim().lowercase(java.util.Locale.ROOT)
+    if (normalized in rasterAttachmentTypes) return true
+    if (normalized.isNotEmpty() && normalized != "application/octet-stream") return false
+    val ext = name.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT)
+    return ext.isNotEmpty() && ext != name.lowercase(java.util.Locale.ROOT) && ext in rasterAttachmentExtensions
+}
+
+/** Concise uppercase type badge for non-image attachment chips (e.g. PDF, JSON, TXT). */
+fun attachmentTypeLabel(name: String, mediaType: String): String {
+    val fileName = name.substringAfterLast('/').trim()
+    val ext = fileName.substringAfterLast('.', "").trim()
+    if (ext.isNotEmpty() && ext != fileName && ext.length <= 6 && ext.all { it.isLetterOrDigit() }) {
+        return ext.uppercase(java.util.Locale.ROOT)
+    }
+    val normalized = mediaType.substringBefore(';').trim().lowercase(java.util.Locale.ROOT)
+    return when (normalized) {
+        "application/pdf" -> "PDF"
+        "application/json" -> "JSON"
+        "application/zip", "application/x-zip-compressed" -> "ZIP"
+        "text/plain" -> "TXT"
+        "text/markdown" -> "MD"
+        "text/csv" -> "CSV"
+        "text/html" -> "HTML"
+        "image/jpeg" -> "JPG"
+        "image/png" -> "PNG"
+        "image/webp" -> "WEBP"
+        "image/gif" -> "GIF"
+        else -> {
+            val subtype = normalized.substringAfter('/', "").substringAfterLast('+').substringAfterLast('-')
+            if (subtype.isNotEmpty() && subtype != "octet-stream" && subtype.length <= 6 && subtype.all { it.isLetterOrDigit() }) {
+                subtype.uppercase(java.util.Locale.ROOT)
+            } else {
+                "FILE"
+            }
+        }
+    }
+}
+
+/** Compact human-readable byte size for pre-send attachment chips. */
+fun formatAttachmentSize(bytes: Long): String {
+    val safe = bytes.coerceAtLeast(0L)
+    return when {
+        safe < 1024L -> "$safe B"
+        safe < 1024L * 1024L -> String.format(java.util.Locale.ROOT, "%.1f KB", safe / 1024.0)
+        else -> String.format(java.util.Locale.ROOT, "%.1f MB", safe / (1024.0 * 1024.0))
+    }
+}
+
+/** Synthesizes a clean file name for pasted clipboard images when the provider omits or obscures it. */
+fun clipboardImageFileName(displayName: String?, mediaType: String, index: Int = 0): String {
+    val ext = imageExtensionForMediaType(mediaType)
+    val cleaned = displayName?.substringAfterLast('/')?.trim().orEmpty()
+    val hasMeaningfulName = cleaned.isNotEmpty() && !cleaned.all { it.isDigit() }
+    if (hasMeaningfulName) {
+        return if ('.' in cleaned) cleaned else "$cleaned.$ext"
+    }
+    val suffix = if (index <= 0) "" else "-${index + 1}"
+    return "pasted-image$suffix.$ext"
+}
+
+private fun imageExtensionForMediaType(mediaType: String): String =
+    when (mediaType.substringBefore(';').trim().lowercase(java.util.Locale.ROOT)) {
+        "image/jpeg", "image/jpg" -> "jpg"
+        "image/webp" -> "webp"
+        "image/gif" -> "gif"
+        "image/bmp" -> "bmp"
+        "image/heic" -> "heic"
+        "image/heif" -> "heif"
+        else -> "png"
+    }
 
 fun formatMegabytes(bytes: Long): String = String.format(java.util.Locale.ROOT, "%.1f MB", bytes / (1024.0 * 1024.0))
 

@@ -116,7 +116,13 @@ internal class FakeBangentServer(
                 jsonResponse(CHOICES_JSON)
 
             path == "/api/sessions/$PRIMARY_SESSION_ID/files/check" && method == "POST" ->
-                jsonResponse("""{"files":[]}""")
+                jsonResponse("""{"files":["README.md","src/SessionSync.kt","changes.diff"]}""")
+
+            path == "/api/sessions/$PRIMARY_SESSION_ID/files" && method == "GET" ->
+                handleFiles(request)
+
+            path == "/api/sessions/$PRIMARY_SESSION_ID/preview" && method == "GET" ->
+                handlePreview(request)
 
             path == "/api/sessions/$PRIMARY_SESSION_ID/trace" && method == "GET" -> {
                 val fromRaw = request.url.queryParameter("from").orEmpty()
@@ -149,6 +155,53 @@ internal class FakeBangentServer(
 
             else ->
                 jsonResponse("""{"error":{"code":"not-found","message":"Unhandled QA route $method $path"}}""", code = 404)
+        }
+    }
+
+    private fun handleFiles(request: RecordedRequest): MockResponse {
+        val query = request.url.queryParameter("q")
+        if (query != null) {
+            val matches = listOf("README.md", "src/SessionSync.kt", "changes.diff")
+                .filter { it.contains(query, ignoreCase = true) }
+            val body = matches.joinToString(prefix = """{"files":[""", postfix = "]}") {
+                JsonPrimitive(it).toString()
+            }
+            return jsonResponse(body)
+        }
+        val dir = request.url.queryParameter("dir").orEmpty()
+        return when (dir) {
+            "" -> jsonResponse(
+                """{"entries":[{"name":"src","kind":"folder"},{"name":"README.md","kind":"file"},{"name":"changes.diff","kind":"file"}]}""",
+            )
+            "src" -> jsonResponse(
+                """{"entries":[{"name":"SessionSync.kt","kind":"file"}]}""",
+            )
+            else -> jsonResponse("""{"entries":[]}""")
+        }
+    }
+
+    private fun handlePreview(request: RecordedRequest): MockResponse {
+        val filePath = request.url.queryParameter("path").orEmpty()
+        return when (filePath) {
+            "src/SessionSync.kt" -> MockResponse.Builder()
+                .code(200)
+                .addHeader("Content-Type", "text/plain; charset=utf-8")
+                .body(SAMPLE_CODE_FILE)
+                .build()
+
+            "README.md" -> MockResponse.Builder()
+                .code(200)
+                .addHeader("Content-Type", "text/markdown; charset=utf-8")
+                .body(SAMPLE_MARKDOWN_FILE)
+                .build()
+
+            "changes.diff" -> MockResponse.Builder()
+                .code(200)
+                .addHeader("Content-Type", "text/x-diff; charset=utf-8")
+                .body(SAMPLE_DIFF_FILE)
+                .build()
+
+            else -> jsonResponse("""{"code":"not-found","message":"Missing $filePath"}""", code = 404)
         }
     }
 
@@ -400,6 +453,38 @@ internal class FakeBangentServer(
         const val PRIMARY_SESSION_TITLE = "SessionSync backoff & 代码评审"
         const val SECONDARY_SESSION_TITLE = "Android M3E 动效与发布门禁"
         const val DEFAULT_REPLY = "已验证 Edge-to-edge 边距、IME 避让与系统 CJK 字体渲染。"
+
+        val SAMPLE_CODE_FILE = """
+            package dev.bangent.app.ui.chat
+
+            /** Computes bounded exponential reconnect delay without waking background sockets. */
+            fun computeReconnectWindowMs(attempt: Int, initialMs: Long = 1000L, maxMs: Long = 15000L): Long {
+                val shift = attempt.coerceIn(0, 4)
+                return (initialMs shl shift).coerceAtMost(maxMs)
+            }
+        """.trimIndent()
+
+        val SAMPLE_MARKDOWN_FILE = """
+            ## Native Compose File Viewer
+
+            Bangent previews project files directly in **Compose** with shared neutral paper tokens,
+            horizontal code scrolling, and zero WebView flicker.
+
+            - Supports **Markdown**, **Diff**, **Code**, and **Images**
+            - 中文与 English 混排均保持 `15sp` 正文与 `>=44dp` 触控热区
+
+            ```kotlin
+            val nativeViewerReady = true
+            ```
+        """.trimIndent()
+
+        val SAMPLE_DIFF_FILE = """
+            --- a/FilesScreen.kt
+            +++ b/FilesScreen.kt
+            @@ -190,2 +190,2 @@
+            -is FileContent.Html -> StaticPage(content.html)
+            +is FileContent.Text -> CodeFileViewer(content)
+        """.trimIndent()
 
         private const val TAG = "FakeBangentServer"
         private const val SESSION_TOKEN = "qa-session-token"

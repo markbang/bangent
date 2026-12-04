@@ -192,10 +192,11 @@ class FilesViewModelTest {
     }
 
     @Test
-    fun `preview maps text, html, 413, 415, 404, binary fallback, refresh, back, and initial file`() = runBlocking {
+    fun `preview maps markdown, code, html as code, diff, binary safety, 413, 415, 404, truncation, refresh, back, and initial file`() = runBlocking {
         Dispatchers.setMain(UnconfinedTestDispatcher())
 
         var textLoads = 0
+        val hugeText = (1..(MAX_PREVIEW_LINES + 50)).joinToString("\n") { "line-$it" }
         val api = fakeApi { request ->
             when {
                 request.url.encodedPath.endsWith("/files") -> jsonResponse(request, """{"entries":[]}""")
@@ -206,10 +207,14 @@ class FilesViewModelTest {
                             rawResponse(request, "hello v$textLoads".toByteArray(), "text/plain")
                         }
                         "index.html" -> rawResponse(request, "<h1>Bangent</h1>".toByteArray(), "text/html")
+                        "patch.diff" -> rawResponse(request, "--- a/x.kt\n+++ b/x.kt\n+val ok = true".toByteArray(), "text/plain")
+                        "long.log" -> rawResponse(request, hugeText.toByteArray(), "text/plain")
+                        "sneaky.txt" -> rawResponse(request, byteArrayOf(0x41, 0x00, 0x42), "text/plain")
                         "huge.log" -> jsonResponse(request, """{"code":"too-large","message":"too large"}""", code = 413)
                         "blob.bin" -> jsonResponse(request, """{"code":"binary","message":"binary"}""", code = 415)
                         "missing.kt" -> jsonResponse(request, """{"code":"not-found","message":"missing"}""", code = 404)
                         "archive.tar" -> rawResponse(request, byteArrayOf(0, 1, 2), "application/octet-stream")
+                        "report.pdf" -> rawResponse(request, "%PDF-1.7\n".toByteArray(), "application/pdf")
                         else -> jsonResponse(request, """{"code":"not-found","message":"missing"}""", code = 404)
                     }
                 }
@@ -218,14 +223,61 @@ class FilesViewModelTest {
         }
 
         val vm = createViewModel(api, sessionId = "s1", initial = "README.md")
-        assertEquals(FileContent.Text("hello v1"), vm.awaitContent())
+        assertEquals(
+            FileContent.Text(
+                text = "hello v1",
+                kind = TextPreviewKind.Markdown,
+                language = "markdown",
+                totalLines = 1,
+                shownLines = 1,
+                totalBytes = "hello v1".length,
+                truncated = false,
+            ),
+            vm.awaitContent(),
+        )
         assertEquals("README.md", vm.state.value.viewing)
 
         vm.refresh()
-        assertEquals(FileContent.Text("hello v2"), vm.awaitContent())
+        assertEquals(
+            FileContent.Text(
+                text = "hello v2",
+                kind = TextPreviewKind.Markdown,
+                language = "markdown",
+                totalLines = 1,
+                shownLines = 1,
+                totalBytes = "hello v2".length,
+                truncated = false,
+            ),
+            vm.awaitContent(),
+        )
 
         vm.open("index.html")
-        assertEquals(FileContent.Html("<h1>Bangent</h1>"), vm.awaitContent())
+        assertEquals(
+            FileContent.Text(
+                text = "<h1>Bangent</h1>",
+                kind = TextPreviewKind.Code,
+                language = "html",
+                totalLines = 1,
+                shownLines = 1,
+                totalBytes = "<h1>Bangent</h1>".length,
+                truncated = false,
+            ),
+            vm.awaitContent(),
+        )
+
+        vm.open("patch.diff")
+        val diff = vm.awaitContent() as FileContent.Text
+        assertEquals(TextPreviewKind.Diff, diff.kind)
+        assertEquals("diff", diff.language)
+
+        vm.open("long.log")
+        val truncated = vm.awaitContent() as FileContent.Text
+        assertTrue(truncated.truncated)
+        assertEquals(MAX_PREVIEW_LINES, truncated.shownLines)
+        assertEquals(MAX_PREVIEW_LINES + 50, truncated.totalLines)
+
+        vm.open("sneaky.txt")
+        assertEquals(FileContent.Failed(R.string.files_binary), vm.awaitContent())
 
         vm.open("huge.log")
         assertEquals(FileContent.Failed(R.string.files_too_large), vm.awaitContent())
@@ -237,6 +289,9 @@ class FilesViewModelTest {
         assertEquals(FileContent.Failed(R.string.files_unavailable), vm.awaitContent())
 
         vm.open("archive.tar")
+        assertEquals(FileContent.Failed(R.string.files_binary), vm.awaitContent())
+
+        vm.open("report.pdf")
         assertEquals(FileContent.Failed(R.string.files_unavailable), vm.awaitContent())
 
         vm.back()

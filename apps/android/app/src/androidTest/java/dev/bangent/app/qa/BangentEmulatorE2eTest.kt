@@ -150,6 +150,44 @@ class BangentEmulatorE2eTest {
         )
         captureDeviceScreenshot("06_chat_sent_reply")
 
+        // 5b. Native Compose file browser: browse tree, open Kotlin code with one-tap copy, open Markdown, and return.
+        composeRule.onNodeWithContentDescription("Open files").performClick()
+        composeRule.waitUntilText("README.md")
+        composeRule.onNodeWithText("Files").assertIsDisplayed()
+        composeRule.onNodeWithText("src").assertIsDisplayed()
+        composeRule.onNodeWithText("README.md").assertIsDisplayed()
+        composeRule.waitForIdle()
+        captureDeviceScreenshot("10_files_tree")
+
+        composeRule.onNodeWithText("src").performClick()
+        composeRule.waitUntilText("SessionSync.kt")
+        composeRule.onNodeWithText("SessionSync.kt").performClick()
+        composeRule.waitUntilText("computeReconnectWindowMs", substring = true)
+        composeRule.onNodeWithText("src/SessionSync.kt").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Copy file").assertIsDisplayed().performClick()
+        composeRule.waitUntilContentDescription("Copied")
+        val copiedFile = clipboardText().orEmpty()
+        assertTrue(
+            "Expected native file viewer copy to populate clipboard, got: $copiedFile",
+            copiedFile.contains("computeReconnectWindowMs"),
+        )
+        composeRule.waitForIdle()
+        captureDeviceScreenshot("11_files_code_viewer")
+
+        composeRule.onNodeWithContentDescription("Files").performClick()
+        composeRule.waitUntilText("README.md")
+        composeRule.onNodeWithText("README.md").performClick()
+        composeRule.waitUntilText("Native Compose File Viewer", substring = true)
+        composeRule.onNodeWithText("Source").assertIsDisplayed()
+        composeRule.waitForIdle()
+        captureDeviceScreenshot("12_files_markdown_viewer")
+
+        composeRule.onNodeWithContentDescription("Files").performClick()
+        composeRule.waitUntilText("README.md")
+        composeRule.onNodeWithContentDescription("Back").performClick()
+        composeRule.waitUntilText(FakeBangentServer.PRIMARY_SESSION_TITLE)
+        composeRule.waitUntilTextGone("README.md")
+
         // 6. Settings: English/Light -> in-app Simplified Chinese + Dark appearance.
         composeRule.onNodeWithContentDescription("Back").performClick()
         composeRule.waitUntilContentDescription("Settings")
