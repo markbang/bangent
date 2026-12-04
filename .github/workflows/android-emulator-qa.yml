@@ -93,7 +93,7 @@ jobs:
           disable-linux-hw-accel: false
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           script: |
-            set -euo pipefail
+            bash -euo pipefail <<'SCRIPT'
             SHOT_DIR="${QA_OUT_DIR}/screenshots"
             mkdir -p "$SHOT_DIR"
 
@@ -119,6 +119,7 @@ jobs:
             ls -lh "$SHOT_DIR" || true
 
             exit "$TEST_EXIT"
+            SCRIPT
 
       - name: Run M3E motion showcase with screenrecord (animations enabled)
         uses: reactivecircus/android-emulator-runner@v2.38.0
@@ -133,7 +134,7 @@ jobs:
           disable-linux-hw-accel: false
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           script: |
-            set -euo pipefail
+            bash -euo pipefail <<'SCRIPT'
             mkdir -p "${QA_OUT_DIR}"
 
             adb shell settings put global window_animation_scale 1.0
@@ -173,6 +174,7 @@ jobs:
               echo "::error::M3E motion instrumentation test failed"
               exit 1
             fi
+            SCRIPT
 
       - name: Generate M3E motion contact sheet
         if: always()
