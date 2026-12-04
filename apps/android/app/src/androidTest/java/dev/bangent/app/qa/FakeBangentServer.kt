@@ -169,6 +169,7 @@ internal class FakeBangentServer(
             return sseImmediate(": closed\n\n")
         }
         if (lastEventId == "e1:4") {
+            Log.i(TAG, "SSE keepalive settled for session=$PRIMARY_SESSION_ID")
             return keepAliveSse(": settled\n\n")
         }
         while (!closing.get() && latestPrompt.get() == null) {
@@ -191,6 +192,10 @@ internal class FakeBangentServer(
             append("""data: {"type":"agent_settled"}""")
             append("\n\n")
         }
+        Log.i(
+            TAG,
+            "SSE emit e1:2..e1:4 for session=$PRIMARY_SESSION_ID (promptLen=${promptText.length}, bytes=${payload.toByteArray(Charsets.UTF_8).size})",
+        )
         return keepAliveSse(payload)
     }
 
@@ -202,14 +207,15 @@ internal class FakeBangentServer(
             .build()
 
     private fun keepAliveSse(payload: String): MockResponse {
-        val bytes = payload.toByteArray(Charsets.UTF_8).size.toLong().coerceAtLeast(1L)
         val keepAliveLine = ": keepalive\n\n"
-        val repeatCount = ((bytes * 36) / keepAliveLine.length + 1).toInt()
+        val payloadBytes = payload.toByteArray(Charsets.UTF_8).size.toLong()
+        val burstBytes = (payloadBytes + keepAliveLine.length).coerceAtLeast(1L)
+        val repeatCount = ((burstBytes * 36) / keepAliveLine.length + 1).toInt()
         return MockResponse.Builder()
             .code(200)
             .addHeader("Content-Type", "text/event-stream")
             .body(payload + keepAliveLine.repeat(repeatCount))
-            .throttleBody(bytes, 5, TimeUnit.SECONDS)
+            .throttleBody(burstBytes, 5, TimeUnit.SECONDS)
             .build()
     }
 

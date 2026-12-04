@@ -239,4 +239,36 @@ class ThreadScrollTest {
         assertNull(jumpPreScrollIndex(firstVisibleIndex = 10, targetIndex = 20, maxSmoothSpan = 12))
         assertEquals(28, jumpPreScrollIndex(firstVisibleIndex = 2, targetIndex = 40, maxSmoothSpan = 12))
     }
+
+    @Test
+    fun `submitting a prompt re-pins scroll state while unsolicited updates stay locked`() {
+        val scrolledUp = ViewportMetrics(
+            totalItemsCount = 15,
+            firstVisibleIndex = 2,
+            firstVisibleOffset = 0,
+            lastVisibleIndex = 6,
+            distanceToBottomPx = 900,
+            canScrollForward = true,
+            canScrollBackward = true,
+            isScrollInProgress = false,
+        )
+        val locked = ThreadScrollState(pinnedToBottom = false, hasPositionedInitial = true)
+
+        // Without submitting, incoming messages never steal scroll lock.
+        val afterPassiveGrowth = onViewportChanged(
+            state = locked,
+            previous = scrolledUp,
+            current = scrolledUp.copy(totalItemsCount = 16, distanceToBottomPx = 1100),
+            thresholdPx = thresholdPx,
+            jumpingToBottom = false,
+        )
+        assertFalse(afterPassiveGrowth.pinnedToBottom)
+        assertFalse(shouldAutoFollow(afterPassiveGrowth, isScrollInProgress = false))
+
+        // Submitting a new prompt re-pins to bottom immediately.
+        val repinned = onPromptSubmitted(afterPassiveGrowth)
+        assertTrue(repinned.pinnedToBottom)
+        assertTrue(repinned.hasPositionedInitial)
+        assertTrue(shouldAutoFollow(repinned, isScrollInProgress = false))
+    }
 }

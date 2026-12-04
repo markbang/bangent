@@ -269,6 +269,78 @@ class ChatReadingUiTest {
     }
 
     @Test
+    @Config(qualifiers = DeviceQualifiers.EN_LIGHT_412)
+    fun chatReading_sendingWhileScrolledUpRepinsToBottomAndRevealsReply_lightEn412() {
+        composeRule.mainClock.autoAdvance = false
+
+        val prompt = "Check scroll-to-bottom on send"
+        val reply = "Fresh reply visible immediately after send."
+        var sendCount = 0
+        var uiState by mutableStateOf(
+            ChatUiState(
+                loading = false,
+                draft = prompt,
+                view = longConversationView(streaming = false, streamingBody = ""),
+                title = "Send repin check",
+                project = "bangent",
+                choices = ChoicesDto(
+                    models = listOf(ModelDto(provider = "anthropic", id = "claude-sonnet-4", name = "Claude Sonnet 4")),
+                ),
+            ),
+        )
+        val actions = object : ChatActions by NoOpChatActions {
+            override fun onDraftChange(text: String) {
+                uiState = uiState.copy(draft = text)
+            }
+
+            override fun send(behavior: String?) {
+                sendCount++
+                uiState = uiState.copy(draft = "")
+            }
+        }
+
+        composeRule.setContent {
+            BangentPreviewSurface(darkTheme = false) {
+                ChatScreen(
+                    state = uiState,
+                    actions = actions,
+                    onBack = {},
+                    onOpen = {},
+                    onFiles = {},
+                )
+            }
+        }
+
+        advanceFrames(400)
+        composeRule.onNodeWithText("第 10 轮回复", substring = true).assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Scroll to bottom").assertDoesNotExist()
+
+        // Scroll up into history: reading lock engages and scroll-to-bottom pill appears.
+        composeRule.onNode(hasScrollToIndexAction()).performScrollToIndex(0)
+        advanceFrames(500)
+        composeRule.onNodeWithText("历史消息 1：请核对长列表阅读锁位。", substring = true).assertIsDisplayed()
+        assertPillDisplayed("Scroll to bottom")
+
+        // Without sending, incoming streaming output must NOT steal the reader's scroll position.
+        uiState = uiState.copy(view = longConversationView(streaming = true, streamingBody = "val passive = 1"))
+        advanceFrames(300)
+        composeRule.onNodeWithText("历史消息 1：请核对长列表阅读锁位。", substring = true).assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Scroll to bottom").assertIsDisplayed()
+
+        // Clicking Send while scrolled up re-pins to bottom immediately and hides the pill.
+        composeRule.onNodeWithContentDescription("Send").performClick()
+        advanceFrames(600)
+        assertEquals(1, sendCount)
+        composeRule.onNodeWithContentDescription("Scroll to bottom").assertDoesNotExist()
+
+        // Subsequent SSE user message + assistant reply auto-follow cleanly into view.
+        uiState = uiState.copy(view = longConversationView(streaming = false, streamingBody = "", extraTurn = prompt to reply))
+        advanceFrames(600)
+        composeRule.onNodeWithText(reply, substring = true).assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Scroll to bottom").assertDoesNotExist()
+    }
+
+    @Test
     @Config(qualifiers = DeviceQualifiers.EN_DARK_412)
     fun chatReading_denseTableCodeAndPill_darkEn412() {
         composeRule.setContent {
@@ -356,7 +428,11 @@ class ChatReadingUiTest {
         }
     }
 
-    private fun longConversationView(streaming: Boolean, streamingBody: String): ViewDto {
+    private fun longConversationView(
+        streaming: Boolean,
+        streamingBody: String,
+        extraTurn: Pair<String, String>? = null,
+    ): ViewDto {
         val messages = buildString {
             append('[')
             for (i in 1..10) {
@@ -365,6 +441,15 @@ class ChatReadingUiTest {
                     """
                     {"role":"user","content":"历史消息 $i：请核对长列表阅读锁位。"},
                     {"role":"assistant","content":[{"type":"text","contentIndex":0,"text":"第 $i 轮回复：包含 **加粗**、`inlineCode` 与多行说明，确保列表高度足以触发滚动。"}]}
+                    """.trimIndent(),
+                )
+            }
+            if (extraTurn != null) {
+                append(',')
+                append(
+                    """
+                    {"role":"user","content":${JsonPrimitive(extraTurn.first)}},
+                    {"role":"assistant","content":[{"type":"text","contentIndex":0,"text":${JsonPrimitive(extraTurn.second)}}]}
                     """.trimIndent(),
                 )
             }
