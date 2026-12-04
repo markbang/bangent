@@ -43,6 +43,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -175,26 +177,26 @@ class SessionsViewModelTest {
 
     @Test
     fun `deleting selected project resets scope, removes its chats, and merges archived pages without duplicates`() = runBlocking {
-        val deletedProjects = mutableListOf<String>()
+        val deletedProjects = ConcurrentHashMap.newKeySet<String>()
         val failLoad = AtomicBoolean(false)
+        val allowLiveEvent = CountDownLatch(1)
+        val livePayload = "data: {\"type\":\"upsert\",\"session\":{\"id\":\"s-live\",\"title\":\"Live\",\"project\":\"beta\",\"updatedAt\":500}}\n\n"
         val server = startServer { request ->
             val accept = request.headers["Accept"].orEmpty()
             val path = request.url.encodedPath
-            val builder = MockResponse.Builder()
             when {
                 path == "/api/sessions" && accept.contains("text/event-stream") -> {
-                    builder
-                        .addHeader("Content-Type", "text/event-stream")
-                        .body("data: {\"type\":\"upsert\",\"session\":{\"id\":\"s-live\",\"title\":\"Live\",\"project\":\"beta\",\"updatedAt\":500}}\n\n" + " ".repeat(10))
-                        .throttleBody(10, 8, TimeUnit.SECONDS)
+                    allowLiveEvent.await(5, TimeUnit.SECONDS)
+                    sseResponse(livePayload)
                 }
                 path == "/api/sessions" && request.method == "GET" -> {
+                    val builder = MockResponse.Builder()
                     if (failLoad.get()) {
                         builder.code(500).body("""{"error":{"code":"internal","message":""}}""")
                     } else if (request.url.queryParameter("archived") == "1") {
                         builder.body(
                             """{"sessions":[
-                                {"id":"s1","title":"Active duplicate","project":"alpha","updatedAt":100},
+                                {"id":"s2","title":"Beta duplicate","project":"beta","updatedAt":200},
                                 {"id":"s-arch","title":"Old chat","project":"beta","archived":true,"updatedAt":50}
                             ]}""",
                         )
@@ -203,22 +205,25 @@ class SessionsViewModelTest {
                     } else {
                         val alphaSessions = if ("alpha" in deletedProjects) "" else """{"id":"s1","title":"Alpha chat","project":"alpha","updatedAt":100},"""
                         builder.body("""{"sessions":[$alphaSessions{"id":"s2","title":"Beta chat","project":"beta","updatedAt":200}],"nextCursor":"c2"}""")
-                    }
+                    }.build()
                 }
-                path == "/api/projects" && request.method == "GET" -> {
-                    builder.body("""{"projects":[{"id":"alpha","name":"Alpha"},{"id":"beta","name":"Beta"}]}""")
-                }
+                path == "/api/projects" && request.method == "GET" ->
+                    MockResponse.Builder().body("""{"projects":[{"id":"alpha","name":"Alpha"},{"id":"beta","name":"Beta"}]}""").build()
                 path == "/api/projects/alpha" && request.method == "DELETE" -> {
                     deletedProjects += "alpha"
-                    builder.code(204)
+                    MockResponse.Builder().code(204).build()
                 }
-                else -> builder.code(404)
-            }.build()
+                else -> MockResponse.Builder().code(404).build()
+            }
         }
 
         val vm = withContext(mainDispatcher) { createViewModel(server) }
+        withTimeout(5_000) {
+            vm.state.first { !it.loading && it.projects.size == 2 && it.sessions.map { s -> s.id }.toSet() == setOf("s1", "s2") }
+        }
+        allowLiveEvent.countDown()
         val loaded = withTimeout(5_000) {
-            vm.state.first { !it.loading && it.projects.size == 2 && it.sessions.any { s -> s.id == "s-live" } }
+            vm.state.first { it.sessions.any { s -> s.id == "s-live" } }
         }
         assertEquals(setOf("s1", "s2", "s-live"), loaded.sessions.map { it.id }.toSet())
 
@@ -255,6 +260,15 @@ class SessionsViewModelTest {
             vm.state.first { it.error != null }
         }
         assertEquals("res:error_load_chats", failed.error)
+    }
+
+    private fun sseResponse(payload: String): MockResponse {
+        val bytes = payload.toByteArray(Charsets.UTF_8).size.toLong().coerceAtLeast(1L)
+        return MockResponse.Builder()
+            .addHeader("Content-Type", "text/event-stream")
+            .body(payload + " ".repeat(bytes.toInt()))
+            .throttleBody(bytes, 8, TimeUnit.SECONDS)
+            .build()
     }
 
     private fun startServer(handler: (RecordedRequest) -> MockResponse): MockWebServer =

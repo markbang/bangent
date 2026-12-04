@@ -24,6 +24,7 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
@@ -41,6 +42,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -80,25 +82,21 @@ class ChatViewModelTest {
         val sseConnected = CompletableDeferred<Unit>()
         val server = startServer { request ->
             val path = request.url.encodedPath
-            val builder = MockResponse.Builder()
             when {
-                path == "/api/sessions/s1/snapshot" -> {
+                path == "/api/sessions/s1" && request.method == "GET" -> {
                     if (snapshotShouldFail.get()) {
-                        builder.code(500).body("""{"error":{"code":"boom","message":""}}""")
+                        MockResponse.Builder().code(500).body("""{"error":{"code":"boom","message":""}}""").build()
                     } else {
-                        builder.body(snapshotJson("s1", "Recovered chat", cursor = "e1:1"))
+                        MockResponse.Builder().body(snapshotJson("s1", "Recovered chat", cursor = "e1:1")).build()
                     }
                 }
                 path == "/api/sessions/s1/events" -> {
                     sseRequests.incrementAndGet()
                     sseConnected.complete(Unit)
-                    builder
-                        .addHeader("Content-Type", "text/event-stream")
-                        .body("id: e1:2\ndata: {\"type\":\"agent_settled\"}\n\n" + " ".repeat(10))
-                        .throttleBody(10, 8, TimeUnit.SECONDS)
+                    sseResponse("id: e1:2\ndata: {\"type\":\"agent_settled\"}\n\n")
                 }
-                else -> builder.code(404)
-            }.build()
+                else -> MockResponse.Builder().code(404).build()
+            }
         }
 
         val (vm, _) = withContext(mainDispatcher) { createViewModel(server, sessionId = "s1") }
@@ -126,27 +124,29 @@ class ChatViewModelTest {
         val snapshotShouldFail = AtomicBoolean(true)
         val foreground = MutableStateFlow(true)
         val server = startServer { request ->
-            val builder = MockResponse.Builder()
-            when (request.url.encodedPath) {
-                "/api/sessions/s1/snapshot" -> if (snapshotShouldFail.get()) {
-                    builder.code(503).body("""{"error":{"code":"down","message":""}}""")
+            when {
+                request.url.encodedPath == "/api/sessions/s1" && request.method == "GET" -> if (snapshotShouldFail.get()) {
+                    MockResponse.Builder().code(503).body("""{"error":{"code":"down","message":""}}""").build()
                 } else {
-                    builder.body(snapshotJson("s1", "Back online", cursor = "e1:1"))
+                    MockResponse.Builder().body(snapshotJson("s1", "Back online", cursor = "e1:1")).build()
                 }
-                "/api/sessions/s1/events" -> builder
-                    .addHeader("Content-Type", "text/event-stream")
-                    .body("data: {}\n\n" + " ".repeat(10))
-                    .throttleBody(10, 8, TimeUnit.SECONDS)
-                else -> builder.code(404)
-            }.build()
+                request.url.encodedPath == "/api/sessions/s1/events" -> sseResponse("data: {}\n\n")
+                else -> MockResponse.Builder().code(404).build()
+            }
         }
 
         val (vm, _) = withContext(mainDispatcher) { createViewModel(server, sessionId = "s1", foreground = foreground) }
         withTimeout(5_000) { vm.state.first { !it.loading && it.loadError != null } }
 
-        foreground.value = false
+        // Deliver false on mainDispatcher first so MutableStateFlow does not conflate false -> true.
+        withContext(mainDispatcher) {
+            foreground.value = false
+            yield()
+        }
         snapshotShouldFail.set(false)
-        foreground.value = true
+        withContext(mainDispatcher) {
+            foreground.value = true
+        }
 
         val recovered = withTimeout(5_000) { vm.state.first { it.loaded && it.loadError == null } }
         assertEquals("Back online", recovered.title)
@@ -157,21 +157,19 @@ class ChatViewModelTest {
         val savedDrafts = CopyOnWriteArrayList<String>()
         val draftSaved = CompletableDeferred<Unit>()
         val server = startServer { request ->
-            val builder = MockResponse.Builder()
-            when (request.url.encodedPath) {
-                "/api/sessions/s1/snapshot", "/api/sessions/s2/snapshot" ->
-                    builder.body(snapshotJson(request.url.pathSegments[2], "Chat", cursor = "e1:1"))
-                "/api/sessions/s1/events", "/api/sessions/s2/events" -> builder
-                    .addHeader("Content-Type", "text/event-stream")
-                    .body("data: {}\n\n" + " ".repeat(10))
-                    .throttleBody(10, 8, TimeUnit.SECONDS)
-                "/api/sessions/s1/draft", "/api/sessions/s2/draft" -> {
+            when {
+                (request.url.encodedPath == "/api/sessions/s1" || request.url.encodedPath == "/api/sessions/s2") &&
+                    request.method == "GET" ->
+                    MockResponse.Builder().body(snapshotJson(request.url.pathSegments[2], "Chat", cursor = "e1:1")).build()
+                request.url.encodedPath == "/api/sessions/s1/events" || request.url.encodedPath == "/api/sessions/s2/events" ->
+                    sseResponse("data: {}\n\n")
+                request.url.encodedPath == "/api/sessions/s1/draft" || request.url.encodedPath == "/api/sessions/s2/draft" -> {
                     savedDrafts += request.url.encodedPath + ":" + (request.body?.utf8().orEmpty())
                     draftSaved.complete(Unit)
-                    builder.code(204)
+                    MockResponse.Builder().code(204).build()
                 }
-                else -> builder.code(404)
-            }.build()
+                else -> MockResponse.Builder().code(404).build()
+            }
         }
 
         // Case 1: account signed out before onCleared -> zero PUT /draft calls.
@@ -215,23 +213,23 @@ class ChatViewModelTest {
     @Test
     fun `consecutive draft save failures surface draftSaveFailed and clear once retry succeeds`() = runBlocking {
         val draftAttempts = AtomicInteger(0)
+        val releaseThirdAttempt = CountDownLatch(1)
         val server = startServer { request ->
-            val builder = MockResponse.Builder()
-            when (request.url.encodedPath) {
-                "/api/sessions/s1/snapshot" -> builder.body(snapshotJson("s1", "Chat", cursor = "e1:1"))
-                "/api/sessions/s1/events" -> builder
-                    .addHeader("Content-Type", "text/event-stream")
-                    .body("data: {}\n\n" + " ".repeat(10))
-                    .throttleBody(10, 8, TimeUnit.SECONDS)
-                "/api/sessions/s1/draft" -> {
-                    if (draftAttempts.incrementAndGet() <= 2) {
-                        builder.code(503).body("""{"error":{"code":"unavailable","message":"busy"}}""")
+            when {
+                request.url.encodedPath == "/api/sessions/s1" && request.method == "GET" ->
+                    MockResponse.Builder().body(snapshotJson("s1", "Chat", cursor = "e1:1")).build()
+                request.url.encodedPath == "/api/sessions/s1/events" -> sseResponse("data: {}\n\n")
+                request.url.encodedPath == "/api/sessions/s1/draft" -> {
+                    val attempt = draftAttempts.incrementAndGet()
+                    if (attempt <= 2) {
+                        MockResponse.Builder().code(503).body("""{"error":{"code":"unavailable","message":"busy"}}""").build()
                     } else {
-                        builder.code(204)
+                        releaseThirdAttempt.await(5, TimeUnit.SECONDS)
+                        MockResponse.Builder().code(204).build()
                     }
                 }
-                else -> builder.code(404)
-            }.build()
+                else -> MockResponse.Builder().code(404).build()
+            }
         }
 
         val (vm, _) = withContext(mainDispatcher) {
@@ -246,6 +244,7 @@ class ChatViewModelTest {
 
         withContext(mainDispatcher) { vm.onDraftChange("draft under flaky network") }
         withTimeout(5_000) { vm.state.first { it.draftSaveFailed } }
+        releaseThirdAttempt.countDown()
         withTimeout(5_000) { vm.state.first { !it.draftSaveFailed } }
         assertTrue(draftAttempts.get() >= 3)
     }
@@ -293,6 +292,15 @@ class ChatViewModelTest {
         "cursor":${if (cursor == null) "null" else "\"$cursor\""},
         "history":{"before":null}
     }"""
+
+    private fun sseResponse(payload: String): MockResponse {
+        val bytes = payload.toByteArray(Charsets.UTF_8).size.toLong().coerceAtLeast(1L)
+        return MockResponse.Builder()
+            .addHeader("Content-Type", "text/event-stream")
+            .body(payload + " ".repeat(bytes.toInt()))
+            .throttleBody(bytes, 8, TimeUnit.SECONDS)
+            .build()
+    }
 
     private fun startServer(handler: (RecordedRequest) -> MockResponse): MockWebServer =
         MockWebServer().apply {
