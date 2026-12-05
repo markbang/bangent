@@ -2,7 +2,7 @@ import { Button, Disclosure, Spinner } from '@bangent/ui'
 import { breakpoint, color, radius, space, type } from '@bangent/ui/tokens.stylex'
 import type { SessionView } from '@bangent/sdk'
 import { create, props } from '@stylexjs/stylex'
-import { useMemo, useState } from 'react'
+import { memo, useMemo, useState } from 'react'
 import { useI18n } from '../i18n/locale'
 import type { Submission } from './use-submissions'
 import { ReplyText } from './reply-text'
@@ -97,8 +97,7 @@ const styles = create({
 function Collapsed({ label, text, testId, blockId }: { label: string; text: string; testId: string; blockId: string }) {
   const [open, setOpen] = useState(false)
   const search = useTranscriptSearch()
-  const shouldExpand = Boolean(search?.activeMatch?.expand.summary && search.activeMatch.expand.blockId === blockId)
-  useAutoExpandForSearch(open, setOpen, shouldExpand, search)
+  useAutoExpandForSearch(open, setOpen, search?.summary && search.messageId === blockId ? search : null)
   return (
     <div data-testid={testId}>
       <Disclosure open={open} onOpenChange={setOpen} trigger={<span {...props(styles.summary)}>{label}</span>}>
@@ -112,7 +111,7 @@ function AssistantBlock({ block, last, running, sessionId }: { block: Exclude<Bl
   const { t } = useI18n()
   switch (block.kind) {
     case 'text':
-      return <ReplyText text={block.text} streaming={block.streaming} searchScope={{ blockId: block.id }} />
+      return <ReplyText text={block.text} streaming={block.streaming} searchId={block.id} />
     case 'trace':
       return <ToolTrace items={block.items} blockId={block.id} pending={running && last} {...(sessionId !== undefined && { sessionId })} />
     case 'bash':
@@ -123,7 +122,7 @@ function AssistantBlock({ block, last, running, sessionId }: { block: Exclude<Bl
             {block.output ? (
               <>
                 {'\n'}
-                <HighlightedText text={block.output.replace(/\n$/, '')} scopeId={block.id} slot="bash-output" />
+                <HighlightedText text={block.output} scopeId={block.id} slot="bash-output" />
               </>
             ) : null}
           </pre>
@@ -160,11 +159,13 @@ export function SharedTranscript({ messages, userLabel }: { messages: ReadonlyAr
   </ol>
 }
 
-export function MessageList({
+export const MessageList = memo(function MessageList({
   view,
   sessionId,
   base = 0,
   earlier,
+  loadingEarlier = false,
+  partial = false,
   pending = [],
   awaiting = false,
   retry,
@@ -173,8 +174,9 @@ export function MessageList({
   sessionId?: string | undefined
   /** Pi's index of `view.messages[0]`, so block ids stay absolute across a page loaded before this one. */
   base?: number
-  /** Retries the page of messages before this one; absent unless loading it failed. */
-  earlier?: () => void
+  earlier?: (() => void) | undefined
+  loadingEarlier?: boolean
+  partial?: boolean
   pending?: ReadonlyArray<Submission>
   /** A run has started but Pi has not written anything yet: the reply's own row stands in. */
   awaiting?: boolean
@@ -183,18 +185,18 @@ export function MessageList({
   const { t } = useI18n()
   const blocks = useMemo(() => blocksOf(view, t, base), [view, t, base])
   return (
-    <ol data-testid="message-list" aria-live="polite" {...props(styles.list)}>
+    <ol data-testid="message-list" aria-live={partial ? 'off' : 'polite'} {...props(styles.list)}>
       {earlier ? (
         <li {...props(styles.earlier)}>
-          <Button variant="quiet" onClick={earlier} data-testid="load-earlier">
-            {t('transcript.loadEarlier')}
+          <Button variant="quiet" disabled={loadingEarlier} onClick={earlier} data-testid="load-earlier">
+            {t(loadingEarlier ? 'common.loading' : 'transcript.loadEarlier')}
           </Button>
         </li>
       ) : null}
       {blocks.map((block, index) => {
         if (block.kind === 'user') {
           return (
-            <li key={block.id} aria-label={t('common.you')} data-testid="user-message" data-turn={block.id} data-search-block-id={block.id} {...props(styles.user)}>
+            <li key={block.id} aria-label={t('common.you')} data-testid="user-message" data-turn={block.id} {...props(styles.user)}>
               {block.text ? <p {...props(styles.text)}><HighlightedText text={block.text} scopeId={block.id} slot="user" /></p> : null}
               {block.images.length > 0 ? (
                 <div {...props(styles.images)}>
@@ -207,7 +209,7 @@ export function MessageList({
           )
         }
         return (
-          <li key={block.id} aria-label={t('common.bangent')} data-testid={block.kind === 'text' ? 'assistant-message' : undefined} data-search-block-id={block.id} {...props(styles.assistant)}>
+          <li key={block.id} aria-label={t('common.bangent')} data-testid={block.kind === 'text' ? 'assistant-message' : undefined} {...props(styles.assistant)}>
             <AssistantBlock block={block} last={index === blocks.length - 1} running={view.running} sessionId={sessionId} />
           </li>
         )
@@ -229,4 +231,4 @@ export function MessageList({
       ) : null}
     </ol>
   )
-}
+})

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
 import { api } from '../api'
 import { warn } from '../warn'
 import { agentRetryMs, createRetryWaiter, isAgentRestarting } from './agent-restart'
+import { combineAbortSignals } from './combine-abort-signals'
 
 export type SessionLoad =
   | { status: 'loading'; restarting?: boolean }
@@ -11,6 +12,7 @@ export type SessionLoad =
   | {
       status: 'ready'
       snapshot: SessionSnapshot
+      traceEpoch?: string
       view: SessionView
       connected: boolean
       restarting: boolean
@@ -69,6 +71,8 @@ export function createSessionSync(options: {
   let before: string | null = null
   let connected = false
   let restarting = false
+  let traceEpoch: string | undefined
+  let stream: AbortController | undefined
 
   const publish = () => {
     if (!live()) {return}
@@ -76,7 +80,7 @@ export function createSessionSync(options: {
       options.onLoad(restarting ? { status: 'loading', restarting: true } : { status: 'loading' })
       return
     }
-    options.onLoad({ status: 'ready', snapshot, view, connected, restarting, base, before })
+    options.onLoad({ status: 'ready', snapshot, view, connected, restarting, base, before, ...(traceEpoch !== undefined && { traceEpoch }) })
   }
 
   const schedule = () => {
@@ -86,6 +90,9 @@ export function createSessionSync(options: {
 
   const restart = () => {
     cursor = null
+    traceEpoch = undefined
+    stream?.abort()
+    publish()
     wake()
   }
 
@@ -100,6 +107,7 @@ export function createSessionSync(options: {
       throw error
     }
     restarting = false
+    traceEpoch = snapshot.traceEpoch
     view = snapshot.view
     cursor = snapshot.cursor
     base = startOf(snapshot.history.before)
@@ -110,35 +118,44 @@ export function createSessionSync(options: {
 
   const follow = async (): Promise<'reset' | 'moved' | 'dropped'> => {
     if (cursor === null) {return 'dropped'}
-    for await (const { cursor: next, record } of client.events(options.sessionId, cursor, { compact: true, signal: options.signal })) {
-      if (!connected || restarting) {
-        connected = true
-        restarting = false
+    const controller = new AbortController()
+    stream = controller
+    const { signal, dispose } = combineAbortSignals(controller.signal, options.signal)
+    try {
+      for await (const { cursor: next, record } of client.events(options.sessionId, cursor, { compact: true, signal })) {
+        if (signal.aborted) {return 'dropped'}
+        if (!connected || restarting) {
+          connected = true
+          restarting = false
+          schedule()
+        }
+        if (record.type === 'bangent_reset') {traceEpoch = undefined; return 'reset'}
+        if (record.type === 'bangent_moved') {
+          options.onMoved(record.sessionId)
+          return 'moved'
+        }
+        if (record.type === 'bangent_messages') {traceEpoch = undefined; return 'reset'}
+        view = applyRecord(view, record)
+        if (next !== undefined) {cursor = next}
         schedule()
       }
-      if (record.type === 'bangent_reset') {return 'reset'}
-      if (record.type === 'bangent_moved') {
-        options.onMoved(record.sessionId)
-        return 'moved'
-      }
-      if (record.type === 'bangent_messages') {
-        base = 0
-        before = null
-      }
-      view = applyRecord(view, record)
-      if (next !== undefined) {cursor = next}
-      schedule()
+    } catch (error) {
+      if (!controller.signal.aborted) {throw error}
+    } finally {
+      dispose()
+      stream = undefined
     }
     return 'dropped'
   }
 
   /** Loads the page before `view`, and reports whether the view grew: the reader retries only what failed. */
   const loadEarlier = async () => {
-    if (before === null || !live()) {return false}
+    if (before === null || traceEpoch === undefined || !live()) {return false}
     try {
       const requested = before
-      const page = await client.history(options.sessionId, requested, { compact: true, signal: options.signal })
-      if (!live() || before !== requested) {return false}
+      const epoch = traceEpoch
+      const page = await client.history(options.sessionId, requested, { compact: true, traceEpoch: epoch, signal: options.signal })
+      if (!live() || before !== requested || traceEpoch !== epoch) {return false}
       // Records may have arrived while the page was in flight: prepend to the view as it is now, and keep its ids absolute.
       view = { ...view, messages: [...page.messages, ...view.messages] }
       base = startOf(page.before)
@@ -165,15 +182,18 @@ export function createSessionSync(options: {
         const ended = await follow()
         if (ended === 'moved') {return}
         connected = false
-        schedule()
-        if (ended === 'reset') {cursor = null}
-        else if (snapshot?.cursor === null) {await wait(idleMs)}
+        if (ended === 'reset') {
+          cursor = null
+          publish()
+        } else {schedule()}
+        if (cursor === null && live() && snapshot?.cursor !== null) {continue}
+        if (snapshot?.cursor === null) {await wait(idleMs)}
         else {await wait(retryMs)}
       } catch (error) {
         if (!live()) {return}
         connected = false
         restarting = isAgentRestarting(error)
-        if (restarting) {cursor = null}
+        if (restarting) {cursor = null; traceEpoch = undefined}
         publish()
         if (error instanceof ApiError && error.status === 404) {return options.onLoad({ status: 'missing' })}
         await wait(retryMs)

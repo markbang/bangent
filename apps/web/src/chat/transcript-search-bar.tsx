@@ -1,10 +1,9 @@
-import { IconButton, TextInput } from '@bangent/ui'
-import { border, color, space, type } from '@bangent/ui/tokens.stylex'
+import { Button, IconButton, TextInput, visuallyHidden } from '@bangent/ui'
+import { border, color, pointer, size, space, type } from '@bangent/ui/tokens.stylex'
 import { create, props } from '@stylexjs/stylex'
 import type { KeyboardEvent, Ref } from 'react'
 import { useI18n } from '../i18n/locale'
 import { page } from '../page-styles'
-import { formatSearchCount } from './transcript-search'
 
 const styles = create({
   strip: {
@@ -38,6 +37,17 @@ const styles = create({
     fontVariantNumeric: 'tabular-nums',
     whiteSpace: 'nowrap',
   },
+  unavailable: { opacity: 0.6, cursor: 'default' },
+  statusRow: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: space.sm,
+    minBlockSize: { default: '2rem', [pointer.coarse]: size.touchTarget },
+    fontSize: type.captionSize,
+    lineHeight: type.captionLineHeight,
+    color: color.ink2,
+  },
   controls: {
     display: 'flex',
     alignItems: 'center',
@@ -50,31 +60,58 @@ export interface TranscriptSearchBarProps {
   query: string
   activeIndex: number
   total: number
+  phase: 'idle' | 'scanning' | 'paused' | 'done' | 'stale' | 'failed' | 'refreshing' | 'invalid'
+  segmented: boolean
+  locating: boolean
+  locationFailed: boolean
+  atLocation: boolean
   inputRef: Ref<HTMLInputElement>
   onQueryChange: (next: string) => void
   onPrevious: () => void
   onNext: () => void
   onClose: () => void
+  onRetry: () => void
+  onContinue: () => void
+  onReturn: () => void
 }
 
 export function TranscriptSearchBar({
   query,
   activeIndex,
   total,
+  phase,
+  segmented,
+  locating,
+  locationFailed,
+  atLocation,
   inputRef,
   onQueryChange,
   onPrevious,
   onNext,
   onClose,
+  onRetry,
+  onContinue,
+  onReturn,
 }: TranscriptSearchBarProps) {
   const { t } = useI18n()
-  const hasQuery = query.trim().length > 0
-  const countText = hasQuery ? formatSearchCount(activeIndex, total) : ''
+  const showCount = total > 0 || phase === 'done'
+  const countText = showCount ? `${activeIndex + 1} / ${total}` : ''
+  const status = phase === 'stale' ? t('search.stale')
+    : phase === 'refreshing' ? t('search.refreshing')
+    : phase === 'failed' ? t('search.failed')
+    : phase === 'invalid' ? t('search.invalidQuery')
+    : locationFailed ? t('search.locationFailed')
+    : locating ? t('search.locating')
+    : phase === 'scanning' ? t('search.scanning')
+    : phase === 'paused' ? t(total === 0 ? 'search.emptyBatch' : 'search.batch')
+    : phase === 'done' && segmented ? t(total === 0 ? 'search.end' : 'search.lastBatch')
+    : phase === 'done' && total === 0 ? t('search.noMatches') : ''
 
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.nativeEvent.isComposing) {return}
     if (event.key === 'Escape') {
       event.preventDefault()
+      event.stopPropagation()
       onClose()
       return
     }
@@ -108,13 +145,10 @@ export function TranscriptSearchBar({
             onKeyDown={onKeyDown}
           />
         </div>
-        {hasQuery ? (
+        {showCount ? (
           <span
             data-testid="transcript-search-count"
-            role="status"
-            aria-live="polite"
-            aria-atomic="true"
-            aria-label={total === 0 ? t('search.noMatches') : countText}
+            aria-hidden="true"
             {...props(styles.count)}
           >
             {countText}
@@ -125,14 +159,16 @@ export function TranscriptSearchBar({
             data-testid="transcript-search-prev"
             name="arrow-up"
             label={t('search.previous')}
-            disabled={total === 0}
+            aria-disabled={total === 0}
+            style={total === 0 && styles.unavailable}
             onClick={onPrevious}
           />
           <IconButton
             data-testid="transcript-search-next"
             name="arrow-down"
             label={t('search.next')}
-            disabled={total === 0}
+            aria-disabled={total === 0}
+            style={total === 0 && styles.unavailable}
             onClick={onNext}
           />
           <IconButton
@@ -141,6 +177,23 @@ export function TranscriptSearchBar({
             label={t('search.close')}
             onClick={onClose}
           />
+        </div>
+      </div>
+      <div {...props(page.column, styles.statusRow)}>
+        <span role="status">
+          <span data-testid="transcript-search-status">{status}</span>
+          {(phase === 'done' || phase === 'paused') && total > 0 && !locating && !locationFailed ? (
+            <span {...props(visuallyHidden.root)}>{` ${activeIndex < 0 ? t('search.matches', { total }) : t('search.position', { current: activeIndex + 1, total })}`}</span>
+          ) : null}
+        </span>
+        <div {...props(styles.controls)}>
+          {phase === 'stale' || phase === 'failed' || locationFailed ? (
+            <Button variant="quiet" onClick={onRetry} data-testid="transcript-search-retry">{t(phase === 'stale' ? 'search.refresh' : 'common.retry')}</Button>
+          ) : null}
+          {atLocation ? <Button variant="quiet" onClick={onReturn} data-testid="transcript-search-return">{t('search.return')}</Button> : null}
+          {phase === 'paused' && !atLocation && !locationFailed && !locating ? (
+            <Button variant="quiet" onClick={onContinue}>{t('search.continue')}</Button>
+          ) : null}
         </div>
       </div>
     </div>

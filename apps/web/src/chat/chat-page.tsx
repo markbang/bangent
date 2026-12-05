@@ -4,7 +4,7 @@ import { createSessionView, modelKey } from '@bangent/sdk';
 import type { CatalogModel, ChoicesAnswer, Project, ProjectList, SettingsView } from '@bangent/sdk';
 import { create, keyframes, props } from '@stylexjs/stylex'
 import { useNavigate } from '@tanstack/react-router'
-import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { FormEvent } from 'react';
 import { api } from '../api'
 import { BrandMark } from '../brand-mark'
@@ -20,7 +20,8 @@ import { Composer } from './composer';
 import type { PiChoices } from './composer';
 import type { BuiltinCommand } from './composer-model';
 import { ConversationList, allProjects, orderProjects, sessionLabel } from './conversation-list'
-import { downloadMarkdownFile, exportMarkdownFilename, formatSessionMarkdown } from './export-markdown'
+import { MarkdownExportStatus } from './markdown-export-status'
+import { useMarkdownExport } from './use-markdown-export'
 import { FileIndex } from './file-index'
 import { FilePanel, PreviewContext } from './file-preview';
 import type { PreviewTarget } from './file-preview';
@@ -46,9 +47,8 @@ import {
 } from './thread-scroll'
 import type { ThreadScrollState, ViewportMetrics } from './thread-scroll'
 import { useSession } from './use-session'
-import { blocksOf } from './transcript'
-import { clampSearchIndex, searchTranscriptBlocks, stepSearchIndex } from './transcript-search'
-import { TranscriptSearchContext } from './transcript-search-context'
+import { HistoryMatchView } from './history-location'
+import { useHistorySearch } from './use-history-search'
 import { TranscriptSearchBar } from './transcript-search-bar'
 import { outputSpeed } from './usage'
 import { useSessionStats } from './use-session-stats'
@@ -219,19 +219,6 @@ const styles = create({
     flexShrink: 0,
     marginInlineStart: 'auto',
     gap: space.xs,
-  },
-  exportFeedback: {
-    display: 'inline-flex',
-    alignItems: 'center',
-    gap: space.xs,
-    paddingInlineEnd: space.xs,
-    color: color.ink2,
-    fontSize: type.captionSize,
-    lineHeight: type.captionLineHeight,
-    whiteSpace: 'nowrap',
-  },
-  exportFeedbackError: {
-    color: color.bad,
   },
   archivedStrip: {
     flexShrink: 0,
@@ -644,16 +631,6 @@ function useStickToBottom(sessionId: string | undefined, messages: unknown, stre
     followBottom(node, scrollMode)
   }
 
-  /** Releases auto-follow before programmatic navigation (e.g. search jump) so streaming never steals scroll. */
-  const unlockForReading = () => {
-    const node = ref.current
-    if (!node) {return}
-    clearSettleTimer()
-    const metrics = readViewportMetrics(node)
-    lastMetricsRef.current = metrics
-    commit(onUpwardIntent(stateRef.current, metrics))
-  }
-
   /** Follows the bottom when pinned and content grows (e.g. streaming or images decoding); never steals scroll when locked. */
   const observeContent = (node: HTMLDivElement | null) => {
     content.current?.disconnect()
@@ -676,7 +653,7 @@ function useStickToBottom(sessionId: string | undefined, messages: unknown, stre
     content.current = observer
   }
   useEffect(() => () => content.current?.disconnect(), [])
-  return { ref, onScroll, showJump, toBottom, scrollOnSend, unlockForReading, observeContent }
+  return { ref, onScroll, showJump, toBottom, scrollOnSend, observeContent }
 }
 
 /** Saves the draft a moment after it changes, and at once when the page goes away. */
@@ -792,15 +769,6 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
   const [scope, setScope] = useState(() => routeProject ?? scopePreference ?? allProjects)
   const [sheetQuery, setSheetQuery] = useState('')
   const [sharingId, setSharingId] = useState<string>()
-  const [exportFeedback, setExportFeedback] = useState<{ sessionId: string | undefined; text: string; tone: 'ok' | 'error' } | null>(null)
-  const exportTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const [searchState, setSearchState] = useState<{
-    sessionId: string | undefined
-    open: boolean
-    query: string
-    activeIndex: number
-    navRevision: number
-  }>({ sessionId, open: false, query: '', activeIndex: 0, navRevision: 0 })
   const transcriptSearchInputRef = useRef<HTMLInputElement>(null)
   const transcriptSearchTriggerRef = useRef<HTMLButtonElement>(null)
   const [renameSignal, setRenameSignal] = useState(0)
@@ -832,6 +800,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
 
   const { load, reload, loadEarlier, history } = useSession(sessionId, { onMoved: (id) => void goTo(id, true) })
   const ready = load.status === 'ready' && load.snapshot.session.id === sessionId
+  const markdownExport = useMarkdownExport(sessionId, ready ? load.traceEpoch : undefined, t)
   const view = ready ? load.view : undefined
   const snapshot = ready ? load.snapshot : undefined
   const transcript = view ?? (load.status !== 'missing' ? history?.view : undefined)
@@ -922,34 +891,30 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
     ],
     [trust, dialogs, localAsks],
   )
-  const { ref: scrollRef, onScroll, showJump, toBottom, scrollOnSend, unlockForReading, observeContent } = useStickToBottom(sessionId, transcript?.messages, view?.streaming, view?.bash, asks.length, pending.length)
-  /** Earlier pages follow one another in the background; only a page that failed asks the reader to retry it. */
-  const [earlier, setEarlier] = useState<'idle' | 'loading' | 'failed'>('idle')
+  const { ref: scrollRef, onScroll, showJump, toBottom, scrollOnSend, observeContent } = useStickToBottom(sessionId, transcript?.messages, view?.streaming, view?.bash, asks.length, pending.length)
+  const [earlierSession, setEarlierSession] = useState<string>()
+  const loadingEarlier = earlierSession !== undefined && earlierSession === sessionId
   const sessionsRef = useRef<HTMLElement>(null)
-  const loadingEarlier = useRef(false)
-  /** The scroll the reader had before an earlier page is prepended, restored once it is in the list. */
-  const earlierAnchor = useRef<{ base: number; fromBottom: number } | null>(null)
-  const loadOlder = useEffectEvent(() => {
+  const earlierAnchor = useRef<{ sessionId: string | undefined; base: number; fromBottom: number } | null>(null)
+  const canLoadEarlier = ready && load.before !== null && load.traceEpoch !== undefined
+  const loadOlder = useCallback(() => {
     const node = scrollRef.current
-    if (loadingEarlier.current || !node || load.status !== 'ready' || load.before === null) {return}
-    loadingEarlier.current = true
-    earlierAnchor.current = { base: load.base, fromBottom: node.scrollHeight - node.scrollTop }
-    setEarlier('loading')
+    if (loadingEarlier || !canLoadEarlier || !node) {return}
+    const anchor = { sessionId, base: load.base, fromBottom: node.scrollHeight - node.scrollTop }
+    earlierAnchor.current = anchor
+    setEarlierSession(sessionId)
     void loadEarlier.current().then((loaded) => {
-      loadingEarlier.current = false
-      setEarlier(loaded ? 'idle' : 'failed')
+      if (earlierAnchor.current === anchor && !loaded) {earlierAnchor.current = null}
+      setEarlierSession((current) => current === sessionId ? undefined : current)
     })
-  })
-  useEffect(() => {
-    if (earlier === 'idle' && load.status === 'ready' && load.before !== null) {loadOlder()}
-  }, [earlier, load])
+  }, [canLoadEarlier, load, loadEarlier, loadingEarlier, scrollRef, sessionId])
   useLayoutEffect(() => {
     const node = scrollRef.current
     const anchor = earlierAnchor.current
-    if (!node || !anchor || anchor.base === base) {return}
+    if (!node || !anchor || anchor.sessionId !== sessionId || anchor.base === base) {return}
     node.scrollTop = node.scrollHeight - anchor.fromBottom
     earlierAnchor.current = null
-  }, [base, scrollRef])
+  }, [base, scrollRef, sessionId])
   const hasMessages = pending.length > 0 || (transcript?.messages.some((entry) => entry.role !== 'system') ?? false) || Boolean(view?.streaming || view?.bash)
   const snapshotHasMessages = snapshot?.view.messages.some((entry) => entry.role !== 'system') ?? false
   /**
@@ -1155,86 +1120,6 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
 
   const askDelete = () => ask({ kind: 'confirm', id: `delete:${activeId}`, question: t('session.deleteQuestion'), detail: activeTitle, confirm: t('common.delete') })
 
-  useEffect(() => () => {
-    if (exportTimer.current !== null) {
-      clearTimeout(exportTimer.current)
-      exportTimer.current = null
-    }
-  }, [])
-
-  const visibleExportFeedback = exportFeedback?.sessionId === sessionId ? exportFeedback : null
-
-  const showExportFeedback = (text: string, tone: 'ok' | 'error' = 'ok') => {
-    if (exportTimer.current !== null) {clearTimeout(exportTimer.current)}
-    const targetSession = sessionId
-    setExportFeedback({ sessionId: targetSession, text, tone })
-    exportTimer.current = setTimeout(() => {
-      exportTimer.current = null
-      setExportFeedback(null)
-    }, tone === 'error' ? 3000 : 2000)
-  }
-
-  const resolveFullExportView = async () => {
-    if (!ready || sessionId === undefined || load.status !== 'ready') {return undefined}
-    const pages = [load.view.messages]
-    let cursor = load.before
-    for (let count = 0; cursor !== null && count < 50; count++) {
-      const page = await api.sessions.history(sessionId, cursor, { compact: true })
-      pages.unshift(page.messages)
-      cursor = page.before
-    }
-    return { ...load.view, messages: pages.flat() }
-  }
-
-  const exportTitle = activeTitle !== '' ? activeTitle : activeLabel
-
-  const downloadMarkdown = () => {
-    if (!ready || load.status !== 'ready') {return}
-    const filename = exportMarkdownFilename(exportTitle)
-    if (load.before === null) {
-      downloadMarkdownFile(filename, formatSessionMarkdown({ title: exportTitle, view: load.view, t }))
-      return
-    }
-    void resolveFullExportView()
-      .then((fullView) => {
-        if (!fullView) {return}
-        downloadMarkdownFile(filename, formatSessionMarkdown({ title: exportTitle, view: fullView, t }))
-      })
-      .catch((error: unknown) => warn('Exporting Markdown failed', error))
-  }
-
-  const writeMarkdownToClipboard = (markdown: string) => {
-    try {
-      void navigator.clipboard
-        .writeText(markdown)
-        .then(() => showExportFeedback(t('export.copied')))
-        .catch((error: unknown) => {
-          warn('Copying Markdown failed', error)
-          showExportFeedback(t('export.copyFailed'), 'error')
-        })
-    } catch (error) {
-      warn('The clipboard is unavailable', error)
-      showExportFeedback(t('export.copyFailed'), 'error')
-    }
-  }
-
-  const copyMarkdown = () => {
-    if (!ready || load.status !== 'ready') {return}
-    if (load.before === null) {
-      writeMarkdownToClipboard(formatSessionMarkdown({ title: exportTitle, view: load.view, t }))
-      return
-    }
-    void resolveFullExportView()
-      .then((fullView) => {
-        if (!fullView) {return}
-        writeMarkdownToClipboard(formatSessionMarkdown({ title: exportTitle, view: fullView, t }))
-      })
-      .catch((error: unknown) => {
-        warn('Copying Markdown failed', error)
-        showExportFeedback(t('export.copyFailed'), 'error')
-      })
-  }
-
   const failed = (error: unknown) => setComposerError(message(error))
   const runCommand = (command: BuiltinCommand) => {
     if (command === 'new') {return newSession()}
@@ -1365,37 +1250,15 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
   const openSettings = () => void navigate({ to: '/settings' })
   const openUsage = () => void navigate({ to: '/usage' })
 
-  const searchOpen = searchState.sessionId === sessionId && searchState.open && ready && hasMessages
-  const transcriptQuery = searchState.sessionId === sessionId ? searchState.query : ''
-  const searchNavRevision = searchState.sessionId === sessionId ? searchState.navRevision : 0
-  const transcriptBlocks = useMemo(
-    () => (searchOpen && transcriptQuery.trim() !== '' && transcript ? blocksOf(transcript, t, base) : []),
-    [searchOpen, transcriptQuery, transcript, t, base],
-  )
-  const searchMatches = useMemo(
-    () => (transcriptBlocks.length > 0 ? searchTranscriptBlocks(transcriptBlocks, transcriptQuery) : []),
-    [transcriptBlocks, transcriptQuery],
-  )
-  const activeSearchIndex = clampSearchIndex(searchState.sessionId === sessionId ? searchState.activeIndex : 0, searchMatches.length)
-  const activeSearchMatch = activeSearchIndex >= 0 ? searchMatches[activeSearchIndex] : undefined
-  const transcriptSearchContext = useMemo(
-    () => (searchOpen && transcriptQuery.trim() !== ''
-      ? { query: transcriptQuery, activeMatch: activeSearchMatch, navRevision: searchNavRevision }
-      : null),
-    [searchOpen, transcriptQuery, activeSearchMatch, searchNavRevision],
-  )
+  const search = useHistorySearch(sessionId, snapshot, ready ? load.traceEpoch : undefined, reload)
+  const searchOpen = search.open && ready
+  const location = search.selection.location
+  const canSearch = ready && (hasMessages || load.before !== null || search.open)
+  const retrySubmission = useCallback((item: Parameters<typeof submit>[0]) => {void submit(item)}, [submit])
 
   const openTranscriptSearch = () => {
-    if (!ready || !hasMessages) {return}
-    setSearchState((current) => (current.sessionId === sessionId && current.open
-      ? current
-      : {
-          sessionId,
-          open: true,
-          query: current.sessionId === sessionId ? current.query : '',
-          activeIndex: 0,
-          navRevision: (current.sessionId === sessionId ? current.navRevision : 0) + 1,
-        }))
+    if (!canSearch) {return}
+    search.show()
     requestAnimationFrame(() => {
       transcriptSearchInputRef.current?.focus({ preventScroll: true })
       transcriptSearchInputRef.current?.select()
@@ -1403,70 +1266,13 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
   }
 
   const closeTranscriptSearch = () => {
-    setSearchState({ sessionId, open: false, query: '', activeIndex: 0, navRevision: 0 })
+    search.close()
     requestAnimationFrame(() => transcriptSearchTriggerRef.current?.focus({ preventScroll: true }))
   }
 
-  const updateTranscriptQuery = (nextQuery: string) => {
-    setSearchState((current) => ({
-      sessionId,
-      open: true,
-      query: nextQuery,
-      activeIndex: 0,
-      navRevision: (current.sessionId === sessionId ? current.navRevision : 0) + 1,
-    }))
-  }
-
-  const stepTranscriptSearch = (delta: 1 | -1) => {
-    setSearchState((current) => ({
-      sessionId,
-      open: true,
-      query: current.sessionId === sessionId ? current.query : '',
-      activeIndex: stepSearchIndex(activeSearchIndex, searchMatches.length, delta),
-      navRevision: (current.sessionId === sessionId ? current.navRevision : 0) + 1,
-    }))
-  }
-
-  const scrollToActiveMatch = useEffectEvent((match: NonNullable<typeof activeSearchMatch>) => {
-    const container = scrollRef.current
-    if (!container) {return}
-    const escapedMatch = CSS.escape(match.id)
-    const escapedBlock = CSS.escape(match.blockId)
-    const target = container.querySelector<HTMLElement>(`[data-search-match-id="${escapedMatch}"]`)
-      ?? container.querySelector<HTMLElement>(`[data-search-block-id="${escapedBlock}"]`)
-    if (!target) {return}
-    const scrollPre = target.closest('pre')
-    if (scrollPre && scrollPre.scrollWidth > scrollPre.clientWidth) {
-      const preRect = scrollPre.getBoundingClientRect()
-      const targetRect = target.getBoundingClientRect()
-      if (targetRect.left < preRect.left || targetRect.right > preRect.right) {
-        const targetLeft = targetRect.left - preRect.left + scrollPre.scrollLeft
-        scrollPre.scrollTo({
-          left: Math.max(0, targetLeft - scrollPre.clientWidth / 3),
-          behavior: resolveScrollBehavior('smooth'),
-        })
-      }
-    }
-    const containerRect = container.getBoundingClientRect()
-    const targetRect = target.getBoundingClientRect()
-    const rawTop = targetRect.top - containerRect.top + container.scrollTop - container.clientHeight / 2 + targetRect.height / 2
-    const maxTop = Math.max(0, container.scrollHeight - container.clientHeight)
-    const nextTop = Math.max(0, Math.min(maxTop, rawTop))
-    if (container.scrollHeight - nextTop - container.clientHeight > threadScrollThresholds.repinDistance) {
-      unlockForReading()
-    }
-    container.scrollTo({ top: nextTop, behavior: resolveScrollBehavior('smooth') })
-  })
-
-  useEffect(() => {
-    if (!searchOpen || !activeSearchMatch || searchNavRevision === 0) {return}
-    const frame = requestAnimationFrame(() => scrollToActiveMatch(activeSearchMatch))
-    return () => cancelAnimationFrame(frame)
-  }, [searchOpen, activeSearchMatch, searchNavRevision])
-
   const searchRef = useRef<HTMLInputElement>(null)
   const onShortcut = useEffectEvent((event: KeyboardEvent) => {
-    if (event.isComposing) {return}
+    if (event.isComposing || event.defaultPrevented) {return}
     const hasModal = sheetOpen || newProjectOpen || deleteTarget !== null || sharingId !== undefined
     if (searchOpen && event.key === 'Escape' && !event.metaKey && !event.ctrlKey && !event.altKey && !hasModal) {
       event.preventDefault()
@@ -1474,7 +1280,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
       return
     }
     if (!event.metaKey && !event.ctrlKey && !event.altKey && event.key === '/') {
-      if (ready && hasMessages && !hasModal && !isEditableTarget(event.target)) {
+      if (canSearch && !hasModal && !isEditableTarget(event.target)) {
         event.preventDefault()
         openTranscriptSearch()
       }
@@ -1490,7 +1296,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
       event.preventDefault()
       newSession()
       setFocusRequest((count) => (count ?? 0) + 1)
-    } else if (key === 'f' && event.shiftKey && ready && hasMessages) {
+    } else if (key === 'f' && event.shiftKey && canSearch && !hasModal) {
       event.preventDefault()
       openTranscriptSearch()
     }
@@ -1634,18 +1440,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
             </h1>
           )}
           <div {...props(styles.actions)}>
-            {visibleExportFeedback ? (
-              <span
-                role="status"
-                aria-live="polite"
-                data-testid="export-feedback"
-                {...props(styles.exportFeedback, visibleExportFeedback.tone === 'error' && styles.exportFeedbackError)}
-              >
-                <Icon name={visibleExportFeedback.tone === 'error' ? 'x' : 'check'} tone={visibleExportFeedback.tone === 'error' ? 'danger' : 'muted'} />
-                {visibleExportFeedback.text}
-              </span>
-            ) : null}
-            {ready && hasMessages ? (
+            {canSearch ? (
               <IconButton
                 ref={transcriptSearchTriggerRef}
                 data-testid="transcript-search-trigger"
@@ -1680,8 +1475,8 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
               ]}
               onSelect={(item) => {
                 if (item === shareAction) {setSharingId(activeId)}
-                else if (item === downloadMarkdownAction) {downloadMarkdown()}
-                else if (item === copyMarkdownAction) {copyMarkdown()}
+                else if (item === downloadMarkdownAction) {markdownExport.start('download')}
+                else if (item === copyMarkdownAction) {markdownExport.start('copy')}
                 else if (item === renameAction) {startRename()}
                 else if (item === archiveAction) {setSessionArchived(activeId, !archived)}
                 else if (item === deleteAction) {askDelete()}
@@ -1712,31 +1507,48 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
 
         {searchOpen ? (
           <TranscriptSearchBar
-            query={transcriptQuery}
-            activeIndex={activeSearchIndex}
-            total={searchMatches.length}
+            query={search.query}
+            activeIndex={search.selection.index}
+            total={search.state.total}
+            phase={search.state.phase}
+            segmented={search.segmented}
+            locating={search.selection.pendingIndex !== undefined}
+            locationFailed={search.selection.failed === true}
+            atLocation={location !== undefined}
             inputRef={transcriptSearchInputRef}
-            onQueryChange={updateTranscriptQuery}
-            onPrevious={() => stepTranscriptSearch(-1)}
-            onNext={() => stepTranscriptSearch(1)}
+            onQueryChange={search.change}
+            onPrevious={() => search.choose(-1)}
+            onNext={() => search.choose(1)}
+            onRetry={() => {
+              transcriptSearchInputRef.current?.focus({ preventScroll: true })
+              search.retry()
+            }}
+            onContinue={() => {
+              transcriptSearchInputRef.current?.focus({ preventScroll: true })
+              search.continueSearch()
+            }}
+            onReturn={() => {
+              search.leaveLocation()
+              transcriptSearchInputRef.current?.focus({ preventScroll: true })
+            }}
             onClose={closeTranscriptSearch}
           />
         ) : null}
 
         <div {...props(styles.viewport)}>
+          <MarkdownExportStatus {...markdownExport} />
           <LoadingStatus loading={transcriptLoading} label={t('transcript.loading')} />
-          <div ref={scrollRef} onScroll={onScroll} data-testid="transcript-scroll" aria-busy={transcriptLoading} {...props(styles.scroll, firstPrompt && styles.emptyScroll)}>
+          <div ref={scrollRef} onScroll={onScroll} inert={location !== undefined} data-testid="transcript-scroll" aria-busy={transcriptLoading} {...props(styles.scroll, firstPrompt && styles.emptyScroll)}>
             {transcriptLoading && pending.length === 0 ? <div {...props(page.column, styles.messages)}><LoadingSkeleton kind="transcript" /></div> : null}
-            {hasMessages ? (
+            {hasMessages || canLoadEarlier ? (
               <div ref={observeContent} {...props(page.column, styles.messages)}>
-                <TranscriptSearchContext value={transcriptSearchContext}>
-                  <PreviewContext value={previewContext}><MessageList view={transcript ?? emptyTranscript} sessionId={sessionId} base={base} earlier={earlier === 'failed' ? () => setEarlier('idle') : undefined} pending={pending} awaiting={awaitingResponse} retry={(item) => void submit(item)} /></PreviewContext>
-                </TranscriptSearchContext>
+                <PreviewContext value={previewContext}><MessageList view={transcript ?? emptyTranscript} sessionId={sessionId} base={base} earlier={canLoadEarlier ? loadOlder : undefined} loadingEarlier={loadingEarlier} {...(pending.length > 0 && { pending })} awaiting={awaitingResponse} retry={retrySubmission} /></PreviewContext>
               </div>
             ) : null}
           </div>
-          {!firstPrompt && hasMessages ? <ScrollRail container={scrollRef} /> : null}
-          {!firstPrompt && hasMessages && showJump ? (
+          {location ? <PreviewContext value={previewContext}><HistoryMatchView key={`${location.highlight.messageId}:${location.highlight.messageSlot}:${location.highlight.stepId}:${location.highlight.slot}:${location.highlight.range.start}`} location={location} /></PreviewContext> : null}
+          {!location && !firstPrompt && hasMessages ? <ScrollRail container={scrollRef} /> : null}
+          {!location && !firstPrompt && hasMessages && showJump ? (
             <div {...props(styles.jumpWrap)}>
               <Button
                 variant="line"

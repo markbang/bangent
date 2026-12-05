@@ -190,21 +190,24 @@ export function formatSessionMarkdown({ title, view, t = translator('en') }: For
         break
       }
       case 'trace': {
-        const tools = block.items.flatMap((item) => (item.kind === 'tool' ? [item.step] : []))
-        const intermediates = block.items.flatMap((item) => {
-          if (item.kind !== 'message') {return []}
-          const body = closeUnclosedFence(sanitizeMarkdownText(item.step.text)).trim()
-          return body === '' ? [] : [body]
-        })
-        if (tools.length === 0 && intermediates.length === 0) {break}
-        openAssistant()
-        if (tools.length > 0) {
-          const lines = [`**${t('export.tools')}**`, ...tools.map((step) => formatToolBullet(step, t))]
-          sections.push(lines.join('\n'))
+        let tools: Array<string> = []
+        const flushTools = () => {
+          if (!tools.length) {return}
+          openAssistant()
+          sections.push([`**${t('export.tools')}**`, ...tools].join('\n'))
+          tools = []
         }
-        for (const body of intermediates) {
-          sections.push(body)
+        for (const item of block.items) {
+          if (item.kind === 'tool') {tools.push(formatToolBullet(item.step, t))}
+          if (item.kind === 'message') {
+            const body = closeUnclosedFence(sanitizeMarkdownText(item.step.text)).trim()
+            if (body === '') {continue}
+            flushTools()
+            openAssistant()
+            sections.push(body)
+          }
         }
+        flushTools()
         break
       }
       case 'text': {
