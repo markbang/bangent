@@ -1,10 +1,23 @@
 package dev.bangent.app.ui.sessions
 
 import android.text.format.DateUtils
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.VisibilityThreshold
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -12,6 +25,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -21,8 +35,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
+import androidx.compose.material.icons.outlined.Archive
 import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
@@ -30,28 +48,46 @@ import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.Unarchive
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshState
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.bangent.app.R
@@ -74,6 +110,8 @@ import dev.bangent.app.ui.theme.Bangent
 import dev.bangent.app.ui.theme.Motion
 import dev.bangent.app.ui.theme.Radius
 import dev.bangent.app.ui.theme.TextStyles
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @Composable
 fun SessionsScreen(
@@ -86,6 +124,13 @@ fun SessionsScreen(
     SessionsScreen(state = state, actions = viewModel, onOpen = onOpen, onSettings = onSettings, onUsage = onUsage)
 }
 
+private data class PendingArchiveUndo(
+    val sessionId: String,
+    val archived: Boolean,
+    val token: Long,
+)
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SessionsScreen(
     state: SessionsUiState,
@@ -96,18 +141,34 @@ fun SessionsScreen(
 ) {
     val colors = Bangent.colors
     val snackbar = remember { SnackbarHostState() }
+    val pullRefreshState = rememberPullToRefreshState()
     var renamingId by rememberSaveable { mutableStateOf<String?>(null) }
     var deletingId by rememberSaveable { mutableStateOf<String?>(null) }
     var creatingProject by rememberSaveable { mutableStateOf(false) }
     var deletingProjectId by rememberSaveable { mutableStateOf<String?>(null) }
+    var undoBanner by remember { mutableStateOf<PendingArchiveUndo?>(null) }
+    var undoSeq by remember { mutableLongStateOf(0L) }
     val renaming = renamingId?.let { id -> state.sessions.firstOrNull { it.id == id } }
     val deleting = deletingId?.let { id -> state.sessions.firstOrNull { it.id == id } }
     val deletingProject = deletingProjectId?.let { id -> state.projects.firstOrNull { it.id == id } }
 
+    fun triggerSwipeArchive(sessionId: String, archived: Boolean) {
+        undoSeq += 1L
+        undoBanner = PendingArchiveUndo(sessionId = sessionId, archived = archived, token = undoSeq)
+        actions.archive(sessionId, archived)
+    }
+
     LaunchedEffect(state.error) {
         val message = state.error ?: return@LaunchedEffect
+        undoBanner = null
         snackbar.showSnackbar(message)
         actions.dismissError()
+    }
+
+    LaunchedEffect(undoBanner?.token) {
+        if (undoBanner == null) return@LaunchedEffect
+        delay(UNDO_BAR_DURATION_MS)
+        undoBanner = null
     }
 
     Box(Modifier.fillMaxSize().background(colors.paper)) {
@@ -136,7 +197,19 @@ fun SessionsScreen(
                 modifier = Modifier.padding(horizontal = 16.dp),
             )
             ScopeRow(state, actions, onNewProject = { creatingProject = true }, onDeleteProject = { deletingProjectId = it.id })
-            Box(Modifier.weight(1f).fillMaxWidth()) {
+            PullToRefreshBox(
+                isRefreshing = state.refreshing,
+                onRefresh = actions::refresh,
+                state = pullRefreshState,
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                indicator = {
+                    DotLatticePullRefreshIndicator(
+                        state = pullRefreshState,
+                        isRefreshing = state.refreshing,
+                        modifier = Modifier.align(Alignment.TopCenter),
+                    )
+                },
+            ) {
                 val active = state.activeVisible
                 val archived = state.archivedVisible
                 val archivedCount = state.effectiveArchivedCount
@@ -150,7 +223,11 @@ fun SessionsScreen(
                     )
 
                     active.isEmpty() && !showArchivedSection -> Column(
-                        Modifier.align(Alignment.TopStart).padding(horizontal = 16.dp, vertical = 24.dp),
+                        Modifier
+                            .fillMaxSize()
+                            .testTag(SESSIONS_LIST_TAG)
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 16.dp, vertical = 24.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         val searched = state.query.isNotBlank() || state.project != null
@@ -158,7 +235,10 @@ fun SessionsScreen(
                         if (!searched) Text(stringResource(R.string.no_chats_body), style = TextStyles.body, color = colors.ink2)
                     }
 
-                    else -> LazyColumn(contentPadding = PaddingValues(bottom = 96.dp)) {
+                    else -> LazyColumn(
+                        modifier = Modifier.fillMaxSize().testTag(SESSIONS_LIST_TAG),
+                        contentPadding = PaddingValues(bottom = 96.dp),
+                    ) {
                         if (active.isEmpty()) {
                             item(key = "active-empty") {
                                 Column(
@@ -175,16 +255,24 @@ fun SessionsScreen(
                             }
                         } else {
                             items(active, key = { it.id }) { session ->
-                                SessionRow(
-                                    session = session,
-                                    project = state.projects.firstOrNull { it.id == session.project }?.name ?: session.project,
-                                    showProject = state.project == null || state.query.isNotBlank(),
-                                    onClick = { onOpen(session.id) },
-                                    onRename = { renamingId = session.id },
-                                    onArchive = { actions.archive(session.id, true) },
-                                    onDelete = { deletingId = session.id },
+                                SwipeSessionRow(
+                                    sessionId = session.id,
+                                    archived = false,
+                                    enabled = session.id !in state.archivingIds,
+                                    actionLabel = stringResource(R.string.archive),
+                                    onSwipeAction = { triggerSwipeArchive(session.id, archived = true) },
                                     modifier = settling(),
-                                )
+                                ) {
+                                    SessionRow(
+                                        session = session,
+                                        project = state.projects.firstOrNull { it.id == session.project }?.name ?: session.project,
+                                        showProject = state.project == null || state.query.isNotBlank(),
+                                        onClick = { onOpen(session.id) },
+                                        onRename = { renamingId = session.id },
+                                        onArchive = { actions.archive(session.id, true) },
+                                        onDelete = { deletingId = session.id },
+                                    )
+                                }
                             }
                         }
                         if (state.nextCursor != null) {
@@ -228,17 +316,25 @@ fun SessionsScreen(
 
                                                 else -> archived.forEach { session ->
                                                     key(session.id) {
-                                                        SessionRow(
-                                                            session = session,
-                                                            project = state.projects.firstOrNull { it.id == session.project }?.name ?: session.project,
-                                                            showProject = state.project == null || state.query.isNotBlank(),
-                                                            onClick = { onOpen(session.id) },
-                                                            onRename = { renamingId = session.id },
-                                                            onArchive = { actions.archive(session.id, false) },
-                                                            onDelete = { deletingId = session.id },
-                                                            restoring = session.id in state.archivingIds,
-                                                            onRestore = { actions.archive(session.id, false) },
-                                                        )
+                                                        SwipeSessionRow(
+                                                            sessionId = session.id,
+                                                            archived = true,
+                                                            enabled = session.id !in state.archivingIds,
+                                                            actionLabel = stringResource(R.string.restore),
+                                                            onSwipeAction = { triggerSwipeArchive(session.id, archived = false) },
+                                                        ) {
+                                                            SessionRow(
+                                                                session = session,
+                                                                project = state.projects.firstOrNull { it.id == session.project }?.name ?: session.project,
+                                                                showProject = state.project == null || state.query.isNotBlank(),
+                                                                onClick = { onOpen(session.id) },
+                                                                onRename = { renamingId = session.id },
+                                                                onArchive = { actions.archive(session.id, false) },
+                                                                onDelete = { deletingId = session.id },
+                                                                restoring = session.id in state.archivingIds,
+                                                                onRestore = { actions.archive(session.id, false) },
+                                                            )
+                                                        }
                                                     }
                                                 }
                                             }
@@ -255,6 +351,18 @@ fun SessionsScreen(
             onClick = { actions.createSession(onOpen) },
             busy = state.creating,
             modifier = Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(16.dp),
+        )
+        UndoArchiveBar(
+            pending = undoBanner,
+            onUndo = {
+                val current = undoBanner ?: return@UndoArchiveBar
+                undoBanner = null
+                actions.archive(current.sessionId, !current.archived)
+            },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(start = 16.dp, end = 16.dp, bottom = 80.dp),
         )
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 80.dp))
     }
@@ -424,6 +532,290 @@ private fun ArchivedSectionHeader(
 
 internal const val ARCHIVED_TOGGLE_TAG = "sessions_archived_toggle"
 internal const val ARCHIVED_COUNT_TAG = "sessions_archived_count"
+internal const val SESSIONS_LIST_TAG = "sessions_list"
+internal const val PULL_REFRESH_INDICATOR_TAG = "sessions_pull_refresh_indicator"
+internal const val ARCHIVE_UNDO_BAR_TAG = "sessions_archive_undo_bar"
+internal const val ARCHIVE_UNDO_BUTTON_TAG = "sessions_archive_undo_button"
+private const val UNDO_BAR_DURATION_MS = 5_000L
+
+internal fun dampedSwipeOffset(rawOffsetPx: Float, triggerPx: Float, maxDragPx: Float): Float {
+    if (rawOffsetPx >= 0f) return 0f
+    val distance = -rawOffsetPx
+    val damped = if (distance <= triggerPx) {
+        distance
+    } else {
+        triggerPx + (distance - triggerPx) * 0.35f
+    }
+    return -damped.coerceAtMost(maxDragPx)
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DotLatticePullRefreshIndicator(
+    state: PullToRefreshState,
+    isRefreshing: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val colors = Bangent.colors
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
+    val animated = remember(context) { animationsEnabled(context) }
+    val progress = state.distanceFraction
+    var crossedThreshold by remember { mutableStateOf(false) }
+
+    LaunchedEffect(progress >= 1f, isRefreshing) {
+        if (!isRefreshing && progress >= 1f && !crossedThreshold) {
+            crossedThreshold = true
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        } else if (progress < 0.85f) {
+            crossedThreshold = false
+        }
+    }
+
+    if (!isRefreshing && progress <= 0.02f) return
+    val clamped = progress.coerceIn(0f, 1.25f)
+    val offsetYPx = with(density) {
+        if (isRefreshing || !animated) {
+            12.dp.toPx()
+        } else {
+            (-16.dp + 32.dp * clamped.coerceAtMost(1.15f)).toPx()
+        }
+    }
+    val alpha = if (isRefreshing) 1f else (clamped * 1.4f).coerceIn(0f, 1f)
+    val scale = if (!animated || isRefreshing) 1f else (0.76f + 0.24f * clamped.coerceIn(0f, 1f))
+
+    Box(
+        modifier = modifier
+            .testTag(PULL_REFRESH_INDICATOR_TAG)
+            .graphicsLayer {
+                translationY = offsetYPx
+                this.alpha = alpha
+                scaleX = scale
+                scaleY = scale
+            }
+            .size(40.dp)
+            .clip(CircleShape)
+            .background(colors.surface)
+            .border(1.dp, colors.hairline, CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        DotLattice(
+            size = 20.dp,
+            color = if (isRefreshing || clamped >= 1f) colors.ink else colors.ink2,
+            label = if (isRefreshing) stringResource(R.string.refreshing) else null,
+            progress = if (isRefreshing) null else (clamped * 0.5f).coerceIn(0f, 1f),
+        )
+    }
+}
+
+@Composable
+private fun SwipeSessionRow(
+    sessionId: String,
+    archived: Boolean,
+    enabled: Boolean,
+    actionLabel: String,
+    onSwipeAction: () -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    val colors = Bangent.colors
+    val context = LocalContext.current
+    val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    val animated = remember(context) { animationsEnabled(context) }
+
+    val triggerPx = with(density) { 84.dp.toPx() }
+    val maxDragPx = with(density) { 140.dp.toPx() }
+    val minFlingDistancePx = with(density) { 36.dp.toPx() }
+    val flingVelocityPx = with(density) { 600.dp.toPx() }
+
+    val offsetX = remember(sessionId, archived) { Animatable(0f) }
+    var rawDragPx by remember(sessionId, archived) { mutableFloatStateOf(0f) }
+    var crossedThreshold by remember(sessionId, archived) { mutableStateOf(false) }
+
+    val draggableState = rememberDraggableState { delta ->
+        if (!enabled) return@rememberDraggableState
+        rawDragPx = (rawDragPx + delta).coerceAtMost(0f)
+        val visual = dampedSwipeOffset(rawDragPx, triggerPx, maxDragPx)
+        val nowCrossed = -visual >= triggerPx
+        if (nowCrossed && !crossedThreshold) {
+            crossedThreshold = true
+            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        } else if (!nowCrossed && crossedThreshold) {
+            crossedThreshold = false
+        }
+        scope.launch { offsetX.snapTo(visual) }
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .clipToBounds()
+            .testTag("session_row_$sessionId")
+            .semantics {
+                if (enabled) {
+                    customActions = listOf(
+                        CustomAccessibilityAction(actionLabel) {
+                            onSwipeAction()
+                            true
+                        },
+                    )
+                }
+            }
+            .draggable(
+                state = draggableState,
+                orientation = Orientation.Horizontal,
+                enabled = enabled,
+                onDragStarted = {
+                    rawDragPx = offsetX.value
+                    crossedThreshold = -offsetX.value >= triggerPx
+                    scope.launch { offsetX.stop() }
+                },
+                onDragStopped = { velocity ->
+                    val visual = dampedSwipeOffset(rawDragPx, triggerPx, maxDragPx)
+                    val distance = -visual
+                    val committed = distance >= triggerPx ||
+                        (velocity <= -flingVelocityPx && distance >= minFlingDistancePx)
+                    val alreadyTicked = crossedThreshold
+                    rawDragPx = 0f
+                    crossedThreshold = false
+                    if (committed) {
+                        if (!alreadyTicked) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        }
+                        onSwipeAction()
+                        scope.launch { offsetX.snapTo(0f) }
+                    } else {
+                        scope.launch {
+                            if (animated) {
+                                offsetX.animateTo(0f, Motion.spatial())
+                            } else {
+                                offsetX.snapTo(0f)
+                            }
+                        }
+                    }
+                },
+            ),
+    ) {
+        val revealed = offsetX.value < -0.5f
+        if (revealed) {
+            val engaged = -offsetX.value >= triggerPx
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(if (engaged) colors.irisWash else colors.surface2)
+                    .padding(horizontal = 20.dp),
+                contentAlignment = Alignment.CenterEnd,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Icon(
+                        imageVector = if (archived) Icons.Outlined.Unarchive else Icons.Outlined.Archive,
+                        contentDescription = null,
+                        tint = if (engaged) colors.iris else colors.ink2,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        text = actionLabel,
+                        style = TextStyles.control,
+                        color = if (engaged) colors.iris else colors.ink2,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .graphicsLayer { translationX = offsetX.value }
+                .background(colors.paper),
+        ) {
+            content()
+        }
+    }
+}
+
+@Composable
+private fun UndoArchiveBar(
+    pending: PendingArchiveUndo?,
+    onUndo: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = Bangent.colors
+    val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
+    val animated = remember(context) { animationsEnabled(context) }
+    var lastPending by remember { mutableStateOf<PendingArchiveUndo?>(null) }
+    if (pending != null) {
+        lastPending = pending
+    }
+
+    AnimatedVisibility(
+        visible = pending != null,
+        modifier = modifier,
+        enter = if (animated) {
+            slideInVertically(Motion.spatial(IntOffset.VisibilityThreshold)) { it / 2 } + fadeIn(Motion.base())
+        } else {
+            EnterTransition.None
+        },
+        exit = if (animated) {
+            slideOutVertically(Motion.spatial(IntOffset.VisibilityThreshold)) { it / 2 } + fadeOut(Motion.fast())
+        } else {
+            ExitTransition.None
+        },
+    ) {
+        val shown = lastPending ?: return@AnimatedVisibility
+        val source = remember { MutableInteractionSource() }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag(ARCHIVE_UNDO_BAR_TAG)
+                .clip(Radius.md)
+                .background(colors.surface)
+                .border(1.dp, colors.hairline, Radius.md)
+                .padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = stringResource(if (shown.archived) R.string.chat_archived else R.string.chat_restored),
+                style = TextStyles.body,
+                color = colors.ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Box(
+                modifier = Modifier
+                    .testTag(ARCHIVE_UNDO_BUTTON_TAG)
+                    .heightIn(min = 44.dp)
+                    .defaultMinSize(minWidth = 44.dp, minHeight = 44.dp)
+                    .minimumInteractiveComponentSize()
+                    .clickable(source, indication = null, role = Role.Button) {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onUndo()
+                    }
+                    .pressScale(source)
+                    .clip(Radius.sm)
+                    .indication(source, ripple(color = colors.iris))
+                    .padding(horizontal = 12.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = stringResource(R.string.undo),
+                    style = TextStyles.control,
+                    color = colors.iris,
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
 
 @Composable
 private fun SessionRow(

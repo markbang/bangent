@@ -32,14 +32,20 @@ fun DotLattice(
     size: Dp = 28.dp,
     color: Color = MaterialTheme.colorScheme.primary,
     label: String? = null,
+    progress: Float? = null,
 ) {
     val context = LocalContext.current
     val animated = remember(context) { animationsEnabled(context) }
     val semantics = if (label != null) Modifier.semantics { contentDescription = label } else Modifier
-    if (animated) {
-        AnimatedDotLattice(modifier.then(semantics), size, color)
-    } else {
-        StaticDotLattice(modifier.then(semantics), size, color)
+    when {
+        progress != null -> StaticDotLattice(
+            modifier = modifier.then(semantics),
+            size = size,
+            color = color,
+            phase = if (animated) progress else 0.25f,
+        )
+        animated -> AnimatedDotLattice(modifier.then(semantics), size, color)
+        else -> StaticDotLattice(modifier.then(semantics), size, color, phase = 0.25f)
     }
 }
 
@@ -63,10 +69,10 @@ private fun AnimatedDotLattice(modifier: Modifier, size: Dp, color: Color) {
 }
 
 @Composable
-private fun StaticDotLattice(modifier: Modifier, size: Dp, color: Color) {
+private fun StaticDotLattice(modifier: Modifier, size: Dp, color: Color, phase: Float = 0.25f) {
     Box(modifier) {
         Canvas(Modifier.size(size)) {
-            drawLatticeDots(color, phase = 0.25f)
+            drawLatticeDots(color, phase = phase)
         }
     }
 }

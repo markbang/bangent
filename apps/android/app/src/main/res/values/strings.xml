@@ -259,6 +259,10 @@
     <string name="restore_chat_named">Restore %1$s</string>
     <string name="archived_chat_banner">This chat is archived</string>
     <string name="no_archived_chats">No archived chats.</string>
+    <string name="refreshing">Refreshing…</string>
+    <string name="undo">Undo</string>
+    <string name="chat_archived">Chat archived</string>
+    <string name="chat_restored">Chat restored</string>
     <string name="diagnostics_title">Connectivity diagnostics</string>
     <string name="diagnostics_run">Run check</string>
     <string name="diagnostics_rerun">Check again</string>

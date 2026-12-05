@@ -48,6 +48,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -411,6 +412,212 @@ class SessionsViewModelTest {
         assertEquals(0, synced.effectiveArchivedCount)
         assertTrue(synced.archivedVisible.isEmpty())
         assertEquals("s-arch-2", synced.activeVisible.first().id)
+    }
+
+    @Test
+    fun `concurrent refresh preserves in-flight optimistic archive and converges on success and rollback`() = runBlocking {
+        val archivePatchStarted = CountDownLatch(1).also { latches += it }
+        val releaseArchivePatch = CountDownLatch(1).also { latches += it }
+        val failPatchStarted = CountDownLatch(1).also { latches += it }
+        val releaseFailPatch = CountDownLatch(1).also { latches += it }
+        val allowUpsert = CountDownLatch(1).also { latches += it }
+        val listCalls = AtomicInteger(0)
+
+        val server = startServer { request ->
+            val path = request.url.encodedPath
+            when {
+                path == "/api/projects" -> MockResponse.Builder()
+                    .body("""{"root":"/w","projects":[{"id":"alpha","name":"Alpha"}]}""")
+                    .build()
+
+                path == "/api/sessions" && request.headers["Accept"] == "text/event-stream" -> {
+                    allowUpsert.await(5, TimeUnit.SECONDS)
+                    sseResponse(
+                        """data: {"type":"upsert","session":{"id":"s1","title":"Session 1","project":"alpha","archived":true,"updatedAt":500}}""" + "\n\n",
+                    )
+                }
+
+                path == "/api/sessions" -> when (listCalls.incrementAndGet()) {
+                    1 -> MockResponse.Builder().body(
+                        """
+                        {
+                          "sessions": [
+                            {"id":"s1","title":"Session 1","project":"alpha","archived":false,"updatedAt":300},
+                            {"id":"s2","title":"Session 2","project":"alpha","archived":false,"updatedAt":200}
+                          ],
+                          "nextCursor": null,
+                          "archivedCount": 1
+                        }
+                        """.trimIndent(),
+                    ).build()
+
+                    2 -> MockResponse.Builder().body(
+                        """
+                        {
+                          "sessions": [
+                            {"id":"s3","title":"Session 3","project":"alpha","archived":false,"updatedAt":400},
+                            {"id":"s1","title":"Session 1 refreshed","project":"alpha","archived":false,"updatedAt":300},
+                            {"id":"s2","title":"Session 2","project":"alpha","archived":false,"updatedAt":200}
+                          ],
+                          "nextCursor": null,
+                          "archivedCount": 1
+                        }
+                        """.trimIndent(),
+                    ).build()
+
+                    else -> MockResponse.Builder().body(
+                        """
+                        {
+                          "sessions": [
+                            {"id":"s3","title":"Session 3","project":"alpha","archived":false,"updatedAt":400},
+                            {"id":"s2","title":"Session 2 refreshed","project":"alpha","archived":false,"updatedAt":200}
+                          ],
+                          "nextCursor": null,
+                          "archivedCount": 2
+                        }
+                        """.trimIndent(),
+                    ).build()
+                }
+
+                path == "/api/sessions/s1" && request.method == "PATCH" -> {
+                    archivePatchStarted.countDown()
+                    releaseArchivePatch.await(5, TimeUnit.SECONDS)
+                    MockResponse.Builder().body(
+                        """{"session":{"id":"s1","title":"Session 1","project":"alpha","archived":true,"updatedAt":500}}""",
+                    ).build()
+                }
+
+                path == "/api/sessions/s2" && request.method == "PATCH" -> {
+                    failPatchStarted.countDown()
+                    releaseFailPatch.await(5, TimeUnit.SECONDS)
+                    MockResponse.Builder().code(500).body("""{"error":{"code":"boom","message":""}}""").build()
+                }
+
+                else -> MockResponse.Builder().code(404).build()
+            }
+        }
+
+        val vm = withContext(mainDispatcher) { createViewModel(server) }
+        val initial = withTimeout(5_000) { vm.state.first { !it.loading && it.activeVisible.size == 2 } }
+        assertEquals(1, initial.effectiveArchivedCount)
+
+        // Start archiving s1; PATCH stays in-flight.
+        withContext(mainDispatcher) { vm.archive("s1", true) }
+        assertTrue(archivePatchStarted.await(5, TimeUnit.SECONDS))
+        assertEquals(listOf("s2"), vm.state.value.activeVisible.map { it.id })
+        assertEquals(2, vm.state.value.effectiveArchivedCount)
+        assertTrue("s1" in vm.state.value.archivingIds)
+
+        // Concurrent refresh returns stale server state where s1 is still active, plus new session s3.
+        withContext(mainDispatcher) { vm.refresh() }
+        val afterConcurrentRefresh = withTimeout(5_000) {
+            vm.state.first { !it.loading && !it.refreshing && it.activeVisible.any { s -> s.id == "s3" } }
+        }
+        // In-flight optimistic archive for s1 must survive the refresh without bouncing back.
+        assertEquals(listOf("s3", "s2"), afterConcurrentRefresh.activeVisible.map { it.id })
+        assertTrue("s1" in afterConcurrentRefresh.archivingIds)
+        assertEquals(2, afterConcurrentRefresh.effectiveArchivedCount)
+
+        // Release s1 PATCH to succeed; state converges and matching SSE upsert must not double-count.
+        releaseArchivePatch.countDown()
+        val convergedSuccess = withTimeout(5_000) { vm.state.first { "s1" !in it.archivingIds } }
+        assertEquals(listOf("s3", "s2"), convergedSuccess.activeVisible.map { it.id })
+        assertEquals(2, convergedSuccess.effectiveArchivedCount)
+
+        allowUpsert.countDown()
+        val afterUpsert = withTimeout(5_000) {
+            vm.state.first { state -> state.sessions.any { it.id == "s1" && it.updatedAt == 500L } }
+        }
+        assertEquals(2, afterUpsert.effectiveArchivedCount)
+
+        // Start archiving s2 (will fail) and trigger a concurrent refresh while in-flight.
+        withContext(mainDispatcher) { vm.archive("s2", true) }
+        assertTrue(failPatchStarted.await(5, TimeUnit.SECONDS))
+        assertEquals(listOf("s3"), vm.state.value.activeVisible.map { it.id })
+        assertEquals(3, vm.state.value.effectiveArchivedCount)
+
+        withContext(mainDispatcher) { vm.refresh() }
+        val duringFailRefresh = withTimeout(5_000) {
+            vm.state.first { !it.loading && !it.refreshing && it.sessions.any { s -> s.id == "s2" && s.title == "Session 2 refreshed" } }
+        }
+        assertEquals(listOf("s3"), duringFailRefresh.activeVisible.map { it.id })
+        assertEquals(3, duringFailRefresh.effectiveArchivedCount)
+        assertTrue("s2" in duringFailRefresh.archivingIds)
+
+        // Release s2 PATCH to fail; s2 rolls back cleanly to active and archivedCount returns to 2.
+        releaseFailPatch.countDown()
+        val rolledBack = withTimeout(5_000) { vm.state.first { it.error != null && "s2" !in it.archivingIds } }
+        assertEquals("res:error_archive_chat", rolledBack.error)
+        assertEquals(listOf("s3", "s2"), rolledBack.activeVisible.map { it.id })
+        assertEquals(2, rolledBack.effectiveArchivedCount)
+    }
+
+    @Test
+    fun `rapid undo while archive is in-flight reverses optimistically and executes in order`() = runBlocking {
+        val firstPatchStarted = CountDownLatch(1).also { latches += it }
+        val releaseFirstPatch = CountDownLatch(1).also { latches += it }
+        val patchBodies = CopyOnWriteArrayList<String>()
+
+        val server = startServer { request ->
+            val path = request.url.encodedPath
+            when {
+                path == "/api/projects" -> MockResponse.Builder()
+                    .body("""{"root":"/w","projects":[{"id":"alpha","name":"Alpha"}]}""")
+                    .build()
+
+                path == "/api/sessions" && request.headers["Accept"] == "text/event-stream" ->
+                    sseResponse(": keepalive\n\n")
+
+                path == "/api/sessions" -> MockResponse.Builder().body(
+                    """
+                    {
+                      "sessions": [
+                        {"id":"s1","title":"Session 1","project":"alpha","archived":false,"updatedAt":300}
+                      ],
+                      "nextCursor": null,
+                      "archivedCount": 0
+                    }
+                    """.trimIndent(),
+                ).build()
+
+                path == "/api/sessions/s1" && request.method == "PATCH" -> {
+                    val body = request.body?.utf8().orEmpty()
+                    patchBodies += body
+                    val archived = body.contains("true")
+                    if (archived) {
+                        firstPatchStarted.countDown()
+                        releaseFirstPatch.await(5, TimeUnit.SECONDS)
+                    }
+                    MockResponse.Builder().body(
+                        """{"session":{"id":"s1","title":"Session 1","project":"alpha","archived":$archived,"updatedAt":400}}""",
+                    ).build()
+                }
+
+                else -> MockResponse.Builder().code(404).build()
+            }
+        }
+
+        val vm = withContext(mainDispatcher) { createViewModel(server) }
+        withTimeout(5_000) { vm.state.first { !it.loading && it.activeVisible.size == 1 } }
+
+        withContext(mainDispatcher) { vm.archive("s1", true) }
+        assertTrue(firstPatchStarted.await(5, TimeUnit.SECONDS))
+        assertTrue(vm.state.value.activeVisible.isEmpty())
+        assertEquals(1, vm.state.value.effectiveArchivedCount)
+
+        // User taps Undo immediately while the archive PATCH is still in-flight.
+        withContext(mainDispatcher) { vm.archive("s1", false) }
+        assertEquals(listOf("s1"), vm.state.value.activeVisible.map { it.id })
+        assertEquals(0, vm.state.value.effectiveArchivedCount)
+        assertTrue("s1" in vm.state.value.archivingIds)
+
+        releaseFirstPatch.countDown()
+        val settled = withTimeout(5_000) { vm.state.first { "s1" !in it.archivingIds } }
+        assertEquals(listOf("s1"), settled.activeVisible.map { it.id })
+        assertEquals(0, settled.effectiveArchivedCount)
+        assertEquals(2, patchBodies.size)
+        assertTrue(patchBodies[0].contains("true"))
+        assertTrue(patchBodies[1].contains("false"))
     }
 
     private fun sseResponse(payload: String): MockResponse {
