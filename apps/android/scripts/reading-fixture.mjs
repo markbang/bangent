@@ -1,4 +1,4 @@
-import { env, serve } from 'bun'
+import { CryptoHasher, env, serve } from 'bun'
 
 // Loopback-only synthetic Android QA server; runs outside the app so force-stop retains server state.
 const owner = 'reading-fixture@example.test'
@@ -6,10 +6,27 @@ const password = 'round-nine-fixture-only'
 const user = { email: owner }
 const token = crypto.randomUUID()
 const csrf = crypto.randomUUID()
+const sharing = env.SHARE_QA === '1'
+const markers = ['QA-FIRST-雪', 'QA-MIDDLE-Δ', 'QA-TAIL-✓']
 const rows = Array.from({ length: 96 }, (_, n) => ({
   role: 'user', content: n === 2 ? 'needle in an old saved message' :
     `Saved ${n}\nViewport fixture line\nMore lines for a measurable row`,
 }))
+let expectedShare
+if (sharing) {
+  rows[0].content += `\n\n${markers[0]}`
+  rows[47].content += `\n\n${markers[1]}`
+  rows[95].content += ` ${markers[2]}`
+  for (let n = 4; n < 36; n++) {
+    rows[n].content += `\n\n\`\`\`text\n${String(n).padStart(2, '0').repeat(23_000)}\n\`\`\``
+  }
+  const redacted = 'QA_API_KEY=[redacted]\nFixture URL: [redacted-url]\nFixture path: [redacted-path]'
+  const expected = '# Reading Alpha\n' + rows.map(({ content }, n) =>
+    `\n## You\n\n${content}${n === 30 ? `\n\n${redacted}` : ''}\n`).join('')
+  expectedShare = { bytes: new TextEncoder().encode(expected).length,
+    sha256: new CryptoHasher('sha256').update(expected).digest('hex'), markers }
+  rows[30].content += '\n\nQA_API_KEY=not-a-real-credential-ab1234\nFixture URL: http://10.88.77.66:9999/qa-private\nFixture path: /home/qa-private/synthetic.txt'
+}
 const sessions = [
   { id: 'thread', title: 'Reading Alpha', project: '.', hasMessages: true, updatedAt: 2 },
   { id: 'short', title: 'Reading Beta', project: '.', hasMessages: true, updatedAt: 1 },
@@ -22,13 +39,37 @@ const requests = []
 const auth = { login: 0, me: 0 }
 const snapshots = { thread: 0, short: 0 }
 const delivered = []
+const exportReads = []
+let threadSince = null
+let shareLimit = false
 let serial = 0
 let revision = 'hist-a'
 let host = 'host-a'
 const json = (value, status = 200, headers) => Response.json(value, { status, headers })
 const failure = (code, status) => json({ error: { code } }, status)
 const cursor = () => `${host}:${serial}`
-const before = (n) => n > 0 ? `${revision}:${n}` : null
+const before = (n, epoch = revision) => n > 0 ? `${epoch}:${n}` : null
+function exportPage(saved, end) {
+  const hasLimitRow = shareLimit && saved === rows && end === 48
+  if (hasLimitRow) {
+    // One oversized older message is legal as the only row in a bounded compact page.
+    return { base: 47, messages: [{ role: 'user', content: 'x'.repeat(9 * 1024 * 1024) }] }
+  }
+  let base = end
+  let bytes = 0
+  while (base > Math.max(0, end - 24)) {
+    const size = enc.encode(JSON.stringify(saved[base - 1])).length
+    if (bytes && bytes + size > 300_000) { break }
+    base--
+    bytes += size
+  }
+  return { base, messages: saved.slice(base, end) }
+}
+function exportResponse(id, boundary, value) {
+  const body = enc.encode(JSON.stringify(value))
+  exportReads.push({ id, before: boundary, bytes: body.length })
+  return new Response(body, { headers: { 'content-type': 'application/json' } })
+}
 const authorized = req => req.headers.get('cookie')?.split(/;\s*/).includes(`bangent_session=${token}`)
 function broadcast(id, record) {
   serial++
@@ -54,6 +95,7 @@ function sse(id, req) {
       ctl = controller
       current.add(ctl)
       const since = req.headers.get('last-event-id')
+      if (id === 'thread') { threadSince = since }
       const changed = id !== 'list' && since && since !== cursor()
       ctl.enqueue(enc.encode(changed ? 'data: {"type":"bangent_reset"}\n\n' : ': fixture ready\n\n'))
       req.signal.addEventListener('abort', forget, { once: true })
@@ -78,7 +120,17 @@ const server = serve({
       return json({ user }, 200, headers)
     }
     if (pathname === '/qa/state' && req.method === 'GET') {
-      return json({ host, revision, rows: rows.length, auth, snapshots, threadStreams: feeds.get('thread').size, delivered, requests })
+      return json({ host, revision, rows: rows.length, auth, snapshots, threadStreams: feeds.get('thread').size,
+        threadSince, delivered, requests, exportReads })
+    }
+    if (sharing && pathname === '/qa/share-expected' && req.method === 'GET') { return json(expectedShare) }
+    if (sharing && pathname === '/qa/share-limit' && req.method === 'POST') {
+      shareLimit = true
+      return json({ shareLimit })
+    }
+    if (sharing && pathname === '/qa/reset' && req.method === 'POST') {
+      broadcast('thread', { type: 'bangent_reset' })
+      return json({ host, revision, ...delivered.at(-1) })
     }
     if (pathname === '/qa/append' && req.method === 'POST') {
       const text = `SSE append ${rows.length}`
@@ -110,12 +162,16 @@ const server = serve({
     if (!match) { return failure('not-found', 404) }
     const [, id, action] = match
     const saved = messages[id]
+    const trace = searchParams.get('trace')
+    // Android's live snapshot sends trace=summary with compact=1 as a fallback, not as an export.
+    const compact = sharing && trace === null && searchParams.get('compact') === '1'
     if (!action) {
-      snapshots[id]++
-      const base = Math.max(0, saved.length - 24)
-      return json({ session: sessions.find(session => session.id === id), draft: drafts.get(id) ?? '',
-        view: { host: { status: 'running' }, messages: saved.slice(base) }, cursor: cursor(),
-        history: { before: before(base) }, traceEpoch: revision })
+      if (!compact) { snapshots[id]++ }
+      const page = compact ? exportPage(saved, saved.length) : { base: Math.max(0, saved.length - 24), messages: saved.slice(-24) }
+      const snapshot = { session: sessions.find(session => session.id === id), draft: drafts.get(id) ?? '',
+        view: { host: { status: 'running' }, messages: page.messages }, cursor: cursor(),
+        history: { before: before(page.base, compact ? host : revision) }, traceEpoch: revision }
+      return compact ? exportResponse(id, null, snapshot) : json(snapshot)
     }
     if (action === 'events') { return sse(id, req) }
     if (action === 'draft' && req.method === 'PUT') { drafts.set(id, (await req.json()).draft); return json({ ok: true }) }
@@ -129,12 +185,16 @@ const server = serve({
     if (action === 'history') {
       const previous = searchParams.get('before')
       const epoch = searchParams.get('traceEpoch')
-      const trace = searchParams.get('trace')
-      requests.push({ id, before: previous, epoch, trace })
+      if (!compact) { requests.push({ id, before: previous, epoch, trace }) }
       const match = /^([\w-]+):(\d+)$/.exec(previous ?? '')
       const end = Number(match?.[2] ?? 0)
-      if (epoch !== revision || match?.[1] !== revision || end <= 0 || end > saved.length || trace !== 'summary') {
+      if (epoch !== revision || match?.[1] !== (compact ? host : revision) || end <= 0 || end > saved.length ||
+          trace !== (compact ? null : 'summary')) {
         return failure('stale-cursor', 409)
+      }
+      if (compact) {
+        const page = exportPage(saved, end)
+        return exportResponse(id, previous, { before: before(page.base, host), messages: page.messages })
       }
       const base = Math.max(0, end - 24)
       return json({ before: before(base), messages: saved.slice(base, end) })

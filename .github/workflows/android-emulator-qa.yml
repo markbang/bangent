@@ -14,6 +14,8 @@ on:
       - 'apps/android/scripts/emulator-qa.sh'
       - 'apps/android/scripts/reading-qa.py'
       - 'apps/android/scripts/reading-fixture.mjs'
+      - 'apps/android/scripts/reading-fixture-smoke.py'
+      - 'apps/android/scripts/share-receiver/**'
       - 'apps/android/app/src/androidTest/**'
       - 'apps/android/app/src/debug/**'
 
@@ -75,6 +77,9 @@ jobs:
         with:
           bun-version: 1.4.5
 
+      - name: Check the Android reading fixture HTTP contract
+        run: python3 apps/android/scripts/reading-fixture-smoke.py
+
       - name: Assemble debug and androidTest APKs
         working-directory: apps/android
         run: ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest --no-daemon
@@ -87,7 +92,7 @@ jobs:
             ~/.android/adb*
           key: avd-api35-google_apis-x86_64-pixel6-v1
 
-      - name: Run functional E2E, system rendering, and cold reading QA (animations disabled)
+      - name: Run functional E2E, reading positions, and system share QA (animations disabled)
         uses: reactivecircus/android-emulator-runner@v2.38.0
         with:
           api-level: 35
@@ -165,6 +170,17 @@ jobs:
             "${QA_OUT_DIR}/reading/cold-after.png"
             "${QA_OUT_DIR}/reading/cold-before.xml"
             "${QA_OUT_DIR}/reading/cold-after.xml"
+            "${QA_OUT_DIR}/reading/search-before-snapshot.png"
+            "${QA_OUT_DIR}/reading/search-return.png"
+            "${QA_OUT_DIR}/reading/search-reopen.png"
+            "${QA_OUT_DIR}/reading/share-chooser.png"
+            "${QA_OUT_DIR}/reading/share-receiver.png"
+            "${QA_OUT_DIR}/reading/share-cancelled.png"
+            "${QA_OUT_DIR}/reading/share-read-limit.png"
+            "${QA_OUT_DIR}/reading/share-kept-reading-position.png"
+            "${QA_OUT_DIR}/reading/same-version-reset-1.png"
+            "${QA_OUT_DIR}/reading/same-version-reset-2.png"
+            "${QA_OUT_DIR}/reading/same-version-reset-3.png"
             "${QA_OUT_DIR}/reading/old-before.png"
             "${QA_OUT_DIR}/reading/old-after.png"
             "${QA_OUT_DIR}/reading/sse-tail.png"

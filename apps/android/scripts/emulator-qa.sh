@@ -94,7 +94,10 @@ case "$mode" in
   reading)
     mkdir -p "${out_dir}/reading"
     git rev-parse HEAD > "${out_dir}/reading/qa-head.txt"
-    timeout 9m python3 apps/android/scripts/reading-qa.py "$out_dir" 2>&1 | tee "${out_dir}/reading/reading-qa.log"
+    receiver_dir="$(mktemp -d)"
+    trap 'rm -rf "$receiver_dir"' EXIT
+    bash apps/android/scripts/share-receiver/build.sh "$receiver_dir/receiver.apk"
+    timeout 9m python3 apps/android/scripts/reading-qa.py "$out_dir" --receiver "$receiver_dir/receiver.apk" 2>&1 | tee "${out_dir}/reading/reading-qa.log"
     ;;
 
   m3e)
