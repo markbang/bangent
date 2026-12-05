@@ -20,7 +20,7 @@ export class PlatformAccess {
 
   allows(key: string, method: string, path: string): boolean {
     if (equal(key, this.#key)) {
-      return !path.startsWith('/api/auth/') && !/^\/api\/sessions\/[^/]+\/(?:trust|ui)(?:\/|$)/.test(path)
+      return !path.startsWith('/api/auth/') && !/^\/api\/sessions\/[^/]+\/(?:trust|ui|search)(?:\/|$)/.test(path)
     }
     const id = key.split('.', 1)[0]
     if (!id || !equal(key, this.sessionKey(id))) {return false}

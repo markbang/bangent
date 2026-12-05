@@ -5,6 +5,14 @@ export const pageBytes = 300_000
 
 const bytesOf = (message: unknown) => JSON.stringify(message).length
 const summaryPageMessages = 64
+export const compactTargetLength = 512
+
+export function toolTarget(args: JsonObject) {
+  for (const key of ['path', 'file_path', 'command', 'pattern']) {
+    const value = args[key]
+    if (typeof value === 'string' && value !== '') {return { key, value }}
+  }
+}
 
 /** Keep the call, its display target, and its result status, not the payloads. */
 export function compactMessage(message: AgentMessage): AgentMessage {
@@ -16,12 +24,10 @@ export function compactMessage(message: AgentMessage): AgentMessage {
   return { ...message, content: message.content.map((block) => {
     if (block.type !== 'toolCall') {return block}
     const args: JsonObject = {}
-    for (const key of ['path', 'file_path', 'command', 'pattern']) {
-      const value = block.arguments[key]
-      if (typeof value === 'string' && value !== '') {
-        args[key] = value.length > 512 ? `${value.slice(0, 512)}...` : value
-        break
-      }
+    const target = toolTarget(block.arguments)
+    if (target) {
+      const { key, value } = target
+      args[key] = value.length > compactTargetLength ? `${value.slice(0, compactTargetLength)}...` : value
     }
     return { ...block, arguments: args }
   }) }
