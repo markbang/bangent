@@ -1142,54 +1142,44 @@ test.describe('in-session search and markdown export', () => {
       await searchInput.fill('aurorasignal')
       const countBadge = page.getByTestId('transcript-search-count')
       await expect(countBadge).toBeVisible()
+      await expect(page.getByTestId('transcript-search-status')).toBeEmpty()
       const initialCountText = (await countBadge.textContent()) ?? ''
-      const countMatch = /^1 \/ (\d+)$/.exec(initialCountText.trim())
+      const countMatch = /^0 \/ (\d+)$/.exec(initialCountText.trim())
       expect(countMatch).not.toBeNull()
       const totalMatches = Number(countMatch?.[1] ?? 0)
       expect(totalMatches).toBeGreaterThanOrEqual(6)
 
-      // Active match vs inactive matches are visually distinguished.
-      await expect(page.locator('[data-testid="search-match"][data-search-active="true"]')).toHaveCount(1)
-
-      // Step forward until the folded diff block automatically expands to reveal AuroraSignal_DiffLine21.
-      const diffBlock = page.getByTestId('diff-block').first()
-      let diffExpanded = false
-      for (let step = 0; step < totalMatches; step++) {
-        if ((await diffBlock.getAttribute('data-folded')) === 'false') {
-          diffExpanded = true
-          break
-        }
-        await page.keyboard.press('Enter')
+      // Only explicit navigation reveals a match. It can open a folded diff without changing the live thread.
+      const location = page.getByTestId('history-location')
+      await expect(location).toHaveCount(0)
+      const locatedDiff = location.getByTestId('diff-block')
+      for (let index = 1; index <= totalMatches; index++) {
+        await searchInput.press('Enter')
+        await expect(countBadge).toHaveText(`${index} / ${totalMatches}`)
+        await expect(page.getByTestId('transcript-search-status')).toBeEmpty()
+        if (await locatedDiff.getByTestId('search-match').count()) {break}
       }
-      expect(diffExpanded).toBe(true)
-      const activeDiffMark = diffBlock.locator('[data-testid="search-match"][data-search-active="true"]')
-      await expect(activeDiffMark).toBeVisible()
-      await expect(diffBlock.getByTestId('diff-block-content')).toContainText('AuroraSignal_DiffLine21')
+      await expect(locatedDiff).toHaveAttribute('data-folded', 'false')
+      await expect(locatedDiff.getByTestId('search-match')).toBeVisible()
+      await expect(locatedDiff.getByTestId('diff-block-content')).toContainText('AuroraSignal_DiffLine21')
 
       if (shotDir) {
         await page.screenshot({ path: join(shotDir, 'desktop-1440-en-light-search-diff.png') })
       }
 
-      // Continue stepping until the collapsed historical tool trace automatically expands to highlight its bash target.
-      const toolGroup = page.getByTestId('tool-group').first()
-      let toolTraceMatched = false
+      // The historical trace opens only for the selected hit.
+      const toolGroup = location.getByTestId('tool-group')
       for (let step = 0; step < totalMatches; step++) {
-        await page.keyboard.press('Enter')
-        const activeInTrace = await toolGroup.locator('[data-testid="search-match"][data-search-active="true"]').count()
-        if (activeInTrace === 1) {
-          toolTraceMatched = true
-          break
-        }
+        await searchInput.press('Enter')
+        await expect(page.getByTestId('transcript-search-status')).toBeEmpty()
+        if (await toolGroup.getByTestId('search-match').count()) {break}
       }
-      expect(toolTraceMatched).toBe(true)
       await expect(toolGroup.getByTestId('tool-summary')).toHaveAttribute('aria-expanded', 'true')
-      await expect(toolGroup.locator('[data-testid="search-match"][data-search-active="true"]')).toBeVisible()
+      await expect(toolGroup.getByTestId('search-match')).toBeVisible()
 
-      // Shift+Enter steps backward cleanly.
       const beforeBack = (await countBadge.textContent())?.trim() ?? ''
-      await page.keyboard.press('Shift+Enter')
-      const afterBack = (await countBadge.textContent())?.trim() ?? ''
-      expect(afterBack).not.toBe(beforeBack)
+      await searchInput.press('Shift+Enter')
+      await expect(countBadge).not.toHaveText(beforeBack)
 
       // Zero-match state displays 0 / 0 and disables prev/next.
       await searchInput.fill('nonexistent-signal-zzz-999')
@@ -1198,21 +1188,22 @@ test.describe('in-session search and markdown export', () => {
       await expect(page.getByTestId('transcript-search-next')).toBeDisabled()
       await expect(page.getByTestId('search-match')).toHaveCount(0)
 
-      // Jump back to top match so viewport is scrolled well away from bottom, then close search and verify reading lock & jump pill stay intact.
-      await searchInput.fill('aurorasignal')
-      await expect(countBadge).toHaveText(`1 / ${totalMatches}`)
+      // History results do not take the live reading lock or move the reading position.
+      const thread = page.getByTestId('transcript-scroll')
+      await thread.hover()
+      await page.mouse.wheel(0, -600)
       const jumpPill = page.getByTestId('jump-to-latest')
       await expect(jumpPill).toBeVisible()
-      const scrollTopBeforeClose = await page.getByTestId('transcript-scroll').evaluate((node) => node.scrollTop)
-
+      const readingTop = await thread.evaluate((node) => node.scrollTop)
+      await searchInput.fill('aurorasignal')
+      await expect(countBadge).toHaveText(`0 / ${totalMatches}`)
+      await searchInput.press('Enter')
+      await expect(location.getByTestId('search-match')).toBeVisible()
       await page.keyboard.press('Escape')
       await expect(searchBar).toHaveCount(0)
       await expect(page.getByTestId('search-match')).toHaveCount(0)
       await expect(jumpPill).toBeVisible()
-      const scrollTopAfterClose = await page.getByTestId('transcript-scroll').evaluate((node) => node.scrollTop)
-      expect(Math.abs(scrollTopAfterClose - scrollTopBeforeClose)).toBeLessThan(80)
-
-      // Clicking jump-to-latest still smoothly returns to the bottom.
+      expect(Math.abs(await thread.evaluate((node) => node.scrollTop) - readingTop)).toBeLessThan(80)
       await jumpPill.click()
       await expect(jumpPill).toHaveCount(0)
 
@@ -1227,10 +1218,12 @@ test.describe('in-session search and markdown export', () => {
       await page.getByTestId('transcript-search-trigger').click()
       await expect(searchBar).toBeVisible()
       await searchInput.fill('ToolOut_OnlyNeedle')
-      await expect(countBadge).toHaveText(/^1 \/ [12]$/)
-      await expect(liveToolGroup.getByTestId('tool-summary')).toHaveAttribute('aria-expanded', 'true')
-      await expect(liveToolGroup.getByTestId('tool-step-panel')).toBeVisible()
-      await expect(liveToolGroup.locator('[data-testid="tool-step-panel"] [data-testid="search-match"][data-search-active="true"]')).toBeVisible()
+      await expect(countBadge).toHaveText(/^0 \/ [12]$/)
+      await searchInput.press('Enter')
+      const locatedTool = location.getByTestId('tool-group')
+      await expect(locatedTool.getByTestId('tool-summary')).toHaveAttribute('aria-expanded', 'true')
+      await expect(locatedTool.getByTestId('tool-step-panel')).toBeVisible()
+      await expect(locatedTool.getByTestId('tool-step-panel').getByTestId('search-match')).toHaveText('ToolOut_OnlyNeedle')
 
       if (shotDir) {
         await page.screenshot({ path: join(shotDir, 'desktop-1440-en-light-search-tool.png') })
@@ -1325,23 +1318,22 @@ test.describe('in-session search and markdown export', () => {
       await searchInput.fill('aurorasignal')
       const countBadge = page.getByTestId('transcript-search-count')
       await expect(countBadge).toBeVisible()
-      const mobileCount = /^1 \/ (\d+)$/.exec(((await countBadge.textContent()) ?? '').trim())
+      await expect(page.getByTestId('transcript-search-status')).toBeEmpty()
+      const mobileCount = /^0 \/ (\d+)$/.exec(((await countBadge.textContent()) ?? '').trim())
       expect(mobileCount).not.toBeNull()
       const total = Number(mobileCount?.[1] ?? 0)
       expect(total).toBeGreaterThanOrEqual(6)
 
-      // Tap next until folded diff expands on 390px mobile and active match is visible.
-      const diffBlock = page.getByTestId('diff-block').first()
-      let mobileDiffExpanded = false
-      for (let i = 0; i < total; i++) {
-        if ((await diffBlock.getAttribute('data-folded')) === 'false') {
-          mobileDiffExpanded = true
-          break
-        }
+      // Tap next until the matched historical diff expands on 390px mobile.
+      const diffBlock = page.getByTestId('history-location').getByTestId('diff-block')
+      for (let index = 1; index <= total; index++) {
         await page.getByTestId('transcript-search-next').click()
+        await expect(countBadge).toHaveText(`${index} / ${total}`)
+        await expect(page.getByTestId('transcript-search-status')).toBeEmpty()
+        if (await diffBlock.getByTestId('search-match').count()) {break}
       }
-      expect(mobileDiffExpanded).toBe(true)
-      await expect(diffBlock.locator('[data-testid="search-match"][data-search-active="true"]')).toBeVisible()
+      await expect(diffBlock).toHaveAttribute('data-folded', 'false')
+      await expect(diffBlock.getByTestId('search-match')).toBeVisible()
       expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBe(0)
 
       if (shotDir) {

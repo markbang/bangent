@@ -1,7 +1,7 @@
 import { Button, Icon, IconButton } from '@bangent/ui'
 import { border, color, motion, radius, space, type } from '@bangent/ui/tokens.stylex'
 import { create, props } from '@stylexjs/stylex'
-import Markdown, { RuleType } from 'markdown-to-jsx/react'
+import Markdown, { RuleType, parser } from 'markdown-to-jsx/react'
 import type { MarkdownToJSX } from 'markdown-to-jsx/react'
 import { Fragment, memo, useEffect, useMemo, useRef, useState } from 'react'
 import type { PropsWithChildren } from 'react'
@@ -11,9 +11,8 @@ import { diffFoldLimits, diffLineStats, foldDiffLines, isDiffBlock } from './dif
 import { diffLineTone, useDiffLimit } from './diff-view'
 import { FileLink } from './file-preview'
 import { analyzeStreamingMarkdown } from './markdown-stream'
-import { findMatchOffsets } from './transcript-search'
-import { renderHighlightedLines, renderHighlightedText, useAutoExpandForSearch, useTranscriptSearch } from './transcript-search-context'
-import type { TranscriptSearchContextValue } from './transcript-search-context'
+import type { TextMatchOffset } from './history-search'
+import { markRange, renderHighlightedLines, useAutoExpandForSearch, useTranscriptSearch } from './transcript-search-context'
 
 const reducedMotion = '@media (prefers-reduced-motion: reduce)'
 
@@ -171,56 +170,29 @@ function diffLineStyle(line: string) {
   return null
 }
 
-interface ReplySearchScope {
-  blockId: string
-  stepId?: string
-}
-
-function CodeBlock({
-  lang,
-  code,
-  codeBlockIndex,
-  searchScope,
-  scopeId,
-}: {
+function CodeBlock({ lang, code, range, source = false }: {
   lang: string | undefined
   code: string
-  codeBlockIndex?: number
-  searchScope?: ReplySearchScope
-  scopeId?: string
+  range?: TextMatchOffset
+  source?: boolean
 }) {
   const { t } = useI18n()
   const { copied, copy } = useCopyText(code)
-  const isDiff = isDiffBlock(lang, code)
+  const isDiff = !source && isDiffBlock(lang, code)
   const limit = useDiffLimit(diffFoldLimits)
   const [expanded, setExpanded] = useState(false)
   const search = useTranscriptSearch()
-  const shouldAutoExpand = Boolean(
-    isDiff
-    && searchScope
-    && codeBlockIndex !== undefined
-    && search?.activeMatch?.expand.diff
-    && search.activeMatch.expand.blockId === searchScope.blockId
-    && search.activeMatch.expand.stepId === searchScope.stepId
-    && search.activeMatch.expand.codeBlockIndex === codeBlockIndex,
-  )
-  useAutoExpandForSearch(expanded, setExpanded, shouldAutoExpand, search)
-  const codeSlot = codeBlockIndex !== undefined ? `code:${codeBlockIndex}` : undefined
+  const lines = useMemo(() => isDiff ? code.split('\n') : [], [isDiff, code])
+  const preview = useMemo(() => foldDiffLines(lines, limit, false), [lines, limit])
+  const needsExpand = range && preview.foldable && range.end > preview.lines.join('\n').length
+  useAutoExpandForSearch(expanded, setExpanded, needsExpand ? search : null)
+  const diffData = useMemo(() => isDiff ? { stats: diffLineStats(lines), fold: expanded ? foldDiffLines(lines, limit, true) : preview } : null, [isDiff, lines, limit, expanded, preview])
 
-  const diffData = useMemo(() => {
-    if (!isDiff) {return null}
-    const lines = code.split('\n')
-    return {
-      stats: diffLineStats(lines),
-      fold: foldDiffLines(lines, limit, expanded),
-    }
-  }, [isDiff, code, limit, expanded])
-
-  const label = lang?.trim() || (isDiff ? 'diff' : '')
+  const label = source ? t('search.markdownSource') : (lang?.trim() || (isDiff ? 'diff' : ''))
 
   if (diffData) {
     const folded = diffData.fold.foldable && !expanded
-    const renderedLines = renderHighlightedLines(diffData.fold.lines, search, scopeId, codeSlot)
+    const renderedLines = renderHighlightedLines(diffData.fold.lines, range)
     return (
       <div
         data-testid="diff-block"
@@ -276,9 +248,7 @@ function CodeBlock({
     )
   }
 
-  const highlightedCode = search && scopeId && codeSlot
-    ? renderHighlightedText(code, search, scopeId, codeSlot).nodes
-    : code
+  const highlightedCode = markRange(code, range)
 
   return (
     <div data-testid="code-block" data-language={label || undefined} {...props(styles.codeFrame)}>
@@ -343,82 +313,71 @@ const options: MarkdownToJSX.Options = {
 
 const liveOptions = { ...options, optimizeForStreaming: true }
 
-function createSearchMarkdownOptions(
-  base: MarkdownToJSX.Options,
-  search: TranscriptSearchContextValue,
-  searchScope: ReplySearchScope,
-  scopeId: string,
-): MarkdownToJSX.Options {
-  let proseOccurrence = 0
-  let codeBlockIndex = 0
-  return {
-    ...base,
-    renderRule(next, node, _renderChildren, state) {
-      if (node.type === RuleType.text) {
-        if (!state.inAnchor) {
-          const parts = node.text.split(pathPattern)
-          if (parts.length > 1) {
-            const totalHits = findMatchOffsets(node.text, search.query).length
-            const splitHits = parts.reduce((sum, part) => sum + findMatchOffsets(part, search.query).length, 0)
-            if (totalHits === splitHits) {
-              return (
-                <Fragment key={state.key}>
-                  {parts.map((part, i) => {
-                    const rendered = renderHighlightedText(part, search, scopeId, 'prose', proseOccurrence)
-                    proseOccurrence = rendered.nextOccurrence
-                    return i % 2 ? <FileLink key={i} path={part}>{rendered.nodes}</FileLink> : <Fragment key={i}>{rendered.nodes}</Fragment>
-                  })}
-                </Fragment>
-              )
-            }
-          }
+const normalize = (text: string) => text.replaceAll(/\r\n?/g, '\n')
+
+/** The renderer has no source positions. Accept the probe only if it leaves the parsed document unchanged. */
+function selectedMarkdown(prepared: string, source: string, range: TextMatchOffset) {
+  const start = normalize(source.slice(0, range.start)).length
+  const match = normalize(source.slice(range.start, range.end))
+  const end = start + match.length
+  if (prepared.slice(start, end) !== match) {return undefined}
+  const marker = '\uE000\uE001'
+  if (prepared.includes(marker)) {return undefined}
+  const probed = prepared.slice(0, start) + marker + match + marker + prepared.slice(end)
+  let supported = false
+  const hasMarkedText = (text: string) => {
+    const begin = text.indexOf(marker)
+    return begin !== -1 && text.indexOf(marker, begin + marker.length) !== -1
+  }
+  const parsed = JSON.stringify(parser(probed, options), (_key, value: unknown) => {
+    if (value !== null && typeof value === 'object' && 'type' in value && 'text' in value
+      && (value.type === RuleType.text || value.type === RuleType.codeInline || value.type === RuleType.codeBlock)
+      && typeof value.text === 'string' && hasMarkedText(value.text)) {
+      supported = true
+      return { ...value, text: value.text.replaceAll(marker, '') }
+    }
+    return value
+  })
+  if (!supported || parsed !== JSON.stringify(parser(prepared, options))) {return undefined}
+  const markedOptions: MarkdownToJSX.Options = {
+    ...options,
+    renderRule(next, node, renderChildren, state) {
+      if ((node.type === RuleType.text || node.type === RuleType.codeInline || node.type === RuleType.codeBlock) && hasMarkedText(node.text)) {
+        const [prefix, selected, suffix] = node.text.split(marker)
+        const text = prefix + selected + suffix
+        const selectedRange = { start: prefix.length, end: prefix.length + selected.length }
+        if (node.type === RuleType.codeBlock) {return <CodeBlock key={state.key} lang={node.lang} code={text} range={selectedRange} />}
+        if (node.type === RuleType.codeInline) {
+          return <code key={state.key} {...props(styles.code)}><FileLink path={text}>{markRange(text, selectedRange)}</FileLink></code>
         }
-        const rendered = renderHighlightedText(node.text, search, scopeId, 'prose', proseOccurrence)
-        proseOccurrence = rendered.nextOccurrence
-        return <Fragment key={state.key}>{rendered.nodes}</Fragment>
+        const parts = state.inAnchor ? [text] : text.split(pathPattern)
+        let offset = 0
+        return <Fragment key={state.key}>{parts.map((part, index) => {
+          const nodes = markRange(part, { start: selectedRange.start - offset, end: selectedRange.end - offset })
+          offset += part.length
+          return index % 2 ? <FileLink key={index} path={part}>{nodes}</FileLink> : <Fragment key={index}>{nodes}</Fragment>
+        })}</Fragment>
       }
-      if (node.type === RuleType.codeInline) {
-        const rendered = renderHighlightedText(node.text, search, scopeId, 'prose', proseOccurrence)
-        proseOccurrence = rendered.nextOccurrence
-        return <code key={state.key} {...props(styles.code)}><FileLink path={node.text}>{rendered.nodes}</FileLink></code>
-      }
-      if (node.type === RuleType.codeBlock) {
-        const currentIndex = codeBlockIndex++
-        return (
-          <CodeBlock
-            key={state.key}
-            lang={node.lang}
-            code={node.text}
-            codeBlockIndex={currentIndex}
-            searchScope={searchScope}
-            scopeId={scopeId}
-          />
-        )
-      }
-      return next()
+      return options.renderRule?.(next, node, renderChildren, state)
     },
   }
+  return { probed, markedOptions }
 }
 
-export const ReplyText = memo(function ReplyText({
-  text,
-  streaming,
-  searchScope,
-}: {
+export const ReplyText = memo(function ReplyText({ text, streaming, searchId }: {
   text: string
   streaming: boolean
-  searchScope?: ReplySearchScope
+  searchId?: string
 }) {
   const prepared = useMemo(() => analyzeStreamingMarkdown(text, streaming).text, [text, streaming])
   const search = useTranscriptSearch()
-  const baseOptions = streaming ? liveOptions : options
-  const scopeId = searchScope ? (searchScope.stepId ? `${searchScope.blockId}:${searchScope.stepId}` : searchScope.blockId) : undefined
-  const activeOptions = search && searchScope && scopeId
-    ? createSearchMarkdownOptions(baseOptions, search, searchScope, scopeId)
-    : baseOptions
+  const range = search?.markdown && searchId === `${search.messageId}:${search.messageSlot}` ? search.range : undefined
+  const selected = useMemo(() => range && selectedMarkdown(prepared, text, range), [prepared, text, range])
   return (
     <div data-testid="assistant-text" {...props(styles.body)}>
-      <Markdown options={activeOptions}>{prepared}</Markdown>
+      {selected ? <Markdown options={selected.markedOptions}>{selected.probed}</Markdown>
+        : range ? <CodeBlock lang={undefined} code={text} range={range} source />
+        : <Markdown options={streaming ? liveOptions : options}>{prepared}</Markdown>}
     </div>
   )
 })

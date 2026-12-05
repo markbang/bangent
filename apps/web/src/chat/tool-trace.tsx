@@ -131,6 +131,7 @@ const styles = create({
     textOverflow: 'ellipsis',
     whiteSpace: 'nowrap',
   },
+  selectedText: { whiteSpace: 'normal', overflowWrap: 'anywhere' },
   action: { color: color.ink },
   target: { color: color.ink2 },
   proseLabel: {
@@ -258,13 +259,18 @@ function StatusIcon({ status }: { status: ShownStatus }) {
   )
 }
 
+const missingResult = (step: ToolStep) => step.status === 'failed' && !step.output && !step.outputDeferred
+
 function StepLine({ step, blockId }: { step: ToolStep; blockId?: string }) {
   const target = stepTarget(step)
   const diffStats = stepDiffStats(step)
+  const search = useTranscriptSearch()
+  const statusMissing = search !== null && missingResult(step)
+  const selected = search?.stepId === step.id && (search.slot === 'tool-name' || search.slot === 'tool-target')
   return (
     <span {...props(styles.row)}>
-      <StatusIcon status={shown(step.status)} />
-      <span title={stepText(step)} {...props(styles.text)}>
+      {statusMissing ? <span {...props(styles.cell)} /> : <StatusIcon status={shown(step.status)} />}
+      <span title={stepText(step)} {...props(styles.text, selected && styles.selectedText)}>
         <span {...props(styles.action)}>
           {blockId !== undefined ? <HighlightedText text={step.name} scopeId={blockId} slot={`tool-name:${step.id}`} /> : step.name}
         </span>
@@ -290,13 +296,7 @@ function ToolStepRow({ step, sessionId, blockId }: { step: ToolStep; sessionId: 
   const { t } = useI18n()
   const [open, setOpen] = useState(false)
   const search = useTranscriptSearch()
-  const shouldExpandStep = Boolean(
-    blockId !== undefined
-    && search?.activeMatch?.expand.step
-    && search.activeMatch.expand.blockId === blockId
-    && search.activeMatch.expand.stepId === step.id,
-  )
-  useAutoExpandForSearch(open, setOpen, shouldExpandStep, search)
+  useAutoExpandForSearch(open, setOpen, search?.output && search.stepId === step.id ? search : null)
   const [loaded, setLoaded] = useState<ToolResult | 'failed'>()
   const failed = step.status === 'failed'
   const deferred = step.outputDeferred && sessionId !== undefined
@@ -347,13 +347,7 @@ function ThinkingStepRow({ step, blockId }: { step: ThinkingStep; blockId?: stri
   const { t } = useI18n()
   const [open, setOpen] = useState(false)
   const search = useTranscriptSearch()
-  const shouldExpandStep = Boolean(
-    blockId !== undefined
-    && search?.activeMatch?.expand.step
-    && search.activeMatch.expand.blockId === blockId
-    && search.activeMatch.expand.stepId === step.id,
-  )
-  useAutoExpandForSearch(open, setOpen, shouldExpandStep, search)
+  useAutoExpandForSearch(open, setOpen, search?.slot === 'thinking' && `${search.messageId}:${search.messageSlot}` === step.id ? search : null)
   const preview = thinkingPreview(step.text)
   return (
     <li data-testid="thinking-step" {...props(styles.step)}>
@@ -387,17 +381,11 @@ function ThinkingStepRow({ step, blockId }: { step: ThinkingStep; blockId?: stri
   )
 }
 
-function MessageStepRow({ step, blockId }: { step: MessageStep; blockId?: string }) {
+function MessageStepRow({ step }: { step: MessageStep }) {
   const { t } = useI18n()
   const [open, setOpen] = useState(false)
   const search = useTranscriptSearch()
-  const shouldExpandStep = Boolean(
-    blockId !== undefined
-    && search?.activeMatch?.expand.step
-    && search.activeMatch.expand.blockId === blockId
-    && search.activeMatch.expand.stepId === step.id,
-  )
-  useAutoExpandForSearch(open, setOpen, shouldExpandStep, search)
+  useAutoExpandForSearch(open, setOpen, search?.markdown && `${search.messageId}:${search.messageSlot}` === step.id ? search : null)
   const preview = thinkingPreview(step.text)
   return (
     <li data-testid="message-step" {...props(styles.step)}>
@@ -422,7 +410,7 @@ function MessageStepRow({ step, blockId }: { step: MessageStep; blockId?: string
         }
       >
         <div {...props(styles.stepPanel)}>
-          <ReplyText text={step.text} streaming={false} {...(blockId !== undefined && { searchScope: { blockId, stepId: step.id } })} />
+          <ReplyText text={step.text} streaming={false} searchId={step.id} />
         </div>
       </Disclosure>
     </li>
@@ -443,12 +431,9 @@ export function ToolTrace({ items, sessionId, blockId, pending = false }: ToolTr
   const live = stats.running || pending
   const [open, setOpen] = useState(false)
   const search = useTranscriptSearch()
-  const shouldExpandTrace = Boolean(
-    blockId !== undefined
-    && search?.activeMatch?.expand.trace
-    && search.activeMatch.expand.blockId === blockId,
-  )
-  useAutoExpandForSearch(open, setOpen, shouldExpandTrace, search)
+  const failures = search ? stats.failures - items.filter((item) => item.kind === 'tool' && missingResult(item.step)).length : stats.failures
+  const selectedStep = search?.stepId ?? (search?.messageSlot === undefined ? undefined : `${search.messageId}:${search.messageSlot}`)
+  useAutoExpandForSearch(open, setOpen, selectedStep && items.some(({ step }) => step.id === selectedStep) ? search : null)
   const singleThought = items.length === 1 && items[0]?.kind === 'thinking' ? items[0].step : null
   const singleMessage = items.length === 1 && items[0]?.kind === 'message' ? items[0].step : null
 
@@ -471,7 +456,7 @@ export function ToolTrace({ items, sessionId, blockId, pending = false }: ToolTr
             ) : null}
             <span {...props(styles.summaryText)}>
               <span {...props(live && styles.shimmerText)}>{formatTraceSummary(stats, items, pending, t)}</span>
-              {stats.failures > 0 && <span {...props(styles.failed)}> · {t('trace.failed', { count: stats.failures })}</span>}
+              {failures > 0 && <span {...props(styles.failed)}> · {t('trace.failed', { count: failures })}</span>}
             </span>
             <span aria-hidden {...props(styles.cell)}>
               <span {...props(styles.chevron, open && styles.chevronOpen)}>
@@ -488,7 +473,7 @@ export function ToolTrace({ items, sessionId, blockId, pending = false }: ToolTr
             </p>
           ) : singleMessage ? (
             <div data-testid="message-panel">
-              <ReplyText text={singleMessage.text} streaming={false} {...(blockId !== undefined && { searchScope: { blockId, stepId: singleMessage.id } })} />
+              <ReplyText text={singleMessage.text} streaming={false} searchId={singleMessage.id} />
             </div>
           ) : (
             <ol {...props(styles.steps)}>
@@ -496,7 +481,7 @@ export function ToolTrace({ items, sessionId, blockId, pending = false }: ToolTr
                 item.kind === 'thinking' ? (
                   <ThinkingStepRow key={item.step.id} step={item.step} {...(blockId !== undefined && { blockId })} />
                 ) : item.kind === 'message' ? (
-                  <MessageStepRow key={item.step.id} step={item.step} {...(blockId !== undefined && { blockId })} />
+                  <MessageStepRow key={item.step.id} step={item.step} />
                 ) : (
                   <ToolStepRow key={`${sessionId ?? ''}:${item.step.id}`} step={item.step} sessionId={sessionId} {...(blockId !== undefined && { blockId })} />
                 ),

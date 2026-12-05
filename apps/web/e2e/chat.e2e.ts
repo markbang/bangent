@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { expect, test } from '@playwright/test';
 import type { Locator, Page } from '@playwright/test';
 import { iconNames } from '../../../packages/ui/src/icon-names'
-import { createClient, csrfCookie, csrfHeader } from '@bangent/sdk'
+import { createClient, csrfCookie, csrfHeader, parseCursor } from '@bangent/sdk'
 import { e2eWorkspace } from './owner'
 
 const screenshotDir = process.env.CHAT_UI_SCREENSHOT_DIR ?? join(process.cwd(), 'docs/spikes/artifacts/chat-ui')
@@ -1150,7 +1150,7 @@ test('a session reopens at its newest message, wherever the reader left the last
   await expect(page.getByTestId('assistant-message').last()).toBeInViewport()
 })
 
-test('a session brings in the pages before its newest one in the background', async ({ page }) => {
+test('finds an old repeated match without backfilling history or disturbing the live conversation', async ({ page }) => {
   test.setTimeout(180_000)
   const errors = trackErrors(page)
   await page.setViewportSize({ width: 1440, height: 900 })
@@ -1158,28 +1158,151 @@ test('a session brings in the pages before its newest one in the background', as
   // Two prompts this size fill more than one 300 kB page, so the newest page cannot hold the first one.
   const api = await ownerApi(page)
   const session = await api.sessions.create({ project: 'app' })
-  for (const [text, messages] of [[`oldest ${'x'.repeat(150_000)}`, 2], [`newest ${'y'.repeat(150_000)}`, 4]] as const) {
+  for (const text of [`oldest first; oldest second. ${'x'.repeat(150_000)}`, `newest ${'y'.repeat(150_000)}`]) {
     await api.sessions.prompt(session.id, { text })
-    for (let poll = 0; poll < 300; poll++) {
+    await expect.poll(async () => {
       const { view } = await api.sessions.get(session.id)
-      if (view.messages.length >= messages && !view.running) {break}
-      await new Promise<void>((resolve) => {
-        setTimeout(resolve, 100)
-      })
-    }
+      return !view.running && view.messages.at(-1)?.role === 'assistant'
+    }, { timeout: 30_000 }).toBe(true)
   }
   // The snapshot the page opens with holds the newest page only, so the first prompt is one request away.
   const snapshot = await api.sessions.get(session.id)
   expect(snapshot.view.messages.length).toBe(3)
   expect(snapshot.history.before).not.toBeNull()
+  const firstBatch = await api.sessions.search(session.id, { query: 'oldest', view: 'compact' })
+  const firstHit = firstBatch.hits[0]
+  expect(firstHit.messageIndex).toBeLessThan(parseCursor(snapshot.history.before ?? '')?.seq ?? 0)
+  let searches = 0
+  await page.route(`**/api/sessions/${session.id}/search`, (route) => {
+    const body: unknown = route.request().postDataJSON()
+    if (body && typeof body === 'object' && !('cursor' in body)) {searches++}
+    return route.continue()
+  })
+  const reads: Array<URL> = []
+  const firstNavigation = Promise.withResolvers<void>()
+  const releaseNavigation = Promise.withResolvers<void>()
+  await page.route(`**/api/sessions/${session.id}/history?*`, async (route) => {
+    reads.push(new URL(route.request().url()))
+    if (reads.length === 1) {
+      firstNavigation.resolve()
+      await releaseNavigation.promise
+      await route.continue().catch(() => {})
+    } else {await route.continue()}
+  })
   await page.goto(`/s/${session.id}`)
   await sessionReady(page)
   await expect(lastAssistantText(page)).toContainText('ack: newest')
-  await expect(page.getByTestId('user-message')).toHaveCount(2, { timeout: 20_000 })
-  const first = await page.getByTestId('user-message').first().textContent()
-  expect(first?.slice(0, 6)).toBe('oldest')
-  await expect(page.getByTestId('load-earlier')).toHaveCount(0)
+  const thread = page.getByTestId('transcript-scroll')
+  await expect(thread.getByTestId('user-message')).toHaveCount(1)
+  await expect(thread.getByTestId('load-earlier')).toBeVisible()
+  await composerInput(page).fill('unsent draft')
+  await page.getByTestId('attach-input').setInputFiles({ name: 'example.txt', mimeType: 'text/plain', buffer: Buffer.from('unsent attachment') })
+  await page.getByTestId('transcript-search-trigger').click()
+  const search = page.getByTestId('transcript-search-input')
+  await search.fill('oldest')
+  await expect(page.getByTestId('transcript-search-count')).toHaveText(/^0 \/ [2-9]$/)
+  await expect(page.getByTestId('transcript-search-status')).toBeEmpty()
+  await expect(search).toBeFocused()
+  expect(reads).toHaveLength(0)
+  const count = page.getByTestId('transcript-search-count')
+  const beforeAppend = await count.textContent()
+  await api.sessions.prompt(session.id, { text: 'oldest text on a newly appended turn' })
+  await expect(thread.getByTestId('assistant-message').last()).toContainText('ack: oldest text on a newly appended turn')
+  await expect(count).toHaveText(beforeAppend ?? '')
+  expect(searches).toBe(1)
+  await expect(search).toBeFocused()
+  const scrollTop = await thread.evaluate((node) => node.scrollTop)
+  const location = page.getByTestId('history-location')
+  const match = location.getByTestId('search-match')
+  await page.getByTestId('transcript-search-next').click()
+  await firstNavigation.promise
+  await expect(location).toHaveCount(0)
+  await page.getByTestId('transcript-search-next').click()
+  await expect(match).toHaveText('oldest')
+  await expect(location.getByTestId('user-message')).toHaveAttribute('data-turn', `m${firstHit.messageIndex}`)
+  await expect.poll(() => match.evaluate((node) => node.nextSibling?.textContent?.slice(0, 8))).toBe(' second.')
+  releaseNavigation.resolve()
+  await page.getByTestId('transcript-search-prev').click()
+  await expect.poll(() => match.evaluate((node) => node.nextSibling?.textContent?.slice(0, 6))).toBe(' first')
+  expect(reads).toHaveLength(3)
+  expect(reads.every((url) => url.searchParams.get('traceEpoch') === snapshot.traceEpoch && url.searchParams.get('compact') === '1')).toBe(true)
+  await page.getByTestId('transcript-search-return').click()
+  await expect(location).toHaveCount(0)
+  await expect(search).toBeFocused()
+  await expect(composerInput(page)).toHaveValue('unsent draft')
+  await expect(page.getByTestId('attachment-name')).toHaveText('example.txt')
+  expect(await thread.evaluate((node) => node.scrollTop)).toBe(scrollTop)
+  await search.press('Escape')
+  await thread.getByTestId('load-earlier').click()
+  await expect(thread.getByTestId('user-message')).toHaveCount(3)
+  await expect(thread.getByTestId('load-earlier')).toHaveCount(0)
   expect(errors).toEqual([])
+})
+
+test('keeps an empty search page in progress and discards old terms, sessions, and transcript versions', async ({ page }) => {
+  await open(page)
+  await newChat(page)
+  await send(page, 'history race first chat')
+  const first = await sessionReady(page)
+  await expect(lastAssistantText(page)).toHaveText('ack: history race first chat')
+  await newChat(page)
+  await send(page, 'history race other chat')
+  const second = await sessionReady(page)
+  await expect(lastAssistantText(page)).toHaveText('ack: history race other chat')
+  await sidebar(page).getByTestId('session-row').filter({ hasText: 'history race first chat' }).click()
+  const api = await ownerApi(page)
+  const { traceEpoch } = await api.sessions.get(first)
+  const continuation = Promise.withResolvers<void>()
+  const releaseTerm = Promise.withResolvers<void>()
+  const releaseSession = Promise.withResolvers<void>()
+  const pendingSession = Promise.withResolvers<void>()
+  let oldVersion = true
+  await page.route(`**/api/sessions/${first}/search`, async (route) => {
+    const body: unknown = route.request().postDataJSON()
+    if (!body || typeof body !== 'object' || !('query' in body) || !('view' in body)) {throw new Error('Missing search body')}
+    const { query, view } = body
+    const cursor = 'cursor' in body ? body.cursor : undefined
+    expect(view).toBe('compact')
+    if (query === 'first term') {
+      if (cursor === undefined) {await route.fulfill({ json: { hits: [], next: 'empty-batch-cursor', traceEpoch } }); return}
+      expect(cursor).toBe('empty-batch-cursor')
+      continuation.resolve()
+      await releaseTerm.promise
+      await route.fulfill({ json: { hits: [], next: null, traceEpoch } }).catch(() => {})
+    } else if (query === 'switch chat') {
+      pendingSession.resolve()
+      await releaseSession.promise
+      await route.fulfill({ json: { hits: [], next: null, traceEpoch } }).catch(() => {})
+    } else if (query === 'history race' && oldVersion) {
+      oldVersion = false
+      await route.fulfill({ json: { hits: [], next: null, traceEpoch: 'outdated' } })
+    } else {await route.continue()}
+  })
+  await page.getByTestId('transcript-search-trigger').click()
+  const input = page.getByTestId('transcript-search-input')
+  const status = page.getByTestId('transcript-search-status')
+  const count = page.getByTestId('transcript-search-count')
+  await input.fill('first term')
+  await continuation.promise
+  await expect(status).toHaveText('Searching…')
+  await expect(count).toHaveCount(0)
+  await input.fill('history race')
+  await expect(status).toHaveText('History changed or is unavailable.')
+  releaseTerm.resolve()
+  await expect(count).toHaveCount(0)
+  await expect(input).toBeFocused()
+  await page.getByRole('button', { name: 'Refresh snapshot' }).click()
+  await expect(count).toHaveText('0 / 2')
+  await expect(page.getByTestId('history-location')).toHaveCount(0)
+  await input.fill('switch chat')
+  await pendingSession.promise
+  await sidebar(page).getByTestId('session-row').filter({ hasText: 'history race other chat' }).click()
+  await expect(page).toHaveURL(`/s/${second}`)
+  releaseSession.resolve()
+  await expect(page.getByTestId('transcript-search-bar')).toHaveCount(0)
+  await page.getByTestId('transcript-search-trigger').click()
+  await expect(input).toHaveValue('')
+  await expect(count).toHaveCount(0)
 })
 
 test('the session list shows its scrollbar only while it scrolls', async ({ page }) => {
