@@ -259,4 +259,40 @@ describe('formatSessionMarkdown', () => {
     expect(sanitizeMarkdownText('https://example.com/home/guide')).toBe('https://example.com/home/guide')
     expect(sanitizeMarkdownText('https://agentic.example.com/docs')).toBe('https://agentic.example.com/docs')
   })
+
+  test('redacts RFC1918 private IPv4 URLs while preserving public and boundary IPv4 URLs', () => {
+    const privateUrls = [
+      'http://10.0.0.1',
+      'https://10.255.255.254:8443/v1/health',
+      'http://192.168.0.1',
+      'http://192.168.1.20:3000/health',
+      'https://192.168.255.254/api/v1?x=1',
+      'http://172.16.0.1',
+      'http://172.20.10.5:8080/status',
+      'https://172.31.255.254:9000/internal',
+    ]
+
+    for (const url of privateUrls) {
+      expect(sanitizeMarkdownText(`Target: ${url} done`)).toBe('Target: [redacted-url] done')
+      expect(sanitizeMarkdownText(`Check \`${url}\``)).toBe('Check `[redacted-url]`')
+    }
+
+    const publicAndBoundaryUrls = [
+      'https://example.com/api/v1',
+      'http://172.15.0.1',
+      'http://172.15.255.255:8080/health',
+      'http://172.32.0.1',
+      'https://172.32.0.1:8443/status',
+      'http://192.169.1.1',
+      'http://192.167.1.1:3000/api',
+      'http://11.0.0.1/status',
+      'http://8.8.8.8/dns',
+      'http://10.0.0.1.example.com/docs',
+      'http://192.168.1.20.nip.io/app',
+    ]
+
+    for (const url of publicAndBoundaryUrls) {
+      expect(sanitizeMarkdownText(`Public: ${url} ok`)).toBe(`Public: ${url} ok`)
+    }
+  })
 })
