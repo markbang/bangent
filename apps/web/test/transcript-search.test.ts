@@ -81,3 +81,69 @@ test('reads folded tool Diff with the same precondition, including when the hit 
   expect(location.view.messages).toEqual([assistant, full])
   expect(location.highlight).toMatchObject({ stepId: 'saved-call', slot: 'tool-diff', diff: true, range: { start: 1, end: 7 } })
 })
+
+test('keeps a bounded batch of results and resumes every occurrence in order', async () => {
+  const hits = Array.from({ length: 425 }, (_, matchIndex) => ({ ...hit, matchIndex, offset: matchIndex * hit.length }))
+  const requests: Array<string | undefined> = []
+  const client: HistorySearchClient = {
+    history: missing,
+    async search(_id, { cursor }) {
+      requests.push(cursor)
+      return cursor === undefined
+        ? { traceEpoch: scope.traceEpoch, hits: hits.slice(0, 189), next: 'dense-middle' }
+        : { traceEpoch: scope.traceEpoch, hits: hits.slice(189), next: null }
+    },
+  }
+  const first: Array<SessionSearchHit> = []
+  const next = await scanHistory(client, scope, signal(), (batch, done) => {
+    expect(done).toBe(false)
+    first.push(...batch)
+  })
+  expect(first.length).toBeLessThan(hits.length)
+  expect(next).toBeDefined()
+  const last: Array<SessionSearchHit> = []
+  const finished = await scanHistory(client, scope, signal(), (batch, done) => {
+    expect(done).toBe(true)
+    last.push(...batch)
+  }, next)
+  expect(finished).toBeUndefined()
+  expect(requests).toEqual([undefined, 'dense-middle'])
+  expect([...first, ...last]).toEqual(hits)
+})
+
+test('pauses an empty stretch without claiming completion and catches a cycling continuation', async () => {
+  let requests = 0
+  const emptyStretch: HistorySearchClient = {
+    history: missing,
+    async search(_id, { cursor }) {
+      expect(cursor).toBe(requests === 0 ? undefined : `s${requests}`)
+      requests++
+      return { traceEpoch: scope.traceEpoch, hits: [], next: `s${requests}` }
+    },
+  }
+  const continuation = await scanHistory(emptyStretch, scope, signal(), rejectBatch)
+  expect(requests).toBe(32)
+  expect(continuation?.cursor).toBe('s32')
+  const result: Array<SessionSearchHit> = []
+  const final: HistorySearchClient = {
+    ...emptyStretch,
+    async search(_id, { cursor }) {
+      expect(cursor).toBe('s32')
+      return { traceEpoch: scope.traceEpoch, hits: [hit], next: null }
+    },
+  }
+  await scanHistory(final, scope, signal(), (batch, done) => {
+    expect(done).toBe(true)
+    result.push(...batch)
+  }, continuation)
+  expect(result).toEqual([hit])
+  for (const next of ['s32', 's30']) {
+    let attempts = 0
+    const cyclic: HistorySearchClient = { ...emptyStretch, search: async () => {
+      attempts++
+      return { traceEpoch: scope.traceEpoch, hits: [], next }
+    } }
+    expect(await scanHistory(cyclic, scope, signal(), rejectBatch, continuation).catch((error: unknown) => error)).toHaveProperty('message', 'Search cursor did not advance.')
+    expect(attempts).toBe(1)
+  }
+})

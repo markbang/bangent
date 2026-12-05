@@ -15,16 +15,52 @@ export function searchNeedsSnapshot(error: unknown): boolean {
   return error !== null && typeof error === 'object' && 'status' in error && (error.status === 409 || error.status === 503)
 }
 
-export async function scanHistory(client: HistorySearchClient, scope: HistorySearchScope, signal: AbortSignal, onBatch: (hits: Array<SessionSearchHit>, done: boolean) => void) {
-  let cursor: string | null = null
-  do {
+const maxSearchRequests = 32
+const maxSearchHits = 256
+
+export type SearchContinuation = {
+  cursor: string | null
+  overflow: Array<SessionSearchHit>
+  recent: Array<string>
+}
+
+export async function scanHistory(
+  client: HistorySearchClient,
+  scope: HistorySearchScope,
+  signal: AbortSignal,
+  onBatch: (hits: Array<SessionSearchHit>, done: boolean) => void,
+  continuation?: SearchContinuation,
+): Promise<SearchContinuation | undefined> {
+  let cursor = continuation?.cursor ?? null
+  let total = continuation?.overflow.length ?? 0
+  const recent = continuation?.recent ?? []
+  const traversed: Array<string> = []
+  if (continuation?.overflow.length) {
+    signal.throwIfAborted()
+    onBatch(continuation.overflow, cursor === null)
+    if (cursor === null) {return}
+  }
+  for (let count = 0; count < maxSearchRequests; count++) {
     signal.throwIfAborted()
     const batch = await client.search(scope.sessionId, { query: scope.query, view: 'compact', ...(cursor !== null && { cursor }) }, { signal })
     signal.throwIfAborted()
     if (batch.traceEpoch !== scope.traceEpoch) {throw staleHistory()}
-    cursor = batch.next
-    if (batch.hits.length || cursor === null) {onBatch(batch.hits, cursor === null)}
-  } while (cursor !== null)
+    const next = batch.next
+    if (next !== null && (typeof next !== 'string' || !next || next === cursor || recent.includes(next) || traversed.includes(next))) {
+      throw new Error('Search cursor did not advance.')
+    }
+    if (batch.hits.length > maxSearchHits) {throw new Error('Search batch exceeds the client result budget.')}
+    const hits = batch.hits.slice(0, maxSearchHits - total)
+    const overflow = batch.hits.slice(hits.length)
+    total += hits.length
+    if (cursor !== null) {traversed.push(cursor)}
+    cursor = next
+    const done = cursor === null && overflow.length === 0
+    if (hits.length || done) {onBatch(hits, done)}
+    if (done) {return}
+    if (total === maxSearchHits) {return { cursor, overflow, recent: [...recent, ...traversed].slice(-maxSearchRequests) }}
+  }
+  return { cursor, overflow: [], recent: [...recent, ...traversed].slice(-maxSearchRequests) }
 }
 
 function textSlot(content: string | ReadonlyArray<{ type: string; text?: string }>, index: number): { text: string; prefix: number } | undefined {

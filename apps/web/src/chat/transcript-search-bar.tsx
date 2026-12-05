@@ -60,7 +60,8 @@ export interface TranscriptSearchBarProps {
   query: string
   activeIndex: number
   total: number
-  phase: 'idle' | 'scanning' | 'done' | 'stale' | 'failed' | 'refreshing' | 'invalid'
+  phase: 'idle' | 'scanning' | 'paused' | 'done' | 'stale' | 'failed' | 'refreshing' | 'invalid'
+  segmented: boolean
   locating: boolean
   locationFailed: boolean
   atLocation: boolean
@@ -70,6 +71,7 @@ export interface TranscriptSearchBarProps {
   onNext: () => void
   onClose: () => void
   onRetry: () => void
+  onContinue: () => void
   onReturn: () => void
 }
 
@@ -78,6 +80,7 @@ export function TranscriptSearchBar({
   activeIndex,
   total,
   phase,
+  segmented,
   locating,
   locationFailed,
   atLocation,
@@ -87,6 +90,7 @@ export function TranscriptSearchBar({
   onNext,
   onClose,
   onRetry,
+  onContinue,
   onReturn,
 }: TranscriptSearchBarProps) {
   const { t } = useI18n()
@@ -99,6 +103,8 @@ export function TranscriptSearchBar({
     : locationFailed ? t('search.locationFailed')
     : locating ? t('search.locating')
     : phase === 'scanning' ? t('search.scanning')
+    : phase === 'paused' ? t(total === 0 ? 'search.emptyBatch' : 'search.batch')
+    : phase === 'done' && segmented ? t(total === 0 ? 'search.end' : 'search.lastBatch')
     : phase === 'done' && total === 0 ? t('search.noMatches') : ''
 
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
@@ -176,15 +182,19 @@ export function TranscriptSearchBar({
       <div {...props(page.column, styles.statusRow)}>
         <span role="status">
           <span data-testid="transcript-search-status">{status}</span>
-          {!status && phase === 'done' && total > 0 ? (
-            <span {...props(visuallyHidden.root)}>{activeIndex < 0 ? t('search.matches', { total }) : t('search.position', { current: activeIndex + 1, total })}</span>
+          {(phase === 'done' || phase === 'paused') && total > 0 && !locating && !locationFailed ? (
+            <span {...props(visuallyHidden.root)}>{` ${activeIndex < 0 ? t('search.matches', { total }) : t('search.position', { current: activeIndex + 1, total })}`}</span>
           ) : null}
         </span>
-        {phase === 'stale' || phase === 'failed' || locationFailed ? (
-          <Button variant="quiet" onClick={onRetry} data-testid="transcript-search-retry">{t(phase === 'stale' ? 'search.refresh' : 'common.retry')}</Button>
-        ) : atLocation ? (
-          <Button variant="quiet" onClick={onReturn} data-testid="transcript-search-return">{t('search.return')}</Button>
-        ) : null}
+        <div {...props(styles.controls)}>
+          {phase === 'stale' || phase === 'failed' || locationFailed ? (
+            <Button variant="quiet" onClick={onRetry} data-testid="transcript-search-retry">{t(phase === 'stale' ? 'search.refresh' : 'common.retry')}</Button>
+          ) : null}
+          {atLocation ? <Button variant="quiet" onClick={onReturn} data-testid="transcript-search-return">{t('search.return')}</Button> : null}
+          {phase === 'paused' && !atLocation && !locationFailed && !locating ? (
+            <Button variant="quiet" onClick={onContinue}>{t('search.continue')}</Button>
+          ) : null}
+        </div>
       </div>
     </div>
   )

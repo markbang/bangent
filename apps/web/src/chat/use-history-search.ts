@@ -3,22 +3,23 @@ import type { SessionSearchHit, SessionSnapshot } from '@bangent/sdk'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { api } from '../api'
 import { locateHistoryHit, scanHistory, searchNeedsSnapshot } from './history-search'
-import type { HistoryLocation, HistorySearchScope } from './history-search'
+import type { HistoryLocation, HistorySearchScope, SearchContinuation } from './history-search'
 
 const idle = { phase: 'idle', total: 0 } as const
-type ScanState = { phase: 'idle' | 'scanning' | 'done' | 'stale' | 'failed' | 'refreshing' | 'invalid'; total: number }
+type ScanState = { phase: 'idle' | 'scanning' | 'paused' | 'done' | 'stale' | 'failed' | 'refreshing' | 'invalid'; total: number }
 type Selection = { index: number; location?: HistoryLocation; pendingIndex?: number; failed?: boolean }
 const noSelection: Selection = { index: -1 }
 
 export function useHistorySearch(sessionId: string | undefined, snapshot: SessionSnapshot | undefined, traceEpoch: string | undefined, reload: () => void) {
   const [editor, setEditor] = useState<{ sessionId: string | undefined; query: string }>()
-  const [scope, setScope] = useState<HistorySearchScope>()
+  const [scope, setScope] = useState<HistorySearchScope & { from?: SearchContinuation }>()
   const [state, setState] = useState<ScanState>(idle)
   const [selection, setSelection] = useState<Selection>(noSelection)
   const [refresh, setRefresh] = useState<{ previous: SessionSnapshot | undefined }>()
   const scan = useRef<AbortController | undefined>(undefined)
   const navigation = useRef<AbortController | undefined>(undefined)
   const hits = useRef<Array<SessionSearchHit>>([])
+  const continuation = useRef<SearchContinuation | undefined>(undefined)
   const open = editor !== undefined && editor.sessionId === sessionId
   const query = open ? editor.query : ''
   const current = open && scope && scope.sessionId === sessionId && scope.query === query && scope.traceEpoch === traceEpoch
@@ -29,6 +30,7 @@ export function useHistorySearch(sessionId: string | undefined, snapshot: Sessio
     scan.current?.abort()
     navigation.current?.abort()
     hits.current = []
+    continuation.current = undefined
   }
   const reset = () => {
     cancel()
@@ -83,12 +85,16 @@ export function useHistorySearch(sessionId: string | undefined, snapshot: Sessio
       void scanHistory(api.sessions, scope, controller.signal, (batch, done) => {
         hits.current.push(...batch)
         setState({ phase: done ? 'done' : 'scanning', total: hits.current.length })
+      }, scope.from).then((next) => {
+        if (controller.signal.aborted || !next) {return}
+        continuation.current = next
+        setState({ phase: 'paused', total: hits.current.length })
       }).catch((error: unknown) => {
         if (controller.signal.aborted) {return}
         reset()
         setState({ phase: searchNeedsSnapshot(error) ? 'stale' : 'failed', total: 0 })
       })
-    }, 140)
+    }, scope.from ? 0 : 140)
     return () => {
       clearTimeout(timer)
       controller.abort()
@@ -112,6 +118,13 @@ export function useHistorySearch(sessionId: string | undefined, snapshot: Sessio
       reload()
     } else if (visibleSelection.failed) {choose(0)}
     else {begin(query, traceEpoch)}
+  }
+  const continueSearch = () => {
+    const from = continuation.current
+    if (!current || !scope || !from || visibleState.phase !== 'paused') {return}
+    reset()
+    setScope({ ...scope, from })
+    setState({ phase: 'scanning', total: 0 })
   }
   const choose = (delta: -1 | 0 | 1) => {
     const total = visibleState.total
@@ -139,5 +152,5 @@ export function useHistorySearch(sessionId: string | undefined, snapshot: Sessio
     setSelection({ index: visibleSelection.index })
   }
 
-  return { open, query, state: visibleState, selection: visibleSelection, show: () => {if (!open) {change('')}}, change, close, retry, choose, leaveLocation }
+  return { open, query, state: visibleState, selection: visibleSelection, segmented: scope?.from !== undefined, continueSearch, show: () => {if (!open) {change('')}}, change, close, retry, choose, leaveLocation }
 }

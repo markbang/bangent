@@ -296,3 +296,17 @@ describe('formatSessionMarkdown', () => {
     }
   })
 })
+
+test('keeps intermediate replies between the tool calls they originally separated', () => {
+  const view = viewOf([{ role: 'assistant', stopReason: 'stop', timestamp: 1, content: [
+    { type: 'text', text: 'Before the first call' },
+    { type: 'toolCall', id: '1', name: 'first', arguments: {} },
+    { type: 'text', text: 'Between calls' },
+    { type: 'toolCall', id: '2', name: 'second', arguments: {} },
+    { type: 'text', text: 'After the second call' },
+  ] }])
+  const markdown = formatSessionMarkdown({ view })
+  expect(markdown.match(/Before the first call|`first`|Between calls|`second`|After the second call/g)).toEqual([
+    'Before the first call', '`first`', 'Between calls', '`second`', 'After the second call',
+  ])
+})
