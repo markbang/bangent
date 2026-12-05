@@ -1,6 +1,6 @@
 import { createFileRoute } from '@tanstack/react-router'
 import { useEffect, useState } from 'react'
-import { knownOwner, signedIn } from '../auth/auth-client'
+import { knownOwner, ownerReadingScope, signedIn } from '../auth/auth-client'
 import { SharedSessionPage } from '../chat/shared-session-page'
 import { ChatPage } from '../chat/chat-page'
 
@@ -19,5 +19,5 @@ function SessionPage() {
     return () => { mounted = false }
   }, [])
   if (!viewer) {return null}
-  return viewer === 'owner' ? <ChatPage sessionId={sessionId} /> : <SharedSessionPage key={sessionId} sessionId={sessionId} />
+  return viewer === 'owner' ? <ChatPage sessionId={sessionId} readingOwner={ownerReadingScope()} /> : <SharedSessionPage key={sessionId} sessionId={sessionId} />
 }

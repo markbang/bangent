@@ -19,6 +19,14 @@ export async function signOut(): Promise<void> {
 export const setupRequired = async () => (await auth.state()).setupRequired
 
 let owner = false
+let readingScope: string | undefined
+
+export const ownerReadingScope = () => readingScope
+
+async function ownerFingerprint(email: string): Promise<string | undefined> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(email))
+  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('')
+}
 
 /** True once this page has confirmed its session, so a page can render for the owner without waiting a turn. */
 export const knownOwner = () => owner
@@ -30,7 +38,8 @@ export const knownOwner = () => owner
 export async function signedIn(): Promise<boolean> {
   if (owner) {return true}
   try {
-    await auth.me()
+    const { user } = await auth.me()
+    readingScope = await ownerFingerprint(user.email).catch(() => undefined)
     owner = true
     return true
   } catch (error) {

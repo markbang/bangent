@@ -1,0 +1,146 @@
+import { useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import type { RefObject } from 'react'
+import { api } from '../api'
+import { measurePosition, readingIndex, readingKey, readPosition, readReadingPage, scrollTopForPosition, writePosition } from './reading-position'
+import type { ReadingPage, ReadingPosition } from './reading-position'
+import type { SessionLoad } from './use-session'
+
+type RestoredPage = ReadingPage & { visit: object; key: string }
+type Attempt = { controller: AbortController; timeout: ReturnType<typeof setTimeout>; position: ReadingPosition; page?: RestoredPage }
+type Visit = { key?: string; attempted: boolean; attempt?: Attempt; write?: { timer: ReturnType<typeof setTimeout>; run: () => void } }
+
+function stopAttempt(visit: Visit) {
+  const attempt = visit.attempt
+  if (!attempt) {return}
+  delete visit.attempt
+  clearTimeout(attempt.timeout)
+  attempt.controller.abort()
+}
+
+export function useReadingPosition({ session, owner, snapshot, cached, paused, node, lockAt, resetToTail }: {
+  session: string | undefined
+  owner: string | undefined
+  snapshot: Extract<SessionLoad, { status: 'ready' }> | undefined
+  cached: { base: number; view: { messages: ReadingPage['messages'] }; traceEpoch: string | undefined } | undefined
+  paused: boolean
+  node: RefObject<HTMLDivElement | null>
+  lockAt: (top: number) => void
+  resetToTail: () => void
+}) {
+  const marker = useMemo(() => ({ session, owner }), [session, owner])
+  const visitRef = useRef<Visit>({ attempted: false })
+  const [restored, setRestored] = useState<RestoredPage>()
+  const key = readingKey(owner, session, snapshot?.traceEpoch)
+  const page = key && restored?.visit === marker && restored.key === key ? restored : undefined
+
+  useLayoutEffect(() => {
+    const visit: Visit = { attempted: false }
+    visitRef.current = visit
+    const flush = () => visit.write?.run()
+    window.addEventListener('pagehide', flush)
+    return () => {
+      flush()
+      stopAttempt(visit)
+      window.removeEventListener('pagehide', flush)
+    }
+  }, [marker])
+
+  const cancel = () => {
+    const visit = visitRef.current
+    visit.attempted = true
+    if (visit.attempt?.page) {setRestored(undefined)}
+    stopAttempt(visit)
+  }
+
+  const restorePosition = useEffectEvent(() => {
+    const visit = visitRef.current
+    if (visit.key !== key) {
+      if (visit.key !== undefined) {
+        cancel()
+        setRestored(undefined)
+        if (visit.write) {clearTimeout(visit.write.timer); delete visit.write}
+        resetToTail()
+      }
+      if (key === undefined) {delete visit.key}
+      else {visit.key = key}
+    }
+    if (paused) {
+      if (visit.attempt) {cancel()}
+      return
+    }
+    const scroll = node.current
+    if (!key || !snapshot || !scroll || !session || !snapshot.traceEpoch) {return}
+    const apply = (position: ReadingPosition) => {
+      const top = scrollTopForPosition(scroll, position)
+      if (top === undefined || top < -2 || top > scroll.scrollHeight - scroll.clientHeight + 2) {
+        writePosition(key, undefined)
+        resetToTail()
+        return false
+      }
+      lockAt(top)
+      return true
+    }
+    const pending = visit.attempt
+    if (pending) {
+      if (page && pending.page === page) {
+        stopAttempt(visit)
+        if (!apply(pending.position)) {setRestored(undefined)}
+      }
+      return
+    }
+    if (visit.attempted) {return}
+    visit.attempted = true
+    const position = readPosition(key)
+    if (!position) {return}
+    const index = readingIndex(position.id)
+    if (index === undefined || index >= snapshot.base + snapshot.view.messages.length) {
+      writePosition(key, undefined)
+      return
+    }
+    if (index >= snapshot.base) {
+      apply(position)
+      return
+    }
+    if (!snapshot.before) {return}
+    const controller = new AbortController()
+    const timeout = setTimeout(() => stopAttempt(visit), 5000)
+    const attempt: Attempt = { controller, timeout, position }
+    visit.attempt = attempt
+    const local = cached !== undefined && cached.traceEpoch === snapshot.traceEpoch && index >= cached.base && index < cached.base + cached.view.messages.length
+    const base = local ? Math.max(cached.base, index - 8) : 0
+    const end = Math.min(snapshot.base, index + 5)
+    const getPage = local
+      ? Promise.resolve({ base, messages: cached.view.messages.slice(base - cached.base, end - cached.base) })
+      : readReadingPage(api.sessions, session, snapshot.traceEpoch, snapshot.before, index, controller.signal)
+    void getPage.then((result) => {
+      if (visit.attempt !== attempt) {return}
+      if (!result) {
+        stopAttempt(visit)
+        writePosition(key, undefined)
+        return
+      }
+      clearTimeout(attempt.timeout)
+      attempt.page = { ...result, key, visit: marker }
+      setRestored(attempt.page)
+    }, () => {
+      if (visit.attempt === attempt) {stopAttempt(visit)}
+    })
+  })
+
+  useLayoutEffect(() => { restorePosition() }, [marker, key, snapshot, paused, page, cached])
+
+  const record = (pinned: boolean, explicit = false) => {
+    if (!key || (paused && !explicit) || visitRef.current.key !== key) {return}
+    const visit = visitRef.current
+    const position = pinned || !node.current ? undefined : measurePosition(node.current)
+    if (!pinned && !position) {return}
+    if (visit.write) {clearTimeout(visit.write.timer)}
+    const run = () => {
+      if (visit.write) {clearTimeout(visit.write.timer); delete visit.write}
+      writePosition(key, position)
+    }
+    visit.write = { timer: setTimeout(run, 120), run }
+  }
+
+  return { page, cancel, record }
+}

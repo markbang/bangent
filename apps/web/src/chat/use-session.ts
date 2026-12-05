@@ -1,6 +1,6 @@
 import { ApiError, applyRecord, createSessionView, parseCursor } from '@bangent/sdk';
 import type { SessionSnapshot, SessionView } from '@bangent/sdk';
-import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import { api } from '../api'
 import { warn } from '../warn'
 import { agentRetryMs, createRetryWaiter, isAgentRestarting } from './agent-restart'
@@ -26,7 +26,7 @@ const idleRetryMs = 60_000
 const idleLoad: SessionLoad = { status: 'loading' }
 
 /** A visited transcript outlives the page that showed it; a snapshot replaces it on the next visit. */
-const history = new Map<string, { view: SessionView; base: number }>()
+const history = new Map<string, { view: SessionView; base: number; traceEpoch: string | undefined }>()
 
 /** The Pi message index a history cursor names; `null` means the whole transcript is loaded. */
 const startOf = (cursor: string | null) => (cursor === null ? 0 : (parseCursor(cursor)?.seq ?? 0))
@@ -38,7 +38,7 @@ export interface SessionSyncController {
   restart: () => void
   loadEarlier: () => Promise<boolean>
   wake: () => void
-  current: () => { snapshot: SessionSnapshot | undefined; view: SessionView; base: number }
+  current: () => { snapshot: SessionSnapshot | undefined; view: SessionView; base: number; traceEpoch: string | undefined }
 }
 
 export function createSessionSync(options: {
@@ -206,7 +206,7 @@ export function createSessionSync(options: {
     restart,
     loadEarlier,
     wake,
-    current: () => ({ snapshot, view, base }),
+    current: () => ({ snapshot, view, base, traceEpoch }),
   }
 }
 
@@ -216,13 +216,15 @@ export function createSessionSync(options: {
  * Updates reach React at most once a frame.
  */
 export function useSession(sessionId: string | undefined, { onMoved }: { onMoved: (sessionId: string) => void }) {
-  const [load, setLoad] = useState<SessionLoad>({ status: 'loading' })
+  const visit = useMemo(() => ({ sessionId }), [sessionId])
+  const [result, setResult] = useState<{ visit: typeof visit; load: SessionLoad }>()
   const generation = useRef(0)
   const notifyMoved = useEffectEvent(onMoved)
   const restart = useRef<() => void>(() => {})
   const loadEarlier = useRef<() => Promise<boolean>>(async () => false)
 
   useEffect(() => {
+    const { sessionId } = visit
     if (sessionId === undefined) {return}
     const run = ++generation.current
     const abort = new AbortController()
@@ -231,7 +233,7 @@ export function useSession(sessionId: string | undefined, { onMoved }: { onMoved
       sessionId,
       signal: abort.signal,
       isLive: () => run === generation.current,
-      onLoad: setLoad,
+      onLoad: (load) => setResult({ visit, load }),
       onMoved: notifyMoved,
       schedule: (publish) => {
         if (frame !== 0) {return}
@@ -254,10 +256,10 @@ export function useSession(sessionId: string | undefined, { onMoved }: { onMoved
     void controller.start()
 
     return () => {
-      const { snapshot, view, base } = controller.current()
+      const { snapshot, view, base, traceEpoch } = controller.current()
       if (snapshot) {
         history.delete(sessionId)
-        history.set(sessionId, { view, base })
+        history.set(sessionId, { view, base, traceEpoch })
         if (history.size > 8) {
           const oldest = history.keys().next()
           if (!oldest.done) {history.delete(oldest.value)}
@@ -269,13 +271,13 @@ export function useSession(sessionId: string | undefined, { onMoved }: { onMoved
       document.removeEventListener('visibilitychange', onVisible)
       window.removeEventListener('online', onVisible)
     }
-  }, [sessionId])
+  }, [visit])
 
   /** Reads the session again from a snapshot: after a trust decision, or a prompt that started its Pi. */
   const reload = useCallback(() => restart.current(), [])
 
   return {
-    load: sessionId === undefined ? idleLoad : load,
+    load: result?.visit === visit ? result.load : idleLoad,
     reload,
     loadEarlier,
     history: sessionId ? history.get(sessionId) : undefined,

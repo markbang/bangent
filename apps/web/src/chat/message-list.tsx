@@ -11,6 +11,7 @@ import { blocksOf, formatDuration } from './transcript';
 import type { Block } from './transcript';
 import { HighlightedText, useAutoExpandForSearch, useTranscriptSearch } from './transcript-search-context'
 import { formatCost, formatTokens } from './usage'
+import { readingIndex } from './reading-position'
 
 const styles = create({
   list: {
@@ -165,6 +166,7 @@ export const MessageList = memo(function MessageList({
   base = 0,
   earlier,
   loadingEarlier = false,
+  historyGap = false,
   partial = false,
   pending = [],
   awaiting = false,
@@ -176,6 +178,7 @@ export const MessageList = memo(function MessageList({
   base?: number
   earlier?: (() => void) | undefined
   loadingEarlier?: boolean
+  historyGap?: boolean
   partial?: boolean
   pending?: ReadonlyArray<Submission>
   /** A run has started but Pi has not written anything yet: the reply's own row stands in. */
@@ -189,14 +192,16 @@ export const MessageList = memo(function MessageList({
       {earlier ? (
         <li {...props(styles.earlier)}>
           <Button variant="quiet" disabled={loadingEarlier} onClick={earlier} data-testid="load-earlier">
-            {t(loadingEarlier ? 'common.loading' : 'transcript.loadEarlier')}
+            {t(loadingEarlier ? 'common.loading' : historyGap ? 'transcript.loadHistoryGap' : 'transcript.loadEarlier')}
           </Button>
         </li>
       ) : null}
       {blocks.map((block, index) => {
+        const savedIndex = readingIndex(block.id)
+        const anchor = savedIndex !== undefined && savedIndex < base + view.messages.length ? block.id : undefined
         if (block.kind === 'user') {
           return (
-            <li key={block.id} aria-label={t('common.you')} data-testid="user-message" data-turn={block.id} {...props(styles.user)}>
+            <li key={block.id} aria-label={t('common.you')} data-testid="user-message" data-turn={block.id} data-reading-anchor={anchor} {...props(styles.user)}>
               {block.text ? <p {...props(styles.text)}><HighlightedText text={block.text} scopeId={block.id} slot="user" /></p> : null}
               {block.images.length > 0 ? (
                 <div {...props(styles.images)}>
@@ -209,7 +214,7 @@ export const MessageList = memo(function MessageList({
           )
         }
         return (
-          <li key={block.id} aria-label={t('common.bangent')} data-testid={block.kind === 'text' ? 'assistant-message' : undefined} {...props(styles.assistant)}>
+          <li key={block.id} aria-label={t('common.bangent')} data-testid={block.kind === 'text' ? 'assistant-message' : undefined} data-reading-anchor={anchor} {...props(styles.assistant)}>
             <AssistantBlock block={block} last={index === blocks.length - 1} running={view.running} sessionId={sessionId} />
           </li>
         )
