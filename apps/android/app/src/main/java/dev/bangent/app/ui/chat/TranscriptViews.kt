@@ -133,7 +133,7 @@ fun TranscriptBlock(
     onPreviewImage: (UserImage) -> Unit = {},
     searchHighlight: TranscriptSearchHighlight = TranscriptSearchHighlight(),
     onTraceLoaded: (Map<Long, List<JsonObject>>) -> Unit = {},
-    onToolOutputLoaded: (String, ToolOutput) -> Unit = {},
+    onToolOutputLoaded: (String, ToolOutput) -> Unit = { _, _ -> },
 ) {
     val colors = Bangent.colors
     when (block) {
