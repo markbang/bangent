@@ -18,6 +18,7 @@ import { ProjectError, ProjectExistsError } from './projects/projects'
 import type { PiService } from './service'
 import { sharedSession } from './sessions/shared-session'
 import { compactMessage, lightRecord, pageBytes, pageStart, summaryPage, summaryView, traceDetails } from './sessions/transcript-page'
+import { createTranscriptSearch, parseSearch, searchBodyBytes } from './sessions/transcript-search'
 import { sessionListStream } from './sessions/list-stream'
 import type { OwnerSessions, SessionQuery, SessionRow, SessionStore } from './sessions/session-store'
 import { formatPageCursor, parsePageCursor } from './sessions/session-store'
@@ -79,6 +80,8 @@ const specOf = (row: SessionRow) => ({ cwd: row.cwd, ...(row.piSessionFile && { 
 /** The cursor of the page before one that starts at Pi message `start`; `null` when that page is the first. */
 const beforeCursor = (epoch: string, start: number) => (start > 0 ? formatCursor({ epoch, seq: start }) : null)
 
+const staleTranscript = () => new ApiError(409, 'stale-cursor', 'The transcript changed; load its snapshot again.')
+
 /** Settings errors are the user's to fix: bad input, or a file of Pi's the server will not rewrite. Neither quotes a key. */
 const settingsChange = async <T>(change: Promise<T>) => {
   try {
@@ -115,6 +118,7 @@ export type AgentAppOptions = {
 export function createAgentApp({ authorization, pi, sessions, attachments, usage, heartbeatMs = 15_000, sseQueueLimit = 1000 }: AgentAppOptions) {
   const app = new Hono<AgentEnv>()
   const { hosts, projects, trust, settings } = pi
+  const search = createTranscriptSearch()
 
   app.get('/health', (c) => {
     const ok = healthOf(pi.config).healthy
@@ -398,10 +402,24 @@ export function createAgentApp({ authorization, pi, sessions, attachments, usage
         },
         cursor: live.cursor,
         history: { before: beforeCursor(live.epoch, start) },
+        traceEpoch: live.transcriptEpoch,
       } satisfies SessionSnapshot)
     } catch (error) {
       return c.json({ ...empty, view: createSessionView({ host: { status: 'exited', error: message(error) } }) } satisfies SessionSnapshot)
     }
+  })
+
+  app.post('/api/sessions/:id/search', async (c) => {
+    c.header('cache-control', 'no-store')
+    const row = rowOf(c)
+    if (new URL(c.req.url).search !== '') {throw new ApiError(400, 'invalid-query', 'Send search parameters in the JSON body, not in the URL.')}
+    const body = parseSearch(await readJson(c, '{ "query": string, "cursor"?: string, "view"?: "compact" | "summary" }', 'invalid-body', searchBodyBytes))
+    const live = liveOf(row)
+    if (!live) {
+      if (body.cursor !== undefined) {throw staleTranscript()}
+      throw new ApiError(503, 'pi-unavailable', 'Open the session and load its snapshot before searching.')
+    }
+    return c.json(search({ sessionId: row.id, epoch: live.epoch, traceEpoch: live.transcriptEpoch, messages: live.view.messages }, body))
   })
 
   app.get('/api/sessions/:id/history', async (c) => {
@@ -409,11 +427,13 @@ export function createAgentApp({ authorization, pi, sessions, attachments, usage
     const raw = c.req.query('before')
     const cursor = raw === undefined ? undefined : parseCursor(raw)
     if (!cursor) {throw new ApiError(400, 'invalid-cursor', 'Send ?before= with the `history.before` cursor of the page to load the one before it.')}
-    const live = await ensure(c, row)
+    const traceEpoch = c.req.query('traceEpoch')
+    const live = traceEpoch === undefined ? await ensure(c, row) : liveOf(row)
+    if (!live || (traceEpoch !== undefined && traceEpoch !== live.transcriptEpoch)) {throw staleTranscript()}
     const { messages } = live.view
     const summary = c.req.query('trace') === 'summary'
     const epoch = summary ? live.transcriptEpoch : live.epoch
-    if (cursor.epoch !== epoch || cursor.seq > messages.length) {throw new ApiError(409, 'stale-cursor', 'The transcript changed; load its snapshot again.')}
+    if (cursor.epoch !== epoch || cursor.seq > messages.length) {throw staleTranscript()}
     if (summary) {
       const page = summaryPage(messages, cursor.seq)
       return c.json({ messages: page.messages, before: beforeCursor(epoch, page.start) } satisfies TraceHistory)

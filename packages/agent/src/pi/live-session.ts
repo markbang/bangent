@@ -488,7 +488,14 @@ export class LiveSession {
         waitForIdle: () => session.waitForIdle(),
         newSession: (options) => this.#runtime.newSession(options),
         fork: async (entryId, options) => ({ cancelled: (await this.#runtime.fork(entryId, options)).cancelled }),
-        navigateTree: async (targetId, options) => ({ cancelled: (await session.navigateTree(targetId, options)).cancelled }),
+        navigateTree: async (targetId, options) => {
+          const leaf = session.sessionManager.getLeafId()
+          try {
+            return { cancelled: (await session.navigateTree(targetId, options)).cancelled }
+          } finally {
+            if (session === this.#session && session.sessionManager.getLeafId() !== leaf) {this.#refreshMessages()}
+          }
+        },
         switchSession: (path, options) => this.#runtime.switchSession(path, options),
         reload: () => session.reload(),
       },

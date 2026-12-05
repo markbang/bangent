@@ -24,6 +24,7 @@ export const paths = {
   sharedSession: (sessionId: string) => `/api/shared/sessions/${segment(sessionId)}`,
   session: (sessionId: string) => `/api/sessions/${segment(sessionId)}`,
   events: (sessionId: string) => `/api/sessions/${segment(sessionId)}/events`,
+  search: (sessionId: string) => `/api/sessions/${segment(sessionId)}/search`,
   history: (sessionId: string) => `/api/sessions/${segment(sessionId)}/history`,
   toolResult: (sessionId: string, callId: string) => `/api/sessions/${segment(sessionId)}/tool-result?call=${segment(callId)}`,
   prompt: (sessionId: string) => `/api/sessions/${segment(sessionId)}/prompt`,

@@ -53,12 +53,15 @@ export type SessionSnapshot = {
   view: SessionView
   cursor: string | null
   history: { before: string | null }
+  /** The readable transcript revision, absent while awaiting trust or when Pi failed to start. */
+  traceEpoch?: string
   trust?: TrustQuestion
 }
 
 /**
  * `GET /api/sessions/:id/history?before=<cursor>`: a page of the messages before the one a snapshot or another page carried, and
- * the cursor of the page before it. The cursor names a Pi message index in the same epoch as a record cursor.
+ * the cursor of the page before it. The cursor names a Pi message index in the same epoch as a record cursor. An optional
+ * `traceEpoch` precondition rejects a different transcript revision with `409 stale-cursor`.
  */
 export type SessionHistory = { messages: Array<AgentMessage>; before: string | null }
 
@@ -82,6 +85,29 @@ export type TraceSnapshot = Omit<SessionSnapshot, 'view'> & {
 }
 
 export type TraceHistory = { messages: Array<TraceMessage>; before: string | null }
+
+export const maxSessionSearchQueryLength = 256
+
+export type SessionSearchView = 'compact' | 'summary'
+
+/** A literal search of the readable transcript. Resume with the exact same query and view (default: compact). */
+export type SessionSearchBody = { query: string; cursor?: string; view?: SessionSearchView }
+
+/** All positions are zero-based. `offset` and `length` are UTF-16 units in the identified saved field. */
+export type SessionSearchHit = {
+  messageIndex: number
+  contentIndex: number
+  matchIndex: number
+  offset: number
+  length: number
+  field: 'text' | 'thinking' | 'tool-name' | 'tool-target' | 'tool-output' | 'tool-diff' | 'bash-command' | 'bash-output' | 'summary' | 'note'
+  toolCallId?: string
+  /** Read `/history` ending here in the requested view, with the answer's `traceEpoch` precondition. */
+  before: string
+}
+
+/** Only `next: null` means the initial transcript's end has been reached, even when `hits` is empty. */
+export type SessionSearchAnswer = { hits: Array<SessionSearchHit>; next: string | null; traceEpoch: string }
 
 /** `GET /api/sessions/:id/trace?from=<trace cursor>&end=<exclusive Pi message index>`. Tool output stays on `tool-result`. */
 export type TraceDetails = {
