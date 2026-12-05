@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Host side of API 35 reading QA; no instrumentation owns the app process."""
+import argparse
 import json
 import os
 from pathlib import Path
@@ -11,6 +12,10 @@ from urllib.request import ProxyHandler, Request, build_opener
 from xml.etree import ElementTree as ET
 
 APP = "dev.bangent.app"
+RECEIVER = "dev.bangent.qa.markdown"
+RECEIVER_LABEL = "Bangent QA Receiver"
+SHARE_OPENED = "Share sheet opened."
+EXPORT_LIMIT = "History exceeds the export limit."
 ALPHA, BETA = "Reading Alpha", "Reading Beta"
 PILL = "Scroll to bottom"
 EARLIER, GAP = "Load earlier messages", "Load missing messages"
@@ -43,7 +48,8 @@ def adb(*args, timeout=15, binary=False):
 class Frame:
     def __init__(self, xml):
         self.xml = xml
-        self.nodes = [node.attrib for node in ET.fromstring(xml).iter("node") if node.get("package") == APP]
+        self.all_nodes = [node.attrib for node in ET.fromstring(xml).iter("node")]
+        self.nodes = [node for node in self.all_nodes if node["package"] == APP]
 
     @staticmethod
     def bounds(node):
@@ -78,8 +84,9 @@ class Frame:
 
 
 class ReadingQa:
-    def __init__(self, out):
+    def __init__(self, out, share=False):
         self.out = out
+        self.share = share
         self.origin = None
         self.last_frame = None
         self.timeline = {}
@@ -233,6 +240,156 @@ class ReadingQa:
         self.back()
         self.click("Sign in")
 
+    @staticmethod
+    def resumed(package, activity):
+        output = adb("shell", "dumpsys", "activity", "activities")
+        for line in output.splitlines():
+            if "topResumedActivity" not in line and "mResumedActivity" not in line:
+                continue
+            component = re.search(r"\bu\d+ ([\w.]+)/([\w.]+)\s", line)
+            if component and re.fullmatch(package, component[1]) and component[2].split(".")[-1] == activity:
+                return f"{component[1]}/{component[2]}"
+        return None
+
+    @staticmethod
+    def uid(package):
+        packages = adb("shell", "pm", "list", "packages", "-U", package)
+        match = re.search(rf"(?m)^package:{re.escape(package)} uid:(\d+)$", packages)
+        require(match, f"Missing package UID for {package}")
+        return int(match[1])
+
+    @staticmethod
+    def receiver_log():
+        output = adb("logcat", "-d", "-v", "raw", "-s", "BangentMarkdownQa:I", "*:S")
+        lines = output.splitlines()
+        require(not any(line.startswith("receive-error:") for line in lines), "QA receiver could not inspect its delivery")
+        return lines.count("started"), [json.loads(line) for line in lines if line.startswith("{")]
+
+    def request_share(self):
+        self.click("More")
+        self.click("Share Markdown")
+
+    def system_chooser(self):
+        return self.resumed(r"android|com\.(?:google\.)?android\.intentresolver", "ChooserActivity")
+
+    def chooser(self):
+        def target(frame):
+            return next((node for node in frame.all_nodes if node["package"] != APP and
+                         RECEIVER_LABEL in (node["text"], node["content-desc"])), None)
+
+        frame = self.ui("Android system chooser with the QA receiver", lambda f: target(f) and self.system_chooser())
+        component = self.system_chooser()
+        require(component, "System chooser lost focus before selection")
+        return component, target(frame)
+
+    def close_share_status(self):
+        self.ui("chooser returned to MainActivity (not a claim of delivery)",
+                lambda f: f.labeled(SHARE_OPENED) and self.resumed(re.escape(APP), "MainActivity"))
+        self.click("Close")
+
+    def verify_export_reads(self, initial, expected, limit=False):
+        state = self.http()
+        require(state["requests"] == initial["requests"], "Sharing issued a reading-position/search history request")
+        reads = state["exportReads"][len(initial["exportReads"]):]
+        require([r["before"] for r in reads] == expected and all(r["id"] == "thread" for r in reads),
+                f"Unexpected compact reads: {reads}")
+        total = sum(r["bytes"] for r in reads)
+        require((total > 8 * 1024 * 1024) == limit, f"Unexpected compact response byte budget: {total}")
+        return {"reads": reads, "count": len(reads), "responseBytes": total, "summaryCount": len(state["requests"])}
+
+    def share_round_trip(self):
+        oracle = self.http("share-expected")
+        require(1024 * 1024 < oracle["bytes"] < 8 * 1024 * 1024, "Fixture must exceed Binder text size without hitting the read limit")
+        app_uid, receiver_uid = self.uid(APP), self.uid(RECEIVER)
+        require(app_uid != receiver_uid, "Share receiver must be a different Linux UID")
+        starts_before, reports_before = self.receiver_log()
+        compact = [None] + [f"host-a:{end}" for end in (72, 48, 30, 24, 18, 12, 6)]
+
+        initial = self.http()
+        self.request_share()
+        component, target = self.chooser()
+        self.capture("share-chooser")
+        self.tap(target)
+        self.ui("selected receiver displays its hash", lambda f: any(
+            n["package"] == RECEIVER and oracle["sha256"] in n["text"] for n in f.all_nodes)
+            and self.resumed(re.escape(RECEIVER), "MarkdownReceiver"))
+        starts, reports = self.receiver_log()
+        require(starts == starts_before + 1 and len(reports) == len(reports_before) + 1, "Expected just one receiver launch and one metadata result")
+        result = reports[-1]
+        require(result["uid"] == receiver_uid and result["bytes"] == oracle["bytes"] and result["sha256"] == oracle["sha256"],
+                "Receiver UID or exact payload bytes differ from expected")
+        for key in ("send", "markdown", "name", "clipMatchesStream", "readGrant", "writeDenied", "redactions"):
+            require(result[key] is True, f"Receiver assertion failed: {key}")
+        require(not result["extraText"] and not result["writeGrant"], "Share contains EXTRA_TEXT or a write grant")
+        offsets = result["markerOffsets"]
+        require(len(offsets) == 3 and 0 < offsets[0] < offsets[1] < offsets[2], "Missing, duplicate, or out-of-order markers")
+        self.capture("share-receiver")
+        self.record("share-delivered", chooser=component, senderUid=app_uid, receiver=result, markers=oracle["markers"],
+                    **self.verify_export_reads(initial, compact))
+        self.back()
+        self.close_share_status()
+
+        initial = self.http()
+        self.request_share()
+        component, _ = self.chooser()
+        self.back()  # Dismiss the actual Android chooser without selecting a target.
+        self.close_share_status()
+        require(self.receiver_log() == (starts, reports), "Chooser cancellation launched the receiver")
+        self.capture("share-cancelled")
+        self.record("share-chooser-cancelled", chooser=component, receiverLaunchDelta=0, **self.verify_export_reads(initial, compact))
+
+        require(self.http("share-limit", post=True)["shareLimit"], "Failed to arm oversized old compact page")
+        initial = self.http()
+        t0 = time.monotonic()
+        self.request_share()
+
+        def limit_ui(frame):
+            require(not self.system_chooser() and not frame.labeled(SHARE_OPENED), "Oversized read opened a chooser or reported success")
+            return frame.labeled(EXPORT_LIMIT) and self.resumed(re.escape(APP), "MainActivity")
+
+        self.ui("export limit reported in MainActivity without starting the chooser", limit_ui)
+        observed_ms = round((time.monotonic() - t0) * 1000)
+        require(observed_ms < 30_000, "Could not distinguish byte limit from the 30-second export timeout")
+        self.ui("same explicit limit on a second UI sample", limit_ui)
+        require(self.receiver_log() == (starts, reports), "Oversized read launched the receiver or delivered a prefix")
+        self.capture("share-read-limit")
+        self.record("share-read-limit", receiverLaunchDelta=0, ui=EXPORT_LIMIT, observedMs=observed_ms,
+                    **self.verify_export_reads(initial, compact[:3], limit=True))
+        self.click("Close")
+
+    def same_version_resets(self, mark):
+        index, baseline = mark
+        original = until("live stream before same-version resets", self.active_stream)
+        for run in range(1, 4):
+            before_state = until("live stream before the next reset", self.active_stream)
+            pre_frame = self.ui("thread before the next reset", lambda f: f.labeled(COMPOSER) and f.labeled(ALPHA))
+            pre = self.bookmark()
+            previous_view = pre_frame.viewport(index)
+            t0 = time.monotonic()
+            reset = self.http("reset", post=True)
+            require(reset["listeners"] > 0 and (reset["host"], reset["revision"]) == (original["host"], original["revision"]),
+                    "Same-version reset was not delivered to a live thread on the same version")
+
+            def refetched():
+                state = self.http()
+                return state if state["snapshots"]["thread"] > before_state["snapshots"]["thread"] and state["threadSince"] == reset["cursor"] else None
+
+            after_snapshot = until("same-version stream reconnected from refreshed snapshot", refetched)
+            network_ms = round((time.monotonic() - t0) * 1000)
+            frame = self.ui("MainActivity thread after same-version reset", lambda f: f.labeled(COMPOSER) and f.labeled(ALPHA))
+            post = self.bookmark()
+            actual = frame.viewport(index)
+            visible = [int(m[1]) for n in frame.nodes if (m := re.match(r"^Saved (\d+)\b", n["text"]))]
+            self.capture(f"same-version-reset-{run}")
+            self.record(f"same-version-reset-{run}", version=reset, snapshotAndReconnectMs=network_ms,
+                        observedMs=round((time.monotonic() - t0) * 1000), before=pre, after=post,
+                        baselineY=baseline["relativeY"], beforeY=previous_view["relativeY"] if previous_view else None,
+                        observedY=actual["relativeY"] if actual else None,
+                        scrollToBottom=bool(frame.labeled(PILL)), gap=bool(frame.labeled(GAP)), visibleRows=visible,
+                        shortWindowReads=self.http()["requests"][len(before_state["requests"]):],
+                        snapshotDelta=after_snapshot["snapshots"]["thread"] - before_state["snapshots"]["thread"])
+        return self.http()["requests"][len(original["requests"]):]
+
     def run(self):
         self.login()
         self.open_alpha()
@@ -276,16 +433,21 @@ class ReadingQa:
         self.type_text("needle")
         self.click("Next match")
         self.ui("temporary saved match", lambda f: f.labeled("Saved history") and f.labeled("needle in an old saved message"))
+        if self.share:
+            self.capture("search-before-snapshot")
         self.back()
         self.ui("search remains open after returning from match", lambda f: f.labeled("Close search") and not f.labeled("Saved history"))
         self.back()
         self.ui("closed search", lambda f: not f.labeled("Close search") and f.labeled(PILL))
-        self.same_view("search-return", mark)
+        self.same_view("search-return", mark, capture=self.share)
         self.history(3)
         self.click("Back")
         self.open_alpha()
-        self.same_view("search-reopen", mark)
+        self.same_view("search-reopen", mark, capture=self.share)
         self.history(3)
+        if self.share:
+            self.share_round_trip()
+            self.same_view("share-kept-reading-position", mark, capture=True)
 
         self.tap(self.reach_earlier(72).labeled(EARLIER))
         until("explicit earlier page was requested", lambda: True if len(self.http()["requests"]) >= 2 else None)
@@ -299,8 +461,13 @@ class ReadingQa:
         self.ui("manual boundary between restored window and live messages", lambda f: f.labeled(GAP))
         self.history(3, 72, old[0] + 5)
         self.record("old-window", fixture=self.http())
+        reading_requests = self.http()["requests"]
+        if self.share:
+            reading_requests += self.same_version_resets(old)
 
-        self.click(PILL)
+        thread = self.ui("thread before following the tail", lambda f: f.labeled(COMPOSER) and f.labeled(ALPHA))
+        if thread.labeled(PILL):
+            self.tap(thread.labeled(PILL))
         self.tail(95)
         pre_append = until("Alpha listening to host SSE", self.active_stream)
         first = self.http("append", post=True)
@@ -309,10 +476,11 @@ class ReadingQa:
         followed = self.tail(second["text"])
         self.capture("sse-tail", followed)
         appended = self.http()
-        require([item["cursor"] for item in appended["delivered"]] == [first["cursor"], second["cursor"]] and all(item["listeners"] > 0 for item in appended["delivered"]), "Append events were not delivered over thread SSE")
+        deliveries = [item for item in appended["delivered"] if item["type"] == "message_end"]
+        require([item["cursor"] for item in deliveries] == [first["cursor"], second["cursor"]] and all(item["listeners"] > 0 for item in deliveries), "Append events were not delivered over thread SSE")
         require(appended["snapshots"] == pre_append["snapshots"], "Live rows were loaded by a snapshot instead of followed over SSE")
         self.record("tail-followed", first=first, second=second, fixture=appended)
-        self.history(3, 72, old[0] + 5)
+        require(appended["requests"] == reading_requests, "Following SSE to the tail added history reads")
 
         self.swipe(followed, 0.19, 0.61)
         self.mark("expired-before", range(74, 93))
@@ -322,7 +490,7 @@ class ReadingQa:
         self.capture("expired-after", frame)
         final = self.http()
         require(rotated["revision"] != appended["revision"] and rotated["host"] == appended["host"] and final["snapshots"]["thread"] > appended["snapshots"]["thread"], "Expected a fresh snapshot of the changed revision on the same host")
-        self.history(3, 72, old[0] + 5)
+        require(final["requests"] == reading_requests, "Changed revision unexpectedly loaded historical pages")
         self.record("expired-returned-to-tail", version=rotated, fixture=final)
 
     def active_stream(self):
@@ -331,20 +499,30 @@ class ReadingQa:
 
 
 def main():
-    out = Path(sys.argv[1]) / "reading"
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("out", type=Path)
+    parser.add_argument("--receiver", type=Path, help="Disposable independently signed QA receiver APK")
+    args = parser.parse_args()
+    out = args.out / "reading"
     out.mkdir(parents=True, exist_ok=True)
-    qa = ReadingQa(out)
+    qa = ReadingQa(out, share=args.receiver is not None)
     reverse = None
     fixture = Path(__file__).with_name("reading-fixture.mjs")
     server = None
     verified_emulator = False
+    installed_receiver = False
     try:
         serial = adb("get-serialno")
         api = adb("shell", "getprop", "ro.build.version.sdk")
-        require(re.fullmatch(r"emulator-\d+", serial) and api == "35", f"Reading QA resets only an isolated API 35 emulator (got {serial}, API {api})")
+        require(re.fullmatch(r"emulator-\d+", serial) and api == "35",
+                f"Reading QA resets only an isolated API 35 emulator (got {serial}, API {api})")
         verified_emulator = True
+        if args.receiver is not None:
+            require("Success" in adb("install", str(args.receiver), timeout=45), "Could not install the disposable receiver")
+            installed_receiver = True
         with (out / "fixture.log").open("w") as stream:
-            server = subprocess.Popen(["bun", str(fixture)], stdout=stream, stderr=subprocess.STDOUT, env={**os.environ, "PORT": "0"})
+            server = subprocess.Popen(["bun", str(fixture)], stdout=stream, stderr=subprocess.STDOUT,
+                                      env={**os.environ, "PORT": "0", "SHARE_QA": "1" if qa.share else "0"})
 
         def ready():
             log = (out / "fixture.log").read_text()
@@ -361,20 +539,20 @@ def main():
         qa.run()
     except Exception:
         if verified_emulator:
-            for name, capture in (
-                ("failed-fixture.json", lambda: json.dumps(qa.http(), indent=2)),
-                ("logcat-reading.txt", lambda: adb("logcat", "-d", "-v", "threadtime")),
-            ):
-                try:
-                    (out / name).write_text(capture() + "\n")
-                except Exception as error:
-                    print(f"Could not capture {name}: {error}", file=sys.stderr, flush=True)
             try:
-                qa.capture("failed-screen", qa.last_frame)
+                (out / "failed-fixture.json").write_text(json.dumps(qa.http(), indent=2) + "\n")
+                if not qa.share:
+                    (out / "logcat-reading.txt").write_text(adb("logcat", "-d", "-v", "threadtime") + "\n")
+                    qa.capture("failed-screen", qa.last_frame)
             except Exception as error:
-                print(f"Could not capture failed screen: {error}", file=sys.stderr, flush=True)
+                print(f"Could not collect failure evidence: {error}", file=sys.stderr, flush=True)
         raise
     finally:
+        if installed_receiver:
+            try:
+                require("Success" in adb("uninstall", RECEIVER), "Disposable receiver uninstall failed")
+            except (RuntimeError, subprocess.TimeoutExpired) as error:
+                print(f"Could not uninstall disposable QA receiver: {error}", file=sys.stderr, flush=True)
         if reverse is not None:
             try:
                 adb("reverse", "--remove", reverse)

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="dev.bangent.qa.markdown">
+    <uses-sdk android:minSdkVersion="35" android:targetSdkVersion="35" />
+    <application android:allowBackup="false" android:label="Bangent QA Receiver"
+        android:theme="@android:style/Theme.Material.Light.NoActionBar">
+        <activity android:name=".MarkdownReceiver" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/markdown" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>
