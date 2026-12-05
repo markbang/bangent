@@ -1,4 +1,4 @@
-import { expect, test } from 'bun:test'
+import { expect, spyOn, test } from 'bun:test'
 import { createSessionView } from '@bangent/sdk'
 import type { AgentMessage, ClientOptions, SessionSnapshot } from '@bangent/sdk'
 import { readMarkdownExport } from '../src/chat/read-markdown-export'
@@ -40,6 +40,55 @@ test('uses one fresh snapshot and a contiguous, same-revision chain, oldest firs
   ])
   expect(result.filename).toBe('saved-work.md')
   expect(result.markdown).toBe('# Saved work\n\n## You\n\nfirst\n\n## You\n\nsecond\n\n## You\n\nthird; Bearer [redacted]\n')
+})
+
+test('reads full history without AbortSignal.any and releases its deadline and cancellation listener', async () => {
+  const any = Object.getOwnPropertyDescriptors(AbortSignal).any
+  const clear = spyOn(globalThis, 'clearTimeout')
+  const schedule = spyOn(globalThis, 'setTimeout')
+  const controller = new AbortController()
+  let requestSignal: AbortSignal | undefined
+  try {
+    Reflect.deleteProperty(AbortSignal, 'any')
+    const result = await readMarkdownExport('chat', t, controller.signal, async (url, init) => {
+      requestSignal = init.signal ?? undefined
+      return url.includes('/history')
+        ? Response.json({ messages: [user('first')], before: null }) : Response.json(snapshot([user('last')], 'host:1'))
+    })
+    expect(result.markdown).toBe('# Saved work\n\n## You\n\nfirst\n\n## You\n\nlast\n')
+    const deadline = schedule.mock.calls.findIndex(([, delay]) => delay === 30_000)
+    expect(deadline).toBeGreaterThanOrEqual(0)
+    expect(clear).toHaveBeenCalledWith(schedule.mock.results[deadline]?.value)
+    controller.abort()
+    expect(requestSignal?.aborted).toBe(false)
+  } finally {
+    Object.defineProperty(AbortSignal, 'any', any)
+    clear.mockRestore()
+    schedule.mockRestore()
+  }
+})
+
+test('the export deadline aborts an in-flight read without AbortSignal.any', async () => {
+  const any = Object.getOwnPropertyDescriptors(AbortSignal).any
+  const schedule = spyOn(globalThis, 'setTimeout')
+  try {
+    Reflect.deleteProperty(AbortSignal, 'any')
+    const result = expectFailure(run(async (_url, { signal }) => new Promise<Response>((_resolve, reject) => {
+      signal?.addEventListener('abort', () => reject(signal.reason), { once: true })
+    })), 'limit')
+    const deadline = schedule.mock.calls.findIndex(([, delay]) => delay === 30_000)
+    const expire = schedule.mock.calls[deadline]?.[0]
+    if (typeof expire !== 'function') {throw new Error('The export did not schedule a deadline')}
+    try {
+      expire()
+      await result
+    } finally {
+      clearTimeout(Number(schedule.mock.results[deadline]?.value))
+    }
+  } finally {
+    Object.defineProperty(AbortSignal, 'any', any)
+    schedule.mockRestore()
+  }
 })
 
 test('exports verified empty and single-page snapshots only, without requesting more', async () => {

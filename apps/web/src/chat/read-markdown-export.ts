@@ -2,6 +2,7 @@ import { createClient, createSessionView, parseCursor } from '@bangent/sdk'
 import type { AgentMessage, ClientOptions, ToolRun } from '@bangent/sdk'
 import { apiFetch } from '../api-fetch'
 import type { Translate } from '../i18n/translate'
+import { combineAbortSignals } from './combine-abort-signals'
 import { exportMarkdownFilename, formatSessionMarkdown } from './export-markdown'
 
 const maxPages = 64
@@ -25,8 +26,8 @@ export async function readMarkdownExport(
   const timeout = new AbortController()
   const limit = new ExportReadError('limit')
   const deadline = performance.now() + maxTimeMs
+  const { signal: readSignal, dispose } = combineAbortSignals(signal, timeout.signal)
   const timer = setTimeout(() => timeout.abort(limit), maxTimeMs)
-  const readSignal = AbortSignal.any([signal, timeout.signal])
   const check = () => {
     readSignal.throwIfAborted()
     if (performance.now() >= deadline) {throw limit}
@@ -95,5 +96,6 @@ export async function readMarkdownExport(
     return { markdown, filename }
   } finally {
     clearTimeout(timer)
+    dispose()
   }
 }

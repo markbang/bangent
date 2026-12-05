@@ -149,9 +149,31 @@ test('exports and copies the complete long history, with precise older matches i
   }
 })
 
+test('streams new replies and downloads the full transcript without AbortSignal.any', async ({ page }) => {
+  test.setTimeout(120_000)
+  const { id, api, snapshot } = await longHistory(page)
+  await page.addInitScript(() => { Reflect.deleteProperty(AbortSignal, 'any') })
+  await open(page, id)
+  expect(await page.evaluate(() => typeof AbortSignal.any)).toBe('undefined')
+  const marker = 'Compatibility stream marker'
+  await turn(api, id, marker)
+  await expect(page.getByTestId('assistant-text').filter({ hasText: `ack: ${marker}` })).toBeVisible()
+  expect(snapshot.view.messages.some((message) => JSON.stringify(message).includes('Archive marker:'))).toBe(false)
+  const file = await download(page)
+  expect(file.name).toBe('release-notebook.md')
+  expect(file.text).toContain('Archive marker: Lighthouse first; Lighthouse second. 早期记录。')
+  expect(file.text).toContain(`ack: ${marker}`)
+
+  const disconnected = page.waitForEvent('requestfailed', (request) => new URL(request.url()).pathname === `/api/sessions/${id}/events`)
+  await page.getByTestId('new-chat').click()
+  await expect(page.getByTestId('empty-state')).toBeVisible()
+  await disconnected
+})
+
 test('prevents late export side effects after failure, cancellation, real replacement, and a session switch', async ({ page }) => {
   test.setTimeout(120_000)
   const { id, api, snapshot } = await longHistory(page)
+  await page.addInitScript(() => { Reflect.deleteProperty(AbortSignal, 'any') })
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
   await open(page, id)
   await page.evaluate(() => navigator.clipboard.writeText('clipboard sentinel'))

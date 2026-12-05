@@ -4,6 +4,7 @@ import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
 import { api } from '../api'
 import { warn } from '../warn'
 import { agentRetryMs, createRetryWaiter, isAgentRestarting } from './agent-restart'
+import { combineAbortSignals } from './combine-abort-signals'
 
 export type SessionLoad =
   | { status: 'loading'; restarting?: boolean }
@@ -119,7 +120,7 @@ export function createSessionSync(options: {
     if (cursor === null) {return 'dropped'}
     const controller = new AbortController()
     stream = controller
-    const signal = AbortSignal.any([controller.signal, options.signal])
+    const { signal, dispose } = combineAbortSignals(controller.signal, options.signal)
     try {
       for await (const { cursor: next, record } of client.events(options.sessionId, cursor, { compact: true, signal })) {
         if (signal.aborted) {return 'dropped'}
@@ -141,6 +142,7 @@ export function createSessionSync(options: {
     } catch (error) {
       if (!controller.signal.aborted) {throw error}
     } finally {
+      dispose()
       stream = undefined
     }
     return 'dropped'
