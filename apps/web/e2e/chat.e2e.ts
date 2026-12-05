@@ -1158,7 +1158,8 @@ test('finds an old repeated match without backfilling history or disturbing the 
   // Two prompts this size fill more than one 300 kB page, so the newest page cannot hold the first one.
   const api = await ownerApi(page)
   const session = await api.sessions.create({ project: 'app' })
-  for (const text of [`oldest first; oldest second. ${'x'.repeat(150_000)}`, `newest ${'y'.repeat(150_000)}`]) {
+  const filler = `\n${'Pagination filler. '.repeat(8).trimEnd()}`.repeat(1000)
+  for (const text of [`oldest first; oldest second.${filler}`, `newest${filler}`]) {
     await api.sessions.prompt(session.id, { text })
     await expect.poll(async () => {
       const { view } = await api.sessions.get(session.id)
@@ -1179,16 +1180,32 @@ test('finds an old repeated match without backfilling history or disturbing the 
     return route.continue()
   })
   const reads: Array<URL> = []
-  const firstNavigation = Promise.withResolvers<void>()
-  const releaseNavigation = Promise.withResolvers<void>()
-  await page.route(`**/api/sessions/${session.id}/history?*`, async (route) => {
-    reads.push(new URL(route.request().url()))
-    if (reads.length === 1) {
-      firstNavigation.resolve()
-      await releaseNavigation.promise
-      await route.continue().catch(() => {})
-    } else {await route.continue()}
+  const historyPath = `/api/sessions/${session.id}/history`
+  page.on('request', (request) => {
+    const url = new URL(request.url())
+    if (url.pathname === historyPath) {reads.push(url)}
   })
+  // Hold the first real response at the fetch boundary, even after its caller cancels.
+  await page.addInitScript((path) => {
+    const browser: Window = window
+    const fetch = browser.fetch
+    let first = true
+    browser.fetch = async (input, init) => {
+      if (!first || typeof input !== 'string' || !input.startsWith(`${path}?`)) {return fetch(input, init)}
+      first = false
+      const response = await fetch(input, init)
+      const payload: unknown = await response.json()
+      await new Promise<void>((resolve) => {
+        window.addEventListener('release-late-history', () => resolve(), { once: true })
+        document.body.dataset.lateHistory = 'held'
+      })
+      response.json = async () => {
+        requestAnimationFrame(() => requestAnimationFrame(() => { document.body.dataset.lateHistory = 'delivered' }))
+        return payload
+      }
+      return response
+    }
+  }, historyPath)
   await page.goto(`/s/${session.id}`)
   await sessionReady(page)
   await expect(lastAssistantText(page)).toContainText('ack: newest')
@@ -1214,14 +1231,18 @@ test('finds an old repeated match without backfilling history or disturbing the 
   const scrollTop = await thread.evaluate((node) => node.scrollTop)
   const location = page.getByTestId('history-location')
   const match = location.getByTestId('search-match')
-  await page.getByTestId('transcript-search-next').click()
-  await firstNavigation.promise
+  const body = page.locator('body')
+  const next = page.getByTestId('transcript-search-next')
+  await next.click()
+  await expect(body).toHaveAttribute('data-late-history', 'held')
   await expect(location).toHaveCount(0)
-  await page.getByTestId('transcript-search-next').click()
+  await next.click()
   await expect(match).toHaveText('oldest')
   await expect(location.getByTestId('user-message')).toHaveAttribute('data-turn', `m${firstHit.messageIndex}`)
   await expect.poll(() => match.evaluate((node) => node.nextSibling?.textContent?.slice(0, 8))).toBe(' second.')
-  releaseNavigation.resolve()
+  await page.evaluate(() => { window.dispatchEvent(new Event('release-late-history')) })
+  await expect(body).toHaveAttribute('data-late-history', 'delivered')
+  expect(await match.evaluate((node) => node.nextSibling?.textContent?.slice(0, 8))).toBe(' second.')
   await page.getByTestId('transcript-search-prev').click()
   await expect.poll(() => match.evaluate((node) => node.nextSibling?.textContent?.slice(0, 6))).toBe(' first')
   expect(reads).toHaveLength(3)
