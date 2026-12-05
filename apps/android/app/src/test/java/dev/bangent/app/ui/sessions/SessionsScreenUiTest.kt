@@ -460,6 +460,92 @@ class SessionsScreenUiTest {
         composeRule.onNodeWithTag(ARCHIVE_UNDO_BAR_TAG).assertDoesNotExist()
     }
 
+    @Test
+    @Config(qualifiers = DeviceQualifiers.EN_LIGHT_360)
+    fun sessionsScreen_undoBar_lightEn360() = captureUndoBarPreview(
+        darkTheme = false,
+        previewName = "sessions_undo_light_en_360",
+        expectedBannerText = "Chat archived",
+        expectedUndoText = "Undo",
+    )
+
+    @Test
+    @Config(qualifiers = DeviceQualifiers.EN_DARK_360)
+    fun sessionsScreen_undoBar_darkEn360() = captureUndoBarPreview(
+        darkTheme = true,
+        previewName = "sessions_undo_dark_en_360",
+        expectedBannerText = "Chat archived",
+        expectedUndoText = "Undo",
+    )
+
+    @Test
+    @Config(qualifiers = DeviceQualifiers.ZH_LIGHT_360)
+    fun sessionsScreen_undoBar_lightZh360() = captureUndoBarPreview(
+        darkTheme = false,
+        previewName = "sessions_undo_light_zh_360",
+        expectedBannerText = "对话已归档",
+        expectedUndoText = "撤销",
+    )
+
+    @Test
+    @Config(qualifiers = DeviceQualifiers.ZH_DARK_360)
+    fun sessionsScreen_undoBar_darkZh360() = captureUndoBarPreview(
+        darkTheme = true,
+        previewName = "sessions_undo_dark_zh_360",
+        expectedBannerText = "对话已归档",
+        expectedUndoText = "撤销",
+    )
+
+    private fun captureUndoBarPreview(
+        darkTheme: Boolean,
+        previewName: String,
+        expectedBannerText: String,
+        expectedUndoText: String,
+    ) {
+        composeRule.mainClock.autoAdvance = false
+        val actions = FakeSessionsActions()
+        val now = System.currentTimeMillis()
+        var uiState by mutableStateOf(
+            SessionsUiState(
+                loading = false,
+                sessions = sampleSessions(now),
+                projects = sampleProjects(),
+                archivedCount = 1,
+            ),
+        )
+        actions.onArchive = { id, archived ->
+            val nextCount = if (archived) uiState.archivedCount + 1 else (uiState.archivedCount - 1).coerceAtLeast(0)
+            uiState = uiState.copy(
+                sessions = uiState.sessions.map { if (it.id == id) it.copy(archived = archived) else it },
+                archivedCount = nextCount,
+            )
+        }
+
+        composeRule.setContent {
+            BangentPreviewSurface(darkTheme = darkTheme) {
+                SessionsScreen(
+                    state = uiState,
+                    actions = actions,
+                    onOpen = {},
+                    onSettings = {},
+                    onUsage = {},
+                )
+            }
+        }
+
+        composeRule.mainClock.advanceTimeBy(32)
+        composeRule.onNodeWithTag("session_row_s-en-1").performTouchInput { swipeLeft() }
+        composeRule.runOnUiThread { Snapshot.sendApplyNotifications() }
+        composeRule.mainClock.advanceTimeBy(64)
+        composeRule.mainClock.advanceTimeBy(350)
+
+        composeRule.onNodeWithTag(ARCHIVE_UNDO_BAR_TAG).assertIsDisplayed()
+        composeRule.onNodeWithText(expectedBannerText).assertIsDisplayed()
+        composeRule.onNodeWithText(expectedUndoText).assertIsDisplayed()
+        composeRule.onNodeWithTag(ARCHIVE_UNDO_BUTTON_TAG).assertMinTouchTarget()
+        composeRule.onRoot().captureRoboImage(previewFile(previewName))
+    }
+
     private fun sampleProjects(): List<ProjectDto> = listOf(
         ProjectDto(id = "bangent", name = "bangent", path = "/workspace/bangent"),
         ProjectDto(id = "notes", name = "研究笔记", path = "/workspace/notes"),

@@ -36,6 +36,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -76,11 +77,14 @@ import dev.bangent.app.data.MessageStep
 import dev.bangent.app.data.NoteKind
 import dev.bangent.app.data.StepStatus
 import dev.bangent.app.data.SummaryKind
+import dev.bangent.app.data.TextMatchRange
 import dev.bangent.app.data.ThinkingStep
 import dev.bangent.app.data.ToolOutput
 import dev.bangent.app.data.ToolStep
 import dev.bangent.app.data.TraceItem
 import dev.bangent.app.data.TraceLabels
+import dev.bangent.app.data.TranscriptSearchMatch
+import dev.bangent.app.data.TranscriptSearchSource
 import dev.bangent.app.data.TurnMetrics
 import dev.bangent.app.data.UserImage
 import dev.bangent.app.data.diffStats
@@ -99,6 +103,7 @@ import dev.bangent.app.ui.components.MarkdownText
 import dev.bangent.app.ui.components.QuietButton
 import dev.bangent.app.ui.components.Reveal
 import dev.bangent.app.ui.components.decodeSampledBitmap
+import dev.bangent.app.ui.components.highlightSearchMatches
 import dev.bangent.app.ui.components.pressScale
 import dev.bangent.app.ui.theme.Bangent
 import dev.bangent.app.ui.theme.Motion
@@ -109,6 +114,15 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import java.security.MessageDigest
 
+@Immutable
+data class TranscriptSearchHighlight(
+    val query: String = "",
+    val activeMatch: TranscriptSearchMatch? = null,
+    val activeAssistantOccurrence: Int? = null,
+) {
+    val isActive: Boolean get() = query.isNotBlank()
+}
+
 /** One row of the conversation. `pending` marks the trailing trace of a reply that is still coming. */
 @Composable
 fun TranscriptBlock(
@@ -117,34 +131,86 @@ fun TranscriptBlock(
     traceEpoch: String?,
     actions: ChatActions,
     onPreviewImage: (UserImage) -> Unit = {},
+    searchHighlight: TranscriptSearchHighlight = TranscriptSearchHighlight(),
+    onTraceLoaded: (Map<Long, List<JsonObject>>) -> Unit = {},
+    onToolOutputLoaded: (String, ToolOutput) -> Unit = {},
 ) {
+    val colors = Bangent.colors
     when (block) {
-        is Block.User -> UserPrompt(block, onPreviewImage)
-        is Block.Text -> AssistantReply(block)
-        is Block.Trace -> TurnTrace(block, pending, traceEpoch, actions)
-        is Block.Bash -> BashRun(block)
-        is Block.Summary -> Folded(
-            label = stringResource(if (block.kind == SummaryKind.Compacted) R.string.transcript_compacted else R.string.transcript_branch),
-        ) { MonoPanel(block.text) }
+        is Block.User -> UserPrompt(block, onPreviewImage, searchHighlight)
+        is Block.Text -> AssistantReply(block, searchHighlight)
+        is Block.Trace -> TurnTrace(
+            block = block,
+            pending = pending,
+            epoch = traceEpoch,
+            actions = actions,
+            searchHighlight = searchHighlight,
+            onTraceLoaded = onTraceLoaded,
+            onToolOutputLoaded = onToolOutputLoaded,
+        )
+        is Block.Bash -> BashRun(block, searchHighlight)
+        is Block.Summary -> {
+            val activeForBlock = searchHighlight.activeMatch?.takeIf { it.blockId == block.id }
+            val body = remember(block.text, searchHighlight.query, activeForBlock, colors) {
+                highlightSearchMatches(
+                    text = block.text,
+                    query = searchHighlight.query,
+                    colors = colors,
+                    activeRange = activeForBlock?.takeIf { it.slot == "summary" }?.range,
+                )
+            }
+            Folded(
+                label = stringResource(if (block.kind == SummaryKind.Compacted) R.string.transcript_compacted else R.string.transcript_branch),
+                forceExpandKey = activeForBlock?.takeIf { it.expand.expandSummary }?.id,
+            ) { MonoPanel(body) }
+        }
 
-        is Block.Note -> Text(
-            when {
+        is Block.Note -> {
+            val noteText = when {
                 block.kind == NoteKind.Stopped -> stringResource(R.string.transcript_stopped)
                 block.text.isBlank() -> stringResource(R.string.transcript_error)
                 else -> block.text
-            },
-            style = TextStyles.caption,
-            color = if (block.kind == NoteKind.Error) Bangent.colors.bad else Bangent.colors.ink2,
-        )
+            }
+            val activeForBlock = searchHighlight.activeMatch?.takeIf { it.blockId == block.id && it.slot == "note" }
+            val styled = remember(noteText, searchHighlight.query, activeForBlock, colors) {
+                highlightSearchMatches(
+                    text = noteText,
+                    query = searchHighlight.query,
+                    colors = colors,
+                    activeRange = activeForBlock?.range,
+                )
+            }
+            Text(
+                styled,
+                style = TextStyles.caption,
+                color = if (block.kind == NoteKind.Error) colors.bad else colors.ink2,
+            )
+        }
 
         is Block.Metrics -> TurnMetricsLine(block.metrics)
     }
 }
 
 @Composable
-private fun AssistantReply(block: Block.Text) {
+private fun AssistantReply(block: Block.Text, searchHighlight: TranscriptSearchHighlight) {
+    val active = searchHighlight.activeMatch?.takeIf { it.blockId == block.id && it.expand.stepId == null }
+    val activeCode = active?.takeIf {
+        it.source == TranscriptSearchSource.Code || it.source == TranscriptSearchSource.Diff
+    }
     Column(Modifier.fillMaxWidth()) {
-        SelectionContainer { MarkdownText(block.text) }
+        SelectionContainer {
+            MarkdownText(
+                text = block.text,
+                searchQuery = searchHighlight.query,
+                activeProseOccurrence = if (active?.source == TranscriptSearchSource.Assistant) {
+                    searchHighlight.activeAssistantOccurrence
+                } else {
+                    null
+                },
+                activeCodeBlockIndex = activeCode?.expand?.codeBlockIndex,
+                activeCodeOccurrence = activeCode?.occurrence,
+            )
+        }
         if (!block.streaming && block.text.isNotBlank()) {
             CopyActionButton(
                 textToCopy = block.text,
@@ -157,7 +223,11 @@ private fun AssistantReply(block: Block.Text) {
 
 /** The human's words, exactly as written, in a soft content-width tint. */
 @Composable
-private fun UserPrompt(block: Block.User, onPreviewImage: (UserImage) -> Unit) {
+private fun UserPrompt(
+    block: Block.User,
+    onPreviewImage: (UserImage) -> Unit,
+    searchHighlight: TranscriptSearchHighlight,
+) {
     val colors = Bangent.colors
     val width = LocalConfiguration.current.screenWidthDp.dp
     val maxBubbleWidth = if (block.text.isNotBlank()) {
@@ -185,7 +255,13 @@ private fun UserPrompt(block: Block.User, onPreviewImage: (UserImage) -> Unit) {
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             if (block.text.isNotBlank()) {
-                SelectionContainer { Text(block.text, style = TextStyles.body, color = colors.ink) }
+                val activeRange = searchHighlight.activeMatch
+                    ?.takeIf { it.blockId == block.id && it.slot == "user" }
+                    ?.range
+                val styled = remember(block.text, searchHighlight.query, activeRange, colors) {
+                    highlightSearchMatches(block.text, searchHighlight.query, colors, activeRange = activeRange)
+                }
+                SelectionContainer { Text(styled, style = TextStyles.body, color = colors.ink) }
             }
             UserImages(block.images, onPreview = onPreviewImage)
         }
@@ -349,7 +425,15 @@ private fun traceLabels(): TraceLabels {
 
 /** Everything Pi did before its reply, folded into one quiet line until asked for. */
 @Composable
-private fun TurnTrace(block: Block.Trace, pending: Boolean, epoch: String?, actions: ChatActions) {
+private fun TurnTrace(
+    block: Block.Trace,
+    pending: Boolean,
+    epoch: String?,
+    actions: ChatActions,
+    searchHighlight: TranscriptSearchHighlight,
+    onTraceLoaded: (Map<Long, List<JsonObject>>) -> Unit,
+    onToolOutputLoaded: (String, ToolOutput) -> Unit,
+) {
     val colors = Bangent.colors
     val stats = remember(block.items) { traceStats(block.items) }
     val live = stats.running || pending
@@ -358,11 +442,19 @@ private fun TurnTrace(block: Block.Trace, pending: Boolean, epoch: String?, acti
     var open by rememberSaveable { mutableStateOf(false) }
     var details by remember(epoch, range) { mutableStateOf<Map<Long, List<JsonObject>>?>(null) }
     var failed by remember(epoch, range) { mutableStateOf(false) }
+    val activeForBlock = searchHighlight.activeMatch?.takeIf { it.blockId == block.id }
+    LaunchedEffect(activeForBlock?.id) {
+        if (activeForBlock?.expand?.expandTrace == true && !open) {
+            open = true
+        }
+    }
     LaunchedEffect(open, epoch, range) {
         if (open && epoch != null && range != null && details == null) {
             failed = false
-            details = actions.loadTrace(epoch, range)
-            failed = details == null
+            val loaded = actions.loadTrace(epoch, range)
+            details = loaded
+            failed = loaded == null
+            if (loaded != null) onTraceLoaded(loaded)
         }
     }
     Column(Modifier.fillMaxWidth()) {
@@ -401,17 +493,43 @@ private fun TurnTrace(block: Block.Trace, pending: Boolean, epoch: String?, acti
                         DotLattice(size = 14.dp, color = colors.ink2, label = stringResource(R.string.working))
                     }
                     single is TraceItem.Thinking -> if (single.step.text.isNotEmpty()) {
-                        ThoughtBody(single.step.text)
+                        ThoughtBody(
+                            text = single.step.text,
+                            searchQuery = searchHighlight.query,
+                            activeRange = activeForBlock?.takeIf { it.slot == "thinking:${single.step.id}" }?.range,
+                        )
                     } else {
                         DotLattice(size = 14.dp, color = colors.ink2, label = stringResource(R.string.trace_thinking))
                     }
-                    single is TraceItem.Message -> MarkdownText(single.step.text)
+                    single is TraceItem.Message -> {
+                        val activeForStep = activeForBlock?.takeIf { it.expand.stepId == single.step.id }
+                        val activeCode = activeForStep?.takeIf {
+                            it.source == TranscriptSearchSource.Code || it.source == TranscriptSearchSource.Diff
+                        }
+                        MarkdownText(
+                            text = single.step.text,
+                            searchQuery = searchHighlight.query,
+                            activeProseOccurrence = if (activeForStep?.source == TranscriptSearchSource.Assistant) {
+                                searchHighlight.activeAssistantOccurrence
+                            } else {
+                                null
+                            },
+                            activeCodeBlockIndex = activeCode?.expand?.codeBlockIndex,
+                            activeCodeOccurrence = activeCode?.occurrence,
+                        )
+                    }
                     else -> items.forEach { item ->
                         key(item.id) {
                             when (item) {
-                                is TraceItem.Thinking -> ThinkingStepRow(item.step)
-                                is TraceItem.Message -> MessageStepRow(item.step)
-                                is TraceItem.Tool -> ToolStepRow(item.step, actions::loadToolResult)
+                                is TraceItem.Thinking -> ThinkingStepRow(block.id, item.step, searchHighlight)
+                                is TraceItem.Message -> MessageStepRow(block.id, item.step, searchHighlight)
+                                is TraceItem.Tool -> ToolStepRow(
+                                    blockId = block.id,
+                                    step = item.step,
+                                    loadResult = actions::loadToolResult,
+                                    searchHighlight = searchHighlight,
+                                    onToolOutputLoaded = onToolOutputLoaded,
+                                )
                                 is TraceItem.Deferred -> Unit
                             }
                         }
@@ -423,11 +541,25 @@ private fun TurnTrace(block: Block.Trace, pending: Boolean, epoch: String?, acti
 }
 
 @Composable
-private fun ToolStepRow(step: ToolStep, loadResult: suspend (String) -> ToolOutput?) {
+private fun ToolStepRow(
+    blockId: String,
+    step: ToolStep,
+    loadResult: suspend (String) -> ToolOutput?,
+    searchHighlight: TranscriptSearchHighlight,
+    onToolOutputLoaded: (String, ToolOutput) -> Unit,
+) {
     val colors = Bangent.colors
     var open by rememberSaveable(step.key) { mutableStateOf(false) }
     var fetched by remember(step.key, step.id) { mutableStateOf<ToolOutput?>(null) }
     var failed by remember(step.key, step.id) { mutableStateOf(false) }
+    val activeForStep = searchHighlight.activeMatch?.takeIf {
+        it.blockId == blockId && it.expand.stepId == step.id
+    }
+    LaunchedEffect(activeForStep?.id) {
+        if (activeForStep?.expand?.expandStep == true && !open) {
+            open = true
+        }
+    }
     val output = step.output ?: fetched?.text
     val diff = step.diff ?: fetched?.diff
     val hasInline = step.output != null || (step.diff != null && step.status == StepStatus.Done)
@@ -437,7 +569,12 @@ private fun ToolStepRow(step: ToolStep, loadResult: suspend (String) -> ToolOutp
     LaunchedEffect(needsFetch, step.id) {
         if (needsFetch) {
             val loaded = loadResult(step.id)
-            if (loaded == null) failed = true else fetched = loaded
+            if (loaded == null) {
+                failed = true
+            } else {
+                fetched = loaded
+                onToolOutputLoaded(step.id, loaded)
+            }
         }
     }
     val statusLabel = stringResource(
@@ -475,11 +612,23 @@ private fun ToolStepRow(step: ToolStep, loadResult: suspend (String) -> ToolOutp
                     StepStatus.Failed -> Icon(Icons.Outlined.Close, null, tint = colors.bad, modifier = Modifier.size(16.dp))
                 }
             }
-            Text(
-                buildAnnotatedString {
+            val headerText = remember(step.name, step.target, searchHighlight.query, activeForStep, colors) {
+                val base = buildAnnotatedString {
                     withStyle(SpanStyle(color = colors.ink)) { append(step.name) }
                     step.target?.let { withStyle(SpanStyle(color = colors.ink2)) { append(" "); append(it) } }
-                },
+                }
+                val activeRange = when (activeForStep?.slot) {
+                    "tool-name:${step.id}" -> activeForStep.range
+                    "tool-target:${step.id}" -> TextMatchRange(
+                        start = activeForStep.range.start + step.name.length + 1,
+                        endExclusive = activeForStep.range.endExclusive + step.name.length + 1,
+                    )
+                    else -> null
+                }
+                highlightSearchMatches(base, searchHighlight.query, colors, activeRange = activeRange)
+            }
+            Text(
+                headerText,
                 style = TextStyles.mono,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -502,11 +651,27 @@ private fun ToolStepRow(step: ToolStep, loadResult: suspend (String) -> ToolOutp
             Box(Modifier.padding(start = 24.dp, bottom = 8.dp)) {
                 val command = step.args.string("command")?.takeIf { it.isNotBlank() }
                 when {
-                    diff != null && step.status == StepStatus.Done -> DiffPanel(diff)
-                    output != null -> MonoPanel(
-                        listOfNotNull(command?.let { "$ $it" }, output).joinToString("\n"),
-                        color = if (step.status == StepStatus.Failed) colors.bad else colors.ink,
+                    diff != null && step.status == StepStatus.Done -> DiffPanel(
+                        patch = diff,
+                        searchQuery = searchHighlight.query,
+                        activeRange = activeForStep?.takeIf { it.slot == "tool-diff:${step.id}" }?.range,
+                        forceExpandKey = activeForStep?.takeIf { it.expand.expandDiff }?.id,
                     )
+                    output != null -> {
+                        val prefix = command?.let { "$ $it\n" }.orEmpty()
+                        val fullText = prefix + output
+                        val activeRange = activeForStep
+                            ?.takeIf { it.slot == "tool-output:${step.id}" }
+                            ?.range
+                            ?.let { TextMatchRange(it.start + prefix.length, it.endExclusive + prefix.length) }
+                        val styledOutput = remember(fullText, searchHighlight.query, activeRange, colors) {
+                            highlightSearchMatches(fullText, searchHighlight.query, colors, activeRange = activeRange)
+                        }
+                        MonoPanel(
+                            styledOutput,
+                            color = if (step.status == StepStatus.Failed) colors.bad else colors.ink,
+                        )
+                    }
                     failed -> Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -530,9 +695,21 @@ private fun ToolStepRow(step: ToolStep, loadResult: suspend (String) -> ToolOutp
 }
 
 @Composable
-private fun ThinkingStepRow(step: ThinkingStep) {
+private fun ThinkingStepRow(
+    blockId: String,
+    step: ThinkingStep,
+    searchHighlight: TranscriptSearchHighlight,
+) {
     val colors = Bangent.colors
     var open by rememberSaveable(step.id) { mutableStateOf(false) }
+    val activeForStep = searchHighlight.activeMatch?.takeIf {
+        it.blockId == blockId && it.expand.stepId == step.id
+    }
+    LaunchedEffect(activeForStep?.id) {
+        if (activeForStep?.expand?.expandStep == true && !open) {
+            open = true
+        }
+    }
     Column(Modifier.fillMaxWidth()) {
         DisclosureRow(open = open, onToggle = { open = !open }) {
             Box(Modifier.size(16.dp), contentAlignment = Alignment.Center) {
@@ -547,14 +724,34 @@ private fun ThinkingStepRow(step: ThinkingStep) {
             )
             Text(firstLine(step.text), style = TextStyles.caption, color = colors.ink2, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
         }
-        Reveal(open) { Box(Modifier.padding(start = 24.dp, bottom = 8.dp)) { ThoughtBody(step.text) } }
+        Reveal(open) {
+            Box(Modifier.padding(start = 24.dp, bottom = 8.dp)) {
+                ThoughtBody(
+                    text = step.text,
+                    searchQuery = searchHighlight.query,
+                    activeRange = activeForStep?.takeIf { it.slot == "thinking:${step.id}" }?.range,
+                )
+            }
+        }
     }
 }
 
 @Composable
-private fun MessageStepRow(step: MessageStep) {
+private fun MessageStepRow(
+    blockId: String,
+    step: MessageStep,
+    searchHighlight: TranscriptSearchHighlight,
+) {
     val colors = Bangent.colors
     var open by rememberSaveable(step.id) { mutableStateOf(false) }
+    val activeForStep = searchHighlight.activeMatch?.takeIf {
+        it.blockId == blockId && it.expand.stepId == step.id
+    }
+    LaunchedEffect(activeForStep?.id) {
+        if (activeForStep?.expand?.expandStep == true && !open) {
+            open = true
+        }
+    }
     Column(Modifier.fillMaxWidth()) {
         DisclosureRow(open = open, onToggle = { open = !open }) {
             Box(Modifier.size(16.dp), contentAlignment = Alignment.Center) {
@@ -567,31 +764,74 @@ private fun MessageStepRow(step: MessageStep) {
             Text(stringResource(R.string.trace_message), style = TextStyles.caption, color = colors.ink, modifier = Modifier.padding(start = 8.dp, end = 8.dp))
             Text(firstLine(step.text), style = TextStyles.caption, color = colors.ink2, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
         }
-        Reveal(open) { Box(Modifier.padding(start = 24.dp, bottom = 8.dp)) { MarkdownText(step.text) } }
+        Reveal(open) {
+            Box(Modifier.padding(start = 24.dp, bottom = 8.dp)) {
+                val activeCode = activeForStep?.takeIf {
+                    it.source == TranscriptSearchSource.Code || it.source == TranscriptSearchSource.Diff
+                }
+                MarkdownText(
+                    text = step.text,
+                    searchQuery = searchHighlight.query,
+                    activeProseOccurrence = if (activeForStep?.source == TranscriptSearchSource.Assistant) {
+                        searchHighlight.activeAssistantOccurrence
+                    } else {
+                        null
+                    },
+                    activeCodeBlockIndex = activeCode?.expand?.codeBlockIndex,
+                    activeCodeOccurrence = activeCode?.occurrence,
+                )
+            }
+        }
     }
 }
 
 @Composable
-private fun ThoughtBody(text: String) {
+private fun ThoughtBody(
+    text: String,
+    searchQuery: String = "",
+    activeRange: TextMatchRange? = null,
+) {
+    val colors = Bangent.colors
+    val styled = remember(text, searchQuery, activeRange, colors) {
+        highlightSearchMatches(text, searchQuery, colors, activeRange = activeRange)
+    }
     Text(
-        text,
+        styled,
         style = TextStyles.caption,
-        color = Bangent.colors.ink2,
+        color = colors.ink2,
         modifier = Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
     )
 }
 
 /** A `!` command and what it printed, as a terminal would show it. */
 @Composable
-private fun BashRun(block: Block.Bash) {
+private fun BashRun(block: Block.Bash, searchHighlight: TranscriptSearchHighlight) {
     val colors = Bangent.colors
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        MonoPanel(
-            buildString {
-                append("$ ").append(block.command)
-                if (block.output.isNotEmpty()) append('\n').append(block.output.trimEnd('\n'))
-            },
+    val activeForBlock = searchHighlight.activeMatch?.takeIf { it.blockId == block.id }
+    val trimmedOutput = block.output.trimEnd('\n')
+    val fullText = buildString {
+        append("$ ").append(block.command)
+        if (trimmedOutput.isNotEmpty()) append('\n').append(trimmedOutput)
+    }
+    val activeRange = when (activeForBlock?.slot) {
+        "bash-command" -> TextMatchRange(
+            start = activeForBlock.range.start + 2,
+            endExclusive = activeForBlock.range.endExclusive + 2,
         )
+        "bash-output" -> {
+            val offset = 2 + block.command.length + 1
+            TextMatchRange(
+                start = activeForBlock.range.start + offset,
+                endExclusive = activeForBlock.range.endExclusive + offset,
+            )
+        }
+        else -> null
+    }
+    val styled = remember(fullText, searchHighlight.query, activeRange, colors) {
+        highlightSearchMatches(fullText, searchHighlight.query, colors, activeRange = activeRange)
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        MonoPanel(styled)
         when {
             block.running -> DotLattice(size = 14.dp, color = colors.ink2, label = null)
             block.cancelled -> Text(stringResource(R.string.transcript_cancelled), style = TextStyles.caption, color = colors.bad)
@@ -614,8 +854,17 @@ private fun TurnMetricsLine(metrics: TurnMetrics) {
 }
 
 @Composable
-private fun Folded(label: String, content: @Composable () -> Unit) {
+private fun Folded(
+    label: String,
+    forceExpandKey: String? = null,
+    content: @Composable () -> Unit,
+) {
     var open by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(forceExpandKey) {
+        if (forceExpandKey != null && !open) {
+            open = true
+        }
+    }
     Column(Modifier.fillMaxWidth()) {
         DisclosureRow(open = open, onToggle = { open = !open }) {
             Text(label, style = TextStyles.caption, color = Bangent.colors.ink2, modifier = Modifier.weight(1f, fill = false))
@@ -626,9 +875,19 @@ private fun Folded(label: String, content: @Composable () -> Unit) {
 
 /** An edit's unified diff, keeping its signs and their colours, cached and truncated when huge. */
 @Composable
-private fun DiffPanel(patch: String) {
+private fun DiffPanel(
+    patch: String,
+    searchQuery: String = "",
+    activeRange: TextMatchRange? = null,
+    forceExpandKey: String? = null,
+) {
     val colors = Bangent.colors
     var expanded by rememberSaveable(patch.hashCode(), patch.length) { mutableStateOf(false) }
+    LaunchedEffect(forceExpandKey) {
+        if (forceExpandKey != null && !expanded) {
+            expanded = true
+        }
+    }
     val parsed = remember(patch, expanded) {
         parseDiff(patch, maxLines = if (expanded) null else MAX_DIFF_PREVIEW_LINES)
     }
@@ -646,8 +905,11 @@ private fun DiffPanel(patch: String) {
             }
         }
     }
+    val highlighted = remember(styled, searchQuery, activeRange, colors) {
+        highlightSearchMatches(styled, searchQuery, colors, activeRange = activeRange)
+    }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        MonoPanel(styled)
+        MonoPanel(highlighted)
         if (parsed.truncated || (expanded && parsed.totalLines > MAX_DIFF_PREVIEW_LINES)) {
             Row(
                 Modifier.fillMaxWidth(),

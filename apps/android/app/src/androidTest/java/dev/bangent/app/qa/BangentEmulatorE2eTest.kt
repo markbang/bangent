@@ -13,9 +13,14 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.test.swipeLeft
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import dev.bangent.app.MainActivity
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -125,6 +130,41 @@ class BangentEmulatorE2eTest {
         }
         composeRule.onNodeWithText(FakeBangentServer.ARCHIVED_SESSION_TITLE).assertIsDisplayed()
 
+        // 3c. Sessions pull-to-refresh and swipe-to-archive + Undo bar.
+        val listCallsBeforePull = server.sessionsListRequestCount.get()
+        composeRule.onNodeWithTag(SESSIONS_LIST_TAG).performTouchInput {
+            swipeDown(startY = top + 24f, endY = bottom - 24f)
+        }
+        composeRule.waitUntil(timeoutMillis = 15_000L) {
+            server.sessionsListRequestCount.get() > listCallsBeforePull
+        }
+        composeRule.waitForIdle()
+
+        val secondaryRowTag = "session_row_${FakeBangentServer.SECONDARY_SESSION_ID}"
+        composeRule.onNodeWithTag(secondaryRowTag).performTouchInput { swipeLeft() }
+        composeRule.waitUntilNode(hasTestTag(ARCHIVE_UNDO_BAR_TAG))
+        composeRule.onNodeWithText("Chat archived").assertIsDisplayed()
+        composeRule.onNodeWithTag(ARCHIVE_UNDO_BUTTON_TAG).assertIsDisplayed().performClick()
+        composeRule.waitUntilText(FakeBangentServer.SECONDARY_SESSION_TITLE)
+        composeRule.waitUntil(timeoutMillis = 15_000L) {
+            composeRule.onAllNodes(hasTestTag(ARCHIVE_UNDO_BAR_TAG)).fetchSemanticsNodes().isEmpty()
+        }
+
+        // Trigger swipe-archive once more to capture the Undo bar cleanly, then restore.
+        composeRule.onNodeWithTag(secondaryRowTag).performTouchInput { swipeLeft() }
+        composeRule.waitUntilNode(hasTestTag(ARCHIVE_UNDO_BAR_TAG))
+        composeRule.waitForIdle()
+        captureDeviceScreenshot("17_sessions_swipe_undo")
+        if (composeRule.onAllNodes(hasTestTag(ARCHIVE_UNDO_BUTTON_TAG)).fetchSemanticsNodes().isNotEmpty()) {
+            composeRule.onNodeWithTag(ARCHIVE_UNDO_BUTTON_TAG).performClick()
+        } else {
+            composeRule.onNodeWithTag(SESSIONS_ARCHIVED_TOGGLE_TAG).performClick()
+            val restoreSecondaryTag = "restore_session_${FakeBangentServer.SECONDARY_SESSION_ID}"
+            composeRule.waitUntilNode(hasTestTag(restoreSecondaryTag))
+            composeRule.onNodeWithTag(restoreSecondaryTag).performClick()
+        }
+        composeRule.waitUntilText(FakeBangentServer.SECONDARY_SESSION_TITLE)
+
         // 4. Chat screen: GFM table, code block copy action, and deferred trace & tool diff expansion.
         composeRule.onNodeWithText(FakeBangentServer.PRIMARY_SESSION_TITLE).performClick()
         composeRule.waitUntilText("nextReconnectDelayMs", substring = true)
@@ -226,6 +266,46 @@ class BangentEmulatorE2eTest {
         composeRule.waitUntilText(FakeBangentServer.PRIMARY_SESSION_TITLE)
         composeRule.waitUntilTextGone("README.md")
 
+        // 5c. Chat in-session search (EN/Light) and Markdown copy export.
+        composeRule.onNodeWithTag(CHAT_SEARCH_OPEN_TAG).assertIsDisplayed().performClick()
+        composeRule.waitUntilNode(hasTestTag(CHAT_SEARCH_BAR_TAG))
+        composeRule.onNodeWithTag(CHAT_SEARCH_INPUT_TAG).performTextInput("backoff")
+        composeRule.waitUntil(timeoutMillis = 15_000L) {
+            readNodeText(CHAT_SEARCH_COUNTER_TAG).startsWith("1 / ")
+        }
+        val enCounterFirst = readNodeText(CHAT_SEARCH_COUNTER_TAG)
+        val enTotal = enCounterFirst.substringAfter(" / ").toIntOrNull() ?: 0
+        assertTrue("Expected >=2 search matches for 'backoff', got: $enCounterFirst", enTotal >= 2)
+        composeRule.onNodeWithTag(CHAT_SEARCH_NEXT_TAG).performClick()
+        composeRule.waitUntil(timeoutMillis = 15_000L) {
+            readNodeText(CHAT_SEARCH_COUNTER_TAG).startsWith("2 / ")
+        }
+        hideSoftKeyboard(composeRule.activity)
+        waitUntilImeHidden(composeRule.activity)
+        composeRule.waitForIdle()
+        captureDeviceScreenshot("18_chat_search_en_light")
+
+        composeRule.onNodeWithTag(CHAT_SEARCH_PREV_TAG).performClick()
+        composeRule.waitUntil(timeoutMillis = 15_000L) {
+            readNodeText(CHAT_SEARCH_COUNTER_TAG).startsWith("1 / ")
+        }
+        composeRule.onNodeWithTag(CHAT_SEARCH_CLOSE_TAG).performClick()
+        composeRule.waitUntil(timeoutMillis = 15_000L) {
+            composeRule.onAllNodes(hasTestTag(CHAT_SEARCH_BAR_TAG)).fetchSemanticsNodes().isEmpty()
+        }
+
+        composeRule.onNodeWithContentDescription("More").performClick()
+        composeRule.waitUntilText("Copy Markdown")
+        composeRule.onNodeWithText("Copy Markdown").performClick()
+        composeRule.waitUntil(timeoutMillis = 15_000L) {
+            clipboardText().orEmpty().contains("nextReconnectDelayMs")
+        }
+        val exportedMd = clipboardText().orEmpty()
+        assertTrue("Expected Markdown heading in clipboard export, got: $exportedMd", exportedMd.startsWith("# "))
+        assertTrue("Expected You section in clipboard export", exportedMd.contains("## You"))
+        assertTrue("Expected Assistant section in clipboard export", exportedMd.contains("## Assistant"))
+        assertFalse("Expected internal workspace path redacted in clipboard export", exportedMd.contains("/workspace/bangent"))
+
         // 6. Settings: English/Light -> three-service diagnostics -> Simplified Chinese + Dark -> re-run diagnostics.
         composeRule.onNodeWithContentDescription("Back").performClick()
         composeRule.waitUntilContentDescription("Settings")
@@ -280,13 +360,60 @@ class BangentEmulatorE2eTest {
         assertTrue("Expected usage heatmap readout to contain active day tokens, got: $readoutText", readoutText.contains("64k"))
         composeRule.waitForIdle()
         captureDeviceScreenshot("09_usage_zh_dark")
+
+        // 8. Chat in-session search in Simplified Chinese + Dark theme, auto-expanding collapsed trace.
+        composeRule.onNodeWithContentDescription("返回").performClick()
+        composeRule.waitUntilText(FakeBangentServer.PRIMARY_SESSION_TITLE)
+        composeRule.onNodeWithText(FakeBangentServer.PRIMARY_SESSION_TITLE).performClick()
+        composeRule.waitUntilText("nextReconnectDelayMs", substring = true)
+
+        composeRule.onNodeWithTag(CHAT_SEARCH_OPEN_TAG).assertIsDisplayed().performClick()
+        composeRule.waitUntilNode(hasTestTag(CHAT_SEARCH_BAR_TAG))
+        composeRule.onNodeWithTag(CHAT_SEARCH_INPUT_TAG).performTextInput("edit")
+        // Searching "edit" matches the deferred tool inside the collapsed trace and auto-expands it.
+        composeRule.waitUntilText("edit apps/android/app/src/main/java/dev/bangent/app/ui/chat/SessionSync.kt")
+
+        composeRule.onNodeWithTag(CHAT_SEARCH_INPUT_TAG).performTextClearance()
+        composeRule.onNodeWithTag(CHAT_SEARCH_INPUT_TAG).performTextInput("backoff")
+        composeRule.waitUntil(timeoutMillis = 15_000L) {
+            readNodeText(CHAT_SEARCH_COUNTER_TAG).startsWith("1 / ")
+        }
+        composeRule.onNodeWithTag(CHAT_SEARCH_NEXT_TAG).performClick()
+        composeRule.waitUntil(timeoutMillis = 15_000L) {
+            readNodeText(CHAT_SEARCH_COUNTER_TAG).startsWith("2 / ")
+        }
+        hideSoftKeyboard(composeRule.activity)
+        waitUntilImeHidden(composeRule.activity)
+        composeRule.waitForIdle()
+        captureDeviceScreenshot("19_chat_search_zh_dark")
+
+        composeRule.onNodeWithTag(CHAT_SEARCH_CLOSE_TAG).performClick()
+        composeRule.waitUntil(timeoutMillis = 15_000L) {
+            composeRule.onAllNodes(hasTestTag(CHAT_SEARCH_BAR_TAG)).fetchSemanticsNodes().isEmpty()
+        }
     }
+
+    private fun readNodeText(tag: String): String =
+        composeRule.onNodeWithTag(tag, useUnmergedTree = true)
+            .fetchSemanticsNode()
+            .config[SemanticsProperties.Text]
+            .joinToString("") { it.text }
 
     private companion object {
         const val HEATMAP_READOUT_TAG = "usage_heatmap_readout"
+        const val SESSIONS_LIST_TAG = "sessions_list"
+        const val ARCHIVE_UNDO_BAR_TAG = "sessions_archive_undo_bar"
+        const val ARCHIVE_UNDO_BUTTON_TAG = "sessions_archive_undo_button"
         const val SESSIONS_ARCHIVED_TOGGLE_TAG = "sessions_archived_toggle"
         const val SESSIONS_ARCHIVED_COUNT_TAG = "sessions_archived_count"
         const val CHAT_ARCHIVED_RESTORE_TAG = "chat_archived_restore"
+        const val CHAT_SEARCH_OPEN_TAG = "chat_search_open"
+        const val CHAT_SEARCH_BAR_TAG = "chat_search_bar"
+        const val CHAT_SEARCH_INPUT_TAG = "chat_search_input"
+        const val CHAT_SEARCH_COUNTER_TAG = "chat_search_counter"
+        const val CHAT_SEARCH_PREV_TAG = "chat_search_prev"
+        const val CHAT_SEARCH_NEXT_TAG = "chat_search_next"
+        const val CHAT_SEARCH_CLOSE_TAG = "chat_search_close"
         const val SETTINGS_DIAGNOSTICS_RUN_TAG = "settings_diagnostics_run"
     }
 }

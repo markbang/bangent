@@ -13,6 +13,8 @@ import dev.bangent.app.data.MAX_ATTACHMENT_BYTES
 import dev.bangent.app.data.PickedFile
 import dev.bangent.app.data.ReconnectBackoff
 import dev.bangent.app.data.SessionSummaryDto
+import dev.bangent.app.data.TraceRange
+import dev.bangent.app.data.TranscriptSearchSource
 import dev.bangent.app.data.pickedFileFromBytes
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -407,6 +409,119 @@ class ChatViewModelTest {
         assertEquals(2, syncedUpdates.size)
         assertTrue(syncedUpdates.last().archived)
         assertEquals(3, patchBodies.size)
+    }
+
+    @Test
+    fun `exportMarkdown redacts secrets and searchTranscript indexes deferred trace and tool outputs`() = runBlocking {
+        val server = startServer { request ->
+            val path = request.url.encodedPath
+            when {
+                path == "/api/sessions/s-exp" && request.method == "GET" -> MockResponse.Builder().body(
+                    """
+                    {
+                      "session": {"id":"s-exp","title":"Diagnostics & Export","project":"alpha","cwd":"/workspace/alpha","shared":false,"archived":false},
+                      "draft": "",
+                      "view": {
+                        "host": {"status": "ready"},
+                        "messages": [
+                          {"role":"user","content":"Check http://127.0.0.1:3000 with sk-proj-supersecret123456 at /workspace/alpha/secret.env"},
+                          {
+                            "role": "assistant",
+                            "timestamp": 1000,
+                            "content": [
+                              {"type":"traceSummary","contentIndex":0,"endIndex":2,"calls":["call-1"],"thoughts":1}
+                            ]
+                          },
+                          {
+                            "role": "toolResult",
+                            "toolCallId": "call-1",
+                            "toolName": "edit",
+                            "isError": false,
+                            "content": [],
+                            "outputDeferred": true
+                          },
+                          {
+                            "role": "assistant",
+                            "timestamp": 2000,
+                            "content": [
+                              {"type":"text","contentIndex":0,"text":"Updated backoff retry window."}
+                            ]
+                          }
+                        ]
+                      },
+                      "cursor": "e1:3",
+                      "history": {"before": null},
+                      "traceEpoch": "e1"
+                    }
+                    """.trimIndent(),
+                ).build()
+
+                path == "/api/sessions/s-exp/events" -> sseResponse(": open\n\n")
+
+                path == "/api/sessions/s-exp/trace" -> MockResponse.Builder().body(
+                    """
+                    {
+                      "assistants": [
+                        {
+                          "index": 1,
+                          "content": [
+                            {"type":"thinking","contentIndex":0,"thinking":"Inspecting RetryPolicy before edit."},
+                            {"type":"toolCall","contentIndex":1,"id":"call-1","name":"edit","arguments":{"path":"src/SessionSync.kt"}}
+                          ]
+                        }
+                      ]
+                    }
+                    """.trimIndent(),
+                ).build()
+
+                path == "/api/sessions/s-exp/tool-result" && request.url.queryParameter("call") == "call-1" -> MockResponse.Builder().body(
+                    """
+                    {
+                      "content": [{"type":"text","text":"Applied diff"}],
+                      "details": {"diff": "--- a/SessionSync.kt\n+++ b/SessionSync.kt\n@@ -1,1 +1,1 @@\n-val oldRetry = 1000L\n+val boundedRetry = 15000L"}
+                    }
+                    """.trimIndent(),
+                ).build()
+
+                else -> MockResponse.Builder().code(404).build()
+            }
+        }
+
+        val (vm, _) = withContext(mainDispatcher) { createViewModel(server, sessionId = "s-exp") }
+        withTimeout(5_000) { vm.state.first { it.loaded } }
+
+        val exported = vm.exportMarkdown()
+        assertEquals("diagnostics-export.md", vm.exportMarkdownFilename())
+        assertTrue(exported.startsWith("# Diagnostics & Export\n"))
+        assertTrue(exported.contains("Updated backoff retry window."))
+        assertFalse(exported.contains("sk-proj-supersecret123456"))
+        assertFalse(exported.contains("http://127.0.0.1:3000"))
+        assertFalse(exported.contains("/workspace/alpha/secret.env"))
+        assertTrue(exported.contains("[redacted]"))
+        assertTrue(exported.contains("[redacted-url]"))
+        assertTrue(exported.contains("[redacted-path]"))
+
+        // Before loading deferred trace/tool result, inline matches and deferred tool name are searchable.
+        val beforeLoad = vm.searchTranscript("edit")
+        assertEquals("1 / 1", beforeLoad.counterText)
+        assertEquals(TranscriptSearchSource.ToolName, beforeLoad.activeMatch?.source)
+        assertTrue(beforeLoad.activeMatch?.expand?.expandTrace == true)
+
+        // After loading trace + tool output, thinking, target path, and diff lines become searchable too.
+        val traceLoaded = vm.loadTrace("e1", TraceRange(1, 2))
+        assertTrue(traceLoaded != null && traceLoaded.isNotEmpty())
+        val toolLoaded = vm.loadToolResult("call-1")
+        assertTrue(toolLoaded?.diff?.contains("boundedRetry") == true)
+
+        val diffMatch = vm.searchTranscript("boundedRetry")
+        assertEquals("1 / 1", diffMatch.counterText)
+        assertEquals(TranscriptSearchSource.Diff, diffMatch.activeMatch?.source)
+        assertTrue(diffMatch.activeMatch?.expand?.expandTrace == true)
+        assertTrue(diffMatch.activeMatch?.expand?.expandStep == true)
+
+        val thoughtMatch = vm.searchTranscript("RetryPolicy")
+        assertEquals("1 / 1", thoughtMatch.counterText)
+        assertEquals(TranscriptSearchSource.Thinking, thoughtMatch.activeMatch?.source)
     }
 
     private fun snapshotJson(id: String, title: String, cursor: String?, archived: Boolean = false): String = """{

@@ -31,11 +31,18 @@ import dev.bangent.app.data.ComposerModel
 import dev.bangent.app.data.ForkPointDto
 import dev.bangent.app.data.MAX_ATTACHMENTS
 import dev.bangent.app.data.MAX_ATTACHMENT_BYTES
+import dev.bangent.app.data.MarkdownExportLabels
 import dev.bangent.app.data.PickedFile
 import dev.bangent.app.data.ProjectDto
+import dev.bangent.app.data.Transcript
+import dev.bangent.app.data.TranscriptSearchState
+import dev.bangent.app.data.exportMarkdownFilename
 import dev.bangent.app.data.formatMegabytes
+import dev.bangent.app.data.formatSessionMarkdown
+import dev.bangent.app.data.updateTranscriptSearchState
 import dev.bangent.app.data.uploadAttachment
 import dev.bangent.app.data.uploads
+import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -166,6 +173,9 @@ class ChatViewModel internal constructor(
 
     private var syncJob: Job? = null
     private var mentionJob: Job? = null
+    private var cachedTraceEpoch: String? = null
+    private val cachedTraceDetails = ConcurrentHashMap<Long, List<JsonObject>>()
+    private val cachedToolOutputs = ConcurrentHashMap<String, ToolOutput>()
     private val draftSaver = DraftSaver(
         scope = viewModelScope,
         debounceMs = draftDebounceMs,
@@ -669,15 +679,54 @@ class ChatViewModel internal constructor(
             if (failure is AppFailure.Http && failure.code == "stale-cursor" && epoch == _state.value.traceEpoch) refresh()
             return null
         }
-        return details.takeIf { epoch == _state.value.traceEpoch }
+        return details.takeIf { epoch == _state.value.traceEpoch }?.also { loaded ->
+            if (cachedTraceEpoch != epoch) {
+                cachedTraceEpoch = epoch
+                cachedTraceDetails.clear()
+                cachedToolOutputs.clear()
+            }
+            cachedTraceDetails.putAll(loaded)
+        }
     }
 
     override suspend fun loadToolResult(callId: String): ToolOutput? = try {
-        toolOutput(api.toolResult(sessionId, callId))
+        toolOutput(api.toolResult(sessionId, callId))?.also { loaded ->
+            cachedToolOutputs[callId] = loaded
+        }
     } catch (failure: CancellationException) {
         throw failure
     } catch (_: Throwable) {
         null
+    }
+
+    /** Formats the currently loaded conversation as clean, secret-free Markdown. */
+    fun exportMarkdown(labels: MarkdownExportLabels = MarkdownExportLabels()): String {
+        val current = _state.value
+        return formatSessionMarkdown(
+            title = current.title,
+            view = current.view,
+            base = current.base,
+            labels = labels,
+        )
+    }
+
+    /** Builds a safe `<slug>.md` filename for the current conversation title. */
+    fun exportMarkdownFilename(): String = exportMarkdownFilename(_state.value.title)
+
+    /** Searches loaded transcript blocks plus any deferred trace/tool details fetched in this session. */
+    fun searchTranscript(
+        query: String,
+        previous: TranscriptSearchState = TranscriptSearchState(),
+    ): TranscriptSearchState {
+        val current = _state.value
+        val traceDetails = if (cachedTraceEpoch == current.traceEpoch) cachedTraceDetails.toMap() else emptyMap()
+        return updateTranscriptSearchState(
+            previous = previous,
+            blocks = Transcript.blocks(current.view, current.base),
+            query = query,
+            loadedToolOutputs = cachedToolOutputs.toMap(),
+            expandedTraceDetails = traceDetails,
+        )
     }
 
     override fun compact() {
