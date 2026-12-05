@@ -1083,11 +1083,11 @@ test.describe('in-session search and markdown export', () => {
       await expect(page.getByTestId('stop-button')).toHaveCount(0)
 
       await sendPrompt(page, `[[echo]] Tail block 1\n\n${fillerLines}`)
-      await expect(page.getByText('Tail block 1')).toBeVisible()
+      await expect(page.getByTestId('assistant-message').last()).toContainText('Tail block 1')
       await expect(page.getByTestId('stop-button')).toHaveCount(0)
 
       await sendPrompt(page, `[[echo]] Tail block 2\n\n${fillerLines}`)
-      await expect(page.getByText('Tail block 2')).toBeVisible()
+      await expect(page.getByTestId('assistant-message').last()).toContainText('Tail block 2')
       await expect(page.getByTestId('stop-button')).toHaveCount(0)
 
       sessionPath = new URL(page.url()).pathname
@@ -1218,6 +1218,7 @@ test.describe('in-session search and markdown export', () => {
 
       // Run a live bash tool whose stdout contains a needle not present in the command itself, then verify search auto-expands BOTH tool trace and tool output panel.
       await sendPrompt(page, '[[bash: printf "ToolOut_%s" "OnlyNeedle"]]')
+      await expect(page.getByTestId('tool-group')).toHaveCount(2)
       const liveToolGroup = page.getByTestId('tool-group').last()
       await expect(liveToolGroup).toBeVisible()
       await expect(page.getByTestId('stop-button')).toHaveCount(0)
