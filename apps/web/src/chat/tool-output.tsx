@@ -9,6 +9,7 @@ import { DiffView } from './diff-view'
 import { ToolImage } from './file-preview'
 import { stepDiff, stepOutputText, stepTarget } from './transcript';
 import type { ToolStep } from './transcript';
+import { HighlightedText } from './transcript-search-context'
 
 const styles = create({
   root: {
@@ -58,13 +59,17 @@ function Copyable({ text, children }: { text: string; children: ReactNode }) {
 }
 
 /** What a tool call returned: an edit's diff with its signs, else the text Pi gave the model. */
-export function ToolOutput({ step, scrollable }: { step: ToolStep; scrollable: boolean }) {
+export function ToolOutput({ step, scrollable, blockId }: { step: ToolStep; scrollable: boolean; blockId?: string }) {
   const { t } = useI18n()
   const diff = step.status === 'done' ? stepDiff(step) : undefined
   if (diff !== undefined) {
     return (
       <Copyable text={diff}>
-        <DiffView diff={diff} title={stepTarget(step) ?? step.name} />
+        <DiffView
+          diff={diff}
+          title={stepTarget(step) ?? step.name}
+          {...(blockId !== undefined && { searchTarget: { blockId, stepId: step.id } })}
+        />
       </Copyable>
     )
   }
@@ -74,7 +79,9 @@ export function ToolOutput({ step, scrollable }: { step: ToolStep; scrollable: b
     <div {...props(styles.stack)}>
       {text ? (
         <Copyable text={text}>
-          <pre {...props(styles.text, scrollable && styles.scrollable, step.status === 'failed' && styles.error)}>{text}</pre>
+          <pre {...props(styles.text, scrollable && styles.scrollable, step.status === 'failed' && styles.error)}>
+            {blockId !== undefined ? <HighlightedText text={text} scopeId={blockId} slot={`tool-output:${step.id}`} /> : text}
+          </pre>
         </Copyable>
       ) : null}
       {images.map((image, index) => <ToolImage key={index} image={image} label={t('files.image', { label: stepTarget(step) ?? step.name, index: index + 1 })} />)}

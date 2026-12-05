@@ -5,6 +5,8 @@ import { useEffect, useState } from 'react'
 import { useI18n } from '../i18n/locale'
 import { diffPreviewLimits, foldDiffLines } from './diff-preview'
 import type { DiffPreviewLimit } from './diff-preview'
+import { renderHighlightedLines, useAutoExpandForSearch, useTranscriptSearch } from './transcript-search-context'
+import type { TranscriptSearchContextValue } from './transcript-search-context'
 
 const compactQuery = breakpoint.compact.replace(/^@media\s+/, '')
 const reducedMotion = '@media (prefers-reduced-motion: reduce)'
@@ -25,6 +27,7 @@ export function useDiffLimit(limits: { desktop: DiffPreviewLimit; compact: DiffP
 export interface DiffViewProps {
   diff: string
   title: string
+  searchTarget?: { blockId: string; stepId: string }
 }
 
 const styles = create({
@@ -95,27 +98,51 @@ function lineStyle(line: string) {
   return null
 }
 
-function DiffLines({ lines, testId }: { lines: ReadonlyArray<string>; testId?: string }) {
+function DiffLines({
+  lines,
+  testId,
+  search,
+  searchTarget,
+}: {
+  lines: ReadonlyArray<string>
+  testId?: string
+  search?: TranscriptSearchContextValue | null
+  searchTarget?: { blockId: string; stepId: string }
+}) {
+  const renderedLines = renderHighlightedLines(
+    lines,
+    search ?? null,
+    searchTarget?.blockId,
+    searchTarget ? `tool-diff:${searchTarget.stepId}` : undefined,
+  )
   return (
     <pre data-testid={testId} {...props(styles.pre)}>
       {lines.map((line, index) => (
         <span key={index} {...props(styles.line, lineStyle(line))}>
-          {line || ' '}
+          {renderedLines[index]}
         </span>
       ))}
     </pre>
   )
 }
 
-export function DiffView({ diff, title }: DiffViewProps) {
+export function DiffView({ diff, title, searchTarget }: DiffViewProps) {
   const { t } = useI18n()
   const limit = useDiffLimit(diffPreviewLimits)
   const [expanded, setExpanded] = useState(false)
+  const search = useTranscriptSearch()
+  const shouldAutoExpand = Boolean(
+    searchTarget
+    && search?.activeMatch?.expand.diff
+    && search.activeMatch.expand.blockId === searchTarget.blockId
+    && search.activeMatch.expand.stepId === searchTarget.stepId,
+  )
+  useAutoExpandForSearch(expanded, setExpanded, shouldAutoExpand, search)
   const lines = diff.split('\n')
   const fold = foldDiffLines(lines, limit, expanded)
   return (
     <div data-folded={fold.foldable && !expanded ? 'true' : 'false'} {...props(styles.root)}>
-      <DiffLines lines={fold.lines} testId="diff-preview" />
+      <DiffLines lines={fold.lines} testId="diff-preview" search={search} {...(searchTarget && { searchTarget })} />
       {fold.foldable ? (
         <div {...props(styles.actions)}>
           <Button

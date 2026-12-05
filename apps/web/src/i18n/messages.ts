@@ -255,6 +255,14 @@ const en = {
   'export.imagesMany': '{count} images attached',
   'export.untitled': 'Untitled session',
 
+  'search.open': 'Search conversation',
+  'search.close': 'Close search',
+  'search.label': 'Search in conversation',
+  'search.placeholder': 'Find in conversation',
+  'search.previous': 'Previous match',
+  'search.next': 'Next match',
+  'search.noMatches': 'No matches',
+
   'shared.notShared': 'Session not shared',
   'shared.reconnecting': 'Reconnecting…',
   'shared.loading': 'Loading…',
@@ -541,6 +549,14 @@ const zh: Record<MessageKey, string> = {
   'export.imagesOne': '已附 1 张图片',
   'export.imagesMany': '已附 {count} 张图片',
   'export.untitled': '未命名对话',
+
+  'search.open': '搜索对话内容',
+  'search.close': '关闭搜索',
+  'search.label': '会话内搜索',
+  'search.placeholder': '在对话中查找',
+  'search.previous': '上一处匹配',
+  'search.next': '下一处匹配',
+  'search.noMatches': '无匹配结果',
 
   'shared.notShared': '对话未分享',
   'shared.reconnecting': '正在重新连接…',
