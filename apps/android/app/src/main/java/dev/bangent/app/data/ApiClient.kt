@@ -11,9 +11,9 @@ import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.HttpUrl
@@ -23,6 +23,7 @@ import okhttp3.Request
 import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
+import okio.Buffer
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.net.ConnectException
@@ -44,6 +45,7 @@ class ApiClient(
     private val onUnauthorized: () -> Unit,
 ) {
     private val json = AppPreferences.json
+    private val savedJson = Json(json) { explicitNulls = true; isLenient = false }
     private val origin = originOf(baseUrl)
     private val slowClient: OkHttpClient by lazy { client.newBuilder().readTimeout(10, java.util.concurrent.TimeUnit.MINUTES).build() }
 
@@ -65,6 +67,7 @@ class ApiClient(
         request: Request,
         authenticated: Boolean,
         http: OkHttpClient = client,
+        boundedError: Boolean = false,
         read: (Response) -> T,
     ): T = suspendCancellableCoroutine { cont ->
         val call = http.newCall(request)
@@ -79,7 +82,8 @@ class ApiClient(
                     val value = response.use {
                         if (!cont.isActive) return
                         if (!it.isSuccessful) {
-                            val failure = failureFrom(it.code, it.body?.string().orEmpty())
+                            val errorBody = if (boundedError) it.peekBody(8192).string() else it.body?.string().orEmpty()
+                            val failure = failureFrom(it.code, errorBody)
                             if (it.code == 401 && authenticated) onUnauthorized()
                             throw failure
                         }
@@ -117,10 +121,9 @@ class ApiClient(
         val body = runCatching { json.parseToJsonElement(text).jsonObject }.getOrNull()
         val error = body?.get("error")
         val nested = error as? JsonObject
-        val code = nested?.get("code")?.jsonPrimitive?.contentOrNull
-            ?: (error?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotEmpty() } ?: "http-$status")
-        val message = nested?.get("message")?.jsonPrimitive?.contentOrNull
-            ?: (error?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotEmpty() } ?: text.take(500))
+        val simple = (error as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotEmpty() }
+        val code = nested?.string("code") ?: simple ?: "http-$status"
+        val message = nested?.string("message") ?: simple ?: text.take(500)
         return AppFailure.Http(status, code, message)
     }
 
@@ -221,6 +224,65 @@ class ApiClient(
             if (compact) addQueryParameter("trace", "summary").addQueryParameter("compact", "1")
         }.build(),
     )
+
+    internal suspend fun searchHistory(sessionId: String, query: String, cursor: String?): HistorySearchBatch = savedRead(
+        write("POST", sessionUrl(sessionId, "search"), jsonBody(encode(HistorySearchBody.serializer(), HistorySearchBody(query, cursor, "summary")))),
+        HistoryReadBudget(512 * 1024L),
+    )
+
+    internal suspend fun savedSnapshot(
+        sessionId: String,
+        projection: SavedProjection,
+        budget: HistoryReadBudget,
+    ): SavedSnapshot = savedGet(sessionUrl(sessionId).newBuilder().apply { projection.applyTo(this) }.build(), budget)
+
+    internal suspend fun savedHistoryPage(
+        sessionId: String,
+        before: String,
+        traceEpoch: String,
+        projection: SavedProjection,
+        budget: HistoryReadBudget,
+    ): SavedHistoryPage = savedGet(
+        sessionUrl(sessionId, "history").newBuilder().apply {
+            addQueryParameter("before", before)
+            addQueryParameter("traceEpoch", traceEpoch)
+            projection.applyTo(this)
+        }.build(),
+        budget,
+    )
+
+    internal suspend fun savedTrace(sessionId: String, epoch: String, index: Long, budget: HistoryReadBudget): SavedTracePage =
+        savedGet(sessionUrl(sessionId, "trace").newBuilder()
+            .addQueryParameter("from", "$epoch:$index")
+            .addQueryParameter("end", (index + 1).toString())
+            .build(), budget)
+
+    private fun SavedProjection.applyTo(url: HttpUrl.Builder) {
+        when (this) {
+            SavedProjection.Summary -> url.addQueryParameter("trace", "summary")
+            SavedProjection.Compact -> url.addQueryParameter("compact", "1")
+            SavedProjection.Raw -> Unit
+        }
+    }
+
+    private suspend inline fun <reified T> savedGet(target: HttpUrl, budget: HistoryReadBudget): T =
+        savedRead(builder(target).header("cache-control", "no-store").get().build(), budget)
+
+    private suspend inline fun <reified T> savedRead(request: Request, budget: HistoryReadBudget): T =
+        executeRaw(request, true, boundedError = true) { response ->
+            val source = response.body?.source() ?: throw HistoryReadException(HistoryProblem.InvalidResponse)
+            val buffer = Buffer()
+            while (true) {
+                val size = source.read(buffer, minOf(8192L, budget.remaining + 1L))
+                if (size == -1L) break
+                budget.consume(size)
+            }
+            try {
+                savedJson.decodeFromString<T>(buffer.readUtf8())
+            } catch (_: IllegalArgumentException) {
+                historyError()
+            }
+        }
 
     fun sessionListEvents(onOpen: () -> Unit = {}): Flow<SseEvent> = events(apiUrl("api/sessions"), onOpen = onOpen)
 

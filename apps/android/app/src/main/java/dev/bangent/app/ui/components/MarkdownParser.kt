@@ -1,5 +1,7 @@
 package dev.bangent.app.ui.components
 
+import dev.bangent.app.data.TextMatchRange
+
 enum class TableAlign { None, Left, Center, Right }
 
 sealed interface MarkdownInline {
@@ -148,6 +150,47 @@ fun parseMarkdown(source: String): List<MarkdownBlock> {
     }
     flushProse()
     return blocks
+}
+
+internal data class MarkdownCodePosition(val index: Int, val range: TextMatchRange, val diff: Boolean)
+
+internal fun normalizedLineRange(source: String, range: TextMatchRange): TextMatchRange? {
+    fun normalizedOffset(boundary: Int): Int? {
+        if (boundary in 1 until source.length && source[boundary - 1] == '\r' && source[boundary] == '\n') return null
+        var size = boundary
+        for (i in 1 until boundary) if (source[i - 1] == '\r' && source[i] == '\n') size--
+        return size
+    }
+
+    return TextMatchRange(normalizedOffset(range.start) ?: return null, normalizedOffset(range.endExclusive) ?: return null)
+}
+
+internal fun findMarkdownCodePosition(source: String, range: TextMatchRange): MarkdownCodePosition? {
+    val (start, end) = normalizedLineRange(source, range) ?: return null
+    val normalized = source.replace("\r\n", "\n").replace('\r', '\n')
+    var fence: FenceOpen? = null
+    var codeIndex = 0
+    var lineAt = 0
+    var contentAt = 0
+
+    fun inside(open: FenceOpen, until: Int): MarkdownCodePosition? =
+        if (start >= contentAt && end <= until) {
+            MarkdownCodePosition(codeIndex, TextMatchRange(start - contentAt, end - contentAt), isDiffLanguage(open.language))
+        } else null
+
+    for (line in normalized.lineSequence()) {
+        val open = fence
+        if (open == null) {
+            fence = parseFenceOpen(line)
+            if (fence != null) contentAt = lineAt + line.length + 1
+        } else if (isFenceClose(line, open)) {
+            inside(open, lineAt - 1)?.let { return it }
+            codeIndex++
+            fence = null
+        }
+        lineAt += line.length + 1
+    }
+    return fence?.let { inside(it, normalized.length) }
 }
 
 private fun tryParseTable(lines: List<String>, start: Int): Pair<MarkdownBlock.Table, Int>? {
