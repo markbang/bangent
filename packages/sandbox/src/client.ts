@@ -97,6 +97,7 @@ export class SandboxClient {
   }
 
   async health({ signal }: { signal?: AbortSignal } = {}): Promise<boolean> {
+    if (signal?.aborted) {throw new Error('aborted')}
     const response = await this.#fetch(
       new Request(`${this.#url}${sandboxPaths.health}`, {
         method: 'GET',
@@ -104,9 +105,39 @@ export class SandboxClient {
         ...(signal && { signal }),
       }),
     )
-    if (!response.ok) {return false}
-    const body: unknown = await response.json().catch(() => null)
-    return record(body) && body.ok === true
+    if (!response.ok || signal?.aborted) {
+      if (response.body && !response.body.locked) {void response.body.cancel().catch(() => {})}
+      if (signal?.aborted) {throw new Error('aborted')}
+      return false
+    }
+    if (!response.body) {return false}
+    const reader = response.body.getReader()
+    const onAbort = () => { void reader.cancel().catch(() => {}) }
+    signal?.addEventListener('abort', onAbort, { once: true })
+    const decoder = new TextDecoder()
+    let text = ''
+    try {
+      for (;;) {
+        const { done, value } = await reader.read()
+        if (signal?.aborted) {throw new Error('aborted')}
+        if (done) {break}
+        text += decoder.decode(value, { stream: true })
+      }
+      text += decoder.decode()
+    } finally {
+      signal?.removeEventListener('abort', onAbort)
+      try {
+        reader.releaseLock()
+      } catch {
+        // Stream may already be cancelled or closed.
+      }
+    }
+    try {
+      const body: unknown = JSON.parse(text)
+      return record(body) && body.ok === true
+    } catch {
+      return false
+    }
   }
 
   async readFile(path: string): Promise<Buffer> {

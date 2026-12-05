@@ -107,6 +107,126 @@ function sanitizeAgentDiagnostics(raw: unknown, startedAt: number, agentLatencyM
   }
 }
 
+const cancelStream = (response: Response | undefined) => {
+  if (!response?.body || response.body.locked) {return}
+  void response.body.cancel().catch(() => {})
+}
+
+async function fetchDiagnosticsPayload(
+  agent: ChatAppOptions['agent'],
+  url: string,
+  owner: string,
+  timeoutMs: number,
+  requestSignal: AbortSignal,
+): Promise<{ ok: true; body: unknown } | { ok: false; timedOut: boolean }> {
+  if (requestSignal.aborted) {
+    return { ok: false, timedOut: false }
+  }
+  const controller = new AbortController()
+  let timedOut = false
+  let finished = false
+  let activeReader: ReadableStreamDefaultReader<Uint8Array> | undefined
+  let activeResponse: Response | undefined
+
+  const cancelActive = () => {
+    if (activeReader) {
+      const reader = activeReader
+      activeReader = undefined
+      void reader.cancel().catch(() => {})
+      return
+    }
+    cancelStream(activeResponse)
+  }
+
+  let rejectBudget: ((reason: Error) => void) | undefined
+  const budgetPromise = new Promise<never>((_resolve, reject) => {
+    rejectBudget = reject
+  })
+
+  const onAbort = () => {
+    finished = true
+    controller.abort()
+    cancelActive()
+    rejectBudget?.(new Error('aborted'))
+  }
+
+  const timer = setTimeout(() => {
+    timedOut = true
+    finished = true
+    controller.abort()
+    cancelActive()
+    rejectBudget?.(new Error('timeout'))
+  }, timeoutMs)
+
+  requestSignal.addEventListener('abort', onAbort, { once: true })
+
+  const run = async (): Promise<{ ok: true; body: unknown } | { ok: false; timedOut: boolean }> => {
+    const probeRequest = new Request(url, {
+      method: 'GET',
+      headers: { accept: 'application/json' },
+      signal: controller.signal,
+    })
+    const response = await agent(probeRequest, owner)
+    if (finished || timedOut || controller.signal.aborted) {
+      cancelStream(response)
+      return { ok: false, timedOut }
+    }
+    activeResponse = response
+    if (!response.ok) {
+      cancelStream(response)
+      return { ok: false, timedOut: false }
+    }
+    if (!response.body) {
+      return { ok: true, body: null }
+    }
+    const reader = response.body.getReader()
+    activeReader = reader
+    const decoder = new TextDecoder()
+    let text = ''
+    try {
+      for (;;) {
+        const { done, value } = await reader.read()
+        if (finished || timedOut || controller.signal.aborted) {
+          return { ok: false, timedOut }
+        }
+        if (done) {break}
+        text += decoder.decode(value, { stream: true })
+      }
+      text += decoder.decode()
+    } finally {
+      if (activeReader === reader) {activeReader = undefined}
+      try {
+        reader.releaseLock()
+      } catch {
+        // Stream may already be cancelled or closed.
+      }
+    }
+    if (finished || timedOut || controller.signal.aborted) {
+      return { ok: false, timedOut }
+    }
+    try {
+      const body: unknown = JSON.parse(text)
+      return { ok: true, body }
+    } catch {
+      return { ok: true, body: null }
+    }
+  }
+
+  const work = run()
+  void work.catch(() => {})
+  void budgetPromise.catch(() => {})
+
+  try {
+    return await Promise.race([work, budgetPromise])
+  } catch {
+    return { ok: false, timedOut }
+  } finally {
+    finished = true
+    clearTimeout(timer)
+    requestSignal.removeEventListener('abort', onAbort)
+  }
+}
+
 export type ChatAppOptions = {
   auth: AuthService
   access: PlatformAccess
@@ -163,46 +283,12 @@ export function createChatApp({ auth, access, agent, diagnosticsTimeoutMs = DEFA
     c.header('cache-control', 'no-store')
     const startedAt = performance.now()
     const agentStartedAt = performance.now()
-    const controller = new AbortController()
-    let timedOut = false
-    const onAbort = () => controller.abort()
-    if (c.req.raw.signal.aborted) {controller.abort()}
-    else {c.req.raw.signal.addEventListener('abort', onAbort, { once: true })}
-    try {
-      const response = await new Promise<Response>((resolveResponse, rejectResponse) => {
-        const timer = setTimeout(() => {
-          timedOut = true
-          controller.abort()
-          rejectResponse(new Error('timeout'))
-        }, diagnosticsTimeoutMs)
-        const probeRequest = new Request(c.req.url, {
-          method: 'GET',
-          headers: { accept: 'application/json' },
-          signal: controller.signal,
-        })
-        agent(probeRequest, c.get('user').id).then(
-          (value) => {
-            clearTimeout(timer)
-            resolveResponse(value)
-          },
-          (error: unknown) => {
-            clearTimeout(timer)
-            rejectResponse(error instanceof Error ? error : new Error('agent-unreachable'))
-          },
-        )
-      })
-      const agentLatencyMs = Math.max(0, Math.round(performance.now() - agentStartedAt))
-      if (timedOut || !response.ok) {
-        return c.json(degradedDiagnostics(startedAt, agentLatencyMs, timedOut))
-      }
-      const body: unknown = await response.json().catch(() => null)
-      return c.json(sanitizeAgentDiagnostics(body, startedAt, agentLatencyMs))
-    } catch {
-      const agentLatencyMs = Math.max(0, Math.round(performance.now() - agentStartedAt))
-      return c.json(degradedDiagnostics(startedAt, agentLatencyMs, timedOut))
-    } finally {
-      c.req.raw.signal.removeEventListener('abort', onAbort)
+    const result = await fetchDiagnosticsPayload(agent, c.req.url, c.get('user').id, diagnosticsTimeoutMs, c.req.raw.signal)
+    const agentLatencyMs = Math.max(0, Math.round(performance.now() - agentStartedAt))
+    if (!result.ok) {
+      return c.json(degradedDiagnostics(startedAt, agentLatencyMs, result.timedOut))
     }
+    return c.json(sanitizeAgentDiagnostics(result.body, startedAt, agentLatencyMs))
   })
 
   app.all('/api/*', (c) => agent(c.req.raw, c.get('user').id))

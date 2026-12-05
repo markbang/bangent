@@ -20,6 +20,7 @@ import { Composer } from './composer';
 import type { PiChoices } from './composer';
 import type { BuiltinCommand } from './composer-model';
 import { ConversationList, allProjects, orderProjects, sessionLabel } from './conversation-list'
+import { downloadMarkdownFile, exportMarkdownFilename, formatSessionMarkdown } from './export-markdown'
 import { FileIndex } from './file-index'
 import { FilePanel, PreviewContext } from './file-preview';
 import type { PreviewTarget } from './file-preview';
@@ -214,6 +215,19 @@ const styles = create({
     flexShrink: 0,
     marginInlineStart: 'auto',
     gap: space.xs,
+  },
+  exportFeedback: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: space.xs,
+    paddingInlineEnd: space.xs,
+    color: color.ink2,
+    fontSize: type.captionSize,
+    lineHeight: type.captionLineHeight,
+    whiteSpace: 'nowrap',
+  },
+  exportFeedbackError: {
+    color: color.bad,
   },
   archivedStrip: {
     flexShrink: 0,
@@ -751,6 +765,8 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
   const [scope, setScope] = useState(() => routeProject ?? scopePreference ?? allProjects)
   const [sheetQuery, setSheetQuery] = useState('')
   const [sharingId, setSharingId] = useState<string>()
+  const [exportFeedback, setExportFeedback] = useState<{ sessionId: string | undefined; text: string; tone: 'ok' | 'error' } | null>(null)
+  const exportTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [renameSignal, setRenameSignal] = useState(0)
   const [sheetRename, setSheetRename] = useState(false)
   const [draft, setDraft] = useState('')
@@ -911,6 +927,8 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
   const visibleSessions = sessions.filter((session) => session.archived || session.hasMessages || session.id === activeId)
   const activeSession = sessions.find((session) => session.id === activeId) ?? rail.archived.find((session) => session.id === activeId)
   const shareAction = t('nav.shareSession')
+  const downloadMarkdownAction = t('nav.downloadMarkdown')
+  const copyMarkdownAction = t('nav.copyMarkdown')
   const archived = rail.archivedState[activeId] ?? (activeSession ?? snapshot?.session)?.archived ?? false
   const archiveAction = archived ? t('nav.restoreSession') : t('nav.archiveSession')
   const renameAction = t('nav.renameSession')
@@ -1100,6 +1118,86 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
   }
 
   const askDelete = () => ask({ kind: 'confirm', id: `delete:${activeId}`, question: t('session.deleteQuestion'), detail: activeTitle, confirm: t('common.delete') })
+
+  useEffect(() => () => {
+    if (exportTimer.current !== null) {
+      clearTimeout(exportTimer.current)
+      exportTimer.current = null
+    }
+  }, [])
+
+  const visibleExportFeedback = exportFeedback?.sessionId === sessionId ? exportFeedback : null
+
+  const showExportFeedback = (text: string, tone: 'ok' | 'error' = 'ok') => {
+    if (exportTimer.current !== null) {clearTimeout(exportTimer.current)}
+    const targetSession = sessionId
+    setExportFeedback({ sessionId: targetSession, text, tone })
+    exportTimer.current = setTimeout(() => {
+      exportTimer.current = null
+      setExportFeedback(null)
+    }, tone === 'error' ? 3000 : 2000)
+  }
+
+  const resolveFullExportView = async () => {
+    if (!ready || sessionId === undefined || load.status !== 'ready') {return undefined}
+    const pages = [load.view.messages]
+    let cursor = load.before
+    for (let count = 0; cursor !== null && count < 50; count++) {
+      const page = await api.sessions.history(sessionId, cursor, { compact: true })
+      pages.unshift(page.messages)
+      cursor = page.before
+    }
+    return { ...load.view, messages: pages.flat() }
+  }
+
+  const exportTitle = activeTitle !== '' ? activeTitle : activeLabel
+
+  const downloadMarkdown = () => {
+    if (!ready || load.status !== 'ready') {return}
+    const filename = exportMarkdownFilename(exportTitle)
+    if (load.before === null) {
+      downloadMarkdownFile(filename, formatSessionMarkdown({ title: exportTitle, view: load.view, t }))
+      return
+    }
+    void resolveFullExportView()
+      .then((fullView) => {
+        if (!fullView) {return}
+        downloadMarkdownFile(filename, formatSessionMarkdown({ title: exportTitle, view: fullView, t }))
+      })
+      .catch((error: unknown) => warn('Exporting Markdown failed', error))
+  }
+
+  const writeMarkdownToClipboard = (markdown: string) => {
+    try {
+      void navigator.clipboard
+        .writeText(markdown)
+        .then(() => showExportFeedback(t('export.copied')))
+        .catch((error: unknown) => {
+          warn('Copying Markdown failed', error)
+          showExportFeedback(t('export.copyFailed'), 'error')
+        })
+    } catch (error) {
+      warn('The clipboard is unavailable', error)
+      showExportFeedback(t('export.copyFailed'), 'error')
+    }
+  }
+
+  const copyMarkdown = () => {
+    if (!ready || load.status !== 'ready') {return}
+    if (load.before === null) {
+      writeMarkdownToClipboard(formatSessionMarkdown({ title: exportTitle, view: load.view, t }))
+      return
+    }
+    void resolveFullExportView()
+      .then((fullView) => {
+        if (!fullView) {return}
+        writeMarkdownToClipboard(formatSessionMarkdown({ title: exportTitle, view: fullView, t }))
+      })
+      .catch((error: unknown) => {
+        warn('Copying Markdown failed', error)
+        showExportFeedback(t('export.copyFailed'), 'error')
+      })
+  }
 
   const failed = (error: unknown) => setComposerError(message(error))
   const runCommand = (command: BuiltinCommand) => {
@@ -1384,6 +1482,17 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
             </h1>
           )}
           <div {...props(styles.actions)}>
+            {visibleExportFeedback ? (
+              <span
+                role="status"
+                aria-live="polite"
+                data-testid="export-feedback"
+                {...props(styles.exportFeedback, visibleExportFeedback.tone === 'error' && styles.exportFeedbackError)}
+              >
+                <Icon name={visibleExportFeedback.tone === 'error' ? 'x' : 'check'} tone={visibleExportFeedback.tone === 'error' ? 'danger' : 'muted'} />
+                {visibleExportFeedback.text}
+              </span>
+            ) : null}
             {ready ? (
               <IconButton
                 name="panel-right"
@@ -1399,12 +1508,17 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
               trigger={<IconButton label={t('nav.sessionActions')} name="more-horizontal" />}
               items={[
                 { label: shareAction, icon: 'share' as const },
+                { label: downloadMarkdownAction, icon: 'download' as const },
+                { label: copyMarkdownAction, icon: 'copy' as const },
+                { separator: true },
                 { label: renameAction, icon: 'pencil' as const },
                 { label: archiveAction, icon: archived ? 'archive-restore' as const : 'archive' as const },
                 { label: deleteAction, tone: 'danger' as const, icon: 'trash' as const },
               ]}
               onSelect={(item) => {
                 if (item === shareAction) {setSharingId(activeId)}
+                else if (item === downloadMarkdownAction) {downloadMarkdown()}
+                else if (item === copyMarkdownAction) {copyMarkdown()}
                 else if (item === renameAction) {startRename()}
                 else if (item === archiveAction) {setSessionArchived(activeId, !archived)}
                 else if (item === deleteAction) {askDelete()}

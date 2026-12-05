@@ -148,7 +148,14 @@ export function createAgentApp({ authorization, pi, sessions, attachments, usage
 
   app.get(paths.settingsDiagnostics, async (c) => {
     c.header('cache-control', 'no-store')
-    return c.json(await settings.diagnostics({ signal: c.req.raw.signal }))
+    try {
+      return c.json(await settings.diagnostics({ signal: c.req.raw.signal }))
+    } catch (error) {
+      if (c.req.raw.signal.aborted || (error instanceof Error && error.name === 'AbortError')) {
+        return c.body(null, 503)
+      }
+      throw error
+    }
   })
 
   app.put('/api/settings/providers/:id', async (c) => {

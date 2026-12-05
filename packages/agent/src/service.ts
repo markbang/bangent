@@ -266,6 +266,33 @@ function splitModelRef(value: string | undefined): SplitModelRef {
  * `BANGENT_PROVIDER=fake` runs the same Pi on a local stub model. The server asks Pi which model it starts on at start and
  * whenever its files change, and logs one line naming the result.
  */
+function abortError(signal?: AbortSignal): Error {
+  const reason: unknown = signal?.reason
+  if (reason instanceof Error) {return reason}
+  const error = new Error(typeof reason === 'string' && reason !== '' ? reason : 'The diagnostics request was aborted.')
+  error.name = 'AbortError'
+  return error
+}
+
+function raceAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) {return promise}
+  if (signal.aborted) {return Promise.reject(abortError(signal))}
+  return new Promise<T>((resolvePromise, rejectPromise) => {
+    const onAbort = () => rejectPromise(abortError(signal))
+    signal.addEventListener('abort', onAbort, { once: true })
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort)
+        resolvePromise(value)
+      },
+      (error: unknown) => {
+        signal.removeEventListener('abort', onAbort)
+        rejectPromise(error)
+      },
+    )
+  })
+}
+
 export async function startPiService({ env = process.env, cwd = process.cwd(), dataDir, databasePath, agentDir: agentDirOption, platform, home, idleMs, npmTimeoutMs, diagnosticsTimeoutMs = DEFAULT_DIAGNOSTICS_TIMEOUT_MS, sandboxFetch, platformFetch, apiPort = Number(env.PORT ?? 3000), log = (line) => { process.stdout.write(`${line}\n`) } }: PiServiceStart): Promise<PiService> {
   const npmOptions = { env: { PATH: env.PATH ?? process.env.PATH, HOME: home ?? env.HOME ?? process.env.HOME }, timeoutMs: npmTimeoutOf(env, npmTimeoutMs) }
   const requested = requestedProvider(env)
@@ -352,13 +379,15 @@ export async function startPiService({ env = process.env, cwd = process.cwd(), d
   }
 
   /** Probes again while Pi's files differ from the ones last probed. */
-  async function refresh(): Promise<void> {
+  async function refresh(signal?: AbortSignal): Promise<void> {
+    if (signal?.aborted) {throw abortError(signal)}
     if (startProblem !== undefined) {return}
     for (let round = 0; round < 3 && probed?.version !== agentVersion(); round++) {
+      if (signal?.aborted) {throw abortError(signal)}
       probing ??= probeOnce().finally(() => {
         probing = undefined
       })
-      await probing
+      await raceAbort(probing, signal)
     }
   }
 
@@ -438,38 +467,51 @@ export async function startPiService({ env = process.env, cwd = process.cwd(), d
   }
 
   async function probeSandbox(signal?: AbortSignal): Promise<DiagnosticsReport['sandbox']> {
+    if (signal?.aborted) {throw abortError(signal)}
     if (!sandbox) {
       return { status: 'ok', mode: 'local', latencyMs: 0, code: 'local' }
     }
     const startedAt = performance.now()
     const controller = new AbortController()
     let timedOut = false
-    const onAbort = () => controller.abort()
-    if (signal?.aborted) {controller.abort()}
-    else {signal?.addEventListener('abort', onAbort, { once: true })}
     try {
       const ok = await new Promise<boolean>((resolvePromise, rejectPromise) => {
+        const onAbort = () => {
+          clearTimeout(timer)
+          controller.abort()
+          rejectPromise(abortError(signal))
+        }
         const timer = setTimeout(() => {
           timedOut = true
+          signal?.removeEventListener('abort', onAbort)
           controller.abort()
           rejectPromise(new Error('timeout'))
         }, diagnosticsTimeoutMs)
+        if (signal?.aborted) {
+          onAbort()
+          return
+        }
+        signal?.addEventListener('abort', onAbort, { once: true })
         sandbox.client.health({ signal: controller.signal }).then(
           (value) => {
             clearTimeout(timer)
+            signal?.removeEventListener('abort', onAbort)
             resolvePromise(value)
           },
           (error: unknown) => {
             clearTimeout(timer)
+            signal?.removeEventListener('abort', onAbort)
             rejectPromise(error instanceof Error ? error : new Error('sandbox-unreachable'))
           },
         )
       })
+      if (signal?.aborted) {throw abortError(signal)}
       const latencyMs = Math.max(0, Math.round(performance.now() - startedAt))
       return ok
         ? { status: 'ok', mode: 'remote', latencyMs, code: 'remote' }
         : { status: 'unreachable', mode: 'remote', latencyMs, code: 'sandbox-unreachable' }
     } catch {
+      if (signal?.aborted) {throw abortError(signal)}
       const latencyMs = Math.max(0, Math.round(performance.now() - startedAt))
       return {
         status: 'unreachable',
@@ -477,13 +519,16 @@ export async function startPiService({ env = process.env, cwd = process.cwd(), d
         latencyMs,
         code: timedOut ? 'timeout' : 'sandbox-unreachable',
       }
-    } finally {
-      signal?.removeEventListener('abort', onAbort)
     }
   }
 
   async function diagnostics(options?: { signal?: AbortSignal }): Promise<AgentDiagnostics> {
-    const [, sandboxResult] = await Promise.all([refresh(), probeSandbox(options?.signal)])
+    const signal = options?.signal
+    if (signal?.aborted) {throw abortError(signal)}
+    const sandboxResult = await probeSandbox(signal)
+    if (signal?.aborted) {throw abortError(signal)}
+    await refresh(signal)
+    if (signal?.aborted) {throw abortError(signal)}
     if (config.status === 'ready') {
       const { provider, model } = splitModelRef(config.model)
       return {
