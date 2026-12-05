@@ -81,6 +81,7 @@ function thread(page: Page) {
 }
 
 const line = 'A quiet line for a stable viewport measurement. '
+const requestBefore = (url: URL | undefined) => parseCursor(url?.searchParams.get('before') ?? '')?.seq
 const shot = async (page: Page, name: string) => {
   const dir = process.env.R9_SHOT_DIR
   if (dir) {await page.screenshot({ path: join(dir, `${name}.png`) })}
@@ -269,4 +270,148 @@ test('seeks a far compact page with bounded versioned history; newer navigation 
   await ui.ready(alpha, 'Latest page end')
   await ui.tail()
   expect(ui.reads).toHaveLength(0)
+})
+
+test.describe('paging from a restored compact history window', () => {
+  for (const scenario of ['separated', 'adjacent'] as const) {
+    test(`loads a page before the first visible window when it is ${scenario}`, async ({ page, baseURL }) => {
+      test.setTimeout(120_000)
+      const { api, create, turn } = await fixture(page, baseURL!)
+      const id = await create(`Restored history ${scenario}`)
+      const firstMarker = 'History begins here'
+      const upperMarker = 'Older reading window'
+      const nearMarker = 'Reading before the latest page'
+      const lastMarker = 'Newest saved message'
+      const large = 'synthetic filler '.repeat(11_000)
+      for (const prompt of [
+        `${firstMarker}\n\n${large}`, `Divider A\n\n${large}`, `${upperMarker} ${line.repeat(20)}`,
+        `Divider B\n\n${large}`, `Divider C\n\n${large}`, `${nearMarker} ${line.repeat(20)}`,
+        `Divider D\n\n${large}`, `Divider E\n\n${large}`, lastMarker,
+      ]) {await turn(id, prompt)}
+      const snapshot = await api.get(id, { compact: true })
+      const snapshotBase = parseCursor(snapshot.history.before!)!.seq
+      const marker = scenario === 'separated' ? upperMarker : nearMarker
+      const ui = thread(page)
+      const target = ui.users.filter({ hasText: marker })
+      const earlier = ui.port.getByRole('button', { name: 'Load earlier messages', exact: true })
+      const gap = ui.port.getByRole('button', { name: 'Load missing messages', exact: true })
+      const indexes = () => ui.port.locator('[data-reading-anchor]').evaluateAll((rows) => rows.map((row) => row.getAttribute('data-reading-anchor')))
+      const firstIndex = async () => Number((await indexes())[0]?.match(/^m(\d+)/)?.[1])
+      const assertUnique = async () => {
+        const ids = await indexes()
+        expect(new Set(ids).size).toBe(ids.length)
+      }
+      const assertAnchor = async (anchor: Awaited<ReturnType<typeof ui.read>>, label: string) => {
+        expect(anchor.id).toBeTruthy()
+        const row = ui.port.locator(`[data-turn="${anchor.id}"]`)
+        const offset = () => row.evaluate((element) => {
+          const port = element.closest<HTMLElement>('[data-testid="transcript-scroll"]')!
+          return Math.round(element.getBoundingClientRect().top - port.getBoundingClientRect().top)
+        })
+        await expect.poll(async () => Math.abs((await offset()) - anchor.offset), { message: label }).toBeLessThanOrEqual(2)
+        await test.info().attach(label, { contentType: 'application/json', body: JSON.stringify({ id: anchor.id, before: anchor.offset, after: await offset() }) })
+      }
+
+      await page.emulateMedia({ reducedMotion: 'reduce' })
+      await page.goto(`/s/${id}`)
+      await ui.ready(id, lastMarker)
+      await expect(target).toHaveCount(0)
+      for (let i = 0; i < 6 && await target.count() === 0; i++) {
+        const first = await firstIndex()
+        await earlier.click()
+        await expect.poll(firstIndex).toBeLessThan(first)
+      }
+      expect(ui.reads.length).toBeGreaterThanOrEqual(scenario === 'separated' ? 2 : 1)
+      await target.evaluate((row) => {
+        const port = row.closest<HTMLElement>('[data-testid="transcript-scroll"]')!
+        port.scrollTop += row.getBoundingClientRect().top - port.getBoundingClientRect().top + 37
+      })
+      await expect.poll(async () => (await ui.read()).marker).toContain(marker)
+      const saved = await ui.read()
+      expect(saved.offset).toBe(-37)
+      ui.reads.length = 0
+      await page.reload()
+      await ui.ready(id, lastMarker)
+      await ui.same(saved, `${scenario} reading window restored`)
+      expect(ui.reads.length).toBeGreaterThanOrEqual(1)
+      expect(ui.reads.length).toBeLessThanOrEqual(2)
+      const restoredFirst = await firstIndex()
+      const restoredEnd = requestBefore(ui.reads.at(-1))!
+      expect(restoredFirst).toBeGreaterThan(0)
+      if (scenario === 'separated') {
+        expect(restoredEnd).toBeLessThan(snapshotBase)
+        await expect(gap).toHaveCount(1)
+      } else {
+        expect(restoredEnd).toBe(snapshotBase)
+        await expect(gap).toHaveCount(0)
+      }
+      await test.info().attach('restored history', { contentType: 'application/json', body: JSON.stringify({
+        restoredFirst, restoredEnd, snapshotBase, requests: ui.reads.map(requestBefore),
+      }) })
+      await expect(earlier).toHaveCount(1)
+      await assertUnique()
+
+      async function clickPage(action: typeof earlier, before: number, label: string) {
+        await action.scrollIntoViewIfNeeded()
+        const anchor = await ui.read()
+        const requested = ui.reads.length
+        await action.click()
+        await expect.poll(() => ui.reads.length).toBe(requested + 1)
+        const url = ui.reads[requested]
+        await test.info().attach(`${label} request`, { contentType: 'application/json', body: JSON.stringify({
+          requested: requestBefore(url), expected: before, count: ui.reads.length - requested,
+        }) })
+        expect.soft(requestBefore(url)).toBe(before)
+        expect(url.searchParams.get('compact')).toBe('1')
+        expect(url.searchParams.get('traceEpoch')).toBe(snapshot.traceEpoch)
+        return { anchor, requested }
+      }
+
+      await earlier.scrollIntoViewIfNeeded()
+      await shot(page, `earlier-${scenario}-before`)
+      const firstClick = await clickPage(earlier, restoredFirst, `${scenario} earlier`)
+      await expect.poll(firstIndex).toBeLessThan(restoredFirst)
+      await assertAnchor(firstClick.anchor, `${scenario} earlier preserves the viewport`)
+      expect(ui.reads).toHaveLength(firstClick.requested + 1)
+      await assertUnique()
+      await shot(page, `earlier-${scenario}-after`)
+      if (scenario === 'separated') {
+        await expect(gap).toHaveCount(1)
+        await expect(ui.users.filter({ hasText: nearMarker })).toHaveCount(0)
+        await gap.scrollIntoViewIfNeeded()
+        await shot(page, 'earlier-middle-before')
+        const additional = await clickPage(gap, snapshotBase, 'fill middle')
+        await expect(ui.users.filter({ hasText: nearMarker })).toHaveCount(1)
+        await assertAnchor(additional.anchor, 'middle page preserves the viewport')
+        expect(ui.reads).toHaveLength(additional.requested + 1)
+        await assertUnique()
+        for (let i = 0; i < 6 && await gap.count() > 0; i++) {
+          const first = await firstIndex()
+          const requested = ui.reads.length
+          const shown = (await indexes()).length
+          await gap.click()
+          await expect.poll(async () => (await indexes()).length).toBeGreaterThan(shown)
+          expect(ui.reads).toHaveLength(requested + 1)
+          expect(await firstIndex()).toBe(first)
+          await assertUnique()
+        }
+        await expect(gap).toHaveCount(0)
+        await shot(page, 'earlier-middle-after')
+      }
+      for (let i = 0; i < 6 && await earlier.count() > 0; i++) {
+        const first = await firstIndex()
+        const requested = ui.reads.length
+        await earlier.click()
+        await expect.poll(firstIndex).toBeLessThan(first)
+        expect(ui.reads).toHaveLength(requested + 1)
+        expect(requestBefore(ui.reads.at(-1))).toBe(first)
+      }
+      await expect(ui.users.first()).toContainText(firstMarker)
+      await expect(earlier).toHaveCount(0)
+      await assertUnique()
+      await test.info().attach('paging request sequence', { contentType: 'application/json', body: JSON.stringify({
+        requests: ui.reads.map(requestBefore), firstReadable: await firstIndex(),
+      }) })
+    })
+  }
 })

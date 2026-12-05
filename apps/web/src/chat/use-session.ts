@@ -1,10 +1,12 @@
-import { ApiError, applyRecord, createSessionView, parseCursor } from '@bangent/sdk';
+import { ApiError, applyRecord, createSessionView, formatCursor, parseCursor } from '@bangent/sdk';
 import type { SessionSnapshot, SessionView } from '@bangent/sdk';
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import { api } from '../api'
 import { warn } from '../warn'
 import { agentRetryMs, createRetryWaiter, isAgentRestarting } from './agent-restart'
 import { combineAbortSignals } from './combine-abort-signals'
+import { readCompactPage } from './reading-position'
+import type { ReadingPage } from './reading-position'
 
 export type SessionLoad =
   | { status: 'loading'; restarting?: boolean }
@@ -33,10 +35,13 @@ const startOf = (cursor: string | null) => (cursor === null ? 0 : (parseCursor(c
 
 export type SessionSyncClient = Pick<typeof api.sessions, 'get' | 'events' | 'history'>
 
+type EarlierScope = { edge: 'top' | 'gap'; restored: ReadingPage }
+type EarlierResult = { kind: 'main' } | { kind: 'restored'; page: ReadingPage }
+
 export interface SessionSyncController {
   start: () => Promise<void>
   restart: () => void
-  loadEarlier: () => Promise<boolean>
+  loadEarlier: (revision: string, scope?: EarlierScope) => Promise<EarlierResult | undefined>
   wake: () => void
   current: () => { snapshot: SessionSnapshot | undefined; view: SessionView; base: number; traceEpoch: string | undefined }
 }
@@ -148,25 +153,40 @@ export function createSessionSync(options: {
     return 'dropped'
   }
 
-  /** Loads the page before `view`, and reports whether the view grew: the reader retries only what failed. */
-  const loadEarlier = async () => {
-    if (before === null || traceEpoch === undefined || !live()) {return false}
+  const loadEarlier: SessionSyncController['loadEarlier'] = async (revision, scope) => {
+    if (before === null || traceEpoch !== revision || !live()) {return}
+    const requested = before
+    const source = snapshot
+    const boundary = parseCursor(requested)
+    const restored = scope?.restored
+    const restoredEnd = restored ? restored.base + restored.messages.length : 0
+    const end = scope?.edge === 'top' ? scope.restored.base : base
+    if (!boundary || end <= 0 || end > base) {return}
+    const stillCurrent = () => live() && snapshot === source && before === requested && traceEpoch === revision
     try {
-      const requested = before
-      const epoch = traceEpoch
-      const page = await client.history(options.sessionId, requested, { compact: true, traceEpoch: epoch, signal: options.signal })
-      if (!live() || before !== requested || traceEpoch !== epoch) {return false}
-      // Records may have arrived while the page was in flight: prepend to the view as it is now, and keep its ids absolute.
-      view = { ...view, messages: [...page.messages, ...view.messages] }
-      base = startOf(page.before)
-      before = page.before
+      const page = await readCompactPage(client, options.sessionId, revision, { epoch: boundary.epoch, seq: end }, options.signal)
+      if (!page || !stillCurrent()) {return}
+      if (scope?.edge === 'top' && restored && restoredEnd < base) {
+        return { kind: 'restored', page: { base: page.base, messages: [...page.messages, ...restored.messages] } }
+      }
+      let messages = page.messages
+      let start = page.base
+      if (scope?.edge === 'gap' && restored && page.base <= restoredEnd) {
+        // The gap ends at the displayed older window, even if the page overlaps it.
+        messages = [...restored.messages, ...messages.slice(restoredEnd - page.base)]
+        start = restored.base
+      } else if (restored && scope?.edge === 'top') {
+        messages = [...messages, ...restored.messages.slice(0, base - end)]
+      }
+      view = { ...view, messages: [...messages, ...view.messages] }
+      base = start
+      before = start === 0 ? null : formatCursor({ epoch: boundary.epoch, seq: start })
       publish()
-      return true
+      return { kind: 'main' }
     } catch (error) {
-      if (!live()) {return false}
+      if (!stillCurrent()) {return}
       if (error instanceof ApiError && error.status === 409) {restart()}
       else if (!isAgentRestarting(error)) {logWarn('Loading earlier messages failed', error)}
-      return false
     }
   }
 
@@ -221,7 +241,7 @@ export function useSession(sessionId: string | undefined, { onMoved }: { onMoved
   const generation = useRef(0)
   const notifyMoved = useEffectEvent(onMoved)
   const restart = useRef<() => void>(() => {})
-  const loadEarlier = useRef<() => Promise<boolean>>(async () => false)
+  const loadEarlier = useRef<SessionSyncController['loadEarlier']>(async () => undefined)
 
   useEffect(() => {
     const { sessionId } = visit

@@ -1,5 +1,5 @@
 import { formatCursor, parseCursor } from '@bangent/sdk'
-import type { SessionHistory } from '@bangent/sdk'
+import type { Cursor, SessionHistory } from '@bangent/sdk'
 import type { api } from '../api'
 
 export type ReadingPosition = { id: string; offset: number }
@@ -85,6 +85,17 @@ export function scrollTopForPosition(node: HTMLElement, position: ReadingPositio
   return node.scrollTop + row.getBoundingClientRect().top - node.getBoundingClientRect().top - position.offset
 }
 
+export async function readCompactPage(
+  client: Pick<typeof api.sessions, 'history'>, session: string, revision: string, boundary: Cursor, signal: AbortSignal,
+): Promise<ReadingPage | undefined> {
+  const page = await client.history(session, formatCursor(boundary), { compact: true, traceEpoch: revision, signal })
+  signal.throwIfAborted()
+  const base = boundary.seq - page.messages.length
+  const before = page.before === null ? undefined : parseCursor(page.before)
+  if (base < 0 || base >= boundary.seq || (base === 0 ? page.before !== null : before?.seq !== base || before.epoch !== boundary.epoch)) {return undefined}
+  return { base, messages: page.messages }
+}
+
 /** At most two compact pages: try to leave context after the anchor, then end exactly at it if the byte budget clipped it. */
 export async function readReadingPage(
   client: Pick<typeof api.sessions, 'history'>, session: string, revision: string, snapshotBefore: string,
@@ -95,13 +106,9 @@ export async function readReadingPage(
   const { epoch } = boundary
   const context = Math.min(boundary.seq, index + 5)
   for (const end of new Set([context, index + 1])) {
-    const cursor = formatCursor({ epoch, seq: end })
-    const page = await client.history(session, cursor, { compact: true, traceEpoch: revision, signal })
-    signal.throwIfAborted()
-    const base = end - page.messages.length
-    const before = page.before === null ? undefined : parseCursor(page.before)
-    if (base < 0 || base >= end || (base === 0 ? page.before !== null : before?.seq !== base || before.epoch !== epoch)) {return undefined}
-    if (base <= index) {return { base, messages: page.messages }}
+    const page = await readCompactPage(client, session, revision, { epoch, seq: end }, signal)
+    if (!page) {return undefined}
+    if (page.base <= index) {return page}
   }
   return undefined
 }

@@ -166,6 +166,7 @@ export const MessageList = memo(function MessageList({
   base = 0,
   earlier,
   loadingEarlier = false,
+  disableEarlier = false,
   historyGap = false,
   partial = false,
   pending = [],
@@ -178,6 +179,7 @@ export const MessageList = memo(function MessageList({
   base?: number
   earlier?: (() => void) | undefined
   loadingEarlier?: boolean
+  disableEarlier?: boolean
   historyGap?: boolean
   partial?: boolean
   pending?: ReadonlyArray<Submission>
@@ -191,7 +193,7 @@ export const MessageList = memo(function MessageList({
     <ol data-testid="message-list" aria-live={partial ? 'off' : 'polite'} {...props(styles.list)}>
       {earlier ? (
         <li {...props(styles.earlier)}>
-          <Button variant="quiet" disabled={loadingEarlier} onClick={earlier} data-testid="load-earlier">
+          <Button variant="quiet" disabled={loadingEarlier || disableEarlier} onClick={earlier} data-testid={historyGap ? 'load-history-gap' : 'load-earlier'}>
             {t(loadingEarlier ? 'common.loading' : historyGap ? 'transcript.loadHistoryGap' : 'transcript.loadEarlier')}
           </Button>
         </li>

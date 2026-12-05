@@ -142,5 +142,9 @@ export function useReadingPosition({ session, owner, snapshot, cached, paused, n
     visit.write = { timer: setTimeout(run, 120), run }
   }
 
-  return { page, cancel, record }
+  const extendPage = (previous: ReadingPage, next: ReadingPage) => {
+    setRestored((current) => current && current === previous ? { ...current, ...next } : current)
+  }
+
+  return { page, extendPage, cancel, record }
 }
