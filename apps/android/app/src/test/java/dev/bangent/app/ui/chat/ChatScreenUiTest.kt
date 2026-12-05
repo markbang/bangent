@@ -547,7 +547,7 @@ class ChatScreenUiTest {
         composeRule.runOnUiThread { Snapshot.sendApplyNotifications() }
         composeRule.mainClock.advanceTimeBy(800)
         composeRule.onNodeWithTag(CHAT_SEARCH_COUNTER_TAG).assertTextEquals("1 / 1")
-        composeRule.onNodeWithText("needleTopMatch", substring = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Question 1 with needleTopMatch").assertIsDisplayed()
 
         // Incoming streaming chunk at the bottom must not yank viewport away from the active search match.
         composeRule.runOnUiThread {
@@ -555,7 +555,7 @@ class ChatScreenUiTest {
             Snapshot.sendApplyNotifications()
         }
         composeRule.mainClock.advanceTimeBy(400)
-        composeRule.onNodeWithText("needleTopMatch", substring = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Question 1 with needleTopMatch").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("Scroll to bottom").assertIsDisplayed()
 
         // Closing search hides the bar cleanly.
