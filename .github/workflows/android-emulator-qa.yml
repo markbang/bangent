@@ -149,6 +149,8 @@ jobs:
             "${QA_OUT_DIR}/screenshots/07_settings_en_light.png"
             "${QA_OUT_DIR}/screenshots/08_settings_zh_dark.png"
             "${QA_OUT_DIR}/screenshots/09_usage_zh_dark.png"
+            "${QA_OUT_DIR}/screenshots/18_chat_search_en_light.png"
+            "${QA_OUT_DIR}/screenshots/19_chat_search_zh_dark.png"
             "${QA_OUT_DIR}/bangent-m3e-motion.mp4"
             "${QA_OUT_DIR}/m3e-motion-contact-sheet.png"
           )
@@ -163,3 +165,19 @@ jobs:
             exit 1
           fi
           echo "Verified all ${#required[@]} required emulator QA artifacts."
+          duration=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "${QA_OUT_DIR}/bangent-m3e-motion.mp4")
+          if ! awk -v duration="$duration" '
+            /BangentHistoryQa: screenrecord-start$/ { start = $1 }
+            /BangentHistoryQa: history-search-open$/ { opened = $1 }
+            /BangentHistoryQa: history-match-1$/ { first = $1 }
+            /BangentHistoryQa: history-match-2$/ { second = $1 }
+            /BangentHistoryQa: history-returned$/ { returned = $1 }
+            END {
+              if (!(start && start < opened && opened < first && first < second && second < returned && returned - start + 1 < duration)) exit 1
+              offset = start - 1
+              printf "Saved history in video (approx.): open %.1fs, matches %.1fs / %.1fs, return %.1fs\n", opened - offset, first - offset, second - offset, returned - offset
+            }
+          ' "${QA_OUT_DIR}/logcat-m3e.txt"; then
+            echo "::error::M3E recording missing the complete saved-history journey"
+            exit 1
+          fi

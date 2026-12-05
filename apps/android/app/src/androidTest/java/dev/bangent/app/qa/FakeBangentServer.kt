@@ -49,13 +49,16 @@ internal class FakeBangentServer(
 
     private val earlierMessages = List(56) { index ->
         val text = when (index) {
-            0 -> "Earlier notes: backoff in English, then backoff with 中文."
-            33 -> "First checkpoint after the earlier history page."
+            0 -> OLDEST_HISTORY_MESSAGE
             else -> "Saved history row $index"
         }
         JsonObject(mapOf("role" to JsonPrimitive("user"), "content" to JsonPrimitive(text)))
     }
-    val historyRequests = CopyOnWriteArrayList<String>()
+
+    data class HistoryRead(val before: String, val epoch: String?, val trace: String?, val compact: String?)
+
+    val historyRequests = CopyOnWriteArrayList<HistoryRead>()
+    val searchCursors = CopyOnWriteArrayList<String?>()
 
     val sentPrompts = CopyOnWriteArrayList<String>()
     val authenticatedWriteCsrfSeen = AtomicBoolean(false)
@@ -565,7 +568,7 @@ internal class FakeBangentServer(
             "messages": [
               {
                 "role": "user",
-                "content": "Add bounded exponential backoff to SessionSync and verify CJK typography."
+                "content": ${JsonPrimitive(RECENT_PROMPT)}
               },
               {
                 "role": "assistant",
@@ -608,14 +611,16 @@ internal class FakeBangentServer(
         """.trimIndent()
     }
 
-    private fun savedMessages(): List<JsonObject> = earlierMessages + AppPreferences.json.parseToJsonElement(snapshotJson())
+    private fun savedMessages(compact: Boolean = false): List<JsonObject> = earlierMessages + AppPreferences.json.parseToJsonElement(snapshotJson(compact))
         .jsonObject.getValue("view").jsonObject.getValue("messages").jsonArray.map { it.jsonObject }
 
     private fun readHistory(request: RecordedRequest): MockResponse {
         val before = request.url.queryParameter("before").orEmpty()
         val epoch = request.url.queryParameter("traceEpoch")
-        historyRequests += before
-        val messages = savedMessages()
+        val trace = request.url.queryParameter("trace")
+        val compact = request.url.queryParameter("compact")
+        historyRequests += HistoryRead(before, epoch, trace, compact)
+        val messages = savedMessages(compact = compact == "1" && trace == null)
         val end = before.removePrefix("e1:").toIntOrNull()
         if (epoch != "e1" || end == null || end !in 1..messages.size) {
             return jsonResponse("""{"error":{"code":"stale-cursor"}}""", code = 409)
@@ -626,7 +631,19 @@ internal class FakeBangentServer(
     }
 
     private fun searchHistory(request: RecordedRequest): MockResponse {
-        val query = AppPreferences.json.parseToJsonElement(request.body?.utf8().orEmpty()).jsonObject["query"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
+        if (!hasSessionCookie(request) || request.headers["x-csrf-token"] != CSRF_TOKEN) {
+            return jsonResponse("""{"error":{"code":"forbidden"}}""", code = 403)
+        }
+        val body = parseBodyObject(request)
+        val query = body?.get("query")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val cursor = body?.get("cursor")?.jsonPrimitive?.contentOrNull
+        if (body?.get("view")?.jsonPrimitive?.contentOrNull != "summary" || (cursor != null && cursor != SEARCH_CONTINUATION)) {
+            return jsonResponse("""{"error":{"code":"invalid-body"}}""", code = 400)
+        }
+        searchCursors += cursor
+        val messages = savedMessages()
+        val start = if (cursor == null) 0 else 32
+        val end = if (cursor == null) 32 else messages.size
         val hits = mutableListOf<String>()
         fun add(index: Int, slot: Int, text: String, field: String, call: String? = null) {
             if (query.isEmpty()) return
@@ -640,7 +657,8 @@ internal class FakeBangentServer(
                 next = at + query.length
             }
         }
-        savedMessages().forEachIndexed { index, message ->
+        for (index in start until end) {
+            val message = messages[index]
             val content = message["content"]
             when (message["role"]?.jsonPrimitive?.contentOrNull) {
                 "user" -> add(index, 0, (content as? JsonPrimitive)?.content.orEmpty(), "text")
@@ -653,7 +671,8 @@ internal class FakeBangentServer(
                 }
             }
         }
-        return jsonResponse("""{"hits":[${hits.joinToString(",")}],"next":null,"traceEpoch":"e1"}""")
+        val next = if (end < messages.size) JsonPrimitive(SEARCH_CONTINUATION).toString() else "null"
+        return jsonResponse("""{"hits":[${hits.joinToString(",")}],"next":$next,"traceEpoch":"e1"}""")
     }
 
     private fun traceDetailsJson(index: Long): String =
@@ -697,6 +716,9 @@ internal class FakeBangentServer(
         const val ARCHIVED_SESSION_TITLE = "Release checklist · 归档发布清单"
         const val ARCHIVED_SECONDARY_SESSION_TITLE = "Legacy migration notes · 历史迁移记录"
         const val DEFAULT_REPLY = "已验证 Edge-to-edge 边距、IME 避让与系统 CJK 字体渲染。"
+        const val RECENT_PROMPT = "Add bounded exponential backoff to SessionSync and verify CJK typography."
+        const val OLDEST_HISTORY_MESSAGE = "Earlier notes: jitter starts at 1s, then jitter caps at 15s."
+        const val SEARCH_CONTINUATION = "qa-scan-32"
 
         val SAMPLE_CODE_FILE = """
             package dev.bangent.app.ui.chat

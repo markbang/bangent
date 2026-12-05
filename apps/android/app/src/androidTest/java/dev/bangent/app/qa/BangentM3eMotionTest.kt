@@ -1,15 +1,14 @@
 package dev.bangent.app.qa
 
 import android.os.SystemClock
+import android.util.Log
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasSetTextAction
-import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
-import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -151,25 +150,17 @@ class BangentM3eMotionTest {
         composeRule.waitForIdle()
         SystemClock.sleep(350L)
 
-        // 7b. Chat inline search bar M3E spatial reveal and dismissal.
-        composeRule.onNodeWithTag("chat_search_open").performClick()
-        composeRule.waitUntilNode(hasTestTag("chat_search_bar"))
-        composeRule.onNodeWithTag("chat_search_input").performTextInput("backoff")
-        composeRule.waitForIdle()
-        SystemClock.sleep(350L)
-        composeRule.onNodeWithTag("chat_search_next").performClick()
-        composeRule.waitForIdle()
-        SystemClock.sleep(350L)
-        composeRule.onNodeWithTag("chat_search_close").performClick()
-        composeRule.waitForIdle()
-        SystemClock.sleep(350L)
+        // 7b. Saved-history M3E search, exact repeated match, and return to the same reading position.
+        val draft = "验证 M3E 弹簧按压与回复入场动效"
+        val liveTop = composeRule.prepareLiveReading(composeRule.activity, draft)
+        assertTrue("Opening the live snapshot must not preload history", server.historyRequests.isEmpty())
+        composeRule.selectOlderRepeatedMatch(server, recording = true)
+        composeRule.backFromSavedHistory(composeRule.activity)
+        composeRule.assertLiveReading(draft, liveTop)
+        Log.i(HISTORY_QA_LOG, "history-returned")
+        SystemClock.sleep(1_000L)
 
-        // 8. Composer RoundAction spring pressScale + bounded DotLattice sending + reply arrival.
-        val composer = composeRule.onNodeWithContentDescription("Message Bangent…")
-        composer.performClick()
-        composer.performTextInput("验证 M3E 弹簧按压与回复入场动效")
-        composeRule.waitForIdle()
-
+        // 8. Composer RoundAction sends the preserved draft and displays the live reply.
         val sendButton = composeRule.onNodeWithContentDescription("Send").assertIsEnabled()
         sendButton.performTouchInput { down(center) }
         SystemClock.sleep(180L)
@@ -178,6 +169,7 @@ class BangentM3eMotionTest {
         hideSoftKeyboard(composeRule.activity)
         waitUntilImeHidden(composeRule.activity)
         composeRule.waitUntilText(FakeBangentServer.DEFAULT_REPLY, substring = true)
+        assertTrue("Expected the preserved draft to be sent", server.sentPrompts.contains(draft))
         composeRule.waitForIdle()
         composeRule.onNodeWithText(FakeBangentServer.DEFAULT_REPLY, substring = true).assertIsDisplayed()
         SystemClock.sleep(450L)

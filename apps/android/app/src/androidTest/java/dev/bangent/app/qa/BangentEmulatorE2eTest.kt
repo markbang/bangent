@@ -13,7 +13,6 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
-import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
@@ -266,33 +265,17 @@ class BangentEmulatorE2eTest {
         composeRule.waitUntilText(FakeBangentServer.PRIMARY_SESSION_TITLE)
         composeRule.waitUntilTextGone("README.md")
 
-        // 5c. Chat in-session search (EN/Light) and Markdown copy export.
-        composeRule.onNodeWithTag(CHAT_SEARCH_OPEN_TAG).assertIsDisplayed().performClick()
-        composeRule.waitUntilNode(hasTestTag(CHAT_SEARCH_BAR_TAG))
-        composeRule.onNodeWithTag(CHAT_SEARCH_INPUT_TAG).performTextInput("backoff")
-        composeRule.waitUntil(timeoutMillis = 15_000L) { (readNodeText(CHAT_SEARCH_COUNTER_TAG).toIntOrNull() ?: 0) >= 2 }
-        assertTrue("Opening chat and searching must not pull intervening history", server.historyRequests.isEmpty())
-        composeRule.onNodeWithTag(CHAT_SEARCH_NEXT_TAG).performClick()
-        composeRule.waitUntilNode(hasTestTag(CHAT_HISTORY_FOCUS_TAG))
-        composeRule.onNodeWithTag(CHAT_SEARCH_NEXT_TAG).performClick()
-        composeRule.waitUntil(timeoutMillis = 15_000L) {
-            readNodeText(CHAT_SEARCH_COUNTER_TAG).startsWith("2 / ")
-        }
-        hideSoftKeyboard(composeRule.activity)
+        // 5c. Saved history round trip and complete Markdown copy export.
+        val historyDraft = "Keep this draft when I return"
+        val liveTop = composeRule.prepareLiveReading(composeRule.activity, historyDraft)
+        assertTrue("Opening the live snapshot must not preload history", server.historyRequests.isEmpty())
+        composeRule.selectOlderRepeatedMatch(server)
+        composeRule.onNodeWithText("Saved history").assertIsDisplayed()
         waitUntilImeHidden(composeRule.activity)
-        composeRule.waitUntilNode(hasTestTag(CHAT_HISTORY_FOCUS_TAG))
-        assertTrue(readNodeText(CHAT_HISTORY_FOCUS_TAG).startsWith("Earlier notes:"))
-        composeRule.waitForIdle()
         captureDeviceScreenshot("18_chat_search_en_light")
-
-        composeRule.onNodeWithTag(CHAT_SEARCH_PREV_TAG).performClick()
-        composeRule.waitUntil(timeoutMillis = 15_000L) {
-            readNodeText(CHAT_SEARCH_COUNTER_TAG).startsWith("1 / ")
-        }
-        composeRule.onNodeWithTag(CHAT_SEARCH_CLOSE_TAG).performClick()
-        composeRule.waitUntil(timeoutMillis = 15_000L) {
-            composeRule.onAllNodes(hasTestTag(CHAT_SEARCH_BAR_TAG)).fetchSemanticsNodes().isEmpty()
-        }
+        composeRule.backFromSavedHistory(composeRule.activity)
+        composeRule.assertLiveReading(historyDraft, liveTop)
+        composeRule.loadOneEarlierHistoryPage(server)
 
         composeRule.onNodeWithContentDescription("More").performClick()
         composeRule.waitUntilText("Copy Markdown")
@@ -304,6 +287,7 @@ class BangentEmulatorE2eTest {
         assertTrue("Expected Markdown heading in clipboard export, got: $exportedMd", exportedMd.startsWith("# "))
         assertTrue("Expected You section in clipboard export", exportedMd.contains("## You"))
         assertTrue("Expected Assistant section in clipboard export", exportedMd.contains("## Assistant"))
+        assertTrue("Expected the complete export to include the oldest page", exportedMd.contains(FakeBangentServer.OLDEST_HISTORY_MESSAGE))
         assertFalse("Expected internal workspace path redacted in clipboard export", exportedMd.contains("/workspace/bangent"))
 
         // 6. Settings: English/Light -> three-service diagnostics -> Simplified Chinese + Dark -> re-run diagnostics.
@@ -367,36 +351,22 @@ class BangentEmulatorE2eTest {
         composeRule.onNodeWithText(FakeBangentServer.PRIMARY_SESSION_TITLE).performClick()
         composeRule.waitUntilText("nextReconnectDelayMs", substring = true)
 
-        composeRule.onNodeWithTag(CHAT_SEARCH_OPEN_TAG).assertIsDisplayed().performClick()
-        composeRule.waitUntilNode(hasTestTag(CHAT_SEARCH_BAR_TAG))
-        composeRule.onNodeWithTag(CHAT_SEARCH_INPUT_TAG).performTextInput("edit")
-        composeRule.waitUntil(timeoutMillis = 15_000L) { readNodeText(CHAT_SEARCH_COUNTER_TAG) == "1" }
-        composeRule.onNodeWithTag(CHAT_SEARCH_NEXT_TAG).performClick()
+        composeRule.openHistorySearch("edit")
+        composeRule.waitForHistoryCount("1")
+        composeRule.onNodeWithTag(SEARCH_NEXT_TAG).performClick()
         composeRule.waitUntilText("edit apps/android/app/src/main/java/dev/bangent/app/ui/chat/SessionSync.kt")
+        composeRule.onNodeWithText("回到对话").assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag(SEARCH_CLOSE_TAG).performClick()
+        composeRule.onNodeWithTag(SEARCH_BAR_TAG).assertDoesNotExist()
 
-        composeRule.onNodeWithTag(CHAT_SEARCH_INPUT_TAG).performClick().performTextClearance()
-        composeRule.onNodeWithTag(CHAT_SEARCH_INPUT_TAG).performTextInput("backoff")
-        composeRule.waitUntil(timeoutMillis = 15_000L) { (readNodeText(CHAT_SEARCH_COUNTER_TAG).toIntOrNull() ?: 0) >= 2 }
-        composeRule.onNodeWithTag(CHAT_SEARCH_NEXT_TAG).performClick()
-        composeRule.waitUntilNode(hasTestTag(CHAT_HISTORY_FOCUS_TAG))
-        composeRule.onNodeWithTag(CHAT_SEARCH_NEXT_TAG).performClick()
-        composeRule.waitUntil(timeoutMillis = 15_000L) { readNodeText(CHAT_SEARCH_COUNTER_TAG).startsWith("2 / ") }
-        composeRule.waitUntilNode(hasTestTag(CHAT_HISTORY_FOCUS_TAG))
-        hideSoftKeyboard(composeRule.activity)
+        composeRule.selectOlderRepeatedMatch(server)
+        composeRule.onNodeWithText("已保存的历史").assertIsDisplayed()
         waitUntilImeHidden(composeRule.activity)
-        composeRule.waitForIdle()
         captureDeviceScreenshot("19_chat_search_zh_dark")
-
-        composeRule.onNodeWithTag(CHAT_SEARCH_CLOSE_TAG).performClick()
-        composeRule.waitUntil(timeoutMillis = 15_000L) {
-            composeRule.onAllNodes(hasTestTag(CHAT_SEARCH_BAR_TAG)).fetchSemanticsNodes().isEmpty()
-        }
+        composeRule.onNodeWithText("回到对话").performClick()
+        composeRule.onNodeWithTag(SEARCH_CLOSE_TAG).performClick()
+        composeRule.onNodeWithTag(SEARCH_BAR_TAG).assertDoesNotExist()
     }
-
-    private fun readNodeText(tag: String): String = runCatching {
-        composeRule.onNodeWithTag(tag, useUnmergedTree = true).fetchSemanticsNode()
-            .config[SemanticsProperties.Text].joinToString("") { it.text }
-    }.getOrElse { "" }
 
     private companion object {
         const val HEATMAP_READOUT_TAG = "usage_heatmap_readout"
@@ -406,14 +376,6 @@ class BangentEmulatorE2eTest {
         const val SESSIONS_ARCHIVED_TOGGLE_TAG = "sessions_archived_toggle"
         const val SESSIONS_ARCHIVED_COUNT_TAG = "sessions_archived_count"
         const val CHAT_ARCHIVED_RESTORE_TAG = "chat_archived_restore"
-        const val CHAT_SEARCH_OPEN_TAG = "chat_search_open"
-        const val CHAT_SEARCH_BAR_TAG = "chat_search_bar"
-        const val CHAT_SEARCH_INPUT_TAG = "chat_search_input"
-        const val CHAT_SEARCH_COUNTER_TAG = "chat_search_counter"
-        const val CHAT_SEARCH_PREV_TAG = "chat_search_prev"
-        const val CHAT_SEARCH_NEXT_TAG = "chat_search_next"
-        const val CHAT_HISTORY_FOCUS_TAG = "chat_history_focus"
-        const val CHAT_SEARCH_CLOSE_TAG = "chat_search_close"
         const val SETTINGS_DIAGNOSTICS_RUN_TAG = "settings_diagnostics_run"
     }
 }
