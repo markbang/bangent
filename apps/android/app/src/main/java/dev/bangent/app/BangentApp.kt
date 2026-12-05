@@ -15,6 +15,7 @@ import dev.bangent.app.data.ThemeMode
 import dev.bangent.app.data.ThemePrefs
 import dev.bangent.app.data.localizedConfiguration
 import dev.bangent.app.data.primaryLocale
+import dev.bangent.app.ui.chat.MarkdownShare
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -30,6 +31,7 @@ class BangentApp : Application() {
     override fun onCreate() {
         super.onCreate()
         container = AppContainer(this)
+        container.appScope.launch(Dispatchers.IO) { MarkdownShare.prune(cacheDir) }
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {

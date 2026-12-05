@@ -165,6 +165,7 @@ fun exportMarkdownFilename(title: String?, fallback: String = "conversation"): S
     val slug = NonSlugCharsRegex.replace(normalized, "-")
         .trim('-')
         .take(MAX_SLUG_LENGTH)
+        .let { if (it.lastOrNull()?.isHighSurrogate() == true) it.dropLast(1) else it }
         .trimEnd('-')
     if (slug.isEmpty() || slug in WindowsReservedNames) {
         return "$fallback.md"

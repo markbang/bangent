@@ -20,9 +20,9 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
-import android.app.Activity
 import android.content.ClipboardManager
 import android.content.Intent
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -41,18 +41,22 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.key
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
@@ -123,23 +127,22 @@ import dev.bangent.app.R
 import dev.bangent.app.data.Block
 import dev.bangent.app.data.BuiltinCommand
 import dev.bangent.app.data.MAX_ATTACHMENTS
+import dev.bangent.app.data.HistoryProblem
+import dev.bangent.app.data.HistorySearchState
+import dev.bangent.app.data.HistorySelection
+import dev.bangent.app.data.MarkdownDelivery
 import dev.bangent.app.data.MarkdownExportLabels
+import dev.bangent.app.data.SearchPhase
+import dev.bangent.app.data.SessionHistorySearch
 import dev.bangent.app.data.PickedFile
 import dev.bangent.app.data.ProjectDto
-import dev.bangent.app.data.ToolOutput
 import dev.bangent.app.data.TranscriptCache
-import dev.bangent.app.data.TranscriptSearchSource
-import dev.bangent.app.data.TranscriptSearchState
 import dev.bangent.app.data.UserImage
-import dev.bangent.app.data.exportMarkdownFilename
-import dev.bangent.app.data.formatSessionMarkdown
 import dev.bangent.app.data.hasClipboardImage
 import dev.bangent.app.data.pickedFile
 import dev.bangent.app.data.readClipboardImages
 import dev.bangent.app.data.string
 import dev.bangent.app.data.stringList
-import dev.bangent.app.data.updateTranscriptSearchState
-import kotlin.math.abs
 import dev.bangent.app.ui.components.DotLattice
 import dev.bangent.app.ui.components.FileLinks
 import dev.bangent.app.ui.components.InlineError
@@ -167,11 +170,11 @@ import java.text.NumberFormat
 @Composable
 fun ChatScreen(viewModel: ChatViewModel, onBack: () -> Unit, onOpen: (String) -> Unit, onFiles: (String?) -> Unit) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    ChatScreen(state = state, actions = viewModel, onBack = onBack, onOpen = onOpen, onFiles = onFiles)
+    ChatScreen(state = state, actions = viewModel, onBack = onBack, onOpen = onOpen, onFiles = onFiles, model = viewModel)
 }
 
 @Composable
-fun ChatScreen(
+internal fun ChatScreen(
     state: ChatUiState,
     actions: ChatActions,
     onBack: () -> Unit,
@@ -179,18 +182,17 @@ fun ChatScreen(
     onFiles: (String?) -> Unit,
     hasClipboardImageOverride: Boolean? = null,
     onPasteClipboardImageOverride: (() -> Unit)? = null,
-    onShareMarkdownOverride: ((subject: String, markdown: String) -> Unit)? = null,
+    model: ChatViewModel? = null,
+    history: SessionHistorySearch? = model?.historySearch,
 ) {
     val snackbar = remember { SnackbarHostState() }
     val context = LocalContext.current
-    val clipboard = LocalClipboardManager.current
-    val haptic = LocalHapticFeedback.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val clipboardUnreadable = stringResource(R.string.attachment_clipboard_unreadable)
-    val markdownCopiedMessage = stringResource(R.string.markdown_copied)
-    val shareMarkdownTitle = stringResource(R.string.share_markdown)
-    val exportLabels = markdownExportLabels()
+    val export = rememberHistoryExport(model, markdownExportLabels())
+    val focus = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
     val transcriptCache = remember { TranscriptCache() }
     val blocks = remember(state.view, state.base) { transcriptCache.blocks(state.view, state.base) }
     var renaming by rememberSaveable { mutableStateOf(false) }
@@ -199,115 +201,60 @@ fun ChatScreen(
     var modelPicker by rememberSaveable { mutableStateOf(false) }
     var sharing by rememberSaveable { mutableStateOf(false) }
     var moving by rememberSaveable { mutableStateOf(false) }
-    var searchOpen by rememberSaveable { mutableStateOf(false) }
-    var searchQuery by rememberSaveable { mutableStateOf("") }
-    var searchState by remember { mutableStateOf(TranscriptSearchState()) }
-    var searchNavTick by remember { mutableIntStateOf(0) }
-    var loadedToolOutputs by remember(state.traceEpoch) { mutableStateOf<Map<String, ToolOutput>>(emptyMap()) }
-    var expandedTraceDetails by remember(state.traceEpoch) { mutableStateOf<Map<Long, List<JsonObject>>>(emptyMap()) }
+    var searchOpen by remember(history) { mutableStateOf(false) }
+    val searchState = history?.state?.collectAsStateWithLifecycle()?.value ?: HistorySearchState()
+    val location = (searchState.selection as? HistorySelection.Located)?.location.takeIf { searchOpen }
+    val locating = searchState.selection is HistorySelection.Loading
     var previewImage by remember { mutableStateOf<UserImage?>(null) }
     var previewAttachment by remember { mutableStateOf<PickedFile?>(null) }
     var scrollToBottomTrigger by remember { mutableIntStateOf(0) }
     var clipboardHasImage by remember(context) { mutableStateOf(hasClipboardImage(context)) }
 
-    LaunchedEffect(searchOpen, blocks, loadedToolOutputs, expandedTraceDetails) {
-        if (searchOpen && searchQuery.isNotBlank()) {
-            val updated = updateTranscriptSearchState(
-                previous = searchState,
-                blocks = blocks,
-                query = searchQuery,
-                loadedToolOutputs = loadedToolOutputs,
-                expandedTraceDetails = expandedTraceDetails,
-            )
-            if (updated != searchState) {
-                searchState = updated
-            }
-        }
-    }
-
-    val searchHighlight = remember(searchOpen, searchState) {
-        if (!searchOpen || searchState.query.isBlank()) {
-            TranscriptSearchHighlight()
-        } else {
-            val active = searchState.activeMatch
-            val activeAssistantOccurrence = active
-                ?.takeIf { it.source == TranscriptSearchSource.Assistant }
-                ?.let { match ->
-                    val stepId = match.expand.stepId
-                    searchState.matches
-                        .asSequence()
-                        .filter {
-                            it.blockId == match.blockId &&
-                                it.source == TranscriptSearchSource.Assistant &&
-                                it.expand.stepId == stepId
-                        }
-                        .indexOfFirst { it.id == match.id }
-                        .takeIf { it >= 0 }
-                }
-            TranscriptSearchHighlight(
-                query = searchState.query,
-                activeMatch = active,
-                activeAssistantOccurrence = activeAssistantOccurrence,
-            )
-        }
-    }
-
     fun closeSearch() {
+        if (searchOpen) {
+            focus.clearFocus()
+            keyboard?.hide()
+        }
         searchOpen = false
-        searchQuery = ""
-        searchState = TranscriptSearchState()
+        history?.cancel()
     }
 
-    fun updateSearchQuery(nextQuery: String) {
-        searchQuery = nextQuery
-        searchState = updateTranscriptSearchState(
-            previous = searchState,
-            blocks = blocks,
-            query = nextQuery,
-            loadedToolOutputs = loadedToolOutputs,
-            expandedTraceDetails = expandedTraceDetails,
-        )
-        if (searchState.activeMatch != null) {
-            searchNavTick++
+    fun leaveChat() {
+        closeSearch()
+        model?.cancelEarlier()
+        export.cancel()
+    }
+
+    fun back() {
+        when {
+            location != null || locating -> history?.leaveLocation()
+            searchOpen -> closeSearch()
+            export.running -> export.cancel()
+            else -> onBack()
         }
     }
+
+    BackHandler(enabled = searchOpen || export.running) { back() }
 
     fun stepSearch(forward: Boolean) {
-        if (searchState.totalCount <= 0) return
-        searchState = if (forward) searchState.next() else searchState.previous()
-        searchNavTick++
+        if (searchState.hits.isEmpty()) return
+        val selected = searchState.selectedHitIndex()
+        val index = if (selected < 0) {
+            if (forward) 0 else searchState.hits.lastIndex
+        } else (selected + if (forward) 1 else -1).mod(searchState.hits.size)
+        focus.clearFocus()
+        keyboard?.hide()
+        history?.select(searchState.hits[index])
     }
 
-    fun copyMarkdown() {
-        val markdown = formatSessionMarkdown(
-            title = state.title,
-            blocks = blocks,
-            labels = exportLabels,
-        )
-        clipboard.setText(AnnotatedString(markdown))
-        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-        scope.launch { snackbar.showSnackbar(markdownCopiedMessage) }
-    }
-
-    fun shareMarkdown() {
-        val markdown = formatSessionMarkdown(
-            title = state.title,
-            blocks = blocks,
-            labels = exportLabels,
-        )
-        val subject = exportMarkdownFilename(state.title)
-        if (onShareMarkdownOverride != null) {
-            onShareMarkdownOverride(subject, markdown)
-        } else {
-            val chooser = buildShareMarkdownIntent(
-                subject = subject,
-                markdown = markdown,
-                chooserTitle = shareMarkdownTitle,
-            )
-            if (context !is Activity) {
-                chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            runCatching { context.startActivity(chooser) }
+    DisposableEffect(history, lifecycleOwner, export) {
+        val observer = LifecycleEventObserver { _, event -> if (event == Lifecycle.Event.ON_PAUSE) leaveChat() }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            history?.cancel()
+            model?.cancelEarlier()
+            export.cancel()
         }
     }
 
@@ -341,6 +288,7 @@ fun ChatScreen(
 
     LaunchedEffect(state.opened) {
         val id = state.opened ?: return@LaunchedEffect
+        leaveChat()
         actions.consumeOpened()
         onOpen(id)
     }
@@ -351,7 +299,7 @@ fun ChatScreen(
         actions.dismissError()
     }
     LaunchedEffect(state.deleted) {
-        if (state.deleted) onBack()
+        if (state.deleted) { leaveChat(); onBack() }
     }
     LaunchedEffect(state.view.running) {
         if (!state.view.running) actions.loadStats(quiet = true)
@@ -361,7 +309,7 @@ fun ChatScreen(
         Column(Modifier.fillMaxSize().statusBarsPadding()) {
             ChatTopBar(
                 state = state,
-                onBack = onBack,
+                onBack = ::back,
                 onSearch = {
                     if (searchOpen) {
                         closeSearch()
@@ -371,10 +319,10 @@ fun ChatScreen(
                 },
                 onRename = { renaming = true },
                 onCompact = actions::compact,
-                onFiles = { onFiles(null) },
+                onFiles = { leaveChat(); onFiles(null) },
                 onShare = { sharing = true },
-                onCopyMarkdown = ::copyMarkdown,
-                onShareMarkdown = ::shareMarkdown,
+                onCopyMarkdown = { export.start(MarkdownDelivery.Clipboard) },
+                onShareMarkdown = { export.start(MarkdownDelivery.ShareFile) },
                 onFork = { actions.runCommand(BuiltinCommand.Fork) },
                 onClone = { actions.runCommand(BuiltinCommand.Clone) },
                 onMove = if (state.hasMessages) null else ({
@@ -386,36 +334,45 @@ fun ChatScreen(
             )
             ChatSearchBar(
                 open = searchOpen,
-                query = searchQuery,
-                counterText = searchState.counterText,
-                hasMatches = searchState.totalCount > 0,
-                onQueryChange = ::updateSearchQuery,
+                state = searchState,
+                onQueryChange = { history?.changeQuery(it) },
                 onPrevious = { stepSearch(forward = false) },
                 onNext = { stepSearch(forward = true) },
                 onClose = ::closeSearch,
+                onContinue = { history?.continueSearch() },
+                onRetry = {
+                    val failed = searchState.selection as? HistorySelection.Failed
+                    if (failed == null) history?.retry() else history?.select(failed.hit)
+                },
+                onReturn = { history?.leaveLocation() },
             )
+            HistoryExportStatus(export)
             ReconnectingBanner(visible = state.reconnecting)
             ArchivedSessionBanner(
                 visible = state.archived,
                 busy = state.archiving,
                 onRestore = { actions.archive(false) },
             )
-            val fileLinks = remember(state.cwd, state.files, actions, onFiles) {
-                FileLinks(state.cwd, state.files, actions::askFile) { onFiles(it) }
+            val fileLinks = remember(state.cwd, state.files, actions, onFiles, history, export) {
+                FileLinks(state.cwd, state.files, actions::askFile) { leaveChat(); onFiles(it) }
             }
-            CompositionLocalProvider(LocalFileLinks provides fileLinks) {
-                Thread(
-                    state = state,
-                    blocks = blocks,
-                    actions = actions,
-                    scrollToBottomTrigger = scrollToBottomTrigger,
-                    searchHighlight = searchHighlight,
-                    searchNavTick = searchNavTick,
-                    onTraceLoaded = { loaded -> expandedTraceDetails = expandedTraceDetails + loaded },
-                    onToolOutputLoaded = { id, output -> loadedToolOutputs = loadedToolOutputs + (id to output) },
-                    onPreviewImage = { previewImage = it },
-                    modifier = Modifier.weight(1f),
-                )
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                CompositionLocalProvider(LocalFileLinks provides fileLinks) {
+                    Thread(
+                        state = state,
+                        blocks = blocks,
+                        actions = actions,
+                        scrollToBottomTrigger = scrollToBottomTrigger,
+                        covered = location != null,
+                        onPreviewImage = { previewImage = it },
+                        modifier = Modifier.fillMaxSize().then(
+                            if (location != null) Modifier.clearAndSetSemantics { hideFromAccessibility() } else Modifier,
+                        ),
+                    )
+                }
+                if (location != null) key(location.anchor, location.hit) {
+                    HistoryLocation(location, actions) { previewImage = it }
+                }
             }
             Column(
                 Modifier
@@ -448,6 +405,7 @@ fun ChatScreen(
                     mentionFiles = state.mentionFiles,
                     onDraftChange = actions::onDraftChange,
                     onSend = { behavior ->
+                        closeSearch()
                         scrollToBottomTrigger++
                         actions.send(behavior)
                     },
@@ -720,15 +678,19 @@ private fun ChatTopBar(
 @Composable
 private fun ChatSearchBar(
     open: Boolean,
-    query: String,
-    counterText: String,
-    hasMatches: Boolean,
+    state: HistorySearchState,
     onQueryChange: (String) -> Unit,
     onPrevious: () -> Unit,
     onNext: () -> Unit,
     onClose: () -> Unit,
+    onContinue: () -> Unit,
+    onRetry: () -> Unit,
+    onReturn: () -> Unit,
 ) {
     val colors = Bangent.colors
+    val hasMatches = state.hits.isNotEmpty()
+    val query = state.query
+    val index = state.selectedHitIndex()
     val focusRequester = remember { FocusRequester() }
     val placeholder = stringResource(R.string.search_in_chat_placeholder)
 
@@ -812,7 +774,7 @@ private fun ChatSearchBar(
                     },
                 )
                 Text(
-                    text = counterText,
+                    text = if (index < 0) state.hits.size.takeIf { it > 0 }?.toString().orEmpty() else "${index + 1} / ${state.hits.size}",
                     style = TextStyles.mono,
                     color = colors.ink2,
                     maxLines = 1,
@@ -841,6 +803,7 @@ private fun ChatSearchBar(
                     modifier = Modifier.testTag(CHAT_SEARCH_CLOSE_TAG),
                 )
             }
+            HistorySearchStatus(state, onContinue, onRetry, onReturn)
             Hairline()
         }
     }
@@ -902,18 +865,6 @@ private fun markdownExportLabels(): MarkdownExportLabels {
     }
 }
 
-internal fun buildShareMarkdownIntent(
-    subject: String,
-    markdown: String,
-    chooserTitle: String? = null,
-): Intent {
-    val send = Intent(Intent.ACTION_SEND)
-        .setType("text/plain")
-        .putExtra(Intent.EXTRA_SUBJECT, subject)
-        .putExtra(Intent.EXTRA_TEXT, markdown)
-    return Intent.createChooser(send, chooserTitle)
-}
-
 @Composable
 private fun ArchivedSessionBanner(
     visible: Boolean,
@@ -961,6 +912,7 @@ private fun ArchivedSessionBanner(
 
 internal const val CHAT_ARCHIVED_BANNER_TAG = "chat_archived_banner"
 internal const val CHAT_ARCHIVED_RESTORE_TAG = "chat_archived_restore"
+internal const val CHAT_THREAD_TAG = "chat_thread"
 internal const val CHAT_SEARCH_OPEN_TAG = "chat_search_open"
 internal const val CHAT_SEARCH_BAR_TAG = "chat_search_bar"
 internal const val CHAT_SEARCH_INPUT_TAG = "chat_search_input"
@@ -975,10 +927,7 @@ private fun Thread(
     blocks: List<Block>,
     actions: ChatActions,
     scrollToBottomTrigger: Int,
-    searchHighlight: TranscriptSearchHighlight,
-    searchNavTick: Int,
-    onTraceLoaded: (Map<Long, List<JsonObject>>) -> Unit,
-    onToolOutputLoaded: (String, ToolOutput) -> Unit,
+    covered: Boolean,
     onPreviewImage: (UserImage) -> Unit,
     modifier: Modifier,
 ) {
@@ -995,10 +944,37 @@ private fun Thread(
     }
     val end = state.base + state.view.messages.size
     val awaiting = state.view.awaitingResponse
+    val density = LocalDensity.current
+    val bottomPadding = 16.dp
+    var retainedBottomGap by remember(end, awaiting, tail, last?.id, scrollToBottomTrigger) { mutableIntStateOf(0) }
+    var previousHistory by remember { mutableStateOf(state.traceEpoch to state.base) }
+    val (previousEpoch, previousBase) = previousHistory
+    val prepend = if (previousEpoch == state.traceEpoch && state.base < previousBase && listState.firstVisibleItemIndex == 0) {
+        val viewport = listState.layoutInfo
+        val indices = blocks.mapIndexed { index, block -> block.id to index }.toMap()
+        val first = viewport.visibleItemsInfo.firstOrNull { (it.key as? String)?.let(indices::containsKey) == true }
+        val index = (first?.key as? String)?.let(indices::get)
+        if (first != null && index != null) {
+            val gap = if (listState.canScrollForward) 0 else viewport.visibleItemsInfo.lastOrNull()?.let { lastVisible ->
+                (viewport.viewportEndOffset - with(density) { bottomPadding.roundToPx() } - lastVisible.offset - lastVisible.size).coerceAtLeast(0)
+            } ?: 0
+            Triple(index + if (state.historyBefore == null) 0 else 1, first.offset, gap)
+        } else null
+    } else null
+    SideEffect {
+        if (prepend != null) {
+            val (index, offset, gap) = prepend
+            retainedBottomGap = gap
+            listState.requestScrollToItem(index, -offset)
+        }
+        previousHistory = state.traceEpoch to state.base
+    }
+    val bottomGap = with(density) { (prepend?.third ?: retainedBottomGap).toDp() }
     val bottomThresholdPx = with(LocalDensity.current) { 48.dp.roundToPx() }
     var scrollState by remember { mutableStateOf(ThreadScrollState()) }
     var jumpingToBottom by remember { mutableStateOf(false) }
     var lastHandledScrollTrigger by remember { mutableIntStateOf(scrollToBottomTrigger) }
+    var wasCovered by remember { mutableStateOf(false) }
     val coroutineScope = rememberCoroutineScope()
 
     val nestedScroll = remember(listState) {
@@ -1015,7 +991,7 @@ private fun Thread(
     ThreadViewportObserver(
         listState = listState,
         bottomThresholdPx = bottomThresholdPx,
-        hasPositionedInitial = scrollState.hasPositionedInitial,
+        hasPositionedInitial = scrollState.hasPositionedInitial && !covered,
         jumpingToBottom = jumpingToBottom,
         onMetrics = { previous, current ->
             scrollState = onViewportChanged(
@@ -1028,13 +1004,19 @@ private fun Thread(
         },
     )
 
-    LaunchedEffect(end, awaiting, tail, blocks.size, scrollToBottomTrigger) {
+    LaunchedEffect(end, awaiting, tail, last?.id, covered, scrollToBottomTrigger) {
+        if (covered) {
+            wasCovered = true
+            return@LaunchedEffect
+        }
+        val justReturned = wasCovered
+        wasCovered = false
         val submitted = scrollToBottomTrigger != lastHandledScrollTrigger
         if (submitted) {
             lastHandledScrollTrigger = scrollToBottomTrigger
             scrollState = onPromptSubmitted(scrollState)
         }
-        val count = blocks.size + if (awaiting) 1 else 0
+        val count = blocks.size + (if (awaiting) 1 else 0) + (if (state.historyBefore != null) 1 else 0)
         if (count == 0) return@LaunchedEffect
         if (!scrollState.hasPositionedInitial) {
             jumpingToBottom = true
@@ -1044,7 +1026,7 @@ private fun Thread(
                 jumpingToBottom = false
             }
             scrollState = scrollState.copy(hasPositionedInitial = true, pinnedToBottom = true)
-        } else if (submitted || shouldAutoFollow(scrollState, listState.isScrollInProgress)) {
+        } else if (submitted || (!justReturned && shouldAutoFollow(scrollState, listState.isScrollInProgress))) {
             jumpingToBottom = true
             try {
                 listState.scrollToItem(count - 1, Int.MAX_VALUE / 2)
@@ -1052,25 +1034,6 @@ private fun Thread(
                 jumpingToBottom = false
             }
         }
-    }
-
-    LaunchedEffect(searchHighlight.activeMatch?.id, searchNavTick) {
-        val target = searchHighlight.activeMatch ?: return@LaunchedEffect
-        val targetIndex = blocks.indexOfFirst { it.id == target.blockId }
-        if (targetIndex !in blocks.indices) return@LaunchedEffect
-        if (targetIndex < blocks.lastIndex) {
-            scrollState = scrollState.copy(pinnedToBottom = false)
-        }
-        val distance = abs(targetIndex - listState.firstVisibleItemIndex)
-        if (distance > 12) {
-            val preIndex = if (targetIndex > listState.firstVisibleItemIndex) {
-                (targetIndex - 12).coerceAtLeast(0)
-            } else {
-                (targetIndex + 12).coerceAtMost(blocks.lastIndex)
-            }
-            listState.scrollToItem(preIndex)
-        }
-        listState.animateScrollToItem(targetIndex)
     }
 
     val showScrollToBottom by remember(listState, bottomThresholdPx) {
@@ -1100,7 +1063,7 @@ private fun Thread(
             }
         }
 
-        blocks.isEmpty() && !state.view.awaitingResponse -> Box(
+        blocks.isEmpty() && state.historyBefore == null && !state.view.awaitingResponse -> Box(
             modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 16.dp),
             contentAlignment = Alignment.BottomStart,
         ) {
@@ -1110,22 +1073,24 @@ private fun Thread(
         else -> Box(modifier.fillMaxWidth()) {
             LazyColumn(
                 state = listState,
-                modifier = Modifier.fillMaxSize().nestedScroll(nestedScroll),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 16.dp),
+                modifier = Modifier.fillMaxSize().nestedScroll(nestedScroll).testTag(CHAT_THREAD_TAG),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = bottomPadding + bottomGap),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                if (state.historyBefore != null) {
+                    item(key = EARLIER_ITEM_KEY) { EarlierHistoryEntry(state.earlier, actions::loadEarlier) }
+                }
                 items(blocks, key = { it.id }, contentType = { it::class }) { block ->
                     Box(Modifier.animateItem(fadeInSpec = Motion.base(), placementSpec = null, fadeOutSpec = null).rise { arrivals.take(block.id) }) {
-                        TranscriptBlock(
-                            block = block,
-                            pending = state.view.running && block === last,
-                            traceEpoch = state.traceEpoch,
-                            actions = actions,
-                            onPreviewImage = onPreviewImage,
-                            searchHighlight = searchHighlight,
-                            onTraceLoaded = onTraceLoaded,
-                            onToolOutputLoaded = onToolOutputLoaded,
-                        )
+                        key(state.traceEpoch) {
+                            TranscriptBlock(
+                                block = block,
+                                pending = state.view.running && block === last,
+                                traceEpoch = state.traceEpoch,
+                                actions = actions,
+                                onPreviewImage = onPreviewImage,
+                            )
+                        }
                     }
                 }
                 if (state.view.awaitingResponse) {
@@ -1146,7 +1111,7 @@ private fun Thread(
                 visible = showScrollToBottom,
                 streaming = state.view.running || state.view.awaitingResponse,
                 onClick = {
-                    val target = (blocks.size + if (awaiting) 1 else 0) - 1
+                    val target = (blocks.size + (if (awaiting) 1 else 0) + (if (state.historyBefore != null) 1 else 0)) - 1
                     if (target >= 0) {
                         coroutineScope.launch {
                             jumpingToBottom = true

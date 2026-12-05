@@ -85,8 +85,9 @@ fun toolResultText(element: JsonElement?): String {
 /** The unified diff inside a tool result's `details`, preferring `patch` over `diff` when both are present. */
 fun toolResultDiff(details: JsonElement?): String? {
     val obj = details as? JsonObject ?: return null
-    return obj.string("patch")?.takeIf { it.isNotEmpty() }
-        ?: obj.string("diff")?.takeIf { it.isNotEmpty() }
+    return listOf("patch", "diff").firstNotNullOfOrNull { key ->
+        (obj[key] as? JsonPrimitive)?.takeIf { it.isString && it.content.isNotEmpty() }?.content
+    }
 }
 
 fun toolArguments(element: JsonElement?): JsonObject = when (element) {

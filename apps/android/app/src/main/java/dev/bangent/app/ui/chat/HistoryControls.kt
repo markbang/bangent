@@ -1,0 +1,95 @@
+package dev.bangent.app.ui.chat
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import dev.bangent.app.R
+import dev.bangent.app.data.HistoryProblem
+import dev.bangent.app.data.HistorySearchState
+import dev.bangent.app.data.HistorySelection
+import dev.bangent.app.data.SearchPhase
+import dev.bangent.app.ui.components.DotLattice
+import dev.bangent.app.ui.components.QuietButton
+import dev.bangent.app.ui.theme.Bangent
+import dev.bangent.app.ui.theme.TextStyles
+
+internal const val EARLIER_ITEM_KEY = "history_earlier"
+internal const val CHAT_EARLIER_TAG = "chat_earlier"
+
+internal fun HistorySearchState.selectedHitIndex(): Int = when (val current = selection) {
+    is HistorySelection.Loading -> hits.indexOf(current.hit)
+    is HistorySelection.Located -> hits.indexOf(current.location.hit)
+    is HistorySelection.Failed -> hits.indexOf(current.hit)
+    HistorySelection.None -> -1
+}
+
+@Composable
+internal fun HistorySearchStatus(state: HistorySearchState, onContinue: () -> Unit, onRetry: () -> Unit, onReturn: () -> Unit) {
+    val loading = state.selection is HistorySelection.Loading || state.selection == HistorySelection.None &&
+        (state.phase == SearchPhase.Scanning || state.phase == SearchPhase.Refreshing)
+    val (message, action) = when (state.selection) {
+        is HistorySelection.Loading -> R.string.history_locating to R.string.cancel
+        is HistorySelection.Located -> R.string.history_showing_match to R.string.history_return
+        is HistorySelection.Failed -> R.string.history_location_failed to R.string.retry
+        HistorySelection.None -> when (state.phase) {
+            SearchPhase.Scanning -> R.string.history_searching to null
+            SearchPhase.Refreshing -> R.string.history_refreshing to null
+            SearchPhase.Paused -> (if (state.hits.isEmpty()) R.string.history_no_matches_segment else R.string.history_search_paused) to R.string.history_continue
+            SearchPhase.Complete -> when {
+                state.noMatches -> R.string.history_no_matches to null
+                state.hits.isEmpty() -> R.string.history_no_matches_segment to null
+                else -> return
+            }
+            SearchPhase.Retry -> (if (state.problem == HistoryProblem.Changed) R.string.history_search_changed else R.string.history_search_ready) to R.string.retry
+            SearchPhase.Failed -> when (state.problem) {
+                HistoryProblem.InvalidQuery -> R.string.history_invalid_query to null
+                HistoryProblem.NotReady -> R.string.history_not_ready to R.string.retry
+                else -> R.string.history_search_failed to R.string.retry
+            }
+            SearchPhase.Idle -> return
+        }
+    }
+    val click = when (action) {
+        R.string.history_continue -> onContinue
+        R.string.retry -> onRetry
+        else -> onReturn
+    }
+    HistoryStatusRow(message, loading, action, click)
+}
+
+@Composable
+internal fun EarlierHistoryEntry(state: EarlierHistory, onLoad: () -> Unit) {
+    when (state) {
+        EarlierHistory.Ready -> QuietButton(stringResource(R.string.history_earlier), onClick = onLoad, modifier = Modifier.heightIn(min = 48.dp).testTag(CHAT_EARLIER_TAG))
+        EarlierHistory.Loading -> HistoryStatusRow(R.string.history_loading_earlier, true)
+        EarlierHistory.Failed -> HistoryStatusRow(R.string.history_unavailable, false, R.string.retry, onLoad)
+        EarlierHistory.Changed -> HistoryStatusRow(R.string.history_search_changed, false, R.string.history_refresh, onLoad)
+    }
+}
+
+@Composable
+private fun HistoryStatusRow(message: Int, busy: Boolean, action: Int? = null, onClick: () -> Unit = {}) {
+    val colors = Bangent.colors
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 12.dp)
+            .semantics { liveRegion = LiveRegionMode.Polite },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (busy) DotLattice(size = 16.dp, color = colors.ink2, label = null)
+        Text(stringResource(message), Modifier.weight(1f), style = TextStyles.caption, color = colors.ink2)
+        action?.let { QuietButton(stringResource(it), onClick = onClick) }
+    }
+}

@@ -199,4 +199,14 @@ class MarkdownParserTest {
         assertFalse(isSafeExternalUrl("https://bad url.com"))
         assertFalse(isSafeExternalUrl(""))
     }
+    @org.junit.Test
+    fun `saved Markdown maps the exact visible occurrence and never maps a hidden link target`() {
+        val raw = "[needle](https://example.test/needle) and **needle**"
+        val visible = raw.lastIndexOf("needle")
+        val hidden = raw.indexOf("needle", 10)
+        val range = dev.bangent.app.data.TextMatchRange(visible, visible + 6)
+        val mapped = findMarkdownProsePosition(raw, range)
+        org.junit.Assert.assertEquals(dev.bangent.app.data.TextMatchRange(11, 17), mapped?.range)
+        org.junit.Assert.assertNull(findMarkdownProsePosition(raw, dev.bangent.app.data.TextMatchRange(hidden, hidden + 6)))
+    }
 }

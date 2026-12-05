@@ -17,6 +17,16 @@
         android:usesCleartextTraffic="true"
         tools:targetApi="36">
 
+        <provider
+            android:name=".ui.chat.MarkdownFileProvider"
+            android:authorities="${applicationId}.markdown"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/markdown_share_paths" />
+        </provider>
+
         <activity
             android:name=".MainActivity"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode"

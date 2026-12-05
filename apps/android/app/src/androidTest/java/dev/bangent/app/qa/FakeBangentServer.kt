@@ -3,7 +3,10 @@ package dev.bangent.app.qa
 import android.util.Log
 import dev.bangent.app.data.AppPreferences
 import dev.bangent.app.data.originOf
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
@@ -43,6 +46,19 @@ internal class FakeBangentServer(
             ARCHIVED_SECONDARY_SESSION_ID to true,
         ),
     )
+
+    private val earlierMessages = List(56) { index ->
+        val text = when (index) {
+            0 -> OLDEST_HISTORY_MESSAGE
+            else -> "Saved history row $index"
+        }
+        JsonObject(mapOf("role" to JsonPrimitive("user"), "content" to JsonPrimitive(text)))
+    }
+
+    data class HistoryRead(val before: String, val epoch: String?, val trace: String?, val compact: String?)
+
+    val historyRequests = CopyOnWriteArrayList<HistoryRead>()
+    val searchCursors = CopyOnWriteArrayList<String?>()
 
     val sentPrompts = CopyOnWriteArrayList<String>()
     val authenticatedWriteCsrfSeen = AtomicBoolean(false)
@@ -116,7 +132,11 @@ internal class FakeBangentServer(
                 handlePatchSession(request, path.removePrefix("/api/sessions/"))
 
             path == "/api/sessions/$PRIMARY_SESSION_ID" && method == "GET" ->
-                jsonResponse(snapshotJson())
+                jsonResponse(snapshotJson(compact = request.url.queryParameter("trace") != "summary" && request.url.queryParameter("compact") == "1"))
+
+            path == "/api/sessions/$PRIMARY_SESSION_ID/search" && method == "POST" -> searchHistory(request)
+
+            path == "/api/sessions/$PRIMARY_SESSION_ID/history" && method == "GET" -> readHistory(request)
 
             path == "/api/sessions/$ARCHIVED_SESSION_ID" && method == "GET" ->
                 jsonResponse(archivedSnapshotJson())
@@ -500,7 +520,7 @@ internal class FakeBangentServer(
         """.trimIndent()
     }
 
-    private fun snapshotJson(): String {
+    private fun snapshotJson(compact: Boolean = false): String {
         val updatedAt = System.currentTimeMillis() - 120_000L
         val sent = latestPrompt.get()
         val extraMessages = if (sent != null) {
@@ -526,6 +546,9 @@ internal class FakeBangentServer(
             ""
         }
         val cursor = if (sent != null) "e1:4" else "e1:1"
+        val trace = if (compact) {
+            """{"type":"toolCall","id":"call-edit-1","name":"edit","arguments":{"path":"/workspace/bangent/src/SessionSync.kt"}}"""
+        } else """{"type":"traceSummary","contentIndex":0,"endIndex":2,"calls":["call-edit-1"],"thoughts":1}"""
         return """
         {
           "session": {
@@ -545,14 +568,14 @@ internal class FakeBangentServer(
             "messages": [
               {
                 "role": "user",
-                "content": "Add bounded exponential backoff to SessionSync and verify CJK typography."
+                "content": ${JsonPrimitive(RECENT_PROMPT)}
               },
               {
                 "role": "assistant",
                 "timestamp": 1000,
                 "usage": {"totalTokens": 2450, "cost": {"total": 0.0042}},
                 "content": [
-                  {"type": "traceSummary", "contentIndex": 0, "endIndex": 2, "calls": ["call-edit-1"], "thoughts": 1}
+                  $trace
                 ]
               },
               {
@@ -582,10 +605,74 @@ internal class FakeBangentServer(
             }
           },
           "cursor": "$cursor",
-          "history": {"before": null},
+          "history": {"before": "e1:${earlierMessages.size}"},
           "traceEpoch": "e1"
         }
         """.trimIndent()
+    }
+
+    private fun savedMessages(compact: Boolean = false): List<JsonObject> = earlierMessages + AppPreferences.json.parseToJsonElement(snapshotJson(compact))
+        .jsonObject.getValue("view").jsonObject.getValue("messages").jsonArray.map { it.jsonObject }
+
+    private fun readHistory(request: RecordedRequest): MockResponse {
+        val before = request.url.queryParameter("before").orEmpty()
+        val epoch = request.url.queryParameter("traceEpoch")
+        val trace = request.url.queryParameter("trace")
+        val compact = request.url.queryParameter("compact")
+        historyRequests += HistoryRead(before, epoch, trace, compact)
+        val messages = savedMessages(compact = compact == "1" && trace == null)
+        val end = before.removePrefix("e1:").toIntOrNull()
+        if (epoch != "e1" || end == null || end !in 1..messages.size) {
+            return jsonResponse("""{"error":{"code":"stale-cursor"}}""", code = 409)
+        }
+        val start = (end - 16).coerceAtLeast(0)
+        val next = if (start == 0) "null" else "\"e1:$start\""
+        return jsonResponse("""{"before":$next,"messages":${JsonArray(messages.subList(start, end))}}""")
+    }
+
+    private fun searchHistory(request: RecordedRequest): MockResponse {
+        if (!hasSessionCookie(request) || request.headers["x-csrf-token"] != CSRF_TOKEN) {
+            return jsonResponse("""{"error":{"code":"forbidden"}}""", code = 403)
+        }
+        val body = parseBodyObject(request)
+        val query = body?.get("query")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val cursor = body?.get("cursor")?.jsonPrimitive?.contentOrNull
+        if (body?.get("view")?.jsonPrimitive?.contentOrNull != "summary" || (cursor != null && cursor != SEARCH_CONTINUATION)) {
+            return jsonResponse("""{"error":{"code":"invalid-body"}}""", code = 400)
+        }
+        searchCursors += cursor
+        val messages = savedMessages()
+        val start = if (cursor == null) 0 else 32
+        val end = if (cursor == null) 32 else messages.size
+        val hits = mutableListOf<String>()
+        fun add(index: Int, slot: Int, text: String, field: String, call: String? = null) {
+            if (query.isEmpty()) return
+            var next = 0
+            var match = 0
+            while (next <= text.length - query.length) {
+                val at = text.indexOf(query, next, ignoreCase = true)
+                if (at < 0) break
+                val tool = call?.let { ",\"toolCallId\":${JsonPrimitive(it)}" }.orEmpty()
+                hits += """{"messageIndex":$index,"contentIndex":$slot,"matchIndex":${match++},"offset":$at,"length":${query.length},"field":"$field","before":"e1:${index + 1}"$tool}"""
+                next = at + query.length
+            }
+        }
+        for (index in start until end) {
+            val message = messages[index]
+            val content = message["content"]
+            when (message["role"]?.jsonPrimitive?.contentOrNull) {
+                "user" -> add(index, 0, (content as? JsonPrimitive)?.content.orEmpty(), "text")
+                "assistant" -> (content as? JsonArray)?.forEach { element ->
+                    val slot = element.jsonObject
+                    when (slot.getValue("type").jsonPrimitive.content) {
+                        "text" -> add(index, slot.getValue("contentIndex").jsonPrimitive.content.toInt(), slot.getValue("text").jsonPrimitive.content, "text")
+                        "traceSummary" -> add(index, 1, "edit", "tool-name", "call-edit-1")
+                    }
+                }
+            }
+        }
+        val next = if (end < messages.size) JsonPrimitive(SEARCH_CONTINUATION).toString() else "null"
+        return jsonResponse("""{"hits":[${hits.joinToString(",")}],"next":$next,"traceEpoch":"e1"}""")
     }
 
     private fun traceDetailsJson(index: Long): String =
@@ -599,7 +686,8 @@ internal class FakeBangentServer(
                 {"type": "toolCall", "contentIndex": 1, "id": "call-edit-1", "name": "edit", "arguments": {"path": "apps/android/app/src/main/java/dev/bangent/app/ui/chat/SessionSync.kt"}}
               ]
             }
-          ]
+          ],
+          "next": null
         }
         """.trimIndent()
 
@@ -628,6 +716,9 @@ internal class FakeBangentServer(
         const val ARCHIVED_SESSION_TITLE = "Release checklist · 归档发布清单"
         const val ARCHIVED_SECONDARY_SESSION_TITLE = "Legacy migration notes · 历史迁移记录"
         const val DEFAULT_REPLY = "已验证 Edge-to-edge 边距、IME 避让与系统 CJK 字体渲染。"
+        const val RECENT_PROMPT = "Add bounded exponential backoff to SessionSync and verify CJK typography."
+        const val OLDEST_HISTORY_MESSAGE = "Earlier notes: jitter starts at 1s, then jitter caps at 15s."
+        const val SEARCH_CONTINUATION = "qa-scan-32"
 
         val SAMPLE_CODE_FILE = """
             package dev.bangent.app.ui.chat

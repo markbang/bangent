@@ -105,9 +105,10 @@ case "$mode" in
     adb logcat -c || true
     adb shell rm -f /sdcard/bangent-m3e-motion.mp4 || true
 
-    adb shell screenrecord --bit-rate 4000000 --time-limit 90 /sdcard/bangent-m3e-motion.mp4 &
+    adb shell screenrecord --bit-rate 4000000 --time-limit 180 /sdcard/bangent-m3e-motion.mp4 &
     rec_pid=$!
     sleep 1
+    adb shell log -t BangentHistoryQa screenrecord-start
 
     set +e
     adb shell am instrument -w \
@@ -121,7 +122,7 @@ case "$mode" in
     wait "$rec_pid" || true
     sleep 1
 
-    adb logcat -d > "${out_dir}/logcat-m3e.txt" || true
+    adb logcat -d -v epoch > "${out_dir}/logcat-m3e.txt" || true
     adb pull /sdcard/bangent-m3e-motion.mp4 "${out_dir}/bangent-m3e-motion.mp4" || true
     ls -lh "${out_dir}/bangent-m3e-motion.mp4" || true
 

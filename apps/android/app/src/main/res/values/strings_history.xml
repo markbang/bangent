@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="history_earlier">Load earlier messages</string>
+    <string name="history_loading_earlier">Loading earlier messages…</string>
+    <string name="history_refresh">Refresh</string>
+    <string name="history_locating">Opening saved match…</string>
+    <string name="history_showing_match">Saved history</string>
+    <string name="history_return">Return to chat</string>
+    <string name="history_location_failed">Could not open this match.</string>
+    <string name="history_searching">Searching saved messages…</string>
+    <string name="history_refreshing">Refreshing saved history…</string>
+    <string name="history_no_matches">No matches.</string>
+    <string name="history_no_matches_segment">No matches in this section.</string>
+    <string name="history_search_paused">More history to search.</string>
+    <string name="history_continue">Continue search</string>
+    <string name="history_search_changed">Saved history changed.</string>
+    <string name="history_search_ready">History is ready. Search again.</string>
+    <string name="history_search_failed">Could not search saved messages.</string>
+    <string name="history_invalid_query">Use a valid search term, up to 256 characters.</string>
+    <string name="history_not_ready">Saved history is not ready.</string>
+    <string name="history_partial_trace">Only details for this match are loaded here.</string>
+    <string name="history_saved_source">Match in saved source</string>
+    <string name="history_saved_match">Saved match</string>
+    <string name="history_export_reading">Reading complete history…</string>
+    <string name="history_export_empty">No saved messages to export.</string>
+    <string name="history_export_changed">History changed. Start the export again.</string>
+    <string name="history_export_limit">History exceeds the export limit.</string>
+    <string name="history_export_failed">Could not read the complete history.</string>
+    <string name="history_export_cancelled">Export cancelled.</string>
+    <string name="history_clipboard_limit">Too long to copy. Share the Markdown file instead.</string>
+    <string name="history_copy_failed">Could not copy Markdown.</string>
+    <string name="history_share_failed">Could not share the Markdown file.</string>
+    <string name="history_share_opened">Share sheet opened.</string>
+    <string name="history_diff_excerpt">Diff near the match</string>
+</resources>
