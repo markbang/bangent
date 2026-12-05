@@ -26,6 +26,7 @@ import dev.bangent.app.ui.theme.Bangent
 import dev.bangent.app.ui.theme.TextStyles
 
 internal const val EARLIER_ITEM_KEY = "history_earlier"
+internal const val HISTORY_GAP_ITEM_KEY = "history_gap"
 internal const val CHAT_EARLIER_TAG = "chat_earlier"
 
 internal fun HistorySearchState.selectedHitIndex(): Int = when (val current = selection) {
@@ -70,9 +71,13 @@ internal fun HistorySearchStatus(state: HistorySearchState, onContinue: () -> Un
 }
 
 @Composable
-internal fun EarlierHistoryEntry(state: EarlierHistory, onLoad: () -> Unit) {
+internal fun EarlierHistoryEntry(state: EarlierHistory, gap: Boolean = false, onLoad: () -> Unit) {
     when (state) {
-        EarlierHistory.Ready -> QuietButton(stringResource(R.string.history_earlier), onClick = onLoad, modifier = Modifier.heightIn(min = 48.dp).testTag(CHAT_EARLIER_TAG))
+        EarlierHistory.Ready -> QuietButton(
+            stringResource(if (gap) R.string.history_fill_gap else R.string.history_earlier),
+            onClick = onLoad,
+            modifier = Modifier.heightIn(min = 48.dp).testTag(if (gap) HISTORY_GAP_ITEM_KEY else CHAT_EARLIER_TAG),
+        )
         EarlierHistory.Loading -> HistoryStatusRow(R.string.history_loading_earlier, true)
         EarlierHistory.Failed -> HistoryStatusRow(R.string.history_unavailable, false, R.string.retry, onLoad)
         EarlierHistory.Changed -> HistoryStatusRow(R.string.history_search_changed, false, R.string.history_refresh, onLoad)

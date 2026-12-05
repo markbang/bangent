@@ -11,6 +11,7 @@ import dev.bangent.app.data.AppLanguage
 import dev.bangent.app.data.AppPreferences
 import dev.bangent.app.data.AuthState
 import dev.bangent.app.data.EncryptedAccountStore
+import dev.bangent.app.data.ReadingPositions
 import dev.bangent.app.data.ThemeMode
 import dev.bangent.app.data.ThemePrefs
 import dev.bangent.app.data.localizedConfiguration
@@ -80,6 +81,7 @@ class AppContainer(private val application: Application) {
     private val preferences = AppPreferences(application)
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     internal val session = AccountSession(EncryptedAccountStore(application, preferences), appScope)
+    internal val readingPositions = ReadingPositions(application)
     private val accountStores = AccountViewModelStores()
 
     private val _theme = MutableStateFlow(preferences.themePrefs())
