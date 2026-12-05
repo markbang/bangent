@@ -19,7 +19,6 @@ import dev.bangent.app.data.ToolOutput
 import dev.bangent.app.data.TraceRange
 import dev.bangent.app.data.TrustDto
 import dev.bangent.app.data.ViewDto
-import dev.bangent.app.data.backfillHistory
 import dev.bangent.app.data.obj
 import dev.bangent.app.data.string
 import dev.bangent.app.data.toolOutput
@@ -31,23 +30,26 @@ import dev.bangent.app.data.ComposerModel
 import dev.bangent.app.data.ForkPointDto
 import dev.bangent.app.data.MAX_ATTACHMENTS
 import dev.bangent.app.data.MAX_ATTACHMENT_BYTES
+import dev.bangent.app.data.HistoryAnchor
+import dev.bangent.app.data.HistoryProblem
+import dev.bangent.app.data.HistoryReadException
 import dev.bangent.app.data.MarkdownExportLabels
+import dev.bangent.app.data.MarkdownRead
+import dev.bangent.app.data.SessionHistorySearch
+import dev.bangent.app.data.historyProblem
+import dev.bangent.app.data.readCompleteMarkdown
+import dev.bangent.app.data.readEarlierHistory
 import dev.bangent.app.data.PickedFile
 import dev.bangent.app.data.ProjectDto
-import dev.bangent.app.data.Transcript
-import dev.bangent.app.data.TranscriptSearchState
-import dev.bangent.app.data.exportMarkdownFilename
 import dev.bangent.app.data.formatMegabytes
-import dev.bangent.app.data.formatSessionMarkdown
-import dev.bangent.app.data.updateTranscriptSearchState
 import dev.bangent.app.data.uploadAttachment
 import dev.bangent.app.data.uploads
-import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -55,6 +57,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+
+enum class EarlierHistory { Ready, Loading, Failed, Changed }
 
 data class ChatUiState(
     val loading: Boolean = true,
@@ -68,6 +72,7 @@ data class ChatUiState(
     val error: String? = null,
     val deleted: Boolean = false,
     val historyBefore: String? = null,
+    val earlier: EarlierHistory = EarlierHistory.Ready,
     val traceEpoch: String? = null,
     val cwd: String = "",
     val shared: Boolean = false,
@@ -104,6 +109,7 @@ data class ChatUiState(
 /** What the chat screen can ask for; the screen itself holds no session state. */
 interface ChatActions {
     fun retry() {}
+    fun loadEarlier() {}
     fun onDraftChange(text: String)
     /** `followUp` waits for the run to finish instead of steering it. */
     fun send(behavior: String? = null)
@@ -173,9 +179,11 @@ class ChatViewModel internal constructor(
 
     private var syncJob: Job? = null
     private var mentionJob: Job? = null
-    private var cachedTraceEpoch: String? = null
-    private val cachedTraceDetails = ConcurrentHashMap<Long, List<JsonObject>>()
-    private val cachedToolOutputs = ConcurrentHashMap<String, ToolOutput>()
+    private var historyAnchor: HistoryAnchor? = null
+    internal var historyRevision: Long = 0
+        private set
+    private var earlierJob: Job? = null
+    internal val historySearch = SessionHistorySearch(api, sessionId, viewModelScope)
     private val draftSaver = DraftSaver(
         scope = viewModelScope,
         debounceMs = draftDebounceMs,
@@ -211,61 +219,57 @@ class ChatViewModel internal constructor(
 
     fun refresh() {
         syncJob?.cancel()
+        earlierJob?.cancel()
         val backoff = backoffFactory()
         syncJob = viewModelScope.launch {
             val snapshot = loadSnapshot() ?: return@launch
             val cursor = snapshot.cursor ?: return@launch
-            fun startHistory(before: String?): Job? = before?.let { launch { loadHistory(it) } }
-
-            var historyJob = startHistory(snapshot.history.before)
-            try {
-                followSessionEvents(
-                    initialCursor = cursor,
-                    backoff = backoff,
-                    active = foreground,
-                    onReconnecting = { reconnecting ->
-                        _state.update { if (it.reconnecting == reconnecting) it else it.copy(reconnecting = reconnecting) }
-                    },
-                    events = { current ->
-                        api.sessionEvents(sessionId, current, onOpen = {
-                            backoff.reset()
-                            _state.update { if (it.reconnecting) it.copy(reconnecting = false) else it }
-                        })
-                    },
-                    onRecord = { record ->
-                        val wasRunning = _state.value.view.running
-                        val replacedMessages = record.string("type") == "bangent_messages"
-                        if (replacedMessages) historyJob?.cancel()
-                        _state.update { st ->
-                            st.copy(
-                                view = ChatReducer.fold(st.view, record).view,
-                                historyBefore = if (replacedMessages) null else st.historyBefore,
-                                traceEpoch = if (replacedMessages) null else st.traceEpoch,
-                            )
-                        }
-                        if (wasRunning && !_state.value.view.running) recheckFiles()
-                    },
-                    onReset = {
-                        historyJob?.cancelAndJoin()
-                        val next = loadSnapshot()
-                        when {
-                            next?.cursor != null -> {
-                                historyJob = startHistory(next.history.before)
-                                ResetResult.Continue(next.cursor)
-                            }
-                            next != null || _state.value.deleted -> ResetResult.Stop
-                            else -> ResetResult.Retry
-                        }
-                    },
-                    onMoved = { target ->
-                        if (target != null && target != sessionId) _state.update { it.copy(opened = target) }
-                    },
-                    onUnauthorized = { _state.update { it.copy(error = textOf(R.string.session_expired)) } },
-                    onMissing = { _state.update { it.copy(error = textOf(R.string.error_not_found), deleted = true) } },
-                )
-            } finally {
-                historyJob?.cancel()
-            }
+            followSessionEvents(
+                initialCursor = cursor,
+                backoff = backoff,
+                active = foreground,
+                onReconnecting = { reconnecting ->
+                    _state.update { if (it.reconnecting == reconnecting) it else it.copy(reconnecting = reconnecting) }
+                },
+                events = { current ->
+                    api.sessionEvents(sessionId, current, onOpen = {
+                        backoff.reset()
+                        _state.update { if (it.reconnecting) it.copy(reconnecting = false) else it }
+                    })
+                },
+                onRecord = { record ->
+                    val wasRunning = _state.value.view.running
+                    val replacedMessages = record.string("type") == "bangent_messages"
+                    if (replacedMessages) installHistoryAnchor(null, replacement = true)
+                    _state.update { st ->
+                        st.copy(
+                            view = ChatReducer.fold(st.view, record).view,
+                            historyBefore = if (replacedMessages) null else st.historyBefore,
+                            traceEpoch = if (replacedMessages) null else st.traceEpoch,
+                            earlier = if (replacedMessages) EarlierHistory.Ready else st.earlier,
+                        )
+                    }
+                    if (wasRunning && !_state.value.view.running) recheckFiles()
+                },
+                onReset = {
+                    cancelEarlier()
+                    val next = loadSnapshot()
+                    if (next == null) {
+                        installHistoryAnchor(null, replacement = true)
+                        _state.update { it.copy(historyBefore = null, traceEpoch = null, earlier = EarlierHistory.Ready) }
+                    }
+                    when {
+                        next?.cursor != null -> ResetResult.Continue(next.cursor)
+                        next != null || _state.value.deleted -> ResetResult.Stop
+                        else -> ResetResult.Retry
+                    }
+                },
+                onMoved = { target ->
+                    if (target != null && target != sessionId) _state.update { it.copy(opened = target) }
+                },
+                onUnauthorized = { _state.update { it.copy(error = textOf(R.string.session_expired)) } },
+                onMissing = { _state.update { it.copy(error = textOf(R.string.error_not_found), deleted = true) } },
+            )
         }
     }
 
@@ -274,6 +278,7 @@ class ChatViewModel internal constructor(
         val draftToken = draftSaver.snapshotToken()
         return try {
             val snapshot = api.snapshot(sessionId)
+            installHistoryAnchor(HistoryAnchor.from(sessionId, snapshot))
             val adoptDraft = draftSaver.applyServerSnapshot(draftToken, snapshot.draft, _state.value.draft)
             _state.update {
                 it.copy(
@@ -290,6 +295,7 @@ class ChatViewModel internal constructor(
                     trust = snapshot.trust,
                     historyBefore = snapshot.history.before,
                     traceEpoch = snapshot.traceEpoch,
+                    earlier = EarlierHistory.Ready,
                     error = null,
                 )
             }
@@ -305,30 +311,64 @@ class ChatViewModel internal constructor(
                     loadError = if (initialFailure) message else it.loadError,
                     error = if (initialFailure) null else message,
                     deleted = it.deleted || missing,
+                    earlier = if (it.earlier == EarlierHistory.Loading) EarlierHistory.Changed else it.earlier,
                 )
             }
             null
         }
     }
 
-    private suspend fun loadHistory(before: String) {
-        try {
-            backfillHistory(before, loadPage = { api.history(sessionId, it) }, active = foreground) { page ->
-                _state.update { st ->
-                    st.copy(
-                        view = st.view.copy(messages = page.messages + st.view.messages),
-                        historyBefore = page.before,
-                    )
+    private fun installHistoryAnchor(next: HistoryAnchor?, replacement: Boolean = false) {
+        if (next == historyAnchor && !replacement) return
+        historyAnchor = next
+        historyRevision++
+        earlierJob?.cancel()
+        historySearch.observeSnapshot(next, replacement = replacement)
+    }
+
+    override fun loadEarlier() {
+        val current = _state.value
+        val before = current.historyBefore ?: return
+        val anchor = historyAnchor ?: return
+        if (earlierJob?.isActive == true || current.earlier == EarlierHistory.Loading) return
+        if (current.earlier == EarlierHistory.Changed) {
+            _state.update { it.copy(earlier = EarlierHistory.Loading) }
+            refresh()
+            return
+        }
+        val revision = historyRevision
+        _state.update { it.copy(earlier = EarlierHistory.Loading) }
+        earlierJob = viewModelScope.launch {
+            fun isCurrent() = canFlush() && revision == historyRevision && _state.value.historyBefore == before
+            try {
+                val page = api.readEarlierHistory(anchor, before)
+                currentCoroutineContext().ensureActive()
+                if (isCurrent()) _state.update { st ->
+                    st.copy(view = st.view.copy(messages = page.messages + st.view.messages), historyBefore = page.before, earlier = EarlierHistory.Ready)
                 }
-            }
-        } catch (failure: AppFailure) {
-            if (failure is AppFailure.Http && failure.code == "stale-cursor") {
-                refresh()
-            } else {
-                fail(errorMessage(failure, R.string.history_unavailable))
+            } catch (failure: AppFailure) {
+                currentCoroutineContext().ensureActive()
+                if (isCurrent()) _state.update {
+                    val problem = failure.historyProblem()
+                    it.copy(earlier = if (problem == HistoryProblem.Changed || problem == HistoryProblem.NotReady) EarlierHistory.Changed else EarlierHistory.Failed)
+                }
+            } catch (_: HistoryReadException) {
+                if (isCurrent()) _state.update { it.copy(earlier = EarlierHistory.Failed) }
             }
         }
     }
+
+    internal fun cancelEarlier() {
+        if (earlierJob?.isActive != true) return
+        earlierJob?.cancel()
+        _state.update { if (it.earlier == EarlierHistory.Loading) it.copy(earlier = EarlierHistory.Ready) else it }
+    }
+
+    internal suspend fun readMarkdown(labels: MarkdownExportLabels): MarkdownRead = api.readCompleteMarkdown(sessionId, labels)
+
+    internal fun canDeliverMarkdown(revision: Long, read: MarkdownRead.Complete): Boolean =
+        canFlush() && !_state.value.deleted && _state.value.opened == null && revision == historyRevision &&
+            (historyAnchor == null || historyAnchor == read.anchor)
 
     override fun onDraftChange(text: String) {
         _state.update { it.copy(draft = text) }
@@ -679,54 +719,18 @@ class ChatViewModel internal constructor(
             if (failure is AppFailure.Http && failure.code == "stale-cursor" && epoch == _state.value.traceEpoch) refresh()
             return null
         }
-        return details.takeIf { epoch == _state.value.traceEpoch }?.also { loaded ->
-            if (cachedTraceEpoch != epoch) {
-                cachedTraceEpoch = epoch
-                cachedTraceDetails.clear()
-                cachedToolOutputs.clear()
-            }
-            cachedTraceDetails.putAll(loaded)
+        return details.takeIf { canFlush() && epoch == _state.value.traceEpoch }
+    }
+
+    override suspend fun loadToolResult(callId: String): ToolOutput? {
+        val revision = historyRevision
+        return try {
+            toolOutput(api.toolResult(sessionId, callId)).takeIf { canFlush() && revision == historyRevision }
+        } catch (failure: CancellationException) {
+            throw failure
+        } catch (_: AppFailure) {
+            null
         }
-    }
-
-    override suspend fun loadToolResult(callId: String): ToolOutput? = try {
-        toolOutput(api.toolResult(sessionId, callId))?.also { loaded ->
-            cachedToolOutputs[callId] = loaded
-        }
-    } catch (failure: CancellationException) {
-        throw failure
-    } catch (_: Throwable) {
-        null
-    }
-
-    /** Formats the currently loaded conversation as clean, secret-free Markdown. */
-    fun exportMarkdown(labels: MarkdownExportLabels = MarkdownExportLabels()): String {
-        val current = _state.value
-        return formatSessionMarkdown(
-            title = current.title,
-            view = current.view,
-            base = current.base,
-            labels = labels,
-        )
-    }
-
-    /** Builds a safe `<slug>.md` filename for the current conversation title. */
-    fun exportMarkdownFilename(): String = exportMarkdownFilename(_state.value.title)
-
-    /** Searches loaded transcript blocks plus any deferred trace/tool details fetched in this session. */
-    fun searchTranscript(
-        query: String,
-        previous: TranscriptSearchState = TranscriptSearchState(),
-    ): TranscriptSearchState {
-        val current = _state.value
-        val traceDetails = if (cachedTraceEpoch == current.traceEpoch) cachedTraceDetails.toMap() else emptyMap()
-        return updateTranscriptSearchState(
-            previous = previous,
-            blocks = Transcript.blocks(current.view, current.base),
-            query = query,
-            loadedToolOutputs = cachedToolOutputs.toMap(),
-            expandedTraceDetails = traceDetails,
-        )
     }
 
     override fun compact() {

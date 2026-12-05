@@ -573,3 +573,49 @@ private fun coalesceText(nodes: List<MarkdownInline>): List<MarkdownInline> {
     }
     return merged
 }
+
+internal data class MarkdownProsePosition(val segment: Int, val range: TextMatchRange)
+
+internal fun findMarkdownProsePosition(source: String, range: TextMatchRange): MarkdownProsePosition? {
+    if (source.length > 32_768 || range.start < 0 || range.endExclusive > source.length || range.length <= 0) return null
+    val startMark = '\uE000'
+    val endMark = '\uE001'
+    if (startMark in source || endMark in source) return null
+    val marked = source.substring(0, range.start) + startMark +
+        source.substring(range.start, range.endExclusive) + endMark + source.substring(range.endExclusive)
+    val normal = markdownProseSegments(parseMarkdown(source))
+    val tagged = markdownProseSegments(parseMarkdown(marked))
+    // A marker can change Markdown parsing. Accept only identical rendered segments, with both markers
+    // and the original matched characters still present in one segment (not an omitted URL or delimiter).
+    if (tagged.map { it.replace("$startMark", "").replace("$endMark", "") } != normal) return null
+    val segment = tagged.indexOfFirst { startMark in it && endMark in it }
+    val selected = tagged.getOrNull(segment) ?: return null
+    val start = selected.indexOf(startMark)
+    val end = selected.indexOf(endMark)
+    val original = source.substring(range.start, range.endExclusive).replace("\r\n", "\n").replace('\r', '\n')
+    if (end <= start + 1 || selected.substring(start + 1, end) != original) return null
+    return MarkdownProsePosition(segment, TextMatchRange(start, end - 1))
+}
+
+private fun markdownProseSegments(blocks: List<MarkdownBlock>): List<String> = buildList {
+    fun List<MarkdownInline>.plain(): String = joinToString("") {
+        when (it) {
+            is MarkdownInline.Text -> it.value
+            is MarkdownInline.Code -> it.value
+            is MarkdownInline.Bold -> it.children.plain()
+            is MarkdownInline.Italic -> it.children.plain()
+            is MarkdownInline.Strike -> it.children.plain()
+            is MarkdownInline.Link -> it.label.plain()
+        }
+    }
+    blocks.forEach { block ->
+        when (block) {
+            is MarkdownBlock.Prose -> block.lines.joinToString("\n") { it.inlines.plain() }.takeIf { it.isNotEmpty() }?.let(::add)
+            is MarkdownBlock.Table -> {
+                block.headers.forEach { add(it.plain()) }
+                block.rows.forEach { row -> row.forEach { add(it.plain()) } }
+            }
+            is MarkdownBlock.Code -> Unit
+        }
+    }
+}

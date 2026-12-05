@@ -74,7 +74,6 @@ import androidx.compose.ui.unit.dp
 import dev.bangent.app.R
 import dev.bangent.app.data.DiffLineKind
 import dev.bangent.app.data.TextMatchRange
-import dev.bangent.app.data.findMatchRanges
 import dev.bangent.app.data.parseDiff
 import dev.bangent.app.ui.theme.Bangent
 import dev.bangent.app.ui.theme.BangentColors
@@ -99,57 +98,13 @@ private data class RenderedMarkdown(
     val unknownPaths: List<String>,
 )
 
-/**
- * Applies restrained, high-contrast shared-token highlights to all case-insensitive occurrences of
- * [query] inside [source], distinguishing the focused [activeOccurrence] (or [activeRange]) with
- * solid `iris` / `onIris` while keeping other matches softly tinted with translucent `iris`.
- */
-fun highlightSearchMatches(
-    source: AnnotatedString,
-    query: String,
-    colors: BangentColors,
-    activeOccurrence: Int? = null,
-    activeRange: TextMatchRange? = null,
-): AnnotatedString {
-    if (query.isBlank() || source.text.isEmpty()) return source
-    val ranges = findMatchRanges(source.text, query)
-    if (ranges.isEmpty()) return source
-    val matchStyle = SpanStyle(
-        background = colors.iris.copy(alpha = if (colors.dark) 0.28f else 0.18f),
-        color = colors.ink,
-    )
-    val activeStyle = SpanStyle(
-        background = colors.iris,
-        color = colors.onIris,
-        fontWeight = FontWeight.Medium,
-    )
+internal fun highlightSavedRange(source: AnnotatedString, colors: BangentColors, range: TextMatchRange?): AnnotatedString {
+    if (range == null || range.start < 0 || range.endExclusive > source.length || range.length <= 0) return source
     return buildAnnotatedString {
         append(source)
-        ranges.forEachIndexed { index, range ->
-            val isActive = (activeRange != null && range == activeRange) ||
-                (activeRange == null && activeOccurrence != null && index == activeOccurrence)
-            addStyle(
-                style = if (isActive) activeStyle else matchStyle,
-                start = range.start,
-                end = range.endExclusive,
-            )
-        }
+        addStyle(SpanStyle(background = colors.iris, color = colors.onIris, fontWeight = FontWeight.Medium), range.start, range.endExclusive)
     }
 }
-
-fun highlightSearchMatches(
-    text: String,
-    query: String,
-    colors: BangentColors,
-    activeOccurrence: Int? = null,
-    activeRange: TextMatchRange? = null,
-): AnnotatedString = highlightSearchMatches(
-    source = AnnotatedString(text),
-    query = query,
-    colors = colors,
-    activeOccurrence = activeOccurrence,
-    activeRange = activeRange,
-)
 
 /**
  * Markdown renderer tuned for streaming replies: unclosed code fences stay in their code container,
@@ -161,10 +116,9 @@ fun MarkdownText(
     text: String,
     modifier: Modifier = Modifier,
     color: Color = Bangent.colors.ink,
-    searchQuery: String = "",
-    activeProseOccurrence: Int? = null,
-    activeCodeBlockIndex: Int? = null,
-    activeCodeOccurrence: Int? = null,
+    savedRange: TextMatchRange? = null,
+    savedCodeIndex: Int? = null,
+    savedCodeRange: TextMatchRange? = null,
 ) {
     val colors = Bangent.colors
     val codeWash = colors.surface2
@@ -219,28 +173,16 @@ fun MarkdownText(
         RenderedMarkdown(renderedBlocks, unknown.distinct())
     }
 
-    val displayBlocks = remember(rendered.blocks, searchQuery, activeProseOccurrence, colors) {
-        if (searchQuery.isBlank()) {
-            rendered.blocks
-        } else {
-            var proseCursor = 0
-            fun highlightSegment(segment: AnnotatedString): AnnotatedString {
-                val count = findMatchRanges(segment.text, searchQuery).size
-                val localActive = activeProseOccurrence?.let { target ->
-                    (target - proseCursor).takeIf { it in 0 until count }
-                }
-                proseCursor += count
-                return if (count == 0) segment else highlightSearchMatches(segment, searchQuery, colors, activeOccurrence = localActive)
-            }
+    val displayBlocks = remember(rendered.blocks, text, savedRange, savedCodeIndex, colors) {
+        val prose = if (savedCodeIndex == null && savedRange != null) findMarkdownProsePosition(text, savedRange) else null
+        if (prose == null) rendered.blocks else {
+            var segment = 0
+            fun highlight(value: AnnotatedString) = if (segment++ == prose.segment) highlightSavedRange(value, colors, prose.range) else value
             rendered.blocks.map { block ->
                 when (block) {
                     is RenderedBlock.Code -> block
-                    is RenderedBlock.Prose -> RenderedBlock.Prose(highlightSegment(block.text))
-                    is RenderedBlock.Table -> RenderedBlock.Table(
-                        headers = block.headers.map(::highlightSegment),
-                        alignments = block.alignments,
-                        rows = block.rows.map { row -> row.map(::highlightSegment) },
-                    )
+                    is RenderedBlock.Prose -> RenderedBlock.Prose(highlight(block.text))
+                    is RenderedBlock.Table -> block.copy(headers = block.headers.map(::highlight), rows = block.rows.map { it.map(::highlight) })
                 }
             }
         }
@@ -255,8 +197,7 @@ fun MarkdownText(
                     CodeBlock(
                         code = block.code,
                         language = block.language,
-                        searchQuery = searchQuery,
-                        activeOccurrence = if (activeCodeBlockIndex == idx) activeCodeOccurrence else null,
+                        savedRange = savedCodeRange.takeIf { savedCodeIndex == idx },
                     )
                 }
                 is RenderedBlock.Prose -> Text(
@@ -356,8 +297,7 @@ private fun AnnotatedString.Builder.appendInlines(
 private fun CodeBlock(
     code: String,
     language: String,
-    searchQuery: String = "",
-    activeOccurrence: Int? = null,
+    savedRange: TextMatchRange? = null,
 ) {
     val colors = Bangent.colors
     val displayCode = remember(code) { code.trimEnd('\n') }
@@ -381,12 +321,8 @@ private fun CodeBlock(
             }
         }
     }
-    val highlightedContent = remember(styledDiff, displayCode, searchQuery, activeOccurrence, colors) {
-        when {
-            styledDiff != null -> highlightSearchMatches(styledDiff, searchQuery, colors, activeOccurrence = activeOccurrence)
-            searchQuery.isNotBlank() -> highlightSearchMatches(displayCode, searchQuery, colors, activeOccurrence = activeOccurrence)
-            else -> null
-        }
+    val highlightedContent = remember(styledDiff, displayCode, savedRange, colors) {
+        highlightSavedRange(styledDiff ?: AnnotatedString(displayCode), colors, savedRange)
     }
 
     Column(
@@ -430,23 +366,13 @@ private fun CodeBlock(
             .fillMaxWidth()
             .horizontalScroll(rememberScrollState())
             .padding(horizontal = 12.dp, vertical = 10.dp)
-        if (highlightedContent != null) {
-            Text(
-                text = highlightedContent,
-                style = TextStyles.mono,
-                color = colors.ink,
-                softWrap = false,
-                modifier = codeModifier,
-            )
-        } else {
-            Text(
-                text = displayCode,
-                style = TextStyles.mono,
-                color = colors.ink,
-                softWrap = false,
-                modifier = codeModifier,
-            )
-        }
+        Text(
+            text = highlightedContent,
+            style = TextStyles.mono,
+            color = colors.ink,
+            softWrap = false,
+            modifier = codeModifier,
+        )
     }
 }
 

@@ -90,9 +90,9 @@ internal class SessionHistorySearch(
     private var navigation: Job? = null
     private var continuation: Continuation? = null
 
-    fun observeSnapshot(snapshot: HistoryAnchor?) {
+    fun observeSnapshot(snapshot: HistoryAnchor?, replacement: Boolean = false) {
         require(snapshot == null || snapshot.sessionId == sessionId)
-        if (snapshot == anchor) return
+        if (snapshot == anchor && !replacement) return
         anchor = snapshot
         val current = state.value
         if (current.phase == SearchPhase.Refreshing && snapshot == null) return

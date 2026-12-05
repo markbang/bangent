@@ -3,7 +3,10 @@ package dev.bangent.app.qa
 import android.util.Log
 import dev.bangent.app.data.AppPreferences
 import dev.bangent.app.data.originOf
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
@@ -43,6 +46,16 @@ internal class FakeBangentServer(
             ARCHIVED_SECONDARY_SESSION_ID to true,
         ),
     )
+
+    private val earlierMessages = List(56) { index ->
+        val text = when (index) {
+            0 -> "Earlier notes: backoff in English, then backoff with 中文."
+            33 -> "First checkpoint after the earlier history page."
+            else -> "Saved history row $index"
+        }
+        JsonObject(mapOf("role" to JsonPrimitive("user"), "content" to JsonPrimitive(text)))
+    }
+    val historyRequests = CopyOnWriteArrayList<String>()
 
     val sentPrompts = CopyOnWriteArrayList<String>()
     val authenticatedWriteCsrfSeen = AtomicBoolean(false)
@@ -116,7 +129,11 @@ internal class FakeBangentServer(
                 handlePatchSession(request, path.removePrefix("/api/sessions/"))
 
             path == "/api/sessions/$PRIMARY_SESSION_ID" && method == "GET" ->
-                jsonResponse(snapshotJson())
+                jsonResponse(snapshotJson(compact = request.url.queryParameter("trace") != "summary" && request.url.queryParameter("compact") == "1"))
+
+            path == "/api/sessions/$PRIMARY_SESSION_ID/search" && method == "POST" -> searchHistory(request)
+
+            path == "/api/sessions/$PRIMARY_SESSION_ID/history" && method == "GET" -> readHistory(request)
 
             path == "/api/sessions/$ARCHIVED_SESSION_ID" && method == "GET" ->
                 jsonResponse(archivedSnapshotJson())
@@ -500,7 +517,7 @@ internal class FakeBangentServer(
         """.trimIndent()
     }
 
-    private fun snapshotJson(): String {
+    private fun snapshotJson(compact: Boolean = false): String {
         val updatedAt = System.currentTimeMillis() - 120_000L
         val sent = latestPrompt.get()
         val extraMessages = if (sent != null) {
@@ -526,6 +543,9 @@ internal class FakeBangentServer(
             ""
         }
         val cursor = if (sent != null) "e1:4" else "e1:1"
+        val trace = if (compact) {
+            """{"type":"toolCall","id":"call-edit-1","name":"edit","arguments":{"path":"/workspace/bangent/src/SessionSync.kt"}}"""
+        } else """{"type":"traceSummary","contentIndex":0,"endIndex":2,"calls":["call-edit-1"],"thoughts":1}"""
         return """
         {
           "session": {
@@ -552,7 +572,7 @@ internal class FakeBangentServer(
                 "timestamp": 1000,
                 "usage": {"totalTokens": 2450, "cost": {"total": 0.0042}},
                 "content": [
-                  {"type": "traceSummary", "contentIndex": 0, "endIndex": 2, "calls": ["call-edit-1"], "thoughts": 1}
+                  $trace
                 ]
               },
               {
@@ -582,10 +602,58 @@ internal class FakeBangentServer(
             }
           },
           "cursor": "$cursor",
-          "history": {"before": null},
+          "history": {"before": "e1:${earlierMessages.size}"},
           "traceEpoch": "e1"
         }
         """.trimIndent()
+    }
+
+    private fun savedMessages(): List<JsonObject> = earlierMessages + AppPreferences.json.parseToJsonElement(snapshotJson())
+        .jsonObject.getValue("view").jsonObject.getValue("messages").jsonArray.map { it.jsonObject }
+
+    private fun readHistory(request: RecordedRequest): MockResponse {
+        val before = request.url.queryParameter("before").orEmpty()
+        val epoch = request.url.queryParameter("traceEpoch")
+        historyRequests += before
+        val messages = savedMessages()
+        val end = before.removePrefix("e1:").toIntOrNull()
+        if (epoch != "e1" || end == null || end !in 1..messages.size) {
+            return jsonResponse("""{"error":{"code":"stale-cursor"}}""", code = 409)
+        }
+        val start = (end - 16).coerceAtLeast(0)
+        val next = if (start == 0) "null" else "\"e1:$start\""
+        return jsonResponse("""{"before":$next,"messages":${JsonArray(messages.subList(start, end))}}""")
+    }
+
+    private fun searchHistory(request: RecordedRequest): MockResponse {
+        val query = AppPreferences.json.parseToJsonElement(request.body?.utf8().orEmpty()).jsonObject["query"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
+        val hits = mutableListOf<String>()
+        fun add(index: Int, slot: Int, text: String, field: String, call: String? = null) {
+            if (query.isEmpty()) return
+            var next = 0
+            var match = 0
+            while (next <= text.length - query.length) {
+                val at = text.indexOf(query, next, ignoreCase = true)
+                if (at < 0) break
+                val tool = call?.let { ",\"toolCallId\":${JsonPrimitive(it)}" }.orEmpty()
+                hits += """{"messageIndex":$index,"contentIndex":$slot,"matchIndex":${match++},"offset":$at,"length":${query.length},"field":"$field","before":"e1:${index + 1}"$tool}"""
+                next = at + query.length
+            }
+        }
+        savedMessages().forEachIndexed { index, message ->
+            val content = message["content"]
+            when (message["role"]?.jsonPrimitive?.contentOrNull) {
+                "user" -> add(index, 0, (content as? JsonPrimitive)?.content.orEmpty(), "text")
+                "assistant" -> (content as? JsonArray)?.forEach { element ->
+                    val slot = element.jsonObject
+                    when (slot.getValue("type").jsonPrimitive.content) {
+                        "text" -> add(index, slot.getValue("contentIndex").jsonPrimitive.content.toInt(), slot.getValue("text").jsonPrimitive.content, "text")
+                        "traceSummary" -> add(index, 1, "edit", "tool-name", "call-edit-1")
+                    }
+                }
+            }
+        }
+        return jsonResponse("""{"hits":[${hits.joinToString(",")}],"next":null,"traceEpoch":"e1"}""")
     }
 
     private fun traceDetailsJson(index: Long): String =
@@ -599,7 +667,8 @@ internal class FakeBangentServer(
                 {"type": "toolCall", "contentIndex": 1, "id": "call-edit-1", "name": "edit", "arguments": {"path": "apps/android/app/src/main/java/dev/bangent/app/ui/chat/SessionSync.kt"}}
               ]
             }
-          ]
+          ],
+          "next": null
         }
         """.trimIndent()
 

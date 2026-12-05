@@ -6,13 +6,14 @@ A native client for a self-hosted Bangent server: Kotlin and Jetpack Compose, dr
 
 - Connects to any Bangent instance by URL, then signs in or creates the server's first account. Add or switch saved sign-ins in Settings → Account; each instance still has one owner.
 - Keeps the chat list live over server-sent events; start, rename, archive, move (before first message) and delete chats, and create, filter by, or delete projects.
-- Opens chats on the latest messages and fills in earlier history in the background. Each turn's thinking, intermediate replies and tool calls fold into one line above the final reply. With a current server, the app fetches tool and thinking details only when you expand that line, and tool output only when you open the individual call. Extension dialogs, trust prompts and fork-point pickers sit inline above the composer, one at a time.
+- Opens chats on the latest messages. Load earlier messages one page at a time, or search saved history and open an individual match without changing the live thread. Each turn's thinking, intermediate replies and tool calls fold into one line above the final reply. With a current server, the app fetches tool and thinking details only when you expand that line, and tool output only when you open the individual call. Extension dialogs, trust prompts and fork-point pickers sit inline above the composer, one at a time.
+- Copy complete saved conversations as Markdown, or share a read-only Markdown file through Android. Export never sends a partial transcript.
 - Full composer and session actions: resumable chunked file attachments (pictures shown inline), `!` / `!!` shell commands, `/` slash-command and `@` file-mention autocomplete, steer or follow-up queuing while running, fork, clone, share links, drafts, model and thinking-level switching, context usage, compact, stop and trust.
 - Project file browser and read-only preview (text, raster images and inert HTML), with clickable file paths inside replies.
 - Full Settings (appearance, default model and Pi extension install/remove) and Usage (12-month heatmap, totals, per-model and per-project tables) screens.
 - Light/dark/system theming and localized English and Simplified Chinese strings. Geist 1.9.2 ships in `res/font` under the SIL Open Font License (`assets/licenses/geist-OFL.txt`).
 
-The client speaks the same `/api` as the web app. Saved sign-ins (server address, email and session cookies) are encrypted with Android Keystore. Passwords and transcripts are not stored.
+The client speaks the same `/api` as the web app. Saved sign-ins (server address, email and session cookies) are encrypted with Android Keystore. Passwords are not stored. The app keeps no transcript database; Markdown files prepared for sharing live temporarily in its private cache.
 
 ## Build
 

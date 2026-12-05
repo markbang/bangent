@@ -12,7 +12,7 @@ import kotlinx.serialization.json.JsonPrimitive
 
 internal sealed interface MarkdownRead {
     data object Empty : MarkdownRead
-    data class Complete(val document: ExportedMarkdown) : MarkdownRead
+    data class Complete(val document: ExportedMarkdown, val anchor: HistoryAnchor) : MarkdownRead
     data class Failed(val problem: HistoryProblem) : MarkdownRead
 }
 
@@ -80,7 +80,7 @@ internal suspend fun ApiClient.readCompleteMarkdown(
             val markdown = formatSessionMarkdown(title, ViewDto(messages = messages, tools = timings), labels = labels)
             if (markdown.toByteArray(Charsets.UTF_8).size > limits.bytes) historyError(HistoryProblem.Limit)
             currentCoroutineContext().ensureActive()
-            MarkdownRead.Complete(ExportedMarkdown(markdown, exportMarkdownFilename(title)))
+            MarkdownRead.Complete(ExportedMarkdown(markdown, exportMarkdownFilename(title)), anchor)
         }
     } ?: MarkdownRead.Failed(HistoryProblem.Limit)
 } catch (failure: HistoryReadException) {

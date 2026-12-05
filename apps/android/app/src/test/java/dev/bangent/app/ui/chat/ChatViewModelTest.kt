@@ -13,8 +13,17 @@ import dev.bangent.app.data.MAX_ATTACHMENT_BYTES
 import dev.bangent.app.data.PickedFile
 import dev.bangent.app.data.ReconnectBackoff
 import dev.bangent.app.data.SessionSummaryDto
-import dev.bangent.app.data.TraceRange
-import dev.bangent.app.data.TranscriptSearchSource
+import dev.bangent.app.data.HistoryProblem
+import dev.bangent.app.data.HistorySelection
+import dev.bangent.app.data.MarkdownExportLabels
+import dev.bangent.app.data.MarkdownRead
+import dev.bangent.app.data.SearchPhase
+import dev.bangent.app.data.hit
+import dev.bangent.app.data.jsonAnswer
+import dev.bangent.app.data.page
+import dev.bangent.app.data.searchBatch
+import dev.bangent.app.data.snapshot
+import dev.bangent.app.data.user
 import dev.bangent.app.data.pickedFileFromBytes
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -412,116 +421,86 @@ class ChatViewModelTest {
     }
 
     @Test
-    fun `exportMarkdown redacts secrets and searchTranscript indexes deferred trace and tool outputs`() = runBlocking {
+    fun `first screen does not backfill and earlier action requests one versioned page at a time`() = runBlocking {
+        val history = CopyOnWriteArrayList<Pair<String?, String?>>()
         val server = startServer { request ->
-            val path = request.url.encodedPath
-            when {
-                path == "/api/sessions/s-exp" && request.method == "GET" -> MockResponse.Builder().body(
-                    """
-                    {
-                      "session": {"id":"s-exp","title":"Diagnostics & Export","project":"alpha","cwd":"/workspace/alpha","shared":false,"archived":false},
-                      "draft": "",
-                      "view": {
-                        "host": {"status": "ready"},
-                        "messages": [
-                          {"role":"user","content":"Check http://127.0.0.1:3000 with sk-proj-supersecret123456 at /workspace/alpha/secret.env"},
-                          {
-                            "role": "assistant",
-                            "timestamp": 1000,
-                            "content": [
-                              {"type":"traceSummary","contentIndex":0,"endIndex":2,"calls":["call-1"],"thoughts":1}
-                            ]
-                          },
-                          {
-                            "role": "toolResult",
-                            "toolCallId": "call-1",
-                            "toolName": "edit",
-                            "isError": false,
-                            "content": [],
-                            "outputDeferred": true
-                          },
-                          {
-                            "role": "assistant",
-                            "timestamp": 2000,
-                            "content": [
-                              {"type":"text","contentIndex":0,"text":"Updated backoff retry window."}
-                            ]
-                          }
-                        ]
-                      },
-                      "cursor": "e1:3",
-                      "history": {"before": null},
-                      "traceEpoch": "e1"
+            when (request.url.encodedPath) {
+                "/api/sessions/thread" -> jsonAnswer(snapshot(user("recent"), before = "hist-a:4"))
+                "/api/sessions/thread/events" -> sseResponse(": open\n\n")
+                "/api/sessions/thread/history" -> {
+                    val before = request.url.queryParameter("before")
+                    history += before to request.url.queryParameter("traceEpoch")
+                    when (history.size) {
+                        1 -> jsonAnswer("{}", 502)
+                        2 -> jsonAnswer(page("hist-a:2", user("middle one"), user("middle two")))
+                        else -> jsonAnswer(page(null, user("first"), user("second")))
                     }
-                    """.trimIndent(),
-                ).build()
-
-                path == "/api/sessions/s-exp/events" -> sseResponse(": open\n\n")
-
-                path == "/api/sessions/s-exp/trace" -> MockResponse.Builder().body(
-                    """
-                    {
-                      "assistants": [
-                        {
-                          "index": 1,
-                          "content": [
-                            {"type":"thinking","contentIndex":0,"thinking":"Inspecting RetryPolicy before edit."},
-                            {"type":"toolCall","contentIndex":1,"id":"call-1","name":"edit","arguments":{"path":"src/SessionSync.kt"}}
-                          ]
-                        }
-                      ]
-                    }
-                    """.trimIndent(),
-                ).build()
-
-                path == "/api/sessions/s-exp/tool-result" && request.url.queryParameter("call") == "call-1" -> MockResponse.Builder().body(
-                    """
-                    {
-                      "content": [{"type":"text","text":"Applied diff"}],
-                      "details": {"diff": "--- a/SessionSync.kt\n+++ b/SessionSync.kt\n@@ -1,1 +1,1 @@\n-val oldRetry = 1000L\n+val boundedRetry = 15000L"}
-                    }
-                    """.trimIndent(),
-                ).build()
-
-                else -> MockResponse.Builder().code(404).build()
+                }
+                else -> jsonAnswer("{}", 404)
             }
         }
-
-        val (vm, _) = withContext(mainDispatcher) { createViewModel(server, sessionId = "s-exp") }
+        val (vm, _) = withContext(mainDispatcher) { createViewModel(server, "thread") }
         withTimeout(5_000) { vm.state.first { it.loaded } }
+        delay(600)
+        assertTrue(history.isEmpty())
+        withContext(mainDispatcher) { vm.loadEarlier() }
+        withTimeout(5_000) { vm.state.first { it.earlier == EarlierHistory.Failed } }
+        withContext(mainDispatcher) { vm.loadEarlier(); vm.loadEarlier() }
+        val prepended = withTimeout(5_000) { vm.state.first { it.historyBefore == "hist-a:2" } }
+        assertEquals(3, prepended.view.messages.size)
+        delay(350)
+        assertEquals(listOf("hist-a:4" to "hist-a", "hist-a:4" to "hist-a"), history)
+        withContext(mainDispatcher) { vm.loadEarlier() }
+        val oldest = withTimeout(5_000) { vm.state.first { it.historyBefore == null } }
+        assertEquals(5, oldest.view.messages.size)
+        assertEquals("hist-a:2" to "hist-a", history.last())
+    }
 
-        val exported = vm.exportMarkdown()
-        assertEquals("diagnostics-export.md", vm.exportMarkdownFilename())
-        assertTrue(exported.startsWith("# Diagnostics & Export\n"))
-        assertTrue(exported.contains("Updated backoff retry window."))
-        assertFalse(exported.contains("sk-proj-supersecret123456"))
-        assertFalse(exported.contains("http://127.0.0.1:3000"))
-        assertFalse(exported.contains("/workspace/alpha/secret.env"))
-        assertTrue(exported.contains("[redacted]"))
-        assertTrue(exported.contains("[redacted-url]"))
-        assertTrue(exported.contains("[redacted-path]"))
-
-        // Before loading deferred trace/tool result, inline matches and deferred tool name are searchable.
-        val beforeLoad = vm.searchTranscript("edit")
-        assertEquals("1 / 1", beforeLoad.counterText)
-        assertEquals(TranscriptSearchSource.ToolName, beforeLoad.activeMatch?.source)
-        assertTrue(beforeLoad.activeMatch?.expand?.expandTrace == true)
-
-        // After loading trace + tool output, thinking, target path, and diff lines become searchable too.
-        val traceLoaded = vm.loadTrace("e1", TraceRange(1, 2))
-        assertTrue(traceLoaded != null && traceLoaded.isNotEmpty())
-        val toolLoaded = vm.loadToolResult("call-1")
-        assertTrue(toolLoaded?.diff?.contains("boundedRetry") == true)
-
-        val diffMatch = vm.searchTranscript("boundedRetry")
-        assertEquals("1 / 1", diffMatch.counterText)
-        assertEquals(TranscriptSearchSource.Diff, diffMatch.activeMatch?.source)
-        assertTrue(diffMatch.activeMatch?.expand?.expandTrace == true)
-        assertTrue(diffMatch.activeMatch?.expand?.expandStep == true)
-
-        val thoughtMatch = vm.searchTranscript("RetryPolicy")
-        assertEquals("1 / 1", thoughtMatch.counterText)
-        assertEquals(TranscriptSearchSource.Thinking, thoughtMatch.activeMatch?.source)
+    @Test
+    fun `saved selection does not splice the live view and replacement rejects an already read export`() = runBlocking {
+        val version = AtomicBoolean(false)
+        val compactStale = AtomicBoolean(false)
+        val historyReads = CopyOnWriteArrayList<String?>()
+        val oldHit = hit(0, offset = 6)
+        val server = startServer { request ->
+            when (request.url.encodedPath) {
+                "/api/sessions/thread" -> {
+                    val compact = request.url.queryParameter("trace") != "summary" && request.url.queryParameter("compact") == "1"
+                    val epoch = if (version.get()) "hist-b" else "hist-a"
+                    val before = if (compact && !compactStale.get()) null else if (compact) "host-a:2" else "$epoch:4"
+                    jsonAnswer(snapshot(user("recent"), before = before, epoch = epoch))
+                }
+                "/api/sessions/thread/search" -> jsonAnswer(searchBatch(oldHit))
+                "/api/sessions/thread/history" -> {
+                    historyReads += request.url.queryParameter("before")
+                    if (request.url.queryParameter("compact") == "1") jsonAnswer("""{"error":{"code":"stale-cursor"}}""", 409)
+                    else jsonAnswer(page(null, user("older needle")))
+                }
+                else -> jsonAnswer("{}", 404)
+            }
+        }
+        val (vm, _) = withContext(mainDispatcher) { createViewModel(server, "thread", foreground = MutableStateFlow(false)) }
+        withTimeout(5_000) { vm.state.first { it.loaded } }
+        val (revision, ready) = withContext(mainDispatcher) {
+            vm.historyRevision to (vm.readMarkdown(MarkdownExportLabels()) as MarkdownRead.Complete)
+        }
+        assertTrue(withContext(mainDispatcher) { vm.canDeliverMarkdown(revision, ready) })
+        withContext(mainDispatcher) { vm.onDraftChange("local draft"); vm.historySearch.changeQuery("needle") }
+        withTimeout(5_000) { vm.historySearch.state.first { it.hits.isNotEmpty() } }
+        withContext(mainDispatcher) { vm.historySearch.select(oldHit) }
+        val located = withTimeout(5_000) { vm.historySearch.state.first { it.selection is HistorySelection.Located } }
+        assertEquals("older needle", (located.selection as HistorySelection.Located).location.focus.sourceText)
+        assertEquals(1, vm.state.value.view.messages.size)
+        assertEquals("hist-a:4", vm.state.value.historyBefore)
+        assertEquals(listOf("hist-a:1"), historyReads)
+        version.set(true)
+        withContext(mainDispatcher) { vm.refresh() }
+        withTimeout(5_000) { vm.historySearch.state.first { it.phase == SearchPhase.Retry } }
+        assertEquals("local draft", vm.state.value.draft)
+        assertFalse(withContext(mainDispatcher) { vm.canDeliverMarkdown(revision, ready) })
+        compactStale.set(true)
+        val failed = withContext(mainDispatcher) { vm.readMarkdown(MarkdownExportLabels()) }
+        assertEquals(MarkdownRead.Failed(HistoryProblem.Changed), failed)
     }
 
     private fun snapshotJson(id: String, title: String, cursor: String?, archived: Boolean = false): String = """{

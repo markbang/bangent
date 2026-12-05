@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="history_earlier">加载更早的消息</string>
+    <string name="history_loading_earlier">正在加载更早的消息…</string>
+    <string name="history_refresh">刷新</string>
+    <string name="history_locating">正在定位已保存的匹配…</string>
+    <string name="history_showing_match">已保存的历史</string>
+    <string name="history_return">回到对话</string>
+    <string name="history_location_failed">无法打开此匹配。</string>
+    <string name="history_searching">正在搜索已保存的消息…</string>
+    <string name="history_refreshing">正在刷新已保存的历史…</string>
+    <string name="history_no_matches">没有匹配。</string>
+    <string name="history_no_matches_segment">这一段没有匹配。</string>
+    <string name="history_search_paused">还有历史可搜索。</string>
+    <string name="history_continue">继续搜索</string>
+    <string name="history_search_changed">已保存的历史已变更。</string>
+    <string name="history_search_ready">历史已就绪，请重新搜索。</string>
+    <string name="history_search_failed">无法搜索已保存的消息。</string>
+    <string name="history_invalid_query">请使用有效的搜索词，不超过 256 个字符。</string>
+    <string name="history_not_ready">已保存的历史尚未就绪。</string>
+    <string name="history_partial_trace">此处只加载匹配项的详情。</string>
+    <string name="history_saved_source">已保存源文中的匹配</string>
+    <string name="history_saved_match">已保存的匹配</string>
+    <string name="history_export_reading">正在读取完整历史…</string>
+    <string name="history_export_empty">没有可导出的已保存消息。</string>
+    <string name="history_export_changed">历史已变更，请重新导出。</string>
+    <string name="history_export_limit">历史超出导出上限。</string>
+    <string name="history_export_failed">无法读取完整历史。</string>
+    <string name="history_export_cancelled">已取消导出。</string>
+    <string name="history_clipboard_limit">内容过长，无法复制。可改为分享 Markdown 文件。</string>
+    <string name="history_copy_failed">无法复制 Markdown。</string>
+    <string name="history_share_failed">无法分享 Markdown 文件。</string>
+    <string name="history_share_opened">已打开系统分享面板。</string>
+    <string name="history_diff_excerpt">匹配附近的差异</string>
+</resources>

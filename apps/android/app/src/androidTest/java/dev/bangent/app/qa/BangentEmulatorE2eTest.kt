@@ -270,18 +270,18 @@ class BangentEmulatorE2eTest {
         composeRule.onNodeWithTag(CHAT_SEARCH_OPEN_TAG).assertIsDisplayed().performClick()
         composeRule.waitUntilNode(hasTestTag(CHAT_SEARCH_BAR_TAG))
         composeRule.onNodeWithTag(CHAT_SEARCH_INPUT_TAG).performTextInput("backoff")
-        composeRule.waitUntil(timeoutMillis = 15_000L) {
-            readNodeText(CHAT_SEARCH_COUNTER_TAG).startsWith("1 / ")
-        }
-        val enCounterFirst = readNodeText(CHAT_SEARCH_COUNTER_TAG)
-        val enTotal = enCounterFirst.substringAfter(" / ").toIntOrNull() ?: 0
-        assertTrue("Expected >=2 search matches for 'backoff', got: $enCounterFirst", enTotal >= 2)
+        composeRule.waitUntil(timeoutMillis = 15_000L) { (readNodeText(CHAT_SEARCH_COUNTER_TAG).toIntOrNull() ?: 0) >= 2 }
+        assertTrue("Opening chat and searching must not pull intervening history", server.historyRequests.isEmpty())
+        composeRule.onNodeWithTag(CHAT_SEARCH_NEXT_TAG).performClick()
+        composeRule.waitUntilNode(hasTestTag(CHAT_HISTORY_FOCUS_TAG))
         composeRule.onNodeWithTag(CHAT_SEARCH_NEXT_TAG).performClick()
         composeRule.waitUntil(timeoutMillis = 15_000L) {
             readNodeText(CHAT_SEARCH_COUNTER_TAG).startsWith("2 / ")
         }
         hideSoftKeyboard(composeRule.activity)
         waitUntilImeHidden(composeRule.activity)
+        composeRule.waitUntilNode(hasTestTag(CHAT_HISTORY_FOCUS_TAG))
+        assertTrue(readNodeText(CHAT_HISTORY_FOCUS_TAG).startsWith("Earlier notes:"))
         composeRule.waitForIdle()
         captureDeviceScreenshot("18_chat_search_en_light")
 
@@ -370,18 +370,18 @@ class BangentEmulatorE2eTest {
         composeRule.onNodeWithTag(CHAT_SEARCH_OPEN_TAG).assertIsDisplayed().performClick()
         composeRule.waitUntilNode(hasTestTag(CHAT_SEARCH_BAR_TAG))
         composeRule.onNodeWithTag(CHAT_SEARCH_INPUT_TAG).performTextInput("edit")
-        // Searching "edit" matches the deferred tool inside the collapsed trace and auto-expands it.
+        composeRule.waitUntil(timeoutMillis = 15_000L) { readNodeText(CHAT_SEARCH_COUNTER_TAG) == "1" }
+        composeRule.onNodeWithTag(CHAT_SEARCH_NEXT_TAG).performClick()
         composeRule.waitUntilText("edit apps/android/app/src/main/java/dev/bangent/app/ui/chat/SessionSync.kt")
 
-        composeRule.onNodeWithTag(CHAT_SEARCH_INPUT_TAG).performTextClearance()
+        composeRule.onNodeWithTag(CHAT_SEARCH_INPUT_TAG).performClick().performTextClearance()
         composeRule.onNodeWithTag(CHAT_SEARCH_INPUT_TAG).performTextInput("backoff")
-        composeRule.waitUntil(timeoutMillis = 15_000L) {
-            readNodeText(CHAT_SEARCH_COUNTER_TAG).startsWith("1 / ")
-        }
+        composeRule.waitUntil(timeoutMillis = 15_000L) { (readNodeText(CHAT_SEARCH_COUNTER_TAG).toIntOrNull() ?: 0) >= 2 }
         composeRule.onNodeWithTag(CHAT_SEARCH_NEXT_TAG).performClick()
-        composeRule.waitUntil(timeoutMillis = 15_000L) {
-            readNodeText(CHAT_SEARCH_COUNTER_TAG).startsWith("2 / ")
-        }
+        composeRule.waitUntilNode(hasTestTag(CHAT_HISTORY_FOCUS_TAG))
+        composeRule.onNodeWithTag(CHAT_SEARCH_NEXT_TAG).performClick()
+        composeRule.waitUntil(timeoutMillis = 15_000L) { readNodeText(CHAT_SEARCH_COUNTER_TAG).startsWith("2 / ") }
+        composeRule.waitUntilNode(hasTestTag(CHAT_HISTORY_FOCUS_TAG))
         hideSoftKeyboard(composeRule.activity)
         waitUntilImeHidden(composeRule.activity)
         composeRule.waitForIdle()
@@ -393,11 +393,10 @@ class BangentEmulatorE2eTest {
         }
     }
 
-    private fun readNodeText(tag: String): String =
-        composeRule.onNodeWithTag(tag, useUnmergedTree = true)
-            .fetchSemanticsNode()
-            .config[SemanticsProperties.Text]
-            .joinToString("") { it.text }
+    private fun readNodeText(tag: String): String = runCatching {
+        composeRule.onNodeWithTag(tag, useUnmergedTree = true).fetchSemanticsNode()
+            .config[SemanticsProperties.Text].joinToString("") { it.text }
+    }.getOrElse { "" }
 
     private companion object {
         const val HEATMAP_READOUT_TAG = "usage_heatmap_readout"
@@ -413,6 +412,7 @@ class BangentEmulatorE2eTest {
         const val CHAT_SEARCH_COUNTER_TAG = "chat_search_counter"
         const val CHAT_SEARCH_PREV_TAG = "chat_search_prev"
         const val CHAT_SEARCH_NEXT_TAG = "chat_search_next"
+        const val CHAT_HISTORY_FOCUS_TAG = "chat_history_focus"
         const val CHAT_SEARCH_CLOSE_TAG = "chat_search_close"
         const val SETTINGS_DIAGNOSTICS_RUN_TAG = "settings_diagnostics_run"
     }
