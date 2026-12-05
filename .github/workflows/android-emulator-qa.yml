@@ -12,6 +12,8 @@ on:
     paths:
       - '.github/workflows/android-emulator-qa.yml'
       - 'apps/android/scripts/emulator-qa.sh'
+      - 'apps/android/scripts/reading-qa.py'
+      - 'apps/android/scripts/reading-fixture.mjs'
       - 'apps/android/app/src/androidTest/**'
       - 'apps/android/app/src/debug/**'
 
@@ -69,6 +71,10 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+
       - name: Assemble debug and androidTest APKs
         working-directory: apps/android
         run: ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest --no-daemon
@@ -81,7 +87,7 @@ jobs:
             ~/.android/adb*
           key: avd-api35-google_apis-x86_64-pixel6-v1
 
-      - name: Run functional E2E and system rendering QA (animations disabled)
+      - name: Run functional E2E, system rendering, and cold reading QA (animations disabled)
         uses: reactivecircus/android-emulator-runner@v2.38.0
         with:
           api-level: 35
@@ -93,7 +99,7 @@ jobs:
           disable-animations: true
           disable-linux-hw-accel: false
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
-          script: bash apps/android/scripts/emulator-qa.sh e2e
+          script: bash apps/android/scripts/emulator-qa.sh e2e && bash apps/android/scripts/emulator-qa.sh reading
 
       - name: Run M3E motion showcase with screenrecord (animations enabled)
         uses: reactivecircus/android-emulator-runner@v2.38.0
@@ -136,7 +142,7 @@ jobs:
           path: ${{ runner.temp }}/android-emulator-qa
           if-no-files-found: error
 
-      - name: Verify required screenshots and M3E contact sheet
+      - name: Verify required screenshots, reading evidence, and M3E contact sheet
         run: |
           set -euo pipefail
           required=(
@@ -151,6 +157,19 @@ jobs:
             "${QA_OUT_DIR}/screenshots/09_usage_zh_dark.png"
             "${QA_OUT_DIR}/screenshots/18_chat_search_en_light.png"
             "${QA_OUT_DIR}/screenshots/19_chat_search_zh_dark.png"
+            "${QA_OUT_DIR}/reading/qa-head.txt"
+            "${QA_OUT_DIR}/reading/reading-evidence.json"
+            "${QA_OUT_DIR}/reading/reading-qa.log"
+            "${QA_OUT_DIR}/reading/fixture.log"
+            "${QA_OUT_DIR}/reading/cold-before.png"
+            "${QA_OUT_DIR}/reading/cold-after.png"
+            "${QA_OUT_DIR}/reading/cold-before.xml"
+            "${QA_OUT_DIR}/reading/cold-after.xml"
+            "${QA_OUT_DIR}/reading/old-before.png"
+            "${QA_OUT_DIR}/reading/old-after.png"
+            "${QA_OUT_DIR}/reading/sse-tail.png"
+            "${QA_OUT_DIR}/reading/expired-before.png"
+            "${QA_OUT_DIR}/reading/expired-after.png"
             "${QA_OUT_DIR}/bangent-m3e-motion.mp4"
             "${QA_OUT_DIR}/m3e-motion-contact-sheet.png"
           )
