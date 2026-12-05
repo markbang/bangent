@@ -103,9 +103,8 @@ function writeLocaleCookie(preference: LocalePreference) {
 }
 
 function readStoredPreference(): LocalePreference | undefined {
-  if (typeof localStorage === 'undefined') {return undefined}
   try {
-    const value = localStorage.getItem(storageKey)
+    const value = globalThis.localStorage?.getItem(storageKey)
     return isLocalePreference(value) ? value : undefined
   } catch {
     return undefined

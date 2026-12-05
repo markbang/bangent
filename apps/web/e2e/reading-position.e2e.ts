@@ -1,0 +1,417 @@
+import { join } from 'node:path'
+import { expect, test } from '@playwright/test'
+import type { Page } from '@playwright/test'
+import { createClient, csrfCookie, csrfHeader, parseCursor } from '@bangent/sdk'
+
+async function fixture(page: Page, origin: string) {
+  const cookies = await page.context().cookies(origin)
+  const api = createClient({ baseUrl: origin, fetch: (input, init) => {
+    const headers = new Headers(init.headers)
+    headers.set('cookie', cookies.map(({ name, value }) => `${name}=${value}`).join('; '))
+    headers.set('origin', origin)
+    headers.set(csrfHeader, cookies.find(({ name }) => name === csrfCookie)?.value ?? '')
+    return fetch(input, { ...init, headers })
+  } }).sessions
+  const create = async (title: string) => {
+    const { id } = await api.create({ project: 'app' })
+    await api.rename(id, title)
+    return id
+  }
+  const turn = async (id: string, text: string) => {
+    await api.prompt(id, { text })
+    await expect.poll(async () => {
+      const { view } = await api.get(id, { compact: true })
+      return !view.running && view.messages.at(-1)?.role === 'assistant' && view.messages.some((entry) =>
+        entry.role === 'user' && (typeof entry.content === 'string' ? entry.content === text : entry.content.some((part) => part.type === 'text' && part.text === text)))
+    }, { timeout: 30_000 }).toBe(true)
+  }
+  return { api, create, turn }
+}
+
+function thread(page: Page) {
+  const port = page.getByTestId('transcript-scroll')
+  const users = port.getByTestId('user-message')
+  const jump = page.getByTestId('jump-to-latest')
+  const reads: Array<URL> = []
+  page.on('request', (req) => {
+    const url = new URL(req.url())
+    if (req.method() === 'GET' && url.pathname.endsWith('/history')) {reads.push(url)}
+  })
+  const read = () => port.evaluate((node) => {
+    const top = node.getBoundingClientRect().top
+    const user = Array.from(node.querySelectorAll('[data-testid="user-message"]')).find((el) => {
+      const rect = el.getBoundingClientRect()
+      return rect.bottom > top && rect.top < top + node.clientHeight
+    })
+    return {
+      id: user?.getAttribute('data-turn'), marker: user?.textContent?.slice(0, 32),
+      offset: Math.round((user?.getBoundingClientRect().top ?? top) - top),
+      gap: Math.round(node.scrollHeight - node.clientHeight - node.scrollTop),
+      height: node.scrollHeight, viewport: node.clientHeight,
+    }
+  })
+  const tail = () => expect.poll(async () => (await read()).gap).toBeLessThanOrEqual(2)
+  const same = async (saved: Awaited<ReturnType<typeof read>>, label: string, soft = false) => {
+    const check = async () => {
+      const found = await read()
+      return { id: found.id, marker: found.marker, offsetWithinTwoPixels: Math.abs(saved.offset - found.offset) <= 2 }
+    }
+    const expected = { id: saved.id, marker: saved.marker, offsetWithinTwoPixels: true }
+    if (soft) {await expect.soft.poll(check, { message: label }).toEqual(expected)}
+    else {await expect.poll(check, { message: label }).toEqual(expected)}
+    const viewport = await read()
+    await test.info().attach(label, { contentType: 'application/json', body: JSON.stringify({ saved, viewport, historyReads: reads.length }) })
+  }
+  const offTail = async () => {
+    await port.hover()
+    await page.mouse.wheel(0, -1120)
+    await expect(jump).toBeVisible()
+    await expect.poll(async () => (await read()).gap).toBeGreaterThan(500)
+    const position = await read()
+    expect(position.id).toBeTruthy()
+    return position
+  }
+  const ready = async (id: string, marker: string) => {
+    await page.waitForURL(`**/s/${id}`)
+    await expect(page.getByTestId('session-actions')).toBeVisible()
+    await expect(users.filter({ hasText: marker })).toHaveCount(1)
+  }
+  const select = (title: string) => page.getByTestId('session-row').filter({ hasText: title }).click()
+  return { port, users, jump, reads, read, tail, same, offTail, ready, select }
+}
+
+const line = 'A quiet line for a stable viewport measurement. '
+const requestBefore = (url: URL | undefined) => parseCursor(url?.searchParams.get('before') ?? '')?.seq
+const shot = async (page: Page, name: string) => {
+  const dir = process.env.R9_SHOT_DIR
+  if (dir) {await page.screenshot({ path: join(dir, `${name}.png`) })}
+}
+
+// This scenario also runs on the pre-feature checkout: soft assertions diagnose all three missing transitions.
+test('returns to an ordinary position across reopen, a session switch, and browser reload without a history read', async ({ page, browser, baseURL }) => {
+  test.setTimeout(120_000)
+  const { api, create, turn } = await fixture(page, baseURL!)
+  const alpha = await create('Reading position alpha')
+  const beta = await create('Reading position beta')
+  for (let i = 0; i < 15; i++) {await turn(alpha, `${i === 0 ? 'TemporaryLighthouse' : 'QuietAlpha'}-${i} ${line.repeat(8)}`)}
+  await turn(beta, 'Independent beta')
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  const ui = thread(page)
+  await page.goto(`/s/${alpha}`)
+  await ui.ready(alpha, 'QuietAlpha-14')
+  await ui.tail()
+  const initial = await ui.read()
+  expect(initial.height).toBeGreaterThan(initial.viewport * 3)
+  expect((await api.get(alpha, { compact: true })).history.before).toBeNull()
+
+  const target = await ui.offTail()
+  await shot(page, 'reading-before-reopen')
+  await page.getByTestId('new-chat').click()
+  await expect(page.getByTestId('empty-state')).toBeVisible()
+  await ui.select('Reading position alpha')
+  await ui.ready(alpha, 'QuietAlpha-14')
+  await ui.same(target, 'reopen after New chat', true)
+  const switchedFrom = (await ui.read()).gap <= 64 ? await ui.offTail() : await ui.read()
+  await ui.select('Reading position beta')
+  await ui.ready(beta, 'Independent beta')
+  await ui.tail()
+  await ui.select('Reading position alpha')
+  await ui.ready(alpha, 'QuietAlpha-14')
+  await ui.same(switchedFrom, 'A → B → A', true)
+  const reloadedFrom = (await ui.read()).gap <= 64 ? await ui.offTail() : await ui.read()
+  await page.reload()
+  await ui.ready(alpha, 'QuietAlpha-14')
+  await ui.same(reloadedFrom, 'browser reload', true)
+  expect(ui.reads).toHaveLength(0)
+  await shot(page, 'reading-after-reload')
+  if (test.info().errors.length) {return}
+
+  const storage = () => page.evaluate(() => Object.entries(localStorage).sort(([a], [b]) => a.localeCompare(b)))
+  // Let the scroll-triggered local write settle before opening the separate, temporary result view.
+  await expect.poll(storage).not.toEqual([])
+  const saved = await storage()
+  const beforeSearch = await ui.read()
+  await page.getByTestId('transcript-search-trigger').click()
+  const search = page.getByTestId('transcript-search-input')
+  await search.fill('TemporaryLighthouse')
+  await expect(page.getByTestId('transcript-search-count')).toHaveText(/^0 \/ [1-9]/)
+  await page.getByTestId('transcript-search-next').click()
+  await expect(page.getByTestId('history-location').getByTestId('search-match')).toHaveText('TemporaryLighthouse')
+  expect(await storage()).toEqual(saved)
+  expect(JSON.stringify(saved)).not.toContain('QuietAlpha')
+  expect(JSON.stringify(saved)).not.toContain('TemporaryLighthouse')
+  await search.press('Escape')
+  await expect(page.getByTestId('history-location')).toHaveCount(0)
+  await ui.same(beforeSearch, 'return from temporary search')
+
+  await turn(alpha, 'A real append during locked reading')
+  await expect(page.getByTestId('assistant-text').filter({ hasText: 'A real append during locked reading' })).toHaveCount(1)
+  await ui.same(beforeSearch, 'locked after an SSE append')
+  await ui.jump.click()
+  await ui.tail()
+  await turn(alpha, 'A real append while following')
+  await expect(page.getByTestId('assistant-text').filter({ hasText: 'A real append while following' })).toHaveCount(1)
+  await ui.tail()
+  await page.reload()
+  await ui.ready(alpha, 'A real append while following')
+  await ui.tail()
+
+  const withoutStorage = await browser.newContext({ baseURL, storageState: await page.context().storageState() })
+  try {
+    await withoutStorage.addInitScript(() => Object.defineProperty(window, 'localStorage', {
+      get() {throw new DOMException('Storage denied by browser', 'SecurityError')},
+    }))
+    const denied = await withoutStorage.newPage()
+    await denied.goto(`/s/${alpha}`)
+    const chat = thread(denied)
+    await chat.ready(alpha, 'A real append while following')
+    await chat.tail()
+    await denied.getByTestId('composer-input').fill('Draft with browser storage denied')
+    await expect(denied.getByTestId('composer-input')).toHaveValue('Draft with browser storage denied')
+  } finally {await withoutStorage.close()}
+
+  await api.setShared(alpha, true)
+  await page.evaluate((entries) => { for (const [key, value] of entries) {localStorage.setItem(key, value)} }, saved)
+  await page.addInitScript((keys) => {
+    const get = Storage.prototype.getItem
+    const set = Storage.prototype.setItem
+    const note = (key: string) => {
+      if (keys.includes(key)) {performance.mark('accessed-owner-reading-position')}
+    }
+    Storage.prototype.getItem = function (key) { note(key); return get.call(this, key) }
+    Storage.prototype.setItem = function (key, value) { note(key); set.call(this, key, value) }
+  }, saved.map(([key]) => key))
+  await page.context().clearCookies()
+  await page.reload()
+  await expect(page.getByRole('heading', { name: 'Reading position alpha' })).toBeVisible()
+  await expect(page.getByText(/QuietAlpha-14/).first()).toBeVisible()
+  expect(await page.evaluate(() => performance.getEntriesByName('accessed-owner-reading-position').length)).toBe(0)
+  expect(await storage()).toEqual(saved)
+})
+
+test('seeks a far compact page with bounded versioned history; newer navigation wins and a replaced transcript follows the tail', async ({ page, baseURL }) => {
+  test.setTimeout(120_000)
+  const { api, create, turn } = await fixture(page, baseURL!)
+  const alpha = await create('Paged reading alpha')
+  const beta = await create('Paged reading beta')
+  await turn(alpha, `Early page prologue ${line.repeat(20)}`)
+  const marker = 'Early page reading marker'
+  await turn(alpha, `${marker} ${line.repeat(34)}`)
+  for (const n of [1, 2, 3, 4, 5]) {await turn(alpha, `Bulk page ${n}\n\n${'synthetic filler '.repeat(8500)}`)}
+  await turn(alpha, `Latest page end ${line.repeat(8)}`)
+  await turn(beta, 'Different page in beta')
+  const snapshot = await api.get(alpha, { compact: true })
+  expect(snapshot.history.before).not.toBeNull()
+  const ui = thread(page)
+  await page.goto(`/s/${alpha}`)
+  await ui.ready(alpha, 'Latest page end')
+  await expect(ui.users.filter({ hasText: marker })).toHaveCount(0)
+  const earlier = page.getByTestId('load-earlier')
+  for (let i = 0; i < 5 && await ui.users.filter({ hasText: marker }).count() === 0; i++) {
+    const shown = await ui.users.count()
+    await earlier.click()
+    await expect.poll(() => ui.users.count()).toBeGreaterThan(shown)
+  }
+  expect(ui.reads.length).toBeGreaterThan(1)
+  await ui.users.filter({ hasText: marker }).evaluate((row) => {
+    const port = row.closest<HTMLElement>('[data-testid="transcript-scroll"]')!
+    port.scrollTop += row.getBoundingClientRect().top - port.getBoundingClientRect().top + 37
+  })
+  await expect.poll(async () => (await ui.read()).marker).toContain(marker)
+  const saved = await ui.read()
+  expect(saved.offset).toBeCloseTo(-37, 0)
+  expect(Number(saved.id?.slice(1))).toBeLessThan(parseCursor(snapshot.history.before!)!.seq)
+  await shot(page, 'old-page-before-reload')
+  ui.reads.length = 0
+  await ui.select('Paged reading beta')
+  await ui.ready(beta, 'Different page in beta')
+  await ui.select('Paged reading alpha')
+  await ui.ready(alpha, 'Latest page end')
+  await ui.same(saved, 'same-version page already in browser memory')
+  expect(ui.reads).toHaveLength(0)
+  await page.reload()
+  await ui.ready(alpha, 'Latest page end')
+  await ui.same(saved, 'position on a page outside the newest compact snapshot')
+  expect(ui.reads.length).toBeGreaterThanOrEqual(1)
+  expect(ui.reads.length).toBeLessThanOrEqual(2)
+  expect(ui.reads.every((url) => url.searchParams.get('traceEpoch') === snapshot.traceEpoch && url.searchParams.get('compact') === '1')).toBe(true)
+  await shot(page, 'old-page-after-reload')
+
+  const started = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const finished = Promise.withResolvers<void>()
+  await page.route(`**/api/sessions/${alpha}/history?*`, async (route) => {
+    const response = await route.fetch()
+    started.resolve()
+    try {await release.promise; await route.fulfill({ response })} catch { /* Already aborted when the visit changed. */ }
+    finally {finished.resolve()}
+  }, { times: 1 })
+  await page.reload()
+  try {
+    await started.promise
+    await page.getByTestId('composer-input').fill('Draft stays editable while history is pending')
+    await expect(page.getByTestId('composer-input')).toHaveValue('Draft stays editable while history is pending')
+    await ui.select('Paged reading beta')
+    await ui.ready(beta, 'Different page in beta')
+    await ui.tail()
+  } finally {release.resolve()}
+  await finished.promise
+  await ui.tail()
+  await ui.select('Paged reading alpha')
+  await ui.ready(alpha, 'Latest page end')
+  await ui.same(saved, 'late response did not overwrite the saved position')
+
+  ui.reads.length = 0
+  await api.bash(alpha, 'printf round9-real-replacement')
+  await expect.poll(async () => (await api.get(alpha, { compact: true })).traceEpoch).not.toBe(snapshot.traceEpoch)
+  await expect(ui.port.getByTestId('bash-run').filter({ hasText: 'round9-real-replacement' })).toBeVisible()
+  await ui.tail()
+  await page.reload()
+  await ui.ready(alpha, 'Latest page end')
+  await ui.tail()
+  expect(ui.reads).toHaveLength(0)
+})
+
+test.describe('paging from a restored compact history window', () => {
+  for (const scenario of ['separated', 'adjacent'] as const) {
+    test(`loads a page before the first visible window when it is ${scenario}`, async ({ page, baseURL }) => {
+      test.setTimeout(120_000)
+      const { api, create, turn } = await fixture(page, baseURL!)
+      const id = await create(`Restored history ${scenario}`)
+      const firstMarker = 'History begins here'
+      const upperMarker = 'Older reading window'
+      const nearMarker = 'Reading before the latest page'
+      const lastMarker = 'Newest saved message'
+      const large = 'synthetic filler '.repeat(11_000)
+      for (const prompt of [
+        `${firstMarker}\n\n${large}`, `Divider A\n\n${large}`, `${upperMarker} ${line.repeat(20)}`,
+        `Divider B\n\n${large}`, `Divider C\n\n${large}`, `${nearMarker} ${line.repeat(20)}`,
+        `Divider D\n\n${large}`, `Divider E\n\n${large}`, lastMarker,
+      ]) {await turn(id, prompt)}
+      const snapshot = await api.get(id, { compact: true })
+      const snapshotBase = parseCursor(snapshot.history.before!)!.seq
+      const marker = scenario === 'separated' ? upperMarker : nearMarker
+      const ui = thread(page)
+      const target = ui.users.filter({ hasText: marker })
+      const earlier = ui.port.getByRole('button', { name: 'Load earlier messages', exact: true })
+      const gap = ui.port.getByRole('button', { name: 'Load missing messages', exact: true })
+      const indexes = () => ui.port.locator('[data-reading-anchor]').evaluateAll((rows) => rows.map((row) => row.getAttribute('data-reading-anchor')))
+      const firstIndex = async () => Number((await indexes())[0]?.match(/^m(\d+)/)?.[1])
+      const assertUnique = async () => {
+        const ids = await indexes()
+        expect(new Set(ids).size).toBe(ids.length)
+      }
+      const assertAnchor = async (anchor: Awaited<ReturnType<typeof ui.read>>, label: string) => {
+        expect(anchor.id).toBeTruthy()
+        const row = ui.port.locator(`[data-turn="${anchor.id}"]`)
+        const offset = () => row.evaluate((element) => {
+          const port = element.closest<HTMLElement>('[data-testid="transcript-scroll"]')!
+          return Math.round(element.getBoundingClientRect().top - port.getBoundingClientRect().top)
+        })
+        await expect.poll(async () => Math.abs((await offset()) - anchor.offset), { message: label }).toBeLessThanOrEqual(2)
+        await test.info().attach(label, { contentType: 'application/json', body: JSON.stringify({ id: anchor.id, before: anchor.offset, after: await offset() }) })
+      }
+
+      await page.emulateMedia({ reducedMotion: 'reduce' })
+      await page.goto(`/s/${id}`)
+      await ui.ready(id, lastMarker)
+      await expect(target).toHaveCount(0)
+      for (let i = 0; i < 6 && await target.count() === 0; i++) {
+        const first = await firstIndex()
+        await earlier.click()
+        await expect.poll(firstIndex).toBeLessThan(first)
+      }
+      expect(ui.reads.length).toBeGreaterThanOrEqual(scenario === 'separated' ? 2 : 1)
+      await target.evaluate((row) => {
+        const port = row.closest<HTMLElement>('[data-testid="transcript-scroll"]')!
+        port.scrollTop += row.getBoundingClientRect().top - port.getBoundingClientRect().top + 37
+      })
+      await expect.poll(async () => (await ui.read()).marker).toContain(marker)
+      const saved = await ui.read()
+      expect(saved.offset).toBe(-37)
+      ui.reads.length = 0
+      await page.reload()
+      await ui.ready(id, lastMarker)
+      await ui.same(saved, `${scenario} reading window restored`)
+      expect(ui.reads.length).toBeGreaterThanOrEqual(1)
+      expect(ui.reads.length).toBeLessThanOrEqual(2)
+      const restoredFirst = await firstIndex()
+      const restoredEnd = requestBefore(ui.reads.at(-1))!
+      expect(restoredFirst).toBeGreaterThan(0)
+      if (scenario === 'separated') {
+        expect(restoredEnd).toBeLessThan(snapshotBase)
+        await expect(gap).toHaveCount(1)
+      } else {
+        expect(restoredEnd).toBe(snapshotBase)
+        await expect(gap).toHaveCount(0)
+      }
+      await test.info().attach('restored history', { contentType: 'application/json', body: JSON.stringify({
+        restoredFirst, restoredEnd, snapshotBase, requests: ui.reads.map(requestBefore),
+      }) })
+      await expect(earlier).toHaveCount(1)
+      await assertUnique()
+
+      async function clickPage(action: typeof earlier, before: number, label: string) {
+        await action.scrollIntoViewIfNeeded()
+        const anchor = await ui.read()
+        const requested = ui.reads.length
+        await action.click()
+        await expect.poll(() => ui.reads.length).toBe(requested + 1)
+        const url = ui.reads[requested]
+        await test.info().attach(`${label} request`, { contentType: 'application/json', body: JSON.stringify({
+          requested: requestBefore(url), expected: before, count: ui.reads.length - requested,
+        }) })
+        expect.soft(requestBefore(url)).toBe(before)
+        expect(url.searchParams.get('compact')).toBe('1')
+        expect(url.searchParams.get('traceEpoch')).toBe(snapshot.traceEpoch)
+        return { anchor, requested }
+      }
+
+      await earlier.scrollIntoViewIfNeeded()
+      await shot(page, `earlier-${scenario}-before`)
+      const firstClick = await clickPage(earlier, restoredFirst, `${scenario} earlier`)
+      await expect.poll(firstIndex).toBeLessThan(restoredFirst)
+      await assertAnchor(firstClick.anchor, `${scenario} earlier preserves the viewport`)
+      expect(ui.reads).toHaveLength(firstClick.requested + 1)
+      await assertUnique()
+      await shot(page, `earlier-${scenario}-after`)
+      if (scenario === 'separated') {
+        await expect(gap).toHaveCount(1)
+        await expect(ui.users.filter({ hasText: nearMarker })).toHaveCount(0)
+        await gap.scrollIntoViewIfNeeded()
+        await shot(page, 'earlier-middle-before')
+        const additional = await clickPage(gap, snapshotBase, 'fill middle')
+        await expect(ui.users.filter({ hasText: nearMarker })).toHaveCount(1)
+        await assertAnchor(additional.anchor, 'middle page preserves the viewport')
+        expect(ui.reads).toHaveLength(additional.requested + 1)
+        await assertUnique()
+        for (let i = 0; i < 6 && await gap.count() > 0; i++) {
+          const first = await firstIndex()
+          const requested = ui.reads.length
+          const shown = (await indexes()).length
+          await gap.click()
+          await expect.poll(async () => (await indexes()).length).toBeGreaterThan(shown)
+          expect(ui.reads).toHaveLength(requested + 1)
+          expect(await firstIndex()).toBe(first)
+          await assertUnique()
+        }
+        await expect(gap).toHaveCount(0)
+        await shot(page, 'earlier-middle-after')
+      }
+      for (let i = 0; i < 6 && await earlier.count() > 0; i++) {
+        const first = await firstIndex()
+        const requested = ui.reads.length
+        await earlier.click()
+        await expect.poll(firstIndex).toBeLessThan(first)
+        expect(ui.reads).toHaveLength(requested + 1)
+        expect(requestBefore(ui.reads.at(-1))).toBe(first)
+      }
+      await expect(ui.users.first()).toContainText(firstMarker)
+      await expect(earlier).toHaveCount(0)
+      await assertUnique()
+      await test.info().attach('paging request sequence', { contentType: 'application/json', body: JSON.stringify({
+        requests: ui.reads.map(requestBefore), firstReadable: await firstIndex(),
+      }) })
+    })
+  }
+})

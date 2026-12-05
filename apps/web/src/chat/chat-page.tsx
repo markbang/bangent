@@ -47,6 +47,8 @@ import {
 } from './thread-scroll'
 import type { ThreadScrollState, ViewportMetrics } from './thread-scroll'
 import { useSession } from './use-session'
+import { measurePosition, scrollTopForPosition } from './reading-position'
+import { useReadingPosition } from './use-reading-position'
 import { HistoryMatchView } from './history-location'
 import { useHistorySearch } from './use-history-search'
 import { TranscriptSearchBar } from './transcript-search-bar'
@@ -467,6 +469,8 @@ function useStickToBottom(sessionId: string | undefined, messages: unknown, stre
   const sessionRef = useRef(sessionId)
   const stateRef = useRef<ThreadScrollState>(initialThreadScrollState())
   const lastMetricsRef = useRef<ViewportMetrics | null>(null)
+  // ResizeObserver also samples scroll metrics, but does not acknowledge a user scroll.
+  const lastScrollTop = useRef(0)
   const settleTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const content = useRef<ResizeObserver | null>(null)
   const [jumpState, setJumpState] = useState<{ session: string | undefined; showJump: boolean }>({ session: sessionId, showJump: false })
@@ -495,6 +499,7 @@ function useStickToBottom(sessionId: string | undefined, messages: unknown, stre
     }
     const settled = readViewportMetrics(node)
     lastMetricsRef.current = settled
+    lastScrollTop.current = settled.scrollTop
     commit(onJumpSettled(stateRef.current, settled))
   }
 
@@ -504,6 +509,7 @@ function useStickToBottom(sessionId: string | undefined, messages: unknown, stre
       clearSettleTimer()
       node.scrollTop = node.scrollHeight
       lastMetricsRef.current = readViewportMetrics(node)
+      lastScrollTop.current = node.scrollTop
       if (stateRef.current.jumping) {
         commit({ pinned: true, jumping: false, showJump: false })
       }
@@ -526,7 +532,7 @@ function useStickToBottom(sessionId: string | undefined, messages: unknown, stre
     }
   })
 
-  // A session opens at its latest message: the pin belongs to the session, not to the container it shares with the last one.
+  // The follow state belongs to the session, not the container it shares with the last one.
   useLayoutEffect(() => {
     sessionRef.current = sessionId
     clearSettleTimer()
@@ -535,8 +541,10 @@ function useStickToBottom(sessionId: string | undefined, messages: unknown, stre
     if (node) {
       node.scrollTop = node.scrollHeight
       lastMetricsRef.current = readViewportMetrics(node)
+      lastScrollTop.current = node.scrollTop
     } else {
       lastMetricsRef.current = null
+      lastScrollTop.current = 0
     }
   }, [sessionId])
 
@@ -600,10 +608,33 @@ function useStickToBottom(sessionId: string | undefined, messages: unknown, stre
     const node = ref.current
     if (!node) {return}
     const current = readViewportMetrics(node)
+    const changed = Math.abs(current.scrollTop - lastScrollTop.current) > 0.5
+    lastScrollTop.current = current.scrollTop
     const next = onViewportScroll(stateRef.current, lastMetricsRef.current, current)
     lastMetricsRef.current = current
     if (!next.jumping) {clearSettleTimer()}
     commit(next)
+    if (changed && !next.jumping) {return next.pinned}
+  }
+
+  const placeAt = (top: number, mode: 'lock' | 'preserve') => {
+    const node = ref.current
+    if (!node) {return}
+    if (mode === 'preserve' && shouldAutoFollow(stateRef.current)) {
+      followBottom(node, stateRef.current.jumping ? 'smooth' : 'instant')
+      return
+    }
+    clearSettleTimer()
+    node.scrollTop = top
+    const metrics = readViewportMetrics(node)
+    lastMetricsRef.current = metrics
+    lastScrollTop.current = metrics.scrollTop
+    commit(mode === 'lock' ? onUpwardIntent(stateRef.current, metrics) : onContentResize(stateRef.current, metrics))
+  }
+
+  const resetToTail = () => {
+    commit(initialThreadScrollState())
+    if (ref.current) {followBottom(ref.current, 'instant')}
   }
 
   const toBottom = () => {
@@ -653,7 +684,7 @@ function useStickToBottom(sessionId: string | undefined, messages: unknown, stre
     content.current = observer
   }
   useEffect(() => () => content.current?.disconnect(), [])
-  return { ref, onScroll, showJump, toBottom, scrollOnSend, observeContent }
+  return { ref, onScroll, showJump, toBottom, scrollOnSend, observeContent, placeAt, resetToTail }
 }
 
 /** Saves the draft a moment after it changes, and at once when the page goes away. */
@@ -732,7 +763,7 @@ let picked: string | undefined
 /** The rail's project scope. Held outside the page for the same reason: the page remounts between the new-session page and a session. */
 let scopePreference: string | undefined
 
-export function ChatPage({ sessionId: routeId, project: routeProject }: { sessionId?: string; project?: string }) {
+export function ChatPage({ sessionId: routeId, project: routeProject, readingOwner }: { sessionId?: string; project?: string; readingOwner?: string | undefined }) {
   const { t } = useI18n()
   const navigate = useNavigate()
   const [created, setCreated] = useState<string>()
@@ -891,30 +922,69 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
     ],
     [trust, dialogs, localAsks],
   )
-  const { ref: scrollRef, onScroll, showJump, toBottom, scrollOnSend, observeContent } = useStickToBottom(sessionId, transcript?.messages, view?.streaming, view?.bash, asks.length, pending.length)
-  const [earlierSession, setEarlierSession] = useState<string>()
-  const loadingEarlier = earlierSession !== undefined && earlierSession === sessionId
+  const search = useHistorySearch(sessionId, snapshot, ready ? load.traceEpoch : undefined, reload)
+  const searchOpen = search.open && ready
+  const location = search.selection.location
+  const { ref: scrollRef, onScroll, showJump, toBottom, scrollOnSend, observeContent, placeAt, resetToTail } = useStickToBottom(sessionId, transcript?.messages, view?.streaming, view?.bash, asks.length, pending.length)
+  const reading = useReadingPosition({ session: sessionId, owner: readingOwner, snapshot: ready ? load : undefined, cached: history, paused: searchOpen, node: scrollRef, lockAt: (top) => placeAt(top, 'lock'), resetToTail })
+  const olderPage = reading.page
+  const olderEnd = olderPage ? olderPage.base + olderPage.messages.length : 0
+  const historyGap = olderPage !== undefined && olderEnd < base
+  const olderView = useMemo(() => historyGap && olderPage ? createSessionView({ messages: olderPage.messages }) : undefined, [historyGap, olderPage])
+  const mainTranscript = useMemo(() => {
+    if (!transcript || !olderPage || historyGap || olderPage.base >= base) {return transcript}
+    return { ...transcript, messages: [...olderPage.messages.slice(0, base - olderPage.base), ...transcript.messages] }
+  }, [transcript, olderPage, historyGap, base])
+  const oldestBase = olderPage ? Math.min(base, olderPage.base) : base
+  const mainBase = historyGap ? base : oldestBase
+  const version = ready ? load.traceEpoch : undefined
+  type EarlierRequest = {
+    edge: 'top' | 'gap'; snapshot: NonNullable<typeof snapshot>; version: string;
+    base: number; oldestBase: number; fromBottom: number; position: ReturnType<typeof measurePosition>
+  }
+  const [earlierRequest, setEarlierRequest] = useState<EarlierRequest>()
+  const earlierAnchor = useRef<EarlierRequest | undefined>(undefined)
   const sessionsRef = useRef<HTMLElement>(null)
-  const earlierAnchor = useRef<{ sessionId: string | undefined; base: number; fromBottom: number } | null>(null)
-  const canLoadEarlier = ready && load.before !== null && load.traceEpoch !== undefined
-  const loadOlder = useCallback(() => {
+  const loadingEarlier = earlierRequest?.snapshot === snapshot && earlierRequest?.version === version ? earlierRequest?.edge : undefined
+  const canPage = ready && load.before !== null && version !== undefined
+  const canLoadEarlier = canPage && oldestBase > 0
+  const canFillGap = canPage && historyGap
+  const loadOlder = (edge: EarlierRequest['edge']) => {
     const node = scrollRef.current
-    if (loadingEarlier || !canLoadEarlier || !node) {return}
-    const anchor = { sessionId, base: load.base, fromBottom: node.scrollHeight - node.scrollTop }
+    if (loadingEarlier || !node || !snapshot || !version || !(edge === 'top' ? canLoadEarlier : canFillGap)) {return}
+    const anchor = { edge, snapshot, version, base, oldestBase, fromBottom: node.scrollHeight - node.scrollTop, position: measurePosition(node) }
+    const restored = olderPage && olderPage.base < base ? olderPage : undefined
     earlierAnchor.current = anchor
-    setEarlierSession(sessionId)
-    void loadEarlier.current().then((loaded) => {
-      if (earlierAnchor.current === anchor && !loaded) {earlierAnchor.current = null}
-      setEarlierSession((current) => current === sessionId ? undefined : current)
+    setEarlierRequest(anchor)
+    void loadEarlier.current(version, restored ? { edge, restored } : undefined).then((result) => {
+      if (result?.kind === 'restored' && restored) {reading.extendPage(restored, result.page)}
+      if (!result && earlierAnchor.current === anchor) {earlierAnchor.current = undefined}
+      setEarlierRequest((current) => current === anchor ? undefined : current)
     })
-  }, [canLoadEarlier, load, loadEarlier, loadingEarlier, scrollRef, sessionId])
+  }
   useLayoutEffect(() => {
     const node = scrollRef.current
     const anchor = earlierAnchor.current
-    if (!node || !anchor || anchor.sessionId !== sessionId || anchor.base === base) {return}
-    node.scrollTop = node.scrollHeight - anchor.fromBottom
-    earlierAnchor.current = null
-  }, [base, scrollRef, sessionId])
+    if (!node || !anchor) {return}
+    if (anchor.snapshot !== snapshot || anchor.version !== version) {earlierAnchor.current = undefined; return}
+    if (anchor.base === base && anchor.oldestBase === oldestBase) {return}
+    const top = anchor.position && scrollTopForPosition(node, anchor.position)
+    placeAt(top ?? node.scrollHeight - anchor.fromBottom, 'preserve')
+    earlierAnchor.current = undefined
+  }, [base, oldestBase, scrollRef, snapshot, version, placeAt])
+  const onThreadScroll = () => {
+    const pinned = onScroll()
+    if (pinned !== undefined) {
+      reading.cancel()
+      reading.record(pinned)
+    }
+  }
+  const jumpToLatest = () => {
+    earlierAnchor.current = undefined
+    reading.cancel()
+    reading.record(true, true)
+    toBottom()
+  }
   const hasMessages = pending.length > 0 || (transcript?.messages.some((entry) => entry.role !== 'system') ?? false) || Boolean(view?.streaming || view?.bash)
   const snapshotHasMessages = snapshot?.view.messages.some((entry) => entry.role !== 'system') ?? false
   /**
@@ -1220,6 +1290,8 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
     setHiddenNotices(new Set(view?.notices.map((notice) => notice.id)))
     setDraft('')
     setAttachments([])
+    reading.cancel()
+    reading.record(true, true)
     scrollOnSend()
     void submit({ id: crypto.randomUUID(), session: sessionId, text, files: attachments, behavior })
   }
@@ -1250,14 +1322,12 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
   const openSettings = () => void navigate({ to: '/settings' })
   const openUsage = () => void navigate({ to: '/usage' })
 
-  const search = useHistorySearch(sessionId, snapshot, ready ? load.traceEpoch : undefined, reload)
-  const searchOpen = search.open && ready
-  const location = search.selection.location
   const canSearch = ready && (hasMessages || load.before !== null || search.open)
   const retrySubmission = useCallback((item: Parameters<typeof submit>[0]) => {void submit(item)}, [submit])
 
   const openTranscriptSearch = () => {
     if (!canSearch) {return}
+    reading.cancel()
     search.show()
     requestAnimationFrame(() => {
       transcriptSearchInputRef.current?.focus({ preventScroll: true })
@@ -1273,6 +1343,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
   const searchRef = useRef<HTMLInputElement>(null)
   const onShortcut = useEffectEvent((event: KeyboardEvent) => {
     if (event.isComposing || event.defaultPrevented) {return}
+    if (!isEditableTarget(event.target) && ['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) {reading.cancel()}
     const hasModal = sheetOpen || newProjectOpen || deleteTarget !== null || sharingId !== undefined
     if (searchOpen && event.key === 'Escape' && !event.metaKey && !event.ctrlKey && !event.altKey && !hasModal) {
       event.preventDefault()
@@ -1535,14 +1606,22 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
           />
         ) : null}
 
-        <div {...props(styles.viewport)}>
+        <div {...props(styles.viewport)} onPointerDownCapture={reading.cancel} onWheelCapture={reading.cancel} onTouchMoveCapture={reading.cancel}>
           <MarkdownExportStatus {...markdownExport} />
           <LoadingStatus loading={transcriptLoading} label={t('transcript.loading')} />
-          <div ref={scrollRef} onScroll={onScroll} inert={location !== undefined} data-testid="transcript-scroll" aria-busy={transcriptLoading} {...props(styles.scroll, firstPrompt && styles.emptyScroll)}>
+          <div ref={scrollRef} onScroll={onThreadScroll} inert={location !== undefined} data-testid="transcript-scroll" aria-busy={transcriptLoading} {...props(styles.scroll, firstPrompt && styles.emptyScroll)}>
             {transcriptLoading && pending.length === 0 ? <div {...props(page.column, styles.messages)}><LoadingSkeleton kind="transcript" /></div> : null}
-            {hasMessages || canLoadEarlier ? (
+            {hasMessages || canLoadEarlier || canFillGap ? (
               <div ref={observeContent} {...props(page.column, styles.messages)}>
-                <PreviewContext value={previewContext}><MessageList view={transcript ?? emptyTranscript} sessionId={sessionId} base={base} earlier={canLoadEarlier ? loadOlder : undefined} loadingEarlier={loadingEarlier} {...(pending.length > 0 && { pending })} awaiting={awaitingResponse} retry={retrySubmission} /></PreviewContext>
+                <PreviewContext value={previewContext}>
+                  {olderView && olderPage ? (
+                    <MessageList view={olderView} base={olderPage.base} sessionId={sessionId} earlier={canLoadEarlier ? () => loadOlder('top') : undefined} loadingEarlier={loadingEarlier === 'top'} disableEarlier={loadingEarlier !== undefined} />
+                  ) : null}
+                  <MessageList view={mainTranscript ?? emptyTranscript} sessionId={sessionId} base={mainBase}
+                    earlier={historyGap ? canFillGap ? () => loadOlder('gap') : undefined : canLoadEarlier ? () => loadOlder('top') : undefined}
+                    loadingEarlier={loadingEarlier === (historyGap ? 'gap' : 'top')} disableEarlier={loadingEarlier !== undefined} historyGap={historyGap}
+                    {...(pending.length > 0 && { pending })} awaiting={awaitingResponse} retry={retrySubmission} />
+                </PreviewContext>
               </div>
             ) : null}
           </div>
@@ -1557,7 +1636,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject }: { sessio
                 data-testid="jump-to-latest"
                 data-streaming={running ? 'true' : 'false'}
                 style={[styles.jumpButton, running && styles.jumpButtonLive]}
-                onClick={toBottom}
+                onClick={jumpToLatest}
               >
                 {running ? (
                   <span aria-hidden="true" data-testid="jump-live-indicator" {...props(styles.jumpLive)}>
