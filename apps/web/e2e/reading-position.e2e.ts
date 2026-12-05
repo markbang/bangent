@@ -272,6 +272,78 @@ test('seeks a far compact page with bounded versioned history; newer navigation 
   expect(ui.reads).toHaveLength(0)
 })
 
+test('keeps locked reading through an idless SSE reset, but tails a replaced transcript', async ({ page, baseURL }) => {
+  test.setTimeout(90_000)
+  const { api, create, turn } = await fixture(page, baseURL!)
+  const id = await create('Reset while reading')
+  const first = 'Already loaded prefix'
+  await turn(id, `${first}\n\n${line.repeat(2900)}`)
+  for (let i = 0; i < 8; i++) {await turn(id, `Reset fixture ${i}\n\n${line.repeat(45)}`)}
+  const before = await api.get(id, { compact: true })
+  expect(before.history.before).toBeNull()
+  expect(before.traceEpoch).toBeTruthy()
+  const host = parseCursor(before.cursor!)!.epoch
+  const sendReset = Promise.withResolvers<void>()
+  const snapshotHeld = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const events = `**/api/sessions/${id}/events?compact=1`
+  await page.route(events, async (route) => {
+    await sendReset.promise
+    const response = await route.fetch({ headers: { ...route.request().headers(), 'last-event-id': `${host}:2147483647` } })
+    expect(response.status()).toBe(200)
+    expect(response.headers()['content-type']).toContain('text/event-stream')
+    expect(await response.text()).toMatch(/^data:\s*\{"type":"bangent_reset"\}\r?\n\r?\n$/)
+    await route.fulfill({ response })
+  }, { times: 1 })
+
+  const ui = thread(page)
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.goto(`/s/${id}`)
+  await ui.ready(id, 'Reset fixture 7')
+  const saved = await ui.offTail()
+  await page.route(`**/api/sessions/${id}?compact=1`, async (route) => {
+    const response = await route.fetch()
+    expect(response.status()).toBe(200)
+    const snapshot = await createClient({ fetch: async () => new Response(await response.text()) }).sessions.get(id)
+    expect(snapshot.traceEpoch).toBe(before.traceEpoch)
+    expect(parseCursor(snapshot.cursor!)?.seq).toBeGreaterThan(parseCursor(before.cursor!)!.seq)
+    const newBase = parseCursor(snapshot.history.before ?? '')?.seq
+    expect(newBase).toBeGreaterThan(0)
+    expect(newBase).toBeLessThan(before.view.messages.length)
+    snapshotHeld.resolve()
+    await release.promise
+    await route.fulfill({ response })
+  }, { times: 1 })
+
+  try {
+    await turn(id, `Arrived before the replacement snapshot\n\n${line.repeat(3800)}`)
+    sendReset.resolve()
+    await snapshotHeld.promise
+    await page.evaluate(() => new Promise<void>((resolve) => {requestAnimationFrame(() => requestAnimationFrame(() => resolve()))}))
+    await ui.same(saved, 'while recovery snapshot is held', true)
+    release.resolve()
+    await expect(ui.users.filter({ hasText: 'Arrived before the replacement snapshot' })).toHaveCount(1)
+    await expect(ui.users.filter({ hasText: first })).toHaveCount(1)
+    await ui.same(saved, 'after same-version snapshot', true)
+    await turn(id, 'Arrived on the recovered SSE stream')
+    await expect(ui.users.filter({ hasText: 'Arrived on the recovered SSE stream' })).toHaveCount(1)
+    await ui.same(saved, 'after recovered SSE append', true)
+    const anchors = await ui.port.locator('[data-reading-anchor]').evaluateAll((rows) => rows.map((row) => row.getAttribute('data-reading-anchor')))
+    expect(new Set(anchors).size).toBe(anchors.length)
+    expect(ui.reads).toHaveLength(0)
+
+    await api.bash(id, 'printf reset-with-new-version')
+    await expect.poll(async () => (await api.get(id, { compact: true })).traceEpoch).not.toBe(before.traceEpoch)
+    await expect(ui.port.getByTestId('bash-run').filter({ hasText: 'reset-with-new-version' })).toBeVisible()
+    await expect(ui.users.filter({ hasText: first })).toHaveCount(0)
+    await ui.tail()
+    expect(ui.reads).toHaveLength(0)
+  } finally {
+    sendReset.resolve()
+    release.resolve()
+  }
+})
+
 test.describe('paging from a restored compact history window', () => {
   for (const scenario of ['separated', 'adjacent'] as const) {
     test(`loads a page before the first visible window when it is ${scenario}`, async ({ page, baseURL }) => {

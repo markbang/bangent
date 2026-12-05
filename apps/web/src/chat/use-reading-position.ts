@@ -1,3 +1,4 @@
+import type { SessionSnapshot } from '@bangent/sdk'
 import { useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { RefObject } from 'react'
 import { api } from '../api'
@@ -7,7 +8,7 @@ import type { SessionLoad } from './use-session'
 
 type RestoredPage = ReadingPage & { visit: object; key: string }
 type Attempt = { controller: AbortController; timeout: ReturnType<typeof setTimeout>; position: ReadingPosition; page?: RestoredPage }
-type Visit = { key?: string; attempted: boolean; attempt?: Attempt; write?: { timer: ReturnType<typeof setTimeout>; run: () => void } }
+type Visit = { key?: string; snapshot?: SessionSnapshot | undefined; attempted: boolean; attempt?: Attempt; write?: { timer: ReturnType<typeof setTimeout>; run: () => void } }
 
 function stopAttempt(visit: Visit) {
   const attempt = visit.attempt
@@ -54,16 +55,17 @@ export function useReadingPosition({ session, owner, snapshot, cached, paused, n
 
   const restorePosition = useEffectEvent(() => {
     const visit = visitRef.current
-    if (visit.key !== key) {
-      if (visit.key !== undefined) {
-        cancel()
-        setRestored(undefined)
-        if (visit.write) {clearTimeout(visit.write.timer); delete visit.write}
-        resetToTail()
-      }
-      if (key === undefined) {delete visit.key}
-      else {visit.key = key}
+    const previous = visit.snapshot
+    visit.snapshot = snapshot?.snapshot
+    const replaced = previous !== undefined && previous !== visit.snapshot && snapshot?.resetReading
+    if (replaced || (visit.key !== undefined && visit.key !== key)) {
+      cancel()
+      setRestored(undefined)
+      if (visit.write) {clearTimeout(visit.write.timer); delete visit.write}
+      resetToTail()
     }
+    if (key === undefined) {delete visit.key}
+    else {visit.key = key}
     if (paused) {
       if (visit.attempt) {cancel()}
       return

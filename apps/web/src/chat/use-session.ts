@@ -15,6 +15,7 @@ export type SessionLoad =
       status: 'ready'
       snapshot: SessionSnapshot
       traceEpoch?: string
+      resetReading?: true
       view: SessionView
       connected: boolean
       restarting: boolean
@@ -77,6 +78,8 @@ export function createSessionSync(options: {
   let connected = false
   let restarting = false
   let traceEpoch: string | undefined
+  let recovering = false
+  let resetReading = false
   let stream: AbortController | undefined
 
   const publish = () => {
@@ -85,7 +88,7 @@ export function createSessionSync(options: {
       options.onLoad(restarting ? { status: 'loading', restarting: true } : { status: 'loading' })
       return
     }
-    options.onLoad({ status: 'ready', snapshot, view, connected, restarting, base, before, ...(traceEpoch !== undefined && { traceEpoch }) })
+    options.onLoad({ status: 'ready', snapshot, view, connected, restarting, base, before, ...(traceEpoch !== undefined && { traceEpoch }), ...(resetReading && { resetReading: true }) })
   }
 
   const schedule = () => {
@@ -96,14 +99,16 @@ export function createSessionSync(options: {
   const restart = () => {
     cursor = null
     traceEpoch = undefined
+    recovering = false
     stream?.abort()
     publish()
     wake()
   }
 
   const fetchSnapshot = async () => {
+    let next: SessionSnapshot
     try {
-      snapshot = await client.get(options.sessionId, { compact: true, signal: options.signal })
+      next = await client.get(options.sessionId, { compact: true, signal: options.signal })
     } catch (error) {
       if (error instanceof ApiError && (error.status === 404 || error.status === 400)) {
         if (live()) {options.onLoad({ status: 'missing' })}
@@ -111,12 +116,26 @@ export function createSessionSync(options: {
       }
       throw error
     }
+    if (!live()) {return false}
+    const nextBase = startOf(next.history.before)
+    const end = base + view.messages.length
+    // A known revision is append-only. Join only windows that meet; never assign indices across a missing interval.
+    const keep = recovering && Boolean(traceEpoch) && traceEpoch === next.traceEpoch &&
+      nextBase <= end && end <= nextBase + next.view.messages.length
+    if (keep) {
+      const suffix = next.view.messages.slice(end - nextBase)
+      view = { ...next.view, messages: suffix.length > 0 ? [...view.messages, ...suffix] : view.messages }
+    } else {
+      view = next.view
+      base = nextBase
+      before = next.history.before
+    }
+    resetReading = recovering && !keep
+    recovering = false
     restarting = false
-    traceEpoch = snapshot.traceEpoch
-    view = snapshot.view
-    cursor = snapshot.cursor
-    base = startOf(snapshot.history.before)
-    before = snapshot.history.before
+    traceEpoch = next.traceEpoch
+    snapshot = next
+    cursor = next.cursor
     publish()
     return true
   }
@@ -134,7 +153,7 @@ export function createSessionSync(options: {
           restarting = false
           schedule()
         }
-        if (record.type === 'bangent_reset') {traceEpoch = undefined; return 'reset'}
+        if (record.type === 'bangent_reset') {recovering = true; return 'reset'}
         if (record.type === 'bangent_moved') {
           options.onMoved(record.sessionId)
           return 'moved'
@@ -154,7 +173,7 @@ export function createSessionSync(options: {
   }
 
   const loadEarlier: SessionSyncController['loadEarlier'] = async (revision, scope) => {
-    if (before === null || traceEpoch !== revision || !live()) {return}
+    if (recovering || before === null || traceEpoch !== revision || !live()) {return}
     const requested = before
     const source = snapshot
     const boundary = parseCursor(requested)
@@ -162,7 +181,7 @@ export function createSessionSync(options: {
     const restoredEnd = restored ? restored.base + restored.messages.length : 0
     const end = scope?.edge === 'top' ? scope.restored.base : base
     if (!boundary || end <= 0 || end > base) {return}
-    const stillCurrent = () => live() && snapshot === source && before === requested && traceEpoch === revision
+    const stillCurrent = () => live() && !recovering && snapshot === source && before === requested && traceEpoch === revision
     try {
       const page = await readCompactPage(client, options.sessionId, revision, { epoch: boundary.epoch, seq: end }, options.signal)
       if (!page || !stillCurrent()) {return}
@@ -213,7 +232,7 @@ export function createSessionSync(options: {
         if (!live()) {return}
         connected = false
         restarting = isAgentRestarting(error)
-        if (restarting) {cursor = null; traceEpoch = undefined}
+        if (restarting) {cursor = null; traceEpoch = undefined; recovering = false}
         publish()
         if (error instanceof ApiError && error.status === 404) {return options.onLoad({ status: 'missing' })}
         await wait(retryMs)
