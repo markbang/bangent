@@ -293,4 +293,238 @@ describe('GET /api/settings/diagnostics', () => {
     expect(unavailableReport.agent.code).toBe('pi-unavailable')
     expect(unavailableReport.model).toEqual({ status: 'unavailable', provider: null, model: null, code: 'pi-unavailable' })
   })
+
+  test('rejects forged, malformed, and session-scoped Bearer credentials with 401 without leaking internals', async () => {
+    const base = tempBase()
+    const ownerKey = 'owner-diagnostics-test-key-012345'
+    put(join(agentDirOf(base), 'models.json'), {
+      providers: {
+        secretProvider: {
+          baseUrl: 'https://private-gateway.internal/v1',
+          api: 'openai-completions',
+          apiKey: secretApiKey,
+          headers: { authorization: `Bearer ${secretOAuthToken}` },
+          models: [],
+        },
+      },
+    })
+    const server = await boot(base, { env: { BANGENT_API_KEY: ownerKey } })
+    booted.push(server)
+    const sessionId = await server.session()
+    const scopedKey = server.pi.platformAccess!.sessionKey(sessionId)
+
+    // Sanity check: the session-scoped key really works on its own session, just not on diagnostics.
+    const allowed = await server.api.fetch(new Request(`http://localhost/api/sessions/${sessionId}`, {
+      headers: { authorization: `Bearer ${scopedKey}` },
+    }))
+    expect(allowed.status).toBe(200)
+
+    for (const header of [
+      'Bearer forged-invalid-token',
+      'Bearer ',
+      'Basic dXNlcjpwYXNz',
+      `Bearer ${scopedKey}`,
+    ]) {
+      const response = await server.api.fetch(new Request('http://localhost/api/settings/diagnostics', {
+        headers: { authorization: header },
+      }))
+      expect(response.status).toBe(401)
+      const raw = await response.text()
+      assertNoSensitiveData(raw, base)
+      expect(raw).not.toContain(ownerKey)
+      expect(raw).not.toContain('checkedAt')
+      expect(raw).not.toContain('sandbox')
+      expect(raw).not.toContain('private-gateway.internal')
+      expect(parseTestBody<{ error: { code: string; message: string } }>(raw)).toEqual({
+        error: { code: 'unauthorized', message: 'Sign in to continue.' },
+      })
+    }
+  })
+
+  test('enforces bounded timeout across agent response body reading and cancels unread or late streams', async () => {
+    // 1. Headers arrive immediately, body stalls past diagnosticsTimeoutMs.
+    const baseStall = tempBase()
+    let stalledBodyCancelled = false
+    const { app: stallApp } = await signedInChatApp(
+      baseStall,
+      async () => new Response(new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('{"agent":'))
+        },
+        cancel() {
+          stalledBodyCancelled = true
+        },
+      }), { status: 200, headers: { 'content-type': 'application/json' } }),
+      40,
+    )
+    const started = performance.now()
+    const stallRes = await stallApp.fetch(new Request('http://localhost/api/settings/diagnostics'))
+    expect(stallRes.status).toBe(200)
+    expect(stallRes.headers.get('cache-control')).toBe('no-store')
+    expect(performance.now() - started).toBeLessThan(1000)
+    const stallReport = parseTestBody<DiagnosticsReport>(await stallRes.text())
+    expect(stallReport.server.status).toBe('ok')
+    expect(stallReport.agent.status).toBe('unreachable')
+    expect(stallReport.agent.code).toBe('timeout')
+    expect(stallReport.sandbox).toEqual({ status: 'unknown', mode: 'unknown', latencyMs: 0, code: 'timeout' })
+    expect(stallReport.model).toEqual({ status: 'unknown', provider: null, model: null, code: 'agent-unreachable' })
+    expect(stalledBodyCancelled).toBe(true)
+
+    // 2. Non-2xx response cancels its unread body stream cleanly.
+    const baseNonOk = tempBase()
+    let nonOkCancelled = false
+    const { app: nonOkApp } = await signedInChatApp(
+      baseNonOk,
+      async () => new Response(new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode(`{"error":"${secretSandboxToken}"}`))
+        },
+        cancel() {
+          nonOkCancelled = true
+        },
+      }), { status: 503, headers: { 'content-type': 'application/json' } }),
+    )
+    const nonOkRes = await nonOkApp.fetch(new Request('http://localhost/api/settings/diagnostics'))
+    expect(nonOkRes.status).toBe(200)
+    const nonOkRaw = await nonOkRes.text()
+    assertNoSensitiveData(nonOkRaw, baseNonOk)
+    expect(parseTestBody<DiagnosticsReport>(nonOkRaw).agent.code).toBe('agent-unreachable')
+    expect(nonOkCancelled).toBe(true)
+
+    // 3. Response resolving after header timeout still has its stream cancelled.
+    const baseLate = tempBase()
+    let lateCancelled = false
+    let releaseLate: ((response: Response) => void) | undefined
+    const { app: lateApp } = await signedInChatApp(
+      baseLate,
+      () => new Promise<Response>((resolveResponse) => {
+        releaseLate = resolveResponse
+      }),
+      30,
+    )
+    const lateRes = await lateApp.fetch(new Request('http://localhost/api/settings/diagnostics'))
+    expect(lateRes.status).toBe(200)
+    expect(parseTestBody<DiagnosticsReport>(await lateRes.text()).agent.code).toBe('timeout')
+    releaseLate?.(new Response(new ReadableStream<Uint8Array>({
+      start() {},
+      cancel() {
+        lateCancelled = true
+      },
+    }), { status: 200, headers: { 'content-type': 'application/json' } }))
+    await Bun.sleep(20)
+    expect(lateCancelled).toBe(true)
+  })
+
+  test('aborts agent diagnostics chain on server timeout or client disconnect and skips subsequent local config refresh', async () => {
+    const base = tempBase()
+    const logs: Array<string> = []
+    let sandboxAborts = 0
+    let respondHealthy = false
+    const sandboxFetch = (request: Request) => {
+      if (respondHealthy) {
+        return Promise.resolve(Response.json({ ok: true }))
+      }
+      return new Promise<Response>((_resolve, reject) => {
+        const onAbort = () => {
+          sandboxAborts += 1
+          reject(new Error('aborted'))
+        }
+        if (request.signal.aborted) {
+          onAbort()
+          return
+        }
+        request.signal.addEventListener('abort', onAbort, { once: true })
+      })
+    }
+
+    const pi = await startPiService({
+      env: {
+        PATH: process.env.PATH ?? '/usr/bin:/bin',
+        HOME: join(base, 'home'),
+        BANGENT_PROVIDER: 'fake',
+        BANGENT_WORKSPACE_ROOT: projectsOf(base),
+        BANGENT_SANDBOX_URL: secretSandboxUrl,
+        BANGENT_SANDBOX_TOKEN: secretSandboxToken,
+      },
+      cwd: base,
+      home: join(base, 'home'),
+      dataDir: join(base, 'data'),
+      databasePath: join(base, 'data', 'bangent.sqlite'),
+      agentDir: agentDirOf(base),
+      diagnosticsTimeoutMs: 5000,
+      sandboxFetch,
+      log: (line) => { logs.push(line) },
+    })
+    closers.push(() => pi.close())
+    expect(pi.config.status).toBe('ready')
+    expect(pi.config.error).toBeUndefined()
+
+    // Mutate agentDir models.json so a subsequent refresh() would record a parse error and log it.
+    await Bun.write(join(agentDirOf(base), 'models.json'), '{invalid-json')
+    logs.length = 0
+
+    const databasePath = join(base, 'data', 'bangent.sqlite')
+    const sessions = new SessionStore({ path: databasePath })
+    closers.push(() => sessions.close())
+    const attachments = new AttachmentStore({ path: databasePath, root: join(base, 'data', 'attachments') })
+    closers.push(() => attachments.close())
+    const usage = new UsageStore({ path: databasePath })
+    closers.push(() => usage.close())
+    const authorization = 'Bearer test-agent'
+    const worker = createAgentApp({ authorization, pi, sessions, attachments, usage })
+
+    // 1. Server timeout cancels the agent diagnostics probe and skips local refresh.
+    const { app: timeoutApp } = await signedInChatApp(
+      base,
+      agentClient('http://agent', authorization, async (r) => worker.fetch(r)),
+      40,
+    )
+    const timeoutRes = await timeoutApp.fetch(new Request('http://localhost/api/settings/diagnostics'))
+    expect(timeoutRes.status).toBe(200)
+    expect(timeoutRes.headers.get('cache-control')).toBe('no-store')
+    const timeoutReport = parseTestBody<DiagnosticsReport>(await timeoutRes.text())
+    expect(timeoutReport.agent.code).toBe('timeout')
+    expect(timeoutReport.sandbox.code).toBe('timeout')
+    await Bun.sleep(40)
+    expect(sandboxAborts).toBe(1)
+    expect(logs).toEqual([])
+    expect(pi.config.error).toBeUndefined()
+
+    // 2. Client disconnect (aborted request signal) propagates to the agent and skips local refresh.
+    const { app: clientAbortApp } = await signedInChatApp(
+      base,
+      agentClient('http://agent', authorization, async (r) => worker.fetch(r)),
+      5000,
+    )
+    const clientController = new AbortController()
+    setTimeout(() => clientController.abort(), 25)
+    const abortedRes = await clientAbortApp.fetch(
+      new Request('http://localhost/api/settings/diagnostics', { signal: clientController.signal }),
+    )
+    expect(abortedRes.status).toBe(200)
+    expect(parseTestBody<DiagnosticsReport>(await abortedRes.text()).agent.code).toBe('agent-unreachable')
+    await Bun.sleep(40)
+    expect(sandboxAborts).toBe(2)
+    expect(logs).toEqual([])
+    expect(pi.config.error).toBeUndefined()
+
+    // 3. Pre-aborted signal on agent diagnostics rejects immediately without touching sandbox or local refresh.
+    let preAbortedError: unknown
+    try {
+      await pi.settings.diagnostics({ signal: AbortSignal.abort() })
+    } catch (error) {
+      preAbortedError = error
+    }
+    expect(preAbortedError).toBeInstanceOf(Error)
+    expect(sandboxAborts).toBe(2)
+    expect(logs).toEqual([])
+    expect(pi.config.error).toBeUndefined()
+
+    // 4. Control: an un-aborted diagnostics call runs refresh() and observes the mutated models.json.
+    respondHealthy = true
+    const liveReport = await pi.settings.diagnostics()
+    expect(liveReport.sandbox.status).toBe('ok')
+    expect(pi.config.error).toContain('models.json')
+    expect(logs.length).toBeGreaterThan(0)
+  })
 })

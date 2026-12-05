@@ -16,6 +16,7 @@ const expected = [
   'x',
   'chevron-down',
   'copy',
+  'download',
   'rotate-ccw',
   'play',
   'arrow-up-right',

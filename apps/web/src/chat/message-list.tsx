@@ -9,6 +9,7 @@ import { ReplyText } from './reply-text'
 import { ToolTrace } from './tool-trace'
 import { blocksOf, formatDuration } from './transcript';
 import type { Block } from './transcript';
+import { HighlightedText, useAutoExpandForSearch, useTranscriptSearch } from './transcript-search-context'
 import { formatCost, formatTokens } from './usage'
 
 const styles = create({
@@ -93,12 +94,15 @@ const styles = create({
   },
 })
 
-function Collapsed({ label, text, testId }: { label: string; text: string; testId: string }) {
+function Collapsed({ label, text, testId, blockId }: { label: string; text: string; testId: string; blockId: string }) {
   const [open, setOpen] = useState(false)
+  const search = useTranscriptSearch()
+  const shouldExpand = Boolean(search?.activeMatch?.expand.summary && search.activeMatch.expand.blockId === blockId)
+  useAutoExpandForSearch(open, setOpen, shouldExpand, search)
   return (
     <div data-testid={testId}>
       <Disclosure open={open} onOpenChange={setOpen} trigger={<span {...props(styles.summary)}>{label}</span>}>
-        <pre {...props(styles.mono)}>{text}</pre>
+        <pre {...props(styles.mono)}><HighlightedText text={text} scopeId={blockId} slot="summary" /></pre>
       </Disclosure>
     </div>
   )
@@ -108,15 +112,20 @@ function AssistantBlock({ block, last, running, sessionId }: { block: Exclude<Bl
   const { t } = useI18n()
   switch (block.kind) {
     case 'text':
-      return <ReplyText text={block.text} streaming={block.streaming} />
+      return <ReplyText text={block.text} streaming={block.streaming} searchScope={{ blockId: block.id }} />
     case 'trace':
-      return <ToolTrace items={block.items} pending={running && last} {...(sessionId !== undefined && { sessionId })} />
+      return <ToolTrace items={block.items} blockId={block.id} pending={running && last} {...(sessionId !== undefined && { sessionId })} />
     case 'bash':
       return (
         <div data-testid="bash-run">
           <pre {...props(styles.mono)}>
-            <span {...props(styles.command)}>$ {block.command}</span>
-            {block.output ? `\n${block.output.replace(/\n$/, '')}` : ''}
+            <span {...props(styles.command)}>$ <HighlightedText text={block.command} scopeId={block.id} slot="bash-command" /></span>
+            {block.output ? (
+              <>
+                {'\n'}
+                <HighlightedText text={block.output.replace(/\n$/, '')} scopeId={block.id} slot="bash-output" />
+              </>
+            ) : null}
           </pre>
           {block.running ? null : block.cancelled || (block.exitCode !== undefined && block.exitCode !== 0) ? (
             <p {...props(styles.caption, styles.error)}>{block.cancelled ? t('transcript.cancelled') : t('transcript.exit', { code: block.exitCode ?? 0 })}</p>
@@ -124,11 +133,11 @@ function AssistantBlock({ block, last, running, sessionId }: { block: Exclude<Bl
         </div>
       )
     case 'summary':
-      return <Collapsed testId="summary" label={block.title} text={block.text} />
+      return <Collapsed testId="summary" label={block.title} text={block.text} blockId={block.id} />
     case 'note':
       return (
         <p data-testid={block.tone === 'error' ? 'reply-error' : 'reply-note'} {...props(styles.caption, block.tone === 'error' && styles.error)}>
-          {block.text}
+          <HighlightedText text={block.text} scopeId={block.id} slot="note" />
         </p>
       )
     case 'metrics': {
@@ -185,8 +194,8 @@ export function MessageList({
       {blocks.map((block, index) => {
         if (block.kind === 'user') {
           return (
-            <li key={block.id} aria-label={t('common.you')} data-testid="user-message" data-turn={block.id} {...props(styles.user)}>
-              {block.text ? <p {...props(styles.text)}>{block.text}</p> : null}
+            <li key={block.id} aria-label={t('common.you')} data-testid="user-message" data-turn={block.id} data-search-block-id={block.id} {...props(styles.user)}>
+              {block.text ? <p {...props(styles.text)}><HighlightedText text={block.text} scopeId={block.id} slot="user" /></p> : null}
               {block.images.length > 0 ? (
                 <div {...props(styles.images)}>
                   {block.images.map((image, at) => (
@@ -198,7 +207,7 @@ export function MessageList({
           )
         }
         return (
-          <li key={block.id} aria-label={t('common.bangent')} data-testid={block.kind === 'text' ? 'assistant-message' : undefined} {...props(styles.assistant)}>
+          <li key={block.id} aria-label={t('common.bangent')} data-testid={block.kind === 'text' ? 'assistant-message' : undefined} data-search-block-id={block.id} {...props(styles.assistant)}>
             <AssistantBlock block={block} last={index === blocks.length - 1} running={view.running} sessionId={sessionId} />
           </li>
         )

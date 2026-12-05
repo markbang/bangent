@@ -1,6 +1,6 @@
 import { create, props as stylexProps, when } from '@stylexjs/stylex'
 import {
-  Archive, ArchiveArrowUp, ArrowDown, ChartColumn, ArrowLeft, ArrowUp, ArrowUpRight, Check, ChevronDown, Copy, Ellipsis, Folder,
+  Archive, ArchiveArrowUp, ArrowDown, ChartColumn, ArrowLeft, ArrowUp, ArrowUpRight, Check, ChevronDown, Copy, Download, Ellipsis, Folder,
   LoaderCircle, Moon, PanelLeft, PanelRight, Paperclip, Pencil, Play, Plus,
   RotateCcw, Search, Share2, SlidersHorizontal, Square, Sun, Trash2, X,
 } from 'lucide-react'
@@ -28,6 +28,7 @@ const icons = {
   x: X,
   'chevron-down': ChevronDown,
   copy: Copy,
+  download: Download,
   'rotate-ccw': RotateCcw,
   play: Play,
   'arrow-up-right': ArrowUpRight,

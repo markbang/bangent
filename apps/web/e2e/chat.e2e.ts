@@ -1002,7 +1002,14 @@ test('icon actions have names, focus rings and phone-sized targets; session acti
   const sendBox = (await page.getByTestId('send-button').boundingBox())!
   expect(Math.min(sendBox.width, sendBox.height)).toBeGreaterThanOrEqual(44)
   await more.click()
-  await expect(page.getByRole('menu').getByRole('menuitem')).toHaveText(['Share session', 'Rename session', 'Archive session', 'Delete session'])
+  await expect(page.getByRole('menu').getByRole('menuitem')).toHaveText([
+    'Share session',
+    'Download Markdown',
+    'Copy Markdown',
+    'Rename session',
+    'Archive session',
+    'Delete session',
+  ])
   await page.keyboard.press('Escape')
   await expect(more).toBeFocused()
 

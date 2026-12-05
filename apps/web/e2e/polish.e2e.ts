@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, test } from '@playwright/test'
 import type { Page } from '@playwright/test'
@@ -1016,6 +1016,363 @@ test.describe('Round 6: diagnostics check and archived session restore workflow'
 
       await page.getByTestId('sessions-close').click()
       await expect(banner).toHaveCount(0)
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBe(0)
+      expect(errors).toEqual([])
+    } finally {
+      await mobileContext.close()
+    }
+  })
+})
+
+test.describe('in-session search and markdown export', () => {
+  test('searches across prose/code/folded diff/tool trace, preserves scroll lock, and exports sanitized Markdown on desktop EN light and mobile ZH dark', async ({ browser, baseURL }) => {
+    test.setTimeout(90_000)
+
+    const shotDir = process.env.R7_SHOT_DIR
+    if (shotDir) {
+      mkdirSync(shotDir, { recursive: true })
+    }
+
+    const diffLines = [
+      'diff --git a/apps/web/src/chat/transcript-search.ts b/apps/web/src/chat/transcript-search.ts',
+      'index 1111111..2222222 100644',
+      '--- a/apps/web/src/chat/transcript-search.ts',
+      '+++ b/apps/web/src/chat/transcript-search.ts',
+      '@@ -1,24 +1,24 @@',
+      ...Array.from({ length: 24 }, (_, i) => (
+        i === 21
+          ? '+const hiddenDiffMarker = "AuroraSignal_DiffLine21"'
+          : i % 2 === 0
+            ? `-const prevLine_${i} = ${i}`
+            : `+const nextLine_${i} = ${i}`
+      )),
+    ]
+
+    const richPrompt = [
+      '[[echo]] Summary for AuroraSignal check with test redaction targets:',
+      'Header Bearer secret-demo-token-123456 and http://127.0.0.1:3102/internal and /home/owner/private/key.pem',
+      '',
+      '```ts',
+      'export const codeMarker = "AuroraSignal_CodeBlock"',
+      '```',
+      '',
+      '```diff',
+      ...diffLines,
+      '```',
+    ].join('\n')
+
+    const fillerLines = Array.from({ length: 18 }, (_, i) => `Filler line ${i + 1}: steady neutral reading rhythm for scroll lock verification.`).join('\n')
+
+    // 1. Seed a single rich session containing prose, code block, folded large diff, tool trace output, and enough height to scroll.
+    let sessionPath: string
+    const seedContext = await browser.newContext({
+      baseURL,
+      viewport: { width: 1440, height: 900 },
+      storageState: ownerState,
+    })
+    try {
+      const page = await seedContext.newPage()
+      await page.goto('/', { waitUntil: 'load' })
+      await sendPrompt(page, richPrompt)
+      await expect(page).toHaveURL(/\/s\/[0-9a-f-]{36}$/)
+      await expect(page.getByTestId('diff-block')).toBeVisible()
+      await expect(page.getByTestId('stop-button')).toHaveCount(0)
+
+      await sendPrompt(page, '[[bash: echo AuroraSignal_ToolOutput]]')
+      await expect(page.getByTestId('tool-group')).toBeVisible()
+      await expect(page.getByTestId('stop-button')).toHaveCount(0)
+
+      await sendPrompt(page, `[[echo]] Tail block 1\n\n${fillerLines}`)
+      await expect(page.getByTestId('assistant-message').last()).toContainText('Tail block 1')
+      await expect(page.getByTestId('stop-button')).toHaveCount(0)
+
+      await sendPrompt(page, `[[echo]] Tail block 2\n\n${fillerLines}`)
+      await expect(page.getByTestId('assistant-message').last()).toContainText('Tail block 2')
+      await expect(page.getByTestId('stop-button')).toHaveCount(0)
+
+      sessionPath = new URL(page.url()).pathname
+    } finally {
+      await seedContext.close()
+    }
+
+    // 2. Desktop 1440px, EN, Light: shortcuts (without hijacking Ctrl+F), search navigation, auto-expand diff & tool trace, scroll lock preservation, and Markdown download/copy.
+    const deskContext = await browser.newContext({
+      baseURL,
+      viewport: { width: 1440, height: 900 },
+      locale: 'en-US',
+      colorScheme: 'light',
+      acceptDownloads: true,
+      storageState: ownerState,
+    })
+    try {
+      const page = await deskContext.newPage()
+      const errors = trackErrors(page)
+      await page.goto(sessionPath, { waitUntil: 'load' })
+      await expect(page.locator('html')).toHaveAttribute('lang', 'en')
+      await expect(page.locator('html')).toHaveCSS('color-scheme', 'light')
+      await expect(page.getByTestId('diff-block')).toHaveAttribute('data-folded', 'true')
+      await expect(page.getByTestId('tool-summary')).toHaveAttribute('aria-expanded', 'false')
+
+      // Never hijack native Ctrl+F / Cmd+F.
+      const nativeFindPrevented = await page.evaluate(() => {
+        const ctrlEvent = new KeyboardEvent('keydown', { key: 'f', ctrlKey: true, cancelable: true, bubbles: true })
+        window.dispatchEvent(ctrlEvent)
+        const metaEvent = new KeyboardEvent('keydown', { key: 'f', metaKey: true, cancelable: true, bubbles: true })
+        window.dispatchEvent(metaEvent)
+        return ctrlEvent.defaultPrevented || metaEvent.defaultPrevented
+      })
+      expect(nativeFindPrevented).toBe(false)
+      await expect(page.getByTestId('transcript-search-bar')).toHaveCount(0)
+
+      // Open via non-editable `/` shortcut, close via Esc, reopen via Ctrl+Shift+F.
+      await page.locator('header h1').click()
+      await page.keyboard.press('/')
+      const searchBar = page.getByTestId('transcript-search-bar')
+      const searchInput = page.getByTestId('transcript-search-input')
+      await expect(searchBar).toBeVisible()
+      await expect(searchInput).toBeFocused()
+      await page.keyboard.press('Escape')
+      await expect(searchBar).toHaveCount(0)
+
+      await page.keyboard.press('Control+Shift+f')
+      await expect(searchBar).toBeVisible()
+      await expect(searchInput).toBeFocused()
+
+      // Search case-insensitively across all loaded content.
+      await searchInput.fill('aurorasignal')
+      const countBadge = page.getByTestId('transcript-search-count')
+      await expect(countBadge).toBeVisible()
+      const initialCountText = (await countBadge.textContent()) ?? ''
+      const countMatch = /^1 \/ (\d+)$/.exec(initialCountText.trim())
+      expect(countMatch).not.toBeNull()
+      const totalMatches = Number(countMatch?.[1] ?? 0)
+      expect(totalMatches).toBeGreaterThanOrEqual(6)
+
+      // Active match vs inactive matches are visually distinguished.
+      await expect(page.locator('[data-testid="search-match"][data-search-active="true"]')).toHaveCount(1)
+
+      // Step forward until the folded diff block automatically expands to reveal AuroraSignal_DiffLine21.
+      const diffBlock = page.getByTestId('diff-block').first()
+      let diffExpanded = false
+      for (let step = 0; step < totalMatches; step++) {
+        if ((await diffBlock.getAttribute('data-folded')) === 'false') {
+          diffExpanded = true
+          break
+        }
+        await page.keyboard.press('Enter')
+      }
+      expect(diffExpanded).toBe(true)
+      const activeDiffMark = diffBlock.locator('[data-testid="search-match"][data-search-active="true"]')
+      await expect(activeDiffMark).toBeVisible()
+      await expect(diffBlock.getByTestId('diff-block-content')).toContainText('AuroraSignal_DiffLine21')
+
+      if (shotDir) {
+        await page.screenshot({ path: join(shotDir, 'desktop-1440-en-light-search-diff.png') })
+      }
+
+      // Continue stepping until the collapsed historical tool trace automatically expands to highlight its bash target.
+      const toolGroup = page.getByTestId('tool-group').first()
+      let toolTraceMatched = false
+      for (let step = 0; step < totalMatches; step++) {
+        await page.keyboard.press('Enter')
+        const activeInTrace = await toolGroup.locator('[data-testid="search-match"][data-search-active="true"]').count()
+        if (activeInTrace === 1) {
+          toolTraceMatched = true
+          break
+        }
+      }
+      expect(toolTraceMatched).toBe(true)
+      await expect(toolGroup.getByTestId('tool-summary')).toHaveAttribute('aria-expanded', 'true')
+      await expect(toolGroup.locator('[data-testid="search-match"][data-search-active="true"]')).toBeVisible()
+
+      // Shift+Enter steps backward cleanly.
+      const beforeBack = (await countBadge.textContent())?.trim() ?? ''
+      await page.keyboard.press('Shift+Enter')
+      const afterBack = (await countBadge.textContent())?.trim() ?? ''
+      expect(afterBack).not.toBe(beforeBack)
+
+      // Zero-match state displays 0 / 0 and disables prev/next.
+      await searchInput.fill('nonexistent-signal-zzz-999')
+      await expect(countBadge).toHaveText('0 / 0')
+      await expect(page.getByTestId('transcript-search-prev')).toBeDisabled()
+      await expect(page.getByTestId('transcript-search-next')).toBeDisabled()
+      await expect(page.getByTestId('search-match')).toHaveCount(0)
+
+      // Jump back to top match so viewport is scrolled well away from bottom, then close search and verify reading lock & jump pill stay intact.
+      await searchInput.fill('aurorasignal')
+      await expect(countBadge).toHaveText(`1 / ${totalMatches}`)
+      const jumpPill = page.getByTestId('jump-to-latest')
+      await expect(jumpPill).toBeVisible()
+      const scrollTopBeforeClose = await page.getByTestId('transcript-scroll').evaluate((node) => node.scrollTop)
+
+      await page.keyboard.press('Escape')
+      await expect(searchBar).toHaveCount(0)
+      await expect(page.getByTestId('search-match')).toHaveCount(0)
+      await expect(jumpPill).toBeVisible()
+      const scrollTopAfterClose = await page.getByTestId('transcript-scroll').evaluate((node) => node.scrollTop)
+      expect(Math.abs(scrollTopAfterClose - scrollTopBeforeClose)).toBeLessThan(80)
+
+      // Clicking jump-to-latest still smoothly returns to the bottom.
+      await jumpPill.click()
+      await expect(jumpPill).toHaveCount(0)
+
+      // Run a live bash tool whose stdout contains a needle not present in the command itself, then verify search auto-expands BOTH tool trace and tool output panel.
+      await sendPrompt(page, '[[bash: printf "ToolOut_%s" "OnlyNeedle"]]')
+      await expect(page.getByTestId('tool-group')).toHaveCount(2)
+      const liveToolGroup = page.getByTestId('tool-group').last()
+      await expect(liveToolGroup).toBeVisible()
+      await expect(page.getByTestId('stop-button')).toHaveCount(0)
+      await expect(liveToolGroup.getByTestId('tool-summary')).toHaveAttribute('aria-expanded', 'false')
+
+      await page.getByTestId('transcript-search-trigger').click()
+      await expect(searchBar).toBeVisible()
+      await searchInput.fill('ToolOut_OnlyNeedle')
+      await expect(countBadge).toHaveText(/^1 \/ [12]$/)
+      await expect(liveToolGroup.getByTestId('tool-summary')).toHaveAttribute('aria-expanded', 'true')
+      await expect(liveToolGroup.getByTestId('tool-step-panel')).toBeVisible()
+      await expect(liveToolGroup.locator('[data-testid="tool-step-panel"] [data-testid="search-match"][data-search-active="true"]')).toBeVisible()
+
+      if (shotDir) {
+        await page.screenshot({ path: join(shotDir, 'desktop-1440-en-light-search-tool.png') })
+      }
+
+      await page.keyboard.press('Escape')
+      await expect(searchBar).toHaveCount(0)
+
+      // Markdown download via session actions menu: verify filename and sanitized content (no secrets or internal paths).
+      const downloadPromise = page.waitForEvent('download')
+      await page.getByTestId('session-actions').click()
+      await page.getByRole('menuitem', { name: 'Download Markdown' }).click()
+      const download = await downloadPromise
+      expect(download.suggestedFilename()).toMatch(/\.md$/)
+      expect(download.suggestedFilename()).not.toContain('/')
+      const downloadedPath = await download.path()
+      expect(downloadedPath).toBeTruthy()
+      const exportedMd = readFileSync(downloadedPath, 'utf8')
+      expect(exportedMd).toContain('# ')
+      expect(exportedMd).toContain('AuroraSignal')
+      expect(exportedMd).not.toContain('secret-demo-token-123456')
+      expect(exportedMd).not.toContain('127.0.0.1:3102')
+      expect(exportedMd).not.toContain('/home/owner/private/key.pem')
+      expect(exportedMd).toContain('[redacted]')
+      expect(exportedMd).toContain('[redacted-url]')
+      expect(exportedMd).toContain('[redacted-path]')
+
+      // Markdown one-click copy via session actions menu: verify feedback and sanitized clipboard text.
+      await page.evaluate(() => {
+        Object.defineProperty(navigator, 'clipboard', {
+          configurable: true,
+          value: {
+            writeText: (text: string) => {
+              document.documentElement.dataset.copiedMarkdown = text
+              return Promise.resolve()
+            },
+          },
+        })
+      })
+      await page.getByTestId('session-actions').click()
+      await page.getByRole('menuitem', { name: 'Copy Markdown' }).click()
+      await expect(page.getByTestId('export-feedback')).toContainText('Copied Markdown')
+      const copiedMd = await page.evaluate(() => document.documentElement.dataset.copiedMarkdown ?? '')
+      expect(copiedMd).toContain('AuroraSignal')
+      expect(copiedMd).not.toContain('secret-demo-token-123456')
+      expect(copiedMd).not.toContain('/home/owner/private/key.pem')
+
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBe(0)
+      expect(errors).toEqual([])
+    } finally {
+      await deskContext.close()
+    }
+
+    // 3. Mobile 390px, ZH, Dark, coarse touch: >=44px targets on search & export menu, auto-expand, copy feedback, zero horizontal overflow.
+    const mobileContext = await browser.newContext({
+      baseURL,
+      viewport: { width: 390, height: 844 },
+      isMobile: true,
+      hasTouch: true,
+      locale: 'zh-CN',
+      colorScheme: 'dark',
+      storageState: ownerState,
+    })
+    try {
+      const page = await mobileContext.newPage()
+      const errors = trackErrors(page)
+      await page.goto(sessionPath, { waitUntil: 'load' })
+      await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN')
+      await expect(page.locator('html')).toHaveCSS('color-scheme', 'dark')
+
+      const searchTrigger = page.getByTestId('transcript-search-trigger')
+      await expect(searchTrigger).toBeVisible()
+      const triggerBox = await searchTrigger.evaluate((el) => el.getBoundingClientRect())
+      expect(triggerBox.width).toBeGreaterThanOrEqual(43.5)
+      expect(triggerBox.height).toBeGreaterThanOrEqual(43.5)
+
+      await searchTrigger.click()
+      const searchBar = page.getByTestId('transcript-search-bar')
+      const searchInput = page.getByTestId('transcript-search-input')
+      await expect(searchBar).toBeVisible()
+
+      // Verify all search controls meet >=44px touch target requirement on compact/coarse screens.
+      for (const testId of ['transcript-search-input', 'transcript-search-prev', 'transcript-search-next', 'transcript-search-close']) {
+        const box = await page.getByTestId(testId).evaluate((el) => el.getBoundingClientRect())
+        expect(box.height, `${testId} height`).toBeGreaterThanOrEqual(43.5)
+        if (testId !== 'transcript-search-input') {
+          expect(box.width, `${testId} width`).toBeGreaterThanOrEqual(43.5)
+        }
+      }
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBe(0)
+
+      await searchInput.fill('aurorasignal')
+      const countBadge = page.getByTestId('transcript-search-count')
+      await expect(countBadge).toBeVisible()
+      const mobileCount = /^1 \/ (\d+)$/.exec(((await countBadge.textContent()) ?? '').trim())
+      expect(mobileCount).not.toBeNull()
+      const total = Number(mobileCount?.[1] ?? 0)
+      expect(total).toBeGreaterThanOrEqual(6)
+
+      // Tap next until folded diff expands on 390px mobile and active match is visible.
+      const diffBlock = page.getByTestId('diff-block').first()
+      let mobileDiffExpanded = false
+      for (let i = 0; i < total; i++) {
+        if ((await diffBlock.getAttribute('data-folded')) === 'false') {
+          mobileDiffExpanded = true
+          break
+        }
+        await page.getByTestId('transcript-search-next').click()
+      }
+      expect(mobileDiffExpanded).toBe(true)
+      await expect(diffBlock.locator('[data-testid="search-match"][data-search-active="true"]')).toBeVisible()
+      expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBe(0)
+
+      if (shotDir) {
+        await page.screenshot({ path: join(shotDir, 'mobile-390-zh-dark-search.png') })
+      }
+
+      await page.getByTestId('transcript-search-close').click()
+      await expect(searchBar).toHaveCount(0)
+      await expect(page.getByTestId('search-match')).toHaveCount(0)
+
+      // Open session menu, verify Chinese export items have >=44px touch height, capture screenshot, and verify copy feedback.
+      await page.evaluate(() => {
+        Object.defineProperty(navigator, 'clipboard', {
+          configurable: true,
+          value: { writeText: () => Promise.resolve() },
+        })
+      })
+      await page.getByTestId('session-actions').click()
+      const downloadItem = page.getByRole('menuitem', { name: '下载 Markdown' })
+      const copyItem = page.getByRole('menuitem', { name: '复制 Markdown' })
+      await expect(downloadItem).toBeVisible()
+      await expect(copyItem).toBeVisible()
+      expect((await downloadItem.evaluate((el) => el.getBoundingClientRect())).height).toBeGreaterThanOrEqual(43.5)
+      expect((await copyItem.evaluate((el) => el.getBoundingClientRect())).height).toBeGreaterThanOrEqual(43.5)
+
+      if (shotDir) {
+        await page.screenshot({ path: join(shotDir, 'mobile-390-zh-dark-menu.png') })
+      }
+
+      await copyItem.click()
+      await expect(page.getByTestId('export-feedback')).toContainText('已复制 Markdown')
       expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBe(0)
       expect(errors).toEqual([])
     } finally {
