@@ -162,7 +162,9 @@ const server = serve({
     if (!match) { return failure('not-found', 404) }
     const [, id, action] = match
     const saved = messages[id]
-    const compact = sharing && searchParams.get('compact') === '1'
+    const trace = searchParams.get('trace')
+    // Android's live snapshot sends trace=summary with compact=1 as a fallback, not as an export.
+    const compact = sharing && trace === null && searchParams.get('compact') === '1'
     if (!action) {
       if (!compact) { snapshots[id]++ }
       const page = compact ? exportPage(saved, saved.length) : { base: Math.max(0, saved.length - 24), messages: saved.slice(-24) }
@@ -183,7 +185,6 @@ const server = serve({
     if (action === 'history') {
       const previous = searchParams.get('before')
       const epoch = searchParams.get('traceEpoch')
-      const trace = searchParams.get('trace')
       if (!compact) { requests.push({ id, before: previous, epoch, trace }) }
       const match = /^([\w-]+):(\d+)$/.exec(previous ?? '')
       const end = Number(match?.[2] ?? 0)

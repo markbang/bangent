@@ -306,6 +306,7 @@ class ReadingQa:
         compact = [None] + [f"host-a:{end}" for end in (72, 48, 30, 24, 18, 12, 6)]
 
         initial = self.http()
+        require(initial["exportReads"] == [], "Compact export reads were recorded before requesting Share Markdown")
         self.request_share()
         component, target = self.chooser()
         self.capture("share-chooser")

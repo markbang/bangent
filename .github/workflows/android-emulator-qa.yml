@@ -14,6 +14,7 @@ on:
       - 'apps/android/scripts/emulator-qa.sh'
       - 'apps/android/scripts/reading-qa.py'
       - 'apps/android/scripts/reading-fixture.mjs'
+      - 'apps/android/scripts/reading-fixture-smoke.py'
       - 'apps/android/scripts/share-receiver/**'
       - 'apps/android/app/src/androidTest/**'
       - 'apps/android/app/src/debug/**'
@@ -75,6 +76,9 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.5
+
+      - name: Check the Android reading fixture HTTP contract
+        run: python3 apps/android/scripts/reading-fixture-smoke.py
 
       - name: Assemble debug and androidTest APKs
         working-directory: apps/android
