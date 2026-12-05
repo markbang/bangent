@@ -14,8 +14,24 @@ from xml.etree import ElementTree as ET
 APP = "dev.bangent.app"
 RECEIVER = "dev.bangent.qa.markdown"
 RECEIVER_LABEL = "Bangent QA Receiver"
+RECEIVER_ACTIVITY = f"{RECEIVER}/{RECEIVER}.MarkdownReceiver"
+MARKDOWN_MIME = "text/markdown"
 SHARE_OPENED = "Share sheet opened."
 EXPORT_LIMIT = "History exceeds the export limit."
+EXPORT_STATUS = {
+    SHARE_OPENED: "opened",
+    EXPORT_LIMIT: "limit",
+    "Reading complete history…": "reading",
+    "No saved messages to export.": "empty",
+    "History changed. Start the export again.": "changed",
+    "Saved history is not ready.": "not-ready",
+    "Could not read the complete history.": "read-failed",
+    "Could not share the Markdown file.": "share-failed",
+    "Export cancelled.": "cancelled",
+}
+CHOOSER_CLASSES = ("ChooserActivity", "ChooserActivityLauncher")
+MATCH_DEFAULT_ONLY = "65536"
+MAIN_ACTIVITY = f"{APP}/{APP}.MainActivity"
 ALPHA, BETA = "Reading Alpha", "Reading Beta"
 PILL = "Scroll to bottom"
 EARLIER, GAP = "Load earlier messages", "Load missing messages"
@@ -45,10 +61,72 @@ def adb(*args, timeout=15, binary=False):
     return result.stdout if binary else result.stdout.decode().strip()
 
 
+def component_name(value):
+    match = re.fullmatch(r"([\w.]+)/([\w.$]+)", value, flags=re.ASCII)
+    if not match:
+        return None
+    package, activity = match.groups()
+    return f"{package}/{package + activity if activity.startswith('.') else activity}"
+
+
+def foreground_activity(output):
+    entries = re.findall(r"(?m)^[ \t]*(topResumedActivity|mResumedActivity)[ \t]*[:=][ \t]*([^\n]*)", output)
+    for key in ("topResumedActivity", "mResumedActivity"):
+        records = [line for kind, line in entries if kind == key]
+        if records:
+            components = {component_name(match[1]) for line in records
+                          if (match := re.search(r"\bu\d+ (\S+)\s", line))}
+            return next(iter(components)) if len(components) == 1 else None
+    return None
+
+
+def probe_adb(*args):
+    try:
+        return adb(*args, timeout=5)
+    except (RuntimeError, subprocess.TimeoutExpired):
+        return None
+
+
+def system_package(package):
+    output = probe_adb("shell", "pm", "list", "packages", "-s", "--user", "current", package)
+    return None if output is None else f"package:{package}" in output.splitlines()
+
+
+def query_activity(command, action, *args):
+    return probe_adb("shell", "cmd", "package", command, "--components", "--query-flags", MATCH_DEFAULT_ONLY,
+                     "--user", "current", "-a", f"android.intent.action.{action}", *args)
+
+
+def chooser_probe():
+    resolved = query_activity("resolve-activity", "CHOOSER")
+    component = component_name(resolved) if resolved else None
+    system = system_package(component.split("/", 1)[0]) if component else None
+    candidates = query_activity("query-activities", "SEND", "-t", MARKDOWN_MIME)
+    components = {component_name(line) for line in candidates.splitlines()} if candidates else set()
+    return {
+        "systemResolution": component if system else None,
+        "resolutionStatus": ("no-match" if resolved == "No activity found" else
+                             "unavailable" if not component or system is None else
+                             "not-system" if not system else
+                             "chooser" if component.split(".")[-1] in CHOOSER_CLASSES else "other-system-activity"),
+        "receiverCandidate": (RECEIVER_ACTIVITY in components
+                              if (components and None not in components) or candidates == "No activities found" else None),
+    }
+
+
+def trusted_chooser(probe, foreground):
+    if probe["resolutionStatus"] != "chooser" or not foreground:
+        return False
+    resolved = probe["systemResolution"]
+    return foreground == resolved or (
+        resolved.endswith(".ChooserActivityLauncher") and foreground == resolved.removesuffix("Launcher"))
+
+
 class Frame:
     def __init__(self, xml):
         self.xml = xml
-        self.all_nodes = [node.attrib for node in ET.fromstring(xml).iter("node")]
+        self.root = ET.fromstring(xml)
+        self.all_nodes = [node.attrib for node in self.root.iter("node")]
         self.nodes = [node for node in self.all_nodes if node["package"] == APP]
 
     @staticmethod
@@ -63,6 +141,41 @@ class Frame:
         if label in (ALPHA, BETA):
             return next((n for n in self.nodes if n["text"].startswith((f"{label},", f"{label}\n"))), None)
         return None
+
+    def chooser_ui(self, package):
+        def resources(ident):
+            return (f"android:id/{ident}", f"{package}:id/{ident}")
+
+        def labels(node):
+            return (node.get("text", ""), node.get("content-desc", ""))
+
+        nodes = [node for node in self.root.iter("node") if node.get("package") == package]
+        targets, grids = [], []
+        for node in nodes:
+            bounds = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", node.get("bounds", ""))
+            if not bounds or node.get("enabled") != "true":
+                continue
+            x1, y1, x2, y2 = map(int, bounds.groups())
+            if x2 <= x1 or y2 <= y1:
+                continue
+            resource = node.get("resource-id")
+            if resource in resources("item") and node.get("clickable") == "true":
+                if RECEIVER_LABEL in labels(node) or any(
+                    child.get("package") == package and child.get("resource-id") in resources("text1")
+                    and RECEIVER_LABEL in labels(child) for child in node.iter("node") if child is not node
+                ):
+                    targets.append(node.attrib)
+            if resource in resources("resolver_list") and node.get("scrollable") == "true" and y2 - y1 >= 120:
+                grids.append(node.attrib)
+        grid_count = sum(node.get("resource-id") in resources("resolver_list") for node in nodes)
+        exact = sum(RECEIVER_LABEL in labels(node) for node in nodes)
+        embedded = any(RECEIVER_LABEL in label and label != RECEIVER_LABEL for node in nodes for label in labels(node))
+        hints = [code for label, code in (("Share Markdown", "title"),
+                                          ("No apps can perform this action.", "no-apps"))
+                 if any(label in labels(node) for node in nodes)]
+        return targets, grids, {"chooserNodes": bool(nodes), "exactReceiverNodes": exact,
+                                "eligibleTargetNodes": len(targets), "embeddedReceiverLabel": embedded,
+                                "appGridNodes": grid_count, "scrollableAppGrids": len(grids), "hints": hints}
 
     def fields(self):
         return sorted((node for node in self.nodes if node["class"] == "android.widget.EditText"), key=lambda n: self.bounds(n)[1])
@@ -90,6 +203,7 @@ class ReadingQa:
         self.origin = None
         self.last_frame = None
         self.timeline = {}
+        self.share_probe = None
 
     def record(self, stage, **values):
         print(f"{stage}: {json.dumps(values, ensure_ascii=False)}", flush=True)
@@ -100,14 +214,41 @@ class ReadingQa:
         with LOOPBACK.open(Request(f"{self.origin}/qa/{route}", method="POST" if post else "GET"), timeout=5) as response:
             return json.load(response)
 
-    def frame(self):
+    def frame(self, quiet=False):
         # Never reuse a prior dump after a transient UiAutomation error.
         result = adb("shell", f"rm -f {DUMP}; uiautomator dump {DUMP}", timeout=20)
         if "dumped to" not in result:
-            print(f"UI dump did not settle: {result}", flush=True)
+            if not quiet:
+                print(f"UI dump did not settle: {result}", flush=True)
             return None
         self.last_frame = Frame(adb("exec-out", "cat", DUMP, binary=True))
         return self.last_frame
+
+    def diagnostic_frame(self):
+        try:
+            return self.frame(quiet=True)
+        except (RuntimeError, ET.ParseError, subprocess.TimeoutExpired):
+            return None
+
+    @staticmethod
+    def foreground():
+        output = probe_adb("shell", "dumpsys", "activity", "activities")
+        return foreground_activity(output) if output else None
+
+    def foreground_label(self, component, verify_system=False):
+        if component in (MAIN_ACTIVITY, RECEIVER_ACTIVITY):
+            return component
+        if component is None:
+            return "unavailable"
+        package, activity = component.split("/", 1)
+        resolved = (self.share_probe or {}).get("systemResolution") or ""
+        if package == resolved.split("/", 1)[0]:
+            return component
+        known_packages = ("android", "com.android.intentresolver", "com.google.android.intentresolver")
+        if verify_system and (package in known_packages or activity.split(".")[-1] in CHOOSER_CLASSES):
+            if system_package(package) is True:
+                return component
+        return "other"
 
     def ui(self, description, test):
         def read():
@@ -230,8 +371,24 @@ class ReadingQa:
         self.tap(first.fields()[0])
         self.type_text(self.origin)
         self.back()  # Hide the IME so the submit target is fully visible.
-        self.click("Connect")
-        login = self.ui("Login screen with two fields", lambda f: f.labeled("Welcome back") and len(f.fields()) == 2)
+        try:
+            self.click("Connect")
+            login = self.ui("Login screen with two fields", lambda f: f.labeled("Welcome back") and len(f.fields()) == 2)
+        except (RuntimeError, subprocess.TimeoutExpired):
+            if self.share:
+                frame = self.diagnostic_frame()
+                details = {"foreground": self.foreground_label(self.foreground()), "frameAvailable": frame is not None}
+                if frame is not None:
+                    labels = ("Your agent, your server", "Welcome back", "Create your account")
+                    fields, connect = frame.fields(), frame.labeled("Connect")
+                    details.update(screens=[code for label, code in zip(labels, ("connect", "login", "setup")) if frame.labeled(label)],
+                                   fields=len(fields), fixtureAddressExact=any(node["text"] == self.origin for node in fields),
+                                   connectEnabled=connect.get("enabled") == "true" if connect is not None else None,
+                                   networkError=any(node["text"].startswith("Network error:") for node in frame.nodes),
+                                   unreachable=bool(frame.labeled("Can’t reach that server. Check the address and your network.")),
+                                   invalidAddress=bool(frame.labeled("Use an http:// or https:// address without a path.")))
+                self.record("connect-failure", **details)
+            raise
         self.tap(login.fields()[0])
         self.type_text("reading-fixture@example.test")
         password = self.ui("both login fields", lambda f: len(f.fields()) == 2).fields()[1]
@@ -240,15 +397,13 @@ class ReadingQa:
         self.back()
         self.click("Sign in")
 
-    @staticmethod
-    def resumed(package, activity):
-        output = adb("shell", "dumpsys", "activity", "activities")
-        for line in output.splitlines():
-            if "topResumedActivity" not in line and "mResumedActivity" not in line:
-                continue
-            component = re.search(r"\bu\d+ ([\w.]+)/([\w.]+)\s", line)
-            if component and re.fullmatch(package, component[1]) and component[2].split(".")[-1] == activity:
-                return f"{component[1]}/{component[2]}"
+    @classmethod
+    def resumed(cls, package, activity):
+        component = cls.foreground()
+        if component:
+            app, name = component.split("/", 1)
+            if re.fullmatch(package, app) and name.split(".")[-1] == activity:
+                return component
         return None
 
     @staticmethod
@@ -269,18 +424,59 @@ class ReadingQa:
         self.click("More")
         self.click("Share Markdown")
 
-    def system_chooser(self):
-        return self.resumed(r"android|com\.(?:google\.)?android\.intentresolver", "ChooserActivity")
+    def chooser(self, stage):
+        app_states = set()
+        seen = {"trustedForegroundSamples": 0, "unavailableFrames": 0, "browseSwipes": 0}
+        foreground = None
+        frame = None
+        chooser_ui = None
 
-    def chooser(self):
-        def target(frame):
-            return next((node for node in frame.all_nodes if node["package"] != APP and
-                         RECEIVER_LABEL in (node["text"], node["content-desc"])), None)
+        def sample():
+            nonlocal foreground, frame, chooser_ui
+            frame = self.diagnostic_frame()
+            foreground = self.foreground()
+            trusted = trusted_chooser(self.share_probe, foreground)
+            seen["trustedForegroundSamples"] += int(trusted)
+            if frame is None:
+                seen["unavailableFrames"] += 1
+                return None
+            if foreground == MAIN_ACTIVITY:
+                states = {code for label, code in EXPORT_STATUS.items() if frame.labeled(label)}
+                app_states.update(states)
+                terminal = states - {"opened", "reading"}
+                require(not terminal, f"Share reported a terminal app status: {', '.join(sorted(terminal))}")
+            if not trusted:
+                return None
+            targets, grids, chooser_ui = frame.chooser_ui(foreground.split("/", 1)[0])
+            if self.share_probe["receiverCandidate"] is not True:
+                return None
+            if len(targets) == 1:
+                return foreground, targets[0]
+            if not targets and not chooser_ui["exactReceiverNodes"] and len(grids) == 1 and seen["browseSwipes"] < 3:
+                x1, y1, x2, y2 = Frame.bounds(grids[0])
+                x = str((x1 + x2) // 2)
+                height = y2 - y1
+                adb("shell", "input", "swipe", x, str(y1 + height * 4 // 5), x, str(y1 + height // 5), "500")
+                seen["browseSwipes"] += 1
+            return None
 
-        frame = self.ui("Android system chooser with the QA receiver", lambda f: target(f) and self.system_chooser())
-        component = self.system_chooser()
-        require(component, "System chooser lost focus before selection")
-        return component, target(frame)
+        try:
+            component, target = until("Android system chooser with the QA receiver", sample)
+            if stage == "delivery":
+                self.capture("share-chooser")
+                frame = self.diagnostic_frame()
+            foreground = self.foreground()
+            require(foreground == component, "Trusted system chooser lost focus before interaction")
+            if stage == "delivery":
+                require(frame is not None, "Could not refresh the chooser UI before selection")
+                targets, _, chooser_ui = frame.chooser_ui(component.split("/", 1)[0])
+                require(len(targets) == 1, "QA receiver target changed before selection")
+                target = targets[0]
+            return component, target
+        except (RuntimeError, subprocess.TimeoutExpired):
+            self.record(f"chooser-{stage}-failure", foreground=self.foreground_label(foreground, verify_system=True),
+                        frameAvailable=frame is not None, **seen, appStates=sorted(app_states), lastTrustedUi=chooser_ui)
+            raise
 
     def close_share_status(self):
         self.ui("chooser returned to MainActivity (not a claim of delivery)",
@@ -300,6 +496,8 @@ class ReadingQa:
     def share_round_trip(self):
         oracle = self.http("share-expected")
         require(1024 * 1024 < oracle["bytes"] < 8 * 1024 * 1024, "Fixture must exceed Binder text size without hitting the read limit")
+        self.share_probe = chooser_probe()
+        self.record("chooser-preflight", **self.share_probe)
         app_uid, receiver_uid = self.uid(APP), self.uid(RECEIVER)
         require(app_uid != receiver_uid, "Share receiver must be a different Linux UID")
         starts_before, reports_before = self.receiver_log()
@@ -308,8 +506,7 @@ class ReadingQa:
         initial = self.http()
         require(initial["exportReads"] == [], "Compact export reads were recorded before requesting Share Markdown")
         self.request_share()
-        component, target = self.chooser()
-        self.capture("share-chooser")
+        component, target = self.chooser("delivery")
         self.tap(target)
         self.ui("selected receiver displays its hash", lambda f: any(
             n["package"] == RECEIVER and oracle["sha256"] in n["text"] for n in f.all_nodes)
@@ -332,7 +529,7 @@ class ReadingQa:
 
         initial = self.http()
         self.request_share()
-        component, _ = self.chooser()
+        component, _ = self.chooser("cancel")
         self.back()  # Dismiss the actual Android chooser without selecting a target.
         self.close_share_status()
         require(self.receiver_log() == (starts, reports), "Chooser cancellation launched the receiver")
@@ -345,8 +542,10 @@ class ReadingQa:
         self.request_share()
 
         def limit_ui(frame):
-            require(not self.system_chooser() and not frame.labeled(SHARE_OPENED), "Oversized read opened a chooser or reported success")
-            return frame.labeled(EXPORT_LIMIT) and self.resumed(re.escape(APP), "MainActivity")
+            foreground = self.foreground()
+            chooser = foreground and foreground.rsplit(".", 1)[-1] in CHOOSER_CLASSES
+            require(not chooser and not frame.labeled(SHARE_OPENED), "Oversized read opened a chooser or reported success")
+            return frame.labeled(EXPORT_LIMIT) and foreground == MAIN_ACTIVITY
 
         self.ui("export limit reported in MainActivity without starting the chooser", limit_ui)
         observed_ms = round((time.monotonic() - t0) * 1000)
