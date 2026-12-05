@@ -28,9 +28,11 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 data class SessionsUiState(
     val loading: Boolean = true,
+    val refreshing: Boolean = false,
     val sessions: List<SessionSummaryDto> = emptyList(),
     val projects: List<ProjectDto> = emptyList(),
     val project: String? = null,
@@ -180,16 +182,71 @@ class SessionsViewModel internal constructor(
     private var archivedJob: Job? = null
     private var queryJob: Job? = null
     private val optimisticArchive = ConcurrentHashMap<String, Boolean>()
+    private val inFlightArchive = ConcurrentHashMap<String, Boolean>()
+    private val knownArchivedIds = ConcurrentHashMap.newKeySet<String>()
+    private val archiveJobs = ConcurrentHashMap<String, Job>()
+    private val archiveGenerations = ConcurrentHashMap<String, Long>()
+    private val archiveSeq = AtomicLong(0L)
 
     init {
-        refresh()
+        loadFirstPage(api)
+        listen(api)
         viewModelScope.launch { loadProjects() }
     }
 
     override fun refresh() {
-        _state.update { it.copy(loading = true) }
+        _state.update { state ->
+            state.copy(
+                loading = true,
+                refreshing = !state.loading || state.sessions.isNotEmpty(),
+            )
+        }
         loadFirstPage(api)
         listen(api)
+    }
+
+    private fun mergeWithInFlight(
+        serverSessions: List<SessionSummaryDto>,
+        serverArchivedCount: Int,
+        currentState: SessionsUiState,
+        includedArchivedPage: Boolean,
+    ): Pair<List<SessionSummaryDto>, Int> {
+        val inFlightIds = currentState.archivingIds
+        if (inFlightIds.isEmpty()) {
+            return serverSessions to serverArchivedCount
+        }
+        val serverById = serverSessions.associateBy { it.id }
+        val localById = currentState.sessions.associateBy { it.id }
+        val adjusted = serverSessions.toMutableList()
+        var countDelta = 0
+
+        for (id in inFlightIds) {
+            val targetArchived = inFlightArchive[id] ?: continue
+            val serverRow = serverById[id]
+            val localRow = localById[id]
+            if (serverRow != null) {
+                if (serverRow.archived != targetArchived) {
+                    val idx = adjusted.indexOfFirst { it.id == id }
+                    if (idx >= 0) {
+                        adjusted[idx] = serverRow.copy(archived = targetArchived)
+                    }
+                    countDelta += if (targetArchived) 1 else -1
+                }
+            } else if (!targetArchived) {
+                if (localRow != null) {
+                    adjusted += localRow.copy(archived = false)
+                }
+                if (!includedArchivedPage) {
+                    countDelta -= 1
+                }
+            } else if (localRow != null) {
+                adjusted += localRow.copy(archived = true)
+            }
+        }
+
+        val nextSessions = adjusted.distinctBy { it.id }.sortedByDescending { it.updatedAt }
+        val nextCount = (serverArchivedCount + countDelta).coerceAtLeast(0)
+        return nextSessions to nextCount
     }
 
     private fun loadFirstPage(client: ApiClient) {
@@ -206,14 +263,26 @@ class SessionsViewModel internal constructor(
                 }
                 val archived = archivedPage?.sessions.orEmpty()
                 val merged = (page.sessions + archived).distinctBy { it.id }
-                val nextArchivedCount = archivedPage?.let { maxOf(it.archivedCount, it.sessions.size) } ?: page.archivedCount
-                optimisticArchive.clear()
-                _state.update {
-                    it.copy(
-                        sessions = merged,
+                val baseArchivedCount = archivedPage?.let { maxOf(it.archivedCount, it.sessions.size) } ?: page.archivedCount
+                _state.update { state ->
+                    val (nextSessions, nextArchivedCount) = mergeWithInFlight(
+                        serverSessions = merged,
+                        serverArchivedCount = baseArchivedCount,
+                        currentState = state,
+                        includedArchivedPage = archivedPage != null,
+                    )
+                    merged.forEach { session ->
+                        if (session.id !in state.archivingIds) {
+                            if (session.archived) knownArchivedIds.add(session.id) else knownArchivedIds.remove(session.id)
+                        }
+                    }
+                    optimisticArchive.keys.retainAll(state.archivingIds)
+                    state.copy(
+                        sessions = nextSessions,
                         nextCursor = page.nextCursor,
                         archivedCount = nextArchivedCount,
                         loading = false,
+                        refreshing = false,
                         archivedLoading = false,
                         loadingMore = false,
                         error = null,
@@ -224,6 +293,7 @@ class SessionsViewModel internal constructor(
                 _state.update {
                     it.copy(
                         loading = false,
+                        refreshing = false,
                         archivedLoading = false,
                         loadingMore = false,
                         error = errorMessage(failure, R.string.error_load_chats),
@@ -240,12 +310,25 @@ class SessionsViewModel internal constructor(
                 val current = _state.value
                 val archivedPage = client.sessions(archived = true, query = current.query, limit = PageSize)
                 _state.update { state ->
+                    archivedPage.sessions.forEach { session ->
+                        if (session.id !in state.archivingIds) knownArchivedIds.add(session.id)
+                    }
                     val preserved = state.sessions.filter { !it.archived || it.id in state.archivingIds }
                     val incomingArchived = archivedPage.sessions.filterNot { it.id in state.archivingIds }
-                    val merged = (preserved + incomingArchived).distinctBy { it.id }
+                    val merged = (preserved + incomingArchived).distinctBy { it.id }.sortedByDescending { it.updatedAt }
+                    val baseArchivedCount = maxOf(archivedPage.archivedCount, archivedPage.sessions.size)
+                    val inFlightDelta = state.archivingIds.sumOf { id ->
+                        val target = inFlightArchive[id] ?: return@sumOf 0
+                        val inServerArchived = archivedPage.sessions.any { it.id == id }
+                        when {
+                            !target && inServerArchived -> -1
+                            target && !inServerArchived -> 1
+                            else -> 0
+                        }
+                    }
                     state.copy(
                         sessions = merged,
-                        archivedCount = maxOf(archivedPage.archivedCount, archivedPage.sessions.size),
+                        archivedCount = (baseArchivedCount + inFlightDelta).coerceAtLeast(0),
                         archivedLoading = false,
                         error = null,
                     )
@@ -292,15 +375,35 @@ class SessionsViewModel internal constructor(
             "ready" -> loadFirstPage(api)
             "snapshot" -> event.sessions?.let { list ->
                 _state.update { state ->
+                    val baseSessions = list.sortedByDescending { s -> s.updatedAt }
+                    val baseCount = maxOf(state.archivedCount, list.count { it.archived })
+                    val (nextSessions, nextCount) = mergeWithInFlight(
+                        serverSessions = baseSessions,
+                        serverArchivedCount = baseCount,
+                        currentState = state,
+                        includedArchivedPage = true,
+                    )
+                    baseSessions.forEach { session ->
+                        if (session.id !in state.archivingIds) {
+                            if (session.archived) knownArchivedIds.add(session.id) else knownArchivedIds.remove(session.id)
+                        }
+                    }
                     state.copy(
-                        sessions = list.sortedByDescending { s -> s.updatedAt },
-                        archivedCount = maxOf(state.archivedCount, list.count { it.archived }),
+                        sessions = nextSessions,
+                        archivedCount = nextCount,
                         loading = false,
+                        refreshing = false,
                     )
                 }
             }
             "upsert" -> _state.update { state ->
-                val session = event.session ?: return@update state
+                val incoming = event.session ?: return@update state
+                val inFlightTarget = if (incoming.id in state.archivingIds) inFlightArchive[incoming.id] else null
+                val session = if (inFlightTarget != null && incoming.archived != inFlightTarget) {
+                    incoming.copy(archived = inFlightTarget)
+                } else {
+                    incoming
+                }
                 val prev = state.sessions.firstOrNull { it.id == session.id }
                 val nextSessions = if (!state.showArchived && session.archived && prev == null) {
                     state.sessions
@@ -308,7 +411,9 @@ class SessionsViewModel internal constructor(
                     (state.sessions.filterNot { it.id == session.id } + session).sortedByDescending { it.updatedAt }
                 }
                 val expected = optimisticArchive[session.id]
+                val wasKnownArchived = session.id in knownArchivedIds
                 val nextArchivedCount = when {
+                    inFlightTarget != null && incoming.archived != inFlightTarget -> state.archivedCount
                     expected == session.archived -> {
                         optimisticArchive.remove(session.id)
                         state.archivedCount
@@ -317,18 +422,25 @@ class SessionsViewModel internal constructor(
                         if (session.archived) state.effectiveArchivedCount + 1
                         else (state.effectiveArchivedCount - 1).coerceAtLeast(0)
                     }
-                    prev == null && session.archived -> state.effectiveArchivedCount + 1
+                    prev == null && session.archived && !wasKnownArchived -> state.effectiveArchivedCount + 1
+                    prev == null && !session.archived && wasKnownArchived -> (state.effectiveArchivedCount - 1).coerceAtLeast(0)
                     else -> state.archivedCount
                 }
-                state.copy(sessions = nextSessions, archivedCount = nextArchivedCount, loading = false)
+                if (session.archived) knownArchivedIds.add(session.id) else knownArchivedIds.remove(session.id)
+                state.copy(sessions = nextSessions, archivedCount = nextArchivedCount, loading = false, refreshing = false)
             }
 
             "remove" -> _state.update { state ->
                 val removedId = event.id ?: return@update state
                 val removed = state.sessions.firstOrNull { it.id == removedId }
+                val wasArchived = removed?.archived == true || removedId in knownArchivedIds
                 optimisticArchive.remove(removedId)
+                inFlightArchive.remove(removedId)
+                knownArchivedIds.remove(removedId)
+                archiveGenerations.remove(removedId)
+                archiveJobs.remove(removedId)?.cancel()
                 val nextSessions = state.sessions.filterNot { it.id == removedId }
-                val nextArchivedCount = if (removed?.archived == true) {
+                val nextArchivedCount = if (wasArchived) {
                     (state.archivedCount - 1).coerceAtLeast(0)
                 } else {
                     state.archivedCount
@@ -336,6 +448,7 @@ class SessionsViewModel internal constructor(
                 state.copy(
                     sessions = nextSessions,
                     archivedCount = nextArchivedCount,
+                    archivingIds = state.archivingIds - removedId,
                     showArchived = if (nextArchivedCount == 0 && nextSessions.none { it.archived }) false else state.showArchived,
                 )
             }
@@ -351,14 +464,17 @@ class SessionsViewModel internal constructor(
             } else {
                 (state.sessions.filterNot { it.id == updated.id } + updated).sortedByDescending { it.updatedAt }
             }
+            val wasArchived = existing?.archived ?: (updated.id in knownArchivedIds)
             val nextArchivedCount = when {
                 existing != null && existing.archived == updated.archived -> state.archivedCount
+                existing == null && wasArchived == updated.archived -> state.archivedCount
                 updated.archived -> state.effectiveArchivedCount + 1
                 else -> (state.effectiveArchivedCount - 1).coerceAtLeast(0)
             }
             if (existing == null || existing.archived != updated.archived) {
                 optimisticArchive[updated.id] = updated.archived
             }
+            if (updated.archived) knownArchivedIds.add(updated.id) else knownArchivedIds.remove(updated.id)
             val nextShowArchived = if (!updated.archived && nextArchivedCount == 0 && nextSessions.none { it.archived }) {
                 false
             } else {
@@ -481,12 +597,17 @@ class SessionsViewModel internal constructor(
 
     override fun archive(id: String, archived: Boolean) {
         val snapshot = _state.value
-        if (id in snapshot.archivingIds) return
+        if (id in snapshot.archivingIds && inFlightArchive[id] == archived) return
         val existing = snapshot.sessions.firstOrNull { it.id == id }
         val wasArchived = existing?.archived ?: !archived
         val changed = wasArchived != archived
         val wasShowingArchived = snapshot.showArchived
+        val previousJob = archiveJobs[id]
+        val generation = archiveSeq.incrementAndGet()
 
+        archiveGenerations[id] = generation
+        inFlightArchive[id] = archived
+        if (archived) knownArchivedIds.add(id) else knownArchivedIds.remove(id)
         if (changed) {
             optimisticArchive[id] = archived
         }
@@ -515,9 +636,14 @@ class SessionsViewModel internal constructor(
                 error = null,
             )
         }
-        viewModelScope.launch {
+        val job = viewModelScope.launch {
+            previousJob?.join()
             try {
                 val saved = api.archiveSession(id, archived).session
+                if (archiveGenerations[id] != generation) return@launch
+                inFlightArchive.remove(id)
+                archiveJobs.remove(id)
+                if (saved.archived) knownArchivedIds.add(saved.id) else knownArchivedIds.remove(saved.id)
                 _state.update { state ->
                     val nextSessions = (state.sessions.filterNot { it.id == saved.id } + saved)
                         .sortedByDescending { it.updatedAt }
@@ -528,10 +654,22 @@ class SessionsViewModel internal constructor(
                 }
             } catch (failure: Throwable) {
                 if (failure is CancellationException) throw failure
+                if (archiveGenerations[id] != generation) return@launch
+                inFlightArchive.remove(id)
                 optimisticArchive.remove(id)
+                archiveJobs.remove(id)
+                if (changed) {
+                    val rolledBackArchived = existing?.archived ?: !archived
+                    if (rolledBackArchived) knownArchivedIds.add(id) else knownArchivedIds.remove(id)
+                }
                 _state.update { state ->
                     val rolledBackSessions = if (existing != null && changed) {
-                        state.sessions.map { if (it.id == id) existing else it }
+                        val hasRow = state.sessions.any { it.id == id }
+                        if (hasRow) {
+                            state.sessions.map { if (it.id == id) it.copy(archived = existing.archived) else it }
+                        } else {
+                            (state.sessions + existing).sortedByDescending { it.updatedAt }
+                        }
                     } else {
                         state.sessions
                     }
@@ -550,17 +688,23 @@ class SessionsViewModel internal constructor(
                 }
             }
         }
+        archiveJobs[id] = job
     }
 
     override fun delete(id: String) {
         viewModelScope.launch {
             try {
                 api.deleteSession(id)
+                archiveGenerations.remove(id)
+                inFlightArchive.remove(id)
+                archiveJobs.remove(id)?.cancel()
                 _state.update { state ->
                     val removed = state.sessions.firstOrNull { it.id == id }
+                    val wasArchived = removed?.archived == true || id in knownArchivedIds
                     optimisticArchive.remove(id)
+                    knownArchivedIds.remove(id)
                     val nextSessions = state.sessions.filterNot { it.id == id }
-                    val nextArchivedCount = if (removed?.archived == true) {
+                    val nextArchivedCount = if (wasArchived) {
                         (state.archivedCount - 1).coerceAtLeast(0)
                     } else {
                         state.archivedCount
@@ -568,6 +712,7 @@ class SessionsViewModel internal constructor(
                     state.copy(
                         sessions = nextSessions,
                         archivedCount = nextArchivedCount,
+                        archivingIds = state.archivingIds - id,
                         showArchived = if (nextArchivedCount == 0 && nextSessions.none { it.archived }) false else state.showArchived,
                     )
                 }

@@ -20,29 +20,43 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import android.app.Activity
 import android.content.ClipboardManager
 import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -72,9 +86,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.Archive
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
+import androidx.compose.material.icons.outlined.KeyboardArrowUp
 import androidx.compose.material.icons.outlined.MoreHoriz
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -106,15 +123,23 @@ import dev.bangent.app.R
 import dev.bangent.app.data.Block
 import dev.bangent.app.data.BuiltinCommand
 import dev.bangent.app.data.MAX_ATTACHMENTS
+import dev.bangent.app.data.MarkdownExportLabels
 import dev.bangent.app.data.PickedFile
 import dev.bangent.app.data.ProjectDto
+import dev.bangent.app.data.ToolOutput
+import dev.bangent.app.data.TranscriptCache
+import dev.bangent.app.data.TranscriptSearchSource
+import dev.bangent.app.data.TranscriptSearchState
 import dev.bangent.app.data.UserImage
+import dev.bangent.app.data.exportMarkdownFilename
+import dev.bangent.app.data.formatSessionMarkdown
 import dev.bangent.app.data.hasClipboardImage
 import dev.bangent.app.data.pickedFile
 import dev.bangent.app.data.readClipboardImages
-import dev.bangent.app.data.TranscriptCache
 import dev.bangent.app.data.string
 import dev.bangent.app.data.stringList
+import dev.bangent.app.data.updateTranscriptSearchState
+import kotlin.math.abs
 import dev.bangent.app.ui.components.DotLattice
 import dev.bangent.app.ui.components.FileLinks
 import dev.bangent.app.ui.components.InlineError
@@ -154,22 +179,137 @@ fun ChatScreen(
     onFiles: (String?) -> Unit,
     hasClipboardImageOverride: Boolean? = null,
     onPasteClipboardImageOverride: (() -> Unit)? = null,
+    onShareMarkdownOverride: ((subject: String, markdown: String) -> Unit)? = null,
 ) {
     val snackbar = remember { SnackbarHostState() }
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    val haptic = LocalHapticFeedback.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val clipboardUnreadable = stringResource(R.string.attachment_clipboard_unreadable)
+    val markdownCopiedMessage = stringResource(R.string.markdown_copied)
+    val shareMarkdownTitle = stringResource(R.string.share_markdown)
+    val exportLabels = markdownExportLabels()
+    val transcriptCache = remember { TranscriptCache() }
+    val blocks = remember(state.view, state.base) { transcriptCache.blocks(state.view, state.base) }
     var renaming by rememberSaveable { mutableStateOf(false) }
     var deleting by rememberSaveable { mutableStateOf(false) }
     var usage by rememberSaveable { mutableStateOf(false) }
     var modelPicker by rememberSaveable { mutableStateOf(false) }
     var sharing by rememberSaveable { mutableStateOf(false) }
     var moving by rememberSaveable { mutableStateOf(false) }
+    var searchOpen by rememberSaveable { mutableStateOf(false) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var searchState by remember { mutableStateOf(TranscriptSearchState()) }
+    var searchNavTick by remember { mutableIntStateOf(0) }
+    var loadedToolOutputs by remember(state.traceEpoch) { mutableStateOf<Map<String, ToolOutput>>(emptyMap()) }
+    var expandedTraceDetails by remember(state.traceEpoch) { mutableStateOf<Map<Long, List<JsonObject>>>(emptyMap()) }
     var previewImage by remember { mutableStateOf<UserImage?>(null) }
     var previewAttachment by remember { mutableStateOf<PickedFile?>(null) }
     var scrollToBottomTrigger by remember { mutableIntStateOf(0) }
     var clipboardHasImage by remember(context) { mutableStateOf(hasClipboardImage(context)) }
+
+    LaunchedEffect(searchOpen, blocks, loadedToolOutputs, expandedTraceDetails) {
+        if (searchOpen && searchQuery.isNotBlank()) {
+            val updated = updateTranscriptSearchState(
+                previous = searchState,
+                blocks = blocks,
+                query = searchQuery,
+                loadedToolOutputs = loadedToolOutputs,
+                expandedTraceDetails = expandedTraceDetails,
+            )
+            if (updated != searchState) {
+                searchState = updated
+            }
+        }
+    }
+
+    val searchHighlight = remember(searchOpen, searchState) {
+        if (!searchOpen || searchState.query.isBlank()) {
+            TranscriptSearchHighlight()
+        } else {
+            val active = searchState.activeMatch
+            val activeAssistantOccurrence = active
+                ?.takeIf { it.source == TranscriptSearchSource.Assistant }
+                ?.let { match ->
+                    val stepId = match.expand.stepId
+                    searchState.matches
+                        .asSequence()
+                        .filter {
+                            it.blockId == match.blockId &&
+                                it.source == TranscriptSearchSource.Assistant &&
+                                it.expand.stepId == stepId
+                        }
+                        .indexOfFirst { it.id == match.id }
+                        .takeIf { it >= 0 }
+                }
+            TranscriptSearchHighlight(
+                query = searchState.query,
+                activeMatch = active,
+                activeAssistantOccurrence = activeAssistantOccurrence,
+            )
+        }
+    }
+
+    fun closeSearch() {
+        searchOpen = false
+        searchQuery = ""
+        searchState = TranscriptSearchState()
+    }
+
+    fun updateSearchQuery(nextQuery: String) {
+        searchQuery = nextQuery
+        searchState = updateTranscriptSearchState(
+            previous = searchState,
+            blocks = blocks,
+            query = nextQuery,
+            loadedToolOutputs = loadedToolOutputs,
+            expandedTraceDetails = expandedTraceDetails,
+        )
+        if (searchState.activeMatch != null) {
+            searchNavTick++
+        }
+    }
+
+    fun stepSearch(forward: Boolean) {
+        if (searchState.totalCount <= 0) return
+        searchState = if (forward) searchState.next() else searchState.previous()
+        searchNavTick++
+    }
+
+    fun copyMarkdown() {
+        val markdown = formatSessionMarkdown(
+            title = state.title,
+            blocks = blocks,
+            labels = exportLabels,
+        )
+        clipboard.setText(AnnotatedString(markdown))
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        scope.launch { snackbar.showSnackbar(markdownCopiedMessage) }
+    }
+
+    fun shareMarkdown() {
+        val markdown = formatSessionMarkdown(
+            title = state.title,
+            blocks = blocks,
+            labels = exportLabels,
+        )
+        val subject = exportMarkdownFilename(state.title)
+        if (onShareMarkdownOverride != null) {
+            onShareMarkdownOverride(subject, markdown)
+        } else {
+            val chooser = buildShareMarkdownIntent(
+                subject = subject,
+                markdown = markdown,
+                chooserTitle = shareMarkdownTitle,
+            )
+            if (context !is Activity) {
+                chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            runCatching { context.startActivity(chooser) }
+        }
+    }
 
     DisposableEffect(context, lifecycleOwner, hasClipboardImageOverride) {
         if (hasClipboardImageOverride != null) {
@@ -222,10 +362,19 @@ fun ChatScreen(
             ChatTopBar(
                 state = state,
                 onBack = onBack,
+                onSearch = {
+                    if (searchOpen) {
+                        closeSearch()
+                    } else {
+                        searchOpen = true
+                    }
+                },
                 onRename = { renaming = true },
                 onCompact = actions::compact,
                 onFiles = { onFiles(null) },
                 onShare = { sharing = true },
+                onCopyMarkdown = ::copyMarkdown,
+                onShareMarkdown = ::shareMarkdown,
                 onFork = { actions.runCommand(BuiltinCommand.Fork) },
                 onClone = { actions.runCommand(BuiltinCommand.Clone) },
                 onMove = if (state.hasMessages) null else ({
@@ -234,6 +383,16 @@ fun ChatScreen(
                 }),
                 onArchive = { actions.archive(!state.archived) },
                 onDelete = { deleting = true },
+            )
+            ChatSearchBar(
+                open = searchOpen,
+                query = searchQuery,
+                counterText = searchState.counterText,
+                hasMatches = searchState.totalCount > 0,
+                onQueryChange = ::updateSearchQuery,
+                onPrevious = { stepSearch(forward = false) },
+                onNext = { stepSearch(forward = true) },
+                onClose = ::closeSearch,
             )
             ReconnectingBanner(visible = state.reconnecting)
             ArchivedSessionBanner(
@@ -247,8 +406,13 @@ fun ChatScreen(
             CompositionLocalProvider(LocalFileLinks provides fileLinks) {
                 Thread(
                     state = state,
+                    blocks = blocks,
                     actions = actions,
                     scrollToBottomTrigger = scrollToBottomTrigger,
+                    searchHighlight = searchHighlight,
+                    searchNavTick = searchNavTick,
+                    onTraceLoaded = { loaded -> expandedTraceDetails = expandedTraceDetails + loaded },
+                    onToolOutputLoaded = { id, output -> loadedToolOutputs = loadedToolOutputs + (id to output) },
                     onPreviewImage = { previewImage = it },
                     modifier = Modifier.weight(1f),
                 )
@@ -487,10 +651,13 @@ private fun MoveDialog(current: String, projects: List<ProjectDto>, onMove: (Str
 private fun ChatTopBar(
     state: ChatUiState,
     onBack: () -> Unit,
+    onSearch: () -> Unit,
     onRename: () -> Unit,
     onCompact: () -> Unit,
     onFiles: () -> Unit,
     onShare: () -> Unit,
+    onCopyMarkdown: () -> Unit,
+    onShareMarkdown: () -> Unit,
     onFork: () -> Unit,
     onClone: () -> Unit,
     onMove: (() -> Unit)?,
@@ -522,12 +689,20 @@ private fun ChatTopBar(
                 Text(status, style = TextStyles.caption, color = colors.ink2, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
+        IconAction(
+            icon = Icons.Outlined.Search,
+            label = stringResource(R.string.search_in_chat),
+            onClick = onSearch,
+            modifier = Modifier.testTag(CHAT_SEARCH_OPEN_TAG),
+        )
         IconAction(Icons.Outlined.FolderOpen, stringResource(R.string.open_files), onFiles)
         Box {
             IconAction(Icons.Outlined.MoreHoriz, stringResource(R.string.more), onClick = { menu = true })
             Menu(expanded = menu, onDismiss = { menu = false }) {
                 MenuItem(stringResource(R.string.rename), onClick = { menu = false; onRename() })
                 MenuItem(stringResource(R.string.share), onClick = { menu = false; onShare() })
+                MenuItem(stringResource(R.string.copy_markdown), onClick = { menu = false; onCopyMarkdown() })
+                MenuItem(stringResource(R.string.share_markdown), onClick = { menu = false; onShareMarkdown() })
                 MenuItem(stringResource(R.string.fork), onClick = { menu = false; onFork() })
                 MenuItem(stringResource(R.string.clone), onClick = { menu = false; onClone() })
                 if (onMove != null) MenuItem(stringResource(R.string.move_to_project), onClick = { menu = false; onMove() })
@@ -540,6 +715,203 @@ private fun ChatTopBar(
             }
         }
     }
+}
+
+@Composable
+private fun ChatSearchBar(
+    open: Boolean,
+    query: String,
+    counterText: String,
+    hasMatches: Boolean,
+    onQueryChange: (String) -> Unit,
+    onPrevious: () -> Unit,
+    onNext: () -> Unit,
+    onClose: () -> Unit,
+) {
+    val colors = Bangent.colors
+    val focusRequester = remember { FocusRequester() }
+    val placeholder = stringResource(R.string.search_in_chat_placeholder)
+
+    LaunchedEffect(open) {
+        if (open) {
+            runCatching { focusRequester.requestFocus() }
+        }
+    }
+
+    AnimatedVisibility(
+        visible = open,
+        enter = expandVertically(Motion.size(IntSize.VisibilityThreshold)) +
+            slideInVertically(Motion.spatial(IntOffset.VisibilityThreshold)) { -it / 4 } +
+            fadeIn(Motion.base()),
+        exit = shrinkVertically(Motion.size(IntSize.VisibilityThreshold)) +
+            slideOutVertically(Motion.fast()) { -it / 4 } +
+            fadeOut(Motion.fast()),
+    ) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .background(colors.surface)
+                .testTag(CHAT_SEARCH_BAR_TAG),
+        ) {
+            Hairline()
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                val interaction = remember { MutableInteractionSource() }
+                val focused by interaction.collectIsFocusedAsState()
+                val edge = if (focused) colors.ink else colors.fieldEdge
+                BasicTextField(
+                    value = query,
+                    onValueChange = onQueryChange,
+                    singleLine = true,
+                    textStyle = TextStyles.body.copy(color = colors.ink),
+                    cursorBrush = SolidColor(colors.ink),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { if (hasMatches) onNext() }),
+                    interactionSource = interaction,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 44.dp)
+                        .focusRequester(focusRequester)
+                        .testTag(CHAT_SEARCH_INPUT_TAG)
+                        .semantics { contentDescription = placeholder },
+                    decorationBox = { inner ->
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 44.dp)
+                                .background(colors.paper, Radius.sm)
+                                .border(1.dp, edge, Radius.sm)
+                                .padding(horizontal = 10.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Search,
+                                contentDescription = null,
+                                tint = colors.ink2,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                                if (query.isEmpty()) {
+                                    Text(
+                                        text = placeholder,
+                                        style = TextStyles.body,
+                                        color = colors.ink2,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                inner()
+                            }
+                        }
+                    },
+                )
+                Text(
+                    text = counterText,
+                    style = TextStyles.mono,
+                    color = colors.ink2,
+                    maxLines = 1,
+                    modifier = Modifier
+                        .padding(horizontal = 6.dp)
+                        .testTag(CHAT_SEARCH_COUNTER_TAG),
+                )
+                IconAction(
+                    icon = Icons.Outlined.KeyboardArrowUp,
+                    label = stringResource(R.string.search_previous_match),
+                    onClick = onPrevious,
+                    enabled = hasMatches,
+                    modifier = Modifier.testTag(CHAT_SEARCH_PREV_TAG),
+                )
+                IconAction(
+                    icon = Icons.Outlined.KeyboardArrowDown,
+                    label = stringResource(R.string.search_next_match),
+                    onClick = onNext,
+                    enabled = hasMatches,
+                    modifier = Modifier.testTag(CHAT_SEARCH_NEXT_TAG),
+                )
+                IconAction(
+                    icon = Icons.Outlined.Close,
+                    label = stringResource(R.string.search_close),
+                    onClick = onClose,
+                    modifier = Modifier.testTag(CHAT_SEARCH_CLOSE_TAG),
+                )
+            }
+            Hairline()
+        }
+    }
+}
+
+@Composable
+private fun markdownExportLabels(): MarkdownExportLabels {
+    val untitled = stringResource(R.string.markdown_export_untitled)
+    val you = stringResource(R.string.markdown_export_you)
+    val assistant = stringResource(R.string.markdown_export_assistant)
+    val tools = stringResource(R.string.markdown_export_tools)
+    val command = stringResource(R.string.markdown_export_command)
+    val statusDone = stringResource(R.string.trace_status_done)
+    val statusFailed = stringResource(R.string.trace_status_failed)
+    val statusRunning = stringResource(R.string.trace_status_running)
+    val imagesOne = stringResource(R.string.markdown_export_images_one)
+    val cancelled = stringResource(R.string.transcript_cancelled)
+    val summaryCompacted = stringResource(R.string.transcript_compacted)
+    val summaryBranch = stringResource(R.string.transcript_branch)
+    val noteStopped = stringResource(R.string.transcript_stopped)
+    val noteError = stringResource(R.string.transcript_error)
+    val configuration = LocalConfiguration.current
+    val resources = LocalContext.current.resources
+    return remember(
+        untitled,
+        you,
+        assistant,
+        tools,
+        command,
+        statusDone,
+        statusFailed,
+        statusRunning,
+        imagesOne,
+        cancelled,
+        summaryCompacted,
+        summaryBranch,
+        noteStopped,
+        noteError,
+        configuration,
+    ) {
+        MarkdownExportLabels(
+            untitled = untitled,
+            you = you,
+            assistant = assistant,
+            tools = tools,
+            command = command,
+            statusDone = statusDone,
+            statusFailed = statusFailed,
+            statusRunning = statusRunning,
+            imagesOne = imagesOne,
+            imagesMany = { count -> resources.getString(R.string.markdown_export_images_many, count) },
+            cancelled = cancelled,
+            exitCode = { code -> resources.getString(R.string.transcript_exit, code) },
+            summaryCompacted = summaryCompacted,
+            summaryBranch = summaryBranch,
+            noteStopped = noteStopped,
+            noteError = noteError,
+        )
+    }
+}
+
+internal fun buildShareMarkdownIntent(
+    subject: String,
+    markdown: String,
+    chooserTitle: String? = null,
+): Intent {
+    val send = Intent(Intent.ACTION_SEND)
+        .setType("text/plain")
+        .putExtra(Intent.EXTRA_SUBJECT, subject)
+        .putExtra(Intent.EXTRA_TEXT, markdown)
+    return Intent.createChooser(send, chooserTitle)
 }
 
 @Composable
@@ -589,18 +961,28 @@ private fun ArchivedSessionBanner(
 
 internal const val CHAT_ARCHIVED_BANNER_TAG = "chat_archived_banner"
 internal const val CHAT_ARCHIVED_RESTORE_TAG = "chat_archived_restore"
+internal const val CHAT_SEARCH_OPEN_TAG = "chat_search_open"
+internal const val CHAT_SEARCH_BAR_TAG = "chat_search_bar"
+internal const val CHAT_SEARCH_INPUT_TAG = "chat_search_input"
+internal const val CHAT_SEARCH_COUNTER_TAG = "chat_search_counter"
+internal const val CHAT_SEARCH_PREV_TAG = "chat_search_prev"
+internal const val CHAT_SEARCH_NEXT_TAG = "chat_search_next"
+internal const val CHAT_SEARCH_CLOSE_TAG = "chat_search_close"
 
 @Composable
 private fun Thread(
     state: ChatUiState,
+    blocks: List<Block>,
     actions: ChatActions,
     scrollToBottomTrigger: Int,
+    searchHighlight: TranscriptSearchHighlight,
+    searchNavTick: Int,
+    onTraceLoaded: (Map<Long, List<JsonObject>>) -> Unit,
+    onToolOutputLoaded: (String, ToolOutput) -> Unit,
     onPreviewImage: (UserImage) -> Unit,
     modifier: Modifier,
 ) {
     val colors = Bangent.colors
-    val transcriptCache = remember { TranscriptCache() }
-    val blocks = remember(state.view, state.base) { transcriptCache.blocks(state.view, state.base) }
     val listState = rememberLazyListState()
     val arrivals = remember { Arrivals() }
     val loaded = !state.loading && (blocks.isNotEmpty() || (state.error == null && state.loadError == null))
@@ -672,6 +1054,25 @@ private fun Thread(
         }
     }
 
+    LaunchedEffect(searchHighlight.activeMatch?.id, searchNavTick) {
+        val target = searchHighlight.activeMatch ?: return@LaunchedEffect
+        val targetIndex = blocks.indexOfFirst { it.id == target.blockId }
+        if (targetIndex !in blocks.indices) return@LaunchedEffect
+        if (targetIndex < blocks.lastIndex) {
+            scrollState = scrollState.copy(pinnedToBottom = false)
+        }
+        val distance = abs(targetIndex - listState.firstVisibleItemIndex)
+        if (distance > 12) {
+            val preIndex = if (targetIndex > listState.firstVisibleItemIndex) {
+                (targetIndex - 12).coerceAtLeast(0)
+            } else {
+                (targetIndex + 12).coerceAtMost(blocks.lastIndex)
+            }
+            listState.scrollToItem(preIndex)
+        }
+        listState.animateScrollToItem(targetIndex)
+    }
+
     val showScrollToBottom by remember(listState, bottomThresholdPx) {
         derivedStateOf {
             shouldShowScrollToBottom(scrollState, listState.viewportMetrics(), bottomThresholdPx)
@@ -721,6 +1122,9 @@ private fun Thread(
                             traceEpoch = state.traceEpoch,
                             actions = actions,
                             onPreviewImage = onPreviewImage,
+                            searchHighlight = searchHighlight,
+                            onTraceLoaded = onTraceLoaded,
+                            onToolOutputLoaded = onToolOutputLoaded,
                         )
                     }
                 }

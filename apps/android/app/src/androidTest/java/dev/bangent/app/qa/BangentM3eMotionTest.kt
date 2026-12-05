@@ -5,9 +5,11 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -146,6 +148,19 @@ class BangentM3eMotionTest {
         SystemClock.sleep(450L)
 
         composeRule.onNodeWithContentDescription("Show less").performClick()
+        composeRule.waitForIdle()
+        SystemClock.sleep(350L)
+
+        // 7b. Chat inline search bar M3E spatial reveal and dismissal.
+        composeRule.onNodeWithTag("chat_search_open").performClick()
+        composeRule.waitUntilNode(hasTestTag("chat_search_bar"))
+        composeRule.onNodeWithTag("chat_search_input").performTextInput("backoff")
+        composeRule.waitForIdle()
+        SystemClock.sleep(350L)
+        composeRule.onNodeWithTag("chat_search_next").performClick()
+        composeRule.waitForIdle()
+        SystemClock.sleep(350L)
+        composeRule.onNodeWithTag("chat_search_close").performClick()
         composeRule.waitForIdle()
         SystemClock.sleep(350L)
 

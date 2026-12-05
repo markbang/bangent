@@ -47,6 +47,7 @@ internal class FakeBangentServer(
     val sentPrompts = CopyOnWriteArrayList<String>()
     val authenticatedWriteCsrfSeen = AtomicBoolean(false)
     val diagnosticsRequestCount = AtomicInteger(0)
+    val sessionsListRequestCount = AtomicInteger(0)
 
     val origin: String
         get() = originOf(server.url("/"))
@@ -106,8 +107,10 @@ internal class FakeBangentServer(
             path == "/api/sessions" && method == "GET" && accept.contains("text/event-stream") ->
                 keepAliveSse(": session-list-open\n\n")
 
-            path == "/api/sessions" && method == "GET" ->
+            path == "/api/sessions" && method == "GET" -> {
+                sessionsListRequestCount.incrementAndGet()
                 jsonResponse(sessionsListJson(archived = request.url.queryParameter("archived") == "1"))
+            }
 
             path.startsWith("/api/sessions/") && !path.removePrefix("/api/sessions/").contains('/') && method == "PATCH" ->
                 handlePatchSession(request, path.removePrefix("/api/sessions/"))
