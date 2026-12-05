@@ -1,0 +1,294 @@
+package dev.bangent.app.ui.chat
+
+import android.app.Application
+import androidx.activity.ComponentActivity
+import androidx.compose.material3.Text
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performTextInput
+import androidx.lifecycle.viewModelScope
+import dev.bangent.app.data.HistoryHttp
+import dev.bangent.app.data.ReadingPosition
+import dev.bangent.app.data.ReadingPositions
+import dev.bangent.app.data.assertHistory
+import dev.bangent.app.data.hit
+import dev.bangent.app.data.jsonAnswer
+import dev.bangent.app.data.page
+import dev.bangent.app.data.searchBatch
+import dev.bangent.app.data.snapshot
+import dev.bangent.app.data.testAnchor
+import dev.bangent.app.data.user
+import dev.bangent.app.ui.BangentPreviewSurface
+import dev.bangent.app.ui.DeviceQualifiers
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [35], application = Application::class, qualifiers = DeviceQualifiers.EN_LIGHT_412)
+class ReadingPositionUiTest {
+    @get:Rule
+    val compose = createAndroidComposeRule<ComponentActivity>()
+
+    private var destination by mutableStateOf<String?>(null)
+    private val thread = "thread"
+    private val short = "short"
+    private val pill = "Scroll to bottom"
+    private val list get() = compose.onNodeWithTag(CHAT_THREAD_TAG)
+
+    @Test
+    fun reopenedSessionRestoresVisibleRowAndOffsetWithoutBackfillAndSearchDoesNotSave() = HistoryHttp().use { http ->
+        val history = CopyOnWriteArrayList<String?>()
+        val epoch = AtomicReference("hist-a")
+        val anchorRemoved = AtomicBoolean(false)
+        val store = ReadingPositions(compose.activity.applicationContext)
+        http.handle { request ->
+            when (request.url.encodedPath) {
+                "/api/sessions/thread" -> jsonAnswer(snapshot(
+                    *(40..63).map { index ->
+                        if (index == 44 && anchorRemoved.get()) """{"role":"system"}""" else row(index)
+                    }.toTypedArray(), before = "${epoch.get()}:40", epoch = epoch.get(),
+                ))
+                "/api/sessions/short" -> jsonAnswer(snapshot(user("Short independent chat")).replace("\"thread\"", "\"short\""))
+                "/api/sessions/thread/search" -> jsonAnswer(searchBatch(hit(1)))
+                "/api/sessions/thread/history" -> {
+                    history += request.url.queryParameter("before")
+                    request.assertHistory("hist-a:2", trace = "summary")
+                    jsonAnswer(page(null, row(0), user("needle in an old saved message")))
+                }
+                else -> jsonAnswer("{}", 404)
+            }
+        }
+        show(http)
+        open(thread, label(63))
+        assertTrue(history.isEmpty())
+        compose.onNodeWithText(label(44)).assertDoesNotExist()
+        list.performScrollToIndex(5)
+        val aligned = offset(44)
+        list.performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, 20f) }
+        compose.onNodeWithContentDescription(pill).assertIsDisplayed()
+        val reading = offset(44)
+        assertNotEquals(aligned, reading)
+        val scope = scope(http, thread)
+        val stored = checkNotNull(store.load(scope, testAnchor))
+        assertEquals("m44", stored.block)
+        assertTrue(stored.offset < 0)
+
+        close()
+        open(thread, label(44))
+        assertEquals(reading, offset(44), 1f)
+        close()
+        open(short, "Short independent chat")
+        compose.onNodeWithContentDescription(pill).assertDoesNotExist()
+        close()
+        open(thread, label(44))
+        assertEquals(reading, offset(44), 1f)
+        assertTrue(history.isEmpty())
+
+        compose.onNodeWithTag(CHAT_SEARCH_OPEN_TAG).performClick()
+        compose.onNodeWithTag(CHAT_SEARCH_INPUT_TAG).performTextInput("needle")
+        await("1")
+        compose.onNodeWithTag(CHAT_SEARCH_NEXT_TAG).performClick()
+        compose.waitUntil(5_000) { compose.onAllNodes(hasTestTag(CHAT_HISTORY_FOCUS_TAG), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(stored, store.load(scope, testAnchor))
+        compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        compose.onNodeWithTag(CHAT_SEARCH_BAR_TAG).assertDoesNotExist()
+        assertEquals(reading, offset(44), 1f)
+        assertEquals(stored, store.load(scope, testAnchor))
+        close()
+        open(thread, label(44))
+        assertEquals(reading, offset(44), 1f)
+        assertEquals(listOf("hist-a:2"), history.toList())
+
+        close()
+        anchorRemoved.set(true)
+        open(thread, label(63))
+        compose.onNodeWithContentDescription(pill).assertDoesNotExist()
+        assertEquals(null, store.load(scope, testAnchor))
+        close()
+        store.save(scope, testAnchor, stored)
+        epoch.set("hist-b")
+        open(thread, label(63))
+        compose.onNodeWithContentDescription(pill).assertDoesNotExist()
+        assertEquals(listOf("hist-a:2"), history.toList())
+    }
+
+    @Test
+    fun oldBookmarkReadsOnlyItsVersionedWindowAndCanPageToStartAndAcrossGap() = HistoryHttp().use { http ->
+        val history = CopyOnWriteArrayList<String>()
+        val store = ReadingPositions(compose.activity.applicationContext)
+        http.handle { request ->
+            when (request.url.encodedPath) {
+                "/api/sessions/thread" -> jsonAnswer(snapshot(*(40..63).map(::row).toTypedArray(), before = "hist-a:40"))
+                "/api/sessions/thread/history" -> {
+                    val before = checkNotNull(request.url.queryParameter("before"))
+                    history += before
+                    request.assertHistory(before, trace = "summary")
+                    when (before) {
+                        "hist-a:19" -> jsonAnswer(page("hist-a:17", row(17), row(18)))
+                        "hist-a:15" -> historyPage(10, 15)
+                        "hist-a:10" -> historyPage(0, 10)
+                        "hist-a:40" -> historyPage(30, 40)
+                        "hist-a:30" -> historyPage(12, 30)
+                        else -> jsonAnswer("{}", 404)
+                    }
+                }
+                else -> jsonAnswer("{}", 404)
+            }
+        }
+        val saved = ReadingPosition("m14", -14)
+        store.save(scope(http, thread), testAnchor, saved)
+        show(http)
+        open(thread, label(14))
+        compose.onNodeWithContentDescription(pill).assertIsDisplayed()
+        assertEquals(saved, store.load(scope(http, thread), testAnchor))
+        assertEquals(listOf("hist-a:19", "hist-a:15"), history.toList())
+
+        list.performScrollToIndex(0)
+        val first = offset(10)
+        compose.onNodeWithTag(CHAT_EARLIER_TAG).assertIsDisplayed().performClick()
+        await(label(9))
+        compose.onNodeWithTag(CHAT_EARLIER_TAG).assertDoesNotExist()
+        assertEquals(first, offset(10), 1f)
+        assertEquals(listOf("hist-a:19", "hist-a:15", "hist-a:10"), history.toList())
+
+        list.performScrollToIndex(15)
+        val latest = offset(40)
+        compose.onNodeWithTag(HISTORY_GAP_ITEM_KEY).assertIsDisplayed().performClick()
+        await(label(39))
+        assertEquals(latest, offset(40), 1f)
+        list.performScrollToIndex(15)
+        val edge = offset(30)
+        compose.onNodeWithTag(HISTORY_GAP_ITEM_KEY).assertIsDisplayed().performClick()
+        await(label(29))
+        compose.onNodeWithTag(HISTORY_GAP_ITEM_KEY).assertDoesNotExist()
+        assertEquals(edge, offset(30), 1f)
+        assertEquals(listOf("hist-a:19", "hist-a:15", "hist-a:10", "hist-a:40", "hist-a:30"), history.toList())
+        list.performScrollToIndex(0)
+        compose.onNodeWithText(label(0)).assertIsDisplayed()
+        compose.onNodeWithTag(CHAT_EARLIER_TAG).assertDoesNotExist()
+        list.performScrollToIndex(14)
+        assertEquals(1, compose.onAllNodes(hasText(label(14))).fetchSemanticsNodes().size)
+
+        compose.onNodeWithContentDescription(pill).performClick()
+        await(label(63))
+        close()
+        open(thread, label(63))
+        compose.onNodeWithContentDescription(pill).assertDoesNotExist()
+        assertEquals(5, history.size)
+    }
+
+    @Test
+    fun leavingWhileAnOldWindowIsPendingCancelsItAndKeepsTheOriginalBookmark() = HistoryHttp().use { http ->
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val position = ReadingPosition("m14", -20)
+        val store = ReadingPositions(compose.activity.applicationContext)
+        val scope = scope(http, thread)
+        store.save(scope, testAnchor, position)
+        http.handle { request ->
+            when (request.url.encodedPath) {
+                "/api/sessions/thread" -> jsonAnswer(snapshot(*(40..63).map(::row).toTypedArray(), before = "hist-a:40"))
+                "/api/sessions/short" -> jsonAnswer(snapshot(user("Short independent chat")).replace("\"thread\"", "\"short\""))
+                "/api/sessions/thread/history" -> {
+                    request.assertHistory("hist-a:19", trace = "summary")
+                    started.countDown()
+                    release.await(10, TimeUnit.SECONDS)
+                    historyPage(10, 19)
+                }
+                else -> jsonAnswer("{}", 404)
+            }
+        }
+        try {
+            show(http)
+            compose.runOnIdle { destination = thread }
+            await(label(40))
+            assertTrue("Waiting for old page request", started.await(5, TimeUnit.SECONDS))
+            val cancelled = http.cancelled.get()
+            close()
+            compose.waitUntil(5_000) { http.cancelled.get() > cancelled }
+            open(short, "Short independent chat")
+            release.countDown()
+            assertEquals(position, store.load(scope, testAnchor))
+            compose.onNodeWithText(label(14)).assertDoesNotExist()
+            close()
+            open(thread, label(14))
+            assertEquals(position, store.load(scope, testAnchor))
+        } finally {
+            release.countDown()
+        }
+    }
+
+    private fun show(http: HistoryHttp) {
+        compose.setContent {
+            BangentPreviewSurface(darkTheme = false) {
+                val id = destination
+                if (id == null) Text("Chat list") else key(id) {
+                    val scope = rememberCoroutineScope()
+                    val context = compose.activity.applicationContext
+                    val vm = remember {
+                        ChatViewModel(http.api, id, scope, foreground = MutableStateFlow(false),
+                            readingPositions = ReadingPositions(context), readingScope = scope(http, id))
+                    }
+                    DisposableEffect(vm) { onDispose { vm.viewModelScope.cancel() } }
+                    ChatScreen(vm, { destination = null }, {}, {})
+                }
+            }
+        }
+    }
+
+    private fun open(id: String, visible: String) {
+        compose.runOnIdle { destination = id }
+        await(visible)
+    }
+
+    private fun close() {
+        compose.onNodeWithContentDescription("Back").performClick()
+        compose.onNodeWithText("Chat list").assertIsDisplayed()
+    }
+
+    private fun await(text: String) {
+        compose.waitUntil(5_000) { compose.onAllNodes(hasText(text)).fetchSemanticsNodes().any { it.boundsInRoot.height > 0f } }
+    }
+
+    private fun offset(index: Int): Float = compose.onNodeWithText(label(index)).assertIsDisplayed()
+        .fetchSemanticsNode().positionInRoot.y - list.fetchSemanticsNode().positionInRoot.y
+
+    private fun label(index: Int) = "Saved $index\nViewport fixture line\nMore lines for a measurable row"
+    private fun row(index: Int) = user(label(index))
+    private fun historyPage(base: Int, end: Int) = jsonAnswer(page(
+        if (base == 0) null else "hist-a:$base", *(base until end).map(::row).toTypedArray(),
+    ))
+    private fun scope(http: HistoryHttp, id: String) = ReadingPositions.scope(http.origin, "owner@example.test", id)
+}

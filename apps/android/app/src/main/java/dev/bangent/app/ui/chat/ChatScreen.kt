@@ -45,6 +45,8 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -82,6 +84,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -123,6 +126,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.compose.currentStateAsState
 import dev.bangent.app.R
 import dev.bangent.app.data.Block
 import dev.bangent.app.data.BuiltinCommand
@@ -136,7 +140,10 @@ import dev.bangent.app.data.SearchPhase
 import dev.bangent.app.data.SessionHistorySearch
 import dev.bangent.app.data.PickedFile
 import dev.bangent.app.data.ProjectDto
+import dev.bangent.app.data.ReadingPosition
+import dev.bangent.app.data.Transcript
 import dev.bangent.app.data.TranscriptCache
+import dev.bangent.app.data.ViewDto
 import dev.bangent.app.data.UserImage
 import dev.bangent.app.data.hasClipboardImage
 import dev.bangent.app.data.pickedFile
@@ -194,7 +201,18 @@ internal fun ChatScreen(
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     val transcriptCache = remember { TranscriptCache() }
-    val blocks = remember(state.view, state.base) { transcriptCache.blocks(state.view, state.base) }
+    val window = state.readingWindow
+    val earlierBlocks = remember(window, state.hasHistoryGap) {
+        if (window != null && state.hasHistoryGap) Transcript.blocks(ViewDto(messages = window.messages), window.base) else emptyList()
+    }
+    val blocks = remember(state.view, state.base, window, state.hasHistoryGap) {
+        if (window != null && !state.hasHistoryGap) {
+            transcriptCache.blocks(state.view.copy(messages = window.messages + state.view.messages), window.base)
+        } else transcriptCache.blocks(state.view, state.base)
+    }
+    val readingVisit = remember(model, state.readingGeneration) { ReadingVisit() }
+    val currentReadingVisit by rememberUpdatedState(readingVisit)
+    val active = lifecycleOwner.lifecycle.currentStateAsState().value.isAtLeast(Lifecycle.State.RESUMED)
     var renaming by rememberSaveable { mutableStateOf(false) }
     var deleting by rememberSaveable { mutableStateOf(false) }
     var usage by rememberSaveable { mutableStateOf(false) }
@@ -220,6 +238,7 @@ internal fun ChatScreen(
     }
 
     fun leaveChat() {
+        currentReadingVisit.pause()
         closeSearch()
         model?.cancelEarlier()
         export.cancel()
@@ -230,11 +249,17 @@ internal fun ChatScreen(
             location != null || locating -> history?.leaveLocation()
             searchOpen -> closeSearch()
             export.running -> export.cancel()
-            else -> onBack()
+            else -> { leaveChat(); onBack() }
         }
     }
 
     BackHandler(enabled = searchOpen || export.running) { back() }
+
+    LaunchedEffect(readingVisit, state.loaded, searchOpen, active) {
+        if (!searchOpen && active && (model == null || state.loaded)) {
+            readingVisit.resolve { model?.restoreReading(state.readingGeneration) }
+        }
+    }
 
     fun stepSearch(forward: Boolean) {
         if (searchState.hits.isEmpty()) return
@@ -314,6 +339,7 @@ internal fun ChatScreen(
                     if (searchOpen) {
                         closeSearch()
                     } else {
+                        readingVisit.pause()
                         searchOpen = true
                     }
                 },
@@ -358,17 +384,27 @@ internal fun ChatScreen(
             }
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 CompositionLocalProvider(LocalFileLinks provides fileLinks) {
-                    Thread(
-                        state = state,
-                        blocks = blocks,
-                        actions = actions,
-                        scrollToBottomTrigger = scrollToBottomTrigger,
-                        covered = location != null,
-                        onPreviewImage = { previewImage = it },
-                        modifier = Modifier.fillMaxSize().then(
-                            if (location != null) Modifier.clearAndSetSemantics { hideFromAccessibility() } else Modifier,
-                        ),
-                    )
+                    key(readingVisit) {
+                        Thread(
+                            state = state,
+                            blocks = blocks,
+                            earlierBlocks = earlierBlocks,
+                            actions = actions,
+                            scrollToBottomTrigger = scrollToBottomTrigger,
+                            covered = location != null,
+                            readingPaused = searchOpen || !active,
+                            readingVisit = readingVisit,
+                            onSaveReading = {
+                                if (!searchOpen && lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                                    model?.saveReading(state.readingGeneration, it)
+                                }
+                            },
+                            onPreviewImage = { previewImage = it },
+                            modifier = Modifier.fillMaxSize().then(
+                                if (location != null) Modifier.clearAndSetSemantics { hideFromAccessibility() } else Modifier,
+                            ),
+                        )
+                    }
                 }
                 if (location != null) key(location.anchor, location.hit) {
                     HistoryLocation(location, actions) { previewImage = it }
@@ -406,6 +442,7 @@ internal fun ChatScreen(
                     onDraftChange = actions::onDraftChange,
                     onSend = { behavior ->
                         closeSearch()
+                        readingVisit.interrupt()
                         scrollToBottomTrigger++
                         actions.send(behavior)
                     },
@@ -925,9 +962,13 @@ internal const val CHAT_SEARCH_CLOSE_TAG = "chat_search_close"
 private fun Thread(
     state: ChatUiState,
     blocks: List<Block>,
+    earlierBlocks: List<Block>,
     actions: ChatActions,
     scrollToBottomTrigger: Int,
     covered: Boolean,
+    readingPaused: Boolean,
+    readingVisit: ReadingVisit,
+    onSaveReading: (ReadingPosition?) -> Unit,
     onPreviewImage: (UserImage) -> Unit,
     modifier: Modifier,
 ) {
@@ -935,8 +976,11 @@ private fun Thread(
     val listState = rememberLazyListState()
     val arrivals = remember { Arrivals() }
     val loaded = !state.loading && (blocks.isNotEmpty() || (state.error == null && state.loadError == null))
-    remember(blocks, loaded) { arrivals.next(blocks.map { it.id }, loaded) }
-    val last = blocks.lastOrNull()
+    val rows = remember(earlierBlocks, blocks) { earlierBlocks + blocks }
+    remember(rows, loaded) { arrivals.next(rows.map { it.id }, loaded) }
+    val hasEarlier = state.earlierBefore != null
+    val hasGap = state.hasHistoryGap
+    val last = rows.lastOrNull()
     val tail = when (last) {
         is Block.Text -> last.text.length
         is Block.Bash -> last.output.length
@@ -946,19 +990,33 @@ private fun Thread(
     val awaiting = state.view.awaitingResponse
     val density = LocalDensity.current
     val bottomPadding = 16.dp
+    val count = rows.size + (if (awaiting) 1 else 0) + (if (hasEarlier) 1 else 0) + (if (hasGap) 1 else 0)
+    fun rowIndex(block: String): Int? {
+        val row = rows.indexOfFirst { it.id == block }.takeIf { it >= 0 } ?: return null
+        return row + (if (hasEarlier) 1 else 0) + (if (hasGap && row >= earlierBlocks.size) 1 else 0)
+    }
     var retainedBottomGap by remember(end, awaiting, tail, last?.id, scrollToBottomTrigger) { mutableIntStateOf(0) }
-    var previousHistory by remember { mutableStateOf(state.traceEpoch to state.base) }
-    val (previousEpoch, previousBase) = previousHistory
-    val prepend = if (previousEpoch == state.traceEpoch && state.base < previousBase && listState.firstVisibleItemIndex == 0) {
+    var scrollState by remember { mutableStateOf(ThreadScrollState()) }
+    val befores = state.earlierBefore to state.historyBefore
+    var previousHistory by remember { mutableStateOf(befores) }
+    val prepend = if (scrollState.hasPositionedInitial && previousHistory != befores) {
         val viewport = listState.layoutInfo
-        val indices = blocks.mapIndexed { index, block -> block.id to index }.toMap()
-        val first = viewport.visibleItemsInfo.firstOrNull { (it.key as? String)?.let(indices::containsKey) == true }
-        val index = (first?.key as? String)?.let(indices::get)
-        if (first != null && index != null) {
-            val gap = if (listState.canScrollForward) 0 else viewport.visibleItemsInfo.lastOrNull()?.let { lastVisible ->
-                (viewport.viewportEndOffset - with(density) { bottomPadding.roundToPx() } - lastVisible.offset - lastVisible.size).coerceAtLeast(0)
-            } ?: 0
-            Triple(index + if (state.historyBefore == null) 0 else 1, first.offset, gap)
+        val first = viewport.visibleItemsInfo.firstOrNull { it.index == listState.firstVisibleItemIndex }
+        // Compose keeps a surviving first key. If it is a history control instead, keep the first visible transcript row.
+        if (first?.key == EARLIER_ITEM_KEY || first?.key == HISTORY_GAP_ITEM_KEY ||
+            (first?.key as? String)?.let(::rowIndex) == null) {
+            val anchor = viewport.visibleItemsInfo.firstNotNullOfOrNull { item ->
+                if (item.index < listState.firstVisibleItemIndex || item.offset + item.size <= viewport.viewportStartOffset) {
+                    return@firstNotNullOfOrNull null
+                }
+                (item.key as? String)?.let(::rowIndex)?.let { it to item.offset }
+            }
+            anchor?.let { (index, offset) ->
+                val gap = if (listState.canScrollForward) 0 else viewport.visibleItemsInfo.lastOrNull()?.let { lastVisible ->
+                    (viewport.viewportEndOffset - with(density) { bottomPadding.roundToPx() } - lastVisible.offset - lastVisible.size).coerceAtLeast(0)
+                } ?: 0
+                Triple(index, offset, gap)
+            }
         } else null
     } else null
     SideEffect {
@@ -967,11 +1025,10 @@ private fun Thread(
             retainedBottomGap = gap
             listState.requestScrollToItem(index, -offset)
         }
-        previousHistory = state.traceEpoch to state.base
+        previousHistory = befores
     }
     val bottomGap = with(density) { (prepend?.third ?: retainedBottomGap).toDp() }
     val bottomThresholdPx = with(LocalDensity.current) { 48.dp.roundToPx() }
-    var scrollState by remember { mutableStateOf(ThreadScrollState()) }
     var jumpingToBottom by remember { mutableStateOf(false) }
     var lastHandledScrollTrigger by remember { mutableIntStateOf(scrollToBottomTrigger) }
     var wasCovered by remember { mutableStateOf(false) }
@@ -981,6 +1038,7 @@ private fun Thread(
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                 if (source == NestedScrollSource.UserInput) {
+                    if (available.y != 0f && !scrollState.hasPositionedInitial) readingVisit.interrupt(keepViewport = true)
                     scrollState = onUserScrollDelta(scrollState, available.y, listState.canScrollBackward)
                 }
                 return Offset.Zero
@@ -1004,7 +1062,25 @@ private fun Thread(
         },
     )
 
-    LaunchedEffect(end, awaiting, tail, last?.id, covered, scrollToBottomTrigger) {
+    val saveReading by rememberUpdatedState(onSaveReading)
+    LaunchedEffect(readingPaused, scrollState, jumpingToBottom, bottomThresholdPx) {
+        if (readingPaused || !scrollState.hasPositionedInitial || jumpingToBottom) return@LaunchedEffect
+        snapshotFlow {
+            val metrics = listState.viewportMetrics()
+            if (metrics.isScrollInProgress || metrics.totalItemsCount == 0) null
+            else metrics to listState.savedReadingPosition()
+        }.collect { viewport ->
+            if (viewport != null) {
+                val (metrics, position) = viewport
+                val nearBottom = isNearBottom(metrics, bottomThresholdPx)
+                if (scrollState.pinnedToBottom && nearBottom) saveReading(null)
+                else if (!scrollState.pinnedToBottom && !nearBottom) position?.let(saveReading)
+            }
+        }
+    }
+
+    LaunchedEffect(end, awaiting, tail, last?.id, covered, scrollToBottomTrigger,
+        readingVisit.resolved, readingVisit.restore, readingVisit.keepViewport, readingPaused, state.readingWindow) {
         if (covered) {
             wasCovered = true
             return@LaunchedEffect
@@ -1016,16 +1092,24 @@ private fun Thread(
             lastHandledScrollTrigger = scrollToBottomTrigger
             scrollState = onPromptSubmitted(scrollState)
         }
-        val count = blocks.size + (if (awaiting) 1 else 0) + (if (state.historyBefore != null) 1 else 0)
         if (count == 0) return@LaunchedEffect
         if (!scrollState.hasPositionedInitial) {
+            if (!readingVisit.resolved || (readingPaused && !submitted)) return@LaunchedEffect
+            if (readingVisit.keepViewport && !submitted) {
+                scrollState = ThreadScrollState(pinnedToBottom = false, hasPositionedInitial = true)
+                return@LaunchedEffect
+            }
+            val restore = readingVisit.restore
+            if (restore?.window != null && state.readingWindow !== restore.window) return@LaunchedEffect
+            val index = restore?.position?.block?.let(::rowIndex)
             jumpingToBottom = true
             try {
-                listState.scrollToItem(count - 1, Int.MAX_VALUE / 2)
+                if (index == null) listState.scrollToItem(count - 1, Int.MAX_VALUE / 2)
+                else listState.scrollToItem(index, -restore.position.offset)
             } finally {
                 jumpingToBottom = false
             }
-            scrollState = scrollState.copy(hasPositionedInitial = true, pinnedToBottom = true)
+            scrollState = ThreadScrollState(pinnedToBottom = index == null, hasPositionedInitial = true)
         } else if (submitted || (!justReturned && shouldAutoFollow(scrollState, listState.isScrollInProgress))) {
             jumpingToBottom = true
             try {
@@ -1038,7 +1122,23 @@ private fun Thread(
 
     val showScrollToBottom by remember(listState, bottomThresholdPx) {
         derivedStateOf {
-            shouldShowScrollToBottom(scrollState, listState.viewportMetrics(), bottomThresholdPx)
+            val metrics = listState.viewportMetrics()
+            shouldShowScrollToBottom(scrollState, metrics, bottomThresholdPx) ||
+                (!readingVisit.resolved && metrics.canScrollForward && !isNearBottom(metrics, bottomThresholdPx))
+        }
+    }
+
+    val render: @Composable LazyItemScope.(Block) -> Unit = { block ->
+        Box(Modifier.animateItem(fadeInSpec = Motion.base(), placementSpec = null, fadeOutSpec = null).rise { arrivals.take(block.id) }) {
+            key(state.traceEpoch) {
+                TranscriptBlock(
+                    block = block,
+                    pending = state.view.running && block === last,
+                    traceEpoch = state.traceEpoch,
+                    actions = actions,
+                    onPreviewImage = onPreviewImage,
+                )
+            }
         }
     }
 
@@ -1063,7 +1163,7 @@ private fun Thread(
             }
         }
 
-        blocks.isEmpty() && state.historyBefore == null && !state.view.awaitingResponse -> Box(
+        rows.isEmpty() && !hasEarlier && !state.view.awaitingResponse -> Box(
             modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 16.dp),
             contentAlignment = Alignment.BottomStart,
         ) {
@@ -1077,22 +1177,21 @@ private fun Thread(
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = bottomPadding + bottomGap),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (state.historyBefore != null) {
-                    item(key = EARLIER_ITEM_KEY) { EarlierHistoryEntry(state.earlier, actions::loadEarlier) }
-                }
-                items(blocks, key = { it.id }, contentType = { it::class }) { block ->
-                    Box(Modifier.animateItem(fadeInSpec = Motion.base(), placementSpec = null, fadeOutSpec = null).rise { arrivals.take(block.id) }) {
-                        key(state.traceEpoch) {
-                            TranscriptBlock(
-                                block = block,
-                                pending = state.view.running && block === last,
-                                traceEpoch = state.traceEpoch,
-                                actions = actions,
-                                onPreviewImage = onPreviewImage,
-                            )
-                        }
+                if (hasEarlier) {
+                    item(key = EARLIER_ITEM_KEY) {
+                        EarlierHistoryEntry(state.earlier, onLoad = {
+                            if (!scrollState.hasPositionedInitial) readingVisit.interrupt(keepViewport = true)
+                            actions.loadEarlier()
+                        })
                     }
                 }
+                items(earlierBlocks, key = { it.id }, contentType = { it::class }, itemContent = render)
+                if (hasGap) {
+                    item(key = HISTORY_GAP_ITEM_KEY) {
+                        EarlierHistoryEntry(state.gapEarlier, gap = true, onLoad = actions::loadHistoryGap)
+                    }
+                }
+                items(blocks, key = { it.id }, contentType = { it::class }, itemContent = render)
                 if (state.view.awaitingResponse) {
                     item(key = "awaiting") {
                         Row(
@@ -1111,11 +1210,13 @@ private fun Thread(
                 visible = showScrollToBottom,
                 streaming = state.view.running || state.view.awaitingResponse,
                 onClick = {
-                    val target = (blocks.size + (if (awaiting) 1 else 0) + (if (state.historyBefore != null) 1 else 0)) - 1
+                    val target = count - 1
                     if (target >= 0) {
+                        if (!scrollState.hasPositionedInitial) readingVisit.interrupt()
+                        onSaveReading(null)
                         coroutineScope.launch {
                             jumpingToBottom = true
-                            scrollState = scrollState.copy(pinnedToBottom = true)
+                            scrollState = ThreadScrollState(hasPositionedInitial = true)
                             try {
                                 jumpPreScrollIndex(listState.firstVisibleItemIndex, target)?.let {
                                     listState.scrollToItem(it)
@@ -1170,6 +1271,15 @@ private fun ThreadViewportObserver(
         if (metrics.totalItemsCount > 0) {
             previous = metrics
         }
+    }
+}
+
+private fun LazyListState.savedReadingPosition(): ReadingPosition? {
+    val layout = layoutInfo
+    return layout.visibleItemsInfo.firstNotNullOfOrNull { item ->
+        if (item.offset + item.size <= layout.viewportStartOffset || item.offset >= layout.viewportEndOffset) return@firstNotNullOfOrNull null
+        val block = item.key as? String ?: return@firstNotNullOfOrNull null
+        ReadingPosition(block, item.offset).takeIf { it.valid }
     }
 }
 

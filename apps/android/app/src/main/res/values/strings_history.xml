@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="history_earlier">Load earlier messages</string>
+    <string name="history_fill_gap">Load missing messages</string>
     <string name="history_loading_earlier">Loading earlier messages…</string>
     <string name="history_refresh">Refresh</string>
     <string name="history_locating">Opening saved match…</string>
