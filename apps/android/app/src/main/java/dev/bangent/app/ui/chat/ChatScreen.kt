@@ -1079,8 +1079,9 @@ private fun Thread(
         }
     }
 
+    val initialPositionPaused = readingPaused && !scrollState.hasPositionedInitial
     LaunchedEffect(end, awaiting, tail, last?.id, covered, scrollToBottomTrigger,
-        readingVisit.resolved, readingVisit.restore, readingVisit.keepViewport, readingPaused, state.readingWindow) {
+        readingVisit.resolved, readingVisit.restore, readingVisit.keepViewport, initialPositionPaused, state.readingWindow) {
         if (covered) {
             wasCovered = true
             return@LaunchedEffect
@@ -1094,7 +1095,7 @@ private fun Thread(
         }
         if (count == 0) return@LaunchedEffect
         if (!scrollState.hasPositionedInitial) {
-            if (!readingVisit.resolved || (readingPaused && !submitted)) return@LaunchedEffect
+            if (!readingVisit.resolved || (initialPositionPaused && !submitted)) return@LaunchedEffect
             if (readingVisit.keepViewport && !submitted) {
                 scrollState = ThreadScrollState(pinnedToBottom = false, hasPositionedInitial = true)
                 return@LaunchedEffect

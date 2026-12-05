@@ -11,6 +11,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -30,6 +31,7 @@ import dev.bangent.app.data.assertHistory
 import dev.bangent.app.data.hit
 import dev.bangent.app.data.jsonAnswer
 import dev.bangent.app.data.page
+import dev.bangent.app.data.pickedFileFromBytes
 import dev.bangent.app.data.searchBatch
 import dev.bangent.app.data.snapshot
 import dev.bangent.app.data.testAnchor
@@ -145,6 +147,55 @@ class ReadingPositionUiTest {
     }
 
     @Test
+    fun backFromOldSearchMatchKeepsTheLiveOffsetEvenNearTheTail() = HistoryHttp().use { http ->
+        val anchor = compose.onNodeWithText(label(61))
+        val store = ReadingPositions(compose.activity.applicationContext)
+        val scope = scope(http, thread)
+        val history = CopyOnWriteArrayList<String?>()
+        http.handle { request ->
+            when (request.url.encodedPath) {
+                "/api/sessions/thread" -> jsonAnswer(snapshot(*(40..63).map(::row).toTypedArray(), before = "hist-a:40"))
+                "/api/sessions/thread/search" -> jsonAnswer(searchBatch(hit(1)))
+                "/api/sessions/thread/history" -> {
+                    history += request.url.queryParameter("before")
+                    request.assertHistory("hist-a:2", trace = "summary")
+                    jsonAnswer(page(null, row(0), user("needle in an old saved message")))
+                }
+                else -> jsonAnswer("{}", 404)
+            }
+        }
+        val filename = "notes.txt"
+        show(http, filename)
+        open(thread, label(63))
+        val tail = anchor.assertIsDisplayed().fetchSemanticsNode().positionInWindow.y
+        list.performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, -48f) }
+        compose.waitForIdle()
+        val before = anchor.assertIsDisplayed().fetchSemanticsNode().positionInWindow.y
+        val viewport = list.fetchSemanticsNode().boundsInWindow
+        assertEquals(tail + 48f, before, 2f)
+        assertEquals(null, store.load(scope, testAnchor))
+        compose.onNodeWithContentDescription(pill).assertDoesNotExist()
+
+        compose.onNodeWithTag(CHAT_SEARCH_OPEN_TAG).performClick()
+        compose.onNodeWithTag(CHAT_SEARCH_INPUT_TAG).performTextInput("needle")
+        await("1")
+        compose.onNodeWithTag(CHAT_SEARCH_NEXT_TAG).performClick()
+        compose.waitUntil(5_000) { compose.onAllNodes(hasTestTag(CHAT_HISTORY_FOCUS_TAG), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
+        compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        compose.onNodeWithTag(CHAT_SEARCH_BAR_TAG).assertIsDisplayed()
+        compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        compose.onNodeWithTag(CHAT_SEARCH_BAR_TAG).assertDoesNotExist()
+        assertEquals(viewport, list.fetchSemanticsNode().boundsInWindow)
+        assertEquals("Back from search moved the live message inside its settled viewport", before,
+            anchor.assertIsDisplayed().fetchSemanticsNode().positionInWindow.y, 2f)
+        assertEquals("UNSAVED DRAFT", compose.onNodeWithContentDescription("Message Bangent…").assertIsDisplayed()
+            .fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
+        compose.onNodeWithText(filename).assertIsDisplayed()
+        assertEquals(null, store.load(scope, testAnchor))
+        assertEquals(listOf("hist-a:2"), history.toList())
+    }
+
+    @Test
     fun oldBookmarkReadsOnlyItsVersionedWindowAndCanPageToStartAndAcrossGap() = HistoryHttp().use { http ->
         val history = CopyOnWriteArrayList<String>()
         val store = ReadingPositions(compose.activity.applicationContext)
@@ -250,7 +301,7 @@ class ReadingPositionUiTest {
         }
     }
 
-    private fun show(http: HistoryHttp) {
+    private fun show(http: HistoryHttp, attachment: String? = null) {
         compose.setContent {
             BangentPreviewSurface(darkTheme = false) {
                 val id = destination
@@ -259,7 +310,9 @@ class ReadingPositionUiTest {
                     val context = compose.activity.applicationContext
                     val vm = remember {
                         ChatViewModel(http.api, id, scope, foreground = MutableStateFlow(false),
-                            readingPositions = ReadingPositions(context), readingScope = scope(http, id))
+                            readingPositions = ReadingPositions(context), readingScope = scope(http, id)).apply {
+                            if (attachment != null) attach(listOf(pickedFileFromBytes(attachment, "text/plain", byteArrayOf(65))))
+                        }
                     }
                     DisposableEffect(vm) { onDispose { vm.viewModelScope.cancel() } }
                     ChatScreen(vm, { destination = null }, {}, {})
