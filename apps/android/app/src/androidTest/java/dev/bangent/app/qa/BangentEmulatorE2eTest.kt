@@ -86,7 +86,7 @@ class BangentEmulatorE2eTest {
 
         // 3. Sessions list with bilingual English + CJK titles and archived count entry.
         composeRule.waitUntilText(FakeBangentServer.PRIMARY_SESSION_TITLE)
-        composeRule.onNodeWithText("Chats").assertIsDisplayed()
+        composeRule.tab("Chats").assertIsDisplayed().assertIsSelected()
         composeRule.onNodeWithText(FakeBangentServer.PRIMARY_SESSION_TITLE).assertIsDisplayed()
         composeRule.onNodeWithText(FakeBangentServer.SECONDARY_SESSION_TITLE).assertIsDisplayed()
         composeRule.onNodeWithTag(SESSIONS_ARCHIVED_TOGGLE_TAG).assertIsDisplayed()
@@ -292,10 +292,10 @@ class BangentEmulatorE2eTest {
 
         // 6. Settings: English/Light -> three-service diagnostics -> Simplified Chinese + Dark -> re-run diagnostics.
         composeRule.onNodeWithContentDescription("Back").performClick()
-        composeRule.waitUntilContentDescription("Settings")
-        composeRule.onNodeWithContentDescription("Settings").performClick()
+        composeRule.waitUntilNode(navigationTab and hasText("Settings"))
+        composeRule.tab("Settings").performClick()
         composeRule.waitUntilText("Claude Sonnet 4")
-        composeRule.onNodeWithText("Settings").assertIsDisplayed()
+        composeRule.tab("Settings").assertIsDisplayed().assertIsSelected()
         composeRule.waitForIdle()
         captureDeviceScreenshot("07_settings_en_light")
 
@@ -329,8 +329,9 @@ class BangentEmulatorE2eTest {
         captureDeviceScreenshot("16_settings_diagnostics_zh_dark")
 
         // 7. Usage screen in Simplified Chinese + Dark theme.
-        composeRule.onNodeWithContentDescription("返回").performClick()
-        composeRule.waitUntilText("对话")
+        composeRule.tab("设置").assertIsSelected()
+        composeRule.tab("对话").performClick()
+        composeRule.waitUntilContentDescription("用量")
         composeRule.onNodeWithContentDescription("用量").performClick()
         composeRule.waitUntilText("近 12 个月")
         composeRule.onNodeWithText("按模型").performScrollTo().assertIsDisplayed()

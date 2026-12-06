@@ -38,7 +38,6 @@ import dev.bangent.app.ui.BangentPreviewSurface
 import dev.bangent.app.ui.DeviceQualifiers
 import dev.bangent.app.ui.LocalizedAppContent
 import dev.bangent.app.ui.assertMinTouchHeight
-import dev.bangent.app.ui.assertMinTouchTarget
 import dev.bangent.app.ui.previewFile
 import dev.bangent.app.ui.theme.Bangent
 import dev.bangent.app.ui.theme.BangentColors
@@ -96,7 +95,6 @@ class SettingsScreenUiTest {
                     signedIn = signedIn(),
                     mode = ThemeMode.Light,
                     state = sampleState(),
-                    onBack = {},
                     onMode = { chosenMode = it },
                     onModel = {},
                     onAddExtension = { name, onDone ->
@@ -124,7 +122,6 @@ class SettingsScreenUiTest {
         composeRule.onNodeWithText("简体中文").assertIsDisplayed().assertMinTouchHeight()
         composeRule.onNodeWithText("默认模型").assertIsDisplayed()
         composeRule.onNodeWithText("Claude Sonnet 4").assertIsDisplayed()
-        composeRule.onNodeWithContentDescription("返回").assertMinTouchTarget()
         composeRule.onNodeWithText("退出登录").assertMinTouchHeight()
 
         composeRule.onRoot().captureRoboImage(previewFile("settings_light_zh_412"))
@@ -151,7 +148,6 @@ class SettingsScreenUiTest {
                     signedIn = signedIn(),
                     mode = ThemeMode.Dark,
                     state = sampleState(),
-                    onBack = {},
                     onMode = {},
                     onModel = {},
                     onAddExtension = { _, _ -> },
@@ -200,7 +196,6 @@ class SettingsScreenUiTest {
                         mode = ThemeMode.System,
                         language = language,
                         state = sampleState(),
-                        onBack = {},
                         onMode = {},
                         onLanguage = { next ->
                             language = next
@@ -244,7 +239,6 @@ class SettingsScreenUiTest {
                     signedIn = signedIn(),
                     mode = ThemeMode.Light,
                     state = sampleState().copy(diagnostics = healthyDiagnostics()),
-                    onBack = {},
                     onMode = {},
                     onModel = {},
                     onAddExtension = { _, _ -> },
@@ -285,7 +279,6 @@ class SettingsScreenUiTest {
                         diagnostics = degradedDiagnostics(),
                         diagnosticsError = DiagnosticsError.Unreachable,
                     ),
-                    onBack = {},
                     onMode = {},
                     onModel = {},
                     onAddExtension = { _, _ -> },
@@ -316,7 +309,6 @@ class SettingsScreenUiTest {
                     signedIn = signedIn(),
                     mode = ThemeMode.Light,
                     state = sampleState().copy(diagnostics = healthyDiagnostics()),
-                    onBack = {},
                     onMode = {},
                     onModel = {},
                     onAddExtension = { _, _ -> },
@@ -350,7 +342,6 @@ class SettingsScreenUiTest {
                         diagnostics = degradedDiagnostics(),
                         diagnosticsError = DiagnosticsError.Failed,
                     ),
-                    onBack = {},
                     onMode = {},
                     onModel = {},
                     onAddExtension = { _, _ -> },
@@ -382,7 +373,6 @@ class SettingsScreenUiTest {
                     signedIn = signedIn(),
                     mode = ThemeMode.Dark,
                     state = sampleState().copy(diagnosticsBusy = true),
-                    onBack = {},
                     onMode = {},
                     onModel = {},
                     onAddExtension = { _, _ -> },

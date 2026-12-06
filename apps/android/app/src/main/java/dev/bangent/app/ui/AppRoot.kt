@@ -12,11 +12,14 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -27,7 +30,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
@@ -35,6 +40,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import dev.bangent.app.AppContainer
@@ -142,62 +148,84 @@ private fun MainNavigation(container: AppContainer, signedIn: AuthState.SignedIn
     val navController = rememberNavController()
     val api = signedIn.api
     val sessions: SessionsViewModel = viewModel(factory = SessionsViewModel.Factory(container, api))
+    val entry by navController.currentBackStackEntryAsState()
+    val tab = MainTab.entries.firstOrNull { it.route == entry?.destination?.route }
+    val focus = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
 
-    NavHost(
-        navController = navController,
-        startDestination = "sessions",
-        enterTransition = { slideInHorizontally(Motion.spatial(IntOffset.VisibilityThreshold)) { it / 5 } + fadeIn(Motion.base()) },
-        exitTransition = { slideOutHorizontally(Motion.spatial(IntOffset.VisibilityThreshold)) { -it / 10 } + fadeOut(Motion.fast()) },
-        popEnterTransition = { slideInHorizontally(Motion.spatial(IntOffset.VisibilityThreshold)) { -it / 10 } + fadeIn(Motion.base()) },
-        popExitTransition = { slideOutHorizontally(Motion.spatial(IntOffset.VisibilityThreshold)) { it / 5 } + fadeOut(Motion.fast()) },
-    ) {
-        composable("sessions") {
-            SessionsScreen(
-                viewModel = sessions,
-                onOpen = { navController.navigate("chat/$it") },
-                onSettings = { navController.navigate("settings") },
-                onUsage = { navController.navigate("usage") },
-            )
-        }
-        composable("settings") {
-            val settings: SettingsViewModel = viewModel(factory = SettingsViewModel.Factory(api))
-            SettingsScreen(container, settings, signedIn, onBack = { navController.popBackStack() })
-        }
-        composable("usage") {
-            val usage: UsageViewModel = viewModel(factory = UsageViewModel.Factory(api))
-            UsageScreen(usage, onBack = { navController.popBackStack() })
-        }
-        composable(
-            route = "chat/{sessionId}",
-            arguments = listOf(navArgument("sessionId") { type = NavType.StringType }),
-        ) { entry ->
-            val sessionId = entry.arguments?.getString("sessionId") ?: return@composable
-            val chat: ChatViewModel = viewModel(
-                factory = ChatViewModel.Factory(
-                    container = container,
-                    api = api,
-                    sessionId = sessionId,
-                    onSessionArchived = sessions::applySessionArchiveUpdate,
+    Scaffold(
+        containerColor = Bangent.colors.paper,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        bottomBar = {
+            if (tab != null) {
+                MainTabBar(selected = tab) { next ->
+                    if (next == tab || navController.currentDestination?.route != tab.route) return@MainTabBar
+                    focus.clearFocus()
+                    keyboard?.hide()
+                    when (next) {
+                        MainTab.Chats -> navController.popBackStack(MainTab.Chats.route, inclusive = false)
+                        MainTab.Settings -> navController.navigate(next.route) { launchSingleTop = true }
+                    }
+                }
+            }
+        },
+    ) { padding ->
+        NavHost(
+            navController = navController,
+            startDestination = MainTab.Chats.route,
+            modifier = Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding),
+            enterTransition = { slideInHorizontally(Motion.spatial(IntOffset.VisibilityThreshold)) { it / 5 } + fadeIn(Motion.base()) },
+            exitTransition = { slideOutHorizontally(Motion.spatial(IntOffset.VisibilityThreshold)) { -it / 10 } + fadeOut(Motion.fast()) },
+            popEnterTransition = { slideInHorizontally(Motion.spatial(IntOffset.VisibilityThreshold)) { -it / 10 } + fadeIn(Motion.base()) },
+            popExitTransition = { slideOutHorizontally(Motion.spatial(IntOffset.VisibilityThreshold)) { it / 5 } + fadeOut(Motion.fast()) },
+        ) {
+            composable(MainTab.Chats.route) {
+                SessionsScreen(
+                    viewModel = sessions,
+                    onOpen = { navController.navigate("chat/$it") },
+                    onUsage = { navController.navigate("usage") },
+                )
+            }
+            composable(MainTab.Settings.route) {
+                val settings: SettingsViewModel = viewModel(factory = SettingsViewModel.Factory(api))
+                SettingsScreen(container, settings, signedIn)
+            }
+            composable("usage") {
+                val usage: UsageViewModel = viewModel(factory = UsageViewModel.Factory(api))
+                UsageScreen(usage, onBack = { navController.popBackStack() })
+            }
+            composable(
+                route = "chat/{sessionId}",
+                arguments = listOf(navArgument("sessionId") { type = NavType.StringType }),
+            ) { entry ->
+                val sessionId = entry.arguments?.getString("sessionId") ?: return@composable
+                val chat: ChatViewModel = viewModel(
+                    factory = ChatViewModel.Factory(
+                        container = container,
+                        api = api,
+                        sessionId = sessionId,
+                        onSessionArchived = sessions::applySessionArchiveUpdate,
+                    ),
+                )
+                ChatScreen(
+                    viewModel = chat,
+                    onBack = { navController.popBackStack() },
+                    onOpen = { navController.navigate("chat/$it") { popUpTo(MainTab.Chats.route) } },
+                    onFiles = { path -> navController.navigate("chat/$sessionId/files" + (path?.let { "?path=" + Uri.encode(it) } ?: "")) },
+                )
+            }
+            composable(
+                route = "chat/{sessionId}/files?path={path}",
+                arguments = listOf(
+                    navArgument("sessionId") { type = NavType.StringType },
+                    navArgument("path") { type = NavType.StringType; nullable = true; defaultValue = null },
                 ),
-            )
-            ChatScreen(
-                viewModel = chat,
-                onBack = { navController.popBackStack() },
-                onOpen = { navController.navigate("chat/$it") { popUpTo("sessions") } },
-                onFiles = { path -> navController.navigate("chat/$sessionId/files" + (path?.let { "?path=" + Uri.encode(it) } ?: "")) },
-            )
-        }
-        composable(
-            route = "chat/{sessionId}/files?path={path}",
-            arguments = listOf(
-                navArgument("sessionId") { type = NavType.StringType },
-                navArgument("path") { type = NavType.StringType; nullable = true; defaultValue = null },
-            ),
-        ) { entry ->
-            val sessionId = entry.arguments?.getString("sessionId") ?: return@composable
-            val path = entry.arguments?.getString("path")
-            val files: FilesViewModel = viewModel(factory = FilesViewModel.Factory(api, sessionId, path))
-            FilesScreen(viewModel = files, onClose = { navController.popBackStack() })
+            ) { entry ->
+                val sessionId = entry.arguments?.getString("sessionId") ?: return@composable
+                val path = entry.arguments?.getString("path")
+                val files: FilesViewModel = viewModel(factory = FilesViewModel.Factory(api, sessionId, path))
+                FilesScreen(viewModel = files, onClose = { navController.popBackStack() })
+            }
         }
     }
 }

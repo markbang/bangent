@@ -56,7 +56,6 @@ class SessionsScreenUiTest {
                     ),
                     actions = actions,
                     onOpen = { opened += it },
-                    onSettings = {},
                     onUsage = {},
                 )
             }
@@ -67,7 +66,6 @@ class SessionsScreenUiTest {
         composeRule.onNodeWithText("Start one and it will appear here.").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("Refresh").assertMinTouchTarget()
         composeRule.onNodeWithContentDescription("Usage").assertMinTouchTarget()
-        composeRule.onNodeWithContentDescription("Settings").assertMinTouchTarget()
         composeRule.onNodeWithText("New chat").assertMinTouchHeight()
 
         composeRule.onRoot().captureRoboImage(previewFile("sessions_empty_light_en_412"))
@@ -98,7 +96,6 @@ class SessionsScreenUiTest {
                     state = uiState,
                     actions = actions,
                     onOpen = { opened += it },
-                    onSettings = {},
                     onUsage = {},
                 )
             }
@@ -124,7 +121,6 @@ class SessionsScreenUiTest {
     @Config(qualifiers = DeviceQualifiers.EN_DARK_412)
     fun sessionsScreen_bilingualList_darkEn412_standardWidth() {
         val actions = FakeSessionsActions()
-        var settingsOpened = 0
         var usageOpened = 0
         val now = System.currentTimeMillis()
 
@@ -139,7 +135,6 @@ class SessionsScreenUiTest {
                     ),
                     actions = actions,
                     onOpen = {},
-                    onSettings = { settingsOpened++ },
                     onUsage = { usageOpened++ },
                 )
             }
@@ -153,9 +148,7 @@ class SessionsScreenUiTest {
         composeRule.onRoot().captureRoboImage(previewFile("sessions_list_dark_en_412"))
 
         composeRule.onNodeWithContentDescription("Usage").performClick()
-        composeRule.onNodeWithContentDescription("Settings").performClick()
         assertEquals(1, usageOpened)
-        assertEquals(1, settingsOpened)
     }
 
     @Test
@@ -188,7 +181,6 @@ class SessionsScreenUiTest {
                     state = uiState,
                     actions = actions,
                     onOpen = {},
-                    onSettings = {},
                     onUsage = {},
                 )
             }
@@ -232,7 +224,6 @@ class SessionsScreenUiTest {
                     ),
                     actions = FakeSessionsActions(),
                     onOpen = {},
-                    onSettings = {},
                     onUsage = {},
                 )
             }
@@ -260,7 +251,6 @@ class SessionsScreenUiTest {
                     ),
                     actions = FakeSessionsActions(),
                     onOpen = {},
-                    onSettings = {},
                     onUsage = {},
                 )
             }
@@ -287,7 +277,6 @@ class SessionsScreenUiTest {
                     ),
                     actions = FakeSessionsActions(),
                     onOpen = {},
-                    onSettings = {},
                     onUsage = {},
                 )
             }
@@ -320,7 +309,6 @@ class SessionsScreenUiTest {
                     state = uiState,
                     actions = actions,
                     onOpen = {},
-                    onSettings = {},
                     onUsage = {},
                 )
             }
@@ -376,7 +364,6 @@ class SessionsScreenUiTest {
                     state = uiState,
                     actions = actions,
                     onOpen = {},
-                    onSettings = {},
                     onUsage = {},
                 )
             }
@@ -434,7 +421,6 @@ class SessionsScreenUiTest {
                     state = uiState,
                     actions = actions,
                     onOpen = {},
-                    onSettings = {},
                     onUsage = {},
                 )
             }
@@ -527,7 +513,6 @@ class SessionsScreenUiTest {
                     state = uiState,
                     actions = actions,
                     onOpen = {},
-                    onSettings = {},
                     onUsage = {},
                 )
             }

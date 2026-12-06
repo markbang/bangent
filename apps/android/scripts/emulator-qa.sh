@@ -73,7 +73,7 @@ case "$mode" in
 
     set +e
     adb shell am instrument -w \
-      -e class dev.bangent.app.qa.BangentEmulatorE2eTest \
+      -e class dev.bangent.app.qa.BangentEmulatorE2eTest,dev.bangent.app.qa.BangentTopLevelTabsTest \
       dev.bangent.app.test/androidx.test.runner.AndroidJUnitRunner | tee "${out_dir}/e2e-instrument.log"
     instr_exit=$?
     set -e
@@ -85,7 +85,7 @@ case "$mode" in
     fi
     ls -lh "$shot_dir" || true
 
-    if [ "$instr_exit" -ne 0 ] || grep -qE "FAILURES!!!|INSTRUMENTATION_FAILED|Process crashed" "${out_dir}/e2e-instrument.log" || ! grep -q "OK (1 test)" "${out_dir}/e2e-instrument.log"; then
+    if [ "$instr_exit" -ne 0 ] || grep -qE "FAILURES!!!|INSTRUMENTATION_FAILED|Process crashed" "${out_dir}/e2e-instrument.log" || ! grep -q "OK (2 tests)" "${out_dir}/e2e-instrument.log"; then
       echo "::error::E2E instrumentation test failed"
       exit 1
     fi

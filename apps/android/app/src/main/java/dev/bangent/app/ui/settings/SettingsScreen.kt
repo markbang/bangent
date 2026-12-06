@@ -20,7 +20,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -54,7 +53,6 @@ import dev.bangent.app.ui.chat.ModelRow
 import dev.bangent.app.ui.components.DotLattice
 import dev.bangent.app.ui.components.Field
 import dev.bangent.app.ui.components.Hairline
-import dev.bangent.app.ui.components.IconAction
 import dev.bangent.app.ui.components.InlineError
 import dev.bangent.app.ui.components.PrimaryButton
 import dev.bangent.app.ui.components.QuietButton
@@ -67,7 +65,7 @@ import dev.bangent.app.ui.theme.Radius
 import dev.bangent.app.ui.theme.TextStyles
 
 @Composable
-fun SettingsScreen(container: AppContainer, viewModel: SettingsViewModel, signedIn: AuthState.SignedIn, onBack: () -> Unit) {
+fun SettingsScreen(container: AppContainer, viewModel: SettingsViewModel, signedIn: AuthState.SignedIn) {
     val theme by container.theme.collectAsStateWithLifecycle()
     val language by container.language.collectAsStateWithLifecycle()
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -77,7 +75,6 @@ fun SettingsScreen(container: AppContainer, viewModel: SettingsViewModel, signed
         mode = theme.mode,
         language = language,
         state = state,
-        onBack = onBack,
         onMode = container::setThemeMode,
         onLanguage = container::setLanguage,
         onModel = viewModel::saveModel,
@@ -96,7 +93,6 @@ fun SettingsContent(
     signedIn: AuthState.SignedIn,
     mode: ThemeMode,
     state: SettingsUiState,
-    onBack: () -> Unit,
     onMode: (ThemeMode) -> Unit,
     onModel: (ModelDto) -> Unit,
     onAddExtension: (String, () -> Unit) -> Unit,
@@ -116,9 +112,8 @@ fun SettingsContent(
             .statusBarsPadding()
             .navigationBarsPadding(),
     ) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = 4.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            IconAction(Icons.AutoMirrored.Outlined.ArrowBack, stringResource(R.string.back), onBack)
-            Text(stringResource(R.string.settings), style = TextStyles.heading, color = colors.ink, modifier = Modifier.weight(1f).padding(horizontal = 4.dp))
+        Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = 16.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(stringResource(R.string.settings), style = TextStyles.title, color = colors.ink, modifier = Modifier.weight(1f))
             QuietButton(stringResource(R.string.sign_out), onClick = onSignOut)
         }
         Column(
