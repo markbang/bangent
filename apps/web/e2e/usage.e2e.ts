@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import type { UsageReport } from '@bangent/protocol'
 
 test('the rail opens usage: a year of days in one tab stop that arrows move through', async ({ page }) => {
   await page.goto('/')
@@ -20,12 +21,55 @@ test('the rail opens usage: a year of days in one tab stop that arrows move thro
   await expect(page.getByTestId('usage-day')).toHaveText(await page.locator(':focus').getAttribute('aria-label') ?? '')
 })
 
-test('on a phone the heatmap scrolls inside itself from the newest week, never the page', async ({ page }) => {
+test('a month starting in the final week fits the desktop heatmap', async ({ page }) => {
+  const report: UsageReport = {
+    timeZone: 'UTC', from: '2025-12-07', to: '2026-12-06',
+    total: { tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }, cost: 0, calls: 0 },
+    days: [], models: [], projects: [],
+  }
+  await page.route((url) => url.pathname === '/api/usage', (route) => route.fulfill({ json: report }))
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await page.goto('/usage')
+  const heatmap = page.getByTestId('usage-heatmap')
+  await expect(heatmap.getByRole('button').last()).toHaveAttribute('data-date', report.to)
+  await page.evaluate(() => document.fonts.ready)
+  expect(await heatmap.evaluate((node) => node.scrollWidth - node.clientWidth)).toBe(0)
+  await expect(page.getByTestId('usage-heatmap-fade-start')).toHaveCount(0)
+  await expect(page.getByTestId('usage-heatmap-fade-end')).toHaveCount(0)
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0)
+})
+
+test('on a phone only the heatmap scrolls, and hints follow both edges and keyboard navigation', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })
   await page.goto('/usage')
   const heatmap = page.getByTestId('usage-heatmap')
-  await expect(heatmap.getByRole('button').first()).toBeAttached()
+  const start = page.getByTestId('usage-heatmap-fade-start')
+  const end = page.getByTestId('usage-heatmap-fade-end')
+  const oldest = heatmap.getByRole('button').first()
+  const newest = heatmap.getByRole('button').last()
+  await expect(newest).toBeAttached()
   await expect.poll(() => heatmap.evaluate((node) => node.scrollWidth - node.clientWidth - node.scrollLeft)).toBeLessThanOrEqual(1)
   expect(await heatmap.evaluate((node) => node.scrollWidth > node.clientWidth)).toBe(true)
+  await expect(start).toBeVisible()
+  await expect(end).toHaveCount(0)
+
+  await heatmap.evaluate((node) => { node.scrollLeft = (node.scrollWidth - node.clientWidth) / 2 })
+  await expect(start).toBeVisible()
+  await expect(end).toBeVisible()
+
+  await page.getByRole('link', { name: 'Back to chat' }).focus()
+  await page.keyboard.press('Tab')
+  await expect(newest).toBeFocused()
+  await page.keyboard.press('Home')
+  await expect(oldest).toBeFocused()
+  await expect(oldest).toBeInViewport({ ratio: 1 })
+  await expect(start).toHaveCount(0)
+  await expect(end).toBeVisible()
+
+  await page.keyboard.press('End')
+  await expect(newest).toBeFocused()
+  await expect(newest).toBeInViewport({ ratio: 1 })
+  await expect(start).toBeVisible()
+  await expect(end).toHaveCount(0)
   expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0)
 })
