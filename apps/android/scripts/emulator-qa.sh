@@ -251,6 +251,12 @@ case "$mode" in
     timeout 9m python3 apps/android/scripts/reading-qa.py "$out_dir" --receiver "$receiver_dir/receiver.apk" 2>&1 | tee "${out_dir}/reading/reading-qa.log"
     ;;
 
+  resume)
+    mkdir -p "${out_dir}/resume"
+    git rev-parse HEAD > "${out_dir}/resume/qa-head.txt"
+    timeout 9m python3 apps/android/scripts/resume-qa.py "${out_dir}/resume" 2>&1 | tee "${out_dir}/resume/resume-qa.log"
+    ;;
+
   m3e)
     (
       cd apps/android
@@ -297,7 +303,7 @@ case "$mode" in
     ;;
 
   *)
-    echo "Usage: $0 <e2e|reading|m3e|tabs>" >&2
+    echo "Usage: $0 <e2e|reading|resume|m3e|tabs>" >&2
     exit 2
     ;;
 esac

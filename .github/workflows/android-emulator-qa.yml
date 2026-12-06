@@ -15,6 +15,7 @@ on:
       - 'apps/android/scripts/reading-qa.py'
       - 'apps/android/scripts/reading-fixture.mjs'
       - 'apps/android/scripts/reading-fixture-smoke.py'
+      - 'apps/android/scripts/resume-*'
       - 'apps/android/scripts/share-receiver/**'
       - 'apps/android/app/src/androidTest/**'
       - 'apps/android/app/src/debug/**'
@@ -93,7 +94,7 @@ jobs:
             ~/.android/adb*
           key: avd-api35-google_apis-x86_64-pixel6-v1
 
-      - name: Run functional E2E, reading positions, and system share QA (animations disabled)
+      - name: Run functional E2E, reading, system share, and task-resume QA (animations disabled)
         uses: reactivecircus/android-emulator-runner@v2.38.0
         with:
           api-level: 35
@@ -107,7 +108,9 @@ jobs:
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           script: >-
             bash -c 'status=0; bash apps/android/scripts/emulator-qa.sh e2e || status=1;
-            bash apps/android/scripts/emulator-qa.sh reading || status=1; exit "$status"'
+            bash apps/android/scripts/emulator-qa.sh reading || status=1;
+            (bun install --frozen-lockfile && python3 apps/android/scripts/resume-qa.py --smoke &&
+             bash apps/android/scripts/emulator-qa.sh resume) || status=1; exit "$status"'
 
       - name: Run M3E motion showcase and bottom tab device QA
         if: ${{ !cancelled() && steps.assemble.outcome == 'success' }}
