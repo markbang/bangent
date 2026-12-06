@@ -181,42 +181,57 @@ run_tabs_qa() (
   exit "$failed"
 )
 
+run_e2e_journey() {
+  local context="$1" classes="$2" expected="$3" shot_dir="$4"
+  local dir="$out_dir/window-ab/$context" instr_exit=0 logs_exit=0
+  local png_dir=/sdcard/Android/data/dev.bangent.app/files/qa-screenshots mirror=/sdcard/Download/bangent-qa
+  printf '\nE2E window context: %s\n' "$context"
+  mkdir -p "$dir" "$shot_dir" || return 1
+  adb shell am force-stop dev.bangent.app || return 1
+  adb shell am force-stop dev.bangent.app.test || return 1
+  adb logcat -c || return 1
+  adb shell rm -rf "$png_dir" "$mirror" || return 1
+
+  timeout 180s adb shell am instrument -w -e class "$classes" -e journeyWindow "$context" \
+    dev.bangent.app.test/androidx.test.runner.AndroidJUnitRunner | tee "$dir/instrument.log" || instr_exit=$?
+  adb logcat -d -v threadtime -s BangentJourneyQa:I BangentTabsQa:I FakeBangentServer:I \
+    | awk '/BangentJourneyQa: |BangentTabsQa: list-checkpoint|FakeBangentServer: SSE emit /' > "$dir/actions.log" || logs_exit=$?
+  cat "$dir/actions.log"
+  adb pull "$png_dir/." "$shot_dir/" || true
+  if [ -z "$(ls -A "$shot_dir" 2>/dev/null)" ]; then
+    adb pull "$mirror/." "$shot_dir/" || true
+  fi
+
+  if [ "$instr_exit" -ne 0 ] || grep -qE 'FAILURES!!!|INSTRUMENTATION_FAILED|Process crashed' "$dir/instrument.log" || ! grep -qF "OK ($expected)" "$dir/instrument.log"; then
+    echo "::error::E2E $context failed (instrument exit $instr_exit); inspect $dir/instrument.log and actions.log"
+    return 1
+  fi
+  if [ "$logs_exit" -ne 0 ] || ! grep -qF "context=$context step=reply-visibility replyDisplayed=true" "$dir/actions.log"; then
+    echo "::error::E2E $context did not record the reply visibility checkpoint in $dir/actions.log"
+    return 1
+  fi
+}
+
 case "$mode" in
   e2e)
-    shot_dir="${out_dir}/screenshots"
-    mkdir -p "$shot_dir"
-
     (
       cd apps/android
       ./gradlew :app:installDebug :app:installDebugAndroidTest --no-daemon
     )
 
     prepare_device
-    adb shell settings put global window_animation_scale 0.0 || true
-    adb shell settings put global transition_animation_scale 0.0 || true
-    adb shell settings put global animator_duration_scale 0.0 || true
-    adb logcat -c || true
-    adb shell rm -rf /sdcard/Android/data/dev.bangent.app/files/qa-screenshots /sdcard/Download/bangent-qa || true
+    adb shell settings put global window_animation_scale 0.0
+    adb shell settings put global transition_animation_scale 0.0
+    adb shell settings put global animator_duration_scale 0.0
 
-    set +e
-    adb shell am instrument -w \
-      -e class 'dev.bangent.app.qa.BangentEmulatorE2eTest,dev.bangent.app.qa.BangentTopLevelTabsTest#tabSwitchAndSystemBackKeepTheFilteredListAtItsPosition,dev.bangent.app.qa.BangentTopLevelTabsTest#returnFromFilesKeepsTheTailPosition' \
-      dev.bangent.app.test/androidx.test.runner.AndroidJUnitRunner | tee "${out_dir}/e2e-instrument.log"
-    instr_exit=$?
-    set -e
-
-    adb logcat -d > "${out_dir}/logcat-e2e.txt" || true
-    adb pull /sdcard/Android/data/dev.bangent.app/files/qa-screenshots/. "$shot_dir/" || true
-    if [ -z "$(ls -A "$shot_dir" 2>/dev/null)" ]; then
-      adb pull /sdcard/Download/bangent-qa/. "$shot_dir/" || true
-    fi
-    ls -lh "$shot_dir" || true
-
-    if [ "$instr_exit" -ne 0 ] || grep -qE "FAILURES!!!|INSTRUMENTATION_FAILED|Process crashed" "${out_dir}/e2e-instrument.log" || ! grep -q "OK (3 tests)" "${out_dir}/e2e-instrument.log"; then
-      grep -F 'BangentTabsQa: list-checkpoint' "${out_dir}/logcat-e2e.txt" || true
-      echo "::error::E2E instrumentation test failed"
-      exit 1
-    fi
+    git rev-parse HEAD > "$out_dir/window-ab-head.txt"
+    journey=dev.bangent.app.qa.BangentEmulatorE2eTest
+    tabs=dev.bangent.app.qa.BangentTopLevelTabsTest
+    status=0
+    run_e2e_journey test-clock "$journey,$tabs#tabSwitchAndSystemBackKeepTheFilteredListAtItsPosition,$tabs#returnFromFilesKeepsTheTailPosition" \
+      '3 tests' "$out_dir/screenshots" || status=1
+    run_e2e_journey lifecycle-window "$journey" '1 test' "$out_dir/window-ab/lifecycle-window/screenshots" || status=1
+    exit "$status"
     ;;
 
   reading)

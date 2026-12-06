@@ -1,13 +1,25 @@
 package dev.bangent.app.qa
 
+import android.os.Build
+import android.provider.Settings
+import android.util.Log
+import androidx.compose.ui.InternalComposeUiApi
+import androidx.compose.ui.MotionDurationScale
+import androidx.compose.ui.platform.AndroidUiDispatcher
+import androidx.compose.ui.platform.WindowRecomposerFactory
+import androidx.compose.ui.platform.WindowRecomposerPolicy
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.junit4.ComposeTestRule
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -17,8 +29,11 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.swipeLeft
+import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import dev.bangent.app.MainActivity
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -26,6 +41,7 @@ import org.junit.Test
 import org.junit.rules.ExternalResource
 import org.junit.rules.RuleChain
 import org.junit.runner.RunWith
+import kotlin.coroutines.ContinuationInterceptor
 
 /**
  * Layer 2 real-emulator E2E journey (runs with animations disabled).
@@ -51,17 +67,48 @@ class BangentEmulatorE2eTest {
         }
     }
 
-    private val composeRule = createAndroidComposeRule<MainActivity>()
+    private val contextMode = InstrumentationRegistry.getArguments().getString("journeyWindow") ?: "test-clock"
+    private val clockRule = when (contextMode) {
+        "test-clock" -> createAndroidComposeRule<MainActivity>()
+        "lifecycle-window" -> null
+        else -> error("Unknown journeyWindow: $contextMode")
+    }
+    private val composeRule: ComposeTestRule = clockRule ?: createEmptyComposeRule()
+    private lateinit var windowActivity: MainActivity
+    private val activity get() = clockRule?.activity ?: windowActivity
+    private var windowMotion: MotionDurationScale? = null
+    private var windowDispatcher: ContinuationInterceptor? = null
+    private val windowLaunch = object : ExternalResource() {
+        private lateinit var scenario: ActivityScenario<MainActivity>
+
+        @OptIn(InternalComposeUiApi::class)
+        override fun before() {
+            val factory = WindowRecomposerFactory { view ->
+                WindowRecomposerFactory.LifecycleAware.createRecomposer(view).also {
+                    windowMotion = it.effectCoroutineContext[MotionDurationScale]
+                    windowDispatcher = it.effectCoroutineContext[ContinuationInterceptor]
+                }
+            }
+            scenario = WindowRecomposerPolicy.withFactory(factory) {
+                ActivityScenario.launch(MainActivity::class.java).also { it.onActivity { launched -> windowActivity = launched } }
+            }
+        }
+
+        override fun after() = scenario.close()
+    }
 
     @get:Rule
-    val ruleChain: RuleChain = RuleChain.outerRule(harnessRule).around(composeRule)
+    val ruleChain: RuleChain = RuleChain.outerRule(harnessRule).around(composeRule).let {
+        if (clockRule != null) it else it.around(windowLaunch)
+    }
 
     @Test
     fun fullJourney_connectLoginSessionsChatSettingsUsage_capturesRealDeviceScreens() {
+        assertWindowContext()
         // 1. Connect screen + real Edge-to-edge status bar inset check.
         composeRule.waitUntilText("Your agent, your server")
         composeRule.onNodeWithText("Your agent, your server").assertIsDisplayed()
-        val statusBarTop = statusBarInsetTopPx(composeRule.activity)
+        val statusBarTop = statusBarInsetTopPx(activity)
         assertTrue("Expected positive status bar inset in edge-to-edge mode, got $statusBarTop", statusBarTop > 0)
         composeRule.waitForIdle()
         captureDeviceScreenshot("01_connect")
@@ -190,8 +237,8 @@ class BangentEmulatorE2eTest {
         composer.performClick()
         val prompt = "请确认 Edge-to-edge 与中文排版正常"
         composer.performTextInput(prompt)
-        showSoftKeyboard(composeRule.activity)
-        val imeBottom = waitUntilImeVisible(composeRule.activity)
+        showSoftKeyboard(activity)
+        val imeBottom = waitUntilImeVisible(activity)
         composeRule.waitForIdle()
 
         assertTrue(
@@ -200,7 +247,7 @@ class BangentEmulatorE2eTest {
         )
         val sendButton = composeRule.onNodeWithContentDescription("Send")
         sendButton.assertIsDisplayed().assertIsEnabled()
-        val rootHeightPx = composeRule.activity.window.decorView.height
+        val rootHeightPx = activity.window.decorView.height
         val sendBounds = sendButton.fetchSemanticsNode().boundsInWindow
         assertTrue(
             "Expected Send button inside window bounds: bottom=${sendBounds.bottom}, height=$rootHeightPx",
@@ -213,14 +260,21 @@ class BangentEmulatorE2eTest {
         )
         captureDeviceScreenshot("05_chat_ime_compose")
 
-        sendButton.performClick()
-        hideSoftKeyboard(composeRule.activity)
-        waitUntilImeHidden(composeRule.activity)
-        composeRule.waitUntilText(FakeBangentServer.DEFAULT_REPLY, substring = true)
+        Log.i(JOURNEY_LOG, "context=$contextMode step=send-with-ime imeBottomPx=$imeBottom sendBounds=$sendBounds windowHeightPx=$rootHeightPx")
+        var replyNodeObserved = false
+        try {
+            sendButton.performClick()
+            hideSoftKeyboard(activity)
+            waitUntilImeHidden(activity)
+            composeRule.waitUntilText(FakeBangentServer.DEFAULT_REPLY, substring = true)
+            replyNodeObserved = true
+        } finally {
+            Log.i(JOURNEY_LOG, "context=$contextMode step=send-and-reply-wait-exit replyNodeObserved=$replyNodeObserved promptRequests=${server.sentPrompts.size}")
+        }
         assertTrue("Expected prompt to be sent to server", server.sentPrompts.contains(prompt))
         assertTrue("Expected authenticated write to carry CSRF header", server.authenticatedWriteCsrfSeen.get())
         composeRule.waitForIdle()
-        composeRule.onNodeWithText(FakeBangentServer.DEFAULT_REPLY, substring = true).assertIsDisplayed()
+        assertReplyDisplayed(composeRule.onNodeWithText(FakeBangentServer.DEFAULT_REPLY, substring = true))
         assertTrue(
             "Expected no Reconnecting banner during healthy mock SSE",
             composeRule.onAllNodes(hasText("Reconnecting", substring = true)).fetchSemanticsNodes().isEmpty(),
@@ -267,13 +321,13 @@ class BangentEmulatorE2eTest {
 
         // 5c. Saved history round trip and complete Markdown copy export.
         val historyDraft = "Keep this draft when I return"
-        val liveTop = composeRule.prepareLiveReading(composeRule.activity, historyDraft)
+        val liveTop = composeRule.prepareLiveReading(activity, historyDraft)
         assertTrue("Opening the live snapshot must not preload history", server.historyRequests.isEmpty())
         composeRule.selectOlderRepeatedMatch(server)
         composeRule.onNodeWithText("Saved history").assertIsDisplayed()
-        waitUntilImeHidden(composeRule.activity)
+        waitUntilImeHidden(activity)
         captureDeviceScreenshot("18_chat_search_en_light")
-        composeRule.backFromSavedHistory(composeRule.activity)
+        composeRule.backFromSavedHistory(activity)
         composeRule.assertLiveReading(historyDraft, liveTop)
         composeRule.loadOneEarlierHistoryPage(server)
 
@@ -362,14 +416,57 @@ class BangentEmulatorE2eTest {
 
         composeRule.selectOlderRepeatedMatch(server)
         composeRule.onNodeWithText("已保存的历史").assertIsDisplayed()
-        waitUntilImeHidden(composeRule.activity)
+        waitUntilImeHidden(activity)
         captureDeviceScreenshot("19_chat_search_zh_dark")
         composeRule.onNodeWithText("回到对话").performClick()
         composeRule.onNodeWithTag(SEARCH_CLOSE_TAG).performClick()
         composeRule.onNodeWithTag(SEARCH_BAR_TAG).assertDoesNotExist()
     }
 
+    private fun assertWindowContext() {
+        assertEquals("Window A/B requires API 35", 35, Build.VERSION.SDK_INT)
+        val resolver = activity.contentResolver
+        val scales = listOf(Settings.Global.WINDOW_ANIMATION_SCALE, Settings.Global.TRANSITION_ANIMATION_SCALE, Settings.Global.ANIMATOR_DURATION_SCALE)
+            .associateWith { Settings.Global.getFloat(resolver, it, -1f) }
+        scales.forEach { (name, scale) -> assertEquals(name, 0f, scale, 0f) }
+        assertFalse("Window A/B requires disabled device animations", isDeviceAnimationsEnabled())
+        val scheduler = if (clockRule != null) {
+            "compose-test-clock"
+        } else {
+            composeRule.runOnUiThread {
+                assertTrue("LifecycleAware must install AndroidUiDispatcher", windowDispatcher is AndroidUiDispatcher)
+                val scale = checkNotNull(windowMotion).scaleFactor
+                assertEquals("Production Compose animator scale", 0f, scale, 0f)
+                "lifecycle-aware+AndroidUiDispatcher(scale=$scale)"
+            }
+        }
+        Log.i(JOURNEY_LOG, "context=$contextMode step=launch api=${Build.VERSION.SDK_INT} $scales scheduler=$scheduler")
+    }
+
+    private fun assertReplyDisplayed(reply: SemanticsNodeInteraction) {
+        try {
+            reply.assertIsDisplayed()
+        } catch (failure: AssertionError) {
+            Log.i(JOURNEY_LOG, "context=$contextMode step=reply-visibility replyDisplayed=false promptRequests=${server.sentPrompts.size}")
+            try {
+                val matches = composeRule.onAllNodes(hasText(FakeBangentServer.DEFAULT_REPLY, substring = true))
+                    .fetchSemanticsNodes(atLeastOneRootRequired = false)
+                val replyLayout = matches.map { "${it.positionInWindow}/${it.size}/${it.boundsInWindow}" }
+                val thread = composeRule.onAllNodes(hasTestTag("chat_thread"))
+                    .fetchSemanticsNodes(atLeastOneRootRequired = false).singleOrNull()
+                val scroll = thread?.config?.getOrNull(SemanticsProperties.VerticalScrollAxisRange)
+                val axis = composeRule.runOnUiThread { scroll?.let { "${it.value()}/${it.maxValue()}" } }
+                Log.i(JOURNEY_LOG, "context=$contextMode step=reply-layout replyNodes=${matches.size} replyGeometry=$replyLayout threadBounds=${thread?.boundsInWindow} scroll=$axis imeBottomPx=${imeInsetBottomPx(activity)}")
+            } catch (diagnostic: Throwable) {
+                failure.addSuppressed(diagnostic)
+            }
+            throw failure
+        }
+        Log.i(JOURNEY_LOG, "context=$contextMode step=reply-visibility replyDisplayed=true promptRequests=${server.sentPrompts.size}")
+    }
+
     private companion object {
+        const val JOURNEY_LOG = "BangentJourneyQa"
         const val HEATMAP_READOUT_TAG = "usage_heatmap_readout"
         const val SESSIONS_LIST_TAG = "sessions_list"
         const val ARCHIVE_UNDO_BAR_TAG = "sessions_archive_undo_bar"
