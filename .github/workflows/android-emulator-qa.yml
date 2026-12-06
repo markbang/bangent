@@ -86,14 +86,6 @@ jobs:
         working-directory: apps/android
         run: ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest --no-daemon
 
-      - name: Cache AVD
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.android/avd/*
-            ~/.android/adb*
-          key: avd-api35-google_apis-x86_64-pixel6-v1
-
       - name: Run functional E2E, reading, system share, and task-resume QA (animations disabled)
         uses: reactivecircus/android-emulator-runner@v2.38.0
         with:
@@ -101,11 +93,11 @@ jobs:
           arch: x86_64
           target: google_apis
           profile: pixel_6
-          avd-name: bangent_qa_api35
-          force-avd-creation: false
+          avd-name: bangent_qa_api35_functional
+          force-avd-creation: true
           disable-animations: true
           disable-linux-hw-accel: false
-          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          emulator-options: -wipe-data -no-snapshot -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           script: bash apps/android/scripts/emulator-qa.sh functional
 
       - name: Run M3E motion showcase and bottom tab device QA
@@ -116,14 +108,12 @@ jobs:
           arch: x86_64
           target: google_apis
           profile: pixel_6
-          avd-name: bangent_qa_api35
-          force-avd-creation: false
+          avd-name: bangent_qa_api35_motion
+          force-avd-creation: true
           disable-animations: false
           disable-linux-hw-accel: false
-          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
-          script: >-
-            bash -c 'status=0; bash apps/android/scripts/emulator-qa.sh m3e || status=1;
-            bash apps/android/scripts/emulator-qa.sh tabs || status=1; exit "$status"'
+          emulator-options: -wipe-data -no-snapshot -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: bash apps/android/scripts/emulator-qa.sh motion
 
       - name: Generate M3E motion contact sheet
         if: always()
@@ -155,6 +145,13 @@ jobs:
       - name: Verify required screenshots, reading evidence, and motion recordings
         run: |
           set -euo pipefail
+          head=$(git rev-parse HEAD)
+          for leg in functional motion; do
+            if ! grep -qxF $'verified\t'"$head" "${QA_OUT_DIR}/apk-provenance/$leg.tsv"; then
+              echo "::error::$leg has no verified APK provenance for checkout $head"
+              exit 1
+            fi
+          done
           required=(
             "${QA_OUT_DIR}/screenshots/01_connect.png"
             "${QA_OUT_DIR}/screenshots/02_login.png"
