@@ -106,11 +106,7 @@ jobs:
           disable-animations: true
           disable-linux-hw-accel: false
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
-          script: >-
-            bash -c 'status=0; bash apps/android/scripts/emulator-qa.sh e2e || status=1;
-            bash apps/android/scripts/emulator-qa.sh reading || status=1;
-            (bun install --frozen-lockfile && python3 apps/android/scripts/resume-qa.py --smoke &&
-             bash apps/android/scripts/emulator-qa.sh resume) || status=1; exit "$status"'
+          script: bash apps/android/scripts/emulator-qa.sh functional
 
       - name: Run M3E motion showcase and bottom tab device QA
         if: ${{ !cancelled() && steps.assemble.outcome == 'success' }}

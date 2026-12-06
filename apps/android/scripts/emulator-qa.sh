@@ -206,6 +206,18 @@ run_e2e_instrument() {
 }
 
 case "$mode" in
+  functional)
+    status=0
+    bash "$0" e2e || status=1
+    bash "$0" reading || status=1
+    (
+      bun install --frozen-lockfile &&
+      python3 apps/android/scripts/resume-qa.py --smoke &&
+      bash "$0" resume
+    ) || status=1
+    exit "$status"
+    ;;
+
   e2e)
     (
       cd apps/android
@@ -303,7 +315,7 @@ case "$mode" in
     ;;
 
   *)
-    echo "Usage: $0 <e2e|reading|resume|m3e|tabs>" >&2
+    echo "Usage: $0 <functional|e2e|reading|resume|m3e|tabs>" >&2
     exit 2
     ;;
 esac
