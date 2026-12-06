@@ -39,13 +39,36 @@ def saved(state, role, marker):
     return sum(m["role"] == role and marker in json.dumps(m) for m in state["messages"])
 
 
+def labeled_action(frame, label):
+    labels = [node for node in frame.root.iter("node") if node.get("package") == APP
+              and label in (node.get("text"), node.get("content-desc"))]
+    if len(labels) != 1:
+        return None
+    node, = labels
+    # Compose can expose a non-clickable description inside the actual clickable touch target.
+    action = node if node.get("clickable") == "true" else next((p for p in frame.root.iter("node") if node in p), None)
+    if action is None or action.get("package") != APP or action.get("clickable") != "true":
+        return None
+    if action.get("enabled") not in ("true", "false"):
+        return None
+    regions = [re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", n.get("bounds", "")) for n in (node, action)]
+    if not all(regions):
+        return None
+    (lx, ly, rx, ry), (ax, ay, bx, by) = [tuple(map(int, region.groups())) for region in regions]
+    if not (ax <= lx < rx <= bx and ay <= ly < ry <= by):
+        return None
+    return action.attrib
+
+
 def lost_ui(frame, state):
     composer = frame.fields()
-    send = frame.labeled("Send")
+    send = labeled_action(frame, "Send")
     return {"sameThread": bool(frame.labeled(state["title"])),
             "resultVisible": bool(frame.labeled("Tool said: QA result lost")),
             "composerVisible": len(composer) == 1,
+            "composerEmpty": bool(composer) and all(not field["text"].strip() for field in composer),
             "oldDraftAbsent": all(state["task"] not in field["text"] for field in composer),
+            "sendActionFound": send is not None,
             "sendDisabled": send is not None and send["enabled"] == "false"}
 
 
