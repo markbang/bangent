@@ -42,6 +42,7 @@ import dev.bangent.app.data.readCompleteMarkdown
 import dev.bangent.app.data.readEarlierHistory
 import dev.bangent.app.data.PickedFile
 import dev.bangent.app.data.ProjectDto
+import dev.bangent.app.data.PromptDeliveryUnconfirmed
 import dev.bangent.app.data.ReadingPosition
 import dev.bangent.app.data.ReadingPositions
 import dev.bangent.app.data.Transcript
@@ -87,6 +88,8 @@ data class ChatUiState(
     val archiving: Boolean = false,
     val attachments: List<PickedFile> = emptyList(),
     val sending: Boolean = false,
+    val deliveryUnconfirmed: Boolean = false,
+    val confirmingResend: Boolean = false,
     /** Earlier prompts to fork from, while the user picks one. */
     val forkPoints: List<ForkPointDto>? = null,
     /** A session this chat just made (fork, clone, new) for the screen to open. */
@@ -123,6 +126,7 @@ interface ChatActions {
     fun onDraftChange(text: String)
     /** `followUp` waits for the run to finish instead of steering it. */
     fun send(behavior: String? = null)
+    fun confirmResend(resend: Boolean) {}
     fun attach(files: List<PickedFile>)
     fun removeAttachment(index: Int)
     fun runCommand(command: BuiltinCommand)
@@ -200,6 +204,8 @@ class ChatViewModel internal constructor(
         private set
     private var earlierJob: Job? = null
     private var submittedBeforeSnapshot = false
+    private var draftEdit = 0L
+    private var submission: ComposerSubmission? = null
     internal val historySearch = SessionHistorySearch(api, sessionId, viewModelScope)
     private val draftSaver = DraftSaver(
         scope = viewModelScope,
@@ -269,6 +275,7 @@ class ChatViewModel internal constructor(
                             readingGeneration = if (replacedMessages) st.readingGeneration + 1 else st.readingGeneration,
                         )
                     }
+                    if (record.string("type") == "bangent_prompt_taken") reconcilePromptReceipt(record.string("requestId"))
                     if (wasRunning && !_state.value.view.running) recheckFiles()
                 },
                 onReset = {
@@ -302,7 +309,7 @@ class ChatViewModel internal constructor(
         return try {
             val snapshot = api.snapshot(sessionId)
             installHistoryAnchor(HistoryAnchor.from(sessionId, snapshot))
-            val adoptDraft = draftSaver.applyServerSnapshot(draftToken, snapshot.draft, _state.value.draft)
+            val adoptDraft = submission == null && draftSaver.applyServerSnapshot(draftToken, snapshot.draft, _state.value.draft)
             _state.update {
                 it.copy(
                     loading = false,
@@ -325,6 +332,7 @@ class ChatViewModel internal constructor(
                     error = null,
                 )
             }
+            if (snapshot.session.id == sessionId) snapshot.view.promptReceipts.forEach(::reconcilePromptReceipt)
             snapshot
         } catch (failure: Throwable) {
             if (failure is CancellationException) throw failure
@@ -472,15 +480,38 @@ class ChatViewModel internal constructor(
             (historyAnchor == null || historyAnchor == read.anchor)
 
     override fun onDraftChange(text: String) {
-        _state.update { it.copy(draft = text) }
+        if (text == _state.value.draft) return
+        setDraft(text)
         draftSaver.onChange(text)
     }
 
     fun setDraft(text: String) {
-        _state.update { it.copy(draft = text) }
+        if (text == _state.value.draft) return
+        draftEdit++
+        _state.update { it.copy(draft = text, confirmingResend = false) }
     }
 
     override fun send(behavior: String?) {
+        val current = _state.value
+        if (current.deliveryUnconfirmed && submission?.sameInput(current) == true) {
+            _state.update { it.copy(confirmingResend = true) }
+            return
+        }
+        sendDraft(behavior)
+    }
+
+    override fun confirmResend(resend: Boolean) {
+        val current = _state.value
+        if (!current.confirmingResend) return
+        _state.update { it.copy(confirmingResend = false) }
+        val previous = submission
+        if (resend && current.deliveryUnconfirmed && previous?.sameInput(current) == true) {
+            // Reuse the same host's deduplication window, not a fresh id for the identical submission.
+            sendDraft(previous.behavior, retry = previous)
+        }
+    }
+
+    private fun sendDraft(behavior: String?, retry: ComposerSubmission? = null) {
         val current = _state.value
         val text = current.draft.trim()
         val files = current.attachments
@@ -491,26 +522,71 @@ class ChatViewModel internal constructor(
         }
         if (!current.loaded) submittedBeforeSnapshot = true
         saveReading(current.readingGeneration, null)
+        val shell = if (files.isEmpty()) ComposerModel.shellCommand(text) else null
+        val attempt = ComposerSubmission(
+            requestId = if (shell == null) retry?.requestId ?: java.util.UUID.randomUUID().toString() else null,
+            draft = current.draft,
+            edit = draftEdit,
+            files = files,
+            behavior = behavior,
+            uploaded = retry?.uploaded,
+        )
+        submission = attempt
         draftSaver.cancelPending()
-        _state.update { it.copy(sending = true, error = null) }
+        _state.update { it.copy(sending = true, error = null, deliveryUnconfirmed = false, confirmingResend = false) }
         viewModelScope.launch {
             try {
-                val shell = if (files.isEmpty()) ComposerModel.shellCommand(text) else null
                 if (shell != null) {
                     api.bash(sessionId, shell.command, shell.excludeFromContext)
                 } else {
-                    val ids = files.map { file -> upload(file) }
-                    api.prompt(sessionId, text, java.util.UUID.randomUUID().toString(), ids, behavior)
+                    val ids = attempt.uploaded ?: files.map { file -> upload(file) }.also { attempt.uploaded = it }
+                    api.prompt(sessionId, text, requireNotNull(attempt.requestId), ids, behavior)
                 }
-                _state.update { it.copy(draft = "", attachments = emptyList(), sending = false) }
-                draftSaver.flushNow("")
+                finishSubmission(attempt)
             } catch (failure: Throwable) {
                 if (failure is CancellationException) throw failure
-                _state.update { it.copy(sending = false) }
+                if (submission !== attempt) return@launch
+                val uncertain = failure is PromptDeliveryUnconfirmed || retry != null
+                if (!uncertain) submission = null
+                _state.update { it.copy(sending = false, deliveryUnconfirmed = uncertain) }
+                draftSaver.onChange(_state.value.draft)
                 if (failure is AppFailure.Http && failure.code == "trust-required") refresh()
-                fail(errorMessage(failure, R.string.error_send_message))
+                if (failure !is PromptDeliveryUnconfirmed) fail(errorMessage(failure, R.string.error_send_message))
             }
         }
+    }
+
+    private fun reconcilePromptReceipt(id: String?) {
+        val attempt = submission ?: return
+        if (id != null && attempt.requestId == id) finishSubmission(attempt)
+    }
+
+    private fun finishSubmission(attempt: ComposerSubmission) {
+        if (submission !== attempt) return
+        submission = null
+        val current = _state.value
+        val clearDraft = draftEdit == attempt.edit && current.draft == attempt.draft
+        _state.update {
+            it.copy(
+                draft = if (clearDraft) "" else it.draft,
+                attachments = it.attachments - attempt.files.toSet(),
+                sending = false,
+                deliveryUnconfirmed = false,
+                confirmingResend = false,
+            )
+        }
+        if (clearDraft && canFlush()) draftSaver.onChange("", immediate = true)
+    }
+
+    private class ComposerSubmission(
+        val requestId: String?,
+        val draft: String,
+        val edit: Long,
+        val files: List<PickedFile>,
+        val behavior: String?,
+        var uploaded: List<String>?,
+    ) {
+        fun sameInput(current: ChatUiState): Boolean = draft.trim() == current.draft.trim() && files == current.attachments
     }
 
     private suspend fun upload(file: PickedFile): String {
@@ -538,11 +614,11 @@ class ChatViewModel internal constructor(
         next.firstOrNull { it.size > MAX_ATTACHMENT_BYTES }?.let {
             fail(textOf(R.string.file_too_large, it.name, formatMegabytes(it.size), (MAX_ATTACHMENT_BYTES / (1024 * 1024)).toInt()))
         }
-        _state.update { it.copy(attachments = next.filter { file -> file.size <= MAX_ATTACHMENT_BYTES }) }
+        _state.update { it.copy(attachments = next.filter { file -> file.size <= MAX_ATTACHMENT_BYTES }, confirmingResend = false) }
     }
 
     override fun removeAttachment(index: Int) =
-        _state.update { it.copy(attachments = it.attachments.filterIndexed { at, _ -> at != index }) }
+        _state.update { it.copy(attachments = it.attachments.filterIndexed { at, _ -> at != index }, confirmingResend = false) }
 
     override fun runCommand(command: BuiltinCommand) {
         when (command) {

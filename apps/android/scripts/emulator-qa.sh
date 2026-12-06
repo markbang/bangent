@@ -5,6 +5,74 @@ mode="${1:-}"
 out_dir="${QA_OUT_DIR:-${RUNNER_TEMP:-/tmp}/android-emulator-qa}"
 mkdir -p "$out_dir"
 
+verify_device_apks() {
+  local leg="$1" serial api user avd head pkg host paths device_path host_hash device_hash
+  local -a packages=(dev.bangent.app dev.bangent.app.test)
+  local root=apps/android/app/build/outputs/apk
+  local -a apks=("$root/debug/app-debug.apk" "$root/androidTest/debug/app-debug-androidTest.apk")
+  serial=$(adb get-serialno | tr -d '\r') || return 1
+  if [[ ! "$serial" =~ ^emulator-[0-9]+$ ]]; then
+    echo "::error::APK provenance requires a disposable API 35 emulator, not '$serial'"
+    return 1
+  fi
+  export ANDROID_SERIAL="$serial"
+  api=$(adb shell getprop ro.build.version.sdk | tr -d '\r') || return 1
+  user=$(adb shell am get-current-user | tr -d '\r') || return 1
+  if [[ "$api" != 35 || "$user" != 0 ]]; then
+    echo "::error::APK provenance requires API 35 and user 0, not API '$api' user '$user'"
+    return 1
+  fi
+  avd=$(adb emu avd name | tr -d '\r') || return 1
+  avd=${avd%%$'\n'*}
+  head=$(git rev-parse HEAD) || return 1
+  printf 'checkout\t%s\nserial\t%s\navd\t%s\napi\t%s\nuser\t%s\n' "$head" "$serial" "$avd" "$api" "$user"
+  if [[ "$avd" != "bangent_qa_api35_$leg" ]]; then
+    echo "::error::Expected this leg's disposable AVD, bangent_qa_api35_$leg, not '$avd'"
+    return 1
+  fi
+  local i
+  for i in "${!packages[@]}"; do
+    pkg=${packages[i]}
+    host=${apks[i]}
+    if [[ ! -s "$host" ]]; then
+      echo "::error::Missing assembled APK: $host"
+      return 1
+    fi
+    host_hash=$(sha256sum "$host") || return 1
+    host_hash=${host_hash%% *}
+    printf 'install\t%s\t%s\t%s\n' "$pkg" "$host" "$host_hash"
+    adb install --no-streaming -r -t "$host" || return 1
+    paths=$(adb shell pm path --user 0 "$pkg" | tr -d '\r') || return 1
+    if [[ ! "$paths" =~ ^package:(/data/app/[a-zA-Z0-9_+=~./-]+/base\.apk)$ ]]; then
+      echo "::error::Expected one installed base APK for $pkg; pm path returned '$paths'"
+      return 1
+    fi
+    device_path=${BASH_REMATCH[1]}
+    # Hash the bytes from the package manager's installed path, not a staging copy.
+    device_hash=$(adb exec-out cat "$device_path" | sha256sum) || return 1
+    device_hash=${device_hash%% *}
+    printf 'compare\t%s\t%s\t%s\t%s\t%s\n' "$pkg" "$host" "$host_hash" "$device_path" "$device_hash"
+    if [[ "$host_hash" != "$device_hash" ]]; then
+      echo "::error::Installed APK differs from the checkout artifact for $pkg"
+      return 1
+    fi
+  done
+  printf 'verified\t%s\n' "$head"
+}
+
+run_with_verified_apks() {
+  local leg="$1" dir="$out_dir/apk-provenance" serial
+  mkdir -p "$dir"
+  if ! verify_device_apks "$leg" > "$dir/$leg.tsv" 2>&1; then
+    cat "$dir/$leg.tsv"
+    echo "::error::$leg APK provenance failed; no behavior tests were started"
+    exit 1
+  fi
+  cat "$dir/$leg.tsv"
+  serial=$(awk -F '\t' '$1 == "serial" { print $2 }' "$dir/$leg.tsv")
+  export ANDROID_SERIAL="$serial"
+}
+
 dismiss_system_dialogs() {
   adb shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS >/dev/null 2>&1 || true
   for _ in 1 2 3; do
@@ -206,12 +274,28 @@ run_e2e_instrument() {
 }
 
 case "$mode" in
-  e2e)
+  functional)
+    run_with_verified_apks functional
+    status=0
+    bash "$0" e2e || status=1
+    bash "$0" reading || status=1
     (
-      cd apps/android
-      ./gradlew :app:installDebug :app:installDebugAndroidTest --no-daemon
-    )
+      bun install --frozen-lockfile &&
+      python3 apps/android/scripts/resume-qa.py --smoke &&
+      bash "$0" resume
+    ) || status=1
+    exit "$status"
+    ;;
 
+  motion)
+    run_with_verified_apks motion
+    status=0
+    bash "$0" m3e || status=1
+    bash "$0" tabs || status=1
+    exit "$status"
+    ;;
+
+  e2e)
     prepare_device
     adb shell settings put global window_animation_scale 0.0
     adb shell settings put global transition_animation_scale 0.0
@@ -251,12 +335,13 @@ case "$mode" in
     timeout 9m python3 apps/android/scripts/reading-qa.py "$out_dir" --receiver "$receiver_dir/receiver.apk" 2>&1 | tee "${out_dir}/reading/reading-qa.log"
     ;;
 
-  m3e)
-    (
-      cd apps/android
-      ./gradlew :app:installDebug :app:installDebugAndroidTest --no-daemon
-    )
+  resume)
+    mkdir -p "${out_dir}/resume"
+    git rev-parse HEAD > "${out_dir}/resume/qa-head.txt"
+    timeout 9m python3 apps/android/scripts/resume-qa.py "${out_dir}/resume" 2>&1 | tee "${out_dir}/resume/resume-qa.log"
+    ;;
 
+  m3e)
     prepare_device
     adb shell settings put global window_animation_scale 1.0
     adb shell settings put global transition_animation_scale 1.0
@@ -297,7 +382,7 @@ case "$mode" in
     ;;
 
   *)
-    echo "Usage: $0 <e2e|reading|m3e|tabs>" >&2
+    echo "Usage: $0 <functional|motion|e2e|reading|resume|m3e|tabs>" >&2
     exit 2
     ;;
 esac

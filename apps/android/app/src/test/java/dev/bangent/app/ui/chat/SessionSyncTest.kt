@@ -368,23 +368,22 @@ class DraftSaverTest {
         val saver = DraftSaver(scope = this, debounceMs = 700L, save = { saved += it })
         saver.syncFromServer("")
 
-        // User types and sends before debounce fires: server never received text, so flushNow("") skips PUT.
         saver.onChange("quick")
         advanceTimeBy(200L)
         saver.cancelPending()
-        saver.flushNow("")
+        saver.onChange("", immediate = true)
+        runCurrent()
         assertTrue(saved.isEmpty())
 
-        // User types, debounce saves it, then sends: flushNow("") must clear server draft.
         saver.onChange("saved draft")
         advanceTimeBy(700L)
         runCurrent()
         assertEquals(listOf("saved draft"), saved)
         saver.cancelPending()
-        saver.flushNow("")
+        saver.onChange("", immediate = true)
+        runCurrent()
         assertEquals(listOf("saved draft", ""), saved)
 
-        // If a PUT is already in flight when cancelled, flushNow("") still clears to stay consistent with the server.
         val gate = CompletableDeferred<Unit>()
         val inFlightSaved = mutableListOf<String>()
         val racing = DraftSaver(scope = this, debounceMs = 100L, save = { text ->
@@ -397,7 +396,8 @@ class DraftSaverTest {
         runCurrent()
         assertEquals(listOf("racing"), inFlightSaved)
         racing.cancelPending()
-        racing.flushNow("")
+        racing.onChange("", immediate = true)
+        runCurrent()
         assertEquals(listOf("racing", ""), inFlightSaved)
     }
 

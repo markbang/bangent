@@ -7,7 +7,9 @@ import androidx.lifecycle.viewModelScope
 import dev.bangent.app.AccountViewModelStores
 import dev.bangent.app.R
 import dev.bangent.app.data.ApiClient
+import dev.bangent.app.data.AppPreferences
 import dev.bangent.app.data.AuthState
+import dev.bangent.app.data.PromptBody
 import dev.bangent.app.data.MAX_ATTACHMENTS
 import dev.bangent.app.data.MAX_ATTACHMENT_BYTES
 import dev.bangent.app.data.PickedFile
@@ -47,6 +49,7 @@ import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import mockwebserver3.RecordedRequest
+import mockwebserver3.SocketEffect
 import okhttp3.ConnectionSpec
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
@@ -65,6 +68,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ChatViewModelTest {
@@ -502,6 +506,203 @@ class ChatViewModelTest {
         val failed = withContext(mainDispatcher) { vm.readMarkdown(MarkdownExportLabels()) }
         assertEquals(MarkdownRead.Failed(HistoryProblem.Changed), failed)
     }
+
+    @Test
+    fun `an exact receipt on reconnect clears the old draft after a lost acknowledgement without sending again`() = runBlocking {
+        val foreground = MutableStateFlow(false)
+        val sent = CompletableDeferred<PromptBody>()
+        val drafts = CompletableDeferred<String>()
+        val posts = AtomicInteger(0)
+        val server = startServer { request ->
+            when (request.url.encodedPath) {
+                "/api/sessions/s1" -> MockResponse.Builder().body(deliverySnapshot("s1")).build()
+                "/api/sessions/s1/prompt" -> {
+                    posts.incrementAndGet()
+                    sent.complete(promptBody(request))
+                    MockResponse.Builder().onResponseStart(SocketEffect.CloseSocket()).build()
+                }
+                "/api/sessions/s1/events" -> sseResponse(receipt(requireNotNull(runBlocking { sent.await() }.requestId)))
+                "/api/sessions/s1/draft" -> {
+                    drafts.complete(request.body!!.utf8())
+                    MockResponse.Builder().code(204).build()
+                }
+                else -> MockResponse.Builder().code(404).build()
+            }
+        }
+        val (vm, _) = withContext(mainDispatcher) { createViewModel(server, "s1", foreground = foreground) }
+        withTimeout(5_000) { vm.state.first { it.loaded } }
+        withContext(mainDispatcher) { vm.send() }
+        val unconfirmed = withTimeout(5_000) { vm.state.first { it.deliveryUnconfirmed } }
+        assertEquals("old prompt", unconfirmed.draft)
+        assertNull(unconfirmed.error)
+        withContext(mainDispatcher) { vm.send() }
+        assertTrue(vm.state.value.confirmingResend)
+        assertEquals(1, posts.get())
+
+        withContext(mainDispatcher) { foreground.value = true }
+        val delivered = withTimeout(5_000) { vm.state.first { it.draft.isEmpty() && !it.deliveryUnconfirmed } }
+        assertFalse(delivered.confirmingResend)
+        withContext(mainDispatcher) { vm.confirmResend(true) }
+        assertEquals(1, posts.get())
+        val draftBody = withTimeout(5_000) { drafts.await() }
+        assertEquals("", AppPreferences.json.decodeFromString<Map<String, String>>(draftBody)["draft"])
+    }
+
+    @Test
+    fun `a receipt before HTTP completes preserves new typing and a newly picked file`() = runBlocking {
+        val foreground = MutableStateFlow(false)
+        val posted = CompletableDeferred<PromptBody>()
+        val release = CountDownLatch(1).also { latches += it }
+        val responded = CompletableDeferred<Unit>()
+        val server = startServer { request ->
+            when (request.url.encodedPath) {
+                "/api/sessions/s1" -> MockResponse.Builder().body(deliverySnapshot("s1")).build()
+                "/api/sessions/s1/prompt" -> {
+                    posted.complete(promptBody(request))
+                    check(release.await(8, TimeUnit.SECONDS))
+                    responded.complete(Unit)
+                    ambiguousResponse()
+                }
+                "/api/sessions/s1/events" -> sseResponse(receipt(requireNotNull(runBlocking { posted.await() }.requestId)))
+                "/api/sessions/s1/draft" -> MockResponse.Builder().code(204).build()
+                else -> MockResponse.Builder().code(404).build()
+            }
+        }
+        val (vm, _) = withContext(mainDispatcher) { createViewModel(server, "s1", foreground = foreground) }
+        withTimeout(5_000) { vm.state.first { it.loaded } }
+        withContext(mainDispatcher) { vm.send() }
+        withTimeout(5_000) { posted.await() }
+        val file = pickedFileFromBytes("new.txt", "text/plain", byteArrayOf(1))
+        withContext(mainDispatcher) {
+            vm.onDraftChange("new draft")
+            vm.attach(listOf(file))
+            foreground.value = true
+        }
+        val delivered = withTimeout(5_000) { vm.state.first { !it.sending } }
+        assertEquals("new draft", delivered.draft)
+        assertEquals(listOf(file), delivered.attachments)
+        assertFalse(delivered.deliveryUnconfirmed)
+        assertFalse(responded.isCompleted)
+        release.countDown()
+        withTimeout(5_000) { responded.await() }
+        withContext(mainDispatcher) { yield() }
+        assertEquals("new draft", vm.state.value.draft)
+        assertEquals(listOf(file), vm.state.value.attachments)
+        assertNull(vm.state.value.error)
+        assertFalse(vm.state.value.deliveryUnconfirmed)
+    }
+
+    @Test
+    fun `a receipt in a replacement snapshot confirms only the matching submission in that chat`() = runBlocking {
+        val received = CopyOnWriteArrayList<PromptBody>()
+        val accepted = AtomicReference<String?>(null)
+        val server = startServer { request ->
+            val id = request.url.pathSegments[2]
+            when (request.url.pathSegments.last()) {
+                "s1", "s2" -> MockResponse.Builder().body(deliverySnapshot(id, accepted.get())).build()
+                "prompt" -> {
+                    received += promptBody(request)
+                    ambiguousResponse()
+                }
+                "draft" -> MockResponse.Builder().code(204).build()
+                else -> MockResponse.Builder().code(404).build()
+            }
+        }
+        val first = withContext(mainDispatcher) { createViewModel(server, "s1", foreground = MutableStateFlow(false)).first }
+        val second = withContext(mainDispatcher) { createViewModel(server, "s2", foreground = MutableStateFlow(false)).first }
+        withTimeout(5_000) { first.state.first { it.loaded }; second.state.first { it.loaded } }
+        withContext(mainDispatcher) { first.send() }
+        withTimeout(5_000) { first.state.first { it.deliveryUnconfirmed } }
+        withContext(mainDispatcher) { second.send() }
+        withTimeout(5_000) { second.state.first { it.deliveryUnconfirmed } }
+        assertEquals(2, received.map { it.requestId }.toSet().size)
+        accepted.set(received.first().requestId)
+        withContext(mainDispatcher) { first.refresh(); second.refresh() }
+        withTimeout(5_000) { first.state.first { it.draft.isEmpty() && !it.deliveryUnconfirmed } }
+        val unrelated = withTimeout(5_000) { second.state.first { it.view.promptReceipts.isNotEmpty() } }
+        assertEquals("old prompt", unrelated.draft)
+        assertTrue(unrelated.deliveryUnconfirmed)
+        assertEquals(2, received.size)
+    }
+
+    @Test
+    fun `a definite refusal uses ordinary send and an ambiguous retry needs permission and reuses its id`() = runBlocking {
+        val posted = CopyOnWriteArrayList<PromptBody>()
+        val server = startServer { request ->
+            when (request.url.encodedPath) {
+                "/api/sessions/s1" -> MockResponse.Builder().body(deliverySnapshot("s1")).build()
+                "/api/sessions/s1/prompt" -> {
+                    posted += promptBody(request)
+                    when (posted.size) {
+                        1 -> MockResponse.Builder().code(409).body("""{"error":{"code":"pi-refused","message":"Pi refused"}}""").build()
+                        2 -> ambiguousResponse()
+                        else -> MockResponse.Builder().body("""{"disposition":"started"}""").build()
+                    }
+                }
+                "/api/sessions/s1/draft" -> MockResponse.Builder().code(204).build()
+                else -> MockResponse.Builder().code(404).build()
+            }
+        }
+        val (vm, _) = withContext(mainDispatcher) { createViewModel(server, "s1", foreground = MutableStateFlow(false)) }
+        withTimeout(5_000) { vm.state.first { it.loaded } }
+        withContext(mainDispatcher) { vm.send() }
+        val refused = withTimeout(5_000) { vm.state.first { it.error == "Pi refused" } }
+        assertFalse(refused.deliveryUnconfirmed)
+        assertEquals("old prompt", refused.draft)
+
+        withContext(mainDispatcher) { vm.send("followUp") }
+        withTimeout(5_000) { vm.state.first { it.deliveryUnconfirmed } }
+        withContext(mainDispatcher) { vm.send(); vm.confirmResend(false) }
+        assertFalse(vm.state.value.confirmingResend)
+        assertFalse(vm.state.value.sending)
+        assertEquals(2, posted.size)
+        withContext(mainDispatcher) { vm.send(); vm.confirmResend(true) }
+        withTimeout(5_000) { vm.state.first { !it.sending && it.draft.isEmpty() } }
+        assertEquals(3, posted.size)
+        assertTrue(posted[0].requestId != posted[1].requestId)
+        assertEquals(posted[1], posted[2])
+        assertEquals("followUp", posted[2].behavior)
+    }
+
+    @Test
+    fun `an upload rejected before posting keeps the attachment and never claims uncertain delivery`() = runBlocking {
+        val posts = AtomicInteger(0)
+        val server = startServer { request ->
+            val path = request.url.encodedPath
+            when {
+                path == "/api/sessions/s1" -> MockResponse.Builder().body(deliverySnapshot("s1")).build()
+                path == "/api/sessions/s1/prompt" -> {
+                    posts.incrementAndGet()
+                    ambiguousResponse()
+                }
+                path.contains("/attachments/") -> MockResponse.Builder().code(413).body("{}").build()
+                path.endsWith("/draft") -> MockResponse.Builder().code(204).build()
+                else -> MockResponse.Builder().code(404).build()
+            }
+        }
+        val (vm, _) = withContext(mainDispatcher) { createViewModel(server, "s1", foreground = MutableStateFlow(false)) }
+        withTimeout(5_000) { vm.state.first { it.loaded } }
+        val file = pickedFileFromBytes("old.txt", "text/plain", byteArrayOf(1))
+        withContext(mainDispatcher) { vm.attach(listOf(file)); vm.send() }
+        val failed = withTimeout(5_000) { vm.state.first { it.error != null } }
+        assertEquals("old prompt", failed.draft)
+        assertEquals(listOf(file), failed.attachments)
+        assertFalse(failed.deliveryUnconfirmed)
+        assertEquals(0, posts.get())
+    }
+
+    private fun deliverySnapshot(id: String, receipt: String? = null): String = """{
+        "session":{"id":"$id","title":"Chat","project":"alpha"},
+        "draft":"old prompt",
+        "cursor":"e1:1",
+        "view":{"promptReceipts":${if (receipt == null) "[]" else "[\"$receipt\"]"}}
+    }"""
+
+    private fun receipt(id: String) = "id: e1:2\ndata: {\"type\":\"bangent_prompt_taken\",\"requestId\":\"$id\"}\n\n"
+
+    private fun promptBody(request: RecordedRequest): PromptBody = AppPreferences.json.decodeFromString(request.body!!.utf8())
+
+    private fun ambiguousResponse(): MockResponse = MockResponse.Builder().code(502).body("Upstream connection closed").build()
 
     private fun snapshotJson(id: String, title: String, cursor: String?, archived: Boolean = false): String = """{
         "session":{"id":"$id","title":"$title","project":"alpha","cwd":"/workspace/alpha","shared":false,"archived":$archived},
