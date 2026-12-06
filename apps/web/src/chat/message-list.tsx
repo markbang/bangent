@@ -1,10 +1,10 @@
-import { Button, Disclosure, Spinner } from '@bangent/ui'
+import { Button, Dialog, Disclosure, Spinner } from '@bangent/ui'
 import { breakpoint, color, radius, space, type } from '@bangent/ui/tokens.stylex'
 import type { SessionView } from '@bangent/sdk'
 import { create, props } from '@stylexjs/stylex'
 import { memo, useMemo, useState } from 'react'
 import { useI18n } from '../i18n/locale'
-import type { Submission } from './use-submissions'
+import type { PendingSubmission } from './use-submissions'
 import { ReplyText } from './reply-text'
 import { ToolTrace } from './tool-trace'
 import { blocksOf, formatDuration } from './transcript';
@@ -80,6 +80,7 @@ const styles = create({
     overflowWrap: 'anywhere',
   },
   error: { color: color.bad },
+  resendAction: { marginInlineStart: space.sm },
   metrics: {
     margin: 0,
     fontFamily: type.monoFont,
@@ -160,6 +161,25 @@ export function SharedTranscript({ messages, userLabel }: { messages: ReadonlyAr
   </ol>
 }
 
+function ConfirmResend({ onConfirm }: { onConfirm: () => void }) {
+  const { t } = useI18n()
+  const [open, setOpen] = useState(false)
+  return <Dialog
+    open={open}
+    onOpenChange={setOpen}
+    triggerLabel={t('transcript.reviewResend')}
+    title={t('transcript.confirmResendTitle')}
+    description={t('transcript.confirmResendDescription')}
+    closeLabel={t('common.cancel')}
+    testIds={{ trigger: 'review-resend', popup: 'confirm-resend', close: 'cancel-resend' }}
+    actions={<Button variant="fill" style={styles.resendAction} data-testid="resend" onClick={() => {
+      if (!open) {return}
+      setOpen(false)
+      onConfirm()
+    }}>{t('transcript.resend')}</Button>}
+  />
+}
+
 export const MessageList = memo(function MessageList({
   view,
   sessionId,
@@ -182,10 +202,10 @@ export const MessageList = memo(function MessageList({
   disableEarlier?: boolean
   historyGap?: boolean
   partial?: boolean
-  pending?: ReadonlyArray<Submission>
+  pending?: ReadonlyArray<PendingSubmission>
   /** A run has started but Pi has not written anything yet: the reply's own row stands in. */
   awaiting?: boolean
-  retry?: (item: Submission) => void
+  retry?: (item: PendingSubmission, confirmUnconfirmed?: boolean) => void
 }) {
   const { t } = useI18n()
   const blocks = useMemo(() => blocksOf(view, t, base), [view, t, base])
@@ -225,7 +245,13 @@ export const MessageList = memo(function MessageList({
         <li key={item.id} aria-label={t('common.you')} data-testid="pending-message" data-turn={item.id} {...props(styles.user)}>
           <p {...props(styles.text)}>{item.text}</p>
           {item.files.map((file, i) => <p key={i} {...props(styles.caption)}>{file.name}</p>)}
-          {item.error ? <><p role="alert" {...props(styles.caption, styles.error)}>{item.error}</p><Button variant="quiet" onClick={() => retry?.(item)}>{t('transcript.retry')}</Button></> : <p {...props(styles.caption)}>{t('transcript.sending')}</p>}
+          {item.status === 'unconfirmed' ? <>
+            <p data-testid="delivery-unconfirmed" {...props(styles.caption)}>{t('transcript.deliveryUnconfirmed')}</p>
+            <ConfirmResend onConfirm={() => retry?.(item, true)} />
+          </> : item.status === 'failed' ? <>
+            <p role="alert" {...props(styles.caption, styles.error)}>{item.error}</p>
+            <Button variant="quiet" onClick={() => retry?.(item)}>{t('transcript.retry')}</Button>
+          </> : <p {...props(styles.caption)}>{t('transcript.sending')}</p>}
         </li>
       ))}
       {awaiting ? (
