@@ -261,6 +261,11 @@ export function useSession(sessionId: string | undefined, { onMoved }: { onMoved
   const notifyMoved = useEffectEvent(onMoved)
   const restart = useRef<() => void>(() => {})
   const loadEarlier = useRef<SessionSyncController['loadEarlier']>(async () => undefined)
+  const receiptSource = useRef<{ session: string; current: SessionSyncController['current'] } | undefined>(undefined)
+  const hasPromptReceipt = useCallback((session: string, id: string) => {
+    const source = receiptSource.current
+    return source?.session === session && source.current().view.promptReceipts.includes(id)
+  }, [])
 
   useEffect(() => {
     const { sessionId } = visit
@@ -285,6 +290,7 @@ export function useSession(sessionId: string | undefined, { onMoved }: { onMoved
 
     restart.current = controller.restart
     loadEarlier.current = controller.loadEarlier
+    receiptSource.current = { session: sessionId, current: controller.current }
 
     const onVisible = () => {
       if (document.visibilityState === 'visible') {controller.wake()}
@@ -295,6 +301,7 @@ export function useSession(sessionId: string | undefined, { onMoved }: { onMoved
     void controller.start()
 
     return () => {
+      receiptSource.current = undefined
       const { snapshot, view, base, traceEpoch } = controller.current()
       if (snapshot) {
         history.delete(sessionId)
@@ -319,6 +326,7 @@ export function useSession(sessionId: string | undefined, { onMoved }: { onMoved
     load: result?.visit === visit ? result.load : idleLoad,
     reload,
     loadEarlier,
+    hasPromptReceipt,
     history: sessionId ? history.get(sessionId) : undefined,
   }
 }

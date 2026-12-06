@@ -4,7 +4,7 @@ import { createSessionView, modelKey } from '@bangent/sdk';
 import type { CatalogModel, ChoicesAnswer, Project, ProjectList, SettingsView } from '@bangent/sdk';
 import { create, keyframes, props } from '@stylexjs/stylex'
 import { useNavigate } from '@tanstack/react-router'
-import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { FormEvent } from 'react';
 import { api } from '../api'
 import { BrandMark } from '../brand-mark'
@@ -829,7 +829,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
 
   const goTo = (id: string, replace = false) => navigate({ to: '/s/$sessionId', params: { sessionId: id }, replace })
 
-  const { load, reload, loadEarlier, history } = useSession(sessionId, { onMoved: (id) => void goTo(id, true) })
+  const { load, reload, loadEarlier, hasPromptReceipt, history } = useSession(sessionId, { onMoved: (id) => void goTo(id, true) })
   const ready = load.status === 'ready' && load.snapshot.session.id === sessionId
   const markdownExport = useMarkdownExport(sessionId, ready ? load.traceEpoch : undefined, t)
   const view = ready ? load.view : undefined
@@ -837,7 +837,8 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   const transcript = view ?? (load.status !== 'missing' ? history?.view : undefined)
   const transcriptLoading = sessionId !== undefined && !ready && load.status !== 'missing' && transcript === undefined
   const base = ready ? load.base : (history?.base ?? 0)
-  const { pending, submit } = useSubmissions(sessionId, view?.promptReceipts, snapshot?.cursor === null ? reload : undefined, t)
+  const { pending, submit, retry } = useSubmissions(sessionId, view?.promptReceipts, hasPromptReceipt, snapshot?.cursor === null ? reload : undefined, t)
+  const sending = pending.some((item) => item.status === 'sending')
   const fileIndex = useMemo(() => (sessionId ? new FileIndex((paths) => api.sessions.checkFiles(sessionId, paths)) : undefined), [sessionId])
   const cwd = snapshot?.session.cwd
   const previewContext = useMemo(
@@ -1323,7 +1324,6 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   const openUsage = () => void navigate({ to: '/usage' })
 
   const canSearch = ready && (hasMessages || load.before !== null || search.open)
-  const retrySubmission = useCallback((item: Parameters<typeof submit>[0]) => {void submit(item)}, [submit])
 
   const openTranscriptSearch = () => {
     if (!canSearch) {return}
@@ -1435,7 +1435,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   // The entry page hides the transcript, so its own progress stands under the composer instead.
   const startStatus = !firstPrompt ? undefined
     : awaitingResponse ? t('status.awaitingResponse')
-    : !running && (starting || pending.some((item) => !item.error)) ? t('transcript.sending')
+    : !running && (starting || sending) ? t('transcript.sending')
     : undefined
 
   return (
@@ -1620,7 +1620,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
                   <MessageList view={mainTranscript ?? emptyTranscript} sessionId={sessionId} base={mainBase}
                     earlier={historyGap ? canFillGap ? () => loadOlder('gap') : undefined : canLoadEarlier ? () => loadOlder('top') : undefined}
                     loadingEarlier={loadingEarlier === (historyGap ? 'gap' : 'top')} disableEarlier={loadingEarlier !== undefined} historyGap={historyGap}
-                    {...(pending.length > 0 && { pending })} awaiting={awaitingResponse} retry={retrySubmission} />
+                    {...(pending.length > 0 && { pending })} awaiting={awaitingResponse} retry={retry} />
                 </PreviewContext>
               </div>
             ) : null}
@@ -1729,7 +1729,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
             {startError ? <div role="alert" {...props(styles.status)}>{startError}<Button onClick={() => send()}>{t('common.retry')}</Button></div> : null}
             <Composer
               sessionId={sessionId}
-              sendDisabled={starting || (sessionId !== undefined && !loaded) || pending.some((item) => !item.error)}
+              sendDisabled={starting || (sessionId !== undefined && !loaded) || sending}
               disabled={starting || (sessionId !== undefined && !loaded)}
               focusRequest={focusRequest}
               attachments={attachments}

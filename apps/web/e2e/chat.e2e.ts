@@ -4,6 +4,7 @@ import { expect, test } from '@playwright/test';
 import type { Locator, Page } from '@playwright/test';
 import { iconNames } from '../../../packages/ui/src/icon-names'
 import { createClient, csrfCookie, csrfHeader, parseCursor } from '@bangent/sdk'
+import type { PromptBody } from '@bangent/sdk'
 import { e2eWorkspace } from './owner'
 
 const screenshotDir = process.env.CHAT_UI_SCREENSHOT_DIR ?? join(process.cwd(), 'docs/spikes/artifacts/chat-ui')
@@ -710,6 +711,98 @@ test('a failed first upload keeps its file and text for retry', async ({ page })
   await expect(page.getByTestId('user-message')).toHaveCount(1)
   await expect(page.getByTestId('user-message')).toContainText('note.txt')
   await expect(lastAssistantText(page)).toContainText(/^ack: with a file[\s\S]*Attached file note\.txt:/)
+})
+
+test('an unconfirmed prompt resends the original only after confirmation, keeping the next draft', async ({ page }) => {
+  await open(page)
+  await send(page, 'anchor before the dropped prompt')
+  const id = await sessionReady(page)
+  await expect(lastAssistantText(page)).toHaveText('ack: anchor before the dropped prompt')
+  const path = `**/api/sessions/${id}/prompt`
+  await page.route(path, (route) => route.abort('connectionfailed'), { times: 1 })
+  const sent: Array<string | null> = []
+  page.on('request', (request) => {
+    if (request.method() === 'POST' && request.url().endsWith(`/sessions/${id}/prompt`)) {sent.push(request.postData())}
+  })
+  const attach = page.getByTestId('attach-input')
+  await attach.setInputFiles({ name: 'submitted.txt', mimeType: 'text/plain', buffer: Buffer.from('submitted text') })
+  await send(page, 'keep this submission')
+  const pending = page.getByTestId('pending-message')
+  await expect(pending.getByTestId('delivery-unconfirmed')).toHaveText('Delivery not confirmed')
+  await expect(pending).toContainText('submitted.txt')
+  await expect(pending.getByRole('alert')).toHaveCount(0)
+  await expect(pending.getByRole('button', { name: 'Retry' })).toHaveCount(0)
+  await attach.setInputFiles({ name: 'new.txt', mimeType: 'text/plain', buffer: Buffer.from('unsubmitted text') })
+  await composerInput(page).fill('independent draft')
+  await expect(page.getByTestId('send-button')).toBeEnabled()
+
+  const trigger = pending.getByTestId('review-resend')
+  await trigger.click()
+  const confirm = page.getByRole('dialog', { name: 'Resend this message?' })
+  await expect(confirm).toHaveAccessibleDescription('Pi may already have received it. Resending could run it twice.')
+  await expect(confirm.getByTestId('cancel-resend')).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(confirm).toHaveCount(0)
+  await expect(trigger).toBeFocused()
+  expect(sent).toHaveLength(1)
+  await page.route(path, (route) => route.fulfill({ status: 409, json: { error: { code: 'pi-refused', message: 'Not now' } } }), { times: 1 })
+  await trigger.click()
+  await confirm.getByTestId('resend').click()
+  // The refused retry does not prove whether the original was delivered.
+  await expect(pending.getByTestId('delivery-unconfirmed')).toBeVisible()
+  expect(sent).toHaveLength(2)
+  await trigger.click()
+  await confirm.getByTestId('resend').click()
+  await expect(pending).toHaveCount(0)
+  await expect(lastAssistantText(page)).toContainText('ack: keep this submission')
+  expect(sent).toEqual([sent[0], sent[0], sent[0]])
+  await expect(composerInput(page)).toHaveValue('independent draft')
+  await expect(page.getByTestId('attachment-name')).toHaveText('new.txt')
+})
+
+test('only this submission’s exact receipt closes the resend confirmation', async ({ page }) => {
+  await open(page)
+  await send(page, 'same session for the independent ask')
+  const id = await sessionReady(page)
+  await expect(lastAssistantText(page)).toHaveText('ack: same session for the independent ask')
+  const path = `**/api/sessions/${id}/prompt`
+  let local: PromptBody | undefined
+  await page.route(path, async (route) => {
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Decode the browser's typed SDK request.
+    local = route.request().postDataJSON() as PromptBody
+    await route.abort('connectionfailed')
+  }, { times: 1 })
+  const sent: Array<string | null> = []
+  page.on('request', (request) => {
+    if (request.method() === 'POST' && request.url().endsWith(`/sessions/${id}/prompt`)) {sent.push(request.postData())}
+  })
+  await send(page, '/ask')
+  const pending = page.getByTestId('pending-message')
+  await expect(pending.getByTestId('delivery-unconfirmed')).toBeVisible()
+  if (!local?.requestId) {throw new Error('No request ID on the interrupted prompt')}
+  const api = await ownerApi(page)
+  const ask = page.getByTestId('ask')
+  const peer = api.sessions.prompt(id, { ...local, requestId: 'peer-same-wording' })
+  await expect(ask.getByTestId('ask-question')).toHaveText('Which colour?')
+  await ask.getByTestId('ask-option').filter({ hasText: 'blue' }).click()
+  expect(await peer).toEqual({ disposition: 'handled' })
+  await expect(page.getByTestId('notice')).toContainText('picked blue')
+  await expect(pending.getByTestId('delivery-unconfirmed')).toBeVisible()
+  expect(sent).toHaveLength(1)
+
+  const deliveredElsewhere = api.sessions.prompt(id, local)
+  await expect(ask.getByTestId('ask-question')).toHaveText('Which colour?')
+  await pending.getByTestId('review-resend').click()
+  const confirm = page.getByTestId('confirm-resend')
+  await expect(confirm).toBeVisible()
+  const snapshot = await api.sessions.get(id)
+  const dialog = snapshot.view.dialogs[0]
+  if (!dialog) {throw new Error('Pi’s matching request has no open question')}
+  await api.sessions.answer(id, dialog.id, { value: 'red' })
+  expect(await deliveredElsewhere).toEqual({ disposition: 'handled' })
+  await expect(confirm).toHaveCount(0)
+  await expect(pending).toHaveCount(0)
+  expect(sent).toHaveLength(1)
 })
 
 test('rename rolls back and a visited transcript renders before its snapshot', async ({ page }) => {
