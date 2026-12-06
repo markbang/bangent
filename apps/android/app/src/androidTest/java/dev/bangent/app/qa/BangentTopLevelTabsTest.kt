@@ -283,7 +283,8 @@ class BangentTopLevelTabsTest {
     }
 
     private fun assertTabSafeArea(label: String, first: SemanticsNodeInteraction, second: SemanticsNodeInteraction, imeVisible: Boolean = false) {
-        val decor = activity.window.decorView = compose.runOnUiThread {
+        val (height, navBottom) = compose.runOnUiThread {
+            val decor = activity.window.decorView
             val insets = checkNotNull(ViewCompat.getRootWindowInsets(decor))
             decor.height to insets.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.navigationBars()).bottom
         }
