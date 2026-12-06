@@ -157,38 +157,39 @@ private fun MainNavigation(container: AppContainer, signedIn: AuthState.SignedIn
         containerColor = Bangent.colors.paper,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         bottomBar = {
-            if (tab != null) {
-                MainTabBar(selected = tab) { next ->
-                    if (next == tab || navController.currentDestination?.route != tab.route) return@MainTabBar
-                    focus.clearFocus()
-                    keyboard?.hide()
-                    when (next) {
-                        MainTab.Chats -> navController.popBackStack(MainTab.Chats.route, inclusive = false)
-                        MainTab.Settings -> navController.navigate(next.route) { launchSingleTop = true }
-                    }
+            MainTabBar(selected = tab) { next ->
+                if (tab == null || next == tab || navController.currentDestination?.route != tab.route) return@MainTabBar
+                focus.clearFocus()
+                keyboard?.hide()
+                when (next) {
+                    MainTab.Chats -> navController.popBackStack(MainTab.Chats.route, inclusive = false)
+                    MainTab.Settings -> navController.navigate(next.route) { launchSingleTop = true }
                 }
             }
         },
     ) { padding ->
+        val tabContent = Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding)
         NavHost(
             navController = navController,
             startDestination = MainTab.Chats.route,
-            modifier = Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding),
+            modifier = Modifier.fillMaxSize(),
             enterTransition = { slideInHorizontally(Motion.spatial(IntOffset.VisibilityThreshold)) { it / 5 } + fadeIn(Motion.base()) },
             exitTransition = { slideOutHorizontally(Motion.spatial(IntOffset.VisibilityThreshold)) { -it / 10 } + fadeOut(Motion.fast()) },
             popEnterTransition = { slideInHorizontally(Motion.spatial(IntOffset.VisibilityThreshold)) { -it / 10 } + fadeIn(Motion.base()) },
             popExitTransition = { slideOutHorizontally(Motion.spatial(IntOffset.VisibilityThreshold)) { it / 5 } + fadeOut(Motion.fast()) },
         ) {
             composable(MainTab.Chats.route) {
-                SessionsScreen(
-                    viewModel = sessions,
-                    onOpen = { navController.navigate("chat/$it") },
-                    onUsage = { navController.navigate("usage") },
-                )
+                Box(tabContent) {
+                    SessionsScreen(
+                        viewModel = sessions,
+                        onOpen = { navController.navigate("chat/$it") },
+                        onUsage = { navController.navigate("usage") },
+                    )
+                }
             }
             composable(MainTab.Settings.route) {
                 val settings: SettingsViewModel = viewModel(factory = SettingsViewModel.Factory(api))
-                SettingsScreen(container, settings, signedIn)
+                Box(tabContent) { SettingsScreen(container, settings, signedIn) }
             }
             composable("usage") {
                 val usage: UsageViewModel = viewModel(factory = UsageViewModel.Factory(api))

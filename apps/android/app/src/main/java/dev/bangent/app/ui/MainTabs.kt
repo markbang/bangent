@@ -17,7 +17,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
 import dev.bangent.app.R
 import dev.bangent.app.ui.components.Hairline
@@ -31,9 +33,17 @@ internal enum class MainTab(val route: String, @StringRes val label: Int, val ic
 }
 
 @Composable
-internal fun MainTabBar(selected: MainTab, onSelect: (MainTab) -> Unit) {
+internal fun MainTabBar(selected: MainTab?, onSelect: (MainTab) -> Unit) {
     val colors = Bangent.colors
-    Column(Modifier.imePadding()) {
+    // Keep measuring the real bar, but do not place it on details. Otherwise the outgoing
+    // Chats viewport grows in the transition and LazyColumn scrolls back from a clamped end.
+    val visibility = if (selected != null) Modifier else Modifier.clearAndSetSemantics {}
+        .layout { measurable, constraints ->
+            val bar = measurable.measure(constraints)
+            layout(bar.width, bar.height) {}
+        }
+    val active = selected ?: MainTab.Chats
+    Column(visibility.imePadding()) {
         Hairline()
         NavigationBar(containerColor = colors.surface, tonalElevation = 0.dp) {
             val itemColors = NavigationBarItemDefaults.colors(
@@ -46,7 +56,7 @@ internal fun MainTabBar(selected: MainTab, onSelect: (MainTab) -> Unit) {
             MainTab.entries.forEach { tab ->
                 val interaction = remember { MutableInteractionSource() }
                 NavigationBarItem(
-                    selected = selected == tab,
+                    selected = active == tab,
                     onClick = { onSelect(tab) },
                     icon = { Icon(tab.icon, contentDescription = null, modifier = Modifier.pressScale(interaction)) },
                     label = { Text(stringResource(tab.label), style = TextStyles.caption) },
