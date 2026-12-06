@@ -35,6 +35,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
@@ -47,7 +48,6 @@ import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.MoreHoriz
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
-import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Unarchive
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -117,11 +117,10 @@ import kotlinx.coroutines.launch
 fun SessionsScreen(
     viewModel: SessionsViewModel,
     onOpen: (String) -> Unit,
-    onSettings: () -> Unit,
     onUsage: () -> Unit,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    SessionsScreen(state = state, actions = viewModel, onOpen = onOpen, onSettings = onSettings, onUsage = onUsage)
+    SessionsScreen(state = state, actions = viewModel, onOpen = onOpen, onUsage = onUsage)
 }
 
 private data class PendingArchiveUndo(
@@ -136,12 +135,12 @@ fun SessionsScreen(
     state: SessionsUiState,
     actions: SessionsActions,
     onOpen: (String) -> Unit,
-    onSettings: () -> Unit,
     onUsage: () -> Unit,
 ) {
     val colors = Bangent.colors
     val snackbar = remember { SnackbarHostState() }
     val pullRefreshState = rememberPullToRefreshState()
+    val listState = rememberLazyListState()
     var renamingId by rememberSaveable { mutableStateOf<String?>(null) }
     var deletingId by rememberSaveable { mutableStateOf<String?>(null) }
     var creatingProject by rememberSaveable { mutableStateOf(false) }
@@ -180,7 +179,6 @@ fun SessionsScreen(
                 Text(stringResource(R.string.sessions_title), style = TextStyles.title, color = colors.ink, modifier = Modifier.weight(1f))
                 IconAction(Icons.Outlined.Refresh, stringResource(R.string.refresh), actions::refresh)
                 IconAction(Icons.Outlined.BarChart, stringResource(R.string.usage), onUsage)
-                IconAction(Icons.Outlined.Settings, stringResource(R.string.settings), onSettings)
             }
             ReconnectingBanner(visible = state.reconnecting)
             Field(
@@ -236,6 +234,7 @@ fun SessionsScreen(
                     }
 
                     else -> LazyColumn(
+                        state = listState,
                         modifier = Modifier.fillMaxSize().testTag(SESSIONS_LIST_TAG),
                         contentPadding = PaddingValues(bottom = 96.dp),
                     ) {

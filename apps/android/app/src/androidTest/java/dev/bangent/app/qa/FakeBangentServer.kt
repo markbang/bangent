@@ -32,6 +32,7 @@ internal class FakeBangentServer(
     private val healthDelayMs: Long = 0L,
     private val promptDelayMs: Long = 0L,
     private val replyText: String = DEFAULT_REPLY,
+    private val extraSessions: Int = 0,
 ) : Closeable {
     private val server = MockWebServer()
     private val closing = AtomicBoolean(false)
@@ -432,7 +433,16 @@ internal class FakeBangentServer(
             updatedAt = now - 1_500_000L,
             cwd = "/workspace/bangent/apps/android",
         ),
-    )
+    ) + List(extraSessions) { index ->
+        FakeSessionEntry(
+            id = "s-extra-$index",
+            title = "SessionSync notes ${index + 1}",
+            project = "bangent",
+            archived = false,
+            updatedAt = now - if (index < 24) index * 1_000L else 180_000L + index * 1_000L,
+            cwd = "/workspace/bangent",
+        )
+    }
 
     private fun sessionsListJson(archived: Boolean): String {
         val entries = sessionEntries(System.currentTimeMillis())

@@ -11,6 +11,8 @@ import android.provider.Settings
 import android.view.Choreographer
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.inputmethod.InputMethodManager
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
@@ -249,6 +251,10 @@ internal fun imeInsetBottomPx(activity: Activity): Int {
     }
     return bottom.get()
 }
+
+internal val navigationTab = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab)
+
+internal fun ComposeTestRule.tab(label: String) = onNode(navigationTab and hasText(label))
 
 internal fun ComposeTestRule.waitUntilNode(
     matcher: SemanticsMatcher,

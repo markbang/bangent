@@ -88,7 +88,10 @@ class BangentM3eMotionTest {
         SystemClock.sleep(400L)
 
         // 3. Sessions -> Settings (NavHost M3E spatial transition).
-        composeRule.onNodeWithContentDescription("Settings").performClick()
+        val settingsTab = composeRule.tab("Settings")
+        settingsTab.performTouchInput { down(center) }
+        SystemClock.sleep(180L)
+        settingsTab.performTouchInput { up() }
         composeRule.waitUntilText("Claude Sonnet 4")
         SystemClock.sleep(350L)
 
@@ -128,7 +131,7 @@ class BangentM3eMotionTest {
         SystemClock.sleep(350L)
 
         // 6. Settings -> Sessions -> Chat (NavHost pop + push spatial transitions).
-        composeRule.onNodeWithContentDescription("Back").performClick()
+        composeRule.tab("Chats").performClick()
         composeRule.waitUntilText(FakeBangentServer.PRIMARY_SESSION_TITLE)
         SystemClock.sleep(350L)
 

@@ -81,6 +81,7 @@ jobs:
         run: python3 apps/android/scripts/reading-fixture-smoke.py
 
       - name: Assemble debug and androidTest APKs
+        id: assemble
         working-directory: apps/android
         run: ./gradlew :app:assembleDebug :app:assembleDebugAndroidTest --no-daemon
 
@@ -104,9 +105,12 @@ jobs:
           disable-animations: true
           disable-linux-hw-accel: false
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
-          script: bash apps/android/scripts/emulator-qa.sh e2e && bash apps/android/scripts/emulator-qa.sh reading
+          script: >-
+            bash -c 'status=0; bash apps/android/scripts/emulator-qa.sh e2e || status=1;
+            bash apps/android/scripts/emulator-qa.sh reading || status=1; exit "$status"'
 
-      - name: Run M3E motion showcase with screenrecord (animations enabled)
+      - name: Run M3E motion showcase and bottom tab device QA
+        if: ${{ !cancelled() && steps.assemble.outcome == 'success' }}
         uses: reactivecircus/android-emulator-runner@v2.38.0
         with:
           api-level: 35
@@ -118,7 +122,9 @@ jobs:
           disable-animations: false
           disable-linux-hw-accel: false
           emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
-          script: bash apps/android/scripts/emulator-qa.sh m3e
+          script: >-
+            bash -c 'status=0; bash apps/android/scripts/emulator-qa.sh m3e || status=1;
+            bash apps/android/scripts/emulator-qa.sh tabs || status=1; exit "$status"'
 
       - name: Generate M3E motion contact sheet
         if: always()
@@ -147,7 +153,7 @@ jobs:
           path: ${{ runner.temp }}/android-emulator-qa
           if-no-files-found: error
 
-      - name: Verify required screenshots, reading evidence, and M3E contact sheet
+      - name: Verify required screenshots, reading evidence, and motion recordings
         run: |
           set -euo pipefail
           required=(
@@ -188,6 +194,19 @@ jobs:
             "${QA_OUT_DIR}/reading/expired-after.png"
             "${QA_OUT_DIR}/bangent-m3e-motion.mp4"
             "${QA_OUT_DIR}/m3e-motion-contact-sheet.png"
+            "${QA_OUT_DIR}/tabs/qa-head.txt"
+            "${QA_OUT_DIR}/tabs/motion-on/chats-settings-edge-back.mp4"
+            "${QA_OUT_DIR}/tabs/motion-off/chats-settings-edge-back.mp4"
+            "${QA_OUT_DIR}/tabs/motion-on/actions.log"
+            "${QA_OUT_DIR}/tabs/motion-off/actions.log"
+            "${QA_OUT_DIR}/tabs/motion-on/en-light-chats.png"
+            "${QA_OUT_DIR}/tabs/motion-on/en-light-settings.png"
+            "${QA_OUT_DIR}/tabs/motion-on/zh-dark-chats.png"
+            "${QA_OUT_DIR}/tabs/motion-on/zh-dark-settings.png"
+            "${QA_OUT_DIR}/tabs/motion-on/search-ime.png"
+            "${QA_OUT_DIR}/tabs/motion-on/scroll-before.png"
+            "${QA_OUT_DIR}/tabs/motion-on/scroll-after-edge.png"
+            "${QA_OUT_DIR}/tabs/motion-on/detail-no-tab.png"
           )
           missing=0
           for file in "${required[@]}"; do
