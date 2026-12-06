@@ -250,7 +250,7 @@ internal class DraftSaver(
         clearFailureState()
     }
 
-    fun onChange(draft: String) {
+    fun onChange(draft: String, immediate: Boolean = false) {
         val hadPending = hasPendingSave()
         cancelPending()
         if (!hadPending && draft == lastSaved) return
@@ -261,7 +261,7 @@ internal class DraftSaver(
             return
         }
         job = scope.launch {
-            if (debounceMs > 0) delay(debounceMs)
+            if (!immediate && debounceMs > 0) delay(debounceMs)
             persistWithRetry(draft)
         }
     }
@@ -275,17 +275,6 @@ internal class DraftSaver(
             lastSaved = null
             touched = true
         }
-    }
-
-    suspend fun flushNow(draft: String) {
-        cancelPending()
-        revision++
-        if (!shouldSave(draft)) {
-            clearFailureState()
-            return
-        }
-        touched = true
-        persist(draft)
     }
 
     fun flushOnClose(targetScope: CoroutineScope, draft: String, canFlush: () -> Boolean = { true }) {

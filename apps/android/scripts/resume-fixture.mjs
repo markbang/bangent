@@ -87,6 +87,7 @@ const control = serve({ hostname: '127.0.0.1', port: 0, async fetch(request) {
     return Response.json({
       timeMs: Date.now(), ...session, cursor, running: view.running, dialogs: view.dialogs,
       messages: view.messages.filter((message) => message.role !== 'system'), streaming: view.streaming, tools: view.tools,
+      promptReceipts: view.promptReceipts,
       reachedGate: await file(`${gates}/${arg}.entered`).exists(),
       events: events.filter((event) => event.scenario === arg || !event.scenario),
     })

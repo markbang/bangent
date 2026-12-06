@@ -24,14 +24,18 @@ import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okio.Buffer
+import okio.BufferedSink
 import java.io.IOException
 import java.io.InterruptedIOException
 import java.net.ConnectException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.net.ssl.SSLException
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+
+internal class PromptDeliveryUnconfirmed(cause: AppFailure) : Exception(cause)
 
 /**
  * The bangent HTTP and SSE API. One instance per server origin; it keeps the cookie and CSRF state the server issues and
@@ -335,11 +339,35 @@ class ApiClient(
         requestId: String,
         attachments: List<String> = emptyList(),
         behavior: String? = null,
-    ): PromptAnswer = send(
-        "POST",
-        sessionUrl(sessionId, "prompt"),
-        encode(PromptBody.serializer(), PromptBody(text = text, requestId = requestId, attachments = attachments, behavior = behavior)),
-    )
+    ): PromptAnswer {
+        val payload = jsonBody(encode(PromptBody.serializer(), PromptBody(text = text, requestId = requestId, attachments = attachments, behavior = behavior)))
+        val started = AtomicBoolean(false)
+        val body = object : RequestBody() {
+            override fun contentType() = payload.contentType()
+            override fun contentLength() = payload.contentLength()
+            override fun isOneShot() = true
+
+            override fun writeTo(sink: BufferedSink) {
+                started.set(true)
+                payload.writeTo(sink)
+            }
+        }
+        try {
+            return decode(execute(write("POST", sessionUrl(sessionId, "prompt"), body), true))
+        } catch (failure: AppFailure) {
+            if (started.get() && !failure.rejectsPrompt()) throw PromptDeliveryUnconfirmed(failure)
+            throw failure
+        }
+    }
+
+    private fun AppFailure.rejectsPrompt(): Boolean = this is AppFailure.Http && when (status) {
+        400 -> code == "invalid-body"
+        401 -> code == "unauthorized"
+        403 -> code in setOf("cross-origin", "csrf", "not-owner")
+        404 -> code in setOf("not-found", "session-not-found", "attachment-not-found")
+        409 -> code in setOf("pi-refused", "trust-required")
+        else -> false
+    }
 
     suspend fun bash(sessionId: String, command: String, excludeFromContext: Boolean) {
         execute(write("POST", sessionUrl(sessionId, "bash"), jsonBody(encode(BashBody.serializer(), BashBody(command, excludeFromContext)))), true)

@@ -242,6 +242,10 @@
     <string name="error_delete_chat">Could not delete this chat.</string>
     <string name="error_open_chat">Could not open this chat.</string>
     <string name="error_send_message">Could not send that message.</string>
+    <string name="prompt_delivery_unconfirmed">Message delivery is unconfirmed.</string>
+    <string name="resend_prompt_title">Send the message again?</string>
+    <string name="resend_prompt_body">The server may already have received it. Check the chat before sending again.</string>
+    <string name="resend_prompt">Send again</string>
     <string name="error_list_fork_points">Could not list earlier prompts.</string>
     <string name="error_open_other_chat">Could not open that chat.</string>
     <string name="error_change_sharing">Could not change sharing.</string>

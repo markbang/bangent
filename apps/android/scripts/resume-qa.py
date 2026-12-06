@@ -39,6 +39,37 @@ def saved(state, role, marker):
     return sum(m["role"] == role and marker in json.dumps(m) for m in state["messages"])
 
 
+def lost_ui(frame, state):
+    composer = frame.fields()
+    send = frame.labeled("Send")
+    return {"sameThread": bool(frame.labeled(state["title"])),
+            "resultVisible": bool(frame.labeled("Tool said: QA result lost")),
+            "composerVisible": len(composer) == 1,
+            "oldDraftAbsent": all(state["task"] not in field["text"] for field in composer),
+            "sendDisabled": send is not None and send["enabled"] == "false"}
+
+
+def verify_lost(state, frame, same_pid):
+    ui = lost_ui(frame, state)
+    require(all(ui.values()), f"Lost acknowledgement: result and empty, non-sendable composer must coexist: {ui}")
+    require(same_pid and not state["running"], "Lost acknowledgement must settle in the same app process")
+    posts = events(state, "post-received", "prompt")
+    bodies = events(state, "post-body", "prompt")
+    require(len(posts) == len(bodies) == 1 and saved(state, "user", "Task lost") == 1 and
+            saved(state, "assistant", "QA result lost") == 1,
+            "Expected one actual POST and exactly one accepted, completed task")
+    post, body = posts[0], bodies[0]["body"]
+    require(body.get("text") == state["task"] and body.get("requestId") in state["promptReceipts"],
+            "Pi did not keep the request's exact delivery receipt")
+    response = events(state, "api-response", "prompt")
+    cut = [event for event in events(state, "cut-started") if event["withheld"] == 1]
+    dropped = events(state, "no-response-handoff")
+    require(len(response) == len(cut) == len(dropped) == 1 and response[0]["status"] == 200 and response[0]["withheld"] and
+            response[0]["post"] == dropped[0]["post"] == post["sequence"] < response[0]["sequence"] < cut[0]["sequence"] < dropped[0]["sequence"],
+            "Lost acknowledgement was not cut while the accepted response was held")
+    return ui
+
+
 class Fixture:
     def __init__(self, out):
         self.out = out
@@ -309,12 +340,15 @@ class Device(reading["ReadingQa"]):
         time.sleep(6)
         frame = self.observe("after-reconnect", scenario)
         final = fixture.state(scenario)
-        self.record("reconnected-summary", samePid=bool(pid and pid == self.pid()),
+        same_pid = bool(pid and pid == self.pid())
+        self.record("reconnected-summary", samePid=same_pid,
                     streamRequests=len(events(final, "stream-request")), promptPosts=len(events(final, "post-received", "prompt")),
                     promptRequestIds=[e["body"].get("requestId") for e in events(final, "post-body", "prompt")],
                     acceptedUserMessages=saved(final, "user", f"Task {scenario}"), running=final["running"],
                     pendingDialogs=[d["id"] for d in final["dialogs"]])
         require(frame is not None, "No settled accessibility dump; inspect screenshots and server trace")
+        if scenario == "lost":
+            self.record("lost-delivery-gate", **verify_lost(final, frame, same_pid))
         if scenario == "waiting" and frame.labeled(DIALOG) and frame.labeled("Continue"):
             self.record("user-taps-continue")
             self.tap(frame.labeled("Continue"))
