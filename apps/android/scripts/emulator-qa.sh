@@ -114,7 +114,7 @@ run_tabs_journey() {
 run_tabs_qa() (
   animation_keys=(window_animation_scale transition_animation_scale animator_duration_scale)
   original_scales=()
-  local overlay= gesture_overlay=com.android.internal.systemui.navbar.gestural original_ime current_nav key failed=0
+  local overlay= gesture_overlay=com.android.internal.systemui.navbar.gestural original_ime current_nav configured_nav key failed=0
   if [ "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" != 35 ] || [ "$(adb shell am get-current-user | tr -d '\r')" != 0 ]; then
     echo '::error::Tabs QA needs a booted API 35 emulator (user 0) with both APKs installed'
     exit 1
@@ -123,7 +123,10 @@ run_tabs_qa() (
     original_scales+=("$(adb shell settings get global "$key" | tr -d '\r')")
   done
   original_ime=$(adb shell settings get secure show_ime_with_hard_keyboard | tr -d '\r')
-  current_nav=$(adb shell cmd overlay lookup android android:integer/config_navBarInteractionMode | tr -d '\r')
+  mkdir -p "$out_dir/tabs"
+  git rev-parse HEAD > "$out_dir/tabs/qa-head.txt"
+  current_nav=$(adb shell cmd overlay lookup --user 0 android android:integer/config_navBarInteractionMode | tr -d '\r')
+  printf 'frameworkNavigationModeBefore=%s\n' "$current_nav" > "$out_dir/tabs/navigation.log"
   case "$current_nav" in
     2) ;;
     0|1)
@@ -166,9 +169,13 @@ run_tabs_qa() (
   if [ "$current_nav" != 2 ]; then
     adb shell cmd overlay enable-exclusive --user 0 --category "$gesture_overlay"
   fi
+  configured_nav=$(adb shell cmd overlay lookup --user 0 android android:integer/config_navBarInteractionMode | tr -d '\r')
+  printf 'frameworkNavigationModeForJourney=%s\n' "$configured_nav" >> "$out_dir/tabs/navigation.log"
+  if [ "$configured_nav" != 2 ]; then
+    echo "::error::Tabs QA needs gesture navigation mode 2; got '$configured_nav' after overlay setup"
+    exit 1
+  fi
   adb shell settings put secure show_ime_with_hard_keyboard 1
-  mkdir -p "$out_dir/tabs"
-  git rev-parse HEAD > "$out_dir/tabs/qa-head.txt"
   run_tabs_journey motion-on 1.0 || failed=1
   run_tabs_journey motion-off 0.0 || failed=1
   exit "$failed"
@@ -193,7 +200,7 @@ case "$mode" in
 
     set +e
     adb shell am instrument -w \
-      -e class 'dev.bangent.app.qa.BangentEmulatorE2eTest,dev.bangent.app.qa.BangentTopLevelTabsTest#tabSwitchAndSystemBackKeepTheFilteredListAtItsPosition' \
+      -e class 'dev.bangent.app.qa.BangentEmulatorE2eTest,dev.bangent.app.qa.BangentTopLevelTabsTest#tabSwitchAndSystemBackKeepTheFilteredListAtItsPosition,dev.bangent.app.qa.BangentTopLevelTabsTest#returnFromFilesKeepsTheTailPosition' \
       dev.bangent.app.test/androidx.test.runner.AndroidJUnitRunner | tee "${out_dir}/e2e-instrument.log"
     instr_exit=$?
     set -e
@@ -205,7 +212,8 @@ case "$mode" in
     fi
     ls -lh "$shot_dir" || true
 
-    if [ "$instr_exit" -ne 0 ] || grep -qE "FAILURES!!!|INSTRUMENTATION_FAILED|Process crashed" "${out_dir}/e2e-instrument.log" || ! grep -q "OK (2 tests)" "${out_dir}/e2e-instrument.log"; then
+    if [ "$instr_exit" -ne 0 ] || grep -qE "FAILURES!!!|INSTRUMENTATION_FAILED|Process crashed" "${out_dir}/e2e-instrument.log" || ! grep -q "OK (3 tests)" "${out_dir}/e2e-instrument.log"; then
+      grep -F 'BangentTabsQa: list-checkpoint' "${out_dir}/logcat-e2e.txt" || true
       echo "::error::E2E instrumentation test failed"
       exit 1
     fi

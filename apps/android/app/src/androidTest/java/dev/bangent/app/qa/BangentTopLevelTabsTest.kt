@@ -11,6 +11,8 @@ import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.WindowRecomposerFactory
 import androidx.compose.ui.platform.WindowRecomposerPolicy
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHeightIsAtLeast
@@ -43,15 +45,18 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.ExternalResource
 import org.junit.rules.RuleChain
+import org.junit.rules.TestName
 import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class BangentTopLevelTabsTest {
     private lateinit var server: FakeBangentServer
+    private val testName = TestName()
     private val harness = object : ExternalResource() {
         override fun before() {
             resetAppState()
-            server = FakeBangentServer(extraSessions = 24).start()
+            val originalTail = testName.methodName == "returnFromFilesKeepsTheTailPosition"
+            server = FakeBangentServer(extraSessions = if (originalTail) 24 else 36).start()
         }
 
         override fun after() {
@@ -88,7 +93,7 @@ class BangentTopLevelTabsTest {
     }
 
     @get:Rule
-    val rules: RuleChain = RuleChain.outerRule(harness).around(compose).around(launch)
+    val rules: RuleChain = RuleChain.outerRule(testName).around(harness).around(compose).around(launch)
 
     @Test
     fun tabSwitchAndSystemBackKeepTheFilteredListAtItsPosition() {
@@ -98,38 +103,60 @@ class BangentTopLevelTabsTest {
         val settings = compose.tab("Settings").assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
         compose.onAllNodes(navigationTab).assertCountEquals(2)
         compose.onNodeWithContentDescription("Settings").assertDoesNotExist()
-        compose.onNodeWithText("All projects").performClick()
-        compose.waitUntilText("bangent")
-        compose.onNodeWithText("bangent").performClick()
-        compose.onNode(hasSetTextAction()).performTextInput("SessionSync")
-        hideSoftKeyboard(activity)
-        waitUntilImeHidden(activity)
-
+        selectProjectAndSearch()
         val list = compose.onNodeWithTag("sessions_list")
         val chat = compose.onNodeWithText(FakeBangentServer.PRIMARY_SESSION_TITLE)
-        list.performScrollToKey(FakeBangentServer.PRIMARY_SESSION_ID)
-        fun chatOffset() = chat.assertIsDisplayed().fetchSemanticsNode().positionInRoot.y -
-            list.fetchSemanticsNode().positionInRoot.y
-        val offset = chatOffset()
-        fun assertListRestored() {
+        list.performScrollToKey("s-extra-21")
+        val expected = listAnchor("middle-before", list, chat)
+        assertTrue("Expected a fully visible middle anchor and scroll room in both directions: $expected", expected.isInterior)
+        fun assertListRestored(route: String) {
             chats.assertIsSelected()
-            compose.onNodeWithText("SessionSync").assertIsDisplayed()
-            compose.onNodeWithText("bangent").assertIsDisplayed()
-            assertEquals(offset, chatOffset(), 2f)
+            assertFilteredListRestored(route, list, chat, expected)
         }
 
         settings.performClick().assertIsSelected()
         compose.onNodeWithText("Sign out").assertIsDisplayed()
         compose.onNodeWithContentDescription("Back").assertDoesNotExist()
         chats.performClick()
-        assertListRestored()
+        assertListRestored("middle-tab-return")
 
         settings.performClick().performClick().performClick()
         back()
-        assertListRestored()
+        assertListRestored("middle-settings-back")
         chats.performClick().performClick()
-        assertListRestored()
+        assertListRestored("middle-repeated-chats")
 
+        roundTripFromFiles(chat)
+        assertListRestored("middle-files-back")
+
+        compose.onNodeWithContentDescription("Usage").performClick()
+        compose.waitUntilText("Last 12 months")
+        compose.onAllNodes(navigationTab).assertCountEquals(0)
+        back()
+        assertListRestored("middle-usage-back")
+    }
+
+    @Test
+    fun returnFromFilesKeepsTheTailPosition() {
+        signIn()
+        selectProjectAndSearch()
+        val list = compose.onNodeWithTag("sessions_list")
+        val chat = compose.onNodeWithText(FakeBangentServer.PRIMARY_SESSION_TITLE)
+        list.performScrollToKey(FakeBangentServer.PRIMARY_SESSION_ID)
+        tapSettingsAndReturn()
+        val expected = listAnchor("tail-before", list, chat)
+        assertEquals("Expected clamped end of the original fixture", expected.scrollMax, expected.scroll, 0f)
+        roundTripFromFiles(chat)
+        compose.tab("Chats").assertIsSelected()
+        assertFilteredListRestored("tail-files-back", list, chat, expected)
+    }
+
+    private fun tapSettingsAndReturn() {
+        compose.tab("Settings").performClick().assertIsSelected()
+        compose.tab("Chats").performClick().assertIsSelected()
+    }
+
+    private fun roundTripFromFiles(chat: SemanticsNodeInteraction) {
         chat.performClick()
         compose.waitUntilText("nextReconnectDelayMs", substring = true)
         compose.onAllNodes(navigationTab).assertCountEquals(0)
@@ -138,14 +165,8 @@ class BangentTopLevelTabsTest {
         compose.onAllNodes(navigationTab).assertCountEquals(0)
         back()
         compose.waitUntilTextGone("README.md")
+        compose.onNodeWithContentDescription("Open files").assertIsDisplayed()
         back()
-        assertListRestored()
-
-        compose.onNodeWithContentDescription("Usage").performClick()
-        compose.waitUntilText("Last 12 months")
-        compose.onAllNodes(navigationTab).assertCountEquals(0)
-        back()
-        assertListRestored()
     }
 
     @Test
@@ -153,7 +174,8 @@ class BangentTopLevelTabsTest {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val scale = requireNotNull(InstrumentationRegistry.getArguments().getString("tabsMotionScale")).toFloat()
         assertEquals("This device journey requires API 35", 35, Build.VERSION.SDK_INT)
-        assertEquals("Expected Android gestural navigation mode", "2", shell("cmd overlay lookup android android:integer/config_navBarInteractionMode"))
+        val navMode = shell("cmd overlay lookup --user 0 android android:integer/config_navBarInteractionMode")
+        assertEquals("API 35 framework navigation overlay must resolve to gesture mode", "2", navMode)
         val resolver = instrumentation.targetContext.contentResolver
         val scales = listOf(Settings.Global.WINDOW_ANIMATION_SCALE, Settings.Global.TRANSITION_ANIMATION_SCALE, Settings.Global.ANIMATOR_DURATION_SCALE)
             .associateWith { Settings.Global.getFloat(resolver, it, -1f) }
@@ -200,24 +222,23 @@ class BangentTopLevelTabsTest {
         }
         val anchorTitle = "SessionSync notes 11"
         val row = compose.onNodeWithText(anchorTitle)
-        fun rowOffset() = row.assertIsDisplayed().fetchSemanticsNode().positionInRoot.y - list.fetchSemanticsNode().positionInRoot.y
-        fun assertRestored(route: String, offset: Float) {
+        fun assertRestored(route: String, expected: ListAnchor) {
             compose.waitUntilTextGone("Claude Sonnet 4", timeoutMs = 3_000L)
             chats.assertIsSelected()
             search.assertIsDisplayed()
             compose.onNodeWithText("SessionSync").assertIsDisplayed()
-            val actual = rowOffset()
-            assertEquals("$route: $anchorTitle relative to list (px)", offset, actual, 2f)
-            Log.i(TABS_QA_LOG, "$route anchor='$anchorTitle' query=SessionSync offsetBeforePx=$offset offsetAfterPx=$actual")
+            val actual = listAnchor(route, list, row)
+            assertSameListPosition(route, expected, actual)
+            Log.i(TABS_QA_LOG, "$route anchor='$anchorTitle' query=SessionSync offsetBeforePx=${expected.offset} offsetAfterPx=${actual.offset}")
         }
         assertFalse("Test fixture was not scrolled away from the first search result", compose.onNodeWithText("SessionSync notes 1").isDisplayed())
-        val offset = rowOffset()
-        assertTrue("Anchor must be inside the viewport, not at its top: $offset", offset > 0f)
+        val expected = listAnchor("motion-before", list, row)
+        assertTrue("Expected a fully visible middle anchor and scroll room in both directions: $expected", expected.isInterior)
         shot("scroll-before")
         tap(settings)
         assertSettingsAndNoIme(settings)
         tap(chats)
-        assertRestored("chats-tab-return", offset)
+        assertRestored("chats-tab-return", expected)
 
         // These short holds separate stable states in both A/B clips, with no Compose polling during the holds.
         Log.i(TABS_QA_LOG, "motion-start")
@@ -228,7 +249,7 @@ class BangentTopLevelTabsTest {
         assertSettingsAndNoIme(settings)
         edgeBack()
         SystemClock.sleep(550L)
-        assertRestored("edge-return", offset)
+        assertRestored("edge-return", expected)
         Log.i(TABS_QA_LOG, "motion-end")
         shot("scroll-after-edge")
 
@@ -270,6 +291,63 @@ class BangentTopLevelTabsTest {
         compose.onAllNodes(hasSetTextAction())[1].performTextInput(FakeBangentServer.OWNER_PASSWORD)
         compose.onNodeWithText("Sign in").performClick()
         compose.waitUntilText("SessionSync notes 1")
+    }
+
+    private fun selectProjectAndSearch() {
+        compose.onNodeWithText("All projects").performClick()
+        compose.waitUntilText("bangent")
+        compose.onNodeWithText("bangent").performClick()
+        compose.onNode(hasSetTextAction()).performTextInput("SessionSync")
+        hideSoftKeyboard(activity)
+        waitUntilImeHidden(activity)
+    }
+
+    private fun assertFilteredListRestored(route: String, list: SemanticsNodeInteraction, row: SemanticsNodeInteraction, expected: ListAnchor) {
+        compose.onNodeWithText("SessionSync").assertIsDisplayed()
+        compose.onNodeWithText("bangent").assertIsDisplayed()
+        assertSameListPosition(route, expected, listAnchor(route, list, row))
+    }
+
+    private fun listAnchor(label: String, list: SemanticsNodeInteraction, row: SemanticsNodeInteraction): ListAnchor {
+        val viewport = list.assertIsDisplayed().fetchSemanticsNode()
+        val item = row.fetchSemanticsNode()
+        val scrollRange = viewport.config[SemanticsProperties.VerticalScrollAxisRange]
+        val (scroll, scrollMax) = compose.runOnUiThread { scrollRange.value() to scrollRange.maxValue() }
+        val anchor = ListAnchor(
+            offset = item.positionInRoot.y - viewport.positionInRoot.y,
+            rowHeight = item.size.height,
+            rowVisibleHeight = item.boundsInRoot.height,
+            viewportHeight = viewport.size.height,
+            scroll = scroll,
+            scrollMax = scrollMax,
+            imeBottom = imeInsetBottomPx(activity),
+            searchFocused = compose.onNode(hasSetTextAction()).fetchSemanticsNode().config.getOrNull(SemanticsProperties.Focused),
+        )
+        Log.i(TABS_QA_LOG, "list-checkpoint $label $anchor")
+        row.assertIsDisplayed()
+        return anchor
+    }
+
+    private data class ListAnchor(
+        val offset: Float,
+        val rowHeight: Int,
+        val rowVisibleHeight: Float,
+        val viewportHeight: Int,
+        val scroll: Float,
+        val scrollMax: Float,
+        val imeBottom: Int,
+        val searchFocused: Boolean?,
+    ) {
+        val isInterior: Boolean
+            get() = scroll > 0f && scroll < scrollMax && offset > 0f && offset + rowHeight < viewportHeight
+    }
+
+    private fun assertSameListPosition(route: String, expected: ListAnchor, actual: ListAnchor) {
+        val message = "$route: expected $expected, actual $actual"
+        assertEquals("$message; IME inset", 0, actual.imeBottom)
+        assertEquals("$message; viewport height (px)", expected.viewportHeight, actual.viewportHeight)
+        assertEquals("$message; unclipped row offset (px)", expected.offset, actual.offset, 2f)
+        assertEquals("$message; logical scroll position", expected.scroll, actual.scroll, 2f)
     }
 
     private fun assertSettingsAndNoIme(settings: SemanticsNodeInteraction) {
@@ -327,9 +405,15 @@ class BangentTopLevelTabsTest {
         assertTrue("Android edge swipe failed: $output", output.isEmpty())
     }
 
-    private fun shell(command: String): String = ParcelFileDescriptor.AutoCloseInputStream(
-        InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommand("sh -c '$command 2>&1'"),
-    ).bufferedReader().use { it.readText().trim() }
+    private fun shell(command: String): String {
+        // UiAutomation tokenizes Runtime.exec(String); shell quoting/redirection is not interpreted.
+        val (out, stdin, err) = InstrumentationRegistry.getInstrumentation().uiAutomation.executeShellCommandRwe(command)
+        stdin.close()
+        val stdout = ParcelFileDescriptor.AutoCloseInputStream(out).bufferedReader().use { it.readText().trim() }
+        val stderr = ParcelFileDescriptor.AutoCloseInputStream(err).bufferedReader().use { it.readText().trim() }
+        assertTrue("Android command '$command' reported: $stderr", stderr.isEmpty())
+        return stdout
+    }
 
     private fun back() {
         InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)

@@ -439,7 +439,7 @@ internal class FakeBangentServer(
             title = "SessionSync notes ${index + 1}",
             project = "bangent",
             archived = false,
-            updatedAt = now - index * 1_000L,
+            updatedAt = now - if (index < 24) index * 1_000L else 180_000L + index * 1_000L,
             cwd = "/workspace/bangent",
         )
     }
