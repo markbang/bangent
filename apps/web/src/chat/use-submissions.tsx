@@ -84,7 +84,15 @@ export function useSubmissions(session: string | undefined, receipts: ReadonlyAr
         attachmentIds ??= await Promise.all(files.map(async (file) => (await uploadAttachment(item.session, file, feedRef.current.t)).id))
         if (!current.current.includes(sending) || feedRef.current.hasReceipt(item.session, id)) {replace(); return}
         dispatched = true
-        await api.sessions.prompt(item.session, { requestId: id, text, attachments: attachmentIds, behavior })
+        const answer = await api.sessions.prompt(item.session, { requestId: id, text, attachments: attachmentIds, behavior })
+        if (previous?.status === 'unconfirmed') {
+          // A deduplicated resend gets an HTTP answer but does not publish another receipt.
+          const disposition = answer?.disposition
+          if (disposition !== 'started' && disposition !== 'queued' && disposition !== 'handled') {
+            throw new Error('Invalid prompt acknowledgement')
+          }
+          replace()
+        }
       }
       refreshPage()
     } catch (error) {

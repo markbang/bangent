@@ -760,6 +760,60 @@ test('an unconfirmed prompt resends the original only after confirmation, keepin
   await expect(page.getByTestId('attachment-name')).toHaveText('new.txt')
 })
 
+test('a confirmed resend of the first prompt can use its HTTP acknowledgement without a repeat receipt', async ({ page }) => {
+  await open(page)
+  // Keep the first snapshot free of the receipt, and the session stream disconnected during the retry.
+  const firstSnapshot = page.waitForResponse((response) => /\/api\/sessions\/[0-9a-f-]+\?compact=1$/.test(response.url()))
+  await page.route('**/api/sessions/*/events?compact=1', (route) => route.abort('connectionfailed'))
+  let original: PromptBody | undefined
+  const upstream = Promise.withResolvers<number>()
+  await page.route('**/api/sessions/*/prompt', async (route) => {
+    await firstSnapshot
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Decode the browser's typed SDK request.
+    original = route.request().postDataJSON() as PromptBody
+    const delivered = await route.fetch()
+    upstream.resolve(delivered.status())
+    await route.abort('connectionfailed')
+  }, { times: 1 })
+  const text = 'first prompt with a lost acknowledgement'
+  await send(page, text)
+  const id = await sessionReady(page)
+  expect(await upstream.promise).toBe(200)
+  const pending = page.getByTestId('pending-message')
+  await expect(pending).toContainText(text)
+  await expect(pending.getByTestId('delivery-unconfirmed')).toBeVisible()
+  await expect(page.getByTestId('empty-state')).toHaveCount(0)
+  const api = await ownerApi(page)
+  const requestId = original?.requestId
+  if (!requestId) {throw new Error('The first prompt had no request ID')}
+  const assertOnce = async () => {
+    const { view } = await api.sessions.get(id)
+    expect(view.promptReceipts.filter((receipt) => receipt === requestId)).toHaveLength(1)
+    expect(view.messages.filter((entry) => entry.role === 'user')).toHaveLength(1)
+  }
+  await assertOnce()
+  await composerInput(page).fill('next draft')
+  const confirm = async () => {
+    await pending.getByTestId('review-resend').click()
+    await page.getByTestId('confirm-resend').getByTestId('resend').click()
+  }
+  // A 2xx with no PromptAnswer is not delivery evidence.
+  await page.route(`**/api/sessions/${id}/prompt`, (route) => route.fulfill({ status: 200, json: {} }), { times: 1 })
+  await confirm()
+  await expect(pending.getByTestId('delivery-unconfirmed')).toBeVisible()
+
+  const repeatResponse = page.waitForResponse((response) => response.url().endsWith(`/api/sessions/${id}/prompt`) && response.request().method() === 'POST')
+  await confirm()
+  const repeated = await repeatResponse
+  expect(repeated.status()).toBe(200)
+  expect(await repeated.json()).toEqual({ disposition: 'started' })
+  expect(repeated.request().postDataJSON()).toEqual(original)
+  await assertOnce()
+  await expect(pending).toHaveCount(0)
+  await expect(composerInput(page)).toHaveValue('next draft')
+  await expect(page.getByTestId('send-button')).toBeEnabled()
+})
+
 test('only this submission’s exact receipt closes the resend confirmation', async ({ page }) => {
   await open(page)
   await send(page, 'same session for the independent ask')
