@@ -1,5 +1,5 @@
 import { env, file, serve, write } from 'bun'
-import { boot, cleanup, put, tempBase } from '../../../packages/server/test/helpers'
+import { boot, cleanup, follow, put, settled, tempBase } from '../../../packages/server/test/helpers'
 
 const scenarios = ['running', 'completed', 'waiting', 'lost']
 const base = tempBase()
@@ -14,14 +14,6 @@ const held = new Set()
 let sequence = 0
 let lostAckArmed = true
 
-for (const scenario of scenarios) {
-  const id = await backend.session()
-  const title = `Resume ${scenario}`
-  const { status } = await backend.call('PATCH', `/api/sessions/${id}`, { title })
-  if (status !== 200) {throw new Error(`Could not name ${scenario} session: ${status}`)}
-  sessions.set(id, { id, scenario, title, task: `Task ${scenario} [[bash: qa-${scenario}]]` })
-}
-
 function log(kind, data = {}) {
   const event = { sequence: ++sequence, timeMs: Date.now(), kind, ...data }
   events.push(event)
@@ -29,12 +21,37 @@ function log(kind, data = {}) {
   return event
 }
 
+for (const scenario of scenarios) {
+  const id = await backend.session()
+  const title = `Resume ${scenario}`
+  const seed = `Seed history ${scenario}`
+  const { status } = await backend.call('PATCH', `/api/sessions/${id}`, { title })
+  if (status !== 200) {throw new Error(`Could not name ${scenario} session: ${status}`)}
+  // A new empty session is intentionally hidden from the normal Chats list. Seed through the real API,
+  // but not through the device listener: no setup POST can consume the loss fault or inflate its count.
+  const from = await backend.snapshot(id)
+  const seeded = await backend.prompt(id, seed)
+  if (seeded.status !== 200) {throw new Error(`Could not seed ${scenario} session: ${seeded.status}`)}
+  await follow(backend, id, settled, { from })
+  sessions.set(id, { id, scenario, title, seed, task: `Task ${scenario} [[bash: qa-${scenario}]]` })
+  log('seed-ready', { scenario, id, title })
+}
+
+const bootstrapPaths = new Set(['/api/health', '/api/auth/state', '/api/auth/login', '/api/auth/me', '/api/sessions'])
+
 function listen(port) {
   return serve({ hostname: '127.0.0.1', port, idleTimeout: 0, async fetch(request) {
     const path = new URL(request.url).pathname
     const [, id, action] = /^\/api\/sessions\/([^/]+)(?:\/(.*))?$/.exec(path) ?? []
     const session = sessions.get(id)
-    if (!session) {return backend.api.fetch(request)}
+    if (!session) {
+      if (!bootstrapPaths.has(path)) {return backend.api.fetch(request)}
+      const fields = { method: request.method, path, stream: request.headers.get('accept')?.includes('text/event-stream') ?? false }
+      const entry = log('bootstrap-request', fields)
+      const response = await backend.api.fetch(request)
+      log('bootstrap-response', { request: entry.sequence, ...fields, status: response.status })
+      return response
+    }
     const { scenario } = session
     if (request.method !== 'POST' || (action !== 'prompt' && !action?.startsWith('ui/'))) {
       if (request.method === 'GET' && (action === undefined || action === 'events')) {

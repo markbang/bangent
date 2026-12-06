@@ -98,19 +98,50 @@ class Device(reading["ReadingQa"]):
     def session_row(self, frame, title):
         return next((n for n in frame.nodes if n["text"] == title or n["text"].startswith((title + ",", title + "\n"))), None)
 
+    def server_sequence(self):
+        history = self.fixture.state()["events"]
+        return history[-1]["sequence"] if history else 0
+
+    def setup_evidence(self, stage, frame):
+        self.capture(stage, frame)
+        self.record(stage, serverSequence=self.server_sequence(), foreground=self.foreground(), pid=self.pid(),
+                    chats=bool(frame and frame.labeled("Chats")),
+                    visibleRows=[f"Resume {s}" for s in SCENARIOS if frame and self.session_row(frame, f"Resume {s}")])
+
+    def authenticated_list(self, stage, since, auth_path):
+        def completed(state):
+            responses = [event for event in events(state, "bootstrap-response")
+                         if event["sequence"] > since and event["status"] == 200 and not event["stream"]]
+            auth_method = "POST" if auth_path == "/api/auth/login" else "GET"
+            authenticated = next((event for event in responses
+                                  if (event["path"], event["method"]) == (auth_path, auth_method)), None)
+            return authenticated and any(event["method"] == "GET" and event["path"] == "/api/sessions"
+                                         and event["request"] > authenticated["sequence"] for event in responses)
+
+        self.fixture.await_state("", f"{stage}: {auth_path} and subsequent authenticated list HTTP 200", completed)
+        frame = self.ui(f"{stage}: Chats visible after authenticated list", lambda f: f.labeled("Chats"))
+        self.setup_evidence(stage, frame)
+        return frame
+
     def login_fixture(self):
         connect = self.ui("fresh Connect screen", lambda f: f.labeled("Your agent, your server") and len(f.fields()) == 1)
+        self.setup_evidence("setup-connect", connect)
         self.tap(connect.fields()[0])
         self.type_text(self.origin)
         self.back()
         self.click("Connect")
         login = self.ui("production sign-in", lambda f: f.labeled("Welcome back") and len(f.fields()) == 2)
+        self.setup_evidence("setup-sign-in", login)
         self.tap(login.fields()[0])
         self.type_text(EMAIL)
         self.tap(self.ui("password field", lambda f: len(f.fields()) == 2).fields()[1])
         self.type_text(PASSWORD)
         self.back()
+        since = self.server_sequence()
+        self.record("setup-submit-sign-in", serverSequence=since)
         self.click("Sign in")
+        # The app only reaches Chats after successfully saving the login; don't force-stop during persistence.
+        self.authenticated_list("setup-authenticated", since, "/api/auth/login")
 
     @staticmethod
     def setting(name):
@@ -222,17 +253,24 @@ class Device(reading["ReadingQa"]):
     def run_scenario(self, scenario):
         fixture = self.fixture
         self.unlock()
+        since = self.server_sequence()
+        self.record("setup-reopen-start", serverSequence=since, previousPid=self.pid())
         adb("shell", "am", "force-stop", APP)  # Isolate setups, never force-stop within a journey.
         self.launch()
+        frame = self.authenticated_list("setup-reopened", since, "/api/auth/me")
         task = fixture.state(scenario)
         title, prompt = task["title"], task["task"]
-        frame = self.ui(f"{title} row", lambda f: self.session_row(f, title))
+        if not self.session_row(frame, title):
+            frame = self.ui(f"authenticated Chats: {title} row", lambda f: self.session_row(f, title))
         self.tap(self.session_row(frame, title))
-        composer = self.ui("chat input", lambda f: f.fields() and f.labeled(title)).fields()[-1]
-        self.tap(composer)
+        thread = self.ui(f"{title}: seed history and composer visible", lambda f: f.fields() and f.labeled(title)
+                         and any(task["seed"] in n["text"] or task["seed"] in n["content-desc"] for n in f.nodes))
+        self.setup_evidence("setup-thread", thread)
+        self.tap(thread.fields()[-1])
         # Prevent adb shell, input text, and percent-space handling from interpreting the fixed QA string.
         adb("shell", f"input text '{prompt.replace(' ', '%s')}'")
         self.back()
+        self.record("submit-task", sessionId=task["id"], serverSequence=self.server_sequence())
         self.click("Send")
 
         def started(s):
@@ -298,6 +336,30 @@ def smoke(fixture):
     # Match Android's first-party loopback handling of the server's Secure cookies.
     headers.update({"Cookie": "; ".join(f"{c.name}={c.value}" for c in cookies),
                     "X-CSRF-Token": next(c.value for c in cookies if c.name == "bangent_csrf")})
+
+    restored = http(fixture.origin, "/api/auth/me", client=client, headers=headers)
+    require(restored == auth, "The issued cookies did not authenticate the same owner")
+    actual = http(fixture.origin, "/api/sessions", client=client, headers=headers)["sessions"]
+    setup = fixture.state()
+    requests = {event["sequence"]: event for event in events(setup, "bootstrap-request")}
+    expected_requests = [("POST", "/api/auth/login"), ("GET", "/api/auth/me"), ("GET", "/api/sessions")]
+    responses = events(setup, "bootstrap-response")
+    require([(response["method"], response["path"]) for response in responses] == expected_requests and
+            all(response["status"] == 200 and not response["stream"] and
+                requests[response["request"]]["path"] == response["path"] for response in responses),
+            f"Expected paired bootstrap HTTP 200 trace: {responses}")
+    print("HTTP smoke: traced login, cookie-authenticated me, and session list (HTTP 200)", flush=True)
+    seeds = setup["sessions"]
+    require(len(actual) == len(seeds) == len(SCENARIOS) and
+            {(row["id"], row["title"]) for row in actual} == {(seed["id"], seed["title"]) for seed in seeds} and
+            all(row["hasMessages"] for row in actual), "Expected four distinct seeded sessions on the authenticated production list")
+    for seed in seeds:
+        state = fixture.state(seed["scenario"])
+        non_system = [message["role"] for message in state["messages"]]
+        require(non_system == ["user", "assistant"] and saved(state, "user", seed["seed"]) == 1 and
+                saved(state, "assistant", seed["seed"]) == 1 and not state["running"] and not state["dialogs"] and
+                not events(state, "post-received", "prompt"), f"Invalid pre-device seed state for {seed['title']}: {state}")
+    print("HTTP smoke: authenticated production list has four unique seeds, each with one settled turn and no device POST", flush=True)
 
     def prompt(scenario):
         state = fixture.state(scenario)
@@ -384,7 +446,17 @@ def main():
     with Fixture(args.out) as fixture:
         device = Device(fixture, args.out)
         try:
-            device.prepare()
+            try:
+                device.prepare()
+            except Exception as err:
+                device.record("setup-error", error=str(err))
+                (args.out / "status.json").write_text(json.dumps({"setup": f"probe error: {err}"}, indent=2) + "\n")
+                if device.reverse_mapped:
+                    try:
+                        device.setup_evidence("setup-failure", device.diagnostic_frame())
+                    except Exception as capture_error:
+                        device.record("setup-failure-capture-error", error=str(capture_error))
+                raise
             for scenario in args.scenario or SCENARIOS:
                 device.out = args.out / scenario
                 device.out.mkdir(exist_ok=True)
