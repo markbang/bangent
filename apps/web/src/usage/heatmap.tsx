@@ -38,6 +38,7 @@ const styles = create({
     lineHeight: space.lg,
     whiteSpace: 'nowrap',
   },
+  monthEnd: { justifySelf: 'end' },
   /** Covers the sticky weekday column full-height and anchors the left-edge fade when older weeks lie off-screen. */
   weekdayRail: {
     position: 'sticky',
@@ -189,11 +190,15 @@ export function Heatmap({ report, t, locale }: { report: UsageReport | undefined
             <span aria-hidden="true" {...props(styles.weekdayRail)}>
               {scrollEdge.start ? <span data-testid="usage-heatmap-fade-start" {...props(styles.fadeStart)} /> : null}
             </span>
-            {months.map(({ week, label }) => (
-              <span key={week} aria-hidden {...props(styles.axis)} style={{ gridRow: 1, gridColumn: week + 2 }}>
-                {label}
-              </span>
-            ))}
+            {months.map(({ week, label }) => {
+              // A month starting in the last two weeks can be wider than the tracks left for its label.
+              const atEnd = week >= weekCount - 2
+              return (
+                <span key={week} aria-hidden {...props(styles.axis, atEnd && styles.monthEnd)} style={{ gridRow: 1, gridColumn: atEnd ? weekCount + 1 : week + 2 }}>
+                  {label}
+                </span>
+              )
+            })}
             {labelledWeekdays.map((weekday) => (
               <span key={weekday} aria-hidden {...props(styles.axis, styles.weekday)} style={{ gridRow: weekday + 2 }}>
                 {weekdayFormat.format(Date.UTC(2026, 0, 4 + weekday))}
