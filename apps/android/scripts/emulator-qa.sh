@@ -181,33 +181,26 @@ run_tabs_qa() (
   exit "$failed"
 )
 
-run_e2e_journey() {
-  local context="$1" classes="$2" expected="$3" shot_dir="$4"
-  local dir="$out_dir/window-ab/$context" instr_exit=0 logs_exit=0
-  local png_dir=/sdcard/Android/data/dev.bangent.app/files/qa-screenshots mirror=/sdcard/Download/bangent-qa
-  printf '\nE2E window context: %s\n' "$context"
-  mkdir -p "$dir" "$shot_dir" || return 1
+run_e2e_instrument() {
+  local name="$1" classes="$2" expected="$3"
+  local dir="$out_dir/e2e/$name" instr_exit=0 logs_exit=0
+  mkdir -p "$dir" || return 1
   adb shell am force-stop dev.bangent.app || return 1
   adb shell am force-stop dev.bangent.app.test || return 1
   adb logcat -c || return 1
-  adb shell rm -rf "$png_dir" "$mirror" || return 1
 
-  timeout 180s adb shell am instrument -w -e class "$classes" -e journeyWindow "$context" \
+  timeout 180s adb shell am instrument -w -e class "$classes" \
     dev.bangent.app.test/androidx.test.runner.AndroidJUnitRunner | tee "$dir/instrument.log" || instr_exit=$?
-  adb logcat -d -v threadtime -s BangentJourneyQa:I BangentTabsQa:I FakeBangentServer:I \
-    | awk '/BangentJourneyQa: |BangentTabsQa: list-checkpoint|FakeBangentServer: SSE emit /' > "$dir/actions.log" || logs_exit=$?
-  cat "$dir/actions.log"
-  adb pull "$png_dir/." "$shot_dir/" || true
-  if [ -z "$(ls -A "$shot_dir" 2>/dev/null)" ]; then
-    adb pull "$mirror/." "$shot_dir/" || true
-  fi
+  adb logcat -d -v threadtime -s BangentJourneyQa:I BangentTabsQa:I \
+    | awk '/BangentJourneyQa: |BangentTabsQa: list-checkpoint/' > "$dir/actions.log" || logs_exit=$?
+  cat "$dir/actions.log" || return 1
 
   if [ "$instr_exit" -ne 0 ] || grep -qE 'FAILURES!!!|INSTRUMENTATION_FAILED|Process crashed' "$dir/instrument.log" || ! grep -qF "OK ($expected)" "$dir/instrument.log"; then
-    echo "::error::E2E $context failed (instrument exit $instr_exit); inspect $dir/instrument.log and actions.log"
+    echo "::error::E2E $name failed (instrument exit $instr_exit); inspect $dir/instrument.log and actions.log"
     return 1
   fi
-  if [ "$logs_exit" -ne 0 ] || ! grep -qF "context=$context step=reply-visibility replyDisplayed=true" "$dir/actions.log"; then
-    echo "::error::E2E $context did not record the reply visibility checkpoint in $dir/actions.log"
+  if [ "$logs_exit" -ne 0 ]; then
+    echo "::error::E2E $name could not collect device log evidence in $dir/actions.log"
     return 1
   fi
 }
@@ -224,13 +217,28 @@ case "$mode" in
     adb shell settings put global transition_animation_scale 0.0
     adb shell settings put global animator_duration_scale 0.0
 
-    git rev-parse HEAD > "$out_dir/window-ab-head.txt"
-    journey=dev.bangent.app.qa.BangentEmulatorE2eTest
-    tabs=dev.bangent.app.qa.BangentTopLevelTabsTest
+    git rev-parse HEAD > "$out_dir/e2e-head.txt"
+    shot_dir="$out_dir/screenshots"
+    png_dir=/sdcard/Android/data/dev.bangent.app/files/qa-screenshots
+    mirror=/sdcard/Download/bangent-qa
+    mkdir -p "$shot_dir"
+    adb shell rm -rf "$png_dir" "$mirror"
+
     status=0
-    run_e2e_journey test-clock "$journey,$tabs#tabSwitchAndSystemBackKeepTheFilteredListAtItsPosition,$tabs#returnFromFilesKeepsTheTailPosition" \
-      '3 tests' "$out_dir/screenshots" || status=1
-    run_e2e_journey lifecycle-window "$journey" '1 test' "$out_dir/window-ab/lifecycle-window/screenshots" || status=1
+    run_e2e_instrument journey dev.bangent.app.qa.BangentEmulatorE2eTest '1 test' || status=1
+    adb pull "$png_dir/." "$shot_dir/" || true
+    if [ -z "$(ls -A "$shot_dir" 2>/dev/null)" ]; then
+      adb pull "$mirror/." "$shot_dir/" || true
+    fi
+    if ! grep -qF 'step=reply-visibility replyDisplayed=true' "$out_dir/e2e/journey/actions.log"; then
+      echo '::error::The full journey did not record the visible reply checkpoint'
+      status=1
+    fi
+
+    # A crash in the full journey must not prevent the two original list assertions from running.
+    tabs=dev.bangent.app.qa.BangentTopLevelTabsTest
+    run_e2e_instrument list-position "$tabs#tabSwitchAndSystemBackKeepTheFilteredListAtItsPosition,$tabs#returnFromFilesKeepsTheTailPosition" \
+      '2 tests' || status=1
     exit "$status"
     ;;
 

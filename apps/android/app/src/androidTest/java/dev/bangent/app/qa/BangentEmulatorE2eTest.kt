@@ -9,16 +9,12 @@ import androidx.compose.ui.platform.AndroidUiDispatcher
 import androidx.compose.ui.platform.WindowRecomposerFactory
 import androidx.compose.ui.platform.WindowRecomposerPolicy
 import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.SemanticsNodeInteraction
-import androidx.compose.ui.test.junit4.ComposeTestRule
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -31,7 +27,6 @@ import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.swipeLeft
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
-import androidx.test.platform.app.InstrumentationRegistry
 import dev.bangent.app.MainActivity
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -67,15 +62,8 @@ class BangentEmulatorE2eTest {
         }
     }
 
-    private val contextMode = InstrumentationRegistry.getArguments().getString("journeyWindow") ?: "test-clock"
-    private val clockRule = when (contextMode) {
-        "test-clock" -> createAndroidComposeRule<MainActivity>()
-        "lifecycle-window" -> null
-        else -> error("Unknown journeyWindow: $contextMode")
-    }
-    private val composeRule: ComposeTestRule = clockRule ?: createEmptyComposeRule()
-    private lateinit var windowActivity: MainActivity
-    private val activity get() = clockRule?.activity ?: windowActivity
+    private val composeRule = createEmptyComposeRule()
+    private lateinit var activity: MainActivity
     private var windowMotion: MotionDurationScale? = null
     private var windowDispatcher: ContinuationInterceptor? = null
     private val windowLaunch = object : ExternalResource() {
@@ -83,6 +71,7 @@ class BangentEmulatorE2eTest {
 
         @OptIn(InternalComposeUiApi::class)
         override fun before() {
+            // Use the real window scheduler for the IME and streaming reply; the rule only drives semantics.
             val factory = WindowRecomposerFactory { view ->
                 WindowRecomposerFactory.LifecycleAware.createRecomposer(view).also {
                     windowMotion = it.effectCoroutineContext[MotionDurationScale]
@@ -90,7 +79,7 @@ class BangentEmulatorE2eTest {
                 }
             }
             scenario = WindowRecomposerPolicy.withFactory(factory) {
-                ActivityScenario.launch(MainActivity::class.java).also { it.onActivity { launched -> windowActivity = launched } }
+                ActivityScenario.launch(MainActivity::class.java).also { it.onActivity { launched -> activity = launched } }
             }
         }
 
@@ -98,9 +87,7 @@ class BangentEmulatorE2eTest {
     }
 
     @get:Rule
-    val ruleChain: RuleChain = RuleChain.outerRule(harnessRule).around(composeRule).let {
-        if (clockRule != null) it else it.around(windowLaunch)
-    }
+    val ruleChain: RuleChain = RuleChain.outerRule(harnessRule).around(composeRule).around(windowLaunch)
 
     @Test
     fun fullJourney_connectLoginSessionsChatSettingsUsage_capturesRealDeviceScreens() {
@@ -260,21 +247,16 @@ class BangentEmulatorE2eTest {
         )
         captureDeviceScreenshot("05_chat_ime_compose")
 
-        Log.i(JOURNEY_LOG, "context=$contextMode step=send-with-ime imeBottomPx=$imeBottom sendBounds=$sendBounds windowHeightPx=$rootHeightPx")
-        var replyNodeObserved = false
-        try {
-            sendButton.performClick()
-            hideSoftKeyboard(activity)
-            waitUntilImeHidden(activity)
-            composeRule.waitUntilText(FakeBangentServer.DEFAULT_REPLY, substring = true)
-            replyNodeObserved = true
-        } finally {
-            Log.i(JOURNEY_LOG, "context=$contextMode step=send-and-reply-wait-exit replyNodeObserved=$replyNodeObserved promptRequests=${server.sentPrompts.size}")
-        }
+        Log.i(JOURNEY_LOG, "step=send-with-ime imeBottomPx=$imeBottom sendBounds=$sendBounds windowHeightPx=$rootHeightPx")
+        sendButton.performClick()
+        hideSoftKeyboard(activity)
+        waitUntilImeHidden(activity)
+        composeRule.waitUntilText(FakeBangentServer.DEFAULT_REPLY, substring = true)
         assertTrue("Expected prompt to be sent to server", server.sentPrompts.contains(prompt))
         assertTrue("Expected authenticated write to carry CSRF header", server.authenticatedWriteCsrfSeen.get())
         composeRule.waitForIdle()
-        assertReplyDisplayed(composeRule.onNodeWithText(FakeBangentServer.DEFAULT_REPLY, substring = true))
+        composeRule.onNodeWithText(FakeBangentServer.DEFAULT_REPLY, substring = true).assertIsDisplayed()
+        Log.i(JOURNEY_LOG, "step=reply-visibility replyDisplayed=true promptRequests=${server.sentPrompts.size}")
         assertTrue(
             "Expected no Reconnecting banner during healthy mock SSE",
             composeRule.onAllNodes(hasText("Reconnecting", substring = true)).fetchSemanticsNodes().isEmpty(),
@@ -424,45 +406,17 @@ class BangentEmulatorE2eTest {
     }
 
     private fun assertWindowContext() {
-        assertEquals("Window A/B requires API 35", 35, Build.VERSION.SDK_INT)
+        assertEquals("Real-window journey requires API 35", 35, Build.VERSION.SDK_INT)
         val resolver = activity.contentResolver
         val scales = listOf(Settings.Global.WINDOW_ANIMATION_SCALE, Settings.Global.TRANSITION_ANIMATION_SCALE, Settings.Global.ANIMATOR_DURATION_SCALE)
             .associateWith { Settings.Global.getFloat(resolver, it, -1f) }
         scales.forEach { (name, scale) -> assertEquals(name, 0f, scale, 0f) }
-        assertFalse("Window A/B requires disabled device animations", isDeviceAnimationsEnabled())
-        val scheduler = if (clockRule != null) {
-            "compose-test-clock"
-        } else {
-            composeRule.runOnUiThread {
-                assertTrue("LifecycleAware must install AndroidUiDispatcher", windowDispatcher is AndroidUiDispatcher)
-                val scale = checkNotNull(windowMotion).scaleFactor
-                assertEquals("Production Compose animator scale", 0f, scale, 0f)
-                "lifecycle-aware+AndroidUiDispatcher(scale=$scale)"
-            }
+        assertFalse("Real-window journey requires disabled device animations", isDeviceAnimationsEnabled())
+        val composeScale = composeRule.runOnUiThread {
+            assertTrue("LifecycleAware must install AndroidUiDispatcher", windowDispatcher is AndroidUiDispatcher)
+            checkNotNull(windowMotion).scaleFactor.also { assertEquals("Production Compose animator scale", 0f, it, 0f) }
         }
-        Log.i(JOURNEY_LOG, "context=$contextMode step=launch api=${Build.VERSION.SDK_INT} $scales scheduler=$scheduler")
-    }
-
-    private fun assertReplyDisplayed(reply: SemanticsNodeInteraction) {
-        try {
-            reply.assertIsDisplayed()
-        } catch (failure: AssertionError) {
-            Log.i(JOURNEY_LOG, "context=$contextMode step=reply-visibility replyDisplayed=false promptRequests=${server.sentPrompts.size}")
-            try {
-                val matches = composeRule.onAllNodes(hasText(FakeBangentServer.DEFAULT_REPLY, substring = true))
-                    .fetchSemanticsNodes(atLeastOneRootRequired = false)
-                val replyLayout = matches.map { "${it.positionInWindow}/${it.size}/${it.boundsInWindow}" }
-                val thread = composeRule.onAllNodes(hasTestTag("chat_thread"))
-                    .fetchSemanticsNodes(atLeastOneRootRequired = false).singleOrNull()
-                val scroll = thread?.config?.getOrNull(SemanticsProperties.VerticalScrollAxisRange)
-                val axis = composeRule.runOnUiThread { scroll?.let { "${it.value()}/${it.maxValue()}" } }
-                Log.i(JOURNEY_LOG, "context=$contextMode step=reply-layout replyNodes=${matches.size} replyGeometry=$replyLayout threadBounds=${thread?.boundsInWindow} scroll=$axis imeBottomPx=${imeInsetBottomPx(activity)}")
-            } catch (diagnostic: Throwable) {
-                failure.addSuppressed(diagnostic)
-            }
-            throw failure
-        }
-        Log.i(JOURNEY_LOG, "context=$contextMode step=reply-visibility replyDisplayed=true promptRequests=${server.sentPrompts.size}")
+        Log.i(JOURNEY_LOG, "step=launch api=${Build.VERSION.SDK_INT} $scales scheduler=lifecycle-aware+AndroidUiDispatcher(scale=$composeScale)")
     }
 
     private companion object {
