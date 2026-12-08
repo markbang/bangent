@@ -77,6 +77,7 @@ class ReadingPositionUiTest {
     @Test
     fun reopenedSessionRestoresVisibleRowAndOffsetWithoutBackfillAndSearchDoesNotSave() = HistoryHttp().use { http ->
         val history = CopyOnWriteArrayList<String?>()
+        val readAhead = CopyOnWriteArrayList<String?>()
         val epoch = AtomicReference("hist-a")
         val anchorRemoved = AtomicBoolean(false)
         val store = ReadingPositions(compose.activity.applicationContext)
@@ -90,9 +91,16 @@ class ReadingPositionUiTest {
                 "/api/sessions/short" -> jsonAnswer(snapshot(user("Short independent chat")).replace("\"thread\"", "\"short\""))
                 "/api/sessions/thread/search" -> jsonAnswer(searchBatch(hit(1)))
                 "/api/sessions/thread/history" -> {
-                    history += request.url.queryParameter("before")
-                    request.assertHistory("hist-a:2", trace = "summary")
-                    jsonAnswer(page(null, row(0), user("needle in an old saved message")))
+                    val before = request.url.queryParameter("before")
+                    if (before == "${epoch.get()}:40") {
+                        // Reading near the top of the snapshot reads the page above it; that is not a seek.
+                        readAhead += before
+                        historyPage(0, 40)
+                    } else {
+                        history += before
+                        request.assertHistory("hist-a:2", trace = "summary")
+                        jsonAnswer(page(null, row(0), user("needle in an old saved message")))
+                    }
                 }
                 else -> jsonAnswer("{}", 404)
             }

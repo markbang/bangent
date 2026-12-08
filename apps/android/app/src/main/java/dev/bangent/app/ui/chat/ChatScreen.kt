@@ -1088,21 +1088,15 @@ private fun Thread(
         }
     }
 
-    // Each end of the thread reads its next page while the reader is still a few rows from it, once it has settled on its
-    // first position: before that, a restore may be about to show another window.
+    // Each end of the thread reads its next page while the reader is still a screen and a half from it, once it has settled
+    // on its first position: before that, a restore may be about to show another window.
     val earlierStatus by rememberUpdatedState(state.earlier)
     val laterStatus by rememberUpdatedState(state.later)
     LaunchedEffect(listState, readingPaused, scrollState.hasPositionedInitial, hasEarlier, apart) {
         if (readingPaused || !scrollState.hasPositionedInitial) return@LaunchedEffect
-        snapshotFlow {
-            val info = listState.layoutInfo
-            listOf(info.visibleItemsInfo.firstOrNull()?.index, info.visibleItemsInfo.lastOrNull()?.index, info.totalItemsCount) to
-                (earlierStatus to laterStatus)
-        }.collect { (rows, statuses) ->
-            val (first, lastVisible, total) = rows
-            if (first == null || lastVisible == null || total == null) return@collect
-            if (hasEarlier && first <= READ_AHEAD_ROWS && statuses.first == EarlierHistory.Ready) actions.loadEarlier()
-            else if (apart && lastVisible >= total - 1 - READ_AHEAD_ROWS && statuses.second == EarlierHistory.Ready) actions.loadLater()
+        snapshotFlow { listState.layoutInfo.endsInReach() to (earlierStatus to laterStatus) }.collect { (reach, statuses) ->
+            if (hasEarlier && reach.first && statuses.first == EarlierHistory.Ready) actions.loadEarlier()
+            else if (apart && reach.second && statuses.second == EarlierHistory.Ready) actions.loadLater()
         }
     }
 

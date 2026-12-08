@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.lazy.LazyListLayoutInfo
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -31,8 +32,24 @@ internal const val HISTORY_END_ITEM_KEY = "history_end"
 internal const val CHAT_HISTORY_START_TAG = "chat_history_start"
 internal const val CHAT_HISTORY_END_TAG = "chat_history_end"
 
-/** How many rows from an end of the thread its next page is read. */
-internal const val READ_AHEAD_ROWS = 3
+/** How many viewport heights from an end of the thread its next page is read. */
+internal const val READ_AHEAD_SCREENS = 1.5f
+
+/**
+ * Whether each end of a lazy list is within [READ_AHEAD_SCREENS] of the viewport. Rows that are not laid out are counted
+ * at the height of the ones that are.
+ */
+internal fun LazyListLayoutInfo.endsInReach(): Pair<Boolean, Boolean> {
+    val visible = visibleItemsInfo
+    if (visible.isEmpty()) return false to false
+    val row = visible.sumOf { it.size }.toFloat() / visible.size
+    val margin = (viewportEndOffset - viewportStartOffset) * READ_AHEAD_SCREENS
+    val first = visible.first()
+    val last = visible.last()
+    val above = (viewportStartOffset - first.offset) + first.index * row
+    val below = (last.offset + last.size - viewportEndOffset) + (totalItemsCount - 1 - last.index) * row
+    return (above <= margin) to (below <= margin)
+}
 
 internal fun HistorySearchState.selectedHitIndex(): Int = when (val current = selection) {
     is HistorySelection.Loading -> hits.indexOf(current.hit)
