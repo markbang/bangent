@@ -103,6 +103,10 @@ android {
             isIncludeAndroidResources = true
             all {
                 it.maxHeapSize = "2048m"
+                it.testLogging {
+                    events("failed")
+                    exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
+                }
                 it.systemProperty("robolectric.graphicsMode", "NATIVE")
                 it.systemProperty(
                     "roborazzi.record.filePathStrategy",
