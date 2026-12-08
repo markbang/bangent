@@ -161,7 +161,7 @@ data class PromptBody(
 )
 
 @Serializable
-data class BashBody(val command: String, val excludeFromContext: Boolean = false)
+data class BashBody(val command: String, val excludeFromContext: Boolean = false, val requestId: String? = null)
 
 @Serializable
 data class ForkPointDto(val entryId: String = "", val text: String = "")

@@ -84,4 +84,5 @@ apps/android       使用同一套 HTTP 和 SSE API
 - 运行时代码优先使用 Bun 的 API，而不是 `node:` 内置模块。这两条规则都由 `scripts/check-server-boundary.ts` 检查（[0024](decisions/0024-bun-over-node-builtins.md)）。
 - `packages/internal` 放 server 和 agent 共用的代码：数据库、HTTP 工具函数、agent 连接和平台密钥。
 - 页面只通过 `packages/ui` 使用组件，它对 UI SDK 做了唯一一层封装（[0026](decisions/0026-ui-sdk-owns-every-widget.md)）。样式用 StyleX，基于共享 token；页面规则见 [DESIGN.md](../DESIGN.md#page-rules)。
+- 两个客户端按同一套规则发送提交：用同一个请求 ID 重发，直到收到回应、被拒绝或看到回执。`packages/sdk/src/delivery.ts` 和 `apps/android/.../data/Delivery.kt` 分别实现这套规则，`packages/sdk/test/delivery-scenarios.json` 是两边测试共用的契约（[0031](decisions/0031-a-receipt-is-kept-in-the-session-file.md)）。
 - 技术栈和它排除的层见 [0001](decisions/0001-stack.md)。

@@ -30,12 +30,9 @@ import java.io.InterruptedIOException
 import java.net.ConnectException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
-import java.util.concurrent.atomic.AtomicBoolean
 import javax.net.ssl.SSLException
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
-
-internal class PromptDeliveryUnconfirmed(cause: AppFailure) : Exception(cause)
 
 /**
  * The bangent HTTP and SSE API. One instance per server origin; it keeps the cookie and CSRF state the server issues and
@@ -348,6 +345,7 @@ class ApiClient(
     /** The public page the owner hands out once a session is shared. */
     fun sharedPage(sessionId: String): String = baseUrl.newBuilder().addPathSegment("s").addPathSegment(sessionId).build().toString()
 
+    /** One attempt; [deliver] decides whether to send it again, with the same [requestId] (ADR 0031). */
     suspend fun prompt(
         sessionId: String,
         text: String,
@@ -355,37 +353,13 @@ class ApiClient(
         attachments: List<String> = emptyList(),
         behavior: String? = null,
     ): PromptAnswer {
-        val payload = jsonBody(encode(PromptBody.serializer(), PromptBody(text = text, requestId = requestId, attachments = attachments, behavior = behavior)))
-        val started = AtomicBoolean(false)
-        val body = object : RequestBody() {
-            override fun contentType() = payload.contentType()
-            override fun contentLength() = payload.contentLength()
-            override fun isOneShot() = true
-
-            override fun writeTo(sink: BufferedSink) {
-                started.set(true)
-                payload.writeTo(sink)
-            }
-        }
-        try {
-            return decode(execute(write("POST", sessionUrl(sessionId, "prompt"), body), true))
-        } catch (failure: AppFailure) {
-            if (started.get() && !failure.rejectsPrompt()) throw PromptDeliveryUnconfirmed(failure)
-            throw failure
-        }
+        val payload = encode(PromptBody.serializer(), PromptBody(text = text, requestId = requestId, attachments = attachments, behavior = behavior))
+        return decode(execute(write("POST", sessionUrl(sessionId, "prompt"), jsonBody(payload)), true))
     }
 
-    private fun AppFailure.rejectsPrompt(): Boolean = this is AppFailure.Http && when (status) {
-        400 -> code == "invalid-body"
-        401 -> code == "unauthorized"
-        403 -> code in setOf("cross-origin", "csrf", "not-owner")
-        404 -> code in setOf("not-found", "session-not-found", "attachment-not-found")
-        409 -> code in setOf("pi-refused", "trust-required")
-        else -> false
-    }
-
-    suspend fun bash(sessionId: String, command: String, excludeFromContext: Boolean) {
-        execute(write("POST", sessionUrl(sessionId, "bash"), jsonBody(encode(BashBody.serializer(), BashBody(command, excludeFromContext)))), true)
+    /** One attempt at a `!` command; a repeat of [requestId] is answered without running it again. */
+    suspend fun bash(sessionId: String, command: String, excludeFromContext: Boolean, requestId: String) {
+        execute(write("POST", sessionUrl(sessionId, "bash"), jsonBody(encode(BashBody.serializer(), BashBody(command, excludeFromContext, requestId)))), true)
     }
 
     suspend fun abort(sessionId: String) = post(sessionUrl(sessionId, "abort"))

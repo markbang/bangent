@@ -242,10 +242,6 @@
     <string name="error_delete_chat">无法删除该对话。</string>
     <string name="error_open_chat">无法打开此对话。</string>
     <string name="error_send_message">无法发送该消息。</string>
-    <string name="prompt_delivery_unconfirmed">尚未确认消息是否送达。</string>
-    <string name="resend_prompt_title">再次发送消息？</string>
-    <string name="resend_prompt_body">服务器可能已经收到这条消息。请先查看对话，再决定是否重发。</string>
-    <string name="resend_prompt">再次发送</string>
     <string name="error_list_fork_points">无法获取可分支的历史消息。</string>
     <string name="error_open_other_chat">无法打开该对话。</string>
     <string name="error_change_sharing">无法更改分享状态。</string>

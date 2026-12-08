@@ -28,6 +28,9 @@ import dev.bangent.app.data.cursorStart
 import dev.bangent.app.R
 import dev.bangent.app.data.BuiltinCommand
 import dev.bangent.app.data.ComposerModel
+import dev.bangent.app.data.DELIVERY_BACKOFF_MS
+import dev.bangent.app.data.Delivery
+import dev.bangent.app.data.deliver
 import dev.bangent.app.data.ForkPointDto
 import dev.bangent.app.data.MAX_ATTACHMENTS
 import dev.bangent.app.data.MAX_ATTACHMENT_BYTES
@@ -43,7 +46,6 @@ import dev.bangent.app.data.readEarlierHistory
 import dev.bangent.app.data.readLaterHistory
 import dev.bangent.app.data.PickedFile
 import dev.bangent.app.data.ProjectDto
-import dev.bangent.app.data.PromptDeliveryUnconfirmed
 import dev.bangent.app.data.ReadingPosition
 import dev.bangent.app.data.ReadingPositions
 import dev.bangent.app.data.Transcript
@@ -92,8 +94,6 @@ data class ChatUiState(
     val archiving: Boolean = false,
     val attachments: List<PickedFile> = emptyList(),
     val sending: Boolean = false,
-    val deliveryUnconfirmed: Boolean = false,
-    val confirmingResend: Boolean = false,
     /** Earlier prompts to fork from, while the user picks one. */
     val forkPoints: List<ForkPointDto>? = null,
     /** A session this chat just made (fork, clone, new) for the screen to open. */
@@ -132,7 +132,6 @@ interface ChatActions {
     fun onDraftChange(text: String)
     /** `followUp` waits for the run to finish instead of steering it. */
     fun send(behavior: String? = null)
-    fun confirmResend(resend: Boolean) {}
     fun attach(files: List<PickedFile>)
     fun removeAttachment(index: Int)
     fun runCommand(command: BuiltinCommand)
@@ -179,6 +178,7 @@ class ChatViewModel internal constructor(
     private val onSessionArchived: (SessionSummaryDto) -> Unit = {},
     private val readingPositions: ReadingPositions? = null,
     private val readingScope: String? = null,
+    private val deliveryBackoff: List<Long> = DELIVERY_BACKOFF_MS,
 ) : ViewModel(), ChatActions {
     constructor(
         container: AppContainer,
@@ -526,30 +526,10 @@ class ChatViewModel internal constructor(
     fun setDraft(text: String) {
         if (text == _state.value.draft) return
         draftEdit++
-        _state.update { it.copy(draft = text, confirmingResend = false) }
+        _state.update { it.copy(draft = text) }
     }
 
     override fun send(behavior: String?) {
-        val current = _state.value
-        if (current.deliveryUnconfirmed && submission?.sameInput(current) == true) {
-            _state.update { it.copy(confirmingResend = true) }
-            return
-        }
-        sendDraft(behavior)
-    }
-
-    override fun confirmResend(resend: Boolean) {
-        val current = _state.value
-        if (!current.confirmingResend) return
-        _state.update { it.copy(confirmingResend = false) }
-        val previous = submission
-        if (resend && current.deliveryUnconfirmed && previous?.sameInput(current) == true) {
-            // Reuse the same host's deduplication window, not a fresh id for the identical submission.
-            sendDraft(previous.behavior, retry = previous)
-        }
-    }
-
-    private fun sendDraft(behavior: String?, retry: ComposerSubmission? = null) {
         val current = _state.value
         val text = current.draft.trim()
         val files = current.attachments
@@ -562,37 +542,63 @@ class ChatViewModel internal constructor(
         leaveWindow()
         saveReading(current.readingGeneration, null)
         val shell = if (files.isEmpty()) ComposerModel.shellCommand(text) else null
+        // Sending the same input again after a failure is the same submission: its id lets the agent answer it if an
+        // earlier attempt was taken after all (ADR 0031).
+        val previous = submission?.takeIf { it.sameInput(current) && it.behavior == behavior }
         val attempt = ComposerSubmission(
-            requestId = if (shell == null) retry?.requestId ?: java.util.UUID.randomUUID().toString() else null,
+            requestId = previous?.requestId ?: java.util.UUID.randomUUID().toString(),
             draft = current.draft,
             edit = draftEdit,
             files = files,
             behavior = behavior,
-            uploaded = retry?.uploaded,
+            uploaded = previous?.uploaded,
         )
         submission = attempt
         draftSaver.cancelPending()
-        _state.update { it.copy(sending = true, error = null, deliveryUnconfirmed = false, confirmingResend = false) }
+        _state.update { it.copy(sending = true, error = null) }
         viewModelScope.launch {
-            try {
-                if (shell != null) {
-                    api.bash(sessionId, shell.command, shell.excludeFromContext)
-                } else {
-                    val ids = attempt.uploaded ?: files.map { file -> upload(file) }.also { attempt.uploaded = it }
-                    api.prompt(sessionId, text, requireNotNull(attempt.requestId), ids, behavior)
+            val delivery = try {
+                val ids = if (shell == null) attempt.uploaded ?: files.map { file -> upload(file) }.also { attempt.uploaded = it } else emptyList()
+                // A receipt for this submission finishes it, so it stands for having been received.
+                deliver(backoff = deliveryBackoff, received = { submission !== attempt }) {
+                    if (shell != null) {
+                        api.bash(sessionId, shell.command, shell.excludeFromContext, attempt.requestId)
+                    } else {
+                        api.prompt(sessionId, text, attempt.requestId, ids, behavior)
+                    }
                 }
-                finishSubmission(attempt)
             } catch (failure: Throwable) {
                 if (failure is CancellationException) throw failure
-                if (submission !== attempt) return@launch
-                val uncertain = failure is PromptDeliveryUnconfirmed || retry != null
-                if (!uncertain) submission = null
-                _state.update { it.copy(sending = false, deliveryUnconfirmed = uncertain) }
-                draftSaver.onChange(_state.value.draft)
-                if (failure is AppFailure.Http && failure.code == "trust-required") refresh()
-                if (failure !is PromptDeliveryUnconfirmed) fail(errorMessage(failure, R.string.error_send_message))
+                Delivery.Undelivered(failure)
+            }
+            when (delivery) {
+                is Delivery.Delivered -> finishSubmission(attempt)
+                is Delivery.Refused -> {
+                    val failure = delivery.failure
+                    if (failure is AppFailure.Http && failure.code == "attachment-not-found") attempt.uploaded = null
+                    if (!keepFailed(attempt)) return@launch
+                    if (failure is AppFailure.Http && failure.code == "trust-required") refresh()
+                    failSubmission(attempt, errorMessage(failure, R.string.error_send_message))
+                }
+                is Delivery.Undelivered -> {
+                    if (!keepFailed(attempt)) return@launch
+                    failSubmission(attempt, errorMessage(delivery.failure ?: AppFailure.Unreachable, R.string.error_send_message))
+                }
             }
         }
+    }
+
+    private fun failSubmission(attempt: ComposerSubmission, message: String) {
+        attempt.error = message
+        fail(message)
+    }
+
+    /** Leaves a submission that did not go through in the composer, to send again as it is. False once something else took over. */
+    private fun keepFailed(attempt: ComposerSubmission): Boolean {
+        if (submission !== attempt) return false
+        _state.update { it.copy(sending = false) }
+        draftSaver.onChange(_state.value.draft)
+        return true
     }
 
     private fun reconcilePromptReceipt(id: String?) {
@@ -610,21 +616,23 @@ class ChatViewModel internal constructor(
                 draft = if (clearDraft) "" else it.draft,
                 attachments = it.attachments - attempt.files.toSet(),
                 sending = false,
-                deliveryUnconfirmed = false,
-                confirmingResend = false,
+                // A receipt that arrives after the attempts ran out answers the error they left.
+                error = if (attempt.error != null && it.error == attempt.error) null else it.error,
             )
         }
         if (clearDraft && canFlush()) draftSaver.onChange("", immediate = true)
     }
 
     private class ComposerSubmission(
-        val requestId: String?,
+        val requestId: String,
         val draft: String,
         val edit: Long,
         val files: List<PickedFile>,
         val behavior: String?,
         var uploaded: List<String>?,
     ) {
+        var error: String? = null
+
         fun sameInput(current: ChatUiState): Boolean = draft.trim() == current.draft.trim() && files == current.attachments
     }
 
@@ -653,11 +661,11 @@ class ChatViewModel internal constructor(
         next.firstOrNull { it.size > MAX_ATTACHMENT_BYTES }?.let {
             fail(textOf(R.string.file_too_large, it.name, formatMegabytes(it.size), (MAX_ATTACHMENT_BYTES / (1024 * 1024)).toInt()))
         }
-        _state.update { it.copy(attachments = next.filter { file -> file.size <= MAX_ATTACHMENT_BYTES }, confirmingResend = false) }
+        _state.update { it.copy(attachments = next.filter { file -> file.size <= MAX_ATTACHMENT_BYTES }) }
     }
 
     override fun removeAttachment(index: Int) =
-        _state.update { it.copy(attachments = it.attachments.filterIndexed { at, _ -> at != index }, confirmingResend = false) }
+        _state.update { it.copy(attachments = it.attachments.filterIndexed { at, _ -> at != index }) }
 
     override fun runCommand(command: BuiltinCommand) {
         when (command) {

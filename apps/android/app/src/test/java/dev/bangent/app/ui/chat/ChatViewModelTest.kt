@@ -510,20 +510,17 @@ class ChatViewModelTest {
     }
 
     @Test
-    fun `an exact receipt on reconnect clears the old draft after a lost acknowledgement without sending again`() = runBlocking {
-        val foreground = MutableStateFlow(false)
-        val sent = CompletableDeferred<PromptBody>()
+    fun `a lost acknowledgement is sent again with the same id, and the answer clears the draft`() = runBlocking {
+        val posted = CopyOnWriteArrayList<PromptBody>()
         val drafts = CompletableDeferred<String>()
-        val posts = AtomicInteger(0)
         val server = startServer { request ->
             when (request.url.encodedPath) {
                 "/api/sessions/s1" -> MockResponse.Builder().body(deliverySnapshot("s1")).build()
                 "/api/sessions/s1/prompt" -> {
-                    posts.incrementAndGet()
-                    sent.complete(promptBody(request))
-                    MockResponse.Builder().onResponseStart(SocketEffect.CloseSocket()).build()
+                    posted += promptBody(request)
+                    if (posted.size == 1) MockResponse.Builder().onResponseStart(SocketEffect.CloseSocket()).build()
+                    else MockResponse.Builder().body("""{"disposition":"started"}""").build()
                 }
-                "/api/sessions/s1/events" -> sseResponse(receipt(requireNotNull(runBlocking { sent.await() }.requestId)))
                 "/api/sessions/s1/draft" -> {
                     drafts.complete(request.body!!.utf8())
                     MockResponse.Builder().code(204).build()
@@ -531,23 +528,50 @@ class ChatViewModelTest {
                 else -> MockResponse.Builder().code(404).build()
             }
         }
+        val (vm, _) = withContext(mainDispatcher) { createViewModel(server, "s1", foreground = MutableStateFlow(false)) }
+        withTimeout(5_000) { vm.state.first { it.loaded } }
+        withContext(mainDispatcher) { vm.send() }
+        val delivered = withTimeout(5_000) { vm.state.first { it.draft.isEmpty() && !it.sending } }
+        assertNull(delivered.error)
+        assertEquals(2, posted.size)
+        assertEquals(posted[0], posted[1])
+        val draftBody = withTimeout(5_000) { drafts.await() }
+        assertEquals("", AppPreferences.json.decodeFromString<Map<String, String>>(draftBody)["draft"])
+    }
+
+    @Test
+    fun `a receipt on reconnect after the attempts ran out clears the old draft and their error`() = runBlocking {
+        val foreground = MutableStateFlow(false)
+        val sent = CompletableDeferred<PromptBody>()
+        val posts = AtomicInteger(0)
+        val snapshots = AtomicInteger(0)
+        val server = startServer { request ->
+            when (request.url.encodedPath) {
+                "/api/sessions/s1" -> {
+                    snapshots.incrementAndGet()
+                    MockResponse.Builder().body(deliverySnapshot("s1")).build()
+                }
+                "/api/sessions/s1/prompt" -> {
+                    if (posts.incrementAndGet() == 1) sent.complete(promptBody(request))
+                    ambiguousResponse()
+                }
+                "/api/sessions/s1/events" -> sseResponse(receipt(requireNotNull(runBlocking { sent.await() }.requestId)))
+                "/api/sessions/s1/draft" -> MockResponse.Builder().code(204).build()
+                else -> MockResponse.Builder().code(404).build()
+            }
+        }
         val (vm, _) = withContext(mainDispatcher) { createViewModel(server, "s1", foreground = foreground) }
         withTimeout(5_000) { vm.state.first { it.loaded } }
         withContext(mainDispatcher) { vm.send() }
-        val unconfirmed = withTimeout(5_000) { vm.state.first { it.deliveryUnconfirmed } }
-        assertEquals("old prompt", unconfirmed.draft)
-        assertNull(unconfirmed.error)
-        withContext(mainDispatcher) { vm.send() }
-        assertTrue(vm.state.value.confirmingResend)
-        assertEquals(1, posts.get())
+        val undelivered = withTimeout(5_000) { vm.state.first { !it.sending && it.error != null } }
+        assertEquals("old prompt", undelivered.draft)
+        assertEquals(5, posts.get())
 
         withContext(mainDispatcher) { foreground.value = true }
-        val delivered = withTimeout(5_000) { vm.state.first { it.draft.isEmpty() && !it.deliveryUnconfirmed } }
-        assertFalse(delivered.confirmingResend)
-        withContext(mainDispatcher) { vm.confirmResend(true) }
-        assertEquals(1, posts.get())
-        val draftBody = withTimeout(5_000) { drafts.await() }
-        assertEquals("", AppPreferences.json.decodeFromString<Map<String, String>>(draftBody)["draft"])
+        val delivered = withTimeout(5_000) { vm.state.first { it.draft.isEmpty() } }
+        assertNull(delivered.error)
+        assertEquals(1, snapshots.get())
+        assertEquals(5, posts.get())
     }
 
     @Test
@@ -583,7 +607,6 @@ class ChatViewModelTest {
         val delivered = withTimeout(5_000) { vm.state.first { !it.sending } }
         assertEquals("new draft", delivered.draft)
         assertEquals(listOf(file), delivered.attachments)
-        assertFalse(delivered.deliveryUnconfirmed)
         assertFalse(responded.isCompleted)
         release.countDown()
         withTimeout(5_000) { responded.await() }
@@ -591,7 +614,6 @@ class ChatViewModelTest {
         assertEquals("new draft", vm.state.value.draft)
         assertEquals(listOf(file), vm.state.value.attachments)
         assertNull(vm.state.value.error)
-        assertFalse(vm.state.value.deliveryUnconfirmed)
     }
 
     @Test
@@ -614,21 +636,21 @@ class ChatViewModelTest {
         val second = withContext(mainDispatcher) { createViewModel(server, "s2", foreground = MutableStateFlow(false)).first }
         withTimeout(5_000) { first.state.first { it.loaded }; second.state.first { it.loaded } }
         withContext(mainDispatcher) { first.send() }
-        withTimeout(5_000) { first.state.first { it.deliveryUnconfirmed } }
+        withTimeout(5_000) { first.state.first { it.error != null } }
         withContext(mainDispatcher) { second.send() }
-        withTimeout(5_000) { second.state.first { it.deliveryUnconfirmed } }
+        withTimeout(5_000) { second.state.first { it.error != null } }
         assertEquals(2, received.map { it.requestId }.toSet().size)
+        assertEquals(10, received.size)
         accepted.set(received.first().requestId)
         withContext(mainDispatcher) { first.refresh(); second.refresh() }
-        withTimeout(5_000) { first.state.first { it.draft.isEmpty() && !it.deliveryUnconfirmed } }
+        withTimeout(5_000) { first.state.first { it.draft.isEmpty() } }
         val unrelated = withTimeout(5_000) { second.state.first { it.view.promptReceipts.isNotEmpty() } }
         assertEquals("old prompt", unrelated.draft)
-        assertTrue(unrelated.deliveryUnconfirmed)
-        assertEquals(2, received.size)
+        assertEquals(10, received.size)
     }
 
     @Test
-    fun `a definite refusal uses ordinary send and an ambiguous retry needs permission and reuses its id`() = runBlocking {
+    fun `a refusal stops at once, and sending the same input again reuses its id`() = runBlocking {
         val posted = CopyOnWriteArrayList<PromptBody>()
         val server = startServer { request ->
             when (request.url.encodedPath) {
@@ -637,7 +659,7 @@ class ChatViewModelTest {
                     posted += promptBody(request)
                     when (posted.size) {
                         1 -> MockResponse.Builder().code(409).body("""{"error":{"code":"pi-refused","message":"Pi refused"}}""").build()
-                        2 -> ambiguousResponse()
+                        in 2..6 -> ambiguousResponse()
                         else -> MockResponse.Builder().body("""{"disposition":"started"}""").build()
                     }
                 }
@@ -649,21 +671,16 @@ class ChatViewModelTest {
         withTimeout(5_000) { vm.state.first { it.loaded } }
         withContext(mainDispatcher) { vm.send() }
         val refused = withTimeout(5_000) { vm.state.first { it.error == "Pi refused" } }
-        assertFalse(refused.deliveryUnconfirmed)
         assertEquals("old prompt", refused.draft)
+        assertEquals(1, posted.size)
 
-        withContext(mainDispatcher) { vm.send("followUp") }
-        withTimeout(5_000) { vm.state.first { it.deliveryUnconfirmed } }
-        withContext(mainDispatcher) { vm.send(); vm.confirmResend(false) }
-        assertFalse(vm.state.value.confirmingResend)
-        assertFalse(vm.state.value.sending)
-        assertEquals(2, posted.size)
-        withContext(mainDispatcher) { vm.send(); vm.confirmResend(true) }
+        withContext(mainDispatcher) { vm.send() }
+        val undelivered = withTimeout(5_000) { vm.state.first { !it.sending && it.error != null && posted.size == 6 } }
+        assertEquals("old prompt", undelivered.draft)
+        withContext(mainDispatcher) { vm.send() }
         withTimeout(5_000) { vm.state.first { !it.sending && it.draft.isEmpty() } }
-        assertEquals(3, posted.size)
-        assertTrue(posted[0].requestId != posted[1].requestId)
-        assertEquals(posted[1], posted[2])
-        assertEquals("followUp", posted[2].behavior)
+        assertEquals(7, posted.size)
+        assertEquals(1, posted.map { it.requestId }.toSet().size)
     }
 
     @Test
@@ -689,7 +706,6 @@ class ChatViewModelTest {
         val failed = withTimeout(5_000) { vm.state.first { it.error != null } }
         assertEquals("old prompt", failed.draft)
         assertEquals(listOf(file), failed.attachments)
-        assertFalse(failed.deliveryUnconfirmed)
         assertEquals(0, posts.get())
     }
 
@@ -740,6 +756,7 @@ class ChatViewModelTest {
         draftDebounceMs: Long = 50L,
         draftRetryInitialMs: Long = 50L,
         onSessionArchived: (SessionSummaryDto) -> Unit = {},
+        deliveryBackoff: List<Long> = listOf(1, 1, 1, 1),
     ): Pair<ChatViewModel, ViewModelStore> {
         val http = OkHttpClient.Builder().connectionSpecs(listOf(ConnectionSpec.CLEARTEXT)).build().also { httpClients += it }
         val api = ApiClient(server.url("/"), http, http, { "csrf" }) {}
@@ -768,6 +785,7 @@ class ChatViewModelTest {
                 draftDebounceMs = draftDebounceMs,
                 draftRetryInitialMs = draftRetryInitialMs,
                 onSessionArchived = onSessionArchived,
+                deliveryBackoff = deliveryBackoff,
             ) as T
         }
         val vm = ViewModelProvider(store, factory)[ChatViewModel::class.java]

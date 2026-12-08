@@ -78,16 +78,17 @@ def verify_lost(state, frame, same_pid):
     require(same_pid and not state["running"], "Lost acknowledgement must settle in the same app process")
     posts = events(state, "post-received", "prompt")
     bodies = events(state, "post-body", "prompt")
-    require(len(posts) == len(bodies) == 1 and saved(state, "user", "Task lost") == 1 and
-            saved(state, "assistant", "QA result lost") == 1,
-            "Expected one actual POST and exactly one accepted, completed task")
+    # The app resends a lost acknowledgement with the same request id; the agent answers a repeat from its receipt (ADR 0031).
+    require(len(posts) == len(bodies) >= 1 and len({json.dumps(b["body"], sort_keys=True) for b in bodies}) == 1 and
+            saved(state, "user", "Task lost") == 1 and saved(state, "assistant", "QA result lost") == 1,
+            "Expected every POST to be the same submission, and exactly one accepted, completed task")
     post, body = posts[0], bodies[0]["body"]
     require(body.get("text") == state["task"] and body.get("requestId") in state["promptReceipts"],
             "Pi did not keep the request's exact delivery receipt")
     response = events(state, "api-response", "prompt")
     cut = [event for event in events(state, "cut-started") if event["withheld"] == 1]
     dropped = events(state, "no-response-handoff")
-    require(len(response) == len(cut) == len(dropped) == 1 and response[0]["status"] == 200 and response[0]["withheld"] and
+    require(len(response) >= 1 and len(cut) == len(dropped) == 1 and response[0]["status"] == 200 and response[0]["withheld"] and
             response[0]["post"] == dropped[0]["post"] == post["sequence"] < response[0]["sequence"] < cut[0]["sequence"] < dropped[0]["sequence"],
             "Lost acknowledgement was not cut while the accepted response was held")
     return ui

@@ -328,12 +328,12 @@ class ApiWireTest {
     }
 
     @Test
-    fun `bash sends the flag only when it keeps output out of context`() = runBlocking {
+    fun `bash carries its request id, and the flag only when it keeps output out of context`() = runBlocking {
         val api = client()
-        api.bash("s1", "ls", false)
-        api.bash("s1", "ls", true)
-        assertEquals("""{"command":"ls"}""", bodies[0])
-        assertEquals("""{"command":"ls","excludeFromContext":true}""", bodies[1])
+        api.bash("s1", "ls", false, "r1")
+        api.bash("s1", "ls", true, "r2")
+        assertEquals("""{"command":"ls","requestId":"r1"}""", bodies[0])
+        assertEquals("""{"command":"ls","excludeFromContext":true,"requestId":"r2"}""", bodies[1])
     }
 
     @Test
