@@ -1,0 +1,46 @@
+import { Button, Dialog, TextInput } from '@bangent/ui'
+import type { Project } from '@bangent/sdk';
+import { props } from '@stylexjs/stylex'
+import { useState } from 'react';
+import type { FormEvent } from 'react';
+import { api } from '../api'
+import { useI18n } from '../i18n/locale'
+import { styles } from './chat-page-styles'
+
+const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
+
+export function DeleteProjectDialog({ project, close, removed }: { project: Project; close: () => void; removed: () => void }) {
+  const { t } = useI18n()
+  const [name, setName] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const submit = async (event: FormEvent) => {
+    event.preventDefault()
+    if (busy || name !== project.name || project.id === '.' || project.id === 'platform') {return}
+    setBusy(true)
+    setError('')
+    try {
+      await api.deleteProject(project.id)
+    } catch (error_) {
+      setBusy(false)
+      setError(message(error_))
+      return
+    }
+    removed()
+  }
+  return (
+    <Dialog open onOpenChange={(open) => { if (!open && !busy) {close()} }}
+      title={t('session.deleteProjectTitle', { name: project.name })}
+      description={t('session.deleteProjectBody')}>
+      <form onSubmit={(event) => void submit(event)} {...props(styles.dialogForm)}>
+        <TextInput label={t('session.typeToConfirm', { name: project.name })} autoFocus autoComplete="off" value={name}
+          disabled={busy} onChange={(event) => setName(event.target.value)} />
+        {error ? <p role="alert" {...props(styles.error)}>{error}</p> : null}
+        <div {...props(styles.dialogActions)}>
+          <Button type="button" disabled={busy} onClick={close}>{t('common.cancel')}</Button>
+          <Button type="submit" variant="fill" disabled={busy || name !== project.name}>{t('session.deletePermanently')}</Button>
+        </div>
+      </form>
+    </Dialog>
+  )
+}
