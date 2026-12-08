@@ -13,3 +13,4 @@ bangent*.tgz
 docs/spikes/artifacts/
 test-results/
 playwright-report
+__pycache__/
