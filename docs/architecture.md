@@ -84,4 +84,5 @@ apps/android       speaks the same HTTP and SSE API
 - Runtime code uses Bun's APIs over `node:` builtins. `scripts/check-server-boundary.ts` enforces both rules ([0024](decisions/0024-bun-over-node-builtins.md)).
 - `packages/internal` holds what the server and the agent share: the database, HTTP helpers, the agent link and the platform keys.
 - Pages use widgets only through `packages/ui`, which wraps UI SDK once ([0026](decisions/0026-ui-sdk-owns-every-widget.md)). Styles are StyleX on the shared tokens; page rules are in [DESIGN.md](../DESIGN.md#page-rules).
+- Both clients send a submission by the same rules: resend with the same request id until an answer, a refusal or a receipt. `packages/sdk/src/delivery.ts` and `apps/android/.../data/Delivery.kt` implement them, and `packages/sdk/test/delivery-scenarios.json` is the contract both test suites replay ([0031](decisions/0031-a-receipt-is-kept-in-the-session-file.md)).
 - The stack and the layers it rules out are in [0001](decisions/0001-stack.md).

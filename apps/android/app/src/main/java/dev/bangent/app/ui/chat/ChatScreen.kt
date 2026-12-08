@@ -494,16 +494,6 @@ internal fun ChatScreen(
         )
     }
 
-    if (state.confirmingResend) {
-        AlertDialog(
-            onDismissRequest = { actions.confirmResend(false) },
-            title = { Text(stringResource(R.string.resend_prompt_title), style = TextStyles.heading) },
-            text = { Text(stringResource(R.string.resend_prompt_body), style = TextStyles.body, color = Bangent.colors.ink2) },
-            confirmButton = { PrimaryButton(stringResource(R.string.resend_prompt), onClick = { actions.confirmResend(true) }) },
-            dismissButton = { QuietButton(stringResource(R.string.cancel), onClick = { actions.confirmResend(false) }) },
-        )
-    }
-
     if (renaming) {
         var title by rememberSaveable { mutableStateOf(state.title) }
         AlertDialog(
@@ -1400,9 +1390,6 @@ private fun StatusLines(state: ChatUiState) {
     }
     if (state.view.host.status == "exited") {
         StatusLine(stringResource(R.string.stopped_hint), state.view.host.error, colors.ink2, live = false)
-    }
-    if (state.deliveryUnconfirmed) {
-        StatusLine(stringResource(R.string.prompt_delivery_unconfirmed), null, colors.ember, live = false)
     }
     if (state.draftSaveFailed) {
         StatusLine(stringResource(R.string.draft_save_failed), null, colors.ember, live = false)
