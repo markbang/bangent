@@ -1,7 +1,7 @@
 # 0005 — One image and one compose file for a Linux VPS
 
 Date: 2026-11-28
-Status: historical. See [the current deployment template](../../deploy/docker-compose.yml) for the three published images and proxy-independent networking; 0013 and 0022 supersede the process layout below.
+Status: historical. See [the current deployment template](../../../deploy/docker-compose.yml) for the three published images and proxy-independent networking; 0013 and 0022 supersede the process layout below.
 
 ## Context
 

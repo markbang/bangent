@@ -58,4 +58,4 @@ bun dev
 
 打开 <http://localhost:3000>。开发模式默认使用离线模型；工具仍然真实执行，未设置 `BANGENT_SANDBOX_URL` 时会**直接在宿主机运行**。要使用真实模型，请通过进程环境提供模型密钥，并以 `BANGENT_PROVIDER=pi bun dev` 启动。
 
-[贡献指南](CONTRIBUTING.md) · [平台客户端](docs/platform-client.md) · [安全报告](SECURITY.md) · [MIT 许可证](LICENSE)。内置 Geist 字体保留自己的 [SIL Open Font License](apps/web/public/assets/geist-1.9.2/OFL.txt)。
+[贡献指南](CONTRIBUTING.md) · [架构](docs/architecture.zh-CN.md) · [平台客户端](docs/platform-client.md) · [安全报告](SECURITY.md) · [MIT 许可证](LICENSE)。内置 Geist 字体保留自己的 [SIL Open Font License](apps/web/public/assets/geist-1.9.2/OFL.txt)。

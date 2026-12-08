@@ -1,7 +1,7 @@
 # 0008 — Pi's own files configure the model
 
 Date: 2026-11-28
-Status: accepted; its environment allowlist and private HOME are superseded by 0013
+Status: accepted; amended by 0013 (Pi reads the service environment and loads its own tools and extensions), 0014 (the agent directory is the platform project) and 0025 (keys belong in the environment)
 
 ## Context
 

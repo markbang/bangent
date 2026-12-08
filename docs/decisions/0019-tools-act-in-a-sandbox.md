@@ -1,9 +1,8 @@
 # 0019 — Pi thinks in the server; its tools act in a sandbox
 
 Date: 2026-11-30
-Status: accepted
+Status: accepted; amended by 0020 (commands outlive their request), 0022 (Pi moves to the agent service) and 0025 (the platform project runs commands)
 Amends: 0013 (its "isolation is the environment" item, and the consequence that an extension or command can take the server down), 0017 (root now lives in the sandbox, not the server).
-Amended by: 0022 (Pi moves from `server` to the private `agent` service), 0025 (the platform project is a project like any other) — its "the platform project stays in the server" item and the consequence "in the platform project the agent edits files but cannot run commands" are superseded; every other item stands.
 
 ## Context
 

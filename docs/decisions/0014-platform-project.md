@@ -1,6 +1,7 @@
 # 0014 — The platform project
 
 Date: 2026-11-30
+Status: accepted; amended by 0025 (keys belong in the environment; the sandbox mounts the platform project)
 
 ## Context
 

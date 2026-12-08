@@ -56,7 +56,7 @@ For the first public release, enable Actions and package writes for the release 
 
 ## Decisions
 
-Record decisions in `docs/decisions/NNNN-title.md`. Measured facts cite how they were measured.
+[`docs/architecture.md`](docs/architecture.md) is how the system works now; keep it true when a change moves a boundary. [`docs/decisions/`](docs/decisions/README.md) records why, and its index says when a decision deserves a record and how to amend an older one. Measured facts cite how they were measured.
 
 ## Dependencies
 

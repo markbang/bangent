@@ -58,4 +58,4 @@ bun dev
 
 Open <http://localhost:3000>. Development defaults to an offline model, but tools are real and run **on the host** unless `BANGENT_SANDBOX_URL` is set. To use a real model, set its provider key in the process environment and start with `BANGENT_PROVIDER=pi bun dev`.
 
-[Contributing](CONTRIBUTING.md) · [Platform client](docs/platform-client.md) · [Security](SECURITY.md) · [MIT license](LICENSE). The bundled Geist fonts retain their [SIL Open Font License](apps/web/public/assets/geist-1.9.2/OFL.txt).
+[Contributing](CONTRIBUTING.md) · [Architecture](docs/architecture.md) · [Platform client](docs/platform-client.md) · [Security](SECURITY.md) · [MIT license](LICENSE). The bundled Geist fonts retain their [SIL Open Font License](apps/web/public/assets/geist-1.9.2/OFL.txt).
