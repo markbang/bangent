@@ -1,0 +1,171 @@
+import { paths } from '@bangent/protocol';
+import type { SessionListPage } from '@bangent/protocol';
+import type { Context } from 'hono';
+import { rmSync } from 'node:fs'
+import { ProjectError } from '../projects/projects'
+import type { SessionQuery } from '../sessions/session-store'
+import { formatPageCursor, parsePageCursor } from '../sessions/session-store'
+import { ApiError, jsonCached, readJson } from '@bangent/internal/http'
+import { maxDraftLength } from './context'
+import type { AgentEnv, AgentRoutes, RouteDeps, SessionAccess } from './context'
+
+const maxTitleLength = 200
+/** Sessions in one page of the rail; a client asks for more with the page's cursor. */
+const pageSize = 30
+const maxPageSize = 100
+
+export function sessionRoutes(app: AgentRoutes, { pi, attachments }: RouteDeps, { activity, ownerSessions, summary, listEntry, rail, rowOf }: SessionAccess) {
+  const { hosts, projects, trust } = pi
+
+  /** The rail's page request: `scope` is a project id or `all`, `archived=1` the archive, `q` the search text. */
+  function pageQuery(c: Context<AgentEnv>): SessionQuery {
+    const rawLimit = c.req.query('limit')
+    const limit = rawLimit === undefined ? pageSize : Number(rawLimit)
+    if (!Number.isInteger(limit) || limit < 1 || limit > maxPageSize) {
+      throw new ApiError(400, 'invalid-query', `"limit" must be a whole number from 1 to ${maxPageSize}.`)
+    }
+    const rawBefore = c.req.query('before')
+    const before = rawBefore === undefined ? undefined : parsePageCursor(rawBefore)
+    if (rawBefore !== undefined && before === undefined) {
+      throw new ApiError(400, 'invalid-cursor', '"before" must be the cursor of an earlier page, not a session id.')
+    }
+    const scope = c.req.query('scope') ?? 'all'
+    let cwd: string | undefined
+    if (scope !== 'all') {
+      try {
+        cwd = projects.resolve(scope).path
+      } catch (error) {
+        if (error instanceof ProjectError) {throw new ApiError(400, 'invalid-project', error.message)}
+        throw error
+      }
+    }
+    const q = c.req.query('q')?.trim().toLowerCase() ?? ''
+    return { archived: c.req.query('archived') === '1', ...(cwd !== undefined && { cwd }), ...(q !== '' && { q }), ...(before && { before }), limit }
+  }
+
+  app.get(paths.sessions, (c) => {
+    const owner = ownerSessions(c)
+    if (c.req.header('accept') === 'text/event-stream') {return rail.open(c, owner)}
+    const page = owner.page(pageQuery(c))
+    const { counts, archived } = owner.counts()
+    const perProject: Record<string, number> = {}
+    for (const { cwd, count } of counts) {
+      const id = projects.idOf(cwd)
+      perProject[id] = (perProject[id] ?? 0) + count
+    }
+    return jsonCached(c.req.raw, {
+      sessions: page.rows.map(listEntry),
+      nextCursor: page.next ? formatPageCursor(page.next) : null,
+      counts: perProject,
+      archivedCount: archived,
+    } satisfies SessionListPage)
+  })
+
+  app.post(paths.sessions, async (c) => {
+    const raw = await c.req.text()
+    let project: unknown
+    if (raw.trim() !== '') {
+      try {
+        const body: unknown = JSON.parse(raw)
+        if (body !== null && typeof body === 'object' && 'project' in body) {project = body.project}
+      } catch {
+        throw new ApiError(400, 'invalid-body', 'Body must be empty or JSON: { "project"?: string }.')
+      }
+    }
+    if (project !== undefined && typeof project !== 'string') {throw new ApiError(400, 'invalid-project', '"project" must be a project id from /api/projects.')}
+    let path: string
+    try {
+      path = projects.resolve(project).path
+    } catch (error) {
+      if (error instanceof ProjectError) {throw new ApiError(400, 'invalid-project', error.message)}
+      throw error
+    }
+    const owner = ownerSessions(c)
+    activity.assertAvailable(path)
+    const row = owner.create({ cwd: path })
+    rail.changed(owner, row.id)
+    return c.json({ session: summary(row) }, 201)
+  })
+
+  app.post('/api/sessions/:id/trust', async (c) => {
+    const row = rowOf(c)
+    const { choice } = await readJson(c, '{ "choice": "trust" | "trust-parent" | "distrust" }')
+    if (choice !== 'trust' && choice !== 'trust-parent' && choice !== 'distrust') {throw new ApiError(400, 'invalid-body', '"choice" must be "trust", "trust-parent" or "distrust".')}
+    await trust.decide(row.cwd, choice)
+    return c.json({ ok: true })
+  })
+
+  app.put('/api/sessions/:id/draft', async (c) => {
+    const row = rowOf(c)
+    const { draft } = await readJson(c, '{ "draft": string }', 'invalid-draft')
+    if (typeof draft !== 'string' || draft.length > maxDraftLength) {throw new ApiError(400, 'invalid-draft', `"draft" must be a string of at most ${maxDraftLength} characters.`)}
+    ownerSessions(c).saveDraft(row.id, draft)
+    return c.json({ ok: true })
+  })
+
+  app.patch('/api/sessions/:id', async (c) => {
+    let row = rowOf(c)
+    const { title, project, archived, shared } = await readJson(c, '{ "title"?: string, "project"?: string, "archived"?: boolean, "shared"?: boolean }', 'invalid-body')
+    if (shared !== undefined && typeof shared !== 'boolean') {throw new ApiError(400, 'invalid-body', '"shared" must be a boolean.')}
+    if (archived !== undefined && typeof archived !== 'boolean') {throw new ApiError(400, 'invalid-body', '"archived" must be a boolean.')}
+    if (title === undefined && project === undefined && archived === undefined && shared === undefined) {
+      throw new ApiError(400, 'invalid-body', 'Send "title", "project", "archived" or "shared".')
+    }
+    if (title !== undefined && (typeof title !== 'string' || title.length > maxTitleLength)) {
+      throw new ApiError(400, 'invalid-title', `"title" must be a string of at most ${maxTitleLength} characters; send "" to use the automatic title.`)
+    }
+    if (project !== undefined) {
+      if (typeof project !== 'string') {throw new ApiError(400, 'invalid-project', '"project" must be a project id from /api/projects.')}
+      let path: string
+      try {
+        path = projects.resolve(project).path
+      } catch (error) {
+        if (error instanceof ProjectError) {throw new ApiError(400, 'invalid-project', error.message)}
+        throw error
+      }
+      if (path !== row.cwd) {
+        activity.use(c.req.raw, path)
+        if (row.hasMessages) {
+          throw new ApiError(409, 'pi-refused', 'Cannot change the project of a session that has already started.')
+        }
+        await hosts.stop(row.id)
+        if (row.piSessionFile?.endsWith('.jsonl')) {rmSync(row.piSessionFile, { force: true })}
+        const moved = ownerSessions(c).setCwd(row.id, path)
+        if (!moved) {throw new ApiError(409, 'pi-refused', 'Cannot change the project of a session that has already started.')}
+        row = moved
+      }
+    }
+    if (shared !== undefined) {
+      const updated = ownerSessions(c).setShared(row.id, shared)
+      if (!updated) {throw new ApiError(404, 'session-not-found', `No session ${row.id}.`)}
+      row = updated
+    }
+    if (archived !== undefined) {
+      const updated = ownerSessions(c).setArchived(row.id, archived)
+      if (!updated) {throw new ApiError(404, 'session-not-found', `No session ${row.id}.`)}
+      row = updated
+    }
+    if (title !== undefined) {
+      const renamed = ownerSessions(c).rename(row.id, title)
+      if (!renamed) {throw new ApiError(404, 'session-not-found', `No session ${row.id}.`)}
+      row = renamed
+    }
+    rail.changed(ownerSessions(c), row.id)
+    return c.json({ session: summary(row) })
+  })
+
+  app.delete('/api/sessions/:id', async (c) => {
+    const row = rowOf(c)
+    await hosts.stop(row.id)
+    const owner = ownerSessions(c)
+    owner.delete(row.id)
+    rail.changed(owner, row.id)
+    if (row.piSessionFile?.endsWith('.jsonl')) {rmSync(row.piSessionFile, { force: true })}
+    try {
+      attachments.removeSession(row.id)
+    } catch (error) {
+      process.stderr.write(`Removing attachments of deleted session ${row.id} failed: ${Bun.inspect(error)}\n`)
+    }
+    return c.json({ ok: true })
+  })
+}

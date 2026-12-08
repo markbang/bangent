@@ -1,0 +1,68 @@
+import { paths } from '@bangent/protocol';
+import { realpathSync, rmSync } from 'node:fs'
+import { projectTranscripts } from '../pi/runtime'
+import { ProjectError, ProjectExistsError } from '../projects/projects'
+import { ApiError, assertNoQuery, jsonCached, readJson } from '@bangent/internal/http'
+import type { AgentRoutes, RouteDeps, SessionAccess } from './context'
+
+function removeTranscript(file: string): void {
+  try {
+    if (realpathSync(file) !== file) {throw new ProjectError('A transcript path contains a symbolic link.')}
+    rmSync(file)
+  } catch (error) {
+    if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) {throw error}
+  }
+}
+
+export function projectRoutes(app: AgentRoutes, { pi, sessions, attachments }: RouteDeps, { activity, ownerSessions, rail }: SessionAccess) {
+  const { hosts, projects, trust } = pi
+
+  app.get(paths.projects, (c) => jsonCached(c.req.raw, { root: projects.root, projects: projects.list() }))
+
+  app.post(paths.projects, async (c) => {
+    const { name } = await readJson(c, '{ "name": string }', 'invalid-project')
+    if (typeof name !== 'string') {throw new ApiError(400, 'invalid-project', '"name" must be a project directory name.')}
+    try {
+      return c.json({ project: projects.create(name) }, 201)
+    } catch (error) {
+      if (error instanceof ProjectExistsError) {throw new ApiError(409, 'project-exists', error.message)}
+      if (error instanceof ProjectError) {throw new ApiError(400, 'invalid-project', error.message)}
+      throw error
+    }
+  })
+
+  app.delete('/api/projects/:projectId', async (c) => {
+    assertNoQuery(c)
+    const owner = ownerSessions(c)
+    try {
+      const target = projects.prepareRemoval(c.req.param('projectId'), [pi.agentDir, attachments.root, ...(pi.protectedPaths ?? [])])
+      await activity.deleting(target.path, async () => {
+        if (sessions.hasForeignSessions(target.path, owner.userId)) {throw new ApiError(403, 'not-owner', 'This project contains another account\'s sessions.')}
+        const rows = owner.list().filter(row => row.cwd === target.path)
+        if (rows.some(row => hosts.unavailableForDeletion(row.id)) || sessions.runsInFlight().some(run => run.cwd === target.path)) {
+          throw new ApiError(409, 'project-busy', 'Stop running work in this project before deleting it.')
+        }
+        await Promise.all(rows.map(row => hosts.stop(row.id)))
+        const files = new Set(await projectTranscripts(target.path, pi.agentDir))
+        for (const row of rows) {if (row.piSessionFile?.endsWith('.jsonl')) {files.add(row.piSessionFile)}}
+        await trust.forget(target.path)
+        target.verify()
+        for (const file of files) {
+          if (!sessions.transcriptUsedElsewhere(file, target.path)) {removeTranscript(file)}
+        }
+        for (const row of rows) {
+          attachments.removeSession(row.id)
+        }
+        target.remove()
+        for (const row of rows) {
+          owner.delete(row.id)
+          rail.changed(owner, row.id)
+        }
+      })
+    } catch (error) {
+      if (error instanceof ProjectError) {throw new ApiError(400, 'invalid-project', error.message)}
+      throw error
+    }
+    return c.body(null, 204)
+  })
+}
