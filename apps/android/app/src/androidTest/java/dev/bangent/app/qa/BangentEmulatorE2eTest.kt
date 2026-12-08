@@ -255,7 +255,8 @@ class BangentEmulatorE2eTest {
         assertTrue("Expected prompt to be sent to server", server.sentPrompts.contains(prompt))
         assertTrue("Expected authenticated write to carry CSRF header", server.authenticatedWriteCsrfSeen.get())
         composeRule.waitForIdle()
-        composeRule.onNodeWithText(FakeBangentServer.DEFAULT_REPLY, substring = true).assertIsDisplayed()
+        runCatching { composeRule.onNodeWithText(FakeBangentServer.DEFAULT_REPLY, substring = true).assertIsDisplayed() }
+            .onFailure { captureDeviceScreenshot("failure_reply_not_followed"); throw it }
         Log.i(JOURNEY_LOG, "step=reply-visibility replyDisplayed=true promptRequests=${server.sentPrompts.size}")
         assertTrue(
             "Expected no Reconnecting banner during healthy mock SSE",

@@ -668,7 +668,7 @@ class ReadingQa:
         self.reach_row(72)
         until("reading ahead read the page above the snapshot", lambda: True if ("before", 72) in self.reads() else None)
         self.swipe(self.reach_row(48), 0.63, 0.37)
-        old = self.mark("old-before", range(48, 67))
+        old = self.mark("old-before", range(24, 67))
         scrolled = self.settled_reads()
         ahead = [end for _, end in scrolled[1:]]
         require(scrolled[0] == ("before", 3) and all(kind == "before" for kind, _ in scrolled)
