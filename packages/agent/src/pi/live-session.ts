@@ -248,9 +248,9 @@ export class LiveSession {
    * records each one taken, so this holds across an idle close and a restart.
    */
   prompt(text: string, images: Array<ImageContent> = [], behavior?: 'steer' | 'followUp', requestId?: string): Promise<Disposition> {
-    if (this.#resuming) {return Promise.reject(resumingError())}
     const answered = requestId === undefined ? undefined : this.#answers.get(requestId)
     if (answered) {return answered}
+    if (this.#resuming) {return Promise.reject(resumingError())}
     const streamingBehavior = behavior ?? (this.#view.running ? 'steer' : undefined)
     const answer = new Promise<Disposition>((resolve, reject) => {
       let taken = false
