@@ -92,6 +92,9 @@ describe('session sync restart recovery', () => {
       async history() {
         return { messages: [], before: null }
       },
+      async historyAfter() {
+        return { messages: [], after: null }
+      },
     }
 
     const controller = createSessionSync({
@@ -137,6 +140,9 @@ describe('session sync restart recovery', () => {
       async history() {
         return { messages: [], before: null }
       },
+      async historyAfter() {
+        return { messages: [], after: null }
+      },
     }
 
     const controller = createSessionSync({
@@ -173,6 +179,9 @@ describe('session sync restart recovery', () => {
       },
       async history() {
         return { messages: [], before: null }
+      },
+      async historyAfter() {
+        return { messages: [], after: null }
       },
     }
 

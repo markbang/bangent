@@ -42,6 +42,7 @@ Pi 的工具定义保持不变，只有底层操作转到 sandbox 执行：`bash
 
 - `GET /api/sessions/:id` 返回会话视图和游标 `<epoch>:<seq>`。`GET /api/sessions/:id/events` 以 SSE 推送 `Last-Event-ID` 之后的记录。agent 为每个活跃会话保留最近 5,000 条记录；遇到无法续接的游标时发送 `bangent_reset`，客户端重新读取视图。
 - Pi 的记录按 `pi --mode rpc` 的格式发出，bangent 另加自己的 `bangent_*` 记录。扩展弹窗沿用 RPC 的 `extension_ui_request`。
+- 对话记录按页到达：快照只带最新一页；`GET /api/sessions/:id/history` 读游标之前（`?before=`）或从游标开始（`?after=`）的一页。网页只显示其中一个窗口，读者接近窗口任一端时自动读下一页（[0032](decisions/0032-the-transcript-is-one-window.md)）。
 - 会话列表按页读取，从新到旧，用行游标翻页。列表的推送流先发 `ready`，之后只发 `upsert` 和 `remove`（[0029](decisions/0029-session-list-pages.md)）。
 - 只读接口带 `ETag`，可以重新验证（[0023](decisions/0023-read-revalidation.md)）。
 - 附件按每块最多 1 MB 分块上传，中断后从服务端记录的偏移量继续（[0015](decisions/0015-resumable-attachments.md)）。

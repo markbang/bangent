@@ -1,6 +1,6 @@
 import { paths } from '@bangent/protocol';
 import type { ToolResult } from '@bangent/protocol'
-import type { ApiErrorBody, AttachmentAnswer, AttachmentChunkAnswer, AttachmentReference, AttachmentUpload, AttachmentUploadAnswer, AuthState, BashBody, BeginUploadBody, ChoicesAnswer, CommandsAnswer, CreateProjectBody, CreateSessionBody, Credentials, DiagnosticsReport, DirectoryList, FileList, ForkPoints, HealthStatus, ModelRef, ModelsAnswer, Ok, PiStateInfo, Project, ProjectAnswer, ProjectList, PromptAnswer, PromptBody, ServerConfig, SessionAnswer, SessionListPage, SessionListEvent, SessionRecord, SessionHistory, SessionSearchAnswer, SessionSearchBody, SessionSnapshot, SessionStats, SessionSummary, SharedSession, ProviderBody, SettingsView, PiExtensionList, SignedIn, TrustChoice, UiAnswer, UsageReport } from '@bangent/protocol';
+import type { ApiErrorBody, AttachmentAnswer, AttachmentChunkAnswer, AttachmentReference, AttachmentUpload, AttachmentUploadAnswer, AuthState, BashBody, BeginUploadBody, ChoicesAnswer, CommandsAnswer, CreateProjectBody, CreateSessionBody, Credentials, DiagnosticsReport, DirectoryList, FileList, ForkPoints, HealthStatus, ModelRef, ModelsAnswer, Ok, PiStateInfo, Project, ProjectAnswer, ProjectList, PromptAnswer, PromptBody, ServerConfig, SessionAnswer, SessionListPage, SessionListEvent, SessionRecord, SessionHistory, SessionHistoryAfter, SessionSearchAnswer, SessionSearchBody, SessionSnapshot, SessionStats, SessionSummary, SharedSession, ProviderBody, SettingsView, PiExtensionList, SignedIn, TrustChoice, UiAnswer, UsageReport } from '@bangent/protocol';
 
 /** A non-2xx answer: its status, the server's error code (`unknown` when the body has none) and the server's message. */
 export class ApiError extends Error {
@@ -166,6 +166,13 @@ export function createClient({ baseUrl = '', fetch: send = (input, init) => glob
         if (compact) {query.set('compact', '1')}
         if (traceEpoch !== undefined) {query.set('traceEpoch', traceEpoch)}
         return read<SessionHistory>(`${paths.history(sessionId)}?${query}`, options)
+      },
+      /** The page from `after` onwards: what a reader scrolling down from a restored position reads next. */
+      historyAfter: (sessionId: string, after: string, { compact, traceEpoch, ...options }: HistoryOptions = {}) => {
+        const query = new URLSearchParams({ after })
+        if (compact) {query.set('compact', '1')}
+        if (traceEpoch !== undefined) {query.set('traceEpoch', traceEpoch)}
+        return read<SessionHistoryAfter>(`${paths.history(sessionId)}?${query}`, options)
       },
       search: (sessionId: string, body: SessionSearchBody, options?: CallOptions) =>
         read<SessionSearchAnswer>(paths.search(sessionId), jsonBody('POST', body, options)),

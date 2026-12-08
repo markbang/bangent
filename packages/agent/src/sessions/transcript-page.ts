@@ -133,6 +133,20 @@ export function summaryPage(messages: ReadonlyArray<AgentMessage>, end: number) 
   return { start, messages: page.reverse() }
 }
 
+/** Where a page that starts at Pi message `start` ends: within `budget` bytes, and never between a tool call and its result. */
+export function pageEnd(messages: ReadonlyArray<AgentMessage>, start: number, budget = pageBytes, compact = false): number {
+  let end = start
+  let bytes = 0
+  while (end < messages.length) {
+    const size = bytesOf(compact ? compactMessage(messages[end]) : messages[end])
+    if (bytes > 0 && bytes + size > budget) {break}
+    end++
+    bytes += size
+  }
+  while (end < messages.length && messages[end].role === 'toolResult') {end++}
+  return end
+}
+
 /**
  * The index a page ending at `end` starts at: as many of the messages before it as fit in `budget`. A page never starts on a
  * tool result, which cannot render without the call before it, and always carries at least one message.

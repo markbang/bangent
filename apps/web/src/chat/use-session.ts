@@ -34,15 +34,18 @@ const history = new Map<string, { view: SessionView; base: number; traceEpoch: s
 /** The Pi message index a history cursor names; `null` means the whole transcript is loaded. */
 const startOf = (cursor: string | null) => (cursor === null ? 0 : (parseCursor(cursor)?.seq ?? 0))
 
-export type SessionSyncClient = Pick<typeof api.sessions, 'get' | 'events' | 'history'>
+export type SessionSyncClient = Pick<typeof api.sessions, 'get' | 'events' | 'history' | 'historyAfter'>
 
-type EarlierScope = { edge: 'top' | 'gap'; restored: ReadingPage }
-type EarlierResult = { kind: 'main' } | { kind: 'restored'; page: ReadingPage }
+/** `main` joined the page to the live view; `restored` is the restored window with the page added; `failed` can be retried. */
+export type PageResult = { kind: 'main' } | { kind: 'restored'; page: ReadingPage } | { kind: 'failed' }
 
 export interface SessionSyncController {
   start: () => Promise<void>
   restart: () => void
-  loadEarlier: (revision: string, scope?: EarlierScope) => Promise<EarlierResult | undefined>
+  /** The page before the restored window, if one is passed and starts before the live view, else before the live view. */
+  loadEarlier: (revision: string, restored?: ReadingPage) => Promise<PageResult | undefined>
+  /** The page after the restored window, toward the live view. */
+  loadLater: (revision: string, restored: ReadingPage) => Promise<PageResult | undefined>
   wake: () => void
   current: () => { snapshot: SessionSnapshot | undefined; view: SessionView; base: number; traceEpoch: string | undefined }
 }
@@ -172,41 +175,52 @@ export function createSessionSync(options: {
     return 'dropped'
   }
 
-  const loadEarlier: SessionSyncController['loadEarlier'] = async (revision, scope) => {
+  /** A page read for the current snapshot and revision, or `undefined` once either has moved on. */
+  async function readPage<T>(revision: string, read: (epoch: string) => Promise<T | undefined>, finish: (page: T, epoch: string) => PageResult): Promise<PageResult | undefined> {
     if (recovering || before === null || traceEpoch !== revision || !live()) {return}
     const requested = before
     const source = snapshot
     const boundary = parseCursor(requested)
-    const restored = scope?.restored
-    const restoredEnd = restored ? restored.base + restored.messages.length : 0
-    const end = scope?.edge === 'top' ? scope.restored.base : base
-    if (!boundary || end <= 0 || end > base) {return}
+    if (!boundary) {return}
     const stillCurrent = () => live() && !recovering && snapshot === source && before === requested && traceEpoch === revision
     try {
-      const page = await readCompactPage(client, options.sessionId, revision, { epoch: boundary.epoch, seq: end }, options.signal)
-      if (!page || !stillCurrent()) {return}
-      if (scope?.edge === 'top' && restored && restoredEnd < base) {
-        return { kind: 'restored', page: { base: page.base, messages: [...page.messages, ...restored.messages] } }
-      }
-      let messages = page.messages
-      let start = page.base
-      if (scope?.edge === 'gap' && restored && page.base <= restoredEnd) {
-        // The gap ends at the displayed older window, even if the page overlaps it.
-        messages = [...restored.messages, ...messages.slice(restoredEnd - page.base)]
-        start = restored.base
-      } else if (restored && scope?.edge === 'top') {
-        messages = [...messages, ...restored.messages.slice(0, base - end)]
-      }
-      view = { ...view, messages: [...messages, ...view.messages] }
-      base = start
-      before = start === 0 ? null : formatCursor({ epoch: boundary.epoch, seq: start })
-      publish()
-      return { kind: 'main' }
+      const page = await read(boundary.epoch)
+      if (!stillCurrent()) {return}
+      return page === undefined ? { kind: 'failed' } : finish(page, boundary.epoch)
     } catch (error) {
       if (!stillCurrent()) {return}
-      if (error instanceof ApiError && error.status === 409) {restart()}
-      else if (!isAgentRestarting(error)) {logWarn('Loading earlier messages failed', error)}
+      if (error instanceof ApiError && error.status === 409) {
+        restart()
+        return
+      }
+      if (!isAgentRestarting(error)) {logWarn('Loading history failed', error)}
+      return { kind: 'failed' }
     }
+  }
+
+  const loadEarlier: SessionSyncController['loadEarlier'] = async (revision, restored) => {
+    const end = restored?.base ?? base
+    if (end <= 0 || end > base) {return}
+    return readPage(revision, (epoch) => readCompactPage(client, options.sessionId, revision, { epoch, seq: end }, options.signal), (page, epoch) => {
+      if (restored && restored.base + restored.messages.length < base) {
+        return { kind: 'restored', page: { base: page.base, messages: [...page.messages, ...restored.messages] } }
+      }
+      const joined = restored ? restored.messages.slice(0, base - restored.base) : []
+      view = { ...view, messages: [...page.messages, ...joined, ...view.messages] }
+      base = page.base
+      before = base === 0 ? null : formatCursor({ epoch, seq: base })
+      publish()
+      return { kind: 'main' }
+    })
+  }
+
+  const loadLater: SessionSyncController['loadLater'] = async (revision, restored) => {
+    const from = restored.base + restored.messages.length
+    if (from >= base) {return}
+    return readPage(revision, async (epoch) => {
+      const page = await client.historyAfter(options.sessionId, formatCursor({ epoch, seq: from }), { compact: true, traceEpoch: revision, signal: options.signal })
+      return page.messages.length > 0 ? page : undefined
+    }, (page) => ({ kind: 'restored', page: { base: restored.base, messages: [...restored.messages, ...page.messages] } }))
   }
 
   const start = async () => {
@@ -244,6 +258,7 @@ export function createSessionSync(options: {
     start,
     restart,
     loadEarlier,
+    loadLater,
     wake,
     current: () => ({ snapshot, view, base, traceEpoch }),
   }
@@ -261,6 +276,7 @@ export function useSession(sessionId: string | undefined, { onMoved }: { onMoved
   const notifyMoved = useEffectEvent(onMoved)
   const restart = useRef<() => void>(() => {})
   const loadEarlier = useRef<SessionSyncController['loadEarlier']>(async () => undefined)
+  const loadLater = useRef<SessionSyncController['loadLater']>(async () => undefined)
   const receiptSource = useRef<{ session: string; current: SessionSyncController['current'] } | undefined>(undefined)
   const hasPromptReceipt = useCallback((session: string, id: string) => {
     const source = receiptSource.current
@@ -290,6 +306,7 @@ export function useSession(sessionId: string | undefined, { onMoved }: { onMoved
 
     restart.current = controller.restart
     loadEarlier.current = controller.loadEarlier
+    loadLater.current = controller.loadLater
     receiptSource.current = { session: sessionId, current: controller.current }
 
     const onVisible = () => {
@@ -326,6 +343,7 @@ export function useSession(sessionId: string | undefined, { onMoved }: { onMoved
     load: result?.visit === visit ? result.load : idleLoad,
     reload,
     loadEarlier,
+    loadLater,
     hasPromptReceipt,
     history: sessionId ? history.get(sessionId) : undefined,
   }

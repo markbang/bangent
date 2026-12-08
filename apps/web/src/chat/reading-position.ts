@@ -96,19 +96,22 @@ export async function readCompactPage(
   return { base, messages: page.messages }
 }
 
-/** At most two compact pages: try to leave context after the anchor, then end exactly at it if the byte budget clipped it. */
+/** A window never starts on a tool result: it renders inside the call before it. */
+export function fromCall(page: ReadingPage): ReadingPage {
+  const lead = page.messages.findIndex((message) => message.role !== 'toolResult')
+  return lead <= 0 ? page : { base: page.base + lead, messages: page.messages.slice(lead) }
+}
+
+/** One compact page read forward from just before the saved message, so the reader has the conversation below them. */
 export async function readReadingPage(
-  client: Pick<typeof api.sessions, 'history'>, session: string, revision: string, snapshotBefore: string,
+  client: Pick<typeof api.sessions, 'historyAfter'>, session: string, revision: string, snapshotBefore: string,
   index: number, signal: AbortSignal,
 ): Promise<ReadingPage | undefined> {
   const boundary = parseCursor(snapshotBefore)
   if (!boundary || index >= boundary.seq) {return undefined}
-  const { epoch } = boundary
-  const context = Math.min(boundary.seq, index + 5)
-  for (const end of new Set([context, index + 1])) {
-    const page = await readCompactPage(client, session, revision, { epoch, seq: end }, signal)
-    if (!page) {return undefined}
-    if (page.base <= index) {return page}
-  }
-  return undefined
+  const from = Math.max(0, index - 1)
+  const page = await client.historyAfter(session, formatCursor({ epoch: boundary.epoch, seq: from }), { compact: true, traceEpoch: revision, signal })
+  signal.throwIfAborted()
+  const restored = fromCall({ base: from, messages: page.messages })
+  return restored.base <= index && index < restored.base + restored.messages.length ? restored : undefined
 }

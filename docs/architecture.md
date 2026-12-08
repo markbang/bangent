@@ -42,6 +42,7 @@ Pi's tools keep their definitions; only their operations cross to the sandbox. `
 
 - `GET /api/sessions/:id` answers the view and a cursor `<epoch>:<seq>`. `GET /api/sessions/:id/events` streams the records after `Last-Event-ID` as SSE. The agent keeps the last 5,000 records of each live session; a cursor it cannot continue gets `bangent_reset`, and the client reads the view again.
 - Pi's records go out as `pi --mode rpc` writes them, beside bangent's own `bangent_*` records. Extension dialogs use RPC's `extension_ui_request`.
+- A transcript arrives a page at a time: the snapshot holds the newest page; `GET /api/sessions/:id/history` reads the page before a cursor (`?before=`) or from one (`?after=`). The web page shows one window of it and reads the next page as the reader nears either end ([0032](decisions/0032-the-transcript-is-one-window.md)).
 - The session list is read a page at a time, newest first, with a row cursor. Its stream sends `ready`, then `upsert` and `remove` only ([0029](decisions/0029-session-list-pages.md)).
 - Read-only answers carry an `ETag` and revalidate ([0023](decisions/0023-read-revalidation.md)).
 - An attachment is uploaded in chunks of at most 1 MB and resumes from the server's offset ([0015](decisions/0015-resumable-attachments.md)).

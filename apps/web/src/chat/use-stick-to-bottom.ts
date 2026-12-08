@@ -50,10 +50,15 @@ export function useStickToBottom(sessionId: string | undefined, messages: unknow
     }
   }
 
-  const commit = (next: ThreadScrollState) => {
+  // The content's bottom is not the live tail: reaching it is not following, and the way back is the jump.
+  const detached = useRef(false)
+
+  const commit = (proposed: ThreadScrollState) => {
+    const next = detached.current ? { pinned: false, jumping: false, showJump: true } : proposed
     stateRef.current = next
     const activeSession = sessionRef.current
     setJumpState((prev) => (prev.session === activeSession && prev.showJump === next.showJump ? prev : { session: activeSession, showJump: next.showJump }))
+    return next
   }
 
   const settleJump = () => {
@@ -180,8 +185,8 @@ export function useStickToBottom(sessionId: string | undefined, messages: unknow
     const next = onViewportScroll(stateRef.current, lastMetricsRef.current, current)
     lastMetricsRef.current = current
     if (!next.jumping) {clearSettleTimer()}
-    commit(next)
-    if (changed && !next.jumping) {return next.pinned}
+    const settled = commit(next)
+    if (changed && !settled.jumping) {return settled.pinned}
   }
 
   const placeAt = (top: number, mode: 'lock' | 'preserve') => {
@@ -197,6 +202,20 @@ export function useStickToBottom(sessionId: string | undefined, messages: unknow
     lastMetricsRef.current = metrics
     lastScrollTop.current = metrics.scrollTop
     commit(mode === 'lock' ? onUpwardIntent(stateRef.current, metrics) : onContentResize(stateRef.current, metrics))
+  }
+
+  /** Marks whether the bottom of the content is the live tail; while it is not, nothing follows it. */
+  const detach = (value: boolean) => {
+    if (detached.current === value) {return}
+    detached.current = value
+    const node = ref.current
+    if (value || !node) {
+      commit(stateRef.current)
+      return
+    }
+    const metrics = readViewportMetrics(node)
+    lastMetricsRef.current = metrics
+    commit(distanceToBottom(metrics) <= threadScrollThresholds.repinDistance ? initialThreadScrollState() : onContentResize({ pinned: false, jumping: false, showJump: true }, metrics))
   }
 
   const resetToTail = () => {
@@ -251,5 +270,5 @@ export function useStickToBottom(sessionId: string | undefined, messages: unknow
     content.current = observer
   }
   useEffect(() => () => content.current?.disconnect(), [])
-  return { ref, onScroll, showJump, toBottom, scrollOnSend, observeContent, placeAt, resetToTail }
+  return { ref, onScroll, showJump, toBottom, scrollOnSend, observeContent, placeAt, resetToTail, detach }
 }
