@@ -1,4 +1,5 @@
-import { ApiError } from '@bangent/sdk'
+import { deliver } from '@bangent/sdk'
+import type { PromptAnswer } from '@bangent/sdk'
 import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode, RefObject } from 'react'
 import { api } from '../api'
@@ -9,7 +10,7 @@ import { shellCommand } from './composer-model'
 
 type Submission = { id: string; session: string; text: string; files: ReadonlyArray<File>; behavior?: 'followUp' }
 export type PendingSubmission = Submission & { attachmentIds?: Array<string> } & (
-  { status: 'sending' | 'unconfirmed' } | { status: 'failed'; error: string }
+  { status: 'sending' } | { status: 'failed'; error: string }
 )
 
 type ReceiptCheck = (session: string, id: string) => boolean
@@ -47,8 +48,12 @@ function useStore(): Store {
   return store
 }
 
-function isDefiniteRefusal(error: unknown): error is ApiError {
-  return error instanceof ApiError && error.body !== undefined && error.status >= 400 && error.status < 500 && error.status !== 408
+const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
+
+/** An answer that names no disposition did not come from the agent: resend it. */
+function acknowledged(answer: PromptAnswer | undefined): void {
+  const disposition = answer?.disposition
+  if (disposition !== 'started' && disposition !== 'queued' && disposition !== 'handled') {throw new Error('Invalid prompt acknowledgement')}
 }
 
 export function useSubmissions(session: string | undefined, receipts: ReadonlyArray<string> | undefined, hasReceipt: ReceiptCheck, refresh: (() => void) | undefined, t: Translate = translator('en')) {
@@ -61,61 +66,53 @@ export function useSubmissions(session: string | undefined, receipts: ReadonlyAr
     }
   }, [feedRef, session, refresh, hasReceipt, t, receipts, update])
 
+  /**
+   * Sends one submission until the agent answers. Every attempt carries the same request id, which the agent records when it
+   * takes the submission (ADR 0031), so a resend never runs it twice. The row stays until the session's receipts show it.
+   */
   const send = useCallback(async (item: Submission | PendingSubmission) => {
     const { id, text, files, behavior } = item
-    const previous = 'status' in item ? item : undefined
-    let attachmentIds = previous?.attachmentIds
-    const sending: PendingSubmission = { id, session: item.session, text, files, behavior, status: 'sending' }
+    let attachmentIds = 'status' in item ? item.attachmentIds : undefined
+    const sending: PendingSubmission = { id, session: item.session, text, files, behavior, attachmentIds, status: 'sending' }
     update((rows) => [...rows.filter((row) => row.id !== id || row.session !== item.session), sending])
     const { refresh: reload } = feedRef.current
     const refreshPage = () => { if (feedRef.current.session === item.session) {reload?.()} }
+    const received = () => feedRef.current.hasReceipt(item.session, id)
     const replace = (next?: PendingSubmission) => update((rows) => {
       if (!rows.includes(sending)) {return rows}
       return next ? rows.map((row) => row === sending ? next : row) : rows.filter((row) => row !== sending)
     })
-    let dispatched = false
+    const fail = (error: unknown, keepAttachments = true) =>
+      replace({ ...sending, attachmentIds: keepAttachments ? attachmentIds : undefined, status: 'failed', error: message(error) })
     try {
-      const shell = files.length ? undefined : shellCommand(text)
-      if (shell) {
-        dispatched = true
-        await api.sessions.bash(item.session, shell.command, shell.excludeFromContext)
-        replace()
-      } else {
-        attachmentIds ??= await Promise.all(files.map(async (file) => (await uploadAttachment(item.session, file, feedRef.current.t)).id))
-        if (!current.current.includes(sending) || feedRef.current.hasReceipt(item.session, id)) {replace(); return}
-        dispatched = true
-        const answer = await api.sessions.prompt(item.session, { requestId: id, text, attachments: attachmentIds, behavior })
-        if (previous?.status === 'unconfirmed') {
-          // A deduplicated resend gets an HTTP answer but does not publish another receipt.
-          const disposition = answer?.disposition
-          if (disposition !== 'started' && disposition !== 'queued' && disposition !== 'handled') {
-            throw new Error('Invalid prompt acknowledgement')
-          }
-          replace()
-        }
-      }
-      refreshPage()
+      attachmentIds ??= await Promise.all(files.map(async (file) => (await uploadAttachment(item.session, file, feedRef.current.t)).id))
     } catch (error) {
-      const refused = isDefiniteRefusal(error)
-      if (refused && error.code === 'trust-required') {refreshPage()}
-      if (feedRef.current.hasReceipt(item.session, id)) {replace(); return}
-      const retainedIds = refused && error.code === 'attachment-not-found' ? undefined : attachmentIds
-      // A refusal on a resend cannot tell us what happened to the earlier attempt.
-      replace(previous?.status === 'unconfirmed' || (dispatched && !refused)
-        ? { ...sending, attachmentIds: retainedIds, status: 'unconfirmed' }
-        : { ...sending, attachmentIds: retainedIds, status: 'failed', error: error instanceof Error ? error.message : String(error) })
+      fail(error)
+      return
     }
+    if (!current.current.includes(sending)) {return}
+    const shell = files.length ? undefined : shellCommand(text)
+    const attempt = shell
+      ? async () => { await api.sessions.bash(item.session, shell.command, shell.excludeFromContext, id) }
+      : async () => { acknowledged(await api.sessions.prompt(item.session, { requestId: id, text, attachments: attachmentIds, behavior })) }
+    const delivery = await deliver(attempt, { received })
+    if (delivery.status === 'delivered') {
+      if (received()) {replace()}
+      refreshPage()
+      return
+    }
+    if (delivery.status === 'refused' && delivery.error.code === 'trust-required') {refreshPage()}
+    fail(delivery.error, !(delivery.status === 'refused' && delivery.error.code === 'attachment-not-found'))
   }, [current, feedRef, update])
 
   const submit = useCallback((item: Submission) => {
     if (!current.current.some((row) => row.id === item.id && row.session === item.session)) {void send(item)}
   }, [current, send])
 
-  const retry = useCallback((item: PendingSubmission, confirmUnconfirmed = false) => {
+  /** Sends a failed submission again, with the same request id: if an earlier attempt was taken after all, it is answered, not run. */
+  const retry = useCallback((item: PendingSubmission) => {
     const feed = feedRef.current
-    // The row (and its modal) may have gone stale since the user opened it. Check even before the stream is painted.
-    if (item.status === 'sending' || (item.status === 'unconfirmed' && !confirmUnconfirmed) || item.session !== feed.session
-      || !current.current.includes(item) || feed.hasReceipt(item.session, item.id)) {return}
+    if (item.status !== 'failed' || item.session !== feed.session || !current.current.includes(item) || feed.hasReceipt(item.session, item.id)) {return}
     void send(item)
   }, [current, feedRef, send])
 

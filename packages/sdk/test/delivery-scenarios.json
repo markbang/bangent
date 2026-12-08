@@ -1,0 +1,64 @@
+{
+  "backoff": [500, 1000, 2000, 4000],
+  "scenarios": [
+    {
+      "name": "an answer on the first attempt is delivered",
+      "attempts": [{ "answer": true }],
+      "expect": { "status": "delivered", "attempts": 1, "waits": [] }
+    },
+    {
+      "name": "a dropped connection is resent after the first wait",
+      "attempts": [{ "network": true }, { "answer": true }],
+      "expect": { "status": "delivered", "attempts": 2, "waits": [500] }
+    },
+    {
+      "name": "server errors, timeouts and rate limits are resent",
+      "attempts": [{ "status": 500, "code": "internal" }, { "status": 408, "code": "timeout" }, { "status": 429, "code": "too-many" }, { "status": 503, "code": "agent-unavailable" }, { "answer": true }],
+      "expect": { "status": "delivered", "attempts": 5, "waits": [500, 1000, 2000, 4000] }
+    },
+    {
+      "name": "a 4xx without the server's error body is resent",
+      "attempts": [{ "status": 404 }, { "answer": true }],
+      "expect": { "status": "delivered", "attempts": 2, "waits": [500] }
+    },
+    {
+      "name": "a 4xx with the server's error body is refused at once",
+      "attempts": [{ "network": true }, { "status": 409, "code": "pi-refused" }],
+      "expect": { "status": "refused", "attempts": 2, "waits": [500], "code": "pi-refused" }
+    },
+    {
+      "name": "signing out is refused at once",
+      "attempts": [{ "status": 401, "code": "unauthorized" }],
+      "expect": { "status": "refused", "attempts": 1, "waits": [], "code": "unauthorized" }
+    },
+    {
+      "name": "the attempts run out",
+      "attempts": [{ "network": true }, { "network": true }, { "network": true }, { "network": true }, { "network": true }],
+      "expect": { "status": "undelivered", "attempts": 5, "waits": [500, 1000, 2000, 4000] }
+    },
+    {
+      "name": "a receipt that arrives while waiting ends the resends",
+      "attempts": [{ "network": true }, { "network": true }],
+      "receivedAfter": 1,
+      "expect": { "status": "delivered", "attempts": 1, "waits": [500] }
+    },
+    {
+      "name": "a receipt already in the session sends nothing",
+      "attempts": [],
+      "receivedAfter": 0,
+      "expect": { "status": "delivered", "attempts": 0, "waits": [] }
+    },
+    {
+      "name": "a receipt outranks a refusal: an earlier attempt was taken",
+      "attempts": [{ "network": true }, { "status": 404, "code": "attachment-not-found" }],
+      "receivedAfter": 2,
+      "expect": { "status": "delivered", "attempts": 2, "waits": [500] }
+    },
+    {
+      "name": "a receipt outranks running out of attempts",
+      "attempts": [{ "network": true }, { "network": true }, { "network": true }, { "network": true }, { "network": true }],
+      "receivedAfter": 5,
+      "expect": { "status": "delivered", "attempts": 5, "waits": [500, 1000, 2000, 4000] }
+    }
+  ]
+}
