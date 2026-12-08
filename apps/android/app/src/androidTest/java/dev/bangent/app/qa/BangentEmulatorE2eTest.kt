@@ -324,6 +324,9 @@ class BangentEmulatorE2eTest {
         assertTrue("Expected Assistant section in clipboard export", exportedMd.contains("## Assistant"))
         assertTrue("Expected the complete export to include the oldest page", exportedMd.contains(FakeBangentServer.OLDEST_HISTORY_MESSAGE))
         assertFalse("Expected internal workspace path redacted in clipboard export", exportedMd.contains("/workspace/bangent"))
+        // Leave at the tail, so reopening later starts there instead of at the saved row far above it.
+        composeRule.onNodeWithContentDescription("Scroll to bottom").performClick()
+        composeRule.waitUntilText("nextReconnectDelayMs", substring = true)
 
         // 6. Settings: English/Light -> three-service diagnostics -> Simplified Chinese + Dark -> re-run diagnostics.
         composeRule.onNodeWithContentDescription("Back").performClick()
@@ -368,7 +371,7 @@ class BangentEmulatorE2eTest {
         composeRule.tab("对话").performClick()
         composeRule.waitUntilContentDescription("用量")
         composeRule.onNodeWithContentDescription("用量").performClick()
-        composeRule.waitUntilText("近 12 个月")
+        composeRule.waitUntilText("按模型")
         composeRule.onNodeWithText("按模型").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithText("claude-sonnet-4").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithText("近 12 个月").performScrollTo()
