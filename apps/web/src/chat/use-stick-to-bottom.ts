@@ -1,0 +1,255 @@
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
+import {
+  distanceToBottom,
+  initialThreadScrollState,
+  onContentResize,
+  onJumpSettled,
+  onJumpToBottom,
+  onPromptSubmitted,
+  onSessionChange,
+  onUpwardIntent,
+  onViewportScroll,
+  shouldAutoFollow,
+  threadScrollThresholds,
+} from './thread-scroll'
+import type { ThreadScrollState, ViewportMetrics } from './thread-scroll'
+
+const reducedMotionQuery = '(prefers-reduced-motion: reduce)'
+
+function readViewportMetrics(node: HTMLDivElement): ViewportMetrics {
+  return {
+    scrollTop: node.scrollTop,
+    scrollHeight: node.scrollHeight,
+    clientHeight: node.clientHeight,
+  }
+}
+
+function resolveScrollBehavior(mode: 'smooth' | 'instant'): ScrollBehavior {
+  if (mode === 'instant') {return 'auto'}
+  if (typeof window !== 'undefined' && window.matchMedia(reducedMotionQuery).matches) {return 'auto'}
+  return 'smooth'
+}
+
+/** Keeps the scroll container strictly locked when reading history, and pinned to bottom while following live output. */
+export function useStickToBottom(sessionId: string | undefined, messages: unknown, streaming: unknown, bash: unknown, asks: number, pending: number) {
+  const ref = useRef<HTMLDivElement>(null)
+  const sessionRef = useRef(sessionId)
+  const stateRef = useRef<ThreadScrollState>(initialThreadScrollState())
+  const lastMetricsRef = useRef<ViewportMetrics | null>(null)
+  // ResizeObserver also samples scroll metrics, but does not acknowledge a user scroll.
+  const lastScrollTop = useRef(0)
+  const settleTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const content = useRef<ResizeObserver | null>(null)
+  const [jumpState, setJumpState] = useState<{ session: string | undefined; showJump: boolean }>({ session: sessionId, showJump: false })
+  const showJump = jumpState.session === sessionId ? jumpState.showJump : false
+
+  const clearSettleTimer = () => {
+    if (settleTimerRef.current !== undefined) {
+      clearTimeout(settleTimerRef.current)
+      settleTimerRef.current = undefined
+    }
+  }
+
+  const commit = (next: ThreadScrollState) => {
+    stateRef.current = next
+    const activeSession = sessionRef.current
+    setJumpState((prev) => (prev.session === activeSession && prev.showJump === next.showJump ? prev : { session: activeSession, showJump: next.showJump }))
+  }
+
+  const settleJump = () => {
+    clearSettleTimer()
+    const node = ref.current
+    if (!node || !stateRef.current.jumping) {return}
+    const metrics = readViewportMetrics(node)
+    if (stateRef.current.pinned && distanceToBottom(metrics) > threadScrollThresholds.repinDistance) {
+      node.scrollTop = node.scrollHeight
+    }
+    const settled = readViewportMetrics(node)
+    lastMetricsRef.current = settled
+    lastScrollTop.current = settled.scrollTop
+    commit(onJumpSettled(stateRef.current, settled))
+  }
+
+  const followBottom = (node: HTMLDivElement, mode: 'smooth' | 'instant') => {
+    const behavior = resolveScrollBehavior(mode)
+    if (behavior === 'auto') {
+      clearSettleTimer()
+      node.scrollTop = node.scrollHeight
+      lastMetricsRef.current = readViewportMetrics(node)
+      lastScrollTop.current = node.scrollTop
+      if (stateRef.current.jumping) {
+        commit({ pinned: true, jumping: false, showJump: false })
+      }
+      return
+    }
+    node.scrollTo({ top: node.scrollHeight, behavior: 'smooth' })
+    clearSettleTimer()
+    settleTimerRef.current = setTimeout(settleJump, 450)
+  }
+
+  const syncAfterContentUpdate = useEffectEvent(() => {
+    const node = ref.current
+    if (!node) {return}
+    if (shouldAutoFollow(stateRef.current)) {
+      followBottom(node, stateRef.current.jumping ? 'smooth' : 'instant')
+    } else {
+      const metrics = readViewportMetrics(node)
+      lastMetricsRef.current = metrics
+      commit(onContentResize(stateRef.current, metrics))
+    }
+  })
+
+  // The follow state belongs to the session, not the container it shares with the last one.
+  useLayoutEffect(() => {
+    sessionRef.current = sessionId
+    clearSettleTimer()
+    stateRef.current = onSessionChange()
+    const node = ref.current
+    if (node) {
+      node.scrollTop = node.scrollHeight
+      lastMetricsRef.current = readViewportMetrics(node)
+      lastScrollTop.current = node.scrollTop
+    } else {
+      lastMetricsRef.current = null
+      lastScrollTop.current = 0
+    }
+  }, [sessionId])
+
+  useLayoutEffect(() => {
+    syncAfterContentUpdate()
+  }, [messages, streaming, bash, asks, pending])
+
+  const handleUpwardIntent = useEffectEvent(() => {
+    const node = ref.current
+    if (!node) {return}
+    clearSettleTimer()
+    const metrics = readViewportMetrics(node)
+    lastMetricsRef.current = metrics
+    commit(onUpwardIntent(stateRef.current, metrics))
+  })
+
+  const handleScrollEnd = useEffectEvent(() => {
+    settleJump()
+  })
+
+  useEffect(() => {
+    const node = ref.current
+    if (!node) {return}
+    let touchStartY: number | null = null
+    const onWheel = (event: WheelEvent) => {
+      if (event.deltaY < 0) {handleUpwardIntent()}
+    }
+    const onTouchStart = (event: TouchEvent) => {
+      touchStartY = event.touches[0]?.clientY ?? null
+    }
+    const onTouchMove = (event: TouchEvent) => {
+      const currentY = event.touches[0]?.clientY
+      if (touchStartY !== null && currentY !== undefined && currentY - touchStartY > 4) {
+        handleUpwardIntent()
+      }
+    }
+    const onTouchEnd = () => {
+      touchStartY = null
+    }
+    const onScrollEnd = () => {
+      handleScrollEnd()
+    }
+    node.addEventListener('wheel', onWheel, { passive: true })
+    node.addEventListener('touchstart', onTouchStart, { passive: true })
+    node.addEventListener('touchmove', onTouchMove, { passive: true })
+    node.addEventListener('touchend', onTouchEnd, { passive: true })
+    node.addEventListener('touchcancel', onTouchEnd, { passive: true })
+    node.addEventListener('scrollend', onScrollEnd)
+    return () => {
+      clearSettleTimer()
+      node.removeEventListener('wheel', onWheel)
+      node.removeEventListener('touchstart', onTouchStart)
+      node.removeEventListener('touchmove', onTouchMove)
+      node.removeEventListener('touchend', onTouchEnd)
+      node.removeEventListener('touchcancel', onTouchEnd)
+      node.removeEventListener('scrollend', onScrollEnd)
+    }
+  }, [sessionId])
+
+  const onScroll = () => {
+    const node = ref.current
+    if (!node) {return}
+    const current = readViewportMetrics(node)
+    const changed = Math.abs(current.scrollTop - lastScrollTop.current) > 0.5
+    lastScrollTop.current = current.scrollTop
+    const next = onViewportScroll(stateRef.current, lastMetricsRef.current, current)
+    lastMetricsRef.current = current
+    if (!next.jumping) {clearSettleTimer()}
+    commit(next)
+    if (changed && !next.jumping) {return next.pinned}
+  }
+
+  const placeAt = (top: number, mode: 'lock' | 'preserve') => {
+    const node = ref.current
+    if (!node) {return}
+    if (mode === 'preserve' && shouldAutoFollow(stateRef.current)) {
+      followBottom(node, stateRef.current.jumping ? 'smooth' : 'instant')
+      return
+    }
+    clearSettleTimer()
+    node.scrollTop = top
+    const metrics = readViewportMetrics(node)
+    lastMetricsRef.current = metrics
+    lastScrollTop.current = metrics.scrollTop
+    commit(mode === 'lock' ? onUpwardIntent(stateRef.current, metrics) : onContentResize(stateRef.current, metrics))
+  }
+
+  const resetToTail = () => {
+    commit(initialThreadScrollState())
+    if (ref.current) {followBottom(ref.current, 'instant')}
+  }
+
+  const toBottom = () => {
+    const node = ref.current
+    if (!node) {return}
+    const metrics = readViewportMetrics(node)
+    const { state: next, scrollMode } = onJumpToBottom(stateRef.current, metrics)
+    lastMetricsRef.current = metrics
+    commit(next)
+    if (scrollMode !== 'none') {
+      followBottom(node, scrollMode)
+    }
+  }
+
+  const scrollOnSend = () => {
+    const node = ref.current
+    if (!node) {
+      stateRef.current = initialThreadScrollState()
+      return
+    }
+    const metrics = readViewportMetrics(node)
+    const { state: next, scrollMode } = onPromptSubmitted(stateRef.current, metrics)
+    lastMetricsRef.current = metrics
+    commit(next)
+    followBottom(node, scrollMode)
+  }
+
+  /** Follows the bottom when pinned and content grows (e.g. streaming or images decoding); never steals scroll when locked. */
+  const observeContent = (node: HTMLDivElement | null) => {
+    content.current?.disconnect()
+    content.current = null
+    if (!node) {return}
+    const observer = new ResizeObserver(() => {
+      const scroll = ref.current
+      if (!scroll) {return}
+      if (shouldAutoFollow(stateRef.current)) {
+        followBottom(scroll, stateRef.current.jumping ? 'smooth' : 'instant')
+      } else {
+        const metrics = readViewportMetrics(scroll)
+        lastMetricsRef.current = metrics
+        commit(onContentResize(stateRef.current, metrics))
+      }
+    })
+    observer.observe(node)
+    const scroll = ref.current
+    if (scroll) {observer.observe(scroll)}
+    content.current = observer
+  }
+  useEffect(() => () => content.current?.disconnect(), [])
+  return { ref, onScroll, showJump, toBottom, scrollOnSend, observeContent, placeAt, resetToTail }
+}
