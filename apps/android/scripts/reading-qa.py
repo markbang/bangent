@@ -34,7 +34,6 @@ MATCH_DEFAULT_ONLY = "65536"
 MAIN_ACTIVITY = f"{APP}/{APP}.MainActivity"
 ALPHA, BETA = "Reading Alpha", "Reading Beta"
 PILL = "Scroll to bottom"
-EARLIER, GAP = "Load earlier messages", "Load missing messages"
 COMPOSER = "Message Bangent…"
 DUMP = "/data/local/tmp/bangent-reading-qa.xml"
 LOOPBACK = build_opener(ProxyHandler({}))
@@ -340,19 +339,36 @@ class ReadingQa:
         y = lambda fraction: str(top + int((bottom - top) * fraction))
         adb("shell", "input", "swipe", str(x), y(start), str(x), y(end), "600")
 
-    def reach_earlier(self, first):
+    def reach_row(self, index):
         for drag in range(11):
             frame = self.ui("Alpha thread", lambda f: f.labeled(COMPOSER) and f.labeled("Back"))
-            if frame.labeled(EARLIER) and frame.row(first):
+            if frame.row(index):
                 return frame
             if drag < 10:
                 self.swipe(frame, 0.15, 0.85)
-        raise RuntimeError(f"Did not reach {EARLIER} and Saved {first} after ten bounded drags")
+        raise RuntimeError(f"Did not reach Saved {index} after ten bounded drags")
 
     def history(self, *ends):
         requests = self.http()["requests"]
         expected = [{"id": "thread", "before": f"hist-a:{end}", "epoch": "hist-a", "trace": "summary"} for end in ends]
         require(requests == expected, f"Expected only these versioned reads {expected}, got {requests}")
+
+    def reads(self):
+        requests = self.http()["requests"]
+        require(all(r["id"] == "thread" and r["epoch"] == "hist-a" and r["trace"] == "summary" for r in requests),
+                f"Every page read is a summary page of this revision: {requests}")
+        return [("after", int(r["after"].split(":")[1])) if "after" in r else ("before", int(r["before"].split(":")[1]))
+                for r in requests]
+
+    def settled_reads(self):
+        """Reads once reading ahead has been quiet for a second."""
+        last = [None, time.monotonic()]
+        def quiet():
+            current = self.reads()
+            if current != last[0]:
+                last[:] = [current, time.monotonic()]
+            return current if time.monotonic() - last[1] >= 1 else None
+        return until("reading ahead settled", quiet)
 
     def open_alpha(self):
         self.ui("chat list", lambda f: f.labeled("Chats") and f.labeled(ALPHA))
@@ -585,7 +601,7 @@ class ReadingQa:
                         observedMs=round((time.monotonic() - t0) * 1000), before=pre, after=post,
                         baselineY=baseline["relativeY"], beforeY=previous_view["relativeY"] if previous_view else None,
                         observedY=actual["relativeY"] if actual else None,
-                        scrollToBottom=bool(frame.labeled(PILL)), gap=bool(frame.labeled(GAP)), visibleRows=visible,
+                        scrollToBottom=bool(frame.labeled(PILL)), visibleRows=visible,
                         shortWindowReads=self.http()["requests"][len(before_state["requests"]):],
                         snapshotDelta=after_snapshot["snapshots"]["thread"] - before_state["snapshots"]["thread"])
         return self.http()["requests"][len(original["requests"]):]
@@ -649,26 +665,33 @@ class ReadingQa:
             self.share_round_trip()
             self.same_view("share-kept-reading-position", mark, capture=True)
 
-        self.tap(self.reach_earlier(72).labeled(EARLIER))
-        until("explicit earlier page was requested", lambda: True if len(self.http()["requests"]) >= 2 else None)
-        self.history(3, 72)
-        self.swipe(self.reach_earlier(48), 0.63, 0.37)
+        self.reach_row(72)
+        until("reading ahead read the page above the snapshot", lambda: True if ("before", 72) in self.reads() else None)
+        self.swipe(self.reach_row(48), 0.63, 0.37)
         old = self.mark("old-before", range(48, 67))
+        scrolled = self.settled_reads()
+        ahead = [end for _, end in scrolled[1:]]
+        require(scrolled[0] == ("before", 3) and all(kind == "before" for kind, _ in scrolled)
+                and ahead[0] == 72 and all(b < a for a, b in zip(ahead, ahead[1:])),
+                f"Scrolling up reads each page above once, newest first: {scrolled}")
+        self.record("scrolled-earlier", reads=scrolled)
         self.click("Back")
         self.open_alpha()
         self.same_view("old-after", old, capture=True)
-        self.history(3, 72, old[0] + 5)
-        self.ui("manual boundary between restored window and live messages", lambda f: f.labeled(GAP))
-        self.history(3, 72, old[0] + 5)
-        self.record("old-window", fixture=self.http())
-        reading_requests = self.http()["requests"]
+        reopened = self.settled_reads()[len(scrolled):]
+        require(reopened and reopened[0] == ("after", old[0] - 1) and len(set(reopened)) == len(reopened),
+                f"Reopening reads forward from the saved row, then only reads ahead: {reopened}")
+        self.record("old-window", reads=reopened, fixture=self.http())
         if self.share:
-            reading_requests += self.same_version_resets(old)
+            self.same_version_resets(old)
 
         thread = self.ui("thread before following the tail", lambda f: f.labeled(COMPOSER) and f.labeled(ALPHA))
+        require(self.share or thread.labeled(PILL), "A window apart from the tail offers the way back to it")
         if thread.labeled(PILL):
             self.tap(thread.labeled(PILL))
         self.tail(95)
+        self.settled_reads()
+        reading_requests = self.http()["requests"]
         pre_append = until("Alpha listening to host SSE", self.active_stream)
         first = self.http("append", post=True)
         self.tail(first["text"])

@@ -98,6 +98,15 @@ def smoke(origin):
 
     earlier = history(cold["history"]["before"], cold["traceEpoch"], trace="summary")
     assert earlier["before"] == "hist-a:48" and len(earlier["messages"]) == 24
+    later = saved("/history", {"after": "hist-a:47", "traceEpoch": cold["traceEpoch"], "trace": "summary"})
+    assert later["after"] == "hist-a:71" and later["messages"][0]["content"].startswith("Saved 47\n"), later["after"]
+    assert saved("/history", {"after": "hist-a:90", "traceEpoch": cold["traceEpoch"], "trace": "summary"})["after"] is None
+    try:
+        saved("/history", {"after": "hist-a:47", "traceEpoch": "hist-old", "trace": "summary"})
+    except HTTPError as error:
+        assert error.code == 409
+    else:
+        raise AssertionError("Forward history accepted a stale trace epoch")
     before_resets = state()
     reset_cursor = cold["cursor"]
     for count in range(3, 6):

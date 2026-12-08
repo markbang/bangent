@@ -155,8 +155,7 @@ class BangentM3eMotionTest {
 
         // 7b. Saved-history M3E search, exact repeated match, and return to the same reading position.
         val draft = "验证 M3E 弹簧按压与回复入场动效"
-        val liveTop = composeRule.prepareLiveReading(composeRule.activity, draft)
-        assertTrue("Opening the live snapshot reads at most the page above it", server.historyRequests.size <= 1)
+        val liveTop = composeRule.prepareLiveReading(composeRule.activity, server, draft)
         composeRule.selectOlderRepeatedMatch(server, recording = true)
         composeRule.backFromSavedHistory(composeRule.activity)
         composeRule.assertLiveReading(draft, liveTop)

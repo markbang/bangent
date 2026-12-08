@@ -277,7 +277,8 @@ class ReadingPositionUiTest {
         store.save(scope(http, thread), testAnchor, ReadingPosition("m14", -14))
         show(http)
         open(thread, label(14))
-        compose.waitUntil(15_000) { "after:hist-a:20" in reads }
+        runCatching { compose.waitUntil(15_000) { "after:hist-a:20" in reads } }
+            .onFailure { throw AssertionError("The window never read past its end; reads were $reads", it) }
         compose.onNodeWithText(label(63)).assertDoesNotExist()
         compose.onNodeWithContentDescription(pill).performClick()
         await(label(63))

@@ -303,8 +303,7 @@ class BangentEmulatorE2eTest {
 
         // 5c. Saved history round trip and complete Markdown copy export.
         val historyDraft = "Keep this draft when I return"
-        val liveTop = composeRule.prepareLiveReading(activity, historyDraft)
-        assertTrue("Opening the live snapshot reads at most the page above it", server.historyRequests.size <= 1)
+        val liveTop = composeRule.prepareLiveReading(activity, server, historyDraft)
         composeRule.selectOlderRepeatedMatch(server)
         composeRule.onNodeWithText("Saved history").assertIsDisplayed()
         waitUntilImeHidden(activity)

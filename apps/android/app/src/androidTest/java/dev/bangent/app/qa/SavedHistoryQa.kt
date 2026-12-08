@@ -12,6 +12,7 @@ import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.junit4.ComposeTestRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -36,12 +37,32 @@ private const val THREAD_TAG = "chat_thread"
 private const val COMPOSER = "Message Bangent…"
 private const val QUERY = "jitter"
 
-internal fun ComposeTestRule.prepareLiveReading(activity: Activity, draft: String): Float {
+internal fun ComposeTestRule.prepareLiveReading(activity: Activity, server: FakeBangentServer, draft: String): Float {
     onNodeWithContentDescription(COMPOSER).performTextInput(draft)
     hideSoftKeyboard(activity)
     waitUntilImeHidden(activity)
-    onNodeWithTag(THREAD_TAG).performScrollToIndex(0)
+    onNodeWithTag(THREAD_TAG).performScrollToNode(hasText(FakeBangentServer.RECENT_PROMPT))
+    waitForReadAhead(server)
+    val pages = server.historyRequests.toList()
+    assertTrue("Reading ahead reads each page above once, newest first: $pages",
+        pages.all { it.epoch == "e1" && it.trace == "summary" && it.compact == null } &&
+            pages.map { it.before.removePrefix("e1:").toInt() }.zipWithNext().all { (a, b) -> b < a })
     return liveReadingTop()
+}
+
+/** Reading ahead settles once no read has started and none is loading for a while. */
+private fun ComposeTestRule.waitForReadAhead(server: FakeBangentServer) {
+    var reads = -1
+    var quietSince = 0L
+    waitUntil(timeoutMillis = 15_000L) {
+        val now = SystemClock.uptimeMillis()
+        val loading = onAllNodesWithText("Loading messages…").fetchSemanticsNodes().isNotEmpty()
+        if (loading || server.historyRequests.size != reads) {
+            reads = server.historyRequests.size
+            quietSince = now
+        }
+        now - quietSince >= 1_000L
+    }
 }
 
 internal fun ComposeTestRule.liveReadingTop(): Float = onNodeWithText(FakeBangentServer.RECENT_PROMPT)

@@ -182,6 +182,18 @@ const server = serve({
         matchIndex: 0, offset: 0, length: 6, field: 'text' }] : []
       return json({ hits, next: null, traceEpoch: revision })
     }
+    if (action === 'history' && searchParams.has('after')) {
+      const after = searchParams.get('after')
+      const epoch = searchParams.get('traceEpoch')
+      requests.push({ id, after, epoch, trace })
+      const match = /^([\w-]+):(\d+)$/.exec(after)
+      const start = Number(match?.[2] ?? -1)
+      if (epoch !== revision || match?.[1] !== revision || start < 0 || start >= saved.length || trace !== 'summary') {
+        return failure('stale-cursor', 409)
+      }
+      const end = Math.min(saved.length, start + 24)
+      return json({ after: end < saved.length ? `${revision}:${end}` : null, messages: saved.slice(start, end) })
+    }
     if (action === 'history') {
       const previous = searchParams.get('before')
       const epoch = searchParams.get('traceEpoch')
