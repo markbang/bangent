@@ -13,7 +13,7 @@ const range = (from: number, to: number) => Array.from({ length: to - from }, (_
 const texts = (messages: ReadonlyArray<Message>) => messages.map((entry) => entry.role === 'user' ? entry.content : entry.role)
 
 /** A session whose snapshot holds Pi messages 10 and 11; the stream stays open until the test ends. */
-async function open(client: Partial<SessionSyncClient>) {
+async function open(client: Partial<SessionSyncClient>, first?: Promise<SessionSnapshot | undefined>) {
   const abort = new AbortController()
   const snapshot: SessionSnapshot = {
     session: { id: 's1', project: '.', cwd: '/workspace', title: 'Paging' },
@@ -45,11 +45,12 @@ async function open(client: Partial<SessionSyncClient>) {
     onLoad: (load: SessionLoad) => {if (load.status === 'ready') {ready.resolve()}},
     onMoved: () => {},
     onWarn: (text) => {warnings.push(text)},
+    first,
     wait: async () => !abort.signal.aborted,
   })
   void controller.start()
   await ready.promise
-  return { controller, gets: () => gets, warnings, close: () => abort.abort() }
+  return { controller, snapshot, gets: () => gets, warnings, close: () => abort.abort() }
 }
 
 describe('a restored window pages both ways', () => {
@@ -124,6 +125,23 @@ describe('a restored window pages both ways', () => {
     const session = await open({ history: async () => {reads++; return { messages: [], before: null }} })
     expect(await session.controller.loadEarlier('r0')).toBeUndefined()
     expect(reads).toBe(0)
+    session.close()
+  })
+})
+
+describe('a first page read early', () => {
+  test('is the first snapshot, so the page asks for none of its own', async () => {
+    const plain = await open({})
+    plain.close()
+    const session = await open({}, Promise.resolve({ ...plain.snapshot, draft: 'from the early read' }))
+    expect(session.gets()).toBe(0)
+    expect(session.controller.current().snapshot?.draft).toBe('from the early read')
+    session.close()
+  })
+
+  test('that failed leaves the page to read the snapshot itself', async () => {
+    const session = await open({}, Promise.resolve(undefined))
+    expect(session.gets()).toBe(1)
     session.close()
   })
 })

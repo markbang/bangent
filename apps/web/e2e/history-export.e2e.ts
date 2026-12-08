@@ -19,11 +19,12 @@ async function ownerApi(page: Page) {
 }
 
 async function turn(api: Awaited<ReturnType<typeof ownerApi>>, id: string, text: string) {
+  const sent = Date.now()
   await api.prompt(id, { text })
   await expect.poll(async () => {
     const { view } = await api.get(id, { compact: true })
     return !view.running && view.messages.at(-1)?.role === 'assistant'
-      && view.messages.some((entry) => entry.role === 'user' && (typeof entry.content === 'string' ? entry.content === text : entry.content.some((part) => part.type === 'text' && part.text === text)))
+      && (view.messages.at(-1)?.timestamp ?? 0) >= sent
   }, { timeout: 30_000 }).toBe(true)
 }
 

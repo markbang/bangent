@@ -32,6 +32,8 @@ export function useReadingPosition({ session, owner, snapshot, cached, paused, n
   const visitRef = useRef<Visit>({ attempted: false })
   const [restored, setRestored] = useState<RestoredPage>()
   const [restoring, setRestoring] = useState<object>()
+  // Until a visit has looked for its saved position, nothing may read ahead: it could be about to show another window.
+  const [decided, setDecided] = useState<{ marker: object; key: string }>()
   const key = readingKey(owner, session, snapshot?.traceEpoch)
   const page = key && restored?.visit === marker && restored.key === key ? restored : undefined
   const stop = (visit: Visit) => {
@@ -95,8 +97,13 @@ export function useReadingPosition({ session, owner, snapshot, cached, paused, n
       }
       return
     }
-    if (visit.attempted) {return}
+    const decide = () => setDecided((current) => current?.marker === marker && current.key === key ? current : { marker, key })
+    if (visit.attempted) {
+      decide()
+      return
+    }
     visit.attempted = true
+    decide()
     const position = readPosition(key)
     if (!position) {return}
     const index = readingIndex(position.id)
@@ -159,5 +166,6 @@ export function useReadingPosition({ session, owner, snapshot, cached, paused, n
     setRestored(undefined)
   }
 
-  return { page, restoring: restoring === marker, extendPage, cancel, release, record }
+  const undecided = key !== undefined && (decided?.marker !== marker || decided.key !== key)
+  return { page, restoring: restoring === marker || undecided, extendPage, cancel, release, record }
 }

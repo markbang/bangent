@@ -18,11 +18,11 @@ async function fixture(page: Page, origin: string) {
     return id
   }
   const turn = async (id: string, text: string) => {
+    const sent = Date.now()
     await api.prompt(id, { text })
     await expect.poll(async () => {
       const { view } = await api.get(id, { compact: true })
-      return !view.running && view.messages.at(-1)?.role === 'assistant' && view.messages.some((entry) =>
-        entry.role === 'user' && (typeof entry.content === 'string' ? entry.content === text : entry.content.some((part) => part.type === 'text' && part.text === text)))
+      return !view.running && view.messages.at(-1)?.role === 'assistant' && (view.messages.at(-1)?.timestamp ?? 0) >= sent
     }, { timeout: 30_000 }).toBe(true)
   }
   return { api, create, turn }
@@ -280,7 +280,8 @@ test('seeks a far compact page with bounded versioned history; newer navigation 
   await page.reload()
   await ui.ready(alpha, 'Latest page end')
   await ui.tail()
-  expect(ui.reads).toHaveLength(0)
+  // The position saved for the old transcript is not sought: the page may read ahead above the tail, never forward to it.
+  expect(ui.reads.filter((url) => url.searchParams.has('after'))).toHaveLength(0)
 })
 
 test('keeps locked reading through an idless SSE reset, but tails a replaced transcript', async ({ page, baseURL }) => {
@@ -288,8 +289,9 @@ test('keeps locked reading through an idless SSE reset, but tails a replaced tra
   const { api, create, turn } = await fixture(page, baseURL!)
   const id = await create('Reset while reading')
   const first = 'Already loaded prefix'
-  await turn(id, `${first}\n\n${line.repeat(2900)}`)
-  for (let i = 0; i < 8; i++) {await turn(id, `Reset fixture ${i}\n\n${line.repeat(45)}`)}
+  // The whole transcript fits the snapshot's first page; the turn that arrives during recovery moves its start forward.
+  await turn(id, `${first}\n\n${line.repeat(150)}`)
+  for (let i = 0; i < 6; i++) {await turn(id, `Reset fixture ${i}\n\n${line.repeat(20)}`)}
   const before = await api.get(id, { compact: true })
   expect(before.history.before).toBeNull()
   expect(before.traceEpoch).toBeTruthy()
@@ -310,7 +312,7 @@ test('keeps locked reading through an idless SSE reset, but tails a replaced tra
   const ui = thread(page)
   await page.emulateMedia({ reducedMotion: 'reduce' })
   await page.goto(`/s/${id}`)
-  await ui.ready(id, 'Reset fixture 7')
+  await ui.ready(id, 'Reset fixture 5')
   const saved = await ui.offTail()
   await page.route(`**/api/sessions/${id}?compact=1`, async (route) => {
     const response = await route.fetch()
@@ -327,7 +329,7 @@ test('keeps locked reading through an idless SSE reset, but tails a replaced tra
   }, { times: 1 })
 
   try {
-    await turn(id, `Arrived before the replacement snapshot\n\n${line.repeat(3800)}`)
+    await turn(id, `Arrived before the replacement snapshot\n\n${line.repeat(400)}`)
     sendReset.resolve()
     await snapshotHeld.promise
     await page.evaluate(() => new Promise<void>((resolve) => {requestAnimationFrame(() => requestAnimationFrame(() => resolve()))}))
@@ -401,7 +403,8 @@ test.describe('scrolling pages a restored compact history window both ways', () 
       ]) {await turn(id, prompt)}
       const snapshot = await api.get(id, { compact: true })
       const snapshotBase = parseCursor(snapshot.history.before!)!.seq
-      const marker = scenario === 'separated' ? upperMarker : nearMarker
+      // Separated: pages away from the snapshot. Adjacent: the message just before it, so the restored page reaches the tail.
+      const marker = scenario === 'separated' ? upperMarker : 'Divider E'
       const ui = thread(page)
       const target = ui.users.filter({ hasText: marker })
       const start = ui.port.getByTestId('history-start')
@@ -443,7 +446,7 @@ test.describe('scrolling pages a restored compact history window both ways', () 
       await page.emulateMedia({ reducedMotion: 'reduce' })
       await page.goto(`/s/${id}`)
       await ui.ready(id, lastMarker)
-      await expect(target).toHaveCount(0)
+      expect(snapshot.view.messages.some((entry) => entry.role === 'user' && JSON.stringify(entry.content).includes(marker))).toBe(false)
       await expect(start.getByRole('button')).toHaveCount(0)
       for (let i = 0; i < 6 && await target.count() === 0; i++) {
         const first = await firstIndex()
@@ -528,7 +531,7 @@ test.describe('scrolling pages a restored compact history window both ways', () 
         const first = await firstIndex()
         const before = ui.reads.length
         await ui.top()
-        await expect.poll(firstIndex).toBeLessThan(first)
+        await expect.poll(async () => (await start.count()) === 0 || (await firstIndex()) < first).toBe(true)
         expect(await ui.settled() - before).toBeLessThanOrEqual(2)
       }
       await expect(ui.users.first()).toContainText(firstMarker)

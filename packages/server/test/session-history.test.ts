@@ -17,7 +17,7 @@ afterEach(async () => {
   cleanup()
 })
 
-/** Two prompts whose replies echo them: well over one 300 KB page of transcript. */
+/** Two prompts whose replies echo them: each message larger than a page, so every page holds one. */
 async function longSession(server: Booted): Promise<string> {
   const id = await server.session()
   for (let at = 0; at < 2; at++) {

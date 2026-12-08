@@ -1,7 +1,7 @@
 # 0032 — The transcript is one window that pages both ways
 
 Date: 2026-12-08
-Status: accepted
+Status: accepted; amended by 0033 (page budgets: the snapshot carries 32 KB, a cursor page 64 KB)
 
 ## Context
 

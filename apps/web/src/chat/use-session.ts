@@ -5,6 +5,7 @@ import { api } from '../api'
 import { warn } from '../warn'
 import { agentRetryMs, createRetryWaiter, isAgentRestarting } from './agent-restart'
 import { combineAbortSignals } from './combine-abort-signals'
+import { takeEarly } from './early-snapshot'
 import { readCompactPage } from './reading-position'
 import type { ReadingPage } from './reading-position'
 
@@ -61,6 +62,8 @@ export function createSessionSync(options: {
   wait?: (ms: number) => Promise<boolean>
   wake?: () => void
   onWarn?: (message: string, error: unknown) => void
+  /** A snapshot read already under way; the first load uses it when it succeeds. */
+  first?: Promise<SessionSnapshot | undefined> | undefined
   retryMs?: number
   idleMs?: number
 }): SessionSyncController {
@@ -108,10 +111,13 @@ export function createSessionSync(options: {
     wake()
   }
 
+  let first = options.first
   const fetchSnapshot = async () => {
     let next: SessionSnapshot
+    const early = first
+    first = undefined
     try {
-      next = await client.get(options.sessionId, { compact: true, signal: options.signal })
+      next = (early && await early) ?? await client.get(options.sessionId, { compact: true, signal: options.signal })
     } catch (error) {
       if (error instanceof ApiError && (error.status === 404 || error.status === 400)) {
         if (live()) {options.onLoad({ status: 'missing' })}
@@ -295,6 +301,7 @@ export function useSession(sessionId: string | undefined, { onMoved }: { onMoved
       isLive: () => run === generation.current,
       onLoad: (load) => setResult({ visit, load }),
       onMoved: notifyMoved,
+      first: takeEarly(sessionId),
       schedule: (publish) => {
         if (frame !== 0) {return}
         frame = requestAnimationFrame(() => {

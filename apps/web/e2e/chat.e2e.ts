@@ -1246,11 +1246,11 @@ test('finds an old repeated match without backfilling history or disturbing the 
   const errors = trackErrors(page)
   await page.setViewportSize({ width: 1440, height: 900 })
   await open(page)
-  // Two prompts this size fill more than one 300 kB page, so the newest page cannot hold the first one.
+  // The first prompt is larger than the snapshot's page; the newest fits in it and is screens tall, so nothing is read ahead.
   const api = await ownerApi(page)
   const session = await api.sessions.create({ project: 'app' })
-  const filler = `\n${'Pagination filler. '.repeat(8).trimEnd()}`.repeat(1000)
-  for (const text of [`oldest first; oldest second.${filler}`, `newest${filler}`]) {
+  const line = `\n${'Pagination filler. '.repeat(8).trimEnd()}`
+  for (const text of [`oldest first; oldest second.${line.repeat(1000)}`, `newest${line.repeat(160)}`]) {
     await api.sessions.prompt(session.id, { text })
     await expect.poll(async () => {
       const { view } = await api.sessions.get(session.id)
@@ -1345,7 +1345,11 @@ test('finds an old repeated match without backfilling history or disturbing the 
   await expect(page.getByTestId('attachment-name')).toHaveText('example.txt')
   expect(await thread.evaluate((node) => node.scrollTop)).toBe(scrollTop)
   await search.press('Escape')
-  await thread.evaluate((node) => { node.scrollTop = 0 })
+  for (let i = 0; i < 4 && await thread.getByTestId('history-start').count() > 0; i++) {
+    const shown = await thread.locator('[data-reading-anchor]').count()
+    await thread.evaluate((node) => { node.scrollTop = 0 })
+    await expect.poll(async () => (await thread.getByTestId('history-start').count()) === 0 || (await thread.locator('[data-reading-anchor]').count()) > shown).toBe(true)
+  }
   await expect(thread.getByTestId('user-message')).toHaveCount(3)
   await expect(thread.getByTestId('history-start')).toHaveCount(0)
   expect(errors).toEqual([])

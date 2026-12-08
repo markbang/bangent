@@ -1,7 +1,7 @@
 import { createSessionView, formatCursor, parseCursor } from '@bangent/protocol';
 import type { SessionHistory, SessionHistoryAfter, SessionSnapshot, TraceHistory, TraceSnapshot } from '@bangent/protocol';
 import { streamSSE } from 'hono/streaming'
-import { compactMessage, lightRecord, pageBytes, pageEnd, pageStart, summaryPage, summaryView, traceDetails } from '../sessions/transcript-page'
+import { compactMessage, lightRecord, pageBytes, pageEnd, pageStart, snapshotBytes, summaryPage, summaryView, traceDetails } from '../sessions/transcript-page'
 import { createTranscriptSearch, parseSearch, searchBodyBytes } from '../sessions/transcript-search'
 import { ApiError, readJson } from '@bangent/internal/http'
 import { message } from './context'
@@ -36,7 +36,7 @@ export function transcriptRoutes(app: AgentRoutes, { pi, heartbeatMs, sseQueueLi
         } satisfies TraceSnapshot)
       }
       const compact = c.req.query('compact') === '1'
-      const start = pageStart(messages, messages.length, pageBytes, compact)
+      const start = pageStart(messages, messages.length, snapshotBytes, compact)
       const page = messages.slice(start)
       const saved = compact ? new Set(page.flatMap((entry) => entry.role === 'toolResult' ? [entry.toolCallId] : [])) : undefined
       return c.json({

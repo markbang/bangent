@@ -1,7 +1,10 @@
 import type { AgentMessage, AssistantMessage, JsonObject, SessionRecord, SessionView, TextContent, TraceDetails, TraceMessage, TraceSummaryContent } from '@bangent/protocol'
 
-/** JSON bytes of one page of Pi's messages: a few hundred KB to send, not the whole transcript. */
-export const pageBytes = 300_000
+/** JSON bytes of one page of Pi's messages read with a cursor: a few screens, quick to draw, not the whole transcript. */
+export const pageBytes = 64_000
+
+/** JSON bytes of the newest page a snapshot carries: what the first screen draws before reading ahead. */
+export const snapshotBytes = 32_000
 
 const bytesOf = (message: unknown) => JSON.stringify(message).length
 const summaryPageMessages = 64
@@ -133,15 +136,17 @@ export function summaryPage(messages: ReadonlyArray<AgentMessage>, end: number) 
   return { start, messages: page.reverse() }
 }
 
-/** Where a page that starts at Pi message `start` ends: within `budget` bytes, and never between a tool call and its result. */
+/**
+ * Where a page that starts at Pi message `start` ends: at the message that brings it to `budget` bytes, or the newest, and
+ * never between a tool call and its result. It includes the message that crosses the budget, so the conversation below a
+ * restored position is never a few short rows before a long one.
+ */
 export function pageEnd(messages: ReadonlyArray<AgentMessage>, start: number, budget = pageBytes, compact = false): number {
   let end = start
   let bytes = 0
-  while (end < messages.length) {
-    const size = bytesOf(compact ? compactMessage(messages[end]) : messages[end])
-    if (bytes > 0 && bytes + size > budget) {break}
+  while (end < messages.length && bytes < budget) {
+    bytes += bytesOf(compact ? compactMessage(messages[end]) : messages[end])
     end++
-    bytes += size
   }
   while (end < messages.length && messages[end].role === 'toolResult') {end++}
   return end

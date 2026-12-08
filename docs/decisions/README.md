@@ -32,7 +32,8 @@ Each record says why bangent is built the way it is, as of its date. How the sys
 | [0029](0029-session-list-pages.md) | The rail reads one page of sessions at a time | |
 | [0030](0030-a-prompt-is-idempotent.md) | A prompt is idempotent by its request id | 0031 |
 | [0031](0031-a-receipt-is-kept-in-the-session-file.md) | A submission's receipt is kept in the session file | |
-| [0032](0032-the-transcript-is-one-window.md) | The transcript is one window that pages both ways | |
+| [0032](0032-the-transcript-is-one-window.md) | The transcript is one window that pages both ways | 0033 |
+| [0033](0033-the-first-screen-is-one-small-page.md) | The first screen is one small page, read while the page signs in | |
 
 An amended record keeps its text; its `Status` line names what changed and where.
 
