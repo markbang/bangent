@@ -1319,6 +1319,7 @@ private fun LazyListState.viewportMetrics(): ViewportMetrics {
         canScrollForward = canScrollForward,
         canScrollBackward = canScrollBackward,
         isScrollInProgress = isScrollInProgress,
+        firstVisibleKey = info.visibleItemsInfo.firstOrNull { it.index == firstVisibleItemIndex }?.key,
     )
 }
 

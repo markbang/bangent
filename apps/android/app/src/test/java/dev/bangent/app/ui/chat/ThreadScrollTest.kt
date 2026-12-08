@@ -67,6 +67,35 @@ class ThreadScrollTest {
     }
 
     @Test
+    fun `a page read ahead above the reader keeps the bottom pin while a reply grows`() {
+        val initial = ThreadScrollState(pinnedToBottom = true, hasPositionedInitial = true)
+        val atBottom = ViewportMetrics(
+            totalItemsCount = 10,
+            firstVisibleIndex = 7,
+            firstVisibleOffset = 200,
+            lastVisibleIndex = 9,
+            distanceToBottomPx = 0,
+            canScrollForward = false,
+            canScrollBackward = true,
+            isScrollInProgress = false,
+            firstVisibleKey = "m7",
+        )
+        val prependedAndGrew = atBottom.copy(
+            totalItemsCount = 26,
+            firstVisibleIndex = 23,
+            lastVisibleIndex = 25,
+            distanceToBottomPx = 180,
+            canScrollForward = true,
+        )
+
+        val next = onViewportChanged(initial, atBottom, prependedAndGrew, thresholdPx, jumpingToBottom = false)
+        assertTrue(next.pinnedToBottom)
+
+        val scrolledToAnotherRow = prependedAndGrew.copy(firstVisibleKey = "m6", firstVisibleOffset = 40)
+        assertFalse(onViewportChanged(initial, prependedAndGrew, scrolledToAnotherRow, thresholdPx, jumpingToBottom = false).pinnedToBottom)
+    }
+
+    @Test
     fun `scrolling upward locks reading position and shows pill until returning to bottom`() {
         val initial = ThreadScrollState(pinnedToBottom = true, hasPositionedInitial = true)
         val atBottom = ViewportMetrics(

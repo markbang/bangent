@@ -13,6 +13,8 @@ data class ViewportMetrics(
     val canScrollForward: Boolean,
     val canScrollBackward: Boolean,
     val isScrollInProgress: Boolean,
+    /** The first visible row's key: a page read in above it moves its index, not the row. */
+    val firstVisibleKey: Any? = null,
 )
 
 data class ThreadScrollState(
@@ -74,7 +76,7 @@ fun onViewportChanged(
     val grewAtBottom = !current.isScrollInProgress &&
         previous != null &&
         previous.totalItemsCount > 0 &&
-        current.firstVisibleIndex == previous.firstVisibleIndex &&
+        (current.firstVisibleKey?.let { it == previous.firstVisibleKey } ?: (current.firstVisibleIndex == previous.firstVisibleIndex)) &&
         current.firstVisibleOffset == previous.firstVisibleOffset &&
         (
             current.distanceToBottomPx > previous.distanceToBottomPx ||
