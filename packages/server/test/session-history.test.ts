@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { formatCursor, parseCursor, paths } from '@bangent/protocol'
-import type { JsonObject, SessionHistory, SessionSnapshot, TraceDetails, TraceHistory, TraceSnapshot } from '@bangent/protocol'
+import type { JsonObject, SessionHistory, SessionHistoryAfter, SessionSnapshot, TraceDetails, TraceHistory, TraceSnapshot } from '@bangent/protocol'
 import { boot, cleanup, follow, frames, settled, tempBase } from './helpers'
 import type { Booted } from './helpers'
 
@@ -53,6 +53,39 @@ describe('a long transcript arrives a page at a time', () => {
     expect(all.flatMap((message) => (message.role === 'system' ? [] : [message.role]))).toEqual(['user', 'assistant', 'user', 'assistant'])
     expect(all.some((message) => message.role === 'system')).toBe(true)
     expect(snapshot.view.messages.length).toBeLessThan(all.length)
+  }, 120_000)
+
+  test('pages read forward from a cursor reach the newest message, in order, never starting on a tool result', async () => {
+    const server = await start()
+    const id = await longSession(server)
+    await server.prompt(id, '[[bash: echo forward]]')
+    await follow(server, id, settled, { from: await server.snapshot(id) })
+    const full = await server.call<SessionSnapshot>('GET', `/api/sessions/${id}`)
+    const epoch = parseCursor(full.body.cursor ?? '')?.epoch
+    if (!epoch) {throw new Error('The snapshot has no cursor')}
+    const tail = full.body.view.messages
+    const total = (parseCursor(full.body.history.before ?? '')?.seq ?? 0) + tail.length
+
+    const read: Array<unknown> = []
+    let after: string | null = formatCursor({ epoch, seq: 0 })
+    let pages = 0
+    while (after !== null) {
+      const answer: { status: number; body: SessionHistoryAfter } = await server.call<SessionHistoryAfter>('GET', `/api/sessions/${id}/history?after=${encodeURIComponent(after)}`)
+      expect(answer.status).toBe(200)
+      expect(answer.body.messages.length).toBeGreaterThan(0)
+      expect(answer.body.messages[0].role).not.toBe('toolResult')
+      read.push(...answer.body.messages)
+      after = answer.body.after
+      pages++
+    }
+    expect(pages).toBeGreaterThan(1)
+    expect(read).toHaveLength(total)
+    expect(read.slice(-tail.length)).toEqual(tail)
+
+    const stale = await server.call('GET', `/api/sessions/${id}/history?after=${encodeURIComponent(formatCursor({ epoch: 'other', seq: 0 }))}`)
+    expect(stale.status).toBe(409)
+    const summary = await server.call('GET', `/api/sessions/${id}/history?after=${encodeURIComponent(formatCursor({ epoch, seq: 0 }))}&trace=summary`)
+    expect(summary.status).toBe(400)
   }, 120_000)
 
   test('a short transcript arrives whole', async () => {

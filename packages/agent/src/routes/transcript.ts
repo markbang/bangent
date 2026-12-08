@@ -1,7 +1,7 @@
 import { createSessionView, formatCursor, parseCursor } from '@bangent/protocol';
-import type { SessionHistory, SessionSnapshot, TraceHistory, TraceSnapshot } from '@bangent/protocol';
+import type { SessionHistory, SessionHistoryAfter, SessionSnapshot, TraceHistory, TraceSnapshot } from '@bangent/protocol';
 import { streamSSE } from 'hono/streaming'
-import { compactMessage, lightRecord, pageBytes, pageStart, summaryPage, summaryView, traceDetails } from '../sessions/transcript-page'
+import { compactMessage, lightRecord, pageBytes, pageEnd, pageStart, summaryPage, summaryView, traceDetails } from '../sessions/transcript-page'
 import { createTranscriptSearch, parseSearch, searchBodyBytes } from '../sessions/transcript-search'
 import { ApiError, readJson } from '@bangent/internal/http'
 import { message } from './context'
@@ -73,14 +73,23 @@ export function transcriptRoutes(app: AgentRoutes, { pi, heartbeatMs, sseQueueLi
 
   app.get('/api/sessions/:id/history', async (c) => {
     const row = rowOf(c)
-    const raw = c.req.query('before')
+    const rawAfter = c.req.query('after')
+    const raw = rawAfter ?? c.req.query('before')
     const cursor = raw === undefined ? undefined : parseCursor(raw)
-    if (!cursor) {throw new ApiError(400, 'invalid-cursor', 'Send ?before= with the `history.before` cursor of the page to load the one before it.')}
+    if (!cursor) {throw new ApiError(400, 'invalid-cursor', 'Send ?before= with the `history.before` cursor of the page to load the one before it, or ?after= with a cursor to load the page from it.')}
     const traceEpoch = c.req.query('traceEpoch')
     const live = traceEpoch === undefined ? await ensure(c, row) : liveOf(row)
     if (!live || (traceEpoch !== undefined && traceEpoch !== live.transcriptEpoch)) {throw staleTranscript()}
     const { messages } = live.view
     const summary = c.req.query('trace') === 'summary'
+    if (rawAfter !== undefined) {
+      if (summary) {throw new ApiError(400, 'invalid-query', '?after= pages the compact and full transcripts; trace=summary pages only with ?before=.')}
+      if (cursor.epoch !== live.epoch || cursor.seq > messages.length) {throw staleTranscript()}
+      const compact = c.req.query('compact') === '1'
+      const end = pageEnd(messages, cursor.seq, pageBytes, compact)
+      const page = messages.slice(cursor.seq, end)
+      return c.json({ messages: compact ? page.map(compactMessage) : page, after: end < messages.length ? formatCursor({ epoch: live.epoch, seq: end }) : null } satisfies SessionHistoryAfter)
+    }
     const epoch = summary ? live.transcriptEpoch : live.epoch
     if (cursor.epoch !== epoch || cursor.seq > messages.length) {throw staleTranscript()}
     if (summary) {

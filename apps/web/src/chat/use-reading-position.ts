@@ -2,7 +2,7 @@ import type { SessionSnapshot } from '@bangent/sdk'
 import { useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { RefObject } from 'react'
 import { api } from '../api'
-import { measurePosition, readingIndex, readingKey, readPosition, readReadingPage, scrollTopForPosition, writePosition } from './reading-position'
+import { fromCall, measurePosition, readingIndex, readingKey, readPosition, readReadingPage, scrollTopForPosition, writePosition } from './reading-position'
 import type { ReadingPage, ReadingPosition } from './reading-position'
 import type { SessionLoad } from './use-session'
 
@@ -31,8 +31,13 @@ export function useReadingPosition({ session, owner, snapshot, cached, paused, n
   const marker = useMemo(() => ({ session, owner }), [session, owner])
   const visitRef = useRef<Visit>({ attempted: false })
   const [restored, setRestored] = useState<RestoredPage>()
+  const [restoring, setRestoring] = useState<object>()
   const key = readingKey(owner, session, snapshot?.traceEpoch)
   const page = key && restored?.visit === marker && restored.key === key ? restored : undefined
+  const stop = (visit: Visit) => {
+    stopAttempt(visit)
+    setRestoring(undefined)
+  }
 
   useLayoutEffect(() => {
     const visit: Visit = { attempted: false }
@@ -41,7 +46,7 @@ export function useReadingPosition({ session, owner, snapshot, cached, paused, n
     window.addEventListener('pagehide', flush)
     return () => {
       flush()
-      stopAttempt(visit)
+      stop(visit)
       window.removeEventListener('pagehide', flush)
     }
   }, [marker])
@@ -50,7 +55,7 @@ export function useReadingPosition({ session, owner, snapshot, cached, paused, n
     const visit = visitRef.current
     visit.attempted = true
     if (visit.attempt?.page) {setRestored(undefined)}
-    stopAttempt(visit)
+    stop(visit)
   }
 
   const restorePosition = useEffectEvent(() => {
@@ -85,7 +90,7 @@ export function useReadingPosition({ session, owner, snapshot, cached, paused, n
     const pending = visit.attempt
     if (pending) {
       if (page && pending.page === page) {
-        stopAttempt(visit)
+        stop(visit)
         if (!apply(pending.position)) {setRestored(undefined)}
       }
       return
@@ -105,19 +110,19 @@ export function useReadingPosition({ session, owner, snapshot, cached, paused, n
     }
     if (!snapshot.before) {return}
     const controller = new AbortController()
-    const timeout = setTimeout(() => stopAttempt(visit), 5000)
+    const timeout = setTimeout(() => stop(visit), 5000)
     const attempt: Attempt = { controller, timeout, position }
     visit.attempt = attempt
+    setRestoring(marker)
     const local = cached !== undefined && cached.traceEpoch === snapshot.traceEpoch && index >= cached.base && index < cached.base + cached.view.messages.length
     const base = local ? Math.max(cached.base, index - 8) : 0
-    const end = Math.min(snapshot.base, index + 5)
     const getPage = local
-      ? Promise.resolve({ base, messages: cached.view.messages.slice(base - cached.base, end - cached.base) })
+      ? Promise.resolve(fromCall({ base, messages: cached.view.messages.slice(base - cached.base) }))
       : readReadingPage(api.sessions, session, snapshot.traceEpoch, snapshot.before, index, controller.signal)
     void getPage.then((result) => {
       if (visit.attempt !== attempt) {return}
       if (!result) {
-        stopAttempt(visit)
+        stop(visit)
         writePosition(key, undefined)
         return
       }
@@ -125,7 +130,7 @@ export function useReadingPosition({ session, owner, snapshot, cached, paused, n
       attempt.page = { ...result, key, visit: marker }
       setRestored(attempt.page)
     }, () => {
-      if (visit.attempt === attempt) {stopAttempt(visit)}
+      if (visit.attempt === attempt) {stop(visit)}
     })
   })
 
@@ -148,5 +153,11 @@ export function useReadingPosition({ session, owner, snapshot, cached, paused, n
     setRestored((current) => current && current === previous ? { ...current, ...next } : current)
   }
 
-  return { page, extendPage, cancel, record }
+  /** Leaves the restored window for the live tail. */
+  const release = () => {
+    cancel()
+    setRestored(undefined)
+  }
+
+  return { page, restoring: restoring === marker, extendPage, cancel, release, record }
 }

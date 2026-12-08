@@ -45,11 +45,6 @@ const styles = create({
     lineHeight: type.captionLineHeight,
     color: color.ink2,
   },
-  earlier: {
-    display: 'flex',
-    justifyContent: 'center',
-    paddingBlockEnd: space.sm,
-  },
   text: {
     margin: 0,
     whiteSpace: 'pre-wrap',
@@ -164,10 +159,6 @@ export const MessageList = memo(function MessageList({
   view,
   sessionId,
   base = 0,
-  earlier,
-  loadingEarlier = false,
-  disableEarlier = false,
-  historyGap = false,
   partial = false,
   pending = [],
   awaiting = false,
@@ -177,10 +168,6 @@ export const MessageList = memo(function MessageList({
   sessionId?: string | undefined
   /** Pi's index of `view.messages[0]`, so block ids stay absolute across a page loaded before this one. */
   base?: number
-  earlier?: (() => void) | undefined
-  loadingEarlier?: boolean
-  disableEarlier?: boolean
-  historyGap?: boolean
   partial?: boolean
   pending?: ReadonlyArray<PendingSubmission>
   /** A run has started but Pi has not written anything yet: the reply's own row stands in. */
@@ -191,13 +178,6 @@ export const MessageList = memo(function MessageList({
   const blocks = useMemo(() => blocksOf(view, t, base), [view, t, base])
   return (
     <ol data-testid="message-list" aria-live={partial ? 'off' : 'polite'} {...props(styles.list)}>
-      {earlier ? (
-        <li {...props(styles.earlier)}>
-          <Button variant="quiet" disabled={loadingEarlier || disableEarlier} onClick={earlier} data-testid={historyGap ? 'load-history-gap' : 'load-earlier'}>
-            {t(loadingEarlier ? 'common.loading' : historyGap ? 'transcript.loadHistoryGap' : 'transcript.loadEarlier')}
-          </Button>
-        </li>
-      ) : null}
       {blocks.map((block, index) => {
         const savedIndex = readingIndex(block.id)
         const anchor = savedIndex !== undefined && savedIndex < base + view.messages.length ? block.id : undefined
