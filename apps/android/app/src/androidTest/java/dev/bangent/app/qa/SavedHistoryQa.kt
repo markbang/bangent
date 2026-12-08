@@ -90,6 +90,7 @@ internal fun ComposeTestRule.waitForHistoryCount(count: String) {
 }
 
 internal fun ComposeTestRule.selectOlderRepeatedMatch(server: FakeBangentServer, recording: Boolean = false) {
+    waitForReadAhead(server)
     val historyBefore = server.historyRequests.toList()
     val searchBefore = server.searchCursors.size
     if (recording) Log.i(HISTORY_QA_LOG, "history-search-open")
