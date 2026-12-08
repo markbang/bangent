@@ -13,6 +13,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -467,7 +468,7 @@ class ChatScreenUiTest {
 
     @Test
     @Config(qualifiers = DeviceQualifiers.EN_LIGHT_412)
-    fun loadingEarlierKeepsTheFirstVisibleMessageAtItsReadPosition() {
+    fun readingNearTheTopLoadsEarlierByItselfAndKeepsTheFirstVisibleMessageInPlace() {
         fun messages(lines: List<String>) = json.decodeFromString<ViewDto>(
             """{"messages":[${lines.joinToString(",", transform = ::user)}]}""",
         )
@@ -475,18 +476,37 @@ class ChatScreenUiTest {
         var state by mutableStateOf(ChatUiState(
             loading = false, loaded = true, traceEpoch = "hist-a", historyBefore = "hist-a:16", view = messages(current),
         ))
-        val actions = FakeChatActions().apply {
-            onEarlier = { state = state.copy(historyBefore = null, view = messages((1..16).map { "Much earlier $it" } + current)) }
-        }
+        var asked = 0
+        val actions = FakeChatActions().apply { onEarlier = { asked++ } }
         composeRule.setContent {
             BangentPreviewSurface(darkTheme = false) { ChatScreen(state, actions, {}, {}, {}) }
         }
         composeRule.onNodeWithTag(CHAT_THREAD_TAG).performScrollToIndex(0)
+        composeRule.waitUntil(5_000) { asked > 0 }
         val prompt = composeRule.onNodeWithText("Current message 1").assertIsDisplayed()
         val originalTop = prompt.fetchSemanticsNode().boundsInRoot.top
-        composeRule.onNodeWithTag(CHAT_EARLIER_TAG).assertMinTouchTarget().performClick()
+        composeRule.runOnIdle { state = state.copy(historyBefore = null, view = messages((1..16).map { "Much earlier $it" } + current)) }
         prompt.assertIsDisplayed()
         assertEquals("Prepending must keep the visible prompt in place", originalTop, prompt.fetchSemanticsNode().boundsInRoot.top, 1f)
+        assertEquals(1, asked)
+        composeRule.onNodeWithTag(CHAT_HISTORY_START_TAG).assertDoesNotExist()
+    }
+
+    @Test
+    @Config(qualifiers = DeviceQualifiers.EN_LIGHT_412)
+    fun aFailedEarlierReadWaitsForRetry() {
+        val view = json.decodeFromString<ViewDto>("""{"messages":[${user("Current message")}]}""")
+        val state = ChatUiState(loading = false, loaded = true, traceEpoch = "hist-a", historyBefore = "hist-a:16", view = view, earlier = EarlierHistory.Failed)
+        var asked = 0
+        val actions = FakeChatActions().apply { onEarlier = { asked++ } }
+        composeRule.setContent {
+            BangentPreviewSurface(darkTheme = false) { ChatScreen(state, actions, {}, {}, {}) }
+        }
+        composeRule.onNodeWithText("Could not load these messages.").assertIsDisplayed()
+        composeRule.waitForIdle()
+        assertEquals("A failed read is not retried by itself", 0, asked)
+        composeRule.onNode(hasText("Retry") and hasAnyAncestor(hasTestTag(CHAT_HISTORY_START_TAG))).assertMinTouchTarget().performClick()
+        assertEquals(1, asked)
     }
 
     private fun archivedChatState(title: String): ChatUiState {

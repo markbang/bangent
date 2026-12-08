@@ -21,6 +21,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.lifecycle.viewModelScope
@@ -28,9 +29,11 @@ import dev.bangent.app.data.HistoryHttp
 import dev.bangent.app.data.ReadingPosition
 import dev.bangent.app.data.ReadingPositions
 import dev.bangent.app.data.assertHistory
+import dev.bangent.app.data.assertHistoryAfter
 import dev.bangent.app.data.hit
 import dev.bangent.app.data.jsonAnswer
 import dev.bangent.app.data.page
+import dev.bangent.app.data.pageAfter
 import dev.bangent.app.data.pickedFileFromBytes
 import dev.bangent.app.data.searchBatch
 import dev.bangent.app.data.snapshot
@@ -195,69 +198,84 @@ class ReadingPositionUiTest {
         assertEquals(listOf("hist-a:2"), history.toList())
     }
 
-    @Test
-    fun oldBookmarkReadsOnlyItsVersionedWindowAndCanPageToStartAndAcrossGap() = HistoryHttp().use { http ->
-        val history = CopyOnWriteArrayList<String>()
-        val store = ReadingPositions(compose.activity.applicationContext)
-        http.handle { request ->
-            when (request.url.encodedPath) {
-                "/api/sessions/thread" -> jsonAnswer(snapshot(*(40..63).map(::row).toTypedArray(), before = "hist-a:40"))
-                "/api/sessions/thread/history" -> {
-                    val before = checkNotNull(request.url.queryParameter("before"))
-                    history += before
+    /** History far before the snapshot (rows 40–63): pages before 13, and forward from 13 until they overlap the tail. */
+    private fun farHistory(http: HistoryHttp, reads: MutableList<String>, unavailable: String? = null) = http.handle { request ->
+        when (request.url.encodedPath) {
+            "/api/sessions/thread" -> jsonAnswer(snapshot(*(40..63).map(::row).toTypedArray(), before = "hist-a:40"))
+            "/api/sessions/thread/history" -> {
+                val before = request.url.queryParameter("before")
+                val after = request.url.queryParameter("after")
+                if (before != null) {
+                    reads += "before:$before"
                     request.assertHistory(before, trace = "summary")
-                    when (before) {
-                        "hist-a:19" -> jsonAnswer(page("hist-a:17", row(17), row(18)))
-                        "hist-a:15" -> historyPage(10, 15)
-                        "hist-a:10" -> historyPage(0, 10)
-                        "hist-a:40" -> historyPage(30, 40)
-                        "hist-a:30" -> historyPage(12, 30)
+                    if (before == "hist-a:13") historyPage(0, 13) else jsonAnswer("{}", 404)
+                } else {
+                    reads += "after:$after"
+                    request.assertHistoryAfter(checkNotNull(after))
+                    when (after) {
+                        unavailable -> jsonAnswer("{}", 503)
+                        "hist-a:13" -> laterPage(13, 20)
+                        "hist-a:20" -> laterPage(20, 30)
+                        "hist-a:30" -> laterPage(30, 45)
                         else -> jsonAnswer("{}", 404)
                     }
                 }
-                else -> jsonAnswer("{}", 404)
             }
+            else -> jsonAnswer("{}", 404)
         }
+    }
+
+    @Test
+    fun oldBookmarkReadsForwardFromItsPlaceAndScrollingReadsBothWaysUntilItJoinsTheTail() = HistoryHttp().use { http ->
+        val reads = CopyOnWriteArrayList<String>()
+        val store = ReadingPositions(compose.activity.applicationContext)
+        farHistory(http, reads)
         val saved = ReadingPosition("m14", -14)
         store.save(scope(http, thread), testAnchor, saved)
         show(http)
         open(thread, label(14))
+        assertEquals("after:hist-a:13", reads.first())
         compose.onNodeWithContentDescription(pill).assertIsDisplayed()
+        compose.onNodeWithText(label(63)).assertDoesNotExist()
         assertEquals(saved, store.load(scope(http, thread), testAnchor))
-        assertEquals(listOf("hist-a:19", "hist-a:15"), history.toList())
 
+        scrollUntilGone(CHAT_HISTORY_START_TAG) { list.performScrollToIndex(0) }
         list.performScrollToIndex(0)
-        val first = offset(10)
-        compose.onNodeWithTag(CHAT_EARLIER_TAG).assertIsDisplayed().performClick()
-        await(label(9))
-        compose.onNodeWithTag(CHAT_EARLIER_TAG).assertDoesNotExist()
-        assertEquals(first, offset(10), 1f)
-        assertEquals(listOf("hist-a:19", "hist-a:15", "hist-a:10"), history.toList())
+        await(label(0))
 
-        list.performScrollToIndex(15)
-        val latest = offset(40)
-        compose.onNodeWithTag(HISTORY_GAP_ITEM_KEY).assertIsDisplayed().performClick()
-        await(label(39))
-        assertEquals(latest, offset(40), 1f)
-        list.performScrollToIndex(15)
-        val edge = offset(30)
-        compose.onNodeWithTag(HISTORY_GAP_ITEM_KEY).assertIsDisplayed().performClick()
-        await(label(29))
-        compose.onNodeWithTag(HISTORY_GAP_ITEM_KEY).assertDoesNotExist()
-        assertEquals(edge, offset(30), 1f)
-        assertEquals(listOf("hist-a:19", "hist-a:15", "hist-a:10", "hist-a:40", "hist-a:30"), history.toList())
-        list.performScrollToIndex(0)
-        compose.onNodeWithText(label(0)).assertIsDisplayed()
-        compose.onNodeWithTag(CHAT_EARLIER_TAG).assertDoesNotExist()
-        list.performScrollToIndex(14)
-        assertEquals(1, compose.onAllNodes(hasText(label(14))).fetchSemanticsNodes().size)
+        scrollUntilGone(CHAT_HISTORY_END_TAG) { list.performScrollToNode(hasTestTag(CHAT_HISTORY_END_TAG)) }
+        list.performScrollToNode(hasText(label(63)))
+        await(label(63))
+        assertEquals(setOf("after:hist-a:13", "before:hist-a:13", "after:hist-a:20", "after:hist-a:30"), reads.toSet())
+        assertEquals("Each page is read once", 4, reads.size)
+        for (row in listOf(14, 40, 44)) {
+            list.performScrollToNode(hasText(label(row)))
+            assertEquals(1, compose.onAllNodes(hasText(label(row))).fetchSemanticsNodes().size)
+        }
 
         compose.onNodeWithContentDescription(pill).performClick()
         await(label(63))
         close()
         open(thread, label(63))
         compose.onNodeWithContentDescription(pill).assertDoesNotExist()
-        assertEquals(5, history.size)
+        assertEquals(4, reads.size)
+    }
+
+    @Test
+    fun theJumpFromAnOldWindowShownAloneLeavesItForTheTail() = HistoryHttp().use { http ->
+        val reads = CopyOnWriteArrayList<String>()
+        val store = ReadingPositions(compose.activity.applicationContext)
+        farHistory(http, reads, unavailable = "hist-a:20")
+        store.save(scope(http, thread), testAnchor, ReadingPosition("m14", -14))
+        show(http)
+        open(thread, label(14))
+        compose.waitUntil(5_000) { "after:hist-a:20" in reads }
+        compose.onNodeWithText(label(63)).assertDoesNotExist()
+        compose.onNodeWithContentDescription(pill).performClick()
+        await(label(63))
+        compose.onNodeWithTag(CHAT_HISTORY_END_TAG).assertDoesNotExist()
+        compose.onNodeWithText(label(14)).assertDoesNotExist()
+        assertEquals(null, store.load(scope(http, thread), testAnchor))
     }
 
     @Test
@@ -273,10 +291,10 @@ class ReadingPositionUiTest {
                 "/api/sessions/thread" -> jsonAnswer(snapshot(*(40..63).map(::row).toTypedArray(), before = "hist-a:40"))
                 "/api/sessions/short" -> jsonAnswer(snapshot(user("Short independent chat")).replace("\"thread\"", "\"short\""))
                 "/api/sessions/thread/history" -> {
-                    request.assertHistory("hist-a:19", trace = "summary")
+                    request.assertHistoryAfter("hist-a:13")
                     started.countDown()
                     release.await(10, TimeUnit.SECONDS)
-                    historyPage(10, 19)
+                    laterPage(13, 20)
                 }
                 else -> jsonAnswer("{}", 404)
             }
@@ -331,6 +349,17 @@ class ReadingPositionUiTest {
         compose.onNodeWithText("Chat list").assertIsDisplayed()
     }
 
+    /** Scrolls to an end of the thread until it has nothing left to read there; the reads are real HTTP, not idle work. */
+    private fun scrollUntilGone(tag: String, scroll: () -> Unit) {
+        val deadline = System.currentTimeMillis() + 10_000
+        while (compose.onAllNodes(hasTestTag(tag)).fetchSemanticsNodes().isNotEmpty()) {
+            check(System.currentTimeMillis() < deadline) { "$tag still shows after 10 s of scrolling" }
+            scroll()
+            compose.waitForIdle()
+            Thread.sleep(50)
+        }
+    }
+
     private fun await(text: String) {
         compose.waitUntil(5_000) { compose.onAllNodes(hasText(text)).fetchSemanticsNodes().any { it.boundsInRoot.height > 0f } }
     }
@@ -343,5 +372,6 @@ class ReadingPositionUiTest {
     private fun historyPage(base: Int, end: Int) = jsonAnswer(page(
         if (base == 0) null else "hist-a:$base", *(base until end).map(::row).toTypedArray(),
     ))
+    private fun laterPage(base: Int, end: Int) = jsonAnswer(pageAfter("hist-a:$end", *(base until end).map(::row).toTypedArray()))
     private fun scope(http: HistoryHttp, id: String) = ReadingPositions.scope(http.origin, "owner@example.test", id)
 }

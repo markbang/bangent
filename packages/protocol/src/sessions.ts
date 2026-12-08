@@ -89,6 +89,9 @@ export type TraceSnapshot = Omit<SessionSnapshot, 'view'> & {
 
 export type TraceHistory = { messages: Array<TraceMessage>; before: string | null }
 
+/** The summary page that starts at an `?after=` cursor of the transcript revision; `after` continues it. */
+export type TraceHistoryAfter = { messages: Array<TraceMessage>; after: string | null }
+
 export const maxSessionSearchQueryLength = 256
 
 export type SessionSearchView = 'compact' | 'summary'

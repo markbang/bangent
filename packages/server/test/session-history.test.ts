@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { formatCursor, parseCursor, paths } from '@bangent/protocol'
-import type { JsonObject, SessionHistory, SessionHistoryAfter, SessionSnapshot, TraceDetails, TraceHistory, TraceSnapshot } from '@bangent/protocol'
+import type { JsonObject, SessionHistory, SessionHistoryAfter, SessionSnapshot, TraceDetails, TraceHistory, TraceHistoryAfter, TraceSnapshot } from '@bangent/protocol'
 import { boot, cleanup, follow, frames, settled, tempBase } from './helpers'
 import type { Booted } from './helpers'
 
@@ -84,8 +84,29 @@ describe('a long transcript arrives a page at a time', () => {
 
     const stale = await server.call('GET', `/api/sessions/${id}/history?after=${encodeURIComponent(formatCursor({ epoch: 'other', seq: 0 }))}`)
     expect(stale.status).toBe(409)
-    const summary = await server.call('GET', `/api/sessions/${id}/history?after=${encodeURIComponent(formatCursor({ epoch, seq: 0 }))}&trace=summary`)
-    expect(summary.status).toBe(400)
+  }, 120_000)
+
+  test('summary pages read forward from a revision cursor reach the newest message, in order', async () => {
+    const server = await start()
+    const id = await longSession(server)
+    const url = paths.session(id)
+    const snapshot = await server.call<TraceSnapshot>('GET', `${url}?trace=summary`)
+    const tail = snapshot.body.view.messages
+    const total = (parseCursor(snapshot.body.history.before ?? '')?.seq ?? 0) + tail.length
+    const read: Array<unknown> = []
+    let after: string | null = formatCursor({ epoch: snapshot.body.traceEpoch, seq: 0 })
+    while (after !== null) {
+      expect(parseCursor(after)?.epoch).toBe(snapshot.body.traceEpoch)
+      const answer: { status: number; body: TraceHistoryAfter } = await server.call<TraceHistoryAfter>('GET', `${url}/history?trace=summary&after=${encodeURIComponent(after)}`)
+      expect(answer.status).toBe(200)
+      expect(answer.body.messages.length).toBeGreaterThan(0)
+      read.push(...answer.body.messages)
+      after = answer.body.after
+    }
+    expect(read).toHaveLength(total)
+    expect(read.slice(-tail.length)).toEqual(tail)
+    const hostEpoch = parseCursor(snapshot.body.cursor ?? '')?.epoch ?? ''
+    expect((await server.request('GET', `${url}/history?trace=summary&after=${encodeURIComponent(formatCursor({ epoch: hostEpoch, seq: 0 }))}`)).status).toBe(409)
   }, 120_000)
 
   test('a short transcript arrives whole', async () => {

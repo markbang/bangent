@@ -136,6 +136,20 @@ export function summaryPage(messages: ReadonlyArray<AgentMessage>, end: number) 
   return { start, messages: page.reverse() }
 }
 
+/** The summary page that starts at `start`, read forward under the same caps, never ending between a call and its results. */
+export function summaryPageAfter(messages: ReadonlyArray<AgentMessage>, start: number) {
+  const page: Array<TraceMessage> = []
+  let end = start
+  let bytes = 0
+  while (end < messages.length && page.length < summaryPageMessages && bytes < pageBytes) {
+    const entry = summarizeMessage(messages[end++])
+    bytes += bytesOf(entry)
+    page.push(entry)
+  }
+  while (end < messages.length && messages[end].role === 'toolResult') {page.push(summarizeMessage(messages[end++]))}
+  return { end, messages: page }
+}
+
 /**
  * Where a page that starts at Pi message `start` ends: at the message that brings it to `budget` bytes, or the newest, and
  * never between a tool call and its result. It includes the message that crosses the budget, so the conversation below a

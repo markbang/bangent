@@ -625,6 +625,7 @@ internal class FakeBangentServer(
         .jsonObject.getValue("view").jsonObject.getValue("messages").jsonArray.map { it.jsonObject }
 
     private fun readHistory(request: RecordedRequest): MockResponse {
+        request.url.queryParameter("after")?.let { return readHistoryAfter(request, it) }
         val before = request.url.queryParameter("before").orEmpty()
         val epoch = request.url.queryParameter("traceEpoch")
         val trace = request.url.queryParameter("trace")
@@ -638,6 +639,19 @@ internal class FakeBangentServer(
         val start = (end - 16).coerceAtLeast(0)
         val next = if (start == 0) "null" else "\"e1:$start\""
         return jsonResponse("""{"before":$next,"messages":${JsonArray(messages.subList(start, end))}}""")
+    }
+
+    private fun readHistoryAfter(request: RecordedRequest, after: String): MockResponse {
+        val epoch = request.url.queryParameter("traceEpoch")
+        historyRequests += HistoryRead("after:$after", epoch, request.url.queryParameter("trace"), request.url.queryParameter("compact"))
+        val messages = savedMessages()
+        val start = after.removePrefix("e1:").toIntOrNull()
+        if (epoch != "e1" || start == null || start !in 0 until messages.size) {
+            return jsonResponse("""{"error":{"code":"stale-cursor"}}""", code = 409)
+        }
+        val end = (start + 16).coerceAtMost(messages.size)
+        val next = if (end == messages.size) "null" else "\"e1:$end\""
+        return jsonResponse("""{"after":$next,"messages":${JsonArray(messages.subList(start, end))}}""")
     }
 
     private fun searchHistory(request: RecordedRequest): MockResponse {

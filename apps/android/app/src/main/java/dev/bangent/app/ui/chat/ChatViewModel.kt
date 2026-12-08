@@ -40,6 +40,7 @@ import dev.bangent.app.data.SessionHistorySearch
 import dev.bangent.app.data.historyProblem
 import dev.bangent.app.data.readCompleteMarkdown
 import dev.bangent.app.data.readEarlierHistory
+import dev.bangent.app.data.readLaterHistory
 import dev.bangent.app.data.PickedFile
 import dev.bangent.app.data.ProjectDto
 import dev.bangent.app.data.PromptDeliveryUnconfirmed
@@ -78,8 +79,10 @@ data class ChatUiState(
     val deleted: Boolean = false,
     val historyBefore: String? = null,
     val earlier: EarlierHistory = EarlierHistory.Ready,
+    /** A restored stretch of history; shown alone until it reaches the live tail at [base], then joined to it. */
     val readingWindow: ReadingWindow? = null,
-    val gapEarlier: EarlierHistory = EarlierHistory.Ready,
+    /** The read below a window shown alone, toward the tail. */
+    val later: EarlierHistory = EarlierHistory.Ready,
     val readingGeneration: Long = 0,
     val traceEpoch: String? = null,
     val cwd: String = "",
@@ -115,14 +118,16 @@ data class ChatUiState(
     /** Pi's index of the first loaded message, so transcript ids stay put when an earlier page is prepended. */
     val base: Long get() = cursorStart(historyBefore)
     val earlierBefore: String? get() = if (readingWindow == null) historyBefore else readingWindow.before
-    val hasHistoryGap: Boolean get() = readingWindow?.let { it.end < base } == true
+    val windowApart: Boolean get() = readingWindow?.let { it.end < base } == true
 }
 
 /** What the chat screen can ask for; the screen itself holds no session state. */
 interface ChatActions {
     fun retry() {}
     fun loadEarlier() {}
-    fun loadHistoryGap() {}
+    fun loadLater() {}
+    /** Leaves a window shown alone for the live tail. */
+    fun leaveWindow() {}
     fun onDraftChange(text: String)
     /** `followUp` waits for the run to finish instead of steering it. */
     fun send(behavior: String? = null)
@@ -271,7 +276,7 @@ class ChatViewModel internal constructor(
                             traceEpoch = if (replacedMessages) null else st.traceEpoch,
                             earlier = if (replacedMessages) EarlierHistory.Ready else st.earlier,
                             readingWindow = if (replacedMessages) null else st.readingWindow,
-                            gapEarlier = if (replacedMessages) EarlierHistory.Ready else st.gapEarlier,
+                            later = if (replacedMessages) EarlierHistory.Ready else st.later,
                             readingGeneration = if (replacedMessages) st.readingGeneration + 1 else st.readingGeneration,
                         )
                     }
@@ -285,7 +290,7 @@ class ChatViewModel internal constructor(
                         installHistoryAnchor(null, replacement = true)
                         _state.update {
                             it.copy(historyBefore = null, traceEpoch = null, earlier = EarlierHistory.Ready,
-                                readingWindow = null, gapEarlier = EarlierHistory.Ready, readingGeneration = it.readingGeneration + 1)
+                                readingWindow = null, later = EarlierHistory.Ready, readingGeneration = it.readingGeneration + 1)
                         }
                     }
                     when {
@@ -327,7 +332,7 @@ class ChatViewModel internal constructor(
                     traceEpoch = snapshot.traceEpoch,
                     earlier = EarlierHistory.Ready,
                     readingWindow = null,
-                    gapEarlier = EarlierHistory.Ready,
+                    later = EarlierHistory.Ready,
                     readingGeneration = it.readingGeneration + 1,
                     error = null,
                 )
@@ -346,7 +351,7 @@ class ChatViewModel internal constructor(
                     error = if (initialFailure) null else message,
                     deleted = it.deleted || missing,
                     earlier = if (it.earlier == EarlierHistory.Loading) EarlierHistory.Changed else it.earlier,
-                    gapEarlier = if (it.gapEarlier == EarlierHistory.Loading) EarlierHistory.Changed else it.gapEarlier,
+                    later = if (it.later == EarlierHistory.Loading) EarlierHistory.Changed else it.later,
                 )
             }
             null
@@ -391,8 +396,8 @@ class ChatViewModel internal constructor(
         currentCoroutineContext().ensureActive()
         val st = _state.value
         if (!current(st) || st.historyBefore != before || st.readingWindow != existing) return null
-        val adjacent = window.end == st.base
-        val view = if (adjacent) st.view.copy(messages = window.messages + st.view.messages) else ViewDto(messages = window.messages)
+        val joined = window.end >= st.base
+        val view = if (joined) st.view.copy(messages = window.messages.take((st.base - window.base).toInt()) + st.view.messages) else ViewDto(messages = window.messages)
         if (Transcript.blocks(view, window.base).none { it.id == position.block }) return null
         _state.value = st.copy(readingWindow = window)
         return ReadingRestore(position, window)
@@ -412,54 +417,72 @@ class ChatViewModel internal constructor(
         readingPositions?.save(scope, anchor, position)
     }
 
-    override fun loadEarlier() = loadHistory(gap = false)
+    override fun loadEarlier() {
+        val before = _state.value.earlierBefore ?: return
+        readHistory({ it.earlier }, { st, status -> st.copy(earlier = status) }, { it.earlierBefore == before }) { anchor ->
+            val page = api.readEarlierHistory(anchor, before)
+            val base = cursorStart(page.before)
+            return@readHistory { st ->
+                val old = st.readingWindow
+                if (old != null) st.copy(readingWindow = ReadingWindow(base, page.messages + old.messages, page.before))
+                else st.copy(view = st.view.copy(messages = page.messages + st.view.messages), historyBefore = page.before)
+            }
+        }
+    }
 
-    override fun loadHistoryGap() = loadHistory(gap = true)
+    override fun loadLater() {
+        val window = _state.value.readingWindow?.takeIf { _state.value.windowApart } ?: return
+        readHistory({ it.later }, { st, status -> st.copy(later = status) }, { it.readingWindow === window }) { anchor ->
+            val page = api.readLaterHistory(anchor, window.end)
+            return@readHistory { st ->
+                val grown = ReadingWindow(window.base, window.messages + page.messages, window.before)
+                if (grown.end < st.base) st.copy(readingWindow = grown)
+                else st.copy(
+                    view = st.view.copy(messages = grown.messages.take((st.base - grown.base).toInt()) + st.view.messages),
+                    historyBefore = grown.before,
+                    readingWindow = null,
+                )
+            }
+        }
+    }
 
-    private fun loadHistory(gap: Boolean) {
-        val current = _state.value
-        if (gap && !current.hasHistoryGap) return
-        fun ChatUiState.boundary() = if (gap) historyBefore else earlierBefore
-        fun ChatUiState.status() = if (gap) gapEarlier else earlier
-        fun ChatUiState.withStatus(status: EarlierHistory) = if (gap) copy(gapEarlier = status) else copy(earlier = status)
-        val before = current.boundary() ?: return
+    override fun leaveWindow() {
+        if (!_state.value.windowApart) return
+        cancelEarlier()
+        _state.update { it.copy(readingWindow = null, earlier = EarlierHistory.Ready, later = EarlierHistory.Ready) }
+    }
+
+    /** One history read at a time, for either end of what the thread shows; a stale answer changes nothing. */
+    private fun readHistory(
+        status: (ChatUiState) -> EarlierHistory,
+        withStatus: (ChatUiState, EarlierHistory) -> ChatUiState,
+        stillAsked: (ChatUiState) -> Boolean,
+        read: suspend (HistoryAnchor) -> (ChatUiState) -> ChatUiState,
+    ) {
         val anchor = historyAnchor ?: return
-        if (earlierJob?.isActive == true || current.status() == EarlierHistory.Loading) return
-        if (current.status() == EarlierHistory.Changed) {
-            _state.update { it.withStatus(EarlierHistory.Loading) }
+        val current = _state.value
+        if (earlierJob?.isActive == true || status(current) == EarlierHistory.Loading) return
+        if (status(current) == EarlierHistory.Changed) {
+            _state.update { withStatus(it, EarlierHistory.Loading) }
             refresh()
             return
         }
         val revision = historyRevision
-        _state.update { it.withStatus(EarlierHistory.Loading) }
+        _state.update { withStatus(it, EarlierHistory.Loading) }
         earlierJob = viewModelScope.launch {
-            fun isCurrent() = canFlush() && revision == historyRevision && _state.value.boundary() == before
+            fun isCurrent() = canFlush() && revision == historyRevision && stillAsked(_state.value)
             try {
-                val page = api.readEarlierHistory(anchor, before)
+                val apply = read(anchor)
                 currentCoroutineContext().ensureActive()
-                if (isCurrent()) _state.update { st ->
-                    val old = st.readingWindow
-                    val base = cursorStart(page.before)
-                    val next = when {
-                        old != null && !gap -> st.copy(readingWindow = ReadingWindow(base, page.messages + old.messages, page.before))
-                        old != null && base <= old.end -> {
-                            val combined = if (base <= old.base) page.messages else old.messages + page.messages.drop((old.end - base).toInt())
-                            st.copy(view = st.view.copy(messages = combined + st.view.messages),
-                                historyBefore = if (base <= old.base) page.before else old.before,
-                                readingWindow = null, earlier = EarlierHistory.Ready)
-                        }
-                        else -> st.copy(view = st.view.copy(messages = page.messages + st.view.messages), historyBefore = page.before)
-                    }
-                    next.withStatus(EarlierHistory.Ready)
-                }
+                if (isCurrent()) _state.update { withStatus(apply(it), EarlierHistory.Ready) }
             } catch (failure: AppFailure) {
                 currentCoroutineContext().ensureActive()
                 if (isCurrent()) _state.update {
                     val problem = failure.historyProblem()
-                    it.withStatus(if (problem == HistoryProblem.Changed || problem == HistoryProblem.NotReady) EarlierHistory.Changed else EarlierHistory.Failed)
+                    withStatus(it, if (problem == HistoryProblem.Changed || problem == HistoryProblem.NotReady) EarlierHistory.Changed else EarlierHistory.Failed)
                 }
             } catch (_: HistoryReadException) {
-                if (isCurrent()) _state.update { it.withStatus(EarlierHistory.Failed) }
+                if (isCurrent()) _state.update { withStatus(it, EarlierHistory.Failed) }
             }
         }
     }
@@ -469,7 +492,7 @@ class ChatViewModel internal constructor(
         earlierJob?.cancel()
         _state.update {
             it.copy(earlier = if (it.earlier == EarlierHistory.Loading) EarlierHistory.Ready else it.earlier,
-                gapEarlier = if (it.gapEarlier == EarlierHistory.Loading) EarlierHistory.Ready else it.gapEarlier)
+                later = if (it.later == EarlierHistory.Loading) EarlierHistory.Ready else it.later)
         }
     }
 
@@ -521,6 +544,7 @@ class ChatViewModel internal constructor(
             return
         }
         if (!current.loaded) submittedBeforeSnapshot = true
+        leaveWindow()
         saveReading(current.readingGeneration, null)
         val shell = if (files.isEmpty()) ComposerModel.shellCommand(text) else null
         val attempt = ComposerSubmission(

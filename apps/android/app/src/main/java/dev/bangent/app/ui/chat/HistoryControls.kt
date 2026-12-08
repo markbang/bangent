@@ -1,6 +1,7 @@
 package dev.bangent.app.ui.chat
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -26,8 +27,12 @@ import dev.bangent.app.ui.theme.Bangent
 import dev.bangent.app.ui.theme.TextStyles
 
 internal const val EARLIER_ITEM_KEY = "history_earlier"
-internal const val HISTORY_GAP_ITEM_KEY = "history_gap"
-internal const val CHAT_EARLIER_TAG = "chat_earlier"
+internal const val HISTORY_END_ITEM_KEY = "history_end"
+internal const val CHAT_HISTORY_START_TAG = "chat_history_start"
+internal const val CHAT_HISTORY_END_TAG = "chat_history_end"
+
+/** How many rows from an end of the thread its next page is read. */
+internal const val READ_AHEAD_ROWS = 3
 
 internal fun HistorySearchState.selectedHitIndex(): Int = when (val current = selection) {
     is HistorySelection.Loading -> hits.indexOf(current.hit)
@@ -70,17 +75,16 @@ internal fun HistorySearchStatus(state: HistorySearchState, onContinue: () -> Un
     HistoryStatusRow(message, loading, action, click)
 }
 
+/** An end of the loaded thread: empty while the next page is not needed, then its progress or failure. */
 @Composable
-internal fun EarlierHistoryEntry(state: EarlierHistory, gap: Boolean = false, onLoad: () -> Unit) {
-    when (state) {
-        EarlierHistory.Ready -> QuietButton(
-            stringResource(if (gap) R.string.history_fill_gap else R.string.history_earlier),
-            onClick = onLoad,
-            modifier = Modifier.heightIn(min = 48.dp).testTag(if (gap) HISTORY_GAP_ITEM_KEY else CHAT_EARLIER_TAG),
-        )
-        EarlierHistory.Loading -> HistoryStatusRow(R.string.history_loading_earlier, true)
-        EarlierHistory.Failed -> HistoryStatusRow(R.string.history_unavailable, false, R.string.retry, onLoad)
-        EarlierHistory.Changed -> HistoryStatusRow(R.string.history_search_changed, false, R.string.history_refresh, onLoad)
+internal fun HistoryEdge(state: EarlierHistory, tag: String, onRetry: () -> Unit) {
+    Box(Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag(tag)) {
+        when (state) {
+            EarlierHistory.Ready -> Unit
+            EarlierHistory.Loading -> HistoryStatusRow(R.string.history_loading, true)
+            EarlierHistory.Failed -> HistoryStatusRow(R.string.history_unavailable, false, R.string.retry, onRetry)
+            EarlierHistory.Changed -> HistoryStatusRow(R.string.history_search_changed, false, R.string.history_refresh, onRetry)
+        }
     }
 }
 

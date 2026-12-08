@@ -1,7 +1,7 @@
 import { createSessionView, formatCursor, parseCursor } from '@bangent/protocol';
-import type { SessionHistory, SessionHistoryAfter, SessionSnapshot, TraceHistory, TraceSnapshot } from '@bangent/protocol';
+import type { SessionHistory, SessionHistoryAfter, SessionSnapshot, TraceHistory, TraceHistoryAfter, TraceSnapshot } from '@bangent/protocol';
 import { streamSSE } from 'hono/streaming'
-import { compactMessage, lightRecord, pageBytes, pageEnd, pageStart, snapshotBytes, summaryPage, summaryView, traceDetails } from '../sessions/transcript-page'
+import { compactMessage, lightRecord, pageBytes, pageEnd, pageStart, snapshotBytes, summaryPage, summaryPageAfter, summaryView, traceDetails } from '../sessions/transcript-page'
 import { createTranscriptSearch, parseSearch, searchBodyBytes } from '../sessions/transcript-search'
 import { ApiError, readJson } from '@bangent/internal/http'
 import { message } from './context'
@@ -83,7 +83,12 @@ export function transcriptRoutes(app: AgentRoutes, { pi, heartbeatMs, sseQueueLi
     const { messages } = live.view
     const summary = c.req.query('trace') === 'summary'
     if (rawAfter !== undefined) {
-      if (summary) {throw new ApiError(400, 'invalid-query', '?after= pages the compact and full transcripts; trace=summary pages only with ?before=.')}
+      if (summary) {
+        if (cursor.epoch !== live.transcriptEpoch || cursor.seq > messages.length) {throw staleTranscript()}
+        const page = summaryPageAfter(messages, cursor.seq)
+        const after = page.end < messages.length ? formatCursor({ epoch: live.transcriptEpoch, seq: page.end }) : null
+        return c.json({ messages: page.messages, after } satisfies TraceHistoryAfter)
+      }
       if (cursor.epoch !== live.epoch || cursor.seq > messages.length) {throw staleTranscript()}
       const compact = c.req.query('compact') === '1'
       const end = pageEnd(messages, cursor.seq, pageBytes, compact)

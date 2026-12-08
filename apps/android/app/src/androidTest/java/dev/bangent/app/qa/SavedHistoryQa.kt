@@ -9,6 +9,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.junit4.ComposeTestRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -16,6 +17,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.test.platform.app.InstrumentationRegistry
@@ -30,7 +32,6 @@ internal const val SEARCH_COUNTER_TAG = "chat_search_counter"
 internal const val SEARCH_NEXT_TAG = "chat_search_next"
 internal const val SEARCH_CLOSE_TAG = "chat_search_close"
 private const val HISTORY_FOCUS_TAG = "chat_history_focus"
-private const val EARLIER_TAG = "chat_earlier"
 private const val THREAD_TAG = "chat_thread"
 private const val COMPOSER = "Message Bangent…"
 private const val QUERY = "jitter"
@@ -110,22 +111,16 @@ internal fun ComposeTestRule.backFromSavedHistory(activity: Activity) {
     onNodeWithTag(SEARCH_BAR_TAG).assertDoesNotExist()
 }
 
-internal fun ComposeTestRule.loadOneEarlierHistoryPage(server: FakeBangentServer) {
-    val historyBefore = server.historyRequests.toList()
+internal fun ComposeTestRule.readEarlierHistoryByScrolling(server: FakeBangentServer) {
+    val historyBefore = server.historyRequests.size
     onNodeWithTag(THREAD_TAG).performScrollToIndex(0)
-    val top = liveReadingTop()
-    val earlier = onNodeWithTag(EARLIER_TAG)
-    earlier.assertIsDisplayed().performClick()
     waitUntil(timeoutMillis = 10_000L) {
-        server.historyRequests.size > historyBefore.size && !earlier.isDisplayed() &&
-            !onNodeWithText("Loading earlier messages…").isDisplayed()
+        server.historyRequests.size > historyBefore && !onNodeWithText("Loading messages…").isDisplayed()
     }
-    assertEquals("Prepending history moved the live message", top, liveReadingTop(), 2f)
-    onNodeWithTag(THREAD_TAG).performScrollToIndex(0)
-    waitUntilText("Saved history row 40", timeoutMs = 10_000L)
+    onNodeWithTag(THREAD_TAG).performScrollToNode(hasText("Saved history row 40"))
     onNodeWithText("Saved history row 40").assertIsDisplayed()
-    earlier.assertIsDisplayed()
-    val expected = FakeBangentServer.HistoryRead("e1:56", "e1", "summary", null)
-    assertEquals("Only one earlier history page may be requested", historyBefore + expected, server.historyRequests.toList())
+    assertTrue("Every page read is a summary page of this revision",
+        server.historyRequests.all { it.epoch == "e1" && it.trace == "summary" && it.compact == null })
+    assertTrue("Scrolling to the top reads a page, not the whole transcript", server.historyRequests.size - historyBefore <= 2)
     assertTrue("Fixture must omit the oldest message even after this read", !onNodeWithText(FakeBangentServer.OLDEST_HISTORY_MESSAGE).isDisplayed())
 }

@@ -23,6 +23,9 @@ internal data class SavedHistoryCursor(val before: String?)
 internal data class SavedHistoryPage(val messages: List<JsonObject>, val before: String?)
 
 @Serializable
+internal data class SavedHistoryAfterPage(val messages: List<JsonObject>, val after: String?)
+
+@Serializable
 internal data class SavedTracePage(val assistants: List<TraceAssistantDto>, val next: Long?)
 
 @Serializable
@@ -92,4 +95,13 @@ internal suspend fun ApiClient.readEarlierHistory(anchor: HistoryAnchor, before:
     val end = checkedHistoryEnd(before, anchor.traceEpoch)
     return savedHistoryPage(anchor.sessionId, before, anchor.traceEpoch, SavedProjection.Summary, HistoryReadBudget())
         .also { it.checkedBase(end, anchor.traceEpoch) }
+}
+
+/** The summary page that starts at `from`, checked to continue exactly where it says it does. */
+internal suspend fun ApiClient.readLaterHistory(anchor: HistoryAnchor, from: Long): SavedHistoryAfterPage {
+    if (from < 0) historyError()
+    val page = savedHistoryAfter(anchor.sessionId, "${anchor.traceEpoch}:$from", anchor.traceEpoch, HistoryReadBudget())
+    val end = from + page.messages.size
+    if (page.messages.isEmpty() || (page.after != null && parseHistoryCursor(page.after) != HistoryCursor(anchor.traceEpoch, end))) historyError()
+    return page
 }

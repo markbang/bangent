@@ -59,6 +59,9 @@ internal fun quoted(text: String?): String = wireJson.encodeToString(text)
 internal fun page(before: String?, vararg messages: String): String =
     """{"before":${quoted(before)},"messages":[${messages.joinToString(",")}]}"""
 
+internal fun pageAfter(after: String?, vararg messages: String): String =
+    """{"after":${quoted(after)},"messages":[${messages.joinToString(",")}]}"""
+
 internal fun hit(
     index: Int,
     slot: Int = 0,
@@ -87,6 +90,14 @@ internal fun snapshot(
     "view":{"host":{"status":${quoted(host)}},"messages":[${messages.joinToString(",")}]$liveFields},
     "cursor":${quoted(hostCursor)},"traceEpoch":${quoted(epoch)},"history":{"before":${quoted(before)}},"trust":$trust
 }""".trimIndent()
+
+internal fun RecordedRequest.assertHistoryAfter(after: String, epoch: String = "hist-a") {
+    assertEquals("GET", method)
+    assertEquals("/api/sessions/thread/history", url.encodedPath)
+    assertEquals(after, url.queryParameter("after"))
+    assertEquals(epoch, url.queryParameter("traceEpoch"))
+    assertEquals("summary", url.queryParameter("trace"))
+}
 
 internal fun RecordedRequest.assertHistory(before: String, epoch: String = "hist-a", trace: String? = null, compact: String? = null) {
     assertEquals("GET", method)

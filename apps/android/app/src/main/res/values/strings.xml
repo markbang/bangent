@@ -110,7 +110,7 @@
     <string name="trace_status_running">Running</string>
     <string name="trace_status_done">Done</string>
     <string name="trace_status_failed">Failed</string>
-    <string name="history_unavailable">Could not load earlier messages.</string>
+    <string name="history_unavailable">Could not load these messages.</string>
     <string name="trace_details_unavailable">Could not load trace details. Close and reopen to retry.</string>
     <string name="trace_output_unavailable">Could not load tool output.</string>
     <string name="retry">Retry</string>

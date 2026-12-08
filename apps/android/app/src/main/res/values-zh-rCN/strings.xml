@@ -110,7 +110,7 @@
     <string name="trace_status_running">运行中</string>
     <string name="trace_status_done">完成</string>
     <string name="trace_status_failed">失败</string>
-    <string name="history_unavailable">无法加载更早的消息。</string>
+    <string name="history_unavailable">无法加载这些消息。</string>
     <string name="trace_details_unavailable">无法加载过程详情，请收起后重新展开。</string>
     <string name="trace_output_unavailable">无法加载工具输出。</string>
     <string name="retry">重试</string>

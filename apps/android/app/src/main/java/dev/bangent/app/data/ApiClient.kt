@@ -255,6 +255,21 @@ class ApiClient(
         budget,
     )
 
+    /** The summary page from `after` toward the newest message, pinned to the transcript revision `traceEpoch`. */
+    internal suspend fun savedHistoryAfter(
+        sessionId: String,
+        after: String,
+        traceEpoch: String,
+        budget: HistoryReadBudget,
+    ): SavedHistoryAfterPage = savedGet(
+        sessionUrl(sessionId, "history").newBuilder().apply {
+            addQueryParameter("after", after)
+            addQueryParameter("traceEpoch", traceEpoch)
+            SavedProjection.Summary.applyTo(this)
+        }.build(),
+        budget,
+    )
+
     internal suspend fun savedTrace(sessionId: String, epoch: String, index: Long, budget: HistoryReadBudget): SavedTracePage =
         savedGet(sessionUrl(sessionId, "trace").newBuilder()
             .addQueryParameter("from", "$epoch:$index")
