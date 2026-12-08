@@ -494,6 +494,46 @@ class ChatScreenUiTest {
 
     @Test
     @Config(qualifiers = DeviceQualifiers.EN_LIGHT_412)
+    fun sendingFromNearTheTopFollowsTheReplyWhenThePageAboveArrivesFirst() = sendFromNearTheTop(pageFirst = true)
+
+    @Test
+    @Config(qualifiers = DeviceQualifiers.EN_LIGHT_412)
+    fun sendingFromNearTheTopFollowsTheReplyWhenThePageAboveArrivesAfterIt() = sendFromNearTheTop(pageFirst = false)
+
+    private fun sendFromNearTheTop(pageFirst: Boolean) {
+        fun messages(lines: List<String>, reply: Boolean = false) = json.decodeFromString<ViewDto>(
+            """{"messages":[${lines.joinToString(",", transform = ::user)}${if (reply) "," + assistantReply() else ""}]}""",
+        )
+        val current = (1..24).map { "Current message $it\nSecond line\nThird line" }
+        val earlier = (1..16).map { "Much earlier $it" }
+        var state by mutableStateOf(ChatUiState(
+            loading = false, loaded = true, traceEpoch = "hist-a", historyBefore = "hist-a:16", view = messages(current), draft = "Ship it",
+        ))
+        var asked = 0
+        val actions = FakeChatActions().apply { onEarlier = { asked++ } }
+        composeRule.setContent {
+            BangentPreviewSurface(darkTheme = false) { ChatScreen(state, actions, {}, {}, {}) }
+        }
+        composeRule.onNodeWithTag(CHAT_THREAD_TAG).performScrollToIndex(0)
+        composeRule.waitUntil(5_000) { asked > 0 }
+        composeRule.onNodeWithContentDescription("Send").performClick()
+        val page = state.copy(historyBefore = null, view = messages(earlier + current))
+        if (pageFirst) {
+            composeRule.runOnIdle { state = page }
+            composeRule.runOnIdle { state = page.copy(draft = "", view = messages(earlier + current + "Ship it", reply = true)) }
+        } else {
+            composeRule.runOnIdle { state = state.copy(draft = "", view = messages(current + "Ship it", reply = true)) }
+            composeRule.runOnIdle { state = page.copy(draft = "", view = messages(earlier + current + "Ship it", reply = true)) }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(REPLY, substring = true).assertIsDisplayed()
+    }
+
+    private fun assistantReply() =
+        """{"role":"assistant","timestamp":1000,"content":[{"type":"text","contentIndex":0,"text":"$REPLY"}]}"""
+
+    @Test
+    @Config(qualifiers = DeviceQualifiers.EN_LIGHT_412)
     fun aFailedEarlierReadWaitsForRetry() {
         val view = json.decodeFromString<ViewDto>("""{"messages":[${user("Current message")}]}""")
         val state = ChatUiState(loading = false, loaded = true, traceEpoch = "hist-a", historyBefore = "hist-a:16", view = view, earlier = EarlierHistory.Failed)
@@ -598,3 +638,5 @@ class ChatScreenUiTest {
         }
     }
 }
+
+private const val REPLY = "Shipped: every check passed."
