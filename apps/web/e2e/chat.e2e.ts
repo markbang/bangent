@@ -713,150 +713,94 @@ test('a failed first upload keeps its file and text for retry', async ({ page })
   await expect(lastAssistantText(page)).toContainText(/^ack: with a file[\s\S]*Attached file note\.txt:/)
 })
 
-test('an unconfirmed prompt resends the original only after confirmation, keeping the next draft', async ({ page }) => {
+test('a prompt whose connection drops is resent with the same request id and lands once', async ({ page }) => {
   await open(page)
   await send(page, 'anchor before the dropped prompt')
   const id = await sessionReady(page)
   await expect(lastAssistantText(page)).toHaveText('ack: anchor before the dropped prompt')
-  const path = `**/api/sessions/${id}/prompt`
-  await page.route(path, (route) => route.abort('connectionfailed'), { times: 1 })
+  await page.route(`**/api/sessions/${id}/prompt`, (route) => route.abort('connectionfailed'), { times: 1 })
   const sent: Array<string | null> = []
   page.on('request', (request) => {
     if (request.method() === 'POST' && request.url().endsWith(`/sessions/${id}/prompt`)) {sent.push(request.postData())}
   })
-  const attach = page.getByTestId('attach-input')
-  await attach.setInputFiles({ name: 'submitted.txt', mimeType: 'text/plain', buffer: Buffer.from('submitted text') })
+  await page.getByTestId('attach-input').setInputFiles({ name: 'submitted.txt', mimeType: 'text/plain', buffer: Buffer.from('submitted text') })
   await send(page, 'keep this submission')
-  const pending = page.getByTestId('pending-message')
-  await expect(pending.getByTestId('delivery-unconfirmed')).toHaveText('Delivery not confirmed')
-  await expect(pending).toContainText('submitted.txt')
-  await expect(pending.getByRole('alert')).toHaveCount(0)
-  await expect(pending.getByRole('button', { name: 'Retry' })).toHaveCount(0)
-  await attach.setInputFiles({ name: 'new.txt', mimeType: 'text/plain', buffer: Buffer.from('unsubmitted text') })
-  await composerInput(page).fill('independent draft')
-  await expect(page.getByTestId('send-button')).toBeEnabled()
-
-  const trigger = pending.getByTestId('review-resend')
-  await trigger.click()
-  const confirm = page.getByRole('dialog', { name: 'Resend this message?' })
-  await expect(confirm).toHaveAccessibleDescription('Pi may already have received it. Resending could run it twice.')
-  await expect(confirm.getByTestId('cancel-resend')).toBeFocused()
-  await page.keyboard.press('Escape')
-  await expect(confirm).toHaveCount(0)
-  await expect(trigger).toBeFocused()
-  expect(sent).toHaveLength(1)
-  await page.route(path, (route) => route.fulfill({ status: 409, json: { error: { code: 'pi-refused', message: 'Not now' } } }), { times: 1 })
-  await trigger.click()
-  await confirm.getByTestId('resend').click()
-  // The refused retry does not prove whether the original was delivered.
-  await expect(pending.getByTestId('delivery-unconfirmed')).toBeVisible()
-  expect(sent).toHaveLength(2)
-  await trigger.click()
-  await confirm.getByTestId('resend').click()
-  await expect(pending).toHaveCount(0)
+  await expect(page.getByTestId('pending-message')).toHaveCount(0)
   await expect(lastAssistantText(page)).toContainText('ack: keep this submission')
-  expect(sent).toEqual([sent[0], sent[0], sent[0]])
-  await expect(composerInput(page)).toHaveValue('independent draft')
-  await expect(page.getByTestId('attachment-name')).toHaveText('new.txt')
+  expect(sent).toHaveLength(2)
+  expect(sent[1]).toBe(sent[0])
+  const { view } = await (await ownerApi(page)).sessions.get(id)
+  expect(view.messages.filter((entry) => entry.role === 'user')).toHaveLength(2)
 })
 
-test('a confirmed resend of the first prompt can use its HTTP acknowledgement without a repeat receipt', async ({ page }) => {
+test('a lost acknowledgement is settled by the receipt, and the prompt runs once', async ({ page }) => {
   await open(page)
-  // Keep the first snapshot free of the receipt, and the session stream disconnected during the retry.
-  const firstSnapshot = page.waitForResponse((response) => /\/api\/sessions\/[0-9a-f-]+\?compact=1$/.test(response.url()))
-  await page.route('**/api/sessions/*/events?compact=1', (route) => route.abort('connectionfailed'))
+  await send(page, 'anchor before the lost acknowledgement')
+  const id = await sessionReady(page)
+  await expect(lastAssistantText(page)).toHaveText('ack: anchor before the lost acknowledgement')
+  // The agent takes the prompt; only its answer is lost on the way back.
   let original: PromptBody | undefined
   const upstream = Promise.withResolvers<number>()
-  await page.route('**/api/sessions/*/prompt', async (route) => {
-    await firstSnapshot
+  await page.route(`**/api/sessions/${id}/prompt`, async (route) => {
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Decode the browser's typed SDK request.
     original = route.request().postDataJSON() as PromptBody
-    const delivered = await route.fetch()
-    upstream.resolve(delivered.status())
+    upstream.resolve((await route.fetch()).status())
     await route.abort('connectionfailed')
   }, { times: 1 })
-  const text = 'first prompt with a lost acknowledgement'
-  await send(page, text)
-  const id = await sessionReady(page)
+  await send(page, 'taken, but the answer was lost')
   expect(await upstream.promise).toBe(200)
-  const pending = page.getByTestId('pending-message')
-  await expect(pending).toContainText(text)
-  await expect(pending.getByTestId('delivery-unconfirmed')).toBeVisible()
-  await expect(page.getByTestId('empty-state')).toHaveCount(0)
-  const api = await ownerApi(page)
-  const requestId = original?.requestId
-  if (!requestId) {throw new Error('The first prompt had no request ID')}
-  const assertOnce = async () => {
-    const { view } = await api.sessions.get(id)
-    expect(view.promptReceipts.filter((receipt) => receipt === requestId)).toHaveLength(1)
-    expect(view.messages.filter((entry) => entry.role === 'user')).toHaveLength(1)
-  }
-  await assertOnce()
-  await composerInput(page).fill('next draft')
-  const confirm = async () => {
-    await pending.getByTestId('review-resend').click()
-    await page.getByTestId('confirm-resend').getByTestId('resend').click()
-  }
-  // A 2xx with no PromptAnswer is not delivery evidence.
-  await page.route(`**/api/sessions/${id}/prompt`, (route) => route.fulfill({ status: 200, json: {} }), { times: 1 })
-  await confirm()
-  await expect(pending.getByTestId('delivery-unconfirmed')).toBeVisible()
-
-  const repeatResponse = page.waitForResponse((response) => response.url().endsWith(`/api/sessions/${id}/prompt`) && response.request().method() === 'POST')
-  await confirm()
-  const repeated = await repeatResponse
-  expect(repeated.status()).toBe(200)
-  expect(await repeated.json()).toEqual({ disposition: 'started' })
-  expect(repeated.request().postDataJSON()).toEqual(original)
-  await assertOnce()
-  await expect(pending).toHaveCount(0)
-  await expect(composerInput(page)).toHaveValue('next draft')
-  await expect(page.getByTestId('send-button')).toBeEnabled()
+  await expect(page.getByTestId('pending-message')).toHaveCount(0)
+  await expect(lastAssistantText(page)).toContainText('ack: taken, but the answer was lost')
+  const { view } = await (await ownerApi(page)).sessions.get(id)
+  expect(view.messages.filter((entry) => entry.role === 'user')).toHaveLength(2)
+  expect(view.promptReceipts.filter((receipt) => receipt === original?.requestId)).toHaveLength(1)
 })
 
-test('only this submission’s exact receipt closes the resend confirmation', async ({ page }) => {
+test('a refusal stops the resends, and Retry sends the same submission', async ({ page }) => {
   await open(page)
-  await send(page, 'same session for the independent ask')
+  await send(page, 'anchor before the refusal')
   const id = await sessionReady(page)
-  await expect(lastAssistantText(page)).toHaveText('ack: same session for the independent ask')
-  const path = `**/api/sessions/${id}/prompt`
-  let local: PromptBody | undefined
-  await page.route(path, async (route) => {
-    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Decode the browser's typed SDK request.
-    local = route.request().postDataJSON() as PromptBody
-    await route.abort('connectionfailed')
-  }, { times: 1 })
+  await expect(lastAssistantText(page)).toHaveText('ack: anchor before the refusal')
   const sent: Array<string | null> = []
   page.on('request', (request) => {
     if (request.method() === 'POST' && request.url().endsWith(`/sessions/${id}/prompt`)) {sent.push(request.postData())}
   })
-  await send(page, '/ask')
+  await page.route(`**/api/sessions/${id}/prompt`, (route) => route.fulfill({ status: 409, json: { error: { code: 'pi-refused', message: 'Not now' } } }), { times: 1 })
+  await send(page, 'refused once')
   const pending = page.getByTestId('pending-message')
-  await expect(pending.getByTestId('delivery-unconfirmed')).toBeVisible()
-  if (!local?.requestId) {throw new Error('No request ID on the interrupted prompt')}
-  const api = await ownerApi(page)
-  const ask = page.getByTestId('ask')
-  const peer = api.sessions.prompt(id, { ...local, requestId: 'peer-same-wording' })
-  await expect(ask.getByTestId('ask-question')).toHaveText('Which colour?')
-  await ask.getByTestId('ask-option').filter({ hasText: 'blue' }).click()
-  expect(await peer).toEqual({ disposition: 'handled' })
-  await expect(page.getByTestId('notice')).toContainText('picked blue')
-  await expect(pending.getByTestId('delivery-unconfirmed')).toBeVisible()
+  await expect(pending.getByRole('alert')).toHaveText('Not now')
   expect(sent).toHaveLength(1)
-
-  const deliveredElsewhere = api.sessions.prompt(id, local)
-  await expect(ask.getByTestId('ask-question')).toHaveText('Which colour?')
-  await pending.getByTestId('review-resend').click()
-  const confirm = page.getByTestId('confirm-resend')
-  await expect(confirm).toBeVisible()
-  const snapshot = await api.sessions.get(id)
-  const dialog = snapshot.view.dialogs[0]
-  if (!dialog) {throw new Error('Pi’s matching request has no open question')}
-  await api.sessions.answer(id, dialog.id, { value: 'red' })
-  expect(await deliveredElsewhere).toEqual({ disposition: 'handled' })
-  await expect(confirm).toHaveCount(0)
+  await composerInput(page).fill('independent draft')
+  await pending.getByRole('button', { name: 'Retry' }).click()
   await expect(pending).toHaveCount(0)
-  expect(sent).toHaveLength(1)
+  await expect(lastAssistantText(page)).toContainText('ack: refused once')
+  expect(sent).toEqual([sent[0], sent[0]])
+  await expect(composerInput(page)).toHaveValue('independent draft')
+})
+
+test('when every attempt fails, Retry resends the same id and it lands once', async ({ page }) => {
+  await open(page)
+  await send(page, 'anchor before the outage')
+  const id = await sessionReady(page)
+  await expect(lastAssistantText(page)).toHaveText('ack: anchor before the outage')
+  const path = `**/api/sessions/${id}/prompt`
+  const ids: Array<string | undefined> = []
+  await page.route(path, (route) => {
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- Decode the browser's typed SDK request.
+    ids.push((route.request().postDataJSON() as PromptBody).requestId)
+    return route.abort('connectionfailed')
+  })
+  await send(page, 'through the outage')
+  const pending = page.getByTestId('pending-message')
+  await expect(pending.getByRole('alert')).toBeVisible({ timeout: 15_000 })
+  expect(ids).toHaveLength(5)
+  await page.unroute(path)
+  await pending.getByRole('button', { name: 'Retry' }).click()
+  await expect(pending).toHaveCount(0)
+  await expect(lastAssistantText(page)).toContainText('ack: through the outage')
+  expect(new Set(ids).size).toBe(1)
+  const { view } = await (await ownerApi(page)).sessions.get(id)
+  expect(view.promptReceipts).toContain(ids[0])
 })
 
 test('rename rolls back and a visited transcript renders before its snapshot', async ({ page }) => {
