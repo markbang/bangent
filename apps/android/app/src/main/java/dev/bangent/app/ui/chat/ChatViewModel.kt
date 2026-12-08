@@ -56,6 +56,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -419,7 +420,7 @@ class ChatViewModel internal constructor(
 
     override fun loadEarlier() {
         val before = _state.value.earlierBefore ?: return
-        readHistory({ it.earlier }, { st, status -> st.copy(earlier = status) }, { it.earlierBefore == before }) { anchor ->
+        readHistory(::loadEarlier, { it.earlier }, { st, status -> st.copy(earlier = status) }, { it.earlierBefore == before }) { anchor ->
             val page = api.readEarlierHistory(anchor, before)
             val base = cursorStart(page.before)
             return@readHistory { st ->
@@ -432,7 +433,7 @@ class ChatViewModel internal constructor(
 
     override fun loadLater() {
         val window = _state.value.readingWindow?.takeIf { _state.value.windowApart } ?: return
-        readHistory({ it.later }, { st, status -> st.copy(later = status) }, { it.readingWindow === window }) { anchor ->
+        readHistory(::loadLater, { it.later }, { st, status -> st.copy(later = status) }, { it.readingWindow === window }) { anchor ->
             val page = api.readLaterHistory(anchor, window.end)
             return@readHistory { st ->
                 val grown = ReadingWindow(window.base, window.messages + page.messages, window.before)
@@ -452,8 +453,12 @@ class ChatViewModel internal constructor(
         _state.update { it.copy(readingWindow = null, earlier = EarlierHistory.Ready, later = EarlierHistory.Ready) }
     }
 
+    /** A read asked for while another was running; it runs, against the state then, when that one ends. */
+    private var queuedRead: (() -> Unit)? = null
+
     /** One history read at a time, for either end of what the thread shows; a stale answer changes nothing. */
     private fun readHistory(
+        again: () -> Unit,
         status: (ChatUiState) -> EarlierHistory,
         withStatus: (ChatUiState, EarlierHistory) -> ChatUiState,
         stillAsked: (ChatUiState) -> Boolean,
@@ -461,7 +466,11 @@ class ChatViewModel internal constructor(
     ) {
         val anchor = historyAnchor ?: return
         val current = _state.value
-        if (earlierJob?.isActive == true || status(current) == EarlierHistory.Loading) return
+        if (status(current) == EarlierHistory.Loading) return
+        if (earlierJob?.isActive == true) {
+            queuedRead = again
+            return
+        }
         if (status(current) == EarlierHistory.Changed) {
             _state.update { withStatus(it, EarlierHistory.Loading) }
             refresh()
@@ -483,11 +492,17 @@ class ChatViewModel internal constructor(
                 }
             } catch (_: HistoryReadException) {
                 if (isCurrent()) _state.update { withStatus(it, EarlierHistory.Failed) }
+            } finally {
+                if (earlierJob === coroutineContext[Job]) earlierJob = null
+                val next = queuedRead
+                queuedRead = null
+                if (isActive) next?.invoke()
             }
         }
     }
 
     internal fun cancelEarlier() {
+        queuedRead = null
         if (earlierJob?.isActive != true) return
         earlierJob?.cancel()
         _state.update {

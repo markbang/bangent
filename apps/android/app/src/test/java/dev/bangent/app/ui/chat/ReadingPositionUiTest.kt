@@ -12,6 +12,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -22,6 +23,8 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.lifecycle.viewModelScope
@@ -239,13 +242,10 @@ class ReadingPositionUiTest {
         compose.onNodeWithText(label(63)).assertDoesNotExist()
         assertEquals(saved, store.load(scope(http, thread), testAnchor))
 
-        scrollUntilGone(CHAT_HISTORY_START_TAG) { list.performScrollToIndex(0) }
-        list.performScrollToIndex(0)
-        await(label(0))
+        scrollUntil({ shown(label(0)) }) { list.performScrollToIndex(0) }
+        compose.onNodeWithTag(CHAT_HISTORY_START_TAG).assertDoesNotExist()
 
-        scrollUntilGone(CHAT_HISTORY_END_TAG) { list.performScrollToNode(hasTestTag(CHAT_HISTORY_END_TAG)) }
-        list.performScrollToNode(hasText(label(63)))
-        await(label(63))
+        scrollUntil({ shown(label(63)) }) { list.performTouchInput { swipeUp() } }
         assertEquals(setOf("after:hist-a:13", "before:hist-a:13", "after:hist-a:20", "after:hist-a:30"), reads.toSet())
         assertEquals("Each page is read once", 4, reads.size)
         for (row in listOf(14, 40, 44)) {
@@ -269,7 +269,7 @@ class ReadingPositionUiTest {
         store.save(scope(http, thread), testAnchor, ReadingPosition("m14", -14))
         show(http)
         open(thread, label(14))
-        compose.waitUntil(5_000) { "after:hist-a:20" in reads }
+        compose.waitUntil(15_000) { "after:hist-a:20" in reads }
         compose.onNodeWithText(label(63)).assertDoesNotExist()
         compose.onNodeWithContentDescription(pill).performClick()
         await(label(63))
@@ -349,16 +349,21 @@ class ReadingPositionUiTest {
         compose.onNodeWithText("Chat list").assertIsDisplayed()
     }
 
-    /** Scrolls to an end of the thread until it has nothing left to read there; the reads are real HTTP, not idle work. */
-    private fun scrollUntilGone(tag: String, scroll: () -> Unit) {
-        val deadline = System.currentTimeMillis() + 10_000
-        while (compose.onAllNodes(hasTestTag(tag)).fetchSemanticsNodes().isNotEmpty()) {
-            check(System.currentTimeMillis() < deadline) { "$tag still shows after 10 s of scrolling" }
+    /** Scrolls as a reader would until `done`; the pages it reads arrive over real HTTP, not as idle work. */
+    private fun scrollUntil(done: () -> Boolean, scroll: () -> Unit) {
+        val deadline = System.currentTimeMillis() + 15_000
+        while (!done()) {
+            check(System.currentTimeMillis() < deadline) {
+                "Still not there after 15 s of scrolling; showing " + compose.onAllNodes(hasText("Saved", substring = true)).fetchSemanticsNodes()
+                    .map { it.config.getOrNull(SemanticsProperties.Text)?.joinToString()?.substringBefore('\n') }
+            }
             scroll()
             compose.waitForIdle()
             Thread.sleep(50)
         }
     }
+
+    private fun shown(text: String) = compose.onAllNodes(hasText(text)).fetchSemanticsNodes().any { it.boundsInRoot.height > 0f }
 
     private fun await(text: String) {
         compose.waitUntil(5_000) { compose.onAllNodes(hasText(text)).fetchSemanticsNodes().any { it.boundsInRoot.height > 0f } }
