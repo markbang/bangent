@@ -1,4 +1,4 @@
-# 0023. Revalidate read-only answers; memo what changes slowly
+# 0023 — Revalidate read-only answers; memo what changes slowly
 
 Date: 2026-11-30
 Status: accepted

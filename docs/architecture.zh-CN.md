@@ -1,0 +1,86 @@
+# 架构
+
+[English](architecture.md) · 简体中文
+
+本页描述 bangent 现在的工作方式。每节都链接了说明原因的决策记录，[决策索引](decisions/README.md)列出全部记录。每次改动都要遵守的规则见 [`AGENTS.md`](../AGENTS.md#invariants)。以英文版为准。
+
+## 三个服务
+
+```
+浏览器 / Android ──► server ──► agent ──► sandbox
+                     :3000      :3002     :49123
+                     /data      /data     /workspace
+                                /workspace
+```
+
+| 服务 | 代码 | 负责 |
+| --- | --- | --- |
+| `server` | `apps/web/server.ts`、`packages/server` | 唯一对外的端口（Compose 中只绑定回环地址）。负责页面、认证、`/api` 和 SSE。已登录的请求转发给 agent，附带服务凭证和 owner ID。 |
+| `agent` | `packages/agent` | 通过 SDK 运行 Pi。负责会话、项目、设置、附件、用量和运行恢复。 |
+| `sandbox` | `packages/sandbox` | Pi 的工具在这里执行：命令、文件、`grep`、`find`。可通过 `sudo` 获得 root。看不到 `/data`，也拿不到模型密钥。 |
+
+重启 server 只会断开连接，客户端会自动重连。agent 停机时，聊天接口返回 503，但初始化、登录和健康检查仍可用（[0022](decisions/0022-agent-service.md)）。没有设置 `BANGENT_SANDBOX_URL` 时（`bun dev`、测试），工具在 agent 进程内执行，与 Pi CLI 相同（[0019](decisions/0019-tools-act-in-a-sandbox.md)）。
+
+## agent 里的 Pi
+
+每个打开的会话对应一个 Pi `AgentSessionRuntime`，构造方式与 `pi` CLI 相同。Pi 自带的工具、扩展、技能、提示模板、MCP 服务和设置，都按在该目录下运行 CLI 的方式加载（[0013](decisions/0013-pi-in-the-server.md)）。每个托管会话还会加载 `bangent` 扩展，它的工具通过公开 API 操作平台（[0021](decisions/0021-platform-client.md)，[用法](platform-client.md)）。
+
+Pi 的工具定义保持不变，只有底层操作转到 sandbox 执行：`bash` 和 `!` 走 `/exec`，文件工具走 `/fs`，`grep` 和 `find` 走 `/tool`（[0019](decisions/0019-tools-act-in-a-sandbox.md)）。所有项目都走同一条路径，`platform` 也不例外（[0025](decisions/0025-the-platform-project-runs-commands.md)）。
+
+## 会话与运行
+
+- **会话**由一行数据库记录（owner、标题、草稿、项目、Pi 会话文件）和 Pi 的会话文件组成。会话文件就是对话本身，bangent 不另存消息（[0013](decisions/0013-pi-in-the-server.md)）。
+- **活跃会话**在打开或发送消息时创建；连续 10 分钟没人查看、也没有任务在运行时关闭。
+- **运行**不管有没有客户端连着都会继续，只有点 Stop 才会结束。
+  - agent 关闭时不打断正在进行的运行。每条 sandbox 命令都是一个独立任务，不随请求结束而结束。
+  - agent 下次启动时，会找出仍标记为运行中的会话：重新接上对应的任务，给每个没有结果的工具调用补上结果，再让 Pi 继续（[0020](decisions/0020-runs-survive-a-deploy.md)）。
+- **提示**带有请求 ID。同一个活跃会话收到重复的 ID 时，直接返回记住的结果，不会再次提示 Pi（[0030](decisions/0030-a-prompt-is-idempotent.md)）。
+
+## 通信协议
+
+`packages/protocol` 定义契约：路径、请求与响应类型、错误码、游标格式。其中的 `applyRecord` 是唯一一个把 Pi 记录合并成会话视图的 reducer，agent 和 Web 客户端都运行它（[0012](decisions/0012-packages.md)、[0013](decisions/0013-pi-in-the-server.md)）。
+
+- `GET /api/sessions/:id` 返回会话视图和游标 `<epoch>:<seq>`。`GET /api/sessions/:id/events` 以 SSE 推送 `Last-Event-ID` 之后的记录。agent 为每个活跃会话保留最近 5,000 条记录；遇到无法续接的游标时发送 `bangent_reset`，客户端重新读取视图。
+- Pi 的记录按 `pi --mode rpc` 的格式发出，bangent 另加自己的 `bangent_*` 记录。扩展弹窗沿用 RPC 的 `extension_ui_request`。
+- 会话列表按页读取，从新到旧，用行游标翻页。列表的推送流先发 `ready`，之后只发 `upsert` 和 `remove`（[0029](decisions/0029-session-list-pages.md)）。
+- 只读接口带 `ETag`，可以重新验证（[0023](decisions/0023-read-revalidation.md)）。
+- 附件按每块最多 1 MB 分块上传，中断后从服务端记录的偏移量继续（[0015](decisions/0015-resumable-attachments.md)）。
+
+## 配置
+
+- `BANGENT_PROVIDER` 取值为 `fake` 或 `pi`。不设置时为 `fake`；部署模板设为 `pi`。`fake` 让真实的 Pi 运行在本机的桩模型上，无需密钥也能测试工具、会话和扩展（[0004](decisions/0004-local-provider.md)、[0013](decisions/0013-pi-in-the-server.md)）。
+- Pi 的 agent 目录是 `platform` 项目，即 `<workspace root>/platform`；如果设置了 `PI_CODING_AGENT_DIR`，则使用它指定的目录。其中 `settings.json` 指定默认模型，`models.json` 添加自定义服务商和模型。设置页修改的就是这两个文件，在该项目里的会话也可以修改它们（[0008](decisions/0008-pi-agent-config.md)、[0014](decisions/0014-platform-project.md)）。
+- 密钥放在 agent 服务的环境变量里，Pi 读取它们，就像 CLI 读取 shell 环境一样。内置服务商只需设置它的标准变量；其他密钥在 `models.json` 里以 `$NAME` 引用。工作区里的任何文件，sandbox 命令都能看到（[0025](decisions/0025-the-platform-project-runs-commands.md)、[模型配置](local-auth.md)）。
+
+## 账号与访问
+
+- **只有一个 owner。** 还没有账号时，第一次访问 `/setup` 的人创建账号，之后注册关闭（[0007](decisions/0007-owner-account.md)、[0011](decisions/0011-first-visit-signup.md)）。
+- **浏览器和 Android** 用 cookie 会话登录。每个写请求都检查同源，并携带 CSRF token。
+- **Bearer 密钥。** `bangent` 扩展使用 owner 的 bearer 密钥；每条 sandbox 命令拿到的密钥只能访问它所在的聊天（[0021](decisions/0021-platform-client.md)、[0022](decisions/0022-agent-service.md)）。
+- **共享会话。** 共享的会话无需登录即可通过 `/api/shared/sessions/:id` 读取。
+
+## 存储
+
+| 位置 | 内容 | 挂载方 |
+| --- | --- | --- |
+| `/data` | WAL 模式的 SQLite（账号、会话索引、上传、用量）和附件文件 | server、agent |
+| `/workspace` | 每个顶层目录是一个项目；`platform` 存放 Pi 的配置和会话文件 | agent、sandbox |
+| `sandbox-*` 卷 | sandbox 的 `/usr`、`/etc`、`/var`、`/opt`、`/home`、`/root`：agent 安装的软件和登录状态 | sandbox |
+
+数据库迁移是只进不退的 SQL 文件，位于 `packages/internal/src/db/migrations`，用 `PRAGMA user_version` 记录进度。用量记录在会话删除后仍然保留（[0028](decisions/0028-usage-is-recorded.md)）。agent 使用一段时间后，sandbox 会和原始镜像不同；删除它的卷即可重置。镜像只包含产品运行必需的内容（[0018](decisions/0018-the-image-is-the-runtime.md)、[0020](decisions/0020-runs-survive-a-deploy.md)）。备份和升级见 [README](../README.zh-CN.md#备份与升级)。
+
+## 代码
+
+```
+apps/web ──► packages/sdk ──► packages/protocol
+apps/web/server.ts ──► packages/server ──► packages/internal, packages/protocol
+packages/agent ──► packages/internal, packages/protocol, packages/sandbox (client),
+                   packages/pi-extension-bangent
+apps/android       使用同一套 HTTP 和 SSE API
+```
+
+- `packages/protocol` 和 `packages/sdk` 在运行时只互相导入，因此任何 JavaScript 运行时都能加载它们。
+- 运行时代码优先使用 Bun 的 API，而不是 `node:` 内置模块。这两条规则都由 `scripts/check-server-boundary.ts` 检查（[0024](decisions/0024-bun-over-node-builtins.md)）。
+- `packages/internal` 放 server 和 agent 共用的代码：数据库、HTTP 工具函数、agent 连接和平台密钥。
+- 页面只通过 `packages/ui` 使用组件，它对 UI SDK 做了唯一一层封装（[0026](decisions/0026-ui-sdk-owns-every-widget.md)）。样式用 StyleX，基于共享 token；页面规则见 [DESIGN.md](../DESIGN.md#page-rules)。
+- 技术栈和它排除的层见 [0001](decisions/0001-stack.md)。

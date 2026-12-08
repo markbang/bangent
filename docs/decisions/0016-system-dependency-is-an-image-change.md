@@ -1,7 +1,7 @@
 # 0016 — A system dependency is an image change
 
 Date: 2026-11-30
-Status: accepted, amended by 0017 and 0018
+Status: accepted; amended by 0017 (root), 0018 (the browser leaves the image) and 0020 (the sandbox system lives on volumes)
 The "no root in a container" clause is superseded: the agent has passwordless root inside the container (0017). What stays is the
 point of this record — the image is what survives, and a system dependency the deployment needs belongs in `deploy/Dockerfile`.
 Extends: 0005 (vps deploy), 0013 (isolation is the environment)

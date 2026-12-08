@@ -1,7 +1,7 @@
 # 0012 — Server, protocol and SDK packages
 
 Date: 2026-11-29
-Status: accepted
+Status: accepted; amended by 0022 (Pi and the stores live in `packages/agent`; `packages/server` is the public API in front of it) and 0021 (bearer keys for non-browser clients)
 
 ## Context
 

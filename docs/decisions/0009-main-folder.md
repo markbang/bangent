@@ -1,7 +1,7 @@
 # 0009 — One main folder; Pi reads its standard files
 
 Date: 2026-11-28
-Status: accepted; the tools that stay off and the single main folder are superseded by 0013
+Status: largely superseded by 0013: the single main folder, the tools kept off and the bridge `read` rules are gone. What stands: Pi reads `AGENTS.md`, `.pi/` and `.agents/` as the CLI does
 
 ## Context
 

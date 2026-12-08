@@ -1,7 +1,7 @@
 # 0018 — The image is the runtime, not an inventory
 
 Date: 2026-11-30
-Status: accepted
+Status: accepted; amended by 0020 (the sandbox system lives on volumes; browsers go to `/opt/ms-playwright`)
 Amends: 0016 (the image carries the browser) and 0017 (the agent installs what it needs) — together they mean the image may be what the product needs and nothing more.
 
 ## Context

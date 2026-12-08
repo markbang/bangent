@@ -1,4 +1,7 @@
-# 0021. A default Pi extension is a client of the platform
+# 0021 — A default Pi extension is a client of the platform
+
+Date: 2026-11-30
+Status: accepted; amended by 0022 (in Compose, default keys derive from a deployment secret and survive a restart)
 
 **Decision.** Compose `@bangent/pi-extension-bangent` into each hosted Chat as an extension factory, beside discovered Pi extensions. Its single `bangent` tool uses the same HTTP API and `@bangent/sdk` as the browser. This amends ADR 0013's no-added-tools rule without changing Pi's built-in tool definitions. No new session store, scheduler or agent-only routes. A Chat created from another Chat is an ordinary owner session.
 

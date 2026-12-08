@@ -1,7 +1,7 @@
 # 0004 — Local provider: fake by default, Pi on request
 
 Date: 2026-11-28
-Status: superseded: the model and credential parts by 0008, the workspace per session and the stop over HTTP by 0013
+Status: amended by 0008 (model and credential) and 0013 (workspace per session, stop over HTTP). What stands: `BANGENT_PROVIDER=fake|pi`, `fake` by default, any other value refused at start
 
 ## Context
 

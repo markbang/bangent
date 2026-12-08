@@ -1,7 +1,7 @@
 # 0017 — The agent has root in the container
 
 Date: 2026-11-30
-Status: accepted
+Status: accepted; amended by 0018, 0019 (root lives in the sandbox) and 0020 (installs survive a new image)
 Amends: 0016 (a system dependency is an image change) — its "no root in a container" clause is superseded; "the image is what survives" stays.
 
 ## Context

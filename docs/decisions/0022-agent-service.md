@@ -1,4 +1,7 @@
-# 0022. Run Pi in a private agent service
+# 0022 — Run Pi in a private agent service
+
+Date: 2026-11-30
+Status: accepted
 
 `server` is the only public entry point. It owns the web UI, auth, owner/CSRF checks and the public HTTP contract. It streams authenticated requests to one private `agent` over HTTP, replacing browser credentials with a service credential and a verified owner ID. The agent scopes queries to that owner. The browser SDK, SSE records and cursors do not change.
 

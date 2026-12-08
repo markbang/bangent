@@ -1,7 +1,7 @@
 # 0007 — One owner account
 
 Date: 2026-11-28
-Status: accepted
+Status: accepted; amended by 0008 (settings), 0011 (bootstrap) and 0013 (per-session workspaces became projects)
 
 ## Context
 

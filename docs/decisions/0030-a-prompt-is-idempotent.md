@@ -1,4 +1,4 @@
-# 0030. A prompt is idempotent by its request id
+# 0030 — A prompt is idempotent by its request id
 
 Date: 2026-11-30
 Status: accepted

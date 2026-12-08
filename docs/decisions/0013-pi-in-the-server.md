@@ -1,7 +1,7 @@
 # 0013 — Pi in the server, composed as the CLI composes it
 
 Date: 2026-11-29
-Status: accepted
+Status: accepted; amended by 0015 (chunked attachments), 0019 (tools act in a sandbox), 0020 (runs survive a restart), 0021 (the `bangent` tool) and 0022 (Pi runs in the private agent service)
 Supersedes: 0002 (chat wire), 0003 (snapshot packs), 0010 (chat layers), the per-session workspace of 0004, the environment and tool parts of 0008 and 0009, the local-first amendment's executor and approval items in 0001, and `docs/design/runtime.md`.
 
 ## Context
