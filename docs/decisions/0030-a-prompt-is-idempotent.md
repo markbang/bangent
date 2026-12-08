@@ -1,7 +1,7 @@
 # 0030 — A prompt is idempotent by its request id
 
 Date: 2026-11-30
-Status: accepted
+Status: accepted; amended by 0031 (receipts are kept in the session file and outlive the live session)
 
 ## Context
 

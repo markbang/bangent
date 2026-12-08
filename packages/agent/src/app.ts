@@ -33,6 +33,8 @@ export type AgentEnv = { Variables: { owner: string } }
 
 const sessionIdPattern = /^[A-Za-z0-9_-]{1,80}$/
 const requestIdPattern = /^[A-Za-z0-9_.:-]{1,128}$/
+/** A client's id for one submission, a prompt or a `!` command. */
+const submissionIdPattern = /^[a-zA-Z0-9_-]{1,64}$/
 const maxPromptLength = 200_000
 const maxDraftLength = 100_000
 const maxTitleLength = 200
@@ -552,7 +554,7 @@ export function createAgentApp({ authorization, pi, sessions, attachments, usage
   app.post('/api/sessions/:id/prompt', async (c) => {
     const row = rowOf(c)
     const { text = '', attachments: ids = [], behavior, requestId } = await readJson(c, '{ "text": string, "attachments"?: string[], "behavior"?: "steer" | "followUp" }')
-    if (requestId !== undefined && (typeof requestId !== 'string' || !/^[a-zA-Z0-9_-]{1,64}$/.test(requestId))) {throw new ApiError(400, 'invalid-body', 'Invalid prompt requestId.')}
+    if (requestId !== undefined && (typeof requestId !== 'string' || !submissionIdPattern.test(requestId))) {throw new ApiError(400, 'invalid-body', 'Invalid prompt requestId.')}
     if (typeof text !== 'string' || text.length > maxPromptLength) {throw new ApiError(400, 'invalid-body', `"text" must be a string of at most ${maxPromptLength} characters.`)}
     if (!Array.isArray(ids) || ids.length > 20 || !ids.every((id) => typeof id === 'string')) {throw new ApiError(400, 'invalid-body', '"attachments" must be at most 20 attachment ids.')}
     if (behavior !== undefined && behavior !== 'steer' && behavior !== 'followUp') {throw new ApiError(400, 'invalid-body', '"behavior" must be "steer" or "followUp".')}
@@ -575,14 +577,15 @@ export function createAgentApp({ authorization, pi, sessions, attachments, usage
 
   app.post('/api/sessions/:id/bash', async (c) => {
     const row = rowOf(c)
-    const { command, excludeFromContext } = await readJson(c, '{ "command": string, "excludeFromContext"?: boolean }')
+    const { command, excludeFromContext, requestId } = await readJson(c, '{ "command": string, "excludeFromContext"?: boolean, "requestId"?: string }')
+    if (requestId !== undefined && (typeof requestId !== 'string' || !submissionIdPattern.test(requestId))) {throw new ApiError(400, 'invalid-body', 'Invalid command requestId.')}
     if (typeof command !== 'string' || command.trim() === '' || command.length > maxPromptLength) {throw new ApiError(400, 'invalid-body', '"command" must be a non-empty string.')}
     if (excludeFromContext !== undefined && typeof excludeFromContext !== 'boolean') {throw new ApiError(400, 'invalid-body', '"excludeFromContext" must be true or false.')}
     const live = await hostOf(c, row)
     const owner = ownerSessions(c)
     owner.prompted(row.id, `!${command}`)
     rail.changed(owner, row.id)
-    await piCall(() => live.bash(command, excludeFromContext === true))
+    await piCall(() => live.bash(command, excludeFromContext === true, requestId))
     return c.json({ ok: true }, 202)
   })
 

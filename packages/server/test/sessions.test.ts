@@ -21,6 +21,8 @@ afterEach(async () => {
 
 const until = (ms: number) => Bun.sleep(ms)
 
+const users = (snapshot: { view: { messages: Array<{ role: string }> } }) => snapshot.view.messages.filter((message) => message.role === 'user')
+
 async function eventually<T>(what: string, check: () => Promise<T | undefined> | T | undefined, timeoutMs = 15_000): Promise<T> {
   const deadline = Date.now() + timeoutMs
   for (;;) {
@@ -148,6 +150,51 @@ describe('a session is the CLI in a project directory', () => {
     await follow(server, id, settled)
     expect((await server.snapshot(id)).view.messages.filter((message) => message.role === 'user')).toHaveLength(3)
   }, 30_000)
+
+  test('a request id outlives its live session: after an idle close and after a restart, a repeat is answered, not prompted', async () => {
+    const base = tempBase()
+    const kept = { requestId: 'kept-across-hosts' }
+    const first = await start(base)
+    const id = await first.session()
+    expect(await first.prompt(id, 'only once', kept)).toEqual({ status: 200, body: { disposition: 'started' } })
+    await follow(first, id, settled)
+
+    await first.pi.hosts.stop(id)
+    expect(await first.prompt(id, 'only once', kept)).toEqual({ status: 200, body: { disposition: 'started' } })
+    const reopened = await first.snapshot(id)
+    expect(users(reopened)).toHaveLength(1)
+    expect(reopened.view.promptReceipts).toEqual(['kept-across-hosts'])
+    await first.close()
+
+    const second = await start(base)
+    const restarted = await second.snapshot(id)
+    expect(restarted.view.promptReceipts).toEqual(['kept-across-hosts'])
+    expect(await second.prompt(id, 'only once', kept)).toEqual({ status: 200, body: { disposition: 'started' } })
+    expect(users(await second.snapshot(id))).toHaveLength(1)
+  }, 40_000)
+
+  test('a `!` command whose request id arrives twice runs once, and its receipt survives a restart', async () => {
+    const base = tempBase()
+    const first = await start(base)
+    const id = await first.session()
+    await first.prompt(id, 'a message, so the session file is written')
+    await follow(first, id, settled)
+    const snapshot = await first.snapshot(id)
+    const once = { command: 'echo once', requestId: 'bash-once' }
+    expect((await first.call('POST', `/api/sessions/${id}/bash`, once)).status).toBe(202)
+    const { view } = await follow(first, id, (_view, record) => record.type === 'bangent_bash' && record.done, { from: snapshot })
+    expect(view.promptReceipts).toContain('bash-once')
+    expect((await first.call('POST', `/api/sessions/${id}/bash`, once)).status).toBe(202)
+    expect((await first.snapshot(id)).view.bash).toBeNull()
+    await first.close()
+
+    const second = await start(base)
+    expect((await second.call('POST', `/api/sessions/${id}/bash`, once)).status).toBe(202)
+    const after = await second.snapshot(id)
+    expect(after.view.bash).toBeNull()
+    expect(after.view.promptReceipts).toContain('bash-once')
+    expect(after.view.messages.filter((message) => message.role === 'bashExecution')).toHaveLength(1)
+  }, 40_000)
 
   test('a `!` command runs in the project, streams its output, and joins the conversation', async () => {
     const server = await start()

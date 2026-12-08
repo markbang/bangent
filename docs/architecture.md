@@ -34,7 +34,7 @@ Pi's tools keep their definitions; only their operations cross to the sandbox. `
 - **A run** goes on whether or not a client is connected; only Stop ends it.
   - When the agent shuts down, it leaves running runs alone. Each sandbox command is a job that outlives its request.
   - The next agent start finds runs still marked in flight. It reattaches to their jobs, gives every unanswered tool call a result, and lets Pi continue ([0020](decisions/0020-runs-survive-a-deploy.md)).
-- **A prompt** carries a request id. A live session answers a repeated id from memory instead of prompting twice ([0030](decisions/0030-a-prompt-is-idempotent.md)).
+- **A submission** (a prompt or a `!` command) carries a request id. The session file records each one Pi takes, so a repeated id is answered, not run again, even after an idle close or a restart. Clients may resend with the same id until they get an answer ([0030](decisions/0030-a-prompt-is-idempotent.md), [0031](decisions/0031-a-receipt-is-kept-in-the-session-file.md)).
 
 ## The wire
 

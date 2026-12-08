@@ -42,7 +42,7 @@ export type SessionView = {
   running: boolean
   /** A new run has been accepted or started but has no visible assistant output yet. */
   awaitingResponse: boolean
-  /** Recent client submissions Pi accepted, including queued and extension-handled input. */
+  /** The last `receiptSpan` client submissions Pi accepted: prompts (queued and extension-handled too) and `!` commands. */
   promptReceipts: Array<string>
   queue: { steering: Array<string>; followUp: Array<string> }
   compacting: string | null
@@ -63,6 +63,9 @@ export type SessionView = {
 }
 
 const maxNotices = 3
+
+/** How many receipts a view keeps: enough for every submission a client can still be waiting on. */
+export const receiptSpan = 64
 
 function notice(view: SessionView, message: string, kind: Notice['kind']): SessionView {
   const noticeCount = view.noticeCount + 1
@@ -195,7 +198,7 @@ export function applyRecord(view: SessionView, record: SessionRecord): SessionVi
       return { ...view, tools: { ...view.tools, [record.toolCallId]: ended } }
     }
     case 'bangent_prompt_taken':
-      return { ...view, awaitingResponse: view.awaitingResponse || (record.started === true && !view.running), promptReceipts: [...view.promptReceipts.slice(-63), record.requestId] }
+      return { ...view, awaitingResponse: view.awaitingResponse || (record.started === true && !view.running), promptReceipts: [...view.promptReceipts.slice(1 - receiptSpan), record.requestId] }
     case 'queue_update':
       return { ...view, queue: { steering: record.steering, followUp: record.followUp } }
     case 'session_info_changed': {
@@ -225,7 +228,7 @@ export function applyRecord(view: SessionView, record: SessionRecord): SessionVi
     case 'bangent_host':
       return { ...view, host: { status: record.status, ...(record.error !== undefined && { error: record.error }) }, ...(record.status === 'exited' && { running: false, awaitingResponse: false, streaming: null, dialogs: [], bash: null }) }
     case 'bangent_messages':
-      return { ...view, messages: record.messages, turns: record.turns ?? view.turns }
+      return { ...view, messages: record.messages, turns: record.turns ?? view.turns, promptReceipts: record.receipts?.slice(-receiptSpan) ?? view.promptReceipts }
     case 'bangent_state':
       return { ...view, state: { ...view.state, ...record.state } }
     case 'bangent_ui_closed':
