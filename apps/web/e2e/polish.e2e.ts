@@ -1,8 +1,13 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, test } from '@playwright/test'
-import type { Page } from '@playwright/test'
+import type { Locator, Page } from '@playwright/test'
 import { e2eWorkspace, ownerState } from './owner'
+
+/** The pill slides in; its box is measured where it comes to rest, not mid-slide. */
+const settledBox = (target: Locator) => target.evaluate((node) => Promise.all(node.getAnimations({ subtree: true })
+  .filter((animation) => animation.effect?.getTiming().iterations !== Infinity)
+  .map((animation) => animation.finished)))
 
 function trackErrors(page: Page): Array<string> {
   const errors: Array<string> = []
@@ -528,6 +533,7 @@ test.describe('reading flow: scroll lock, live jump pill, streaming code fences,
         await expect(jump).toHaveAttribute('aria-label', config.expectedLive)
         await expect(jump.getByTestId('jump-live-indicator')).toBeVisible()
 
+        await settledBox(jump)
         const liveBox = await jump.boundingBox()
         expect(liveBox).not.toBeNull()
         expect(liveBox!.width).toBeGreaterThanOrEqual(44)
@@ -559,6 +565,7 @@ test.describe('reading flow: scroll lock, live jump pill, streaming code fences,
         await expect(jump).toHaveAttribute('aria-label', config.expectedIdle)
         await expect(jump.getByTestId('jump-live-indicator')).toHaveCount(0)
 
+        await settledBox(jump)
         const idleBox = await jump.boundingBox()
         expect(idleBox).not.toBeNull()
         expect(idleBox!.width).toBeGreaterThanOrEqual(44)
