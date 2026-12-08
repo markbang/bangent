@@ -1,6 +1,6 @@
 import { paths } from '@bangent/protocol';
 import type { ToolResult } from '@bangent/protocol'
-import type { ApiErrorBody, AttachmentAnswer, AttachmentChunkAnswer, AttachmentReference, AttachmentUpload, AttachmentUploadAnswer, AuthState, BeginUploadBody, ChoicesAnswer, CommandsAnswer, CreateProjectBody, CreateSessionBody, Credentials, DiagnosticsReport, DirectoryList, FileList, ForkPoints, HealthStatus, ModelRef, ModelsAnswer, Ok, PiStateInfo, Project, ProjectAnswer, ProjectList, PromptAnswer, PromptBody, ServerConfig, SessionAnswer, SessionListPage, SessionListEvent, SessionRecord, SessionHistory, SessionSearchAnswer, SessionSearchBody, SessionSnapshot, SessionStats, SessionSummary, SharedSession, ProviderBody, SettingsView, PiExtensionList, SignedIn, TrustChoice, UiAnswer, UsageReport } from '@bangent/protocol';
+import type { ApiErrorBody, AttachmentAnswer, AttachmentChunkAnswer, AttachmentReference, AttachmentUpload, AttachmentUploadAnswer, AuthState, BashBody, BeginUploadBody, ChoicesAnswer, CommandsAnswer, CreateProjectBody, CreateSessionBody, Credentials, DiagnosticsReport, DirectoryList, FileList, ForkPoints, HealthStatus, ModelRef, ModelsAnswer, Ok, PiStateInfo, Project, ProjectAnswer, ProjectList, PromptAnswer, PromptBody, ServerConfig, SessionAnswer, SessionListPage, SessionListEvent, SessionRecord, SessionHistory, SessionSearchAnswer, SessionSearchBody, SessionSnapshot, SessionStats, SessionSummary, SharedSession, ProviderBody, SettingsView, PiExtensionList, SignedIn, TrustChoice, UiAnswer, UsageReport } from '@bangent/protocol';
 
 /** A non-2xx answer: its status, the server's error code (`unknown` when the body has none) and the server's message. */
 export class ApiError extends Error {
@@ -175,7 +175,9 @@ export function createClient({ baseUrl = '', fetch: send = (input, init) => glob
         yield* readRecords(await call(`${paths.events(sessionId)}${compact ? '?compact=1' : ''}`, { ...options, headers: { accept: 'text/event-stream', 'last-event-id': cursor } }))
       },
       prompt: (sessionId: string, body: PromptBody) => read<PromptAnswer>(paths.prompt(sessionId), jsonBody('POST', body)),
-      bash: (sessionId: string, command: string, excludeFromContext = false) => read<Ok>(paths.bash(sessionId), jsonBody('POST', { command, ...(excludeFromContext && { excludeFromContext }) })),
+      /** A `!` command; with `requestId`, a repeat of the same submission is answered, not run again. */
+      bash: (sessionId: string, command: string, excludeFromContext = false, requestId?: string) =>
+        read<Ok>(paths.bash(sessionId), jsonBody('POST', { command, ...(excludeFromContext && { excludeFromContext }), ...(requestId !== undefined && { requestId }) } satisfies BashBody)),
       abort: (sessionId: string) => read<Ok>(paths.abort(sessionId), { method: 'POST' }),
       choices: (sessionId: string, options?: CallOptions) => read<ChoicesAnswer>(paths.choices(sessionId), { ...options }),
       models: (sessionId: string, options?: CallOptions) => read<ModelsAnswer>(paths.models(sessionId), { ...options }),

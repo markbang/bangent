@@ -138,8 +138,11 @@ export type PromptBody = { requestId?: string; text: string; attachments?: Array
 
 export type PromptAnswer = { disposition: 'started' | 'queued' | 'handled' }
 
-/** A `!` command: runs in the session's directory and, unless excluded, reaches the model with the next prompt. */
-export type BashBody = { command: string; excludeFromContext?: boolean }
+/**
+ * A `!` command: runs in the session's directory and, unless excluded, reaches the model with the next prompt. `requestId`
+ * names one submission, as a prompt's does: a repeat of it is answered, not run again.
+ */
+export type BashBody = { requestId?: string; command: string; excludeFromContext?: boolean }
 
 export type ModelBody = ModelRef
 

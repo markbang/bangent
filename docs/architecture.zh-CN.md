@@ -34,7 +34,7 @@ Pi 的工具定义保持不变，只有底层操作转到 sandbox 执行：`bash
 - **运行**不管有没有客户端连着都会继续，只有点 Stop 才会结束。
   - agent 关闭时不打断正在进行的运行。每条 sandbox 命令都是一个独立任务，不随请求结束而结束。
   - agent 下次启动时，会找出仍标记为运行中的会话：重新接上对应的任务，给每个没有结果的工具调用补上结果，再让 Pi 继续（[0020](decisions/0020-runs-survive-a-deploy.md)）。
-- **提示**带有请求 ID。同一个活跃会话收到重复的 ID 时，直接返回记住的结果，不会再次提示 Pi（[0030](decisions/0030-a-prompt-is-idempotent.md)）。
+- **每次提交**（提示或 `!` 命令）都带请求 ID。Pi 接收的每次提交都记在会话文件里，因此即使会话闲置关闭或 agent 重启，重复的 ID 也只返回原结果、不会再执行。客户端在收到回应之前，可以用同一个 ID 一直重发（[0030](decisions/0030-a-prompt-is-idempotent.md)、[0031](decisions/0031-a-receipt-is-kept-in-the-session-file.md)）。
 
 ## 通信协议
 

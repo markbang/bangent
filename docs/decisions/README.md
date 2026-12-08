@@ -30,7 +30,8 @@ Each record says why bangent is built the way it is, as of its date. How the sys
 | [0027](0027-ci-parallel-jobs.md) | CI checks run in parallel and test shards follow recorded time | |
 | [0028](0028-usage-is-recorded.md) | Model usage is recorded in the database and outlives its session | |
 | [0029](0029-session-list-pages.md) | The rail reads one page of sessions at a time | |
-| [0030](0030-a-prompt-is-idempotent.md) | A prompt is idempotent by its request id | |
+| [0030](0030-a-prompt-is-idempotent.md) | A prompt is idempotent by its request id | 0031 |
+| [0031](0031-a-receipt-is-kept-in-the-session-file.md) | A submission's receipt is kept in the session file | |
 
 An amended record keeps its text; its `Status` line names what changed and where.
 

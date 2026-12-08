@@ -1,4 +1,4 @@
-import { applyRecord, createSessionView, formatCursor } from '@bangent/protocol';
+import { applyRecord, createSessionView, formatCursor, receiptSpan } from '@bangent/protocol';
 import type { ImageContent, ModelRef, ModelsAnswer, PiCommandInfo, PiStateInfo, SessionRecord, SessionStats, SessionView, UiAnswer } from '@bangent/protocol';
 import { getSupportedThinkingLevels } from '@earendil-works/pi-ai/compat'
 import { createLocalBashOperations, initTheme } from '@earendil-works/pi-coding-agent';
@@ -41,8 +41,12 @@ export interface LiveSessionStart {
 
 const bufferLimit = 5000
 
-/** How many prompt request ids are remembered, the same span as the view's receipts. */
-const promptMemory = 64
+type Disposition = 'started' | 'queued' | 'handled'
+
+/** The session-file entry that records one submission Pi took: `{ requestId, disposition }` (ADR 0031). */
+const receiptEntry = 'bangent_prompt'
+
+const isDisposition = (value: unknown): value is Disposition => value === 'started' || value === 'queued' || value === 'handled'
 
 const described = (description: string | undefined) => (description !== undefined ? { description } : {})
 
@@ -124,8 +128,11 @@ export class LiveSession {
   #unsubscribe: (() => void) | undefined
   #end!: () => void
   #bash = false
-  /** The answer each recent request id got, so a delivery that arrives twice is prompted once. */
-  readonly #answers = new Map<string, Promise<'started' | 'queued' | 'handled'>>()
+  /**
+   * The answer each request id got, so a delivery that arrives twice is taken once. Read back from the session file when the
+   * session opens, so a repeat is still answered after an idle close or a restart.
+   */
+  readonly #answers = new Map<string, Promise<Disposition>>()
   #closing = false
   #shutdownRequested = false
   #lastActive = Date.now()
@@ -157,10 +164,12 @@ export class LiveSession {
     }
     live.#runtime.setRebindSession(async () => {
       await live.#bind()
+      live.#recallReceipts()
       live.#pushState()
       live.#refreshMessages()
     })
     await live.#bind()
+    live.#recallReceipts()
     live.#pushState()
     live.#refreshMessages()
     live.#push({ type: 'bangent_host', status: 'running' })
@@ -235,18 +244,19 @@ export class LiveSession {
   /**
    * `behavior` defaults to `steer` while Pi is answering, as Enter does in the CLI. Resolves once Pi has taken the prompt.
    * A request id that was already answered is answered the same way again without prompting Pi: the network may deliver a
-   * submission twice, whether a browser resent the request or the page retried one whose answer was lost.
+   * submission twice, whether a browser resent the request or the page retried one whose answer was lost. The session file
+   * records each one taken, so this holds across an idle close and a restart.
    */
-  prompt(text: string, images: Array<ImageContent> = [], behavior?: 'steer' | 'followUp', requestId?: string): Promise<'started' | 'queued' | 'handled'> {
+  prompt(text: string, images: Array<ImageContent> = [], behavior?: 'steer' | 'followUp', requestId?: string): Promise<Disposition> {
     if (this.#resuming) {return Promise.reject(resumingError())}
     const answered = requestId === undefined ? undefined : this.#answers.get(requestId)
     if (answered) {return answered}
     const streamingBehavior = behavior ?? (this.#view.running ? 'steer' : undefined)
-    const answer = new Promise<'started' | 'queued' | 'handled'>((resolve, reject) => {
+    const answer = new Promise<Disposition>((resolve, reject) => {
       let taken = false
-      const accept = (disposition: 'started' | 'queued' | 'handled') => {
+      const accept = (disposition: Disposition) => {
         taken = true
-        if (requestId) {this.#push({ type: 'bangent_prompt_taken', requestId, ...(disposition === 'started' && { started: true }) })}
+        if (requestId) {this.#taken(requestId, disposition)}
         resolve(disposition)
       }
       this.#session
@@ -270,18 +280,22 @@ export class LiveSession {
       throw error
     })
     this.#answers.set(requestId, remembered)
-    if (this.#answers.size > promptMemory) {
-      const oldest = this.#answers.keys().next()
-      if (!oldest.done) {this.#answers.delete(oldest.value)}
-    }
     return remembered
   }
 
-  /** Starts a `!` command; its output streams as records and lands in the conversation when it ends. */
-  bash(command: string, excludeFromContext = false): void {
+  /**
+   * Starts a `!` command; its output streams as records and lands in the conversation when it ends. A request id that was
+   * already taken is not run again, as with a prompt.
+   */
+  bash(command: string, excludeFromContext = false, requestId?: string): void {
+    if (requestId !== undefined && this.#answers.has(requestId)) {return}
     if (this.#resuming) {throw resumingError()}
     if (this.#bash) {throw new LiveSessionError('busy', 'A command is already running in this session; stop it or wait for it.')}
     this.#bash = true
+    if (requestId !== undefined) {
+      this.#answers.set(requestId, Promise.resolve('started'))
+      this.#taken(requestId, 'started')
+    }
     const id = crypto.randomUUID()
     this.#push({ type: 'bangent_bash', id, command, done: false })
     const session = this.#session
@@ -520,6 +534,28 @@ export class LiveSession {
     return this.#view.state
   }
 
+  /** Records a submission Pi took, in the session file first, so its receipt outlives this process. */
+  #taken(requestId: string, disposition: Disposition): void {
+    this.#session.sessionManager.appendCustomEntry(receiptEntry, { requestId, disposition })
+    this.#push({ type: 'bangent_prompt_taken', requestId, ...(disposition === 'started' && { started: true }) })
+  }
+
+  /** Every submission the session file records as taken, oldest first. */
+  #receipts(): Array<{ requestId: string; disposition: Disposition }> {
+    return this.#session.sessionManager.getEntries().flatMap((entry) => {
+      if (entry.type !== 'custom' || entry.customType !== receiptEntry) {return []}
+      const data: unknown = entry.data
+      if (!data || typeof data !== 'object' || !('requestId' in data) || typeof data.requestId !== 'string' || !('disposition' in data) || !isDisposition(data.disposition)) {return []}
+      return [{ requestId: data.requestId, disposition: data.disposition }]
+    })
+  }
+
+  #recallReceipts(): void {
+    for (const { requestId, disposition } of this.#receipts()) {
+      if (!this.#answers.has(requestId)) {this.#answers.set(requestId, Promise.resolve(disposition))}
+    }
+  }
+
   #refreshMessages(): void {
     const turns = this.#session.sessionManager.getBranch().flatMap((entry) => {
       if (entry.type !== 'custom' || entry.customType !== 'bangent_turn') {return []}
@@ -527,7 +563,8 @@ export class LiveSession {
       if (!data || typeof data !== 'object' || !('timestamp' in data) || typeof data.timestamp !== 'number' || !('durationMs' in data) || typeof data.durationMs !== 'number') {return []}
       return [{ timestamp: data.timestamp, durationMs: data.durationMs }]
     })
-    this.#push(parseWireRecord(JSON.stringify({ type: 'bangent_messages', messages: this.#session.messages, turns })))
+    const receipts = this.#receipts().slice(-receiptSpan).map((receipt) => receipt.requestId)
+    this.#push(parseWireRecord(JSON.stringify({ type: 'bangent_messages', messages: this.#session.messages, turns, receipts })))
   }
 
   #receive(record: SessionRecord): void {
