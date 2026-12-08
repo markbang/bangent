@@ -16,6 +16,7 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -278,7 +279,12 @@ class ReadingPositionUiTest {
         show(http)
         open(thread, label(14))
         runCatching { compose.waitUntil(15_000) { "after:hist-a:20" in reads } }
-            .onFailure { throw AssertionError("The window never read past its end; reads were $reads", it) }
+            .onFailure {
+                val rows = compose.onAllNodes(hasText("Saved", substring = true)).fetchSemanticsNodes()
+                    .map { node -> node.config.getOrNull(SemanticsProperties.Text)?.joinToString()?.substringBefore('\n') to node.boundsInRoot.top }
+                val end = compose.onAllNodes(hasTestTag(CHAT_HISTORY_END_TAG)).fetchSemanticsNodes().map { node -> node.boundsInRoot }
+                throw AssertionError("The window never read past its end; reads were $reads, rows $rows, end edge $end, root ${compose.onRoot().fetchSemanticsNode().boundsInRoot}", it)
+            }
         compose.onNodeWithText(label(63)).assertDoesNotExist()
         compose.onNodeWithContentDescription(pill).performClick()
         await(label(63))
