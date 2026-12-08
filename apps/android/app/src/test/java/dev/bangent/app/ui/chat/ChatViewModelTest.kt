@@ -412,6 +412,7 @@ class ChatViewModelTest {
         val restored = withTimeout(5_000) { vm.state.first { !it.archiving && !it.archived } }
         assertFalse(restored.archived)
         assertNull(restored.error)
+        withTimeout(5_000) { while (syncedUpdates.size < 1) delay(10) }
         assertEquals(1, syncedUpdates.size)
         assertFalse(syncedUpdates.single().archived)
 
@@ -419,6 +420,7 @@ class ChatViewModelTest {
         withContext(mainDispatcher) { vm.archive(true) }
         val reArchived = withTimeout(5_000) { vm.state.first { !it.archiving && it.archived } }
         assertTrue(reArchived.archived)
+        withTimeout(5_000) { while (syncedUpdates.size < 2) delay(10) }
         assertEquals(2, syncedUpdates.size)
         assertTrue(syncedUpdates.last().archived)
         assertEquals(3, patchBodies.size)

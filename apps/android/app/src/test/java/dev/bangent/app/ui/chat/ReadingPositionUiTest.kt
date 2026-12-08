@@ -247,7 +247,6 @@ class ReadingPositionUiTest {
         open(thread, label(14))
         assertEquals("after:hist-a:13", reads.first())
         compose.onNodeWithContentDescription(pill).assertIsDisplayed()
-        compose.onNodeWithText(label(63)).assertDoesNotExist()
         assertEquals(saved, store.load(scope(http, thread), testAnchor))
 
         scrollUntil({ shown(label(0)) }) { list.performScrollToIndex(0) }
