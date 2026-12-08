@@ -78,7 +78,17 @@ function thread(page: Page) {
   }
   const select = (title: string) => page.getByTestId('session-row').filter({ hasText: title }).click()
   const top = () => port.evaluate((node) => { node.scrollTop = 0 })
-  return { port, users, jump, reads, read, tail, same, offTail, ready, select, top }
+  /** The history reads once none has started for half a second: reading ahead has stopped by itself. */
+  const settled = async () => {
+    let last = -1
+    await expect.poll(() => {
+      const unchanged = reads.length === last
+      last = reads.length
+      return unchanged
+    }, { intervals: [500] }).toBe(true)
+    return reads.length
+  }
+  return { port, users, jump, reads, read, tail, same, offTail, ready, select, top, settled }
 }
 
 const line = 'A quiet line for a stable viewport measurement. '
@@ -234,6 +244,7 @@ test('seeks a far compact page with bounded versioned history; newer navigation 
   await ui.ready(alpha, marker)
   await ui.same(saved, 'position on a page outside the newest compact snapshot')
   expect(requestAfter(ui.reads[0])).toBe(Number(saved.id?.slice(1)) - 1)
+  expect(await ui.settled()).toBeLessThanOrEqual(2)
   expect(ui.reads.every((url) => url.searchParams.get('traceEpoch') === snapshot.traceEpoch && url.searchParams.get('compact') === '1')).toBe(true)
   await shot(page, 'old-page-after-reload')
 
@@ -344,6 +355,34 @@ test('keeps locked reading through an idless SSE reset, but tails a replaced tra
   }
 })
 
+test('a newest page shorter than the screen fills itself upward and stays at the tail', async ({ page, baseURL }) => {
+  test.setTimeout(90_000)
+  const { api, create, turn } = await fixture(page, baseURL!)
+  const id = await create('Short newest page')
+  // Quotes escape to two characters each: one message larger than a page, within the prompt's length limit.
+  await api.prompt(id, { text: `Long opening\n\n${'"'.repeat(190_000)}` })
+  await expect.poll(async () => {
+    const { view } = await api.get(id, { compact: true })
+    return !view.running && JSON.stringify(view.messages.at(-1)).includes('ack: Long opening')
+  }, { timeout: 30_000 }).toBe(true)
+  for (const n of [1, 2]) {await turn(id, `Short turn ${n}`)}
+  const snapshot = await api.get(id, { compact: true })
+  expect(snapshot.history.before).not.toBeNull()
+  expect(snapshot.view.messages.some((entry) => entry.role === 'user' && JSON.stringify(entry.content).includes('Long opening'))).toBe(false)
+  const ui = thread(page)
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.goto(`/s/${id}`)
+  await ui.ready(id, 'Short turn 2')
+  await expect(ui.users.filter({ hasText: 'Long opening' })).toHaveCount(1)
+  expect(await ui.settled()).toBe(1)
+  expect(requestBefore(ui.reads[0])).toBe(parseCursor(snapshot.history.before!)!.seq)
+  await ui.tail()
+  await expect(ui.jump).toBeHidden()
+  await expect(ui.port.getByTestId('history-start')).toHaveAttribute('data-status', 'idle')
+  expect(await ui.settled()).toBe(1)
+  await shot(page, 'short-tail-filled')
+})
+
 test.describe('scrolling pages a restored compact history window both ways', () => {
   for (const scenario of ['separated', 'adjacent'] as const) {
     test(`reads ahead of the reader in both directions when the window is ${scenario}`, async ({ page, baseURL }) => {
@@ -426,6 +465,7 @@ test.describe('scrolling pages a restored compact history window both ways', () 
       await ui.ready(id, marker)
       await ui.same(saved, `${scenario} reading window restored`)
       expect(requestAfter(ui.reads[0])).toBe(Number(saved.id?.slice(1)) - 1)
+      expect(await ui.settled()).toBeLessThanOrEqual(2)
       checkReads(ui.reads)
       const restoredFirst = await firstIndex()
       expect(restoredFirst).toBeGreaterThan(0)
@@ -445,6 +485,7 @@ test.describe('scrolling pages a restored compact history window both ways', () 
       expect(requestBefore(await seen.promise)).toBe(restoredFirst)
       await expect(start).toHaveAttribute('data-status', 'loading')
       const anchor = await ui.read()
+      const atRequest = ui.reads.length
       held.resolve()
       if (scenario === 'adjacent') {
         await expect(start).toHaveAttribute('data-status', 'failed')
@@ -454,6 +495,7 @@ test.describe('scrolling pages a restored compact history window both ways', () 
       }
       await expect.poll(firstIndex).toBeLessThan(restoredFirst)
       await assertAnchor(anchor, `${scenario} a page read above keeps the viewport still`)
+      expect(await ui.settled()).toBe(atRequest + (scenario === 'adjacent' ? 1 : 0))
       await assertUnique()
 
       if (scenario === 'separated') {
@@ -461,11 +503,13 @@ test.describe('scrolling pages a restored compact history window both ways', () 
         for (let i = 0; i < 8 && await end.count() > 0; i++) {
           const first = await firstIndex()
           const shown = (await indexes()).length
+          const shownReads = ui.reads.length
           await end.scrollIntoViewIfNeeded()
           const below = await ui.read()
           await expect.poll(async () => (await end.count()) === 0 || (await indexes()).length > shown).toBe(true)
           expect(await firstIndex()).toBe(first)
           await assertAnchor(below, `page ${i} read below keeps the viewport still`)
+          expect(await ui.settled() - shownReads).toBeLessThanOrEqual(2)
           await assertUnique()
         }
         await expect(end).toHaveCount(0)
@@ -482,8 +526,10 @@ test.describe('scrolling pages a restored compact history window both ways', () 
 
       for (let i = 0; i < 8 && await start.count() > 0; i++) {
         const first = await firstIndex()
+        const before = ui.reads.length
         await ui.top()
         await expect.poll(firstIndex).toBeLessThan(first)
+        expect(await ui.settled() - before).toBeLessThanOrEqual(2)
       }
       await expect(ui.users.first()).toContainText(firstMarker)
       await expect(start).toHaveCount(0)

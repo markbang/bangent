@@ -26,6 +26,7 @@ const styles = create({
     fontSize: type.captionSize,
     lineHeight: type.captionLineHeight,
   },
+  failed: { color: color.bad },
 })
 
 /**
@@ -78,7 +79,7 @@ export function HistoryEdge({ side, root, at, status, enabled, onLoad }: {
       {status === 'loading' ? <Spinner label={t('transcript.loading')} pattern="pulse" /> : null}
       {status === 'failed' ? (
         <>
-          <span>{t('transcript.historyFailed')}</span>
+          <span {...props(styles.failed)}>{t('transcript.historyFailed')}</span>
           <Button variant="quiet" onClick={onLoad} data-testid={`history-${side}-retry`}>{t('common.retry')}</Button>
         </>
       ) : null}
