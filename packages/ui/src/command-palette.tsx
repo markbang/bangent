@@ -44,7 +44,7 @@ const styles = create({
   popup: {
     position: 'fixed',
     insetInline: 0,
-    top: 'min(12dvh, 96px)',
+    top: 'min(12dvh, 6rem)',
     marginInline: 'auto',
     display: 'flex',
     flexDirection: 'column',

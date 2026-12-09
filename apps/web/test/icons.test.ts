@@ -31,6 +31,7 @@ const expected = [
   'archive',
   'archive-restore',
   'chart',
+  'command',
 ]
 
 describe('icon set', () => {
