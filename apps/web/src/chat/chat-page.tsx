@@ -87,7 +87,10 @@ const message = (error: unknown) => (error instanceof Error ? error.message : St
 
 const desk = () => typeof window !== 'undefined' && window.matchMedia('(pointer: fine)').matches
 
-/** The session a pointer picked on a desk. Held outside the page, which remounts when the pick leaves the new-session page. */
+/**
+ * The session a desk opens with the cursor in the composer: one a pointer picked, or one Undo brought back. Held outside the
+ * page, which remounts when the pick leaves the new-session page.
+ */
 let picked: string | undefined
 
 /** The rail's project scope. Held outside the page for the same reason: the page remounts between the new-session page and a session. */
@@ -216,7 +219,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
     void (async () => {
       const list = await api.sessions.list({ limit: 50 })
       const fallback = list.sessions.find((entry) => !entry.archived && entry.hasMessages && entry.id !== sessionId)
-      trash.setGone(true)
+      if (sessionId !== trash.deleted?.id) {trash.setGone(true)}
       if (fallback) {await goTo(fallback.id, true)}
       else {await navigate({ to: '/', replace: true })}
     })().catch((error: unknown) => warn('Opening another session failed', error))
@@ -322,8 +325,8 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
     setView(activeScope === allProjects ? undefined : activeScope, listQuery)
   }, [activeScope, listQuery, setView])
 
-  const selectSession = (id: string, pointer = false) => {
-    picked = pointer && desk() ? id : undefined
+  const selectSession = (id: string, focus = false) => {
+    picked = focus && desk() ? id : undefined
     if (picked !== undefined) {setFocusRequest((count) => (count ?? 0) + 1)}
     creation.current++
     setCreated(undefined)
@@ -435,10 +438,16 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
       (target) => {
         if (!target) {return}
         setAnnouncement(t('session.restored'))
-        selectSession(target.id)
+        selectSession(target.id, true)
       },
       () => setComposerError(t('session.restoreFailed')),
     )
+  }
+
+  /** On a desk, a notice that leaves while it holds focus hands it to the composer, not to the page body. */
+  const leaveNotice = (heldFocus: boolean, leave: () => void) => {
+    leave()
+    if (heldFocus && desk()) {setFocusRequest((count) => (count ?? 0) + 1)}
   }
 
   const loadChoices = () => {
@@ -663,7 +672,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
     if (key === 'z' && !event.shiftKey && deleted && !holdsText(event.target)) {
       event.preventDefault()
       undoDelete()
-    } else if (key === 'k' && !event.shiftKey) {
+    } else if (key === 'k' && !event.shiftKey && !newProjectOpen && deleteTarget === null && sharingId === undefined) {
       event.preventDefault()
       setSheetOpen(false)
       setCommandsOpen((open) => !open)
@@ -1022,8 +1031,8 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
               </div>
             ) : null}
             <AskStack asks={asks} onAnswer={answer} />
-            {deleted ? <DeletedNotice key={deleted.id} text={t('session.deleted', { title: deleted.label })} onUndo={undoDelete} onExpire={() => trash.dismiss(deleted.id)} />
-              : trash.gone ? <DeletedNotice key="gone" text={t('session.gone')} onExpire={() => trash.setGone(false)} /> : null}
+            {deleted ? <DeletedNotice key={deleted.id} since={deleted.at} text={t('session.deleted', { title: deleted.label })} onUndo={undoDelete} onExpire={(heldFocus) => leaveNotice(heldFocus, () => trash.dismiss(deleted.id))} />
+              : trash.goneAt === undefined ? null : <DeletedNotice key="gone" since={trash.goneAt} text={t('session.gone')} onExpire={(heldFocus) => leaveNotice(heldFocus, () => trash.setGone(false))} />}
             <div data-testid="chat-status" role={hostError || notices.some((notice) => notice.kind === 'error') ? 'alert' : 'status'} {...props(styles.footerLines)}>
               {hostError ? (
                 <div {...props(styles.status)}>

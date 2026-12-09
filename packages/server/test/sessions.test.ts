@@ -340,6 +340,17 @@ describe('sessions outlive their Pi', () => {
     expect((await server.call('POST', `/api/sessions/${id}/restore`)).status).toBe(404)
   }, 30_000)
 
+  test('deleting a running session ends its run; restoring brings back the conversation, not a run to resume', async () => {
+    const server = await start()
+    const id = await server.session()
+    await server.prompt(id, 'Take a while. [[slow]]')
+    await eventually('the run to be marked in flight', () => server.store.runsInFlight().some((run) => run.id === id) || undefined)
+    expect((await server.call('DELETE', `/api/sessions/${id}`)).status).toBe(200)
+    expect((await server.call('POST', `/api/sessions/${id}/restore`)).status).toBe(200)
+    expect(server.store.runsInFlight().map((run) => run.id)).not.toContain(id)
+    expect((await server.snapshot(id)).view.running).toBe(false)
+  }, 30_000)
+
   test('a deleted session goes for good, transcript and all, when its restore window closes', async () => {
     const server = await start(tempBase(), { restoreWindowMs: 300 })
     const id = await server.session()

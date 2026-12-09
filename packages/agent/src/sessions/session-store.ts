@@ -256,10 +256,13 @@ export class OwnerSessions {
     return this.#db.query('DELETE FROM sessions WHERE session_id = ? AND user_id = ?').run(id, this.userId).changes > 0
   }
 
-  /** Hides a session until it is restored or its restore window closes; returns when it was deleted. */
+  /**
+   * Hides a session until it is restored or its restore window closes, and ends any run it had in flight so a restore never
+   * resumes one; returns when it was deleted.
+   */
   markDeleted(id: string): number | undefined {
     const at = Date.now()
-    return this.#db.query(`UPDATE sessions SET deleted_at = ? WHERE session_id = ? AND user_id = ? AND ${live}`).run(at, id, this.userId).changes > 0 ? at : undefined
+    return this.#db.query(`UPDATE sessions SET deleted_at = ?, run_started_at = NULL WHERE session_id = ? AND user_id = ? AND ${live}`).run(at, id, this.userId).changes > 0 ? at : undefined
   }
 
   /** Brings back a deleted session whose window is still open. */

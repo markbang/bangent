@@ -162,7 +162,6 @@ interface SessionsActions {
     fun archive(id: String, archived: Boolean)
     fun delete(id: String)
     fun restoreDeleted() {}
-    fun forgetDeleted() {}
     fun dismissError()
 }
 
@@ -171,6 +170,7 @@ class SessionsViewModel internal constructor(
     private val foreground: StateFlow<Boolean> = AlwaysActive,
     private val text: (Int) -> String = { "" },
     private val backoffFactory: () -> ReconnectBackoff = { ReconnectBackoff() },
+    private val deleteUndoMs: Long = DELETE_UNDO_MS,
 ) : ViewModel(), SessionsActions {
     constructor(container: AppContainer, api: ApiClient) : this(
         api = api,
@@ -698,6 +698,9 @@ class SessionsViewModel internal constructor(
     /** The delete that Undo waits for, so a restore never reaches the server before it. */
     private var deleting: Job? = null
 
+    /** Ends the Undo; it counts from the delete, not from when a screen showed it. */
+    private var deletedExpiry: Job? = null
+
     /** Deletes at once and offers Undo instead of asking first; the server keeps the chat restorable (ADR 0035). */
     override fun delete(id: String) {
         val removed = _state.value.sessions.firstOrNull { it.id == id }
@@ -718,6 +721,11 @@ class SessionsViewModel internal constructor(
                 deletedId = id,
             )
         }
+        deletedExpiry?.cancel()
+        deletedExpiry = viewModelScope.launch {
+            delay(deleteUndoMs)
+            _state.update { state -> state.copy(deletedId = state.deletedId.takeUnless { it == id }) }
+        }
         deleting = viewModelScope.launch {
             try {
                 api.deleteSession(id)
@@ -737,6 +745,7 @@ class SessionsViewModel internal constructor(
     override fun restoreDeleted() {
         val id = _state.value.deletedId ?: return
         _state.update { it.copy(deletedId = null) }
+        deletedExpiry?.cancel()
         val landed = deleting
         viewModelScope.launch {
             landed?.join()
@@ -748,8 +757,6 @@ class SessionsViewModel internal constructor(
             }
         }
     }
-
-    override fun forgetDeleted() = _state.update { it.copy(deletedId = null) }
 
     override fun dismissError() = _state.update { it.copy(error = null) }
 
@@ -772,3 +779,6 @@ class SessionsViewModel internal constructor(
         const val PageSize = 100
     }
 }
+
+/** How long a deleted chat offers Undo; the server keeps it restorable for 30 seconds (ADR 0035). */
+internal const val DELETE_UNDO_MS = 10_000L

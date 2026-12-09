@@ -166,16 +166,19 @@ fun SessionsScreen(
     }
 
     LaunchedEffect(state.deletedId) {
-        val id = state.deletedId ?: return@LaunchedEffect
+        val id = state.deletedId
+        if (id == null) {
+            if (undoBanner is PendingUndo.Delete) undoBanner = null
+            return@LaunchedEffect
+        }
         undoSeq += 1L
         undoBanner = PendingUndo.Delete(sessionId = id, token = undoSeq)
     }
 
     LaunchedEffect(undoBanner?.token) {
-        val shown = undoBanner ?: return@LaunchedEffect
+        if (undoBanner !is PendingUndo.Archive) return@LaunchedEffect
         delay(UNDO_BAR_DURATION_MS)
         undoBanner = null
-        if (shown is PendingUndo.Delete) actions.forgetDeleted()
     }
 
     Box(Modifier.fillMaxSize().background(colors.paper)) {

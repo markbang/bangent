@@ -662,6 +662,37 @@ class SessionsViewModelTest {
         assertEquals(listOf("delete", "restore"), calls.toList())
     }
 
+    @Test
+    fun `Undo for a deleted chat runs out on its own, wherever it was shown`() = runBlocking {
+        val calls = CopyOnWriteArrayList<String>()
+        val server = startServer { request ->
+            val path = request.url.encodedPath
+            when {
+                path == "/api/projects" -> MockResponse.Builder().body("""{"root":"/w","projects":[{"id":"alpha","name":"Alpha"}]}""").build()
+                path == "/api/sessions" && request.headers["Accept"] == "text/event-stream" -> sseResponse(": keepalive\n\n")
+                path == "/api/sessions" -> MockResponse.Builder()
+                    .body("""{"sessions":[{"id":"s1","title":"Session 1","project":"alpha","updatedAt":300}],"nextCursor":null}""")
+                    .build()
+                path == "/api/sessions/s1" && request.method == "DELETE" -> MockResponse.Builder().body("""{"ok":true}""").build()
+                path == "/api/sessions/s1/restore" -> {
+                    calls += "restore"
+                    MockResponse.Builder().code(404).build()
+                }
+                else -> MockResponse.Builder().code(404).build()
+            }
+        }
+        val vm = withContext(mainDispatcher) { createViewModel(server, deleteUndoMs = 200) }
+        withTimeout(5_000) { vm.state.first { !it.loading && it.activeVisible.size == 1 } }
+
+        withContext(mainDispatcher) { vm.delete("s1") }
+        assertEquals("s1", vm.state.value.deletedId)
+        withTimeout(5_000) { vm.state.first { it.deletedId == null } }
+
+        withContext(mainDispatcher) { vm.restoreDeleted() }
+        assertTrue(calls.isEmpty())
+        assertTrue(vm.state.value.activeVisible.isEmpty())
+    }
+
     private fun sseResponse(payload: String): MockResponse {
         val bytes = payload.toByteArray(Charsets.UTF_8).size.toLong().coerceAtLeast(1L)
         return MockResponse.Builder()
@@ -683,6 +714,7 @@ class SessionsViewModelTest {
     private fun createViewModel(
         server: MockWebServer,
         foreground: MutableStateFlow<Boolean> = MutableStateFlow(true),
+        deleteUndoMs: Long = DELETE_UNDO_MS,
     ): SessionsViewModel {
         val http = OkHttpClient.Builder().connectionSpecs(listOf(ConnectionSpec.CLEARTEXT)).build().also { httpClients += it }
         val api = ApiClient(server.url("/"), http, http, { "csrf" }) {}
@@ -702,6 +734,7 @@ class SessionsViewModelTest {
                     }
                 },
                 backoffFactory = { ReconnectBackoff(initialMs = 50L, maxMs = 200L, jitterRatio = 0.0) },
+                deleteUndoMs = deleteUndoMs,
             ) as T
         }
         val vm = ViewModelProvider(store, factory)[SessionsViewModel::class.java]

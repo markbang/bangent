@@ -990,6 +990,7 @@ test('rename in place with Enter and Escape; delete goes at once, and Undo or Ct
   await expect(page).toHaveURL(new RegExp(`/s/${id}$`))
   await expect(row).toBeVisible()
   await expect(notice).toHaveCount(0)
+  await expect(composerInput(page)).toBeFocused()
 
   await sessionAction(page, 'Delete session')
   await expect(notice).toBeVisible()
@@ -1000,6 +1001,30 @@ test('rename in place with Enter and Escape; delete goes at once, and Undo or Ct
   await sessionAction(page, 'Delete session')
   await expect(page).not.toHaveURL(new RegExp(`/s/${id}$`))
   await expect(row).toHaveCount(0)
+})
+
+test('Undo for a delete runs out ten seconds after it, held by focus for at most twenty, and then hands focus to the composer', async ({ page }) => {
+  await page.clock.install()
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await open(page)
+  const notice = page.getByTestId('session-deleted')
+  for (const held of [false, true]) {
+    await newChat(page)
+    await send(page, `deleted ${held ? 'with' : 'without'} focus`)
+    await sessionReady(page)
+    await sessionAction(page, 'Delete session')
+    await expect(notice).toBeVisible()
+    if (held) {await notice.getByTestId('undo-delete').focus()}
+    await page.clock.runFor(10_500)
+    if (!held) {
+      await expect(notice).toHaveCount(0)
+      continue
+    }
+    await expect(notice).toBeVisible()
+    await page.clock.runFor(10_000)
+    await expect(notice).toHaveCount(0)
+    await expect(composerInput(page)).toBeFocused()
+  }
 })
 
 test('keyboard reaches the composer with a visible focus ring; Shift+Enter keeps a newline; IME Enter does not send', async ({ page }) => {

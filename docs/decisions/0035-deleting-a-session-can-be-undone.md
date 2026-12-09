@@ -18,5 +18,7 @@ Deleting a session asked "Delete this chat?" and then removed Pi's session file 
 ## Consequences
 
 - A deleted session's transcript stays on disk for up to 30 seconds.
+- Deleting a session that is working ends its run. Undo brings back the conversation up to where it stopped, not the run.
+- Restore is new on the server, so the server ships before a client that offers Undo; an older server answers it with 404.
 - Deleting the sessions of a project removes them at once, deleted ones included.
 - Rolling back is reverting the route change; rows already marked deleted are then purged by nothing, so purge them by hand.

@@ -2,18 +2,26 @@ import { createContext, useContext, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { api } from '../api'
 
+/** How long Undo is offered once a session is deleted. */
+export const undoMs = 10_000
+/**
+ * The latest Undo can run, even with focus holding the notice open. The server keeps a deleted session restorable for 30
+ * seconds (ADR 0035); this leaves the restore request time to land inside that window.
+ */
+export const holdMs = 20_000
+
 export type DeletedSession = { id: string; label: string }
 
 type Store = {
-  /** The session just deleted, while Undo can still bring it back. */
-  deleted: DeletedSession | undefined
+  /** The session just deleted, with when, while Undo can still bring it back. */
+  deleted: (DeletedSession & { at: number }) | undefined
   /** Deletes on the server; `failed` hears why if it did not. */
   remove: (session: DeletedSession, failed: (error: unknown) => void) => void
-  /** Brings the session back once its delete has landed. */
+  /** Brings the session back once its delete has landed, unless its Undo has run out. */
   restore: () => Promise<DeletedSession | undefined>
   dismiss: (id: string) => void
-  /** A chat that was opened by its URL but no longer exists, so the page that opens instead says why. */
-  gone: boolean
+  /** When a chat opened by its URL turned out not to exist, so the page that opens instead says why. */
+  goneAt: number | undefined
   setGone: (gone: boolean) => void
 }
 
@@ -24,13 +32,13 @@ const Context = createContext<Store | undefined>(undefined)
  * and its Undo has to come along (ADR 0035).
  */
 export function DeletedSessionProvider({ children }: { children: ReactNode }) {
-  const [deleted, setDeleted] = useState<DeletedSession>()
-  const [gone, setGone] = useState(false)
+  const [deleted, setDeleted] = useState<DeletedSession & { at: number }>()
+  const [goneAt, setGoneAt] = useState<number>()
   const landed = useRef<Promise<unknown>>(Promise.resolve())
   const store = useMemo<Store>(() => ({
     deleted,
     remove: (session, failed) => {
-      setDeleted(session)
+      setDeleted({ ...session, at: Date.now() })
       landed.current = api.sessions.delete(session.id).catch((error: unknown) => {
         setDeleted((current) => (current?.id === session.id ? undefined : current))
         failed(error)
@@ -38,16 +46,16 @@ export function DeletedSessionProvider({ children }: { children: ReactNode }) {
     },
     restore: async () => {
       const target = deleted
-      if (!target) {return undefined}
       setDeleted(undefined)
+      if (!target || Date.now() > target.at + holdMs) {return undefined}
       await landed.current
       await api.sessions.restore(target.id)
-      return target
+      return { id: target.id, label: target.label }
     },
     dismiss: (id) => setDeleted((current) => (current?.id === id ? undefined : current)),
-    gone,
-    setGone,
-  }), [deleted, gone])
+    goneAt,
+    setGone: (gone) => setGoneAt(gone ? Date.now() : undefined),
+  }), [deleted, goneAt])
   return <Context.Provider value={store}>{children}</Context.Provider>
 }
 
