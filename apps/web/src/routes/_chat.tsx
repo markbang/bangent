@@ -1,4 +1,5 @@
 import { Outlet, createFileRoute } from '@tanstack/react-router'
+import { DeletedSessionProvider } from '../chat/deleted-session'
 import { SessionListProvider } from '../chat/session-list-provider'
 import { SubmissionsProvider } from '../chat/use-submissions'
 
@@ -11,7 +12,9 @@ function ChatLayout() {
   return (
     <SessionListProvider>
       <SubmissionsProvider>
-        <Outlet />
+        <DeletedSessionProvider>
+          <Outlet />
+        </DeletedSessionProvider>
       </SubmissionsProvider>
     </SessionListProvider>
   )

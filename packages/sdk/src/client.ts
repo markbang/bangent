@@ -203,7 +203,9 @@ export function createClient({ baseUrl = '', fetch: send = (input, init) => glob
       rename: async (sessionId: string, title: string): Promise<SessionSummary> => (await read<SessionAnswer>(paths.session(sessionId), jsonBody('PATCH', { title }))).session,
       setProject: async (sessionId: string, project: string): Promise<SessionSummary> =>
         (await read<SessionAnswer>(paths.session(sessionId), jsonBody('PATCH', { project }))).session,
+      /** Hides the session; `restore` brings it back while its restore window is open. */
       delete: async (sessionId: string) => void (await call(paths.session(sessionId), { method: 'DELETE' })),
+      restore: async (sessionId: string): Promise<SessionSummary> => (await read<SessionAnswer>(paths.restore(sessionId), { method: 'POST' })).session,
       preview: async (sessionId: string, path: string, options?: CallOptions) => (await call(paths.preview(sessionId, path), options)).blob(),
       directory: async (sessionId: string, directory: string, options?: CallOptions) =>
         (await read<DirectoryList>(`${paths.files(sessionId)}?dir=${encodeURIComponent(directory)}`, { ...options })).entries,

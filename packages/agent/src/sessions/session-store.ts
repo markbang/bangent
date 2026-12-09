@@ -31,6 +31,12 @@ type Row = { session_id: string; title: string; cwd: string | null; pi_session_f
 
 const columns = 'session_id, title, cwd, pi_session_file, draft, archived, shared, prompted, updated_at, created_at'
 
+/** A session the account can see: placed in a directory and not deleted. */
+const live = 'cwd IS NOT NULL AND deleted_at IS NULL'
+
+/** A deleted session waiting for its restore window to close. */
+export type DeletedSession = { id: string; piSessionFile: string | undefined; deletedAt: number }
+
 /** A page cursor as it travels in a query string: three numbers and an id, joined by `:`, which an id cannot hold. */
 export function formatPageCursor({ updatedAt, createdAt, id }: SessionCursor): string {
   return `${updatedAt}:${createdAt}:${id}`
@@ -61,7 +67,7 @@ export class SessionStore {
 
   shared(id: string) {
     return this.#db.query<{ title: string; title_manual: number; pi_session_file: string | null }, [string]>(
-      'SELECT title, title_manual, pi_session_file FROM sessions WHERE session_id = ? AND shared = 1',
+      'SELECT title, title_manual, pi_session_file FROM sessions WHERE session_id = ? AND shared = 1 AND deleted_at IS NULL',
     ).get(id)
   }
 
@@ -97,7 +103,7 @@ export class SessionStore {
   runsInFlight(): Array<{ id: string; cwd: string; piSessionFile: string | undefined; startedAt: number }> {
     return this.#db
       .query<{ session_id: string; cwd: string; pi_session_file: string | null; run_started_at: number }, []>(
-        'SELECT session_id, cwd, pi_session_file, run_started_at FROM sessions WHERE run_started_at IS NOT NULL AND cwd IS NOT NULL ORDER BY run_started_at',
+        `SELECT session_id, cwd, pi_session_file, run_started_at FROM sessions WHERE run_started_at IS NOT NULL AND ${live} ORDER BY run_started_at`,
       )
       .all()
       .map((row) => ({ id: row.session_id, cwd: row.cwd, piSessionFile: row.pi_session_file ?? undefined, startedAt: row.run_started_at }))
@@ -106,6 +112,21 @@ export class SessionStore {
   /** The file Pi keeps the session's conversation in, once Pi has named it. */
   setPiSessionFile(id: string, file: string): void {
     this.#db.query('UPDATE sessions SET pi_session_file = ? WHERE session_id = ?').run(file, id)
+  }
+
+  /** Every deleted session, oldest deletion first: what the restore windows still hold. */
+  deleted(): Array<DeletedSession> {
+    return this.#db
+      .query<{ session_id: string; pi_session_file: string | null; deleted_at: number }, []>(
+        'SELECT session_id, pi_session_file, deleted_at FROM sessions WHERE deleted_at IS NOT NULL ORDER BY deleted_at',
+      )
+      .all()
+      .map((row) => ({ id: row.session_id, piSessionFile: row.pi_session_file ?? undefined, deletedAt: row.deleted_at }))
+  }
+
+  /** Removes a deleted session's row for good; false when it was restored or is already gone. */
+  purge(id: string): boolean {
+    return this.#db.query('DELETE FROM sessions WHERE session_id = ? AND deleted_at IS NOT NULL').run(id).changes > 0
   }
 
   close(): void {
@@ -126,7 +147,7 @@ export class OwnerSessions {
     this.#clock = clock
   }
 
-  /** Every session of the account, newest first: project deletion and other whole-account reads. */
+  /** Every session of the account, deleted ones included, newest first: project deletion removes them all. */
   list(): Array<SessionRow> {
     return this.#db
       .query<Row, [string]>(`SELECT ${columns} FROM sessions WHERE user_id = ? AND cwd IS NOT NULL ORDER BY updated_at DESC, created_at DESC, session_id DESC`)
@@ -140,7 +161,7 @@ export class OwnerSessions {
    */
   page({ archived, cwd, q, before, limit }: SessionQuery): SessionPage {
     const sql = [
-      `SELECT ${columns} FROM sessions WHERE user_id = ? AND cwd IS NOT NULL AND ${archived ? 'archived = 1' : 'archived = 0 AND prompted = 1'}`,
+      `SELECT ${columns} FROM sessions WHERE user_id = ? AND ${live} AND ${archived ? 'archived = 1' : 'archived = 0 AND prompted = 1'}`,
       cwd === undefined ? '' : ' AND cwd = ?',
       q === undefined ? '' : ' AND (instr(lower(title), ?) > 0 OR instr(lower(cwd), ?) > 0)',
       before === undefined ? '' : ' AND (updated_at, created_at, session_id) < (?, ?, ?)',
@@ -161,11 +182,11 @@ export class OwnerSessions {
   counts(): SessionCounts {
     const counts = this.#db
       .query<{ cwd: string; count: number }, [string]>(
-        'SELECT cwd, count(*) AS count FROM sessions WHERE user_id = ? AND cwd IS NOT NULL AND archived = 0 AND prompted = 1 GROUP BY cwd',
+        `SELECT cwd, count(*) AS count FROM sessions WHERE user_id = ? AND ${live} AND archived = 0 AND prompted = 1 GROUP BY cwd`,
       )
       .all(this.userId)
     const { count: archived } = this.#db
-      .query<{ count: number }, [string]>('SELECT count(*) AS count FROM sessions WHERE user_id = ? AND cwd IS NOT NULL AND archived = 1')
+      .query<{ count: number }, [string]>(`SELECT count(*) AS count FROM sessions WHERE user_id = ? AND ${live} AND archived = 1`)
       .get(this.userId) ?? { count: 0 }
     return { counts, archived }
   }
@@ -183,7 +204,7 @@ export class OwnerSessions {
   }
 
   get(id: string): SessionRow | undefined {
-    const row = this.#db.query<Row, [string, string]>(`SELECT ${columns} FROM sessions WHERE session_id = ? AND user_id = ? AND cwd IS NOT NULL`).get(id, this.userId)
+    const row = this.#db.query<Row, [string, string]>(`SELECT ${columns} FROM sessions WHERE session_id = ? AND user_id = ? AND ${live}`).get(id, this.userId)
     return row ? toSession(row) : undefined
   }
 
@@ -230,8 +251,23 @@ export class OwnerSessions {
     return this.#db.query('UPDATE sessions SET draft = ? WHERE session_id = ? AND user_id = ?').run(draft, id, this.userId).changes > 0
   }
 
+  /** Removes the row at once: for a project's sessions, whose files go with the project. */
   delete(id: string): boolean {
     return this.#db.query('DELETE FROM sessions WHERE session_id = ? AND user_id = ?').run(id, this.userId).changes > 0
+  }
+
+  /** Hides a session until it is restored or its restore window closes; returns when it was deleted. */
+  markDeleted(id: string): number | undefined {
+    const at = Date.now()
+    return this.#db.query(`UPDATE sessions SET deleted_at = ? WHERE session_id = ? AND user_id = ? AND ${live}`).run(at, id, this.userId).changes > 0 ? at : undefined
+  }
+
+  /** Brings back a deleted session whose window is still open. */
+  restore(id: string): SessionRow | undefined {
+    const changed = this.#db
+      .query('UPDATE sessions SET deleted_at = NULL WHERE session_id = ? AND user_id = ? AND cwd IS NOT NULL AND deleted_at IS NOT NULL')
+      .run(id, this.userId).changes
+    return changed > 0 ? this.get(id) : undefined
   }
 
   /** Strictly increasing milliseconds, so two writes in the same millisecond still order. */

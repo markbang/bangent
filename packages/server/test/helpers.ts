@@ -58,7 +58,7 @@ export function put(path: string, content: unknown): void {
  */
 export async function boot(
   base: string,
-  { env = {}, idleMs, agentDir = agentDirOf(base), attachmentsRoot, sandboxFetch }: { env?: Record<string, string>; idleMs?: number; agentDir?: string | null; attachmentsRoot?: string; sandboxFetch?: (request: Request) => Promise<Response> } = {},
+  { env = {}, idleMs, agentDir = agentDirOf(base), attachmentsRoot, sandboxFetch, restoreWindowMs }: { env?: Record<string, string>; idleMs?: number; agentDir?: string | null; attachmentsRoot?: string; sandboxFetch?: (request: Request) => Promise<Response>; restoreWindowMs?: number } = {},
 ) {
   const dataDir = join(base, 'data')
   const databasePath = join(dataDir, 'bangent.sqlite')
@@ -84,7 +84,7 @@ export async function boot(
   if (adopted) {logs.push(adopted)}
   const attachments = new AttachmentStore({ path: databasePath, root: attachmentsRoot ?? join(dataDir, 'attachments') })
   const usage = new UsageStore({ path: databasePath })
-  const api = testApp({ auth, pi, sessions: sessionStore, attachments, usage, heartbeatMs: 1000 })
+  const api = testApp({ auth, pi, sessions: sessionStore, attachments, usage, heartbeatMs: 1000, restoreWindowMs })
   const tracked = trackUsage({ usage, hosts: pi.hosts, log: (line) => logs.push(line) })
   const resumed = resumeInterruptedRuns({ store: sessionStore, hosts: pi.hosts, log: (line) => logs.push(line) })
   const app = signedIn(api, login.session)

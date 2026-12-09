@@ -298,6 +298,7 @@ export const styles = create({
     lineHeight: type.captionLineHeight,
     color: color.bad,
   },
+  grow: { flexGrow: 1 },
   notice: {
     minWidth: 0,
     margin: 0,

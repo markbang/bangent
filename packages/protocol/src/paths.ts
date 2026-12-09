@@ -23,6 +23,7 @@ export const paths = {
   sessions: '/api/sessions',
   sharedSession: (sessionId: string) => `/api/shared/sessions/${segment(sessionId)}`,
   session: (sessionId: string) => `/api/sessions/${segment(sessionId)}`,
+  restore: (sessionId: string) => `/api/sessions/${segment(sessionId)}/restore`,
   events: (sessionId: string) => `/api/sessions/${segment(sessionId)}/events`,
   search: (sessionId: string) => `/api/sessions/${segment(sessionId)}/search`,
   history: (sessionId: string) => `/api/sessions/${segment(sessionId)}/history`,

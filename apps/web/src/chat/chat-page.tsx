@@ -45,6 +45,8 @@ import { useSubmissions } from './use-submissions'
 import { useLiveSessions } from './session-list-provider'
 import { styles } from './chat-page-styles'
 import { DeleteProjectDialog } from './delete-project-dialog'
+import { DeletedNotice } from './deleted-notice'
+import { useDeletedSession } from './deleted-session'
 import { useDraftSave } from './use-draft-save'
 import { stackQuery, useStacked } from './use-stacked'
 import { useStickToBottom } from './use-stick-to-bottom'
@@ -71,6 +73,12 @@ function isEditableTarget(target: EventTarget | null): boolean {
   if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {return true}
   const role = target.getAttribute('role')
   return role === 'textbox' || role === 'searchbox' || role === 'combobox'
+}
+
+/** A field with no text has nothing of its own to undo, so Ctrl/⌘ Z there can undo the last delete. */
+function holdsText(target: EventTarget | null): boolean {
+  if (!isEditableTarget(target) || !isEventHtmlElement(target)) {return false}
+  return !('value' in target) || target.value !== ''
 }
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
@@ -128,6 +136,8 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   const [draftFor, setDraftFor] = useState<string | undefined>(undefined)
   const [localAsks, setLocalAsks] = useState<ReadonlyArray<Ask>>([])
   const [announcement, setAnnouncement] = useState('')
+  const trash = useDeletedSession()
+  const deleted = trash.deleted
   const [attachments, setAttachments] = useState<ReadonlyArray<File>>([])
   const [composerError, setComposerError] = useState<string | undefined>(undefined)
   const [deleteTarget, setDeleteTarget] = useState<Project | null>(null)
@@ -276,7 +286,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   const hadContent = sessionId !== undefined && (sessionId === contentSession || hasMessages || snapshotHasMessages)
   if (hadContent && sessionId !== contentSession) {setContentSession(sessionId)}
   const firstPrompt = sessionId === undefined || (ready && !hadContent && asks.length === 0)
-  const visibleSessions = sessions.filter((session) => session.archived || session.hasMessages || session.id === activeId)
+  const visibleSessions = sessions.filter((session) => session.id !== deleted?.id && (session.archived || session.hasMessages || session.id === activeId))
   const activeSession = sessions.find((session) => session.id === activeId) ?? rail.archived.find((session) => session.id === activeId)
   const shareAction = t('nav.shareSession')
   const downloadMarkdownAction = t('nav.downloadMarkdown')
@@ -285,7 +295,6 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   const archiveAction = archived ? t('nav.restoreSession') : t('nav.archiveSession')
   const renameAction = t('nav.renameSession')
   const deleteAction = t('nav.deleteSession')
-  const activeTitle = activeSession?.title ?? snapshot?.session.title ?? ''
   const activeLabel = sessionId === undefined ? t('nav.newSession') : activeSession ? sessionLabel(activeSession.title, activeSession.hasMessages, t) : snapshot ? sessionLabel(snapshot.session.title, hasMessages, t) : ''
   useEffect(() => {
     document.title = activeLabel === '' ? 'bangent' : `${activeLabel} · bangent`
@@ -406,14 +415,26 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
     setCreatingProject(false)
   }
 
-  const deleteSession = async (id: string) => {
-    await api.sessions.delete(id)
+  /** Deletes at once and offers Undo where the question used to be (ADR 0035). */
+  const deleteSession = (id: string, label: string) => {
+    setAnnouncement(t('session.deleted', { title: label }))
     forget(`session:${id}:`)
-    const remaining = sessions.filter((session) => session.id !== id)
+    trash.remove({ id, label }, (error) => setComposerError(message(error)))
     if (id !== activeId) {return}
-    const next = remaining.find((session) => !session.archived && session.hasMessages)
+    const next = sessions.find((session) => session.id !== id && !session.archived && session.hasMessages)
     if (next) {return selectSession(next.id)}
     newSession(currentProject !== '.' ? currentProject : undefined)
+  }
+
+  const undoDelete = () => {
+    void trash.restore().then(
+      (target) => {
+        if (!target) {return}
+        setAnnouncement(t('session.restored'))
+        selectSession(target.id)
+      },
+      () => setComposerError(t('session.restoreFailed')),
+    )
   }
 
   const loadChoices = () => {
@@ -440,7 +461,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   const answer = (ask: Ask, reply: AskAnswer) => {
     if (sessionId === undefined) {return}
     const id = sessionId
-    setAnnouncement(reply.kind === 'confirm' ? (reply.confirmed ? t('session.confirmed') : t('session.cancelled')) : t('session.answered'))
+    setAnnouncement(t('session.answered'))
     if (ask.kind === 'dialog' && reply.kind === 'dialog') {
       void api.sessions.answer(id, ask.dialog.id, reply.answer).catch((error: unknown) => warn('Answering the dialog failed', error))
       return
@@ -453,9 +474,6 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
       return
     }
     setLocalAsks((current) => current.filter((entry) => askId(entry) !== askId(ask)))
-    if (ask.kind === 'confirm' && reply.kind === 'confirm' && reply.confirmed && ask.id.startsWith('delete:')) {
-      void deleteSession(ask.id.slice('delete:'.length)).catch((error: unknown) => warn('Deleting the session failed', error))
-    }
     if (ask.kind === 'pick' && reply.kind === 'pick' && reply.value !== undefined) {
       void api.sessions
         .fork(id, reply.value)
@@ -468,8 +486,6 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
     setSheetOpen(false)
     setLocalAsks((current) => [...current.filter((entry) => askId(entry) !== askId(next)), next])
   }
-
-  const askDelete = () => ask({ kind: 'confirm', id: `delete:${activeId}`, question: t('session.deleteQuestion'), detail: activeTitle, confirm: t('common.delete') })
 
   const failed = (error: unknown) => setComposerError(message(error))
   const runCommand = (command: BuiltinCommand) => {
@@ -640,7 +656,10 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
     }
     if (!(event.metaKey || event.ctrlKey) || event.altKey) {return}
     const key = event.key.toLowerCase()
-    if (key === 'k' && !event.shiftKey) {
+    if (key === 'z' && !event.shiftKey && deleted && !holdsText(event.target)) {
+      event.preventDefault()
+      undoDelete()
+    } else if (key === 'k' && !event.shiftKey) {
       event.preventDefault()
       if (stacked || collapsed) {setSheetOpen(true)}
       else {searchRef.current?.select()}
@@ -831,7 +850,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
                 else if (item === copyMarkdownAction) {markdownExport.start('copy')}
                 else if (item === renameAction) {startRename()}
                 else if (item === archiveAction) {setSessionArchived(activeId, !archived)}
-                else if (item === deleteAction) {askDelete()}
+                else if (item === deleteAction) {deleteSession(activeId, activeLabel)}
               }}
             /> : null}
           </div>
@@ -965,6 +984,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
               </div>
             ) : null}
             <AskStack asks={asks} onAnswer={answer} />
+            {deleted ? <DeletedNotice key={deleted.id} label={deleted.label} onUndo={undoDelete} onExpire={() => trash.dismiss(deleted.id)} /> : null}
             <div data-testid="chat-status" role={hostError || notices.some((notice) => notice.kind === 'error') ? 'alert' : 'status'} {...props(styles.footerLines)}>
               {hostError ? (
                 <div {...props(styles.status)}>

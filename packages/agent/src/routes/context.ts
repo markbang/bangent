@@ -1,4 +1,5 @@
 import type { SessionListEntry, SessionSummary } from '@bangent/protocol';
+import type { DeletedSessions } from '../sessions/deleted-sessions'
 import type { Context, Hono } from 'hono';
 import type { AttachmentStore } from '../attachments/attachment-store';
 import { LiveSessionError } from '../pi/live-session';
@@ -21,9 +22,17 @@ export type RouteDeps = {
   usage: UsageStore
   heartbeatMs: number
   sseQueueLimit: number
+  deleted: DeletedSessions
 }
 
 const sessionIdPattern = /^[A-Za-z0-9_-]{1,80}$/
+
+/** The `:id` of a session route, checked before it reaches a query. */
+export function sessionIdOf(c: Context<AgentEnv>): string {
+  const id = c.req.param('id') ?? ''
+  if (!sessionIdPattern.test(id)) {throw new ApiError(400, 'invalid-session-id', `Session id ${JSON.stringify(id)} must match ${sessionIdPattern.source}.`)}
+  return id
+}
 export const requestIdPattern = /^[A-Za-z0-9_.:-]{1,128}$/
 export const maxDraftLength = 100_000
 
@@ -57,8 +66,7 @@ export function sessionAccess({ pi, sessions, heartbeatMs }: RouteDeps) {
   const observe = (live: LiveSession, owner: OwnerSessions, id: string) => { live.onActivityChange = () => rail.changed(owner, id) }
 
   function rowOf(c: Context<AgentEnv>): SessionRow {
-    const id = c.req.param('id') ?? ''
-    if (!sessionIdPattern.test(id)) {throw new ApiError(400, 'invalid-session-id', `Session id ${JSON.stringify(id)} must match ${sessionIdPattern.source}.`)}
+    const id = sessionIdOf(c)
     const row = ownerSessions(c).get(id)
     if (!row) {throw new ApiError(404, 'session-not-found', `No session ${id}.`)}
     activity.use(c.req.raw, row.cwd)

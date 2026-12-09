@@ -320,17 +320,49 @@ describe('sessions outlive their Pi', () => {
     expect(original.view.messages.filter((message) => message.role === 'user')).toHaveLength(2)
   }, 40_000)
 
-  test('deleting a session stops its Pi and removes its Pi session file', async () => {
+  test('deleting a session stops its Pi and hides it at once; restoring it in time brings back its conversation', async () => {
     const server = await start()
     const id = await server.session()
     await server.prompt(id, 'Soon gone.')
     await follow(server, id, settled)
     const file = server.pi.hosts.get(id)!.sessionFile
-    expect(existsSync(file)).toBe(true)
     expect((await server.call('DELETE', `/api/sessions/${id}`)).body).toEqual({ ok: true })
-    expect(existsSync(file)).toBe(false)
     expect(server.pi.hosts.get(id)).toBeUndefined()
     expect((await server.call('GET', `/api/sessions/${id}`)).status).toBe(404)
+    expect((await server.call<SessionListPage>('GET', '/api/sessions')).body.sessions.map((session) => session.id)).not.toContain(id)
+    expect(existsSync(file)).toBe(true)
+
+    const restored = await server.call<SessionAnswer>('POST', `/api/sessions/${id}/restore`)
+    expect(restored.status).toBe(200)
+    expect(restored.body.session.id).toBe(id)
+    expect((await server.call<SessionListPage>('GET', '/api/sessions')).body.sessions.map((session) => session.id)).toContain(id)
+    expect(JSON.stringify(users(await server.snapshot(id)))).toContain('Soon gone.')
+    expect((await server.call('POST', `/api/sessions/${id}/restore`)).status).toBe(404)
+  }, 30_000)
+
+  test('a deleted session goes for good, transcript and all, when its restore window closes', async () => {
+    const server = await start(tempBase(), { restoreWindowMs: 300 })
+    const id = await server.session()
+    await server.prompt(id, 'Gone for good.')
+    await follow(server, id, settled)
+    const file = server.pi.hosts.get(id)!.sessionFile
+    expect((await server.call('DELETE', `/api/sessions/${id}`)).status).toBe(200)
+    await eventually('the transcript to be removed', () => !existsSync(file) || undefined, 5000)
+    expect((await server.call('POST', `/api/sessions/${id}/restore`)).status).toBe(404)
+  }, 30_000)
+
+  test('a restore window left open by a stopped server still closes after the restart', async () => {
+    const base = tempBase()
+    const first = await start(base, { restoreWindowMs: 60_000 })
+    const id = await first.session()
+    await first.prompt(id, 'Outlives the server.')
+    await follow(first, id, settled)
+    const file = first.pi.hosts.get(id)!.sessionFile
+    expect((await first.call('DELETE', `/api/sessions/${id}`)).status).toBe(200)
+    await first.close()
+    expect(existsSync(file)).toBe(true)
+    await start(base, { restoreWindowMs: 0 })
+    await eventually('the transcript to be removed after the restart', () => !existsSync(file) || undefined, 5000)
   }, 30_000)
 })
 

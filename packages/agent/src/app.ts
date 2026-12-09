@@ -3,6 +3,7 @@ import type { AttachmentStore } from './attachments/attachment-store';
 import { healthOf } from './health'
 import type { PiService } from './service'
 import { sharedSession } from './sessions/shared-session'
+import { deletedSessions, restoreWindowMs as defaultRestoreWindowMs } from './sessions/deleted-sessions'
 import type { SessionStore } from './sessions/session-store'
 import type { UsageStore } from './usage/usage-store'
 import { ApiError, finishRoutes } from '@bangent/internal/http'
@@ -28,14 +29,19 @@ export type AgentAppOptions = {
   heartbeatMs?: number
   /** Maximum queued events per SSE connection before sending `bangent_reset` and closing. */
   sseQueueLimit?: number
+  /** How long a deleted session can be restored before it is removed. */
+  restoreWindowMs?: number
 }
 
 export type { AgentEnv } from './routes/context'
 
-export function createAgentApp({ authorization, pi, sessions, attachments, usage, heartbeatMs = 15_000, sseQueueLimit = 1000 }: AgentAppOptions) {
+export function createAgentApp({
+  authorization, pi, sessions, attachments, usage, heartbeatMs = 15_000, sseQueueLimit = 1000, restoreWindowMs = defaultRestoreWindowMs,
+}: AgentAppOptions) {
   const app = new Hono<AgentEnv>()
   const { hosts } = pi
-  const deps: RouteDeps = { pi, sessions, attachments, usage, heartbeatMs, sseQueueLimit }
+  const deleted = deletedSessions({ store: sessions, attachments, windowMs: restoreWindowMs })
+  const deps: RouteDeps = { pi, sessions, attachments, usage, heartbeatMs, sseQueueLimit, deleted }
 
   app.get('/health', (c) => {
     const ok = healthOf(pi.config).healthy

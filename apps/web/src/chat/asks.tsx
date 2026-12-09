@@ -7,17 +7,15 @@ import { create, props } from '@stylexjs/stylex'
 import { useState } from 'react';
 import type { KeyboardEvent } from 'react';
 
-/** Something waiting on the user, inline above the composer: a dialog an extension opened, project trust, or a confirmation. */
+/** Something waiting on the user, inline above the composer: a dialog an extension opened, project trust, or a choice. */
 export type Ask =
   | { kind: 'dialog'; dialog: UiDialog }
   | { kind: 'trust'; question: TrustQuestion }
-  | { kind: 'confirm'; id: string; question: string; detail: string; confirm: string }
   | { kind: 'pick'; id: string; question: string; options: ReadonlyArray<{ value: string; label: string }> }
 
 export type AskAnswer =
   | { kind: 'dialog'; answer: UiAnswer }
   | { kind: 'trust'; choice: TrustChoice }
-  | { kind: 'confirm'; confirmed: boolean }
   | { kind: 'pick'; value: string | undefined }
 
 export const askId = (ask: Ask) => (ask.kind === 'dialog' ? ask.dialog.id : ask.kind === 'trust' ? `trust:${ask.question.cwd}` : ask.id)
@@ -28,8 +26,6 @@ function cancelOf(ask: Ask): AskAnswer {
       return { kind: 'dialog', answer: { cancelled: true } }
     case 'trust':
       return { kind: 'trust', choice: 'distrust' }
-    case 'confirm':
-      return { kind: 'confirm', confirmed: false }
     case 'pick':
       return { kind: 'pick', value: undefined }
   }
@@ -185,7 +181,7 @@ export function AskStack({ asks, onAnswer }: { asks: ReadonlyArray<Ask>; onAnswe
         <DialogBody key={ask.dialog.id} dialog={ask.dialog} onAnswer={(answer) => onAnswer(ask, { kind: 'dialog', answer })} />
       ) : ask.kind === 'pick' ? (
         <Options label={ask.question} options={ask.options} onPick={(value) => onAnswer(ask, { kind: 'pick', value })} onCancel={() => onAnswer(ask, cancelOf(ask))} />
-      ) : ask.kind === 'trust' ? (
+      ) : (
         <>
           <p data-testid="ask-detail" {...props(styles.detail)}>{ask.question.cwd}</p>
           <div {...props(styles.actions)}>
@@ -199,18 +195,6 @@ export function AskStack({ asks, onAnswer }: { asks: ReadonlyArray<Ask>; onAnswe
             ) : null}
             <Button variant="quiet" data-testid="trust-no" onClick={() => onAnswer(ask, { kind: 'trust', choice: 'distrust' })}>
               {t('ask.doNotTrust')}
-            </Button>
-          </div>
-        </>
-      ) : (
-        <>
-          <p data-testid="ask-detail" {...props(styles.detail)}>{ask.detail}</p>
-          <div {...props(styles.actions)}>
-            <Button variant="quiet" data-testid="ask-yes" autoFocus onClick={() => onAnswer(ask, { kind: 'confirm', confirmed: true })}>
-              {ask.confirm}
-            </Button>
-            <Button variant="quiet" data-testid="ask-no" onClick={() => onAnswer(ask, { kind: 'confirm', confirmed: false })}>
-              {t('common.cancel')}
             </Button>
           </div>
         </>

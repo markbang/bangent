@@ -30,6 +30,7 @@ Pi's tools keep their definitions; only their operations cross to the sandbox. `
 ## Sessions and runs
 
 - **A session** is one database row (owner, title, draft, project, Pi session file) plus Pi's session file. The file is the conversation; bangent stores no message ([0013](decisions/0013-pi-in-the-server.md)).
+- **Deleting a session** hides it at once and keeps its file for 30 seconds, while `restore` can bring it back; then the agent removes it ([0035](decisions/0035-deleting-a-session-can-be-undone.md)).
 - **A live session** opens when a session is opened or sent to. It closes after 10 minutes with nobody watching and nothing running.
 - **A run** goes on whether or not a client is connected; only Stop ends it.
   - When the agent shuts down, it leaves running runs alone. Each sandbox command is a job that outlives its request.

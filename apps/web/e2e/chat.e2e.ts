@@ -958,7 +958,7 @@ test('archive and restore a session from the same URL', async ({ page }) => {
   expect(await sessionReady(page)).toBe(id)
 })
 
-test('rename in place with Enter and Escape; delete asks inline, Escape cancels and the button confirms', async ({ page }) => {
+test('rename in place with Enter and Escape; delete goes at once, and Undo or Ctrl/⌘ Z brings it back', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   await open(page)
   await newChat(page)
@@ -976,19 +976,26 @@ test('rename in place with Enter and Escape; delete asks inline, Escape cancels 
   await page.keyboard.press('Escape')
   await expect(page.locator('main h1')).toHaveText('Renamed 会话')
 
+  const notice = page.getByTestId('session-deleted')
+  const row = sidebar(page).getByTestId('session-row').filter({ hasText: 'Renamed 会话' })
   await sessionAction(page, 'Delete session')
-  const ask = page.getByTestId('ask')
-  await expect(ask.getByTestId('ask-question')).toHaveText('Delete this session?')
-  await expect(ask.getByTestId('ask-detail')).toHaveText('Renamed 会话')
-  await ask.getByTestId('ask-yes').focus()
-  await page.keyboard.press('Escape')
-  await expect(ask).toHaveCount(0)
-  await expect(page).toHaveURL(new RegExp(`/s/${id}$`))
-  await sessionAction(page, 'Delete session')
-  await ask.getByTestId('ask-yes').click()
+  await expect(notice).toHaveText(/Deleted Renamed 会话\./)
   await expect(page).not.toHaveURL(new RegExp(`/s/${id}$`))
-  await sessionReady(page)
-  await expect(sidebar(page).getByText('Renamed 会话')).toHaveCount(0)
+  await expect(row).toHaveCount(0)
+  await notice.getByTestId('undo-delete').click()
+  await expect(page).toHaveURL(new RegExp(`/s/${id}$`))
+  await expect(row).toBeVisible()
+  await expect(notice).toHaveCount(0)
+
+  await sessionAction(page, 'Delete session')
+  await expect(notice).toBeVisible()
+  await page.keyboard.press('ControlOrMeta+z')
+  await expect(page).toHaveURL(new RegExp(`/s/${id}$`))
+  await expect(row).toBeVisible()
+
+  await sessionAction(page, 'Delete session')
+  await expect(page).not.toHaveURL(new RegExp(`/s/${id}$`))
+  await expect(row).toHaveCount(0)
 })
 
 test('keyboard reaches the composer with a visible focus ring; Shift+Enter keeps a newline; IME Enter does not send', async ({ page }) => {

@@ -5,8 +5,8 @@ import { rmSync } from 'node:fs'
 import { ProjectError } from '../projects/projects'
 import type { SessionQuery } from '../sessions/session-store'
 import { formatPageCursor, parsePageCursor } from '../sessions/session-store'
-import { ApiError, jsonCached, readJson } from '@bangent/internal/http'
-import { maxDraftLength } from './context'
+import { ApiError, assertNoQuery, jsonCached, readJson } from '@bangent/internal/http'
+import { maxDraftLength, sessionIdOf } from './context'
 import type { AgentEnv, AgentRoutes, RouteDeps, SessionAccess } from './context'
 
 const maxTitleLength = 200
@@ -14,7 +14,7 @@ const maxTitleLength = 200
 const pageSize = 30
 const maxPageSize = 100
 
-export function sessionRoutes(app: AgentRoutes, { pi, attachments }: RouteDeps, { activity, ownerSessions, summary, listEntry, rail, rowOf }: SessionAccess) {
+export function sessionRoutes(app: AgentRoutes, { pi, deleted }: RouteDeps, { activity, ownerSessions, summary, listEntry, rail, rowOf }: SessionAccess) {
   const { hosts, projects, trust } = pi
 
   /** The rail's page request: `scope` is a project id or `all`, `archived=1` the archive, `q` the search text. */
@@ -154,18 +154,25 @@ export function sessionRoutes(app: AgentRoutes, { pi, attachments }: RouteDeps, 
     return c.json({ session: summary(row) })
   })
 
+  /** The session leaves every list at once; its transcript stays until the restore window closes (ADR 0035). */
   app.delete('/api/sessions/:id', async (c) => {
     const row = rowOf(c)
     await hosts.stop(row.id)
     const owner = ownerSessions(c)
-    owner.delete(row.id)
+    const at = owner.markDeleted(row.id)
+    if (at !== undefined) {deleted.deleted(row.id, at)}
     rail.changed(owner, row.id)
-    if (row.piSessionFile?.endsWith('.jsonl')) {rmSync(row.piSessionFile, { force: true })}
-    try {
-      attachments.removeSession(row.id)
-    } catch (error) {
-      process.stderr.write(`Removing attachments of deleted session ${row.id} failed: ${Bun.inspect(error)}\n`)
-    }
     return c.json({ ok: true })
+  })
+
+  app.post('/api/sessions/:id/restore', (c) => {
+    assertNoQuery(c)
+    const id = sessionIdOf(c)
+    const owner = ownerSessions(c)
+    const row = owner.restore(id)
+    if (!row) {throw new ApiError(404, 'session-not-found', `Session ${id} is not deleted, or can no longer be restored.`)}
+    deleted.restored(id)
+    rail.changed(owner, id)
+    return c.json({ session: summary(row) })
   })
 }
