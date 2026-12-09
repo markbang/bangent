@@ -214,7 +214,6 @@ internal fun ChatScreen(
     val currentReadingVisit by rememberUpdatedState(readingVisit)
     val active = lifecycleOwner.lifecycle.currentStateAsState().value.isAtLeast(Lifecycle.State.RESUMED)
     var renaming by rememberSaveable { mutableStateOf(false) }
-    var deleting by rememberSaveable { mutableStateOf(false) }
     var usage by rememberSaveable { mutableStateOf(false) }
     var modelPicker by rememberSaveable { mutableStateOf(false) }
     var sharing by rememberSaveable { mutableStateOf(false) }
@@ -356,7 +355,7 @@ internal fun ChatScreen(
                     actions.loadProjects()
                 }),
                 onArchive = { actions.archive(!state.archived) },
-                onDelete = { deleting = true },
+                onDelete = actions::delete,
             )
             ChatSearchBar(
                 open = searchOpen,
@@ -511,25 +510,6 @@ internal fun ChatScreen(
                 )
             },
             dismissButton = { QuietButton(stringResource(R.string.cancel), onClick = { renaming = false }) },
-        )
-    }
-
-    if (deleting) {
-        AlertDialog(
-            onDismissRequest = { deleting = false },
-            title = { Text(stringResource(R.string.delete_chat_title), style = TextStyles.heading) },
-            text = { Text(stringResource(R.string.delete_chat_body), style = TextStyles.body, color = Bangent.colors.ink2) },
-            confirmButton = {
-                QuietButton(
-                    text = stringResource(R.string.delete),
-                    danger = true,
-                    onClick = {
-                        deleting = false
-                        actions.delete()
-                    },
-                )
-            },
-            dismissButton = { QuietButton(stringResource(R.string.cancel), onClick = { deleting = false }) },
         )
     }
 

@@ -176,6 +176,8 @@ class ChatViewModel internal constructor(
     private val draftDebounceMs: Long = 700L,
     private val draftRetryInitialMs: Long = 1_500L,
     private val onSessionArchived: (SessionSummaryDto) -> Unit = {},
+    /** Hands a delete to the chat list, which offers its Undo; without one the chat deletes by itself. */
+    private val onDeleteSession: ((String) -> Unit)? = null,
     private val readingPositions: ReadingPositions? = null,
     private val readingScope: String? = null,
     private val deliveryBackoff: List<Long> = DELIVERY_BACKOFF_MS,
@@ -185,6 +187,7 @@ class ChatViewModel internal constructor(
         api: ApiClient,
         sessionId: String,
         onSessionArchived: (SessionSummaryDto) -> Unit = {},
+        onDeleteSession: ((String) -> Unit)? = null,
     ) : this(
         api = api,
         sessionId = sessionId,
@@ -194,6 +197,7 @@ class ChatViewModel internal constructor(
         text = { id, args -> container.text(id, *args) },
         plural = { id, count -> container.plural(id, count) },
         onSessionArchived = onSessionArchived,
+        onDeleteSession = onDeleteSession,
         readingPositions = container.readingPositions,
         readingScope = (container.session.auth.value as? AuthState.SignedIn)
             ?.takeIf { it.api === api && it.email.isNotBlank() }
@@ -916,6 +920,11 @@ class ChatViewModel internal constructor(
     }
 
     override fun delete() {
+        onDeleteSession?.let { hand ->
+            hand(sessionId)
+            _state.update { it.copy(deleted = true) }
+            return
+        }
         viewModelScope.launch {
             try {
                 api.deleteSession(sessionId)
@@ -982,9 +991,10 @@ class ChatViewModel internal constructor(
         private val api: ApiClient,
         private val sessionId: String,
         private val onSessionArchived: (SessionSummaryDto) -> Unit = {},
+        private val onDeleteSession: ((String) -> Unit)? = null,
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T =
-            ChatViewModel(container, api, sessionId, onSessionArchived) as T
+            ChatViewModel(container, api, sessionId, onSessionArchived, onDeleteSession) as T
     }
 }

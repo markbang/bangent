@@ -338,9 +338,13 @@ class ApiClient(
     /** Only a session without messages may move; the server refuses the rest. */
     suspend fun moveSession(sessionId: String, project: String) = patchSession(sessionId, PatchSessionBody(project = project))
 
+    /** Hides the session; [restoreSession] brings it back while the server keeps it (ADR 0035). */
     suspend fun deleteSession(sessionId: String) {
         execute(write("DELETE", sessionUrl(sessionId), null), true)
     }
+
+    suspend fun restoreSession(sessionId: String): SessionEnvelope =
+        send("POST", sessionUrl(sessionId).newBuilder().addPathSegment("restore").build())
 
     /** The public page the owner hands out once a session is shared. */
     fun sharedPage(sessionId: String): String = baseUrl.newBuilder().addPathSegment("s").addPathSegment(sessionId).build().toString()

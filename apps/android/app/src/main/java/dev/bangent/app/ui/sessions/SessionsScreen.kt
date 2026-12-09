@@ -123,11 +123,14 @@ fun SessionsScreen(
     SessionsScreen(state = state, actions = viewModel, onOpen = onOpen, onUsage = onUsage)
 }
 
-private data class PendingArchiveUndo(
-    val sessionId: String,
-    val archived: Boolean,
-    val token: Long,
-)
+/** What the undo bar can take back: an archive or restore from a swipe, or a delete (ADR 0035). */
+private sealed interface PendingUndo {
+    val sessionId: String
+    val token: Long
+
+    data class Archive(override val sessionId: String, val archived: Boolean, override val token: Long) : PendingUndo
+    data class Delete(override val sessionId: String, override val token: Long) : PendingUndo
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -142,18 +145,16 @@ fun SessionsScreen(
     val pullRefreshState = rememberPullToRefreshState()
     val listState = rememberLazyListState()
     var renamingId by rememberSaveable { mutableStateOf<String?>(null) }
-    var deletingId by rememberSaveable { mutableStateOf<String?>(null) }
     var creatingProject by rememberSaveable { mutableStateOf(false) }
     var deletingProjectId by rememberSaveable { mutableStateOf<String?>(null) }
-    var undoBanner by remember { mutableStateOf<PendingArchiveUndo?>(null) }
+    var undoBanner by remember { mutableStateOf<PendingUndo?>(null) }
     var undoSeq by remember { mutableLongStateOf(0L) }
     val renaming = renamingId?.let { id -> state.sessions.firstOrNull { it.id == id } }
-    val deleting = deletingId?.let { id -> state.sessions.firstOrNull { it.id == id } }
     val deletingProject = deletingProjectId?.let { id -> state.projects.firstOrNull { it.id == id } }
 
     fun triggerSwipeArchive(sessionId: String, archived: Boolean) {
         undoSeq += 1L
-        undoBanner = PendingArchiveUndo(sessionId = sessionId, archived = archived, token = undoSeq)
+        undoBanner = PendingUndo.Archive(sessionId = sessionId, archived = archived, token = undoSeq)
         actions.archive(sessionId, archived)
     }
 
@@ -164,10 +165,17 @@ fun SessionsScreen(
         actions.dismissError()
     }
 
+    LaunchedEffect(state.deletedId) {
+        val id = state.deletedId ?: return@LaunchedEffect
+        undoSeq += 1L
+        undoBanner = PendingUndo.Delete(sessionId = id, token = undoSeq)
+    }
+
     LaunchedEffect(undoBanner?.token) {
-        if (undoBanner == null) return@LaunchedEffect
+        val shown = undoBanner ?: return@LaunchedEffect
         delay(UNDO_BAR_DURATION_MS)
         undoBanner = null
+        if (shown is PendingUndo.Delete) actions.forgetDeleted()
     }
 
     Box(Modifier.fillMaxSize().background(colors.paper)) {
@@ -269,7 +277,7 @@ fun SessionsScreen(
                                         onClick = { onOpen(session.id) },
                                         onRename = { renamingId = session.id },
                                         onArchive = { actions.archive(session.id, true) },
-                                        onDelete = { deletingId = session.id },
+                                        onDelete = { actions.delete(session.id) },
                                     )
                                 }
                             }
@@ -329,7 +337,7 @@ fun SessionsScreen(
                                                                 onClick = { onOpen(session.id) },
                                                                 onRename = { renamingId = session.id },
                                                                 onArchive = { actions.archive(session.id, false) },
-                                                                onDelete = { deletingId = session.id },
+                                                                onDelete = { actions.delete(session.id) },
                                                                 restoring = session.id in state.archivingIds,
                                                                 onRestore = { actions.archive(session.id, false) },
                                                             )
@@ -356,7 +364,10 @@ fun SessionsScreen(
             onUndo = {
                 val current = undoBanner ?: return@UndoArchiveBar
                 undoBanner = null
-                actions.archive(current.sessionId, !current.archived)
+                when (current) {
+                    is PendingUndo.Archive -> actions.archive(current.sessionId, !current.archived)
+                    is PendingUndo.Delete -> actions.restoreDeleted()
+                }
             },
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -379,21 +390,6 @@ fun SessionsScreen(
                 })
             },
             dismissButton = { QuietButton(stringResource(R.string.cancel), onClick = { renamingId = null }) },
-        )
-    }
-
-    deleting?.let { target ->
-        AlertDialog(
-            onDismissRequest = { deletingId = null },
-            title = { Text(stringResource(R.string.delete_chat_title), style = TextStyles.heading) },
-            text = { Text(stringResource(R.string.delete_chat_body), style = TextStyles.body, color = colors.ink2) },
-            confirmButton = {
-                QuietButton(stringResource(R.string.delete), danger = true, onClick = {
-                    actions.delete(target.id)
-                    deletingId = null
-                })
-            },
-            dismissButton = { QuietButton(stringResource(R.string.cancel), onClick = { deletingId = null }) },
         )
     }
 
@@ -741,7 +737,7 @@ private fun SwipeSessionRow(
 
 @Composable
 private fun UndoArchiveBar(
-    pending: PendingArchiveUndo?,
+    pending: PendingUndo?,
     onUndo: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -749,7 +745,7 @@ private fun UndoArchiveBar(
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val animated = remember(context) { animationsEnabled(context) }
-    var lastPending by remember { mutableStateOf<PendingArchiveUndo?>(null) }
+    var lastPending by remember { mutableStateOf<PendingUndo?>(null) }
     if (pending != null) {
         lastPending = pending
     }
@@ -782,7 +778,12 @@ private fun UndoArchiveBar(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Text(
-                text = stringResource(if (shown.archived) R.string.chat_archived else R.string.chat_restored),
+                text = stringResource(
+                    when (shown) {
+                        is PendingUndo.Archive -> if (shown.archived) R.string.chat_archived else R.string.chat_restored
+                        is PendingUndo.Delete -> R.string.chat_deleted
+                    },
+                ),
                 style = TextStyles.body,
                 color = colors.ink,
                 maxLines = 1,

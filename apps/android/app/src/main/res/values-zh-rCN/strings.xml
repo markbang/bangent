@@ -34,8 +34,6 @@
     <string name="archive">归档</string>
     <string name="unarchive">取消归档</string>
     <string name="rename_chat">重命名对话</string>
-    <string name="delete_chat_title">删除这个对话？</string>
-    <string name="delete_chat_body">对话会从服务器移除，无法恢复。</string>
     <string name="save">保存</string>
     <string name="cancel">取消</string>
     <string name="settings">设置</string>
@@ -240,6 +238,7 @@
     <string name="error_archive_chat">无法归档该对话。</string>
     <string name="error_restore_chat">无法恢复该对话。</string>
     <string name="error_delete_chat">无法删除该对话。</string>
+    <string name="error_restore_chat_deleted">这个对话已无法恢复。</string>
     <string name="error_open_chat">无法打开此对话。</string>
     <string name="error_send_message">无法发送该消息。</string>
     <string name="error_list_fork_points">无法获取可分支的历史消息。</string>
@@ -263,6 +262,7 @@
     <string name="undo">撤销</string>
     <string name="chat_archived">对话已归档</string>
     <string name="chat_restored">对话已恢复</string>
+    <string name="chat_deleted">对话已删除</string>
     <string name="search_in_chat">搜索对话内容</string>
     <string name="search_in_chat_placeholder">搜索消息…</string>
     <string name="search_previous_match">上一个匹配</string>

@@ -46,6 +46,8 @@ data class SessionsUiState(
     val nextCursor: String? = null,
     val error: String? = null,
     val reconnecting: Boolean = false,
+    /** The chat just deleted, while Undo can bring it back. */
+    val deletedId: String? = null,
 ) {
     /**
      * Search ignores the selected project scope and spans every project (DESIGN.md).
@@ -159,6 +161,8 @@ interface SessionsActions {
     fun rename(id: String, title: String)
     fun archive(id: String, archived: Boolean)
     fun delete(id: String)
+    fun restoreDeleted() {}
+    fun forgetDeleted() {}
     fun dismissError()
 }
 
@@ -691,37 +695,61 @@ class SessionsViewModel internal constructor(
         archiveJobs[id] = job
     }
 
+    /** The delete that Undo waits for, so a restore never reaches the server before it. */
+    private var deleting: Job? = null
+
+    /** Deletes at once and offers Undo instead of asking first; the server keeps the chat restorable (ADR 0035). */
     override fun delete(id: String) {
-        viewModelScope.launch {
+        val removed = _state.value.sessions.firstOrNull { it.id == id }
+        archiveGenerations.remove(id)
+        inFlightArchive.remove(id)
+        archiveJobs.remove(id)?.cancel()
+        _state.update { state ->
+            val wasArchived = removed?.archived == true || id in knownArchivedIds
+            optimisticArchive.remove(id)
+            knownArchivedIds.remove(id)
+            val nextSessions = state.sessions.filterNot { it.id == id }
+            val nextArchivedCount = if (wasArchived) (state.archivedCount - 1).coerceAtLeast(0) else state.archivedCount
+            state.copy(
+                sessions = nextSessions,
+                archivedCount = nextArchivedCount,
+                archivingIds = state.archivingIds - id,
+                showArchived = if (nextArchivedCount == 0 && nextSessions.none { it.archived }) false else state.showArchived,
+                deletedId = id,
+            )
+        }
+        deleting = viewModelScope.launch {
             try {
                 api.deleteSession(id)
-                archiveGenerations.remove(id)
-                inFlightArchive.remove(id)
-                archiveJobs.remove(id)?.cancel()
-                _state.update { state ->
-                    val removed = state.sessions.firstOrNull { it.id == id }
-                    val wasArchived = removed?.archived == true || id in knownArchivedIds
-                    optimisticArchive.remove(id)
-                    knownArchivedIds.remove(id)
-                    val nextSessions = state.sessions.filterNot { it.id == id }
-                    val nextArchivedCount = if (wasArchived) {
-                        (state.archivedCount - 1).coerceAtLeast(0)
-                    } else {
-                        state.archivedCount
-                    }
-                    state.copy(
-                        sessions = nextSessions,
-                        archivedCount = nextArchivedCount,
-                        archivingIds = state.archivingIds - id,
-                        showArchived = if (nextArchivedCount == 0 && nextSessions.none { it.archived }) false else state.showArchived,
-                    )
-                }
             } catch (failure: Throwable) {
                 if (failure is CancellationException) throw failure
-                _state.update { state -> state.copy(error = errorMessage(failure, R.string.error_delete_chat)) }
+                _state.update { state ->
+                    state.copy(
+                        sessions = if (removed != null && state.sessions.none { it.id == id }) (state.sessions + removed).sortedByDescending { it.updatedAt } else state.sessions,
+                        deletedId = state.deletedId.takeUnless { it == id },
+                        error = errorMessage(failure, R.string.error_delete_chat),
+                    )
+                }
             }
         }
     }
+
+    override fun restoreDeleted() {
+        val id = _state.value.deletedId ?: return
+        _state.update { it.copy(deletedId = null) }
+        val landed = deleting
+        viewModelScope.launch {
+            landed?.join()
+            try {
+                applySessionArchiveUpdate(api.restoreSession(id).session)
+            } catch (failure: Throwable) {
+                if (failure is CancellationException) throw failure
+                _state.update { it.copy(error = text(R.string.error_restore_chat_deleted)) }
+            }
+        }
+    }
+
+    override fun forgetDeleted() = _state.update { it.copy(deletedId = null) }
 
     override fun dismissError() = _state.update { it.copy(error = null) }
 

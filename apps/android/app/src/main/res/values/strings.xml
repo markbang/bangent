@@ -34,8 +34,6 @@
     <string name="archive">Archive</string>
     <string name="unarchive">Unarchive</string>
     <string name="rename_chat">Rename chat</string>
-    <string name="delete_chat_title">Delete this chat?</string>
-    <string name="delete_chat_body">The conversation is removed from the server. This cannot be undone.</string>
     <string name="save">Save</string>
     <string name="cancel">Cancel</string>
     <string name="settings">Settings</string>
@@ -240,6 +238,7 @@
     <string name="error_archive_chat">Could not archive this chat.</string>
     <string name="error_restore_chat">Could not restore this chat.</string>
     <string name="error_delete_chat">Could not delete this chat.</string>
+    <string name="error_restore_chat_deleted">This chat can no longer be restored.</string>
     <string name="error_open_chat">Could not open this chat.</string>
     <string name="error_send_message">Could not send that message.</string>
     <string name="error_list_fork_points">Could not list earlier prompts.</string>
@@ -263,6 +262,7 @@
     <string name="undo">Undo</string>
     <string name="chat_archived">Chat archived</string>
     <string name="chat_restored">Chat restored</string>
+    <string name="chat_deleted">Chat deleted</string>
     <string name="search_in_chat">Search in chat</string>
     <string name="search_in_chat_placeholder">Search messages…</string>
     <string name="search_previous_match">Previous match</string>

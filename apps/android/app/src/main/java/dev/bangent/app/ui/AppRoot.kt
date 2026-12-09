@@ -206,6 +206,7 @@ private fun MainNavigation(container: AppContainer, signedIn: AuthState.SignedIn
                         api = api,
                         sessionId = sessionId,
                         onSessionArchived = sessions::applySessionArchiveUpdate,
+                        onDeleteSession = sessions::delete,
                     ),
                 )
                 ChatScreen(

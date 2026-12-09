@@ -620,6 +620,48 @@ class SessionsViewModelTest {
         assertTrue(patchBodies[1].contains("false"))
     }
 
+    @Test
+    fun `delete removes the chat at once and Undo restores it after the delete lands`() = runBlocking {
+        val deleteStarted = CountDownLatch(1).also { latches += it }
+        val releaseDelete = CountDownLatch(1).also { latches += it }
+        val calls = CopyOnWriteArrayList<String>()
+        val server = startServer { request ->
+            val path = request.url.encodedPath
+            when {
+                path == "/api/projects" -> MockResponse.Builder().body("""{"root":"/w","projects":[{"id":"alpha","name":"Alpha"}]}""").build()
+                path == "/api/sessions" && request.headers["Accept"] == "text/event-stream" -> sseResponse(": keepalive\n\n")
+                path == "/api/sessions" -> MockResponse.Builder()
+                    .body("""{"sessions":[{"id":"s1","title":"Session 1","project":"alpha","updatedAt":300}],"nextCursor":null}""")
+                    .build()
+                path == "/api/sessions/s1" && request.method == "DELETE" -> {
+                    calls += "delete"
+                    deleteStarted.countDown()
+                    releaseDelete.await(5, TimeUnit.SECONDS)
+                    MockResponse.Builder().body("""{"ok":true}""").build()
+                }
+                path == "/api/sessions/s1/restore" && request.method == "POST" -> {
+                    calls += "restore"
+                    MockResponse.Builder().body("""{"session":{"id":"s1","title":"Session 1","project":"alpha","updatedAt":300}}""").build()
+                }
+                else -> MockResponse.Builder().code(404).build()
+            }
+        }
+        val vm = withContext(mainDispatcher) { createViewModel(server) }
+        withTimeout(5_000) { vm.state.first { !it.loading && it.activeVisible.size == 1 } }
+
+        withContext(mainDispatcher) { vm.delete("s1") }
+        assertTrue(vm.state.value.activeVisible.isEmpty())
+        assertEquals("s1", vm.state.value.deletedId)
+        assertTrue(deleteStarted.await(5, TimeUnit.SECONDS))
+
+        withContext(mainDispatcher) { vm.restoreDeleted() }
+        assertEquals(null, vm.state.value.deletedId)
+        releaseDelete.countDown()
+        val restored = withTimeout(5_000) { vm.state.first { it.activeVisible.isNotEmpty() } }
+        assertEquals(listOf("s1"), restored.activeVisible.map { it.id })
+        assertEquals(listOf("delete", "restore"), calls.toList())
+    }
+
     private fun sseResponse(payload: String): MockResponse {
         val bytes = payload.toByteArray(Charsets.UTF_8).size.toLong().coerceAtLeast(1L)
         return MockResponse.Builder()
