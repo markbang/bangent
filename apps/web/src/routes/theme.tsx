@@ -1,4 +1,4 @@
-import { Button, Combobox, Dialog, focusRing, Icon, iconNames, Menu, Spinner, ThemeScope } from '@bangent/ui'
+import { Button, Combobox, CommandPalette, Dialog, focusRing, Icon, iconNames, Menu, Spinner, ThemeScope } from '@bangent/ui'
 import { border, breakpoint, color, size, space, type } from '@bangent/ui/tokens.stylex'
 import { create, props } from '@stylexjs/stylex'
 import type { StyleXStyles } from '@stylexjs/stylex'
@@ -227,6 +227,7 @@ function Pane({ theme, copy }: { theme: Theme; copy: SpecimenCopy }) {
   const [file, setFile] = useState<SpecimenFile | undefined>(specimenFiles[0])
   const [applied, setApplied] = useState(false)
   const [terminal, setTerminal] = useState(false)
+  const [commands, setCommands] = useState(false)
   return (
     <section aria-label={name} data-testid={`theme-${theme}`} {...props(styles.pane)}>
       <h2 {...props(styles.paneTitle)}>{name}</h2>
@@ -261,7 +262,26 @@ function Pane({ theme, copy }: { theme: Theme; copy: SpecimenCopy }) {
             </Dialog>
           ) : <Button disabled>{copy.review}</Button>}
           <Button variant="quiet" style={!applied ? styles.hidden : undefined} disabled={!applied} onClick={() => setApplied(false)}>{copy.undo}</Button>
+          <Button variant="quiet" onClick={() => setCommands(true)}><Icon name="command" tone="inherit" />{copy.commands}</Button>
         </div>
+        <CommandPalette
+          open={commands} onOpenChange={setCommands} title={copy.commands} placeholder={copy.commandHint} emptyText={copy.noFiles}
+          groups={[
+            { label: copy.controls, commands: [
+              { value: 'apply', label: copy.apply, icon: 'check', shortcut: 'mod+enter' },
+              { value: 'terminal', label: copy.terminal, shortcut: 't' },
+            ] },
+            { label: copy.file, commands: specimenFiles.map((entry) => ({ value: entry.value, label: entry.label, icon: 'folder' as const })) },
+          ]}
+          onRun={(value) => {
+            if (value === 'apply') {setApplied(true)}
+            else if (value === 'terminal') {setTerminal(true)}
+            else {
+              setFile(specimenFiles.find((entry) => entry.value === value))
+              setApplied(false)
+            }
+          }}
+        />
       </Section>
 
       <Section title={copy.conversation} testId={`theme-${theme}-conversation`}>

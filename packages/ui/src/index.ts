@@ -1,6 +1,7 @@
 export { Button, type ButtonProps, type ButtonVariant } from './button'
 export { ComposerMenu, composerOptionId, type ComposerMenuOption, type ComposerMenuProps } from './composer-menu'
 export { Combobox, SearchPicker, type ComboboxOption, type ComboboxProps, type SearchPickerProps } from './combobox'
+export { CommandPalette, type CommandPaletteProps, type PaletteCommand, type PaletteGroup } from './command-palette'
 export { Dialog, type DialogProps } from './dialog'
 export { Disclosure, type DisclosureProps } from './disclosure'
 export { FilePicker, type FilePickerProps } from './file-picker'

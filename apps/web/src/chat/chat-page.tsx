@@ -31,7 +31,9 @@ import { MessageList } from './message-list'
 import { railStyles } from './rail-styles'
 import { ScrollRail } from './scroll-rail'
 import { ScrollThumb } from './scroll-thumb'
-import { ThemeToggle, useTheme } from './theme-toggle'
+import { ThemeToggle, themeActionLabel, useTheme } from './theme-toggle'
+import { CommandMenu } from './commands'
+import type { ChatCommand } from './commands'
 import { useSession } from './use-session'
 import { HistoryEdge } from './history-edge'
 import { useTranscriptWindow } from './use-transcript-window'
@@ -137,6 +139,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   const [localAsks, setLocalAsks] = useState<ReadonlyArray<Ask>>([])
   const [announcement, setAnnouncement] = useState('')
   const trash = useDeletedSession()
+  const [commandsOpen, setCommandsOpen] = useState(false)
   const deleted = trash.deleted
   const [attachments, setAttachments] = useState<ReadonlyArray<File>>([])
   const [composerError, setComposerError] = useState<string | undefined>(undefined)
@@ -641,7 +644,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   const onShortcut = useEffectEvent((event: KeyboardEvent) => {
     if (event.isComposing || event.defaultPrevented) {return}
     if (!isEditableTarget(event.target) && ['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) {reading.cancel()}
-    const hasModal = sheetOpen || newProjectOpen || deleteTarget !== null || sharingId !== undefined
+    const hasModal = sheetOpen || newProjectOpen || deleteTarget !== null || sharingId !== undefined || commandsOpen
     if (searchOpen && event.key === 'Escape' && !event.metaKey && !event.ctrlKey && !event.altKey && !hasModal) {
       event.preventDefault()
       closeTranscriptSearch()
@@ -661,8 +664,8 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
       undoDelete()
     } else if (key === 'k' && !event.shiftKey) {
       event.preventDefault()
-      if (stacked || collapsed) {setSheetOpen(true)}
-      else {searchRef.current?.select()}
+      setSheetOpen(false)
+      setCommandsOpen((open) => !open)
     } else if (key === 'o' && event.shiftKey) {
       event.preventDefault()
       newSession()
@@ -678,6 +681,36 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
     return () => window.removeEventListener('keydown', listener)
   }, [])
 
+  const startNewSession = () => {
+    newSession()
+    setFocusRequest((count) => (count ?? 0) + 1)
+  }
+  const chatCommands: ReadonlyArray<ChatCommand> = ready && sessionId !== undefined ? [
+    ...(canSearch ? [{ value: 'search', label: t('search.open'), icon: 'search' as const, shortcut: '/', run: openTranscriptSearch }] : []),
+    { value: 'files', label: preview ? t('nav.closeFiles') : t('nav.openFiles'), icon: 'panel-right' as const, run: () => (preview ? closePreview() : openPreview(null)) },
+    { value: 'share', label: shareAction, icon: 'share' as const, run: () => setSharingId(activeId) },
+    { value: 'download', label: downloadMarkdownAction, icon: 'download' as const, run: () => markdownExport.start('download') },
+    { value: 'copy', label: copyMarkdownAction, icon: 'copy' as const, run: () => markdownExport.start('copy') },
+    { value: 'rename', label: renameAction, icon: 'pencil' as const, run: startRename },
+    { value: 'archive', label: archiveAction, icon: archived ? 'archive-restore' as const : 'archive' as const, run: () => setSessionArchived(activeId, !archived) },
+    { value: 'delete', label: deleteAction, icon: 'trash' as const, tone: 'danger' as const, run: () => deleteSession(activeId, activeLabel) },
+  ] : []
+  const appCommands: ReadonlyArray<ChatCommand> = [
+    { value: 'new', label: t('nav.newChat'), icon: 'plus', shortcut: 'mod+shift+o', run: startNewSession },
+    ...(deleted ? [{ value: 'undo', label: t('commands.undoDelete'), icon: 'rotate-ccw' as const, shortcut: 'mod+z', keywords: [deleted.label], run: undoDelete }] : []),
+    { value: 'settings', label: t('common.settings'), icon: 'sliders', run: openSettings },
+    { value: 'usage', label: t('common.usage'), icon: 'chart', run: openUsage },
+    { value: 'theme', label: themeActionLabel(theme.next, t), icon: theme.next === 'dark' ? 'moon' : 'sun', run: theme.toggle },
+  ]
+  const sessionCommands: ReadonlyArray<ChatCommand> = visibleSessions
+    .filter((session) => session.id !== activeId && !session.archived && session.hasMessages)
+    .map((session) => ({
+      value: `session:${session.id}`,
+      label: sessionLabel(session.title, session.hasMessages, t),
+      keywords: [projects.find((project) => project.id === session.project)?.name ?? session.project],
+      run: () => selectSession(session.id),
+    }))
+
   /** Settings, usage and the theme belong to no session: they sit at the foot of the rail. */
   const globalActions = (settingsTestId: string) => (
     <div data-testid="sidebar-footer" {...props(styles.globalActions)}>
@@ -686,6 +719,10 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
         {t('common.settings')}
       </Button>
       <IconButton data-testid="open-usage" label={t('common.usage')} name="chart" onClick={openUsage} />
+      <IconButton data-testid="open-commands" label={t('commands.title')} name="command" aria-keyshortcuts="Control+K Meta+K" onClick={() => {
+        setSheetOpen(false)
+        setCommandsOpen(true)
+      }} />
       <ThemeToggle {...theme} />
     </div>
   )
@@ -1095,6 +1132,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
         </Dialog>
       ) : null}
 
+      <CommandMenu open={commandsOpen} onOpenChange={setCommandsOpen} commands={{ chat: chatCommands, app: appCommands, sessions: sessionCommands }} />
       {deleteTarget ? <DeleteProjectDialog project={deleteTarget} close={() => {
         setDeleteTarget(null)
         if (stacked) {setSheetOpen(true)}

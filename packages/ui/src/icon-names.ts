@@ -28,6 +28,7 @@ export const iconNames = [
   'archive',
   'archive-restore',
   'chart',
+  'command',
 ] as const
 
 export type IconName = (typeof iconNames)[number]
@@ -62,4 +63,5 @@ export const iconLabels: Record<IconName, string> = {
   archive: 'Archive',
   'archive-restore': 'Restore',
   chart: 'Usage',
+  command: 'Commands',
 }

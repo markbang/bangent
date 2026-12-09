@@ -6,7 +6,7 @@ import type { ThemeState } from '../theme/use-theme'
 export type { ThemeState } from '../theme/use-theme'
 export { useTheme } from '../theme/use-theme'
 
-const themeActionLabel = (next: ThemeState['next'], t: Translate) => t('theme.switch', { theme: t(next === 'dark' ? 'theme.dark' : 'theme.light') })
+export const themeActionLabel = (next: ThemeState['next'], t: Translate) => t('theme.switch', { theme: t(next === 'dark' ? 'theme.dark' : 'theme.light') })
 
 export function ThemeToggle({ theme, next, toggle }: ThemeState) {
   const { t } = useI18n()
