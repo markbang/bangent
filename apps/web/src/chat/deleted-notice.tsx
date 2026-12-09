@@ -8,10 +8,10 @@ import { styles } from './chat-page-styles'
 export const undoMs = 10_000
 
 /**
- * Where the delete happened, above the composer: the session is gone, and Undo (or Ctrl/⌘ Z) brings it back. It leaves
- * when its time is up, but not while focus is inside it.
+ * Where the delete happened, above the composer: what is gone, and Undo (or Ctrl/⌘ Z) to bring it back when it can be. It
+ * leaves when its time is up, but not while focus is inside it.
  */
-export function DeletedNotice({ label, onUndo, onExpire }: { label: string; onUndo: () => void; onExpire: () => void }) {
+export function DeletedNotice({ text, onUndo, onExpire }: { text: string; onUndo?: () => void; onExpire: () => void }) {
   const { t } = useI18n()
   const ref = useRef<HTMLDivElement>(null)
   const [expired, setExpired] = useState(false)
@@ -33,11 +33,13 @@ export function DeletedNotice({ label, onUndo, onExpire }: { label: string; onUn
       }}
       {...props(styles.status)}
     >
-      <span {...props(styles.notice, styles.grow)}>{t('session.deleted', { title: label })}</span>
-      <Button data-testid="undo-delete" aria-keyshortcuts="Control+Z Meta+Z" onClick={onUndo}>
-        <Icon name="rotate-ccw" />
-        {t('common.undo')}
-      </Button>
+      <span {...props(styles.notice, styles.grow)}>{text}</span>
+      {onUndo ? (
+        <Button data-testid="undo-delete" aria-keyshortcuts="Control+Z Meta+Z" onClick={onUndo}>
+          <Icon name="rotate-ccw" />
+          {t('common.undo')}
+        </Button>
+      ) : null}
     </div>
   )
 }

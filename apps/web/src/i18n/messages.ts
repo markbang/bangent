@@ -106,6 +106,7 @@ const en = {
   'session.deleted': 'Deleted {title}.',
   'session.restored': 'Restored',
   'session.restoreFailed': 'This session can no longer be restored.',
+  'session.gone': 'The session you opened no longer exists.',
   'session.archivedBanner': 'Archived session',
   'session.deleteProjectTitle': 'Delete project {name}?',
   'session.deleteProjectBody': 'This permanently deletes the project files and all its sessions.',
@@ -130,6 +131,8 @@ const en = {
 
   'compose.label': 'Compose message',
   'compose.message': 'Message',
+  'compose.steer': 'Steer Pi while it works',
+  'compose.steerOrWait': 'Steer Pi while it works · Alt+Enter sends after it',
   'compose.attach': 'Attach files',
   'compose.attachments': 'Attachments',
   'compose.removeFile': 'Remove {name}',
@@ -436,6 +439,7 @@ const zh: Record<MessageKey, string> = {
   'session.deleted': '已删除 {title}。',
   'session.restored': '已恢复',
   'session.restoreFailed': '这个对话已无法恢复。',
+  'session.gone': '你打开的对话已不存在。',
   'session.archivedBanner': '此对话已归档',
   'session.deleteProjectTitle': '删除项目 {name}？',
   'session.deleteProjectBody': '项目文件及其所有对话都将被永久删除。',
@@ -460,6 +464,8 @@ const zh: Record<MessageKey, string> = {
 
   'compose.label': '编写消息',
   'compose.message': '消息',
+  'compose.steer': '在 Pi 工作时引导它',
+  'compose.steerOrWait': '在 Pi 工作时引导它 · Alt+Enter 等它完成后再发',
   'compose.attach': '添加文件',
   'compose.attachments': '附件',
   'compose.removeFile': '移除 {name}',

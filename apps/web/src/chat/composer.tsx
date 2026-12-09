@@ -302,6 +302,9 @@ export function Composer({
 
   const blank = value.trim() === '' && attachments.length === 0
   const messageLabel = t('compose.message')
+  /** While Pi works, the field says what sending does now, and on a keyboard how to wait for the answer instead. */
+  const placeholder = !running ? messageLabel
+    : typeof window !== 'undefined' && window.matchMedia('(pointer: fine)').matches ? t('compose.steerOrWait') : t('compose.steer')
   const thinkingLabel = t('compose.thinkingLevel', { level: thinkingLevel ?? '' })
   const submit = (behavior?: 'followUp') => {
     if (!blank && !sendDisabled) {onSend(behavior)}
@@ -376,7 +379,7 @@ export function Composer({
           ref={inputRef}
           testId="composer-input"
           aria-label={messageLabel}
-          placeholder={messageLabel}
+          placeholder={placeholder}
           rows={2}
           enterKeyHint="send"
           disabled={disabled}

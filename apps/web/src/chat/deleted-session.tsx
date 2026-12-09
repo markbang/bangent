@@ -12,6 +12,9 @@ type Store = {
   /** Brings the session back once its delete has landed. */
   restore: () => Promise<DeletedSession | undefined>
   dismiss: (id: string) => void
+  /** A chat that was opened by its URL but no longer exists, so the page that opens instead says why. */
+  gone: boolean
+  setGone: (gone: boolean) => void
 }
 
 const Context = createContext<Store | undefined>(undefined)
@@ -22,6 +25,7 @@ const Context = createContext<Store | undefined>(undefined)
  */
 export function DeletedSessionProvider({ children }: { children: ReactNode }) {
   const [deleted, setDeleted] = useState<DeletedSession>()
+  const [gone, setGone] = useState(false)
   const landed = useRef<Promise<unknown>>(Promise.resolve())
   const store = useMemo<Store>(() => ({
     deleted,
@@ -41,7 +45,9 @@ export function DeletedSessionProvider({ children }: { children: ReactNode }) {
       return target
     },
     dismiss: (id) => setDeleted((current) => (current?.id === id ? undefined : current)),
-  }), [deleted])
+    gone,
+    setGone,
+  }), [deleted, gone])
   return <Context.Provider value={store}>{children}</Context.Provider>
 }
 

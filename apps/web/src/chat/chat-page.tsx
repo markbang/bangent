@@ -216,6 +216,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
     void (async () => {
       const list = await api.sessions.list({ limit: 50 })
       const fallback = list.sessions.find((entry) => !entry.archived && entry.hasMessages && entry.id !== sessionId)
+      trash.setGone(true)
       if (fallback) {await goTo(fallback.id, true)}
       else {await navigate({ to: '/', replace: true })}
     })().catch((error: unknown) => warn('Opening another session failed', error))
@@ -1021,7 +1022,8 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
               </div>
             ) : null}
             <AskStack asks={asks} onAnswer={answer} />
-            {deleted ? <DeletedNotice key={deleted.id} label={deleted.label} onUndo={undoDelete} onExpire={() => trash.dismiss(deleted.id)} /> : null}
+            {deleted ? <DeletedNotice key={deleted.id} text={t('session.deleted', { title: deleted.label })} onUndo={undoDelete} onExpire={() => trash.dismiss(deleted.id)} />
+              : trash.gone ? <DeletedNotice key="gone" text={t('session.gone')} onExpire={() => trash.setGone(false)} /> : null}
             <div data-testid="chat-status" role={hostError || notices.some((notice) => notice.kind === 'error') ? 'alert' : 'status'} {...props(styles.footerLines)}>
               {hostError ? (
                 <div {...props(styles.status)}>
