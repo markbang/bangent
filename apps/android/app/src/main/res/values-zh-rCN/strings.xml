@@ -58,6 +58,7 @@
     <string name="create">创建</string>
 
     <string name="chat_placeholder">给 Bangent 发消息…</string>
+    <string name="chat_steer_placeholder">在 Pi 工作时引导它…</string>
     <string name="send">发送</string>
     <string name="stop">停止</string>
     <string name="working">正在工作…</string>

@@ -58,6 +58,7 @@
     <string name="create">Create</string>
 
     <string name="chat_placeholder">Message Bangent…</string>
+    <string name="chat_steer_placeholder">Steer Pi while it works…</string>
     <string name="send">Send</string>
     <string name="stop">Stop</string>
     <string name="working">Working…</string>

@@ -131,6 +131,8 @@ fun Composer(
 ) {
     val colors = Bangent.colors
     val placeholder = stringResource(R.string.chat_placeholder)
+    // While Pi works the empty field says what sending does now; the field keeps its name for TalkBack and tests.
+    val hint = if (running) stringResource(R.string.chat_steer_placeholder) else placeholder
     var field by remember { mutableStateOf(TextFieldValue(draft, TextRange(draft.length))) }
     // Drafts this field handed up, oldest first: the view model echoes them back, possibly skipping some, and only a draft that
     // is not among them (a load, or the clear after a send) replaces what is being typed.
@@ -264,7 +266,7 @@ fun Composer(
                         .heightIn(min = 44.dp)
                         .padding(horizontal = 10.dp, vertical = 10.dp),
                 ) {
-                    if (field.text.isEmpty()) Text(placeholder, style = TextStyles.body, color = colors.ink2)
+                    if (field.text.isEmpty()) Text(hint, style = TextStyles.body, color = colors.ink2)
                     inner()
                 }
             },
