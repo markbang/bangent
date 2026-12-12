@@ -1,6 +1,7 @@
 import { createContext, useContext, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { api } from '../api'
+import { useFirstPrompts } from './use-submissions'
 
 /** How long Undo is offered once a session is deleted. */
 export const undoMs = 10_000
@@ -33,13 +34,14 @@ const Context = createContext<Store | undefined>(undefined)
  */
 export function DeletedSessionProvider({ children }: { children: ReactNode }) {
   const [deleted, setDeleted] = useState<DeletedSession & { at: number }>()
+  const { sessionChanged } = useFirstPrompts()
   const [goneAt, setGoneAt] = useState<number>()
   const landed = useRef<Promise<unknown>>(Promise.resolve())
   const store = useMemo<Store>(() => ({
     deleted,
     remove: (session, failed) => {
       setDeleted({ ...session, at: Date.now() })
-      landed.current = api.sessions.delete(session.id).catch((error: unknown) => {
+      landed.current = api.sessions.delete(session.id).then(() => sessionChanged(session.id, null)).catch((error: unknown) => {
         setDeleted((current) => (current?.id === session.id ? undefined : current))
         failed(error)
       })
@@ -49,13 +51,13 @@ export function DeletedSessionProvider({ children }: { children: ReactNode }) {
       setDeleted(undefined)
       if (!target || Date.now() > target.at + holdMs) {return undefined}
       await landed.current
-      await api.sessions.restore(target.id)
+      sessionChanged(target.id, await api.sessions.restore(target.id))
       return { id: target.id, label: target.label }
     },
     dismiss: (id) => setDeleted((current) => (current?.id === id ? undefined : current)),
     goneAt,
     setGone: (gone) => setGoneAt(gone ? Date.now() : undefined),
-  }), [deleted, goneAt])
+  }), [deleted, goneAt, sessionChanged])
   return <Context.Provider value={store}>{children}</Context.Provider>
 }
 

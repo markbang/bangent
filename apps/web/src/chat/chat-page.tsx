@@ -216,6 +216,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
 
   const recoverMissingSession = useEffectEvent(() => {
     if (!sessionId) {return}
+    rail.sessionChanged(sessionId, null)
     void (async () => {
       const list = await api.sessions.list({ limit: 50 })
       const fallback = list.sessions.find((entry) => !entry.archived && entry.hasMessages && entry.id !== sessionId)
@@ -293,7 +294,9 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   const hadContent = sessionId !== undefined && (sessionId === contentSession || hasMessages || snapshotHasMessages)
   if (hadContent && sessionId !== contentSession) {setContentSession(sessionId)}
   const firstPrompt = sessionId === undefined || (ready && !hadContent && asks.length === 0)
-  const visibleSessions = sessions.filter((session) => session.id !== deleted?.id && (session.archived || session.hasMessages || session.id === activeId))
+  const visibleSessions = sessions.filter((session) => session.id !== deleted?.id && (
+    session.archived || session.hasMessages || session.id === activeId || rail.unconfirmed.has(session.id)
+  ))
   const activeSession = sessions.find((session) => session.id === activeId) ?? rail.archived.find((session) => session.id === activeId)
   const shareAction = t('nav.shareSession')
   const downloadMarkdownAction = t('nav.downloadMarkdown')
@@ -569,10 +572,11 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
     setStartError(undefined)
     const reuse = created
     const body = currentProject === '.' ? {} : { project: currentProject }
-    const id = reuse ?? await api.sessions.create(body).then(({ id: made }) => made, (error: unknown) => {
+    const made = reuse === undefined ? await api.sessions.create(body).catch((error: unknown) => {
       if (creation.current === attempt) {setStartError(message(error))}
       return undefined
-    })
+    }) : undefined
+    const id = reuse ?? made?.id
     if (id !== undefined && creation.current !== attempt && reuse === undefined) {
       void api.sessions.delete(id).catch((error: unknown) => warn('Deleting the unused session failed', error))
     }
@@ -580,7 +584,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
       setCreated(id)
       setDraft('')
       setAttachments([])
-      void submit({ id: crypto.randomUUID(), session: id, text, files, behavior })
+      void submit({ id: crypto.randomUUID(), session: id, text, files, behavior }, made)
       await goTo(id).catch((error: unknown) => { if (creation.current === attempt) {setStartError(message(error))} })
     }
     if (creation.current === attempt) {setStarting(false)}
@@ -741,6 +745,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
     <ConversationList
       projects={projects}
       sessions={visibleSessions}
+      unconfirmed={rail.unconfirmed}
       loading={sessionsLoading}
       hasMore={rail.hasMore}
       loadingMore={rail.loadingMore}

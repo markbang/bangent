@@ -12,6 +12,7 @@ import {
   watchSessionListLoop,
 } from './agent-restart'
 import type { RestartChannels } from './agent-restart'
+import { useFirstPrompts } from './use-submissions'
 
 /** Sessions in one page: enough to fill the rail, few enough to read in one query. */
 const pageSize = 30
@@ -78,6 +79,7 @@ function placeIn(page: Page, entry: SessionListEntry, belongs: boolean): Page {
  * no change falls between the two.
  */
 export function useSessionList(enabled: boolean) {
+  const { unconfirmed: firstPrompts, sessionChanged } = useFirstPrompts()
   const [view, setViewState] = useState<SessionView>()
   const [live, setLive] = useState<Page>(empty)
   const [archived, setArchived] = useState<Page>(empty)
@@ -314,6 +316,7 @@ export function useSessionList(enabled: boolean) {
 
   const apply = useEffectEvent((event: Exclude<SessionListEvent, { type: 'ready' }>) => {
     if (event.type === 'remove') {
+      sessionChanged(event.id, null)
       const wasArchived = archivedStateRef.current[event.id] ?? archivedRef.current.rows.some((row) => row.id === event.id)
       recordArchivedState(event.id, undefined)
       optimisticArchive.current.delete(event.id)
@@ -326,6 +329,7 @@ export function useSessionList(enabled: boolean) {
     const current = viewRef.current
     if (current === undefined) {return}
     const { session } = event
+    sessionChanged(session.id, session)
     const isArchived = session.archived === true
     const prevArchived = archivedStateRef.current[session.id] ?? (
       archivedRef.current.rows.some((row) => row.id === session.id)
@@ -455,10 +459,26 @@ export function useSessionList(enabled: boolean) {
     }
   }, [recordArchivedState, refreshCounts, updateArchivedCount])
 
+  // Empty sessions are absent on a fresh page. Supply only known first prompts, never extra search results.
+  const unconfirmed = new Map<string, string>()
+  const missing: Array<SessionListEntry> = []
+  for (const { session, text } of firstPrompts) {
+    const { id } = session
+    const listed = live.rows.some((row) => row.id === id) || archived.rows.some((row) => row.id === id)
+    if (!listed) {
+      if (!view || needleOf(view) || (archivedState[id] ?? session.archived)) {continue}
+      if (view.scope !== undefined && view.scope !== session.project) {continue}
+      missing.push({ id, title: session.title, project: session.project, hasMessages: false, running: false, updatedAt: 0 })
+    }
+    unconfirmed.set(id, text)
+  }
+
   return {
+    unconfirmed,
+    sessionChanged,
     loading,
     restarting: anyChannelRestarting({ ...restartChannels, archived: archiveOpen && restartChannels.archived }),
-    sessions: withTitles(live.rows, titles),
+    sessions: withTitles(missing.length ? [...missing, ...live.rows] : live.rows, titles),
     hasMore: live.cursor !== null,
     loadingMore,
     loadMore,

@@ -1,5 +1,5 @@
 import { deliver } from '@bangent/sdk'
-import type { PromptAnswer } from '@bangent/sdk'
+import type { PromptAnswer, SessionSummary } from '@bangent/sdk'
 import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode, RefObject } from 'react'
 import { api } from '../api'
@@ -17,7 +17,12 @@ type ReceiptCheck = (session: string, id: string) => boolean
 
 type Feed = { session: string | undefined; refresh: (() => void) | undefined; hasReceipt: ReceiptCheck; t: Translate }
 
+type FirstPrompt = { id: string; request: string; session: SessionSummary | null }
+
 type Store = {
+  unconfirmed: ReadonlyArray<{ session: SessionSummary; text: string }>
+  start: (session: SessionSummary, request: string) => void
+  sessionChanged: (id: string, session: SessionSummary | null) => void
   items: ReadonlyArray<PendingSubmission>
   current: RefObject<ReadonlyArray<PendingSubmission>>
   update: (change: (rows: ReadonlyArray<PendingSubmission>) => ReadonlyArray<PendingSubmission>) => void
@@ -29,6 +34,13 @@ const Context = createContext<Store | undefined>(undefined)
 /** A submission in flight belongs to the run, not to the page that started it: it must survive the jump from the new-session page to the session. */
 export function SubmissionsProvider({ children }: { children: ReactNode }) {
   const [items, setItems] = useState<ReadonlyArray<PendingSubmission>>([])
+  const [firsts, setFirsts] = useState<ReadonlyArray<FirstPrompt>>([])
+  const start = useCallback((session: SessionSummary, request: string) => {
+    setFirsts((rows) => [{ id: session.id, request, session }, ...rows])
+  }, [])
+  const sessionChanged = useCallback((id: string, session: SessionSummary | null) => {
+    setFirsts((rows) => rows.some((row) => row.id === id) ? rows.map((row) => row.id === id ? { ...row, session } : row) : rows)
+  }, [])
   const current = useRef<ReadonlyArray<PendingSubmission>>([])
   const feedRef = useRef<Feed>({ session: undefined, refresh: undefined, hasReceipt: () => false, t: translator('en') })
   const update = useCallback<Store['update']>((change) => {
@@ -36,9 +48,16 @@ export function SubmissionsProvider({ children }: { children: ReactNode }) {
     if (next !== current.current) {
       current.current = next
       setItems(next)
+      setFirsts((rows) => rows.length ? rows.filter(({ id, request }) => next.some((row) => row.session === id && row.id === request)) : rows)
     }
   }, [])
-  const store = useMemo(() => ({ items, current, update, feedRef }), [items, update])
+  const store = useMemo<Store>(() => {
+    const unconfirmed = firsts.flatMap(({ id, request, session }) => {
+      const item = items.find((row) => row.session === id && row.id === request)
+      return session && item?.status === 'unconfirmed' ? [{ session, text: item.text }] : []
+    })
+    return { items, current, update, feedRef, unconfirmed, start, sessionChanged }
+  }, [items, update, firsts, start, sessionChanged])
   return <Context.Provider value={store}>{children}</Context.Provider>
 }
 
@@ -46,6 +65,12 @@ function useStore(): Store {
   const store = useContext(Context)
   if (store === undefined) {throw new Error('Submissions are used outside SubmissionsProvider')}
   return store
+}
+
+/** Only the submission sent with the creation reply can stand in for a missing history row. */
+export function useFirstPrompts() {
+  const { unconfirmed, sessionChanged } = useStore()
+  return { unconfirmed, sessionChanged }
 }
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
@@ -57,7 +82,7 @@ function acknowledged(answer: PromptAnswer | undefined): void {
 }
 
 export function useSubmissions(session: string | undefined, receipts: ReadonlyArray<string> | undefined, hasReceipt: ReceiptCheck, refresh: (() => void) | undefined, t: Translate = translator('en')) {
-  const { items, current, update, feedRef } = useStore()
+  const { items, current, update, feedRef, start } = useStore()
   useLayoutEffect(() => {
     feedRef.current = { session, refresh, hasReceipt, t }
     if (receipts?.length) {
@@ -109,9 +134,11 @@ export function useSubmissions(session: string | undefined, receipts: ReadonlyAr
     fail(delivery.error, !(delivery.status === 'refused' && delivery.error.code === 'attachment-not-found'))
   }, [current, feedRef, update])
 
-  const submit = useCallback((item: Submission) => {
-    if (!current.current.some((row) => row.id === item.id && row.session === item.session)) {void send(item)}
-  }, [current, send])
+  const submit = useCallback((item: Submission, created?: SessionSummary) => {
+    if (current.current.some((row) => row.id === item.id && row.session === item.session)) {return}
+    if (created) {start(created, item.id)}
+    void send(item)
+  }, [current, send, start])
 
   /** Sends a failed submission again, with the same request id: if an earlier attempt was taken after all, it is answered, not run. */
   const retry = useCallback((item: PendingSubmission) => {
