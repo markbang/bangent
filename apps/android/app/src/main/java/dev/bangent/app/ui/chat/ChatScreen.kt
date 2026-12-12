@@ -1015,6 +1015,7 @@ private fun Thread(
     val bottomThresholdPx = with(LocalDensity.current) { 48.dp.roundToPx() }
     var jumpingToBottom by remember { mutableStateOf(false) }
     var handledSubmission by remember { mutableIntStateOf(submission) }
+    var sendFollowCanceledDuringPause by remember { mutableStateOf(false) }
     var wasCovered by remember { mutableStateOf(false) }
     val coroutineScope = rememberCoroutineScope()
 
@@ -1076,9 +1077,12 @@ private fun Thread(
         }
     }
 
-    LaunchedEffect(readingPaused) {
-        if (readingPaused && scrollState.followAfterSend) {
-            scrollState = scrollState.copy(followAfterSend = false, pinnedToBottom = !listState.canScrollForward)
+    LaunchedEffect(readingPaused, scrollState.followAfterSend) {
+        if (!readingPaused) {
+            sendFollowCanceledDuringPause = false
+        } else if (scrollState.followAfterSend) {
+            sendFollowCanceledDuringPause = true
+            scrollState = scrollState.copy(followAfterSend = false)
         }
     }
     val followSend = scrollState.followAfterSend && scrollState.hasPositionedInitial && !readingPaused && !covered && !apart
@@ -1125,8 +1129,8 @@ private fun Thread(
                 jumpingToBottom = false
             }
             scrollState = scrollState.copy(pinnedToBottom = index == null, hasPositionedInitial = true)
-        } else if (submitted || (!readingPaused && !apart && !justReturned && !scrollState.followAfterSend &&
-                shouldAutoFollow(scrollState, listState.isScrollInProgress))) {
+        } else if (submitted || (!apart && !justReturned && !scrollState.followAfterSend &&
+                !(readingPaused && sendFollowCanceledDuringPause) && shouldAutoFollow(scrollState, listState.isScrollInProgress))) {
             jumpingToBottom = true
             try {
                 listState.scrollToItem(count - 1, Int.MAX_VALUE / 2)

@@ -3,6 +3,7 @@ package dev.bangent.app.ui.chat
 import android.app.Application
 import android.view.View
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -33,6 +34,10 @@ import androidx.compose.ui.test.swipeDown
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.github.takahirom.roborazzi.captureRoboImage
 import dev.bangent.app.data.AppPreferences
 import dev.bangent.app.data.BuiltinCommand
@@ -623,28 +628,126 @@ class ChatScreenUiTest {
 
     @Test
     @Config(qualifiers = DeviceQualifiers.EN_LIGHT_412)
-    fun openingSearchStopsSendFollowInsteadOfMovingTheReadingPositionBehindIt() {
+    fun passivePinnedChatFollowsNewTextDuringSearchAndAfterClosingIt() = passivePinnedUpdate(search = true)
+
+    @Test
+    @Config(qualifiers = DeviceQualifiers.EN_LIGHT_412)
+    fun passivePinnedChatFollowsNewTextWhilePausedAndAfterResuming() = passivePinnedUpdate(search = false)
+
+    @Test
+    @Config(qualifiers = DeviceQualifiers.EN_LIGHT_412)
+    fun reopeningAfterSendRestoresOrdinaryPassiveFollowing() = passivePinnedUpdate(search = true, reopen = true)
+
+    private fun passivePinnedUpdate(search: Boolean, reopen: Boolean = false) {
+        val initial = (1..4).map { user("Recent turn $it") }
+        fun view(messages: List<String>) = json.decodeFromString<ViewDto>("""{"messages":[${messages.joinToString(",")}]}""")
+        var state by mutableStateOf(ChatUiState(loading = false, loaded = true, view = view(initial), draft = if (reopen) "Ship it" else ""))
+        var chatOpen by mutableStateOf(true)
+        var sends = 0
+        val lifecycle = ChatTestLifecycle()
+        val actions = object : ChatActions by FakeChatActions() {
+            override fun send(behavior: String?) {
+                sends++
+                state = state.copy(draft = "")
+            }
+        }
+        composeRule.setContent {
+            BangentPreviewSurface(darkTheme = false) {
+                CompositionLocalProvider(LocalLifecycleOwner provides lifecycle) {
+                    if (chatOpen) ChatScreen(state, actions, { chatOpen = false }, {}, {})
+                }
+            }
+        }
+        composeRule.runOnIdle { lifecycle.lifecycle.currentState = Lifecycle.State.RESUMED }
+        val thread = composeRule.onNodeWithTag(CHAT_THREAD_TAG)
+        if (reopen) {
+            composeRule.onNodeWithContentDescription("Send").performClick()
+            composeRule.onNodeWithContentDescription("Back").performClick()
+            thread.assertDoesNotExist()
+            composeRule.runOnIdle { chatOpen = true }
+        }
+        fun assertFullHeight(text: String, phase: String) {
+            val node = composeRule.onNodeWithText(text).assertIsDisplayed().fetchSemanticsNode()
+            val viewport = thread.fetchSemanticsNode().boundsInRoot
+            val bounds = node.boundsInRoot
+            assertTrue("$phase: the whole row must be inside the thread", bounds.top >= viewport.top && bounds.bottom <= viewport.bottom)
+            assertEquals("$phase: the row must not be clipped", node.size.height.toFloat(), bounds.height, 1f)
+        }
+        val searchBar = composeRule.onNodeWithTag(CHAT_SEARCH_BAR_TAG)
+        assertFullHeight("Recent turn 4", "initial tail")
+        if (search) {
+            composeRule.onNodeWithTag(CHAT_SEARCH_OPEN_TAG).performClick()
+            searchBar.assertIsDisplayed()
+        } else {
+            composeRule.runOnIdle { lifecycle.lifecycle.currentState = Lifecycle.State.STARTED }
+        }
+        assertFullHeight("Recent turn 4", "tail before passive update")
+
+        val newTurns = (1..24).map { user("Turn $it from another client") }
+        composeRule.runOnIdle { state = state.copy(view = view(initial + newTurns + assistantReply())) }
+        assertFullHeight(REPLY, "tail updated during ${if (search) "search" else "pause"}")
+        assertTrue("The old tail must scroll out of view", !composeRule.onNodeWithText("Recent turn 4").isDisplayed())
+        if (search) {
+            searchBar.assertIsDisplayed()
+            composeRule.onNodeWithTag(CHAT_SEARCH_CLOSE_TAG).performClick()
+            searchBar.assertDoesNotExist()
+        } else {
+            composeRule.runOnIdle { lifecycle.lifecycle.currentState = Lifecycle.State.RESUMED }
+        }
+        assertFullHeight(REPLY, "tail after ${if (search) "closing search" else "resuming"}")
+        assertEquals(if (reopen) 1 else 0, sends)
+    }
+
+    @Test
+    @Config(qualifiers = DeviceQualifiers.EN_LIGHT_412)
+    fun openingSearchStopsSendFollowInsteadOfMovingTheReadingPositionBehindIt() = pauseAfterSend(search = true)
+
+    @Test
+    @Config(qualifiers = DeviceQualifiers.EN_LIGHT_412)
+    fun pausingStopsSendFollowAndResumingDoesNotRestoreIt() = pauseAfterSend(search = false)
+
+    private fun pauseAfterSend(search: Boolean) {
         val old = (1..24).map { user("Earlier turn $it") }
         fun view(messages: List<String>) = json.decodeFromString<ViewDto>("""{"messages":[${messages.joinToString(",")}]}""")
         var state by mutableStateOf(ChatUiState(loading = false, loaded = true, draft = "Ship it", view = view(old)))
         val actions = FakeChatActions()
+        val lifecycle = ChatTestLifecycle()
         composeRule.setContent {
-            BangentPreviewSurface(darkTheme = false) { ChatScreen(state, actions, {}, {}, {}) }
+            BangentPreviewSurface(darkTheme = false) {
+                CompositionLocalProvider(LocalLifecycleOwner provides lifecycle) {
+                    ChatScreen(state, actions, {}, {}, {})
+                }
+            }
         }
+        composeRule.runOnIdle { lifecycle.lifecycle.currentState = Lifecycle.State.RESUMED }
         val thread = composeRule.onNodeWithTag(CHAT_THREAD_TAG)
         val anchor = composeRule.onNodeWithText("Earlier turn 20")
         fun anchorOffset() = anchor.assertIsDisplayed().fetchSemanticsNode().positionInRoot.y -
             thread.fetchSemanticsNode().positionInRoot.y
         composeRule.onNodeWithContentDescription("Send").performClick()
-        composeRule.onNodeWithTag(CHAT_SEARCH_OPEN_TAG).performClick()
-        composeRule.onNodeWithTag(CHAT_SEARCH_BAR_TAG).assertIsDisplayed()
+        val searchBar = composeRule.onNodeWithTag(CHAT_SEARCH_BAR_TAG)
+        if (search) {
+            composeRule.onNodeWithTag(CHAT_SEARCH_OPEN_TAG).performClick()
+            searchBar.assertIsDisplayed()
+        } else {
+            composeRule.runOnIdle { lifecycle.lifecycle.currentState = Lifecycle.State.STARTED }
+        }
         val offset = anchorOffset()
         val added = (1..20).map { user("Newer turn $it") } + assistantReply()
         composeRule.runOnIdle { state = state.copy(view = view(old + added)) }
-        assertEquals("The transcript behind search must not jump", offset, anchorOffset(), 1f)
-        composeRule.onNodeWithTag(CHAT_SEARCH_CLOSE_TAG).performClick()
-        composeRule.onNodeWithTag(CHAT_SEARCH_BAR_TAG).assertDoesNotExist()
-        assertEquals("Closing search must not restore Send follow", offset, anchorOffset(), 1f)
+        assertEquals("The transcript must not jump while Send follow is paused", offset, anchorOffset(), 1f)
+        if (search) {
+            composeRule.onNodeWithTag(CHAT_SEARCH_CLOSE_TAG).performClick()
+            searchBar.assertDoesNotExist()
+        } else {
+            composeRule.runOnIdle { lifecycle.lifecycle.currentState = Lifecycle.State.RESUMED }
+        }
+        assertEquals("Returning must not restore Send follow", offset, anchorOffset(), 1f)
+        assertTrue(!composeRule.onNodeWithText(REPLY).isDisplayed())
+    }
+
+    private class ChatTestLifecycle : LifecycleOwner {
+        override val lifecycle = LifecycleRegistry(this)
     }
 
     @Test
