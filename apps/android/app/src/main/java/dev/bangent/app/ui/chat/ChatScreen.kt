@@ -632,6 +632,38 @@ private fun MoveDialog(current: String, projects: List<ProjectDto>, onMove: (Str
 }
 
 @Composable
+private fun ChatDetailsDialog(title: String, project: String, onDismiss: () -> Unit) {
+    val colors = Bangent.colors
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = Radius.lg,
+        containerColor = colors.surface,
+        title = { Text(stringResource(R.string.chat_details), style = TextStyles.heading, color = colors.ink) },
+        text = {
+            Column(
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                Column {
+                    Text(stringResource(R.string.chat_title), style = TextStyles.caption, color = colors.ink2)
+                    Text(title, style = TextStyles.body, color = colors.ink)
+                }
+                Column {
+                    Text(stringResource(R.string.chat_project), style = TextStyles.caption, color = colors.ink2)
+                    val name = when {
+                        project == "." -> stringResource(R.string.workspace_root)
+                        project.isBlank() -> stringResource(R.string.chat_project_unavailable)
+                        else -> project
+                    }
+                    Text(name, style = TextStyles.body, color = colors.ink)
+                }
+            }
+        },
+        confirmButton = { QuietButton(stringResource(R.string.close), onClick = onDismiss) },
+    )
+}
+
+@Composable
 private fun ChatTopBar(
     state: ChatUiState,
     onBack: () -> Unit,
@@ -650,15 +682,30 @@ private fun ChatTopBar(
     onDelete: () -> Unit,
 ) {
     val colors = Bangent.colors
+    val title = state.title.ifBlank { stringResource(R.string.new_chat) }
+    val titlePress = remember { MutableInteractionSource() }
+    var details by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf(false) }
     Row(
         Modifier.fillMaxWidth().heightIn(min = 56.dp).clipToBounds().padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         IconAction(Icons.AutoMirrored.Outlined.ArrowBack, stringResource(R.string.back), onBack)
-        Column(Modifier.weight(1f).padding(horizontal = 4.dp)) {
+        Column(
+            Modifier
+                .weight(1f)
+                .heightIn(min = 44.dp)
+                .clickable(titlePress, indication = null, onClickLabel = stringResource(R.string.view_chat_details), role = Role.Button) {
+                    details = true
+                }
+                .pressScale(titlePress)
+                .clip(Radius.sm)
+                .indication(titlePress, ripple(color = colors.ink))
+                .padding(horizontal = 4.dp),
+            verticalArrangement = Arrangement.Center,
+        ) {
             Text(
-                state.title.ifBlank { stringResource(R.string.new_chat) },
+                title,
                 style = TextStyles.heading,
                 color = colors.ink,
                 maxLines = 1,
@@ -688,6 +735,7 @@ private fun ChatTopBar(
         Box {
             IconAction(Icons.Outlined.MoreHoriz, stringResource(R.string.more), onClick = { menu = true })
             Menu(expanded = menu, onDismiss = { menu = false }) {
+                MenuItem(stringResource(R.string.chat_details), onClick = { menu = false; details = true })
                 MenuItem(stringResource(R.string.rename), onClick = { menu = false; onRename() })
                 MenuItem(stringResource(R.string.share), onClick = { menu = false; onShare() })
                 MenuItem(stringResource(R.string.copy_markdown), onClick = { menu = false; onCopyMarkdown() })
@@ -703,6 +751,9 @@ private fun ChatTopBar(
                 MenuItem(stringResource(R.string.delete), danger = true, onClick = { menu = false; onDelete() })
             }
         }
+    }
+    if (details) {
+        ChatDetailsDialog(title, state.project, onDismiss = { details = false })
     }
 }
 

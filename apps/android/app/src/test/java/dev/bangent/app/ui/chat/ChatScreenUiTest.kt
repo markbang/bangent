@@ -15,6 +15,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertCountEquals
@@ -26,6 +27,7 @@ import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -34,10 +36,13 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
@@ -282,6 +287,49 @@ class ChatScreenUiTest {
         assertTrue("DE" in actions.mentionQueries)
 
         composeRule.onRoot().captureRoboImage(previewFile("chat_composer_dark_zh_360"))
+    }
+
+    @Test
+    @Config(qualifiers = DeviceQualifiers.EN_LIGHT_360)
+    fun chatDetailsRevealBothFullNamesWhileRunningAndFollowTheCurrentChat() {
+        val actions = FakeChatActions()
+        var state by mutableStateOf(ChatUiState(
+            loading = false, loaded = true, view = ViewDto(running = true),
+            title = "É中Pi · " + "RetryPolicy".repeat(9) + "-A",
+            project = "工作区" + "LongProject".repeat(8) + "-B",
+            draft = "Keep my draft",
+        ))
+        composeRule.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 2f)) {
+                BangentPreviewSurface(darkTheme = false) {
+                    ChatScreen(state, actions, { error("Left chat") }, {}, {})
+                }
+            }
+        }
+
+        val header = composeRule.onNode(hasText(state.title) and hasText("Running")).assertMinTouchTarget()
+        val semantics = header.fetchSemanticsNode().config
+        assertEquals(Role.Button, semantics[SemanticsProperties.Role])
+        assertEquals("View chat details", semantics[SemanticsActions.OnClick].label)
+        header.performTouchInput { click() }
+        val inDetails = hasAnyAncestor(isDialog())
+        for (value in listOf(state.title, state.project)) {
+            val layouts = mutableListOf<TextLayoutResult>()
+            composeRule.onNode(inDetails and hasText(value)).performScrollTo().assertIsDisplayed()
+                .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+            val layout = layouts.single()
+            assertTrue(layout.lineCount > 1 && !layout.hasVisualOverflow)
+            assertEquals(value.length, layout.getLineEnd(layout.lineCount - 1, visibleEnd = true))
+        }
+        composeRule.onNodeWithText("Close").assertMinTouchTarget().performClick()
+        composeRule.onNode(isDialog()).assertDoesNotExist()
+        composeRule.onNodeWithText("Keep my draft").assertIsDisplayed()
+
+        composeRule.runOnIdle { state = state.copy(title = "", project = ".", view = ViewDto()) }
+        composeRule.onNodeWithContentDescription("More").performClick()
+        composeRule.onNodeWithText("Chat details").assertIsDisplayed().assertMinTouchTarget().performClick()
+        composeRule.onNode(inDetails and hasText("New chat")).assertIsDisplayed()
+        composeRule.onNode(inDetails and hasText("Workspace root")).assertIsDisplayed()
     }
 
     @Test
