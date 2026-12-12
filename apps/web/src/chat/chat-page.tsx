@@ -18,7 +18,10 @@ import type { Ask, AskAnswer } from './asks';
 import { oversizeMessage } from './attachments-client'
 import { Composer } from './composer';
 import type { PiChoices } from './composer';
+import { shellCommand } from './composer-model'
 import type { BuiltinCommand } from './composer-model';
+import { useUnsent } from './unsent'
+import { UnsentDialog } from './unsent-dialog'
 import { ConversationList, allProjects, orderProjects, sessionLabel } from './conversation-list'
 import { MarkdownExportStatus } from './markdown-export-status'
 import { useMarkdownExport } from './use-markdown-export'
@@ -312,6 +315,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   const orderedProjects = useMemo(() => orderProjects(projects), [projects])
   /** Without one in the URL, a new chat goes where the server would put it: the first project, else the workspace root. */
   const currentProject = sessionId === undefined ? (routeProject ?? orderedProjects[0]?.id ?? '.') : (snapshot?.session.project ?? '.')
+  const unsent = useUnsent(currentProject)
   const settingsModel = settings?.models.find((entry) => modelKey(entry) === settings.model)
   /** The model and thinking level a new chat starts on: the picker's choice for this page, else the saved default. */
   const startModel = chosenModel ?? settingsModel
@@ -329,6 +333,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   }, [activeScope, listQuery, setView])
 
   const selectSession = (id: string, focus = false) => {
+    unsent.leave()
     picked = focus && desk() ? id : undefined
     if (picked !== undefined) {setFocusRequest((count) => (count ?? 0) + 1)}
     creation.current++
@@ -343,6 +348,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
 
   const newSession = (project?: string) => {
     const target = project ?? newChatProject
+    unsent.leave()
     creation.current++
     draftSave.flush()
     setCreated(undefined)
@@ -567,6 +573,14 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
 
   /** The first message: starts a session for it, then sends it from the session page, where Pi's own questions can open. */
   const startSession = async (text: string, files: ReadonlyArray<File>, behavior?: 'followUp') => {
+    const plain = created === undefined && !files.length && !shellCommand(text) && !text.startsWith('/')
+    if (plain && unsent.full) {return}
+    const finish = plain ? unsent.begin(currentProject, draft, () => {
+      creation.current++
+      setStarting(false)
+      setStartError(undefined)
+      setDraft('')
+    }) : undefined
     const attempt = ++creation.current
     setStarting(true)
     setStartError(undefined)
@@ -576,6 +590,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
       if (creation.current === attempt) {setStartError(message(error))}
       return undefined
     }) : undefined
+    if (finish && !finish()) {return}
     const id = reuse ?? made?.id
     if (id !== undefined && creation.current !== attempt && reuse === undefined) {
       void api.sessions.delete(id).catch((error: unknown) => warn('Deleting the unused session failed', error))
@@ -1018,7 +1033,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
                   trigger={
                     <Button variant="quiet" style={styles.projectPicker}>
                       <Icon name="folder" tone="inherit" />
-                      <span>{activeProject?.name ?? currentProject}</span>
+                      <span {...props(styles.projectName)}>{activeProject?.name ?? currentProject}</span>
                       <Icon name="chevron-down" />
                     </Button>
                   }
@@ -1033,6 +1048,9 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
                     if (target && target.id !== currentProject) {void switchProject(target.id)}
                   }}
                 /> : null}
+                {sessionId === undefined && unsent.rows.length > 0 ? (
+                  <UnsentDialog key={currentProject} rows={unsent.rows} discard={(id) => leaveNotice(unsent.rows.length === 1, () => unsent.discard(id))} />
+                ) : null}
               </div>
             ) : null}
             <AskStack asks={asks} onAnswer={answer} />
@@ -1048,6 +1066,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
                   </Button>
                 </div>
               ) : null}
+              {sessionId === undefined && unsent.full ? <p {...props(styles.notice)}>{t('unsent.full')}</p> : null}
               {agentRestarting ? (
                 <p data-testid="agent-restarting" {...props(styles.notice)}>
                   {t('status.agentRestarting')}
@@ -1153,6 +1172,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
         setDeleteTarget(null)
         if (stacked) {setSheetOpen(true)}
       }} removed={() => {
+        const { stillCreating } = unsent.removeProject(deleteTarget.id)
         setProjects((current) => current.filter((item) => item.id !== deleteTarget.id))
         forget('projects')
         setDeleteTarget(null)
@@ -1161,7 +1181,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
           setScope(allProjects)
         }
         if (currentProject === deleteTarget.id) {
-          creation.current++
+          if (!stillCreating) {creation.current++}
           setCreated(undefined)
           setStartError(undefined)
           setSheetOpen(false)

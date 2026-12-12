@@ -272,11 +272,18 @@ export const styles = create({
   projectBar: {
     display: 'flex',
     alignItems: 'center',
+    justifyContent: 'space-between',
+    flexWrap: 'wrap',
     minHeight: size.projectBar,
     boxSizing: 'border-box',
     paddingBottom: space.xs,
   },
+  projectName: {
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+  },
   projectPicker: {
+    maxWidth: '100%',
     minHeight: { default: 0, [breakpoint.compact]: size.touchTarget, [breakpoint.stack]: size.touchTarget, [pointer.coarse]: size.touchTarget },
     paddingBlock: space.xs,
     paddingInline: space.sm,

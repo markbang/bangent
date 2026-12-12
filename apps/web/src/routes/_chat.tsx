@@ -1,6 +1,7 @@
 import { Outlet, createFileRoute } from '@tanstack/react-router'
 import { DeletedSessionProvider } from '../chat/deleted-session'
 import { SessionListProvider } from '../chat/session-list-provider'
+import { UnsentProvider } from '../chat/unsent'
 import { SubmissionsProvider } from '../chat/use-submissions'
 
 export const Route = createFileRoute('/_chat')({
@@ -13,7 +14,9 @@ function ChatLayout() {
     <SubmissionsProvider>
       <SessionListProvider>
         <DeletedSessionProvider>
-          <Outlet />
+          <UnsentProvider>
+            <Outlet />
+          </UnsentProvider>
         </DeletedSessionProvider>
       </SessionListProvider>
     </SubmissionsProvider>

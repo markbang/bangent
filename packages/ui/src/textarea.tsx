@@ -11,10 +11,10 @@ import type {
 import { focusRing, surface } from './styles'
 import { type } from './tokens.stylex'
 
-export interface TextareaProps {
+export type TextareaProps = ({ readOnly: true; onChange?: never } | { readOnly?: false; onChange: ChangeEventHandler<HTMLTextAreaElement> }) & {
   'aria-label': string
   value: string
-  onChange: ChangeEventHandler<HTMLTextAreaElement>
+  autoComplete?: 'off'
   onKeyDown?: KeyboardEventHandler<HTMLTextAreaElement>
   onSelect?: ReactEventHandler<HTMLTextAreaElement>
   onPaste?: ClipboardEventHandler<HTMLTextAreaElement>
