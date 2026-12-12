@@ -169,6 +169,7 @@ import dev.bangent.app.ui.theme.Bangent
 import dev.bangent.app.ui.theme.Radius
 import dev.bangent.app.ui.theme.TextStyles
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
@@ -224,7 +225,7 @@ internal fun ChatScreen(
     val locating = searchState.selection is HistorySelection.Loading
     var previewImage by remember { mutableStateOf<UserImage?>(null) }
     var previewAttachment by remember { mutableStateOf<PickedFile?>(null) }
-    var scrollToBottomTrigger by remember { mutableIntStateOf(0) }
+    var submission by remember(readingVisit) { mutableIntStateOf(0) }
     var clipboardHasImage by remember(context) { mutableStateOf(hasClipboardImage(context)) }
 
     fun closeSearch() {
@@ -389,7 +390,7 @@ internal fun ChatScreen(
                             state = state,
                             blocks = blocks,
                             actions = actions,
-                            scrollToBottomTrigger = scrollToBottomTrigger,
+                            submission = submission,
                             covered = location != null,
                             readingPaused = searchOpen || !active,
                             readingVisit = readingVisit,
@@ -446,7 +447,7 @@ internal fun ChatScreen(
                     onSend = { behavior ->
                         closeSearch()
                         readingVisit.interrupt()
-                        scrollToBottomTrigger++
+                        submission++
                         actions.send(behavior)
                     },
                     onStop = actions::abort,
@@ -947,7 +948,7 @@ private fun Thread(
     state: ChatUiState,
     blocks: List<Block>,
     actions: ChatActions,
-    scrollToBottomTrigger: Int,
+    submission: Int,
     covered: Boolean,
     readingPaused: Boolean,
     readingVisit: ReadingVisit,
@@ -978,7 +979,7 @@ private fun Thread(
         val row = rows.indexOfFirst { it.id == block }.takeIf { it >= 0 } ?: return null
         return row + (if (hasEarlier) 1 else 0)
     }
-    var retainedBottomGap by remember(end, awaiting, tail, last?.id, scrollToBottomTrigger) { mutableIntStateOf(0) }
+    var retainedBottomGap by remember(end, awaiting, tail, last?.id, submission) { mutableIntStateOf(0) }
     var scrollState by remember { mutableStateOf(ThreadScrollState()) }
     val befores = state.earlierBefore to state.historyBefore
     var previousHistory by remember { mutableStateOf(befores) }
@@ -1013,7 +1014,8 @@ private fun Thread(
     val bottomGap = with(density) { (prepend?.third ?: retainedBottomGap).toDp() }
     val bottomThresholdPx = with(LocalDensity.current) { 48.dp.roundToPx() }
     var jumpingToBottom by remember { mutableStateOf(false) }
-    var lastHandledScrollTrigger by remember { mutableIntStateOf(scrollToBottomTrigger) }
+    var handledSubmission by remember { mutableIntStateOf(submission) }
+    var sendFollowCanceledDuringPause by remember { mutableStateOf(false) }
     var wasCovered by remember { mutableStateOf(false) }
     val coroutineScope = rememberCoroutineScope()
 
@@ -1075,8 +1077,28 @@ private fun Thread(
         }
     }
 
+    LaunchedEffect(readingPaused, scrollState.followAfterSend) {
+        if (!readingPaused) {
+            sendFollowCanceledDuringPause = false
+        } else if (scrollState.followAfterSend) {
+            sendFollowCanceledDuringPause = true
+            scrollState = scrollState.copy(followAfterSend = false)
+        }
+    }
+    val followSend = scrollState.followAfterSend && scrollState.hasPositionedInitial && !readingPaused && !covered && !apart
+    LaunchedEffect(listState, followSend) {
+        if (!followSend) return@LaunchedEffect
+        // A later measure can move the tail without changing any transcript row keys or the IME inset.
+        snapshotFlow {
+            listState.viewportMetrics().takeIf { it.canScrollForward && !it.isScrollInProgress && !jumpingToBottom }
+        }.collectLatest { viewport ->
+            if (viewport != null && viewport.totalItemsCount > 0 && scrollState.followAfterSend && !listState.isScrollInProgress) {
+                listState.scrollToItem(viewport.totalItemsCount - 1, Int.MAX_VALUE / 2)
+            }
+        }
+    }
     val initialPositionPaused = readingPaused && !scrollState.hasPositionedInitial
-    LaunchedEffect(end, awaiting, tail, last?.id, covered, scrollToBottomTrigger,
+    LaunchedEffect(end, awaiting, tail, last?.id, covered, submission,
         readingVisit.resolved, readingVisit.restore, readingVisit.keepViewport, initialPositionPaused, state.readingWindow, apart) {
         if (covered) {
             wasCovered = true
@@ -1084,9 +1106,9 @@ private fun Thread(
         }
         val justReturned = wasCovered
         wasCovered = false
-        val submitted = scrollToBottomTrigger != lastHandledScrollTrigger
+        val submitted = submission != handledSubmission
         if (submitted) {
-            lastHandledScrollTrigger = scrollToBottomTrigger
+            handledSubmission = submission
             scrollState = onPromptSubmitted(scrollState)
         }
         if (count == 0) return@LaunchedEffect
@@ -1106,8 +1128,9 @@ private fun Thread(
             } finally {
                 jumpingToBottom = false
             }
-            scrollState = ThreadScrollState(pinnedToBottom = index == null, hasPositionedInitial = true)
-        } else if (submitted || (!apart && !justReturned && shouldAutoFollow(scrollState, listState.isScrollInProgress))) {
+            scrollState = scrollState.copy(pinnedToBottom = index == null, hasPositionedInitial = true)
+        } else if (submitted || (!apart && !justReturned && !scrollState.followAfterSend &&
+                !(readingPaused && sendFollowCanceledDuringPause) && shouldAutoFollow(scrollState, listState.isScrollInProgress))) {
             jumpingToBottom = true
             try {
                 listState.scrollToItem(count - 1, Int.MAX_VALUE / 2)

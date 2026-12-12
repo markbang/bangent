@@ -34,6 +34,11 @@ class ThreadScrollTest {
         assertFalse(onUserScrollDelta(pinned, deltaY = 12f, canScrollBackward = true).pinnedToBottom)
         assertTrue(onUserScrollDelta(pinned, deltaY = -12f, canScrollBackward = true).pinnedToBottom)
         assertTrue(onUserScrollDelta(pinned, deltaY = 12f, canScrollBackward = false).pinnedToBottom)
+
+        val sent = onPromptSubmitted(pinned)
+        val readerTookOver = onUserScrollDelta(sent, deltaY = 12f, canScrollBackward = true)
+        assertFalse(shouldAutoFollow(readerTookOver, isScrollInProgress = false))
+        assertFalse(readerTookOver.followAfterSend)
     }
 
     @Test
