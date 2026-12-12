@@ -7,6 +7,7 @@ import dev.bangent.app.AppContainer
 import dev.bangent.app.data.AlwaysActive
 import dev.bangent.app.data.ApiClient
 import dev.bangent.app.data.AppFailure
+import dev.bangent.app.data.AttachmentPick
 import dev.bangent.app.data.AuthState
 import dev.bangent.app.data.ChatReducer
 import dev.bangent.app.data.ChoicesDto
@@ -54,6 +55,7 @@ import dev.bangent.app.data.uploadAttachment
 import dev.bangent.app.data.uploads
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
@@ -64,8 +66,12 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+
+// Leave room for a retry without letting abandoned provider calls accumulate across chats.
+private val attachmentPickSlots = Semaphore(2)
 
 enum class EarlierHistory { Ready, Loading, Failed, Changed }
 
@@ -93,6 +99,8 @@ data class ChatUiState(
     val archived: Boolean = false,
     val archiving: Boolean = false,
     val attachments: List<PickedFile> = emptyList(),
+    val addingAttachments: Boolean = false,
+    val attachmentMessages: List<String> = emptyList(),
     val sending: Boolean = false,
     /** Earlier prompts to fork from, while the user picks one. */
     val forkPoints: List<ForkPointDto>? = null,
@@ -133,6 +141,8 @@ interface ChatActions {
     /** `followUp` waits for the run to finish instead of steering it. */
     fun send(behavior: String? = null)
     fun attach(files: List<PickedFile>)
+    fun cancelAttachmentPick() {}
+    fun dismissAttachmentMessages() {}
     fun removeAttachment(index: Int)
     fun runCommand(command: BuiltinCommand)
     /** null dismisses the fork question. */
@@ -216,6 +226,7 @@ class ChatViewModel internal constructor(
     private var submittedBeforeSnapshot = false
     private var draftEdit = 0L
     private var submission: ComposerSubmission? = null
+    private var attachmentJob: Job? = null
     internal val historySearch = SessionHistorySearch(api, sessionId, viewModelScope)
     private val draftSaver = DraftSaver(
         scope = viewModelScope,
@@ -305,10 +316,19 @@ class ChatViewModel internal constructor(
                     }
                 },
                 onMoved = { target ->
-                    if (target != null && target != sessionId) _state.update { it.copy(opened = target) }
+                    if (target != null && target != sessionId) {
+                        cancelAttachmentPick()
+                        _state.update { it.copy(opened = target) }
+                    }
                 },
-                onUnauthorized = { _state.update { it.copy(error = textOf(R.string.session_expired)) } },
-                onMissing = { _state.update { it.copy(error = textOf(R.string.error_not_found), deleted = true) } },
+                onUnauthorized = {
+                    cancelAttachmentPick()
+                    _state.update { it.copy(error = textOf(R.string.session_expired)) }
+                },
+                onMissing = {
+                    cancelAttachmentPick()
+                    _state.update { it.copy(error = textOf(R.string.error_not_found), deleted = true) }
+                },
             )
         }
     }
@@ -347,6 +367,7 @@ class ChatViewModel internal constructor(
         } catch (failure: Throwable) {
             if (failure is CancellationException) throw failure
             val missing = failure is AppFailure.Http && failure.status == 404
+            if (missing) cancelAttachmentPick()
             val message = errorMessage(failure, R.string.error_open_chat)
             _state.update {
                 val initialFailure = !it.loaded && !missing
@@ -537,7 +558,7 @@ class ChatViewModel internal constructor(
         val current = _state.value
         val text = current.draft.trim()
         val files = current.attachments
-        if ((text.isEmpty() && files.isEmpty()) || current.sending) return
+        if (current.addingAttachments || !canUseComposer(current) || current.sending || (text.isEmpty() && files.isEmpty())) return
         files.firstOrNull { it.size > MAX_ATTACHMENT_BYTES }?.let {
             fail(textOf(R.string.file_too_large, it.name, formatMegabytes(it.size), (MAX_ATTACHMENT_BYTES / (1024 * 1024)).toInt()))
             return
@@ -655,8 +676,73 @@ class ChatViewModel internal constructor(
         }
     }
 
+    private fun canUseComposer(state: ChatUiState) =
+        !state.deleted && state.opened == null && canFlush() && viewModelScope.isActive
+
+    internal fun addPickedAttachments(count: Int, read: suspend (Int) -> AttachmentPick) {
+        val current = _state.value
+        if (count <= 0 || current.addingAttachments || !canUseComposer(current)) return
+        if (!attachmentPickSlots.tryAcquire()) {
+            _state.update { it.copy(attachmentMessages = listOf(textOf(R.string.attachment_pick_busy))) }
+            return
+        }
+        _state.update { it.copy(addingAttachments = true, attachmentMessages = emptyList()) }
+        val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            val ready = mutableListOf<PickedFile>()
+            val messages = mutableListOf<String>()
+            var inspected = 0
+            try {
+                while (inspected < minOf(count, MAX_ATTACHMENTS)) {
+                    val now = _state.value
+                    if (!canUseComposer(now)) return@launch
+                    if (now.attachments.size + ready.size >= MAX_ATTACHMENTS) break
+                    when (val item = read(inspected++)) {
+                        is AttachmentPick.Ready -> ready += item.file
+                        is AttachmentPick.Unreadable -> messages += textOf(
+                            R.string.attachment_pick_unreadable, attachmentLabel(item.index, item.name),
+                        )
+                        is AttachmentPick.TooLarge -> messages += textOf(
+                            R.string.attachment_pick_too_large, attachmentLabel(item.index, item.name),
+                            (MAX_ATTACHMENT_BYTES / (1024 * 1024)).toInt(),
+                        )
+                    }
+                    currentCoroutineContext().ensureActive()
+                }
+                val now = _state.value
+                if (!canUseComposer(now)) return@launch
+                val added = ready.take(MAX_ATTACHMENTS - now.attachments.size)
+                val skipped = count - inspected + ready.size - added.size
+                if (skipped > 0) messages += textOf(R.string.attachment_pick_count, skipped, MAX_ATTACHMENTS)
+                _state.value = now.copy(
+                    attachments = now.attachments + added,
+                    addingAttachments = false,
+                    attachmentMessages = messages,
+                )
+            } finally {
+                if (attachmentJob === coroutineContext[Job]) {
+                    attachmentJob = null
+                    _state.update { it.copy(addingAttachments = false) }
+                }
+            }
+        }
+        attachmentJob = job
+        job.invokeOnCompletion { attachmentPickSlots.release() }
+        job.start()
+    }
+
+    private fun attachmentLabel(index: Int, name: String?) = name ?: textOf(R.string.attachment_pick_item, index)
+
+    override fun cancelAttachmentPick() {
+        val job = attachmentJob ?: return
+        attachmentJob = null
+        _state.update { it.copy(addingAttachments = false) }
+        job.cancel()
+    }
+
+    override fun dismissAttachmentMessages() = _state.update { it.copy(attachmentMessages = emptyList()) }
+
     override fun attach(files: List<PickedFile>) {
-        if (files.isEmpty()) return
+        if (files.isEmpty() || !canUseComposer(_state.value)) return
         val next = _state.value.attachments + files
         if (next.size > MAX_ATTACHMENTS) {
             fail(plural(R.plurals.too_many_files, MAX_ATTACHMENTS))
@@ -702,6 +788,7 @@ class ChatViewModel internal constructor(
         viewModelScope.launch {
             try {
                 val id = make()
+                cancelAttachmentPick()
                 _state.update { it.copy(opened = id) }
             } catch (failure: Throwable) {
                 if (failure is CancellationException) throw failure
@@ -921,6 +1008,7 @@ class ChatViewModel internal constructor(
 
     override fun delete() {
         onDeleteSession?.let { hand ->
+            cancelAttachmentPick()
             hand(sessionId)
             _state.update { it.copy(deleted = true) }
             return
@@ -928,6 +1016,7 @@ class ChatViewModel internal constructor(
         viewModelScope.launch {
             try {
                 api.deleteSession(sessionId)
+                cancelAttachmentPick()
                 _state.update { it.copy(deleted = true) }
             } catch (failure: Throwable) {
                 if (failure is CancellationException) throw failure

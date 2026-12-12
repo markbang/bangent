@@ -1,5 +1,6 @@
 package dev.bangent.app.data
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -7,6 +8,9 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.ByteArrayInputStream
+import java.io.IOException
+import java.io.InputStream
 
 class AttachmentHelpersTest {
     @Test
@@ -58,6 +62,63 @@ class AttachmentHelpersTest {
         assertArrayEquals(byteArrayOf(10, 20), first.read(0, 2))
         assertArrayEquals(byteArrayOf(30, 40, 50), first.read(2, 10))
         assertArrayEquals(ByteArray(0), first.read(5, 4))
+    }
+
+    @Test
+    fun `picker measures real bytes at the inclusive limit and stops one byte over`() = runTest {
+        val exact = SizedStream(MAX_ATTACHMENT_BYTES)
+        val ready = inspectAttachment(1, { null }, { null }, open = { exact }) as AttachmentPick.Ready
+        assertEquals(MAX_ATTACHMENT_BYTES, ready.file.size)
+        assertEquals(MAX_ATTACHMENT_BYTES, exact.bytesRead)
+        assertTrue(exact.closed)
+
+        val huge = SizedStream(Long.MAX_VALUE)
+        assertEquals(
+            AttachmentPick.TooLarge(2, "large.bin"),
+            inspectAttachment(2, { "large.bin" }, { null }, open = { huge }),
+        )
+        assertEquals(MAX_ATTACHMENT_BYTES + 1, huge.bytesRead)
+        assertTrue(huge.closed)
+    }
+
+    @Test
+    fun `picker reports provider failures but propagates cancellation and refuses a shortened slice`() = runTest {
+        assertEquals(
+            AttachmentPick.Unreadable(1, "bad.png"),
+            inspectAttachment(1, { "bad.png" }, { "image/png" }, open = { throw SecurityException() }),
+        )
+        assertEquals(
+            AttachmentPick.Unreadable(2, null),
+            inspectAttachment(2, { throw IllegalStateException() }, { null }, open = { null }),
+        )
+        val canceled = CancellationException("canceled picker")
+        assertEquals(canceled, runCatching {
+            inspectAttachment(3, { "cancel" }, { null }, open = { throw canceled })
+        }.exceptionOrNull())
+
+        var source = byteArrayOf(1, 2, 3)
+        val ready = inspectAttachment(4, { "changes" }, { null }, open = { ByteArrayInputStream(source) }) as AttachmentPick.Ready
+        assertArrayEquals(byteArrayOf(2, 3), ready.file.read(1, 2))
+        source = byteArrayOf(1, 2)
+        assertTrue(runCatching { ready.file.read(1, 2) }.exceptionOrNull() is IOException)
+    }
+
+    private class SizedStream(private val size: Long) : InputStream() {
+        var bytesRead = 0L
+        var closed = false
+
+        override fun read(): Int {
+            if (bytesRead == size) return -1
+            bytesRead++
+            return 0
+        }
+
+        override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+            if (bytesRead == size) return -1
+            return minOf(length.toLong(), size - bytesRead).toInt().also { bytesRead += it }
+        }
+
+        override fun close() { closed = true }
     }
 
     @Test

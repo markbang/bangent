@@ -144,6 +144,14 @@
     <string name="paste_clipboard_image">粘贴剪贴板图片</string>
     <string name="attachment_preview_image">预览 %1$s</string>
     <string name="attachment_clipboard_unreadable">无法读取剪贴板中的图片。</string>
+    <string name="attachment_pick_pending">正在添加附件…</string>
+    <string name="attachment_pick_cancel">取消添加</string>
+    <string name="attachment_pick_busy">文件提供方正忙。请稍后再添加附件。</string>
+    <string name="attachment_pick_unreadable">无法读取%1$s。请重新选择，或换一个文件。</string>
+    <string name="attachment_pick_too_large">%1$s 超过 %2$d MiB。请选择较小的文件。</string>
+    <string name="attachment_pick_count">本次选择跳过了 %1$d 项（最多 %2$d 个附件）。请移除已有附件腾出空间，再重新选择。</string>
+    <string name="attachment_pick_item">所选的第 %1$d 项</string>
+    <string name="attachment_pick_dismiss">关闭附件提示</string>
     <string name="remove_file">移除 %1$s</string>
     <string name="send_after_run">完成后发送</string>
     <string name="no_commands">没有匹配的命令</string>
