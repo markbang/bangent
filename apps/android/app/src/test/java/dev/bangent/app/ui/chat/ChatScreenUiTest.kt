@@ -1,6 +1,7 @@
 package dev.bangent.app.ui.chat
 
 import android.app.Application
+import android.content.ClipboardManager
 import android.view.View
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.runtime.CompositionLocalProvider
@@ -10,12 +11,18 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -31,6 +38,7 @@ import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.unit.Density
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -541,6 +549,71 @@ class ChatScreenUiTest {
         }
         composeRule.waitForIdle()
         composeRule.onNodeWithText(REPLY, substring = true).assertIsDisplayed()
+    }
+
+    @Test
+    @Config(qualifiers = DeviceQualifiers.EN_LIGHT_412)
+    fun jumpLeavesTheWholeThreadReadableAndCodeCopyable() = checkJumpWhileReading(streaming = false)
+
+    @Test
+    @Config(qualifiers = DeviceQualifiers.EN_LIGHT_360)
+    fun liveJumpLeavesTheWholeThreadReadableWithLargeTypeAndIme() = checkJumpWhileReading(streaming = true)
+
+    private fun checkJumpWhileReading(streaming: Boolean) {
+        val code = "val timeout = 15_000L"
+        val first = assistantReply("Keep reading.\\n\\n```kotlin\\n$code\\n```")
+        val messages = listOf(user("Earlier code"), first) + (1..24).map { user("Later $it") }
+        val view = json.decodeFromString<ViewDto>("""{"messages":[${messages.joinToString(",")}]}""")
+        var state by mutableStateOf(ChatUiState(
+            loading = false, loaded = true, view = view, title = "SessionSync backoff & 代码", project = "bangent", draft = "Unsaved draft",
+        ))
+        val actions = object : ChatActions by FakeChatActions() {
+            override fun send(behavior: String?) = error("Unexpected Send")
+            override fun abort() = error("Unexpected Stop")
+        }
+        lateinit var root: View
+        composeRule.setContent {
+            root = LocalView.current
+            val density = Density(LocalDensity.current.density, if (streaming) 1.3f else 1f)
+            CompositionLocalProvider(LocalDensity provides density) {
+                BangentPreviewSurface(darkTheme = false) { ChatScreen(state, actions, {}, {}, {}) }
+            }
+        }
+        val editor = composeRule.onNodeWithText("Unsaved draft").performClick().assertIsFocused()
+        val jump = composeRule.onNodeWithContentDescription("Scroll to bottom")
+        val thread = composeRule.onNodeWithTag(CHAT_THREAD_TAG)
+        jump.assertDoesNotExist()
+        if (streaming) setIme(root, 420)
+        val viewport = thread.fetchSemanticsNode().boundsInRoot
+        thread.performScrollToIndex(0)
+        val line = composeRule.onNodeWithText(code).assertIsDisplayed()
+        val anchor = line.fetchSemanticsNode().boundsInRoot
+        jump.assertIsDisplayed()
+        if (streaming) composeRule.runOnIdle {
+            state = state.copy(view = view.copy(running = true, streaming = json.parseToJsonElement(assistantReply()).jsonObject))
+        }
+        val button = jump.assertIsDisplayed().assertMinTouchTarget().fetchSemanticsNode()
+        assertEquals(Role.Button, button.config[SemanticsProperties.Role])
+        assertEquals(if (streaming) "Generating response" else null, button.config.getOrNull(SemanticsProperties.StateDescription))
+        assertTrue("Jump must not cover any reading position", !button.boundsInRoot.overlaps(viewport))
+        val title = composeRule.onNodeWithText(state.title).assertIsDisplayed().fetchSemanticsNode()
+        assertTrue("Title must stay clear of Jump", !button.boundsInRoot.overlaps(title.boundsInRoot))
+        for (label in listOf("Back", "Search in chat", "Open files", "More")) {
+            val other = composeRule.onNodeWithContentDescription(label).assertIsDisplayed().assertMinTouchTarget()
+            assertTrue("Jump must not cover $label", !button.boundsInRoot.overlaps(other.fetchSemanticsNode().boundsInRoot))
+        }
+        composeRule.onNodeWithContentDescription("Copy code").performTouchInput { click() }
+        composeRule.runOnIdle {
+            val clipboard = root.context.getSystemService(ClipboardManager::class.java)
+            assertEquals(code, clipboard?.primaryClip?.getItemAt(0)?.text?.toString())
+        }
+        assertEquals(viewport, thread.fetchSemanticsNode().boundsInRoot)
+        assertEquals(anchor, line.fetchSemanticsNode().boundsInRoot)
+        jump.performTouchInput { click(if (streaming) Offset(button.size.width - 2f, 2f) else center) }
+        composeRule.onNodeWithText(if (streaming) REPLY else "Later 24").assertIsDisplayed()
+        jump.assertDoesNotExist()
+        editor.assertIsFocused()
+        assertEquals(viewport, thread.fetchSemanticsNode().boundsInRoot)
     }
 
     @Test
