@@ -8,6 +8,13 @@ on:
         required: false
         default: ''
         type: string
+      test_cert_confirmed_r16:
+        description: Run the reviewed one-off disposable test certificate rehearsal (not release QA)
+        type: boolean
+        default: false
+      test_cert_tree:
+        description: Exact reviewed rehearsal tree (required for the test-cert rehearsal)
+        type: string
   pull_request:
     paths:
       - '.github/workflows/android-emulator-qa.yml'
@@ -28,7 +35,17 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  test-cert-rehearsal-r16:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.test_cert_confirmed_r16 }}
+    permissions:
+      contents: read
+    uses: ./.github/workflows/android-test-cert-rehearsal.yml
+    with:
+      qa_sha: ${{ inputs.ref }}
+      qa_tree: ${{ inputs.test_cert_tree }}
+
   emulator-qa:
+    if: ${{ github.event_name != 'workflow_dispatch' || !inputs.test_cert_confirmed_r16 }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:

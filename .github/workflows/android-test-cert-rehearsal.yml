@@ -1,0 +1,119 @@
+name: R16 disposable test certificate rehearsal
+
+on:
+  workflow_call:
+    inputs:
+      qa_sha:
+        required: true
+        type: string
+      qa_tree:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  test-cert-only:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      QA_SHA: ${{ inputs.qa_sha }}
+      QA_TREE: ${{ inputs.qa_tree }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+          ref: ${{ github.sha }}
+
+      - name: Require the reviewed one-off branch, tree and source inputs
+        run: |
+          set -euo pipefail
+          bash apps/android/scripts/test-cert-guard.sh dispatch
+          bash apps/android/scripts/test-cert-guard.sh checkout
+          if ! timeout 90s git fetch --no-tags --depth=1 https://github.com/markbang/bangent.git refs/tags/android-v0.6.0 >/dev/null 2>&1; then
+            echo '::error::test-cert-tag-fetch-failed'
+            exit 1
+          fi
+          bash apps/android/scripts/test-cert-guard.sh tag
+          mkdir -m 700 "$RUNNER_TEMP/r16-test-cert-private" "$RUNNER_TEMP/r16-test-cert-evidence"
+
+      - name: Require KVM and test the image redactors before boot
+        run: |
+          set -euo pipefail
+          if [[ ! -c /dev/kvm ]]; then echo '::error::test-cert-kvm-unavailable'; exit 1; fi
+          sudo chmod 666 /dev/kvm
+          if [[ ! -r /dev/kvm || ! -w /dev/kvm ]]; then echo '::error::test-cert-kvm-unavailable'; exit 1; fi
+          if ! command -v ffmpeg >/dev/null 2>&1; then
+            if ! timeout 180s bash -c 'sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg' \
+                > "$RUNNER_TEMP/r16-test-cert-private/ffmpeg.log" 2>&1; then
+              echo '::error::test-cert-redaction-unavailable'
+              exit 1
+            fi
+          fi
+          python3 -B apps/android/scripts/test-cert-rehearsal.py --check-redaction
+
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.5
+
+      - name: Build pinned old and new release sources with a disposable certificate
+        timeout-minutes: 42
+        run: |
+          set -euo pipefail
+          private="$RUNNER_TEMP/r16-test-cert-private"
+          sdk="${ANDROID_HOME:?}"
+          if ! timeout 240s "$sdk/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;36.0.0' > "$private/sdk.log" 2>&1; then
+            echo '::error::test-cert-sdk-setup-failed'
+            exit 1
+          fi
+          if ! timeout -k 10s 36m bash apps/android/scripts/test-cert-build.sh "$PWD" "$private" > "$private/build.log" 2>&1; then
+            echo '::error::test-cert-build-not-proven'
+            exit 1
+          fi
+          python3 -B apps/android/scripts/test-cert-rehearsal.py --seal-build
+
+      - name: One fresh API35 KVM emulator and one cover-install
+        id: device
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        timeout-minutes: 24
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          avd-name: bangent_test_cert_r16
+          force-avd-creation: true
+          disable-animations: true
+          disable-linux-hw-accel: false
+          emulator-boot-timeout: 600
+          emulator-options: -accel on -wipe-data -no-snapshot -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: python3 -B apps/android/scripts/test-cert-rehearsal.py
+
+      - name: Validate the stage and media allowlist before upload
+        id: evidence
+        if: ${{ !cancelled() && steps.device.outcome != 'skipped' }}
+        run: python3 -B apps/android/scripts/test-cert-rehearsal.py --check-artifacts
+
+      - name: Upload only fixed metadata and masked synthetic pixels
+        if: ${{ !cancelled() && steps.evidence.outcome == 'success' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: bangent-r16-test-cert-only-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/r16-test-cert-evidence/packages.tsv
+            ${{ runner.temp }}/r16-test-cert-evidence/rehearsal.jsonl
+            ${{ runner.temp }}/r16-test-cert-evidence/failure.png
+            ${{ runner.temp }}/r16-test-cert-evidence/reply.png
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Remove local APKs, temporary build files and evidence
+        if: ${{ always() }}
+        run: rm -rf -- "$RUNNER_TEMP/r16-test-cert-private" "$RUNNER_TEMP/r16-test-cert-evidence"

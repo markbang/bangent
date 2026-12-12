@@ -6,7 +6,13 @@ const password = 'round-nine-fixture-only'
 const user = { email: owner }
 const token = crypto.randomUUID()
 const csrf = crypto.randomUUID()
-const sharing = env.SHARE_QA === '1'
+const upgrade = env.UPGRADE_QA === '1'
+const sharing = !upgrade && env.SHARE_QA === '1'
+const upgradeControl = env.UPGRADE_QA_CONTROL
+const upgradeDraft = 'Upgrade QA unsent draft'
+if (upgrade && !/^[a-f0-9]{32}$/.test(upgradeControl ?? '')) {
+  throw new Error('Upgrade fixture requires a disposable host control value')
+}
 const markers = ['QA-FIRST-雪', 'QA-MIDDLE-Δ', 'QA-TAIL-✓']
 const rows = Array.from({ length: 96 }, (_, n) => ({
   role: 'user', content: n === 2 ? 'needle in an old saved message' :
@@ -35,6 +41,14 @@ const messages = { thread: rows, short: [{ role: 'user', content: 'Short indepen
 const enc = new TextEncoder()
 const feeds = new Map([['thread', new Set()], ['short', new Set()], ['list', new Set()]])
 const drafts = new Map()
+const originalRows = rows.length
+let upgradeDraftWrites = 0
+let upgradeDraftReads = 0
+let upgradePromptAttempts = 0
+let upgradeBlockedWrites = 0
+let upgradePhase = 'retaining'
+let upgradeAccepted = null
+let upgradeRejection = null
 const requests = []
 const auth = { login: 0, me: 0 }
 const snapshots = { thread: 0, short: 0 }
@@ -70,7 +84,53 @@ function exportResponse(id, boundary, value) {
   exportReads.push({ id, before: boundary, bytes: body.length })
   return new Response(body, { headers: { 'content-type': 'application/json' } })
 }
-const authorized = req => req.headers.get('cookie')?.split(/;\s*/).includes(`bangent_session=${token}`)
+const hasCookie = (req, name, value) => req.headers.get('cookie')?.split(/;\s*/).includes(`${name}=${value}`)
+const authorized = req => hasCookie(req, 'bangent_session', token)
+const digest = text => new CryptoHasher('sha256').update(text).digest('hex')
+const digestJson = value => digest(JSON.stringify(value))
+function upgradeState() {
+  return { phase: upgradePhase, host, revision, draftSha256: digest(drafts.get('thread') ?? ''),
+    draftWrites: upgradeDraftWrites, syncedDraftReads: upgradeDraftReads, promptAttempts: upgradePromptAttempts,
+    blockedWrites: upgradeBlockedWrites,
+    transcript: { sessions: sessions.map(({ id }) => id), threadRows: rows.length,
+      savedPrefixSha256: digestJson(rows.slice(0, originalRows)), shortRows: messages.short.length,
+      shortSha256: digestJson(messages.short), added: rows.slice(originalRows).map(({ role, content }) => ({
+        role, textSha256: digest(role === 'assistant' ? content[0].text : content),
+      })) }, accepted: upgradeAccepted, rejection: upgradeRejection }
+}
+function rejectUpgrade(code, status) {
+  upgradeRejection = code
+  return failure(code, status)
+}
+async function upgradePrompt(req, id) {
+  if (!hasCookie(req, 'bangent_csrf', csrf)) { return rejectUpgrade('csrf', 403) }
+  if (upgradePhase === 'retaining') { return rejectUpgrade('upgrade-not-sealed', 409) }
+  if (id !== 'thread') { return rejectUpgrade('wrong-upgrade-thread', 409) }
+  if (upgradeAccepted) { return rejectUpgrade('duplicate-upgrade-prompt', 409) }
+  if (drafts.get(id) !== upgradeDraft) { return rejectUpgrade('upgrade-draft-changed', 409) }
+  const body = await req.json().catch(() => null)
+  if (!body || typeof body.requestId !== 'string' ||
+      !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(body.requestId) ||
+      body.text !== upgradeDraft || (body.attachments !== undefined &&
+        !(Array.isArray(body.attachments) && body.attachments.length === 0)) ||
+      (body.behavior !== undefined && body.behavior !== null) ||
+      Object.keys(body).some(key => !['text', 'requestId', 'attachments', 'behavior'].includes(key))) {
+    return rejectUpgrade('unexpected-upgrade-prompt', 400)
+  }
+  // Parsing may yield to another request. From here through append there is no await.
+  if (upgradeAccepted) { return rejectUpgrade('duplicate-upgrade-prompt', 409) }
+  if (drafts.get(id) !== upgradeDraft) { return rejectUpgrade('upgrade-draft-changed', 409) }
+  const requestIdSha256 = digest(body.requestId)
+  upgradeAccepted = { session: id, sessionCookie: true, csrfCookieAndHeader: true, textSha256: digest(body.text),
+    requestIdSha256, attachmentCount: 0, behavior: null }
+  const turn = [{ role: 'user', content: body.text }, { role: 'assistant', content: [
+    { type: 'text', text: `Synthetic upgrade reply ${requestIdSha256.slice(0, 12)}` },
+  ] }]
+  rows.push(...turn)
+  upgradePhase = 'replied'
+  for (const message of turn) { broadcast(id, { type: 'message_end', message }) }
+  return json({ disposition: 'started' })
+}
 function broadcast(id, record) {
   serial++
   let listeners = 0
@@ -112,7 +172,10 @@ const server = serve({
     if (pathname === '/api/auth/state') { return json({ setupRequired: false }) }
     if (pathname === '/api/auth/login' && req.method === 'POST') {
       const form = await req.json()
-      if (form.email !== owner || form.password !== password) { return failure('invalid-credentials', 401) }
+      if (form.email !== owner || form.password !== password || (upgrade && auth.login > 0)) {
+        if (upgrade) { upgradeBlockedWrites++ }
+        return failure('invalid-credentials', 401)
+      }
       auth.login++
       const headers = new Headers()
       headers.append('set-cookie', `bangent_session=${token}; Path=/; HttpOnly; Max-Age=3600`)
@@ -123,6 +186,26 @@ const server = serve({
       return json({ host, revision, rows: rows.length, auth, snapshots, threadStreams: feeds.get('thread').size,
         threadSince, delivered, requests, exportReads })
     }
+    if (upgrade && pathname === '/qa/upgrade') {
+      if (req.headers.get('x-upgrade-qa-control') !== upgradeControl) { return failure('not-found', 404) }
+      if (req.method === 'GET') { return json(upgradeState()) }
+      if (req.method === 'POST') {
+        if (upgradePhase !== 'retaining' || upgradePromptAttempts !== 0 || upgradeBlockedWrites !== 0 ||
+            auth.login !== 1 || auth.me < 2 ||
+            drafts.get('thread') !== upgradeDraft || upgradeDraftReads < 2 || !feeds.get('thread').size) {
+          return failure('upgrade-not-ready', 409)
+        }
+        upgradePhase = 'armed'
+        return json(upgradeState())
+      }
+    }
+    const upgradeSend = upgrade && req.method === 'POST' && /^\/api\/sessions\/[^/]+\/prompt$/.test(pathname)
+    if (upgradeSend) { upgradePromptAttempts++ }
+    if (upgrade && /^(POST|PUT|PATCH|DELETE)$/.test(req.method) && !upgradeSend &&
+        !(req.method === 'PUT' && pathname === '/api/sessions/thread/draft')) {
+      upgradeBlockedWrites++
+      return failure('upgrade-mutation-blocked', 405)
+    }
     if (sharing && pathname === '/qa/share-expected' && req.method === 'GET') { return json(expectedShare) }
     if (sharing && pathname === '/qa/share-limit' && req.method === 'POST') {
       shareLimit = true
@@ -132,22 +215,23 @@ const server = serve({
       broadcast('thread', { type: 'bangent_reset' })
       return json({ host, revision, ...delivered.at(-1) })
     }
-    if (pathname === '/qa/append' && req.method === 'POST') {
+    if (!upgrade && pathname === '/qa/append' && req.method === 'POST') {
       const text = `SSE append ${rows.length}`
       const message = { role: 'user', content: text }
       rows.push(message)
       broadcast('thread', { type: 'message_end', message })
       return json({ text, cursor: cursor() })
     }
-    if (pathname === '/qa/revision' && req.method === 'POST') {
+    if (!upgrade && pathname === '/qa/revision' && req.method === 'POST') {
       revision = `hist-r${serial + 1}`
       if (searchParams.has('host')) { host = `host-r${serial + 1}` }
       broadcast('thread', { type: 'bangent_reset' })
       return json({ host, revision })
     }
-    if (!authorized(req)) { return failure('unauthorized', 401) }
+    const refuse = upgradeSend ? rejectUpgrade : failure
+    if (!authorized(req)) { return refuse('unauthorized', 401) }
     if ((req.method === 'POST' || req.method === 'PUT') && req.headers.get('x-csrf-token') !== csrf) {
-      return failure('csrf', 403)
+      return refuse('csrf', 403)
     }
     if (pathname === '/api/auth/me') {
       auth.me++
@@ -159,14 +243,16 @@ const server = serve({
       return json({ sessions, counts: { all: 2 }, nextCursor: null, archivedCount: 0 })
     }
     const match = /^\/api\/sessions\/(thread|short)(?:\/(\w+))?$/.exec(pathname)
-    if (!match) { return failure('not-found', 404) }
+    if (!match) { return refuse('not-found', 404) }
     const [, id, action] = match
     const saved = messages[id]
+    if (upgradeSend) { return upgradePrompt(req, id) }
     const trace = searchParams.get('trace')
     // Android's live snapshot sends trace=summary with compact=1 as a fallback, not as an export.
     const compact = sharing && trace === null && searchParams.get('compact') === '1'
     if (!action) {
       if (!compact) { snapshots[id]++ }
+      if (upgrade && id === 'thread' && drafts.get(id) === upgradeDraft) { upgradeDraftReads++ }
       const page = compact ? exportPage(saved, saved.length) : { base: Math.max(0, saved.length - 24), messages: saved.slice(-24) }
       const snapshot = { session: sessions.find(session => session.id === id), draft: drafts.get(id) ?? '',
         view: { host: { status: 'running' }, messages: page.messages }, cursor: cursor(),
@@ -174,7 +260,11 @@ const server = serve({
       return compact ? exportResponse(id, null, snapshot) : json(snapshot)
     }
     if (action === 'events') { return sse(id, req) }
-    if (action === 'draft' && req.method === 'PUT') { drafts.set(id, (await req.json()).draft); return json({ ok: true }) }
+    if (action === 'draft' && req.method === 'PUT') {
+      drafts.set(id, (await req.json()).draft)
+      if (upgrade && id === 'thread') { upgradeDraftWrites++ }
+      return json({ ok: true })
+    }
     if (action === 'stats' || action === 'choices') { return json({}) }
     if (action === 'search') {
       const { query } = await req.json()
