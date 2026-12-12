@@ -145,6 +145,8 @@
     <string name="attachment_preview_image">Preview %1$s</string>
     <string name="attachment_clipboard_unreadable">Could not read image from clipboard.</string>
     <string name="attachment_pick_pending">Adding attachments…</string>
+    <string name="attachment_pick_cancel">Cancel adding</string>
+    <string name="attachment_pick_busy">File providers are busy. Try adding attachments again later.</string>
     <string name="attachment_pick_unreadable">Could not read %1$s. Choose it again or pick a different file.</string>
     <string name="attachment_pick_too_large">%1$s exceeds %2$d MiB. Choose a smaller file.</string>
     <string name="attachment_pick_count">Skipped %1$d from this selection (limit: %2$d attachments). Remove an attachment to make room, then pick again.</string>

@@ -66,8 +66,12 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+
+// Leave room for a retry without letting abandoned provider calls accumulate across chats.
+private val attachmentPickSlots = Semaphore(2)
 
 enum class EarlierHistory { Ready, Loading, Failed, Changed }
 
@@ -137,6 +141,7 @@ interface ChatActions {
     /** `followUp` waits for the run to finish instead of steering it. */
     fun send(behavior: String? = null)
     fun attach(files: List<PickedFile>)
+    fun cancelAttachmentPick() {}
     fun dismissAttachmentMessages() {}
     fun removeAttachment(index: Int)
     fun runCommand(command: BuiltinCommand)
@@ -677,6 +682,10 @@ class ChatViewModel internal constructor(
     internal fun addPickedAttachments(count: Int, read: suspend (Int) -> AttachmentPick) {
         val current = _state.value
         if (count <= 0 || current.addingAttachments || !canUseComposer(current)) return
+        if (!attachmentPickSlots.tryAcquire()) {
+            _state.update { it.copy(attachmentMessages = listOf(textOf(R.string.attachment_pick_busy))) }
+            return
+        }
         _state.update { it.copy(addingAttachments = true, attachmentMessages = emptyList()) }
         val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
             val ready = mutableListOf<PickedFile>()
@@ -717,16 +726,17 @@ class ChatViewModel internal constructor(
             }
         }
         attachmentJob = job
+        job.invokeOnCompletion { attachmentPickSlots.release() }
         job.start()
     }
 
     private fun attachmentLabel(index: Int, name: String?) = name ?: textOf(R.string.attachment_pick_item, index)
 
-    private fun cancelAttachmentPick() {
-        val job = attachmentJob
+    override fun cancelAttachmentPick() {
+        val job = attachmentJob ?: return
         attachmentJob = null
-        job?.cancel()
         _state.update { it.copy(addingAttachments = false) }
+        job.cancel()
     }
 
     override fun dismissAttachmentMessages() = _state.update { it.copy(attachmentMessages = emptyList()) }

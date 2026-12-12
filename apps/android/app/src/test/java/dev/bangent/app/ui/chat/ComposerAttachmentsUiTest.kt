@@ -11,6 +11,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -237,6 +239,47 @@ class ComposerAttachmentsUiTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithText("MD · 3.0 KB").assertIsDisplayed()
         composeRule.onRoot().captureRoboImage(previewFile("chat_attachments_light_zh_360"))
+    }
+
+    @Test
+    @Config(qualifiers = DeviceQualifiers.EN_LIGHT_360)
+    fun cancelAddingRestoresControls_lightEn360() = assertCancelAdding(
+        pending = "Adding attachments…", cancel = "Cancel adding", send = "Send", attach = "Add files",
+        darkTheme = false, preview = "chat_attachment_cancel_light_en_360",
+    )
+
+    @Test
+    @Config(qualifiers = DeviceQualifiers.ZH_DARK_360)
+    fun cancelAddingRestoresControls_darkZh360() = assertCancelAdding(
+        pending = "正在添加附件…", cancel = "取消添加", send = "发送", attach = "添加文件",
+        darkTheme = true, preview = "chat_attachment_cancel_dark_zh_360",
+    )
+
+    private fun assertCancelAdding(pending: String, cancel: String, send: String, attach: String, darkTheme: Boolean, preview: String) {
+        val doc = pickedFileFromBytes("design.pdf", "application/pdf", byteArrayOf(1))
+        var uiState by mutableStateOf(sampleChatState("Design review", "Keep this draft", listOf(doc)).copy(addingAttachments = true))
+        val actions = object : ChatActions by NoOpChatActions {
+            override fun cancelAttachmentPick() {
+                uiState = uiState.copy(addingAttachments = false)
+            }
+        }
+        composeRule.setContent {
+            BangentPreviewSurface(darkTheme = darkTheme) {
+                ChatScreen(state = uiState, actions = actions, onBack = {}, onOpen = {}, onFiles = {})
+            }
+        }
+        composeRule.onNodeWithText(pending).assertIsDisplayed()
+        composeRule.onNodeWithContentDescription(send).assertIsNotEnabled()
+        composeRule.onNodeWithContentDescription(attach).assertIsNotEnabled()
+        val cancelButton = composeRule.onNodeWithText(cancel).assertIsDisplayed().assertIsEnabled().assertMinTouchTarget()
+        composeRule.onRoot().captureRoboImage(previewFile(preview))
+        cancelButton.performClick()
+        composeRule.onNodeWithText(cancel).assertDoesNotExist()
+        composeRule.onNodeWithText(pending).assertDoesNotExist()
+        composeRule.onNodeWithText("Keep this draft").assertIsDisplayed()
+        composeRule.onNodeWithText("design.pdf").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription(send).assertIsEnabled()
+        composeRule.onNodeWithContentDescription(attach).assertIsEnabled()
     }
 
     private fun sampleChatState(title: String, draft: String, attachments: List<PickedFile>): ChatUiState {

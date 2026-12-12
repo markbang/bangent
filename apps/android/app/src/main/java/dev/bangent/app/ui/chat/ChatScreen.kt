@@ -433,6 +433,7 @@ internal fun ChatScreen(
                     attachments = state.attachments,
                     addingAttachments = state.addingAttachments,
                     attachmentMessages = state.attachmentMessages,
+                    onCancelAttachmentPick = actions::cancelAttachmentPick,
                     onDismissAttachmentMessages = actions::dismissAttachmentMessages,
                     running = state.view.running,
                     sending = state.sending,

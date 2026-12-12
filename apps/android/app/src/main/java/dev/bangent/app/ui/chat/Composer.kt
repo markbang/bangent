@@ -90,6 +90,7 @@ import dev.bangent.app.ui.components.BitmapPreviewDialog
 import dev.bangent.app.ui.components.DotLattice
 import dev.bangent.app.ui.components.Hairline
 import dev.bangent.app.ui.components.IconAction
+import dev.bangent.app.ui.components.QuietButton
 import dev.bangent.app.ui.components.decodeSampledBitmap
 import dev.bangent.app.ui.components.pressScale
 import dev.bangent.app.ui.theme.Bangent
@@ -132,6 +133,7 @@ fun Composer(
     onPreviewAttachment: ((PickedFile) -> Unit)? = null,
     addingAttachments: Boolean = false,
     attachmentMessages: List<String> = emptyList(),
+    onCancelAttachmentPick: () -> Unit = {},
     onDismissAttachmentMessages: () -> Unit = {},
 ) {
     val colors = Bangent.colors
@@ -207,7 +209,7 @@ fun Composer(
             )
         }
         if (addingAttachments || attachmentMessages.isNotEmpty()) {
-            AttachmentStatus(addingAttachments, attachmentMessages, onDismissAttachmentMessages)
+            AttachmentStatus(addingAttachments, attachmentMessages, onCancelAttachmentPick, onDismissAttachmentMessages)
         }
         AnimatedVisibility(
             visible = hasClipboardImage && onPasteClipboardImage != null && !sending && !addingAttachments,
@@ -332,7 +334,7 @@ fun Composer(
 }
 
 @Composable
-private fun AttachmentStatus(adding: Boolean, messages: List<String>, onDismiss: () -> Unit) {
+private fun AttachmentStatus(adding: Boolean, messages: List<String>, onCancel: () -> Unit, onDismiss: () -> Unit) {
     val colors = Bangent.colors
     Row(Modifier.fillMaxWidth().padding(start = 10.dp), verticalAlignment = Alignment.CenterVertically) {
         Column(
@@ -346,7 +348,11 @@ private fun AttachmentStatus(adding: Boolean, messages: List<String>, onDismiss:
                 for (message in messages) Text(message, style = TextStyles.caption, color = colors.bad)
             }
         }
-        if (!adding) IconAction(Icons.Outlined.Close, stringResource(R.string.attachment_pick_dismiss), onDismiss)
+        if (adding) {
+            QuietButton(stringResource(R.string.attachment_pick_cancel), onClick = onCancel)
+        } else {
+            IconAction(Icons.Outlined.Close, stringResource(R.string.attachment_pick_dismiss), onDismiss)
+        }
     }
 }
 

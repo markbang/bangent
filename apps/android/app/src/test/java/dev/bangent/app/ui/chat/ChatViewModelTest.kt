@@ -430,6 +430,99 @@ class ChatViewModelTest {
     }
 
     @Test
+    fun `cancel frees the composer, bounds stuck picks and ignores late results`() = runBlocking {
+        val posted = CopyOnWriteArrayList<PromptBody>()
+        val server = startServer { request ->
+            when {
+                request.method == "DELETE" -> MockResponse.Builder().code(204).build()
+                request.url.encodedPath.endsWith("/draft") -> MockResponse.Builder().code(204).build()
+                request.url.encodedPath.endsWith("/prompt") -> {
+                    posted += promptBody(request)
+                    MockResponse.Builder().body("""{"disposition":"started"}""").build()
+                }
+                else -> MockResponse.Builder().body(deliverySnapshot(request.url.pathSegments.last())).build()
+            }
+        }
+        val (vm, _) = withContext(mainDispatcher) { createViewModel(server, "s1", foreground = MutableStateFlow(false)) }
+        withTimeout(5_000) { vm.state.first { it.loaded } }
+        fun file(name: String) = pickedFileFromBytes(name, "text/plain", byteArrayOf(1))
+        val started = List(4) { CompletableDeferred<Unit>() }
+        val release = List(4) { CompletableDeferred<Unit>() }
+        suspend fun held(index: Int) = withContext(NonCancellable) {
+            started[index].complete(Unit)
+            release[index].await()
+            AttachmentPick.Ready(file("held-$index.txt"))
+        }
+        try {
+            withContext(mainDispatcher) {
+                vm.attach(listOf(file("original.txt")))
+                vm.onDraftChange("first draft")
+                vm.addPickedAttachments(2) { if (it == 0) AttachmentPick.Ready(file("partial.txt")) else held(0) }
+            }
+            withTimeout(5_000) { started[0].await() }
+            withContext(mainDispatcher) {
+                vm.onDraftChange("edited while adding")
+                vm.cancelAttachmentPick()
+                val canceled = vm.state.value
+                assertFalse(canceled.addingAttachments)
+                assertFalse(canceled.sending)
+                assertEquals("edited while adding", canceled.draft)
+                assertEquals(listOf("original.txt"), canceled.attachments.map { it.name })
+                assertTrue(canceled.attachmentMessages.isEmpty())
+                assertNull(canceled.error)
+                assertTrue(posted.isEmpty())
+                vm.addPickedAttachments(1) { held(1) }
+            }
+            withTimeout(5_000) { started[1].await() }
+            withContext(mainDispatcher) {
+                vm.cancelAttachmentPick()
+                repeat(5) {
+                    vm.addPickedAttachments(1) { error("must not launch or queue another read") }
+                    vm.cancelAttachmentPick()
+                    assertFalse(vm.state.value.addingAttachments)
+                    assertEquals(listOf("res:${R.string.attachment_pick_busy}"), vm.state.value.attachmentMessages)
+                }
+                vm.removeAttachment(0)
+                vm.send()
+            }
+            withTimeout(5_000) { vm.state.first { it.draft.isEmpty() && !it.sending } }
+            assertEquals(listOf("edited while adding"), posted.map { it.text })
+            withContext(mainDispatcher) {
+                release[0].complete(Unit)
+                yield()
+                vm.onDraftChange("next draft")
+                vm.addPickedAttachments(1) { held(2) }
+            }
+            withTimeout(5_000) { started[2].await() }
+            withContext(mainDispatcher) {
+                release[1].complete(Unit)
+                yield()
+                assertTrue(vm.state.value.addingAttachments)
+                assertTrue(vm.state.value.attachments.isEmpty())
+                release[2].complete(Unit)
+            }
+            val next = withTimeout(5_000) { vm.state.first { !it.addingAttachments } }
+            assertEquals(listOf("held-2.txt"), next.attachments.map { it.name })
+            assertEquals("next draft", next.draft)
+            assertTrue(next.attachmentMessages.isEmpty())
+
+            withContext(mainDispatcher) { vm.addPickedAttachments(1) { held(3) } }
+            withTimeout(5_000) { started[3].await() }
+            withContext(mainDispatcher) { vm.delete() }
+            withTimeout(5_000) { vm.state.first { it.deleted } }
+            withContext(mainDispatcher) {
+                release[3].complete(Unit)
+                yield()
+                assertFalse(vm.state.value.addingAttachments)
+                assertEquals(listOf("held-2.txt"), vm.state.value.attachments.map { it.name })
+                assertEquals(1, posted.size)
+            }
+        } finally {
+            release.forEach { it.complete(Unit) }
+        }
+    }
+
+    @Test
     fun `picker keeps valid files and the draft, identifies mixed failures, and allows retry after removal`() = runBlocking {
         val server = startServer { request ->
             if (request.url.encodedPath.endsWith("/draft")) MockResponse.Builder().code(204).build()
