@@ -146,7 +146,7 @@ import dev.bangent.app.data.TranscriptCache
 import dev.bangent.app.data.ViewDto
 import dev.bangent.app.data.UserImage
 import dev.bangent.app.data.hasClipboardImage
-import dev.bangent.app.data.pickedFile
+import dev.bangent.app.data.inspectPickedFile
 import dev.bangent.app.data.readClipboardImages
 import dev.bangent.app.data.string
 import dev.bangent.app.data.stringList
@@ -301,13 +301,14 @@ internal fun ChatScreen(
         }
     }
 
+    val pickerContext = context.applicationContext
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
-        actions.attach(uris.mapNotNull { uri -> runCatching { pickedFile(context, uri) }.getOrNull() })
+        model?.addPickedAttachments(uris.size) { index -> inspectPickedFile(pickerContext, uris[index], index + 1) }
     }
     val pickPhotos = rememberLauncherForActivityResult(
         ActivityResultContracts.PickMultipleVisualMedia(MAX_ATTACHMENTS),
     ) { uris ->
-        actions.attach(uris.mapNotNull { uri -> runCatching { pickedFile(context, uri) }.getOrNull() })
+        model?.addPickedAttachments(uris.size) { index -> inspectPickedFile(pickerContext, uris[index], index + 1) }
     }
 
     LaunchedEffect(state.opened) {
@@ -430,6 +431,9 @@ internal fun ChatScreen(
                 Composer(
                     draft = state.draft,
                     attachments = state.attachments,
+                    addingAttachments = state.addingAttachments,
+                    attachmentMessages = state.attachmentMessages,
+                    onDismissAttachmentMessages = actions::dismissAttachmentMessages,
                     running = state.view.running,
                     sending = state.sending,
                     model = selected?.name ?: state.modelName,

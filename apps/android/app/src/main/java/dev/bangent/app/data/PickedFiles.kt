@@ -6,51 +6,114 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.IOException
+import java.io.InputStream
 import java.util.Locale
 
-/** A document or photo the system picker handed over, read slice by slice so a 10 MB file never sits in memory whole. */
-fun pickedFile(context: Context, uri: Uri): PickedFile {
+internal sealed interface AttachmentPick {
+    data class Ready(val file: PickedFile) : AttachmentPick
+    sealed interface Failure : AttachmentPick
+    data class Unreadable(val index: Int, val name: String?) : Failure
+    data class TooLarge(val index: Int, val name: String?) : Failure
+}
+
+internal suspend fun inspectPickedFile(context: Context, uri: Uri, index: Int): AttachmentPick = withContext(Dispatchers.IO) {
     val resolver = context.applicationContext.contentResolver
-    var name: String? = null
-    var size = -1L
-    resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { cursor ->
-        if (cursor.moveToFirst()) {
-            cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME).takeIf { it >= 0 && !cursor.isNull(it) }?.let { name = cursor.getString(it) }
-            cursor.getColumnIndex(OpenableColumns.SIZE).takeIf { it >= 0 && !cursor.isNull(it) }?.let { size = cursor.getLong(it) }
-        }
-    }
-    if (size < 0) size = resolver.openAssetFileDescriptor(uri, "r")?.use { it.length }?.takeIf { it >= 0 } ?: 0
-    val type = resolver.getType(uri) ?: "application/octet-stream"
-    val fallbackName = uri.lastPathSegment?.substringAfterLast('/')
-    val resolvedName = when {
-        !name.isNullOrBlank() -> name!!
-        type.lowercase(Locale.ROOT).startsWith("image/") -> clipboardImageFileName(fallbackName, type)
-        !fallbackName.isNullOrBlank() -> fallbackName
-        else -> "attachment"
-    }
-    return PickedFile(resolvedName, type, size) { offset, length ->
-        withContext(Dispatchers.IO) {
-            val stream = resolver.openInputStream(uri) ?: throw IOException("Cannot open $resolvedName")
-            stream.use {
-                var skipped = 0L
-                while (skipped < offset) {
-                    val step = it.skip(offset - skipped)
-                    if (step > 0) {
-                        skipped += step
-                    } else if (it.read() >= 0) {
-                        skipped += 1
-                    } else {
-                        throw IOException("$resolvedName is shorter than it said.")
-                    }
-                }
-                it.readNBytesCompat(length)
+    inspectAttachment(
+        index = index,
+        displayName = {
+            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                val column = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (column >= 0 && cursor.moveToFirst()) cursor.getString(column) else null
             }
+        },
+        mediaType = { resolver.getType(uri) },
+        fallbackName = uri.lastPathSegment?.substringAfterLast('/'),
+        open = { resolver.openInputStream(uri) },
+    )
+}
+
+internal suspend fun inspectAttachment(
+    index: Int,
+    displayName: () -> String?,
+    mediaType: () -> String?,
+    fallbackName: String? = null,
+    open: () -> InputStream?,
+): AttachmentPick {
+    var name: String? = null
+    return try {
+        name = displayName()?.takeUnless { it.isBlank() }
+        val type = mediaType() ?: "application/octet-stream"
+        val resolvedName = name ?: when {
+            type.startsWith("image/", ignoreCase = true) -> clipboardImageFileName(fallbackName, type)
+            !fallbackName.isNullOrBlank() -> fallbackName
+            else -> "attachment-$index"
+        }
+        val size = (open() ?: throw IOException()).use { it.measureAttachment() }
+        if (size > MAX_ATTACHMENT_BYTES) return AttachmentPick.TooLarge(index, name)
+        AttachmentPick.Ready(PickedFile(resolvedName, type, size) { offset, length ->
+            withContext(Dispatchers.IO) {
+                try {
+                    (open() ?: throw IOException()).use { it.readAttachmentSlice(offset, length) }
+                } catch (failure: CancellationException) {
+                    throw failure
+                } catch (failure: RuntimeException) {
+                    throw IOException(failure)
+                }
+            }
+        })
+    } catch (failure: CancellationException) {
+        throw failure
+    } catch (_: IOException) {
+        AttachmentPick.Unreadable(index, name)
+    } catch (_: RuntimeException) {
+        AttachmentPick.Unreadable(index, name)
+    }
+}
+
+private suspend fun InputStream.measureAttachment(): Long {
+    val buffer = ByteArray(16 * 1024)
+    var size = 0L
+    while (size <= MAX_ATTACHMENT_BYTES) {
+        currentCoroutineContext().ensureActive()
+        val count = read(buffer, 0, minOf(buffer.size.toLong(), MAX_ATTACHMENT_BYTES + 1 - size).toInt())
+        if (count < 0) break
+        if (count > 0) size += count
+        else if (read() < 0) break
+        else size++
+    }
+    return size
+}
+
+private suspend fun InputStream.readAttachmentSlice(offset: Long, length: Int): ByteArray {
+    var skipped = 0L
+    while (skipped < offset) {
+        currentCoroutineContext().ensureActive()
+        val step = skip(offset - skipped)
+        if (step > 0) skipped += step
+        else if (read() < 0) throw IOException("Attachment shortened")
+        else skipped++
+    }
+    val buffer = ByteArray(length)
+    var size = 0
+    while (size < length) {
+        currentCoroutineContext().ensureActive()
+        val step = read(buffer, size, length - size)
+        if (step < 0) throw IOException("Attachment shortened")
+        if (step > 0) size += step
+        else {
+            val byte = read()
+            if (byte < 0) throw IOException("Attachment shortened")
+            buffer[size++] = byte.toByte()
         }
     }
+    return buffer
 }
 
 /** Inspects only [ClipDescription] so checking for clipboard images never triggers Android's paste toast. */
@@ -138,15 +201,4 @@ private fun java.io.InputStream.readBoundedBytes(maxBytes: Long): ByteArray {
         total += count
     }
     return out.toByteArray()
-}
-
-private fun java.io.InputStream.readNBytesCompat(length: Int): ByteArray {
-    val buffer = ByteArray(length)
-    var read = 0
-    while (read < length) {
-        val step = read(buffer, read, length - read)
-        if (step < 0) break
-        read += step
-    }
-    return if (read == length) buffer else buffer.copyOf(read)
 }

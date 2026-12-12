@@ -64,8 +64,10 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
@@ -128,6 +130,9 @@ fun Composer(
     hasClipboardImage: Boolean = false,
     onPasteClipboardImage: (() -> Unit)? = null,
     onPreviewAttachment: ((PickedFile) -> Unit)? = null,
+    addingAttachments: Boolean = false,
+    attachmentMessages: List<String> = emptyList(),
+    onDismissAttachmentMessages: () -> Unit = {},
 ) {
     val colors = Bangent.colors
     val placeholder = stringResource(R.string.chat_placeholder)
@@ -201,8 +206,11 @@ fun Composer(
                 onDismiss = { dismissedAt = trigger.start },
             )
         }
+        if (addingAttachments || attachmentMessages.isNotEmpty()) {
+            AttachmentStatus(addingAttachments, attachmentMessages, onDismissAttachmentMessages)
+        }
         AnimatedVisibility(
-            visible = hasClipboardImage && onPasteClipboardImage != null && !sending,
+            visible = hasClipboardImage && onPasteClipboardImage != null && !sending && !addingAttachments,
             enter = expandVertically(Motion.size(IntSize.VisibilityThreshold)) + fadeIn(Motion.fast()),
             exit = shrinkVertically(Motion.size(IntSize.VisibilityThreshold)) + fadeOut(Motion.fast()),
         ) {
@@ -273,9 +281,9 @@ fun Composer(
         )
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (onAttachPhotos != null) {
-                IconAction(Icons.Outlined.Image, stringResource(R.string.attach_photos), onAttachPhotos, enabled = !sending)
+                IconAction(Icons.Outlined.Image, stringResource(R.string.attach_photos), onAttachPhotos, enabled = !sending && !addingAttachments)
             }
-            IconAction(Icons.Outlined.AttachFile, stringResource(R.string.attach), onAttach, enabled = !sending)
+            IconAction(Icons.Outlined.AttachFile, stringResource(R.string.attach), onAttach, enabled = !sending && !addingAttachments)
             Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
                 Picker(model ?: stringResource(R.string.model), onModel, Modifier.widthIn(max = 168.dp))
                 if (thinkingLevel != null) Picker(thinkingLevel, onModel)
@@ -291,7 +299,7 @@ fun Composer(
                         .padding(horizontal = 8.dp, vertical = 12.dp),
                 )
             }
-            val canSend = (field.text.isNotBlank() || attachments.isNotEmpty()) && !sending
+            val canSend = (field.text.isNotBlank() || attachments.isNotEmpty()) && !sending && !addingAttachments
             if (running) {
                 RoundAction(Icons.Rounded.Stop, stringResource(R.string.stop), onStop, fill = colors.surface, glyph = colors.ink, edge = colors.hairline)
                 if (canSend) {
@@ -320,6 +328,25 @@ fun Composer(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun AttachmentStatus(adding: Boolean, messages: List<String>, onDismiss: () -> Unit) {
+    val colors = Bangent.colors
+    Row(Modifier.fillMaxWidth().padding(start = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(
+            Modifier.weight(1f).heightIn(max = 96.dp).verticalScroll(rememberScrollState()).padding(vertical = 6.dp)
+                .semantics { liveRegion = LiveRegionMode.Polite },
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            if (adding) {
+                Text(stringResource(R.string.attachment_pick_pending), style = TextStyles.caption, color = colors.ink2)
+            } else {
+                for (message in messages) Text(message, style = TextStyles.caption, color = colors.bad)
+            }
+        }
+        if (!adding) IconAction(Icons.Outlined.Close, stringResource(R.string.attachment_pick_dismiss), onDismiss)
     }
 }
 
