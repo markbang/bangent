@@ -2,7 +2,7 @@ import { Button, Disclosure, Spinner } from '@bangent/ui'
 import { breakpoint, color, radius, space, type } from '@bangent/ui/tokens.stylex'
 import type { SessionView } from '@bangent/sdk'
 import { create, props } from '@stylexjs/stylex'
-import { memo, useMemo, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { useI18n } from '../i18n/locale'
 import type { PendingSubmission } from './use-submissions'
 import { ReplyText } from './reply-text'
@@ -75,6 +75,8 @@ const styles = create({
     overflowWrap: 'anywhere',
   },
   error: { color: color.bad },
+  notice: { marginBlock: space.sm },
+  actions: { display: 'flex', flexWrap: 'wrap', gap: space.sm },
   metrics: {
     margin: 0,
     fontFamily: type.monoFont,
@@ -155,6 +157,39 @@ export function SharedTranscript({ messages, userLabel }: { messages: ReadonlyAr
   </ol>
 }
 
+function UnconfirmedText({ text, retry }: { text: string; retry: () => void }) {
+  const { t } = useI18n()
+  const [feedback, setFeedback] = useState<'copied' | 'failed'>()
+  const attempt = useRef(0)
+  useEffect(() => {
+    if (feedback !== 'copied') {return}
+    const timer = setTimeout(() => setFeedback(undefined), 2000)
+    return () => clearTimeout(timer)
+  }, [feedback])
+
+  const copy = async () => {
+    const current = ++attempt.current
+    setFeedback(undefined)
+    try {
+      await navigator.clipboard.writeText(text)
+      if (current === attempt.current) {setFeedback('copied')}
+    } catch {
+      if (current === attempt.current) {setFeedback('failed')}
+    }
+  }
+
+  return <>
+    <p role="alert" {...props(styles.caption, styles.notice)}>{t('transcript.unconfirmed')}</p>
+    <div {...props(styles.actions)}>
+      <Button onClick={() => void copy()}>{t('transcript.copyText')}</Button>
+      <Button variant="quiet" onClick={retry}>{t('transcript.retry')}</Button>
+    </div>
+    <p role="status" {...props(styles.caption, feedback === 'failed' && styles.error)}>
+      {feedback && t(feedback === 'copied' ? 'files.copied' : 'transcript.copyFailed')}
+    </p>
+  </>
+}
+
 export const MessageList = memo(function MessageList({
   view,
   sessionId,
@@ -202,10 +237,10 @@ export const MessageList = memo(function MessageList({
         )
       })}
       {pending.map((item) => (
-        <li key={item.id} aria-label={t('common.you')} data-testid="pending-message" data-turn={item.id} {...props(styles.user)}>
+        <li key={`${item.session}:${item.id}`} aria-label={t('common.you')} data-testid="pending-message" data-turn={item.id} {...props(styles.user)}>
           <p {...props(styles.text)}>{item.text}</p>
           {item.files.map((file, i) => <p key={i} {...props(styles.caption)}>{file.name}</p>)}
-          {item.status === 'failed' ? <>
+          {item.status === 'unconfirmed' ? <UnconfirmedText text={item.text} retry={() => retry?.(item)} /> : item.status === 'failed' ? <>
             <p role="alert" {...props(styles.caption, styles.error)}>{item.error}</p>
             <Button variant="quiet" onClick={() => retry?.(item)}>{t('transcript.retry')}</Button>
           </> : <p {...props(styles.caption)}>{t('transcript.sending')}</p>}

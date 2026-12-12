@@ -10,7 +10,7 @@ import { shellCommand } from './composer-model'
 
 type Submission = { id: string; session: string; text: string; files: ReadonlyArray<File>; behavior?: 'followUp' }
 export type PendingSubmission = Submission & { attachmentIds?: Array<string> } & (
-  { status: 'sending' } | { status: 'failed'; error: string }
+  { status: 'sending' | 'unconfirmed' } | { status: 'failed'; error: string }
 )
 
 type ReceiptCheck = (session: string, id: string) => boolean
@@ -101,6 +101,10 @@ export function useSubmissions(session: string | undefined, receipts: ReadonlyAr
       refreshPage()
       return
     }
+    if (delivery.status === 'undelivered' && !files.length && !shell && !text.startsWith('/')) {
+      replace({ ...sending, attachmentIds, status: 'unconfirmed' })
+      return
+    }
     if (delivery.status === 'refused' && delivery.error.code === 'trust-required') {refreshPage()}
     fail(delivery.error, !(delivery.status === 'refused' && delivery.error.code === 'attachment-not-found'))
   }, [current, feedRef, update])
@@ -112,7 +116,7 @@ export function useSubmissions(session: string | undefined, receipts: ReadonlyAr
   /** Sends a failed submission again, with the same request id: if an earlier attempt was taken after all, it is answered, not run. */
   const retry = useCallback((item: PendingSubmission) => {
     const feed = feedRef.current
-    if (item.status !== 'failed' || item.session !== feed.session || !current.current.includes(item) || feed.hasReceipt(item.session, item.id)) {return}
+    if (item.status === 'sending' || item.session !== feed.session || !current.current.includes(item) || feed.hasReceipt(item.session, item.id)) {return}
     void send(item)
   }, [current, feedRef, send])
 
