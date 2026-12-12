@@ -48,6 +48,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
@@ -226,6 +227,7 @@ internal fun ChatScreen(
     var previewImage by remember { mutableStateOf<UserImage?>(null) }
     var previewAttachment by remember { mutableStateOf<PickedFile?>(null) }
     var submission by remember(readingVisit) { mutableIntStateOf(0) }
+    var jumpToBottom by remember(readingVisit) { mutableStateOf<(() -> Unit)?>(null) }
     var clipboardHasImage by remember(context) { mutableStateOf(hasClipboardImage(context)) }
 
     fun closeSearch() {
@@ -336,6 +338,7 @@ internal fun ChatScreen(
             ChatTopBar(
                 state = state,
                 onBack = ::back,
+                onJumpToBottom = if (location == null) jumpToBottom else null,
                 onSearch = {
                     if (searchOpen) {
                         closeSearch()
@@ -394,6 +397,7 @@ internal fun ChatScreen(
                             covered = location != null,
                             readingPaused = searchOpen || !active,
                             readingVisit = readingVisit,
+                            onJumpChange = { jumpToBottom = it },
                             onSaveReading = {
                                 if (!searchOpen && lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
                                     model?.saveReading(state.readingGeneration, it)
@@ -631,6 +635,7 @@ private fun MoveDialog(current: String, projects: List<ProjectDto>, onMove: (Str
 private fun ChatTopBar(
     state: ChatUiState,
     onBack: () -> Unit,
+    onJumpToBottom: (() -> Unit)?,
     onSearch: () -> Unit,
     onRename: () -> Unit,
     onCompact: () -> Unit,
@@ -647,7 +652,7 @@ private fun ChatTopBar(
     val colors = Bangent.colors
     var menu by remember { mutableStateOf(false) }
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 4.dp),
+        Modifier.fillMaxWidth().heightIn(min = 56.dp).clipToBounds().padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         IconAction(Icons.AutoMirrored.Outlined.ArrowBack, stringResource(R.string.back), onBack)
@@ -669,6 +674,10 @@ private fun ChatTopBar(
                 Text(status, style = TextStyles.caption, color = colors.ink2, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
+        ScrollToBottomPill(
+            streaming = state.view.running || state.view.awaitingResponse,
+            onClick = onJumpToBottom,
+        )
         IconAction(
             icon = Icons.Outlined.Search,
             label = stringResource(R.string.search_in_chat),
@@ -952,6 +961,7 @@ private fun Thread(
     covered: Boolean,
     readingPaused: Boolean,
     readingVisit: ReadingVisit,
+    onJumpChange: ((() -> Unit)?) -> Unit,
     onSaveReading: (ReadingPosition?) -> Unit,
     onPreviewImage: (UserImage) -> Unit,
     modifier: Modifier,
@@ -1218,10 +1228,8 @@ private fun Thread(
                 }
             }
 
-            ScrollToBottomPill(
-                visible = showScrollToBottom,
-                streaming = state.view.running || state.view.awaitingResponse,
-                onClick = {
+            if (showScrollToBottom) {
+                val jump by rememberUpdatedState<() -> Unit> {
                     val target = count - 1
                     if (apart) {
                         onSaveReading(null)
@@ -1254,11 +1262,12 @@ private fun Thread(
                             }
                         }
                     }
-                },
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(end = 16.dp, bottom = 12.dp),
-            )
+                }
+                DisposableEffect(Unit) {
+                    onJumpChange { jump() }
+                    onDispose { onJumpChange(null) }
+                }
+            }
         }
     }
 }
@@ -1323,17 +1332,22 @@ private fun LazyListState.viewportMetrics(): ViewportMetrics {
 
 @Composable
 private fun ScrollToBottomPill(
-    visible: Boolean,
     streaming: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
+    onClick: (() -> Unit)?,
 ) {
     val colors = Bangent.colors
     val label = stringResource(R.string.reading_scroll_to_bottom)
     val liveLabel = stringResource(R.string.reading_streaming_live)
-    Box(modifier) {
+    val source = remember { MutableInteractionSource() }
+    val target = if (onClick == null) Modifier else Modifier
+        .semantics(mergeDescendants = true) {
+            contentDescription = label
+            if (streaming) stateDescription = liveLabel
+        }
+        .clickable(source, indication = null, role = Role.Button, onClick = onClick)
+    Box(target) {
         AnimatedVisibility(
-            visible = visible,
+            visible = onClick != null,
             enter = scaleIn(Motion.spatial(0.005f), initialScale = 0.82f) +
                 slideInVertically(Motion.spatial(IntOffset.VisibilityThreshold)) { it / 3 } +
                 fadeIn(Motion.base()),
@@ -1341,27 +1355,16 @@ private fun ScrollToBottomPill(
                 slideOutVertically(Motion.fast()) { it / 3 } +
                 fadeOut(Motion.fast()),
         ) {
-            val source = remember { MutableInteractionSource() }
             Row(
                 Modifier
                     .heightIn(min = 44.dp)
                     .widthIn(min = 44.dp)
-                    .semantics(mergeDescendants = true) {
-                        contentDescription = label
-                        if (streaming) stateDescription = liveLabel
-                    }
-                    .clickable(
-                        interactionSource = source,
-                        indication = null,
-                        role = Role.Button,
-                        onClick = onClick,
-                    )
                     .pressScale(source)
                     .clip(CircleShape)
                     .background(colors.surface)
                     .border(1.dp, colors.hairline, CircleShape)
                     .indication(source, ripple(color = colors.ink))
-                    .padding(horizontal = if (streaming) 12.dp else 10.dp),
+                    .padding(horizontal = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.Center,
             ) {
