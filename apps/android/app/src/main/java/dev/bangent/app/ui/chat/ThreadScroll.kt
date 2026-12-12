@@ -20,6 +20,7 @@ data class ViewportMetrics(
 data class ThreadScrollState(
     val pinnedToBottom: Boolean = true,
     val hasPositionedInitial: Boolean = false,
+    val followUntilImeClosed: Boolean = false,
 )
 
 /** True when the viewport is already at or within [thresholdPx] of the trailing edge. */
@@ -41,7 +42,7 @@ fun onUserScrollDelta(
     canScrollBackward: Boolean,
 ): ThreadScrollState {
     if (deltaY > 0f && canScrollBackward && state.pinnedToBottom) {
-        return state.copy(pinnedToBottom = false)
+        return state.copy(pinnedToBottom = false, followUntilImeClosed = false)
     }
     return state
 }
@@ -59,7 +60,7 @@ fun onViewportChanged(
 ): ThreadScrollState {
     if (!state.hasPositionedInitial) return state
     if (current.totalItemsCount <= 0) return state
-    if (jumpingToBottom) return state
+    if (jumpingToBottom || state.followUntilImeClosed) return state
 
     val nearBottom = isNearBottom(current, thresholdPx)
     if (nearBottom) {
@@ -94,8 +95,8 @@ fun onViewportChanged(
  * Re-pins the thread to the bottom edge when the user explicitly submits a new message,
  * even if they had previously scrolled up, expanded tool details, or opened the IME.
  */
-fun onPromptSubmitted(state: ThreadScrollState): ThreadScrollState =
-    state.copy(pinnedToBottom = true)
+fun onPromptSubmitted(state: ThreadScrollState, imeOpen: Boolean = false): ThreadScrollState =
+    state.copy(pinnedToBottom = true, followUntilImeClosed = imeOpen)
 
 fun shouldAutoFollow(state: ThreadScrollState, isScrollInProgress: Boolean): Boolean =
     state.pinnedToBottom && !isScrollInProgress
