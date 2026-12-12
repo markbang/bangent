@@ -46,12 +46,15 @@ export function UnsentProvider({ children }: { children: ReactNode }) {
       if (toLocation.pathname !== '/') {leave()}
       else {checkLogin()}
     })
+    // Back can traverse two new-chat entries with the same pathname. Changing the rail filter only replaces the current entry.
+    window.addEventListener('popstate', leave)
     window.addEventListener('pagehide', clear)
     window.addEventListener('focus', checkLogin)
     document.addEventListener('visibilitychange', checkLogin)
     window.cookieStore?.addEventListener('change', checkLogin)
     return () => {
       unsubscribe()
+      window.removeEventListener('popstate', leave)
       window.removeEventListener('pagehide', clear)
       window.removeEventListener('focus', checkLogin)
       document.removeEventListener('visibilitychange', checkLogin)

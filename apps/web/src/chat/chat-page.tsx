@@ -62,6 +62,7 @@ const choicesOf = ({ models, commands }: ChoicesAnswer): PiChoices => ({
 })
 
 const emptyTranscript = createSessionView()
+const noProjects: ReadonlyArray<Project> = []
 
 function isHtmlElement(element: Element | null): element is HTMLElement {
   return element?.namespaceURI === 'http://www.w3.org/1999/xhtml'
@@ -117,7 +118,9 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   const creation = useRef(0)
   const sessionId = routeId
   const { sessions, loading: sessionsLoading, rename, setView, ...rail } = useLiveSessions()
-  const [projects, setProjects] = useState<ReadonlyArray<Project>>(() => peek<ProjectList>('projects')?.projects ?? [])
+  const [projectList, setProjects] = useState<ReadonlyArray<Project> | undefined>(() => peek<ProjectList>('projects')?.projects)
+  const [listFailed, setListFailed] = useState(false)
+  const projects = projectList ?? noProjects
   const [sheetOpen, setSheetOpen] = useState(false)
   /** The file panel: closed, open on the file list (`target` null), or open on one file. */
   const [preview, setPreview] = useState<{ target: PreviewTarget | null } | null>(null)
@@ -188,13 +191,17 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   const draftSave = useDraftSave(sessionId, draft, loaded, snapshot?.draft)
   const agentRestarting = isChatAgentRestarting(sessionId, load, rail.restarting)
 
-  useEffect(() => {
-    if (agentRestarting) {return}
+  const loadProjects = () => {
     void cached('projects', () => api.projects(), 300_000)
       .then((list) => setProjects(list.projects))
       .catch((error: unknown) => {
+        setListFailed(true)
         if (!isAgentRestarting(error)) {warn('Listing projects failed', error)}
       })
+  }
+  const refreshProjects = useEffectEvent(loadProjects)
+  useEffect(() => {
+    if (!agentRestarting) {refreshProjects()}
   }, [agentRestarting])
 
   useEffect(() => {
@@ -316,6 +323,9 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   /** Without one in the URL, a new chat goes where the server would put it: the first project, else the workspace root. */
   const currentProject = sessionId === undefined ? (routeProject ?? orderedProjects[0]?.id ?? '.') : (snapshot?.session.project ?? '.')
   const unsent = useUnsent(currentProject)
+  const plainFirst = sessionId === undefined && created === undefined && !attachments.length && !shellCommand(draft) && !draft.trimStart().startsWith('/')
+  // Only an actual empty project list means the workspace root is the default.
+  const awaitingProject = plainFirst && routeProject === undefined && projectList === undefined
   const settingsModel = settings?.models.find((entry) => modelKey(entry) === settings.model)
   /** The model and thinking level a new chat starts on: the picker's choice for this page, else the saved default. */
   const startModel = chosenModel ?? settingsModel
@@ -420,7 +430,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
     })
     if (created !== undefined) {
       forget('projects')
-      setProjects((current) => [...current.filter((entry) => entry.id !== created.id), created].sort((a, b) => a.name.localeCompare(b.name)))
+      setProjects((current) => [...(current ?? []).filter((entry) => entry.id !== created.id), created].sort((a, b) => a.name.localeCompare(b.name)))
       setNewProjectOpen(false)
       setProjectName('')
       scopePreference = created.id
@@ -573,9 +583,8 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
 
   /** The first message: starts a session for it, then sends it from the session page, where Pi's own questions can open. */
   const startSession = async (text: string, files: ReadonlyArray<File>, behavior?: 'followUp') => {
-    const plain = created === undefined && !files.length && !shellCommand(text) && !text.startsWith('/')
-    if (plain && unsent.full) {return}
-    const finish = plain ? unsent.begin(currentProject, draft, () => {
+    if (awaitingProject || (plainFirst && unsent.full)) {return}
+    const finish = plainFirst ? unsent.begin(currentProject, draft, () => {
       creation.current++
       setStarting(false)
       setStartError(undefined)
@@ -1066,6 +1075,12 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
                   </Button>
                 </div>
               ) : null}
+              {awaitingProject && draft.trim() !== '' && !agentRestarting ? (
+                listFailed ? <div {...props(styles.status)}>
+                  <span {...props(styles.error)}>{t('session.projectsFailed')}</span>
+                  <Button onClick={() => { setListFailed(false); loadProjects() }}>{t('common.retry')}</Button>
+                </div> : <p {...props(styles.notice)}>{t('session.loadingProjects')}</p>
+              ) : null}
               {sessionId === undefined && unsent.full ? <p {...props(styles.notice)}>{t('unsent.full')}</p> : null}
               {agentRestarting ? (
                 <p data-testid="agent-restarting" {...props(styles.notice)}>
@@ -1099,7 +1114,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
             {startError ? <div role="alert" {...props(styles.status)}>{startError}<Button onClick={() => send()}>{t('common.retry')}</Button></div> : null}
             <Composer
               sessionId={sessionId}
-              sendDisabled={starting || (sessionId !== undefined && !loaded) || sending}
+              sendDisabled={starting || awaitingProject || (sessionId !== undefined && !loaded) || sending}
               disabled={starting || (sessionId !== undefined && !loaded)}
               focusRequest={focusRequest}
               attachments={attachments}
@@ -1173,7 +1188,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
         if (stacked) {setSheetOpen(true)}
       }} removed={() => {
         const { stillCreating } = unsent.removeProject(deleteTarget.id)
-        setProjects((current) => current.filter((item) => item.id !== deleteTarget.id))
+        setProjects((current) => current?.filter((item) => item.id !== deleteTarget.id))
         forget('projects')
         setDeleteTarget(null)
         if (activeScope === deleteTarget.id) {

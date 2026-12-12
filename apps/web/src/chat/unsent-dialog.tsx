@@ -1,7 +1,7 @@
 import { Button, Dialog, Textarea } from '@bangent/ui'
 import { color, space, type } from '@bangent/ui/tokens.stylex'
 import { create, props } from '@stylexjs/stylex'
-import { useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { useI18n } from '../i18n/locale'
 import type { useUnsent } from './unsent'
 
@@ -16,7 +16,11 @@ const styles = create({
 function Original({ text, number, discard }: { text: string; number: number; discard: () => void }) {
   const { t } = useI18n()
   const [confirm, setConfirm] = useState(false)
-  const [feedback, setFeedback] = useState<'copied' | 'failed'>()
+  const [feedback, setFeedback] = useState<{ copied: boolean }>()
+  const status = useRef<HTMLSpanElement>(null)
+  useLayoutEffect(() => {
+    if (feedback) {status.current?.scrollIntoView({ block: 'nearest' })}
+  }, [feedback])
   const attempt = useRef(0)
   const label = t('unsent.message', { number })
   const copy = async () => {
@@ -24,9 +28,9 @@ function Original({ text, number, discard }: { text: string; number: number; dis
     setFeedback(undefined)
     try {
       await navigator.clipboard.writeText(text)
-      if (current === attempt.current) {setFeedback('copied')}
+      if (current === attempt.current) {setFeedback({ copied: true })}
     } catch {
-      if (current === attempt.current) {setFeedback('failed')}
+      if (current === attempt.current) {setFeedback({ copied: false })}
     }
   }
   return (
@@ -41,8 +45,8 @@ function Original({ text, number, discard }: { text: string; number: number; dis
           <Button onClick={() => void copy()}>{t('unsent.copy')}</Button>
           <Button variant="quiet" onClick={() => setConfirm(true)}>{t('unsent.discard')}</Button>
         </>}
-        <span role="status" {...props(styles.label, feedback === 'failed' && styles.danger)}>
-          {feedback && t(feedback === 'copied' ? 'files.copied' : 'transcript.copyFailed')}
+        <span ref={status} role="status" {...props(styles.label, feedback?.copied === false && styles.danger)}>
+          {feedback && t(feedback.copied ? 'files.copied' : 'transcript.copyFailed')}
         </span>
       </div>
     </li>
@@ -51,11 +55,18 @@ function Original({ text, number, discard }: { text: string; number: number; dis
 
 export function UnsentDialog({ rows, discard }: Pick<ReturnType<typeof useUnsent>, 'rows' | 'discard'>) {
   const { t } = useI18n()
+  const list = useRef<HTMLOListElement>(null)
+  const remove = (id: number, index: number) => {
+    const items = list.current?.children
+    const adjacent = items?.[index + 1] ?? items?.[index - 1]
+    adjacent?.querySelector('textarea')?.focus()
+    discard(id)
+  }
   return (
     <Dialog wide triggerLabel={t('unsent.label', { count: rows.length })} title={t('unsent.title')}
       description={t('unsent.lifetime')} closeLabel={t('common.close')}>
-      <ol {...props(styles.list)}>
-        {rows.map((row, index) => <Original key={row.id} number={index + 1} text={row.text} discard={() => discard(row.id)} />)}
+      <ol ref={list} {...props(styles.list)}>
+        {rows.map((row, index) => <Original key={row.id} number={index + 1} text={row.text} discard={() => remove(row.id, index)} />)}
       </ol>
     </Dialog>
   )
