@@ -10,12 +10,12 @@ export const Route = createFileRoute('/_chat')({
 /** The chat shell outlives every switch between the new-session page and a session. */
 function ChatLayout() {
   return (
-    <SessionListProvider>
-      <SubmissionsProvider>
+    <SubmissionsProvider>
+      <SessionListProvider>
         <DeletedSessionProvider>
           <Outlet />
         </DeletedSessionProvider>
-      </SubmissionsProvider>
-    </SessionListProvider>
+      </SessionListProvider>
+    </SubmissionsProvider>
   )
 }

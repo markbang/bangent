@@ -18,6 +18,7 @@ export interface ConversationListProps {
   projects: ReadonlyArray<Project>
   /** The page of live sessions the rail shows: the server has already matched the scope and the search. */
   sessions: ReadonlyArray<Session>
+  unconfirmed: ReadonlyMap<string, string>
   loading: boolean
   /** Whether a page follows, and the list asks for it when the reader reaches the end. */
   hasMore: boolean
@@ -175,6 +176,23 @@ const styles = create({
     overflow: 'hidden',
     textOverflow: 'ellipsis',
     whiteSpace: 'nowrap',
+  },
+  unconfirmedRow: {
+    flexDirection: 'column',
+    alignItems: 'stretch',
+    gap: 0,
+  },
+  unconfirmedMeta: {
+    marginInlineStart: 0,
+    minWidth: 0,
+  },
+  unconfirmedProject: { flexShrink: 1 },
+  unconfirmedLabel: {
+    flexShrink: 0,
+    marginInlineEnd: 'auto',
+    fontSize: type.captionSize,
+    lineHeight: type.captionLineHeight,
+    color: color.ink3,
   },
   placeholder: {
     color: color.ink3,
@@ -361,6 +379,7 @@ function ScopePicker({ projects, counts, scope, onSelect, onNewProject }: ScopeP
 export function ConversationList({
   projects,
   sessions: allSessions,
+  unconfirmed,
   loading,
   hasMore,
   loadingMore,
@@ -455,15 +474,16 @@ export function ConversationList({
   const needle = query.trim().toLowerCase()
   const projectName = (id: string) => projects.find((project) => project.id === id)?.name ?? id
 
-  /** The page the server matched: the rail neither filters nor sorts it, it only follows the stream's changes. */
   const shown = allSessions.filter((session) => !session.archived)
   const labelled = activeScope === allProjects || needle !== ''
+  const pendingIds = [...unconfirmed.keys()].reverse()
 
   const renderSessionRow = (session: Session, isArchivedRow = false) => {
-    const label = sessionLabel(session.title, session.hasMessages, t)
+    const pending = unconfirmed.get(session.id)
+    const label = pending && session.title === untitled && !session.hasMessages ? pending : sessionLabel(session.title, session.hasMessages, t)
     const current = session.id === activeId
     const project = labelled ? projectName(session.project) : undefined
-    const time = session.hasMessages ? sessionTimePresentation(session.updatedAt, now, t, locale) : undefined
+    const time = !pending && session.hasMessages ? sessionTimePresentation(session.updatedAt, now, t, locale) : undefined
     const rowButton = (
       <Button
         block
@@ -472,7 +492,7 @@ export function ConversationList({
         data-archived={isArchivedRow ? 'true' : undefined}
         title={project ? `${label} — ${project}` : label}
         aria-current={current ? 'page' : undefined}
-        style={[railStyles.item, styles.row, isArchivedRow && onRestore !== undefined && styles.archivedRowButton, current && railStyles.current]}
+        style={[railStyles.item, styles.row, !!pending && styles.unconfirmedRow, isArchivedRow && onRestore !== undefined && styles.archivedRowButton, current && railStyles.current]}
         ref={(node: HTMLButtonElement | null) => {
           if (node) {rowRefs.current.set(session.id, node)}
           else {rowRefs.current.delete(session.id)}
@@ -484,10 +504,13 @@ export function ConversationList({
         onDoubleClick={() => startEditing(session)}
         onKeyDown={(event) => onRowKeyDown(event, session)}
       >
-        <span {...props(styles.title, !session.hasMessages && styles.placeholder)}>{label}</span>
-        {project || session.hasMessages || session.running ? (
-          <span {...props(styles.meta)}>
-            {project ? <span data-testid="session-project" {...props(styles.project)}>{project}</span> : null}
+        <span {...props(styles.title, !pending && !session.hasMessages && styles.placeholder)}>{label}</span>
+        {pending || project || session.hasMessages || session.running ? (
+          <span {...props(styles.meta, !!pending && styles.unconfirmedMeta)}>
+            {pending ? <span {...props(styles.unconfirmedLabel)}>
+              {t('nav.unconfirmed')}{pendingIds.length > 1 ? ` ${pendingIds.indexOf(session.id) + 1}` : ''}
+            </span> : null}
+            {project ? <span data-testid="session-project" {...props(styles.project, !!pending && styles.unconfirmedProject)}>{project}</span> : null}
             {time ? (
               <span data-testid="session-time" title={time.title} {...props(styles.time, !current && styles.timeIdle)}>
                 {time.label}
