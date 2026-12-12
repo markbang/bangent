@@ -18,6 +18,7 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -27,6 +28,8 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -56,6 +59,7 @@ import dev.bangent.app.ui.DeviceQualifiers
 import dev.bangent.app.ui.assertMinTouchHeight
 import dev.bangent.app.ui.assertMinTouchTarget
 import dev.bangent.app.ui.previewFile
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -546,7 +550,11 @@ class ChatScreenUiTest {
     @Config(qualifiers = DeviceQualifiers.EN_LIGHT_412)
     fun closingImeAndReceivingAPassiveReplyKeepsTheOldReadingPosition() = checkReplyAcrossIme(send = false, replyFirst = true)
 
-    private fun checkReplyAcrossIme(send: Boolean, replyFirst: Boolean) {
+    @Test
+    @Config(qualifiers = DeviceQualifiers.EN_LIGHT_412)
+    fun readingBackAfterSendKeepsTheAnchorUntilAnotherSend() = checkReplyAcrossIme(send = true, replyFirst = true, readBack = true)
+
+    private fun checkReplyAcrossIme(send: Boolean, replyFirst: Boolean, readBack: Boolean = false) {
         val old = (1..24).map { user("Earlier turn $it\nSecond line\nThird line") }
         fun view(messages: List<String>) = json.decodeFromString<ViewDto>("""{"messages":[${messages.joinToString(",")}]}""")
         var state by mutableStateOf(ChatUiState(loading = false, loaded = true, draft = "Ship it", view = view(old)))
@@ -564,18 +572,8 @@ class ChatScreenUiTest {
         }
         val thread = composeRule.onNodeWithTag(CHAT_THREAD_TAG)
         fun height() = thread.fetchSemanticsNode().boundsInRoot.height
-        fun setIme(bottom: Int) {
-            composeRule.runOnIdle {
-                val insets = WindowInsetsCompat.Builder()
-                    .setInsets(WindowInsetsCompat.Type.ime(), Insets.of(0, 0, 0, bottom))
-                    .setVisible(WindowInsetsCompat.Type.ime(), bottom > 0)
-                    .build()
-                ViewCompat.dispatchApplyWindowInsets(root, insets)
-            }
-            composeRule.waitForIdle()
-        }
         val fullHeight = height()
-        setIme(500)
+        setIme(root, 500)
         assertTrue("The injected IME inset must shrink the measured thread", height() < fullHeight)
         thread.performScrollToIndex(0)
         val oldTurn = composeRule.onNodeWithText("Earlier turn 1\nSecond line\nThird line")
@@ -585,31 +583,144 @@ class ChatScreenUiTest {
         if (send) composeRule.onNodeWithContentDescription("Send").performClick()
         composeRule.waitForIdle()
         // Drive enough consecutive insets to move the measured last row before the reply.
-        setIme(640)
-        setIme(803)
+        setIme(root, 640)
+        setIme(root, 803)
+        val chosenTurn = if (readBack) {
+            thread.performTouchInput { swipeDown() }
+            val visible = composeRule.onAllNodesWithText("Earlier turn ", substring = true).fetchSemanticsNodes()
+                .first { it.boundsInRoot.height >= it.size.height - 1f }
+            composeRule.onNodeWithText(visible.config[SemanticsProperties.Text].single().text)
+        } else oldTurn
+        val anchorTop = if (readBack) chosenTurn.fetchSemanticsNode().boundsInRoot.top else oldTop
         fun receive() = composeRule.runOnIdle {
             val precedingText = (1..24).joinToString("\n") { "This is line $it of the new turn." }
             state = state.copy(view = view(old + user(precedingText) + assistantReply()))
         }
         if (replyFirst) receive()
-        setIme(0)
+        setIme(root, 0)
         assertEquals("The thread was laid out again after hide", fullHeight, height(), 1f)
         if (!replyFirst) receive()
         assertEquals(if (send) 1 else 0, sends)
         val reply = composeRule.onNodeWithText(REPLY)
-        if (send) {
+        if (!send || readBack) {
+            chosenTurn.assertIsDisplayed()
+            assertEquals(anchorTop, chosenTurn.fetchSemanticsNode().boundsInRoot.top, 1f)
+            jump.assertIsDisplayed()
+            if (readBack) {
+                assertTrue("The incoming reply must not replace the chosen reading position", !reply.isDisplayed())
+                composeRule.runOnIdle { state = state.copy(draft = "Ship the next turn") }
+                composeRule.onNodeWithContentDescription("Send").performClick()
+                reply.assertIsDisplayed()
+                assertEquals(2, sends)
+            } else {
+                reply.assertDoesNotExist()
+            }
+        } else {
             reply.assertIsDisplayed()
             jump.assertDoesNotExist()
-        } else {
-            oldTurn.assertIsDisplayed()
-            assertEquals(oldTop, oldTurn.fetchSemanticsNode().boundsInRoot.top, 1f)
-            jump.assertIsDisplayed()
-            reply.assertDoesNotExist()
         }
     }
 
-    private fun assistantReply() =
-        """{"role":"assistant","timestamp":1000,"content":[{"type":"text","contentIndex":0,"text":"$REPLY"}]}"""
+    @Test
+    @Config(qualifiers = DeviceQualifiers.EN_LIGHT_412)
+    fun openingSearchStopsSendFollowInsteadOfMovingTheReadingPositionBehindIt() {
+        val old = (1..24).map { user("Earlier turn $it") }
+        fun view(messages: List<String>) = json.decodeFromString<ViewDto>("""{"messages":[${messages.joinToString(",")}]}""")
+        var state by mutableStateOf(ChatUiState(loading = false, loaded = true, draft = "Ship it", view = view(old)))
+        val actions = FakeChatActions()
+        composeRule.setContent {
+            BangentPreviewSurface(darkTheme = false) { ChatScreen(state, actions, {}, {}, {}) }
+        }
+        val thread = composeRule.onNodeWithTag(CHAT_THREAD_TAG)
+        val anchor = composeRule.onNodeWithText("Earlier turn 20")
+        fun anchorOffset() = anchor.assertIsDisplayed().fetchSemanticsNode().positionInRoot.y -
+            thread.fetchSemanticsNode().positionInRoot.y
+        composeRule.onNodeWithContentDescription("Send").performClick()
+        composeRule.onNodeWithTag(CHAT_SEARCH_OPEN_TAG).performClick()
+        composeRule.onNodeWithTag(CHAT_SEARCH_BAR_TAG).assertIsDisplayed()
+        val offset = anchorOffset()
+        val added = (1..20).map { user("Newer turn $it") } + assistantReply()
+        composeRule.runOnIdle { state = state.copy(view = view(old + added)) }
+        assertEquals("The transcript behind search must not jump", offset, anchorOffset(), 1f)
+        composeRule.onNodeWithTag(CHAT_SEARCH_CLOSE_TAG).performClick()
+        composeRule.onNodeWithTag(CHAT_SEARCH_BAR_TAG).assertDoesNotExist()
+        assertEquals("Closing search must not restore Send follow", offset, anchorOffset(), 1f)
+    }
+
+    @Test
+    @Config(qualifiers = DeviceQualifiers.EN_LIGHT_412)
+    fun aReplyThatFitsAfterImeHideStaysFullyVisibleWhenTheOpenTraceAboveItLoads() {
+        val trace = """
+            {"role":"assistant","timestamp":500,"content":[
+                {"type":"traceSummary","contentIndex":0,"endIndex":2,"calls":["edit-1"],"thoughts":1}
+            ]},
+            {"role":"toolResult","toolCallId":"edit-1","toolName":"edit","isError":false,"content":[],"outputDeferred":true}
+        """.trimIndent()
+        val old = (1..24).map { user("Earlier turn $it") } + trace + user("A previous prompt near the tail")
+        fun view(messages: List<String>) = json.decodeFromString<ViewDto>("""{"messages":[${messages.joinToString(",")}]}""")
+        var state by mutableStateOf(ChatUiState(loading = false, loaded = true, draft = "Ship it", traceEpoch = "e1", view = view(old)))
+        val details = CompletableDeferred<Map<Long, List<JsonObject>>>()
+        val requested = CompletableDeferred<TraceRange>()
+        val actions = object : ChatActions by FakeChatActions() {
+            override fun send(behavior: String?) {
+                state = state.copy(draft = "", view = view(old + user("Ship it")))
+            }
+
+            override suspend fun loadTrace(epoch: String, range: TraceRange): Map<Long, List<JsonObject>> {
+                requested.complete(range)
+                return details.await()
+            }
+        }
+        lateinit var root: View
+        composeRule.setContent {
+            root = LocalView.current
+            BangentPreviewSurface(darkTheme = false) { ChatScreen(state, actions, {}, {}, {}) }
+        }
+        val thread = composeRule.onNodeWithTag(CHAT_THREAD_TAG)
+        val fullHeight = thread.fetchSemanticsNode().size.height
+        setIme(root, 500)
+        assertTrue(thread.fetchSemanticsNode().size.height < fullHeight)
+        thread.performScrollToIndex(24)
+        composeRule.onNodeWithContentDescription("Show more").assertIsDisplayed().performClick()
+        composeRule.waitUntil(5_000) { requested.isCompleted }
+        composeRule.onNodeWithContentDescription("Send").performClick()
+        val text = "$REPLY " + "The console confirmed the previous changes and reported the expected final result. ".repeat(3).trimEnd()
+        composeRule.runOnIdle { state = state.copy(view = view(old + user("Ship it") + assistantReply(text))) }
+        setIme(root, 0)
+        assertEquals(fullHeight, thread.fetchSemanticsNode().size.height)
+        val reply = composeRule.onNodeWithText(text).assertIsDisplayed()
+        fun assertFullReply() {
+            val node = reply.fetchSemanticsNode()
+            assertEquals("The reply must not be clipped", node.size.height.toFloat(), node.boundsInRoot.height, 1f)
+        }
+        assertFullReply()
+
+        composeRule.runOnIdle {
+            details.complete(mapOf(24L to json.parseToJsonElement(
+                """[
+                    {"type":"thinking","contentIndex":0,"thinking":"Checking the previous change."},
+                    {"type":"toolCall","contentIndex":1,"id":"edit-1","name":"edit","arguments":{"path":"Previous.kt"}}
+                ]""",
+            ).jsonArray.map { it.jsonObject }))
+        }
+        composeRule.onNodeWithText("edit Previous.kt").assertIsDisplayed()
+        assertEquals(fullHeight, thread.fetchSemanticsNode().size.height)
+        assertFullReply()
+    }
+
+    private fun setIme(root: View, bottom: Int) {
+        composeRule.runOnIdle {
+            val insets = WindowInsetsCompat.Builder()
+                .setInsets(WindowInsetsCompat.Type.ime(), Insets.of(0, 0, 0, bottom))
+                .setVisible(WindowInsetsCompat.Type.ime(), bottom > 0)
+                .build()
+            ViewCompat.dispatchApplyWindowInsets(root, insets)
+        }
+        composeRule.waitForIdle()
+    }
+
+    private fun assistantReply(text: String = REPLY) =
+        """{"role":"assistant","timestamp":1000,"content":[{"type":"text","contentIndex":0,"text":"$text"}]}"""
 
     @Test
     @Config(qualifiers = DeviceQualifiers.EN_LIGHT_412)

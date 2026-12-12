@@ -72,8 +72,6 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -171,7 +169,7 @@ import dev.bangent.app.ui.theme.Bangent
 import dev.bangent.app.ui.theme.Radius
 import dev.bangent.app.ui.theme.TextStyles
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
@@ -227,9 +225,7 @@ internal fun ChatScreen(
     val locating = searchState.selection is HistorySelection.Loading
     var previewImage by remember { mutableStateOf<UserImage?>(null) }
     var previewAttachment by remember { mutableStateOf<PickedFile?>(null) }
-    val ime = WindowInsets.ime
-    val density = LocalDensity.current
-    var submission by remember(readingVisit) { mutableStateOf(ThreadSubmission()) }
+    var submission by remember(readingVisit) { mutableIntStateOf(0) }
     var clipboardHasImage by remember(context) { mutableStateOf(hasClipboardImage(context)) }
 
     fun closeSearch() {
@@ -449,10 +445,9 @@ internal fun ChatScreen(
                     mentionFiles = state.mentionFiles,
                     onDraftChange = actions::onDraftChange,
                     onSend = { behavior ->
-                        val imeOpen = ime.getBottom(density) > 0
                         closeSearch()
                         readingVisit.interrupt()
-                        submission = ThreadSubmission(submission.sequence + 1, imeOpen)
+                        submission++
                         actions.send(behavior)
                     },
                     onStop = actions::abort,
@@ -948,14 +943,12 @@ internal const val CHAT_SEARCH_PREV_TAG = "chat_search_prev"
 internal const val CHAT_SEARCH_NEXT_TAG = "chat_search_next"
 internal const val CHAT_SEARCH_CLOSE_TAG = "chat_search_close"
 
-private data class ThreadSubmission(val sequence: Int = 0, val imeOpen: Boolean = false)
-
 @Composable
 private fun Thread(
     state: ChatUiState,
     blocks: List<Block>,
     actions: ChatActions,
-    submission: ThreadSubmission,
+    submission: Int,
     covered: Boolean,
     readingPaused: Boolean,
     readingVisit: ReadingVisit,
@@ -980,7 +973,6 @@ private fun Thread(
     val end = state.base + state.view.messages.size
     val awaiting = state.view.awaitingResponse && !apart
     val density = LocalDensity.current
-    val ime = WindowInsets.ime
     val bottomPadding = 16.dp
     val count = rows.size + (if (awaiting) 1 else 0) + (if (hasEarlier) 1 else 0) + (if (apart) 1 else 0)
     fun rowIndex(block: String): Int? {
@@ -1022,7 +1014,7 @@ private fun Thread(
     val bottomGap = with(density) { (prepend?.third ?: retainedBottomGap).toDp() }
     val bottomThresholdPx = with(LocalDensity.current) { 48.dp.roundToPx() }
     var jumpingToBottom by remember { mutableStateOf(false) }
-    var handledSubmission by remember { mutableStateOf(submission) }
+    var handledSubmission by remember { mutableIntStateOf(submission) }
     var wasCovered by remember { mutableStateOf(false) }
     val coroutineScope = rememberCoroutineScope()
 
@@ -1085,26 +1077,35 @@ private fun Thread(
     }
 
     LaunchedEffect(readingPaused) {
-        if (readingPaused && scrollState.followUntilImeClosed) {
-            scrollState = scrollState.copy(followUntilImeClosed = false)
+        if (readingPaused && scrollState.followAfterSend) {
+            scrollState = scrollState.copy(followAfterSend = false, pinnedToBottom = !listState.canScrollForward)
         }
     }
-    val imeClosed by remember(ime, density) { derivedStateOf { ime.getBottom(density) == 0 } }
-    val finishImeFollow = scrollState.followUntilImeClosed && imeClosed && !readingPaused && !apart
+    val followSend = scrollState.followAfterSend && scrollState.hasPositionedInitial && !readingPaused && !covered && !apart
+    LaunchedEffect(listState, followSend) {
+        if (!followSend) return@LaunchedEffect
+        // A later measure can move the tail without changing any transcript row keys or the IME inset.
+        snapshotFlow {
+            listState.viewportMetrics().takeIf { it.canScrollForward && !it.isScrollInProgress && !jumpingToBottom }
+        }.collectLatest { viewport ->
+            if (viewport != null && viewport.totalItemsCount > 0 && scrollState.followAfterSend && !listState.isScrollInProgress) {
+                listState.scrollToItem(viewport.totalItemsCount - 1, Int.MAX_VALUE / 2)
+            }
+        }
+    }
     val initialPositionPaused = readingPaused && !scrollState.hasPositionedInitial
-    LaunchedEffect(end, awaiting, tail, last?.id, covered, submission, finishImeFollow,
+    LaunchedEffect(end, awaiting, tail, last?.id, covered, submission,
         readingVisit.resolved, readingVisit.restore, readingVisit.keepViewport, initialPositionPaused, state.readingWindow, apart) {
         if (covered) {
             wasCovered = true
             return@LaunchedEffect
         }
-        val completeImeFollow = finishImeFollow && scrollState.followUntilImeClosed
         val justReturned = wasCovered
         wasCovered = false
         val submitted = submission != handledSubmission
         if (submitted) {
             handledSubmission = submission
-            scrollState = onPromptSubmitted(scrollState, submission.imeOpen)
+            scrollState = onPromptSubmitted(scrollState)
         }
         if (count == 0) return@LaunchedEffect
         if (!scrollState.hasPositionedInitial) {
@@ -1124,20 +1125,11 @@ private fun Thread(
                 jumpingToBottom = false
             }
             scrollState = scrollState.copy(pinnedToBottom = index == null, hasPositionedInitial = true)
-        } else if (completeImeFollow || submitted || (!apart && !justReturned && shouldAutoFollow(scrollState, listState.isScrollInProgress))) {
+        } else if (submitted || (!readingPaused && !apart && !justReturned && !scrollState.followAfterSend &&
+                shouldAutoFollow(scrollState, listState.isScrollInProgress))) {
             jumpingToBottom = true
             try {
-                if (completeImeFollow) {
-                    // Apply the Send position to the next layout, not the old keyboard-sized viewport.
-                    val beforeCloseLayout = listState.layoutInfo
-                    listState.requestScrollToItem(count - 1, Int.MAX_VALUE / 2)
-                    snapshotFlow { listState.layoutInfo }.first { it !== beforeCloseLayout }
-                    if (scrollState.followUntilImeClosed) {
-                        scrollState = scrollState.copy(followUntilImeClosed = false)
-                    }
-                } else {
-                    listState.scrollToItem(count - 1, Int.MAX_VALUE / 2)
-                }
+                listState.scrollToItem(count - 1, Int.MAX_VALUE / 2)
             } finally {
                 jumpingToBottom = false
             }
