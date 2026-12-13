@@ -823,6 +823,94 @@ test('when every attempt fails, Copy preserves the text and Retry resends the sa
   expect(view.promptReceipts).toContain(ids[0])
 })
 
+test('back during creation keeps the other draft and makes the unsent original available only by hand', async ({ page }) => {
+  await open(page)
+  await newChat(page)
+  await send(page, 'earlier conversation')
+  await expect(lastAssistantText(page)).toHaveText('ack: earlier conversation')
+  await checkBackDuringCreation(page)
+})
+
+test('back during creation between adjacent new chats also interrupts the first prompt', async ({ page }) => {
+  await open(page)
+  await expect(page.getByTestId('project-picker')).toContainText('app')
+  await checkBackDuringCreation(page)
+})
+
+async function checkBackDuringCreation(page: Page) {
+  const previous = page.url()
+  await sidebar(page).getByTestId('new-chat').click()
+  await expect(page).toHaveURL((url) => url.pathname === '/' && url.searchParams.get('project') === 'app')
+  let release!: () => void
+  const held = new Promise<void>((resolve) => { release = resolve })
+  const prompts: Array<string> = []
+  page.on('request', (req) => { if (req.url().endsWith('/prompt')) {prompts.push(req.url())} })
+  let created: string | undefined
+  await page.route('**/api/sessions', async (route) => {
+    if (route.request().method() !== 'POST') {return route.continue()}
+    const response = await route.fetch()
+    const body: { session: { id: string } } = await response.json()
+    created = body.session.id
+    await held
+    await route.fulfill({ response })
+  })
+  const original = '  not sent\n  keep this line  '
+  const input = composerInput(page)
+  await input.fill(original)
+  await page.getByTestId('send-button').click()
+  await expect.poll(() => created).toBeDefined()
+  await page.goBack()
+  await expect(page).toHaveURL(previous)
+  await expect(input).toBeEditable()
+  await input.fill('other draft')
+  const removed = page.waitForResponse((response) => response.request().method() === 'DELETE' && response.url().endsWith(`/sessions/${created}`), { timeout: 5000 })
+  release()
+  expect((await removed).ok()).toBe(true)
+  await expect(page).toHaveURL(previous)
+  await expect(input).toHaveValue('other draft')
+  await expect(input).toBeFocused()
+  await newChat(page)
+  await input.fill('fresh start')
+  await page.getByRole('button', { name: /Unsent/ }).press('Enter')
+  const dialog = page.getByRole('dialog', { name: 'Unsent' })
+  await expect(dialog.getByRole('textbox')).toHaveValue(original)
+  await expect(dialog.getByRole('textbox')).toHaveJSProperty('readOnly', true)
+  await dialog.getByRole('button', { name: 'Close' }).click()
+  await expect(input).toHaveValue('fresh start')
+  expect(prompts).toHaveLength(0)
+}
+
+test('a cold first prompt waits for the default project without losing or auto-sending the draft', async ({ page }) => {
+  let release!: () => void
+  const held = new Promise<void>((resolve) => { release = resolve })
+  await page.route('**/api/projects', async (route) => {
+    const response = await route.fetch()
+    await held
+    await route.fulfill({ response })
+  })
+  const creates: Array<string> = []
+  page.on('request', (req) => {
+    if (req.method() === 'POST' && req.url().endsWith('/api/sessions')) {creates.push(req.url())}
+  })
+  await open(page)
+  const input = composerInput(page)
+  await input.fill('before projects')
+  try {
+    await input.press('Enter')
+    await expect(page.getByTestId('chat-status')).toContainText('Loading projects')
+    await expect(input).toBeEditable()
+    await expect(input).toHaveValue('before projects')
+    await input.fill('edited before projects')
+    expect(creates).toHaveLength(0)
+  } finally {release()}
+  await expect(page.getByTestId('project-picker')).toContainText('app')
+  await expect(input).toHaveValue('edited before projects')
+  expect(creates).toHaveLength(0)
+  await page.getByTestId('send-button').click()
+  await expect(lastAssistantText(page)).toHaveText('ack: edited before projects')
+  expect(creates).toHaveLength(1)
+})
+
 test('an unconfirmed first message can be reopened from a fresh list after switching away during delivery', async ({ page }) => {
   await open(page)
   await newChat(page)

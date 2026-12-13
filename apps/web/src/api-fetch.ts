@@ -11,6 +11,12 @@ function readCookie(name: string): string | undefined {
   return undefined
 }
 
+/** A change of login in another tab replaces the session-bound cookie, even for the same owner. */
+export function currentLogin(): () => boolean {
+  const initial = typeof document === 'undefined' ? undefined : readCookie(csrfCookie)
+  return () => initial !== undefined && readCookie(csrfCookie) === initial
+}
+
 /** Leaves the app for the sign-in page, keeping the current page as `next`. */
 export function goToLogin(): void {
   if (authPages.has(window.location.pathname)) {return}
