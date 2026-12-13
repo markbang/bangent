@@ -595,13 +595,15 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
     setStartError(undefined)
     const reuse = created
     const body = currentProject === '.' ? {} : { project: currentProject }
+    const wasRemoved = plainFirst ? rail.trackCreation() : undefined
     const made = reuse === undefined ? await api.sessions.create(body).catch((error: unknown) => {
       if (creation.current === attempt) {setStartError(message(error))}
       return undefined
     }) : undefined
+    const removed = wasRemoved?.(made?.id)
     if (finish && !finish()) {return}
     const id = reuse ?? made?.id
-    if (id !== undefined && creation.current !== attempt && reuse === undefined) {
+    if (id !== undefined && creation.current !== attempt && reuse === undefined && !removed) {
       void api.sessions.delete(id).catch((error: unknown) => warn('Deleting the unused session failed', error))
     }
     if (id !== undefined && creation.current === attempt) {

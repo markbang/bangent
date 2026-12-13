@@ -17,6 +17,29 @@ import { useFirstPrompts } from './use-submissions'
 /** Sessions in one page: enough to fill the rail, few enough to read in one query. */
 const pageSize = 30
 
+/** Project deletion can remove a newly created row before its 201 reaches the page. Keep at most one page of
+ * exact removal IDs while replies are outstanding. Missing evidence falls back to the usual cleanup. */
+export function createRemovalTracker() {
+  const removed = new Set<string>()
+  let pending = 0
+  return {
+    begin: () => {
+      pending++
+      return (id: string | undefined) => {
+        const gone = id !== undefined && removed.delete(id)
+        if (--pending === 0) {removed.clear()}
+        return gone
+      }
+    },
+    record(event: Exclude<SessionListEvent, { type: 'ready' }>) {
+      if (pending === 0) {return}
+      if (event.type === 'upsert') {removed.delete(event.session.id)}
+      else if (removed.size < pageSize) {removed.add(event.id)}
+    },
+    clear: () => removed.clear(),
+  }
+}
+
 /** What the rail shows: one project (none: all of them) and the search text. */
 type SessionView = { scope: string | undefined; q: string }
 
@@ -80,6 +103,7 @@ function placeIn(page: Page, entry: SessionListEntry, belongs: boolean): Page {
  */
 export function useSessionList(enabled: boolean) {
   const { unconfirmed: firstPrompts, sessionChanged } = useFirstPrompts()
+  const [removals] = useState(createRemovalTracker)
   const [view, setViewState] = useState<SessionView>()
   const [live, setLive] = useState<Page>(empty)
   const [archived, setArchived] = useState<Page>(empty)
@@ -315,6 +339,7 @@ export function useSessionList(enabled: boolean) {
   })
 
   const apply = useEffectEvent((event: Exclude<SessionListEvent, { type: 'ready' }>) => {
+    removals.record(event)
     if (event.type === 'remove') {
       sessionChanged(event.id, null)
       const wasArchived = archivedStateRef.current[event.id] ?? archivedRef.current.rows.some((row) => row.id === event.id)
@@ -359,7 +384,10 @@ export function useSessionList(enabled: boolean) {
     document.addEventListener('visibilitychange', onVisible)
     window.addEventListener('online', onVisible)
     void watchSessionListLoop({
-      watch: (signal) => api.sessions.watchList({ signal }),
+      async *watch(signal) {
+        try {yield* api.sessions.watchList({ signal })}
+        finally {removals.clear()}
+      },
       signal: abort.signal,
       onReady: () => {
         if (listening.current) {resync()}
@@ -377,7 +405,7 @@ export function useSessionList(enabled: boolean) {
       document.removeEventListener('visibilitychange', onVisible)
       window.removeEventListener('online', onVisible)
     }
-  }, [enabled, markRestarting])
+  }, [enabled, markRestarting, removals])
 
   const rename = async (id: string, title: string) => {
     const token = Symbol()
@@ -474,6 +502,7 @@ export function useSessionList(enabled: boolean) {
   }
 
   return {
+    trackCreation: removals.begin,
     unconfirmed,
     sessionChanged,
     loading,
