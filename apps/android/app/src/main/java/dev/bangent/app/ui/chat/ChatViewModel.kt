@@ -32,6 +32,7 @@ import dev.bangent.app.data.ComposerModel
 import dev.bangent.app.data.DELIVERY_BACKOFF_MS
 import dev.bangent.app.data.Delivery
 import dev.bangent.app.data.deliver
+import dev.bangent.app.data.FirstPromptDrafts
 import dev.bangent.app.data.ForkPointDto
 import dev.bangent.app.data.MAX_ATTACHMENTS
 import dev.bangent.app.data.MAX_ATTACHMENT_BYTES
@@ -224,7 +225,9 @@ class ChatViewModel internal constructor(
         private set
     private var earlierJob: Job? = null
     private var submittedBeforeSnapshot = false
+    private var newSession = false
     private var draftEdit = 0L
+    private var savedFirstDraft: FirstPromptDrafts.Revision? = null
     private var submission: ComposerSubmission? = null
     private var attachmentJob: Job? = null
     internal val historySearch = SessionHistorySearch(api, sessionId, viewModelScope)
@@ -232,7 +235,17 @@ class ChatViewModel internal constructor(
         scope = viewModelScope,
         debounceMs = draftDebounceMs,
         retryInitialMs = draftRetryInitialMs,
-        save = { draft -> api.saveDraft(sessionId, draft) },
+        save = { draft ->
+            val current = _state.value
+            val revision = if (current.draft == draft && current.isFirstText() && viewModelScope.isActive && canFlush()) {
+                api.firstPromptDrafts.beginSave(sessionId, draft)
+            } else {
+                api.firstPromptDrafts.forget(sessionId)
+                null
+            }
+            api.saveDraft(sessionId, draft)
+            savedFirstDraft = revision
+        },
         onFailureStateChanged = { failed ->
             _state.update { if (it.draftSaveFailed == failed) it else it.copy(draftSaveFailed = failed) }
         },
@@ -326,6 +339,7 @@ class ChatViewModel internal constructor(
                     _state.update { it.copy(error = textOf(R.string.session_expired)) }
                 },
                 onMissing = {
+                    api.firstPromptDrafts.forget(sessionId)
                     cancelAttachmentPick()
                     _state.update { it.copy(error = textOf(R.string.error_not_found), deleted = true) }
                 },
@@ -338,8 +352,13 @@ class ChatViewModel internal constructor(
         val draftToken = draftSaver.snapshotToken()
         return try {
             val snapshot = api.snapshot(sessionId)
+            newSession = snapshot.session.id == sessionId && !snapshot.session.hasMessages && snapshot.trust == null
             installHistoryAnchor(HistoryAnchor.from(sessionId, snapshot))
-            val adoptDraft = submission == null && draftSaver.applyServerSnapshot(draftToken, snapshot.draft, _state.value.draft)
+            // Treat a receipted local edit as already empty, including the close-flush baseline. Never clear by PUT here.
+            val restoredDraft = if (submission == null && canFlush() && draftToken >= 0 && draftToken == draftSaver.snapshotToken()) {
+                api.firstPromptDrafts.restore(sessionId, snapshot)
+            } else snapshot.draft
+            val adoptDraft = submission == null && draftSaver.applyServerSnapshot(draftToken, restoredDraft, _state.value.draft)
             _state.update {
                 it.copy(
                     loading = false,
@@ -351,7 +370,7 @@ class ChatViewModel internal constructor(
                     cwd = snapshot.session.cwd.orEmpty(),
                     shared = snapshot.session.shared,
                     archived = if (it.archiving) it.archived else snapshot.session.archived,
-                    draft = if (adoptDraft) snapshot.draft else it.draft,
+                    draft = if (adoptDraft) restoredDraft else it.draft,
                     trust = snapshot.trust,
                     historyBefore = snapshot.history.before,
                     traceEpoch = snapshot.traceEpoch,
@@ -367,7 +386,10 @@ class ChatViewModel internal constructor(
         } catch (failure: Throwable) {
             if (failure is CancellationException) throw failure
             val missing = failure is AppFailure.Http && failure.status == 404
-            if (missing) cancelAttachmentPick()
+            if (missing) {
+                api.firstPromptDrafts.forget(sessionId)
+                cancelAttachmentPick()
+            }
             val message = errorMessage(failure, R.string.error_open_chat)
             _state.update {
                 val initialFailure = !it.loaded && !missing
@@ -551,7 +573,15 @@ class ChatViewModel internal constructor(
     fun setDraft(text: String) {
         if (text == _state.value.draft) return
         draftEdit++
+        savedFirstDraft = null
+        api.firstPromptDrafts.forget(sessionId)
         _state.update { it.copy(draft = text) }
+    }
+
+    private fun ChatUiState.isFirstText(): Boolean {
+        val text = draft.trim()
+        return newSession && loaded && !deleted && !hasMessages && !running && !awaitingResponse && view.promptReceipts.isEmpty() &&
+            attachments.isEmpty() && text.isNotEmpty() && !text.startsWith('!') && !text.startsWith('/')
     }
 
     override fun send(behavior: String?) {
@@ -579,6 +609,11 @@ class ChatViewModel internal constructor(
             uploaded = previous?.uploaded,
         )
         submission = attempt
+        if (behavior == null && current.isFirstText() && (previous == null || previous.edit == draftEdit)) {
+            api.firstPromptDrafts.submitted(sessionId, savedFirstDraft, current.draft, attempt.requestId)
+        } else {
+            api.firstPromptDrafts.forget(sessionId)
+        }
         draftSaver.cancelPending()
         _state.update { it.copy(sending = true, error = null) }
         viewModelScope.launch {
@@ -602,6 +637,7 @@ class ChatViewModel internal constructor(
                     val failure = delivery.failure
                     if (failure is AppFailure.Http && failure.code == "attachment-not-found") attempt.uploaded = null
                     if (!keepFailed(attempt)) return@launch
+                    api.firstPromptDrafts.resolved(sessionId, attempt.requestId)
                     if (failure is AppFailure.Http && failure.code == "trust-required") refresh()
                     failSubmission(attempt, errorMessage(failure, R.string.error_send_message))
                 }
@@ -634,6 +670,7 @@ class ChatViewModel internal constructor(
     private fun finishSubmission(attempt: ComposerSubmission) {
         if (submission !== attempt) return
         submission = null
+        api.firstPromptDrafts.resolved(sessionId, attempt.requestId)
         val current = _state.value
         val clearDraft = draftEdit == attempt.edit && current.draft == attempt.draft
         _state.update {

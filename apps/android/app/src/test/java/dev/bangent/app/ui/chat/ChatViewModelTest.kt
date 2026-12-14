@@ -10,6 +10,7 @@ import dev.bangent.app.data.ApiClient
 import dev.bangent.app.data.AppPreferences
 import dev.bangent.app.data.AuthState
 import dev.bangent.app.data.AttachmentPick
+import dev.bangent.app.data.BashBody
 import dev.bangent.app.data.Block
 import dev.bangent.app.data.DraftBody
 import dev.bangent.app.data.PromptBody
@@ -981,6 +982,158 @@ class ChatViewModelTest {
         assertEquals(draft, saved.get())
         assertEquals("first loaded composer on each reopen", listOf("", ""), draftsOnReopen.map { it.firstOrNull() })
         assertTrue("accepted draft reappeared: $draftsOnReopen", draftsOnReopen.flatten().all { it.isEmpty() })
+    }
+
+    @Test
+    fun `only the sending account session and exact receipt can hide a saved first draft`() = runBlocking {
+        val chat = ReopenChat()
+        val id = chat.submit()
+        assertEquals(chat.text, chat.read(receipt = null))
+        assertEquals(chat.text, chat.read(receipt = "another-request"))
+        assertEquals(chat.text, chat.read(session = "copy"))
+        assertEquals(chat.text, chat.read(client = createApi(chat.server)))
+        assertEquals("", chat.read())
+        chat.saved.set("replacement")
+        assertEquals("replacement", chat.read())
+        chat.saved.set(chat.text)
+        assertEquals(chat.text, chat.read(receipt = id))
+    }
+
+    @Test
+    fun `a matching receipt does not claim a restored or unconfirmed edit or a later prompt`() = runBlocking {
+        for (chat in listOf(
+            ReopenChat(restored = true), ReopenChat(holdSave = true), ReopenChat(later = true),
+            ReopenChat(text = "/extension"), ReopenChat(text = "!example"),
+        )) {
+            chat.submit()
+            assertEquals(chat.text, chat.read())
+        }
+    }
+
+    @Test
+    fun `retyping even the same text after sending or during a reopen wins over the old receipt`() = runBlocking {
+        val retyped = ReopenChat()
+        retyped.submit(retype = true)
+        assertEquals(retyped.text, retyped.read())
+
+        for (replacement in listOf("first text", "new draft")) {
+            val chat = ReopenChat()
+            chat.submit()
+            assertEquals(replacement, chat.read(editDuringSnapshot = replacement))
+            assertEquals(replacement, chat.read())
+        }
+    }
+
+    @Test
+    fun `switching signing out and deleting discard accepted draft ownership even after restore`() = runBlocking {
+        for (action in listOf("switch", "sign out", "delete")) {
+            val chat = ReopenChat()
+            val accounts = AccountViewModelStores()
+            accounts.sync(AuthState.SignedIn("http://one.example", "owner@example.test", chat.api))
+            chat.submit()
+            assertEquals("", chat.read())
+            withContext(mainDispatcher) {
+                when (action) {
+                    "switch" -> accounts.sync(AuthState.SignedIn("http://two.example", "other@example.test", createApi(chat.server)))
+                    "sign out" -> accounts.sync(AuthState.Loading)
+                    "delete" -> chat.api.deleteSession("first")
+                    else -> error("unknown account or chat action: $action")
+                }
+            }
+            assertEquals(action, chat.text, chat.read())
+        }
+    }
+
+    private inner class ReopenChat(
+        val text: String = "first text",
+        private val restored: Boolean = false,
+        private val holdSave: Boolean = false,
+        private val later: Boolean = false,
+    ) {
+        val saved = AtomicReference(if (restored) text else "")
+        private val received = CompletableDeferred<String>()
+        private val included = AtomicReference<String?>(null)
+        private val saveStarted = CompletableDeferred<Unit>()
+        private val release = CountDownLatch(1).also { latches += it }
+        private val pauseSnapshot = AtomicBoolean(false)
+        private val snapshotStarted = CompletableDeferred<Unit>()
+        private val resumeSnapshot = CountDownLatch(1).also { latches += it }
+        private val idle = Channel<Unit>(Channel.UNLIMITED)
+        private val http = newHttpClient().apply { dispatcher.idleCallback = Runnable { idle.trySend(Unit) } }
+        val server = startServer { request ->
+            when {
+                request.method == "DELETE" -> MockResponse.Builder().code(204).build()
+                request.method == "GET" -> {
+                    val draft = saved.get()
+                    if (pauseSnapshot.getAndSet(false)) {
+                        snapshotStarted.complete(Unit)
+                        resumeSnapshot.await()
+                    }
+                    val messages = if (later || received.isCompleted) user("previous message") else ""
+                    jsonAnswer("""{
+                        "session":{"id":${quoted(request.url.pathSegments.last())}},"draft":${quoted(draft)},
+                        "view":{"messages":[$messages],"promptReceipts":[${included.get()?.let(::quoted).orEmpty()}]}
+                    }""")
+                }
+                request.url.encodedPath.endsWith("/draft") -> {
+                    saved.set(AppPreferences.json.decodeFromString<DraftBody>(request.body!!.utf8()).draft)
+                    if (saveStarted.complete(Unit) && holdSave) release.await()
+                    MockResponse.Builder().code(204).build()
+                }
+                else -> {
+                    val id = if (request.url.encodedPath.endsWith("/bash")) {
+                        AppPreferences.json.decodeFromString<BashBody>(request.body!!.utf8()).requestId
+                    } else promptBody(request).requestId
+                    received.complete(requireNotNull(id))
+                    release.await()
+                    ambiguousResponse()
+                }
+            }
+        }
+        val api = ApiClient(server.url("/"), http, http, { "csrf" }) {}
+
+        suspend fun submit(retype: Boolean = false): String = withTimeout(5_000) {
+            val (vm, store) = withContext(mainDispatcher) { createViewModel(server, "first", api = api, draftDebounceMs = 0) }
+            idle.receive()
+            if (!restored) {
+                withContext(mainDispatcher) { vm.onDraftChange(text) }
+                if (holdSave) saveStarted.await() else idle.receive()
+            }
+            assertEquals(text, saved.get())
+            withContext(mainDispatcher) { vm.send() }
+            val id = received.await()
+            withContext(mainDispatcher) {
+                if (retype) {
+                    vm.onDraftChange("")
+                    vm.onDraftChange(text)
+                }
+                store.clear()
+            }
+            release.countDown()
+            requireNotNull(flushScope.coroutineContext[Job]).children.toList().joinAll()
+            id
+        }
+
+        suspend fun read(
+            session: String = "first",
+            client: ApiClient = api,
+            receipt: String? = received.getCompleted(),
+            editDuringSnapshot: String? = null,
+        ): String = withTimeout(5_000) {
+            included.set(receipt)
+            pauseSnapshot.set(editDuringSnapshot != null)
+            val (vm, store) = withContext(mainDispatcher) { createViewModel(server, session, api = client) }
+            if (editDuringSnapshot != null) {
+                snapshotStarted.await()
+                withContext(mainDispatcher) { vm.onDraftChange(editDuringSnapshot) }
+                resumeSnapshot.countDown()
+            }
+            val state = vm.state.first { it.loaded }
+            assertEquals(listOfNotNull(receipt), state.view.promptReceipts)
+            withContext(mainDispatcher) { store.clear() }
+            requireNotNull(flushScope.coroutineContext[Job]).children.toList().joinAll()
+            state.draft
+        }
     }
 
     @Test
