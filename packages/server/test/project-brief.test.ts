@@ -35,6 +35,88 @@ async function chat(id: string, text: string) {
   return (await follow(server, id, settled, { from })).view
 }
 
+async function waitForSummary(base: string, decision: string) {
+  const summaries = new Bun.Glob('data/project-memory/**/memory_summary.md')
+  for (let i = 0; i < 100; i++) {
+    for (const file of summaries.scanSync({ cwd: base, absolute: true })) {
+      if ((await Bun.file(file).text()).includes(decision)) {return}
+    }
+    await Bun.sleep(50)
+  }
+  throw new Error(`No consolidated decision: ${server.logs.join('; ')}`)
+}
+
+test('a user decision survives other chats and restart, but not deletion of its source', async () => {
+  const base = tempBase()
+  server = await boot(base, { env: { BANGENT_MEMORY_IDLE_MS: '30' } })
+  server.pi.projects.create('Atlas')
+  const first = await server.session('Atlas')
+  expect(assistantText(await chat(first, '[[decision: Decision: 展会选址杭州]]'))).toBe('OK')
+  await waitForSummary(base, '展会选址杭州')
+  await server.close()
+  server = await boot(base)
+  server.pi.projects.create('Other')
+  for (let i = 0; i < 4; i++) {await chat(await server.session('Atlas'), `unrelated ${i}`)}
+  const shared = await server.session('Atlas')
+  await server.call('PATCH', `/api/sessions/${shared}`, { shared: true })
+  expect(assistantText(await chat(shared, '[[recall]]'))).not.toContain('杭州')
+  expect(assistantText(await chat(await server.session('Other'), '[[recall]]'))).not.toContain('杭州')
+  const next = await server.session('Atlas')
+  const answer = assistantText(await chat(next, '[[recall]] 展会选址在哪里？'))
+  expect(answer).toContain('展会选址杭州')
+  expect(answer).toContain(first)
+  await server.call('DELETE', `/api/sessions/${next}`)
+  expect((await server.call('DELETE', `/api/sessions/${first}`)).status).toBe(200)
+  expect(assistantText(await chat(await server.session('Atlas'), '[[recall]] 展会选址在哪里？'))).not.toContain('杭州')
+}, 45_000)
+
+test('disabling recall still honors archive and project deletion across restarts', async () => {
+  const base = tempBase()
+  const enabled = { env: { BANGENT_MEMORY_IDLE_MS: '20' } }
+  server = await boot(base, enabled)
+  server.pi.projects.create('Atlas')
+  server.pi.projects.create('Other')
+  const source = await server.session('Atlas')
+  await chat(source, '[[decision: Decision: 杭州]]')
+  await waitForSummary(base, '杭州')
+  await chat(await server.session('Other'), '[[decision: Decision: 南京]]')
+  await waitForSummary(base, '南京')
+  await server.close()
+  server = await boot(base, { env: { BANGENT_MEMORY_IDLE_MS: '0' } })
+  expect(assistantText(await chat(await server.session('Atlas'), '[[recall]]'))).not.toContain('杭州')
+  expect((await server.call('PATCH', `/api/sessions/${source}`, { archived: true })).status).toBe(200)
+  expect((await server.call('DELETE', '/api/projects/Other')).status).toBe(204)
+  await server.close()
+  server = await boot(base)
+  server.pi.projects.create('Other')
+  expect(assistantText(await chat(await server.session('Atlas'), '[[recall]]'))).not.toContain('杭州')
+  expect(assistantText(await chat(await server.session('Other'), '[[recall]]'))).not.toContain('南京')
+}, 45_000)
+
+test('the daily project budget includes consolidation and survives a restart', async () => {
+  const base = tempBase()
+  const enabled = { env: { BANGENT_MEMORY_IDLE_MS: '20' } }
+  server = await boot(base, enabled)
+  server.pi.projects.create('Atlas')
+  const source = await server.session('Atlas')
+  const records = new Bun.Glob('data/project-memory/**/rollout_summaries/*.md')
+  const count = () => [...records.scanSync({ cwd: base })].length
+  for (let i = 1; i <= 11; i++) {
+    await chat(source, `[[decision: Decision: Venue ${i}]]`)
+    if (i === 1) {await waitForSummary(base, 'Venue 1')}
+    for (let attempts = 0; attempts < 100 && count() < i; attempts++) {await Bun.sleep(30)}
+    expect(count()).toBe(i)
+  }
+  await server.close()
+  server = await boot(base, enabled)
+  await chat(source, '[[decision: Decision: Overflow]]')
+  server.pi.projects.create('Other')
+  await chat(await server.session('Other'), '[[decision: Decision: Elsewhere]]')
+  await waitForSummary(base, 'Elsewhere')
+  expect(count()).toBe(12)
+  expect(assistantText(await chat(await server.session('Atlas'), '[[recall]]'))).not.toContain('Overflow')
+}, 45_000)
+
 test('a normal chat picks up completed work across a restart without a command or an extra turn', async () => {
   const base = tempBase()
   server = await boot(base)

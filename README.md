@@ -6,11 +6,13 @@ A self-hosted web client for [Pi](https://pi.dev), for one owner. Start a coding
 
 ## Pick up a project in a fresh chat
 
-Open a chat in the same project and ask “Where did we leave off?” No command or extra model call is required. Unshared chats automatically use completed assistant reply excerpts from up to three recent chats in this account and project (about 1,000 characters each). Only the last 128 KiB of each transcript is read; archived, deleted and running chats are skipped. User messages, thinking and tool results are not extracted directly, but a reply may quote them. Excerpts go to the current model without storing a separate copy.
+Open a private chat in the same project and ask “Where did we leave off?” No commands needed. For an immediate handoff, Pi includes completed assistant reply excerpts from up to three recent private chats in this account and project (about 1,000 characters each, from the last 128 KiB of each transcript). It skips archived, deleted and running chats.
 
-For lasting decisions, optionally use `/handoff` to review a model-drafted brief, or `/brief` to write, edit or clear it. While a brief is saved, automatic context only adds newer replies.
+For longer-term recall, [pi-codex-memory](https://github.com/buYoung/pi-packages/tree/main/apps/pi-codex-memory) runs in the agent after a successful turn and 90 seconds of inactivity by default. It sends recent user and assistant text (not tool results or thinking) and, for consolidation, existing project memories to the chat's model. This uses provider quota: up to 12 background calls per account and project per UTC day. Set `BANGENT_MEMORY_IDLE_MS=0` and restart the agent to disable generation and recall without erasing stored memories or disabling immediate handoffs.
 
-Briefs live in the database per account and project, independently of chats. The current brief goes to the model with each chat request. Keep sensitive information out. Deleting a chat keeps the brief; deleting the project through Bangent removes it. Clearing cannot retract text already sent to a model or included in replies.
+Private chats receive the project summary and relevant excerpts as background, not visible messages. SQLite and Markdown copies live in `project-memory/` beside the agent database. Sharing, archiving or deleting a chat removes its automatic memories and invalidates the summary. Deleting the project through Bangent clears its memories. This cannot retract text already sent to a model or repeated in another chat.
+
+For a reviewed record, optionally use `/handoff` to draft a brief or `/brief` to write, edit or clear it. The brief goes to the model with every project chat request, including shared chats, and takes priority over automatic memories. Deleting a chat keeps the brief; deleting the project removes it. Keep sensitive information out of chats and briefs.
 
 ## Deploy
 

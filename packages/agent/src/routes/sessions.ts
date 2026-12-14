@@ -135,6 +135,7 @@ export function sessionRoutes(app: AgentRoutes, { pi, deleted }: RouteDeps, { ac
         row = moved
       }
     }
+    if (shared === true || archived === true) {pi.memory?.forget(ownerSessions(c).userId, row.cwd, row.id)}
     if (shared !== undefined) {
       const updated = ownerSessions(c).setShared(row.id, shared)
       if (!updated) {throw new ApiError(404, 'session-not-found', `No session ${row.id}.`)}
@@ -159,6 +160,7 @@ export function sessionRoutes(app: AgentRoutes, { pi, deleted }: RouteDeps, { ac
     const row = rowOf(c)
     await hosts.stop(row.id)
     const owner = ownerSessions(c)
+    pi.memory?.forget(owner.userId, row.cwd, row.id)
     const at = owner.markDeleted(row.id)
     if (at !== undefined) {deleted.deleted(row.id, at)}
     rail.changed(owner, row.id)

@@ -12,6 +12,7 @@ import { AgentDir, fileStamp } from './pi/agent-dir'
 import { assertPiVersion } from './pi/cli'
 import type { Sandbox } from './pi/sandbox-tools'
 import { briefExtension } from './pi/project-brief'
+import { ProjectMemory } from './pi/project-memory'
 import { SessionHosts } from './pi/hosts'
 import { DEFAULT_NPM_TIMEOUT_MS, installedExtensions, isPackageName, packageExtensionPaths, runNpm } from './pi/npm-extensions'
 import { probePi } from './pi/probe';
@@ -183,6 +184,7 @@ export interface PiService {
   settings: Settings
   protectedPaths?: Array<string>
   platformAccess?: PlatformAccess
+  memory?: ProjectMemory
   hosts: SessionHosts
   projects: Projects
   trust: ProjectTrust
@@ -398,17 +400,20 @@ export async function startPiService({ env = process.env, cwd = process.cwd(), d
     log(describe(config, sandbox && env.BANGENT_SANDBOX_URL))
   }
 
+  const hostIdleMs = idleMs ?? (Number(env.BANGENT_PI_IDLE_MS) || 10 * 60_000)
+  const delay = Number(env.BANGENT_MEMORY_IDLE_MS ?? Math.min(90_000, hostIdleMs / 2))
+  const memory = new ProjectMemory(join(dataDir, 'project-memory'), delay > 0 && delay < hostIdleMs ? delay : 0, log)
   const hosts = new SessionHosts({
     start: (spec, sessionId) => {
       const projectId = projects.idOf(spec.cwd)
       const context = () => ({ sessionId: sessionId(), projectId })
       const commandEnv = () => ({ BANGENT_BASE_URL: baseUrl, BANGENT_API_KEY: platformAccess.sessionKey(sessionId()), BANGENT_SESSION_ID: sessionId(), BANGENT_PROJECT_ID: projectId })
       const factory = createBangentExtension({ baseUrl, apiKey: platformAccess.ownerKey, context, fetch: platformFetch })
-      const brief = spec.brief ? [{ name: 'project-brief', factory: briefExtension(spec.brief, projectId, redact, sessionId) }] : []
+      const brief = spec.brief ? [{ name: 'project-brief', factory: briefExtension(spec.brief, projectId, redact, sessionId, memory) }] : []
       return { ...host, agentDir: agent.path, redact, extensions: [...host.extensions, ...brief, { name: 'bangent', factory }, { name: 'upload', factory: upload }], commandEnv, ...(sandbox && { sandbox: { ...sandbox, commandEnv } }) }
     },
     version: (sessionCwd) => [agentVersion(), ...agentStartFiles.map((name) => fileStamp(join(agent.path, name))), ...projectStartFiles.map((name) => fileStamp(join(sessionCwd, name)))].join('|'),
-    idleMs: idleMs ?? (Number(env.BANGENT_PI_IDLE_MS) || 10 * 60_000),
+    idleMs: hostIdleMs,
     log,
   })
 
@@ -557,6 +562,7 @@ export async function startPiService({ env = process.env, cwd = process.cwd(), d
     config,
     platformAccess,
     protectedPaths: [dataDir, databasePath],
+    memory,
     hosts,
     projects,
     trust,
@@ -610,12 +616,14 @@ export async function startPiService({ env = process.env, cwd = process.cwd(), d
     async close() {
       await writes
       await probing?.catch(() => {})
+      await memory.close()
       await hosts.close()
       fake?.stop()
     },
     async suspend() {
       await writes
       await probing?.catch(() => {})
+      await memory.close()
       await hosts.suspend()
       fake?.stop()
     },

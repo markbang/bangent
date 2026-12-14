@@ -89,6 +89,16 @@ export class FakeProvider {
     const last = body.messages.at(-1)
     if (!last) { return new Response('Expected at least one message.', { status: 400 }) }
     const text = textOf(last.content)
+    const system = textOf(body.messages[0]?.content)
+    if (system.includes('rollout_summary') && text.includes('"rendered_conversation":')) {
+      const decision = /\[\[decision: (.+?)\]\]/.exec(text)?.[1] ?? ''
+      return this.sse(reply, [JSON.stringify({ rollout_summary: decision, rollout_slug: decision ? 'decision' : '' })])
+    }
+    if (system.includes('memory_summary') && text.startsWith('{"memory_version":2,')) {
+      const fact = /Decision: ([^\\"]+)/.exec(text)?.[1] ?? ''
+      return this.sse(reply, [JSON.stringify({ memory_summary: `v1\n## User Profile\n## User preferences\n## General Tips\n## What's in Memory\n${fact}` })])
+    }
+    if (text.startsWith('[[decision: ')) {return this.sse(reply, ['OK'])}
     const http = /\[\[http:(\d{3})\]\]/.exec(text)
     if (last.role !== 'tool' && http) {
       const status = Number(http[1])
@@ -105,7 +115,7 @@ export class FakeProvider {
     if (read) {return this.sse(reply, ['Reading ', 'the file.'], { name: 'read', arguments: JSON.stringify({ path: read[1] }) })}
     if (bash) {return this.sse(reply, ['Running ', 'the command.'], { name: 'bash', arguments: JSON.stringify({ command: bash[1] }) })}
     if (write) {return this.sse(reply, ['Writing ', 'the file.'], { name: 'write', arguments: JSON.stringify({ path: write[1], content: write[2] }) })}
-    if (text === '[[recall]]') {return this.sse(reply, [body.messages.filter(message => message.role === 'user').map(message => textOf(message.content)).join('\n')])}
+    if (text.startsWith('[[recall]]')) {return this.sse(reply, [body.messages.filter(message => message.role === 'user').map(message => textOf(message.content)).join('\n')])}
     if (text.includes('[[echo]]')) {return this.sse(reply, [text.replace('[[echo]]', '').trim()])}
     const slowStart = text.includes('[[slow-start]]')
     if (slowStart || text.includes('[[slow]]')) {return this.sse(reply, Array.from({ length: 60 }, (_, i) => `w${i} `), undefined, 100, slowStart ? 3000 : 100)}
