@@ -237,7 +237,13 @@ data class DirectoryEntryDto(val name: String = "", val kind: String = "file") {
 }
 
 @Serializable
-data class DirectoryDto(val entries: List<DirectoryEntryDto> = emptyList())
+data class RecentEditDto(val path: String, val sessionId: String, val title: String)
+
+@Serializable
+data class DirectoryDto(
+    val entries: List<DirectoryEntryDto> = emptyList(),
+    val recent: List<RecentEditDto> = emptyList(),
+)
 
 @Serializable
 data class FileListDto(val files: List<String> = emptyList())

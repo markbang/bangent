@@ -220,5 +220,6 @@ export type AttachmentUploadAnswer = { upload: AttachmentUpload; attachment?: At
 export type AttachmentChunkAnswer = { offset: number; attachment?: AttachmentReference }
 
 export type DirectoryEntry = { name: string; kind: 'folder' | 'file' }
-export type DirectoryList = { entries: Array<DirectoryEntry> }
+export type RecentEdit = { path: string; sessionId: string; title: string }
+export type DirectoryList = { entries: Array<DirectoryEntry>; recent?: Array<RecentEdit> }
 export type FileList = { files: Array<string> }

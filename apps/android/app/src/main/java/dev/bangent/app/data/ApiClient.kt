@@ -415,8 +415,11 @@ class ApiClient(
     suspend fun toolResult(sessionId: String, callId: String): ToolResultAnswer =
         get(sessionUrl(sessionId, "tool-result").newBuilder().addQueryParameter("call", callId).build())
 
-    suspend fun directory(sessionId: String, dir: String): DirectoryDto =
-        get(sessionUrl(sessionId, "files").newBuilder().addQueryParameter("dir", dir).build())
+    suspend fun directory(sessionId: String, dir: String): DirectoryDto {
+        val url = sessionUrl(sessionId, "files").newBuilder().addQueryParameter("dir", dir)
+        if (dir.isEmpty()) url.addQueryParameter("recent", "1")
+        return get(url.build())
+    }
 
     suspend fun searchFiles(sessionId: String, query: String): FileListDto =
         get(sessionUrl(sessionId, "files").newBuilder().addQueryParameter("q", query).build())

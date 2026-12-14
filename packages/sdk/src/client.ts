@@ -208,6 +208,7 @@ export function createClient({ baseUrl = '', fetch: send = (input, init) => glob
       delete: async (sessionId: string) => void (await call(paths.session(sessionId), { method: 'DELETE' })),
       restore: async (sessionId: string): Promise<SessionSummary> => (await read<SessionAnswer>(paths.restore(sessionId), { method: 'POST' })).session,
       preview: async (sessionId: string, path: string, options?: CallOptions) => (await call(paths.preview(sessionId, path), options)).blob(),
+      rootDirectory: (sessionId: string, options?: CallOptions) => read<DirectoryList>(`${paths.files(sessionId)}?dir=&recent=1`, { ...options }),
       directory: async (sessionId: string, directory: string, options?: CallOptions) =>
         (await read<DirectoryList>(`${paths.files(sessionId)}?dir=${encodeURIComponent(directory)}`, { ...options })).entries,
       files: async (sessionId: string, query: string, options?: CallOptions): Promise<Array<string>> =>

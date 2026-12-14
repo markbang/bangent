@@ -35,6 +35,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Folder
@@ -98,13 +99,13 @@ interface FilesActions {
 }
 
 @Composable
-fun FilesScreen(viewModel: FilesViewModel, onClose: () -> Unit) {
+fun FilesScreen(viewModel: FilesViewModel, onClose: () -> Unit, onOpenChat: (String) -> Unit) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    FilesScreen(state, viewModel, onClose)
+    FilesScreen(state, viewModel, onClose, onOpenChat)
 }
 
 @Composable
-fun FilesScreen(state: FilesUiState, viewModel: FilesActions, onClose: () -> Unit) {
+fun FilesScreen(state: FilesUiState, viewModel: FilesActions, onClose: () -> Unit, onOpenChat: ((String) -> Unit)? = null) {
     val viewing = state.viewing
     BackHandler(enabled = viewing != null, onBack = viewModel::back)
     Column(
@@ -122,7 +123,7 @@ fun FilesScreen(state: FilesUiState, viewModel: FilesActions, onClose: () -> Uni
         ) { currentPath ->
             Column(Modifier.fillMaxSize()) {
                 if (currentPath == null) {
-                    Tree(state, viewModel, onClose)
+                    Tree(state, viewModel, onClose, onOpenChat)
                 } else {
                     Viewer(
                         path = currentPath,
@@ -137,7 +138,7 @@ fun FilesScreen(state: FilesUiState, viewModel: FilesActions, onClose: () -> Uni
 }
 
 @Composable
-private fun Tree(state: FilesUiState, viewModel: FilesActions, onClose: () -> Unit) {
+private fun Tree(state: FilesUiState, viewModel: FilesActions, onClose: () -> Unit, onOpenChat: ((String) -> Unit)?) {
     val colors = Bangent.colors
     Row(
         Modifier
@@ -174,6 +175,32 @@ private fun Tree(state: FilesUiState, viewModel: FilesActions, onClose: () -> Un
         contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 24.dp),
     ) {
         if (state.query.isBlank()) {
+            val recent = (state.directories[""] as? Listing.Loaded)?.recent.orEmpty().take(4)
+            if (recent.isNotEmpty()) item {
+                Column(Modifier.padding(bottom = 12.dp)) {
+                    Text(
+                        stringResource(R.string.files_recent_edits),
+                        style = TextStyles.caption,
+                        color = colors.ink2,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    )
+                    for (edit in recent) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Entry(
+                                edit.path, depth = 0, folder = false, expanded = false,
+                                modifier = Modifier.weight(1f), overflow = TextOverflow.MiddleEllipsis,
+                            ) { viewModel.open(edit.path) }
+                            if (onOpenChat != null && edit.sessionId != state.sessionId) {
+                                IconAction(
+                                    Icons.Outlined.ChatBubbleOutline,
+                                    stringResource(R.string.files_open_source_chat, edit.title),
+                                    onClick = { onOpenChat(edit.sessionId) },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
             directory("", 0, state, viewModel)
         } else {
             val results = state.results
@@ -217,7 +244,15 @@ private fun LazyListScope.directory(path: String, depth: Int, state: FilesUiStat
 }
 
 @Composable
-private fun Entry(name: String, depth: Int, folder: Boolean, expanded: Boolean, onClick: () -> Unit) {
+private fun Entry(
+    name: String,
+    depth: Int,
+    folder: Boolean,
+    expanded: Boolean,
+    modifier: Modifier = Modifier,
+    overflow: TextOverflow = TextOverflow.Ellipsis,
+    onClick: () -> Unit,
+) {
     val colors = Bangent.colors
     val source = remember { MutableInteractionSource() }
     val chevronAngle by animateFloatAsState(
@@ -226,7 +261,7 @@ private fun Entry(name: String, depth: Int, folder: Boolean, expanded: Boolean, 
         label = "folderChevron",
     )
     Row(
-        Modifier
+        modifier
             .fillMaxWidth()
             .heightIn(min = 44.dp)
             .clickable(source, indication = null, role = Role.Button, onClick = onClick)
@@ -256,7 +291,7 @@ private fun Entry(name: String, depth: Int, folder: Boolean, expanded: Boolean, 
             style = TextStyles.mono,
             color = colors.ink,
             maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+            overflow = overflow,
         )
     }
 }

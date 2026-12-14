@@ -1180,7 +1180,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
       {preview && ready && sessionId && stacked === false && <>
         <PaneDivider label={t('nav.resizeFiles')} />
         <Pane id="files-pane" defaultSize={32} minSize={size.filesPaneMin} className={props(styles.pane).className}>
-          <FilePanel key={sessionId} mobile={false} session={sessionId} target={preview.target} open={(target) => setPreview({ target })} back={() => setPreview({ target: null })} close={closePreview} />
+          <FilePanel key={sessionId} mobile={false} selectSession={selectSession} session={sessionId} target={preview.target} open={(target) => setPreview({ target })} back={() => setPreview({ target: null })} close={closePreview} />
         </Pane>
       </>}
       </PaneGroup>
@@ -1188,7 +1188,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
       {sharingId === activeId && sharingId ? <ShareSessionDialog id={sharingId} shared={!!(activeSession ?? snapshot?.session)?.shared} close={() => setSharingId(undefined)} /> : null}
       {preview && ready && sessionId && stacked ? (
         <Dialog fullScreen open title={t('nav.files')} closeLabel={t('nav.closeFiles')} onOpenChange={(open) => { if (!open) {closePreview()} }}>
-          <FilePanel mobile session={sessionId} target={preview.target} open={(target) => setPreview({ target })} back={() => setPreview({ target: null })} close={closePreview} />
+          <FilePanel mobile selectSession={selectSession} session={sessionId} target={preview.target} open={(target) => setPreview({ target })} back={() => setPreview({ target: null })} close={closePreview} />
         </Dialog>
       ) : null}
 

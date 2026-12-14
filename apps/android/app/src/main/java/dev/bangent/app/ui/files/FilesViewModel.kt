@@ -8,6 +8,7 @@ import dev.bangent.app.data.ApiClient
 import dev.bangent.app.R
 import dev.bangent.app.data.AppFailure
 import dev.bangent.app.data.DirectoryEntryDto
+import dev.bangent.app.data.RecentEditDto
 import dev.bangent.app.ui.components.decodeSampledBitmap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -23,7 +24,10 @@ import kotlinx.coroutines.withContext
 sealed interface Listing {
     data object Loading : Listing
     data object Failed : Listing
-    data class Loaded(val entries: List<DirectoryEntryDto>) : Listing
+    data class Loaded(
+        val entries: List<DirectoryEntryDto>,
+        val recent: List<RecentEditDto> = emptyList(),
+    ) : Listing
 }
 
 sealed interface FileContent {
@@ -57,11 +61,12 @@ data class FilesUiState(
     val searchFailed: Boolean = false,
     val viewing: String? = null,
     val content: FileContent = FileContent.Loading,
+    val sessionId: String = "",
 )
 
 /** The session's project files, read-only: a tree, a search, and one file at a time. */
 class FilesViewModel(private val api: ApiClient, private val sessionId: String, initial: String?) : ViewModel(), FilesActions {
-    private val _state = MutableStateFlow(FilesUiState())
+    private val _state = MutableStateFlow(FilesUiState(sessionId = sessionId))
     val state: StateFlow<FilesUiState> = _state.asStateFlow()
     private var searchJob: Job? = null
     private var fileJob: Job? = null
@@ -75,7 +80,8 @@ class FilesViewModel(private val api: ApiClient, private val sessionId: String, 
         _state.update { it.copy(directories = it.directories + (dir to Listing.Loading)) }
         viewModelScope.launch {
             val listing = try {
-                Listing.Loaded(api.directory(sessionId, dir).entries)
+                val directory = api.directory(sessionId, dir)
+                Listing.Loaded(directory.entries, directory.recent)
             } catch (failure: AppFailure) {
                 Listing.Failed
             }

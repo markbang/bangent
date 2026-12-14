@@ -1,5 +1,5 @@
 import { ApiError } from '@bangent/sdk';
-import type { DirectoryEntry, ImageContent } from '@bangent/sdk';
+import type { DirectoryList, ImageContent } from '@bangent/sdk';
 import { Button, focusRing, Icon, IconButton, TextInput } from '@bangent/ui'
 import { border, breakpoint, color, pointer, radius, size, space, type } from '@bangent/ui/tokens.stylex'
 import { create, props } from '@stylexjs/stylex'
@@ -10,6 +10,7 @@ import { useI18n } from '../i18n/locale'
 import type { Translate } from '../i18n/translate'
 import { mentionedPath } from './file-index';
 import type { FileIndex } from './file-index';
+import { recentRows } from './recent-edits'
 import { isPreviewImage, staticDocument } from './static-preview'
 
 export type PreviewTarget = { path: string } | { image: ImageContent; label: string }
@@ -46,6 +47,10 @@ const styles = create({
   list: { margin: 0, padding: 0, listStyle: 'none', display: 'grid' },
   branch: { marginInlineStart: space.md, borderInlineStartWidth: border.hairline, borderInlineStartColor: color.hairline, borderInlineStartStyle: 'solid' },
   file: { minHeight: { default: size.iconButton, [pointer.coarse]: size.touchTarget }, paddingBlock: 0, fontSize: type.controlSize },
+  recent: { marginBlockEnd: space.sm, paddingBlockEnd: space.sm, borderBlockEndWidth: border.hairline, borderBlockEndColor: color.hairline, borderBlockEndStyle: 'solid' },
+  recentHeading: { margin: 0, paddingInline: space.sm, paddingBlock: space.xs, color: color.ink2, fontSize: type.captionSize, lineHeight: type.captionLineHeight, fontWeight: type.controlWeight },
+  recentRow: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) auto', alignItems: 'center', minWidth: 0 },
+  parent: { color: color.ink3, fontSize: type.captionSize, maxWidth: '45%' },
   leaf: { paddingInlineStart: space.xl },
   name: { overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis' },
   caret: { display: 'inline-flex', transform: 'rotate(-90deg)' },
@@ -94,35 +99,57 @@ export function ToolImage({ image, label }: { image: ImageContent; label: string
 
 const fileQueryDelayMs = 150
 
-type TreeProps = { session: string; open: (target: PreviewTarget) => void; expanded: ReadonlySet<string>; toggle: (path: string) => void }
+type TreeProps = { session: string; selectSession: (id: string) => void; open: (target: PreviewTarget) => void; expanded: ReadonlySet<string>; toggle: (path: string) => void }
 
 function Directory({ path, ...tree }: TreeProps & { path: string }) {
   const { t } = useI18n()
-  const [entries, setEntries] = useState<Array<DirectoryEntry> | 'error' | null>(null)
+  const [listing, setListing] = useState<DirectoryList | 'error' | null>(null)
   useEffect(() => {
     const abort = new AbortController()
-    api.sessions.directory(tree.session, path, { signal: abort.signal }).then((result) => {
-      if (!abort.signal.aborted) {setEntries(result)}
-    }).catch(() => { if (!abort.signal.aborted) {setEntries('error')} })
+    const options = { signal: abort.signal }
+    const request = path
+      ? api.sessions.directory(tree.session, path, options).then((entries) => ({ entries }))
+      : api.sessions.rootDirectory(tree.session, options)
+    request.then((result) => {
+      if (!abort.signal.aborted) {setListing(result)}
+    }).catch(() => { if (!abort.signal.aborted) {setListing('error')} })
     return () => abort.abort()
   }, [tree.session, path])
-  if (entries === 'error') {return <p role="alert">{t('files.listingFailed')}</p>}
-  if (!entries?.length) {return <p role="status">{t(entries ? 'files.none' : 'common.loading')}</p>}
-  return <ul aria-label={path || t('files.project')} {...props(styles.list, !!path && styles.branch)}>{entries.map(({ name, kind }) => {
-    const child = path ? `${path}/${name}` : name
-    const folder = kind === 'folder'
-    const expanded = tree.expanded.has(child)
-    return <li key={child}>
-      <Button block variant="quiet" title={child} aria-expanded={folder ? expanded : undefined} style={[styles.file, !folder && styles.leaf]} onClick={() => folder ? tree.toggle(child) : tree.open({ path: child })}>
-        {folder && <><span {...props(styles.caret, expanded && styles.expanded)}><Icon name="chevron-down" /></span><Icon name="folder" /></>}
-        <span {...props(styles.name)}>{name}</span>
-      </Button>
-      {folder && expanded && <Directory {...tree} path={child} />}
-    </li>
-  })}</ul>
+  if (listing === 'error') {return <p role="alert">{t('files.listingFailed')}</p>}
+  if (!listing) {return <p role="status">{t('common.loading')}</p>}
+  const { entries } = listing
+  const recent = recentRows(listing.recent, tree.session)
+  if (!entries.length && !recent.length) {return <p role="status">{t('files.none')}</p>}
+  return <>
+    {recent.length > 0 && <div {...props(styles.recent)}>
+      <h3 {...props(styles.recentHeading)}>{t('files.recent')}</h3>
+      <ul {...props(styles.list)}>
+        {recent.map(({ path: file, name, parent, source }) => <li key={file} {...props(styles.recentRow)}>
+          <Button block variant="quiet" title={file} aria-label={file} style={styles.file} onClick={() => tree.open({ path: file })}>
+            <span {...props(styles.name)}>{name}</span>
+            {parent && <span dir="rtl" {...props(styles.name, styles.parent)}><bdi dir="ltr">{parent}</bdi></span>}
+          </Button>
+          {source && <IconButton name="arrow-up-right" label={t('files.source', { title: source.title })} onClick={() => tree.selectSession(source.sessionId)} />}
+        </li>)}
+      </ul>
+    </div>}
+    <ul aria-label={path || t('files.project')} {...props(styles.list, !!path && styles.branch)}>{entries.map(({ name, kind }) => {
+      const child = path ? `${path}/${name}` : name
+      const folder = kind === 'folder'
+      const expanded = tree.expanded.has(child)
+      return <li key={child}>
+        <Button block variant="quiet" title={child} aria-expanded={folder ? expanded : undefined} style={[styles.file, !folder && styles.leaf]} onClick={() => folder ? tree.toggle(child) : tree.open({ path: child })}>
+          {folder && <><span {...props(styles.caret, expanded && styles.expanded)}><Icon name="chevron-down" /></span><Icon name="folder" /></>}
+          <span {...props(styles.name)}>{name}</span>
+        </Button>
+        {folder && expanded && <Directory {...tree} path={child} />}
+      </li>
+    })}</ul>
+  </>
 }
 
-function FileList({ session, open, expanded, toggle }: TreeProps) {
+function FileList(tree: TreeProps) {
+  const { session, open } = tree
   const { t } = useI18n()
   const [query, setQuery] = useState('')
   const [files, setFiles] = useState<ReadonlyArray<string> | { error: string } | null>(null)
@@ -139,7 +166,7 @@ function FileList({ session, open, expanded, toggle }: TreeProps) {
   return <>
     <TextInput label={t('files.search')} hideLabel placeholder={t('files.search')} autoFocus value={query} onChange={(event) => setQuery(event.target.value)} />
     <div {...props(styles.scroll)}>
-      {!query.trim() ? <Directory key={session} path="" session={session} open={open} expanded={expanded} toggle={toggle} /> : files === null ? <p role="status">{t('common.loading')}</p> : 'error' in files ? <p role="alert">{files.error}</p> : files.length === 0 ? <p role="status">{t('files.none')}</p> : (
+      {!query.trim() ? <Directory key={session} path="" {...tree} /> : files === null ? <p role="status">{t('common.loading')}</p> : 'error' in files ? <p role="alert">{files.error}</p> : files.length === 0 ? <p role="status">{t('files.none')}</p> : (
         <ul aria-label={t('files.project')} {...props(styles.list)}>
           {files.map((file) => <li key={file}><Button block variant="quiet" title={file} style={styles.file} onClick={() => open({ path: file })}><span {...props(styles.name)}>{file}</span></Button></li>)}
         </ul>
@@ -157,8 +184,9 @@ function failure(error: unknown, t: Translate): string {
 }
 
 /** The right-hand column: the project's files, or one of them, read-only. */
-export function FilePanel({ session, target, open, back, close, mobile }: {
+export function FilePanel({ session, selectSession, target, open, back, close, mobile }: {
   session: string
+  selectSession: (id: string) => void
   target: PreviewTarget | null
   open: (target: PreviewTarget) => void
   back: () => void
@@ -184,7 +212,7 @@ export function FilePanel({ session, target, open, back, close, mobile }: {
           <IconButton name="x" label={t('nav.closeFiles')} onClick={close} />
         </div>
       ) : null}
-      <FileList session={session} open={open} expanded={expanded} toggle={toggle} />
+      <FileList session={session} selectSession={selectSession} open={open} expanded={expanded} toggle={toggle} />
     </>}
   </section>
 }
