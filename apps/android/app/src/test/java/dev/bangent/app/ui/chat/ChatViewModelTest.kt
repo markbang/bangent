@@ -1256,6 +1256,137 @@ class ChatViewModelTest {
         assertEquals(listOf(chat.text), chat.completedSaves)
     }
 
+    private enum class ReplyPhase(val running: Boolean, val waiting: Boolean) {
+        Accepted(false, true), Started(true, true), Streaming(true, false);
+
+        fun check(state: ChatUiState) {
+            assertEquals(running, state.running)
+            assertEquals(waiting, state.awaitingResponse)
+            assertEquals(this == Streaming, state.view.streaming != null)
+        }
+    }
+
+    @Test
+    fun `confirmed main sends before and during the first reply keep the original draft hidden`() = runBlocking {
+        for (phase in ReplyPhase.entries) {
+            val chat = ReopenChat(holdEvents = true)
+            val original = chat.submit()
+            chat.duringReply(phase)
+            val next = "one more thing"
+            assertEquals("", chat.read { vm ->
+                vm.onDraftChange(next)
+                phase.check(vm.state.value)
+                assertEquals(listOf(original), vm.state.value.view.promptReceipts)
+                assertEquals(listOf(chat.text), chat.completedSaves)
+                vm.send(null)
+                assertTrue(vm.state.value.sending)
+                val accepted = vm.state.first { !it.sending }
+                assertNull(accepted.error)
+                assertEquals("", accepted.draft)
+            })
+            val second = requireNotNull(chat.posted.last().requestId)
+            assertTrue(second.isNotBlank() && second != original)
+            assertEquals(listOf(PromptBody(chat.text, original), PromptBody(next, second)), chat.posted)
+            repeat(2) {
+                val shown = mutableListOf<String>()
+                assertEquals("", chat.read(observed = shown) { vm ->
+                    val before = vm.state.value
+                    vm.refresh()
+                    val after = vm.state.first { it.readingGeneration != before.readingGeneration }
+                    for (state in listOf(before, after)) {
+                        assertEquals(listOf(original, second), state.view.promptReceipts)
+                        assertEquals(listOf(next), state.view.queue.steering)
+                        assertTrue(state.view.queue.followUp.isEmpty())
+                    }
+                })
+                assertTrue("$phase: $shown", shown.size >= 2 && shown.all { it.isEmpty() })
+            }
+            assertEquals(chat.text, chat.saved.get())
+            assertEquals(listOf("PUT /api/sessions/first/draft") + List(2) { "POST /api/sessions/first/prompt" }, chat.writes)
+        }
+    }
+
+    @Test
+    fun `a new draft wins over a delayed main send even when it repeats the first text`() = runBlocking {
+        for (phase in ReplyPhase.entries) {
+            val chat = ReopenChat(holdEvents = true)
+            chat.submit()
+            val posted = CompletableDeferred<Unit>()
+            val release = CountDownLatch(1).also { latches += it }
+            chat.duringReply(phase) {
+                posted.complete(Unit)
+                release.await()
+                true
+            }
+            assertEquals("", chat.read { vm ->
+                vm.onDraftChange("next")
+                phase.check(vm.state.value)
+                vm.send(null)
+                posted.await()
+                assertTrue(vm.state.value.sending)
+                vm.onDraftChange(chat.text)
+                release.countDown()
+                val delivered = vm.state.first { !it.sending }
+                assertNull(delivered.error)
+                assertEquals(chat.text, delivered.draft)
+            })
+            assertEquals(listOf(chat.text, chat.text), chat.completedSaves)
+            assertEquals(chat.text, chat.read())
+            assertEquals(2, chat.posted.size)
+        }
+    }
+
+    @Test
+    fun `leaving before the main send is confirmed preserves its same word draft`() = runBlocking {
+        val chat = ReopenChat(holdEvents = true)
+        chat.submit()
+        val queued = CompletableDeferred<Unit>()
+        val release = CountDownLatch(1).also { latches += it }
+        chat.duringReply(ReplyPhase.Started, beforeAnswer = {
+            queued.complete(Unit)
+            release.await()
+        })
+        assertEquals("", chat.read { vm ->
+            vm.onDraftChange(chat.text)
+            ReplyPhase.Started.check(vm.state.value)
+            vm.send(null)
+            queued.await()
+            assertTrue(vm.state.value.sending)
+        })
+        release.countDown()
+        assertEquals(listOf(chat.text, chat.text), chat.completedSaves)
+        assertEquals(chat.text, chat.read { vm ->
+            assertEquals(listOf(chat.text), vm.state.value.view.queue.steering)
+        })
+        assertEquals(2, chat.posted.map { it.requestId }.toSet().size)
+    }
+
+    @Test
+    fun `refused main sends and explicit follow ups do not renew first draft ownership`() = runBlocking {
+        for (followUp in listOf(false, true)) {
+            val chat = ReopenChat(holdEvents = true)
+            chat.submit()
+            val phase = if (followUp) ReplyPhase.Streaming else ReplyPhase.Accepted
+            chat.duringReply(phase) { followUp }
+            val behavior = if (followUp) "followUp" else null
+            assertEquals("", chat.read { vm ->
+                vm.onDraftChange("next")
+                phase.check(vm.state.value)
+                vm.send(behavior)
+                if (followUp) {
+                    assertNull(vm.state.first { !it.sending }.error)
+                } else {
+                    assertEquals("next", vm.state.first { it.error != null }.draft)
+                    vm.onDraftChange("")
+                }
+            })
+            assertEquals(behavior, chat.posted.last().behavior)
+            assertEquals(chat.text, chat.read())
+            assertEquals(listOf(chat.text), chat.completedSaves)
+            assertEquals(2, chat.posted.size)
+        }
+    }
+
     private inner class ReopenChat(
         val text: String = "first text",
         private val restored: Boolean = false,
@@ -1400,6 +1531,47 @@ class ChatViewModelTest {
                 delayedFlush = flushes.single()
             } else flushes.toList().joinAll()
             id
+        }
+
+        fun duringReply(phase: ReplyPhase, beforeAnswer: () -> Unit = {}, accept: () -> Boolean = { true }) {
+            val original = server.dispatcher
+            val stream = CountDownLatch(1).also { latches += it }
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse = when (request.url.encodedPath) {
+                    "/api/sessions/first/events" -> {
+                        stream.await()
+                        MockResponse.Builder().code(204).build()
+                    }
+                    "/api/sessions/first/prompt" -> {
+                        val prompt = promptBody(request)
+                        posted += prompt
+                        if (accept()) {
+                            laterAccepted += prompt
+                            beforeAnswer()
+                            jsonAnswer("""{"disposition":"queued"}""")
+                        } else jsonAnswer("""{"error":{"code":"pi-refused","message":"Refused"}}""", 409)
+                    }
+                    "/api/sessions/first" -> {
+                        // The started receipt can precede agent_start. Pi is running by the time the next POST arrives.
+                        val pending = laterAccepted.toList()
+                        val running = phase.running || pending.isNotEmpty()
+                        val ids = listOf(received.getCompleted()) + pending.mapNotNull { it.requestId }
+                        val reply = if (phase.waiting) "null" else
+                            """{"role":"assistant","content":[{"type":"text","text":"Checking…"}]}"""
+                        val (followUp, steer) = pending.partition { it.behavior == "followUp" }
+                        jsonAnswer("""{
+                            "session":{"id":"first","running":$running,"hasMessages":$running},
+                            "draft":${quoted(saved.get())},"cursor":"e1:${2 + phase.ordinal + 3 * pending.size}",
+                            "view":{"host":{"status":"ready"},"running":$running,"awaitingResponse":${phase.waiting},
+                                "messages":[${if (running) user(text) else ""}],"streaming":$reply,
+                                "promptReceipts":[${ids.joinToString(",") { quoted(it) }}],
+                                "queue":{"steering":[${steer.joinToString(",") { quoted(it.text) }}],
+                                    "followUp":[${followUp.joinToString(",") { quoted(it.text) }}]}}
+                        }""")
+                    }
+                    else -> original.dispatch(request)
+                }
+            }
         }
 
         suspend fun finishClose() = withTimeout(5_000) {

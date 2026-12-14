@@ -587,11 +587,12 @@ class ChatViewModel internal constructor(
         _state.update { it.copy(draft = text) }
     }
 
-    private val ChatUiState.firstTurn: Boolean get() = newSession && !hasMessages && view.promptReceipts.isEmpty()
+    private val ChatUiState.firstTurn: Boolean
+        get() = newSession && !running && !awaitingResponse && !hasMessages && view.promptReceipts.isEmpty()
 
     private fun ChatUiState.isPlainText(): Boolean {
         val text = draft.trim()
-        return loaded && !deleted && !running && !awaitingResponse && attachments.isEmpty() &&
+        return loaded && !deleted && attachments.isEmpty() &&
             text.isNotEmpty() && !text.startsWith('!') && !text.startsWith('/')
     }
 
