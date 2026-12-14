@@ -198,6 +198,23 @@ class SessionsViewModel internal constructor(
         viewModelScope.launch { loadProjects() }
     }
 
+    fun ackResult(sessionId: String, resultId: String) {
+        if (!foreground.value) return
+        viewModelScope.launch {
+            try {
+                api.ackResult(sessionId, resultId)
+            } catch (_: AppFailure) {
+                // Leave it unread; the next visit can retry the same id.
+                return@launch
+            }
+            _state.update { state ->
+                state.copy(sessions = state.sessions.map { row ->
+                    if (row.id == sessionId && row.result?.id == resultId) row.copy(result = null) else row
+                })
+            }
+        }
+    }
+
     override fun refresh() {
         _state.update { state ->
             state.copy(

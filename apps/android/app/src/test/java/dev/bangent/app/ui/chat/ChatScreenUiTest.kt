@@ -867,6 +867,46 @@ class ChatScreenUiTest {
         assertTrue(!composeRule.onNodeWithText(REPLY).isDisplayed())
     }
 
+    @Test
+    @Config(qualifiers = DeviceQualifiers.EN_LIGHT_412)
+    fun resultWaitsForTheResumedTranscript() {
+        val lifecycle = ChatTestLifecycle()
+        val seen = mutableListOf<String>()
+        val prompts = (1..24).joinToString(",") { user("Earlier turn $it") }
+        val view = json.decodeFromString<ViewDto>("""{"messages":[$prompts,${assistantReply()}],"resultId":"r1"}""")
+        var state by mutableStateOf(ChatUiState(loading = false, loaded = true, view = view))
+        val actions = FakeChatActions()
+        composeRule.setContent {
+            BangentPreviewSurface(darkTheme = false) {
+                CompositionLocalProvider(LocalLifecycleOwner provides lifecycle) {
+                    ChatScreen(state, actions, {}, {}, {}, onResultVisible = { seen += it })
+                }
+            }
+        }
+        composeRule.runOnIdle { lifecycle.lifecycle.currentState = Lifecycle.State.STARTED }
+        composeRule.runOnIdle {
+            assertTrue(seen.isEmpty())
+            lifecycle.lifecycle.currentState = Lifecycle.State.RESUMED
+        }
+        composeRule.onNodeWithText(REPLY).assertIsDisplayed()
+        composeRule.runOnIdle {
+            assertEquals(listOf("r1"), seen)
+            lifecycle.lifecycle.currentState = Lifecycle.State.STARTED
+        }
+        composeRule.runOnIdle { state = state.copy(view = view.copy(resultId = "r2")) }
+        composeRule.runOnIdle {
+            assertEquals(listOf("r1"), seen)
+            lifecycle.lifecycle.currentState = Lifecycle.State.RESUMED
+        }
+        composeRule.runOnIdle { assertEquals(listOf("r1", "r2"), seen) }
+        val thread = composeRule.onNodeWithTag(CHAT_THREAD_TAG)
+        thread.performScrollToIndex(0)
+        composeRule.runOnIdle { state = state.copy(view = view.copy(resultId = "r3")) }
+        composeRule.runOnIdle { assertEquals(listOf("r1", "r2"), seen) }
+        thread.performScrollToIndex(24)
+        composeRule.runOnIdle { assertEquals(listOf("r1", "r2", "r3"), seen) }
+    }
+
     private class ChatTestLifecycle : LifecycleOwner {
         override val lifecycle = LifecycleRegistry(this)
     }

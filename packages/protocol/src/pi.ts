@@ -88,7 +88,7 @@ export type AssistantMessageEvent =
 export type PiEvent =
   | { type: 'agent_start' }
   | { type: 'agent_end'; messages: Array<AgentMessage>; willRetry: boolean }
-  | { type: 'agent_settled'; aborted: boolean }
+  | { type: 'agent_settled'; aborted: boolean; resultId?: string }
   | { type: 'turn_start' }
   | { type: 'turn_end'; message: AgentMessage; toolResults: Array<ToolResultMessage> }
   | { type: 'message_start'; message: AgentMessage }

@@ -10,7 +10,7 @@ const submissionIdPattern = /^[a-zA-Z0-9_-]{1,64}$/
 const maxPromptLength = 200_000
 const imageTypes = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp'])
 
-export function commandRoutes(app: AgentRoutes, { pi, attachments }: RouteDeps, { ownerSessions, summary, rail, observe, rowOf, hostOf, liveOf }: SessionAccess) {
+export function commandRoutes(app: AgentRoutes, { pi, attachments }: RouteDeps, { ownerSessions, summary, rail, rowOf, hostOf, liveOf }: SessionAccess) {
   const { hosts } = pi
 
   app.post('/api/sessions/:id/prompt', async (c) => {
@@ -117,7 +117,6 @@ export function commandRoutes(app: AgentRoutes, { pi, attachments }: RouteDeps, 
     const owned = ownerSessions(c)
     const created = owned.create({ cwd: row.cwd, piSessionFile: result.sessionFile, title: `${row.title} (${how === 'clone' ? 'copy' : 'fork'})` })
     if (result.text !== undefined) {owned.saveDraft(created.id, result.text)}
-    observe(live, owned, created.id)
     hosts.move(row.id, created.id)
     rail.changed(owned, created.id)
     return c.json({ session: summary(created) }, 201)

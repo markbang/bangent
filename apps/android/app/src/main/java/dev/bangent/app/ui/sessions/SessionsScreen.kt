@@ -870,7 +870,12 @@ private fun SessionRow(
                 Text(details, style = TextStyles.caption, color = colors.ink2, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
-        if (session.running) DotLattice(size = 14.dp, color = colors.ink2, label = stringResource(R.string.status_running))
+        when {
+            session.waiting -> Text(stringResource(R.string.status_waiting_confirmation), style = TextStyles.caption, color = colors.ember)
+            session.running -> DotLattice(size = 14.dp, color = colors.ink2, label = stringResource(R.string.status_running))
+            session.result?.outcome == "error" -> Text(stringResource(R.string.status_unread_error), style = TextStyles.caption, color = colors.bad)
+            session.result?.outcome == "reply" -> Text(stringResource(R.string.status_unread_reply), style = TextStyles.caption, color = colors.iris)
+        }
         if (onRestore != null) {
             if (restoring) {
                 Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {

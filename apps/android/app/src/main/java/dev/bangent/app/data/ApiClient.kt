@@ -366,6 +366,9 @@ class ApiClient(
         execute(write("POST", sessionUrl(sessionId, "bash"), jsonBody(encode(BashBody.serializer(), BashBody(command, excludeFromContext, requestId)))), true)
     }
 
+    suspend fun ackResult(sessionId: String, resultId: String) =
+        post(sessionUrl(sessionId, "result", "ack"), encode(AckResultBody.serializer(), AckResultBody(resultId)))
+
     suspend fun abort(sessionId: String) = post(sessionUrl(sessionId, "abort"))
 
     suspend fun compact(sessionId: String, instructions: String?) =

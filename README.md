@@ -4,6 +4,10 @@ English · [简体中文](README.zh-CN.md)
 
 A self-hosted web client for [Pi](https://pi.dev), for one owner. Start a coding session from your phone, inspect tool calls and diffs, and reconnect while Pi keeps working. Bangent uses Pi's tools, extensions and session files. Pre-alpha.
 
+## See what needs you when you return
+
+Pi keeps working when you leave. Open the conversation list on Web or Android to see which chats need input, have a new reply or failed. Viewing the latest result clears its marker across devices. Stopping a run isn't a failure, and a new run replaces the previous marker. These are in-app updates, not system notifications.
+
 ## Pick up a project in a fresh chat
 
 Open a private chat in the same project and ask “Where did we leave off?” No commands needed. For an immediate handoff, Pi includes completed assistant reply excerpts from up to three recent private chats in this account and project (about 1,000 characters each, from the last 128 KiB of each transcript). It skips archived, deleted and running chats.

@@ -211,6 +211,7 @@ private fun MainNavigation(container: AppContainer, signedIn: AuthState.SignedIn
                 )
                 ChatScreen(
                     viewModel = chat,
+                    onResultVisible = { resultId -> sessions.ackResult(sessionId, resultId) },
                     onBack = { navController.popBackStack() },
                     onOpen = { navController.navigate("chat/$it") { popUpTo(MainTab.Chats.route) } },
                     onFiles = { path -> navController.navigate("chat/$sessionId/files" + (path?.let { "?path=" + Uri.encode(it) } ?: "")) },

@@ -15,7 +15,16 @@ export type SessionSummary = { id: string; title: string; project: string; archi
 
 export type SharedSession = { title: string; messages: Array<{ role: 'user' | 'assistant'; text: string }> }
 
-export type SessionListEntry = SessionSummary & { hasMessages: boolean; running: boolean; updatedAt: number }
+export type SessionResult = { id: string; outcome: 'reply' | 'error' }
+
+export type SessionListEntry = SessionSummary & {
+  hasMessages: boolean
+  running: boolean
+  waiting?: true
+  /** The latest unread result. No transcript content travels on the list stream. */
+  result?: SessionResult
+  updatedAt: number
+}
 
 /**
  * `GET /api/sessions`: one page of the rail, newest first, with the counts the scope picker shows. `nextCursor` continues

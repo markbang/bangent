@@ -621,6 +621,53 @@ class SessionsViewModelTest {
     }
 
     @Test
+    fun `ack posts the delivered id even off list and only clears that result`() = runBlocking {
+        val calls = CopyOnWriteArrayList<String>()
+        val server = startServer { request ->
+            val path = request.url.encodedPath
+            when {
+                path == "/api/projects" -> MockResponse.Builder().body("""{"projects":[]}""").build()
+                path == "/api/sessions" && request.headers["Accept"] == "text/event-stream" -> sseResponse(": keepalive\n\n")
+                path == "/api/sessions" -> MockResponse.Builder().body(
+                    """{"sessions":[{"id":"s1","waiting":true,"result":{"id":"new","outcome":"error"}}]}""",
+                ).build()
+                path.endsWith("/result/ack") -> {
+                    calls += "${request.method} $path ${request.body?.utf8()}"
+                    MockResponse.Builder().code(204).build()
+                }
+                else -> MockResponse.Builder().code(404).build()
+            }
+        }
+        val foreground = MutableStateFlow(false)
+        val vm = withContext(mainDispatcher) { createViewModel(server, foreground) }
+        withTimeout(5_000) { vm.state.first { !it.loading } }
+        withContext(mainDispatcher) {
+            vm.ackResult("s1", "background")
+            foreground.value = true
+        }
+        suspend fun ack(session: String, result: String) {
+            val jobs = withContext(mainDispatcher) {
+                val scope = vm.viewModelScope.coroutineContext[Job]!!
+                val before = scope.children.toSet()
+                vm.ackResult(session, result)
+                scope.children.filterNot { it in before }.toList()
+            }
+            withTimeout(5_000) { jobs.forEach { it.join() } }
+        }
+        ack("s2", "off-list")
+        ack("s1", "old")
+        assertEquals("new", vm.state.value.sessions.single().result?.id)
+        ack("s1", "new")
+        assertNull(vm.state.value.sessions.single().result)
+        assertTrue(vm.state.value.sessions.single().waiting)
+        assertEquals(listOf(
+            """POST /api/sessions/s2/result/ack {"resultId":"off-list"}""",
+            """POST /api/sessions/s1/result/ack {"resultId":"old"}""",
+            """POST /api/sessions/s1/result/ack {"resultId":"new"}""",
+        ), calls.toList())
+    }
+
+    @Test
     fun `delete removes the chat at once and Undo restores it after the delete lands`() = runBlocking {
         val deleteStarted = CountDownLatch(1).also { latches += it }
         val releaseDelete = CountDownLatch(1).also { latches += it }

@@ -23,9 +23,10 @@ object ChatReducer {
     fun fold(view: ViewDto, record: JsonObject): FoldResult {
         val type = record.string("type") ?: record.string("method") ?: return FoldResult(view)
         return when (type) {
-            "agent_start" -> FoldResult(view.copy(running = true, awaitingResponse = !view.running || view.awaitingResponse))
+            "agent_start" -> FoldResult(view.copy(running = true, resultId = null, awaitingResponse = !view.running || view.awaitingResponse))
             "agent_settled" -> FoldResult(
                 view.copy(
+                    resultId = record.string("resultId"),
                     running = false,
                     awaitingResponse = false,
                     retry = null,

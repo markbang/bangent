@@ -1,5 +1,5 @@
 import { applyRecord, createSessionView, formatCursor, receiptSpan } from '@bangent/protocol';
-import type { ImageContent, ModelRef, ModelsAnswer, PiCommandInfo, PiStateInfo, SessionRecord, SessionStats, SessionView, UiAnswer } from '@bangent/protocol';
+import type { ImageContent, ModelRef, ModelsAnswer, PiCommandInfo, PiStateInfo, SessionRecord, SessionResult, SessionStats, SessionView, UiAnswer } from '@bangent/protocol';
 import { getSupportedThinkingLevels } from '@earendil-works/pi-ai/compat'
 import { createLocalBashOperations, initTheme } from '@earendil-works/pi-coding-agent';
 import type { AgentSession, AgentSessionEvent, AgentSessionRuntime, BashOperations } from '@earendil-works/pi-coding-agent';
@@ -34,7 +34,7 @@ export interface LiveSessionStart {
   sandbox?: Sandbox
   commandEnv?: CommandEnvironment
   /** Pi started (`true`) or settled (`false`) a run. */
-  onRun?: (running: boolean) => void
+  onRun?: (running: boolean, result?: SessionResult) => void
   /** Pi finished spending tokens for now: a run settled or a compaction ended. */
   onSpent?: () => void
 }
@@ -120,7 +120,8 @@ export class LiveSession {
   readonly #redact: (text: string) => string
   readonly #sandbox: Sandbox | undefined
   readonly #commandEnv: CommandEnvironment | undefined
-  readonly #onRun: ((running: boolean) => void) | undefined
+  readonly #onRun: LiveSessionStart['onRun']
+  #outcome: SessionResult['outcome'] | undefined
   readonly #onSpent: (() => void) | undefined
   /** Set while a run the previous server stopped is being picked up, before Pi runs again. */
   #resuming: AbortController | undefined
@@ -581,13 +582,25 @@ export class LiveSession {
   }
 
   #push(record: SessionRecord): void {
-    if (record.type === 'agent_start' && !this.#view.running) {this.#onRun?.(true)}
-    if (record.type === 'agent_settled' && this.#view.running) {this.#onRun?.(false)}
+    if (record.type === 'agent_start' && !this.#view.running) {
+      this.#outcome = undefined
+      this.#onRun?.(true)
+    }
+    if (record.type === 'message_end' && record.message.role === 'assistant') {
+      const { stopReason } = record.message
+      this.#outcome = stopReason === 'error' ? 'error' : stopReason === 'stop' || stopReason === 'length' ? 'reply' : undefined
+    }
+    if (record.type === 'agent_settled' && this.#view.running) {
+      const result = !record.aborted && this.#outcome ? { id: crypto.randomUUID(), outcome: this.#outcome } : undefined
+      this.#onRun?.(false, result)
+      if (result) {record = { ...record, resultId: result.id }}
+    }
     const entry = { seq: ++this.#seq, record }
     if (record.type === 'bangent_messages') {this.#transcriptRevision = entry.seq}
     const wasActive = this.active
+    const wasWaiting = this.#view.dialogs.length > 0
     this.#view = applyRecord(this.#view, record)
-    if (this.active !== wasActive) {this.onActivityChange?.()}
+    if (this.active !== wasActive || (this.#view.dialogs.length > 0) !== wasWaiting) {this.onActivityChange?.()}
     this.#buffer.push(entry)
     if (this.#buffer.length > bufferLimit) {this.#buffer = this.#buffer.slice(-bufferLimit)}
     this.#lastActive = Date.now()

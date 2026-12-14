@@ -81,6 +81,9 @@
     <string name="queued_follow_up">%1$d 条后续</string>
     <string name="status_starting">正在启动</string>
     <string name="status_running">运行中</string>
+    <string name="status_waiting_confirmation">待确认</string>
+    <string name="status_unread_reply">新回复</string>
+    <string name="status_unread_error">失败</string>
     <string name="status_exited">已停止</string>
     <string name="session_expired">登录已过期，请重新登录。</string>
     <string name="expand">展开</string>
