@@ -1158,6 +1158,104 @@ class ChatViewModelTest {
         }
     }
 
+    @Test
+    fun `several confirmed quick sends leave the accepted first draft hidden across refreshes and reopens`() = runBlocking {
+        val chat = ReopenChat(holdEvents = true, acceptLater = { true })
+        val firstId = chat.submit()
+        val later = listOf("second", "third", "fourth")
+        assertEquals("", chat.read { vm ->
+            for (text in later) {
+                vm.onDraftChange(text)
+                vm.send()
+                assertTrue(vm.state.value.sending)
+                val delivered = vm.state.first { !it.sending }
+                assertNull(delivered.error)
+                assertEquals("", delivered.draft)
+            }
+        })
+        val ids = chat.posted.map { requireNotNull(it.requestId) }
+        assertEquals(firstId, ids.first())
+        assertEquals(listOf(chat.text) + later, chat.posted.map { it.text })
+        assertTrue(ids.all { it.isNotBlank() })
+        assertEquals(4, ids.toSet().size)
+        repeat(2) {
+            val shown = mutableListOf<String>()
+            assertEquals("", chat.read(observed = shown) { vm ->
+                val state = vm.state.value
+                assertEquals(ids, state.view.promptReceipts)
+                val replies = Transcript.blocks(state.view).filterIsInstance<Block.Text>()
+                assertEquals(listOf("received") + later.map { "ack: $it" }, replies.map { it.text })
+                vm.refresh()
+                vm.state.first { it.readingGeneration != state.readingGeneration }
+            })
+            assertTrue("first draft resurfaced: $shown", shown.size >= 2 && shown.all { it.isEmpty() })
+        }
+        assertEquals(chat.text, chat.read(receipt = null))
+        assertEquals(listOf("PUT /api/sessions/first/draft") + List(4) { "POST /api/sessions/first/prompt" }, chat.writes)
+        assertEquals(chat.text, chat.saved.get())
+    }
+
+    @Test
+    fun `a refusal cannot resume a mask when the unsuccessful text is discarded`() = runBlocking {
+        val chat = ReopenChat(holdEvents = true, acceptLater = { false })
+        chat.submit()
+        assertEquals("", chat.read { vm ->
+            vm.onDraftChange("refused")
+            vm.send()
+            val failed = vm.state.first { it.error != null }
+            assertEquals("refused", failed.draft)
+            vm.onDraftChange("")
+        })
+        assertEquals(chat.text, chat.read())
+        assertEquals(listOf("PUT /api/sessions/first/draft", "POST /api/sessions/first/prompt", "POST /api/sessions/first/prompt"), chat.writes)
+    }
+
+    @Test
+    fun `a missing answer or typing during delivery preserves a new draft even with the original words`() = runBlocking {
+        for (answer in listOf(false, true)) {
+            val started = CompletableDeferred<Unit>()
+            val release = CountDownLatch(1).also { latches += it }
+            val chat = ReopenChat(holdEvents = true, acceptLater = {
+                started.complete(Unit)
+                release.await()
+                answer
+            })
+            chat.submit()
+            assertEquals("", chat.read { vm ->
+                vm.onDraftChange(if (answer) "sending" else chat.text)
+                vm.send()
+                started.await()
+                assertTrue(vm.state.value.sending)
+                if (answer) {
+                    vm.onDraftChange(chat.text)
+                    release.countDown()
+                    val delivered = vm.state.first { !it.sending }
+                    assertNull(delivered.error)
+                    assertEquals(chat.text, delivered.draft)
+                }
+            })
+            release.countDown()
+            assertEquals(listOf(chat.text, chat.text), chat.completedSaves)
+            assertEquals(chat.text, chat.read())
+            assertEquals(2, chat.posted.size)
+        }
+    }
+
+    @Test
+    fun `a stale editor cannot reinstate the mask on delivery`() = runBlocking {
+        val chat = ReopenChat(holdEvents = true, acceptLater = { true })
+        chat.submit()
+        assertEquals("", chat.read { older ->
+            assertEquals("", chat.read())
+            older.onDraftChange("older editor")
+            older.send()
+            assertNull(older.state.first { !it.sending }.error)
+        })
+        assertEquals(chat.text, chat.read())
+        assertEquals(2, chat.posted.size)
+        assertEquals(listOf(chat.text), chat.completedSaves)
+    }
+
     private inner class ReopenChat(
         val text: String = "first text",
         private val restored: Boolean = false,
@@ -1166,14 +1264,16 @@ class ChatViewModelTest {
         private val holdEvents: Boolean = false,
         private val failSave: Boolean = false,
         private val pauseClose: Boolean = false,
+        private val acceptLater: (() -> Boolean)? = null,
     ) {
+        private val laterAccepted = CopyOnWriteArrayList<PromptBody>()
         private val closeGate = CountDownLatch(1).also { latches += it }
         private var delayedFlush: Job? = null
         val saved = AtomicReference(if (restored) text else "")
         val writes = CopyOnWriteArrayList<String>()
         val completedSaves = CopyOnWriteArrayList<String>()
         private val listening = CompletableDeferred<Unit>()
-        private val posted = CopyOnWriteArrayList<PromptBody>()
+        val posted = CopyOnWriteArrayList<PromptBody>()
         private val received = CompletableDeferred<String>()
         private val included = AtomicReference<String?>(null)
         private val saveStarted = CompletableDeferred<Unit>()
@@ -1213,10 +1313,15 @@ class ChatViewModelTest {
                         later || received.isCompleted -> user("previous message")
                         else -> ""
                     }
+                    val replies = laterAccepted.joinToString("") { prompt ->
+                        """,${user(prompt.text)}, {"role":"assistant","stopReason":"stop",
+                            "content":[{"type":"text","text":${quoted("ack: ${prompt.text}")}}]}"""
+                    }
+                    val ids = listOfNotNull(included.get()) + laterAccepted.mapNotNull { it.requestId }
                     val cursor = if (holdEvents && !received.isCompleted) "e1:1" else null
                     jsonAnswer("""{
                         "session":{"id":${quoted(request.url.pathSegments.last())}},"draft":${quoted(draft)},"cursor":${quoted(cursor)},
-                        "view":{"messages":[$messages],"promptReceipts":[${included.get()?.let(::quoted).orEmpty()}]}
+                        "view":{"messages":[$messages$replies],"promptReceipts":[${ids.joinToString(",") { quoted(it) }}]}
                     }""")
                 }
                 request.url.encodedPath.endsWith("/draft") -> {
@@ -1226,6 +1331,14 @@ class ChatViewModelTest {
                         if (pauseClose) closeGate.await()
                     }
                     if (failSave) ambiguousResponse() else MockResponse.Builder().code(204).build()
+                }
+                acceptLater != null && received.isCompleted && request.url.encodedPath.endsWith("/prompt") -> {
+                    val prompt = promptBody(request)
+                    posted += prompt
+                    if (acceptLater.invoke()) {
+                        laterAccepted += prompt
+                        jsonAnswer("""{"disposition":"started"}""", 202)
+                    } else jsonAnswer("""{"error":{"code":"pi-refused","message":"Refused"}}""", 409)
                 }
                 else -> {
                     val id = if (request.url.encodedPath.endsWith("/bash")) {
@@ -1300,7 +1413,8 @@ class ChatViewModelTest {
             receipt: String? = received.getCompleted(),
             editDuringSnapshot: String? = null,
             finishCloseDuringSnapshot: Boolean = false,
-            onLoaded: ((ChatViewModel) -> Unit)? = null,
+            observed: MutableList<String>? = null,
+            onLoaded: (suspend (ChatViewModel) -> Unit)? = null,
         ): String = withTimeout(5_000) {
             included.set(receipt)
             pauseSnapshot.set(editDuringSnapshot != null || finishCloseDuringSnapshot)
@@ -1308,7 +1422,13 @@ class ChatViewModelTest {
             val (vm, store) = withContext(mainDispatcher) {
                 createViewModel(server, session, api = client, draftDebounceMs = if (holdEvents) 700L else 50L).also { (vm, _) ->
                     vm.viewModelScope.launch(Dispatchers.Unconfined) {
-                        loaded.complete(vm.state.first { it.loaded })
+                        if (observed == null) loaded.complete(vm.state.first { it.loaded })
+                        else vm.state.collect { state ->
+                            if (state.loaded) {
+                                observed.add(state.draft)
+                                loaded.complete(state)
+                            }
+                        }
                     }
                 }
             }
@@ -1319,7 +1439,7 @@ class ChatViewModelTest {
                 resumeSnapshot.countDown()
             }
             val state = loaded.await()
-            assertEquals(listOfNotNull(receipt), state.view.promptReceipts)
+            assertEquals(listOfNotNull(receipt) + laterAccepted.mapNotNull { it.requestId }, state.view.promptReceipts)
             withContext(mainDispatcher) {
                 onLoaded?.invoke(vm)
                 store.clear()

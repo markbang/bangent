@@ -4,11 +4,16 @@ import java.security.MessageDigest
 
 /** One signed-in client's local draft generations. A server string alone cannot identify an edit. */
 internal class FirstPromptDrafts {
+    sealed interface Change {
+        data object Typing : Change
+        data class Sending(val requestId: String) : Change
+    }
+
     class Revision(draft: String) {
         private val fingerprint = digest(draft)
         var requestId: String? = null
         var maskedBy: Any? = null
-        var editing = false
+        var change: Change? = null
 
         fun matches(draft: String): Boolean = fingerprint.contentEquals(digest(draft))
 
@@ -29,12 +34,29 @@ internal class FirstPromptDrafts {
 
     fun edited(sessionId: String, editor: Any, empty: Boolean) {
         val revision = revisions[sessionId] ?: return
-        // Only the editor that saw the mask can return to it before a write. Starting any write replaces it.
-        if (revision.maskedBy === editor) revision.editing = !empty else forget(sessionId)
+        // A local change suspends the mask. A different editor, an edit during delivery or any write supersedes it.
+        if (revision.maskedBy !== editor || revision.change is Change.Sending) return forget(sessionId)
+        revision.change = if (empty) null else Change.Typing
+    }
+
+    fun sending(sessionId: String, editor: Any, requestId: String) {
+        val revision = revisions[sessionId] ?: return
+        val sending = Change.Sending(requestId)
+        if (revision.maskedBy !== editor || (revision.change != Change.Typing && revision.change != sending)) {
+            return forget(sessionId)
+        }
+        revision.change = sending
+    }
+
+    fun resolved(sessionId: String, editor: Any, requestId: String, confirmed: Boolean) {
+        val revision = revisions[sessionId] ?: return
+        if (revision.requestId == requestId) return forget(sessionId)
+        if (revision.maskedBy !== editor || revision.change != Change.Sending(requestId)) return
+        if (confirmed) revision.change = null else forget(sessionId)
     }
 
     fun savedRevision(sessionId: String): Revision? =
-        revisions[sessionId]?.takeIf { it.requestId != null && !it.editing }
+        revisions[sessionId]?.takeIf { it.requestId != null && it.change == null }
 
     fun restore(
         sessionId: String,
@@ -47,7 +69,7 @@ internal class FirstPromptDrafts {
             forget(sessionId)
             return snapshot.draft
         }
-        if (revision !== savedAtStart || revision.editing) return snapshot.draft
+        if (revision !== savedAtStart || revision.change != null) return snapshot.draft
         val requestId = revision.requestId ?: return snapshot.draft
         if (requestId !in snapshot.view.promptReceipts) {
             revision.maskedBy = null
@@ -55,10 +77,6 @@ internal class FirstPromptDrafts {
         }
         revision.maskedBy = editor
         return ""
-    }
-
-    fun resolved(sessionId: String, requestId: String) {
-        if (revisions[sessionId]?.requestId == requestId) forget(sessionId)
     }
 
     fun forget(sessionId: String) {
