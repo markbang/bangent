@@ -1660,6 +1660,101 @@ class ChatViewModelTest {
         assertEquals("first loaded composer after the second successful send", "", reopened.draft)
     }
 
+    @Test
+    fun quickMainSendWhileRunningDoesNotRestoreTheAcceptedFirstDraft() = runBlocking {
+        val chat = ReopenChat(holdEvents = true)
+        val firstId = chat.submit()
+        assertEquals(listOf(chat.text), chat.completedSaves)
+        val next = "also check this"
+        val queued = CopyOnWriteArrayList<PromptBody>()
+        val snapshots = CopyOnWriteArrayList<String>()
+        val streamGate = CountDownLatch(1).also { latches += it }
+        // The original destination is gone, but Pi is still streaming its first reply.
+        chat.server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.url.encodedPath) {
+                "/api/sessions/first" -> {
+                    val draft = chat.saved.get().also { snapshots += it }
+                    val pending = queued.toList()
+                    val receipts = (listOf(firstId) + pending.map { it.requestId }).joinToString(",") { quoted(it) }
+                    val steering = pending.joinToString(",") { quoted(it.text) }
+                    jsonAnswer("""{
+                        "session":{"id":"first","running":true,"hasMessages":true},
+                        "draft":${quoted(draft)},"cursor":"e1:${5 + pending.size * 2}",
+                        "view":{"host":{"status":"ready"},"running":true,"awaitingResponse":false,
+                            "messages":[${user(chat.text)}],"promptReceipts":[$receipts],
+                            "streaming":{"role":"assistant","content":[{"type":"text","text":"Checking…"}]},
+                            "queue":{"steering":[$steering],"followUp":[]}}
+                    }""")
+                }
+                "/api/sessions/first/events" -> {
+                    streamGate.await()
+                    MockResponse.Builder().code(204).build()
+                }
+                "/api/sessions/first/prompt" -> {
+                    queued += promptBody(request)
+                    jsonAnswer("""{"disposition":"queued"}""")
+                }
+                else -> jsonAnswer("{}", 404)
+            }
+        }
+        suspend fun visit(block: suspend (ChatViewModel, List<ChatUiState>) -> Unit) = withTimeout(5_000) {
+            val frames = mutableListOf<ChatUiState>()
+            val (vm, store) = withContext(mainDispatcher) {
+                createViewModel(chat.server, "first", api = chat.api, draftDebounceMs = 700L).also { (vm, _) ->
+                    vm.viewModelScope.launch(Dispatchers.Unconfined) {
+                        vm.state.collect { if (it.loaded) frames += it }
+                    }
+                }
+            }
+            vm.state.first { it.loaded }
+            val job = requireNotNull(vm.viewModelScope.coroutineContext[Job])
+            withContext(mainDispatcher) {
+                block(vm, frames)
+                store.clear()
+            }
+            job.join()
+            requireNotNull(flushScope.coroutineContext[Job]).children.toList().joinAll()
+        }
+
+        visit { vm, frames ->
+            assertEquals(listOf(firstId), frames.first().view.promptReceipts)
+            assertEquals("", frames.first().draft)
+            assertTrue(frames.first().view.streaming != null)
+            vm.onDraftChange(next)
+            assertEquals(next, vm.state.value.draft)
+            assertTrue(vm.state.value.running)
+            assertFalse(vm.state.value.awaitingResponse)
+            assertEquals(listOf("PUT /api/sessions/first/draft", "POST /api/sessions/first/prompt"), chat.writes)
+            vm.send(null)
+            assertTrue(vm.state.value.sending)
+            val accepted = vm.state.first { !it.sending }
+            assertNull(accepted.error)
+            assertEquals("", accepted.draft)
+        }
+        val secondId = requireNotNull(queued.single().requestId)
+        assertTrue(secondId.isNotBlank() && secondId != firstId)
+        assertEquals(PromptBody(text = next, requestId = secondId), queued.single())
+        val reopened = mutableListOf<ChatUiState>()
+        visit { vm, frames ->
+            val firstFrame = frames.first()
+            vm.refresh()
+            vm.state.first { it.readingGeneration != firstFrame.readingGeneration }
+            reopened.addAll(frames)
+        }
+        streamGate.countDown()
+        assertTrue(reopened.size >= 2)
+        reopened.forEach { state ->
+            assertTrue(state.running)
+            assertEquals(listOf(firstId, secondId), state.view.promptReceipts)
+            assertEquals(listOf(next), state.view.queue.steering)
+            assertTrue(state.view.queue.followUp.isEmpty())
+        }
+        assertEquals(listOf(chat.text, chat.text, chat.text), snapshots)
+        assertEquals(listOf("PUT /api/sessions/first/draft") + List(2) { "POST /api/sessions/first/prompt" }, chat.writes)
+        assertEquals("first loaded composer after the main send while running", "", reopened.first().draft)
+        assertTrue("accepted first draft resurfaced after refresh", reopened.all { it.draft.isEmpty() })
+    }
+
     private fun deliverySnapshot(id: String, receipt: String? = null): String = """{
         "session":{"id":"$id","title":"Chat","project":"alpha"},
         "draft":"old prompt",
