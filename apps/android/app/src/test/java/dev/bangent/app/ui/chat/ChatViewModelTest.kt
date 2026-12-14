@@ -1422,6 +1422,124 @@ class ChatViewModelTest {
         assertEquals(0, posts.get())
     }
 
+    @Test
+    fun quickSecondSendDoesNotRestoreTheAcceptedFirstDraftOnReopen() = runBlocking {
+        val first = "saved first"
+        val second = "quick second"
+        val saved = AtomicReference("")
+        val posted = CopyOnWriteArrayList<PromptBody>()
+        val listening = CompletableDeferred<Unit>()
+        val accepted = CompletableDeferred<Unit>()
+        val release = CountDownLatch(1).also { latches += it }
+        val server = startServer { request ->
+            when (request.url.encodedPath) {
+                "/api/sessions/r1" -> {
+                    val turns = posted.toList()
+                    val receipts = turns.joinToString(",") { quoted(it.requestId) }
+                    val messages = turns.joinToString(",") { prompt ->
+                        """${user(prompt.text)}, {"role":"assistant","stopReason":"stop",
+                          "content":[{"type":"text","text":${quoted("ack: ${prompt.text}")}}]}"""
+                    }
+                    jsonAnswer("""{
+                        "session":{"id":"r1","hasMessages":${turns.isNotEmpty()}},"draft":${quoted(saved.get())},
+                        "cursor":${quoted(if (turns.isEmpty()) "e1:1" else null)},
+                        "view":{"messages":[$messages],"promptReceipts":[$receipts]}
+                    }""")
+                }
+                "/api/sessions/r1/events" -> {
+                    listening.complete(Unit)
+                    release.await()
+                    val event = posted.firstOrNull()?.requestId?.let(::receipt) ?: ": idle\n\n"
+                    MockResponse.Builder().addHeader("Content-Type", "text/event-stream").body(event).build()
+                }
+                "/api/sessions/r1/draft" -> {
+                    saved.set(AppPreferences.json.decodeFromString<DraftBody>(request.body!!.utf8()).draft)
+                    MockResponse.Builder().code(204).build()
+                }
+                "/api/sessions/r1/prompt" -> {
+                    posted += promptBody(request)
+                    if (accepted.complete(Unit)) release.await()
+                    jsonAnswer("""{"disposition":"started"}""", 202)
+                }
+                else -> jsonAnswer("{}", 404)
+            }
+        }
+        val writes = CopyOnWriteArrayList<String>()
+        val http = newHttpClient(object : EventListener() {
+            override fun callStart(call: Call) {
+                val request = call.request()
+                if (request.method != "GET") writes += "${request.method} ${request.url.encodedPath}"
+            }
+        })
+        val idle = Channel<Unit>(Channel.UNLIMITED)
+        http.dispatcher.idleCallback = Runnable { idle.trySend(Unit) }
+        val api = ApiClient(server.url("/"), http, newHttpClient(), { "csrf" }) {}
+        suspend fun open(): Triple<ChatViewModel, ViewModelStore, ChatUiState> {
+            val loaded = CompletableDeferred<ChatUiState>()
+            val (vm, store) = withContext(mainDispatcher) {
+                createViewModel(server, "r1", draftDebounceMs = 700L, api = api).also { (vm, _) ->
+                    vm.viewModelScope.launch(Dispatchers.Unconfined) {
+                        loaded.complete(vm.state.first { it.loaded })
+                    }
+                }
+            }
+            return Triple(vm, store, withTimeout(5_000) { loaded.await() })
+        }
+        suspend fun leave(vm: ChatViewModel, store: ViewModelStore) {
+            val job = requireNotNull(vm.viewModelScope.coroutineContext[Job])
+            withContext(mainDispatcher) { store.clear() }
+            withTimeout(5_000) {
+                job.join()
+                requireNotNull(flushScope.coroutineContext[Job]).children.toList().joinAll()
+            }
+        }
+        fun replies(state: ChatUiState) = Transcript.blocks(state.view).filterIsInstance<Block.Text>().map { it.text }
+
+        val (original, originalStore, initial) = open()
+        assertFalse(initial.hasMessages)
+        withTimeout(5_000) { listening.await(); idle.receive() }
+        withContext(mainDispatcher) { original.onDraftChange(first) }
+        withTimeout(5_000) { idle.receive() }
+        assertEquals(first, saved.get())
+        withContext(mainDispatcher) { original.send() }
+        withTimeout(5_000) { accepted.await() }
+        val firstId = requireNotNull(posted.single().requestId)
+        assertTrue(firstId.isNotBlank())
+        assertEquals(PromptBody(first, firstId), posted.single())
+        assertTrue(original.state.value.sending)
+        assertTrue(original.state.value.view.promptReceipts.isEmpty())
+        leave(original, originalStore)
+        release.countDown()
+
+        val (next, nextStore, restored) = open()
+        assertEquals(listOf(firstId), restored.view.promptReceipts)
+        assertEquals(listOf("ack: $first"), replies(restored))
+        assertEquals("", restored.draft)
+        assertEquals(listOf("PUT /api/sessions/r1/draft", "POST /api/sessions/r1/prompt"), writes)
+        withContext(mainDispatcher) {
+            next.onDraftChange(second)
+            next.send()
+            assertTrue(next.state.value.sending)
+        }
+        val delivered = withTimeout(5_000) { next.state.first { !it.sending } }
+        assertNull(delivered.error)
+        assertEquals("", delivered.draft)
+        assertEquals(2, posted.size)
+        val secondId = requireNotNull(posted.last().requestId)
+        assertTrue(secondId.isNotBlank() && secondId != firstId)
+        assertEquals(PromptBody(second, secondId), posted.last())
+        leave(next, nextStore)
+
+        val (last, lastStore, reopened) = open()
+        assertEquals(listOf(firstId, secondId), reopened.view.promptReceipts)
+        assertEquals(listOf("ack: $first", "ack: $second"), replies(reopened))
+        leave(last, lastStore)
+        assertEquals(listOf("PUT /api/sessions/r1/draft", "POST /api/sessions/r1/prompt", "POST /api/sessions/r1/prompt"), writes)
+        assertEquals(2, posted.size)
+        assertEquals(first, saved.get())
+        assertEquals("first loaded composer after the second successful send", "", reopened.draft)
+    }
+
     private fun deliverySnapshot(id: String, receipt: String? = null): String = """{
         "session":{"id":"$id","title":"Chat","project":"alpha"},
         "draft":"old prompt",
