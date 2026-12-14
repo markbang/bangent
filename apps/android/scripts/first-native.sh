@@ -35,7 +35,14 @@ case ${1:-} in
   prepare|host-prepare) ;;
   *) echo 'Expected prepare | host-prepare | host-check | smoke | device' >&2; exit 2 ;;
 esac
-[[ $(git rev-parse "$base^{tree}") == "$tree" && $(git rev-parse HEAD^) == "$base" ]]
+[[ $(git rev-parse "$base^{tree}") == "$tree" ]]
+[[ $(git rev-list --count "$base..HEAD") == 2 && $(git rev-parse HEAD~2) == "$base" ]]
+while IFS= read -r changed; do
+  case $changed in
+    .github/workflows/android-emulator-qa.yml|apps/android/scripts/first*|docs/qa/*) ;;
+    *) echo "Unexpected non-QA overlay path: $changed" >&2; exit 1 ;;
+  esac
+done < <(git diff --name-only "$base" HEAD)
 [[ -z $(git status --porcelain --untracked-files=all) && $(bun --version) == 1.4.5 ]]
 if [[ $1 == prepare ]]; then
   [[ -c /dev/kvm && -r /dev/kvm && -w /dev/kvm && $qa_sha == "$(git rev-parse HEAD)" ]]

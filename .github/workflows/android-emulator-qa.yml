@@ -296,6 +296,8 @@ jobs:
             ${{ runner.temp }}/first-proof/installed.json
             ${{ runner.temp }}/first-proof/*/timeline.jsonl
             ${{ runner.temp }}/first-proof/*/frame-*.png
+            ${{ runner.temp }}/first-proof/*/frame-*.xml
+            ${{ runner.temp }}/first-proof/*/inventory-*.json
             ${{ runner.temp }}/first-proof/verdict.json
           if-no-files-found: error
           retention-days: 7

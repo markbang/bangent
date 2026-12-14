@@ -1,5 +1,5 @@
 """R23: R16's isolated Pi backend and loopback transport, without application hooks."""
-from contextlib import contextmanager, ExitStack
+from contextlib import closing, contextmanager, ExitStack
 from hashlib import sha256
 from http.client import HTTPConnection
 from http.cookies import SimpleCookie
@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 from select import select
 import socket
 import sqlite3
@@ -55,7 +56,7 @@ class Trace:
 
     def __call__(self, event, **data):
         with self.lock:
-            row = dict(ms=round((monotonic() - self.start) * 1000), event=event, **data)
+            row = dict(seq=len(self.events), ms=round((monotonic() - self.start) * 1000), event=event, **data)
             with (self.out / 'timeline.jsonl').open('a') as log:
                 print(json.dumps(row), file=log)
             self.events.append(row)
@@ -92,7 +93,7 @@ class Api:
         return conn
 
     def read(self, path, data=None, status=200):
-        with self.open(path, data) as conn:
+        with closing(self.open(path, data)) as conn:
             response = conn.getresponse()
             check(response.status == status, f'api-{response.status}')
             for name, value in response.getheaders():
@@ -176,7 +177,8 @@ def backend(checkout, trace):
             'models': [{'id': 'fake-1', 'input': ['text', 'image'], 'contextWindow': 128000, 'maxTokens': 4096}],
         }}}))
         (root / 'pi/settings.json').write_text(json.dumps({'defaultProvider': 'fake', 'defaultModel': 'fake-1'}))
-        agent_log = (root / 'agent.log').open('w')
+        agent_log_path = root / 'agent.log'
+        agent_log = agent_log_path.open('w')
         stack.callback(agent_log.close)
         agent_proc = start('packages/agent/src/serve.ts', stdout=agent_log)
         server = start('packages/server/src/serve.ts')
@@ -185,7 +187,7 @@ def backend(checkout, trace):
             check(agent_proc.poll() is None and server.poll() is None, 'candidate-start')
             try:
                 healthy = api.read('/api/health').get('ok')
-                return healthy and 'bangent provider: pi (fake/fake-1) (requested=pi, effective=pi)' in agent_log.read_text()
+                return healthy and 'bangent provider: pi (fake/fake-1) (requested=pi, effective=pi)' in agent_log_path.read_text()
             except OSError:
                 return False
         wait('health-and-fake-pi', ready, seconds=20)
@@ -202,58 +204,135 @@ def conversation(messages):
     return [message(m) for m in messages]
 
 
+def artifact(trace, name, value):
+    raw = (json.dumps(value, indent=2) + '\n').encode()
+    (trace.out / name).write_bytes(raw)
+    return dict(filename=name, sha256=sha256(raw).hexdigest())
+
+
 def inventory(root, api, trace, stage):
     page = api.read(SESSIONS + '?limit=100')
     records = {}
     with sqlite3.connect((root / 'db').as_uri() + '?mode=ro', uri=True) as db:
         rows = db.execute('SELECT session_id, draft, prompted, deleted_at, pi_session_file FROM sessions').fetchall()
     for sid, draft, prompted, deleted, filename in rows:
-        record = dict(draft=digest(draft), prompted=bool(prompted), deleted=deleted is not None)
+        record = dict(db=dict(sessionId=sid, draftHash=digest(draft), prompted=prompted, deleted=deleted))
         records[sid] = record
-        if filename and Path(filename).is_file():
+        entries = []
+        if filename:
             file = Path(filename).resolve()
-            check(file.is_relative_to(root.resolve() / 'pi'), 'session-file-location')
+            check(file.is_relative_to(root.resolve() / 'pi') and file.is_file(), 'session-file-location')
             raw = file.read_bytes()
-            entries = [json.loads(x) for x in raw.splitlines() if x]
-            record.update(piFileSha256=sha256(raw).hexdigest(), piId=entries[0]['id'],
-                          receipts=[[e['data']['requestId'], e['data']['disposition']] for e in entries
-                                    if e.get('customType') == 'bangent_prompt'],
-                          turns=conversation([e['message'] for e in entries if e['type'] == 'message']))
-        if not deleted:
+            for entry in (json.loads(line) for line in raw.splitlines() if line):
+                item = {key: entry[key] for key in ('type', 'id', 'parentId', 'customType') if key in entry}
+                if entry.get('customType') == 'bangent_prompt':
+                    item['data'] = {key: entry['data'][key] for key in ('requestId', 'disposition')}
+                if entry['type'] == 'message':
+                    item['message'] = conversation([entry['message']])[0]
+                entries.append(item)
+            record['fileSha256'] = sha256(raw).hexdigest()
+        record['sessionEntries'] = entries
+        if deleted is None:
             snapshot = api.view(sid)
             view = snapshot['view']
-            record.update(running=view['running'], viewReceipts=view['promptReceipts'],
-                          viewMessages=conversation(view['messages']), viewDraft=digest(snapshot.get('draft', '')))
-    calls = [json.loads(line) for line in (root / 'calls').read_text().splitlines()]
-    return trace('inventory', stage=stage, records=records, calls=calls, listed=[s['id'] for s in page['sessions']])
+            record['api'] = dict(sessionId=snapshot['session']['id'], title=snapshot['session']['title'],
+                                 running=view['running'], receipts=view['promptReceipts'],
+                                 messages=conversation(view['messages']), draftHash=digest(snapshot.get('draft', '')))
+    calls_path = root / 'calls'
+    calls = [json.loads(line) for line in calls_path.read_text().splitlines()] if calls_path.is_file() else []
+    proof = dict(records=records, calls=calls,
+                 listed=[dict(id=s['id'], title=s['title']) for s in page['sessions']])
+    return trace('inventory', stage=stage, **artifact(trace, f'inventory-{stage}.json', proof))
 
 
-class Relay(ThreadingHTTPServer):
-    def __init__(self, port, trace, kind):
-        super().__init__(('127.0.0.1', 0), Handler)
-        self.upstream, self.trace, self.kind = port, trace, kind
-        self.origin = f'http://127.0.0.1:{self.server_port}'
-        self.target = None
-        self.submitted = Event()
-        self.released = Event()
-        self.cancelled = Event()
-        self.model_gate = None
+class FixtureServer(ThreadingHTTPServer):
+    """Own serving/handler threads and both sides of every open connection."""
+
+    def __init__(self, handler, upstream, trace):
+        super().__init__(('127.0.0.1', 0), handler)
+        self.upstream, self.trace = upstream, trace
+        self.cancelled, self.released = Event(), Event()
+        self.sockets = set()
+        self.socket_lock = RLock()
+        self.thread = None
+
+    def get_request(self):
+        conn, address = super().get_request()
+        with self.socket_lock:
+            if self.cancelled.is_set():
+                conn.close()
+                raise OSError('fixture-closing')
+            self.sockets.add(conn)
+        return conn, address
+
+    def shutdown_request(self, request):
+        with self.socket_lock:
+            self.sockets.discard(request)
+        super().shutdown_request(request)
+
+    @contextmanager
+    def connection(self):
+        conn = HTTPConnection('127.0.0.1', self.upstream, timeout=45)
+        sock = None
+        try:
+            with self.socket_lock:
+                check(not self.cancelled.is_set(), 'fixture-closing')
+                conn.connect()
+                sock = conn.sock
+                self.sockets.add(sock)
+            yield conn
+        finally:
+            conn.close()
+            with self.socket_lock:
+                self.sockets.discard(sock)
 
     def __enter__(self):
-        Thread(target=self.serve_forever, daemon=True).start()
+        self.thread = Thread(target=self.serve_forever, kwargs={'poll_interval': .05},
+                             name=f'first-qa-{self.server_port}')
+        try:
+            self.thread.start()
+            check(self.thread.is_alive(), 'fixture-serving-thread')
+        except BaseException:
+            self.server_close()
+            raise
+        self.trace('listener-started', port=self.server_port)
         return self
 
     def __exit__(self, *_):
         self.cancelled.set()
-        self.shutdown()
-        self.server_close()
+        self.released.set()
+        with self.socket_lock:
+            for conn in self.sockets:
+                try:
+                    conn.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+                conn.close()
+        try:
+            self.shutdown()
+            self.thread.join(timeout=5)
+        finally:
+            self.server_close()
+        check(not self.thread.is_alive() and not self.sockets, 'fixture-teardown-incomplete')
+        self.trace('listener-stopped', port=self.server_port)
+
+    def handle_error(self, *_):
+        if not self.cancelled.is_set():
+            self.trace('relay-error')
+
+
+class Relay(FixtureServer):
+    def __init__(self, port, trace, kind):
+        super().__init__(Handler, port, trace)
+        self.kind = kind
+        self.origin = f'http://127.0.0.1:{self.server_port}'
+        self.target = None
+        self.submitted = Event()
+        self.model_gate = None
 
     def release(self):
         self.trace('release')
         self.released.set()
-
-    def handle_error(self, *_):
-        self.trace('relay-error')
 
 
 def frames(stream):
@@ -262,26 +341,16 @@ def frames(stream):
         lines.append(line)
         if not line.strip():
             data = b'\n'.join(x[5:].strip() for x in lines if x.startswith(b'data:'))
-            yield b''.join(lines), json.loads(data) if data else {}
+            yield b''.join(lines), json.loads(data) if data and data != b'[DONE]' else {}
             lines = []
 
 
-class ModelGate(ThreadingHTTPServer):
+class ModelGate(FixtureServer):
     def __init__(self, upstream, trace):
-        super().__init__(('127.0.0.1', 0), ModelHandler)
-        self.upstream, self.trace = upstream, trace
+        super().__init__(ModelHandler, upstream, trace)
         self.target = None
-        self.released = Event()
+        self.identity = {}
         self.origin = f'http://127.0.0.1:{self.server_port}/v1'
-
-    def __enter__(self):
-        Thread(target=self.serve_forever, daemon=True).start()
-        return self
-
-    def __exit__(self, *_):
-        self.released.set()
-        self.shutdown()
-        self.server_close()
 
     def release(self):
         self.trace('model-release')
@@ -301,7 +370,7 @@ class ModelHandler(BaseHTTPRequestHandler):
         content = last.get('content', '')
         text = content if isinstance(content, str) else ''.join(p.get('text', '') for p in content)
         target = last.get('role') == 'user' and gate.target == digest(text)
-        with HTTPConnection('127.0.0.1', gate.upstream, timeout=40) as conn:
+        with gate.connection() as conn:
             conn.request('POST', self.path, body, {'Content-Type': 'application/json'})
             response = conn.getresponse()
             self.send_response(response.status)
@@ -313,9 +382,13 @@ class ModelHandler(BaseHTTPRequestHandler):
                 if target and first:
                     first = False
                     check(response.status == 200 and event.get('choices'), 'fake-provider-no-first-token')
-                    gate.trace('model-computed', text=gate.target, role=last['role'], model=request['model'])
+                    gate.trace('model-computed', **gate.identity, text=gate.target, role=last['role'],
+                               model=request['model'], replyId=event.get('id'))
                     check(gate.released.wait(45), 'model-gate-expired')
+                    if gate.cancelled.is_set():
+                        return
                 self.wfile.write(packet)
+                self.wfile.flush()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -347,9 +420,13 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 if select([self.connection], [], [], .04)[0]:
                     check(not self.connection.recv(1, socket.MSG_PEEK), 'unexpected-pipeline')
-                    break
+                    r.trace('closed', channel=channel, reason='client-eof', **data)
+                    self.close_connection = True
+                    return False
             except OSError:
-                break
+                r.trace('closed', channel=channel, reason='socket-error', **data)
+                self.close_connection = True
+                return False
             if r.released.is_set():
                 r.trace('resume', channel=channel, **data)
                 return True
@@ -357,17 +434,17 @@ class Handler(BaseHTTPRequestHandler):
         self.close_connection = True
         return False
 
-    def stream(self, response, sid, endpoint):
+    def stream(self, response, sid, endpoint, xid):
         r = self.server
         self.respond(response)
-        r.trace('stream', sid=sid, status=response.status)
+        r.trace('stream', sid=sid, xid=xid, status=response.status)
         pending = bytearray()
         for packet, event in frames(response):
             kind = event.get('type')
             if sid is None and kind in ('upsert', 'remove', 'ready', 'snapshot'):
                 r.trace('rail', kind=kind, sid=event.get('session', {}).get('id', event.get('id')))
             receipt = endpoint == 'events' and kind == 'bangent_prompt_taken'
-            fields = dict(sid=sid, rid=event.get('requestId'))
+            fields = dict(sid=sid, rid=event.get('requestId'), xid=xid)
             if receipt:
                 r.trace('receipt', **fields, started=event.get('started', False))
             if (r.kind == 'H' and sid == r.target and r.submitted.is_set() and not r.released.is_set()):
@@ -379,9 +456,11 @@ class Handler(BaseHTTPRequestHandler):
                 packet = b''
             if pending:
                 self.wfile.write(pending)
+                self.wfile.flush()
                 pending.clear()
             if packet:
                 self.wfile.write(packet)
+                self.wfile.flush()
             if receipt:
                 r.trace('wire', channel='sse', **fields)
 
@@ -399,31 +478,38 @@ class Handler(BaseHTTPRequestHandler):
         size = int(self.headers.get('Content-Length', '0'))
         body = self.rfile.read(size)
         check(len(body) == size and not self.headers.get('Transfer-Encoding'), 'body-framing')
-        fields = dict(sid=sid)
+        xid = uuid4().hex
+        r.trace('request', xid=xid, source=source, method=self.command, path=path,
+                host=self.headers.get('Host'), origin=self.headers.get('Origin'),
+                localPort=self.connection.getsockname()[1], peerHost=self.client_address[0])
+        fields = dict(sid=sid, xid=xid)
         if create:
-            r.trace('create', source=source)
+            r.trace('create', source=source, xid=xid)
         elif prompt:
             obj = json.loads(body)
             fields.update(rid=obj['requestId'])
             r.submitted.set()
             r.trace('prompt', source=source, **fields, text=digest(obj['text']), body=sha256(body).hexdigest(),
                     plain=not obj.get('attachments') and not obj.get('behavior'))
-            if r.kind == 'H' and r.model_gate is not None:
+            if r.model_gate is not None:
                 r.model_gate.target = digest(obj['text'])
+                r.model_gate.identity = dict(sid=sid, rid=obj['requestId'])
+                if r.kind != 'H':
+                    r.model_gate.released.set()
             if r.kind == 'I' and not r.released.is_set() and not self.hold('request', **fields):
                 return
-            r.trace('forward', **fields)
         elif draft:
             fields.update(draft=digest(json.loads(body)['draft']))
             r.trace('draft', source=source, **fields)
         elif self.command != 'GET' and path.startswith(SESSIONS):
-            r.trace('other-write', sid=sid)
-        with HTTPConnection('127.0.0.1', r.upstream, timeout=45) as upstream:
+            r.trace('other-write', sid=sid, xid=xid)
+        with r.connection() as upstream:
             upstream.request(self.command, self.path, body or None,
                              {k: v for k, v in self.headers.items() if k.lower() not in HOP})
+            r.trace('forward', **fields)
             response = upstream.getresponse()
             if response.getheader('Content-Type', '').startswith('text/event-stream'):
-                self.stream(response, sid, endpoint)
+                self.stream(response, sid, endpoint, xid)
                 return
             answer = response.read()
             channel = None
@@ -451,8 +537,9 @@ class Handler(BaseHTTPRequestHandler):
                     if not self.hold(channel, **fields):
                         return
             elif path == SESSIONS and response.status == 200:
-                r.trace('list', ids=[s['id'] for s in json.loads(answer)['sessions']])
+                r.trace('list', xid=xid, ids=[s['id'] for s in json.loads(answer)['sessions']])
             self.respond(response, answer)
+            self.wfile.flush()
             if channel:
                 r.trace('wire', channel=channel, **fields)
 
@@ -481,15 +568,27 @@ class Device(ReadingQa):
         filename = f'frame-{self.index:02d}-{name}.png'
         self.index += 1
         (self.out / filename).write_bytes(pixels)
+        xml_name = filename.removesuffix('.png') + '.xml'
+        (self.out / xml_name).write_bytes(frame.xml)
         ime = adb('shell', 'dumpsys', 'input_method')
         shown = bool(re.search(r'mInputShown=true|mShowRequested=true', ime))
         self.trace('frame', name=name, filename=filename, sha256=sha256(pixels).hexdigest(),
-                   foreground='app' if focus == MAIN else 'other', keyboard=shown,
-                   labels={k: bool(frame.labeled(k)) for k in ('New chat', '新对话', 'Chats', '对话', 'Settings', '设置', 'Send', '发送', 'Back', '返回', FIRST, OTHER)})
+                   xml=xml_name, xmlSha256=sha256(frame.xml).hexdigest(),
+                   foreground='app' if focus == MAIN else 'other', keyboard=shown)
         return frame
 
     def see(self, predicate, label):
-        return until(label, lambda: (f := self.diagnostic_frame()) if f is not None and self.foreground() == MAIN and predicate(f) else None)
+        def sample():
+            frame = self.diagnostic_frame()
+            return frame if frame is not None and self.foreground() == MAIN and predicate(frame) else None
+        return until(label, sample)
+
+    def type_text(self, text):
+        super().type_text(text)
+        if text == self.origin:
+            self.typed(self.origin)
+            self.snap('connect-address-entered')
+            self.trace('connect-address-entered', frame='connect-address-entered')
 
     def click(self, label, fallback=None):
         choices = (label,) if fallback is None else (label, fallback)
@@ -568,9 +667,12 @@ class Device(ReadingQa):
             result = 'left-app'
         self.trace('system-back', phase='create-pending', result=result, activity=focus,
                    keyboardBefore=keyboard_before, keyboardAfter=keyboard_after)
+        xml_name = filename.removesuffix('.png') + '.xml'
+        xml = frame.xml if frame else b'<hierarchy/>'
+        (self.out / xml_name).write_bytes(xml)
         self.trace('frame', name=name, filename=filename, sha256=sha256(pixels).hexdigest(),
-                   foreground='app' if focus and focus.startswith(APP + '/') else 'other', keyboard=keyboard_after,
-                   labels={k: bool(frame and frame.labeled(k)) for k in ('New chat', '新对话', 'Chats', '对话', FIRST, OTHER)})
+                   xml=xml_name, xmlSha256=sha256(xml).hexdigest(),
+                   foreground='app' if focus and focus.startswith(APP + '/') else 'other', keyboard=keyboard_after)
 
     def wait_draft(self, api, sid, text):
         marker = digest(text)
@@ -612,14 +714,13 @@ def install(checkout, out):
 
 
 def launch(device):
-    device.launch()
     device.login()
     device.see(lambda f: f.labeled('Chats') or f.labeled('对话'), 'signed-in-sessions')
 
 
 def release_model(root, trace, api, sid, rid, gate):
     expected = digest(FIRST)
-    trace.need('model-computed', text=expected)
+    trace.need('model-computed', sid=sid, rid=rid, text=expected)
     calls = root / 'calls'
     wait('provider-execution', lambda: calls.is_file() and any(
         call[3] == expected for call in (json.loads(line) for line in calls.read_text().splitlines())))
@@ -635,197 +736,209 @@ def row_title(api, sid):
     return api.view(sid)['session']['title']
 
 
+@contextmanager
+def journey(relay):
+    endpoint = f'tcp:{relay.server_port}'
+    with ExitStack() as cleanup:
+        adb('reverse', '--no-rebind', endpoint, endpoint)
+        cleanup.callback(adb, 'reverse', '--remove', endpoint)
+        cleanup.callback(adb, 'shell', 'am', 'force-stop', APP)
+        mappings = [line.split() for line in adb('reverse', '--list').splitlines()]
+        relay.trace('reverse', mappings=mappings, port=relay.server_port)
+        check(any(row[-2:] == [endpoint, endpoint] for row in mappings), 'reverse-endpoint-not-observed')
+        yield
+
+
 def case(name, checkout, evidence):
     lang, kind = name.split('-')
     out = evidence / name
     trace = Trace(out)
     with backend(checkout, trace) as (api, root, model_gate):
         sid_seed, seed_title = api.seed(trace)
-        trace('seed-visible-reference', sid=sid_seed, title=seed_title)
         with Relay(api.port, trace, kind) as relay:
             relay.model_gate = model_gate
             device = Device(out, relay.origin, trace)
-        endpoint = f'tcp:{relay.server_port}'
-        adb('reverse', '--no-rebind', endpoint, endpoint)
-        try:
-            adb('shell', 'pm', 'clear', APP)
-            launch(device)
-            device.prepare_language(lang)
-            trace('language-visible', language=lang, chats='对话' if lang == 'zh' else 'Chats',
-                  newChat='新对话' if lang == 'zh' else 'New chat')
+            with journey(relay):
+                run_journey(name, lang, kind, api, root, model_gate, relay, device, trace, sid_seed, seed_title)
 
-            if kind in ('C', 'CB'):
-                device.click('New chat', '新对话')
-                trace.need('hold', channel='create')
-                sid = relay.target
-                check(sid and api.view(sid)['session']['id'] == sid, 'created-session-visible-to-owner')
-                listed = sid in [session['id'] for session in api.read(SESSIONS + '?limit=100')['sessions']]
-                trace('client-waiting-create', sid=sid, persisted=True, listed=listed)
-                if kind == 'CB':
-                    device.observe_system_back('C-system-back-pending')
-                    relay.release()
-                    wait('create-response-released', lambda: relay.trace.find('resume', channel='create', sid=sid))
-                    if device.foreground() != MAIN:
-                        device.launch()
-                    page = device.see(lambda f: f.labeled('New chat') or f.labeled('新对话'), 'post-system-back-list')
-                    check(page.labeled('New chat') is not None or page.labeled('新对话') is not None, 'post-back-list')
-                    device.open_seed(seed_title)
-                    device.enter(OTHER)
-                    device.wait_draft(api, sid_seed, OTHER)
-                    device.snap('C-after-reopen-seed-draft')
-                    device.keyboard_back(OTHER)
-                    device.back_icon()
-                    device.open_seed(seed_title)
-                    device.snap('C-seed-draft-restored')
-                else:
-                    device.open_seed(seed_title)
-                    device.enter(OTHER)
-                    device.wait_draft(api, sid_seed, OTHER)
-                    device.snap('C-competing-chat-before-create-return')
-                    device.keyboard_back(OTHER)
-                    device.snap('C-competing-chat-ime-hidden')
-                    relay.release()
-                    wait('create-response-released', lambda: relay.trace.find('resume', channel='create', sid=sid))
-                    frame = device.see(lambda f: f.labeled(seed_title) or f.labeled('New chat') or f.labeled('新对话'), 'C-post-late-create')
-                    is_seed = frame.labeled(seed_title) is not None and (frame.labeled('Message Bangent…') or frame.labeled('给 Bangent 发消息…')) is not None
-                    trace('late-create-page', sid=sid, page='seed' if is_seed else 'new-chat', seedDraftVisible=any(n.get('text') == OTHER for n in frame.fields()))
-                    device.snap('C-after-late-create')
-                    if not is_seed:
-                        device.back_icon()
-                    device.open_seed(seed_title)
-                    check(any(n.get('text') == OTHER for n in device.chat(seed_title).fields()), 'C-seed-new-draft-restored')
-                    device.snap('C-seed-draft-restored')
-                inventory(root, api, trace, 'C-created-no-prompt')
 
-            elif kind == 'D':
-                device.click('New chat', '新对话')
-                page = device.see(lambda f: f.labeled('Message Bangent…') or f.labeled('给 Bangent 发消息…'), 'new-chat')
-                sid = trace.need('created', source='android')['sid']
-                check(page is not None, 'D-new-chat')
-                device.enter(FIRST)
-                device.wait_draft(api, sid, FIRST)
-                device.snap('D-unsent-first-letter')
-                device.keyboard_back(FIRST)
-                device.back_icon()
-                trace('returned-to-list', target=sid)
-                listing = device.see(lambda f: f.labeled('New chat') or f.labeled('新对话'), 'D-list')
-                device.snap('D-list-after-return')
-                listing_ids = api.read(SESSIONS + '?limit=100')['sessions']
-                listed = sid in [s['id'] for s in listing_ids]
-                trace('draft-not-user-locatable', sid=sid, listed=listed, stored=api.view(sid)['draft'] == FIRST)
-                device.open_seed(seed_title)
-                device.enter(OTHER)
-                device.wait_draft(api, sid_seed, OTHER)
-                device.snap('D-existing-chat-new-draft')
-                device.keyboard_back(OTHER)
-                device.back_icon()
-                device.open_seed(seed_title)
-                check(any(n.get('text') == OTHER for n in device.chat(seed_title).fields()), 'D-existing-draft-not-visible-after-reopen')
-                device.snap('D-existing-draft-after-reopen')
-                inventory(root, api, trace, 'D-unsent-and-findable-reference')
+def run_journey(name, lang, kind, api, root, model_gate, relay, device, trace, sid_seed, seed_title):
+    adb('shell', 'pm', 'clear', APP)
+    launch(device)
+    device.prepare_language(lang)
+    device.snap('language-and-seed')
+    inventory(root, api, trace, 'seed-visible')
 
-            elif kind == 'I':
-                device.click('New chat', '新对话')
-                device.chat('New chat' if lang == 'en' else '新对话')
-                sid = trace.need('created', source='android')['sid']
-                device.enter(FIRST)
-                device.snap('I-before-send')
-                device.send()
-                event = trace.need('prompt', source='android', sid=sid)
-                check(event['plain'], 'I-not-plain-ordinary-text')
-                trace('client-request-withheld', sid=sid, rid=event['rid'], receivedByServer=False)
-                device.snap('I-request-withheld-before-leave')
-                device.back_icon()
-                device.open_seed(seed_title)
-                device.enter(OTHER)
-                device.wait_draft(api, sid_seed, OTHER)
-                device.snap('I-next-chat-draft')
-                device.keyboard_back(OTHER)
-                device.back_icon()
-                device.open_seed(seed_title)
-                device.see(lambda f: any(n.get('text') == OTHER for n in f.fields()), 'I-seed-draft-restored')
-                device.snap('I-seed-new-draft-restored')
-                trace.need('closed', channel='request', sid=sid, rid=event['rid'])
-                inventory(root, api, trace, 'I-client-request-not-forwarded')
+    if kind in ('C', 'CB'):
+        device.click('New chat', '新对话')
+        trace.need('hold', channel='create')
+        sid = relay.target
+        inventory(root, api, trace, 'create-held')
+        if kind == 'CB':
+            device.observe_system_back('C-system-back-pending')
+            relay.release()
+            wait('create-response-resolved', lambda: relay.trace.find('resume', channel='create', sid=sid)
+                 or relay.trace.find('closed', channel='create', sid=sid))
+            if device.foreground() != MAIN:
+                device.launch()
+            page = device.see(lambda f: f.labeled('New chat') or f.labeled('新对话'), 'post-system-back-list')
+            check(page.labeled('New chat') is not None or page.labeled('新对话') is not None, 'post-back-list')
+            device.open_seed(seed_title)
+            device.enter(OTHER)
+            device.wait_draft(api, sid_seed, OTHER)
+            device.snap('C-after-reopen-seed-draft')
+            device.keyboard_back(OTHER)
+            device.back_icon()
+            device.open_seed(seed_title)
+            device.snap('C-seed-draft-restored')
+        else:
+            device.open_seed(seed_title)
+            device.enter(OTHER)
+            device.wait_draft(api, sid_seed, OTHER)
+            device.snap('C-competing-chat-before-create-return')
+            device.keyboard_back(OTHER)
+            device.snap('C-competing-chat-ime-hidden')
+            relay.release()
+            wait('create-response-resolved', lambda: relay.trace.find('resume', channel='create', sid=sid)
+                 or relay.trace.find('closed', channel='create', sid=sid))
+            frame = device.see(lambda f: f.labeled(seed_title) or f.labeled('New chat') or f.labeled('新对话'), 'C-post-late-create')
+            is_seed = frame.labeled(seed_title) is not None and (frame.labeled('Message Bangent…') or frame.labeled('给 Bangent 发消息…')) is not None
+            trace('late-create-page', sid=sid, page='seed' if is_seed else 'new-chat', seedDraftVisible=any(n.get('text') == OTHER for n in frame.fields()))
+            device.snap('C-after-late-create')
+            device.back_icon()
+            device.open_seed(seed_title)
+            device.chat(seed_title)
+            device.snap('C-seed-draft-restored')
+        inventory(root, api, trace, 'C-created-no-prompt')
 
-            elif kind in ('H', 'S'):
-                device.click('New chat', '新对话')
-                device.chat('New chat' if lang == 'en' else '新对话')
-                sid = trace.need('created', source='android')['sid']
-                device.enter(FIRST)
-                device.snap(kind + '-before-send')
-                device.send()
-                prompt = trace.need('prompt', source='android', sid=sid)
-                check(prompt['plain'], kind + '-not-plain-ordinary-text')
-                if kind == 'H':
-                    trace.need('hold', channel='http', sid=sid, rid=prompt['rid'])
-                    trace.need('receipt', sid=sid, rid=prompt['rid'], started=True)
-                    trace.need('hold', channel='sse', sid=sid, rid=prompt['rid'])
-                    trace('service-received-ui-unconfirmed', sid=sid, rid=prompt['rid'],
-                          httpStatus=trace.need('ack', sid=sid, rid=prompt['rid'])['status'],
-                          piReceiptIntercepted=True, httpWire=False, sseWire=False)
-                    device.snap('H-both-confirmations-withheld')
-                else:
-                    trace.need('wire', channel='http', sid=sid, rid=prompt['rid'])
-                    trace.need('wire', channel='sse', sid=sid, rid=prompt['rid'])
-                    trace.need('receipt', sid=sid, rid=prompt['rid'], started=True)
-                device.back_icon()
-                trace('left-sending-chat', sid=sid, case=kind)
-                device.open_seed(seed_title)
-                device.enter(OTHER)
-                device.wait_draft(api, sid_seed, OTHER)
-                device.snap(kind + '-other-chat-new-draft')
-                device.keyboard_back(OTHER)
-                device.back_icon()
-                device.open_seed(seed_title)
-                device.snap(kind + '-other-chat-draft-restored')
-                if kind == 'H':
-                    trace.need('closed', channel='http', sid=sid, rid=prompt['rid'])
-                    trace.need('closed', channel='sse', sid=sid, rid=prompt['rid'])
-                    release_model(root, trace, api, sid, prompt['rid'], model_gate)
-                    relay.release()
-                    check(not trace.find('wire', channel='http', sid=sid, rid=prompt['rid'])
-                          and not trace.find('wire', channel='sse', sid=sid, rid=prompt['rid']), 'H-confirmation-reached-device-wire')
-                    title = row_title(api, sid)
-                    device.back_icon()
-                    ui = device.open_seed(title)
-                    ui = device.see(lambda f: f.labeled('ack: ' + FIRST) is not None, 'H-late-reply-visible')
-                    trace('reopened-after-late-receipt', sid=sid, title=title,
-                          firstLetterDraftVisible=any(n.get('text') == FIRST for n in ui.fields()),
-                          assistantReplyVisible=bool(ui.labeled('ack: ' + FIRST)), draft=digest(api.view(sid)['draft']))
-                    device.snap('H-return-to-submitted-chat')
-                    device.enter(OTHER)
-                    device.wait_draft(api, sid, OTHER)
-                    device.snap('H-new-draft-after-return')
-                    device.keyboard_back(OTHER)
-                    device.back_icon()
-                    device.open_seed(title)
-                    device.see(lambda f: any(n.get('text') == OTHER for n in f.fields()), 'H-new-draft-restored')
-                    device.snap('H-new-draft-after-reopen')
-                else:
-                    wait('S-visible-reply', lambda: (snap := api.view(sid))['view']['running'] is False
-                         and len(snap['view']['messages']) >= 2 and snap['view']['messages'][-1]['role'] == 'assistant')
-                    title = row_title(api, sid)
-                    in_place = device.see(lambda f: f.labeled('ack: ' + FIRST) is not None, 'S-in-place-reply-visible')
-                    trace('S-in-place-reply', sid=sid, title=title,
-                          userVisible=any(FIRST in n.get('text', '') for n in in_place.nodes),
-                          draftVisible=any(n.get('text') == FIRST for n in in_place.fields()),
-                          assistantReplyVisible=bool(in_place.labeled('ack: ' + FIRST)))
-                    device.snap('S-in-place-reply')
-                    relay.release()
-                    device.back_icon()
-                    ui = device.open_seed(title)
-                    trace('normal-send-visible', sid=sid, title=title,
-                          firstLetterVisible=any(n.get('text') == FIRST for n in ui.fields()), reply=bool(ui.labeled('ack: ' + FIRST)))
-                    device.snap('S-normal-reply')
-                    inventory(root, api, trace, 'S-one-normal-run')
-                if kind == 'H':
-                    inventory(root, api, trace, 'H-service-accepted-and-once')
+    elif kind == 'D':
+        device.click('New chat', '新对话')
+        page = device.see(lambda f: f.labeled('Message Bangent…') or f.labeled('给 Bangent 发消息…'), 'new-chat')
+        sid = trace.need('created', source='android')['sid']
+        check(page is not None, 'D-new-chat')
+        device.enter(FIRST)
+        device.wait_draft(api, sid, FIRST)
+        device.snap('D-unsent-first-letter')
+        device.keyboard_back(FIRST)
+        device.back_icon()
+        trace('returned-to-list', target=sid)
+        listing = device.see(lambda f: f.labeled('New chat') or f.labeled('新对话'), 'D-list')
+        device.snap('D-list-after-return')
+        inventory(root, api, trace, 'D-list-state')
+        title = row_title(api, sid)
+        candidates = [n for n in listing.nodes if n.get('clickable') == 'true' and
+                      (n.get('text') == title or n.get('text', '').startswith((title + ',', title + '\n')))]
+        if len(candidates) == 1:
+            device.tap(candidates[0])
+            device.chat(title)
+            device.snap('D-first-draft-reopened')
+            device.back_icon()
+        device.open_seed(seed_title)
+        device.enter(OTHER)
+        device.wait_draft(api, sid_seed, OTHER)
+        device.snap('D-existing-chat-new-draft')
+        device.keyboard_back(OTHER)
+        device.back_icon()
+        device.open_seed(seed_title)
+        device.chat(seed_title)
+        device.snap('D-existing-draft-after-reopen')
+        inventory(root, api, trace, 'D-unsent-and-findable-reference')
 
-            trace('case-finished', name=name)
-        finally:
-            adb('shell', 'am', 'force-stop', APP)
-            adb('reverse', '--remove', endpoint)
+    elif kind == 'I':
+        device.click('New chat', '新对话')
+        sid = trace.need('created', source='android')['sid']
+        device.chat(row_title(api, sid))
+        device.enter(FIRST)
+        device.snap('I-before-send')
+        device.send()
+        event = trace.need('prompt', source='android', sid=sid)
+        check(event['plain'], 'I-not-plain-ordinary-text')
+        trace.need('hold', channel='request', sid=sid, rid=event['rid'])
+        inventory(root, api, trace, 'I-request-held')
+        device.snap('I-request-withheld-before-leave')
+        device.back_icon()
+        device.open_seed(seed_title)
+        device.enter(OTHER)
+        device.wait_draft(api, sid_seed, OTHER)
+        device.snap('I-next-chat-draft')
+        device.keyboard_back(OTHER)
+        device.back_icon()
+        device.open_seed(seed_title)
+        device.chat(seed_title)
+        device.snap('I-seed-new-draft-restored')
+        trace.need('closed', channel='request', sid=sid, rid=event['rid'])
+        inventory(root, api, trace, 'I-client-request-not-forwarded')
+
+    elif kind in ('H', 'S'):
+        device.click('New chat', '新对话')
+        sid = trace.need('created', source='android')['sid']
+        device.chat(row_title(api, sid))
+        device.enter(FIRST)
+        device.snap(kind + '-before-send')
+        device.send()
+        prompt = trace.need('prompt', source='android', sid=sid)
+        check(prompt['plain'], kind + '-not-plain-ordinary-text')
+        if kind == 'H':
+            trace.need('hold', channel='http', sid=sid, rid=prompt['rid'])
+            trace.need('receipt', sid=sid, rid=prompt['rid'], started=True)
+            trace.need('hold', channel='sse', sid=sid, rid=prompt['rid'])
+            inventory(root, api, trace, 'H-confirmations-held')
+            device.snap('H-both-confirmations-withheld')
+        else:
+            trace.need('wire', channel='http', sid=sid, rid=prompt['rid'])
+            trace.need('wire', channel='sse', sid=sid, rid=prompt['rid'])
+            trace.need('receipt', sid=sid, rid=prompt['rid'], started=True)
+            wait('S-visible-reply', lambda: (snap := api.view(sid))['view']['running'] is False
+                 and len(snap['view']['messages']) >= 2 and snap['view']['messages'][-1]['role'] == 'assistant')
+            device.see(lambda f: f.labeled('ack: ' + FIRST) is not None, 'S-in-place-reply-visible')
+            device.snap('S-in-place-reply')
+            trace('run-settled', sid=sid, rid=prompt['rid'])
+        device.back_icon()
+        trace('left-sending-chat', sid=sid, case=kind)
+        device.open_seed(seed_title)
+        device.enter(OTHER)
+        device.wait_draft(api, sid_seed, OTHER)
+        device.snap(kind + '-other-chat-new-draft')
+        device.keyboard_back(OTHER)
+        device.back_icon()
+        device.open_seed(seed_title)
+        device.snap(kind + '-other-chat-draft-restored')
+        if kind == 'H':
+            trace.need('closed', channel='http', sid=sid, rid=prompt['rid'])
+            trace.need('closed', channel='sse', sid=sid, rid=prompt['rid'])
+            release_model(root, trace, api, sid, prompt['rid'], model_gate)
+            relay.release()
+            check(not trace.find('wire', channel='http', sid=sid, rid=prompt['rid'])
+                  and not trace.find('wire', channel='sse', sid=sid, rid=prompt['rid']), 'H-confirmation-reached-device-wire')
+            title = row_title(api, sid)
+            device.back_icon()
+            ui = device.open_seed(title)
+            ui = device.see(lambda f: f.labeled('ack: ' + FIRST) is not None, 'H-late-reply-visible')
+            trace('reopened-after-late-receipt', sid=sid, title=title,
+                  firstLetterDraftVisible=any(n.get('text') == FIRST for n in ui.fields()),
+                  assistantReplyVisible=bool(ui.labeled('ack: ' + FIRST)), draft=digest(api.view(sid)['draft']))
+            device.snap('H-return-to-submitted-chat')
+            device.enter(OTHER)
+            device.wait_draft(api, sid, OTHER)
+            device.snap('H-new-draft-after-return')
+            device.keyboard_back(OTHER)
+            device.back_icon()
+            device.open_seed(title)
+            device.chat(title)
+            device.snap('H-new-draft-after-reopen')
+        else:
+            title = row_title(api, sid)
+            relay.release()
+            device.back_icon()
+            ui = device.open_seed(title)
+            trace('normal-send-visible', sid=sid, title=title,
+                  firstLetterVisible=any(n.get('text') == FIRST for n in ui.fields()), reply=bool(ui.labeled('ack: ' + FIRST)))
+            device.snap('S-normal-reply')
+            inventory(root, api, trace, 'S-one-normal-run')
+        if kind == 'H':
+            inventory(root, api, trace, 'H-service-accepted-and-once')
+
+    trace('case-finished', name=name)
 
 
 def smoke(checkout, evidence):
@@ -839,15 +952,21 @@ def smoke(checkout, evidence):
 
 def main():
     import sys
+
+    def interrupted(*_):
+        raise RuntimeError('qa-interrupted')
+
+    signal.signal(signal.SIGTERM, interrupted)
     mode, *args = sys.argv[1:]
     if mode == 'install':
         install(Path(args[0]), Path(args[1]))
     elif mode == 'smoke':
         smoke(Path(args[0]), Path(args[1]))
     elif mode == 'host-check':
-        from first_check import self_test
+        from first_host_test import gate_test, relay_test
         check(ReadingQa is not None and callable(adb) and callable(until), 'reading-qa-entry-unavailable')
-        self_test()
+        gate_test()
+        relay_test()
     elif mode == 'self-test':
         from first_check import self_test
         self_test()

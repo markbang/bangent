@@ -1,28 +1,40 @@
 # R23 first-chat native QA
 
-This is a temporary, opt-in QA overlay for the unchanged Android application at candidate commit `cc32558eecafdd491cf5e3954798395535896af4` and tree `3f0c62dd3dfbdd391847115e1345c7b8f5814c59`. It builds and installs an archive of that exact candidate. The overlay itself is only the runner, event validator and evidence guide.
+This temporary opt-in QA overlay targets Android candidate `cc32558eecafdd491cf5e3954798395535896af4`, tree `3f0c62dd3dfbdd391847115e1345c7b8f5814c59`. It builds and installs an archive of that candidate. The reviewed overlay contains two QA commits. `prepare` checks their ancestry and QA-only paths before creating a fresh candidate directory.
 
 ## Run
 
-Run the host-only positive and negative evidence-gate check with `bash apps/android/scripts/first-native.sh host-check`. `bash apps/android/scripts/first-native.sh host-prepare` creates a pristine candidate checkout and debug APK on a host without requiring KVM. After that, `bash apps/android/scripts/first-native.sh smoke` checks the local server, Pi session backend and built-in fake provider without claiming Android UI behavior.
+Run `bash apps/android/scripts/first-native.sh host-check` for the host regression suite. It checks twelve complete synthetic cases through the same file-verifying validator, rejects forged and missing observations, exercises real loopback Relay HTTP/SSE connections and joins fixture threads on normal and exceptional teardown. Its adb cleanup checks use a mock. `python3 -B apps/android/scripts/first_check.py --self-test` runs the synthetic evidence gate alone.
 
-The native workflow is manual-only. Select branch `wt/r23-first-kvm`, set `ref` to the exact workflow commit SHA, and set `first_native` to `all`, `en`, `zh`, or one case such as `en-H`. `prepare` assembles only the pinned candidate archive. The device job requires API 35, x86_64 and KVM. It runs English and Simplified Chinese S, C, CB, D, I and H independently. A failed case does not stop later cases. The final evidence gate still fails the run when a probe is incomplete or a required product behavior is red.
+`bash apps/android/scripts/first-native.sh host-prepare` extracts and installs dependencies for the candidate without KVM. `bash apps/android/scripts/first-native.sh smoke` then exercises the local API, Pi backend and fake provider. `prepare` additionally requires KVM and assembles the APK.
 
-## Case meanings
+The manual workflow accepts branch `wt/r23-first-kvm`, the exact reviewed overlay SHA as `ref`, and `first_native` set to `all`, `en`, `zh`, or one case such as `en-H`. The device job requires API 35, x86_64 and KVM. English and Simplified Chinese S, C, CB, D, I and H run independently. The final gate retains separate probe failures and product contradictions.
 
-- C holds the create response after the API creates a session, then opens a recognizable existing chat and writes a distinct unsent draft before releasing the response. The trace records which page wins and whether the existing draft survives.
-- CB sends Android's actual system Back key while the create response is held on the sessions screen. It records the foreground and screenshot even when Back leaves the app. It then reopens the app and checks the existing-chat draft.
-- D writes an unsent first message, waits for the server's draft acknowledgement and persisted value, returns to the list, and records whether the session is user-findable. It separately checks draft recovery in an existing recognizable chat. An unfindable first draft is reported as product red.
-- I taps Send while the relay holds the request before forwarding it. A client disconnect and an untouched server session are required to prove that the service did not receive or execute the prompt.
-- H allows the API to accept the prompt and Pi to publish its request-ID receipt, then withholds both the HTTP response and SSE receipt until the client disconnects. The fake model is released only after the actual provider call is observed. Reopening checks the reply, sent-text draft state and a distinct new draft.
-- S keeps the first-send chat in the foreground through the HTTP response, SSE receipt, provider execution and visible reply. It records the normal completed state before navigating away.
+## Device transport and lifetime
 
-The relay observes random session and request IDs from actual API responses and payloads. The validator checks the same IDs across service receipt, Pi's persisted prompt receipt, provider execution and session transcript. It does not infer identity from message text. The fake provider runs on loopback with an isolated temporary home, database and Pi directory. Device interactions use Android input and screenshots, not application hooks.
+The runner reuses the pinned `ReadingQa.login()` contract. It launches MainActivity, types the relay's randomly bound loopback origin in the Connect field, hides the keyboard, presses Connect and completes the two-field login. A QA override captures the address field before credentials are entered. The retained XML and screenshot identify the entered origin.
 
-## Host checks and boundaries
+A serving thread starts when the Relay context enters. The context encloses reverse mapping, login and the entire journey. `adb reverse --no-rebind tcp:PORT tcp:PORT` is followed by `adb reverse --list`. The validator compares the resulting mapping with the Connect XML and relay-received Android requests, including login and session creation. Each observed request records the accepted socket's local port, loopback peer, Host, Origin, method and path. Cookies, credentials and raw request bodies stay out of evidence.
 
-`python3 -B apps/android/scripts/first_check.py --self-test` exercises one synthetic positive fixture and one negative fixture with missing creation evidence. These fixtures exist only in memory and are not device evidence. The API 35 KVM workflow writes the run verdict even when the device script fails. It retains synthetic timelines and hashed screenshots on failure.
+Journey teardown force-stops the app and removes the reverse mapping with independent cleanup callbacks. Relay teardown cancels holds, closes accepted and upstream sockets, shuts down its listener and joins serving and request threads. The model gate shares the same lifecycle. SIGTERM enters Python cleanup, while the shell timeout retains a final forced-kill deadline.
 
-No API 35 emulator was run in this worktree. The host self-check does not prove Android UI behavior, actual KVM acceleration, installed APK provenance on a device, or the outcomes of C/CB/D/I/H/S. The main Chat must run the manual workflow and inspect `verdict.json`, `timeline.jsonl`, screenshots and the device/APK hashes before making those claims.
+## Cases and evidence
 
-See [evidence-index.md](evidence-index.md) for artifact fields and interpretation.
+- C samples API and SQLite state while the create response is held, opens the existing chat, writes another draft, then records the UI after the response resumes or the old client disconnects. The held-state and late-UI observations must occur in that order.
+- CB sends Android system Back while the create response is pending, records foreground, keyboard and screen state, and reopens the existing chat to check its distinct draft.
+- D saves the first unsent draft, returns to the list and samples API/SQLite state. A listed session requires an actual reopen and visible draft. A separate existing-chat draft supplies a recognizable restoration reference.
+- I requires a relay-received prompt, a pre-forward hold, an actual client EOF/socket error, zero matching forwards and unchanged API/SQLite/session-file state. Matching provider calls must remain absent after disconnection.
+- H requires the observed prompt's HTTP acceptance and SSE receipt, both held before a state sample and both disconnected before release. The same session/request IDs must appear in the API receipt and Pi session-file receipt. A provider response ID links the model gate's observed call to the fake provider's call record. Reopening samples the reply and composer nodes.
+- S retains the first-send chat through HTTP/SSE delivery and a visible reply before navigating away. It checks the same request, persisted receipt, provider call and transcript relationship.
+
+The validator derives UI checks from hash-verified `uiautomator` XML. It reads sanitized inventory artifacts derived from SQLite rows, API snapshots, session-file entries and the provider observer. The session-file artifact preserves entry types, IDs and receipt fields, with message content represented by hashes. Missing artifacts, positive observations or identity links produce `probe-failure`. A complete observation showing a behavior contrary to the case's expected result produces `product-red`. Literal success flags supply no evidence.
+
+## Local verification and remaining device work
+
+The review-fix worker ran Bash syntax, Python in-memory compilation, host-check, the standalone synthetic gate and `git diff --check`. Twelve positive fixtures and fifteen forged/missing/contradictory negative cases passed their expected assertions. Real loopback tests cover normal/exceptional Relay teardown, an unforwarded held request, accepted HTTP/SSE responses withheld through client EOF, and reverse cleanup even when force-stop fails.
+
+Full local service smoke remains unverified. Dependency installation timed out at 60 seconds and an offline retry at 30 seconds. Smoke exposed and corrected a QA log-file read bug. A second smoke stopped during candidate startup, and an isolated import identified a missing `chalk` dependency in the partially installed Pi SDK. These are host/probe results. The main Chat needs a completed frozen install and a fresh smoke run.
+
+API 35 KVM, APK build/install hashes, actual address input/reverse mapping, real Android request attribution, and all twelve device outcomes remain pending. The synthetic fixture PNGs are generated 1×1 pixels. The real loopback tests use host clients. Device acceptance requires the manual workflow's actual screenshots/XML, timelines, inventories and matching APK hashes.
+
+See [evidence-index.md](evidence-index.md) for artifact interpretation.
