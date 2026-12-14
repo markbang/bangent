@@ -26,8 +26,9 @@ JOIN_TREE = '96c9cfe7e002c7b4dfc21380adf7f782dc384e70'
 PHASE1_TREE = '4684e3dda7fe999d0404f98a0a357563c6891275'
 PHASE2_TREE = '4a2a227d2b6cafc7826df50451c6fa2a2b297614'
 PHASE3_TREE = 'a95fa182ef283b8354282375268e429cee534280'
+PHASE4_TREE = 'cbddca2ed6c22b4f670d66f2b2076c097c7145f5'
 PINS = {'candidate': BASE, 'candidate-tree': TREE, 'prior-qa-tree': QA_TREES[-1], 'join-tree': JOIN_TREE,
-        'phase1-tree': PHASE1_TREE, 'phase2-tree': PHASE2_TREE, 'phase3-tree': PHASE3_TREE}
+        'phase1-tree': PHASE1_TREE, 'phase2-tree': PHASE2_TREE, 'phase3-tree': PHASE3_TREE, 'phase4-tree': PHASE4_TREE}
 QA_PATHS = {'apps/android/scripts/' + name for name in (
     'first-native.sh', 'first_check.py', 'first_diagnostics.py', 'first_host_test.py', 'first_wire.py',
 )} | {'docs/qa/qa.md', 'docs/qa/evidence-index.md'}
@@ -64,8 +65,12 @@ def source_manifest(qa_sha):
         return set(paths.rstrip('\0').split('\0')) if paths else set()
 
     if qa_sha != git('rev-parse', 'HEAD') or len(commit('HEAD')) != 2:
-        raise ValueError('Expected the exact dispatched SHA with four single-parent QA deltas above the join')
-    qa_tree, phase3 = commit('HEAD')
+        raise ValueError('Expected the exact dispatched SHA with five single-parent QA deltas above the join')
+    qa_tree, phase4 = commit('HEAD')
+    fourth = commit(phase4)
+    if len(fourth) != 2 or fourth[0] != PHASE4_TREE:
+        raise ValueError('Expected the reviewed window and locale QA delta as the single parent')
+    phase3 = fourth[1]
     third = commit(phase3)
     if len(third) != 2 or third[0] != PHASE3_TREE:
         raise ValueError('Expected the reviewed startup QA delta as the single parent')
@@ -89,12 +94,13 @@ def source_manifest(qa_sha):
         current = row[1]
     if current != OLD_BASE or git('rev-parse', OLD_BASE + '^{tree}') != '3f0c62dd3dfbdd391847115e1345c7b8f5814c59':
         raise ValueError('Wrong original QA base')
-    delta = changed(phase3)
-    if (delta != QA_PATHS - {'apps/android/scripts/first-native.sh'} or not changed(phase2) <= QA_PATHS
+    delta = changed(phase4)
+    if (delta != QA_PATHS - {'apps/android/scripts/first-native.sh', 'apps/android/scripts/first_diagnostics.py'}
+            or not changed(phase3) <= QA_PATHS or not changed(phase2) <= QA_PATHS
             or not changed(phase1) <= QA_PATHS or not changed(join) <= QA_PATHS
             or not changed(BASE) <= QA_PATHS | {'.github/workflows/android-emulator-qa.yml'}):
         raise ValueError('Unexpected path outside the reviewed QA overlay or incomplete delta')
-    return {'qa': qa_sha, 'qa-tree': qa_tree, 'phase3': phase3, 'phase2': phase2, 'phase1': phase1,
+    return {'qa': qa_sha, 'qa-tree': qa_tree, 'phase4': phase4, 'phase3': phase3, 'phase2': phase2, 'phase1': phase1,
             'join': join, 'prior-qa': prior, **PINS}
 
 
@@ -313,8 +319,57 @@ def verified_context(sample, pid, language, locales, controls):
         return False
 
 
+def login_observations(directory):
+    # No trusted device source exists. Neither files nor timeline claims can supply it.
+    return None
+
+
+def login_matches(observed, events, origin, pid, contexts, address, connect, signed):
+    def tap(role, sample, index):
+        left, top, right, bottom = sample['controls'][role]
+        operation = dict(kind='tap', role=role, at=index, bounds=[left, top, right, bottom],
+                         x=(left + right) // 2, y=(top + bottom) // 2, pid=pid)
+        if role in ('address', 'login', 'password'):
+            operation.update(before=False, after=True)
+        return operation
+
+    def entry(role, index):
+        return dict(kind='input', role=role, at=index, pid=pid)
+
+    expected = [tap('address', address, single(events, 'startup-action', name='address-focus')['seq']),
+                entry('address', single(events, 'startup-sample', phase='focused', reason='ready')['seq'] + 1),
+                tap('connect', connect, single(events, 'startup-action', name='connect-touch')['seq'] + 1)]
+    for role in ('login', 'password'):
+        expected.extend((tap(role, contexts[role], single(events, 'startup-action', name=role + '-focus')['seq']),
+                         entry(role, single(events, 'startup-action', name=role + '-input')['seq'] + 1)))
+    expected.append(tap('sign-in', contexts['sign-in'], single(events, 'startup-action', name='login-touch')['seq'] + 1))
+    login = single(events, 'request', path='/api/auth/login')
+    if not login or not login.get('xid') or single(events, 'request', xid=login['xid']) != login:
+        return False
+    if (login['seq'] != expected[-1]['at'] or login.get('source') != 'android' or login.get('method') != 'POST'
+            or login.get('origin') != origin or login.get('host') != origin.removeprefix('http://')
+            or login.get('localPort') != int(origin.rsplit(':', 1)[1]) or login.get('peerHost') != '127.0.0.1'):
+        return False
+    result = dict(origin=origin, xid=login['xid'], account='fixture-owner', outcome='authenticated',
+                  at=login['seq'] + 1)
+    target = dict(role='sessions', bounds=contexts['sessions']['controls']['sessions'], pid=pid,
+                  at=contexts['sessions']['seq'])
+    if not isinstance(observed, dict) or observed != dict(operations=expected, service=result, target=target):
+        return False
+    for operation in observed['operations']:
+        if 'before' in operation and (operation['before'] is not False or operation['after'] is not True):
+            return False
+    return result['at'] <= target['at'] < signed['seq']
+
+
 def startup_proven(events, directory, origin, roots):
-    if matches(events, 'startup-failed') or matches(events, 'startup-diagnostic-error'):
+    observed = login_observations(directory)
+    if not observed or any(matches(events, event) for event in (
+            'startup-failed', 'startup-diagnostic-error', 'probe-unresolved', 'login-result')):
+        return False
+    actions = [row.get('name') for row in matches(events, 'startup-action')]
+    required = ['address-focus', 'connect-touch', 'login-focus', 'login-input', 'password-focus', 'password-input']
+    if actions not in (required + ['login-touch'], required + ['login-ime-back', 'login-touch']):
         return False
     commands = [e for e in events if e['event'] in ('startup-command', 'startup-result')]
     if [(e['event'], e.get('name'), e.get('result')) for e in commands] != [
@@ -347,13 +402,17 @@ def startup_proven(events, directory, origin, roots):
             return False
         order.extend((sample, item))
         if phase == 'empty':
+            address = sample
             focused = single(events, 'startup-sample', phase='focused', reason='ready')
-            if (not verified_context(focused, pid, language, locales, controls) or focused['page'] != dict(page, focused=True)
+            if (field.get('focused') != 'false' or not verified_context(focused, pid, language, locales, controls)
+                    or focused['page'] != dict(page, focused=True)
                     or focused.get('pixels') != 'withheld'):
                 return False
             order.extend((single(events, 'startup-action', name='address-focus'), focused))
         if phase == 'entered':
             order.append(single(events, 'connect-address-entered', frame=name))
+        if phase == 'submit':
+            connect = sample
     touch = single(events, 'startup-action', name='connect-touch')
     login = single(events, 'startup-action', name='login-touch')
     signed = single(events, 'signed-in')
@@ -386,7 +445,8 @@ def startup_proven(events, directory, origin, roots):
         focus = single(events, 'startup-action', name=phase + '-focus')
         entry = single(events, 'startup-action', name=phase + '-input')
         seen = matches(events, 'startup-sample', phase=phase, reason='context-observed')
-        if len(seen) < 2 or not seen[-1]['page']['focused'] or not ordered(seen[0], focus, seen[1]):
+        if (len(seen) != 2 or seen[0]['page']['focused'] or not seen[1]['page']['focused']
+                or seen[0]['controls'] != seen[1]['controls'] or not ordered(seen[0], focus, seen[1], entry)):
             return False
         form_order.extend((seen[0], focus, seen[-1], entry))
     if (not contexts.get('sign-in') or contexts['sign-in']['after']['keyboard'] or not contexts.get('sessions')
@@ -402,10 +462,16 @@ def startup_proven(events, directory, origin, roots):
                   single(requests, 'request', path='/api/auth/login', method='POST'), contexts['sessions'], signed,
                   single(events, 'frame', name='language-and-seed'), single(events, 'case-finished'),
                   single(events, 'force-stop', result='ok'), single(events, 'reverse-removed')))
-    return ordered(*order)
+    return ordered(*order) and login_matches(observed, events, origin, pid, contexts, address, connect, signed)
+
+
+def unresolved():
+    return {'status': 'probe-failure', 'probeFailures': ['capture-source-unproven', 'startup-not-proven'], 'productRed': []}
 
 
 def evaluate_case(name, events, directory=None):
+    if not login_observations(directory):
+        return unresolved()
     language, kind = name.split('-')
     probe, red = [], []
 
@@ -536,6 +602,8 @@ def evaluate_case(name, events, directory=None):
              and start.get('seq', 0) < req.get('seq', 0) < stop.get('seq', 0), 'app-request-endpoint-mismatch')
     need(any(req.get('path') == '/api/auth/login' and req.get('method') == 'POST' for req in requests),
          'app-login-request-not-observed')
+    if 'startup-not-proven' in probe:
+        return {'status': 'probe-failure', 'probeFailures': probe, 'productRed': []}
     need(labeled('language-and-seed', '新对话' if language == 'zh' else 'New chat'), 'language-not-proven')
     seed = one('seed')
     seed_id, title = seed.get('sid'), seed.get('title')
@@ -1046,7 +1114,7 @@ def evaluate_selection(out, selection, qa_sha):
     else:
         source = read_source(source_path)
         if (source.get('qa') != qa_sha or not PINS.items() <= source.items() or source.get('verified-pristine') != 'true'
-                or not all(re.fullmatch(r'[0-9a-f]{40}', source.get(key, '')) for key in ('qa', 'qa-tree', 'phase3', 'phase2', 'phase1', 'prior-qa', 'join'))
+                or not all(re.fullmatch(r'[0-9a-f]{40}', source.get(key, '')) for key in ('qa', 'qa-tree', 'phase4', 'phase3', 'phase2', 'phase1', 'prior-qa', 'join'))
                 or not is_digest(source.get('archive-sha256'))):
             report['probeFailures'].append('source-provenance-mismatch')
         installed_path = out / 'installed.json'
@@ -1061,8 +1129,11 @@ def evaluate_selection(out, selection, qa_sha):
     for name in cases:
         directory = out / name
         try:
-            events = [json.loads(line) for line in (directory / 'timeline.jsonl').read_text().splitlines() if line]
-            result = evaluate_case(name, events, directory)
+            if login_observations(directory):
+                events = [json.loads(line) for line in (directory / 'timeline.jsonl').read_text().splitlines() if line]
+                result = evaluate_case(name, events, directory)
+            else:
+                result = unresolved()
         except (OSError, ValueError, TypeError, KeyError, AttributeError):
             result = {'status': 'probe-failure', 'probeFailures': ['timeline-or-artifact-invalid'], 'productRed': []}
         report['cases'][name] = result

@@ -1,6 +1,8 @@
 # R23 evidence index
 
-The manual workflow retains `first-native-host-<run-id>-<attempt>` and (only after the host gates pass and device job starts) `first-native-<run-id>-<attempt>` for seven days. Run data uses disposable fixture content. Check the five reviewed QA trees, the two-parent join and all four single-parent QA deltas against [qa.md](qa.md).
+**BLOCK.** The table describes historical formats and host fixtures only. No current device capture source is trusted. `probe-unresolved` and `capture-source-unproven` are probe limitations, not product findings. The host-only `synthetic-login.json` records a simulated input stream, service result and destination separately from the timeline. Check tap bounds and focus transitions, input order, submit, transaction, origin and owner against the synthetic samples. The device gate never imports this file. The old runs are unchanged.
+
+The manual workflow retains `first-native-host-<run-id>-<attempt>` and (only after the host gates pass and device job starts) `first-native-<run-id>-<attempt>` for seven days. Run data uses disposable fixture content. Check the five reviewed QA trees, the two-parent join and all five single-parent QA deltas against [qa.md](qa.md).
 
 | Artifact | Observations | Acceptance check |
 |---|---|---|
@@ -24,7 +26,7 @@ For H and S, link `*-first-draft-saved` to the observed PUT and the subsequent P
 
 The timeline's `persisted`, `seed-visible-reference`, `receivedByServer`, `piReceiptIntercepted`, `httpWire`, `sseWire` and precomputed frame-label claims have no acceptance role. Host negatives supply those success claims while removing or contradicting the underlying observations. Each must fail. Missing evidence receives `probe-failure`; valid contradictory UI nodes receive `product-red`.
 
-The session-file projection retains entry type/ID, parent ID, prompt request ID/disposition and hashed message summaries. The raw session-file digest identifies the sample. Credentials, cookies, authorization headers, raw request bodies, system prompts and tools are excluded. XML capture occurs before login credentials and after sign-in.
+The session-file projection retains entry type/ID, parent ID, prompt request ID/disposition and hashed message summaries. The raw session-file digest identifies the sample. Credentials, cookies, authorization headers, raw request bodies, system prompts and tools are excluded. Neither pre-login nor post-login timing proves XML acquisition is safe.
 
 ## Rechecking startup
 

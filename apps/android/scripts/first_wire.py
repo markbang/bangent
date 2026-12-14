@@ -36,6 +36,16 @@ SESSIONS = '/api/sessions'
 PROCESS_SECRETS = set()
 
 
+class ObservationUnavailable(RuntimeError):
+    pass
+
+
+def acquire(channel):
+    # No device source binds a privacy guarantee to the object being acquired.
+    # Only the host tests substitute a synthetic source. Never fall back to adb.
+    raise ObservationUnavailable('capture-source-unproven:' + channel)
+
+
 def check(ok, label):
     if not ok:
         raise RuntimeError(label)
@@ -459,6 +469,7 @@ class ModelHandler(BaseHTTPRequestHandler):
 
 class Handler(BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
+    rbufsize = 0  # Header parsing must not prefetch a rejected request body.
 
     def log_message(self, *_):
         pass
@@ -539,6 +550,10 @@ class Handler(BaseHTTPRequestHandler):
     def relay(self):
         r = self.server
         path = self.path.split('?')[0]
+        if not (path == '/api/health' or path == SESSIONS or path.startswith(SESSIONS + '/')):
+            self.close_connection = True
+            r.trace('probe-unresolved', reason='request-content-unproven')
+            return
         match = re.fullmatch(r'/api/sessions/([^/]+)(?:/(.+))?', path)
         sid, endpoint = match.groups() if match else (None, None)
         client = self.headers.get('user-agent', '')
@@ -548,8 +563,14 @@ class Handler(BaseHTTPRequestHandler):
         draft = self.command == 'PUT' and endpoint == 'draft'
         snap = self.command == 'GET' and sid and endpoint is None
         size = int(self.headers.get('Content-Length', '0'))
-        body = self.rfile.read(size)
-        check(len(body) == size and not self.headers.get('Transfer-Encoding'), 'body-framing')
+        check(size >= 0 and not self.headers.get('Transfer-Encoding'), 'body-framing')
+        check(not size or create or prompt or draft, 'unexpected-body')
+        body = bytearray()
+        while len(body) < size:
+            part = self.rfile.read(size - len(body))
+            check(part, 'body-framing')
+            body.extend(part)
+        body = bytes(body)
         xid = uuid4().hex
         meta = {}
         if r.kind in ('C', 'H', 'S') and endpoint == 'events' and self.headers.get('last-event-id'):
@@ -637,11 +658,23 @@ class Handler(BaseHTTPRequestHandler):
     do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = run_relay
 
 
-class Device(ReadingQa):
+class Device:
+    # Do not inherit the reader's dump, screenshot, logcat or failure fallbacks.
+    tap = staticmethod(ReadingQa.tap)
+    type_text = staticmethod(ReadingQa.type_text)
+    back = staticmethod(ReadingQa.back)
+    launch = staticmethod(ReadingQa.launch)
+
     def __init__(self, out, origin, trace):
-        super().__init__(out)
+        self.out = out
         self.origin, self.trace = origin, trace
         self.index = 0
+
+    def foreground(self):
+        return reading['foreground_activity'](acquire('activity'))
+
+    def diagnostic_frame(self):
+        return acquire('business-tree')
 
     def capture_page(self, name):
         filename = f'frame-{self.index:02d}-{name}'
@@ -651,6 +684,8 @@ class Device(ReadingQa):
         def probe(label, read):
             try:
                 return read()
+            except ObservationUnavailable:
+                raise
             except Exception as failure:
                 errors.append(f'{label}:{type(failure).__name__}')
                 return None
@@ -665,8 +700,8 @@ class Device(ReadingQa):
             (self.out / xml).write_bytes(frame.xml)
             evidence.update(xml=xml, xmlSha256=sha256(frame.xml).hexdigest())
         else:
-            errors.append('xml-unavailable')
-        pixels = probe('png', lambda: adb('exec-out', 'screencap', '-p', binary=True))
+            raise ObservationUnavailable('business-tree-unavailable')
+        pixels = probe('png', lambda: acquire('business-pixels'))
         if pixels and pixels.startswith(b'\x89PNG\r\n\x1a\n'):
             png = filename + '.png'
             (self.out / png).write_bytes(pixels)
@@ -676,7 +711,7 @@ class Device(ReadingQa):
         focus = probe('foreground-after', self.foreground)
         if not focus or before != focus:
             errors.append('foreground-not-stable')
-        ime = probe('ime', lambda: adb('shell', 'dumpsys', 'input_method'))
+        ime = probe('ime', lambda: acquire('ime'))
         event = self.trace('frame', name=name, activity=focus, foreground='app' if focus == MAIN else 'other',
                            keyboard=None if ime is None else bool(re.search(r'mInputShown=true|mShowRequested=true', ime)),
                            captureErrors=errors, **evidence)
@@ -806,7 +841,7 @@ class Device(ReadingQa):
         self.click('Back', '返回')
 
     def observe_system_back(self, name):
-        ime_before = adb('shell', 'dumpsys', 'input_method')
+        ime_before = acquire('ime')
         keyboard_before = bool(re.search(r'mInputShown=true|mShowRequested=true', ime_before))
         adb('shell', 'input', 'keyevent', 'KEYCODE_BACK')
         frame, captured = self.capture_page(name)
@@ -834,7 +869,7 @@ class Device(ReadingQa):
         adb('shell', 'input', 'keyevent', 'KEYCODE_BACK')
         frame = self.see(lambda f: any(n.get('text') == text for n in f.fields()), 'IME-dismiss-with-draft')
         check(self.foreground() == MAIN, 'ime-dismiss-left-app')
-        keyboard_after = bool(re.search(r'mInputShown=true|mShowRequested=true', adb('shell', 'dumpsys', 'input_method')))
+        keyboard_after = bool(re.search(r'mInputShown=true|mShowRequested=true', acquire('ime')))
         self.trace('system-back', phase='ime-dismissal', result='keyboard-dismissed' if not keyboard_after else 'keyboard-still-open',
                    foreground='app' if self.foreground() == MAIN else 'other', keyboardAfter=keyboard_after,
                    draft=digest(text), page='chat')
@@ -844,6 +879,7 @@ class Device(ReadingQa):
 
 
 def install(checkout, out):
+    acquire('device-preflight')
     serial = adb('get-serialno')
     check(re.fullmatch(r'emulator-\d+', serial) is not None and Path('/dev/kvm').is_char_device()
           and adb('shell', 'getprop', 'ro.build.version.sdk') == '35'
@@ -864,6 +900,8 @@ def install(checkout, out):
 
 
 def error_code(error):
+    if isinstance(error, ObservationUnavailable):
+        return 'capture-source-unproven'
     if isinstance(error, subprocess.TimeoutExpired):
         return 'adb-timeout'
     if isinstance(error, ET.ParseError):
@@ -880,26 +918,26 @@ def error_code(error):
 def startup_context():
     errors = []
 
-    def query(label, *args):
+    def query(label):
         try:
-            return adb('shell', *args, timeout=5)
+            return acquire(label)
+        except ObservationUnavailable:
+            raise
         except (RuntimeError, subprocess.TimeoutExpired, OSError) as error:
             if str(error) == 'qa-interrupted':
                 raise
             errors.append(label + ':' + error_code(error))
             return ''
 
-    activity = reading['foreground_activity'](query('activity', 'dumpsys', 'activity', 'activities'))
+    activity = reading['foreground_activity'](query('activity'))
     if activity and activity != MAIN:
         activity = 'system' if activity.startswith(('android/', 'com.android.', 'com.google.android.')) else 'other'
-    pid = query('pid', f'pidof {APP} || test "$?" -eq 1')
-    wm = query('window', 'dumpsys', 'window', '-a')
-    scene = window_record(wm, query('dispatcher', 'dumpsys', 'input'),
-                          query('composition', 'dumpsys', 'SurfaceFlinger', '--frontend'))
-    ime = re.findall(r'\bmInputShown=(true|false)\b', query('ime', 'dumpsys', 'input_method'))
-    locales = locale_summary(dict(wm=language_record(wm, 'wm'),
-                                  am=language_record(query('am', 'cmd', 'activity', 'get-config'), 'am'),
-                                  app=language_record(query('app', 'cmd', 'locale', 'get-app-locales', APP, '--user', '0'), 'app')))
+    pid = query('pid')
+    wm = query('window')
+    scene = window_record(wm, query('dispatcher'), query('composition'))
+    ime = re.findall(r'\bmInputShown=(true|false)\b', query('ime'))
+    locales = locale_summary(dict(wm=language_record(wm, 'wm'), am=language_record(query('am'), 'am'),
+                                  app=language_record(query('app'), 'app')))
     return dict(activity=activity, pid=pid if re.fullmatch('[1-9][0-9]{0,7}', pid) else None,
                 scene=scene, locales=locales, keyboard=ime[0] == 'true' if len(set(ime)) == 1 else None, errors=errors)
 
@@ -939,28 +977,7 @@ def private_controls(root, phase):
 
 
 def startup_dump(trace):
-    dump = reading['DUMP']
-    try:
-        status = adb('shell', f'rm -f {dump} && uiautomator dump {dump}', timeout=20)
-        if not re.search(r'dumped to:?\s+' + re.escape(dump) + r'\s*$', status):
-            reason = error_code(RuntimeError(status))
-            return None, reason if reason != 'command-error' else 'dump-not-confirmed'
-        raw = adb('exec-out', 'cat', dump, binary=True)
-        if not raw or len(raw) > 1024 * 1024 or b'<!' in raw or b'\0' in raw:
-            return None, 'invalid-xml'
-        return ET.fromstring(raw), 'ok'
-    except (ET.ParseError, RuntimeError, subprocess.TimeoutExpired, OSError) as failure:
-        if str(failure) == 'qa-interrupted':
-            raise
-        return None, error_code(failure)
-    finally:
-        primary = sys.exc_info()[1]
-        try:
-            adb('shell', 'rm', '-f', dump, timeout=5)
-        except Exception as failure:
-            trace('dump-cleanup-failed', reason=error_code(failure))
-            if primary is None:
-                raise
+    return acquire('startup-tree')
 
 
 def assess_context(context, controls):
@@ -1025,8 +1042,10 @@ class Startup:
         pixels, pixel_status = None, 'withheld'
         if xml and not startup_reason(before, before, dump):
             try:
-                pixels = connect_png(adb('exec-out', 'screencap', binary=True), button)
+                pixels = connect_png(acquire('startup-pixels'), button)
                 pixel_status = 'masked' if pixels else 'pixels-not-approved'
+            except ObservationUnavailable:
+                raise
             except (RuntimeError, subprocess.TimeoutExpired, OSError) as failure:
                 if str(failure) == 'qa-interrupted':
                     raise
@@ -1179,6 +1198,9 @@ def launch(device):
     startup = Startup(device)
     try:
         startup.login()
+    except ObservationUnavailable as failure:
+        device.trace('probe-unresolved', phase=startup.phase, reason=error_code(failure))
+        raise
     except Exception as failure:
         device.trace('startup-failed', phase=startup.phase, reason=error_code(failure), credentials=startup.credentials)
         try:
@@ -1259,6 +1281,8 @@ def journey(relay):
 def capture_failure(device):
     try:
         device.capture_page('probe-failure')
+    except ObservationUnavailable as failure:
+        device.trace('probe-unresolved', reason=error_code(failure))
     except Exception as failure:
         device.trace('failure-capture-error', errorType=type(failure).__name__)
 
@@ -1268,6 +1292,7 @@ def case(name, checkout, evidence):
     out = evidence / name
     trace = Trace(out)
     try:
+        acquire('device-preflight')
         with backend(checkout, trace) as (api, root, model_gate):
             sid_seed, seed_title = api.seed(trace)
             with Relay(api.port, trace, kind) as relay:
@@ -1277,9 +1302,14 @@ def case(name, checkout, evidence):
                     launch(device)
                     try:
                         run_journey(name, lang, kind, api, root, model_gate, relay, device, trace, sid_seed, seed_title)
+                    except ObservationUnavailable:
+                        raise
                     except Exception:
                         capture_failure(device)
                         raise
+    except ObservationUnavailable as failure:
+        trace('probe-unresolved', reason=error_code(failure))
+        raise
     except Exception as failure:
         trace('probe-failed', case=name, errorType=type(failure).__name__)
         raise

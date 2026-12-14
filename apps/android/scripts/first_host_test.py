@@ -21,6 +21,7 @@ import zlib
 import struct
 
 import first_diagnostics as diag
+import first_check as checker
 from first_check import (FIRST, OTHER, FRESH, FINAL, FRAMES, LATE_FRAMES, MAIN, PINS, create_consumption,
                          digest, evaluate_case, evaluate_selection)
 
@@ -181,10 +182,41 @@ def evidence_test():
 
 class BootAdb:
     """A stateful fake at the adb boundary, not a ready/success callback."""
-    def __init__(self, origin, language, request=None, mode='success'):
+    def __init__(self, origin, language, request=None, mode='success', events=None):
         self.origin, self.lang, self.request, self.mode = origin, language, request, mode
         self.actions, self.screens, self.phase, self.ime = [], [], 'empty', False
         self.port = 'tcp:' + origin.rsplit(':', 1)[1]
+        self.events = events if events is not None else []
+        self.focus = None
+        self.operations = []
+        self.inputs = []
+        self.target = None
+
+    def acquire(self, channel):
+        if channel == 'startup-pixels':
+            return self.pixels()
+        if channel == 'startup-tree':
+            if self.mode in ('null-root', 'dump-timeout', 'bad-xml'):
+                return None, {'null-root': 'null-root', 'dump-timeout': 'adb-timeout', 'bad-xml': 'invalid-xml'}[self.mode]
+            if self.phase == 'sessions':
+                self.target = dict(role='sessions', bounds=[726, 1956, 1038, 2082], pid='1234', at=len(self.events))
+            return ET.fromstring(self.page()), 'ok'
+        args = {'pid': ('pidof',), 'activity': ('dumpsys', 'activity'), 'window': ('dumpsys', 'window'),
+                'dispatcher': ('dumpsys', 'input'), 'composition': ('dumpsys', 'SurfaceFlinger'),
+                'ime': ('dumpsys', 'input_method'), 'am': ('cmd', 'activity', 'get-config'),
+                'app': ('cmd', 'locale', 'get-app-locales')}
+        return self('shell', *args[channel])
+
+    def touch(self, x, y):
+        role, bounds = {'empty': ('address', [63, 763, 1017, 889]), 'filled': ('connect', [63, 926, 1017, 1052]),
+                        'login': ('login', [63, 530, 1017, 645]), 'password': ('password', [63, 763, 1017, 889]),
+                        'sign-in': ('sign-in', [63, 926, 1017, 1052])}[self.phase]
+        require(bounds[0] <= x < bounds[2] and bounds[1] <= y < bounds[3], 'missed synthetic target')
+        self.operations.append(dict(kind='tap', role=role, at=len(self.events), bounds=bounds, x=x, y=y, pid='1234'))
+        if role in ('address', 'login', 'password'):
+            before = self.focus == role
+            self.focus = role
+            self.operations[-1].update(before=before, after=self.focus == role)
 
     def page(self):
         root = ET.Element('hierarchy', rotation='0')
@@ -202,7 +234,7 @@ class BootAdb:
             node(scroll, text, '[63,708][273,752]', label)
             filled = self.phase == 'filled'
             field = node(scroll, diag.EDIT, '[63,763][1017,889]', self.origin if filled else '', True,
-                         focused=str('tap' in self.actions).lower())
+                         focused=str(self.focus == 'address').lower())
             if not filled:
                 node(field, text, '[95,800][600,852]', diag.HINT)
             if self.mode == 'disabled':
@@ -223,10 +255,10 @@ class BootAdb:
             return ET.tostring(root)
         else:
             node(scroll, text, '[63,427][708,509]', 'Welcome back' if self.lang == 'en' else '欢迎回来')
-            node(scroll, diag.EDIT, '[63,530][1017,645]', diag.FIXTURE_LOGIN['email'], True,
-                 focused=str(self.phase == 'login').lower())
-            node(scroll, diag.EDIT, '[63,763][1017,889]', diag.FIXTURE_LOGIN['password'], True, password='true',
-                 focused=str(self.phase == 'password').lower())
+            node(scroll, diag.EDIT, '[63,530][1017,645]', active=True,
+                 focused=str(self.focus == 'login').lower())
+            node(scroll, diag.EDIT, '[63,763][1017,889]', active=True, password='true',
+                 focused=str(self.focus == 'password').lower())
             button = 'Sign in' if self.lang == 'en' else '登录'
             enabled = self.phase == 'sign-in'
         container = node(scroll, 'android.view.View', '[63,926][1017,1052]', active=enabled, enabled=str(enabled).lower())
@@ -290,26 +322,23 @@ class BootAdb:
             return stack[idx]
         if args[1:3] == ('dumpsys', 'input_method'):
             return 'mInputShown=' + str(self.ime).lower()
-        if 'uiautomator dump' in args[1]:
-            if mode == 'dump-timeout':
-                raise subprocess.TimeoutExpired(UNTRUSTED, 20)
-            return 'ERROR: null root ' + UNTRUSTED if mode == 'null-root' else 'UI hierchary dumped to: ' + args[1].split()[-1]
-        if args[1] == 'rm':
-            return ''
-        if args[1] == 'cat':
-            return b'<invalid' if mode == 'bad-xml' else self.page()
-        if args[1] == 'screencap':
-            return self.pixels()
         if args[1] == 'input':
             self.actions.append(args[2])
+            if args[2] == 'tap':
+                self.touch(*map(int, args[3:]))
             if args[2] == 'keyevent':
                 self.ime = False
             elif args[2] == 'text':
                 value, after = {'empty': (self.origin, 'filled'), 'login': (diag.FIXTURE_LOGIN['email'], 'password'),
                                 'password': (diag.FIXTURE_LOGIN['password'], 'sign-in')}[self.phase]
                 require(args[3] == value, 'unexpected field input')
+                role = 'address' if self.phase == 'empty' else self.phase
+                require(self.focus == role, 'input without touch focus')
                 if self.phase == 'login' and mode == 'credential-error':
                     raise RuntimeError(UNTRUSTED + value)
+                self.operations.append(dict(kind='input', role=role, at=len(self.events), pid='1234'))
+                if role != 'address':
+                    self.inputs.append(args[3])
                 self.phase, self.ime = after, True
             elif self.phase == 'filled':
                 require(args[3:] == ('540', '989') and not self.ime, 'wrong submit tap')
@@ -319,8 +348,9 @@ class BootAdb:
                     self.request('auth-state', '/api/auth/state')
             elif self.phase == 'sign-in':
                 require(not self.ime, 'login behind IME')
+                require(self.request('login-transport', '/api/auth/login', 'POST', self.inputs),
+                        'synthetic service refused submission')
                 self.phase = 'sessions'
-                self.request('login-transport', '/api/auth/login', 'POST')
             return ''
         raise AssertionError('unexpected startup adb operation')
 
@@ -332,14 +362,120 @@ def boot_environment(fake):
     def advance(_):
         clock[0] += 10
     with (patch.object(wire, 'adb', fake), patch.dict(wire.ReadingQa.tap.__globals__, adb=fake),
+          patch.object(wire, 'acquire', fake.acquire),
           patch.dict(wire.until.__globals__, time=type('Clock', (), dict(monotonic=lambda: clock[0], sleep=advance)))):
         yield
+
+
+def privacy_test():
+    import first_wire as wire
+
+    attempts = []
+    fake = BootAdb('http://127.0.0.1:43127', 'en')
+
+    def transport(*args, **kwargs):
+        if args[0] == 'reverse' or args[1] in ('am', 'pm', 'pidof'):
+            return fake(*args, **kwargs)
+        kind = 'xml' if 'uiautomator' in args[1] else args[1]
+        attempts.append(kind)
+        if kind == 'xml':
+            return 'UI hierchary dumped to: ' + args[1].split()[-1]
+        raise RuntimeError('denied-before-read')
+
+    with (tempfile.TemporaryDirectory() as tmp, patch.object(wire, 'adb', transport),
+          patch.dict(wire.ReadingQa.tap.__globals__, adb=transport),
+          patch('subprocess.Popen', side_effect=AssertionError('external process')),
+          patch('socket.socket.connect', side_effect=AssertionError('external connection'))):
+        root = Path(tmp)
+        old = wire.ReadingQa(root)
+        require(old.diagnostic_frame() is None, 'legacy read returned data')
+        try:
+            old.capture('legacy')
+        except RuntimeError:
+            pass
+        require(attempts == ['xml', 'cat', 'screencap'], 'detector did not catch legacy reads')
+        print('PASS synthetic control: detected before acquisition', attempts)
+        attempts.clear()
+        trace = wire.Trace(root / 'probe-S')
+        device = wire.Device(trace.out, fake.origin, trace)
+        startup = wire.Startup(device)
+        source = wire.acquire
+
+        def denied(label, call, channel):
+            with patch.object(wire, 'acquire', wraps=source) as gate:
+                try:
+                    call()
+                except wire.ObservationUnavailable:
+                    pass
+                else:
+                    raise AssertionError('did not stop: ' + label)
+                gate.assert_called_once_with(channel)
+            require(not attempts, 'forbidden transport: ' + label)
+            print('PASS synthetic guard:', label, channel, 'forbidden=0')
+
+        denied('install', lambda: wire.install(None, root), 'device-preflight')
+        denied('case', lambda: wire.case('en-S', None, root), 'device-preflight')
+        denied('context', wire.startup_context, 'activity')
+        denied('dump', lambda: wire.startup_dump(trace), 'startup-tree')
+        denied('foreground', device.foreground, 'activity')
+        denied('back observation', lambda: device.observe_system_back('pending'), 'ime')
+        relay = type('Relay', (), dict(server_port=43127, trace=trace))
+        with wire.journey(relay):
+            denied('launch', lambda: wire.launch(device), 'activity')
+        require(fake.actions == ['force-stop', 'reverse-removed'] and trace.find('probe-unresolved'), 'teardown')
+        print('PASS synthetic guard: force-stop and reverse removal forbidden=0')
+        with patch.object(wire, 'startup_context', return_value={'activity': MAIN, 'pid': '1234'}):
+            for phase in ('empty', 'focused', 'entered', 'submit', 'login', 'password', 'sign-in', 'sessions'):
+                startup.phase = phase
+                startup.credentials = phase in ('login', 'password', 'sign-in', 'sessions')
+                denied('sample-' + phase, startup.sample, 'startup-tree')
+                denied('error-' + phase, lambda: startup.sample(diagnostic=True), 'startup-tree')
+            with patch.object(wire.Startup, 'login', side_effect=ValueError(UNTRUSTED)), patch.object(
+                    wire, 'acquire', wraps=source) as gate:
+                try:
+                    wire.launch(device)
+                except ValueError as error:
+                    require(str(error) == UNTRUSTED, 'primary failure lost')
+                gate.assert_called_once_with('startup-tree')
+                require(trace.find('startup-diagnostic-error', reason='capture-source-unproven'), 'unsafe diagnostic')
+        with patch.object(wire, 'acquire', fake.acquire):
+            context = wire.startup_context()
+        with (patch.object(wire, 'startup_context', return_value=context),
+              patch.object(wire, 'startup_dump', return_value=fake.acquire('startup-tree'))):
+            startup.phase, startup.credentials = 'empty', False
+            denied('after Connect precheck', startup.sample, 'startup-pixels')
+        trace('signed-in', pid='1234')
+        trace('wire', channel='create', sid='new', xid='req')
+        with patch.object(device, 'foreground', return_value=MAIN):
+            denied('wait', lambda: device.see(lambda _: True, 'wait'), 'business-tree')
+            denied('transition', lambda: device.snap('language-and-seed'), 'business-tree')
+            denied('same-activity return', lambda: device.capture_page('business'), 'business-tree')
+            denied('late page', lambda: device.late_create_page('new', 'req', 'seed', 'one', 'two'), 'business-tree')
+            denied('reply', lambda: device.observe_reply('H-return-to-submitted-chat'), 'business-tree')
+            with patch.object(device, 'diagnostic_frame', return_value=wire.Frame(b'<hierarchy/>')):
+                denied('after business precheck', lambda: device.snap('exit-animation'), 'business-pixels')
+            for outcome in (None, OSError(UNTRUSTED)):
+                with (patch.object(device, 'diagnostic_frame', side_effect=[outcome]) as xml,
+                      patch.object(wire, 'acquire', wraps=source) as gate):
+                    wire.capture_failure(device)
+                    xml.assert_called_once()
+                    gate.assert_not_called()
+            wire.capture_failure(device)
+        handler = object.__new__(wire.Handler)
+        handler.server, handler.path, handler.command = relay, '/api/auth/login', 'POST'
+        handler.headers = {'Content-Length': '19'}
+        handler.rfile = type('Reader', (), {'read': lambda *_: attempts.append('auth-body')})()
+        handler.relay()
+        require(handler.close_connection and wire.Handler.rbufsize == 0 and not attempts, 'body prefetch or fallback')
+        require(UNTRUSTED not in json.dumps(trace.events), 'error leaked')
+        print('PASS synthetic guard: exception, XML missing/throws, no screen fallback, login body forbidden=0')
 
 
 @patch.object(diag, 'MARK', SYNTHETIC_MARK)
 def startup_test():
     import first_wire as wire
 
+    privacy_test()
     evidence_test()
     modes = {
         'visual-only': 'window-obstructed', 'touch-only': 'window-obstructed', 'unreachable': 'window-obstructed',
@@ -416,9 +552,16 @@ def fixture(directory, name):
     def emit(event, **values):
         events.append(dict(event=event, **values))
 
-    def request(xid, path, method='GET'):
+    service = {}
+
+    def request(xid, path, method='GET', submitted=None):
         emit('request', xid=xid, path=path, method=method, source='android',
              host=f'127.0.0.1:{port}', origin=origin, localPort=port, peerHost='127.0.0.1')
+        if path == '/api/auth/login':
+            if method != 'POST' or submitted != [diag.FIXTURE_LOGIN['email'], diag.FIXTURE_LOGIN['password']]:
+                return False
+            service.update(origin=origin, xid=xid, account='fixture-owner', outcome='authenticated', at=len(events))
+            return True
 
     def snapshot(key, session, display, text, receipts):
         path = f'/api/sessions/{session}'
@@ -458,10 +601,11 @@ def fixture(directory, name):
     emit('seed', sid=seed, title=title, rid='seed-request')
     emit('listener-started', port=port)
     emit('reverse', port=port, mappings=[['emulator-synthetic', f'tcp:{port}', f'tcp:{port}']])
-    fake = BootAdb(origin, language, request)
+    fake = BootAdb(origin, language, request, events=events)
     with boot_environment(fake):
         wire.launch(wire.Device(directory, origin, trace))
     require(fake.phase == 'sessions' and fake.screens == ['empty', 'filled', 'filled'], 'startup captures crossed credentials')
+    write_json(directory, 'synthetic-login.json', dict(operations=fake.operations, service=service, target=fake.target))
     events.append(frame(directory, 'language-and-seed', ('新对话' if language == 'zh' else 'New chat', title)))
     inventory('seed-visible')
     request('create-transport', '/api/sessions', 'POST')
@@ -642,7 +786,15 @@ def fixture(directory, name):
     return sequence(events)
 
 
+def synthetic_observations(directory):
+    return json.loads((directory / 'synthetic-login.json').read_text())
+
+
+device_observations = checker.login_observations
+
+
 @patch.object(diag, 'MARK', SYNTHETIC_MARK)
+@patch.object(checker, 'login_observations', synthetic_observations)
 def gate_test(output=None):
     temporary = tempfile.TemporaryDirectory(prefix='first-gate-test-') if output is None else nullcontext(str(output))
     if output is not None:
@@ -661,11 +813,20 @@ def gate_test(output=None):
         apk = '1' * 64
         qa = 'a' * 40
         manifest = {'qa': qa, 'qa-tree': 'b' * 40, 'join': 'c' * 40, 'prior-qa': 'd' * 40, 'phase1': 'f' * 40, 'phase2': '2' * 40, 'phase3': '3' * 40, **PINS,
+                    'phase4': '4' * 40,
                     'archive-sha256': 'e' * 64, 'verified-pristine': 'true', 'debug-apk-sha256': apk}
         (root / 'source.tsv').write_text(''.join(f'{key}\t{value}\n' for key, value in manifest.items()))
         (root / 'installed.json').write_text(json.dumps(dict(sdk=35, abi='x86_64', kvm=True, apkSha256=apk, deviceSha256=apk)))
         require(evaluate_selection(root, 'all', qa)['status'] == 'pass', 'full synthetic selection')
+        with patch.object(checker, 'login_observations', device_observations), patch.object(
+                checker, 'observed_file', side_effect=AssertionError('read before source proof')):
+            rejected = evaluate_selection(root, 'all', qa)
+            require(rejected['status'] == 'fail' and not rejected['productRed'] and len(rejected['cases']) == 12
+                    and all(row == checker.unresolved() for row in rejected['cases'].values()), 'simulation escaped')
+            require(evaluate_case('en-S', fixtures['en-S'], root / 'en-S') == checker.unresolved(), 'device case')
+        print('PASS production rejects all 12 synthetic cases before artifact reads, no product red')
         if output is not None:
+            write_json(root, 'device-rejection.json', rejected)
             (root / 'synthetic-verdict.json').write_text(json.dumps(evaluate_selection(root, 'all', qa), indent=2) + '\n')
             (root / 'SYNTHETIC.txt').write_text('Synthetic only. Mocked startup mark digest and 1x1 business PNGs. Not device evidence; the production mask rejects this test mark.\n')
         print('PASS complete synthetic fixtures: 12 cases and selection gate, with hash-verified PNG/XML/state files')
@@ -762,6 +923,57 @@ def gate_test(output=None):
             sample = find(rows, 'startup-sample', phase=phase)
             alter(sample['before'])
             sample['after'] = deepcopy(sample['before'])
+
+        def swapped(rows):
+            for row in checker.matches(rows, 'startup-sample', phase='login'):
+                row['controls']['login'] = [63, 763, 1017, 889]
+
+        def reversed_inputs(rows):
+            first, second = [find(rows, 'startup-action', name=key + '-input') for key in ('login', 'password')]
+            first['name'], second['name'] = second['name'], first['name']
+
+        for name in ('en-S', 'zh-S'):
+            for label, mutate in (
+                ('already focused', lambda rows: find(rows, 'startup-sample', phase='login')['page'].update(focused=True)),
+                ('unchanged focus', lambda rows: checker.matches(rows, 'startup-sample', phase='password')[-1]['page'].update(focused=False)),
+                ('both login targets swapped', swapped),
+                ('target moved', lambda rows: find(rows, 'startup-sample', phase='login')['controls'].update(login=[63, 531, 1017, 645])),
+                ('missing input', lambda rows: discard(rows, 'startup-action', name='login-input')),
+                ('reversed inputs', reversed_inputs),
+                ('missing submit', lambda rows: discard(rows, 'startup-action', name='login-touch')),
+                ('duplicate submit', lambda rows: rows.append(dict(event='startup-action', name='login-touch'))),
+                ('wrong service', lambda rows: find(rows, 'request', path='/api/auth/login').update(localPort=1)),
+                ('contradictory login result', lambda rows: rows.append(dict(event='login-result', status=401))),
+                ('unresolved return', lambda rows: rows.append(dict(event='probe-unresolved'))),
+            ):
+                negative(name, name + ' ' + label, mutate, 'startup-not-proven', no_red=True)
+
+            for label, mutate in (
+                ('missing independent observations', lambda proof: proof.clear()),
+                ('no touch before state', lambda proof: proof['operations'][3].pop('before')),
+                ('numeric focus', lambda proof: proof['operations'][3].update(before=0, after=1)),
+                ('missed tap', lambda proof: proof['operations'][3].update(y=826)),
+                ('no focus transfer', lambda proof: proof['operations'][5].update(after=False)),
+                ('input without receipt', lambda proof: proof['operations'].pop(4)),
+                ('missing submission', lambda proof: proof['operations'].pop()),
+                ('wrong service origin', lambda proof: proof['service'].update(origin='http://127.0.0.1:1')),
+                ('wrong account', lambda proof: proof['service'].update(account='other')),
+                ('different transaction', lambda proof: proof['service'].update(xid='another')),
+                ('request alone', lambda proof: proof.pop('service')),
+                ('status only', lambda proof: proof.update(service=dict(status=200))),
+                ('self-reported success', lambda proof: proof.update(service=dict(success=True, accountMatches=True))),
+                ('failed authentication', lambda proof: proof['service'].update(outcome='rejected')),
+                ('wrong page', lambda proof: proof['target'].update(role='login')),
+            ):
+                proof = synthetic_observations(root / name)
+                mutate(proof)
+                with patch.object(checker, 'login_observations', return_value=proof):
+                    result = evaluate_case(name, fixtures[name], root / name)
+                require(result['status'] == 'probe-failure' and 'startup-not-proven' in result['probeFailures']
+                        and not result['productRed'], label)
+                if output is not None:
+                    write_json(root, name + '-' + label.replace(' ', '-') + '.json', dict(observed=proof, result=result))
+                print('PASS rejected synthetic observation:', name, label)
 
         for label, mutate in (
             ('forged empty visual pass', lambda rows: forge_context(rows, 'empty', lambda c: c['scene']['drawing'][-1].update(frame=diag.SCREEN))),
@@ -1384,6 +1596,7 @@ def page_and_failure_test():
 
             with (patch.object(device, 'see', side_effect=AssertionError('must not wait for a success page')),
                   patch.object(device, 'diagnostic_frame', side_effect=after_capture),
+                  patch.object(wire, 'acquire', side_effect=lambda channel: png() if channel == 'business-pixels' else ''),
                   patch.object(device, 'foreground', return_value=MAIN),
                   patch.object(wire, 'monotonic', side_effect=lambda: clock[0]), patch.object(wire, 'sleep', side_effect=advance),
                   patch.object(wire, 'adb', side_effect=lambda *args, **kw: png() if kw.get('binary') else '')):
@@ -1411,6 +1624,7 @@ def page_and_failure_test():
             samples = [pending] * 3 if outcome == 'never-loaded' else [pending, wire.Frame(raw)]
             with (patch.object(device, 'see', side_effect=AssertionError('must not preselect editor state')),
                   patch.object(device, 'diagnostic_frame', side_effect=samples), patch.object(device, 'foreground', return_value=MAIN),
+                  patch.object(wire, 'acquire', side_effect=lambda channel: png() if channel == 'business-pixels' else ''),
                   patch.object(wire, 'adb', side_effect=lambda *args, **kw: png() if kw.get('binary') else '4321')):
                 device.observe_reply('H-return-to-submitted-chat')
             retained = trace.find('frame')
@@ -1453,6 +1667,7 @@ def page_and_failure_test():
             evidence.mkdir()
             with (patch.object(wire, 'backend', backend), patch.object(wire, 'journey', journey),
                   patch.object(wire, 'launch'), patch.object(wire, 'adb', side_effect=lambda *a, **kw: png() if kw else ''),
+                  patch.object(wire, 'acquire', side_effect=lambda channel: png() if channel == 'business-pixels' else '') as acquire,
                   patch.object(wire.Device, 'foreground', return_value=MAIN),
                   patch.object(wire.Device, 'diagnostic_frame', return_value=None if failure_mode == 'xml-unavailable' else wire.Frame(raw)),
                   patch.object(wire, 'run_journey', side_effect=ValueError('original failure'))):
@@ -1472,13 +1687,13 @@ def page_and_failure_test():
                     and any(row['event'] == 'test-teardown' for row in events), 'exception timeline/cleanup')
             if failure_mode == 'capture-throws':
                 require(any(row['event'] == 'failure-capture-error' for row in events), 'diagnostic lost')
+            elif failure_mode == 'xml-unavailable':
+                require([call.args[0] for call in acquire.call_args_list] == ['device-preflight']
+                        and any(row['event'] == 'probe-unresolved' for row in events), 'pixel fallback after XML failure')
             else:
                 item = next(row for row in events if row['event'] == 'frame' and row['name'] == 'probe-failure')
                 require((directory / item['filename']).read_bytes() == png(), 'lost failure png')
-                if failure_mode == 'xml-unavailable':
-                    require(item['captureErrors'] == ['xml-unavailable'] and not item.get('xml'), 'invented XML')
-                else:
-                    require((directory / item['xml']).read_bytes() == raw, 'lost failure xml')
+                require((directory / item['xml']).read_bytes() == raw, 'lost failure xml')
             print(f'PASS {failure_mode}: original error and ordered timeline retained; available UI evidence survives')
 
 
