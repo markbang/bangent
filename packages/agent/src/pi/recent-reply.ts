@@ -9,8 +9,13 @@ export async function recentProjectReplies(store: ProjectBrief, id: string, reda
   const replies = await Promise.all(chats.map(chat => recentReplies(chat.file, redact)))
   if (signal?.aborted) {return []}
   // Either chat can change visibility while the transcripts are read.
-  const visible = new Set(store.recentChats(id).map(chat => chat.file))
-  return replies.filter((_, index) => visible.has(chats[index].file))
+  const visible = new Map(store.recentChats(id).map(chat => [chat.id, chat.file]))
+  return replies.flatMap((batch, index) => {
+    const chat = chats[index]
+    if (visible.get(chat.id) !== chat.file) {return []}
+    const source = `/s/${encodeURIComponent(chat.id)}`
+    return [batch.map(reply => ({ source, ...reply }))]
+  })
 }
 
 /** Read only the active Pi branch. Never forward prompts, thinking, tool results or partial answers. */

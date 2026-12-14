@@ -60,6 +60,34 @@ class ChatReadingUiTest {
 
     @Test
     @Config(qualifiers = DeviceQualifiers.EN_LIGHT_412)
+    fun sourceChatLinkOpensInAppAndKeepsAbsoluteUrlsExternal() {
+        val id = "12345678-90ab-4cde-8fab-1234567890ab"
+        val markdown = "[来源对话](/s/$id) [Other](/s/$id#msg) [Web](https://example.org/s/$id)"
+        val view = json.decodeFromString<ViewDto>(
+            """{"messages":[{"role":"assistant","content":[{"type":"text","text":${JsonPrimitive(markdown)}}]}]}""",
+        )
+        val chats = mutableListOf<String>()
+        val urls = mutableListOf<String>()
+        val handler = object : UriHandler {
+            override fun openUri(uri: String) { urls += uri }
+        }
+        composeRule.setContent {
+            CompositionLocalProvider(LocalUriHandler provides handler) {
+                BangentPreviewSurface(darkTheme = false) {
+                    ChatScreen(ChatUiState(loading = false, loaded = true, view = view), NoOpChatActions, {}, { chats += it }, {})
+                }
+            }
+        }
+        val node = composeRule.onNodeWithText("来源对话", substring = true).fetchSemanticsNode()
+        val links = node.config[SemanticsProperties.Text].flatMap { it.getLinkAnnotations(0, it.length) }.map { it.item }
+        assertEquals(2, links.size)
+        composeRule.runOnIdle { links.forEach { it.linkInteractionListener?.onClick(it) } }
+        assertEquals(listOf(id), chats)
+        assertEquals(listOf("https://example.org/s/$id"), urls)
+    }
+
+    @Test
+    @Config(qualifiers = DeviceQualifiers.EN_LIGHT_412)
     fun chatReading_streamingFenceTableDiffCopyAndImagePreview_lightEn412() {
         val openedUrls = mutableListOf<String>()
         val uriHandler = object : UriHandler {

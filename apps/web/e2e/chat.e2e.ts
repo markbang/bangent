@@ -286,6 +286,23 @@ test('preview a generated page and tool image without leaving the draft', async 
   expect(external).toEqual([])
 })
 
+test('a relative session link in a private reply opens the source chat', async ({ page }) => {
+  await open(page)
+  await newChat(page)
+  await send(page, 'Original conversation [[echo]]')
+  const source = await sessionReady(page)
+  await expect(lastAssistantText(page)).toContainText('Original conversation')
+
+  await newChat(page)
+  await send(page, `[来源对话](/s/${source}) [[echo]]`)
+  expect(await sessionReady(page)).not.toBe(source)
+  const link = lastAssistantText(page).getByRole('link', { name: '来源对话' })
+  await expect(link).toHaveAttribute('href', `/s/${source}`)
+  await link.click()
+  await expect(page).toHaveURL(`/s/${source}`)
+  await expect(lastAssistantText(page)).toContainText('Original conversation')
+})
+
 test('browse the project in the file panel and read a text file', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   await open(page)

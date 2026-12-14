@@ -146,6 +146,9 @@ private fun SignedInNavigation(container: AppContainer, signedIn: AuthState.Sign
 @Composable
 private fun MainNavigation(container: AppContainer, signedIn: AuthState.SignedIn) {
     val navController = rememberNavController()
+    val openChat: (String) -> Unit = { id ->
+        navController.navigate("chat/$id") { popUpTo(MainTab.Chats.route) }
+    }
     val api = signedIn.api
     val sessions: SessionsViewModel = viewModel(factory = SessionsViewModel.Factory(container, api))
     val entry by navController.currentBackStackEntryAsState()
@@ -213,7 +216,7 @@ private fun MainNavigation(container: AppContainer, signedIn: AuthState.SignedIn
                     viewModel = chat,
                     onResultVisible = { resultId -> sessions.ackResult(sessionId, resultId) },
                     onBack = { navController.popBackStack() },
-                    onOpen = { navController.navigate("chat/$it") { popUpTo(MainTab.Chats.route) } },
+                    onOpen = openChat,
                     onFiles = { path -> navController.navigate("chat/$sessionId/files" + (path?.let { "?path=" + Uri.encode(it) } ?: "")) },
                 )
             }
@@ -230,7 +233,7 @@ private fun MainNavigation(container: AppContainer, signedIn: AuthState.SignedIn
                 FilesScreen(
                     viewModel = files,
                     onClose = { navController.popBackStack() },
-                    onOpenChat = { navController.navigate("chat/$it") { popUpTo(MainTab.Chats.route) } },
+                    onOpenChat = openChat,
                 )
             }
         }

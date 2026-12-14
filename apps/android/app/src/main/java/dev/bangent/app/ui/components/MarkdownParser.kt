@@ -35,6 +35,10 @@ fun isDiffLanguage(language: String): Boolean {
     return normalized == "diff" || normalized == "patch"
 }
 
+private val ChatPath = Regex("/s/([0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})")
+
+internal fun linkedChatId(url: String): String? = ChatPath.matchEntire(url)?.groupValues?.get(1)
+
 fun isSafeExternalUrl(url: String): Boolean {
     val trimmed = url.trim()
     if (trimmed.isEmpty() || trimmed.any { it.isWhitespace() }) return false
@@ -341,7 +345,7 @@ private fun parseInlineRange(source: String, start: Int, end: Int): List<Markdow
             continue
         }
 
-        // External link [label](url).
+        // Markdown link [label](url).
         if (ch == '[') {
             val link = tryParseLink(source, i, end)
             if (link != null) {
@@ -546,8 +550,8 @@ private fun tryParseLink(source: String, start: Int, end: Int): Pair<MarkdownInl
     }
     if (urlEnd < 0) return null
 
-    val url = source.substring(labelEnd + 2, urlEnd).trim()
-    if (url.isEmpty()) return null
+    val url = source.substring(labelEnd + 2, urlEnd)
+    if (url.isBlank()) return null
     val label = parseInlineRange(source, start + 1, labelEnd)
     if (label.isEmpty()) return null
     return MarkdownInline.Link(label = label, url = url) to (urlEnd + 1)
