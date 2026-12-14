@@ -1,3 +1,4 @@
+import { ProjectBrief } from '../projects/project-brief'
 import type { Database } from 'bun:sqlite'
 import { openDatabase } from '@bangent/internal/database'
 import { makeSessionTitle } from '@bangent/internal/title'
@@ -63,6 +64,15 @@ export class SessionStore {
   /** The sessions of one account; every query is limited to its rows. */
   forOwner(userId: string): OwnerSessions {
     return new OwnerSessions(this.#db, userId, this.#clock)
+  }
+
+  projectBrief(id: string, cwd: string) {
+    const row = this.#db.query<{ user_id: string | null }, [string, string]>('SELECT user_id FROM sessions WHERE session_id = ? AND cwd = ? AND deleted_at IS NULL').get(id, cwd)
+    return row?.user_id ? new ProjectBrief(this.#db, row.user_id, cwd) : undefined
+  }
+
+  forgetProject(cwd: string) {
+    this.#db.query('DELETE FROM project_briefs WHERE cwd = ?').run(cwd)
   }
 
   shared(id: string) {

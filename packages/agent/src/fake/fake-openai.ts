@@ -105,6 +105,7 @@ export class FakeProvider {
     if (read) {return this.sse(reply, ['Reading ', 'the file.'], { name: 'read', arguments: JSON.stringify({ path: read[1] }) })}
     if (bash) {return this.sse(reply, ['Running ', 'the command.'], { name: 'bash', arguments: JSON.stringify({ command: bash[1] }) })}
     if (write) {return this.sse(reply, ['Writing ', 'the file.'], { name: 'write', arguments: JSON.stringify({ path: write[1], content: write[2] }) })}
+    if (text === '[[recall]]') {return this.sse(reply, [body.messages.filter(message => message.role === 'user').map(message => textOf(message.content)).join('\n')])}
     if (text.includes('[[echo]]')) {return this.sse(reply, [text.replace('[[echo]]', '').trim()])}
     const slowStart = text.includes('[[slow-start]]')
     if (slowStart || text.includes('[[slow]]')) {return this.sse(reply, Array.from({ length: 60 }, (_, i) => `w${i} `), undefined, 100, slowStart ? 3000 : 100)}

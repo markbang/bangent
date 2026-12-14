@@ -4,6 +4,12 @@
 
 bangent 是为单个使用者设计的自托管 [Pi](https://pi.dev) 网页客户端。可以在手机上开始编程会话、查看工具调用和代码变更；锁屏后 Pi 继续运行，回来可以接着聊。工具、扩展和会话文件都由 Pi 管理。项目目前处于早期开发阶段。
 
+## 换个对话，接着做
+
+在已有对话中发送 `/handoff`。当前模型会根据上一版交接和最近的用户、助手文字起草一份项目交接稿。检查并修改后提交，或取消以保留原稿。在同一项目新开对话，直接问「上次为什么这么定？下一步做什么？」即可。发送 `/brief` 可直接查看或手写，不调用模型；删空并确认即可清除。
+
+交接按账号和项目保存在数据库，独立于对话。每次模型请求都会带上当前交接，请勿写入敏感信息。删除对话不会清除交接；通过 Bangent 删除项目会清除它。清空不会撤回已发送给模型或出现在回复中的内容。
+
 ## 部署
 
 需要 Linux/amd64、Docker Engine 28+（[回环端口的隔离说明](https://docs.docker.com/engine/network/port-publishing/)）和 Compose v2。使用同一发行版本的 [Compose 文件](deploy/docker-compose.yml) 和[环境变量示例](deploy/.env.example) 即可。模板从 `ghcr.io/markbang` 拉取 `bangent-server`、`bangent-agent` 和 `bangent-sandbox`，不需要编译源码、域名或反向代理。

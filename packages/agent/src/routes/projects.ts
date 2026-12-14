@@ -54,6 +54,7 @@ export function projectRoutes(app: AgentRoutes, { pi, sessions, attachments }: R
           attachments.removeSession(row.id)
         }
         target.remove()
+        sessions.forgetProject(target.path)
         for (const row of rows) {
           owner.delete(row.id)
           rail.changed(owner, row.id)
