@@ -7,6 +7,8 @@ internal class FirstPromptDrafts {
     class Revision(draft: String) {
         private val fingerprint = digest(draft)
         var requestId: String? = null
+        var maskedBy: Any? = null
+        var editing = false
 
         fun matches(draft: String): Boolean = fingerprint.contentEquals(digest(draft))
 
@@ -22,21 +24,37 @@ internal class FirstPromptDrafts {
     }
 
     fun submitted(sessionId: String, saved: Revision?, draft: String, requestId: String) {
-        if (saved == null || revisions[sessionId] !== saved || !saved.matches(draft)) {
-            forget(sessionId)
-            return
-        }
-        saved.requestId = requestId
+        if (saved != null && revisions[sessionId] === saved && saved.matches(draft)) saved.requestId = requestId
     }
 
-    fun restore(sessionId: String, snapshot: SnapshotDto): String {
+    fun edited(sessionId: String, editor: Any, empty: Boolean) {
+        val revision = revisions[sessionId] ?: return
+        // Only the editor that saw the mask can return to it before a write. Starting any write replaces it.
+        if (revision.maskedBy === editor) revision.editing = !empty else forget(sessionId)
+    }
+
+    fun savedRevision(sessionId: String): Revision? =
+        revisions[sessionId]?.takeIf { it.requestId != null && !it.editing }
+
+    fun restore(
+        sessionId: String,
+        snapshot: SnapshotDto,
+        editor: Any? = null,
+        savedAtStart: Revision? = savedRevision(sessionId),
+    ): String {
         val revision = revisions[sessionId] ?: return snapshot.draft
         if (snapshot.session.id != sessionId || !revision.matches(snapshot.draft)) {
             forget(sessionId)
             return snapshot.draft
         }
+        if (revision !== savedAtStart || revision.editing) return snapshot.draft
         val requestId = revision.requestId ?: return snapshot.draft
-        return if (requestId in snapshot.view.promptReceipts) "" else snapshot.draft
+        if (requestId !in snapshot.view.promptReceipts) {
+            revision.maskedBy = null
+            return snapshot.draft
+        }
+        revision.maskedBy = editor
+        return ""
     }
 
     fun resolved(sessionId: String, requestId: String) {

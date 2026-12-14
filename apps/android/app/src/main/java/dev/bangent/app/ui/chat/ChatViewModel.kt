@@ -227,6 +227,7 @@ class ChatViewModel internal constructor(
     private var submittedBeforeSnapshot = false
     private var newSession = false
     private var draftEdit = 0L
+    private val editor = Any()
     private var savedFirstDraft: FirstPromptDrafts.Revision? = null
     private var submission: ComposerSubmission? = null
     private var attachmentJob: Job? = null
@@ -237,14 +238,21 @@ class ChatViewModel internal constructor(
         retryInitialMs = draftRetryInitialMs,
         save = { draft ->
             val current = _state.value
-            val revision = if (current.draft == draft && current.isFirstText() && viewModelScope.isActive && canFlush()) {
-                api.firstPromptDrafts.beginSave(sessionId, draft)
-            } else {
-                api.firstPromptDrafts.forget(sessionId)
-                null
+            val closing = submission?.takeIf {
+                current.sending && it.closeSave != null && it.edit == draftEdit && it.draft == draft
+            }
+            val revision = when {
+                closing != null -> closing.closeSave
+                current.draft == draft && current.isFirstText() && viewModelScope.isActive && canFlush() ->
+                    api.firstPromptDrafts.beginSave(sessionId, draft)
+                else -> {
+                    api.firstPromptDrafts.forget(sessionId)
+                    null
+                }
             }
             api.saveDraft(sessionId, draft)
-            savedFirstDraft = revision
+            if (closing == null) savedFirstDraft = revision
+            else if (canFlush()) api.firstPromptDrafts.submitted(sessionId, revision, draft, closing.requestId)
         },
         onFailureStateChanged = { failed ->
             _state.update { if (it.draftSaveFailed == failed) it else it.copy(draftSaveFailed = failed) }
@@ -350,13 +358,14 @@ class ChatViewModel internal constructor(
     private suspend fun loadSnapshot(): SnapshotDto? {
         _state.update { it.copy(loading = !it.loaded, loadError = null) }
         val draftToken = draftSaver.snapshotToken()
+        val savedAtStart = api.firstPromptDrafts.savedRevision(sessionId)
         return try {
             val snapshot = api.snapshot(sessionId)
             newSession = snapshot.session.id == sessionId && !snapshot.session.hasMessages && snapshot.trust == null
             installHistoryAnchor(HistoryAnchor.from(sessionId, snapshot))
             // Treat a receipted local edit as already empty, including the close-flush baseline. Never clear by PUT here.
             val restoredDraft = if (submission == null && canFlush() && draftToken >= 0 && draftToken == draftSaver.snapshotToken()) {
-                api.firstPromptDrafts.restore(sessionId, snapshot)
+                api.firstPromptDrafts.restore(sessionId, snapshot, editor, savedAtStart)
             } else snapshot.draft
             val adoptDraft = submission == null && draftSaver.applyServerSnapshot(draftToken, restoredDraft, _state.value.draft)
             _state.update {
@@ -574,7 +583,7 @@ class ChatViewModel internal constructor(
         if (text == _state.value.draft) return
         draftEdit++
         savedFirstDraft = null
-        api.firstPromptDrafts.forget(sessionId)
+        api.firstPromptDrafts.edited(sessionId, editor, text.isEmpty())
         _state.update { it.copy(draft = text) }
     }
 
@@ -609,10 +618,15 @@ class ChatViewModel internal constructor(
             uploaded = previous?.uploaded,
         )
         submission = attempt
-        if (behavior == null && current.isFirstText() && (previous == null || previous.edit == draftEdit)) {
-            api.firstPromptDrafts.submitted(sessionId, savedFirstDraft, current.draft, attempt.requestId)
-        } else {
-            api.firstPromptDrafts.forget(sessionId)
+        val firstText = behavior == null && current.isFirstText() && (previous == null || previous.edit == draftEdit)
+        when {
+            firstText && savedFirstDraft != null ->
+                api.firstPromptDrafts.submitted(sessionId, savedFirstDraft, current.draft, attempt.requestId)
+            firstText && previous == null && draftSaver.awaitingDebounce -> {
+                // Reserve this edit before the POST. Only a successful close flush can bind its receipt.
+                attempt.closeSave = api.firstPromptDrafts.beginSave(sessionId, current.draft)
+            }
+            else -> api.firstPromptDrafts.forget(sessionId)
         }
         draftSaver.cancelPending()
         _state.update { it.copy(sending = true, error = null) }
@@ -694,6 +708,7 @@ class ChatViewModel internal constructor(
         var uploaded: List<String>?,
     ) {
         var error: String? = null
+        var closeSave: FirstPromptDrafts.Revision? = null
 
         fun sameInput(current: ChatUiState): Boolean = draft.trim() == current.draft.trim() && files == current.attachments
     }

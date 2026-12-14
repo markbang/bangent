@@ -1081,13 +1081,94 @@ class ChatViewModelTest {
         assertEquals("first loaded draft after typing and erasing an unsaved character", "", reopened)
     }
 
+    @Test
+    fun `only a matching receipt hides the quick send across repeated opens and discarded edits`() = runBlocking {
+        val chat = ReopenChat(holdEvents = true)
+        val id = chat.submit(quick = true)
+        assertEquals(chat.text, chat.read(receipt = null))
+        assertEquals(chat.text, chat.read(receipt = "unrelated"))
+        repeat(2) {
+            assertEquals("", chat.read(receipt = id) { vm ->
+                val replies = Transcript.blocks(vm.state.value.view).filterIsInstance<Block.Text>()
+                assertEquals(listOf("received"), replies.map { it.text })
+                vm.onDraftChange("x")
+                vm.onDraftChange("")
+            })
+        }
+        assertEquals("", chat.read())
+        assertEquals(listOf("POST /api/sessions/first/prompt", "PUT /api/sessions/first/draft"), chat.writes)
+        assertEquals(chat.text, chat.saved.get())
+    }
+
+    @Test
+    fun `a failed close save or a new edit before close cannot prove a quick send`() = runBlocking {
+        val failed = ReopenChat(holdEvents = true, failSave = true)
+        failed.submit(quick = true)
+        assertEquals(failed.text, failed.saved.get())
+        assertEquals(failed.text, failed.read())
+        val retyped = ReopenChat(holdEvents = true)
+        retyped.submit(quick = true, retype = true)
+        assertEquals(listOf(retyped.text), retyped.completedSaves)
+        assertEquals(retyped.text, retyped.read())
+    }
+
+    @Test
+    fun `a snapshot started before the close save succeeds does not borrow its proof`() = runBlocking {
+        val chat = ReopenChat(holdEvents = true, pauseClose = true)
+        chat.submit(quick = true)
+        assertTrue(chat.completedSaves.isEmpty())
+        assertEquals(chat.text, chat.read(finishCloseDuringSnapshot = true))
+        assertEquals(listOf(chat.text), chat.completedSaves)
+        assertEquals("", chat.read())
+        assertEquals(2, chat.writes.size)
+    }
+
+    @Test
+    fun `a late close save cannot claim a newer identical edit or survive deletion`() = runBlocking {
+        for (delete in listOf(false, true)) {
+            val chat = ReopenChat(holdEvents = true, pauseClose = true)
+            chat.submit(quick = true)
+            assertTrue(chat.completedSaves.isEmpty())
+            assertEquals(chat.text, chat.read())
+            if (delete) {
+                withContext(mainDispatcher) { chat.api.deleteSession("first") }
+            } else {
+                assertEquals(chat.text, chat.read(editDuringSnapshot = chat.text))
+                assertEquals(listOf(chat.text), chat.completedSaves)
+            }
+            chat.finishClose()
+            assertEquals(if (delete) 1 else 2, chat.completedSaves.size)
+            assertEquals(chat.text, chat.read())
+            assertEquals(1, chat.writes.count { it.startsWith("POST ") })
+        }
+    }
+
+    @Test
+    fun `a replacement even with identical words wins after a masked reopen`() = runBlocking {
+        for (text in listOf("first text", "different text")) {
+            val chat = ReopenChat(holdEvents = true)
+            chat.submit(quick = true)
+            assertEquals("", chat.read { vm ->
+                vm.onDraftChange("new")
+                vm.onDraftChange(text)
+            })
+            assertEquals(listOf(chat.text, text), chat.completedSaves)
+            assertEquals(text, chat.read())
+            assertEquals(1, chat.writes.count { it.startsWith("POST ") })
+        }
+    }
+
     private inner class ReopenChat(
         val text: String = "first text",
         private val restored: Boolean = false,
         private val holdSave: Boolean = false,
         private val later: Boolean = false,
         private val holdEvents: Boolean = false,
+        private val failSave: Boolean = false,
+        private val pauseClose: Boolean = false,
     ) {
+        private val closeGate = CountDownLatch(1).also { latches += it }
+        private var delayedFlush: Job? = null
         val saved = AtomicReference(if (restored) text else "")
         val writes = CopyOnWriteArrayList<String>()
         val completedSaves = CopyOnWriteArrayList<String>()
@@ -1127,7 +1208,8 @@ class ChatViewModelTest {
                         resumeSnapshot.await()
                     }
                     val messages = when {
-                        holdEvents && received.isCompleted -> user(posted.first().text)
+                        holdEvents && received.isCompleted -> """${user(posted.first().text)},
+                            {"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"received"}]}"""
                         later || received.isCompleted -> user("previous message")
                         else -> ""
                     }
@@ -1139,8 +1221,11 @@ class ChatViewModelTest {
                 }
                 request.url.encodedPath.endsWith("/draft") -> {
                     saved.set(AppPreferences.json.decodeFromString<DraftBody>(request.body!!.utf8()).draft)
-                    if (saveStarted.complete(Unit) && holdSave) release.await()
-                    MockResponse.Builder().code(204).build()
+                    if (saveStarted.complete(Unit)) {
+                        if (holdSave) release.await()
+                        if (pauseClose) closeGate.await()
+                    }
+                    if (failSave) ambiguousResponse() else MockResponse.Builder().code(204).build()
                 }
                 else -> {
                     val id = if (request.url.encodedPath.endsWith("/bash")) {
@@ -1196,8 +1281,17 @@ class ChatViewModelTest {
             }
             if (holdEvents) job.join()
             release.countDown()
-            requireNotNull(flushScope.coroutineContext[Job]).children.toList().joinAll()
+            val flushes = requireNotNull(flushScope.coroutineContext[Job]).children
+            if (pauseClose) {
+                saveStarted.await()
+                delayedFlush = flushes.single()
+            } else flushes.toList().joinAll()
             id
+        }
+
+        suspend fun finishClose() = withTimeout(5_000) {
+            closeGate.countDown()
+            requireNotNull(delayedFlush).join()
         }
 
         suspend fun read(
@@ -1205,10 +1299,11 @@ class ChatViewModelTest {
             client: ApiClient = api,
             receipt: String? = received.getCompleted(),
             editDuringSnapshot: String? = null,
+            finishCloseDuringSnapshot: Boolean = false,
             onLoaded: ((ChatViewModel) -> Unit)? = null,
         ): String = withTimeout(5_000) {
             included.set(receipt)
-            pauseSnapshot.set(editDuringSnapshot != null)
+            pauseSnapshot.set(editDuringSnapshot != null || finishCloseDuringSnapshot)
             val loaded = CompletableDeferred<ChatUiState>()
             val (vm, store) = withContext(mainDispatcher) {
                 createViewModel(server, session, api = client, draftDebounceMs = if (holdEvents) 700L else 50L).also { (vm, _) ->
@@ -1217,9 +1312,10 @@ class ChatViewModelTest {
                     }
                 }
             }
-            if (editDuringSnapshot != null) {
+            if (editDuringSnapshot != null || finishCloseDuringSnapshot) {
                 snapshotStarted.await()
-                withContext(mainDispatcher) { vm.onDraftChange(editDuringSnapshot) }
+                if (editDuringSnapshot != null) withContext(mainDispatcher) { vm.onDraftChange(editDuringSnapshot) }
+                if (finishCloseDuringSnapshot) finishClose()
                 resumeSnapshot.countDown()
             }
             val state = loaded.await()
@@ -1228,7 +1324,7 @@ class ChatViewModelTest {
                 onLoaded?.invoke(vm)
                 store.clear()
             }
-            requireNotNull(flushScope.coroutineContext[Job]).children.toList().joinAll()
+            requireNotNull(flushScope.coroutineContext[Job]).children.filterNot { it === delayedFlush }.toList().joinAll()
             state.draft
         }
     }
