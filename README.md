@@ -4,6 +4,12 @@ English · [简体中文](README.zh-CN.md)
 
 A self-hosted web client for [Pi](https://pi.dev), for one owner. Start a coding session from your phone, inspect tool calls and diffs, and reconnect while Pi keeps working. Bangent uses Pi's tools, extensions and session files. Pre-alpha.
 
+## Pick up a project in a fresh chat
+
+Send `/handoff` in an existing chat. The current model drafts a project brief from the previous brief and recent user and assistant text. Edit and submit it, or cancel to keep the original. In a new chat in the same project, ask “Why did we decide that, and what's next?” Use `/brief` to read or edit without a model call. Submit an empty brief and confirm to clear it.
+
+Briefs live in the database per account and project, independently of chats. The current brief goes to the model with each chat request. Keep sensitive information out. Deleting a chat keeps the brief; deleting the project through Bangent removes it. Clearing cannot retract text already sent to a model or included in replies.
+
 ## Deploy
 
 Use Docker Engine 28+ ([loopback port publishing](https://docs.docker.com/engine/network/port-publishing/)) and Compose v2 on Linux/amd64. You only need the [Compose file](deploy/docker-compose.yml) and [environment example](deploy/.env.example) from the same release. The template pulls `bangent-server`, `bangent-agent` and `bangent-sandbox` from `ghcr.io/markbang`; no source build, domain or reverse proxy is required.

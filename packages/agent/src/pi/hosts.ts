@@ -1,7 +1,8 @@
 import { LiveSession } from './live-session';
 import type { LiveSessionStart } from './live-session';
+import type { ProjectBrief } from '../projects/project-brief'
 
-export type HostSpec = { cwd: string; sessionFile?: string }
+export type HostSpec = { cwd: string; sessionFile?: string; brief?: ProjectBrief | undefined }
 
 export interface SessionHostsOptions {
   /** The parts of a start every session shares: the agent directory, the host's extensions and model, redaction. */
