@@ -1,15 +1,13 @@
-import { recentReplies } from '../pi/recent-reply'
+import { recentProjectReplies } from '../pi/recent-reply'
 import type { ProjectBrief } from '../projects/project-brief'
 import type { PiService } from '../service'
 import type { SessionStore } from '../sessions/session-store'
 import type { Job } from './store'
 
 async function digest(brief: ProjectBrief, id: string, now: number, redact: (text: string) => string, zh: boolean) {
-  const chats = brief.recentChats(id)
-  const replies = await Promise.all(chats.map(chat => recentReplies(chat.file, redact)))
-  const visible = new Set(brief.recentChats(id).map(chat => chat.file))
-  const excerpts = replies.flatMap(([reply], index) => {
-    if (!reply || !visible.has(chats[index].file) || reply.at < now - 86_400_000) {return []}
+  const replies = await recentProjectReplies(brief, id, redact)
+  const excerpts = replies.flatMap(([reply]) => {
+    if (!reply || reply.at < now - 86_400_000) {return []}
     const text = reply.text.replaceAll(/\s+/g, ' ')
     return [`• ${text.length > 240 ? `${text.slice(0, 239)}…` : text}`]
   })

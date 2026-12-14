@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from 'bun:test'
+import { recentProjectReplies } from '../../agent/src/pi/recent-reply'
 import { assistantText, boot, cleanup, follow, settled, tempBase } from './helpers'
 import type { Booted } from './helpers'
 
@@ -137,6 +138,33 @@ test('a normal chat picks up completed work across a restart without a command o
   await server.call('DELETE', `/api/sessions/${next}`)
   await server.call('DELETE', `/api/sessions/${first}`)
   expect(assistantText(await chat(await server.session('Atlas'), '[[recall]]'))).not.toContain('杭州')
+}, 30_000)
+
+test('project excerpts respect visibility changes during a transcript read', async () => {
+  server = await boot(tempBase())
+  const source = await server.session()
+  await chat(source, '[[echo]] read in flight')
+  const next = await server.session()
+  const owner = server.store.forOwner(server.ownerId)
+  const project = server.store.projectBrief(next, owner.get(next)!.cwd)!
+  const excerpts = () => recentProjectReplies(project, next, text => text)
+  expect((await excerpts()).flat().map(reply => reply.text)).toEqual(['read in flight'])
+  const sharing = excerpts()
+  owner.setShared(next, true)
+  expect(await sharing).toEqual([])
+  owner.setShared(next, false)
+  const archiving = excerpts()
+  owner.setArchived(source, true)
+  expect(await archiving).toEqual([])
+}, 30_000)
+
+test('an archived destination does not pull in replies from active project chats', async () => {
+  server = await boot(tempBase())
+  const first = await server.session()
+  await chat(first, '[[echo]] active project detail')
+  const archived = await server.session()
+  expect((await server.call('PATCH', `/api/sessions/${archived}`, { archived: true })).status).toBe(200)
+  expect(assistantText(await chat(archived, '[[recall]]'))).not.toContain('active project detail')
 }, 30_000)
 
 test('a shared destination or archived source does not carry over private replies', async () => {

@@ -1,8 +1,20 @@
+import type { ProjectBrief } from '../projects/project-brief'
 import { recentMessages } from './recent-messages'
+
 const replyLimit = 1000
 
+export async function recentProjectReplies(store: ProjectBrief, id: string, redact: (text: string) => string, signal?: AbortSignal) {
+  const chats = store.recentChats(id)
+  if (!chats.length) {return []}
+  const replies = await Promise.all(chats.map(chat => recentReplies(chat.file, redact)))
+  if (signal?.aborted) {return []}
+  // Either chat can change visibility while the transcripts are read.
+  const visible = new Set(store.recentChats(id).map(chat => chat.file))
+  return replies.filter((_, index) => visible.has(chats[index].file))
+}
+
 /** Read only the active Pi branch. Never forward prompts, thinking, tool results or partial answers. */
-export async function recentReplies(path: string, redact: (text: string) => string) {
+async function recentReplies(path: string, redact: (text: string) => string) {
   const replies: Array<{ at: number; text: string }> = []
   try {
     const messages = await recentMessages(path)
