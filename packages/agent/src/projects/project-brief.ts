@@ -5,6 +5,18 @@ type Brief = { revision: string; updated_at: number; body: string }
 export class ProjectBrief {
   constructor(private readonly db: Database, private readonly owner: string, private readonly cwd: string) {}
 
+  recentChats(sessionId: string) {
+    return this.db.query<{ file: string }, [string, string, string]>(`
+      SELECT pi_session_file AS file FROM sessions
+      WHERE user_id = ?1 AND cwd = ?2 AND session_id != ?3
+        AND archived = 0 AND prompted = 1 AND deleted_at IS NULL
+        AND pi_session_file IS NOT NULL AND run_started_at IS NULL
+        AND EXISTS (SELECT 1 FROM sessions WHERE session_id = ?3 AND user_id = ?1 AND cwd = ?2
+          AND shared = 0 AND deleted_at IS NULL)
+      ORDER BY updated_at DESC, created_at DESC, session_id DESC LIMIT 3
+    `).all(this.owner, this.cwd, sessionId)
+  }
+
   read() {
     return this.db.query<Brief, [string, string]>('SELECT revision, updated_at, body FROM project_briefs WHERE user_id = ? AND cwd = ?').get(this.owner, this.cwd)
   }

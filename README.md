@@ -6,7 +6,9 @@ A self-hosted web client for [Pi](https://pi.dev), for one owner. Start a coding
 
 ## Pick up a project in a fresh chat
 
-Send `/handoff` in an existing chat. The current model drafts a project brief from the previous brief and recent user and assistant text. Edit and submit it, or cancel to keep the original. In a new chat in the same project, ask “Why did we decide that, and what's next?” Use `/brief` to read or edit without a model call. Submit an empty brief and confirm to clear it.
+Open a chat in the same project and ask “Where did we leave off?” No command or extra model call is required. Unshared chats automatically use completed assistant reply excerpts from up to three recent chats in this account and project (about 1,000 characters each). Only the last 128 KiB of each transcript is read; archived, deleted and running chats are skipped. User messages, thinking and tool results are not extracted directly, but a reply may quote them. Excerpts go to the current model without storing a separate copy.
+
+For lasting decisions, optionally use `/handoff` to review a model-drafted brief, or `/brief` to write, edit or clear it. While a brief is saved, automatic context only adds newer replies.
 
 Briefs live in the database per account and project, independently of chats. The current brief goes to the model with each chat request. Keep sensitive information out. Deleting a chat keeps the brief; deleting the project through Bangent removes it. Clearing cannot retract text already sent to a model or included in replies.
 

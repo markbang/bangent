@@ -404,7 +404,7 @@ export async function startPiService({ env = process.env, cwd = process.cwd(), d
       const context = () => ({ sessionId: sessionId(), projectId })
       const commandEnv = () => ({ BANGENT_BASE_URL: baseUrl, BANGENT_API_KEY: platformAccess.sessionKey(sessionId()), BANGENT_SESSION_ID: sessionId(), BANGENT_PROJECT_ID: projectId })
       const factory = createBangentExtension({ baseUrl, apiKey: platformAccess.ownerKey, context, fetch: platformFetch })
-      const brief = spec.brief ? [{ name: 'project-brief', factory: briefExtension(spec.brief, projectId, redact) }] : []
+      const brief = spec.brief ? [{ name: 'project-brief', factory: briefExtension(spec.brief, projectId, redact, sessionId) }] : []
       return { ...host, agentDir: agent.path, redact, extensions: [...host.extensions, ...brief, { name: 'bangent', factory }, { name: 'upload', factory: upload }], commandEnv, ...(sandbox && { sandbox: { ...sandbox, commandEnv } }) }
     },
     version: (sessionCwd) => [agentVersion(), ...agentStartFiles.map((name) => fileStamp(join(agent.path, name))), ...projectStartFiles.map((name) => fileStamp(join(sessionCwd, name)))].join('|'),

@@ -35,6 +35,39 @@ async function chat(id: string, text: string) {
   return (await follow(server, id, settled, { from })).view
 }
 
+test('a normal chat picks up completed work across a restart without a command or an extra turn', async () => {
+  const base = tempBase()
+  server = await boot(base)
+  server.pi.projects.create('Atlas')
+  server.pi.projects.create('Other')
+  const first = await server.session('Atlas')
+  await chat(first, '[[echo]] 已选定杭州，下一步确认场地')
+  await chat(first, '[[echo]] 好的')
+  await server.close()
+  server = await boot(base)
+  const next = await server.session('Atlas')
+  const view = await chat(next, '[[recall]]')
+  expect(assistantText(view)).toContain('已选定杭州，下一步确认场地')
+  expect(assistantText(view)).not.toContain('[[echo]]')
+  expect(view.messages.filter(message => message.role === 'user')).toHaveLength(1)
+  expect(view.dialogs).toEqual([])
+  expect(assistantText(await chat(await server.session('Other'), '[[recall]]'))).not.toContain('杭州')
+  await server.call('DELETE', `/api/sessions/${next}`)
+  await server.call('DELETE', `/api/sessions/${first}`)
+  expect(assistantText(await chat(await server.session('Atlas'), '[[recall]]'))).not.toContain('杭州')
+}, 30_000)
+
+test('a shared destination or archived source does not carry over private replies', async () => {
+  server = await boot(tempBase())
+  const first = await server.session()
+  await chat(first, '[[echo]] private project detail')
+  const shared = await server.session()
+  expect((await server.call('PATCH', `/api/sessions/${shared}`, { shared: true })).status).toBe(200)
+  expect(assistantText(await chat(shared, '[[recall]]'))).not.toContain('private project detail')
+  expect((await server.call('PATCH', `/api/sessions/${first}`, { archived: true })).status).toBe(200)
+  expect(assistantText(await chat(await server.session(), '[[recall]]'))).not.toContain('private project detail')
+}, 30_000)
+
 test('a reviewed handoff reaches only this project, outside chat history, even after restart', async () => {
   const base = tempBase()
   server = await boot(base)
