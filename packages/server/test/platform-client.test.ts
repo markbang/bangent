@@ -14,6 +14,7 @@ type ToolArgs =
   | { action: 'session.start'; model: ModelRef; thinking?: string; prompt: string }
   | { action: 'session.send'; sessionId: string; text: string }
   | { action: 'session.read'; sessionId: string; history: number }
+  | { action: 'session.recentFiles'; sessionId?: string }
   | { action: 'session.list' | 'platform.inspect' }
 
 type Inspection = { sessionId: string; projectId: string }
@@ -57,6 +58,27 @@ test('A starts B on its chosen model, sends a second turn, and reads the same co
   expect(failedStart).toBeInstanceOf(Error)
   expect(failedStart instanceof Error && failedStart.message).toMatch(/Chat [0-9a-f-]{36} .+ exists; start was not confirmed: Model not found/)
 }, 60_000)
+
+test('a chat can pick up recent project files by path and source without fetching their contents', async () => {
+  server = await boot(tempBase())
+  server.pi.projects.create('Atlas')
+  server.pi.projects.create('Other')
+  const source = await server.session('Atlas')
+  const from = await server.snapshot(source)
+  await server.prompt(source, '[[write: drafts/周报.md|private report]]')
+  await follow(server, source, settled, { from })
+  const chat = await server.session('Atlas')
+  const other = await server.session('Other')
+  const recent = (id: string) => tool(id, { action: 'session.recentFiles' })
+  expect(await recent(chat)).toEqual([{ path: 'drafts/周报.md', source: `/s/${source}` }])
+  expect(await recent(other)).toEqual([])
+  const denied = await tool(other, { action: 'session.recentFiles', sessionId: chat }).catch((error: unknown) => error)
+  expect(denied instanceof Error && denied.message).toContain('calling Chat')
+  await server.call('PATCH', `/api/sessions/${chat}`, { shared: true })
+  expect(await recent(chat)).toEqual([])
+  await server.call('PATCH', `/api/sessions/${source}`, { archived: true })
+  expect(await recent(await server.session('Atlas'))).toEqual([])
+}, 30_000)
 
 test('a configured bearer operates on ordinary sessions, without a cookie or CSRF header', async () => {
   server = await boot(tempBase(), { env: { BANGENT_API_KEY: ownerKey } })
