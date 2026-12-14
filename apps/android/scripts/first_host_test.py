@@ -19,6 +19,7 @@ from xml.etree import ElementTree as ET
 import zlib
 import struct
 
+import first_diagnostics as diag
 from first_check import (FIRST, OTHER, FRESH, FINAL, FRAMES, LATE_FRAMES, MAIN, PINS, create_consumption,
                          digest, evaluate_case, evaluate_selection)
 
@@ -64,14 +65,226 @@ def frame(directory, name, texts=(), draft='', rows=()):
                 xml=name + '.xml', xmlSha256=sha256(raw).hexdigest(), foreground='app', keyboard=False, activity=MAIN)
 
 
+SYNTHETIC_MARK = sha256(b'\x55' * (954 * 135 * 4)).hexdigest()
+UNTRUSTED = 'UnrecognizedStartupContent'
+
+
+class BootAdb:
+    """A stateful fake at the adb boundary, not a ready/success callback."""
+    def __init__(self, origin, language, request=None, mode='success'):
+        self.origin, self.lang, self.request, self.mode = origin, language, request, mode
+        self.actions, self.screens, self.phase, self.ime = [], [], 'empty', False
+        self.port = 'tcp:' + origin.rsplit(':', 1)[1]
+
+    def page(self):
+        root = ET.Element('hierarchy', rotation='0')
+        def node(parent, kind, bounds, text='', active=False, **values):
+            attributes = {'class': kind, 'resource-id': '', 'content-desc': '', 'package': 'dev.bangent.app',
+                          'text': text, 'index': str(len(parent)), 'bounds': bounds, 'password': 'false',
+                          'enabled': 'true', 'clickable': str(active).lower(), 'focusable': str(active).lower()}
+            return ET.SubElement(parent, 'node', attrib={**attributes, **values})
+        scroll = node(root, 'android.widget.ScrollView', '[0,128][1080,1517]')
+        text = 'android.widget.TextView'
+        if self.phase in ('empty', 'filled'):
+            title, body, label, button = diag.CONNECT[self.lang]
+            node(scroll, text, '[63,427][708,509]', title)
+            node(scroll, text, '[63,530][1017,645]', body)
+            node(scroll, text, '[63,708][273,752]', label)
+            filled = self.phase == 'filled'
+            field = node(scroll, diag.EDIT, '[63,763][1017,889]', self.origin if filled else '', True)
+            if not filled:
+                node(field, text, '[95,800][600,852]', diag.HINT)
+            if self.mode == 'disabled':
+                field.set('enabled', 'false')
+            if self.mode == 'unknown-attribute':
+                field.set('unknown', UNTRUSTED)
+            if self.mode == 'unexpected-text':
+                node(scroll, text, '[0,20][50,70]', UNTRUSTED)
+            if self.mode == 'password-node':
+                field.set('password', 'true')
+            if self.mode == 'missing':
+                scroll.remove(field)
+            enabled = filled and self.mode != 'disabled-submit'
+        elif self.phase == 'sessions':
+            for value in ('Chats', 'New chat') if self.lang == 'en' else ('对话', '新对话'):
+                node(scroll, text, '[63,427][708,509]', value)
+            return ET.tostring(root)
+        else:
+            node(scroll, text, '[63,427][708,509]', 'Welcome back' if self.lang == 'en' else '欢迎回来')
+            node(scroll, diag.EDIT, '[63,530][1017,645]', diag.FIXTURE_LOGIN['email'], True,
+                 focused=str(self.phase == 'login').lower())
+            node(scroll, diag.EDIT, '[63,763][1017,889]', diag.FIXTURE_LOGIN['password'], True, password='true',
+                 focused=str(self.phase == 'password').lower())
+            button = 'Sign in' if self.lang == 'en' else '登录'
+            enabled = self.phase == 'sign-in'
+        container = node(scroll, 'android.view.View', '[63,926][1017,1052]', active=enabled, enabled=str(enabled).lower())
+        node(container, text, '[469,965][611,1013]', button)
+        node(container, 'android.widget.Button', '[63,931][1017,1047]')
+        return ET.tostring(root)
+
+    def pixels(self):
+        self.screens.append(self.phase)
+        data = bytearray(b'\x55' * (1080 * 2400 * 4))
+        color = b'\x20' if self.phase == 'filled' else b'\xf0'
+        for row in range(950, 1028):
+            i = row * 4320 + 103 * 4
+            data[i:i + 874 * 4] = (color * 3 + b'\xff') * 874
+        marker = UNTRUSTED.encode()
+        pos = 270 * 4320 + 300 if self.mode == 'pixel-overlay' else 820 * 4320 + 700
+        data[pos:pos+len(marker)] = marker
+        return struct.pack('<4I', 1080, 2400, 1, 0) + data
+
+    def __call__(self, *args, **kwargs):
+        mode = self.mode
+        if args[0] == 'reverse':
+            if args[1] == '--remove':
+                self.actions.append('reverse-removed')
+            if args[1] == '--list' and 'reverse-removed' not in self.actions:
+                return f'host-17 {self.port} {self.port}'
+            return ''
+        if args[1:3] == ('am', 'force-stop'):
+            self.actions.append('force-stop')
+            if mode == 'clear-error':
+                raise OSError(UNTRUSTED)
+            return ''
+        if args[1] == 'pm':
+            if mode == 'clear-error':
+                raise ValueError(UNTRUSTED)
+            return 'Success'
+        if args[1] == 'am':
+            return 'Status: error ' + UNTRUSTED if mode == 'start-rejected' else 'Status: ok'
+        if args[1] == 'settings':
+            return 'en-US'
+        if args[1] == 'cmd':
+            return 'Locales for dev.bangent.app for user 0 are []'
+        if args[1].startswith('pidof'):
+            return '' if mode == 'no-pid' else '1234'
+        if args[1:3] == ('dumpsys', 'activity'):
+            actual = 'unknown.pkg/.' + UNTRUSTED if mode == 'other' else MAIN
+            return f'topResumedActivity=ActivityRecord{{1 u0 {actual} t1}}'
+        if args[1:3] == ('dumpsys', 'window'):
+            extra = f'Window #0 Window{{f u0 {UNTRUSTED}}}:\n isVisible=true\n' if mode == 'overlay' else ''
+            focus = 'com.android.permissioncontroller/.GrantPermissionsActivity' if mode == 'dialog' else MAIN
+            return f'mCurrentFocus=Window{{1 u0 {focus}}}\n{extra}Window #1 Window{{1 u0 {MAIN}}}:\n isVisible=true'
+        if args[1:3] == ('dumpsys', 'input_method'):
+            return 'mInputShown=' + str(self.ime).lower()
+        if 'uiautomator dump' in args[1]:
+            if mode == 'dump-timeout':
+                raise subprocess.TimeoutExpired(UNTRUSTED, 20)
+            return 'ERROR: null root ' + UNTRUSTED if mode == 'null-root' else 'UI hierchary dumped to: ' + args[1].split()[-1]
+        if args[1] == 'rm':
+            return ''
+        if args[1] == 'cat':
+            return b'<invalid' if mode == 'bad-xml' else self.page()
+        if args[1] == 'screencap':
+            return self.pixels()
+        if args[1] == 'input':
+            self.actions.append(args[2])
+            if args[2] == 'keyevent':
+                self.ime = False
+            elif args[2] == 'text':
+                value, after = {'empty': (self.origin, 'filled'), 'login': (diag.FIXTURE_LOGIN['email'], 'password'),
+                                'password': (diag.FIXTURE_LOGIN['password'], 'sign-in')}[self.phase]
+                require(args[3] == value, 'unexpected field input')
+                if self.phase == 'login' and mode == 'credential-error':
+                    raise RuntimeError(UNTRUSTED + value)
+                self.phase, self.ime = after, True
+            elif self.phase == 'filled':
+                require(args[3:] == ('540', '989') and not self.ime, 'wrong submit tap')
+                self.phase = 'login'
+                if self.request:
+                    self.request('health', '/api/health')
+                    self.request('auth-state', '/api/auth/state')
+            elif self.phase == 'sign-in':
+                require(not self.ime, 'login behind IME')
+                self.phase = 'sessions'
+                self.request('login-transport', '/api/auth/login', 'POST')
+            return ''
+        raise AssertionError('unexpected startup adb operation')
+
+
+@contextmanager
+def boot_environment(fake):
+    import first_wire as wire
+    clock = [0]
+    def advance(_):
+        clock[0] += 10
+    with (patch.object(wire, 'adb', fake), patch.dict(wire.ReadingQa.tap.__globals__, adb=fake),
+          patch.dict(wire.until.__globals__, time=type('Clock', (), dict(monotonic=lambda: clock[0], sleep=advance)))):
+        yield
+
+
+@patch.object(diag, 'MARK', SYNTHETIC_MARK)
+def startup_test():
+    import first_wire as wire
+
+    modes = {
+        'clear-error': 'diagnostic', 'start-rejected': 'diagnostic', 'other': 'not-foreground',
+        'no-pid': 'no-app-process', 'dialog': 'window-obstructed', 'overlay': 'window-obstructed',
+        'missing': 'controls-incomplete', 'disabled': 'not-interactive', 'disabled-submit': 'not-interactive',
+        'null-root': 'observation-failed', 'dump-timeout': 'observation-failed', 'bad-xml': 'observation-failed',
+        'unexpected-text': 'unsafe-content', 'unknown-attribute': 'unsafe-content', 'password-node': 'unsafe-content',
+        'pixel-overlay': 'observation-failed', 'credential-error': 'diagnostic',
+    }
+    with tempfile.TemporaryDirectory(prefix='first-startup-') as tmp:
+        for mode, reason in modes.items():
+            trace = wire.Trace(Path(tmp) / mode)
+            fake = BootAdb('http://127.0.0.1:43127', 'zh', mode=mode)
+            relay = type('Relay', (), dict(server_port=43127, trace=trace))
+            with boot_environment(fake):
+                try:
+                    with wire.journey(relay):
+                        wire.launch(wire.Device(trace.out, fake.origin, trace))
+                except (ValueError, RuntimeError) as failure:
+                    if mode == 'clear-error':
+                        require(type(failure) is ValueError and str(failure) == UNTRUSTED, 'cleanup masked primary')
+                    elif mode == 'credential-error':
+                        require(UNTRUSTED in str(failure), 'lost adb exception')
+                    elif mode not in ('start-rejected', 'pixel-overlay'):
+                        require(str(failure).startswith('Timed out:'), 'premature exit ' + mode)
+                else:
+                    raise AssertionError('unexpected startup success ' + mode)
+            failed, = trace.find('startup-failed')
+            latest = trace.find('startup-sample')[-1]
+            stopped, = trace.find('force-stop')
+            removed, = trace.find('reverse-removed')
+            require(failed['seq'] < latest['seq'] < stopped['seq'] < removed['seq'] and latest['reason'] == reason
+                    and (stopped['result'] == 'ok') == (mode != 'clear-error') and removed['errors'] == [],
+                    'failed observation or teardown: ' + mode)
+            if mode in ('null-root', 'dump-timeout', 'bad-xml'):
+                require(latest['dump'] == {'null-root': 'null-root', 'dump-timeout': 'adb-timeout', 'bad-xml': 'invalid-xml'}[mode],
+                        'missing dump reason')
+            if mode not in ('credential-error', 'disabled-submit'):
+                require(fake.actions == ['force-stop', 'reverse-removed'], 'tap on non-ready page: ' + mode)
+            if mode in ('clear-error', 'start-rejected', 'disabled', 'missing'):
+                row = trace.find('startup-diagnostic')[-1]
+                require(row['seq'] < stopped['seq'] and (trace.out / row['xml']).is_file()
+                        and (trace.out / row['filename']).is_file(), 'lost diagnostic image pair')
+            elif mode in ('other', 'dialog', 'overlay', 'no-pid', 'unexpected-text', 'unknown-attribute', 'password-node'):
+                require(not fake.screens and not list(trace.out.glob('*.xml')), 'untrusted screen retained')
+            if mode == 'pixel-overlay':
+                require(not list(trace.out.glob('*.png')) and latest['pixels'] == 'pixels-not-approved', 'unapproved image')
+            if mode == 'credential-error':
+                require(fake.screens == ['empty', 'filled', 'filled'] and latest['pixels'] == 'withheld'
+                        and not trace.find('startup-diagnostic'), 'credential capture')
+            for path in trace.out.iterdir():
+                raw = path.read_bytes()
+                if path.suffix == '.png':
+                    raw = zlib.decompress(raw[len(diag.PREFIX)+8:-len(diag.END)-4])
+                require(not any(value.encode() in raw for value in (UNTRUSTED, *diag.FIXTURE_LOGIN.values())),
+                        'untrusted startup content survived')
+            print('PASS mocked startup:', mode, reason, 'before cleanup')
+
+
 def fixture(directory, name):
-    directory.mkdir()
+    import first_wire as wire
+    trace = wire.Trace(directory)
     language, kind = name.split('-')
     sid, seed, rid, port = 'observed-created-id', 'observed-seed-id', 'observed-request-id', 43127
     title, target_title, origin = 'HarborSynthetic', 'Untitled', f'http://127.0.0.1:{port}'
     new_chat = '新对话' if language == 'zh' else 'New chat'
     composer = '给 Bangent 发消息…' if language == 'zh' else 'Message Bangent…'
-    events = []
+    events = trace.events
 
     def emit(event, **values):
         events.append(dict(event=event, **values))
@@ -118,8 +331,10 @@ def fixture(directory, name):
     emit('seed', sid=seed, title=title, rid='seed-request')
     emit('listener-started', port=port)
     emit('reverse', port=port, mappings=[['emulator-synthetic', f'tcp:{port}', f'tcp:{port}']])
-    events.append(frame(directory, 'connect-address-entered', ('Your agent, your server',), origin))
-    request('login-transport', '/api/auth/login', 'POST')
+    fake = BootAdb(origin, language, request)
+    with boot_environment(fake):
+        wire.launch(wire.Device(directory, origin, trace))
+    require(fake.phase == 'sessions' and fake.screens == ['empty', 'filled', 'filled'], 'startup captures crossed credentials')
     events.append(frame(directory, 'language-and-seed', ('新对话' if language == 'zh' else 'New chat', title)))
     inventory('seed-visible')
     request('create-transport', '/api/sessions', 'POST')
@@ -294,11 +509,13 @@ def fixture(directory, name):
         events.append(frame(directory, label, texts, draft_text))
     inventory(FINAL[kind])
     emit('case-finished', name=name)
+    emit('force-stop', result='ok')
     emit('reverse-removed', port=port, errors=[], mappings=[])
     emit('listener-stopped', port=port)
     return sequence(events)
 
 
+@patch.object(diag, 'MARK', SYNTHETIC_MARK)
 def gate_test(output=None):
     temporary = tempfile.TemporaryDirectory(prefix='first-gate-test-') if output is None else nullcontext(str(output))
     if output is not None:
@@ -316,14 +533,14 @@ def gate_test(output=None):
                 (root / name / 'timeline.jsonl').write_text(''.join(json.dumps(event) + '\n' for event in events))
         apk = '1' * 64
         qa = 'a' * 40
-        manifest = {'qa': qa, 'qa-tree': 'b' * 40, 'join': 'c' * 40, 'prior-qa': 'd' * 40, 'phase1': 'f' * 40, **PINS,
+        manifest = {'qa': qa, 'qa-tree': 'b' * 40, 'join': 'c' * 40, 'prior-qa': 'd' * 40, 'phase1': 'f' * 40, 'phase2': '2' * 40, **PINS,
                     'archive-sha256': 'e' * 64, 'verified-pristine': 'true', 'debug-apk-sha256': apk}
         (root / 'source.tsv').write_text(''.join(f'{key}\t{value}\n' for key, value in manifest.items()))
         (root / 'installed.json').write_text(json.dumps(dict(sdk=35, abi='x86_64', kvm=True, apkSha256=apk, deviceSha256=apk)))
         require(evaluate_selection(root, 'all', qa)['status'] == 'pass', 'full synthetic selection')
         if output is not None:
             (root / 'synthetic-verdict.json').write_text(json.dumps(evaluate_selection(root, 'all', qa), indent=2) + '\n')
-            (root / 'SYNTHETIC.txt').write_text('Host-generated fixtures only. PNGs are 1x1 synthetic pixels. All device/provenance values are fabricated test inputs.\n')
+            (root / 'SYNTHETIC.txt').write_text('Synthetic only. Mocked startup mark digest and 1x1 business PNGs. Not device evidence; the production mask rejects this test mark.\n')
         print('PASS complete synthetic fixtures: 12 cases and selection gate, with hash-verified PNG/XML/state files')
 
         def negative(name, label, mutate, expected, status='probe-failure', no_red=False):
@@ -413,6 +630,41 @@ def gate_test(output=None):
 
         def find(rows, event, **keys):
             return next(row for row in rows if row['event'] == event and keys.items() <= row.items())
+
+        for label, mutate in (
+            ('missing clear', lambda rows: discard(rows, 'startup-command', name='clear')),
+            ('launch returned error', lambda rows: find(rows, 'startup-result', name='start').update(result='rejected')),
+            ('title without a pre-input frame', lambda rows: discard(rows, 'frame', name='connect-empty')),
+            ('stale startup link', lambda rows: find(rows, 'frame', name='connect-empty').update(observation=-1)),
+            ('missing system language', lambda rows: find(rows, 'startup-sample', phase='empty').pop('systemLanguage')),
+            ('unstable foreground', lambda rows: find(rows, 'startup-sample', phase='empty')['after'].update(activity='other')),
+            ('permission overlay', lambda rows: find(rows, 'startup-sample', phase='empty')['before'].update(window='system')),
+            ('missing PID', lambda rows: find(rows, 'frame', name='connect-submit').pop('pid')),
+            ('post-touch pixels', lambda rows: find(rows, 'startup-sample', phase='login').update(pixels='masked')),
+            ('no real login', lambda rows: discard(rows, 'request', path='/api/auth/login')),
+            ('no force stop', lambda rows: discard(rows, 'force-stop')),
+        ):
+            negative('zh-S', label, mutate, 'startup-not-proven', no_red=True)
+        for label, key, checksum, replacement in (
+            ('title but no field', 'xml', 'xmlSha256', BootAdb('http://127.0.0.1:43127', 'en', mode='missing').page()),
+            ('not clickable', 'xml', 'xmlSha256', BootAdb('http://127.0.0.1:43127', 'en', mode='disabled').page()),
+            ('untrusted attribute', 'xml', 'xmlSha256', BootAdb('http://127.0.0.1:43127', 'en', mode='unknown-attribute').page()),
+            ('one pixel', 'filename', 'sha256', png()),
+            ('truncated PNG', 'filename', 'sha256', diag.PREFIX),
+            ('filled PNG for empty field', 'filename', 'sha256', (root / 'en-S/frame-00-connect-address-entered.png').read_bytes()),
+        ):
+            rows = deepcopy(fixtures['en-S'])
+            event = find(rows, 'frame', name='connect-empty')
+            path = root / 'en-S' / event[key]
+            original = path.read_bytes()
+            try:
+                path.write_bytes(replacement)
+                event[checksum] = sha256(replacement).hexdigest()
+                result = evaluate_case('en-S', rows, path.parent)
+                require(result['status'] == 'probe-failure' and 'startup-not-proven' in result['probeFailures'], label)
+            finally:
+                path.write_bytes(original)
+            print('PASS rejected rehashed startup artifact:', label)
 
         def created_page(events, language='en', samples=LATE_FRAMES[1:]):
             directory = root / (language + '-C')

@@ -20,10 +20,12 @@ from threading import Event, RLock, Thread
 from time import monotonic, sleep
 import traceback
 from uuid import uuid4
+from xml.etree import ElementTree as ET
 import runpy
 
 from first_check import FIRST, OTHER, FRESH, LATE_FRAMES, chat_rows, create_consumption, create_return, list_page, page_identity, read_source, valid_listing
-from first_diagnostics import FAKE_KEY, FIXTURE_LOGIN as LOGIN, redact, save_stream
+from first_diagnostics import (EDIT, FAKE_KEY, FIXTURE_LOGIN as LOGIN, actionable, button_for,
+                               connect_page, connect_png, redact, save_stream)
 
 ROOT = Path(__file__).resolve().parent
 reading = runpy.run_path(str(ROOT / 'reading-qa.py'))
@@ -722,13 +724,6 @@ class Device(ReadingQa):
             return frame if frame is not None and self.foreground() == MAIN and predicate(frame) else None
         return until(label, sample)
 
-    def type_text(self, text):
-        super().type_text(text)
-        if text == self.origin:
-            self.typed(self.origin)
-            self.snap('connect-address-entered')
-            self.trace('connect-address-entered', frame='connect-address-entered')
-
     def click(self, label, fallback=None, before_tap=None):
         choices = (label,) if fallback is None else (label, fallback)
         frame = self.see(lambda f: any(f.labeled(x) for x in choices), 'click:' + '|'.join(choices))
@@ -867,9 +862,312 @@ def install(checkout, out):
     return data
 
 
+def error_code(error):
+    if isinstance(error, subprocess.TimeoutExpired):
+        return 'adb-timeout'
+    if isinstance(error, ET.ParseError):
+        return 'invalid-xml'
+    if isinstance(error, RuntimeError):
+        for marker, reason in (('device offline', 'device-offline'), ('no devices', 'device-unavailable'),
+                               ('could not get idle state', 'not-idle'), ('null root', 'null-root'),
+                               ('Timed out:', 'wait-timeout'), ('qa-interrupted', 'interrupted')):
+            if marker in str(error):
+                return reason
+    return 'command-error'
+
+
+def locale_code(raw):
+    match = re.match(r'([a-z]{2,3})(?:[-_][A-Za-z0-9]+)*(?:,|$)', raw)
+    return ('other' if match[1] not in ('en', 'zh') else match[1]) if match else 'unknown'
+
+
+def window_state(raw):
+    focus = re.search(r'(?m)^\s*mCurrentFocus=Window\{[^\n}]*? u\d+ ([^}\n]+)\}', raw)
+    name = focus[1] if focus else ''
+    if reading['component_name'](name) != MAIN:
+        return 'system' if re.search(r'^(?:android|com\.(?:google\.)?android\.|NotificationShade|StatusBar|Application )', name) else 'other' if name else 'unknown'
+    # A non-focusable window above the activity can still intercept its touches.
+    for block in re.split(r'(?m)^\s*Window #\d+ Window\{', raw)[1:]:
+        title = re.search(r'^[^}\n]*? u\d+ ([^}\n]+)\}', block)
+        if not title:
+            continue
+        if reading['component_name'](title[1]) == MAIN:
+            return 'target' if 'isVisible=true' in block else 'unknown'
+        if (not re.fullmatch(r'(StatusBar|NavigationBar\d*|InputMethod|ScreenDecorOverlay\w*)', title[1])
+                and 'isVisible=true' in block):
+            return 'covered'
+    return 'unknown'
+
+
+def startup_context():
+    errors = []
+
+    def query(label, *args):
+        try:
+            return adb('shell', *args, timeout=5)
+        except (RuntimeError, subprocess.TimeoutExpired, OSError) as error:
+            if str(error) == 'qa-interrupted':
+                raise
+            errors.append(label + ':' + error_code(error))
+            return ''
+
+    activity = reading['foreground_activity'](query('activity', 'dumpsys', 'activity', 'activities'))
+    if activity and activity != MAIN:
+        activity = 'system' if activity.startswith(('android/', 'com.android.', 'com.google.android.')) else 'other'
+    pid = query('pid', f'pidof {APP} || test "$?" -eq 1')
+    windows = window_state(query('window', 'dumpsys', 'window'))
+    ime = re.search(r'\bmInputShown=(true|false)\b', query('ime', 'dumpsys', 'input_method'))
+    return dict(activity=activity, pid=pid if re.fullmatch('[1-9][0-9]{0,7}', pid) else None,
+                window=windows, keyboard=ime[1] == 'true' if ime else None, errors=errors)
+
+
+def app_observation():
+    errors = []
+
+    def query(*args):
+        try:
+            return adb('shell', *args, timeout=5)
+        except (RuntimeError, subprocess.TimeoutExpired, OSError) as failure:
+            if str(failure) == 'qa-interrupted':
+                raise
+            errors.append(args[0] + ':' + error_code(failure))
+            return ''
+
+    system = locale_code(query('settings', 'get', 'system', 'system_locales'))
+    if system == 'unknown':
+        system = locale_code(query('getprop', 'persist.sys.locale'))
+    if system == 'unknown':
+        config = query('cmd', 'activity', 'get-config')
+        if match := re.search(r'(?m)^config:\s*([a-z]{2,3})-', config):
+            system = locale_code(match[1])
+    override = 'unknown'
+    raw = query('cmd', 'locale', 'get-app-locales', APP, '--user', '0')
+    if match := re.search(r'\[([^\]]*)\]\s*$', raw):
+        override = locale_code(match[1]) if match[1] else 'default'
+    return dict(systemLanguage=system, appLocaleOverride=override, localeErrors=errors)
+
+
+def startup_dump(trace):
+    dump = reading['DUMP']
+    try:
+        status = adb('shell', f'rm -f {dump} && uiautomator dump {dump}', timeout=20)
+        if not re.search(r'dumped to:?\s+' + re.escape(dump) + r'\s*$', status):
+            reason = error_code(RuntimeError(status))
+            return None, reason if reason != 'command-error' else 'dump-not-confirmed'
+        raw = adb('exec-out', 'cat', dump, binary=True)
+        if not raw or len(raw) > 1024 * 1024 or b'<!' in raw or b'\0' in raw:
+            return None, 'invalid-xml'
+        return ET.fromstring(raw), 'ok'
+    except (ET.ParseError, RuntimeError, subprocess.TimeoutExpired, OSError) as failure:
+        if str(failure) == 'qa-interrupted':
+            raise
+        return None, error_code(failure)
+    finally:
+        primary = sys.exc_info()[1]
+        try:
+            adb('shell', 'rm', '-f', dump, timeout=5)
+        except Exception as failure:
+            trace('dump-cleanup-failed', reason=error_code(failure))
+            if primary is None:
+                raise
+
+
+def startup_reason(before, after, dump):
+    for context in (before, after):
+        if context['errors']:
+            return 'observation-failed'
+        if not context['pid']:
+            return 'no-app-process'
+        if context['window'] in ('system', 'covered'):
+            return 'window-obstructed'
+        if not context['activity'] or context['window'] == 'unknown' or context['keyboard'] is None:
+            return 'observation-failed'
+        if context['activity'] != MAIN or context['window'] != 'target':
+            return 'not-foreground'
+    if before != after:
+        return 'unstable-window'
+    return None if dump == 'ok' else 'observation-failed'
+
+
+class Startup:
+    def __init__(self, device):
+        self.device, self.trace = device, device.trace
+        self.phase = 'clear'
+        self.credentials = False
+        self.pid = None
+        self.language = None
+
+    def command(self, name, *args, timeout=15):
+        self.phase = name
+        self.trace('startup-command', name=name)
+        try:
+            raw = adb('shell', *args, timeout=timeout)
+            ok = raw == 'Success' if name == 'clear' else re.findall(r'(?m)^Status: (.*)$', raw) == ['ok']
+        except Exception as failure:
+            self.trace('startup-result', name=name, result=error_code(failure))
+            raise
+        self.trace('startup-result', name=name, result='ok' if ok else 'rejected')
+        check(ok, 'startup-rejected:' + name)
+
+    def sample(self, diagnostic=False):
+        languages = app_observation()
+        before = startup_context()
+        root, dump = startup_dump(self.trace)
+        data, xml, field, button = {}, None, None, None
+        if root is not None and not self.credentials:
+            data, xml, field, button = connect_page(root, self.device.origin, self.phase in ('entered', 'submit'))
+        elif root is not None:
+            lang = {'Welcome back': 'en', '欢迎回来': 'zh', 'New chat': 'en', '新对话': 'zh'}
+            labels = [n.get('text') for n in root.iter('node')]
+            data = dict(language=next((lang[x] for x in labels if x in lang), None),
+                        fields=sum(n.get('class') == EDIT for n in root.iter('node')))
+        pixels, pixel_status = None, 'withheld'
+        if xml and not startup_reason(before, before, dump):
+            try:
+                pixels = connect_png(adb('exec-out', 'screencap', binary=True), button)
+                pixel_status = 'masked' if pixels else 'pixels-not-approved'
+            except (RuntimeError, subprocess.TimeoutExpired, OSError) as failure:
+                if str(failure) == 'qa-interrupted':
+                    raise
+                pixel_status = error_code(failure)
+        after = startup_context()
+        problem = startup_reason(before, after, dump)
+        if problem or (self.pid and self.pid != after['pid']):
+            xml, pixels, pixel_status = None, None, 'withheld'
+            problem = problem or 'process-changed'
+        elif not self.credentials:
+            if data.get('reason') != 'ready':
+                problem = data.get('reason', 'controls-incomplete')
+            elif not pixels:
+                problem = 'observation-failed'
+            elif self.language and self.language != data['language']:
+                problem = 'language-changed'
+            elif self.phase == 'submit' and after['keyboard']:
+                problem = 'keyboard-visible'
+        ready = not diagnostic and not problem
+        reason = 'context-observed' if self.credentials else 'ready'
+        event = self.trace('startup-sample', phase=self.phase, before=before, after=after, dump=dump,
+                           pixels=pixel_status, page=data, reason=problem or ('diagnostic' if diagnostic else reason),
+                           **languages)
+        if xml:
+            names = {'empty': 'connect-empty', 'entered': 'connect-address-entered', 'submit': 'connect-submit'}
+            name = names.get(self.phase) if ready else None
+            stem = ('frame-00-' if self.phase == 'entered' else 'startup-') + name if name else f'startup-diagnostic-{event["seq"]}'
+            files = {}
+            for suffix, key, sha, raw in (('.xml', 'xml', 'xmlSha256', xml), ('.png', 'filename', 'sha256', pixels)):
+                if raw:
+                    with (self.device.out / (stem + suffix)).open('xb') as out:
+                        out.write(raw)
+                    files.update({key: stem + suffix, sha: sha256(raw).hexdigest()})
+            self.trace('frame' if name else 'startup-diagnostic', name=name, observation=event['seq'],
+                       foreground='app', activity=after['activity'], pid=after['pid'], keyboard=after['keyboard'],
+                       captureErrors=[] if pixels else [pixel_status], **files)
+            if not pixels and data.get('reason') == 'ready' and not diagnostic:
+                raise RuntimeError('startup-pixels-not-verifiable')
+        if ready:
+            self.pid = after['pid']
+            if not self.credentials:
+                self.language = data['language']
+                return field, button, after['keyboard']
+            if all(n.get('package') == APP for n in root.iter('node')):
+                return root, after['keyboard']
+        return None
+
+    def connect(self):
+        self.command('clear', 'pm', 'clear', APP)
+        self.command('start', 'am', 'start', '-W', '-n', f'{APP}/.MainActivity', timeout=30)
+        self.phase = 'empty'
+        field, _, _ = until('fresh Connect screen', self.sample)
+        self.device.tap(field.attrib)
+        self.trace('startup-action', name='address-focus')
+        context = startup_context()
+        check(context['pid'] == self.pid and not startup_reason(context, context, 'ok'), 'address-focus-changed')
+        self.device.type_text(self.device.origin)
+        self.phase = 'entered'
+        _, _, keyboard = until('entered Connect address', self.sample)
+        self.trace('connect-address-entered', frame='connect-address-entered')
+        self.device.index += 1
+        if keyboard:
+            self.device.back()
+        self.phase = 'submit'
+        _, button, _ = until('enabled Connect', self.sample)
+        self.credentials = True
+        self.phase = 'login'
+        self.trace('startup-action', name='connect-touch')
+        self.device.tap(button.attrib)
+
+    def login(self):
+        self.connect()
+        title, submit, chats = ('Welcome back', 'Sign in', 'Chats') if self.language == 'en' else ('欢迎回来', '登录', '对话')
+
+        def form():
+            result = self.sample()
+            if not result:
+                return None
+            root, keyboard = result
+            fields = [n for n in root.iter('node') if n.get('class') == EDIT]
+            if (len(fields) != 2 or not all(actionable(n) for n in fields)
+                    or not any(n.get('text') == title for n in root.iter('node'))):
+                return None
+            fields.sort(key=lambda n: Frame.bounds(n.attrib)[1])
+            if fields[0].get('password') != 'false' or fields[1].get('password') != 'true':
+                return None
+            if self.phase != 'sign-in':
+                return fields[self.phase == 'password']
+            if keyboard:
+                if not self.trace.find('startup-action', name='login-ime-back'):
+                    self.trace('startup-action', name='login-ime-back')
+                    self.device.back()
+                return None
+            button = button_for(root, submit)
+            if button is not None and actionable(button):
+                return button
+            return None
+
+        for phase, key in (('login', 'email'), ('password', 'password')):
+            self.phase = phase
+            tapped = False
+
+            def focus_field():
+                nonlocal tapped
+                field = form()
+                if field is not None:
+                    if not tapped:
+                        self.device.tap(field.attrib)
+                        tapped = True
+                    elif field.get('focused') == 'true':
+                        return True
+                return None
+
+            until('focused login field', focus_field)
+            self.device.type_text(LOGIN[key])
+        self.phase = 'sign-in'
+        button = until('enabled sign-in', form)
+        self.trace('startup-action', name='login-touch')
+        self.device.tap(button.attrib)
+        self.phase = 'sessions'
+
+        def signed_in():
+            result = self.sample()
+            if result:
+                labels = [n.get('text') for n in result[0].iter('node')]
+                if chats in labels and ('New chat' in labels or '新对话' in labels):
+                    return True
+        until('signed-in-sessions', signed_in)
+        self.trace('signed-in', pid=self.pid)
+
+
 def launch(device):
-    device.login()
-    device.see(lambda f: f.labeled('Chats') or f.labeled('对话'), 'signed-in-sessions')
+    startup = Startup(device)
+    try:
+        startup.login()
+    except Exception as failure:
+        device.trace('startup-failed', phase=startup.phase, reason=error_code(failure), credentials=startup.credentials)
+        try:
+            startup.sample(diagnostic=True)
+        except Exception as secondary:
+            device.trace('startup-diagnostic-error', reason=error_code(secondary))
+        raise
 
 
 def release_model(root, trace, api, sid, rid, gate):
@@ -890,6 +1188,13 @@ def row_title(api, sid):
     return api.view(sid)['session']['title']
 
 
+def reverse_list():
+    rows = [line.split() for line in adb('reverse', '--list').splitlines()]
+    check(all(len(row) == 3 and all(re.fullmatch(r'tcp:[0-9]{1,5}', value) for value in row[-2:])
+              for row in rows), 'unknown-reverse-mapping')
+    return [['transport', *row[-2:]] for row in rows]
+
+
 def remove_reverse(trace, port):
     endpoint = f'tcp:{port}'
     errors, mappings = [], None
@@ -898,7 +1203,7 @@ def remove_reverse(trace, port):
     except Exception as failure:
         errors.append('remove:' + type(failure).__name__)
     try:
-        mappings = [line.split() for line in adb('reverse', '--list').splitlines()]
+        mappings = reverse_list()
         if any(len(row) >= 2 and row[-2] == endpoint for row in mappings):
             errors.append('endpoint-still-mapped')
     except Exception as failure:
@@ -910,14 +1215,27 @@ def remove_reverse(trace, port):
 @contextmanager
 def journey(relay):
     endpoint = f'tcp:{relay.server_port}'
-    with ExitStack() as cleanup:
-        adb('reverse', '--no-rebind', endpoint, endpoint)
-        cleanup.callback(remove_reverse, relay.trace, relay.server_port)
-        cleanup.callback(adb, 'shell', 'am', 'force-stop', APP)
-        mappings = [line.split() for line in adb('reverse', '--list').splitlines()]
+    adb('reverse', '--no-rebind', endpoint, endpoint)
+    try:
+        mappings = reverse_list()
         relay.trace('reverse', mappings=mappings, port=relay.server_port)
         check(any(row[-2:] == [endpoint, endpoint] for row in mappings), 'reverse-endpoint-not-observed')
         yield
+    finally:
+        primary = sys.exc_info()[1]
+        failed = None
+        try:
+            adb('shell', 'am', 'force-stop', APP)
+            relay.trace('force-stop', result='ok')
+        except Exception as error:
+            relay.trace('force-stop', result=error_code(error))
+            failed = error
+        try:
+            remove_reverse(relay.trace, relay.server_port)
+        except Exception as error:
+            failed = failed or error
+        if failed and primary is None:
+            raise failed
 
 
 def capture_failure(device):
@@ -938,7 +1256,6 @@ def case(name, checkout, evidence):
                 relay.model_gate = model_gate
                 device = Device(out, relay.origin, trace)
                 with journey(relay):
-                    adb('shell', 'pm', 'clear', APP)
                     launch(device)
                     try:
                         run_journey(name, lang, kind, api, root, model_gate, relay, device, trace, sid_seed, seed_title)
@@ -1213,8 +1530,9 @@ def main():
         smoke(Path(args[0]), Path(args[1]))
     elif mode == 'host-check':
         from first_host_test import (device_click_test, diagnostics_test, gate_test, handler_join_test,
-                                     page_and_failure_test, relay_test, session_file_test)
+                                     page_and_failure_test, relay_test, session_file_test, startup_test)
         check(ReadingQa is not None and callable(adb) and callable(until), 'reading-qa-entry-unavailable')
+        startup_test()
         device_click_test()
         page_and_failure_test()
         session_file_test()
@@ -1232,6 +1550,12 @@ def main():
 if __name__ == '__main__':
     try:
         main()
-    except Exception:
-        print(redact(traceback.format_exc(), PROCESS_SECRETS), file=sys.stderr, end='')
+    except Exception as failure:
+        if re.fullmatch(r'(en|zh)-(S|H|C|CB|D|I)|install', sys.argv[1]):
+            # adb exceptions may quote the input command, a UI node or an arbitrary system response.
+            frames = [f'{Path(t.filename).name}:{t.lineno}' for t in traceback.extract_tb(failure.__traceback__)
+                      if Path(t.filename).name in ('first_wire.py', 'reading-qa.py', 'first_diagnostics.py')]
+            print('Device probe:', error_code(failure), *frames, file=sys.stderr)
+        else:
+            print(redact(traceback.format_exc(), PROCESS_SECRETS), file=sys.stderr, end='')
         raise SystemExit(1) from None
