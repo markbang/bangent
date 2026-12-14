@@ -24,8 +24,9 @@ from xml.etree import ElementTree as ET
 import runpy
 
 from first_check import FIRST, OTHER, FRESH, LATE_FRAMES, chat_rows, create_consumption, create_return, list_page, page_identity, read_source, valid_listing
-from first_diagnostics import (EDIT, FAKE_KEY, FIXTURE_LOGIN as LOGIN, actionable, button_for,
-                               connect_page, connect_png, redact, save_stream)
+from first_diagnostics import (EDIT, FAKE_KEY, FIXTURE_LOGIN as LOGIN, actionable, button_for, connect_controls,
+                               connect_page, connect_png, language_record, locale_matches, locale_summary, rectangle,
+                               redact, save_stream, visibility, window_record)
 
 ROOT = Path(__file__).resolve().parent
 reading = runpy.run_path(str(ROOT / 'reading-qa.py'))
@@ -876,29 +877,6 @@ def error_code(error):
     return 'command-error'
 
 
-def locale_code(raw):
-    match = re.match(r'([a-z]{2,3})(?:[-_][A-Za-z0-9]+)*(?:,|$)', raw)
-    return ('other' if match[1] not in ('en', 'zh') else match[1]) if match else 'unknown'
-
-
-def window_state(raw):
-    focus = re.search(r'(?m)^\s*mCurrentFocus=Window\{[^\n}]*? u\d+ ([^}\n]+)\}', raw)
-    name = focus[1] if focus else ''
-    if reading['component_name'](name) != MAIN:
-        return 'system' if re.search(r'^(?:android|com\.(?:google\.)?android\.|NotificationShade|StatusBar|Application )', name) else 'other' if name else 'unknown'
-    # A non-focusable window above the activity can still intercept its touches.
-    for block in re.split(r'(?m)^\s*Window #\d+ Window\{', raw)[1:]:
-        title = re.search(r'^[^}\n]*? u\d+ ([^}\n]+)\}', block)
-        if not title:
-            continue
-        if reading['component_name'](title[1]) == MAIN:
-            return 'target' if 'isVisible=true' in block else 'unknown'
-        if (not re.fullmatch(r'(StatusBar|NavigationBar\d*|InputMethod|ScreenDecorOverlay\w*)', title[1])
-                and 'isVisible=true' in block):
-            return 'covered'
-    return 'unknown'
-
-
 def startup_context():
     errors = []
 
@@ -915,36 +893,49 @@ def startup_context():
     if activity and activity != MAIN:
         activity = 'system' if activity.startswith(('android/', 'com.android.', 'com.google.android.')) else 'other'
     pid = query('pid', f'pidof {APP} || test "$?" -eq 1')
-    windows = window_state(query('window', 'dumpsys', 'window'))
-    ime = re.search(r'\bmInputShown=(true|false)\b', query('ime', 'dumpsys', 'input_method'))
+    wm = query('window', 'dumpsys', 'window', '-a')
+    scene = window_record(wm, query('dispatcher', 'dumpsys', 'input'),
+                          query('composition', 'dumpsys', 'SurfaceFlinger', '--frontend'))
+    ime = re.findall(r'\bmInputShown=(true|false)\b', query('ime', 'dumpsys', 'input_method'))
+    locales = locale_summary(dict(wm=language_record(wm, 'wm'),
+                                  am=language_record(query('am', 'cmd', 'activity', 'get-config'), 'am'),
+                                  app=language_record(query('app', 'cmd', 'locale', 'get-app-locales', APP, '--user', '0'), 'app')))
     return dict(activity=activity, pid=pid if re.fullmatch('[1-9][0-9]{0,7}', pid) else None,
-                window=windows, keyboard=ime[1] == 'true' if ime else None, errors=errors)
+                scene=scene, locales=locales, keyboard=ime[0] == 'true' if len(set(ime)) == 1 else None, errors=errors)
 
 
-def app_observation():
-    errors = []
-
-    def query(*args):
-        try:
-            return adb('shell', *args, timeout=5)
-        except (RuntimeError, subprocess.TimeoutExpired, OSError) as failure:
-            if str(failure) == 'qa-interrupted':
-                raise
-            errors.append(args[0] + ':' + error_code(failure))
-            return ''
-
-    system = locale_code(query('settings', 'get', 'system', 'system_locales'))
-    if system == 'unknown':
-        system = locale_code(query('getprop', 'persist.sys.locale'))
-    if system == 'unknown':
-        config = query('cmd', 'activity', 'get-config')
-        if match := re.search(r'(?m)^config:\s*([a-z]{2,3})-', config):
-            system = locale_code(match[1])
-    override = 'unknown'
-    raw = query('cmd', 'locale', 'get-app-locales', APP, '--user', '0')
-    if match := re.search(r'\[([^\]]*)\]\s*$', raw):
-        override = locale_code(match[1]) if match[1] else 'default'
-    return dict(systemLanguage=system, appLocaleOverride=override, localeErrors=errors)
+def private_controls(root, phase):
+    nodes = list(root.iter('node'))
+    fields = [n for n in nodes if n.get('class') == EDIT]
+    labels = [n.get('text') for n in nodes]
+    titles = ('New chat', '新对话') if phase == 'sessions' else ('Welcome back', '欢迎回来')
+    found = [title for title in titles if title in labels]
+    data = dict(language=None, fields=len(fields))
+    if (len(found) != 1 or labels.count(found[0]) != 1 or root.attrib.get('rotation') != '0'
+            or any(n.get('package') != APP for n in nodes)):
+        return data, {}
+    chinese = found[0] == titles[1]
+    data['language'] = 'zh' if chinese else 'en'
+    if phase == 'sessions':
+        if fields or ('对话' if chinese else 'Chats') not in labels:
+            return data, {}
+        node = button_for(root, found[0])
+    else:
+        if len(fields) != 2 or not all(actionable(n) for n in fields):
+            return data, {}
+        fields.sort(key=lambda n: rectangle(n)[1])
+        if ([n.get('password') for n in fields] != ['false', 'true'] or rectangle(fields[0])[3] > rectangle(fields[1])[1]):
+            return data, {}
+        if phase == 'sign-in':
+            node = button_for(root, '登录' if chinese else 'Sign in')
+        else:
+            node = fields[phase == 'password']
+            if sum(n.get('focused') == 'true' for n in fields) > 1:
+                return data, {}
+            data['focused'] = node.get('focused') == 'true'
+    if node is None or not actionable(node):
+        return data, {}
+    return data, {phase: list(rectangle(node))}
 
 
 def startup_dump(trace):
@@ -972,18 +963,26 @@ def startup_dump(trace):
                 raise
 
 
+def assess_context(context, controls):
+    proof = visibility(context['scene'], controls, context['pid'], context['keyboard'])
+    context['proof'] = proof
+    context['window'] = {'clear': 'target', 'blocked': 'covered', 'other': 'other'}.get(proof['status'], 'unknown')
+
+
 def startup_reason(before, after, dump):
     for context in (before, after):
         if context['errors']:
             return 'observation-failed'
         if not context['pid']:
             return 'no-app-process'
-        if context['window'] in ('system', 'covered'):
+        if context['window'] in ('other', 'covered'):
             return 'window-obstructed'
-        if not context['activity'] or context['window'] == 'unknown' or context['keyboard'] is None:
+        if not context['activity'] or context['keyboard'] is None:
             return 'observation-failed'
-        if context['activity'] != MAIN or context['window'] != 'target':
+        if context['activity'] != MAIN:
             return 'not-foreground'
+        if context['window'] != 'target' and context['proof']['status'] != 'no-controls':
+            return 'window-unproven'
     if before != after:
         return 'unstable-window'
     return None if dump == 'ok' else 'observation-failed'
@@ -996,6 +995,7 @@ class Startup:
         self.credentials = False
         self.pid = None
         self.language = None
+        self.locales = None
 
     def command(self, name, *args, timeout=15):
         self.phase = name
@@ -1010,17 +1010,18 @@ class Startup:
         check(ok, 'startup-rejected:' + name)
 
     def sample(self, diagnostic=False):
-        languages = app_observation()
         before = startup_context()
         root, dump = startup_dump(self.trace)
-        data, xml, field, button = {}, None, None, None
+        data, xml, field, button, controls = {}, None, None, None, {}
         if root is not None and not self.credentials:
             data, xml, field, button = connect_page(root, self.device.origin, self.phase in ('entered', 'submit'))
+            controls = connect_controls(field, button)
+            if self.phase == 'focused':
+                data['focused'] = field is not None and field.get('focused') == 'true'
+                xml = None
         elif root is not None:
-            lang = {'Welcome back': 'en', '欢迎回来': 'zh', 'New chat': 'en', '新对话': 'zh'}
-            labels = [n.get('text') for n in root.iter('node')]
-            data = dict(language=next((lang[x] for x in labels if x in lang), None),
-                        fields=sum(n.get('class') == EDIT for n in root.iter('node')))
+            data, controls = private_controls(root, self.phase)
+        assess_context(before, controls)
         pixels, pixel_status = None, 'withheld'
         if xml and not startup_reason(before, before, dump):
             try:
@@ -1031,24 +1032,30 @@ class Startup:
                     raise
                 pixel_status = error_code(failure)
         after = startup_context()
+        assess_context(after, controls)
         problem = startup_reason(before, after, dump)
         if problem or (self.pid and self.pid != after['pid']):
             xml, pixels, pixel_status = None, None, 'withheld'
             problem = problem or 'process-changed'
+        elif not controls or not self.credentials and data.get('reason') != 'ready':
+            problem = data.get('reason', 'controls-incomplete')
+        elif not locale_matches(after['locales'], data['language']):
+            problem = 'locale-unproven'
+        elif (self.locales and self.locales != after['locales']) or (self.language and self.language != data['language']):
+            problem = 'language-changed'
+        elif self.phase == 'focused':
+            if not data['focused']:
+                problem = 'field-not-focused'
         elif not self.credentials:
-            if data.get('reason') != 'ready':
-                problem = data.get('reason', 'controls-incomplete')
-            elif not pixels:
+            if not pixels:
                 problem = 'observation-failed'
-            elif self.language and self.language != data['language']:
-                problem = 'language-changed'
             elif self.phase == 'submit' and after['keyboard']:
                 problem = 'keyboard-visible'
         ready = not diagnostic and not problem
         reason = 'context-observed' if self.credentials else 'ready'
         event = self.trace('startup-sample', phase=self.phase, before=before, after=after, dump=dump,
-                           pixels=pixel_status, page=data, reason=problem or ('diagnostic' if diagnostic else reason),
-                           **languages)
+                           pixels=pixel_status, page=data, controls=controls, reason=problem or ('diagnostic' if diagnostic else reason),
+                           systemLanguage=after['locales']['systemLanguage'], appLocaleOverride=after['locales']['appLocaleOverride'])
         if xml:
             names = {'empty': 'connect-empty', 'entered': 'connect-address-entered', 'submit': 'connect-submit'}
             name = names.get(self.phase) if ready else None
@@ -1066,6 +1073,7 @@ class Startup:
                 raise RuntimeError('startup-pixels-not-verifiable')
         if ready:
             self.pid = after['pid']
+            self.locales = after['locales']
             if not self.credentials:
                 self.language = data['language']
                 return field, button, after['keyboard']
@@ -1077,11 +1085,19 @@ class Startup:
         self.command('clear', 'pm', 'clear', APP)
         self.command('start', 'am', 'start', '-W', '-n', f'{APP}/.MainActivity', timeout=30)
         self.phase = 'empty'
-        field, _, _ = until('fresh Connect screen', self.sample)
-        self.device.tap(field.attrib)
-        self.trace('startup-action', name='address-focus')
-        context = startup_context()
-        check(context['pid'] == self.pid and not startup_reason(context, context, 'ok'), 'address-focus-changed')
+
+        def focus_address():
+            result = self.sample()
+            if not result:
+                return None
+            if self.phase == 'focused':
+                return True
+            self.device.tap(result[0].attrib)
+            self.trace('startup-action', name='address-focus')
+            self.phase = 'focused'
+            return None
+
+        until('fresh Connect screen', focus_address)
         self.device.type_text(self.device.origin)
         self.phase = 'entered'
         _, _, keyboard = until('entered Connect address', self.sample)
@@ -1134,8 +1150,10 @@ class Startup:
                 if field is not None:
                     if not tapped:
                         self.device.tap(field.attrib)
+                        self.trace('startup-action', name=phase + '-focus')
                         tapped = True
                     elif field.get('focused') == 'true':
+                        self.trace('startup-action', name=phase + '-input')
                         return True
                 return None
 

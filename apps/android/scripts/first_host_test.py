@@ -7,6 +7,7 @@ from http.server import BaseHTTPRequestHandler
 import json
 import os
 from pathlib import Path
+import re
 import socket
 import subprocess
 import sys
@@ -69,6 +70,115 @@ SYNTHETIC_MARK = sha256(b'\x55' * (954 * 135 * 4)).hexdigest()
 UNTRUSTED = 'UnrecognizedStartupContent'
 
 
+def mock_stack(ime=False, mode='success', language='en'):
+    """Synthetic API 35 dump fragments. Names are deliberately unfit for retention."""
+    full = '[0,0][1080,2400]'
+    bar = '[0,0][1080,128]'
+    hit = '[63,530][1017,889]'
+    top = hit if mode in ('overlay', 'visual-only') else bar
+    app = 'f47 ' + MAIN
+    focus = 'a2 ' + UNTRUSTED if mode == 'dialog' else app
+    locales = 'zh_CN_#Hans,en_US' if language == 'zh' else 'en_US,zh_CN_#Hans'
+    if mode == 'conflict':
+        locales = 'en_US'
+    windows = [('a2 ' + UNTRUSTED, 'STATUS_BAR', top, 1000, 1000),
+               ('bb ' + MAIN, 'BASE_APPLICATION', full, 5678, 10111)]
+    if ime:
+        windows.insert(1, ('a3 ' + UNTRUSTED, 'INPUT_METHOD', '[0,1517][1080,2400]', 1087, 10123))
+    # The lower window covers the entire display but is below the real activity.
+    windows.insert(-1, (app, 'BASE_APPLICATION', full, 1234, 10200))
+    wm = [f'  mCurrentFocus=Window{{{focus.replace(" ", " u0 ", 1)}}}', 'WINDOW MANAGER WINDOWS (dumpsys window windows)']
+    inputs = ['Input Dispatcher State:', '  DispatchEnabled: true', '  DispatchFrozen: false', '  FocusedDisplayId: 0',
+              '  FocusedWindows:', f"    displayId=0, name='{focus}'", '  FocusRequests:', '  Display: 0',
+              '    logicalSize=1080x2400', '        transform (ROT_0) (IDENTITY)', '    Windows:']
+    layers = []
+
+    def layer(idx, name, frame, touch, flags, pid, uid, draw):
+        z = len(layers)
+        inputs.append(f'      {z}: name={name}, id={idx}, displayId=0, inputConfig={flags}, alpha=1, frame={frame}, globalScale=1, '
+                      f'applicationInfo.name={UNTRUSTED}, applicationInfo.token=<null>, touchableRegion={touch}, '
+                      f'ownerPid={pid}, ownerUid={uid}, dispatchingTimeout=5000ms, token=0x123, touchOcclusionMode=BLOCK_UNTRUSTED')
+        inputs.append('    transform (ROT_0) (IDENTITY)')
+        l, t, r, b = re.fullmatch(diag.BOX, frame).groups()
+        reason = 'visible reason= buffer=10 frame=9' if draw else 'invisible reason=nothing to draw'
+        layers.append(f'  Layer [{idx}] {UNTRUSTED}#{idx}\n    {reason}\n    bounds={{{l},{t},{b},{r}}}')
+
+    layer(70, UNTRUSTED, full, full, 'NOT_FOCUSABLE | TRUSTED_OVERLAY | SPY', 1000, 1000, False)
+    for z, (name, kind, frame, pid, uid) in enumerate(windows):
+        package = 'dev.bangent.app' if name == app else UNTRUSTED
+        wm.extend([f'  Window #{z} Window{{{name.replace(" ", " u0 ", 1)}}}:',
+                   f'    mDisplayId=0 mSession=Session{{a77 {pid}:{uid}}} mClient={UNTRUSTED}',
+                   f'    mOwnerUid={uid} showForAllUsers=false package={package} appop=NONE',
+                   f'    mAttrs={{(0,0)(fillxfill) ty={kind} fmt=TRANSLUCENT}}',
+                   '    mHasSurface=true isReadyForDisplay()=true mWindowRemovalAllowed=false',
+                   f'    Frames: parent={full} display={full} frame={frame} last={frame} insetsChanged=false',
+                   '    isOnScreen=true', '    isVisible=true'])
+        idx = 50 - z * 2
+        layer(idx, UNTRUSTED, frame, '<empty>', 'NO_INPUT_CHANNEL', pid, uid, True)
+        flags = '0x0' if name == app else 'NOT_FOCUSABLE | TRUSTED_OVERLAY'
+        region = frame
+        if not z:
+            if mode == 'visual-only':
+                flags, region = 'NOT_TOUCHABLE | NOT_FOCUSABLE | TRUSTED_OVERLAY', '<empty>'
+            if mode == 'touch-only':
+                region = bar + '|' + hit
+        if mode == 'unreachable' and name == app:
+            region = bar
+        layer(idx-1, name, frame, region, flags, pid, uid, False)
+    wm.extend([f'  mGlobalConfiguration={{1.0 310mcc260mnc [{locales}] ldltr sw411dp w411dp h891dp}}', '  mTopFocusedDisplayId=0'])
+    inputs.extend(['  Global Monitors: <none>', '  Connections:',
+                   f"    94: channelName='{focus} (server)', status=NORMAL, monitor=false, responsive=true"])
+    sf = ['Composition list', 'LayerStack=0', *reversed(layers), '', 'Input list', 'LayerStack=0', *layers, '', 'Layer Hierarchy']
+    return tuple('\n'.join(lines) for lines in (wm, inputs, sf))
+
+
+def evidence_test():
+    controls = dict(address=[63, 763, 1017, 889])
+    wm, inputs, sf = mock_stack()
+
+    def check(label, dumps, expected, key=None):
+        scene = diag.window_record(*dumps)
+        proof = diag.visibility(scene, controls, '1234', False)
+        require(proof['status'] == expected and (not key or proof[key]), 'synthetic ' + label + ' ' + str(proof))
+        require(UNTRUSTED not in json.dumps(scene), 'raw name in scene')
+        print('PASS simulated API35:', label, proof['status'])
+
+    check('disjoint status, trusted spy, full layer below', (wm, inputs, sf), 'clear')
+    check('visual not touchable', mock_stack(mode='visual-only'), 'blocked', 'visual')
+    check('visible composition buffer outside WM frame', (wm, inputs, sf.replace('bounds={0,0,128,1080}', 'bounds={0,0,850,1080}')), 'blocked', 'visual')
+    check('non-target full-display touch monitor at front', (wm, inputs.replace(' | SPY', ''), sf), 'blocked', 'intercept')
+    check('inactive hidden tail', (wm, inputs, sf.replace('Input list', 'LayerStack=4294967295\n  Layer [33] secret\n    invisible reason=hidden\nInput list')), 'clear')
+    check('extra active stack', (wm, inputs, sf.replace('Input list', 'LayerStack=1\n  Layer [33] secret\n    visible reason=buffer\nInput list')), 'unknown')
+    check('touch region outside frame', mock_stack(mode='touch-only'), 'blocked', 'intercept')
+    check('outside target channel', mock_stack(mode='unreachable'), 'blocked', 'outOfReach')
+    check('missing type', (wm.replace('ty=STATUS_BAR', 'ty=MYSTERY'), inputs, sf), 'unknown')
+    check('missing visibility', (wm.replace('isVisible=true', ''), inputs, sf), 'unknown')
+    check('missing touch geometry', (wm, inputs.replace('touchableRegion=', ''), sf), 'unknown')
+    check('missing composition', (wm, inputs, ''), 'unknown')
+    check('unknown flags', (wm, inputs.replace('TRUSTED_OVERLAY', UNTRUSTED), sf), 'unknown')
+    check('unresponsive target', (wm, inputs.replace('responsive=true', 'responsive=false'), sf), 'unknown')
+    check('different display', (wm, inputs.replace('displayId=0, inputConfig=', 'displayId=1, inputConfig='), sf), 'unknown')
+    check('rotated display', (wm, inputs.replace('ROT_0', 'ROT_90'), sf), 'unknown')
+    check('ambiguous z', (wm, inputs.replace('1: name=', '2: name='), sf), 'unknown')
+    check('unowned window', (wm, inputs.replace('name=a2 ', 'name=f3 '), sf), 'unattributed')
+    check('wrong pid', (wm, inputs.replace('ownerPid=1234', 'ownerPid=2188'), sf), 'inconsistent')
+    check('missing input layer', (wm, inputs, sf.replace('Layer [49]', 'Layer [42]')), 'unknown')
+    check('hidden versus visible', (wm, inputs.replace('NOT_FOCUSABLE | TRUSTED_OVERLAY', 'NOT_VISIBLE | TRUSTED_OVERLAY'), sf), 'inconsistent')
+    for am, expected in [('en-rUS', ['en-US']), ('mcc310-en', ['en']), ('mcc310-mnc260-en-rUS,b+zh+Hans+CN', ['en-US', 'zh-Hans-CN']),
+                         ('b+zh+Hant+TW,b+sr+Latn+RS', ['zh-Hant-TW', 'sr-Latn-RS']), ('b+es+419', ['es-419']),
+                         ('mcc310-mnc260', []), ('mcc310-mnc260-en-US', []), ('en-rUS,', []), ('ldltr', []), (UNTRUSTED, [])]:
+        row = diag.language_record(f'config: {am}-ldltr-sw411dp-port-v35\nabi: x86_64', 'am')
+        require(row['tags'] == expected and UNTRUSTED not in json.dumps(row), 'AM qualifiers')
+    sources = dict(am=diag.language_record('config: mcc310-mnc260-en-rUS,b+zh+Hans+CN-ldltr-v35', 'am'),
+                   wm=diag.language_record(wm, 'wm'), app=diag.language_record('Locales for dev.bangent.app for user 0 are [zh-Hans-CN]', 'app'))
+    require(diag.locale_matches(diag.locale_summary(sources), 'zh') and not diag.locale_matches(diag.locale_summary(sources), 'en'), 'override distinct')
+    for key, raw in [('am', 'config: en-ldltr-v35\nconfig: zh-ldltr-v35'), ('wm', 'mGlobalConfiguration={1.0 310mcc260mnc [en_GB] foo}'),
+                     ('app', 'Locales for unknown.pkg for user 0 are []'), ('am', 'en-US'), ('wm', '')]:
+        row = diag.language_record(raw, key)
+        require(not diag.locale_matches(diag.locale_summary({**sources, key: row}), 'zh'), 'missing or conflicting locale ' + key)
+    print('PASS simulated API35: system AM qualifiers, WM locale lists, override, conflict, ambiguity and redaction')
+
+
 class BootAdb:
     """A stateful fake at the adb boundary, not a ready/success callback."""
     def __init__(self, origin, language, request=None, mode='success'):
@@ -91,7 +201,8 @@ class BootAdb:
             node(scroll, text, '[63,530][1017,645]', body)
             node(scroll, text, '[63,708][273,752]', label)
             filled = self.phase == 'filled'
-            field = node(scroll, diag.EDIT, '[63,763][1017,889]', self.origin if filled else '', True)
+            field = node(scroll, diag.EDIT, '[63,763][1017,889]', self.origin if filled else '', True,
+                         focused=str('tap' in self.actions).lower())
             if not filled:
                 node(field, text, '[95,800][600,852]', diag.HINT)
             if self.mode == 'disabled':
@@ -106,8 +217,9 @@ class BootAdb:
                 scroll.remove(field)
             enabled = filled and self.mode != 'disabled-submit'
         elif self.phase == 'sessions':
-            for value in ('Chats', 'New chat') if self.lang == 'en' else ('对话', '新对话'):
-                node(scroll, text, '[63,427][708,509]', value)
+            node(scroll, text, '[42,161][832,243]', 'Chats' if self.lang == 'en' else '对话')
+            control = node(scroll, 'android.view.View', '[726,1956][1038,2082]', active=True)
+            node(control, text, '[831,1995][991,2043]', 'New chat' if self.lang == 'en' else '新对话')
             return ET.tostring(root)
         else:
             node(scroll, text, '[63,427][708,509]', 'Welcome back' if self.lang == 'en' else '欢迎回来')
@@ -153,19 +265,29 @@ class BootAdb:
             return 'Success'
         if args[1] == 'am':
             return 'Status: error ' + UNTRUSTED if mode == 'start-rejected' else 'Status: ok'
-        if args[1] == 'settings':
-            return 'en-US'
-        if args[1] == 'cmd':
+        if args[1:4] == ('cmd', 'activity', 'get-config'):
+            tags = 'b+zh+Hans+CN,en-rUS' if self.lang == 'zh' else 'en-rUS,b+zh+Hans+CN'
+            if mode == 'unparsed':
+                tags = UNTRUSTED
+            return f'config: mcc310-mnc260-{tags}-ldltr-sw411dp-port-2400x1080-v35\nabi: x86_64'
+        if args[1:4] == ('cmd', 'locale', 'get-app-locales'):
             return 'Locales for dev.bangent.app for user 0 are []'
         if args[1].startswith('pidof'):
             return '' if mode == 'no-pid' else '1234'
         if args[1:3] == ('dumpsys', 'activity'):
             actual = 'unknown.pkg/.' + UNTRUSTED if mode == 'other' else MAIN
             return f'topResumedActivity=ActivityRecord{{1 u0 {actual} t1}}'
-        if args[1:3] == ('dumpsys', 'window'):
-            extra = f'Window #0 Window{{f u0 {UNTRUSTED}}}:\n isVisible=true\n' if mode == 'overlay' else ''
-            focus = 'com.android.permissioncontroller/.GrantPermissionsActivity' if mode == 'dialog' else MAIN
-            return f'mCurrentFocus=Window{{1 u0 {focus}}}\n{extra}Window #1 Window{{1 u0 {MAIN}}}:\n isVisible=true'
+        if args[1] == 'dumpsys' and args[2] in ('window', 'input', 'SurfaceFlinger'):
+            idx = ('window', 'input', 'SurfaceFlinger').index(args[2])
+            if mode == 'scene-error' and idx == 2:
+                raise RuntimeError(UNTRUSTED)
+            blocked = mode == 'login-covered' and self.phase == 'login'
+            stack = mock_stack(self.ime, 'visual-only' if blocked else mode, self.lang)
+            if mode == 'unstable' and idx == 1:
+                self.switch = not getattr(self, 'switch', False)
+                if self.switch:
+                    return stack[idx].replace('ownerPid=1000', 'ownerPid=1001', 1)
+            return stack[idx]
         if args[1:3] == ('dumpsys', 'input_method'):
             return 'mInputShown=' + str(self.ime).lower()
         if 'uiautomator dump' in args[1]:
@@ -218,13 +340,16 @@ def boot_environment(fake):
 def startup_test():
     import first_wire as wire
 
+    evidence_test()
     modes = {
+        'visual-only': 'window-obstructed', 'touch-only': 'window-obstructed', 'unreachable': 'window-obstructed',
+        'conflict': 'locale-unproven', 'unparsed': 'locale-unproven', 'unstable': 'unstable-window', 'scene-error': 'observation-failed',
         'clear-error': 'diagnostic', 'start-rejected': 'diagnostic', 'other': 'not-foreground',
         'no-pid': 'no-app-process', 'dialog': 'window-obstructed', 'overlay': 'window-obstructed',
         'missing': 'controls-incomplete', 'disabled': 'not-interactive', 'disabled-submit': 'not-interactive',
         'null-root': 'observation-failed', 'dump-timeout': 'observation-failed', 'bad-xml': 'observation-failed',
         'unexpected-text': 'unsafe-content', 'unknown-attribute': 'unsafe-content', 'password-node': 'unsafe-content',
-        'pixel-overlay': 'observation-failed', 'credential-error': 'diagnostic',
+        'login-covered': 'window-obstructed', 'pixel-overlay': 'observation-failed', 'credential-error': 'diagnostic',
     }
     with tempfile.TemporaryDirectory(prefix='first-startup-') as tmp:
         for mode, reason in modes.items():
@@ -254,7 +379,9 @@ def startup_test():
             if mode in ('null-root', 'dump-timeout', 'bad-xml'):
                 require(latest['dump'] == {'null-root': 'null-root', 'dump-timeout': 'adb-timeout', 'bad-xml': 'invalid-xml'}[mode],
                         'missing dump reason')
-            if mode not in ('credential-error', 'disabled-submit'):
+            if mode == 'login-covered':
+                require(fake.actions == ['tap', 'text', 'keyevent', 'tap', 'force-stop', 'reverse-removed'], 'typed behind a login overlay')
+            elif mode not in ('credential-error', 'disabled-submit'):
                 require(fake.actions == ['force-stop', 'reverse-removed'], 'tap on non-ready page: ' + mode)
             if mode in ('clear-error', 'start-rejected', 'disabled', 'missing'):
                 row = trace.find('startup-diagnostic')[-1]
@@ -264,7 +391,7 @@ def startup_test():
                 require(not fake.screens and not list(trace.out.glob('*.xml')), 'untrusted screen retained')
             if mode == 'pixel-overlay':
                 require(not list(trace.out.glob('*.png')) and latest['pixels'] == 'pixels-not-approved', 'unapproved image')
-            if mode == 'credential-error':
+            if mode in ('credential-error', 'login-covered'):
                 require(fake.screens == ['empty', 'filled', 'filled'] and latest['pixels'] == 'withheld'
                         and not trace.find('startup-diagnostic'), 'credential capture')
             for path in trace.out.iterdir():
@@ -533,7 +660,7 @@ def gate_test(output=None):
                 (root / name / 'timeline.jsonl').write_text(''.join(json.dumps(event) + '\n' for event in events))
         apk = '1' * 64
         qa = 'a' * 40
-        manifest = {'qa': qa, 'qa-tree': 'b' * 40, 'join': 'c' * 40, 'prior-qa': 'd' * 40, 'phase1': 'f' * 40, 'phase2': '2' * 40, **PINS,
+        manifest = {'qa': qa, 'qa-tree': 'b' * 40, 'join': 'c' * 40, 'prior-qa': 'd' * 40, 'phase1': 'f' * 40, 'phase2': '2' * 40, 'phase3': '3' * 40, **PINS,
                     'archive-sha256': 'e' * 64, 'verified-pristine': 'true', 'debug-apk-sha256': apk}
         (root / 'source.tsv').write_text(''.join(f'{key}\t{value}\n' for key, value in manifest.items()))
         (root / 'installed.json').write_text(json.dumps(dict(sdk=35, abi='x86_64', kvm=True, apkSha256=apk, deviceSha256=apk)))
@@ -631,7 +758,27 @@ def gate_test(output=None):
         def find(rows, event, **keys):
             return next(row for row in rows if row['event'] == event and keys.items() <= row.items())
 
+        def forge_context(rows, phase, alter):
+            sample = find(rows, 'startup-sample', phase=phase)
+            alter(sample['before'])
+            sample['after'] = deepcopy(sample['before'])
+
         for label, mutate in (
+            ('forged empty visual pass', lambda rows: forge_context(rows, 'empty', lambda c: c['scene']['drawing'][-1].update(frame=diag.SCREEN))),
+            ('forged post-touch login reach', lambda rows: forge_context(rows, 'login', lambda c: c['scene']['inputs'][2].update(touch=[diag.SCREEN]))),
+            ('forged context summary', lambda rows: forge_context(rows, 'password', lambda c: c['proof'].update(intercept=[['password', 1]]))),
+            ('forged composition z', lambda rows: forge_context(rows, 'entered', lambda c: c['scene']['drawing'].reverse())),
+            ('missing channel input', lambda rows: forge_context(rows, 'submit', lambda c: c['scene']['inputs'].pop(1))),
+            ('wrong display scope', lambda rows: forge_context(rows, 'focused', lambda c: c['scene'].update(display=3))),
+            ('missing coverage field', lambda rows: forge_context(rows, 'sessions', lambda c: c['scene']['windows'][0].pop('visible'))),
+            ('unapproved window metadata', lambda rows: forge_context(rows, 'login', lambda c: c['scene']['windows'][0].update(title=UNTRUSTED))),
+            ('forged AM sources', lambda rows: forge_context(rows, 'empty', lambda c: c['locales']['sources']['am'].update(tags=['en-US']))),
+            ('forged locale summary', lambda rows: forge_context(rows, 'empty', lambda c: c['locales'].update(systemLanguage='en'))),
+            ('missing app-locale status', lambda rows: forge_context(rows, 'empty', lambda c: c['locales']['sources']['app'].pop('status'))),
+            ('missing locale authority', lambda rows: forge_context(rows, 'sign-in', lambda c: c['locales']['sources'].pop('wm'))),
+            ('forged XML control geometry', lambda rows: find(rows, 'startup-sample', phase='empty')['controls'].update(address=[1, 1, 2, 2])),
+            ('missing focused address', lambda rows: discard(rows, 'startup-sample', phase='focused')),
+            ('missing credential focus', lambda rows: discard(rows, 'startup-action', name='password-focus')),
             ('missing clear', lambda rows: discard(rows, 'startup-command', name='clear')),
             ('launch returned error', lambda rows: find(rows, 'startup-result', name='start').update(result='rejected')),
             ('title without a pre-input frame', lambda rows: discard(rows, 'frame', name='connect-empty')),

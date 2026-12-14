@@ -1,6 +1,6 @@
 # R23 evidence index
 
-The manual workflow retains `first-native-host-<run-id>-<attempt>` and (only after the host gates pass and device job starts) `first-native-<run-id>-<attempt>` for seven days. Run data uses disposable fixture content. Check the five reviewed QA trees, the two-parent join and all three single-parent QA deltas against [qa.md](qa.md).
+The manual workflow retains `first-native-host-<run-id>-<attempt>` and (only after the host gates pass and device job starts) `first-native-<run-id>-<attempt>` for seven days. Run data uses disposable fixture content. Check the five reviewed QA trees, the two-parent join and all four single-parent QA deltas against [qa.md](qa.md).
 
 | Artifact | Observations | Acceptance check |
 |---|---|---|
@@ -25,6 +25,12 @@ For H and S, link `*-first-draft-saved` to the observed PUT and the subsequent P
 The timeline's `persisted`, `seed-visible-reference`, `receivedByServer`, `piReceiptIntercepted`, `httpWire`, `sseWire` and precomputed frame-label claims have no acceptance role. Host negatives supply those success claims while removing or contradicting the underlying observations. Each must fail. Missing evidence receives `probe-failure`; valid contradictory UI nodes receive `product-red`.
 
 The session-file projection retains entry type/ID, parent ID, prompt request ID/disposition and hashed message summaries. The raw session-file digest identifies the sample. Credentials, cookies, authorization headers, raw request bodies, system prompts and tools are excluded. XML capture occurs before login credentials and after sign-in.
+
+## Rechecking startup
+
+Use each `startup-sample` independently. `before` and `after` must agree. `scene.windows` is WindowManager top-first (`z=0` highest); `layer` joins to `inputs.id`, also top-first, and `inputOrder` is checked against the compositor. `drawing` lists visible SurfaceFlinger layers **bottom-first** in stack 0. Each `frame`, `touch` rectangle and `controls` target is `[left,top,right,bottom]`, half-open. Recompute `proof` rather than trusting `window`: find the focused app handle and unique full-screen app buffer, intersect the actual targets with drawing layers above that buffer, WindowManager frames above the app, and the separate input regions above the handle. `visual`, `intercept` and possible `occlusion` entries pair a control role with layer ID; `outOfReach` reports missing target coverage. A parser issue, inconsistent owner/geometry, unsupported transform, unknown visibility or unstable observation is not a pass. `locales.sources` separates AM qualifiers, WM global list and app override; compare normalized ordered tags, statuses and `page.language`. Connect evidence is rederived from sanitized XML. After Connect only structural observations (not login text or screenshots) support tap/focus checks.
+
+Format references: AOSP Android 15 [WindowState](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-15.0.0_r1/services/core/java/com/android/server/wm/WindowState.java), [Configuration](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-15.0.0_r1/core/java/android/content/res/Configuration.java), [InputDispatcher](https://android.googlesource.com/platform/frameworks/native/+/refs/tags/android-15.0.0_r1/services/inputflinger/dispatcher/InputDispatcher.cpp), [WindowInfo](https://android.googlesource.com/platform/frameworks/native/+/refs/tags/android-15.0.0_r1/libs/gui/WindowInfo.cpp) and [LayerSnapshot](https://android.googlesource.com/platform/frameworks/native/+/refs/tags/android-15.0.0_r1/services/surfaceflinger/FrontEnd/LayerSnapshot.cpp). Host fragments are synthetic, not emulator transcripts. Run 49242723696 recorded `covered` and unknown system language, but no original geometry, touch ranges or configuration format. Neither its result nor any earlier timeout can be explained by these new checks retroactively.
 
 ## Review-fix host artifacts
 

@@ -10,7 +10,7 @@ import sys
 import traceback
 from xml.etree import ElementTree as ET
 
-from first_diagnostics import connect_page, valid_connect_png
+from first_diagnostics import connect_controls, connect_page, locale_matches, valid_connect_png, visibility
 
 BASE = 'adf100f1bb225a178506d8900f3ae1a7922f3bb6'
 TREE = '3695169010d3928f6efa536a7364287c9b8d17cd'
@@ -25,8 +25,9 @@ QA_TREES = (
 JOIN_TREE = '96c9cfe7e002c7b4dfc21380adf7f782dc384e70'
 PHASE1_TREE = '4684e3dda7fe999d0404f98a0a357563c6891275'
 PHASE2_TREE = '4a2a227d2b6cafc7826df50451c6fa2a2b297614'
+PHASE3_TREE = 'a95fa182ef283b8354282375268e429cee534280'
 PINS = {'candidate': BASE, 'candidate-tree': TREE, 'prior-qa-tree': QA_TREES[-1], 'join-tree': JOIN_TREE,
-        'phase1-tree': PHASE1_TREE, 'phase2-tree': PHASE2_TREE}
+        'phase1-tree': PHASE1_TREE, 'phase2-tree': PHASE2_TREE, 'phase3-tree': PHASE3_TREE}
 QA_PATHS = {'apps/android/scripts/' + name for name in (
     'first-native.sh', 'first_check.py', 'first_diagnostics.py', 'first_host_test.py', 'first_wire.py',
 )} | {'docs/qa/qa.md', 'docs/qa/evidence-index.md'}
@@ -63,8 +64,12 @@ def source_manifest(qa_sha):
         return set(paths.rstrip('\0').split('\0')) if paths else set()
 
     if qa_sha != git('rev-parse', 'HEAD') or len(commit('HEAD')) != 2:
-        raise ValueError('Expected the exact dispatched SHA with three single-parent QA deltas above the join')
-    qa_tree, phase2 = commit('HEAD')
+        raise ValueError('Expected the exact dispatched SHA with four single-parent QA deltas above the join')
+    qa_tree, phase3 = commit('HEAD')
+    third = commit(phase3)
+    if len(third) != 2 or third[0] != PHASE3_TREE:
+        raise ValueError('Expected the reviewed startup QA delta as the single parent')
+    phase2 = third[1]
     second = commit(phase2)
     if len(second) != 2 or second[0] != PHASE2_TREE:
         raise ValueError('Expected the reviewed second QA delta as the single parent')
@@ -84,11 +89,13 @@ def source_manifest(qa_sha):
         current = row[1]
     if current != OLD_BASE or git('rev-parse', OLD_BASE + '^{tree}') != '3f0c62dd3dfbdd391847115e1345c7b8f5814c59':
         raise ValueError('Wrong original QA base')
-    delta = changed(phase2)
-    if (not delta or not delta <= QA_PATHS or not changed(phase1) <= QA_PATHS or not changed(join) <= QA_PATHS
+    delta = changed(phase3)
+    if (delta != QA_PATHS - {'apps/android/scripts/first-native.sh'} or not changed(phase2) <= QA_PATHS
+            or not changed(phase1) <= QA_PATHS or not changed(join) <= QA_PATHS
             or not changed(BASE) <= QA_PATHS | {'.github/workflows/android-emulator-qa.yml'}):
-        raise ValueError('Unexpected path outside the reviewed QA overlay or empty delta')
-    return {'qa': qa_sha, 'qa-tree': qa_tree, 'phase2': phase2, 'phase1': phase1, 'join': join, 'prior-qa': prior, **PINS}
+        raise ValueError('Unexpected path outside the reviewed QA overlay or incomplete delta')
+    return {'qa': qa_sha, 'qa-tree': qa_tree, 'phase3': phase3, 'phase2': phase2, 'phase1': phase1,
+            'join': join, 'prior-qa': prior, **PINS}
 
 
 def read_source(path):
@@ -291,6 +298,21 @@ def valid_entry(entry):
     return True
 
 
+def verified_context(sample, pid, language, locales, controls):
+    try:
+        before, after = sample['before'], sample['after']
+        proof = visibility(before['scene'], controls, pid, before['keyboard'])
+        return (set(sample) == set('seq ms event phase before after dump pixels page controls reason systemLanguage appLocaleOverride'.split())
+                and set(before) == set('activity pid scene locales keyboard errors proof window'.split())
+                and before == after and before['errors'] == [] and before['activity'] == MAIN and before['pid'] == pid
+                and type(before['keyboard']) is bool and before['window'] == 'target' and before['proof'] == proof
+                and proof['status'] == 'clear' and sample['controls'] == controls and sample['dump'] == 'ok'
+                and sample['page']['language'] == language and before['locales'] == locales and locale_matches(locales, language)
+                and sample['systemLanguage'] == locales['systemLanguage'] and sample['appLocaleOverride'] == locales['appLocaleOverride'])
+    except (KeyError, TypeError, ValueError, AttributeError, IndexError):
+        return False
+
+
 def startup_proven(events, directory, origin, roots):
     if matches(events, 'startup-failed') or matches(events, 'startup-diagnostic-error'):
         return False
@@ -300,7 +322,7 @@ def startup_proven(events, directory, origin, roots):
             ('startup-command', 'start', None), ('startup-result', 'start', 'ok')]:
         return False
     order = [single(events, 'reverse'), *commands]
-    pid, language = None, None
+    pid, language, locales = None, None, None
     for phase, name in (('empty', 'connect-empty'), ('entered', 'connect-address-entered'), ('submit', 'connect-submit')):
         sample = single(events, 'startup-sample', phase=phase, reason='ready')
         item = single(events, 'frame', name=name)
@@ -311,47 +333,63 @@ def startup_proven(events, directory, origin, roots):
                 or item.get('activity') != MAIN or type(item.get('keyboard')) is not bool
                 or phase == 'submit' and item['keyboard']):
             return False
-        page, safe, _, button = connect_page(roots[name], origin, phase != 'empty')
+        page, safe, field, button = connect_page(roots[name], origin, phase != 'empty')
         if (page['reason'] != 'ready' or page != sample.get('page') or not safe
                 or safe != observed_file(directory, item, 'xml', 'xmlSha256')
                 or not valid_connect_png(observed_file(directory, item), button)):
             return False
         if not pid:
-            pid, language = item.get('pid'), page['language']
-        context = dict(activity=MAIN, pid=pid, window='target', keyboard=item['keyboard'], errors=[])
+            pid, language, locales = item.get('pid'), page['language'], sample.get('before', {}).get('locales')
+        controls = connect_controls(field, button)
         if (not isinstance(pid, str) or not re.fullmatch('[1-9][0-9]{0,7}', pid) or item.get('pid') != pid
-                or page['language'] != language or sample.get('dump') != 'ok' or sample.get('pixels') != 'masked'
-                or sample.get('before') != context or sample.get('after') != context
-                or sample.get('systemLanguage') not in ('en', 'zh', 'other')
-                or sample.get('appLocaleOverride') not in ('en', 'zh', 'other', 'unknown', 'default')):
+                or page['language'] != language or sample.get('pixels') != 'masked'
+                or not verified_context(sample, pid, language, locales, controls) or sample['after']['keyboard'] != item['keyboard']):
             return False
         order.extend((sample, item))
         if phase == 'empty':
-            order.append(single(events, 'startup-action', name='address-focus'))
+            focused = single(events, 'startup-sample', phase='focused', reason='ready')
+            if (not verified_context(focused, pid, language, locales, controls) or focused['page'] != dict(page, focused=True)
+                    or focused.get('pixels') != 'withheld'):
+                return False
+            order.extend((single(events, 'startup-action', name='address-focus'), focused))
         if phase == 'entered':
             order.append(single(events, 'connect-address-entered', frame=name))
     touch = single(events, 'startup-action', name='connect-touch')
     login = single(events, 'startup-action', name='login-touch')
     signed = single(events, 'signed-in')
-    if not touch or not login or signed.get('pid') != pid:
+    if not touch or not login or not signed or signed.get('pid') != pid:
         return False
     contexts = {}
+    form_order = []
+    if any(touch['seq'] < row['seq'] < signed['seq'] and row['event'] in ('frame', 'startup-diagnostic') for row in events):
+        return False
     for sample in matches(events, 'startup-sample'):
         if sample['seq'] <= touch['seq']:
             continue
         if sample.get('pixels') != 'withheld' or sample['seq'] >= signed['seq']:
             return False
         if sample.get('reason') == 'context-observed':
-            before = sample.get('before', {})
-            if (before != sample.get('after') or before.get('pid') != pid or before.get('activity') != MAIN
-                    or before.get('window') != 'target' or type(before.get('keyboard')) is not bool
-                    or before.get('errors') != [] or sample.get('dump') != 'ok'):
+            phase = sample.get('phase')
+            controls = sample.get('controls', {})
+            if (phase not in ('login', 'password', 'sign-in', 'sessions') or set(controls) != {phase}
+                    or not verified_context(sample, pid, language, locales, controls)):
                 return False
-            contexts[sample.get('phase')] = sample
-    for phase in ('login', 'password', 'sign-in'):
-        if contexts.get(phase, {}).get('page') != {'fields': 2, 'language': language}:
+            page = dict(fields=0 if phase == 'sessions' else 2, language=language)
+            if phase in ('login', 'password'):
+                page['focused'] = sample['page'].get('focused')
+                if type(page['focused']) is not bool:
+                    return False
+            if page != sample['page']:
+                return False
+            contexts[phase] = sample
+    for phase in ('login', 'password'):
+        focus = single(events, 'startup-action', name=phase + '-focus')
+        entry = single(events, 'startup-action', name=phase + '-input')
+        seen = matches(events, 'startup-sample', phase=phase, reason='context-observed')
+        if len(seen) < 2 or not seen[-1]['page']['focused'] or not ordered(seen[0], focus, seen[1]):
             return False
-    if (contexts['sign-in']['after']['keyboard'] or not contexts.get('sessions')
+        form_order.extend((seen[0], focus, seen[-1], entry))
+    if (not contexts.get('sign-in') or contexts['sign-in']['after']['keyboard'] or not contexts.get('sessions')
             or contexts['sessions'].get('page', {}).get('language') != language
             or len(matches(events, 'force-stop')) != 1 or len(matches(events, 'signed-in')) != 1):
         return False
@@ -360,7 +398,7 @@ def startup_proven(events, directory, origin, roots):
         return False
     order.extend((touch, single(requests, 'request', path='/api/health', method='GET'),
                   single(requests, 'request', path='/api/auth/state', method='GET'),
-                  contexts['login'], contexts['password'], contexts['sign-in'], login,
+                  *form_order, contexts['sign-in'], login,
                   single(requests, 'request', path='/api/auth/login', method='POST'), contexts['sessions'], signed,
                   single(events, 'frame', name='language-and-seed'), single(events, 'case-finished'),
                   single(events, 'force-stop', result='ok'), single(events, 'reverse-removed')))
@@ -1008,7 +1046,7 @@ def evaluate_selection(out, selection, qa_sha):
     else:
         source = read_source(source_path)
         if (source.get('qa') != qa_sha or not PINS.items() <= source.items() or source.get('verified-pristine') != 'true'
-                or not all(re.fullmatch(r'[0-9a-f]{40}', source.get(key, '')) for key in ('qa', 'qa-tree', 'phase2', 'phase1', 'prior-qa', 'join'))
+                or not all(re.fullmatch(r'[0-9a-f]{40}', source.get(key, '')) for key in ('qa', 'qa-tree', 'phase3', 'phase2', 'phase1', 'prior-qa', 'join'))
                 or not is_digest(source.get('archive-sha256'))):
             report['probeFailures'].append('source-provenance-mismatch')
         installed_path = out / 'installed.json'
