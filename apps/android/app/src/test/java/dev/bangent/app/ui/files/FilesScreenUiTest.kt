@@ -17,6 +17,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.github.takahirom.roborazzi.captureRoboImage
 import dev.bangent.app.R
 import dev.bangent.app.data.DirectoryEntryDto
+import dev.bangent.app.data.RecentEditDto
 import dev.bangent.app.ui.BangentPreviewSurface
 import dev.bangent.app.ui.DeviceQualifiers
 import dev.bangent.app.ui.assertMinTouchHeight
@@ -240,6 +241,38 @@ class FilesScreenUiTest {
         composeRule.onNodeWithText("FilesScreen.kt").performClick()
         assertEquals(listOf("src/FilesScreen.kt"), actions.openedPaths)
         assertTrue(actions.toggledDirs.isEmpty())
+    }
+
+    @Test
+    @Config(qualifiers = DeviceQualifiers.EN_LIGHT_360)
+    fun recentEditsPreviewByPathAndLinkOnlyToOtherChats() {
+        val actions = FakeFilesActions()
+        val chats = mutableListOf<String>()
+        val root = Listing.Loaded(
+            entries = listOf(DirectoryEntryDto("README.md")),
+            recent = (1..5).map { RecentEditDto("dir$it/main.kt", "s$it", "Chat $it") },
+        )
+        var state by mutableStateOf(FilesUiState(sessionId = "s1", directories = mapOf("" to root)))
+        composeRule.setContent {
+            BangentPreviewSurface(darkTheme = false) {
+                FilesScreen(state, actions, onClose = {}, onOpenChat = { chats += it })
+            }
+        }
+        composeRule.onNodeWithText("Recent edits").assertIsDisplayed()
+        composeRule.onNodeWithText("dir4/main.kt").assertIsDisplayed()
+        composeRule.onNodeWithText("dir5/main.kt").assertDoesNotExist()
+        composeRule.onNodeWithText("README.md").assertIsDisplayed()
+        composeRule.onNodeWithText("dir2/main.kt").performClick()
+        composeRule.onNodeWithContentDescription("Open source chat: Chat 1").assertDoesNotExist()
+        composeRule.onNodeWithContentDescription("Open source chat: Chat 2").performClick()
+        assertEquals(listOf("dir2/main.kt"), actions.openedPaths)
+        assertEquals(listOf("s2"), chats)
+
+        composeRule.runOnIdle { state = state.copy(query = "read", results = listOf("README.md")) }
+        composeRule.onNodeWithText("Recent edits").assertDoesNotExist()
+        composeRule.runOnIdle { state = FilesUiState(directories = mapOf("" to root.copy(recent = emptyList()))) }
+        composeRule.onNodeWithText("Recent edits").assertDoesNotExist()
+        composeRule.onNodeWithText("README.md").assertIsDisplayed()
     }
 
     private fun advanceFrames(totalMs: Long, stepMs: Long = 16L) {

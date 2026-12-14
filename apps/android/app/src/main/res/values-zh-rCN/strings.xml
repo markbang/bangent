@@ -189,6 +189,8 @@
     <string name="files">文件</string>
     <string name="open_files">打开文件</string>
     <string name="files_search">搜索文件</string>
+    <string name="files_recent_edits">最近修改</string>
+    <string name="files_open_source_chat">打开来源对话：%1$s</string>
     <string name="files_listing_failed">列出文件失败。</string>
     <string name="files_none">没有文件</string>
     <string name="files_too_large">文件过大，无法预览。</string>

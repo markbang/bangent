@@ -227,7 +227,11 @@ private fun MainNavigation(container: AppContainer, signedIn: AuthState.SignedIn
                 val sessionId = entry.arguments?.getString("sessionId") ?: return@composable
                 val path = entry.arguments?.getString("path")
                 val files: FilesViewModel = viewModel(factory = FilesViewModel.Factory(api, sessionId, path))
-                FilesScreen(viewModel = files, onClose = { navController.popBackStack() })
+                FilesScreen(
+                    viewModel = files,
+                    onClose = { navController.popBackStack() },
+                    onOpenChat = { navController.navigate("chat/$it") { popUpTo(MainTab.Chats.route) } },
+                )
             }
         }
     }

@@ -30,6 +30,12 @@ Private chats receive the project summary and relevant excerpts as background, n
 
 For a reviewed record, optionally use `/handoff` to draft a brief or `/brief` to write, edit or clear it. The brief goes to the model with every project chat request, including shared chats, and takes priority over automatic memories. Deleting a chat keeps the brief; deleting the project removes it. Keep sensitive information out of chats and briefs.
 
+## Find a file from another chat
+
+Open **Files → Recent edits** to preview a file or jump back to the chat that changed it. The list shows the current project files, not saved versions. Searching still covers the project tree.
+
+Up to four distinct paths come from successful Pi `write` and `edit` calls in the last 128 KiB of each of your eight most recent private, idle chats in this project. Shared, archived or deleted chats are excluded. Shell commands and uploads are not tracked. No extra file or transcript copies are stored.
+
 ## Deploy
 
 Use Docker Engine 28+ ([loopback port publishing](https://docs.docker.com/engine/network/port-publishing/)) and Compose v2 on Linux/amd64. You only need the [Compose file](deploy/docker-compose.yml) and [environment example](deploy/.env.example) from the same release. The template pulls `bangent-server`, `bangent-agent` and `bangent-sandbox` from `ghcr.io/markbang`; no source build, domain or reverse proxy is required.

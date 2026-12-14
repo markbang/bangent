@@ -189,6 +189,8 @@
     <string name="files">Files</string>
     <string name="open_files">Open files</string>
     <string name="files_search">Search files</string>
+    <string name="files_recent_edits">Recent edits</string>
+    <string name="files_open_source_chat">Open source chat: %1$s</string>
     <string name="files_listing_failed">Listing files failed.</string>
     <string name="files_none">No files</string>
     <string name="files_too_large">File too large to preview.</string>

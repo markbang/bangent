@@ -190,6 +190,15 @@ export class OwnerSessions {
     this.#clock = clock
   }
 
+  recentPrivateChats(cwd: string) {
+    return this.#db.query<{ sessionId: string; title: string; file: string }, [string, string]>(`
+      SELECT session_id AS sessionId, title, pi_session_file AS file FROM sessions
+      WHERE user_id = ? AND cwd = ? AND ${live} AND archived = 0 AND shared = 0 AND prompted = 1
+        AND pi_session_file IS NOT NULL AND run_started_at IS NULL
+      ORDER BY updated_at DESC, created_at DESC, session_id DESC LIMIT 8
+    `).all(this.userId, cwd)
+  }
+
   /** Every session of the account, deleted ones included, newest first: project deletion removes them all. */
   list(): Array<SessionRow> {
     return this.#db

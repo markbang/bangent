@@ -284,6 +284,21 @@ class ApiWireTest {
     }
 
     @Test
+    fun `only root requests recent edits and older directories still decode`() = runBlocking {
+        val api = client {
+            if (seen.size == 1) {
+                """{"entries":[],"recent":[{"path":"src/a.kt","sessionId":"s2","title":"Fix"}]}"""
+            } else """{"entries":[{"name":"a.kt","kind":"file"}]}"""
+        }
+        assertEquals(listOf(RecentEditDto("src/a.kt", "s2", "Fix")), api.directory("s1", "").recent)
+        assertTrue(api.directory("s1", "").recent.isEmpty())
+        assertEquals("a.kt", api.directory("s1", "src").entries.single().name)
+        assertEquals("GET", seen.first().method)
+        assertEquals("/api/sessions/s1/files", seen.first().url.encodedPath)
+        assertEquals(listOf("dir=&recent=1", "dir=&recent=1", "dir=src"), seen.map { it.url.encodedQuery })
+    }
+
+    @Test
     fun `removing an extension is a DELETE with a JSON body`() = runBlocking {
         client().removeExtension("@scope/pi-ext")
         val request = seen.single()

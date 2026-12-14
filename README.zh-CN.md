@@ -30,6 +30,12 @@ CI 跟踪仅限管理员。请先在远程沙箱内安装较新的 [GitHub CLI](
 
 想亲自确认交接内容时，可选用 `/handoff` 起草，或用 `/brief` 手写、修改和清空。人工交接优先于自动记忆，会随项目内的每次请求发送给模型，包括已分享的对话。删除对话保留交接，删除项目会清除它。聊天和交接中都请勿写入敏感信息。
 
+## 找回其他对话里做过的文件
+
+打开**文件 → 最近修改**，点文件名预览，或点旁边的图标回到修改它的对话。打开的是项目里现在的文件，不是历史版本。搜索仍然查找整个项目目录中的文件。
+
+这里最多显示四个不同路径，来自同账号、同项目最近八个私有空闲对话末尾各 128 KiB 中成功执行的 Pi `write` 和 `edit` 操作。已分享、归档或删除的对话不参与，Shell 命令和上传也不计入。不额外保存文件或对话副本。
+
 ## 部署
 
 需要 Linux/amd64、Docker Engine 28+（[回环端口的隔离说明](https://docs.docker.com/engine/network/port-publishing/)）和 Compose v2。使用同一发行版本的 [Compose 文件](deploy/docker-compose.yml) 和[环境变量示例](deploy/.env.example) 即可。模板从 `ghcr.io/markbang` 拉取 `bangent-server`、`bangent-agent` 和 `bangent-sandbox`，不需要编译源码、域名或反向代理。
