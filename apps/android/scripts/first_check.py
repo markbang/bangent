@@ -21,12 +21,14 @@ QA_TREES = (
     '66796d06a68939d9d87fe7a7ac2ba63c8577dd59',
 )
 JOIN_TREE = '96c9cfe7e002c7b4dfc21380adf7f782dc384e70'
-PINS = {'candidate': BASE, 'candidate-tree': TREE, 'prior-qa-tree': QA_TREES[-1], 'join-tree': JOIN_TREE}
+PHASE1_TREE = '4684e3dda7fe999d0404f98a0a357563c6891275'
+PINS = {'candidate': BASE, 'candidate-tree': TREE, 'prior-qa-tree': QA_TREES[-1], 'join-tree': JOIN_TREE,
+        'phase1-tree': PHASE1_TREE}
 QA_PATHS = {'apps/android/scripts/' + name for name in (
     'first-native.sh', 'first_check.py', 'first_diagnostics.py', 'first_host_test.py', 'first_wire.py',
 )} | {'docs/qa/qa.md', 'docs/qa/evidence-index.md'}
 KINDS = ('S', 'C', 'CB', 'D', 'I', 'H')
-FIRST, OTHER = 'FirstLetter23', 'NextDraft23'
+FIRST, OTHER, FRESH = 'FirstLetter23', 'NextDraft23', 'ReturnDraft23'
 FINAL = {'C': 'C-created-no-prompt', 'CB': 'C-created-no-prompt', 'D': 'D-unsent-and-findable-reference',
          'I': 'I-client-request-not-forwarded', 'H': 'H-service-accepted-and-once', 'S': 'S-one-normal-run'}
 MAIN = 'dev.bangent.app/dev.bangent.app.MainActivity'
@@ -40,8 +42,9 @@ FRAMES = {
     'CB': ('C-system-back-pending', 'C-after-reopen-seed-draft', 'C-seed-draft-restored'),
     'D': ('D-unsent-first-letter', 'D-list-after-return', 'D-existing-draft-after-reopen'),
     'I': ('I-before-send', 'I-request-withheld-before-leave', 'I-next-chat-draft', 'I-seed-new-draft-restored'),
-    'H': ('H-before-send', 'H-both-confirmations-withheld', 'H-other-chat-new-draft', 'H-other-chat-draft-restored', 'H-return-to-submitted-chat', 'H-new-draft-after-return', 'H-new-draft-after-reopen'),
-    'S': ('S-before-send', 'S-other-chat-new-draft', 'S-other-chat-draft-restored', 'S-in-place-reply', 'S-normal-reply'),
+    'H': ('H-before-send', 'H-both-confirmations-withheld', 'H-other-chat-new-draft', 'H-other-chat-draft-restored',
+          'H-return-to-submitted-chat', 'H-second-return', 'H-new-draft-after-return', 'H-new-draft-after-reopen'),
+    'S': ('S-before-send', 'S-running', 'S-in-place-reply', 'S-other-chat-new-draft', 'S-other-chat-draft-restored', 'S-normal-reply'),
 }
 
 
@@ -57,8 +60,12 @@ def source_manifest(qa_sha):
         return set(paths.rstrip('\0').split('\0')) if paths else set()
 
     if qa_sha != git('rev-parse', 'HEAD') or len(commit('HEAD')) != 2:
-        raise ValueError('Expected the exact dispatched SHA with one QA delta above the join')
-    qa_tree, join = commit('HEAD')
+        raise ValueError('Expected the exact dispatched SHA with two single-parent QA deltas above the join')
+    qa_tree, phase1 = commit('HEAD')
+    first = commit(phase1)
+    if len(first) != 2 or first[0] != PHASE1_TREE:
+        raise ValueError('Expected the reviewed first QA delta as the single parent')
+    join = first[1]
     joined = commit(join)
     if len(joined) != 3 or joined[0] != JOIN_TREE or joined[2] != BASE or commit(BASE)[0] != TREE:
         raise ValueError('Expected reviewed join tree with the exact pristine product as second parent')
@@ -70,11 +77,11 @@ def source_manifest(qa_sha):
         current = row[1]
     if current != OLD_BASE or git('rev-parse', OLD_BASE + '^{tree}') != '3f0c62dd3dfbdd391847115e1345c7b8f5814c59':
         raise ValueError('Wrong original QA base')
-    delta = changed(join)
-    if (not delta or not delta <= QA_PATHS
+    delta = changed(phase1)
+    if (not delta or not delta <= QA_PATHS or not changed(join) <= QA_PATHS
             or not changed(BASE) <= QA_PATHS | {'.github/workflows/android-emulator-qa.yml'}):
         raise ValueError('Unexpected path outside the reviewed QA overlay or empty delta')
-    return {'qa': qa_sha, 'qa-tree': qa_tree, 'join': join, 'prior-qa': prior, **PINS}
+    return {'qa': qa_sha, 'qa-tree': qa_tree, 'phase1': phase1, 'join': join, 'prior-qa': prior, **PINS}
 
 
 def read_source(path):
@@ -284,6 +291,7 @@ def evaluate_case(name, events, directory=None):
     def need(condition, label):
         if not condition:
             probe.append(label)
+        return bool(condition)
 
     def product(condition, label):
         if not condition:
@@ -662,6 +670,150 @@ def evaluate_case(name, events, directory=None):
                         'session-does-not-have-one-user-and-assistant-turn')
             need(one('run-settled', sid=sid, rid=rid).get('seq', 0) < final_event.get('seq', 0),
                  'final-state-precedes-run-completion')
+            def captured(label):
+                item = single(events, 'frame', name=label)
+                start = single(events, 'capture-start', name=label)
+                if (label in ui and item.get('activity') == MAIN and item.get('pid') == pid
+                        and ordered(start, item) and start['ms'] < item['ms']):
+                    return item
+                return {}
+
+            def editor(label):
+                values = [n.get('text') for n in ui.get(label, []) if n.get('class') == 'android.widget.EditText']
+                if (captured(label) and len(values) == 1 and isinstance(values[0], str)
+                        and labeled(label, COMPOSER[language == 'zh'])):
+                    return values[0]
+                return None
+
+            def saved_write(session, text):
+                path = f'/api/sessions/{session}/draft'
+                fields = dict(sid=session, draft=digest(text))
+                write = single(events, 'draft', source='android', **fields)
+                key = write.get('xid')
+                request = android_request(events, key, path, 'PUT')
+                wire = single(events, 'wire', channel='draft', xid=key, **fields)
+                if ordered(request, write, single(events, 'forward', xid=key, **fields),
+                           single(events, 'draft-ack', status=200, xid=key, **fields), wire):
+                    return request, wire
+                return {}, {}
+
+            def complete_turn(messages):
+                return (isinstance(messages, list) and all(valid_turn(row) for row in messages)
+                        and [row for row in messages if row[0] != 'system'] == [
+                            ['user', digest(FIRST), None, None, None],
+                            ['assistant', digest('ack: ' + FIRST), 'fake', 'fake-1', 'stop']])
+
+            before = kind + '-before-send'
+            pid = frame_events.get(before, {}).get('pid')
+            frames = [item for item in matches(events, 'frame') if item.get('seq', -1) >= frame_events.get(before, {}).get('seq', 0)]
+            same_process = need(isinstance(pid, str) and re.fullmatch('[1-9][0-9]*', pid)
+                                and all(item.get('pid') == pid for item in frames), 'same-android-process-unproven')
+            need(all(len({item.get(key) for item in frames}) == len(frames) for key in ('filename', 'xml')),
+                 'reused-journey-frame')
+            path = f'/api/sessions/{sid}'
+            post = android_request(events, xid, path + '/prompt', 'POST')
+            forward = single(events, 'forward', sid=sid, rid=rid, xid=xid)
+            ack = single(events, 'ack', sid=sid, rid=rid, xid=xid, status=200, disposition='started')
+            http_hold = single(events, 'hold', channel='http', sid=sid, rid=rid, xid=xid)
+            leave = single(events, 'leave-touch-start', sid=sid, case=kind)
+            left = single(events, 'left-sending-chat', sid=sid, case=kind)
+            released = single(events, 'release')
+            model_release = single(events, 'model-release')
+            settled = single(events, 'run-settled', sid=sid, rid=rid)
+            initial_put, initial_wire = saved_write(sid, FIRST)
+            initial_stage = kind + '-first-draft-saved'
+            initial = record(state(initial_stage), sid, 'saved-first-draft-inventory-missing')
+            opened = c_snapshot(events, sid, 'Untitled', single(events, 'wire', channel='create', sid=sid, xid=create_xid), '', [])
+            initial_ok = need(bool(initial and same_process and sid != seed_id and rid and rid != seed.get('rid'))
+                 and initial['db']['draftHash'] == initial['api']['draftHash'] == digest(FIRST)
+                 and initial['db']['prompted'] == 0 and initial['api']['receipts'] == [] and not initial['api']['messages']
+                 and initial['api']['running'] is False and opened.get('running') is False and opened.get('messages') == []
+                 and ordered(created, single(events, 'wire', channel='create', sid=sid, xid=create_xid), opened,
+                             initial_put, initial_wire, single(events, 'draft-persisted', sid=sid, draft=digest(FIRST)),
+                             single(events, 'inventory', stage=initial_stage), captured(before), single(events, 'send-touch-start'),
+                             post, prompt, forward, ack, http_hold)
+                 and editor(before) == FIRST and labeled(before, 'Untitled') and text_hash == digest(FIRST)
+                 and is_digest(prompt.get('body')) and len(matches(events, 'prompt')) == 1
+                 and ordered(single(events, 'send-touch-start'), single(events, 'physical-send-tap'), leave, left),
+                 'saved-first-draft-before-single-submit-unproven')
+            subscription = android_request(events, sse_xid, path + '/events')
+            stream = single(events, 'stream', sid=sid, xid=sse_xid, status=200)
+            stream_ok = need(ordered(opened, subscription, single(events, 'forward', sid=sid, xid=sse_xid), stream, receipt)
+                 and subscription.get('lastEventIdHash') == opened.get('cursorHash')
+                 and ordered(subscription, post, receipt) and receipt == single(events, 'receipt', sid=sid)
+                 and receipt.get('recordType') == 'bangent_prompt_taken' and is_digest(receipt.get('packetHash'))
+                 and is_digest(receipt.get('eventIdHash')) and receipt['eventIdHash'] != digest('')
+                 and [row for row in requests if row.get('path') == path + '/events' and row['seq'] < left.get('seq', 0)] == [subscription],
+                 'submission-live-stream-not-linked')
+            fresh_snapshots = matches(events, 'request', source='android', method='GET', path=path)
+            expected_reads = 4 if kind == 'H' else 2
+            reads_ok = need(len(fresh_snapshots) == len(matches(events, 'snapshot', sid=sid))
+                            == len(matches(events, 'wire', channel='snapshot', sid=sid)) == expected_reads
+                            and len([r for r in fresh_snapshots if r['seq'] < left.get('seq', 0)]) == 1,
+                            'unexpected-or-missing-target-snapshot')
+            proof_rid = [{'requestId': rid, 'disposition': 'started'}]
+            need(receipts == proof_rid and api.get('receipts') == [rid] and complete_turn(turns)
+                 and target.get('db', {}).get('prompted') == 1, 'single-accepted-transcript-unproven')
+            need(len(matches(events, 'model-computed')) == 1 and len(final.get('calls', [])) == 2
+                 and sum(call[1:] == ['fake-1', 'user', digest(title or '')] for call in final.get('calls', [])) == 1
+                 and ordered(prompt, computed, model_release, settled, final_event, finish)
+                 and model_release['ms'] - computed['ms'] < 45000, 'single-model-run-or-release-unproven')
+
+            other_put, other_wire = saved_write(seed_id, OTHER)
+            other_saved = single(events, 'draft-persisted', sid=seed_id, draft=digest(OTHER))
+            other_first, other_restored = kind + '-other-chat-new-draft', kind + '-other-chat-draft-restored'
+            other_open = c_snapshot(events, seed_id, title or '', left, '', [seed.get('rid')])
+            other_reopen = c_snapshot(events, seed_id, title or '', captured(other_first), OTHER, [seed.get('rid')])
+            other_record = record(final, seed_id, 'other-chat-inventory-unproven')
+            need(ordered(left, other_open, other_put, other_wire, other_saved, captured(other_first), other_reopen,
+                         captured(other_restored), final_event), 'other-chat-write-and-reopen-unproven')
+            for label in (other_first, other_restored):
+                if need(editor(label) is not None and labeled(label, title) and labeled(label, 'ack: ' + (title or '')),
+                        'other-chat-identity-unproven:' + label):
+                    product(editor(label) == OTHER, 'draft-not-restored:' + label)
+            if other_record:
+                product(other_record['api']['draftHash'] == digest(OTHER), 'other-chat-draft-lost')
+
+            def observed_reply(label, after, expected, contradiction, reopen=True):
+                boundary = after
+                if reopen:
+                    listing = label + '-list'
+                    touch = single(events, 'reopen-touch', name=label, titleHash=digest(FIRST))
+                    boundary = c_snapshot(events, sid, FIRST, touch, expected, [rid])
+                    snap = single(events, 'snapshot', xid=boundary.get('xid'))
+                    next_get = next((r for r in fresh_snapshots if ordered(touch, r)), {})
+                    valid = (ordered(after, captured(listing), touch, single(events, 'capture-start', name=label))
+                             and next_get.get('xid') == boundary.get('xid') and ordered(next_get, boundary)
+                             and list_page(roots.get(listing), language) and len(chat_rows(roots.get(listing), FIRST)) == 1
+                             and boundary.get('running') is False and complete_turn(boundary.get('messages'))
+                             and snap.get('messages') == boundary.get('messages') and snap.get('running') is False)
+                    if not need(valid, 'fresh-reopen-snapshot-unproven:' + label):
+                        boundary = {}
+                previous = touch if reopen else after
+                for index in range(3):
+                    sample = label if not index else f'{label}-retry-{index}'
+                    item = captured(sample)
+                    if not need(ordered(previous, single(events, 'capture-start', name=sample), item), 'reply-sample-order:' + sample):
+                        return {}
+                    previous = item
+                    if not labeled(sample, 'ack: ' + FIRST):
+                        continue
+                    value = editor(sample)
+                    if reopen and boundary:
+                        need(ordered(boundary, item), 'fresh-reopen-snapshot-unproven:' + label)
+                    if need(ordered(boundary, item) and value is not None and labeled(sample, FIRST)
+                            and not labeled(sample, 'Stop' if language == 'en' else '停止')
+                            and labeled(sample, 'Copy prompt' if language == 'en' else '复制提示词'),
+                            'loaded-reply-or-editor-unproven:' + label):
+                        if flow_ok:
+                            if expected == FIRST and value not in ('', FIRST):
+                                product(False, 'unexpected-draft-on-accepted-reopen:' + label)
+                            else:
+                                product(value == ('' if expected == FIRST else expected), contradiction)
+                    return item
+                need(False, 'loaded-reply-or-editor-unproven:' + label)
+                return {}
+
             if kind == 'H':
                 held_state = state('H-confirmations-held')
                 held_record = record(held_state, sid, 'held-confirmations-api-db-missing')
@@ -669,28 +821,91 @@ def evaluate_case(name, events, directory=None):
                 need(any(row.get('customType') == 'bangent_prompt' and row['data'] ==
                          {'requestId': rid, 'disposition': 'started'} for row in held_record.get('sessionEntries', [])),
                      'held-confirmations-pi-receipt-missing')
+                held_inventory = single(events, 'inventory', stage='H-confirmations-held')
+                held_ui = captured('H-both-confirmations-withheld')
+                flow_ok = need(initial_ok and stream_ok and held_record and held_record['api']['receipts'] == [rid]
+                     and held_record['api']['running'] is True and held_record['api']['draftHash'] == digest(FIRST)
+                     and [e['data'] for e in held_record['sessionEntries'] if e.get('customType') == 'bangent_prompt'] == proof_rid
+                     and ordered(held_inventory, held_ui, leave, left, other_saved, model_release, settled, released)
+                     and editor('H-both-confirmations-withheld') == FIRST and ordered(computed, held_inventory)
+                     and not any(r['seq'] < released['seq'] for r in fresh_snapshots[1:]),
+                     'held-first-request-identity-unproven')
                 for channel, channel_xid in (('http', xid), ('sse', sse_xid)):
-                    held = one('hold', channel=channel, sid=sid, rid=rid, xid=channel_xid)
-                    closed = one('closed', channel=channel, sid=sid, rid=rid, xid=channel_xid)
-                    need(bool(held and closed) and held.get('seq', 0) < closed.get('seq', 0)
-                         and closed.get('reason') in ('client-eof', 'socket-error'), channel + '-confirmation-socket-boundary-missing')
-                    need(bool(held and closed) and held.get('seq', 0)
-                         < one('inventory', stage='H-confirmations-held').get('seq', 0) < closed.get('seq', 0),
-                         channel + '-held-state-order-not-proven')
-                    need(not one('wire', channel=channel, sid=sid, rid=rid), channel + '-confirmation-reached-client')
-                if 'H-return-to-submitted-chat' in ui:
-                    product(labeled('H-return-to-submitted-chat', 'ack: ' + FIRST), 'late-reply-not-visible')
-                    product(not draft('H-return-to-submitted-chat', FIRST), 'accepted-message-resurfaced-as-draft')
-                restored('H-new-draft-after-reopen')
-                restored('H-other-chat-draft-restored')
+                    held = single(events, 'hold', channel=channel, sid=sid, rid=rid, xid=channel_xid)
+                    closed = single(events, 'closed', channel=channel, sid=sid, rid=rid, xid=channel_xid)
+                    flow_ok &= need(ordered(ack if channel == 'http' else receipt, held, held_inventory, held_ui,
+                                           leave, closed, model_release, released)
+                                    and closed.get('reason') in ('client-eof', 'socket-error')
+                                    and closed['ms'] - post.get('ms', 0) < 30000,
+                                    channel + '-confirmation-socket-boundary-missing')
+                    need(ordered(held, held_inventory, closed), channel + '-held-state-order-not-proven')
+                    flow_ok &= need(not matches(events, 'wire', channel=channel)
+                                    and not matches(events, 'resume', channel=channel), channel + '-confirmation-reached-client')
+                first_return = observed_reply('H-return-to-submitted-chat', captured(other_restored), FIRST,
+                                              'accepted-message-resurfaced-as-draft')
+                second_return = observed_reply('H-second-return', first_return, FIRST, 'accepted-message-resurfaced-as-draft')
+                old = record(state('H-before-replacement'), sid, 'before-replacement-inventory-unproven')
+                replace = single(events, 'replace-touch', draft=digest(FRESH))
+                new_put, new_wire = saved_write(sid, FRESH)
+                replacement = captured('H-new-draft-after-return')
+                need(bool(old) and old['api']['receipts'] == [rid] and complete_turn(old['api']['messages'])
+                     and old['api']['draftHash'] == old['db']['draftHash'] == digest(FIRST)
+                     and ordered(second_return, single(events, 'inventory', stage='H-before-replacement'), replace,
+                                 new_put, new_wire, single(events, 'draft-persisted', sid=sid, draft=digest(FRESH)), replacement)
+                     and editor('H-new-draft-after-return') == FRESH and labeled('H-new-draft-after-return', 'ack: ' + FIRST),
+                     'old-to-new-draft-replacement-unproven')
+                last = observed_reply('H-new-draft-after-reopen', replacement, FRESH, 'draft-not-restored:H-new-draft-after-reopen')
+                writes = [initial_put, post, other_put, new_put]
+                expected_final = FRESH
             else:
-                need(one('wire', channel='http', sid=sid, rid=rid, xid=xid), 'normal-http-response-not-delivered')
-                need(one('wire', channel='sse', sid=sid, rid=rid, xid=sse_xid), 'normal-sse-receipt-not-delivered')
-                restored('S-other-chat-draft-restored')
-                if 'S-in-place-reply' in ui:
-                    product(labeled('S-in-place-reply', 'ack: ' + FIRST) and labeled('S-in-place-reply', FIRST),
-                            'normal-user-message-or-reply-not-visible-in-place')
-                    product(not draft('S-in-place-reply', FIRST), 'normal-send-left-text-in-composer')
+                http = single(events, 'wire', channel='http')
+                sse = single(events, 'wire', channel='sse')
+                need(http == one('wire', channel='http', sid=sid, rid=rid, xid=xid) and http, 'normal-http-response-not-delivered')
+                need(sse == one('wire', channel='sse', sid=sid, rid=rid, xid=sse_xid) and sse, 'normal-sse-receipt-not-delivered')
+                clear, cleared = saved_write(sid, '')
+                running = captured('S-running')
+                running_start = single(events, 'capture-start', name='S-running')
+                resumed = single(events, 'resume', channel='http', sid=sid, rid=rid, xid=xid)
+                flow_ok = need(initial_ok and stream_ok and reads_ok and ordered(receipt, sse, clear, cleared, running_start,
+                               running, released, resumed, http, model_release, settled, leave)
+                               and ordered(http_hold, running_start) and ordered(computed, running_start)
+                               and http['ms'] - post['ms'] < 22000 and not matches(events, 'closed', channel='http')
+                               and all(sse.get(k) == receipt.get(k) for k in ('sid', 'xid', 'rid', 'recordType', 'packetHash', 'eventIdHash'))
+                               and (http.get('sid'), http.get('rid'), http.get('xid')) == (sid, rid, xid),
+                               'live-receipt-clear-before-http-unproven')
+
+                def lifecycle(record_type):
+                    source = single(events, 'lifecycle', recordType=record_type, sid=sid, xid=sse_xid)
+                    wire = single(events, 'wire', channel='lifecycle', recordType=record_type, sid=sid, xid=sse_xid)
+                    origin = prompt if record_type == 'agent_start' else model_release
+                    if (ordered(stream, source, wire) and ordered(origin, source, wire)
+                            and is_digest(source.get('packetHash')) and is_digest(source.get('eventIdHash'))
+                            and source['eventIdHash'] != digest('') and source['packetHash'] == wire.get('packetHash')
+                            and source['eventIdHash'] == wire.get('eventIdHash')):
+                        return wire
+                    return {}
+
+                started, stopped = lifecycle('agent_start'), lifecycle('agent_settled')
+                flow_ok &= need(ordered(prompt, started, running_start, model_release, stopped, leave)
+                                and len(matches(events, 'lifecycle', sid=sid)) == 2
+                                and len({r.get('eventIdHash') for r in (sse, started, stopped)}) == 3
+                                and not matches(events, 'wire', channel='lifecycle', recordType='bangent_reset'),
+                                'same-stream-agent-start-and-settle-unproven')
+                need(editor('S-running') == '' and labeled('S-running', 'Running' if language == 'en' else '运行中')
+                     and labeled('S-running', 'Stop' if language == 'en' else '停止') and not labeled('S-running', 'ack: ' + FIRST),
+                     'live-android-running-state-unproven')
+                in_place = observed_reply('S-in-place-reply', stopped, '', 'normal-send-left-text-in-composer', reopen=False)
+                need(ordered(in_place, leave), 'normal-user-message-or-reply-not-visible-in-place')
+                last = observed_reply('S-normal-reply', captured(other_restored), '', 'normal-reopen-left-text-in-composer')
+                writes = [initial_put, post, clear, other_put]
+                expected_final = ''
+            need(ordered(last, final_event), 'last-reopen-before-inventory-unproven')
+            actual = [r for r in matches(events, 'request') if r.get('method') != 'GET' and r.get('path', '').startswith('/api/sessions/')]
+            need(actual == writes and all(len(matches(events, event)) == 3 for event in ('draft', 'draft-ack'))
+                 and len(matches(events, 'wire', channel='draft')) == 3 and not matches(events, 'other-write'),
+                 'session-write-sequence-unproven')
+            if api and (kind == 'S' or saved_write(sid, FRESH)[1]):
+                product(api['draftHash'] == digest(expected_final), 'final-target-draft-mismatch')
 
     return {'status': 'probe-failure' if probe else 'product-red' if red else 'pass',
             'probeFailures': probe, 'productRed': red}
@@ -709,7 +924,7 @@ def evaluate_selection(out, selection, qa_sha):
     else:
         source = read_source(source_path)
         if (source.get('qa') != qa_sha or not PINS.items() <= source.items() or source.get('verified-pristine') != 'true'
-                or not all(re.fullmatch(r'[0-9a-f]{40}', source.get(key, '')) for key in ('qa', 'qa-tree', 'prior-qa', 'join'))
+                or not all(re.fullmatch(r'[0-9a-f]{40}', source.get(key, '')) for key in ('qa', 'qa-tree', 'phase1', 'prior-qa', 'join'))
                 or not is_digest(source.get('archive-sha256'))):
             report['probeFailures'].append('source-provenance-mismatch')
         installed_path = out / 'installed.json'

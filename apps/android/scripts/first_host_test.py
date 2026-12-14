@@ -19,7 +19,7 @@ from xml.etree import ElementTree as ET
 import zlib
 import struct
 
-from first_check import (FIRST, OTHER, FINAL, FRAMES, LATE_FRAMES, MAIN, PINS, create_consumption,
+from first_check import (FIRST, OTHER, FRESH, FINAL, FRAMES, LATE_FRAMES, MAIN, PINS, create_consumption,
                          digest, evaluate_case, evaluate_selection)
 
 
@@ -86,6 +86,8 @@ def fixture(directory, name):
         emit('forward', sid=session, xid=key)
         fields = dict(sid=session, xid=key, responseSid=session, titleHash=digest(display),
                       draft=digest(text), cursorHash=digest(session + ':0'), receipts=receipts)
+        if kind in ('H', 'S'):
+            fields.update(running=False, messages=state['records'][session]['api']['messages'])
         emit('snapshot', status=200, **fields)
         emit('wire', channel='snapshot', **fields)
         request(key + '-events', path + '/events')
@@ -175,40 +177,114 @@ def fixture(directory, name):
         emit('snapshot', sid=sid, xid='reopen-transport', status=200)
         emit('wire', channel='snapshot', sid=sid, xid='reopen-transport')
         events.append(frame(directory, 'D-first-draft-reopened', (target_title, composer), FIRST))
-    else:
+    elif kind == 'I':
         request('prompt-transport', f'/api/sessions/{sid}/prompt', 'POST')
         emit('physical-send-tap')
         emit('prompt', source='android', sid=sid, rid=rid, xid='prompt-transport', text=digest(FIRST), plain=True)
-        if kind == 'I':
-            emit('hold', channel='request', sid=sid, rid=rid, xid='prompt-transport')
-            inventory('I-request-held')
-            emit('closed', channel='request', sid=sid, rid=rid, xid='prompt-transport', reason='client-eof')
-        else:
-            target['db']['prompted'] = 1
-            target['api']['receipts'] = [rid]
-            written(target, 'target')
-            target['sessionEntries'].append(dict(type='custom', customType='bangent_prompt',
-                                                 data=dict(requestId=rid, disposition='started')))
-            emit('forward', sid=sid, rid=rid, xid='prompt-transport')
-            emit('ack', sid=sid, rid=rid, xid='prompt-transport', status=200, disposition='started')
-            request('sse-transport', f'/api/sessions/{sid}/events')
-            emit('receipt', sid=sid, rid=rid, xid='sse-transport', started=True)
-            if kind == 'H':
-                for channel, xid in (('http', 'prompt-transport'), ('sse', 'sse-transport')):
-                    emit('hold', channel=channel, sid=sid, rid=rid, xid=xid)
-                inventory('H-confirmations-held')
-                for channel, xid in (('http', 'prompt-transport'), ('sse', 'sse-transport')):
-                    emit('closed', channel=channel, sid=sid, rid=rid, xid=xid, reason='client-eof')
-            else:
-                for channel, xid in (('http', 'prompt-transport'), ('sse', 'sse-transport')):
-                    emit('wire', channel=channel, sid=sid, rid=rid, xid=xid)
-            emit('model-computed', sid=sid, rid=rid, text=digest(FIRST), role='user', model='fake-1', replyId='fake-reply-2')
-            state['calls'].append([2, 'fake-1', 'user', digest(FIRST)])
+        emit('hold', channel='request', sid=sid, rid=rid, xid='prompt-transport')
+        inventory('I-request-held')
+        emit('closed', channel='request', sid=sid, rid=rid, xid='prompt-transport', reason='client-eof')
+    else:
+        def capture(label, texts, text='', rows=()):
+            emit('capture-start', name=label)
+            events.append(dict(frame(directory, label, texts, text, rows), pid='1234'))
+
+        def save(key, session, text):
+            fields = dict(sid=session, draft=digest(text), xid=key)
+            request(key, f'/api/sessions/{session}/draft', 'PUT')
+            emit('draft', source='android', **fields)
+            emit('forward', **fields)
+            emit('draft-ack', status=200, **fields)
+            emit('wire', channel='draft', **fields)
+            if text:
+                emit('draft-persisted', sid=session, draft=digest(text))
+            rec = state['records'][session]
+            rec['api']['draftHash'] = rec['db']['draftHash'] = digest(text)
+
+        def lifecycle(name):
+            fields = dict(sid=sid, xid='initial-events', rid=None, recordType=name,
+                          packetHash=digest(name), eventIdHash=digest('id-' + name))
+            emit('lifecycle', **fields)
+            emit('wire', channel='lifecycle', **fields)
+
+        def complete():
+            emit('model-release')
+            target['api'].update(running=False, title=FIRST)
             messages = [['user', digest(FIRST), None, None, None],
                         ['assistant', digest('ack: ' + FIRST), 'fake', 'fake-1', 'stop']]
             target['api']['messages'] = messages
             target['sessionEntries'].extend(dict(type='message', message=message) for message in messages)
             emit('run-settled', sid=sid, rid=rid)
+
+        reply_texts = (FIRST, 'ack: ' + FIRST, composer, 'Copy prompt' if language == 'en' else '复制提示词')
+        def reopen(label, stored, editor):
+            capture(label + '-list', (new_chat,), rows=(title, FIRST))
+            emit('reopen-touch', name=label, titleHash=digest(FIRST))
+            snapshot(label + '-get', sid, FIRST, stored, [rid])
+            capture(label, reply_texts, editor)
+
+        emit('wire', channel='create', sid=sid, source='android', xid='create-transport')
+        snapshot('initial', sid, target_title, '', [])
+        save('first-save', sid, FIRST)
+        inventory(kind + '-first-draft-saved')
+        capture(kind + '-before-send', (target_title, composer), FIRST)
+        emit('send-touch-start')
+        request('prompt-transport', f'/api/sessions/{sid}/prompt', 'POST')
+        emit('physical-send-tap')
+        http = dict(sid=sid, rid=rid, xid='prompt-transport')
+        emit('prompt', source='android', text=digest(FIRST), body=digest('fixture-body'), plain=True, **http)
+        emit('forward', **http)
+        target['db']['prompted'] = 1
+        target['api'].update(receipts=[rid], running=True)
+        written(target, 'target')
+        target['sessionEntries'].append(dict(type='custom', customType='bangent_prompt',
+                                             data=dict(requestId=rid, disposition='started')))
+        emit('ack', status=200, disposition='started', **http)
+        emit('hold', channel='http', **http)
+        emit('stream', sid=sid, xid='initial-events', status=200)
+        sse = dict(sid=sid, rid=rid, xid='initial-events', recordType='bangent_prompt_taken',
+                   eventIdHash=digest('event-id'), packetHash=digest('receipt'))
+        emit('receipt', started=True, **sse)
+        emit('model-computed', sid=sid, rid=rid, text=digest(FIRST), role='user', model='fake-1', replyId='fake-reply-2')
+        state['calls'].append([2, 'fake-1', 'user', digest(FIRST)])
+        if kind == 'H':
+            emit('hold', channel='sse', **sse)
+            inventory('H-confirmations-held')
+            capture('H-both-confirmations-withheld', (target_title, composer), FIRST)
+        else:
+            emit('wire', channel='sse', **sse)
+            lifecycle('agent_start')
+            save('clear', sid, '')
+            capture('S-running', (target_title, composer, *[('Running', 'Stop'), ('运行中', '停止')][language == 'zh']))
+            emit('release')
+            emit('resume', channel='http', **http)
+            emit('wire', channel='http', **http)
+            complete()
+            lifecycle('agent_settled')
+            capture('S-in-place-reply', reply_texts)
+        emit('leave-touch-start', sid=sid, case=kind)
+        emit('left-sending-chat', sid=sid, case=kind)
+        if kind == 'H':
+            emit('closed', channel='http', reason='client-eof', **http)
+            emit('closed', channel='sse', reason='client-eof', **sse)
+        snapshot('other', seed, title, '', ['seed-request'])
+        save('other-save', seed, OTHER)
+        if kind == 'H':
+            complete()
+            emit('release')
+        capture(kind + '-other-chat-new-draft', (title, composer, 'ack: ' + title), OTHER)
+        snapshot('other-again', seed, title, OTHER, ['seed-request'])
+        capture(kind + '-other-chat-draft-restored', (title, composer, 'ack: ' + title), OTHER)
+        if kind == 'H':
+            reopen('H-return-to-submitted-chat', FIRST, '')
+            reopen('H-second-return', FIRST, '')
+            inventory('H-before-replacement')
+            emit('replace-touch', draft=digest(FRESH))
+            save('replacement', sid, FRESH)
+            capture('H-new-draft-after-return', reply_texts, FRESH)
+            reopen('H-new-draft-after-reopen', FRESH, FRESH)
+        else:
+            reopen('S-normal-reply', '', '')
     for label in FRAMES[kind]:
         if any(row['event'] == 'frame' and row['name'] == label for row in events):
             continue
@@ -240,7 +316,7 @@ def gate_test(output=None):
                 (root / name / 'timeline.jsonl').write_text(''.join(json.dumps(event) + '\n' for event in events))
         apk = '1' * 64
         qa = 'a' * 40
-        manifest = {'qa': qa, 'qa-tree': 'b' * 40, 'join': 'c' * 40, 'prior-qa': 'd' * 40, **PINS,
+        manifest = {'qa': qa, 'qa-tree': 'b' * 40, 'join': 'c' * 40, 'prior-qa': 'd' * 40, 'phase1': 'f' * 40, **PINS,
                     'archive-sha256': 'e' * 64, 'verified-pristine': 'true', 'debug-apk-sha256': apk}
         (root / 'source.tsv').write_text(''.join(f'{key}\t{value}\n' for key, value in manifest.items()))
         (root / 'installed.json').write_text(json.dumps(dict(sdk=35, abi='x86_64', kvm=True, apkSha256=apk, deviceSha256=apk)))
@@ -478,6 +554,105 @@ def gate_test(output=None):
             ):
                 negative('en-' + kind, f'{kind} {suffix}', lambda rows: rewrite_inventory('en-' + kind, rows, FINAL[kind], suffix, edit),
                          expected, no_red=True)
+            def alter_editor(rows, label, text):
+                page = find(rows, 'frame', name=label)
+                directory = root / case
+                xml = ET.parse(directory / page['xml'])
+                field, = [n for n in xml.iter('node') if n.get('class') == 'android.widget.EditText']
+                if text is None:
+                    xml.getroot().remove(field)
+                else:
+                    field.set('text', text)
+                raw = ET.tostring(xml.getroot())
+                filename = f'mutated-{label}-{text or ("missing" if text is None else "blank")}.xml'
+                (directory / filename).write_bytes(raw)
+                page.update(xml=filename, xmlSha256=sha256(raw).hexdigest())
+
+            def move_before(rows, item, destination):
+                rows.remove(item)
+                rows.insert(rows.index(destination), item)
+
+            def forge(rows, event, **fields):
+                discard(rows, event, **fields)
+                rows.append(dict(event='synthetic-success', accepted=True, consumed=True, running=True, editorEmpty=True))
+
+            for language in ('en', 'zh'):
+                case = language + '-' + kind
+                def reject(label, mutation, expected):
+                    negative(case, case + ' ' + label, mutation, expected, no_red=True)
+
+                reject('first save ack removed', lambda rows: discard(rows, 'draft-ack', xid='first-save'),
+                       'saved-first-draft-before-single-submit-unproven')
+                reject('POST before first draft saved', lambda rows: move_before(rows, find(rows, 'request', xid='prompt-transport'),
+                       find(rows, 'draft', xid='first-save')), 'saved-first-draft-before-single-submit-unproven')
+                reject('unrelated cursor', lambda rows: find(rows, 'request', xid='initial-events').update(lastEventIdHash=digest('other')),
+                       'submission-live-stream-not-linked')
+                reject('extra write', lambda rows: rows.append(dict(find(rows, 'request', xid='first-save'), xid='unobserved-write')),
+                       'session-write-sequence-unproven')
+                reject('new process', lambda rows: find(rows, 'frame', name=FRAMES[kind][-1]).update(pid='4321'),
+                       'same-android-process-unproven')
+                reject('host request in place of Android', lambda rows: find(rows, 'request', xid='initial-events').update(source='host'),
+                       'submission-live-stream-not-linked')
+                reject('two model executions', lambda rows: rows.append(dict(find(rows, 'model-computed'))),
+                       'single-model-run-or-release-unproven')
+                if kind == 'H':
+                    for slot in ('H-return-to-submitted-chat', 'H-second-return'):
+                        negative(case, case + ' old text returned on ' + slot, lambda rows: alter_editor(rows, slot, FIRST),
+                                 'accepted-message-resurfaced-as-draft', status='product-red')
+                        reject('missing editor ' + slot, lambda rows: alter_editor(rows, slot, None),
+                               'loaded-reply-or-editor-unproven:' + slot)
+                        reject('old text but wrong snapshot receipt ' + slot,
+                               lambda rows: (alter_editor(rows, slot, FIRST), find(rows, 'snapshot', xid=slot + '-get').update(receipts=['other'])),
+                               'fresh-reopen-snapshot-unproven:' + slot)
+                    def fail_after_red(rows):
+                        alter_editor(rows, 'H-return-to-submitted-chat', FIRST)
+                        discard(rows, 'frame', name='H-new-draft-after-reopen')
+                        rows.append(dict(event='probe-failed', errorType='SyntheticFailure'))
+                    negative(case, case + ' first real contradiction survives a later capture failure', fail_after_red,
+                             'accepted-message-resurfaced-as-draft')
+                    reject('first return frame reused instead of second GET',
+                           lambda rows: forge(rows, 'request', xid='H-second-return-get'),
+                           'fresh-reopen-snapshot-unproven:H-second-return')
+                    reject('old server draft missing', lambda rows: rewrite_inventory(case, rows, 'H-before-replacement', 'empty-server',
+                           lambda proof: [target_record(proof)[k].update(draftHash=digest('')) for k in ('db', 'api')]),
+                           'old-to-new-draft-replacement-unproven')
+                    reject('HTTP arrived despite hold', lambda rows: rows.append(dict(find(rows, 'hold', channel='http'), event='wire')),
+                           'http-confirmation-reached-client')
+                    reject('socket closed before leave', lambda rows: move_before(rows, find(rows, 'closed', channel='sse'),
+                           find(rows, 'leave-touch-start')), 'sse-confirmation-socket-boundary-missing')
+                    reject('no actual second list', lambda rows: discard(rows, 'frame', name='H-second-return-list'),
+                           'fresh-reopen-snapshot-unproven:H-second-return')
+                    negative(case, case + ' replacement lost after reopening',
+                             lambda rows: alter_editor(rows, 'H-new-draft-after-reopen', ''),
+                             'draft-not-restored:H-new-draft-after-reopen', status='product-red')
+                    negative(case, case + ' replacement crossed into seed',
+                             lambda rows: alter_editor(rows, 'H-other-chat-draft-restored', FRESH),
+                             'draft-not-restored:H-other-chat-draft-restored', status='product-red')
+                else:
+                    live = 'live-receipt-clear-before-http-unproven'
+                    lifecycle = 'same-stream-agent-start-and-settle-unproven'
+                    reject('HTTP precedes clear', lambda rows: move_before(rows, find(rows, 'wire', channel='http'),
+                           find(rows, 'request', xid='clear')), live)
+                    reject('receipt follows clear', lambda rows: move_before(rows, find(rows, 'request', xid='clear'),
+                           find(rows, 'wire', channel='sse')), live)
+                    reject('wire only no clear', lambda rows: forge(rows, 'draft', xid='clear'), live)
+                    reject('wrong request on wire', lambda rows: find(rows, 'wire', channel='sse').update(rid='another'), live)
+                    reject('running observation after HTTP release', lambda rows: move_before(rows, find(rows, 'release'),
+                           find(rows, 'frame', name='S-running')), live)
+                    reject('missing actual running editor', lambda rows: alter_editor(rows, 'S-running', None),
+                           'live-android-running-state-unproven')
+                    reject('wrong lifecycle connection', lambda rows: find(rows, 'lifecycle', recordType='agent_start').update(xid='elsewhere'), lifecycle)
+                    reject('wrong lifecycle packet', lambda rows: find(rows, 'wire', recordType='agent_start').update(packetHash=digest('wrong')), lifecycle)
+                    reject('no upstream start', lambda rows: forge(rows, 'lifecycle', recordType='agent_start'), lifecycle)
+                    reject('upstream start before POST', lambda rows: move_before(rows, find(rows, 'lifecycle', recordType='agent_start'),
+                           find(rows, 'prompt')), lifecycle)
+                    reject('unrelated receipt packet', lambda rows: find(rows, 'wire', channel='sse').update(packetHash=digest('another')), live)
+                    reject('no running screenshot', lambda rows: forge(rows, 'frame', name='S-running'),
+                           'live-android-running-state-unproven')
+                    reject('snapshot refetch', lambda rows: rows.insert(rows.index(find(rows, 'draft', xid='clear')),
+                           dict(find(rows, 'request', xid='initial'), xid='refetch')), 'unexpected-or-missing-target-snapshot')
+                    negative(case, case + ' acknowledged text visible in place', lambda rows: alter_editor(rows, 'S-in-place-reply', FIRST),
+                             'normal-send-left-text-in-composer', status='product-red')
 
 
 def relay_test():
@@ -492,7 +667,15 @@ def relay_test():
                 self.send_response(200)
                 self.send_header('Content-Type', 'text/event-stream')
                 self.end_headers()
-                self.wfile.write(b'data: {"type":"bangent_prompt_taken","requestId":"held-rid","started":true}\n\n')
+                if self.path == '/api/sessions/live-sid/events':
+                    require(self.server.prompted.wait(2), 'live test prompt missing')
+                    self.wfile.write(b'id: synthetic:1\ndata: {"type":"bangent_prompt_taken","requestId":"live-rid","started":true}\n\n'
+                                     b'id: synthetic:2\ndata: {"type":"agent_start"}\n\n')
+                    self.wfile.flush()
+                    require(self.server.completed.wait(3), 'live test release missing')
+                    self.wfile.write(b'id: synthetic:3\ndata: {"type":"agent_settled"}\n\n')
+                    return
+                self.wfile.write(b'id: synthetic:10\ndata: {"type":"bangent_prompt_taken","requestId":"held-rid","started":true}\n\n')
                 self.wfile.flush()
                 self.server.cancelled.wait(5)
                 return
@@ -503,8 +686,18 @@ def relay_test():
             self.end_headers()
             self.wfile.write(body)
 
+        def do_PUT(self):
+            require(self.path == '/api/sessions/live-sid/draft' and
+                    json.loads(self.rfile.read(int(self.headers['Content-Length']))) == {'draft': ''}, 'unexpected draft')
+            self.send_response(200)
+            self.send_header('Content-Length', '2')
+            self.end_headers()
+            self.wfile.write(b'{}')
+
         def do_POST(self):
             self.rfile.read(int(self.headers.get('Content-Length', '0')))
+            if self.path == '/api/sessions/live-sid/prompt':
+                self.server.prompted.set()
             if self.path == '/v1/chat/completions':
                 body = b'data: {"id":"fake-reply-7","choices":[{"delta":{"content":"ack"}}]}\n\ndata: [DONE]\n\n'
                 self.send_response(200)
@@ -590,6 +783,44 @@ def relay_test():
                 trace.need('closed', channel='sse', sid='accepted-sid', rid='held-rid')
                 require(not trace.find('wire', sid='accepted-sid', rid='held-rid'), 'held confirmation sent')
             print('PASS real HTTP/SSE hold -> client EOF -> no wire confirmation -> joined teardown')
+            upstream.prompted, upstream.completed = Event(), Event()
+            with wire.Relay(upstream.server_port, trace, 'S') as normal:
+                normal.target = 'live-sid'
+                def connection():
+                    return closing(HTTPConnection('127.0.0.1', normal.server_port, timeout=3))
+                with connection() as subscription, connection() as post, connection() as clear:
+                    subscription.request('GET', '/api/sessions/live-sid/events', headers={**headers, 'Last-Event-ID': 'synthetic:0'})
+                    sub = trace.need('request', path='/api/sessions/live-sid/events')
+                    post.request('POST', '/api/sessions/live-sid/prompt', json.dumps(dict(requestId='live-rid', text=FIRST)), headers)
+                    held = trace.need('hold', channel='http', sid='live-sid')
+                    records = wire.frames(subscription.getresponse())
+                    packet, receipt = next(records)
+                    require(receipt == dict(type='bangent_prompt_taken', requestId='live-rid', started=True), 'missing live receipt')
+                    trace.need('wire', channel='sse', sid='live-sid', rid='live-rid', xid=sub['xid'], packetHash=sha256(packet).hexdigest())
+                    packet, start = next(records)
+                    require(start == {'type': 'agent_start'}, 'missing upstream agent_start')
+                    trace.need('wire', channel='lifecycle', sid='live-sid', recordType='agent_start', xid=sub['xid'],
+                               packetHash=sha256(packet).hexdigest(), eventIdHash=digest('synthetic:2'))
+                    clear.request('PUT', '/api/sessions/live-sid/draft', json.dumps(dict(draft='')), headers)
+                    require(clear.getresponse().read() == b'{}' and not wire.select([post.sock], [], [], 0)[0],
+                            'HTTP response available before client clear')
+                    trace.need('wire', channel='draft', sid='live-sid', draft=digest(''))
+                    normal.release()
+                    require(json.loads(post.getresponse().read())['disposition'] == 'started', 'HTTP delivery failed')
+                    trace.need('wire', channel='http', xid=held['xid'], sid='live-sid', rid='live-rid')
+                    upstream.completed.set()
+                    require(next(records)[1] == {'type': 'agent_settled'}, 'agent_settled missing')
+                    trace.need('wire', channel='lifecycle', recordType='agent_settled', xid=sub['xid'])
+                require('synthetic:2' not in (trace.out / 'timeline.jsonl').read_text(), 'raw lifecycle cursor exposed')
+            print('PASS real loopback S host client read receipt/start -> PUT empty with HTTP unreadable -> HTTP delivered -> settled')
+            with wire.Relay(upstream.server_port, trace, 'S') as disconnected:
+                with closing(HTTPConnection('127.0.0.1', disconnected.server_port, timeout=2)) as post:
+                    post.request('POST', '/api/sessions/disconnect/prompt', json.dumps(dict(requestId='disconnect', text=FIRST)), headers)
+                    trace.need('hold', channel='http', rid='disconnect')
+                trace.need('closed', channel='http', rid='disconnect', reason='client-eof')
+                disconnected.release()
+            require(not trace.find('wire', rid='disconnect'), 'HTTP sent to disconnected S client')
+            print('PASS real loopback S disconnected client never classified as wire delivery')
             with wire.ModelGate(upstream.server_port, trace) as gate:
                 gate.target = digest(FIRST)
                 gate.identity = dict(sid='model-sid', rid='model-rid')
@@ -770,6 +1001,24 @@ def page_and_failure_test():
                 require(trace.find('frame')[0]['seq'] < trace.find('forward', xid='sub')[0]['seq']
                         < trace.find('capture-start')[1]['seq'], 'did not wait for consumption before both samples')
             print(f'PASS synthetic actual {title} page recorded before and after consumption wait, raw PNG/XML retained')
+
+        for outcome in ('old', 'empty', 'missing-editor', 'never-loaded'):
+            trace = wire.Trace(root / (outcome + '-H'))
+            device = wire.Device(trace.out, None, trace)
+            pending = wire.Frame(b'<hierarchy/>')
+            text = FIRST if outcome == 'old' else ''
+            field = '' if outcome == 'missing-editor' else f'<node package="{wire.APP}" text="{text}" content-desc="" class="android.widget.EditText"/>'
+            raw = (f'<hierarchy><node package="{wire.APP}" text="ack: {FIRST}" content-desc=""/>{field}</hierarchy>').encode()
+            samples = [pending] * 3 if outcome == 'never-loaded' else [pending, wire.Frame(raw)]
+            with (patch.object(device, 'see', side_effect=AssertionError('must not preselect editor state')),
+                  patch.object(device, 'diagnostic_frame', side_effect=samples), patch.object(device, 'foreground', return_value=MAIN),
+                  patch.object(wire, 'adb', side_effect=lambda *args, **kw: png() if kw.get('binary') else '4321')):
+                device.observe_reply('H-return-to-submitted-chat')
+            retained = trace.find('frame')
+            require(len(retained) == len(samples) and all((trace.out / item['xml']).read_bytes() == sample.xml
+                    and (trace.out / item['filename']).read_bytes() == png() and item['pid'] == '4321'
+                    for item, sample in zip(retained, samples)), 'first loaded frame or loading observations lost')
+            print(f'PASS mocked H capture retains loading and first observed reply regardless of editor: {outcome}')
 
         for title, previous, expected_backs in (('seed', 'New chat', 1), ('created', 'Harbor', 2)):
             trace = wire.Trace(root / ('pop-' + title))

@@ -1,6 +1,6 @@
 # R23 evidence index
 
-The manual workflow retains `first-native-host-<run-id>-<attempt>` and (only after the host gates pass and device job starts) `first-native-<run-id>-<attempt>` for seven days. Run data uses disposable fixture content. Check the five reviewed QA trees, the two-parent join and its one QA-only child against [qa.md](qa.md).
+The manual workflow retains `first-native-host-<run-id>-<attempt>` and (only after the host gates pass and device job starts) `first-native-<run-id>-<attempt>` for seven days. Run data uses disposable fixture content. Check the five reviewed QA trees, the two-parent join and both single-parent QA deltas against [qa.md](qa.md).
 
 | Artifact | Observations | Acceptance check |
 |---|---|---|
@@ -18,6 +18,8 @@ The manual workflow retains `first-native-host-<run-id>-<attempt>` and (only aft
 `seed-visible` inventory ties the seeded session/title to API list state and the `language-and-seed` UI nodes. `create-held` captures C/CB persistence while the actual response is withheld. `I-request-held` and the final inventory bracket a hold, client EOF and zero prompt forwards. `H-confirmations-held` occurs between both channel holds and both socket closures. Final H/S inventories include matching API and session-file receipts, one provider execution and one user/assistant turn.
 
 For C, check `C-seed-draft-held` before `release`. Match the POST `xid` through `created`, `hold`, `resume` and `wire`. Match the unique subsequent target GET by session ID, response ID and its own `xid`; join its `cursorHash` to the Android events GET `lastEventIdHash`. Only digests are retained. Compare `C-after-late-create` with both `C-consumption-sample-*` PNG/XML pairs, their capture starts, `C-first-back`, `C-returned-to-list`, the new seed snapshot and `C-seed-draft-restored`. A created chat needs its loaded empty state, two linked observations and the seed below it to establish takeover. An unlinked, single or inconsistent observation is inconclusive.
+
+For H and S, link `*-first-draft-saved` to the observed PUT and the subsequent POST. Check PID continuity from `*-before-send`, separate list frames and row taps, new GETs, editor nodes and final DB/API state. H retains `H-return-to-submitted-chat`, `H-second-return`, `H-before-replacement` and `H-new-draft-after-reopen`. A `-retry-N` capture follows a sample without the reply, never an undesirable editor value. S joins the subscription's cursor digest and stream `xid` to the receipt, `agent_start` and `agent_settled` packet and event-ID digests. Verify the empty PUT and `S-running` before HTTP, both real deliveries, then the in-place reply before leaving. Only the receipt carries the request ID. The server's model gate supplies a window for observing running state; the window itself proves nothing.
 
 The timeline's `persisted`, `seed-visible-reference`, `receivedByServer`, `piReceiptIntercepted`, `httpWire`, `sseWire` and precomputed frame-label claims have no acceptance role. Host negatives supply those success claims while removing or contradicting the underlying observations. Each must fail. Missing evidence receives `probe-failure`; valid contradictory UI nodes receive `product-red`.
 
