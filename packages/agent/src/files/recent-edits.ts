@@ -32,8 +32,9 @@ async function changes(cwd: string, file: string) {
 export async function recentEdits(sessions: OwnerSessions, row: SessionRow): Promise<Array<RecentEdit>> {
   if (row.shared || row.archived) {return []}
   const chats = sessions.recentPrivateChats(row.cwd)
-  const edits = await Promise.all(chats.map(async ({ sessionId, file }) =>
-    (await changes(row.cwd, file)).map(edit => ({ ...edit, sessionId }))))
+  // Pi copies the original tool calls and timestamps into forks and clones.
+  const edits = await Promise.all(chats.map(async ({ sessionId, file, createdAt }) =>
+    (await changes(row.cwd, file)).filter(edit => edit.at >= createdAt).map(edit => ({ ...edit, sessionId }))))
   const sources = new Map<string, string>()
   for (const { path, sessionId } of edits.flat().sort((a, b) => b.at - a.at)) {
     if (!sources.has(path)) {sources.set(path, sessionId)}

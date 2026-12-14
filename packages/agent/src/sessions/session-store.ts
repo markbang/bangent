@@ -192,8 +192,8 @@ export class OwnerSessions {
   }
 
   recentPrivateChats(cwd: string) {
-    return this.#db.query<{ sessionId: string; title: string; file: string }, [string, string]>(`
-      SELECT session_id AS sessionId, title, pi_session_file AS file FROM sessions
+    return this.#db.query<{ sessionId: string; title: string; file: string; createdAt: number }, [string, string]>(`
+      SELECT session_id AS sessionId, title, pi_session_file AS file, created_at AS createdAt FROM sessions
       WHERE user_id = ? AND cwd = ? AND ${live} AND archived = 0 AND shared = 0 AND prompted = 1
         AND pi_session_file IS NOT NULL AND run_started_at IS NULL
       ORDER BY updated_at DESC, created_at DESC, session_id DESC LIMIT 8
