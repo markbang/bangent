@@ -189,6 +189,22 @@ class MarkdownParserTest {
     }
 
     @Test
+    fun `only exact session paths are chat links`() {
+        val id = "12345678-90ab-4cde-8fab-1234567890ab"
+        val path = "/s/$id"
+        assertEquals(id, linkedChatId(path))
+        assertEquals(id.uppercase(), linkedChatId("/s/${id.uppercase()}"))
+        assertFalse(isSafeExternalUrl(path))
+        for (target in listOf(
+            "/s/1-2-3-4-5", "/s/${id.dropLast(1)}g", "/s/${id.replace("-", "")}", "/S/$id",
+            "$path/", "$path?q=1", "$path#msg", " $path", "$path ", "/$path", "https://example.org$path", "/s%2F$id",
+        )) {
+            val link = parseInlineMarkdown("[来源对话]($target)").single() as MarkdownInline.Link
+            assertEquals(target, null, linkedChatId(link.url))
+        }
+    }
+
+    @Test
     fun `external url safety allows web and mailto schemes only`() {
         assertTrue(isSafeExternalUrl("https://bangent.dev/docs"))
         assertTrue(isSafeExternalUrl("http://192.168.1.20:3000"))

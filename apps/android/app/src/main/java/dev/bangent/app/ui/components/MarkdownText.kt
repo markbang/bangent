@@ -38,6 +38,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -52,7 +53,6 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalUriHandler
-import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -93,6 +93,8 @@ private sealed interface RenderedBlock {
     ) : RenderedBlock
 }
 
+internal val LocalOpenChat = staticCompositionLocalOf<((String) -> Unit)?> { null }
+
 private data class RenderedMarkdown(
     val blocks: List<RenderedBlock>,
     val unknownPaths: List<String>,
@@ -124,11 +126,21 @@ fun MarkdownText(
     val codeWash = colors.surface2
     val iris = colors.iris
     val links = LocalFileLinks.current
+    val openChat = LocalOpenChat.current
     val uriHandler = LocalUriHandler.current
     val parsedBlocks = remember(text) { parseMarkdown(text) }
-    val rendered = remember(parsedBlocks, codeWash, iris, links, uriHandler) {
+    val rendered = remember(parsedBlocks, codeWash, iris, links, uriHandler, openChat) {
         val fileLinkStyle = TextLinkStyles(SpanStyle(color = iris))
-        val externalLinkStyle = TextLinkStyles(SpanStyle(color = iris, textDecoration = TextDecoration.Underline))
+        val linkStyle = TextLinkStyles(SpanStyle(color = iris, textDecoration = TextDecoration.Underline))
+        val resolveLink: (String) -> LinkAnnotation? = { target ->
+            val id = linkedChatId(target)
+            val url = target.trim()
+            when {
+                id != null && openChat != null -> LinkAnnotation.Clickable(target, linkStyle) { openChat(id) }
+                isSafeExternalUrl(url) -> LinkAnnotation.Url(url, linkStyle) { runCatching { uriHandler.openUri(url) } }
+                else -> null
+            }
+        }
         val unknown = mutableListOf<String>()
         val resolveFileLink: ((String) -> LinkAnnotation?)? = links?.let { files ->
             { code ->
@@ -151,20 +163,19 @@ fun MarkdownText(
                     val annotated = buildProseString(
                         lines = block.lines,
                         codeWash = codeWash,
-                        externalLinkStyle = externalLinkStyle,
-                        uriHandler = uriHandler,
+                        resolveLink = resolveLink,
                         fileLink = resolveFileLink,
                     )
                     if (annotated.text.isEmpty()) null else RenderedBlock.Prose(annotated)
                 }
                 is MarkdownBlock.Table -> RenderedBlock.Table(
                     headers = block.headers.map {
-                        buildInlineString(it, codeWash, externalLinkStyle, uriHandler, resolveFileLink)
+                        buildInlineString(it, codeWash, resolveLink, resolveFileLink)
                     },
                     alignments = block.alignments,
                     rows = block.rows.map { row ->
                         row.map { cell ->
-                            buildInlineString(cell, codeWash, externalLinkStyle, uriHandler, resolveFileLink)
+                            buildInlineString(cell, codeWash, resolveLink, resolveFileLink)
                         }
                     },
                 )
@@ -219,18 +230,17 @@ fun MarkdownText(
 private fun buildProseString(
     lines: List<MarkdownLine>,
     codeWash: Color,
-    externalLinkStyle: TextLinkStyles,
-    uriHandler: UriHandler,
+    resolveLink: (String) -> LinkAnnotation?,
     fileLink: ((String) -> LinkAnnotation?)?,
 ): AnnotatedString = buildAnnotatedString {
     lines.forEachIndexed { index, line ->
         if (index > 0) append('\n')
         when (line) {
             is MarkdownLine.Heading -> withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
-                appendInlines(line.inlines, codeWash, externalLinkStyle, uriHandler, fileLink, inExternalLink = false)
+                appendInlines(line.inlines, codeWash, resolveLink, fileLink)
             }
             is MarkdownLine.Paragraph -> {
-                appendInlines(line.inlines, codeWash, externalLinkStyle, uriHandler, fileLink, inExternalLink = false)
+                appendInlines(line.inlines, codeWash, resolveLink, fileLink)
             }
         }
     }
@@ -239,26 +249,24 @@ private fun buildProseString(
 private fun buildInlineString(
     inlines: List<MarkdownInline>,
     codeWash: Color,
-    externalLinkStyle: TextLinkStyles,
-    uriHandler: UriHandler,
+    resolveLink: (String) -> LinkAnnotation?,
     fileLink: ((String) -> LinkAnnotation?)?,
 ): AnnotatedString = buildAnnotatedString {
-    appendInlines(inlines, codeWash, externalLinkStyle, uriHandler, fileLink, inExternalLink = false)
+    appendInlines(inlines, codeWash, resolveLink, fileLink)
 }
 
 private fun AnnotatedString.Builder.appendInlines(
     inlines: List<MarkdownInline>,
     codeWash: Color,
-    externalLinkStyle: TextLinkStyles,
-    uriHandler: UriHandler,
+    resolveLink: (String) -> LinkAnnotation?,
     fileLink: ((String) -> LinkAnnotation?)?,
-    inExternalLink: Boolean,
+    inLink: Boolean = false,
 ) {
     for (node in inlines) {
         when (node) {
             is MarkdownInline.Text -> append(node.value)
             is MarkdownInline.Code -> {
-                val annotation = if (inExternalLink) null else fileLink?.invoke(node.value)
+                val annotation = if (inLink) null else fileLink?.invoke(node.value)
                 withStyle(SpanStyle(fontFamily = GeistMono, fontSize = TextStyles.mono.fontSize, background = codeWash)) {
                     if (annotation != null) {
                         withLink(annotation) { append(node.value) }
@@ -268,25 +276,22 @@ private fun AnnotatedString.Builder.appendInlines(
                 }
             }
             is MarkdownInline.Bold -> withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
-                appendInlines(node.children, codeWash, externalLinkStyle, uriHandler, fileLink, inExternalLink)
+                appendInlines(node.children, codeWash, resolveLink, fileLink, inLink)
             }
             is MarkdownInline.Italic -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
-                appendInlines(node.children, codeWash, externalLinkStyle, uriHandler, fileLink, inExternalLink)
+                appendInlines(node.children, codeWash, resolveLink, fileLink, inLink)
             }
             is MarkdownInline.Strike -> withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)) {
-                appendInlines(node.children, codeWash, externalLinkStyle, uriHandler, fileLink, inExternalLink)
+                appendInlines(node.children, codeWash, resolveLink, fileLink, inLink)
             }
             is MarkdownInline.Link -> {
-                val url = node.url.trim()
-                if (!inExternalLink && isSafeExternalUrl(url)) {
-                    val annotation = LinkAnnotation.Url(url, externalLinkStyle) {
-                        runCatching { uriHandler.openUri(url) }
-                    }
+                val annotation = if (inLink) null else resolveLink(node.url)
+                if (annotation != null) {
                     withLink(annotation) {
-                        appendInlines(node.label, codeWash, externalLinkStyle, uriHandler, fileLink, inExternalLink = true)
+                        appendInlines(node.label, codeWash, resolveLink, fileLink, inLink = true)
                     }
                 } else {
-                    appendInlines(node.label, codeWash, externalLinkStyle, uriHandler, fileLink, inExternalLink)
+                    appendInlines(node.label, codeWash, resolveLink, fileLink, inLink)
                 }
             }
         }

@@ -1,15 +1,16 @@
-import { Button, Icon, IconButton } from '@bangent/ui'
+import { Button, focusRing, Icon, IconButton } from '@bangent/ui'
 import { border, color, motion, radius, space, type } from '@bangent/ui/tokens.stylex'
 import { create, props } from '@stylexjs/stylex'
+import { Link } from '@tanstack/react-router'
 import Markdown, { RuleType, parser } from 'markdown-to-jsx/react'
 import type { MarkdownToJSX } from 'markdown-to-jsx/react'
-import { Fragment, memo, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, memo, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import type { PropsWithChildren } from 'react'
 import { useI18n } from '../i18n/locale'
 import { warn } from '../warn'
 import { diffFoldLimits, diffLineStats, foldDiffLines, isDiffBlock } from './diff-preview'
 import { diffLineTone, useDiffLimit } from './diff-view'
-import { FileLink } from './file-preview'
+import { FileLink, PreviewContext } from './file-preview'
 import { analyzeStreamingMarkdown } from './markdown-stream'
 import type { TextMatchOffset } from './history-search'
 import { markRange, renderHighlightedLines, useAutoExpandForSearch, useTranscriptSearch } from './transcript-search-context'
@@ -274,6 +275,18 @@ function CodeBlock({ lang, code, range, source = false }: {
 /** Words that look like a path: with a directory or an extension. Only files the project holds become links. */
 const pathPattern = /(?<![\w.:/@%-])((?:\/|\.\/)?(?:(?:[\p{L}\p{N}_-][\p{L}\p{N}_.-]*\/)+[\p{L}\p{N}_-](?:[\p{L}\p{N}_.-]*[\p{L}\p{N}_-])?|[\p{L}\p{N}_-][\p{L}\p{N}_.-]*\.[\p{L}\p{N}]+))(?![\w/@%-])/u
 
+function ReplyLink({ href = '', children }: PropsWithChildren<{ href?: string }>) {
+  const preview = useContext(PreviewContext)
+  if (/^https?:\/\//i.test(href)) {
+    return <a href={href} target="_blank" rel="noreferrer" {...props(styles.link)}>{children}</a>
+  }
+  const sessionId = /^\/s\/([\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12})$/i.exec(href)?.[1]
+  if (preview && sessionId) {
+    return <Link to="/s/$sessionId" params={{ sessionId }} {...props(styles.link, focusRing.ring)}>{children}</Link>
+  }
+  return <FileLink path={href}>{children}</FileLink>
+}
+
 const options: MarkdownToJSX.Options = {
   forceBlock: true,
   disableParsingRawHTML: true,
@@ -300,9 +313,7 @@ const options: MarkdownToJSX.Options = {
     ol: { props: props(styles.list) },
     code: { props: props(styles.code) },
     blockquote: { props: props(styles.quote) },
-    a: ({ href, children }: PropsWithChildren<{ href?: string }>) => href && /^https?:\/\//i.test(href)
-      ? <a href={href} target="_blank" rel="noreferrer" {...props(styles.link)}>{children}</a>
-      : <FileLink path={href ?? ''}>{children}</FileLink>,
+    a: ReplyLink,
     // Opening saved replies must not make requests on the user's behalf.
     img: ({ alt, src }: { alt?: string; src?: string }) => <FileLink path={src ?? ''}>{alt || src}</FileLink>,
     table: ({ children }: PropsWithChildren) => <div {...props(styles.tableScroll)}><table>{children}</table></div>,

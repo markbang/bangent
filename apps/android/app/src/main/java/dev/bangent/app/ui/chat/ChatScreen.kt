@@ -156,6 +156,7 @@ import dev.bangent.app.ui.components.DotLattice
 import dev.bangent.app.ui.components.FileLinks
 import dev.bangent.app.ui.components.InlineError
 import dev.bangent.app.ui.components.LocalFileLinks
+import dev.bangent.app.ui.components.LocalOpenChat
 import dev.bangent.app.ui.components.Field
 import dev.bangent.app.ui.components.Hairline
 import dev.bangent.app.ui.components.IconAction
@@ -396,7 +397,10 @@ internal fun ChatScreen(
                 FileLinks(state.cwd, state.files, actions::askFile) { leaveChat(); onFiles(it) }
             }
             Box(Modifier.weight(1f).fillMaxWidth()) {
-                CompositionLocalProvider(LocalFileLinks provides fileLinks) {
+                CompositionLocalProvider(
+                    LocalFileLinks provides fileLinks,
+                    LocalOpenChat provides { id -> leaveChat(); onOpen(id) },
+                ) {
                     key(readingVisit) {
                         Thread(
                             state = state,
