@@ -43,6 +43,11 @@ export function deletedSessions({ store, attachments, windowMs = restoreWindowMs
     timers.set(id, timer)
   }
 
+  store.closed.addEventListener('abort', () => {
+    for (const timer of timers.values()) {clearTimeout(timer)}
+    timers.clear()
+  }, { once: true })
+
   for (const session of store.deleted()) {deleted(session.id, session.deletedAt)}
 
   return {

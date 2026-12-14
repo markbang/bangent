@@ -59,7 +59,8 @@ export class SessionStore {
   readonly #clock = { last: 0 }
   readonly followUps: FollowUps
   readonly #notifications: boolean
-  #closed = false
+  readonly #lifetime = new AbortController()
+  readonly closed = this.#lifetime.signal
 
   /** `path`: the SQLite file, or `:memory:`. Defaults to `BANGENT_DB` or `<cwd>/.data/bangent.sqlite`. */
   constructor({ path, notifications = false }: { path?: string; notifications?: boolean } = {}) {
@@ -174,8 +175,8 @@ export class SessionStore {
   }
 
   close(): void {
-    if (this.#closed) {return}
-    this.#closed = true
+    if (this.closed.aborted) {return}
+    this.#lifetime.abort()
     this.#db.close()
   }
 }
