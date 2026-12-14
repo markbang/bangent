@@ -1,5 +1,5 @@
 """Deterministic host regressions. Every device observation here is synthetic."""
-from contextlib import closing, nullcontext
+from contextlib import closing, contextmanager, nullcontext
 from copy import deepcopy
 from hashlib import sha256
 from http.client import HTTPConnection
@@ -19,7 +19,7 @@ from xml.etree import ElementTree as ET
 import zlib
 import struct
 
-from first_check import BASE, TREE, FIRST, OTHER, FRAMES, digest, evaluate_case, evaluate_selection
+from first_check import BASE, TREE, FIRST, OTHER, FINAL, FRAMES, MAIN, digest, evaluate_case, evaluate_selection
 
 
 def require(condition, label):
@@ -29,7 +29,7 @@ def require(condition, label):
 
 def sequence(events):
     for index, event in enumerate(events):
-        event['seq'] = index
+        event.update(seq=index, ms=index * 10)
     return events
 
 
@@ -46,25 +46,30 @@ def png():
             + chunk(b'IDAT', zlib.compress(b'\0\0\0\0')) + chunk(b'IEND', b''))
 
 
-def frame(directory, name, texts=(), draft=''):
+def frame(directory, name, texts=(), draft='', rows=()):
     root = ET.Element('hierarchy')
     for text in texts:
         ET.SubElement(root, 'node', package='dev.bangent.app', text=text,
                       attrib={'class': 'android.widget.TextView', 'content-desc': ''})
+    for title in rows:
+        row = ET.SubElement(root, 'node', package='dev.bangent.app', clickable='true', enabled='true', bounds='[0,0][10,10]')
+        ET.SubElement(row, 'node', package='dev.bangent.app', text=title, clickable='false')
     ET.SubElement(root, 'node', package='dev.bangent.app', text=draft,
                   attrib={'class': 'android.widget.EditText', 'content-desc': ''})
     raw, pixels = ET.tostring(root), png()
     (directory / (name + '.xml')).write_bytes(raw)
     (directory / (name + '.png')).write_bytes(pixels)
     return dict(event='frame', name=name, filename=name + '.png', sha256=sha256(pixels).hexdigest(),
-                xml=name + '.xml', xmlSha256=sha256(raw).hexdigest(), foreground='app', keyboard=False)
+                xml=name + '.xml', xmlSha256=sha256(raw).hexdigest(), foreground='app', keyboard=False, activity=MAIN)
 
 
 def fixture(directory, name):
     directory.mkdir()
     language, kind = name.split('-')
     sid, seed, rid, port = 'observed-created-id', 'observed-seed-id', 'observed-request-id', 43127
-    title, origin = 'HarborSynthetic', f'http://127.0.0.1:{port}'
+    title, target_title, origin = 'HarborSynthetic', 'Untitled', f'http://127.0.0.1:{port}'
+    new_chat = '新对话' if language == 'zh' else 'New chat'
+    composer = '给 Bangent 发消息…' if language == 'zh' else 'Message Bangent…'
     events = []
 
     def emit(event, **values):
@@ -74,14 +79,21 @@ def fixture(directory, name):
         emit('request', xid=xid, path=path, method=method, source='android',
              host=f'127.0.0.1:{port}', origin=origin, localPort=port, peerHost='127.0.0.1')
 
+    def written(record, file):
+        record.update(sessionFile=dict(status='written', path=f'sessions/fixture/{file}.jsonl'),
+                      fileSha256='a' * 64, sessionEntries=[dict(type='session', id=file)])
+
     def record(record_id, record_title, prompted=0, draft_text=''):
         return dict(db=dict(sessionId=record_id, draftHash=digest(draft_text), prompted=prompted, deleted=None),
                     api=dict(sessionId=record_id, title=record_title, draftHash=digest(draft_text), running=False,
-                             receipts=[], messages=[]), sessionEntries=[])
+                             host='running', receipts=[], messages=[]),
+                    sessionFile=dict(status='unallocated'), sessionEntries=[])
 
     seed_record = record(seed, title, prompted=1)
-    target = record(sid, 'New chat')
-    state = dict(records={seed: seed_record, sid: target}, calls=[], listed=[dict(id=seed, title=title)])
+    written(seed_record, 'seed')
+    target = record(sid, target_title)
+    state = dict(records={seed: seed_record, sid: target}, calls=[[1, 'fake-1', 'user', digest(title)]],
+                 listed=[dict(id=seed, title=title)], nextCursor=None)
 
     def inventory(stage):
         emit('inventory', stage=stage, **write_json(directory, 'inventory-' + stage + '.json', state))
@@ -101,18 +113,31 @@ def fixture(directory, name):
         emit('hold', channel='create', sid=sid, xid='create-transport')
         inventory('create-held')
         if kind == 'C':
-            events.append(frame(directory, 'C-competing-chat-ime-hidden', (title,), OTHER))
-        emit('resume', channel='create', sid=sid, xid='create-transport')
-        if kind == 'CB':
+            events.append(frame(directory, 'C-competing-chat-ime-hidden', (title, composer), OTHER))
+        else:
             emit('system-back', phase='create-pending', result='sessions', keyboardBefore=False, keyboardAfter=False)
+        emit('resume', channel='create', sid=sid, xid='create-transport')
+        emit('wire', channel='create', sid=sid, xid='create-transport')
+        if kind == 'C':
+            boundary_index = len(events) - 1
+            events.append(frame(directory, 'C-after-late-create', (title, composer), OTHER))
+            emit('late-create-page', sid=sid, seed=seed, xid='create-transport', page='seed', displayedSid=seed,
+                 boundarySeq=boundary_index, frameSeq=len(events) - 1)
+        emit('draft-persisted', sid=seed, draft=digest(OTHER))
+        seed_record['db']['draftHash'] = seed_record['api']['draftHash'] = digest(OTHER)
     elif kind == 'D':
         target['db']['draftHash'] = target['api']['draftHash'] = digest(FIRST)
+        target['sessionFile'] = dict(status='allocated-not-written', path='sessions/fixture/target.jsonl')
         request('draft-transport', f'/api/sessions/{sid}/draft', 'PUT')
         emit('draft', source='android', sid=sid, xid='draft-transport', draft=digest(FIRST))
         emit('draft-ack', sid=sid, xid='draft-transport', draft=digest(FIRST), status=200)
-        state['listed'].append(dict(id=sid, title='New chat'))
+        emit('returned-to-list', target=sid)
+        events.append(frame(directory, 'D-list-after-return', (new_chat, '所有项目' if language == 'zh' else 'All projects'), rows=(title, target_title)))
         inventory('D-list-state')
-        events.append(frame(directory, 'D-first-draft-reopened', ('New chat',), FIRST))
+        request('reopen-transport', f'/api/sessions/{sid}')
+        emit('snapshot', sid=sid, xid='reopen-transport', status=200)
+        emit('wire', channel='snapshot', sid=sid, xid='reopen-transport')
+        events.append(frame(directory, 'D-first-draft-reopened', (target_title, composer), FIRST))
     else:
         request('prompt-transport', f'/api/sessions/{sid}/prompt', 'POST')
         emit('physical-send-tap')
@@ -124,8 +149,9 @@ def fixture(directory, name):
         else:
             target['db']['prompted'] = 1
             target['api']['receipts'] = [rid]
-            target['sessionEntries'] = [dict(type='custom', customType='bangent_prompt',
-                                             data=dict(requestId=rid, disposition='started'))]
+            written(target, 'target')
+            target['sessionEntries'].append(dict(type='custom', customType='bangent_prompt',
+                                                 data=dict(requestId=rid, disposition='started')))
             emit('forward', sid=sid, rid=rid, xid='prompt-transport')
             emit('ack', sid=sid, rid=rid, xid='prompt-transport', status=200, disposition='started')
             request('sse-transport', f'/api/sessions/{sid}/events')
@@ -145,7 +171,6 @@ def fixture(directory, name):
                         ['assistant', digest('ack: ' + FIRST), 'fake', 'fake-1', 'stop']]
             target['api']['messages'] = messages
             target['sessionEntries'].extend(dict(type='message', message=message) for message in messages)
-            target['fileSha256'] = 'a' * 64
             emit('run-settled', sid=sid, rid=rid)
     for label in FRAMES[kind]:
         if any(row['event'] == 'frame' and row['name'] == label for row in events):
@@ -154,8 +179,9 @@ def fixture(directory, name):
         if label in ('H-return-to-submitted-chat', 'S-in-place-reply', 'S-normal-reply'):
             texts, draft_text = (title, FIRST, 'ack: ' + FIRST), ''
         events.append(frame(directory, label, texts, draft_text))
-    inventory('final')
+    inventory(FINAL[kind])
     emit('case-finished', name=name)
+    emit('reverse-removed', port=port, errors=[], mappings=[])
     emit('listener-stopped', port=port)
     return sequence(events)
 
@@ -184,12 +210,14 @@ def gate_test(output=None):
             (root / 'SYNTHETIC.txt').write_text('Host-generated fixtures only. PNGs are 1x1 synthetic pixels. All device/provenance values are fabricated test inputs.\n')
         print('PASS complete synthetic fixtures: 12 cases and selection gate, with hash-verified PNG/XML/state files')
 
-        def negative(name, label, mutate, expected, status='probe-failure'):
+        def negative(name, label, mutate, expected, status='probe-failure', no_red=False):
             events = deepcopy(fixtures[name])
             mutate(events)
             result = evaluate_case(name, sequence(events), root / name)
             require(result['status'] == status and expected in result['probeFailures'] + result['productRed'],
                     f'negative {label}: {result}')
+            if no_red:
+                require(not result['productRed'], f'false product-red {label}: {result}')
             if output is not None:
                 write_json(root, f'negative-{len(list(root.glob("negative-*.json"))):02d}.json',
                            dict(label=label, case=name, artifactDirectory=name, events=events, result=result))
@@ -256,14 +284,96 @@ def gate_test(output=None):
                      **{key: value for key, value in frame(root / 'en-C', 'wrong-address', (), 'http://127.0.0.1:9').items() if key != 'name'}),
                  'ui-server-address-mismatch')
 
+        def change_frame(events, label, replacement):
+            row = next(row for row in events if row['event'] == 'frame' and row['name'] == label)
+            row.update({key: value for key, value in replacement.items() if key != 'name'})
+
         def contradictory_ui(events):
-            item = next(row for row in events if row['event'] == 'frame' and row['name'] == 'C-after-late-create')
-            replacement = frame(root / 'en-C', 'wrong-product-page', ('New chat',), '')
-            item.update({key: value for key, value in replacement.items() if key != 'name'})
-            item['labels'] = {OTHER: True}
-            events.append(dict(event='late-create-page', page='seed', seedDraftVisible=True))
-        negative('en-C', 'literal UI success with contradictory nodes', contradictory_ui,
+            change_frame(events, 'C-after-late-create', frame(root / 'en-C', 'wrong-product-page', ('New chat',)))
+            observed = next(row for row in events if row['event'] == 'late-create-page')
+            observed.update(page='sessions', displayedSid=None, seedDraftVisible=True)
+        negative('en-C', 'actual list after late create even with literal draft-success flag', contradictory_ui,
                  'late-create-took-over-competing-chat', status='product-red')
+
+        def created_page(events, add_snapshot=True):
+            change_frame(events, 'C-after-late-create',
+                         frame(root / 'en-C', 'late-created-page', ('Untitled', 'Message Bangent…')))
+            observed = next(row for row in events if row['event'] == 'late-create-page')
+            observed.update(page='created', displayedSid='observed-created-id')
+            if add_snapshot:
+                req = next(row for row in events if row['event'] == 'request')
+                events[observed['frameSeq']:observed['frameSeq']] = [
+                    dict(req, xid='late-snapshot', path='/api/sessions/observed-created-id', method='GET'),
+                    dict(event='snapshot', sid='observed-created-id', xid='late-snapshot', status=200),
+                    dict(event='wire', channel='snapshot', sid='observed-created-id', xid='late-snapshot')]
+                observed['frameSeq'] += 3
+        negative('en-C', 'late-created actual page with matching Android snapshot', created_page,
+                 'late-create-took-over-competing-chat', status='product-red')
+        negative('en-C', 'late-created title without Android snapshot', lambda rows: created_page(rows, False),
+                 'late-create-page-identity-not-proven', no_red=True)
+        negative('en-C', 'resume without response on wire or observed EOF',
+                 lambda rows: discard(rows, 'wire', channel='create'), 'create-boundary-not-resolved', no_red=True)
+
+        def rewrite_inventory(name, events, stage, suffix, edit):
+            directory = root / name
+            row = next(row for row in events if row['event'] == 'inventory' and row['stage'] == stage)
+            payload = json.loads((directory / row['filename']).read_text())
+            edit(payload)
+            row.update(write_json(directory, 'modified-' + suffix + '.json', payload))
+
+        for suffix, edit, expected in (
+            ('no-rows', lambda p: p.pop('listed'), 'inventory-unverifiable:D-list-state'),
+            ('row-invalid', lambda p: p['listed'].append({'id': None}), 'inventory-unverifiable:D-list-state'),
+            ('pagination', lambda p: p.update(nextCursor='more'), 'unsent-draft-list-observation-incomplete'),
+            ('no-record', lambda p: p['records'].pop('observed-created-id'), 'unsent-draft-api-db-missing'),
+            ('file-unproven', lambda p: p['records']['observed-created-id'].pop('sessionFile'),
+             'unsent-draft-api-db-missing:session-file-unproven'),
+        ):
+            negative('en-D', 'D ' + suffix, lambda rows: rewrite_inventory('en-D', rows, 'D-list-state', suffix, edit),
+                     expected, no_red=True)
+        negative('en-D', 'D missing inventory', lambda rows: discard(rows, 'inventory', stage='D-list-state'),
+                 'inventory-unverifiable:D-list-state', no_red=True)
+
+        def ui_only_row(proof):
+            proof['listed'] = [row for row in proof['listed'] if row['id'] != 'observed-created-id']
+        events = deepcopy(fixtures['en-D'])
+        rewrite_inventory('en-D', events, 'D-list-state', 'D-ui-only', ui_only_row)
+        require(evaluate_case('en-D', events, root / 'en-D')['status'] == 'pass',
+                'a visible retained local row with a linked reopen remains findable even when the API does not list it')
+        print('PASS visible D row plus linked reopen proves findability when the API page omits the unprompted session')
+
+        def missing_list_row(rows, api_lists=False):
+            change_frame(rows, 'D-list-after-return',
+                         frame(root / 'en-D', 'D-listed-seed-only', ('New chat', 'All projects'), rows=('HarborSynthetic',)))
+            discard(rows, 'frame', name='D-first-draft-reopened')
+            if api_lists:
+                rewrite_inventory('en-D', rows, 'D-list-state', 'D-api-lists',
+                                  lambda p: p['listed'].append(dict(id='observed-created-id', title='Untitled')))
+        negative('en-D', 'complete API and visible list both exclude saved draft', missing_list_row,
+                 'unsent-first-draft-not-findable-in-chat-list', status='product-red')
+        negative('en-D', 'API lists target but UI identity is not established', lambda rows: missing_list_row(rows, True),
+                 'unsent-draft-api-ui-list-identity-unproven', no_red=True)
+        negative('en-D', 'D title alone not a linked reopen', lambda rows: discard(rows, 'request', xid='reopen-transport'),
+                 'listed-unsent-session-was-not-reopened', no_red=True)
+        negative('en-S', 'cleanup evidence absent', lambda rows: discard(rows, 'reverse-removed'),
+                 'reverse-removal-not-proven', no_red=True)
+        negative('en-H', 'cleanup reports surviving reverse endpoint',
+                 lambda rows: next(r for r in rows if r['event'] == 'reverse-removed').update(
+                     mappings=[['serial', 'tcp:43127', 'tcp:9']]), 'reverse-removal-not-proven', no_red=True)
+        for kind in ('H', 'S'):
+            def target_record(proof):
+                return proof['records']['observed-created-id']
+            for suffix, edit, expected in (
+                ('no-file', lambda p: target_record(p).pop('sessionFile'), 'created-session-inventory-missing:session-file-unproven'),
+                ('missing-after-accept', lambda p: target_record(p).update(sessionFile=dict(status='allocated-not-written',
+                   path='sessions/fixture/target.jsonl')), 'created-session-inventory-missing:session-file-unproven'),
+                ('wrong-file-rid', lambda p: next(e['data'] for e in target_record(p)['sessionEntries']
+                   if e.get('customType') == 'bangent_prompt').update(requestId='different-rid'),
+                   'request-id-api-session-file-receipt-missing'),
+                ('absent-model', lambda p: p['calls'].pop(), 'actual-model-execution-not-proven'),
+            ):
+                negative('en-' + kind, f'{kind} {suffix}', lambda rows: rewrite_inventory('en-' + kind, rows, FINAL[kind], suffix, edit),
+                         expected, no_red=True)
 
 
 def relay_test():
@@ -371,27 +481,35 @@ def relay_test():
         require(not ({thread.ident for thread in threads()} - initial), 'fixture thread leak')
         require(not trace.find('forward', sid='held-sid', rid='held-rid'), 'held request reached upstream')
 
-        original_adb = wire.adb
-        for exceptional in (False, True):
-            calls = []
+        endpoint = f'tcp:{relay.server_port}'
+        for failure_mode in ('none', 'journey', 'force-stop', 'remove', 'list', 'still-mapped'):
+            calls, seen_error = [], None
             def fake_adb(*args):
                 calls.append(args)
                 if args == ('reverse', '--list'):
-                    return f'synthetic tcp:{relay.server_port} tcp:{relay.server_port}'
-                if args[:3] == ('shell', 'am', 'force-stop'):
+                    if ('reverse', '--remove', endpoint) not in calls or failure_mode == 'still-mapped':
+                        return f'synthetic {endpoint} {endpoint}'
+                    if failure_mode == 'list':
+                        raise Expected()
+                    return 'synthetic tcp:9 tcp:9'
+                if (args[:3] == ('shell', 'am', 'force-stop') and failure_mode == 'force-stop'
+                        or args[0:2] == ('reverse', '--remove') and failure_mode == 'remove'):
                     raise Expected()
                 return ''
-            wire.adb = fake_adb
-            try:
-                with wire.journey(relay):
-                    if exceptional:
-                        raise Expected()
-            except Expected:
-                pass
-            finally:
-                wire.adb = original_adb
-            require(calls[-1] == ('reverse', '--remove', f'tcp:{relay.server_port}'), 'reverse leaked when force-stop failed')
-        print('PASS journey reverse cleanup on normal/exception paths including failed force-stop (mocked adb)')
+            with patch.object(wire, 'adb', fake_adb):
+                try:
+                    with wire.journey(relay):
+                        if failure_mode == 'journey':
+                            raise Expected()
+                except (Expected, RuntimeError) as failure:
+                    seen_error = failure
+            require(bool(seen_error) == (failure_mode != 'none'), 'cleanup exit ' + failure_mode)
+            require(calls[-2:] == [('reverse', '--remove', endpoint), ('reverse', '--list')], 'reverse post-check order')
+            result = trace.find('reverse-removed', port=relay.server_port)[-1]
+            expected = {'still-mapped': ['endpoint-still-mapped'], 'list': ['list:Expected'], 'remove': ['remove:Expected']}
+            require(result['errors'] == expected.get(failure_mode, []) and
+                    (result['mappings'] is None) == (failure_mode == 'list'), 'reverse diagnosis ' + failure_mode)
+            print('PASS journey reverse removal and actual post-list on ' + failure_mode + ' (mocked adb)')
 
 
 def handler_join_test():
@@ -474,6 +592,133 @@ def device_click_test():
             device.click(*choices)
             tap.assert_called_once_with(ready.nodes[expected])
         print(f'PASS synthetic Device.click: {labels!r} -> {labels[expected]} from the waited frame')
+
+
+def page_and_failure_test():
+    import first_wire as wire
+
+    with tempfile.TemporaryDirectory(prefix='first-page-test-') as tmp:
+        root = Path(tmp)
+        for title in ('Harbor', 'Untitled'):
+            trace = wire.Trace(root / title)
+            device = wire.Device(trace.out, None, trace)
+            raw = (f'<hierarchy><node package="{wire.APP}" text="{title}" content-desc=""/>'
+                   f'<node package="{wire.APP}" text="" content-desc="Message Bangent…"/></hierarchy>').encode()
+            trace('resume', channel='create', sid='new', xid='request')
+
+            def after_capture():
+                require(bool(trace.find('wire', channel='create')), 'captured before actual wire')
+                return wire.Frame(raw)
+
+            with (patch.object(device, 'see', side_effect=AssertionError('must not wait for a success page')),
+                  patch.object(device, 'diagnostic_frame', side_effect=after_capture),
+                  patch.object(device, 'foreground', return_value=MAIN),
+                  patch.object(wire, 'sleep', side_effect=lambda *_: trace('wire', channel='create', sid='new', xid='request')
+                               if not trace.find('wire') else None),
+                  patch.object(wire, 'adb', side_effect=lambda *args, **kw: png() if kw.get('binary') else '')):
+                _, item = device.late_create_page('new', 'request', 'seed', 'Harbor', 'Untitled')
+            expected = ('seed', 'seed') if title == 'Harbor' else ('created', 'new')
+            observed, = trace.find('late-create-page')
+            require((observed['page'], observed['displayedSid']) == expected and
+                    observed['boundarySeq'] < item['seq'] == observed['frameSeq'] and
+                    (trace.out / item['xml']).read_bytes() == raw and (trace.out / item['filename']).read_bytes() == png(),
+                    'actual late-create capture')
+            print(f'PASS synthetic actual {title} page captured after wire, with both raw files and session identity')
+
+        @contextmanager
+        def backend(*_):
+            class Control:
+                port = 9
+                def seed(self, trace):
+                    return 'seed', 'Harbor'
+            yield Control(), None, None
+
+        @contextmanager
+        def journey(relay):
+            try:
+                yield
+            finally:
+                relay.trace('test-teardown')
+
+        for failure_mode in ('journey-crash', 'xml-unavailable', 'capture-throws'):
+            evidence = root / failure_mode
+            evidence.mkdir()
+            with (patch.object(wire, 'backend', backend), patch.object(wire, 'journey', journey),
+                  patch.object(wire, 'launch'), patch.object(wire, 'adb', side_effect=lambda *a, **kw: png() if kw else ''),
+                  patch.object(wire.Device, 'foreground', return_value=MAIN),
+                  patch.object(wire.Device, 'diagnostic_frame', return_value=None if failure_mode == 'xml-unavailable' else wire.Frame(raw)),
+                  patch.object(wire, 'run_journey', side_effect=ValueError('original failure'))):
+                with (patch.object(wire.Device, 'capture_page', side_effect=OSError('capture failed'))
+                      if failure_mode == 'capture-throws' else nullcontext()):
+                    try:
+                        wire.case('en-C', None, evidence)
+                    except ValueError as failure:
+                        require(str(failure) == 'original failure', 'lost original exception')
+                    else:
+                        raise AssertionError('lost failure exit')
+            directory = evidence / 'en-C'
+            events = [json.loads(row) for row in (directory / 'timeline.jsonl').read_text().splitlines()]
+            require(events[-1]['event'] == 'probe-failed' and events[-1]['errorType'] == 'ValueError'
+                    and all(row['seq'] == i for i, row in enumerate(events))
+                    and [row['ms'] for row in events] == sorted(row['ms'] for row in events)
+                    and any(row['event'] == 'test-teardown' for row in events), 'exception timeline/cleanup')
+            if failure_mode == 'capture-throws':
+                require(any(row['event'] == 'failure-capture-error' for row in events), 'diagnostic lost')
+            else:
+                item = next(row for row in events if row['event'] == 'frame' and row['name'] == 'probe-failure')
+                require((directory / item['filename']).read_bytes() == png(), 'lost failure png')
+                if failure_mode == 'xml-unavailable':
+                    require(item['captureErrors'] == ['xml-unavailable'] and not item.get('xml'), 'invented XML')
+                else:
+                    require((directory / item['xml']).read_bytes() == raw, 'lost failure xml')
+            print(f'PASS {failure_mode}: original error and ordered timeline retained; available UI evidence survives')
+
+
+def session_file_test():
+    from first_wire import session_file_evidence
+
+    with tempfile.TemporaryDirectory(prefix='first-file-test-') as tmp:
+        root = Path(tmp)
+        directory = root / 'pi/sessions/test-cwd'
+        directory.mkdir(parents=True)
+        file = directory / 'test.jsonl'
+        db, api = dict(prompted=0), dict(host='running', running=False, receipts=[], messages=[])
+        record = dict(db=db, api=api)
+        require(session_file_evidence(root, None, record)['sessionFile'] == dict(status='unallocated'), 'null path')
+        result = session_file_evidence(root, str(file), record)
+        require(result == dict(sessionFile=dict(status='allocated-not-written', path='sessions/test-cwd/test.jsonl'),
+                               sessionEntries=[]), 'legally allocated file not written')
+
+        def reject(path, proof, expected):
+            try:
+                session_file_evidence(root, path, proof)
+            except RuntimeError as failure:
+                require(str(failure) == expected, str(failure))
+            else:
+                raise AssertionError('unexpectedly accepted session file evidence')
+
+        outside = root / 'outside.jsonl'
+        outside.write_text('{"type":"session","id":"outside"}\n')
+        link = directory / 'link.jsonl'
+        link.symlink_to(outside)
+        dangling = directory / 'dangling.jsonl'
+        dangling.symlink_to(root / 'no-such-file.jsonl')
+        for path in (outside, root / 'absent.jsonl', link, dangling, directory / 'nested/missing.jsonl',
+                     directory / '../test-cwd/test.jsonl', Path('pi/sessions/test-cwd/test.jsonl')):
+            reject(str(path), record, 'session-file-location')
+        file.mkdir()
+        reject(str(file), record, 'session-file-location')
+        file.rmdir()
+        for contrary in (dict(db=dict(prompted=1)), dict(api=dict(api, host='exited')),
+                         dict(api=dict(api, running=True)), dict(api=dict(api, receipts=['rid'])),
+                         dict(api=dict(api, messages=[['user', digest(FIRST)]])), dict(api={})):
+            reject(str(file), record | contrary, 'session-file-missing-with-prompt-evidence')
+            reject(None, record | contrary, 'session-file-missing-with-prompt-evidence')
+        file.write_text('')
+        reject(str(file), record, 'session-file-invalid')
+        file.write_text('{"type":"message"}\n')
+        reject(str(file), record, 'session-file-invalid')
+        print('PASS inventory file audit: null and contained ENOENT before prompt only; rejects escapes, symlinks, bad parent/type, corrupt and accepted/missing evidence')
 
 
 def diagnostics_test():

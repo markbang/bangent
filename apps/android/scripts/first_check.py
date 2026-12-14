@@ -13,6 +13,12 @@ BASE = 'cc32558eecafdd491cf5e3954798395535896af4'
 TREE = '3f0c62dd3dfbdd391847115e1345c7b8f5814c59'
 KINDS = ('S', 'C', 'CB', 'D', 'I', 'H')
 FIRST, OTHER = 'FirstLetter23', 'NextDraft23'
+FINAL = {'C': 'C-created-no-prompt', 'CB': 'C-created-no-prompt', 'D': 'D-unsent-and-findable-reference',
+         'I': 'I-client-request-not-forwarded', 'H': 'H-service-accepted-and-once', 'S': 'S-one-normal-run'}
+MAIN = 'dev.bangent.app/dev.bangent.app.MainActivity'
+APP = 'dev.bangent.app'
+COMPOSER = ('Message Bangent…', '给 Bangent 发消息…')
+
 FRAMES = {
     'C': ('C-competing-chat-before-create-return', 'C-competing-chat-ime-hidden', 'C-after-late-create', 'C-seed-draft-restored'),
     'CB': ('C-system-back-pending', 'C-after-reopen-seed-draft', 'C-seed-draft-restored'),
@@ -52,6 +58,117 @@ def observed_file(directory, item, filename_key='filename', hash_key='sha256'):
         return None
 
 
+def is_digest(value):
+    return isinstance(value, str) and re.fullmatch(r'[0-9a-f]{64}', value) is not None
+
+
+def valid_listing(rows):
+    return (isinstance(rows, list) and all(isinstance(row, dict) and isinstance(row.get('id'), str)
+            and row['id'] and isinstance(row.get('title'), str) and row['title'] for row in rows)
+            and len({row['id'] for row in rows}) == len(rows))
+
+
+def node_labels(root):
+    return {node.get(key) for node in root.iter('node') if node.get('package') == APP
+            for key in ('text', 'content-desc') if node.get(key)} if root is not None else set()
+
+
+def list_page(root, lang):
+    labels = node_labels(root)
+    return ('New chat' if lang == 'en' else '新对话') in labels and not labels.intersection(COMPOSER)
+
+
+def chat_rows(root, title):
+    if root is None or not title:
+        return []
+    parents = {child: parent for parent in root.iter() for child in parent}
+    rows = set()
+    for node in root.iter('node'):
+        if node.get('package') != APP:
+            continue
+        labels = (node.get('text', ''), node.get('content-desc', ''))
+        if not any(value == title or value.startswith((title + ',', title + '\n')) for value in labels):
+            continue
+        while node.get('package') == APP:
+            if node.get('clickable') == 'true' and node.get('enabled') == 'true':
+                rows.add(node)
+                break
+            node = parents.get(node)
+            if node is None:
+                break
+    return list(rows)
+
+
+def page_identity(root, activity, seed_title, target_title):
+    if root is None or not activity or not list(root.iter('node')):
+        return 'unknown'
+    if activity != MAIN:
+        return ('other-activity' if any(node.get('package') == activity.split('/')[0] for node in root.iter('node'))
+                else 'unknown')
+    labels = node_labels(root)
+    if labels.intersection(COMPOSER):
+        if seed_title in labels and target_title not in labels:
+            return 'seed'
+        if target_title in labels and seed_title not in labels:
+            return 'created'
+        return 'unknown-chat'
+    if any(list_page(root, lang) for lang in ('en', 'zh')):
+        return 'sessions'
+    return 'other-app-page' if labels else 'unknown'
+
+
+def create_return(events, sid, xid):
+    for event in events:
+        if event.get('channel') == 'create' and event.get('sid') == sid and event.get('xid') == xid and (
+                event.get('event') == 'wire' or event.get('event') == 'closed'
+                and event.get('reason') in ('client-eof', 'socket-error')):
+            return event
+    return None
+
+
+def session_file_valid(result):
+    file = result.get('sessionFile')
+    if not isinstance(file, dict):
+        return False
+    status, relative = file.get('status'), file.get('path')
+    if status != 'unallocated':
+        if not isinstance(relative, str):
+            return False
+        path = Path(relative)
+        if (path.is_absolute() or path.as_posix() != relative or len(path.parts) < 3
+                or path.parts[0] != 'sessions' or '..' in path.parts or path.suffix != '.jsonl'):
+            return False
+    if status == 'written':
+        entries = result['sessionEntries']
+        return (is_digest(result.get('fileSha256')) and bool(entries) and entries[0].get('type') == 'session'
+                and isinstance(entries[0].get('id'), str) and bool(entries[0]['id']))
+    return ((status == 'unallocated' and 'path' not in file or status == 'allocated-not-written')
+            and 'fileSha256' not in result and not result['sessionEntries'] and result['db']['prompted'] == 0
+            and result['api']['running'] is False and result['api']['receipts'] == [] and result['api']['messages'] == [])
+
+
+def valid_calls(calls):
+    return (isinstance(calls, list) and all(isinstance(call, list) and len(call) == 4
+            and type(call[0]) is int and call[0] > 0 and isinstance(call[1], str)
+            and isinstance(call[2], str) and is_digest(call[3]) for call in calls))
+
+
+def valid_turn(row):
+    return (isinstance(row, list) and len(row) == 5 and isinstance(row[0], str) and is_digest(row[1])
+            and all(value is None or isinstance(value, str) for value in row[2:]))
+
+
+def valid_entry(entry):
+    if not isinstance(entry, dict) or not isinstance(entry.get('type'), str):
+        return False
+    if entry.get('type') == 'message':
+        return valid_turn(entry.get('message'))
+    if entry.get('customType') == 'bangent_prompt':
+        data = entry.get('data')
+        return isinstance(data, dict) and all(isinstance(data.get(k), str) and data[k] for k in ('requestId', 'disposition'))
+    return True
+
+
 def evaluate_case(name, events, directory=None):
     language, kind = name.split('-')
     probe, red = [], []
@@ -68,51 +185,76 @@ def evaluate_case(name, events, directory=None):
         rows = matches(events, event, **fields)
         return rows[-1] if rows else {}
 
-    def state(stage=None):
-        row = one('inventory', **({'stage': stage} if stage else {}))
-        raw = observed_file(directory, row)
+    def state(stage):
+        rows = matches(events, 'inventory', stage=stage)
+        raw = observed_file(directory, rows[0]) if len(rows) == 1 else None
         try:
-            result = json.loads(raw) if raw else {}
+            result = json.loads(raw) if raw else None
         except (ValueError, TypeError):
-            result = {}
-        need(isinstance(result.get('records'), dict) and isinstance(result.get('calls'), list)
-             and isinstance(result.get('listed'), list), 'inventory-unverifiable:' + str(stage or 'final'))
-        return result
+            result = None
+        ok = (isinstance(result, dict) and isinstance(result.get('records'), dict)
+              and valid_calls(result.get('calls')) and valid_listing(result.get('listed')))
+        need(ok, 'inventory-unverifiable:' + stage)
+        return result if ok else {}
 
     def record(proof, sid, label):
         result = proof.get('records', {}).get(sid, {})
-        db, api = result.get('db', {}), result.get('api', {})
-        need(bool(sid) and db.get('sessionId') == api.get('sessionId') == sid
-             and db.get('prompted') in (0, 1) and isinstance(api.get('running'), bool)
-             and isinstance(api.get('receipts'), list) and isinstance(api.get('messages'), list)
-             and isinstance(result.get('sessionEntries'), list)
-             and isinstance(db.get('draftHash'), str) and isinstance(api.get('draftHash'), str), label)
-        if db and api:
-            product(db.get('draftHash') == api.get('draftHash'), label + ':draft-api-db-mismatch')
-        return result
+        db, api = (result.get('db'), result.get('api')) if isinstance(result, dict) else (None, None)
+        ok = (isinstance(db, dict) and isinstance(api, dict) and bool(sid)
+              and db.get('sessionId') == api.get('sessionId') == sid
+              and type(db.get('prompted')) is int and db['prompted'] in (0, 1)
+              and 'deleted' in db and db['deleted'] is None and isinstance(api.get('running'), bool)
+              and isinstance(api.get('title'), str) and bool(api['title'])
+              and isinstance(api.get('receipts'), list) and all(isinstance(r, str) and r for r in api['receipts'])
+              and isinstance(api.get('messages'), list) and all(valid_turn(row) for row in api['messages'])
+              and isinstance(result.get('sessionEntries'), list) and all(valid_entry(e) for e in result['sessionEntries'])
+              and is_digest(db.get('draftHash')) and is_digest(api.get('draftHash')))
+        need(ok, label)
+        if not ok:
+            return {}
+        host_ok = api.get('host') == 'running'
+        file_ok = session_file_valid(result)
+        need(host_ok, label + ':pi-host-unproven')
+        need(file_ok, label + ':session-file-unproven')
+        if host_ok and file_ok:
+            product(db['draftHash'] == api['draftHash'], label + ':draft-api-db-mismatch')
+            return result
+        # Continue receipt and transcript checks when a sample contains them. New file/host observations
+        # are still mandatory above; missing fields must not masquerade as missing original receipts.
+        return result if kind in ('H', 'S') and 'sessionFile' not in result and is_digest(result.get('fileSha256')) else {}
 
     need(not matches(events, 'probe-failed') and not matches(events, 'relay-error'), 'case-execution-failed')
     need(matches(events, 'case-finished', name=name), 'case-not-finished')
     need(matches(events, 'backend', provider='pi', model='fake/fake-1'), 'local-pi-fake-not-proven')
-    need(all(event.get('seq') == index for index, event in enumerate(events)), 'timeline-sequence-invalid')
-    ui, frame_events = {}, {}
+    need(all(type(event.get('seq')) is int and event['seq'] == index for index, event in enumerate(events)),
+         'timeline-sequence-invalid')
+    need(all(type(event.get('ms')) is int and event['ms'] >= 0 and (index == 0 or
+             type(events[index-1].get('ms')) is int and events[index-1]['ms'] <= event['ms'])
+             for index, event in enumerate(events)), 'timeline-time-invalid')
+    ui, roots, frame_events = {}, {}, {}
     for item in matches(events, 'frame'):
         label = item.get('name')
         frame_events[label] = item
         png = observed_file(directory, item)
         raw = observed_file(directory, item, 'xml', 'xmlSha256')
-        need(bool(png and png.startswith(b'\x89PNG\r\n\x1a\n')), 'frame-unverifiable:' + str(label))
+        png_ok = bool(png and png.startswith(b'\x89PNG\r\n\x1a\n'))
+        need(png_ok, 'frame-unverifiable:' + str(label))
         try:
             root = ET.fromstring(raw) if raw else None
         except ET.ParseError:
             root = None
-        need(root is not None, 'ui-nodes-unverifiable:' + str(label))
-        ui[label] = [node.attrib for node in root.iter('node')
-                     if node.get('package') == 'dev.bangent.app'] if root is not None else []
+        xml_ok = root is not None and root.tag == 'hierarchy'
+        need(xml_ok, 'ui-nodes-unverifiable:' + str(label))
+        need(not item.get('captureErrors'), 'frame-capture-incomplete:' + str(label))
+        if png_ok and xml_ok and not item.get('captureErrors'):
+            roots[label] = root
+            nodes = [node.attrib for node in root.iter('node') if node.get('package') == APP]
+            if item.get('foreground') == 'app' and nodes:
+                ui[label] = nodes
     for label in ('connect-address-entered', 'language-and-seed') + FRAMES[kind]:
-        need(label in ui, 'missing-frame:' + label)
-        if label in frame_events and label != 'C-system-back-pending':
-            need(frame_events[label].get('foreground') == 'app' and ui[label], 'app-not-foreground:' + label)
+        need(label in frame_events, 'missing-frame:' + label)
+        if label in frame_events and label not in ('C-system-back-pending', 'C-after-late-create'):
+            need(label in ui, 'app-not-foreground:' + label)
 
     def labeled(frame, text):
         return any(text in (node.get('text'), node.get('content-desc')) for node in ui.get(frame, []))
@@ -130,7 +272,25 @@ def evaluate_case(name, events, directory=None):
     start, stop, finish = one('listener-started', port=port), one('listener-stopped', port=port), one('case-finished')
     need(bool(start and stop and finish) and start.get('seq', 0) < reverse.get('seq', 0)
          < finish.get('seq', 0) < stop.get('seq', 0), 'relay-lifecycle-incomplete')
+    removed = one('reverse-removed', port=port)
+    mappings = removed.get('mappings')
+    need(bool(removed and stop) and reverse.get('seq', 0) < removed.get('seq', 0) < stop.get('seq', 0)
+         and (not finish or finish.get('seq', 0) < removed.get('seq', 0)) and removed.get('errors') == []
+         and isinstance(mappings, list) and all(isinstance(row, list) and len(row) == 3
+             and all(isinstance(v, str) for v in row) and row[-2] != endpoint for row in mappings),
+         'reverse-removal-not-proven')
+
     requests = matches(events, 'request', source='android')
+
+    def android_snapshot(sid, start_seq, end_seq):
+        for snap in matches(events, 'snapshot', sid=sid, status=200):
+            xid = snap.get('xid')
+            if any(req.get('xid') == xid and req.get('path') == f'/api/sessions/{sid}' and req.get('method') == 'GET'
+                   and start_seq < req['seq'] < snap['seq'] < end_seq for req in requests):
+                if any(snap['seq'] < wire['seq'] < end_seq for wire in matches(events, 'wire', channel='snapshot', sid=sid, xid=xid)):
+                    return True
+        return False
+
     need(bool(requests), 'app-requests-did-not-reach-relay')
     for req in requests:
         need(req.get('localPort') == port and req.get('host') == f'127.0.0.1:{port}'
@@ -157,9 +317,11 @@ def evaluate_case(name, events, directory=None):
          and req.get('method') == 'POST' for req in requests)
          and bool(create_requests) and create_requests[0].get('xid') == create_xid,
          'created-session-id-not-observed')
-    final = state()
+    final_stage = FINAL[kind]
+    final = state(final_stage)
+    final_event = one('inventory', stage=final_stage)
     target = record(final, sid, 'created-session-inventory-missing')
-    api, db = target.get('api', {}), target.get('db', {})
+    api = target.get('api', {})
     entries = target.get('sessionEntries', [])
     receipts = [entry.get('data', {}) for entry in entries if entry.get('customType') == 'bangent_prompt']
     turns = [entry.get('message', []) for entry in entries if entry.get('type') == 'message']
@@ -168,46 +330,104 @@ def evaluate_case(name, events, directory=None):
         if frame in ui:
             product(draft(frame, OTHER), 'draft-not-restored:' + frame)
 
+    def no_prompt(result, proof, label):
+        if result:
+            persisted = any(entry['type'] == 'message' or entry.get('customType') == 'bangent_prompt'
+                            for entry in result['sessionEntries'])
+            product(result['db']['prompted'] == 0 and not result['api']['receipts'] and not result['api']['messages']
+                    and result['api']['running'] is False and not persisted, label)
+            seed_calls = [call for call in proof['calls'] if call[1:] == ['fake-1', 'user', digest(title or '')]]
+            need(len(seed_calls) == 1, label + ':seed-model-observation-missing')
+            if seed_calls:
+                product(len(proof['calls']) == 1, label + ':unexpected-model-call')
+
     if kind in ('C', 'CB'):
         held = one('hold', channel='create', sid=sid, xid=create_xid)
         pending = state('create-held')
-        record(pending, sid, 'pending-create-api-db-not-observed')
-        need(bool(held) and held.get('seq', 0) < one('inventory', stage='create-held').get('seq', 0), 'create-response-not-held')
-        need(one('resume', channel='create', sid=sid, xid=create_xid)
-             or one('closed', channel='create', sid=sid, xid=create_xid), 'create-boundary-not-resolved')
-        if kind == 'C' and 'C-after-late-create' in ui:
-            product(bool(title) and labeled('C-after-late-create', title), 'late-create-took-over-competing-chat')
-            restored('C-after-late-create')
+        pending_record = record(pending, sid, 'pending-create-api-db-not-observed')
+        need(bool(held) and held.get('seq', 0) < one('inventory', stage='create-held').get('seq', 0),
+             'create-response-not-held')
+        boundary = create_return(events, sid, create_xid) or {}
+        need(bool(boundary and held) and one('inventory', stage='create-held').get('seq', 0) < boundary.get('seq', 0),
+             'create-boundary-not-resolved')
+        no_prompt(pending_record, pending, 'held-create-session-was-prompted')
+        no_prompt(target, final, 'create-only-session-was-prompted')
+        restored('C-seed-draft-restored')
         if kind == 'CB':
             back = one('system-back', phase='create-pending')
             need(back.get('result') in ('sessions', 'other-app-page', 'left-app')
-                 and back.get('keyboardBefore') is False and back.get('keyboardAfter') is False,
+                 and back.get('keyboardBefore') is False and back.get('keyboardAfter') is False
+                 and held.get('seq', 0) < back.get('seq', 0) < boundary.get('seq', 0),
                  'true-system-back-not-observed')
-        restored('C-seed-draft-restored')
-        if kind == 'C':
-            before, after = frame_events.get('C-competing-chat-ime-hidden', {}), frame_events.get('C-after-late-create', {})
-            boundary = one('resume', channel='create', sid=sid, xid=create_xid) or one('closed', channel='create', sid=sid, xid=create_xid)
-            need(bool(before and after and boundary) and before.get('seq', 0) < boundary.get('seq', 0) < after.get('seq', 0),
-                 'late-create-ui-order-not-proven')
-        if db:
-            product(db.get('prompted') == 0 and not receipts and not turns, 'create-only-session-was-prompted')
+        else:
+            before = frame_events.get('C-competing-chat-ime-hidden', {})
+            after = frame_events.get('C-after-late-create', {})
+            after_root = roots.get('C-after-late-create')
+            ordered = bool(before and after and boundary) and before['seq'] < boundary['seq'] < after['seq']
+            need(ordered, 'late-create-ui-order-not-proven')
+            need(labeled('C-competing-chat-ime-hidden', title) and draft('C-competing-chat-ime-hidden', OTHER)
+                 and before.get('keyboard') is False, 'competing-chat-before-return-unproven')
+            observed = one('late-create-page', sid=sid, xid=create_xid, seed=seed_id)
+            page = page_identity(after_root, after.get('activity'), title, pending_record.get('api', {}).get('title'))
+            linked = (ordered and bool(pending_record) and page not in ('unknown', 'unknown-chat')
+                      and observed.get('boundarySeq') == boundary.get('seq') and observed.get('frameSeq') == after.get('seq')
+                      and observed.get('seq', 0) > after['seq'] and observed.get('page') == page
+                      and observed.get('displayedSid') == {'seed': seed_id, 'created': sid}.get(page))
+            if linked and page == 'created':
+                linked = android_snapshot(sid, boundary['seq'], after['seq'])
+            need(linked, 'late-create-page-identity-not-proven')
+            if linked:
+                product(page == 'seed', 'late-create-took-over-competing-chat')
+                if page == 'seed':
+                    restored('C-after-late-create')
+        final_seed = record(final, seed_id, 'seed-draft-after-create-not-observed')
+        saved = one('draft-persisted', sid=seed_id, draft=digest(OTHER))
+        need(saved and saved.get('seq', 0) < final_event.get('seq', 0), 'seed-draft-save-not-observed')
+        if final_seed:
+            product(final_seed['api']['draftHash'] == digest(OTHER), 'seed-draft-not-persisted')
     elif kind == 'D':
-        need(one('draft', source='android', sid=sid, draft=digest(FIRST))
-             and one('draft-ack', sid=sid, draft=digest(FIRST), status=200), 'unsent-draft-relay-save-not-proven')
+        sent = one('draft', source='android', sid=sid, draft=digest(FIRST))
+        ack = one('draft-ack', sid=sid, draft=digest(FIRST), status=200, xid=sent.get('xid'))
+        need(bool(sent and ack), 'unsent-draft-relay-save-not-proven')
         listing_state = state('D-list-state')
         stored = record(listing_state, sid, 'unsent-draft-api-db-missing')
-        if stored.get('db'):
-            product(stored['db'].get('draftHash') == digest(FIRST), 'unsent-first-draft-not-stored')
-        listed = [row for row in listing_state.get('listed', []) if row.get('id') == sid]
-        product(bool(listed), 'unsent-first-draft-not-findable-in-chat-list')
-        if listed:
-            need('D-first-draft-reopened' in ui, 'listed-unsent-session-was-not-reopened')
-            if 'D-first-draft-reopened' in ui:
-                product(draft('D-first-draft-reopened', FIRST), 'first-draft-not-restored-after-reopen')
+        display_title = stored.get('api', {}).get('title')
+        listing = roots.get('D-list-after-return')
+        list_event = one('frame', name='D-list-after-return')
+        returned = one('returned-to-list', target=sid)
+        stage = one('inventory', stage='D-list-state')
+        listing_rows = listing_state.get('listed', [])
+        valid = (bool(stored and ack and returned and list_event and stage)
+                 and ack['seq'] < returned['seq'] < list_event['seq'] < stage['seq']
+                 and list_page(listing, language) and 'D-list-after-return' in ui
+                 and ('All projects' if language == 'en' else '所有项目') in node_labels(listing)
+                 and 'nextCursor' in listing_state and listing_state['nextCursor'] is None
+                 and display_title != title and len(chat_rows(listing, title)) == 1
+                 and any(row['id'] == seed_id and row['title'] == title for row in listing_rows)
+                 and all(row['id'] in (sid, seed_id) for row in listing_rows))
+        need(valid, 'unsent-draft-list-observation-incomplete')
+        if stored:
+            product(stored['db']['draftHash'] == digest(FIRST), 'unsent-first-draft-not-stored')
+        if valid:
+            listed = next((row for row in listing_rows if row['id'] == sid), None)
+            rows = chat_rows(listing, display_title)
+            if not listed and not rows:
+                product(False, 'unsent-first-draft-not-findable-in-chat-list')
+            else:
+                need((not listed or listed['title'] == display_title) and len(rows) == 1,
+                     'unsent-draft-api-ui-list-identity-unproven')
+                reopened = one('frame', name='D-first-draft-reopened')
+                linked = (bool(reopened) and 'D-first-draft-reopened' in ui and labeled('D-first-draft-reopened', display_title)
+                          and node_labels(roots['D-first-draft-reopened']).intersection(COMPOSER)
+                          and android_snapshot(sid, stage['seq'], reopened['seq']))
+                need(linked, 'listed-unsent-session-was-not-reopened')
+                if linked:
+                    product(draft('D-first-draft-reopened', FIRST), 'first-draft-not-restored-after-reopen')
         restored('D-existing-draft-after-reopen')
-        if db:
-            product(db.get('prompted') == 0, 'unsent-session-was-prompted')
-        product(not matches(events, 'prompt', sid=sid), 'unsent-case-submitted-a-prompt')
+        no_prompt(stored, listing_state, 'unsent-list-session-was-prompted')
+        no_prompt(target, final, 'unsent-session-was-prompted')
+        if sid:
+            product(not matches(events, 'prompt', sid=sid), 'unsent-case-submitted-a-prompt')
     else:
         prompts = matches(events, 'prompt', source='android', sid=sid, plain=True)
         need(bool(prompts), 'physical-send-not-received-by-relay')
@@ -224,16 +444,15 @@ def evaluate_case(name, events, directory=None):
                  and closed.get('reason') in ('client-eof', 'socket-error'), 'unreceived-request-socket-boundary-missing')
             need(not one('forward', sid=sid, rid=rid, xid=xid), 'withheld-request-was-forwarded')
             held_state = state('I-request-held')
-            record(held_state, sid, 'withheld-request-initial-state-missing')
+            held_record = record(held_state, sid, 'withheld-request-initial-state-missing')
+            no_prompt(held_record, held_state, 'withheld-request-entered-session-while-held')
+            no_prompt(target, final, 'unreceived-request-entered-session')
             need(bool(held and closed) and held.get('seq', 0)
                  < one('inventory', stage='I-request-held').get('seq', 0) < closed.get('seq', 0),
                  'withheld-request-state-order-not-proven')
-            if db and api:
-                product(db.get('prompted') == 0 and not receipts and not turns and not api.get('receipts')
-                        and not api.get('messages'), 'unreceived-request-entered-session')
-                product(not any(len(call) > 3 and call[3] == text_hash for call in final.get('calls', [])),
-                        'unreceived-request-ran-model')
-            need(bool(closed) and closed.get('seq', 0) < one('inventory').get('seq', 0),
+            if final and text_hash:
+                product(not any(call[3] == text_hash for call in final['calls']), 'unreceived-request-ran-model')
+            need(bool(closed) and closed.get('seq', 0) < final_event.get('seq', 0),
                  'withheld-final-state-precedes-disconnect')
             restored('I-seed-new-draft-restored')
         else:
@@ -245,7 +464,7 @@ def evaluate_case(name, events, directory=None):
                                       for req in requests), 'pi-sse-receipt-not-linked')
             need(any(row.get('requestId') == rid and row.get('disposition') == 'started' for row in receipts)
                  and rid in api.get('receipts', []), 'request-id-api-session-file-receipt-missing')
-            need(isinstance(target.get('fileSha256'), str), 'session-file-digest-missing')
+            need(is_digest(target.get('fileSha256')), 'session-file-digest-missing')
             computed = one('model-computed', sid=sid, rid=rid, text=text_hash, role='user', model='fake-1')
             calls = [call for call in final.get('calls', []) if len(call) > 3 and call[3] == text_hash]
             need(bool(computed and calls), 'actual-model-execution-not-proven')
@@ -261,12 +480,15 @@ def evaluate_case(name, events, directory=None):
                 product(sum(turn[:2] == ['user', text_hash] for turn in turns) == 1
                         and sum(bool(turn) and turn[0] == 'assistant' for turn in turns) == 1,
                         'session-does-not-have-one-user-and-assistant-turn')
-            need(one('run-settled', sid=sid, rid=rid).get('seq', 0) < one('inventory').get('seq', 0),
+            need(one('run-settled', sid=sid, rid=rid).get('seq', 0) < final_event.get('seq', 0),
                  'final-state-precedes-run-completion')
             if kind == 'H':
                 held_state = state('H-confirmations-held')
                 held_record = record(held_state, sid, 'held-confirmations-api-db-missing')
                 need(rid in held_record.get('api', {}).get('receipts', []), 'held-confirmations-api-receipt-missing')
+                need(any(row.get('customType') == 'bangent_prompt' and row['data'] ==
+                         {'requestId': rid, 'disposition': 'started'} for row in held_record.get('sessionEntries', [])),
+                     'held-confirmations-pi-receipt-missing')
                 for channel, channel_xid in (('http', xid), ('sse', sse_xid)):
                     held = one('hold', channel=channel, sid=sid, rid=rid, xid=channel_xid)
                     closed = one('closed', channel=channel, sid=sid, rid=rid, xid=channel_xid)

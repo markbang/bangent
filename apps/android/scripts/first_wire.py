@@ -12,6 +12,7 @@ import signal
 from select import select
 import socket
 import sqlite3
+from stat import S_ISREG
 import subprocess
 import sys
 import tempfile
@@ -21,6 +22,7 @@ import traceback
 from uuid import uuid4
 import runpy
 
+from first_check import chat_rows, create_return, list_page, page_identity, valid_listing
 from first_diagnostics import FAKE_KEY, FIXTURE_LOGIN as LOGIN, redact, save_stream
 
 ROOT = Path(__file__).resolve().parent
@@ -86,7 +88,7 @@ class Api:
         self.secrets = set() if secrets is None else secrets
         self.origin = f'http://127.0.0.1:{port}'
 
-    def open(self, path, data=None, accept='application/json'):
+    def open(self, path, data=None, accept='application/json', method=None):
         conn = HTTPConnection('127.0.0.1', self.port, timeout=35)
         headers = {'Origin': self.origin, 'User-Agent': 'FirstHostControl', 'Accept': accept}
         if self.jar:
@@ -94,11 +96,11 @@ class Api:
                            **{'x-csrf-token': self.jar['bangent_csrf'].value})
         if data is not None:
             headers['Content-Type'] = 'application/json'
-        conn.request('GET' if data is None else 'POST', path, None if data is None else json.dumps(data), headers)
+        conn.request(method or ('GET' if data is None else 'POST'), path, None if data is None else json.dumps(data), headers)
         return conn
 
-    def read(self, path, data=None, status=200):
-        with closing(self.open(path, data)) as conn:
+    def read(self, path, data=None, status=200, method=None):
+        with closing(self.open(path, data, method=method)) as conn:
             response = conn.getresponse()
             check(response.status == status, f'api-{response.status}')
             for name, value in response.getheaders():
@@ -225,38 +227,64 @@ def artifact(trace, name, value):
     return dict(filename=name, sha256=sha256(raw).hexdigest())
 
 
+def session_file_evidence(root, filename, record):
+    api = record.get('api', {})
+    pre_prompt = (record['db']['prompted'] == 0 and api.get('running') is False
+                  and api.get('host') == 'running' and api.get('receipts') == [] and api.get('messages') == [])
+    if filename is None:
+        check(pre_prompt, 'session-file-missing-with-prompt-evidence')
+        return dict(sessionFile={'status': 'unallocated'}, sessionEntries=[])
+    check(isinstance(filename, str) and bool(filename), 'session-file-location')
+    home = root.resolve() / 'pi'
+    file = Path(filename)
+    check(file.is_absolute() and file.is_relative_to(home / 'sessions') and len(file.relative_to(home).parts) >= 3
+          and file.suffix == '.jsonl'
+          and file.resolve() == file and file.parent.is_dir(), 'session-file-location')
+    relative = file.relative_to(home).as_posix()
+    try:
+        mode = file.lstat().st_mode
+    except FileNotFoundError:
+        check(pre_prompt, 'session-file-missing-with-prompt-evidence')
+        return dict(sessionFile={'status': 'allocated-not-written', 'path': relative}, sessionEntries=[])
+    check(S_ISREG(mode), 'session-file-location')
+    raw = file.read_bytes()
+    parsed = [json.loads(line) for line in raw.splitlines() if line]
+    check(bool(parsed) and all(isinstance(entry, dict) and isinstance(entry.get('type'), str) for entry in parsed)
+          and parsed[0]['type'] == 'session' and bool(parsed[0].get('id')), 'session-file-invalid')
+    entries = []
+    for entry in parsed:
+        item = {key: entry[key] for key in ('type', 'id', 'parentId', 'customType') if key in entry}
+        if entry.get('customType') == 'bangent_prompt':
+            item['data'] = {key: entry['data'][key] for key in ('requestId', 'disposition')}
+        if entry['type'] == 'message':
+            item['message'] = conversation([entry['message']])[0]
+        entries.append(item)
+    return dict(sessionFile={'status': 'written', 'path': relative}, sessionEntries=entries,
+                fileSha256=sha256(raw).hexdigest())
+
+
 def inventory(root, api, trace, stage):
     page = api.read(SESSIONS + '?limit=100')
+    check(isinstance(page.get('sessions'), list) and 'nextCursor' in page, 'session-list-invalid')
+    listed = [dict(id=s['id'], title=s['title']) for s in page['sessions']]
+    cursor = page['nextCursor']
+    check(valid_listing(listed) and (cursor is None or isinstance(cursor, str) and cursor), 'session-list-invalid')
     records = {}
-    with sqlite3.connect((root / 'db').as_uri() + '?mode=ro', uri=True) as db:
+    with closing(sqlite3.connect((root / 'db').as_uri() + '?mode=ro', uri=True)) as db:
         rows = db.execute('SELECT session_id, draft, prompted, deleted_at, pi_session_file FROM sessions').fetchall()
     for sid, draft, prompted, deleted, filename in rows:
         record = dict(db=dict(sessionId=sid, draftHash=digest(draft), prompted=prompted, deleted=deleted))
-        records[sid] = record
-        entries = []
-        if filename:
-            file = Path(filename).resolve()
-            check(file.is_relative_to(root.resolve() / 'pi') and file.is_file(), 'session-file-location')
-            raw = file.read_bytes()
-            for entry in (json.loads(line) for line in raw.splitlines() if line):
-                item = {key: entry[key] for key in ('type', 'id', 'parentId', 'customType') if key in entry}
-                if entry.get('customType') == 'bangent_prompt':
-                    item['data'] = {key: entry['data'][key] for key in ('requestId', 'disposition')}
-                if entry['type'] == 'message':
-                    item['message'] = conversation([entry['message']])[0]
-                entries.append(item)
-            record['fileSha256'] = sha256(raw).hexdigest()
-        record['sessionEntries'] = entries
         if deleted is None:
             snapshot = api.view(sid)
             view = snapshot['view']
             record['api'] = dict(sessionId=snapshot['session']['id'], title=snapshot['session']['title'],
-                                 running=view['running'], receipts=view['promptReceipts'],
+                                 running=view['running'], host=view['host']['status'], receipts=view['promptReceipts'],
                                  messages=conversation(view['messages']), draftHash=digest(snapshot.get('draft', '')))
+        record.update(session_file_evidence(root, filename, record))
+        records[sid] = record
     calls_path = root / 'calls'
     calls = [json.loads(line) for line in calls_path.read_text().splitlines()] if calls_path.is_file() else []
-    proof = dict(records=records, calls=calls,
-                 listed=[dict(id=s['id'], title=s['title']) for s in page['sessions']])
+    proof = dict(records=records, calls=calls, listed=listed, nextCursor=cursor)
     return trace('inventory', stage=stage, **artifact(trace, f'inventory-{stage}.json', proof))
 
 
@@ -595,23 +623,58 @@ class Device(ReadingQa):
         self.origin, self.trace = origin, trace
         self.index = 0
 
-    def snap(self, name):
-        frame = self.diagnostic_frame()
-        focus = self.foreground()
-        check(frame is not None and focus == MAIN, f'ui-unavailable:{name}')
-        pixels = adb('exec-out', 'screencap', '-p', binary=True)
-        check(pixels.startswith(b'\x89PNG\r\n\x1a\n'), f'png:{name}')
-        filename = f'frame-{self.index:02d}-{name}.png'
+    def capture_page(self, name):
+        filename = f'frame-{self.index:02d}-{name}'
         self.index += 1
-        (self.out / filename).write_bytes(pixels)
-        xml_name = filename.removesuffix('.png') + '.xml'
-        (self.out / xml_name).write_bytes(frame.xml)
-        ime = adb('shell', 'dumpsys', 'input_method')
-        shown = bool(re.search(r'mInputShown=true|mShowRequested=true', ime))
-        self.trace('frame', name=name, filename=filename, sha256=sha256(pixels).hexdigest(),
-                   xml=xml_name, xmlSha256=sha256(frame.xml).hexdigest(),
-                   foreground='app' if focus == MAIN else 'other', keyboard=shown)
+        evidence, errors = {}, []
+
+        def probe(label, read):
+            try:
+                return read()
+            except Exception as failure:
+                errors.append(f'{label}:{type(failure).__name__}')
+                return None
+
+        before = probe('foreground-before', self.foreground)
+        frame = probe('xml', self.diagnostic_frame)
+        if frame is not None:
+            xml = filename + '.xml'
+            (self.out / xml).write_bytes(frame.xml)
+            evidence.update(xml=xml, xmlSha256=sha256(frame.xml).hexdigest())
+        else:
+            errors.append('xml-unavailable')
+        pixels = probe('png', lambda: adb('exec-out', 'screencap', '-p', binary=True))
+        if pixels and pixels.startswith(b'\x89PNG\r\n\x1a\n'):
+            png = filename + '.png'
+            (self.out / png).write_bytes(pixels)
+            evidence.update(filename=png, sha256=sha256(pixels).hexdigest())
+        else:
+            errors.append('png-unavailable')
+        focus = probe('foreground-after', self.foreground)
+        if not focus or before != focus:
+            errors.append('foreground-not-stable')
+        ime = probe('ime', lambda: adb('shell', 'dumpsys', 'input_method'))
+        event = self.trace('frame', name=name, activity=focus, foreground='app' if focus == MAIN else 'other',
+                           keyboard=None if ime is None else bool(re.search(r'mInputShown=true|mShowRequested=true', ime)),
+                           captureErrors=errors, **evidence)
+        return frame, event
+
+    def snap(self, name):
+        frame, event = self.capture_page(name)
+        check(not event['captureErrors'] and event['foreground'] == 'app', f'ui-unavailable:{name}')
         return frame
+
+    def late_create_page(self, sid, xid, seed_id, seed_title, target_title):
+        boundary = wait('create-return-not-observed', lambda: create_return(self.trace.events, sid, xid))
+        # Allow the client to consume the response and navigate. Sample the resulting page, not a success predicate.
+        sleep(2)
+        frame, event = self.capture_page('C-after-late-create')
+        page = page_identity(frame.root if frame else None, event.get('activity'), seed_title, target_title)
+        self.trace('late-create-page', sid=sid, xid=xid, seed=seed_id, boundarySeq=boundary['seq'],
+                   frameSeq=event['seq'], page=page,
+                   displayedSid={'seed': seed_id, 'created': sid}.get(page))
+        check(not event['captureErrors'], 'late-create-ui-capture-incomplete')
+        return frame, event
 
     def see(self, predicate, label):
         def sample():
@@ -682,20 +745,13 @@ class Device(ReadingQa):
         ime_before = adb('shell', 'dumpsys', 'input_method')
         keyboard_before = bool(re.search(r'mInputShown=true|mShowRequested=true', ime_before))
         adb('shell', 'input', 'keyevent', 'KEYCODE_BACK')
-        focus = self.foreground()
-        frame = self.diagnostic_frame() if focus == MAIN else None
-        ime_after = adb('shell', 'dumpsys', 'input_method')
-        keyboard_after = bool(re.search(r'mInputShown=true|mShowRequested=true', ime_after))
-        pixels = adb('exec-out', 'screencap', '-p', binary=True)
-        check(pixels.startswith(b'\x89PNG\r\n\x1a\n'), f'png:{name}')
-        filename = f'frame-{self.index:02d}-{name}.png'
-        self.index += 1
-        (self.out / filename).write_bytes(pixels)
-        if keyboard_before and not keyboard_after and focus == MAIN:
-            result = 'keyboard-dismissed'
-        elif focus is None or (focus == MAIN and frame is None):
+        frame, captured = self.capture_page(name)
+        focus, keyboard_after = captured['activity'], captured['keyboard']
+        if captured['captureErrors']:
             result = 'unknown'
-        elif focus.startswith(APP + '/') and frame and (frame.labeled('New chat') or frame.labeled('新对话')):
+        elif keyboard_before and not keyboard_after and focus == MAIN:
+            result = 'keyboard-dismissed'
+        elif focus == MAIN and (list_page(frame.root, 'zh') or list_page(frame.root, 'en')):
             result = 'sessions'
         elif focus.startswith(APP + '/'):
             result = 'other-app-page'
@@ -703,12 +759,6 @@ class Device(ReadingQa):
             result = 'left-app'
         self.trace('system-back', phase='create-pending', result=result, activity=focus,
                    keyboardBefore=keyboard_before, keyboardAfter=keyboard_after)
-        xml_name = filename.removesuffix('.png') + '.xml'
-        xml = frame.xml if frame else b'<hierarchy/>'
-        (self.out / xml_name).write_bytes(xml)
-        self.trace('frame', name=name, filename=filename, sha256=sha256(pixels).hexdigest(),
-                   xml=xml_name, xmlSha256=sha256(xml).hexdigest(),
-                   foreground='app' if focus and focus.startswith(APP + '/') else 'other', keyboard=keyboard_after)
 
     def wait_draft(self, api, sid, text):
         marker = digest(text)
@@ -772,12 +822,29 @@ def row_title(api, sid):
     return api.view(sid)['session']['title']
 
 
+def remove_reverse(trace, port):
+    endpoint = f'tcp:{port}'
+    errors, mappings = [], None
+    try:
+        adb('reverse', '--remove', endpoint)
+    except Exception as failure:
+        errors.append('remove:' + type(failure).__name__)
+    try:
+        mappings = [line.split() for line in adb('reverse', '--list').splitlines()]
+        if any(len(row) >= 2 and row[-2] == endpoint for row in mappings):
+            errors.append('endpoint-still-mapped')
+    except Exception as failure:
+        errors.append('list:' + type(failure).__name__)
+    trace('reverse-removed', port=port, mappings=mappings, errors=errors)
+    check(not errors, 'reverse-removal-not-proven:' + ','.join(errors))
+
+
 @contextmanager
 def journey(relay):
     endpoint = f'tcp:{relay.server_port}'
     with ExitStack() as cleanup:
         adb('reverse', '--no-rebind', endpoint, endpoint)
-        cleanup.callback(adb, 'reverse', '--remove', endpoint)
+        cleanup.callback(remove_reverse, relay.trace, relay.server_port)
         cleanup.callback(adb, 'shell', 'am', 'force-stop', APP)
         mappings = [line.split() for line in adb('reverse', '--list').splitlines()]
         relay.trace('reverse', mappings=mappings, port=relay.server_port)
@@ -785,22 +852,37 @@ def journey(relay):
         yield
 
 
+def capture_failure(device):
+    try:
+        device.capture_page('probe-failure')
+    except Exception as failure:
+        device.trace('failure-capture-error', errorType=type(failure).__name__)
+
+
 def case(name, checkout, evidence):
     lang, kind = name.split('-')
     out = evidence / name
     trace = Trace(out)
-    with backend(checkout, trace) as (api, root, model_gate):
-        sid_seed, seed_title = api.seed(trace)
-        with Relay(api.port, trace, kind) as relay:
-            relay.model_gate = model_gate
-            device = Device(out, relay.origin, trace)
-            with journey(relay):
-                run_journey(name, lang, kind, api, root, model_gate, relay, device, trace, sid_seed, seed_title)
+    try:
+        with backend(checkout, trace) as (api, root, model_gate):
+            sid_seed, seed_title = api.seed(trace)
+            with Relay(api.port, trace, kind) as relay:
+                relay.model_gate = model_gate
+                device = Device(out, relay.origin, trace)
+                with journey(relay):
+                    adb('shell', 'pm', 'clear', APP)
+                    launch(device)
+                    try:
+                        run_journey(name, lang, kind, api, root, model_gate, relay, device, trace, sid_seed, seed_title)
+                    except Exception:
+                        capture_failure(device)
+                        raise
+    except Exception as failure:
+        trace('probe-failed', case=name, errorType=type(failure).__name__)
+        raise
 
 
 def run_journey(name, lang, kind, api, root, model_gate, relay, device, trace, sid_seed, seed_title):
-    adb('shell', 'pm', 'clear', APP)
-    launch(device)
     device.prepare_language(lang)
     device.snap('language-and-seed')
     inventory(root, api, trace, 'seed-visible')
@@ -834,14 +916,15 @@ def run_journey(name, lang, kind, api, root, model_gate, relay, device, trace, s
             device.snap('C-competing-chat-before-create-return')
             device.keyboard_back(OTHER)
             device.snap('C-competing-chat-ime-hidden')
+            created = trace.need('created', source='android', sid=sid)
+            target_title = row_title(api, sid)
             relay.release()
-            wait('create-response-resolved', lambda: relay.trace.find('resume', channel='create', sid=sid)
-                 or relay.trace.find('closed', channel='create', sid=sid))
-            frame = device.see(lambda f: f.labeled(seed_title) or f.labeled('New chat') or f.labeled('新对话'), 'C-post-late-create')
-            is_seed = frame.labeled(seed_title) is not None and (frame.labeled('Message Bangent…') or frame.labeled('给 Bangent 发消息…')) is not None
-            trace('late-create-page', sid=sid, page='seed' if is_seed else 'new-chat', seedDraftVisible=any(n.get('text') == OTHER for n in frame.fields()))
-            device.snap('C-after-late-create')
-            device.back_icon()
+            frame, event = device.late_create_page(sid, created['xid'], sid_seed, seed_title, target_title)
+            if event['foreground'] != 'app':
+                device.launch()
+                frame = device.see(lambda f: bool(f.nodes), 'foreground-restored')
+            if not list_page(frame.root, lang):
+                device.back_icon()
             device.open_seed(seed_title)
             device.chat(seed_title)
             device.snap('C-seed-draft-restored')
@@ -858,14 +941,13 @@ def run_journey(name, lang, kind, api, root, model_gate, relay, device, trace, s
         device.keyboard_back(FIRST)
         device.back_icon()
         trace('returned-to-list', target=sid)
-        listing = device.see(lambda f: f.labeled('New chat') or f.labeled('新对话'), 'D-list')
-        device.snap('D-list-after-return')
+        device.see(lambda f: list_page(f.root, lang), 'D-list')
+        listing = device.snap('D-list-after-return')
         inventory(root, api, trace, 'D-list-state')
         title = row_title(api, sid)
-        candidates = [n for n in listing.nodes if n.get('clickable') == 'true' and
-                      (n.get('text') == title or n.get('text', '').startswith((title + ',', title + '\n')))]
+        candidates = chat_rows(listing.root, title)
         if len(candidates) == 1:
-            device.tap(candidates[0])
+            device.tap(candidates[0].attrib)
             device.chat(title)
             device.snap('D-first-draft-reopened')
             device.back_icon()
@@ -978,7 +1060,7 @@ def run_journey(name, lang, kind, api, root, model_gate, relay, device, trace, s
 
 
 def smoke(checkout, evidence):
-    with backend(checkout, trace := Trace(evidence / 'smoke')) as (api, root, _):
+    with backend(checkout, trace := Trace(evidence / 'smoke')) as (api, root, model_gate):
         sid, title = api.seed(trace)
         rid = trace.find('seed', sid=sid)[0]['rid']
         snapshot = api.view(sid)
@@ -994,6 +1076,62 @@ def smoke(checkout, evidence):
               'smoke-persisted-receipt')
         check(len(proof['calls']) == 1 and proof['calls'][0][1:] == ['fake-1', 'user', digest(title)],
               'smoke-fake-provider-call')
+        target = api.read(SESSIONS, {'project': 'app'}, 201)['session']['id']
+        trace('host-created', sid=target)
+
+        def pre_prompt(stage, status, draft=''):
+            sample = inventory(root, api, trace, stage)
+            proof = json.loads((trace.out / sample['filename']).read_text())
+            observed = proof['records'][target]
+            check(observed['sessionFile']['status'] == status and observed['sessionEntries'] == []
+                  and observed['db']['prompted'] == 0 and observed['db']['draftHash'] == digest(draft)
+                  and observed['api']['draftHash'] == digest(draft) and not observed['api']['receipts']
+                  and not observed['api']['running'] and not observed['api']['messages']
+                  and len(proof['calls']) == 1, 'smoke-pre-prompt-inventory:' + stage)
+            if status == 'allocated-not-written':
+                file = root / 'pi' / observed['sessionFile']['path']
+                check(not file.exists() and file.parent.is_dir(), 'smoke-first-file-already-exists')
+            if draft:
+                check(proof['nextCursor'] is None and any(row['id'] == sid for row in proof['listed']),
+                      'smoke-unsent-list')
+                print('Observed complete API page; target listed:', any(row['id'] == target for row in proof['listed']))
+            print(f'PASS real host inventory {stage}: {status}; empty transcript and one seed-only model call')
+            return observed
+
+        pre_prompt('created-no-prompt', 'unallocated')
+        pre_prompt('opened-no-prompt', 'allocated-not-written')
+        api.read(f'{SESSIONS}/{target}/draft', {'draft': FIRST}, method='PUT')
+        pre_prompt('unsent-draft', 'allocated-not-written', FIRST)
+        with Relay(api.port, trace, 'I') as relay:
+            control = Api(relay.server_port, api.secrets)
+            control.jar = api.jar
+            rid = str(uuid4())
+            with closing(control.open(f'{SESSIONS}/{target}/prompt', {'requestId': rid, 'text': FIRST})):
+                held = trace.need('hold', channel='request', sid=target, rid=rid)
+                pre_prompt('request-held', 'allocated-not-written', FIRST)
+            closed = trace.need('closed', channel='request', sid=target, rid=rid, xid=held['xid'])
+            check(closed['reason'] == 'client-eof' and not trace.find('forward', sid=target, rid=rid),
+                  'smoke-withheld-client-boundary')
+            pre_prompt('request-not-forwarded', 'allocated-not-written', FIRST)
+        interrupted_rid, rid = rid, str(uuid4())
+        model_gate.target, model_gate.identity = digest(FIRST), dict(sid=target, rid=rid)
+        model_gate.release()
+        check(api.read(f'{SESSIONS}/{target}/prompt', {'requestId': rid, 'text': FIRST})['disposition'] == 'started',
+              'smoke-acceptance')
+        wait('smoke-accepted-settled', lambda: settled(api.view(target), rid))
+        sample = inventory(root, api, trace, 'accepted-request')
+        proof = json.loads((trace.out / sample['filename']).read_text())
+        record = proof['records'][target]
+        expected = {'requestId': rid, 'disposition': 'started'}
+        receipts = [e['data'] for e in record['sessionEntries'] if e.get('customType') == 'bangent_prompt']
+        calls = [call for call in proof['calls'] if call[1:] == ['fake-1', 'user', digest(FIRST)]]
+        computed = trace.need('model-computed', rid=rid, sid=target, text=digest(FIRST))
+        check(record['sessionFile']['status'] == 'written' and record['db']['prompted'] == 1 and receipts == [expected]
+              and record['api']['receipts'] == [rid] and interrupted_rid != rid and len(calls) == 1
+              and len(proof['calls']) == 2 and computed['replyId'] == f'fake-reply-{calls[0][0]}',
+              'smoke-accepted-pi-file-receipt-and-provider')
+        trace('host-accepted-checked', sid=target, rid=rid, interruptedRid=interrupted_rid)
+        print('PASS accepted request on the same real Pi: written file, original rid, Pi receipt and one model execution')
     print('Verified isolated real API + Pi + built-in fake provider; no Android UI claimed.')
 
 
@@ -1008,9 +1146,12 @@ def main():
     elif mode == 'smoke':
         smoke(Path(args[0]), Path(args[1]))
     elif mode == 'host-check':
-        from first_host_test import device_click_test, diagnostics_test, gate_test, handler_join_test, relay_test
+        from first_host_test import (device_click_test, diagnostics_test, gate_test, handler_join_test,
+                                     page_and_failure_test, relay_test, session_file_test)
         check(ReadingQa is not None and callable(adb) and callable(until), 'reading-qa-entry-unavailable')
         device_click_test()
+        page_and_failure_test()
+        session_file_test()
         gate_test()
         relay_test()
         handler_join_test()
@@ -1019,15 +1160,7 @@ def main():
         from first_check import self_test
         self_test()
     else:
-        try:
-            case(mode, Path(args[0]), Path(args[1]))
-        except Exception as failure:
-            out = Path(args[1]) / mode
-            out.mkdir(parents=True, exist_ok=True)
-            row = {'event': 'probe-failed', 'case': mode, 'errorType': type(failure).__name__}
-            with (out / 'timeline.jsonl').open('a') as log:
-                log.write(json.dumps(row) + '\n')
-            raise
+        case(mode, Path(args[0]), Path(args[1]))
 
 
 if __name__ == '__main__':
