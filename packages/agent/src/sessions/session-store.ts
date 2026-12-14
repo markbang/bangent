@@ -80,6 +80,7 @@ export class SessionStore {
 
   forgetProject(cwd: string) {
     this.#db.query('DELETE FROM project_briefs WHERE cwd = ?').run(cwd)
+    this.#db.query('DELETE FROM project_defaults WHERE cwd = ?').run(cwd)
   }
 
   shared(id: string) {

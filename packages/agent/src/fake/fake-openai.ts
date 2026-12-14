@@ -109,6 +109,8 @@ export class FakeProvider {
     const read = /\[\[read: (.+?)\]\]/.exec(text)
     const edit = /\[\[edit: (.+?)\|(.*?)\|(.*?)\]\]/.exec(text)
     if (last.role === 'tool') {return this.sse(reply, [`Tool said: ${text.trim()}`])}
+    const preference = /^\[\[project_default: (.+)\]\]$/.exec(text)
+    if (preference) {return this.sse(reply, [], { name: 'project_default', arguments: preference[1] })}
     const followUp = /^\[\[follow_up: (.+)\]\]$/.exec(text)
     if (followUp) {return this.sse(reply, [], { name: 'follow_up', arguments: followUp[1] })}
     const platform = /^\[\[bangent: (.+)\]\]$/.exec(text)
