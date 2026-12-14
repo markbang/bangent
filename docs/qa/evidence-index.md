@@ -1,10 +1,10 @@
 # R23 evidence index
 
-The manual workflow retains `first-native-host-<run-id>-<attempt>` and (only after the host gates pass and device job starts) `first-native-<run-id>-<attempt>` for seven days. Run data uses disposable fixture content. Preparation requires one follow-up commit after the reviewed full-run tree above the pinned candidate; the reviewed three-commit QA tree must also match.
+The manual workflow retains `first-native-host-<run-id>-<attempt>` and (only after the host gates pass and device job starts) `first-native-<run-id>-<attempt>` for seven days. Run data uses disposable fixture content. Check the five reviewed QA trees, the two-parent join and its one QA-only child against [qa.md](qa.md).
 
 | Artifact | Observations | Acceptance check |
 |---|---|---|
-| `source.tsv` | QA commit/tree, candidate commit/tree, archive hash, Bun/Pi versions, APK hash and archive comparison | Candidate must be `cc32558eecafdd491cf5e3954798395535896af4` with tree `3f0c62dd3dfbdd391847115e1345c7b8f5814c59`. Compare installed bytes separately. |
+| `source.tsv` | QA, prior QA, join and candidate commits/trees, archive hash, Bun/Pi versions, APK hash and archive comparison | Candidate must be `adf100f1bb225a178506d8900f3ae1a7922f3bb6` with tree `3695169010d3928f6efa536a7364287c9b8d17cd`. Compare installed bytes separately. |
 | `installed.json` | Emulator serial, API/ABI, KVM precondition, package and host/device APK hashes | Require SDK 35, x86_64, KVM and matching nonempty SHA-256 values. |
 | `<lang>-<case>/timeline.jsonl` | Sequenced listener, reverse, Android request, forward, hold, socket close, HTTP acceptance, SSE receipt and wire events | Join session/request IDs and per-connection `xid`. Listener start precedes reverse/journey; the post-removal reverse list and any errors precede listener stop. Failure events have sequence and monotonic time like other events. |
 | `frame-*-connect-address-entered.xml` and `.png` | Connect field after input and before credentials | XML EditText must equal the dynamically observed loopback endpoint. Match reverse-list ports, socket local port, Host and Origin. |
@@ -16,6 +16,8 @@ The manual workflow retains `first-native-host-<run-id>-<attempt>` and (only aft
 | `smoke/inventory-smoke.json` and `smoke/timeline.jsonl` | Real host API result, persisted Pi receipt and observed fake-provider call | Same session and request IDs, one matching provider call, exact fake reply and settled transcript; no device observations. |
 
 `seed-visible` inventory ties the seeded session/title to API list state and the `language-and-seed` UI nodes. `create-held` captures C/CB persistence while the actual response is withheld. `I-request-held` and the final inventory bracket a hold, client EOF and zero prompt forwards. `H-confirmations-held` occurs between both channel holds and both socket closures. Final H/S inventories include matching API and session-file receipts, one provider execution and one user/assistant turn.
+
+For C, check `C-seed-draft-held` before `release`. Match the POST `xid` through `created`, `hold`, `resume` and `wire`. Match the unique subsequent target GET by session ID, response ID and its own `xid`; join its `cursorHash` to the Android events GET `lastEventIdHash`. Only digests are retained. Compare `C-after-late-create` with both `C-consumption-sample-*` PNG/XML pairs, their capture starts, `C-first-back`, `C-returned-to-list`, the new seed snapshot and `C-seed-draft-restored`. A created chat needs its loaded empty state, two linked observations and the seed below it to establish takeover. An unlinked, single or inconsistent observation is inconclusive.
 
 The timeline's `persisted`, `seed-visible-reference`, `receivedByServer`, `piReceiptIntercepted`, `httpWire`, `sseWire` and precomputed frame-label claims have no acceptance role. Host negatives supply those success claims while removing or contradicting the underlying observations. Each must fail. Missing evidence receives `probe-failure`; valid contradictory UI nodes receive `product-red`.
 

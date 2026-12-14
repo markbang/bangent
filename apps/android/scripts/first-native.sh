@@ -13,19 +13,23 @@ case ${1:-} in
   *) echo 'Expected prepare | host-prepare | host-check | smoke | device' >&2; exit 2 ;;
 esac
 cd "$(git -C "$scripts" rev-parse --show-toplevel)"
-base=cc32558eecafdd491cf5e3954798395535896af4
-tree=3f0c62dd3dfbdd391847115e1345c7b8f5814c59
-reviewed_overlay_tree=6656ed1f20802cd92fb6fcf105867e90c6e6ffa9
-reviewed_full_run_tree=081bac9377bbe76265eef86e4c2a3a5c7fa1ad3f
+export GIT_NO_REPLACE_OBJECTS=1
 qa_sha=${GITHUB_SHA:-$(git rev-parse HEAD)}
+if [[ ${GITHUB_ACTIONS:-} == true ]] && ! [[ ${GITHUB_REF:-} == refs/heads/wt/r23-first-kvm \
+    && ${GITHUB_WORKFLOW_SHA:-} == "$qa_sha" && ${GITHUB_EVENT_NAME:-} == workflow_dispatch ]]; then
+  echo 'Expected manual dispatch of the exact reviewed QA workflow.' >&2
+  exit 1
+fi
+source_check=(python3 -B "$scripts/first_check.py" --source "$qa_sha")
+case $1 in
+  smoke|device) source_check+=("$out/source.tsv") ;;
+esac
+manifest=$("${source_check[@]}")
+base=$(awk -F '\t' '$1 == "candidate" {print $2}' <<< "$manifest")
 
 case $1 in
   host-check) exec timeout --kill-after=10s 240s python3 -B "$scripts/first_wire.py" host-check ;;
   smoke)
-    if ! grep -qxF $'verified-pristine\ttrue' "$out/source.tsv"; then
-      echo 'Run a successful pristine frozen install (host-prepare) before smoke.' >&2
-      exit 1
-    fi
     exec timeout --kill-after=20s 150s python3 -B "$scripts/first_wire.py" smoke "$checkout" "$out" ;;
   device)
     finalize_device() {
@@ -50,18 +54,6 @@ case $1 in
   prepare|host-prepare) ;;
   *) exit 2 ;;
 esac
-if ! [[ $(git rev-parse "$base^{tree}") == "$tree" && $(git rev-list --count "$base..HEAD") == 5 \
-    && $(git rev-parse HEAD~5) == "$base" && $(git rev-parse 'HEAD~2^{tree}') == "$reviewed_overlay_tree" \
-    && $(git rev-parse 'HEAD~1^{tree}') == "$reviewed_full_run_tree" ]]; then
-  echo 'Expected one follow-up commit after the reviewed full-run and three-commit QA trees above the pinned candidate.' >&2
-  exit 1
-fi
-while IFS= read -r changed; do
-  case $changed in
-    .github/workflows/android-emulator-qa.yml|apps/android/scripts/first*|docs/qa/*) ;;
-    *) echo "Unexpected non-QA overlay path: $changed" >&2; exit 1 ;;
-  esac
-done < <(git diff --name-only "$base" HEAD)
 if [[ -n $(git status --porcelain --untracked-files=all) || $(bun --version) != 1.4.5 ]]; then
   echo 'Pristine preparation requires a clean QA worktree and Bun 1.4.5.' >&2
   exit 1
@@ -76,8 +68,7 @@ mkdir "$checkout"
 git archive "$base" > "$archive"
 tar -xf "$archive" -C "$checkout"
 {
-  printf 'qa\t%s\nqa-tree\t%s\n' "$(git rev-parse HEAD)" "$(git rev-parse 'HEAD^{tree}')"
-  printf 'candidate\t%s\ncandidate-tree\t%s\n' "$base" "$tree"
+  printf '%s\n' "$manifest"
   printf 'archive-sha256\t%s\n' "$(sha256sum "$archive" | cut -d' ' -f1)"
   printf 'bun\t%s\n' "$(bun --revision)"
 } > "$out/source.tsv"

@@ -19,7 +19,8 @@ from xml.etree import ElementTree as ET
 import zlib
 import struct
 
-from first_check import BASE, TREE, FIRST, OTHER, FINAL, FRAMES, MAIN, digest, evaluate_case, evaluate_selection
+from first_check import (FIRST, OTHER, FINAL, FRAMES, LATE_FRAMES, MAIN, PINS, create_consumption,
+                         digest, evaluate_case, evaluate_selection)
 
 
 def require(condition, label):
@@ -79,6 +80,18 @@ def fixture(directory, name):
         emit('request', xid=xid, path=path, method=method, source='android',
              host=f'127.0.0.1:{port}', origin=origin, localPort=port, peerHost='127.0.0.1')
 
+    def snapshot(key, session, display, text, receipts):
+        path = f'/api/sessions/{session}'
+        request(key, path)
+        emit('forward', sid=session, xid=key)
+        fields = dict(sid=session, xid=key, responseSid=session, titleHash=digest(display),
+                      draft=digest(text), cursorHash=digest(session + ':0'), receipts=receipts)
+        emit('snapshot', status=200, **fields)
+        emit('wire', channel='snapshot', **fields)
+        request(key + '-events', path + '/events')
+        events[-1]['lastEventIdHash'] = fields['cursorHash']
+        emit('forward', sid=session, xid=key + '-events')
+
     def written(record, file):
         record.update(sessionFile=dict(status='written', path=f'sessions/fixture/{file}.jsonl'),
                       fileSha256='a' * 64, sessionEntries=[dict(type='session', id=file)])
@@ -91,6 +104,7 @@ def fixture(directory, name):
 
     seed_record = record(seed, title, prompted=1)
     written(seed_record, 'seed')
+    seed_record['api']['receipts'] = ['seed-request']
     target = record(sid, target_title)
     state = dict(records={seed: seed_record, sid: target}, calls=[[1, 'fake-1', 'user', digest(title)]],
                  listed=[dict(id=seed, title=title)], nextCursor=None)
@@ -108,22 +122,45 @@ def fixture(directory, name):
     inventory('seed-visible')
     request('create-transport', '/api/sessions', 'POST')
     emit('create', source='android', xid='create-transport')
+    emit('forward', sid=None, xid='create-transport')
     emit('created', source='android', xid='create-transport', sid=sid, status=201)
     if kind in ('C', 'CB'):
-        emit('hold', channel='create', sid=sid, xid='create-transport')
+        held = dict(channel='create', sid=sid, xid='create-transport', source='android')
+        emit('hold', **held)
         inventory('create-held')
+        seed_text = (title, 'ack: ' + title, composer)
         if kind == 'C':
-            events.append(frame(directory, 'C-competing-chat-ime-hidden', (title, composer), OTHER))
+            snapshot('seed-snapshot', seed, title, '', ['seed-request'])
+            request('seed-draft', f'/api/sessions/{seed}/draft', 'PUT')
+            emit('draft', sid=seed, xid='seed-draft', source='android', draft=digest(OTHER))
+            emit('forward', sid=seed, xid='seed-draft', draft=digest(OTHER))
+            emit('draft-ack', sid=seed, xid='seed-draft', status=200, draft=digest(OTHER))
+            emit('draft-persisted', sid=seed, draft=digest(OTHER))
+            for label in FRAMES[kind][:2]:
+                events.append(frame(directory, label, seed_text, OTHER))
+            seed_record['db']['draftHash'] = seed_record['api']['draftHash'] = digest(OTHER)
+            inventory('C-seed-draft-held')
         else:
             emit('system-back', phase='create-pending', result='sessions', keyboardBefore=False, keyboardAfter=False)
-        emit('resume', channel='create', sid=sid, xid='create-transport')
-        emit('wire', channel='create', sid=sid, xid='create-transport')
+        emit('release')
+        emit('resume', **held)
+        emit('wire', **held)
         if kind == 'C':
             boundary_index = len(events) - 1
-            events.append(frame(directory, 'C-after-late-create', (title, composer), OTHER))
-            emit('late-create-page', sid=sid, seed=seed, xid='create-transport', page='seed', displayedSid=seed,
-                 boundarySeq=boundary_index, frameSeq=len(events) - 1)
-        emit('draft-persisted', sid=seed, draft=digest(OTHER))
+            for label in LATE_FRAMES:
+                if label == LATE_FRAMES[1]:
+                    snapshot('target-snapshot', sid, target_title, '', [])
+                emit('capture-start', name=label)
+                events.append(frame(directory, label, seed_text, OTHER))
+                emit('late-create-page', name=label, sid=sid, seed=seed, xid='create-transport', page='seed',
+                     displayedSid=seed, boundarySeq=boundary_index, frameSeq=len(events) - 1)
+            emit('late-create-back')
+            events.append(frame(directory, 'C-first-back', (new_chat, title)))
+            events.append(frame(directory, 'C-returned-to-list', (new_chat, title)))
+            snapshot('reopen-seed', seed, title, OTHER, ['seed-request'])
+            events.append(frame(directory, 'C-seed-draft-restored', seed_text, OTHER))
+        else:
+            emit('draft-persisted', sid=seed, draft=digest(OTHER))
         seed_record['db']['draftHash'] = seed_record['api']['draftHash'] = digest(OTHER)
     elif kind == 'D':
         target['db']['draftHash'] = target['api']['draftHash'] = digest(FIRST)
@@ -202,11 +239,14 @@ def gate_test(output=None):
                 require(result['status'] == 'pass', f'positive {name}: {result}')
                 (root / name / 'timeline.jsonl').write_text(''.join(json.dumps(event) + '\n' for event in events))
         apk = '1' * 64
-        (root / 'source.tsv').write_text(f'qa\tsynthetic-qa\ncandidate\t{BASE}\ncandidate-tree\t{TREE}\nverified-pristine\ttrue\ndebug-apk-sha256\t{apk}\n')
+        qa = 'a' * 40
+        manifest = {'qa': qa, 'qa-tree': 'b' * 40, 'join': 'c' * 40, 'prior-qa': 'd' * 40, **PINS,
+                    'archive-sha256': 'e' * 64, 'verified-pristine': 'true', 'debug-apk-sha256': apk}
+        (root / 'source.tsv').write_text(''.join(f'{key}\t{value}\n' for key, value in manifest.items()))
         (root / 'installed.json').write_text(json.dumps(dict(sdk=35, abi='x86_64', kvm=True, apkSha256=apk, deviceSha256=apk)))
-        require(evaluate_selection(root, 'all', 'synthetic-qa')['status'] == 'pass', 'full synthetic selection')
+        require(evaluate_selection(root, 'all', qa)['status'] == 'pass', 'full synthetic selection')
         if output is not None:
-            (root / 'synthetic-verdict.json').write_text(json.dumps(evaluate_selection(root, 'all', 'synthetic-qa'), indent=2) + '\n')
+            (root / 'synthetic-verdict.json').write_text(json.dumps(evaluate_selection(root, 'all', qa), indent=2) + '\n')
             (root / 'SYNTHETIC.txt').write_text('Host-generated fixtures only. PNGs are 1x1 synthetic pixels. All device/provenance values are fabricated test inputs.\n')
         print('PASS complete synthetic fixtures: 12 cases and selection gate, with hash-verified PNG/XML/state files')
 
@@ -293,26 +333,90 @@ def gate_test(output=None):
             observed = next(row for row in events if row['event'] == 'late-create-page')
             observed.update(page='sessions', displayedSid=None, seedDraftVisible=True)
         negative('en-C', 'actual list after late create even with literal draft-success flag', contradictory_ui,
-                 'late-create-took-over-competing-chat', status='product-red')
+                 'late-create-page-identity-not-proven:C-after-late-create', no_red=True)
 
-        def created_page(events, add_snapshot=True):
-            change_frame(events, 'C-after-late-create',
-                         frame(root / 'en-C', 'late-created-page', ('Untitled', 'Message Bangent…')))
-            observed = next(row for row in events if row['event'] == 'late-create-page')
-            observed.update(page='created', displayedSid='observed-created-id')
-            if add_snapshot:
-                req = next(row for row in events if row['event'] == 'request')
-                events[observed['frameSeq']:observed['frameSeq']] = [
-                    dict(req, xid='late-snapshot', path='/api/sessions/observed-created-id', method='GET'),
-                    dict(event='snapshot', sid='observed-created-id', xid='late-snapshot', status=200),
-                    dict(event='wire', channel='snapshot', sid='observed-created-id', xid='late-snapshot')]
-                observed['frameSeq'] += 3
-        negative('en-C', 'late-created actual page with matching Android snapshot', created_page,
-                 'late-create-took-over-competing-chat', status='product-red')
-        negative('en-C', 'late-created title without Android snapshot', lambda rows: created_page(rows, False),
-                 'late-create-page-identity-not-proven', no_red=True)
+        def find(rows, event, **keys):
+            return next(row for row in rows if row['event'] == event and keys.items() <= row.items())
+
+        def created_page(events, language='en', samples=LATE_FRAMES[1:]):
+            directory = root / (language + '-C')
+            composer, greeting = ('Message Bangent…', 'Say hello') if language == 'en' else ('给 Bangent 发消息…', '打个招呼')
+            for label in samples:
+                change_frame(events, label, frame(directory, 'late-created-' + label, ('Untitled', greeting, composer)))
+                find(events, 'late-create-page', name=label).update(page='created', displayedSid='observed-created-id')
+            change_frame(events, 'C-first-back', frame(directory, 'back-to-seed', ('HarborSynthetic', 'ack: HarborSynthetic', composer), OTHER))
+
+        for language in ('en', 'zh'):
+            negative(language + '-C', language + ' confirmed takeover after seed, cursor follow and two created frames',
+                     lambda rows: created_page(rows, language), 'late-create-took-over-competing-chat', status='product-red')
+
+        unproven = 'late-create-android-consumption-unproven'
+        def unconsumed(rows):
+            for row in rows:
+                if row.get('xid', '').startswith('target-snapshot'):
+                    row.update(event='client-consumed-create', consumed=True)
+        negative('en-C', 'first seed frame lost the competing draft',
+                 lambda rows: change_frame(rows, LATE_FRAMES[0], frame(root / 'en-C', 'blank-draft',
+                                                                       ('HarborSynthetic', 'Message Bangent…'))),
+                 'late-create-initial-seed-draft-unproven', no_red=True)
+        negative('en-C', 'wire and stable seed with only literal consumed flags', unconsumed, unproven, no_red=True)
+        negative('en-C', 'stable created title without Android snapshot',
+                 lambda rows: (created_page(rows), unconsumed(rows)), unproven, no_red=True)
         negative('en-C', 'resume without response on wire or observed EOF',
                  lambda rows: discard(rows, 'wire', channel='create'), 'create-boundary-not-resolved', no_red=True)
+        negative('en-C', 'socket EOF is not proof of Android cancellation',
+                 lambda rows: find(rows, 'wire', channel='create').update(event='closed', reason='client-eof'),
+                 'late-create-wire-chain-not-proven', no_red=True)
+        negative('en-C', 'snapshot delivered without cursor follow',
+                 lambda rows: discard(rows, 'request', xid='target-snapshot-events'), unproven, no_red=True)
+        for label, event, xid, fields in (
+            ('snapshot of wrong session', 'request', 'target-snapshot', dict(path='/api/sessions/observed-seed-id')),
+            ('snapshot from host', 'request', 'target-snapshot', dict(source='host')),
+            ('response body for different session', 'snapshot', 'target-snapshot', dict(responseSid='another-sid')),
+            ('snapshot wire missing transport link', 'wire', 'target-snapshot', dict(xid='another-xid')),
+            ('subscription from host', 'request', 'target-snapshot-events', dict(source='host')),
+            ('subscription for another session', 'request', 'target-snapshot-events', dict(path='/api/sessions/another/events')),
+            ('subscription for unrelated cursor', 'request', 'target-snapshot-events', dict(lastEventIdHash=digest('other'))),
+            ('subscription has no cursor proof', 'request', 'target-snapshot-events', dict(lastEventIdHash=None)),
+        ):
+            negative('en-C', label, lambda rows: find(rows, event, xid=xid).update(fields), unproven, no_red=True)
+
+        def late_subscription(rows):
+            follow = [r for r in rows if r.get('xid') == 'target-snapshot-events']
+            discard(rows, 'request', xid='target-snapshot-events')
+            discard(rows, 'forward', xid='target-snapshot-events')
+            index = rows.index(find(rows, 'late-create-back'))
+            rows[index:index] = follow
+            for row in rows:
+                if row['event'] == 'late-create-page':
+                    row['frameSeq'] = rows.index(find(rows, 'frame', name=row['name']))
+        negative('en-C', 'consumed only after both seed observations', late_subscription, unproven, no_red=True)
+        negative('en-C', 'one observation of takeover', lambda rows: created_page(rows, samples=LATE_FRAMES[2:]),
+                 'late-create-page-not-stable', no_red=True)
+        negative('en-C', 'single post-consumption frame', lambda rows: discard(rows, 'frame', name=LATE_FRAMES[2]),
+                 'missing-frame:' + LATE_FRAMES[2], no_red=True)
+        negative('en-C', 'two observations reuse first frame files',
+                 lambda rows: change_frame(rows, LATE_FRAMES[2], find(rows, 'frame', name=LATE_FRAMES[1])),
+                 'late-create-reused-capture', no_red=True)
+        negative('en-C', 'takeover without seed draft ack',
+                 lambda rows: (created_page(rows), find(rows, 'draft-ack').update(status=503)),
+                 'competing-chat-before-return-unproven', no_red=True)
+        negative('en-C', 'competing PUT without retained API/DB sample',
+                 lambda rows: discard(rows, 'inventory', stage='C-seed-draft-held'),
+                 'inventory-unverifiable:C-seed-draft-held', no_red=True)
+        negative('en-C', 'ambiguous second target request after both samples',
+                 lambda rows: rows.insert(rows.index(find(rows, 'late-create-back')),
+                                          dict(find(rows, 'request', xid='target-snapshot'), xid='later-snapshot')),
+                 unproven, no_red=True)
+        negative('en-C', 'wrong create xid on observed page',
+                 lambda rows: find(rows, 'late-create-page', name=LATE_FRAMES[2]).update(xid='wrong'),
+                 'late-create-page-identity-not-proven:' + LATE_FRAMES[2], no_red=True)
+        negative('en-C', 'created label contradicts XML',
+                 lambda rows: find(rows, 'late-create-page', name=LATE_FRAMES[2]).update(page='created', displayedSid='observed-created-id'),
+                 'late-create-page-identity-not-proven:' + LATE_FRAMES[2], no_red=True)
+        negative('en-C', 'created chat after back but no fresh seed snapshot',
+                 lambda rows: (created_page(rows), find(rows, 'snapshot', xid='reopen-seed').update(draft=digest(''))),
+                 'late-create-back-stack-or-reopen-unproven', no_red=True)
 
         def rewrite_inventory(name, events, stage, suffix, edit):
             directory = root / name
@@ -392,7 +496,8 @@ def relay_test():
                 self.wfile.flush()
                 self.server.cancelled.wait(5)
                 return
-            body = b'{"ok":true}'
+            body = (b'{"session":{"id":"C-sid","title":"Untitled"},"cursor":"fixture:51","draft":""}'
+                    if self.path == '/api/sessions/C-sid' else b'{"ok":true}')
             self.send_response(200)
             self.send_header('Content-Length', str(len(body)))
             self.end_headers()
@@ -408,8 +513,9 @@ def relay_test():
                 self.end_headers()
                 self.wfile.write(body)
                 return
-            body = b'{"disposition":"started"}'
-            self.send_response(200)
+            creating = self.path == '/api/sessions'
+            body = b'{"session":{"id":"C-sid"}}' if creating else b'{"disposition":"started"}'
+            self.send_response(201 if creating else 200)
             self.send_header('Content-Length', str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -450,6 +556,25 @@ def relay_test():
                 with socket.socket() as closed:
                     require(closed.connect_ex(('127.0.0.1', relay.server_port)) != 0, 'relay listener still accepts')
                 print('PASS Relay creation -> real HTTP service -> held request -> ' + ('exception' if exceptional else 'normal') + ' teardown')
+            with wire.Relay(upstream.server_port, trace, 'C') as relay:
+                headers = {'User-Agent': 'Bangent-Android/synthetic-host'}
+                with closing(HTTPConnection('127.0.0.1', relay.server_port, timeout=2)) as client:
+                    client.request('POST', '/api/sessions', b'{}', headers)
+                    held = trace.need('hold', channel='create', sid='C-sid')
+                    relay.release()
+                    require(json.loads(client.getresponse().read())['session']['id'] == 'C-sid', 'C response id')
+                boundary = trace.need('wire', channel='create', xid=held['xid'])
+                with closing(HTTPConnection('127.0.0.1', relay.server_port, timeout=2)) as client:
+                    client.request('GET', '/api/sessions/C-sid', headers=headers)
+                    snapshot = json.loads(client.getresponse().read())
+                trace.need('wire', channel='snapshot', sid='C-sid')
+                require(not create_consumption(trace.events, boundary, 'C-sid', 'Untitled'), 'wire alone is not consumption')
+                with closing(HTTPConnection('127.0.0.1', relay.server_port, timeout=2)) as client:
+                    client.request('GET', '/api/sessions/C-sid/events', headers={**headers, 'Last-Event-ID': snapshot['cursor']})
+                    require(client.getresponse().status == 200, 'C subscription response')
+                    require(create_consumption(trace.events, boundary, 'C-sid', 'Untitled'), 'C subscription not linked')
+                require(snapshot['cursor'] not in (trace.out / 'timeline.jsonl').read_text(), 'raw cursor in timeline')
+            print('PASS real loopback C host simulation: held POST -> snapshot -> cursor-linked events GET, digest only')
             with wire.Relay(upstream.server_port, trace, 'H') as held_relay:
                 held_relay.target = 'accepted-sid'
                 with closing(socket.create_connection(('127.0.0.1', held_relay.server_port), timeout=2)) as http:
@@ -599,31 +724,66 @@ def page_and_failure_test():
 
     with tempfile.TemporaryDirectory(prefix='first-page-test-') as tmp:
         root = Path(tmp)
-        for title in ('Harbor', 'Untitled'):
+        for title in ('Harbor', 'Untitled', 'Unexpected'):
             trace = wire.Trace(root / title)
             device = wire.Device(trace.out, None, trace)
             raw = (f'<hierarchy><node package="{wire.APP}" text="{title}" content-desc=""/>'
                    f'<node package="{wire.APP}" text="" content-desc="Message Bangent…"/></hierarchy>').encode()
             trace('resume', channel='create', sid='new', xid='request')
+            clock = [trace.start]
+
+            def advance(_):
+                clock[0] += 1
+                if not trace.find('wire'):
+                    trace('wire', channel='create', sid='new', xid='request')
+                elif title != 'Unexpected' and not trace.find('snapshot'):
+                    trace('request', source='android', method='GET', path='/api/sessions/new', xid='get')
+                    trace('forward', sid='new', xid='get')
+                    fields = dict(xid='get', sid='new', responseSid='new', titleHash=digest('Untitled'),
+                                  draft=digest(''), cursorHash=digest('new:1'), receipts=[])
+                    trace('snapshot', status=200, **fields)
+                    trace('wire', channel='snapshot', **fields)
+                    trace('request', source='android', method='GET', path='/api/sessions/new/events', xid='sub',
+                          lastEventIdHash=fields['cursorHash'])
+                    trace('forward', sid='new', xid='sub')
 
             def after_capture():
                 require(bool(trace.find('wire', channel='create')), 'captured before actual wire')
+                clock[0] += 1
                 return wire.Frame(raw)
 
             with (patch.object(device, 'see', side_effect=AssertionError('must not wait for a success page')),
                   patch.object(device, 'diagnostic_frame', side_effect=after_capture),
                   patch.object(device, 'foreground', return_value=MAIN),
-                  patch.object(wire, 'sleep', side_effect=lambda *_: trace('wire', channel='create', sid='new', xid='request')
-                               if not trace.find('wire') else None),
+                  patch.object(wire, 'monotonic', side_effect=lambda: clock[0]), patch.object(wire, 'sleep', side_effect=advance),
                   patch.object(wire, 'adb', side_effect=lambda *args, **kw: png() if kw.get('binary') else '')):
-                _, item = device.late_create_page('new', 'request', 'seed', 'Harbor', 'Untitled')
-            expected = ('seed', 'seed') if title == 'Harbor' else ('created', 'new')
-            observed, = trace.find('late-create-page')
-            require((observed['page'], observed['displayedSid']) == expected and
-                    observed['boundarySeq'] < item['seq'] == observed['frameSeq'] and
-                    (trace.out / item['xml']).read_bytes() == raw and (trace.out / item['filename']).read_bytes() == png(),
-                    'actual late-create capture')
-            print(f'PASS synthetic actual {title} page captured after wire, with both raw files and session identity')
+                device.late_create_page('new', 'request', 'seed', 'Harbor', 'Untitled')
+            expected = {'Harbor': ('seed', 'seed'), 'Untitled': ('created', 'new'), 'Unexpected': ('unknown-chat', None)}[title]
+            for label in LATE_FRAMES:
+                observed, = trace.find('late-create-page', name=label)
+                item, = trace.find('frame', name=label)
+                require((observed['page'], observed['displayedSid']) == expected and
+                        observed['boundarySeq'] < item['seq'] == observed['frameSeq'] and
+                        (trace.out / item['xml']).read_bytes() == raw and (trace.out / item['filename']).read_bytes() == png(),
+                        'actual late-create capture')
+            if title != 'Unexpected':
+                require(trace.find('frame')[0]['seq'] < trace.find('forward', xid='sub')[0]['seq']
+                        < trace.find('capture-start')[1]['seq'], 'did not wait for consumption before both samples')
+            print(f'PASS synthetic actual {title} page recorded before and after consumption wait, raw PNG/XML retained')
+
+        for title, previous, expected_backs in (('seed', 'New chat', 1), ('created', 'Harbor', 2)):
+            trace = wire.Trace(root / ('pop-' + title))
+            device = wire.Device(trace.out, None, trace)
+            def screen(text):
+                return wire.Frame(f'<hierarchy><node package="{wire.APP}" text="{text}"/></hierarchy>'.encode())
+            with (patch.object(device, 'back_icon') as back,
+                  patch.object(device, 'snap', side_effect=[screen(previous), screen('New chat'), screen('Harbor')]) as snap,
+                  patch.object(device, 'open_seed') as reopen):
+                device.reopen_after_create(screen(title), {'foreground': 'app'}, 'Harbor', 'en')
+                require(back.call_count == expected_backs and [args[0][0] for args in snap.call_args_list]
+                        == ['C-first-back', 'C-returned-to-list', 'C-seed-draft-restored'], 'unexpected Back journey')
+                reopen.assert_called_once_with('Harbor')
+            print(f'PASS simulated {title} page pops {expected_backs} chat(s) before fresh seed reopen')
 
         @contextmanager
         def backend(*_):

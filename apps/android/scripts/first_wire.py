@@ -22,7 +22,7 @@ import traceback
 from uuid import uuid4
 import runpy
 
-from first_check import chat_rows, create_return, list_page, page_identity, valid_listing
+from first_check import LATE_FRAMES, chat_rows, create_consumption, create_return, list_page, page_identity, read_source, valid_listing
 from first_diagnostics import FAKE_KEY, FIXTURE_LOGIN as LOGIN, redact, save_stream
 
 ROOT = Path(__file__).resolve().parent
@@ -543,9 +543,12 @@ class Handler(BaseHTTPRequestHandler):
         body = self.rfile.read(size)
         check(len(body) == size and not self.headers.get('Transfer-Encoding'), 'body-framing')
         xid = uuid4().hex
+        meta = {}
+        if r.kind == 'C' and endpoint == 'events' and self.headers.get('last-event-id'):
+            meta['lastEventIdHash'] = digest(self.headers['last-event-id'])
         r.trace('request', xid=xid, source=source, method=self.command, path=path,
                 host=self.headers.get('Host'), origin=self.headers.get('Origin'),
-                localPort=self.connection.getsockname()[1], peerHost=self.client_address[0])
+                localPort=self.connection.getsockname()[1], peerHost=self.client_address[0], **meta)
         fields = dict(sid=sid, xid=xid)
         if create:
             r.trace('create', source=source, xid=xid)
@@ -595,6 +598,10 @@ class Handler(BaseHTTPRequestHandler):
             elif snap:
                 result = json.loads(answer) if response.status == 200 else {}
                 fields.update(receipts=result.get('view', {}).get('promptReceipts', []), draft=digest(result.get('draft', '')))
+                if r.kind == 'C':
+                    session = result.get('session', {})
+                    fields.update(responseSid=session.get('id'), titleHash=digest(session.get('title') or ''),
+                                  cursorHash=digest(result.get('cursor') or ''))
                 r.trace('snapshot', **fields, status=response.status)
                 channel = 'snapshot'
                 if r.kind == 'H' and sid == r.target and r.submitted.is_set() and not r.released.is_set():
@@ -665,16 +672,36 @@ class Device(ReadingQa):
         return frame
 
     def late_create_page(self, sid, xid, seed_id, seed_title, target_title):
-        boundary = wait('create-return-not-observed', lambda: create_return(self.trace.events, sid, xid))
-        # Allow the client to consume the response and navigate. Sample the resulting page, not a success predicate.
-        sleep(2)
-        frame, event = self.capture_page('C-after-late-create')
-        page = page_identity(frame.root if frame else None, event.get('activity'), seed_title, target_title)
-        self.trace('late-create-page', sid=sid, xid=xid, seed=seed_id, boundarySeq=boundary['seq'],
-                   frameSeq=event['seq'], page=page,
-                   displayedSid={'seed': seed_id, 'created': sid}.get(page))
-        check(not event['captureErrors'], 'late-create-ui-capture-incomplete')
+        deadline = monotonic() + 12
+        while monotonic() < deadline and not create_return(self.trace.events, sid, xid):
+            sleep(.1)
+        boundary = create_return(self.trace.events, sid, xid) or {}
+        for name in LATE_FRAMES:
+            if name == LATE_FRAMES[1] and boundary.get('event') == 'wire':
+                deadline = monotonic() + 12
+                while monotonic() < deadline and not create_consumption(self.trace.events, boundary, sid, target_title):
+                    sleep(.1)
+            self.trace('capture-start', name=name)
+            frame, event = self.capture_page(name)
+            page = page_identity(frame.root if frame else None, event.get('activity'), seed_title, target_title)
+            self.trace('late-create-page', name=name, sid=sid, xid=xid, seed=seed_id, boundarySeq=boundary.get('seq'),
+                       frameSeq=event['seq'], page=page, displayedSid={'seed': seed_id, 'created': sid}.get(page))
         return frame, event
+
+    def reopen_after_create(self, frame, event, seed_title, lang):
+        if event['foreground'] != 'app':
+            self.launch()
+            frame = self.see(lambda f: bool(f.nodes), 'foreground-restored')
+        if frame and not list_page(frame.root, lang):
+            self.trace('late-create-back')
+            self.back_icon()
+            # A late push stacks the new chat above the existing chat, not directly above the list.
+            previous = self.snap('C-first-back')
+            if not list_page(previous.root, lang):
+                self.back_icon()
+        self.snap('C-returned-to-list')
+        self.open_seed(seed_title)
+        self.snap('C-seed-draft-restored')
 
     def see(self, predicate, label):
         def sample():
@@ -786,7 +813,7 @@ def install(checkout, out):
           and adb('shell', 'getprop', 'ro.product.cpu.abi') == 'x86_64', 'device-not-api35-kvm-x86')
     apk = checkout / 'apps/android/app/build/outputs/apk/debug/app-debug.apk'
     expected = sha256(apk.read_bytes()).hexdigest()
-    check(f'debug-apk-sha256\t{expected}' in (out / 'source.tsv').read_text(), 'apk-hash-source')
+    check(read_source(out / 'source.tsv').get('debug-apk-sha256') == expected, 'apk-hash-source')
     adb('install', str(apk), timeout=90)
     package_path = re.fullmatch(r'package:(/data/app/[A-Za-z0-9_/~.=+\-]+/base\.apk)', adb('shell', 'pm', 'path', APP))
     check(package_path is not None, 'installed-apk-path')
@@ -909,6 +936,7 @@ def run_journey(name, lang, kind, api, root, model_gate, relay, device, trace, s
             device.back_icon()
             device.open_seed(seed_title)
             device.snap('C-seed-draft-restored')
+            inventory(root, api, trace, 'C-created-no-prompt')
         else:
             device.open_seed(seed_title)
             device.enter(OTHER)
@@ -916,19 +944,15 @@ def run_journey(name, lang, kind, api, root, model_gate, relay, device, trace, s
             device.snap('C-competing-chat-before-create-return')
             device.keyboard_back(OTHER)
             device.snap('C-competing-chat-ime-hidden')
+            inventory(root, api, trace, 'C-seed-draft-held')
             created = trace.need('created', source='android', sid=sid)
             target_title = row_title(api, sid)
             relay.release()
-            frame, event = device.late_create_page(sid, created['xid'], sid_seed, seed_title, target_title)
-            if event['foreground'] != 'app':
-                device.launch()
-                frame = device.see(lambda f: bool(f.nodes), 'foreground-restored')
-            if not list_page(frame.root, lang):
-                device.back_icon()
-            device.open_seed(seed_title)
-            device.chat(seed_title)
-            device.snap('C-seed-draft-restored')
-        inventory(root, api, trace, 'C-created-no-prompt')
+            try:
+                frame, event = device.late_create_page(sid, created['xid'], sid_seed, seed_title, target_title)
+                device.reopen_after_create(frame, event, seed_title, lang)
+            finally:
+                inventory(root, api, trace, 'C-created-no-prompt')
 
     elif kind == 'D':
         device.click('New chat', '新对话')
