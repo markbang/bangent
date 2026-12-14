@@ -56,11 +56,13 @@ export function parsePageCursor(raw: string): SessionCursor | undefined {
 export class SessionStore {
   readonly #db: Database
   readonly #clock = { last: 0 }
+  readonly #notifications: boolean
   #closed = false
 
   /** `path`: the SQLite file, or `:memory:`. Defaults to `BANGENT_DB` or `<cwd>/.data/bangent.sqlite`. */
-  constructor({ path }: { path?: string } = {}) {
+  constructor({ path, notifications = false }: { path?: string; notifications?: boolean } = {}) {
     this.#db = openDatabase(path)
+    this.#notifications = notifications
   }
 
   /** The sessions of one account; every query is limited to its rows. */
@@ -114,11 +116,27 @@ export class SessionStore {
   /** A new run supersedes the last result. Publish its outcome atomically with clearing the recovery marker. */
   markRun(id: string, running: boolean, result?: SessionResult): void {
     if (result) {
-      this.#db.query(`UPDATE sessions SET run_started_at = NULL, result_id = ?, result_outcome = ?, updated_at = ? WHERE session_id = ? AND ${live}`)
-        .run(result.id, result.outcome, nextTime(this.#clock), id)
+      const now = nextTime(this.#clock)
+      this.#db.query(`UPDATE sessions SET run_started_at = NULL, result_id = ?, result_outcome = ?, updated_at = ?,
+        notify_at = CASE WHEN archived = 0 AND shared = 0 AND user_id = (SELECT user_id FROM users ORDER BY created_at, rowid LIMIT 1) THEN ? END,
+        notify_until = ? WHERE session_id = ? AND ${live}`)
+        .run(result.id, result.outcome, now, this.#notifications ? now + 15_000 : null, this.#notifications ? now + 600_000 : null, id)
     } else {
-      this.#db.query('UPDATE sessions SET run_started_at = ?, result_id = NULL, result_outcome = NULL WHERE session_id = ?').run(running ? Date.now() : null, id)
+      this.#db.query('UPDATE sessions SET run_started_at = ?, result_id = NULL, result_outcome = NULL, notify_at = NULL WHERE session_id = ?').run(running ? Date.now() : null, id)
     }
+  }
+
+  /** Claim one unread result. A crashed sender leaves it eligible for retry in a minute. */
+  claimNotification(now: number) {
+    if (!this.#notifications) {return null}
+    return this.#db.query<SessionResult, [number, number]>(`UPDATE sessions SET notify_at = ?1 WHERE session_id = (
+      SELECT session_id FROM sessions WHERE notify_at <= ?2 AND notify_until > ?2 AND ${live}
+      AND result_id IS NOT NULL AND shared = 0 AND archived = 0 ORDER BY notify_at LIMIT 1
+    ) RETURNING result_id AS id, result_outcome AS outcome`).get(now + 60_000, now)
+  }
+
+  finishNotification(resultId: string) {
+    this.#db.query('UPDATE sessions SET notify_at = NULL WHERE notify_at IS NOT NULL AND result_id = ?').run(resultId)
   }
 
   /** Sessions whose run the previous server stopped in the middle of, oldest first (ADR 0020). */
@@ -260,17 +278,17 @@ export class OwnerSessions {
   }
 
   setShared(id: string, shared: boolean): SessionRow | undefined {
-    this.#db.query('UPDATE sessions SET shared = ? WHERE session_id = ? AND user_id = ?').run(shared ? 1 : 0, id, this.userId)
+    this.#db.query('UPDATE sessions SET shared = ?1, notify_at = CASE WHEN ?1 = 0 THEN notify_at END WHERE session_id = ?2 AND user_id = ?3').run(shared ? 1 : 0, id, this.userId)
     return this.get(id)
   }
 
   setArchived(id: string, archived: boolean): SessionRow | undefined {
-    this.#db.query('UPDATE sessions SET archived = ? WHERE session_id = ? AND user_id = ?').run(archived ? 1 : 0, id, this.userId)
+    this.#db.query('UPDATE sessions SET archived = ?1, notify_at = CASE WHEN ?1 = 0 THEN notify_at END WHERE session_id = ?2 AND user_id = ?3').run(archived ? 1 : 0, id, this.userId)
     return this.get(id)
   }
 
   acknowledgeResult(id: string, resultId: string): boolean {
-    return this.#db.query(`UPDATE sessions SET result_id = NULL, result_outcome = NULL WHERE session_id = ? AND user_id = ? AND result_id = ? AND ${live}`)
+    return this.#db.query(`UPDATE sessions SET result_id = NULL, result_outcome = NULL, notify_at = NULL WHERE session_id = ? AND user_id = ? AND result_id = ? AND ${live}`)
       .run(id, this.userId, resultId).changes > 0
   }
 
@@ -289,7 +307,7 @@ export class OwnerSessions {
    */
   markDeleted(id: string): number | undefined {
     const at = Date.now()
-    return this.#db.query(`UPDATE sessions SET deleted_at = ?, run_started_at = NULL WHERE session_id = ? AND user_id = ? AND ${live}`).run(at, id, this.userId).changes > 0 ? at : undefined
+    return this.#db.query(`UPDATE sessions SET deleted_at = ?, run_started_at = NULL, notify_at = NULL WHERE session_id = ? AND user_id = ? AND ${live}`).run(at, id, this.userId).changes > 0 ? at : undefined
   }
 
   /** Brings back a deleted session whose window is still open. */

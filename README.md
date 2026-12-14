@@ -8,6 +8,10 @@ A self-hosted web client for [Pi](https://pi.dev), for one owner. Start a coding
 
 Pi keeps working when you leave. Open the conversation list on Web or Android to see which chats need input, have a new reply or failed. Viewing the latest result clears its marker across devices. Stopping a run isn't a failure, and a new run replaces the previous marker. These are in-app updates, not system notifications.
 
+For optional lock-screen alerts, subscribe to an access-controlled private topic in the [ntfy](https://ntfy.sh/) mobile app. Set `BANGENT_NTFY_URL=https://ntfy.example.com/topic` (letters, digits, underscores or hyphens in the topic) and `BANGENT_NTFY_TOKEN` (publish only) in `deploy/.env`, then run `docker compose up -d --wait agent`. Keep the token out of the URL. Off by default.
+
+The agent only sends for the owner's private, unarchived chats still unread after 15 seconds. The service sees the time and outcome, never the project, title, transcript or chat link. Reading, sharing, archiving, deleting or starting another run cancels pending alerts. Transient failures retry once a minute for up to 10 minutes from completion. Delivery can be missed or duplicated; it never marks a result read.
+
 ## Pick up a project in a fresh chat
 
 Open a private chat in the same project and ask “Where did we leave off?” No commands needed. For an immediate handoff, Pi includes completed assistant reply excerpts from up to three recent private chats in this account and project (about 1,000 characters each, from the last 128 KiB of each transcript). It skips archived, deleted and running chats.
