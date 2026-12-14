@@ -10,7 +10,7 @@ const staleAfterMs = 24 * 60 * 60_000
  */
 export async function resumeInterruptedRuns({ store, hosts, log = (line) => process.stdout.write(`${line}\n`), now = Date.now() }: { store: SessionStore; hosts: SessionHosts; log?: (line: string) => void; now?: number }): Promise<void> {
   const inFlight = store.runsInFlight()
-  hosts.onRun((id, running) => store.markRun(id, running))
+  hosts.onRun((id, running, result) => store.markRun(id, running, result))
   for (const run of inFlight) {
     if (now - run.startedAt > staleAfterMs) {
       store.markRun(run.id, false)

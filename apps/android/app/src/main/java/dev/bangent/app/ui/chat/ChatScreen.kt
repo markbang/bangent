@@ -47,6 +47,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
@@ -171,15 +172,22 @@ import dev.bangent.app.ui.theme.Radius
 import dev.bangent.app.ui.theme.TextStyles
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import java.text.NumberFormat
 
 @Composable
-fun ChatScreen(viewModel: ChatViewModel, onBack: () -> Unit, onOpen: (String) -> Unit, onFiles: (String?) -> Unit) {
+fun ChatScreen(
+    viewModel: ChatViewModel,
+    onBack: () -> Unit,
+    onOpen: (String) -> Unit,
+    onFiles: (String?) -> Unit,
+    onResultVisible: (String) -> Unit = {},
+) {
     val state by viewModel.state.collectAsStateWithLifecycle()
-    ChatScreen(state = state, actions = viewModel, onBack = onBack, onOpen = onOpen, onFiles = onFiles, model = viewModel)
+    ChatScreen(state = state, actions = viewModel, onBack = onBack, onOpen = onOpen, onFiles = onFiles, model = viewModel, onResultVisible = onResultVisible)
 }
 
 @Composable
@@ -193,6 +201,7 @@ internal fun ChatScreen(
     onPasteClipboardImageOverride: (() -> Unit)? = null,
     model: ChatViewModel? = null,
     history: SessionHistorySearch? = model?.historySearch,
+    onResultVisible: (String) -> Unit = {},
 ) {
     val snackbar = remember { SnackbarHostState() }
     val context = LocalContext.current
@@ -398,6 +407,7 @@ internal fun ChatScreen(
                             readingPaused = searchOpen || !active,
                             readingVisit = readingVisit,
                             onJumpChange = { jumpToBottom = it },
+                            onResultVisible = onResultVisible,
                             onSaveReading = {
                                 if (!searchOpen && lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
                                     model?.saveReading(state.readingGeneration, it)
@@ -1013,6 +1023,7 @@ private fun Thread(
     readingPaused: Boolean,
     readingVisit: ReadingVisit,
     onJumpChange: ((() -> Unit)?) -> Unit,
+    onResultVisible: (String) -> Unit,
     onSaveReading: (ReadingPosition?) -> Unit,
     onPreviewImage: (UserImage) -> Unit,
     modifier: Modifier,
@@ -1042,6 +1053,24 @@ private fun Thread(
     }
     var retainedBottomGap by remember(end, awaiting, tail, last?.id, submission) { mutableIntStateOf(0) }
     var scrollState by remember { mutableStateOf(ThreadScrollState()) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val resultId = state.view.resultId
+    if (!resultId.isNullOrBlank() && state.loaded && !state.deleted && !state.running && !readingPaused &&
+        !covered && !apart && last != null && scrollState.hasPositionedInitial
+    ) {
+        LaunchedEffect(resultId, last.id, lifecycle) {
+            // Wait for this transcript's layout, not a restored history window or a previous frame.
+            withFrameNanos { }
+            snapshotFlow {
+                val layout = listState.layoutInfo
+                layout.visibleItemsInfo.any { item ->
+                    item.key == last.id && item.offset < layout.viewportEndOffset &&
+                        item.offset + item.size > layout.viewportStartOffset
+                }
+            }.first { it }
+            if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) onResultVisible(resultId)
+        }
+    }
     val befores = state.earlierBefore to state.historyBefore
     var previousHistory by remember { mutableStateOf(befores) }
     val prepend = if (scrollState.hasPositionedInitial && previousHistory != befores) {

@@ -8,6 +8,7 @@ import { useI18n } from '../i18n/locale'
 import { translator } from '../i18n/translate'
 import type { Translate } from '../i18n/translate'
 import { LoadingSkeleton, LoadingStatus } from './loading-skeleton'
+import { sessionStatus } from './session-attention'
 import { railStyles } from './rail-styles'
 import { sessionTimePresentation, useSessionNow } from './session-time'
 
@@ -177,17 +178,19 @@ const styles = create({
     textOverflow: 'ellipsis',
     whiteSpace: 'nowrap',
   },
-  unconfirmedRow: {
+  stackedRow: {
     flexDirection: 'column',
     alignItems: 'stretch',
     gap: 0,
   },
-  unconfirmedMeta: {
+  stackedMeta: {
     marginInlineStart: 0,
     minWidth: 0,
   },
-  unconfirmedProject: { flexShrink: 1 },
-  unconfirmedLabel: {
+  stackedProject: { flexShrink: 1 },
+  attention: { color: color.iris },
+  failure: { color: color.bad },
+  statusLabel: {
     flexShrink: 0,
     marginInlineEnd: 'auto',
     fontSize: type.captionSize,
@@ -480,6 +483,8 @@ export function ConversationList({
 
   const renderSessionRow = (session: Session, isArchivedRow = false) => {
     const pending = unconfirmed.get(session.id)
+    const status = sessionStatus(session)
+    const stacked = !!pending || (!!status && status !== 'running')
     const label = pending && session.title === untitled && !session.hasMessages ? pending : sessionLabel(session.title, session.hasMessages, t)
     const current = session.id === activeId
     const project = labelled ? projectName(session.project) : undefined
@@ -492,7 +497,7 @@ export function ConversationList({
         data-archived={isArchivedRow ? 'true' : undefined}
         title={project ? `${label} — ${project}` : label}
         aria-current={current ? 'page' : undefined}
-        style={[railStyles.item, styles.row, !!pending && styles.unconfirmedRow, isArchivedRow && onRestore !== undefined && styles.archivedRowButton, current && railStyles.current]}
+        style={[railStyles.item, styles.row, stacked && styles.stackedRow, isArchivedRow && onRestore !== undefined && styles.archivedRowButton, current && railStyles.current]}
         ref={(node: HTMLButtonElement | null) => {
           if (node) {rowRefs.current.set(session.id, node)}
           else {rowRefs.current.delete(session.id)}
@@ -505,18 +510,20 @@ export function ConversationList({
         onKeyDown={(event) => onRowKeyDown(event, session)}
       >
         <span {...props(styles.title, !pending && !session.hasMessages && styles.placeholder)}>{label}</span>
-        {pending || project || session.hasMessages || session.running ? (
-          <span {...props(styles.meta, !!pending && styles.unconfirmedMeta)}>
-            {pending ? <span {...props(styles.unconfirmedLabel)}>
+        {stacked || project || session.hasMessages || session.running ? (
+          <span {...props(styles.meta, stacked && styles.stackedMeta)}>
+            {status && status !== 'running' ? <span {...props(styles.statusLabel, status === 'error' ? styles.failure : styles.attention)}>
+              {t(`nav.${status}`)}
+            </span> : pending ? <span {...props(styles.statusLabel)}>
               {t('nav.unconfirmed')}{pendingIds.length > 1 ? ` ${pendingIds.indexOf(session.id) + 1}` : ''}
             </span> : null}
-            {project ? <span data-testid="session-project" {...props(styles.project, !!pending && styles.unconfirmedProject)}>{project}</span> : null}
+            {project ? <span data-testid="session-project" {...props(styles.project, stacked && styles.stackedProject)}>{project}</span> : null}
             {time ? (
               <span data-testid="session-time" title={time.title} {...props(styles.time, !current && styles.timeIdle)}>
                 {time.label}
               </span>
             ) : null}
-            {session.running ? <span {...props(styles.live)}><Spinner label={t('nav.running')} /></span> : null}
+            {status === 'running' ? <span {...props(styles.live)}><Spinner label={t('nav.running')} /></span> : null}
           </span>
         ) : null}
       </Button>

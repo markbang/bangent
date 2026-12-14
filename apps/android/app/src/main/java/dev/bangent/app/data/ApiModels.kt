@@ -44,7 +44,15 @@ data class SessionSummaryDto(
     val running: Boolean = false,
     val updatedAt: Long = 0,
     val cwd: String? = null,
+    val result: SessionResultDto? = null,
+    val waiting: Boolean = false,
 )
+
+@Serializable
+data class SessionResultDto(val id: String, val outcome: String)
+
+@Serializable
+data class AckResultBody(val resultId: String)
 
 @Serializable
 data class SessionsDto(
@@ -133,6 +141,7 @@ data class ViewDto(
     val editorText: EditorTextDto? = null,
     val turns: List<TurnDto> = emptyList(),
     val state: JsonObject = JsonObject(emptyMap()),
+    val resultId: String? = null,
 )
 
 @Serializable

@@ -87,6 +87,15 @@ export function sessionRoutes(app: AgentRoutes, { pi, deleted }: RouteDeps, { ac
     return c.json({ session: summary(row) }, 201)
   })
 
+  app.post('/api/sessions/:id/result/ack', async (c) => {
+    const row = rowOf(c)
+    const { resultId } = await readJson(c, '{ "resultId": string }')
+    if (typeof resultId !== 'string' || !/^[a-f0-9-]{36}$/.test(resultId)) {throw new ApiError(400, 'invalid-body', 'Send a result id from the transcript.')}
+    const owner = ownerSessions(c)
+    if (owner.acknowledgeResult(row.id, resultId)) {rail.changed(owner, row.id)}
+    return c.body(null, 204)
+  })
+
   app.post('/api/sessions/:id/trust', async (c) => {
     const row = rowOf(c)
     const { choice } = await readJson(c, '{ "choice": "trust" | "trust-parent" | "distrust" }')

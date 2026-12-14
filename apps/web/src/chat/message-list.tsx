@@ -1,5 +1,5 @@
 import { Button, Disclosure, Spinner } from '@bangent/ui'
-import { breakpoint, color, radius, space, type } from '@bangent/ui/tokens.stylex'
+import { border, breakpoint, color, radius, space, type } from '@bangent/ui/tokens.stylex'
 import type { SessionView } from '@bangent/sdk'
 import { create, props } from '@stylexjs/stylex'
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
@@ -37,6 +37,8 @@ const styles = create({
     textAlign: 'start',
   },
   assistant: { minWidth: 0 },
+  resultRow: { position: 'relative' },
+  resultEnd: { position: 'absolute', bottom: 0, insetInlineStart: 0, width: border.hairline, height: border.hairline, pointerEvents: 'none' },
   awaiting: {
     display: 'inline-flex',
     alignItems: 'center',
@@ -230,9 +232,11 @@ export const MessageList = memo(function MessageList({
             </li>
           )
         }
+        const result = index === blocks.length - 1 && view.resultId !== undefined
         return (
-          <li key={block.id} aria-label={t('common.bangent')} data-testid={block.kind === 'text' ? 'assistant-message' : undefined} data-reading-anchor={anchor} {...props(styles.assistant)}>
+          <li key={block.id} aria-label={t('common.bangent')} data-testid={block.kind === 'text' ? 'assistant-message' : undefined} data-reading-anchor={anchor} {...props(styles.assistant, result && styles.resultRow)}>
             <AssistantBlock block={block} last={index === blocks.length - 1} running={view.running} sessionId={sessionId} />
+            {result ? <span aria-hidden="true" data-result-end="" {...props(styles.resultEnd)} /> : null}
           </li>
         )
       })}

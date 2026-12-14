@@ -19,6 +19,7 @@ import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.swipeLeft
 import com.github.takahirom.roborazzi.captureRoboImage
 import dev.bangent.app.data.ProjectDto
+import dev.bangent.app.data.SessionResultDto
 import dev.bangent.app.data.SessionSummaryDto
 import dev.bangent.app.ui.BangentPreviewSurface
 import dev.bangent.app.ui.DeviceQualifiers
@@ -39,6 +40,24 @@ import org.robolectric.annotation.GraphicsMode
 class SessionsScreenUiTest {
     @get:Rule
     val composeRule = createComposeRule()
+
+    @Test
+    @Config(qualifiers = DeviceQualifiers.EN_LIGHT_412)
+    fun resultLabelsGiveConfirmationPriorityOverRunningAndError() {
+        val reply = SessionSummaryDto(id = "a", title = "A", result = SessionResultDto("1", "reply"))
+        val error = SessionSummaryDto(id = "b", title = "B", result = SessionResultDto("2", "error"))
+        val waiting = error.copy(id = "c", title = "C", waiting = true, running = true)
+        val state = SessionsUiState(loading = false, sessions = listOf(reply, error, waiting))
+        composeRule.setContent {
+            BangentPreviewSurface(darkTheme = false) {
+                SessionsScreen(state, FakeSessionsActions(), {}, {})
+            }
+        }
+        composeRule.onNodeWithText("New reply").assertIsDisplayed()
+        composeRule.onNodeWithText("Failed").assertIsDisplayed()
+        composeRule.onNodeWithText("Needs input").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Running").assertDoesNotExist()
+    }
 
     @Test
     @Config(qualifiers = DeviceQualifiers.EN_LIGHT_412)

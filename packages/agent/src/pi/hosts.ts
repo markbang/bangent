@@ -1,3 +1,4 @@
+import type { SessionResult } from '@bangent/protocol'
 import { LiveSession } from './live-session';
 import type { LiveSessionStart } from './live-session';
 import type { ProjectBrief } from '../projects/project-brief'
@@ -17,6 +18,8 @@ export interface SessionHostsOptions {
   log?: (line: string) => void
 }
 
+type RunListener = (id: string, running: boolean, result?: SessionResult) => void
+
 type Host = { live: LiveSession; version: string; identity: { id: string } }
 
 /** One Pi per bangent session that is in use, started on demand and closed when idle. */
@@ -25,7 +28,8 @@ export class SessionHosts {
   readonly #hosts = new Map<string, Host>()
   readonly #starting = new Map<string, Promise<LiveSession>>()
   readonly #sweeper: ReturnType<typeof setInterval>
-  readonly #runListeners = new Set<(id: string, running: boolean) => void>()
+  readonly #runListeners = new Set<RunListener>()
+  onActivityChange?: (id: string) => void
   readonly #spentListeners = new Set<(id: string, live: LiveSession) => void>()
   #closed = false
 
@@ -37,7 +41,7 @@ export class SessionHosts {
   }
 
   /** Calls `listener` when Pi starts or settles a run in any session, with the session's current id. */
-  onRun(listener: (id: string, running: boolean) => void): () => void {
+  onRun(listener: RunListener): () => void {
     this.#runListeners.add(listener)
     return () => this.#runListeners.delete(listener)
   }
@@ -143,11 +147,12 @@ export class SessionHosts {
     const version = this.#version(spec.cwd)
     const sessionFile = previous?.sessionFile || spec.sessionFile
     const identity = { id }
-    const onRun = (running: boolean) => {
-      for (const listener of this.#runListeners) {listener(identity.id, running)}
+    const onRun: LiveSessionStart['onRun'] = (running, result) => {
+      for (const listener of this.#runListeners) {listener(identity.id, running, result)}
     }
     const onSpent = () => this.#spent(identity.id, live)
     const live: LiveSession = await LiveSession.start({ ...this.#options.start(spec, () => identity.id), cwd: spec.cwd, ...(sessionFile && { sessionFile }), onRun, onSpent })
+    live.onActivityChange = () => this.onActivityChange?.(identity.id)
     this.#hosts.set(id, { live, version, identity })
     void live.ended.then(() => {
       if (this.#hosts.get(identity.id)?.live === live && !this.#starting.has(identity.id)) {this.#hosts.delete(identity.id)}

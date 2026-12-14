@@ -37,6 +37,7 @@ import { ScrollThumb } from './scroll-thumb'
 import { ThemeToggle, themeActionLabel, useTheme } from './theme-toggle'
 import { CommandMenu } from './commands'
 import type { ChatCommand } from './commands'
+import { observeResultEnd, watchResult } from './session-attention'
 import { useSession } from './use-session'
 import { HistoryEdge } from './history-edge'
 import { useTranscriptWindow } from './use-transcript-window'
@@ -91,25 +92,17 @@ const message = (error: unknown) => (error instanceof Error ? error.message : St
 
 const desk = () => typeof window !== 'undefined' && window.matchMedia('(pointer: fine)').matches
 
-/**
- * The session a desk opens with the cursor in the composer: one a pointer picked, or one Undo brought back. Held outside the
- * page, which remounts when the pick leaves the new-session page.
- */
-let picked: string | undefined
-
-/** The rail's project scope. Held outside the page for the same reason: the page remounts between the new-session page and a session. */
-let scopePreference: string | undefined
-
 export function ChatPage({ sessionId: routeId, project: routeProject, readingOwner }: { sessionId?: string; project?: string; readingOwner?: string | undefined }) {
   const { t } = useI18n()
   const navigate = useNavigate()
   const [created, setCreated] = useState<string>()
+  const { sessions, loading: sessionsLoading, rename, setView, ...rail } = useLiveSessions()
   /**
    * On a desk, the new-session page and a session picked with the pointer open with the cursor in the composer; a phone waits
    * for a tap rather than raise its keyboard.
    */
   const [focusRequest, setFocusRequest] = useState<number | undefined>(() =>
-    desk() && (routeId === undefined || routeId === picked) ? 0 : undefined)
+    desk() && (routeId === undefined || routeId === rail.picked) ? 0 : undefined)
   const [starting, setStarting] = useState(false)
   const [startError, setStartError] = useState<string>()
   const [settings, setSettings] = useState<SettingsView | undefined>(() => peek<SettingsView>('settings'))
@@ -117,7 +110,6 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   const [chosenThinking, setChosenThinking] = useState<string>()
   const creation = useRef(0)
   const sessionId = routeId
-  const { sessions, loading: sessionsLoading, rename, setView, ...rail } = useLiveSessions()
   const [projectList, setProjects] = useState<ReadonlyArray<Project> | undefined>(() => peek<ProjectList>('projects')?.projects)
   const [listFailed, setListFailed] = useState(false)
   const projects = projectList ?? noProjects
@@ -136,7 +128,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   }
   const [collapsed, setCollapsed] = useState(false)
   const [query, setQuery] = useState('')
-  const [scope, setScope] = useState(() => routeProject ?? scopePreference ?? allProjects)
+  const [scope, setScope] = useState(() => routeProject ?? rail.scopePreference ?? allProjects)
   const [sheetQuery, setSheetQuery] = useState('')
   const [sharingId, setSharingId] = useState<string>()
   const transcriptSearchInputRef = useRef<HTMLInputElement>(null)
@@ -305,7 +297,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   if (hadContent && sessionId !== contentSession) {setContentSession(sessionId)}
   const firstPrompt = sessionId === undefined || (ready && !hadContent && asks.length === 0)
   const visibleSessions = sessions.filter((session) => session.id !== deleted?.id && (
-    session.archived || session.hasMessages || session.id === activeId || rail.unconfirmed.has(session.id)
+    session.archived || session.hasMessages || session.waiting || session.result || session.id === activeId || rail.unconfirmed.has(session.id)
   ))
   const activeSession = sessions.find((session) => session.id === activeId) ?? rail.archived.find((session) => session.id === activeId)
   const shareAction = t('nav.shareSession')
@@ -316,9 +308,25 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   const renameAction = t('nav.renameSession')
   const deleteAction = t('nav.deleteSession')
   const activeLabel = sessionId === undefined ? t('nav.newSession') : activeSession ? sessionLabel(activeSession.title, activeSession.hasMessages, t) : snapshot ? sessionLabel(snapshot.session.title, hasMessages, t) : ''
+  const hasModal = sheetOpen || newProjectOpen || deleteTarget !== null || sharingId !== undefined || commandsOpen
+  const covered = hasModal || (stacked && preview !== null) || searchOpen || location !== undefined
+  const readingHistory = reading.restoring || transcriptWindow.apart || showJump
+  const resultId = covered || readingHistory ? undefined : view?.resultId
+  useLayoutEffect(() => {
+    const root = scrollRef.current
+    if (!root) {return}
+    return watchResult(document, sessionId, resultId, (read) => observeResultEnd(root, read),
+      api.sessions.acknowledgeResult, (error) => warn('Marking a chat result as read failed', error))
+  }, [sessionId, resultId, scrollRef])
+
+  const needsAttention = visibleSessions.some((session) => session.waiting || session.result)
   useEffect(() => {
-    document.title = activeLabel === '' ? 'bangent' : `${activeLabel} · bangent`
-  }, [activeLabel])
+    const title = activeLabel === '' ? 'bangent' : `${activeLabel} · bangent`
+    const update = () => {document.title = needsAttention && document.visibilityState === 'hidden' ? `● ${title}` : title}
+    update()
+    document.addEventListener('visibilitychange', update)
+    return () => document.removeEventListener('visibilitychange', update)
+  }, [activeLabel, needsAttention])
   const orderedProjects = useMemo(() => orderProjects(projects), [projects])
   /** Without one in the URL, a new chat goes where the server would put it: the first project, else the workspace root. */
   const currentProject = sessionId === undefined ? (routeProject ?? orderedProjects[0]?.id ?? '.') : (snapshot?.session.project ?? '.')
@@ -344,7 +352,8 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
 
   const selectSession = (id: string, focus = false) => {
     unsent.leave()
-    picked = focus && desk() ? id : undefined
+    const picked = focus && desk() ? id : undefined
+    rail.setPicked(picked)
     if (picked !== undefined) {setFocusRequest((count) => (count ?? 0) + 1)}
     creation.current++
     setCreated(undefined)
@@ -403,7 +412,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
    * own project comes back through here, so the rail never hides the conversation it is showing.
    */
   const selectScope = (next: string) => {
-    scopePreference = next
+    rail.setScopePreference(next)
     setScope(next)
     if (sessionId === undefined) {void navigate({ to: '/', search: next === allProjects || next === '.' ? {} : { project: next }, replace: true })}
   }
@@ -433,7 +442,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
       setProjects((current) => [...(current ?? []).filter((entry) => entry.id !== created.id), created].sort((a, b) => a.name.localeCompare(b.name)))
       setNewProjectOpen(false)
       setProjectName('')
-      scopePreference = created.id
+      rail.setScopePreference(created.id)
       setScope(created.id)
       if (moveCurrent) {await switchProject(created.id)}
       else {newSession(created.id)}
@@ -684,7 +693,6 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   const onShortcut = useEffectEvent((event: KeyboardEvent) => {
     if (event.isComposing || event.defaultPrevented) {return}
     if (!isEditableTarget(event.target) && ['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) {reading.cancel()}
-    const hasModal = sheetOpen || newProjectOpen || deleteTarget !== null || sharingId !== undefined || commandsOpen
     if (searchOpen && event.key === 'Escape' && !event.metaKey && !event.ctrlKey && !event.altKey && !hasModal) {
       event.preventDefault()
       closeTranscriptSearch()
@@ -1194,7 +1202,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
         forget('projects')
         setDeleteTarget(null)
         if (activeScope === deleteTarget.id) {
-          scopePreference = allProjects
+          rail.setScopePreference(allProjects)
           setScope(allProjects)
         }
         if (currentProject === deleteTarget.id) {

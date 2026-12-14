@@ -69,6 +69,17 @@ class ChatReducerTest {
     private fun record(json: String): JsonObject = Json.parseToJsonElement(json).jsonObject
 
     @Test
+    fun `snapshot and settled events carry only the delivered result`() {
+        val snapshot = Json.decodeFromString<SnapshotDto>("""{"view":{"resultId":"a"}}""")
+        assertEquals("a", snapshot.view.resultId)
+        val running = ChatReducer.fold(snapshot.view, record("""{"type":"agent_start"}""")).view
+        assertNull(running.resultId)
+        val settled = ChatReducer.fold(running, record("""{"type":"agent_settled","resultId":"b"}""")).view
+        assertEquals("b", settled.resultId)
+        assertNull(ChatReducer.fold(settled, record("""{"type":"agent_settled"}""")).view.resultId)
+    }
+
+    @Test
     fun `streams assistant text`() {
         var view = ViewDto()
         view = ChatReducer.fold(view, record("""{"type":"agent_start"}""")).view

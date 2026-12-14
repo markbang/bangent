@@ -149,6 +149,7 @@ export function createClient({ baseUrl = '', fetch: send = (input, init) => glob
     },
 
     sessions: {
+      acknowledgeResult: async (id: string, resultId: string) => void (await call(paths.acknowledgeResult(id), jsonBody('POST', { resultId }))),
       setShared: async (id: string, shared: boolean): Promise<SessionSummary> => (await read<SessionAnswer>(paths.session(id), jsonBody('PATCH', { shared }))).session,
       list: (query: SessionListQuery = {}, options?: CallOptions): Promise<SessionListPage> =>
         read<SessionListPage>(`${paths.sessions}${pageQuery(query)}`, { ...options }),

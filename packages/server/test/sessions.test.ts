@@ -116,6 +116,7 @@ describe('a session is the CLI in a project directory', () => {
     expect((await server.call('POST', `/api/sessions/${id}/abort`)).body).toEqual({ ok: true })
     const { records, view } = await following
     expect(records.at(-1)).toEqual({ type: 'agent_settled', aborted: true })
+    expect((await page(server, '')).sessions[0].result).toBeUndefined()
     expect(view.messages.at(-1)).toMatchObject({ role: 'assistant', stopReason: 'aborted' })
     await server.prompt(id, 'Still there?')
     const again = await follow(server, id, settled)
@@ -225,10 +226,12 @@ describe('a session is the CLI in a project directory', () => {
     const sent = server.prompt(id, '/ask')
     const asked = await follow(server, id, (view) => view.dialogs.length > 0, { from: snapshot })
     const dialog = asked.view.dialogs[0]
+    expect((await page(server, '')).sessions[0].waiting).toBe(true)
     expect(dialog).toMatchObject({ method: 'select', title: 'Which colour?', options: ['red', 'blue'] })
     expect((await server.call('POST', `/api/sessions/${id}/ui/${dialog.id}`, { value: 'blue' })).body).toEqual({ ok: true })
     const answered = await follow(server, id, (view) => view.notices.some((notice) => notice.message === 'picked blue'), { from: { ...snapshot, view: asked.view, cursor: asked.last } })
     expect(answered.view.dialogs).toEqual([])
+    expect((await page(server, '')).sessions[0].waiting).toBeUndefined()
     expect((await sent).body).toEqual({ disposition: 'handled' })
     expect((await server.call('POST', `/api/sessions/${id}/ui/${dialog.id}`, { value: 'red' })).status).toBe(404)
   }, 30_000)
@@ -520,6 +523,56 @@ describe('the rail reads one page at a time', () => {
     expect((await server.call('GET', '/api/sessions?limit=101')).status).toBe(400)
     expect((await server.call('GET', '/api/sessions?scope=no-such-project')).status).toBe(400)
   })
+
+  test('unread results survive restart, and an old device cannot clear a newer failure', async () => {
+    const first = await start()
+    const id = await first.session()
+    const from = await first.snapshot(id)
+    await first.prompt(id, 'first reply')
+    const { view } = await follow(first, id, settled, { from })
+    expect(view.resultId).toBeString()
+    await first.close()
+
+    const server = await start(first.base)
+    const snapshot = await server.snapshot(id)
+    expect(snapshot.view.resultId).toBe(view.resultId)
+    expect((await page(server, '')).sessions[0].result).toEqual({ id: view.resultId!, outcome: 'reply' })
+    await server.prompt(id, '[[http:400]]')
+    const failed = await follow(server, id, settled, { from: snapshot })
+    const resultId = failed.view.resultId
+    expect(resultId).toBeString()
+    expect(resultId).not.toEqual(view.resultId)
+    const ack = (value: unknown) => server.call('POST', `/api/sessions/${id}/result/ack`, { resultId: value })
+    expect((await ack(123)).status).toBe(400)
+    expect((await ack(view.resultId)).status).toBe(204)
+    expect(server.store.forOwner('another-owner').acknowledgeResult(id, resultId!)).toBe(false)
+    const current = (await page(server, '')).sessions[0]
+    expect(current.result).toEqual({ id: resultId!, outcome: 'error' })
+    expect((await ack(resultId)).status).toBe(204)
+    expect((await ack(resultId)).status).toBe(204)
+    expect((await server.snapshot(id)).view.resultId).toBeUndefined()
+    expect((await page(server, '')).sessions[0].updatedAt).toBe(current.updatedAt)
+  }, 30_000)
+
+  test('without a transcript connection the list stream delivers the result, then its acknowledgement', async () => {
+    const server = await start()
+    const id = await server.session()
+    const response = await server.request('GET', '/api/sessions', undefined, { accept: 'text/event-stream' })
+    const events = frames<SessionListEvent>(response)
+    expect((await events.next()).value?.record).toEqual({ type: 'ready' })
+    await server.prompt(id, 'private report')
+    let delivered = false
+    for await (const { record } of events) {
+      if (record.type !== 'upsert' || record.session.id !== id) {continue}
+      if (delivered && !record.session.result) {return}
+      if (!record.session.result) {continue}
+      expect(record.session.running).toBe(false)
+      expect(record.session.result).toEqual({ id: expect.any(String), outcome: 'reply' })
+      delivered = true
+      await server.call('POST', `/api/sessions/${id}/result/ack`, { resultId: record.session.result.id })
+    }
+    throw new Error('Missing result or acknowledgement on the session list')
+  }, 15_000)
 
   test('the stream says it listens first, then carries only what changed', async () => {
     const server = await start()

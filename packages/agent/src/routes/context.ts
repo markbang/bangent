@@ -61,9 +61,19 @@ export function sessionAccess({ pi, sessions, heartbeatMs }: RouteDeps) {
 
   const summary = (row: SessionRow): SessionSummary => ({ id: row.id, title: row.title, project: projects.idOf(row.cwd), ...(row.archived && { archived: true }), ...(row.shared && { shared: true }) })
 
-  const listEntry = (row: SessionRow): SessionListEntry => ({ ...summary(row), hasMessages: row.hasMessages, running: hosts.get(row.id)?.active ?? false, updatedAt: row.updatedAt })
+  function listEntry(row: SessionRow): SessionListEntry {
+    const live = hosts.get(row.id)
+    return {
+      ...summary(row), hasMessages: row.hasMessages, updatedAt: row.updatedAt, running: live?.active ?? false,
+      ...(live?.view.dialogs.length && { waiting: true }),
+      ...(row.result && { result: row.result }),
+    }
+  }
   const rail = sessionListStream(listEntry, heartbeatMs)
-  const observe = (live: LiveSession, owner: OwnerSessions, id: string) => { live.onActivityChange = () => rail.changed(owner, id) }
+  hosts.onActivityChange = (id) => {
+    const owner = sessions.ownerOf(id)
+    if (owner) {rail.changed(owner, id)}
+  }
 
   function rowOf(c: Context<AgentEnv>): SessionRow {
     const id = sessionIdOf(c)
@@ -76,7 +86,6 @@ export function sessionAccess({ pi, sessions, heartbeatMs }: RouteDeps) {
   /** The session's Pi, started if needed; the session keeps the file Pi named, so the next Pi resumes it. */
   async function ensure(c: Context<AgentEnv>, row: SessionRow): Promise<LiveSession> {
     const live = await hosts.ensure(row.id, { ...specOf(row), brief: sessions.projectBrief(row.id, row.cwd) })
-    observe(live, ownerSessions(c), row.id)
     if (live.sessionFile && live.sessionFile !== row.piSessionFile) {sessions.setPiSessionFile(row.id, live.sessionFile)}
     return live
   }
@@ -94,7 +103,7 @@ export function sessionAccess({ pi, sessions, heartbeatMs }: RouteDeps) {
   /** The session's Pi only if it is up: answering a dialog or stopping never starts one. */
   const liveOf = (row: SessionRow) => hosts.get(row.id)
 
-  return { activity, ownerSessions, summary, listEntry, rail, observe, rowOf, ensure, hostOf, liveOf }
+  return { activity, ownerSessions, summary, listEntry, rail, rowOf, ensure, hostOf, liveOf }
 }
 
 export type SessionAccess = ReturnType<typeof sessionAccess>

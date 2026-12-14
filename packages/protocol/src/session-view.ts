@@ -38,6 +38,8 @@ export type SessionView = {
   /** Arguments of tool calls still streaming, as the raw JSON so far, by content index. */
   partialArgs: Record<number, string>
   tools: Record<string, ToolRun>
+  /** A result delivered on this transcript, not merely advertised in the rail. */
+  resultId?: string | undefined
   /** Between `agent_start` and `agent_settled`. */
   running: boolean
   /** A new run has been accepted or started but has no visible assistant output yet. */
@@ -173,9 +175,9 @@ function finishedTools(tools: Record<string, ToolRun>): Record<string, ToolRun> 
 export function applyRecord(view: SessionView, record: SessionRecord): SessionView {
   switch (record.type) {
     case 'agent_start':
-      return { ...view, running: true, awaitingResponse: !view.running || view.awaitingResponse }
+      return { ...view, resultId: undefined, running: true, awaitingResponse: !view.running || view.awaitingResponse }
     case 'agent_settled':
-      return { ...view, running: false, awaitingResponse: false, retry: null, streaming: null, partialArgs: {}, tools: finishedTools(view.tools) }
+      return { ...view, resultId: record.resultId, running: false, awaitingResponse: false, retry: null, streaming: null, partialArgs: {}, tools: finishedTools(view.tools) }
     case 'message_start':
       if (record.message.role !== 'assistant') {return view}
       return { ...view, awaitingResponse: view.awaitingResponse && !hasVisibleOutput(record.message), streaming: { ...record.message, content: [...record.message.content] }, partialArgs: {} }

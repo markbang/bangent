@@ -25,11 +25,12 @@ export function transcriptRoutes(app: AgentRoutes, { pi, heartbeatMs, sseQueueLi
     try {
       const live = await ensure(c, row)
       const { messages, tools } = live.view
+      const resultId = rowOf(c).result?.id
       if (c.req.query('trace') === 'summary') {
         const page = summaryPage(messages, messages.length)
         return c.json({
           ...base,
-          view: { ...summaryView(live.view), messages: page.messages },
+          view: { ...summaryView(live.view), resultId, messages: page.messages },
           cursor: live.cursor,
           history: { before: beforeCursor(live.transcriptEpoch, page.start) },
           traceEpoch: live.transcriptEpoch,
@@ -43,6 +44,7 @@ export function transcriptRoutes(app: AgentRoutes, { pi, heartbeatMs, sseQueueLi
         ...base,
         view: {
           ...live.view,
+          resultId,
           messages: compact ? page.map(compactMessage) : page,
           // Keep unsaved live results; saved calls already have a deferred result in the transcript.
           tools: saved ? Object.fromEntries(Object.entries(tools).map(([id, run]) => [id, saved.has(id) ? {

@@ -1,3 +1,4 @@
+import type { SessionResult } from '@bangent/protocol'
 import { ProjectBrief } from '../projects/project-brief'
 import type { Database } from 'bun:sqlite'
 import { openDatabase } from '@bangent/internal/database'
@@ -14,6 +15,7 @@ export type SessionRow = {
   archived: boolean
   shared: boolean
   hasMessages: boolean
+  result?: SessionResult
   updatedAt: number
   createdAt: number
 }
@@ -28,9 +30,9 @@ export type SessionQuery = { archived: boolean; cwd?: string; q?: string; before
 
 export type SessionCounts = { counts: Array<{ cwd: string; count: number }>; archived: number }
 
-type Row = { session_id: string; title: string; cwd: string | null; pi_session_file: string | null; draft: string; archived: 0 | 1; shared: 0 | 1; prompted: 0 | 1; updated_at: number; created_at: number }
+type Row = { session_id: string; title: string; cwd: string | null; pi_session_file: string | null; draft: string; archived: 0 | 1; shared: 0 | 1; prompted: 0 | 1; result_id: string | null; result_outcome: SessionResult['outcome'] | null; updated_at: number; created_at: number }
 
-const columns = 'session_id, title, cwd, pi_session_file, draft, archived, shared, prompted, updated_at, created_at'
+const columns = 'session_id, title, cwd, pi_session_file, draft, archived, shared, prompted, result_id, result_outcome, updated_at, created_at'
 
 /** A session the account can see: placed in a directory and not deleted. */
 const live = 'cwd IS NOT NULL AND deleted_at IS NULL'
@@ -104,9 +106,19 @@ export class SessionStore {
     this.#db.query('UPDATE sessions SET cwd = ?, pi_session_file = ? WHERE session_id = ? AND cwd IS NULL').run(cwd, piSessionFile ?? null, id)
   }
 
-  /** Pi started (`true`) or settled (`false`) a run in the session. */
-  markRun(id: string, running: boolean): void {
-    this.#db.query('UPDATE sessions SET run_started_at = ? WHERE session_id = ?').run(running ? Date.now() : null, id)
+  ownerOf(id: string) {
+    const row = this.#db.query<{ user_id: string | null }, [string]>(`SELECT user_id FROM sessions WHERE session_id = ? AND ${live}`).get(id)
+    return row?.user_id ? this.forOwner(row.user_id) : undefined
+  }
+
+  /** A new run supersedes the last result. Publish its outcome atomically with clearing the recovery marker. */
+  markRun(id: string, running: boolean, result?: SessionResult): void {
+    if (result) {
+      this.#db.query(`UPDATE sessions SET run_started_at = NULL, result_id = ?, result_outcome = ?, updated_at = ? WHERE session_id = ? AND ${live}`)
+        .run(result.id, result.outcome, nextTime(this.#clock), id)
+    } else {
+      this.#db.query('UPDATE sessions SET run_started_at = ?, result_id = NULL, result_outcome = NULL WHERE session_id = ?').run(running ? Date.now() : null, id)
+    }
   }
 
   /** Sessions whose run the previous server stopped in the middle of, oldest first (ADR 0020). */
@@ -204,7 +216,7 @@ export class OwnerSessions {
   /** A title given at creation counts as a manual one, so the first prompt does not replace it. */
   create({ cwd, title, piSessionFile }: { cwd: string; title?: string; piSessionFile?: string }): SessionRow {
     const id = crypto.randomUUID()
-    const now = this.#now()
+    const now = nextTime(this.#clock)
     this.#db
       .query('INSERT INTO sessions (session_id, user_id, title, title_manual, cwd, pi_session_file, prompted, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
       .run(id, this.userId, title ?? untitled, title === undefined ? 0 : 1, cwd, piSessionFile ?? null, piSessionFile === undefined ? 0 : 1, now, now)
@@ -225,7 +237,7 @@ export class OwnerSessions {
       .query(
         "UPDATE sessions SET prompted = 1, updated_at = ?1, auto_title = CASE WHEN auto_title = '' THEN ?2 ELSE auto_title END, title = CASE WHEN title_manual = 0 AND auto_title = '' THEN ?2 ELSE title END WHERE session_id = ?3 AND user_id = ?4",
       )
-      .run(this.#now(), generated, id, this.userId)
+      .run(nextTime(this.#clock), generated, id, this.userId)
   }
 
   /** A non-empty title is manual; an empty one goes back to the automatic title, else Untitled. */
@@ -257,6 +269,11 @@ export class OwnerSessions {
     return this.get(id)
   }
 
+  acknowledgeResult(id: string, resultId: string): boolean {
+    return this.#db.query(`UPDATE sessions SET result_id = NULL, result_outcome = NULL WHERE session_id = ? AND user_id = ? AND result_id = ? AND ${live}`)
+      .run(id, this.userId, resultId).changes > 0
+  }
+
   saveDraft(id: string, draft: string): boolean {
     return this.#db.query('UPDATE sessions SET draft = ? WHERE session_id = ? AND user_id = ?').run(draft, id, this.userId).changes > 0
   }
@@ -282,12 +299,12 @@ export class OwnerSessions {
       .run(id, this.userId).changes
     return changed > 0 ? this.get(id) : undefined
   }
+}
 
-  /** Strictly increasing milliseconds, so two writes in the same millisecond still order. */
-  #now(): number {
-    this.#clock.last = Math.max(Date.now(), this.#clock.last + 1)
-    return this.#clock.last
-  }
+/** Strictly increasing milliseconds, so two writes in the same millisecond still order. */
+function nextTime(clock: { last: number }): number {
+  clock.last = Math.max(Date.now(), clock.last + 1)
+  return clock.last
 }
 
 function toSession(row: Row): SessionRow {
@@ -300,6 +317,7 @@ function toSession(row: Row): SessionRow {
     archived: row.archived === 1,
     shared: row.shared === 1,
     hasMessages: row.prompted === 1,
+    ...(row.result_id && row.result_outcome && { result: { id: row.result_id, outcome: row.result_outcome } }),
     updatedAt: row.updated_at,
     createdAt: row.created_at,
   }

@@ -102,6 +102,9 @@ function placeIn(page: Page, entry: SessionListEntry, belongs: boolean): Page {
  * no change falls between the two.
  */
 export function useSessionList(enabled: boolean) {
+  // The rail survives page remounts between a new chat and a session.
+  const [picked, setPicked] = useState<string>()
+  const [scopePreference, setScopePreference] = useState<string>()
   const { unconfirmed: firstPrompts, sessionChanged } = useFirstPrompts()
   const [removals] = useState(createRemovalTracker)
   const [view, setViewState] = useState<SessionView>()
@@ -441,17 +444,9 @@ export function useSessionList(enabled: boolean) {
       recordArchivedState(id, nextArchived)
       updateArchivedCount(prevArchivedCount + (nextArchived ? 1 : -1))
       if (existing) {
-        const updated: SessionListEntry = nextArchived
-          ? { ...existing, archived: true }
-          : {
-              id: existing.id,
-              title: existing.title,
-              project: existing.project,
-              hasMessages: existing.hasMessages,
-              running: existing.running,
-              updatedAt: existing.updatedAt,
-              ...(existing.shared && { shared: true }),
-            }
+        const updated = { ...existing }
+        if (nextArchived) {updated.archived = true}
+        else {delete updated.archived}
         const currentView = viewRef.current
         if (currentView !== undefined) {
           setLive((page) => placeIn(page, updated, inLive(updated, currentView)))
@@ -502,6 +497,10 @@ export function useSessionList(enabled: boolean) {
   }
 
   return {
+    picked,
+    setPicked,
+    scopePreference,
+    setScopePreference,
     trackCreation: removals.begin,
     unconfirmed,
     sessionChanged,
