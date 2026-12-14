@@ -10,6 +10,8 @@ import dev.bangent.app.data.ApiClient
 import dev.bangent.app.data.AppPreferences
 import dev.bangent.app.data.AuthState
 import dev.bangent.app.data.AttachmentPick
+import dev.bangent.app.data.Block
+import dev.bangent.app.data.DraftBody
 import dev.bangent.app.data.PromptBody
 import dev.bangent.app.data.MAX_ATTACHMENTS
 import dev.bangent.app.data.MAX_ATTACHMENT_BYTES
@@ -21,9 +23,11 @@ import dev.bangent.app.data.HistorySelection
 import dev.bangent.app.data.MarkdownExportLabels
 import dev.bangent.app.data.MarkdownRead
 import dev.bangent.app.data.SearchPhase
+import dev.bangent.app.data.Transcript
 import dev.bangent.app.data.hit
 import dev.bangent.app.data.jsonAnswer
 import dev.bangent.app.data.page
+import dev.bangent.app.data.quoted
 import dev.bangent.app.data.searchBatch
 import dev.bangent.app.data.snapshot
 import dev.bangent.app.data.user
@@ -40,9 +44,12 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
@@ -54,7 +61,9 @@ import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import mockwebserver3.RecordedRequest
 import mockwebserver3.SocketEffect
+import okhttp3.Call
 import okhttp3.ConnectionSpec
+import okhttp3.EventListener
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import org.junit.After
@@ -871,6 +880,110 @@ class ChatViewModelTest {
     }
 
     @Test
+    fun reopeningAfterLostAcknowledgementsNeverRestoresTheAcceptedFirstDraft() = runBlocking {
+        val draft = "FirstLetter23"
+        val saved = AtomicReference("")
+        val posted = CopyOnWriteArrayList<PromptBody>()
+        val accepted = CompletableDeferred<Unit>()
+        val listening = Channel<Unit>(Channel.UNLIMITED)
+        val release = CountDownLatch(1).also { latches += it }
+        val server = startServer { request ->
+            when (request.url.encodedPath) {
+                "/api/sessions/first" -> {
+                    val prompt = posted.firstOrNull()
+                    val messages = if (prompt == null) "" else """${user(prompt.text)},
+                        {"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"ack: FirstLetter23"}]}"""
+                    jsonAnswer("""{
+                        "session":{"id":"first","title":"Chat","hasMessages":${prompt != null}},
+                        "draft":${quoted(saved.get())},"cursor":"e1:${if (prompt == null) 1 else 3}",
+                        "view":{"host":{"status":"ready"},"messages":[$messages],
+                            "promptReceipts":[${prompt?.let { quoted(it.requestId) }.orEmpty()}]}
+                    }""")
+                }
+                "/api/sessions/first/draft" -> {
+                    saved.set(AppPreferences.json.decodeFromString<DraftBody>(request.body!!.utf8()).draft)
+                    MockResponse.Builder().code(204).build()
+                }
+                "/api/sessions/first/events" -> {
+                    listening.trySend(Unit)
+                    release.await()
+                    val id = posted.firstOrNull()?.requestId
+                    val event = if (request.headers["last-event-id"] == "e1:1" && id != null) receipt(id) else ": idle\n\n"
+                    MockResponse.Builder().addHeader("Content-Type", "text/event-stream").body(event).build()
+                }
+                "/api/sessions/first/prompt" -> {
+                    posted += promptBody(request)
+                    accepted.complete(Unit)
+                    release.await()
+                    jsonAnswer("""{"disposition":"started"}""", 202)
+                }
+                else -> jsonAnswer("{}", 404)
+            }
+        }
+        val writes = CopyOnWriteArrayList<String>()
+        val http = newHttpClient(object : EventListener() {
+            override fun callStart(call: Call) {
+                val request = call.request()
+                if (request.method != "GET") writes += "${request.method} ${request.url.encodedPath}"
+            }
+        })
+        // The response callback has resumed the VM when OkHttp goes idle. Keep the held SSE off this dispatcher.
+        val idle = Channel<Unit>(Channel.UNLIMITED)
+        http.dispatcher.idleCallback = Runnable { idle.trySend(Unit) }
+        val api = ApiClient(server.url("/"), http, newHttpClient(), { "csrf" }) {}
+        fun open() = createViewModel(server, "first", api = api, draftDebounceMs = 0)
+        suspend fun leave(vm: ChatViewModel, store: ViewModelStore) {
+            val job = requireNotNull(vm.viewModelScope.coroutineContext[Job])
+            withContext(mainDispatcher) { store.clear() }
+            withTimeout(5_000) {
+                job.join()
+                requireNotNull(flushScope.coroutineContext[Job]).children.toList().joinAll()
+            }
+        }
+
+        val (first, firstStore) = withContext(mainDispatcher) { open() }
+        withTimeout(5_000) { listening.receive(); idle.receive() }
+        assertFalse(first.state.value.hasMessages)
+        withContext(mainDispatcher) { first.onDraftChange(draft) }
+        withTimeout(5_000) { idle.receive() }
+        assertEquals(draft, saved.get())
+        withContext(mainDispatcher) { first.send() }
+        withTimeout(5_000) { accepted.await() }
+        val id = requireNotNull(posted.single().requestId)
+        assertEquals(PromptBody(text = draft, requestId = id), posted.single())
+        assertTrue(first.state.value.sending)
+        assertTrue(first.state.value.view.promptReceipts.isEmpty())
+        leave(first, firstStore)
+
+        val draftsOnReopen = mutableListOf<List<String>>()
+        repeat(2) {
+            val drafts = mutableListOf<String>()
+            val (vm, store) = withContext(mainDispatcher) {
+                open().also { (vm, _) ->
+                    // Subscribe before the snapshot can resume and observe even a draft cleared in the same main turn.
+                    vm.viewModelScope.launch(Dispatchers.Unconfined) {
+                        vm.state.collect { if (it.loaded) drafts += it.draft }
+                    }
+                }
+            }
+            assertNotSame(first, vm)
+            withTimeout(5_000) { listening.receive() }
+            val state = vm.state.value
+            assertEquals(listOf(id), state.view.promptReceipts)
+            val replies = Transcript.blocks(state.view).filterIsInstance<Block.Text>()
+            assertEquals(listOf("ack: FirstLetter23"), replies.map { it.text })
+            leave(vm, store)
+            draftsOnReopen += drafts
+        }
+        release.countDown()
+        assertEquals(listOf("PUT /api/sessions/first/draft", "POST /api/sessions/first/prompt"), writes)
+        assertEquals(1, posted.size)
+        assertEquals(draft, saved.get())
+        assertEquals("first loaded composer on each reopen", listOf("", ""), draftsOnReopen.map { it.firstOrNull() })
+        assertTrue("accepted draft reappeared: $draftsOnReopen", draftsOnReopen.flatten().all { it.isEmpty() })
+    }
+
+    @Test
     fun `a receipt in a replacement snapshot confirms only the matching submission in that chat`() = runBlocking {
         val received = CopyOnWriteArrayList<PromptBody>()
         val accepted = AtomicReference<String?>(null)
@@ -1002,6 +1115,14 @@ class ChatViewModelTest {
             servers += this
         }
 
+    private fun newHttpClient(listener: EventListener = EventListener.NONE): OkHttpClient = OkHttpClient.Builder()
+        .connectionSpecs(listOf(ConnectionSpec.CLEARTEXT)).eventListener(listener).build().also { httpClients += it }
+
+    private fun createApi(server: MockWebServer): ApiClient {
+        val http = newHttpClient()
+        return ApiClient(server.url("/"), http, http, { "csrf" }) {}
+    }
+
     private fun createViewModel(
         server: MockWebServer,
         sessionId: String,
@@ -1011,9 +1132,8 @@ class ChatViewModelTest {
         draftRetryInitialMs: Long = 50L,
         onSessionArchived: (SessionSummaryDto) -> Unit = {},
         deliveryBackoff: List<Long> = listOf(1, 1, 1, 1),
+        api: ApiClient = createApi(server),
     ): Pair<ChatViewModel, ViewModelStore> {
-        val http = OkHttpClient.Builder().connectionSpecs(listOf(ConnectionSpec.CLEARTEXT)).build().also { httpClients += it }
-        val api = ApiClient(server.url("/"), http, http, { "csrf" }) {}
         val store = ViewModelStore().also { stores += it }
         val factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
