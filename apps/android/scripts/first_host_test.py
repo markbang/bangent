@@ -451,6 +451,31 @@ def handler_join_test():
         print('PASS live daemon handler explicitly joined after socket cleanup: ' + ('exception' if exceptional else 'normal'))
 
 
+def device_click_test():
+    from first_wire import APP, MAIN, Device, Frame
+
+    device = Device(None, None, None)
+    waiting = Frame(b'<hierarchy/>')
+    cases = (
+        (('Connect',), ('Connect',), 0),
+        (('Connect', '连接'), ('连接',), 0),
+        (('Connect', '连接'), ('连接', 'Connect'), 1),
+    )
+    for choices, labels, expected in cases:
+        root = ET.Element('hierarchy')
+        for i, label in enumerate(labels):
+            ET.SubElement(root, 'node', package=APP, enabled='true', bounds=f'[{i * 100},0][{i * 100 + 80},40]',
+                          text=label if label == 'Connect' else '',
+                          attrib={'content-desc': label if label == '连接' else ''})
+        ready = Frame(ET.tostring(root))
+        with (patch.object(device, 'diagnostic_frame', side_effect=[waiting, ready]),
+              patch.object(device, 'foreground', return_value=MAIN),
+              patch.object(device, 'tap') as tap):
+            device.click(*choices)
+            tap.assert_called_once_with(ready.nodes[expected])
+        print(f'PASS synthetic Device.click: {labels!r} -> {labels[expected]} from the waited frame')
+
+
 def diagnostics_test():
     from first_diagnostics import FAKE_KEY, FIXTURE_LOGIN, REDACTED, save_stream
 

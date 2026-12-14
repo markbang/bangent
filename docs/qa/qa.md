@@ -1,10 +1,10 @@
 # R23 first-chat native QA
 
-This temporary opt-in QA overlay targets Android candidate `cc32558eecafdd491cf5e3954798395535896af4`, tree `3f0c62dd3dfbdd391847115e1345c7b8f5814c59`. It builds and installs an archive of that candidate. `host-prepare` and `prepare` verify three QA-only commits above the pinned candidate and compare every archived file byte-for-byte after installation.
+This temporary opt-in QA overlay targets Android candidate `cc32558eecafdd491cf5e3954798395535896af4`, tree `3f0c62dd3dfbdd391847115e1345c7b8f5814c59`. It builds and installs an archive of that candidate. `host-prepare` and `prepare` require one pilot-fix commit after the reviewed three-commit QA overlay, verify the parent overlay tree and QA-only paths, and compare every archived candidate file byte-for-byte after installation.
 
 ## Run
 
-Run `bash apps/android/scripts/first-native.sh host-check` for the host regression suite. It checks twelve complete synthetic cases through the same file-verifying validator, rejects forged and missing observations, exercises real loopback Relay HTTP/SSE connections and joins fixture threads on normal and exceptional teardown. Its adb cleanup checks use a mock. `python3 -B apps/android/scripts/first_check.py --self-test` runs the synthetic evidence gate alone.
+Run `bash apps/android/scripts/first-native.sh host-check` for the host regression suite. It checks twelve complete synthetic cases through the same file-verifying validator, rejects forged and missing observations, exercises real loopback Relay HTTP/SSE connections and joins fixture threads on normal and exceptional teardown. Its adb cleanup checks use a mock. The click regression uses synthetic UI XML and a mocked tap to check the Connect node in the frame returned by the wait, including Chinese fallback and primary-label priority. `python3 -B apps/android/scripts/first_check.py --self-test` runs the synthetic evidence gate alone.
 
 Give local runs a fresh `RUNNER_TEMP` directory (`mktemp -d`). Run `host-check`, `host-prepare`, then `smoke` through `bash apps/android/scripts/first-native.sh` with the same `RUNNER_TEMP`. `host-prepare` extracts a clean archive and must complete `bun install --frozen-lockfile` before smoke. Smoke signs in through the real API, prompts Pi, checks a persisted receipt and the exact fake model reply, and confirms one matching provider call. `prepare` additionally requires KVM and assembles the APK on the device runner.
 

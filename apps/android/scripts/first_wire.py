@@ -629,7 +629,7 @@ class Device(ReadingQa):
     def click(self, label, fallback=None):
         choices = (label,) if fallback is None else (label, fallback)
         frame = self.see(lambda f: any(f.labeled(x) for x in choices), 'click:' + '|'.join(choices))
-        node = next(f.labeled(x) for x in choices if f.labeled(x))
+        node = next(match for choice in choices if (match := frame.labeled(choice)))
         check(node.get('enabled') != 'false', f'disabled:{label}')
         self.tap(node)
 
@@ -1008,8 +1008,9 @@ def main():
     elif mode == 'smoke':
         smoke(Path(args[0]), Path(args[1]))
     elif mode == 'host-check':
-        from first_host_test import diagnostics_test, gate_test, handler_join_test, relay_test
+        from first_host_test import device_click_test, diagnostics_test, gate_test, handler_join_test, relay_test
         check(ReadingQa is not None and callable(adb) and callable(until), 'reading-qa-entry-unavailable')
+        device_click_test()
         gate_test()
         relay_test()
         handler_join_test()

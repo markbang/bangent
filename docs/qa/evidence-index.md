@@ -1,6 +1,6 @@
 # R23 evidence index
 
-The manual workflow retains `first-native-host-<run-id>-<attempt>` and (only after the host gates pass and device job starts) `first-native-<run-id>-<attempt>` for seven days. Run data uses disposable fixture content. The final QA overlay requires three commits above the pinned candidate.
+The manual workflow retains `first-native-host-<run-id>-<attempt>` and (only after the host gates pass and device job starts) `first-native-<run-id>-<attempt>` for seven days. Run data uses disposable fixture content. Preparation requires one pilot-fix commit after the reviewed three-commit QA overlay above the pinned candidate, with the reviewed parent tree unchanged.
 
 | Artifact | Observations | Acceptance check |
 |---|---|---|

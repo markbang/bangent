@@ -15,6 +15,7 @@ esac
 cd "$(git -C "$scripts" rev-parse --show-toplevel)"
 base=cc32558eecafdd491cf5e3954798395535896af4
 tree=3f0c62dd3dfbdd391847115e1345c7b8f5814c59
+reviewed_overlay_tree=6656ed1f20802cd92fb6fcf105867e90c6e6ffa9
 qa_sha=${GITHUB_SHA:-$(git rev-parse HEAD)}
 
 case $1 in
@@ -48,8 +49,9 @@ case $1 in
   prepare|host-prepare) ;;
   *) exit 2 ;;
 esac
-if ! [[ $(git rev-parse "$base^{tree}") == "$tree" && $(git rev-list --count "$base..HEAD") == 3 && $(git rev-parse HEAD~3) == "$base" ]]; then
-  echo 'Expected three QA overlay commits above the pinned candidate tree.' >&2
+if ! [[ $(git rev-parse "$base^{tree}") == "$tree" && $(git rev-list --count "$base..HEAD") == 4 \
+    && $(git rev-parse HEAD~4) == "$base" && $(git rev-parse 'HEAD~1^{tree}') == "$reviewed_overlay_tree" ]]; then
+  echo 'Expected one pilot fix commit after the reviewed three-commit QA overlay above the pinned candidate tree.' >&2
   exit 1
 fi
 while IFS= read -r changed; do
