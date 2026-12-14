@@ -8,6 +8,11 @@ on:
         required: false
         default: ''
         type: string
+      first_native:
+        description: 'R23 opt-in: all, en, zh, or a single en-C, en-CB, en-D, en-I, en-H, en-S (also zh-); ref must be the exact overlay SHA'
+        required: false
+        default: ''
+        type: string
   pull_request:
     paths:
       - '.github/workflows/android-emulator-qa.yml'
@@ -24,11 +29,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: android-emulator-qa-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: android-emulator-qa-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}${{ inputs.first_native != '' && format('-first-{0}', github.run_id) || '' }}
   cancel-in-progress: true
 
 jobs:
   emulator-qa:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.first_native == '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     env:
@@ -231,3 +237,65 @@ jobs:
             echo "::error::M3E recording missing the complete saved-history journey"
             exit 1
           fi
+
+  first-native:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.first_native != '' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    env:
+      FIRST_NATIVE: ${{ inputs.first_native }}
+      GRADLE_OPTS: -Dorg.gradle.jvmargs=-Xmx2048m -XX:MaxMetaspaceSize=512m
+    steps:
+      - name: Require opt-in on the precise QA head and KVM
+        env:
+          EXPECTED: ${{ inputs.ref }}
+        run: |
+          set -euo pipefail
+          [[ $GITHUB_REF == refs/heads/wt/r23-first-kvm && $EXPECTED == "$GITHUB_SHA" && $GITHUB_WORKFLOW_SHA == "$GITHUB_SHA" ]]
+          [[ $FIRST_NATIVE =~ ^(all|(en|zh)(-(C|CB|D|I|H|S))?)$ ]]
+          test -c /dev/kvm
+          sudo chmod 666 /dev/kvm
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ github.sha }}
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
+        with:
+          packages: 'platforms;android-36 build-tools;36.0.0'
+      - uses: gradle/actions/setup-gradle@v4
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.5
+      - name: Assemble the pristine parent only
+        run: bash apps/android/scripts/first-native.sh prepare
+      - name: Native input against isolated Pi services
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          avd-name: bangent_first_r23
+          force-avd-creation: true
+          disable-animations: true
+          disable-linux-hw-accel: false
+          emulator-options: -accel on -wipe-data -no-snapshot -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: bash apps/android/scripts/first-native.sh device
+      - name: Retain only synthetic evidence, even on failure
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: first-native-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/first-proof/source.tsv
+            ${{ runner.temp }}/first-proof/installed.json
+            ${{ runner.temp }}/first-proof/*/timeline.jsonl
+            ${{ runner.temp }}/first-proof/*/frame-*.png
+            ${{ runner.temp }}/first-proof/verdict.json
+          if-no-files-found: error
+          retention-days: 7
