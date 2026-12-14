@@ -38,7 +38,7 @@ const styles = create({
   },
   assistant: { minWidth: 0 },
   resultRow: { position: 'relative' },
-  resultEnd: { position: 'absolute', bottom: 0, insetInlineStart: 0, width: 1, height: 1, pointerEvents: 'none' },
+  resultEnd: { position: 'absolute', bottom: 0, insetInlineStart: 0, width: '1px', height: '1px', pointerEvents: 'none' },
   awaiting: {
     display: 'inline-flex',
     alignItems: 'center',

@@ -34,7 +34,7 @@ test('the SDK drives the real API: projects, a session, a prompt followed to its
     }
     expect(assistantText(view)).toBe('ack: through the sdk')
     expect(view.resultId).toBeString()
-    expect((await api.sessions.list()).sessions[0].result).toEqual({ id: view.resultId, outcome: 'reply' })
+    expect((await api.sessions.list()).sessions[0].result).toEqual({ id: view.resultId!, outcome: 'reply' })
     await api.sessions.acknowledgeResult(session.id, view.resultId!)
     expect((await api.sessions.list()).sessions[0].result).toBeUndefined()
     expect((await api.sessions.rename(session.id, 'Named')).title).toBe('Named')

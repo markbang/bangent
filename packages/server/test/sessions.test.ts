@@ -536,7 +536,7 @@ describe('the rail reads one page at a time', () => {
     const server = await start(first.base)
     const snapshot = await server.snapshot(id)
     expect(snapshot.view.resultId).toBe(view.resultId)
-    expect((await page(server, '')).sessions[0].result).toEqual({ id: view.resultId, outcome: 'reply' })
+    expect((await page(server, '')).sessions[0].result).toEqual({ id: view.resultId!, outcome: 'reply' })
     await server.prompt(id, '[[http:400]]')
     const failed = await follow(server, id, settled, { from: snapshot })
     const resultId = failed.view.resultId
@@ -547,7 +547,7 @@ describe('the rail reads one page at a time', () => {
     expect((await ack(view.resultId)).status).toBe(204)
     expect(server.store.forOwner('another-owner').acknowledgeResult(id, resultId!)).toBe(false)
     const current = (await page(server, '')).sessions[0]
-    expect(current.result).toEqual({ id: resultId, outcome: 'error' })
+    expect(current.result).toEqual({ id: resultId!, outcome: 'error' })
     expect((await ack(resultId)).status).toBe(204)
     expect((await ack(resultId)).status).toBe(204)
     expect((await server.snapshot(id)).view.resultId).toBeUndefined()
