@@ -1,6 +1,6 @@
 # R23 evidence index
 
-The manual workflow retains `first-native-<run-id>-<attempt>` for seven days. Run data uses synthetic fixture content. The reviewed QA overlay requires two commits above the pinned candidate.
+The manual workflow retains `first-native-host-<run-id>-<attempt>` and (only after the host gates pass and device job starts) `first-native-<run-id>-<attempt>` for seven days. Run data uses disposable fixture content. The final QA overlay requires three commits above the pinned candidate.
 
 | Artifact | Observations | Acceptance check |
 |---|---|---|
@@ -10,7 +10,10 @@ The manual workflow retains `first-native-<run-id>-<attempt>` for seven days. Ru
 | `frame-*-connect-address-entered.xml` and `.png` | Connect field after input and before credentials | XML EditText must equal the dynamically observed loopback endpoint. Match reverse-list ports, socket local port, Host and Origin. |
 | `<lang>-<case>/frame-*.xml` and `.png` | UIAutomator nodes and actual screenshot at each named checkpoint | Recompute hashes. Derive draft, reply, language and recognizable seed checks from app nodes. CB can retain a screen after leaving MainActivity. |
 | `<lang>-<case>/inventory-*.json` | Sanitized SQLite row, API snapshot/list, Pi session-file entries and provider call records | Join database/API session IDs, observed prompt request ID, persisted receipt and model response ID. Cross-check draft hashes and transcript hashes. |
-| `verdict.json` | Requested selection, source/device gates, per-case probe failures and product contradictions | Every requested case must have complete positive evidence and satisfy expected behavior. |
+| `verdict.json` | Host gates or device selection, setup/stage failures, per-case probe failures and product contradictions | Host must pass before device. Every requested device case must have complete positive evidence and satisfy expected behavior. Early failure still produces a stage verdict; full action setup/boot logs are in the corresponding run. |
+| `diagnostics/<stage>.json` and separate `.stdout.log` / `.stderr.log` | Command, exit code, elapsed seconds and sanitized output for host-check, install, build, smoke, APK install and each device case | Inspect the leaf phase first. A timeout or failed setup is a probe failure, not product red. A case with no child status means it did not finish capture. |
+| `<case>/model.*.log`, `agent.*.log`, `server.*.log` (also in `smoke/`) | Individual subprocess stdout/stderr, saved on startup failure and normal teardown; `process-stopped` in the timeline holds exit status | Read service stderr and the smoke/case traceback together. Raw streams stay in anonymous temporary files; only redacted text is written out. |
+| `smoke/inventory-smoke.json` and `smoke/timeline.jsonl` | Real host API result, persisted Pi receipt and observed fake-provider call | Same session and request IDs, one matching provider call, exact fake reply and settled transcript; no device observations. |
 
 `seed-visible` inventory ties the seeded session/title to API list state and the `language-and-seed` UI nodes. `create-held` captures C/CB persistence while the actual response is withheld. `I-request-held` and the final inventory bracket a hold, client EOF and zero prompt forwards. `H-confirmations-held` occurs between both channel holds and both socket closures. Final H/S inventories include matching API and session-file receipts, one provider execution and one user/assistant turn.
 
@@ -24,4 +27,6 @@ The session-file projection retains entry type/ID, parent ID, prompt request ID/
 
 `review-host-check.log` records deterministic loopback lifecycle and HTTP/SSE tests plus fifteen gate negatives. `review-verification.md` records commands, failures, results and boundaries. `qa-progress.md` records the starting HEAD and review findings. The prior artifacts and original patch remain available under their existing names.
 
-The local Pi smoke is pending after dependency-install timeouts and a missing `chalk` package during candidate startup. Real KVM, APK hashes and English/Chinese device outcomes require the main Chat's manual run and review of actual device artifacts.
+`/workspace/out/r23-android-first/host-gates-baseline/` records the later successful fresh candidate install and real host smoke before the final QA changes. `host-gates-final/` holds the final overlay's fresh-candidate proof, host-check, redaction and failure regressions, syntax checks and official Gradle pin evidence. Earlier incomplete install and startup failures remain at their original paths. See `/workspace/out/r23-android-first/qa-progress.md` for final command statuses and artifact locations.
+
+Real KVM, APK hashes and English/Chinese device outcomes require a separate manual run and review of actual device artifacts; no such run is part of the host evidence.

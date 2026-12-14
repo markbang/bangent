@@ -1,55 +1,74 @@
 #!/usr/bin/env bash
 # Disposable API 35 journey. Build and install only the pristine candidate archive.
 set -euo pipefail
-cd "$(git rev-parse --show-toplevel)"
-scripts=$PWD/apps/android/scripts
-base=cc32558eecafdd491cf5e3954798395535896af4
-tree=3f0c62dd3dfbdd391847115e1345c7b8f5814c59
+scripts=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 runner=${RUNNER_TEMP:-${TMPDIR:-/tmp}}
 checkout=$runner/first-candidate
 out=$runner/first-proof
+capture=(python3 -B "$scripts/first_diagnostics.py" "$out/diagnostics")
+case ${1:-} in
+  host-check|host-prepare|prepare|smoke|device)
+    exec "${capture[@]}" "$1" bash "$scripts/first-native.sh" --captured "$1" ;;
+  --captured) shift ;;
+  *) echo 'Expected prepare | host-prepare | host-check | smoke | device' >&2; exit 2 ;;
+esac
+cd "$(git -C "$scripts" rev-parse --show-toplevel)"
+base=cc32558eecafdd491cf5e3954798395535896af4
+tree=3f0c62dd3dfbdd391847115e1345c7b8f5814c59
 qa_sha=${GITHUB_SHA:-$(git rev-parse HEAD)}
 
-case ${1:-} in
-  host-check) exec python3 -B "$scripts/first_wire.py" host-check ;;
-  smoke) exec python3 -B "$scripts/first_wire.py" smoke "$checkout" "$out" ;;
+case $1 in
+  host-check) exec timeout --kill-after=10s 240s python3 -B "$scripts/first_wire.py" host-check ;;
+  smoke)
+    if ! grep -qxF $'verified-pristine\ttrue' "$out/source.tsv"; then
+      echo 'Run a successful pristine frozen install (host-prepare) before smoke.' >&2
+      exit 1
+    fi
+    exec timeout --kill-after=20s 150s python3 -B "$scripts/first_wire.py" smoke "$checkout" "$out" ;;
   device)
     finalize_device() {
       local status=$?
       trap - EXIT
-      python3 -B "$scripts/first_check.py" "$out" "${FIRST_NATIVE:-invalid}" "$qa_sha" --save || status=1
+      FIRST_DEVICE_STATUS=$status python3 -B "$scripts/first_check.py" "$out" "${FIRST_NATIVE:-invalid}" "$qa_sha" --save || status=1
       exit "$status"
     }
     trap finalize_device EXIT
-    python3 -B "$scripts/first_wire.py" install "$checkout" "$out"
+    [[ ${FIRST_NATIVE:-} =~ ^(all|(en|zh)(-(C|CB|D|I|H|S))?)$ ]]
+    "${capture[@]}" install-apk timeout --kill-after=15s 180s python3 -B "$scripts/first_wire.py" install "$checkout" "$out"
     failed=0
     for lang in en zh; do
       for kind in S C CB D I H; do
         name=$lang-$kind
-        [[ ${FIRST_NATIVE:-} == all || ${FIRST_NATIVE:-} == "$lang" || ${FIRST_NATIVE:-} == "$name" ]] || continue
+        [[ $FIRST_NATIVE == all || $FIRST_NATIVE == "$lang" || $FIRST_NATIVE == "$name" ]] || continue
         echo "Starting $name"
-        timeout --kill-after=10s 180s python3 -B "$scripts/first_wire.py" "$name" "$checkout" "$out" || failed=1
+        "${capture[@]}" "$name" timeout --kill-after=20s 480s python3 -B "$scripts/first_wire.py" "$name" "$checkout" "$out" || failed=1
       done
     done
     exit "$failed" ;;
   prepare|host-prepare) ;;
-  *) echo 'Expected prepare | host-prepare | host-check | smoke | device' >&2; exit 2 ;;
+  *) exit 2 ;;
 esac
-[[ $(git rev-parse "$base^{tree}") == "$tree" ]]
-[[ $(git rev-list --count "$base..HEAD") == 2 && $(git rev-parse HEAD~2) == "$base" ]]
+if ! [[ $(git rev-parse "$base^{tree}") == "$tree" && $(git rev-list --count "$base..HEAD") == 3 && $(git rev-parse HEAD~3) == "$base" ]]; then
+  echo 'Expected three QA overlay commits above the pinned candidate tree.' >&2
+  exit 1
+fi
 while IFS= read -r changed; do
   case $changed in
     .github/workflows/android-emulator-qa.yml|apps/android/scripts/first*|docs/qa/*) ;;
     *) echo "Unexpected non-QA overlay path: $changed" >&2; exit 1 ;;
   esac
 done < <(git diff --name-only "$base" HEAD)
-[[ -z $(git status --porcelain --untracked-files=all) && $(bun --version) == 1.4.5 ]]
-if [[ $1 == prepare ]]; then
-  [[ -c /dev/kvm && -r /dev/kvm && -w /dev/kvm && $qa_sha == "$(git rev-parse HEAD)" ]]
+if [[ -n $(git status --porcelain --untracked-files=all) || $(bun --version) != 1.4.5 ]]; then
+  echo 'Pristine preparation requires a clean QA worktree and Bun 1.4.5.' >&2
+  exit 1
 fi
-[[ ! -e $checkout && ! -e $out ]] || { echo 'Refusing to overwrite prior candidate or evidence' >&2; exit 1; }
-mkdir "$checkout" "$out"
+if [[ $1 == prepare ]] && ! [[ -c /dev/kvm && -r /dev/kvm && -w /dev/kvm && $qa_sha == "$(git rev-parse HEAD)" ]]; then
+  echo 'Device preparation requires readable/writable KVM and the exact QA checkout SHA.' >&2
+  exit 1
+fi
 archive=$runner/first-source.tar
+[[ ! -e $checkout && ! -e $archive && ! -e $out/source.tsv ]] || { echo 'Refusing to overwrite prior candidate or evidence' >&2; exit 1; }
+mkdir "$checkout"
 git archive "$base" > "$archive"
 tar -xf "$archive" -C "$checkout"
 {
@@ -59,10 +78,10 @@ tar -xf "$archive" -C "$checkout"
   printf 'bun\t%s\n' "$(bun --revision)"
 } > "$out/source.tsv"
 cd "$checkout"
-bun install --frozen-lockfile
+"${capture[@]}" frozen-install timeout --kill-after=15s 720s bun install --frozen-lockfile
 printf 'pi-sdk\t%s\n' "$(bun -e 'console.log(require("./node_modules/@earendil-works/pi-coding-agent/package.json").version)')" >> "$out/source.tsv"
 if [[ $1 == prepare ]]; then
-  (cd apps/android && ./gradlew :app:assembleDebug --no-daemon)
+  (cd apps/android && "${capture[@]}" assemble-debug timeout --kill-after=30s 1200s ./gradlew :app:assembleDebug --no-daemon)
   apk=apps/android/app/build/outputs/apk/debug/app-debug.apk
   printf 'debug-apk-sha256\t%s\n' "$(sha256sum "$apk" | cut -d' ' -f1)" >> "$out/source.tsv"
 fi

@@ -5,10 +5,16 @@ from hashlib import sha256
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler
 import json
+import os
 from pathlib import Path
 import socket
+import subprocess
+import sys
 import tempfile
-from threading import enumerate as threads
+from threading import current_thread, enumerate as threads, Event
+from unittest.mock import patch
+from urllib.parse import quote
+from uuid import uuid4
 from xml.etree import ElementTree as ET
 import zlib
 import struct
@@ -386,3 +392,97 @@ def relay_test():
                 wire.adb = original_adb
             require(calls[-1] == ('reverse', '--remove', f'tcp:{relay.server_port}'), 'reverse leaked when force-stop failed')
         print('PASS journey reverse cleanup on normal/exception paths including failed force-stop (mocked adb)')
+
+
+def handler_join_test():
+    from first_wire import FixtureServer, Trace
+
+    class Expected(Exception):
+        pass
+
+    class Handler(BaseHTTPRequestHandler):
+        def handle(self):
+            pass  # Connection closes before the request thread finishes its final work.
+
+    for exceptional in (False, True):
+        finishing, release = Event(), Event()
+        handler = []
+        joined = []
+        patcher = None
+
+        class Server(FixtureServer):
+            def process_request_thread(self, *args):
+                super().process_request_thread(*args)
+                handler.append(current_thread())
+                finishing.set()
+                release.wait(10)
+
+        with tempfile.TemporaryDirectory(prefix='first-threads-test-') as tmp:
+            server = Server(Handler, 0, Trace(Path(tmp) / 'trace'))
+            try:
+                with server:
+                    with closing(socket.create_connection(('127.0.0.1', server.server_port), timeout=2)):
+                        require(finishing.wait(2) and not server.sockets, 'handler did not reach post-socket cleanup')
+                    thread, = handler
+                    require(thread.daemon and thread.is_alive(), 'expected live daemon handler')
+                    real_join = thread.join
+
+                    def join(*args, **kwargs):
+                        require(thread.is_alive() and not release.is_set(), 'test handler finished before explicit join')
+                        joined.append(thread)
+                        release.set()
+                        return real_join(*args, **kwargs)
+
+                    # Keep the handler alive until teardown explicitly joins it.
+                    patcher = patch.object(thread, 'join', join)
+                    patcher.start()
+                    if exceptional:
+                        raise Expected()
+            except Expected:
+                require(exceptional, 'unexpected fixture exception')
+            finally:
+                release.set()
+                if patcher is not None:
+                    patcher.stop()
+                for thread in handler:
+                    thread.join(timeout=2)
+            require(joined == handler and not any(t.is_alive() for t in handler)
+                    and not server.thread.is_alive(), 'fixture returned before joining daemon handlers')
+        print('PASS live daemon handler explicitly joined after socket cleanup: ' + ('exception' if exceptional else 'normal'))
+
+
+def diagnostics_test():
+    from first_diagnostics import FAKE_KEY, FIXTURE_LOGIN, REDACTED, save_stream
+
+    env_secret, agent_token, bearer, cookie, url_password = [uuid4().hex + '/+' for _ in range(5)]
+    # Distinct names force syntax-based redaction for headers and the URL.
+    env = os.environ | dict(QA_TEST_SECRET=env_secret, QA_TEST_AUTHZ=bearer,
+                            QA_TEST_SESSION=cookie, QA_TEST_URL=url_password)
+    program = '''
+import os
+from urllib.parse import quote
+print('backend: ' + quote(os.environ['QA_TEST_SECRET'], safe=''))
+print('Authorization: Bearer ' + os.environ['QA_TEST_AUTHZ'])
+print('Set-Cookie: session=' + os.environ['QA_TEST_SESSION'])
+print('registry: https://test:' + quote(os.environ['QA_TEST_URL'], safe='') + '@example.test/path')
+raise RuntimeError('agent-start: ' + os.environ['QA_TEST_SECRET'])
+'''
+    with tempfile.TemporaryDirectory(prefix='first-diagnostics-test-') as tmp:
+        directory = Path(tmp)
+        redactor = Path(__file__).with_name('first_diagnostics.py')
+        run = subprocess.run([sys.executable, '-B', str(redactor), tmp, 'canary', sys.executable, '-B', '-c', program],
+                             env=env, capture_output=True, text=True, check=False)
+        require(run.returncode == 1 and json.loads((directory / 'canary.json').read_text())['exit'] == 1,
+                'lost subprocess failure status')
+        stdout = (directory / 'canary.stdout.log').read_text()
+        stderr = (directory / 'canary.stderr.log').read_text()
+        require(stdout.count(REDACTED) == 4 and 'example.test/path' in stdout
+                and 'Traceback' in stderr and 'RuntimeError: agent-start: ' + REDACTED in stderr,
+                'lost stream, redaction markers or Python exception')
+        with tempfile.TemporaryFile() as raw:
+            raw.write(('agent startup: ' + agent_token + ' ' + FAKE_KEY + ' ' + ' '.join(FIXTURE_LOGIN.values())).encode())
+            save_stream(raw, directory / 'backend.log', [agent_token])
+        retained = run.stdout + run.stderr + ''.join(p.read_text() for p in directory.iterdir())
+        for secret in (env_secret, agent_token, bearer, cookie, url_password, FAKE_KEY, *FIXTURE_LOGIN.values()):
+            require(secret not in retained and quote(secret, safe='') not in retained, 'raw secret in retained diagnostics')
+    print('PASS stdout/stderr, Python traceback, status, backend log and generated secret redaction')

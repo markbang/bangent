@@ -238,42 +238,157 @@ jobs:
             exit 1
           fi
 
-  first-native:
+  first-native-host:
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.first_native != '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 50
     env:
       FIRST_NATIVE: ${{ inputs.first_native }}
-      GRADLE_OPTS: -Dorg.gradle.jvmargs=-Xmx2048m -XX:MaxMetaspaceSize=512m
     steps:
-      - name: Require opt-in on the precise QA head and KVM
+      - name: Require opt-in on the precise QA head
+        id: opt-in
+        timeout-minutes: 2
         env:
           EXPECTED: ${{ inputs.ref }}
         run: |
           set -euo pipefail
-          [[ $GITHUB_REF == refs/heads/wt/r23-first-kvm && $EXPECTED == "$GITHUB_SHA" && $GITHUB_WORKFLOW_SHA == "$GITHUB_SHA" ]]
-          [[ $FIRST_NATIVE =~ ^(all|(en|zh)(-(C|CB|D|I|H|S))?)$ ]]
-          test -c /dev/kvm
-          sudo chmod 666 /dev/kvm
+          if [[ $GITHUB_REF != refs/heads/wt/r23-first-kvm || $EXPECTED != "$GITHUB_SHA" || $GITHUB_WORKFLOW_SHA != "$GITHUB_SHA" ]]; then
+            echo 'Dispatch the QA branch with the exact reviewed overlay SHA as ref.' >&2
+            exit 1
+          fi
+          if ! [[ $FIRST_NATIVE =~ ^(all|(en|zh)(-(C|CB|D|I|H|S))?)$ ]]; then
+            echo 'Unknown first-native selection.' >&2
+            exit 1
+          fi
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        id: checkout
+        timeout-minutes: 5
         with:
           persist-credentials: false
           fetch-depth: 0
           ref: ${{ github.sha }}
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        id: python
+        timeout-minutes: 5
+        with:
+          python-version: '3.13'
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        id: bun
+        timeout-minutes: 5
+        with:
+          bun-version: 1.4.5
+      - name: Check host evidence and fixture lifecycle
+        id: host-check
+        timeout-minutes: 5
+        run: bash apps/android/scripts/first-native.sh host-check
+      - name: Freeze-install the pristine candidate
+        id: host-prepare
+        timeout-minutes: 14
+        run: bash apps/android/scripts/first-native.sh host-prepare
+      - name: Smoke the real local API, Pi and fake provider
+        id: smoke
+        timeout-minutes: 4
+        run: bash apps/android/scripts/first-native.sh smoke
+      - name: Retain the host gate verdict
+        if: always()
+        timeout-minutes: 1
+        env:
+          FAILED_STAGE: >-
+            ${{ steps.opt-in.outcome != 'success' && 'opt-in'
+                || steps.checkout.outcome != 'success' && 'checkout'
+                || steps.python.outcome != 'success' && 'setup-python'
+                || steps.bun.outcome != 'success' && 'setup-bun'
+                || steps.host-check.outcome != 'success' && 'host-check'
+                || steps.host-prepare.outcome != 'success' && 'host-prepare'
+                || steps.smoke.outcome != 'success' && 'smoke' || '' }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/first-proof"
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          stage = os.environ['FAILED_STAGE']
+          verdict = dict(qaSha=os.environ['GITHUB_SHA'], status='fail' if stage else 'pass',
+                         probeFailures=[stage] if stage else [], productRed=[], cases={},
+                         runId=os.environ['GITHUB_RUN_ID'])
+          (Path(os.environ['RUNNER_TEMP']) / 'first-proof/verdict.json').write_text(json.dumps(verdict, indent=2) + '\n')
+          raise SystemExit(bool(stage))
+          PY
+      - name: Upload sanitized host evidence
+        if: always()
+        timeout-minutes: 5
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: first-native-host-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/first-proof/source.tsv
+            ${{ runner.temp }}/first-proof/diagnostics/
+            ${{ runner.temp }}/first-proof/smoke/
+            ${{ runner.temp }}/first-proof/verdict.json
+          if-no-files-found: error
+          retention-days: 7
+
+  first-native:
+    needs: first-native-host
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.first_native != '' && needs.first-native-host.result == 'success' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ inputs.first_native == 'all' && 210 || ((inputs.first_native == 'en' || inputs.first_native == 'zh') && 165) || 120 }}
+    env:
+      FIRST_NATIVE: ${{ inputs.first_native }}
+      GRADLE_OPTS: -Dorg.gradle.jvmargs=-Xmx2048m -XX:MaxMetaspaceSize=512m
+    steps:
+      - name: Require readable KVM
+        id: kvm
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/first-proof/diagnostics"
+          {
+            if ! test -c /dev/kvm; then
+              echo '/dev/kvm is not a character device.' >&2
+              exit 1
+            fi
+            sudo chmod 666 /dev/kvm
+            test -r /dev/kvm && test -w /dev/kvm
+          } > >(tee "$RUNNER_TEMP/first-proof/diagnostics/kvm.stdout.log") \
+            2> >(tee "$RUNNER_TEMP/first-proof/diagnostics/kvm.stderr.log" >&2)
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        id: checkout
+        timeout-minutes: 5
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ github.sha }}
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        id: python
+        timeout-minutes: 5
+        with:
+          python-version: '3.13'
       - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        id: java
+        timeout-minutes: 5
         with:
           distribution: temurin
           java-version: 21
       - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
+        id: android
+        timeout-minutes: 10
         with:
           packages: 'platforms;android-36 build-tools;36.0.0'
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@748248ddd2a24f49513d8f472f81c3a07d4d50e1 # v4.4.4
+        id: gradle
+        timeout-minutes: 5
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        id: bun
+        timeout-minutes: 5
         with:
           bun-version: 1.4.5
       - name: Assemble the pristine parent only
+        id: prepare
+        timeout-minutes: 35
         run: bash apps/android/scripts/first-native.sh prepare
       - name: Native input against isolated Pi services
+        id: journey
+        timeout-minutes: ${{ inputs.first_native == 'all' && 125 || ((inputs.first_native == 'en' || inputs.first_native == 'zh') && 75) || 32 }}
         uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:
           api-level: 35
@@ -284,20 +399,68 @@ jobs:
           force-avd-creation: true
           disable-animations: true
           disable-linux-hw-accel: false
+          emulator-boot-timeout: 600
           emulator-options: -accel on -wipe-data -no-snapshot -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
           script: bash apps/android/scripts/first-native.sh device
-      - name: Retain only synthetic evidence, even on failure
+      - name: Retain a verdict even if the journey or validator did not start
         if: always()
+        timeout-minutes: 1
+        env:
+          FAILED_STAGE: >-
+            ${{ steps.kvm.outcome != 'success' && 'kvm'
+                || steps.checkout.outcome != 'success' && 'checkout'
+                || steps.python.outcome != 'success' && 'setup-python'
+                || steps.java.outcome != 'success' && 'setup-java'
+                || steps.android.outcome != 'success' && 'setup-android'
+                || steps.gradle.outcome != 'success' && 'setup-gradle'
+                || steps.bun.outcome != 'success' && 'setup-bun'
+                || steps.prepare.outcome != 'success' && 'prepare'
+                || steps.journey.outcome != 'success' && 'emulator-runner' || '' }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/first-proof"
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          path = Path(os.environ['RUNNER_TEMP']) / 'first-proof/verdict.json'
+          stage = os.environ['FAILED_STAGE']
+          try:
+              verdict = json.loads(path.read_text())
+              if (not isinstance(verdict, dict) or verdict.get('qaSha') != os.environ['GITHUB_SHA']
+                      or verdict.get('selection') != os.environ['FIRST_NATIVE']
+                      or verdict.get('status') not in ('pass', 'fail')
+                      or not isinstance(verdict.get('probeFailures'), list)):
+                  raise ValueError('Unrecognized device verdict')
+              completed_failure = verdict['status'] == 'fail'
+          except (OSError, ValueError):
+              verdict = dict(qaSha=os.environ['GITHUB_SHA'], selection=os.environ['FIRST_NATIVE'],
+                             status='fail', probeFailures=['device-verdict-missing-or-invalid'], productRed=[], cases={})
+              completed_failure = False
+          if stage:
+              verdict['workflowFailedStage'] = stage
+              verdict['status'] = 'fail'
+              if stage != 'emulator-runner' or not completed_failure:
+                  verdict['probeFailures'].append(stage)
+          verdict['runId'] = os.environ['GITHUB_RUN_ID']
+          path.write_text(json.dumps(verdict, indent=2) + '\n')
+          raise SystemExit(verdict['status'] != 'pass')
+          PY
+      - name: Upload sanitized device evidence, even on failure
+        if: always()
+        timeout-minutes: 5
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: first-native-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/first-proof/source.tsv
             ${{ runner.temp }}/first-proof/installed.json
+            ${{ runner.temp }}/first-proof/diagnostics/
             ${{ runner.temp }}/first-proof/*/timeline.jsonl
             ${{ runner.temp }}/first-proof/*/frame-*.png
             ${{ runner.temp }}/first-proof/*/frame-*.xml
             ${{ runner.temp }}/first-proof/*/inventory-*.json
+            ${{ runner.temp }}/first-proof/*/model.*.log
+            ${{ runner.temp }}/first-proof/*/agent.*.log
+            ${{ runner.temp }}/first-proof/*/server.*.log
             ${{ runner.temp }}/first-proof/verdict.json
           if-no-files-found: error
           retention-days: 7

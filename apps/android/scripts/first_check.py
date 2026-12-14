@@ -2,9 +2,11 @@
 """Validate API 35 first-chat runs using retained UI, state and transport observations."""
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import re
 import sys
+import traceback
 from xml.etree import ElementTree as ET
 
 BASE = 'cc32558eecafdd491cf5e3954798395535896af4'
@@ -346,8 +348,12 @@ def main(argv):
     try:
         report = evaluate_selection(out, selection, qa_sha)
     except Exception as failure:
+        traceback.print_exc()
         report = {'qaSha': qa_sha, 'selection': selection, 'status': 'fail',
                   'probeFailures': ['validator-error:' + type(failure).__name__], 'productRed': [], 'cases': {}}
+    if (device_status := os.environ.get('FIRST_DEVICE_STATUS', '0')) != '0':
+        report['status'] = 'fail'
+        report['probeFailures'].append('device-command-exit:' + device_status)
     (out / 'verdict.json').write_text(json.dumps(report, indent=2, ensure_ascii=False) + '\n')
     print(json.dumps(report, indent=2, ensure_ascii=False))
     return 0 if report['status'] == 'pass' else 1

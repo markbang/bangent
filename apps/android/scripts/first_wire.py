@@ -13,19 +13,23 @@ from select import select
 import socket
 import sqlite3
 import subprocess
+import sys
 import tempfile
 from threading import Event, RLock, Thread
 from time import monotonic, sleep
+import traceback
 from uuid import uuid4
 import runpy
+
+from first_diagnostics import FAKE_KEY, FIXTURE_LOGIN as LOGIN, redact, save_stream
 
 ROOT = Path(__file__).resolve().parent
 reading = runpy.run_path(str(ROOT / 'reading-qa.py'))
 ReadingQa, adb, until, require, Frame, APP, MAIN = (reading[k] for k in ('ReadingQa', 'adb', 'until', 'require', 'Frame', 'APP', 'MAIN_ACTIVITY'))
 FIRST, OTHER = 'FirstLetter23', 'NextDraft23'
-LOGIN = dict(email='reading-fixture@example.test', password='round-nine-fixture-only')
 HOP = {'connection', 'transfer-encoding', 'content-length', 'keep-alive', 'accept-encoding'}
 SESSIONS = '/api/sessions'
+PROCESS_SECRETS = set()
 
 
 def check(ok, label):
@@ -76,9 +80,10 @@ def free_port():
 
 
 class Api:
-    def __init__(self, port):
+    def __init__(self, port, secrets=None):
         self.port = port
         self.jar = SimpleCookie()
+        self.secrets = set() if secrets is None else secrets
         self.origin = f'http://127.0.0.1:{port}'
 
     def open(self, path, data=None, accept='application/json'):
@@ -99,6 +104,7 @@ class Api:
             for name, value in response.getheaders():
                 if name.lower() == 'set-cookie':
                     self.jar.load(value)
+                    self.secrets.update(cookie.value for cookie in self.jar.values())
             return json.loads(response.read())
 
     def view(self, sid):
@@ -141,15 +147,18 @@ def backend(checkout, trace):
         root = Path(tmp)
         for name in ('pi', 'home', 'workspace/app', 'attachments'):
             (root / name).mkdir(parents=True)
-        api, agent = Api(free_port()), free_port()
+        token = uuid4().hex
+        secrets = PROCESS_SECRETS
+        secrets.add(token)
+        api, agent = Api(free_port(), secrets), free_port()
         check(api.port != agent, 'loopback-port-collision')
         env = dict(PATH=os.environ['PATH'], HOME=str(root / 'home'), MODEL_PROOF=str(root / 'calls'),
                    BANGENT_PROVIDER='pi', BANGENT_API_PORT=str(api.port), PORT=str(api.port), BANGENT_AGENT_PORT=str(agent),
-                   BANGENT_AGENT_TOKEN=uuid4().hex, BANGENT_AGENT_URL=f'http://127.0.0.1:{agent}',
+                   BANGENT_AGENT_TOKEN=token, BANGENT_AGENT_URL=f'http://127.0.0.1:{agent}',
                    BANGENT_BASE_URL=api.origin, BANGENT_DB=str(root / 'db'), PI_CODING_AGENT_DIR=str(root / 'pi'),
                    BANGENT_ATTACHMENTS_ROOT=str(root / 'attachments'), BANGENT_WORKSPACE_ROOT=str(root / 'workspace'))
 
-        def stop(proc):
+        def stopped(proc, name):
             if proc.poll() is None:
                 proc.terminate()
                 try:
@@ -157,37 +166,43 @@ def backend(checkout, trace):
                 except subprocess.TimeoutExpired:
                     proc.kill()
                     proc.wait()
-            if proc.stdout is not None:
-                proc.stdout.close()
+            trace('process-stopped', service=name, exit=proc.returncode)
 
-        def start(*args, stdout=subprocess.DEVNULL):
-            proc = stack.enter_context(subprocess.Popen(['bun', '--no-env-file', *args], cwd=checkout, env=env,
-                                                        stdout=stdout, stderr=subprocess.DEVNULL, text=True))
-            stack.callback(stop, proc)
-            return proc
+        def start(name, *args):
+            streams = {name: stack.enter_context(tempfile.TemporaryFile()) for name in ('stdout', 'stderr')}
+            for stream, raw in streams.items():
+                stack.callback(save_stream, raw, trace.out / f'{name}.{stream}.log', secrets)
+            proc = stack.enter_context(subprocess.Popen(['bun', '--no-env-file', *args], cwd=checkout, env=env, **streams))
+            stack.callback(stopped, proc, name)
+            return proc, streams['stdout']
 
-        fixture = start('-e', MODEL, stdout=subprocess.PIPE)
-        check(select([fixture.stdout], [], [], 6)[0], 'model-start')
-        url = fixture.stdout.readline().strip()
+        def running(proc, name):
+            check(proc.poll() is None, f'candidate-start:{name}:exit={proc.returncode}')
+
+        def model_url():
+            running(fixture, 'model')
+            line, newline, _ = os.pread(model_stdout.fileno(), 4096, 0).partition(b'\n')
+            return line.decode().strip() if newline else None
+
+        fixture, model_stdout = start('model', '-e', MODEL)
+        url = wait('model-start', model_url, seconds=6)
         check(re.fullmatch(r'http://127\.0\.0\.1:\d+/v1', url), 'model-loopback')
         upstream_port = int(url.rsplit(':', 1)[1].removesuffix('/v1'))
         model_gate = stack.enter_context(ModelGate(upstream_port, trace))
         (root / 'pi/models.json').write_text(json.dumps({'providers': {'fake': {
-            'baseUrl': model_gate.origin, 'api': 'openai-completions', 'apiKey': 'local-fake-not-a-secret',
+            'baseUrl': model_gate.origin, 'api': 'openai-completions', 'apiKey': FAKE_KEY,
             'models': [{'id': 'fake-1', 'input': ['text', 'image'], 'contextWindow': 128000, 'maxTokens': 4096}],
         }}}))
         (root / 'pi/settings.json').write_text(json.dumps({'defaultProvider': 'fake', 'defaultModel': 'fake-1'}))
-        agent_log_path = root / 'agent.log'
-        agent_log = agent_log_path.open('w')
-        stack.callback(agent_log.close)
-        agent_proc = start('packages/agent/src/serve.ts', stdout=agent_log)
-        server = start('packages/server/src/serve.ts')
+        agent_proc, agent_stdout = start('agent', 'packages/agent/src/serve.ts')
+        server, _ = start('server', 'packages/server/src/serve.ts')
 
         def ready():
-            check(agent_proc.poll() is None and server.poll() is None, 'candidate-start')
+            for proc, name in ((agent_proc, 'agent'), (server, 'server'), (fixture, 'model')):
+                running(proc, name)
             try:
                 healthy = api.read('/api/health').get('ok')
-                return healthy and 'bangent provider: pi (fake/fake-1) (requested=pi, effective=pi)' in agent_log_path.read_text()
+                return healthy and b'bangent provider: pi (fake/fake-1) (requested=pi, effective=pi)' in os.pread(agent_stdout.fileno(), 16384, 0)
             except OSError:
                 return False
         wait('health-and-fake-pi', ready, seconds=20)
@@ -248,6 +263,8 @@ def inventory(root, api, trace, stage):
 class FixtureServer(ThreadingHTTPServer):
     """Own serving/handler threads and both sides of every open connection."""
 
+    daemon_threads = True
+
     def __init__(self, handler, upstream, trace):
         super().__init__(('127.0.0.1', 0), handler)
         self.upstream, self.trace = upstream, trace
@@ -255,6 +272,16 @@ class FixtureServer(ThreadingHTTPServer):
         self.sockets = set()
         self.socket_lock = RLock()
         self.thread = None
+        self.handlers = []
+
+    def process_request(self, request, address):
+        # The serving thread alone owns this list until shutdown. Python's
+        # ThreadingMixIn.server_close() does not wait for daemon handlers.
+        self.handlers = [thread for thread in self.handlers if thread.is_alive()]
+        handler = Thread(target=self.process_request_thread, args=(request, address),
+                         daemon=self.daemon_threads, name=f'first-qa-handler-{self.server_port}')
+        handler.start()
+        self.handlers.append(handler)
 
     def get_request(self):
         conn, address = super().get_request()
@@ -291,11 +318,15 @@ class FixtureServer(ThreadingHTTPServer):
                              name=f'first-qa-{self.server_port}')
         try:
             self.thread.start()
-            check(self.thread.is_alive(), 'fixture-serving-thread')
         except BaseException:
             self.server_close()
             raise
-        self.trace('listener-started', port=self.server_port)
+        try:
+            check(self.thread.is_alive(), 'fixture-serving-thread')
+            self.trace('listener-started', port=self.server_port)
+        except BaseException:
+            self.__exit__()
+            raise
         return self
 
     def __exit__(self, *_):
@@ -311,14 +342,19 @@ class FixtureServer(ThreadingHTTPServer):
         try:
             self.shutdown()
             self.thread.join(timeout=5)
+            deadline = monotonic() + 5
+            for handler in self.handlers:
+                handler.join(timeout=max(0, deadline - monotonic()))
         finally:
             self.server_close()
-        check(not self.thread.is_alive() and not self.sockets, 'fixture-teardown-incomplete')
+        check(not self.thread.is_alive() and not any(handler.is_alive() for handler in self.handlers)
+              and not self.sockets, 'fixture-teardown-incomplete')
         self.trace('listener-stopped', port=self.server_port)
 
     def handle_error(self, *_):
         if not self.cancelled.is_set():
             self.trace('relay-error')
+            print(redact(traceback.format_exc(), PROCESS_SECRETS), file=sys.stderr)
 
 
 class Relay(FixtureServer):
@@ -942,17 +978,26 @@ def run_journey(name, lang, kind, api, root, model_gate, relay, device, trace, s
 
 
 def smoke(checkout, evidence):
-    with backend(checkout, Trace(evidence / 'smoke')) as (api, root, _):
-        sid, title = api.seed(Trace(evidence / 'smoke-seed'))
+    with backend(checkout, trace := Trace(evidence / 'smoke')) as (api, root, _):
+        sid, title = api.seed(trace)
+        rid = trace.find('seed', sid=sid)[0]['rid']
         snapshot = api.view(sid)
-        check(snapshot['session']['id'] == sid and not snapshot['view']['running'], 'smoke-pi-snapshot')
-        inventory(root, api, Trace(evidence / 'smoke-inventory'), 'smoke')
-        print('Verified isolated real API + Pi + built-in fake provider; no Android UI claimed.')
+        inventory(root, api, trace, 'smoke')
+        proof = json.loads((trace.out / 'inventory-smoke.json').read_text())
+        row = proof['records'][sid]
+        turns = [m for m in conversation(snapshot['view']['messages']) if m[0] in ('user', 'assistant')]
+        check(settled(snapshot, rid) and turns == [['user', digest(title), None, None, None],
+                                                   ['assistant', digest('ack: ' + title), 'fake', 'fake-1', 'stop']],
+              'smoke-pi-snapshot')
+        check(row['db']['prompted'] == 1 and any(e.get('customType') == 'bangent_prompt'
+              and e['data'] == {'requestId': rid, 'disposition': 'started'} for e in row['sessionEntries']),
+              'smoke-persisted-receipt')
+        check(len(proof['calls']) == 1 and proof['calls'][0][1:] == ['fake-1', 'user', digest(title)],
+              'smoke-fake-provider-call')
+    print('Verified isolated real API + Pi + built-in fake provider; no Android UI claimed.')
 
 
 def main():
-    import sys
-
     def interrupted(*_):
         raise RuntimeError('qa-interrupted')
 
@@ -963,10 +1008,12 @@ def main():
     elif mode == 'smoke':
         smoke(Path(args[0]), Path(args[1]))
     elif mode == 'host-check':
-        from first_host_test import gate_test, relay_test
+        from first_host_test import diagnostics_test, gate_test, handler_join_test, relay_test
         check(ReadingQa is not None and callable(adb) and callable(until), 'reading-qa-entry-unavailable')
         gate_test()
         relay_test()
+        handler_join_test()
+        diagnostics_test()
     elif mode == 'self-test':
         from first_check import self_test
         self_test()
@@ -983,4 +1030,8 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    try:
+        main()
+    except Exception:
+        print(redact(traceback.format_exc(), PROCESS_SECRETS), file=sys.stderr, end='')
+        raise SystemExit(1) from None
