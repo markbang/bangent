@@ -45,6 +45,7 @@ class ApiClient(
     private val csrfToken: () -> String?,
     private val onUnauthorized: () -> Unit,
 ) {
+    internal val firstPromptDrafts = FirstPromptDrafts()
     private val json = AppPreferences.json
     private val savedJson = Json(json) { explicitNulls = true; isLenient = false }
     private val origin = originOf(baseUrl)
@@ -340,6 +341,7 @@ class ApiClient(
 
     /** Hides the session; [restoreSession] brings it back while the server keeps it (ADR 0035). */
     suspend fun deleteSession(sessionId: String) {
+        firstPromptDrafts.forget(sessionId)
         execute(write("DELETE", sessionUrl(sessionId), null), true)
     }
 

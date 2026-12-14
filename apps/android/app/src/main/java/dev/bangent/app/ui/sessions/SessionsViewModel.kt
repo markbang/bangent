@@ -436,6 +436,7 @@ class SessionsViewModel internal constructor(
 
             "remove" -> _state.update { state ->
                 val removedId = event.id ?: return@update state
+                api.firstPromptDrafts.forget(removedId)
                 val removed = state.sessions.firstOrNull { it.id == removedId }
                 val wasArchived = removed?.archived == true || removedId in knownArchivedIds
                 optimisticArchive.remove(removedId)
