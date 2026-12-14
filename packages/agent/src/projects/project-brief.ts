@@ -3,13 +3,18 @@ import type { Database } from 'bun:sqlite'
 type Brief = { revision: string; updated_at: number; body: string }
 
 export class ProjectBrief {
-  constructor(private readonly db: Database, private readonly owner: string, private readonly cwd: string) {}
+  constructor(private readonly db: Database, readonly owner: string, readonly cwd: string) {}
+
+  privateChat(sessionId: string) {
+    return this.db.query(`SELECT 1 FROM sessions WHERE user_id = ? AND cwd = ? AND session_id = ?
+      AND shared = 0 AND archived = 0 AND deleted_at IS NULL`).get(this.owner, this.cwd, sessionId) !== null
+  }
 
   recentChats(sessionId: string) {
     return this.db.query<{ file: string }, [string, string, string]>(`
       SELECT pi_session_file AS file FROM sessions
       WHERE user_id = ?1 AND cwd = ?2 AND session_id != ?3
-        AND archived = 0 AND prompted = 1 AND deleted_at IS NULL
+        AND archived = 0 AND shared = 0 AND prompted = 1 AND deleted_at IS NULL
         AND pi_session_file IS NOT NULL AND run_started_at IS NULL
         AND EXISTS (SELECT 1 FROM sessions WHERE session_id = ?3 AND user_id = ?1 AND cwd = ?2
           AND shared = 0 AND deleted_at IS NULL)

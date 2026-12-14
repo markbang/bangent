@@ -47,6 +47,7 @@ export function projectRoutes(app: AgentRoutes, { pi, sessions, attachments }: R
         for (const row of rows) {if (row.piSessionFile?.endsWith('.jsonl')) {files.add(row.piSessionFile)}}
         await trust.forget(target.path)
         target.verify()
+        pi.memory?.forget(owner.userId, target.path)
         for (const file of files) {
           if (!sessions.transcriptUsedElsewhere(file, target.path)) {removeTranscript(file)}
         }

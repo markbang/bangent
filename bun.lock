@@ -50,6 +50,7 @@
         "@bangent/pi-extension-bangent": "workspace:*",
         "@bangent/protocol": "workspace:*",
         "@bangent/sandbox": "workspace:*",
+        "@buyong/pi-codex-memory": "0.3.2",
         "@earendil-works/pi-ai": "1.7.0",
         "@earendil-works/pi-coding-agent": "1.7.0",
         "hono": "4.13.23",
@@ -222,6 +223,10 @@
     "@bangent/ui": ["@bangent/ui@workspace:packages/ui"],
 
     "@bangent/web": ["@bangent/web@workspace:apps/web"],
+
+    "@buyong/pi-codex-memory": ["@buyong/pi-codex-memory@0.3.2", "", { "dependencies": { "@buyong/redact": "0.1.6" }, "peerDependencies": { "@earendil-works/pi-ai": "*", "@earendil-works/pi-coding-agent": "*", "@earendil-works/pi-tui": "*" } }, "sha512-YqBGJmPhD8fIshr/fUWbBCsud0BuJCGIHWzwRIy0MTNzpLLfmZufvFhQzvUxnfGK8nrrdR+06T1toQYa6Hnjag=="],
+
+    "@buyong/redact": ["@buyong/redact@0.1.6", "", {}, "sha512-ffvxPisi4NkNVt20lDzUCUZ+VPIuCx2ylqxuahUQoJSEv6OCD838et+h0LaH20knxx80avJpSmFL1kx86BTFRQ=="],
 
     "@cloudflare/oxlint-config": ["@cloudflare/oxlint-config@0.2.0", "", { "dependencies": { "@nkzw/oxlint-config": "4.1.0" }, "peerDependencies": { "oxlint": "^1.94.0", "tsrs": ">=7.1.0-beta.tsrs2", "vite-plus": ">=1.7.0" }, "optionalPeers": ["oxlint", "tsrs", "vite-plus"] }, "sha512-HENc8yIzCuIPvUyQbX47UKv2kgA26iZt1XRsrlQXayJG6cWmBNlnHXfPy7oNCghqWpTBcbFRdGwsHd1Ahe3zhw=="],
 
