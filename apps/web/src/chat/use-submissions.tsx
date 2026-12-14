@@ -119,7 +119,12 @@ export function useSubmissions(session: string | undefined, receipts: ReadonlyAr
     const shell = files.length ? undefined : shellCommand(text)
     const attempt = shell
       ? async () => { await api.sessions.bash(item.session, shell.command, shell.excludeFromContext, id) }
-      : async () => { acknowledged(await api.sessions.prompt(item.session, { requestId: id, text, attachments: attachmentIds, behavior })) }
+      : async () => {
+          acknowledged(await api.sessions.prompt(item.session, {
+            requestId: id, text, attachments: attachmentIds, behavior,
+            timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+          }))
+        }
     const delivery = await deliver(attempt, { received })
     if (delivery.status === 'delivered') {
       if (received()) {replace()}

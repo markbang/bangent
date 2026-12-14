@@ -93,7 +93,7 @@ export type PiEvent =
   | { type: 'turn_end'; message: AgentMessage; toolResults: Array<ToolResultMessage> }
   | { type: 'message_start'; message: AgentMessage }
   | { type: 'message_update'; assistantMessageEvent: AssistantMessageEvent }
-  | { type: 'message_end'; message: AgentMessage }
+  | { type: 'message_end'; message: AgentMessage; resultId?: string }
   | { type: 'tool_execution_start'; toolCallId: string; toolName: string; args: unknown }
   | { type: 'tool_execution_update'; toolCallId: string; toolName: string; args: unknown; partialResult: ToolResult }
   | { type: 'tool_execution_end'; toolCallId: string; toolName: string; result: ToolResult; isError: boolean; durationMs?: number }

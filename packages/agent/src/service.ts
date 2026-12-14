@@ -11,6 +11,8 @@ import { startFakeModel } from './fake'
 import { AgentDir, fileStamp } from './pi/agent-dir'
 import { assertPiVersion } from './pi/cli'
 import type { Sandbox } from './pi/sandbox-tools'
+import { checkPullRequest } from './follow-ups/checks'
+import { followUpExtension } from './follow-ups/extension'
 import { briefExtension } from './pi/project-brief'
 import { ProjectMemory } from './pi/project-memory'
 import { SessionHosts } from './pi/hosts'
@@ -185,6 +187,10 @@ export interface PiService {
   protectedPaths?: Array<string>
   platformAccess?: PlatformAccess
   memory?: ProjectMemory
+  followUp: {
+    redact: (text: string) => string
+    check: (cwd: string, repo: string, pr: number, signal: AbortSignal) => ReturnType<typeof checkPullRequest>
+  }
   hosts: SessionHosts
   projects: Projects
   trust: ProjectTrust
@@ -410,7 +416,8 @@ export async function startPiService({ env = process.env, cwd = process.cwd(), d
       const commandEnv = () => ({ BANGENT_BASE_URL: baseUrl, BANGENT_API_KEY: platformAccess.sessionKey(sessionId()), BANGENT_SESSION_ID: sessionId(), BANGENT_PROJECT_ID: projectId })
       const factory = createBangentExtension({ baseUrl, apiKey: platformAccess.ownerKey, context, fetch: platformFetch })
       const brief = spec.brief ? [{ name: 'project-brief', factory: briefExtension(spec.brief, projectId, redact, sessionId, memory) }] : []
-      return { ...host, agentDir: agent.path, redact, extensions: [...host.extensions, ...brief, { name: 'bangent', factory }, { name: 'upload', factory: upload }], commandEnv, ...(sandbox && { sandbox: { ...sandbox, commandEnv } }) }
+      const followUps = spec.followUps ? [{ name: 'follow-ups', factory: followUpExtension(spec.followUps, sessionId, redact, !!sandbox) }] : []
+      return { ...host, agentDir: agent.path, redact, extensions: [...host.extensions, ...brief, ...followUps, { name: 'bangent', factory }, { name: 'upload', factory: upload }], commandEnv, ...(sandbox && { sandbox: { ...sandbox, commandEnv } }) }
     },
     version: (sessionCwd) => [agentVersion(), ...agentStartFiles.map((name) => fileStamp(join(agent.path, name))), ...projectStartFiles.map((name) => fileStamp(join(sessionCwd, name)))].join('|'),
     idleMs: hostIdleMs,
@@ -563,6 +570,7 @@ export async function startPiService({ env = process.env, cwd = process.cwd(), d
     platformAccess,
     protectedPaths: [dataDir, databasePath],
     memory,
+    followUp: { redact, check: (cwd, repo, pr, signal) => checkPullRequest(sandbox, cwd, repo, pr, signal) },
     hosts,
     projects,
     trust,

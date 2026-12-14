@@ -2,6 +2,7 @@ import type { ImageContent, UiAnswer } from '@bangent/protocol';
 import type { Context } from 'hono';
 import { readFileSync } from 'node:fs'
 import { ApiError, jsonCached, readJson } from '@bangent/internal/http'
+import { deviceZone } from '../follow-ups/extension'
 import { requestIdPattern, maxDraftLength, piCall } from './context'
 import type { AgentEnv, AgentRoutes, RouteDeps, SessionAccess } from './context'
 
@@ -15,7 +16,7 @@ export function commandRoutes(app: AgentRoutes, { pi, attachments }: RouteDeps, 
 
   app.post('/api/sessions/:id/prompt', async (c) => {
     const row = rowOf(c)
-    const { text = '', attachments: ids = [], behavior, requestId } = await readJson(c, '{ "text": string, "attachments"?: string[], "behavior"?: "steer" | "followUp" }')
+    const { text = '', attachments: ids = [], behavior, requestId, timeZone } = await readJson(c, '{ "text": string, "attachments"?: string[], "behavior"?: "steer" | "followUp" }')
     if (requestId !== undefined && (typeof requestId !== 'string' || !submissionIdPattern.test(requestId))) {throw new ApiError(400, 'invalid-body', 'Invalid prompt requestId.')}
     if (typeof text !== 'string' || text.length > maxPromptLength) {throw new ApiError(400, 'invalid-body', `"text" must be a string of at most ${maxPromptLength} characters.`)}
     if (!Array.isArray(ids) || ids.length > 20 || !ids.every((id) => typeof id === 'string')) {throw new ApiError(400, 'invalid-body', '"attachments" must be at most 20 attachment ids.')}
@@ -31,7 +32,7 @@ export function commandRoutes(app: AgentRoutes, { pi, attachments }: RouteDeps, 
     const prompt = [text, ...others].filter((part) => part !== '').join('\n\n')
     const live = await hostOf(c, row)
     const owner = ownerSessions(c)
-    owner.prompted(row.id, text || files[0]?.filename || '')
+    owner.prompted(row.id, text || files[0]?.filename || '', deviceZone(timeZone))
     rail.changed(owner, row.id)
     const disposition = await piCall(() => live.prompt(prompt, images, behavior, requestId))
     return c.json({ disposition })

@@ -18,7 +18,7 @@ export async function resumeInterruptedRuns({ store, hosts, log = (line) => proc
       continue
     }
     try {
-      const live = await hosts.ensure(run.id, { cwd: run.cwd, brief: store.projectBrief(run.id, run.cwd), ...(run.piSessionFile && { sessionFile: run.piSessionFile }) })
+      const live = await hosts.ensure(run.id, { cwd: run.cwd, followUps: store.followUps, brief: store.projectBrief(run.id, run.cwd), ...(run.piSessionFile && { sessionFile: run.piSessionFile }) })
       if (live.sessionFile && live.sessionFile !== run.piSessionFile) {store.setPiSessionFile(run.id, live.sessionFile)}
       if (await live.resume()) {log(`bangent: picked up the run a restart interrupted in ${run.id}`)}
       else {store.markRun(run.id, false)}

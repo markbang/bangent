@@ -12,6 +12,14 @@ For optional lock-screen alerts, subscribe to an access-controlled private topic
 
 The agent only sends for the owner's private, unarchived chats still unread after 15 seconds. The service sees the time and outcome, never the project, title, transcript or chat link. Reading, sharing, archiving, deleting or starting another run cancels pending alerts. Transient failures retry once a minute for up to 10 minutes from completion. Delivery can be missed or duplicated; it never marks a result read.
 
+## Ask for a follow-up in chat
+
+In a private chat, try “Remind me in 20 minutes to review the release”, “Every morning at 9, show me this project's progress”, or “Tell me when CI finishes on markbang/bangent#58”. Review the time or target in the confirmation. Ask “What's scheduled here?” or “Cancel the digest” in the same chat. Web and Android send the device time zone; daily schedules keep the confirmed zone.
+
+The agent saves the schedule, then adds a note to the idle chat without starting a model run. It catches up after downtime, not once per missed day. Sharing, archiving or deleting the destination cancels its schedules. A daily digest **copies** the latest reply excerpts from up to three other recent private, idle chats in the same account and project (last 24 hours). Later deleting a source cannot retract a delivered copy.
+
+CI watches are owner-only. In the remote sandbox, install a recent [GitHub CLI](https://cli.github.com/) and run `docker compose exec sandbox gh auth login` from the Compose directory. The agent checks `gh pr checks --json bucket` every two minutes for up to 24 hours. It never merges or deploys. A failed query stops the watch and leaves a note. No GitHub access is needed for reminders or digests.
+
 ## Pick up a project in a fresh chat
 
 Open a private chat in the same project and ask “Where did we leave off?” No commands needed. For an immediate handoff, Pi includes completed assistant reply excerpts from up to three recent private chats in this account and project (about 1,000 characters each, from the last 128 KiB of each transcript). It skips archived, deleted and running chats.

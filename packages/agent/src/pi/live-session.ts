@@ -121,6 +121,7 @@ export class LiveSession {
   readonly #sandbox: Sandbox | undefined
   readonly #commandEnv: CommandEnvironment | undefined
   readonly #onRun: LiveSessionStart['onRun']
+  #delivery: string | undefined
   #outcome: SessionResult['outcome'] | undefined
   readonly #onSpent: (() => void) | undefined
   /** Set while a run the previous server stopped is being picked up, before Pi runs again. */
@@ -229,6 +230,25 @@ export class LiveSession {
 
   get #session(): AgentSession {
     return this.#runtime.session
+  }
+
+  hasFollowUp(id: string): boolean {
+    return this.#session.sessionManager.getEntries().some(entry => entry.type === 'custom_message' && entry.customType === 'bangent-follow-up' && entry.details === id)
+  }
+
+  /** Pi appends synchronously only while idle. */
+  async deliverFollowUp(id: string, content: string): Promise<boolean> {
+    if (this.#closing || this.#resuming || this.#delivery || this.busy || !this.#session.isIdle) {return false}
+    const entries = this.#session.sessionManager.getEntries()
+    if (!entries.some(entry => entry.type === 'message' && entry.message.role === 'user')) {return false}
+    if (this.hasFollowUp(id)) {return true}
+    this.#delivery = id
+    try {
+      await this.#session.sendCustomMessage({ customType: 'bangent-follow-up', content, display: true, details: id }, { triggerTurn: false })
+      return true
+    } finally {
+      this.#delivery = undefined
+    }
   }
 
   /** Token, cost and context totals Pi reports for this session. */
@@ -585,6 +605,9 @@ export class LiveSession {
     if (record.type === 'agent_start' && !this.#view.running) {
       this.#outcome = undefined
       this.#onRun?.(true)
+    }
+    if (this.#delivery && record.type === 'message_end' && record.message.role === 'custom' && record.message.customType === 'bangent-follow-up') {
+      record = { ...record, resultId: this.#delivery }
     }
     if (record.type === 'message_end' && record.message.role === 'assistant') {
       const { stopReason } = record.message

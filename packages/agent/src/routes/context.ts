@@ -85,7 +85,7 @@ export function sessionAccess({ pi, sessions, heartbeatMs }: RouteDeps) {
 
   /** The session's Pi, started if needed; the session keeps the file Pi named, so the next Pi resumes it. */
   async function ensure(c: Context<AgentEnv>, row: SessionRow): Promise<LiveSession> {
-    const live = await hosts.ensure(row.id, { ...specOf(row), brief: sessions.projectBrief(row.id, row.cwd) })
+    const live = await hosts.ensure(row.id, { ...specOf(row), followUps: sessions.followUps, brief: sessions.projectBrief(row.id, row.cwd) })
     if (live.sessionFile && live.sessionFile !== row.piSessionFile) {sessions.setPiSessionFile(row.id, live.sessionFile)}
     return live
   }

@@ -49,16 +49,16 @@ object ChatReducer {
             }
 
             "message_end" -> {
-                val message = record.obj("message")
-                if (message == null) FoldResult(view)
-                else if (message.string("role") == "assistant") FoldResult(
+                val message = record.obj("message") ?: return FoldResult(view)
+                val assistant = message.string("role") == "assistant"
+                FoldResult(
                     view.copy(
-                        awaitingResponse = view.awaitingResponse && !hasVisibleOutput(message),
-                        streaming = null,
+                        resultId = record.string("resultId") ?: view.resultId,
+                        awaitingResponse = view.awaitingResponse && !(assistant && hasVisibleOutput(message)),
+                        streaming = if (assistant) null else view.streaming,
                         messages = view.messages + message,
                     ),
                 )
-                else FoldResult(view.copy(messages = view.messages + message))
             }
 
             "tool_execution_start" -> FoldResult(
