@@ -50,6 +50,22 @@ test('recent edits reopen the current project file across chats and restarts, re
   } finally {await server.close()}
 })
 
+test('a clone only takes credit for its own edits, not the tool calls it inherited', async () => {
+  const server = await boot(tempBase())
+  try {
+    const api = client(server)
+    const source = await server.session()
+    await turn(server, source, '[[write: report.md|first]]')
+    const copy = await api.clone(source)
+    const recent = async () => (await api.rootDirectory(copy.id)).recent
+    expect((await recent())?.[0]?.sessionId).toBe(source)
+    await api.setArchived(source, true)
+    expect(await recent()).toEqual([])
+    await turn(server, copy.id, '[[edit: report.md|first|second]]')
+    expect((await recent())?.[0]?.sessionId).toBe(copy.id)
+  } finally {await server.close()}
+})
+
 test('newest successful edit wins per path; missing files and hidden paths drop out', async () => {
   const base = tempBase()
   const server = await boot(base)
