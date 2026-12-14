@@ -1,6 +1,6 @@
 import type { ExtensionContext, ExtensionFactory } from '@earendil-works/pi-coding-agent'
 import { registerProjectDefaults } from './project-defaults'
-import { recentReplies } from './recent-reply'
+import { recentProjectReplies } from './recent-reply'
 import type { ProjectMemory } from './project-memory'
 import type { ProjectBrief } from '../projects/project-brief'
 
@@ -44,8 +44,7 @@ export function briefExtension(store: ProjectBrief, project: string, redact: (te
 
     pi.on('context', async event => {
       const id = sessionId()
-      const chats = store.recentChats(id)
-      const replies = await Promise.all(chats.map(chat => recentReplies(chat.file, redact)))
+      const replies = await recentProjectReplies(store, id, redact, lifetime.signal)
       if (lifetime.signal.aborted || id !== sessionId()) {return}
       const brief = store.read()
       const recent = replies.flat().filter(reply => reply.at > (brief?.updated_at ?? 0)).sort((a, b) => a.at - b.at)
