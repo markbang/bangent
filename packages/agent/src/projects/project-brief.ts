@@ -10,6 +10,30 @@ export class ProjectBrief {
       AND shared = 0 AND archived = 0 AND deleted_at IS NULL`).get(this.owner, this.cwd, sessionId) !== null
   }
 
+  defaults(sessionId: string) {
+    if (!this.privateChat(sessionId)) {return []}
+    return this.db.query<{ id: string; text: string }, [string, string]>(`
+      SELECT id, body AS text FROM project_defaults WHERE user_id = ? AND cwd = ? ORDER BY rowid
+    `).all(this.owner, this.cwd)
+  }
+
+  // Every edit gets a new id, so another chat's outstanding confirmation cannot overwrite it.
+  changeDefault(sessionId: string, previous: string | undefined, text: string | undefined) {
+    if (!this.privateChat(sessionId)) {return false}
+    if (!text) {
+      return !!previous && this.db.query('DELETE FROM project_defaults WHERE user_id = ? AND cwd = ? AND id = ?')
+        .run(this.owner, this.cwd, previous).changes === 1
+    }
+    const id = crypto.randomUUID()
+    if (previous) {
+      return this.db.query('UPDATE OR IGNORE project_defaults SET id = ?, body = ? WHERE user_id = ? AND cwd = ? AND id = ?')
+        .run(id, text, this.owner, this.cwd, previous).changes === 1
+    }
+    return this.db.query(`INSERT OR IGNORE INTO project_defaults (id, user_id, cwd, body)
+      SELECT ?1, ?2, ?3, ?4 WHERE (SELECT COUNT(*) FROM project_defaults WHERE user_id = ?2 AND cwd = ?3) < 10`)
+      .run(id, this.owner, this.cwd, text).changes === 1
+  }
+
   recentChats(sessionId: string) {
     return this.db.query<{ file: string }, [string, string, string]>(`
       SELECT pi_session_file AS file FROM sessions

@@ -30,6 +30,12 @@ Private chats receive the project summary and relevant excerpts as background, n
 
 For a reviewed record, optionally use `/handoff` to draft a brief or `/brief` to write, edit or clear it. The brief goes to the model with every project chat request, including shared chats, and takes priority over automatic memories. Deleting a chat keeps the brief; deleting the project removes it. Keep sensitive information out of chats and briefs.
 
+## Set a default for this project
+
+Say “From now on, lead weekly reports with risks.” Check the exact wording and project, then confirm. In another private chat, ask “What defaults have I set here?”, “Put progress first instead” or “Drop that weekly report preference.” A one-off request overrides a default. Defaults never grant permissions.
+
+Up to ten confirmed preferences (200 characters each) are stored per account and project. They work with automatic memory off, survive deletion of the original chat, and are removed with the project. Removing a default stops applying it; it does not erase existing conversations, handoffs or memory excerpts.
+
 ## Find a file from another chat
 
 Open **Files → Recent edits** to preview a file or jump back to the chat that changed it. The list shows the current project files, not saved versions. Searching still covers the project tree.
