@@ -1,4 +1,5 @@
 import type { SessionResult } from '@bangent/protocol'
+import { FollowUps } from '../follow-ups/store'
 import { ProjectBrief } from '../projects/project-brief'
 import type { Database } from 'bun:sqlite'
 import { openDatabase } from '@bangent/internal/database'
@@ -56,12 +57,14 @@ export function parsePageCursor(raw: string): SessionCursor | undefined {
 export class SessionStore {
   readonly #db: Database
   readonly #clock = { last: 0 }
+  readonly followUps: FollowUps
   readonly #notifications: boolean
   #closed = false
 
   /** `path`: the SQLite file, or `:memory:`. Defaults to `BANGENT_DB` or `<cwd>/.data/bangent.sqlite`. */
   constructor({ path, notifications = false }: { path?: string; notifications?: boolean } = {}) {
     this.#db = openDatabase(path)
+    this.followUps = new FollowUps(this.#db)
     this.#notifications = notifications
   }
 
@@ -249,13 +252,13 @@ export class OwnerSessions {
   }
 
   /** A prompt was sent: the session has messages, moves to the top, and is titled from its first prompt unless renamed. */
-  prompted(id: string, text: string): void {
+  prompted(id: string, text: string, timeZone?: string): void {
     const generated = makeSessionTitle(text) ?? 'Message'
     this.#db
       .query(
-        "UPDATE sessions SET prompted = 1, updated_at = ?1, auto_title = CASE WHEN auto_title = '' THEN ?2 ELSE auto_title END, title = CASE WHEN title_manual = 0 AND auto_title = '' THEN ?2 ELSE title END WHERE session_id = ?3 AND user_id = ?4",
+        "UPDATE sessions SET prompted = 1, time_zone = COALESCE(?5, time_zone), updated_at = ?1, auto_title = CASE WHEN auto_title = '' THEN ?2 ELSE auto_title END, title = CASE WHEN title_manual = 0 AND auto_title = '' THEN ?2 ELSE title END WHERE session_id = ?3 AND user_id = ?4",
       )
-      .run(nextTime(this.#clock), generated, id, this.userId)
+      .run(nextTime(this.#clock), generated, id, this.userId, timeZone ?? null)
   }
 
   /** A non-empty title is manual; an empty one goes back to the automatic title, else Untitled. */

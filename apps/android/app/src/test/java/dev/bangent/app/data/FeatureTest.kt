@@ -17,6 +17,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
+import java.time.ZoneId
 
 class ComposerModelTest {
     private val files = listOf("AGENTS.md", "apps/web/e2e/chat.e2e.ts", "apps/web/src/chat/chat-page.tsx", "docs/design/tokens.json")
@@ -323,8 +324,9 @@ class ApiWireTest {
         val api = client { """{"disposition":"queued"}""" }
         api.prompt("s1", "hi", "r1")
         api.prompt("s1", "", "r2", attachments = listOf("a1"), behavior = "followUp")
-        assertEquals("""{"text":"hi","requestId":"r1"}""", bodies[0])
-        assertEquals("""{"text":"","requestId":"r2","attachments":["a1"],"behavior":"followUp"}""", bodies[1])
+        val zone = ZoneId.systemDefault().id
+        assertEquals("""{"text":"hi","requestId":"r1","timeZone":"$zone"}""", bodies[0])
+        assertEquals("""{"text":"","requestId":"r2","attachments":["a1"],"behavior":"followUp","timeZone":"$zone"}""", bodies[1])
     }
 
     @Test

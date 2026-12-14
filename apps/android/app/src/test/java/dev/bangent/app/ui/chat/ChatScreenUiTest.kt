@@ -54,6 +54,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.github.takahirom.roborazzi.captureRoboImage
 import dev.bangent.app.data.AppPreferences
 import dev.bangent.app.data.BuiltinCommand
+import dev.bangent.app.data.ChatReducer
 import dev.bangent.app.data.ChoicesDto
 import dev.bangent.app.data.CommandDto
 import dev.bangent.app.data.ContextUsageDto
@@ -901,9 +902,13 @@ class ChatScreenUiTest {
         composeRule.runOnIdle { assertEquals(listOf("r1", "r2"), seen) }
         val thread = composeRule.onNodeWithTag(CHAT_THREAD_TAG)
         thread.performScrollToIndex(0)
-        composeRule.runOnIdle { state = state.copy(view = view.copy(resultId = "r3")) }
+        val reminder = json.parseToJsonElement(
+            """{"type":"message_end","resultId":"r3","message":{"role":"custom","display":true,"content":"Reminder"}}""",
+        ).jsonObject
+        composeRule.runOnIdle { state = state.copy(view = ChatReducer.fold(state.view, reminder).view) }
         composeRule.runOnIdle { assertEquals(listOf("r1", "r2"), seen) }
-        thread.performScrollToIndex(24)
+        thread.performScrollToIndex(25)
+        composeRule.onNodeWithText("Reminder").assertIsDisplayed()
         composeRule.runOnIdle { assertEquals(listOf("r1", "r2", "r3"), seen) }
     }
 

@@ -30,6 +30,7 @@ import java.io.InterruptedIOException
 import java.net.ConnectException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import java.time.ZoneId
 import javax.net.ssl.SSLException
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
@@ -357,7 +358,10 @@ class ApiClient(
         attachments: List<String> = emptyList(),
         behavior: String? = null,
     ): PromptAnswer {
-        val payload = encode(PromptBody.serializer(), PromptBody(text = text, requestId = requestId, attachments = attachments, behavior = behavior))
+        val payload = encode(
+            PromptBody.serializer(),
+            PromptBody(text = text, requestId = requestId, attachments = attachments, behavior = behavior, timeZone = ZoneId.systemDefault().id),
+        )
         return decode(execute(write("POST", sessionUrl(sessionId, "prompt"), jsonBody(payload)), true))
     }
 

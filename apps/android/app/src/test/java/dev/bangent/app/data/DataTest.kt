@@ -69,6 +69,17 @@ class ChatReducerTest {
     private fun record(json: String): JsonObject = Json.parseToJsonElement(json).jsonObject
 
     @Test
+    fun `message end updates only a supplied result without simulating a run`() {
+        val note = record("""{"type":"message_end","resultId":"new","message":{"role":"custom","display":true,"content":"Reminder"}}""")
+        val view = ChatReducer.fold(ViewDto(resultId = "old"), note).view
+        assertEquals("new", view.resultId)
+        assertFalse(view.running)
+        assertFalse(view.awaitingResponse)
+        val reply = record("""{"type":"message_end","message":{"role":"assistant","content":[]}}""")
+        assertEquals("new", ChatReducer.fold(view, reply).view.resultId)
+    }
+
+    @Test
     fun `snapshot and settled events carry only the delivered result`() {
         val snapshot = Json.decodeFromString<SnapshotDto>("""{"view":{"resultId":"a"}}""")
         assertEquals("a", snapshot.view.resultId)

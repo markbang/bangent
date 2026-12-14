@@ -187,7 +187,7 @@ export function applyRecord(view: SessionView, record: SessionRecord): SessionVi
     }
     case 'message_end':
       if (record.message.role === 'assistant') {return { ...view, awaitingResponse: view.awaitingResponse && !hasVisibleOutput(record.message), streaming: null, partialArgs: {}, messages: [...view.messages, record.message] }}
-      return { ...view, messages: [...view.messages, record.message] }
+      return { ...view, resultId: record.resultId ?? view.resultId, messages: [...view.messages, record.message] }
     case 'tool_execution_start':
       return { ...view, awaitingResponse: false, tools: { ...view.tools, [record.toolCallId]: { toolCallId: record.toolCallId, toolName: record.toolName, args: record.args, running: true } } }
     case 'tool_execution_update': {

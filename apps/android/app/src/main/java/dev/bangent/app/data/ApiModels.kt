@@ -167,6 +167,7 @@ data class PromptBody(
     val requestId: String? = null,
     val attachments: List<String> = emptyList(),
     val behavior: String? = null,
+    val timeZone: String? = null,
 )
 
 @Serializable
