@@ -1044,13 +1044,55 @@ class ChatViewModelTest {
         }
     }
 
+    @Test
+    fun quickSendThenCloseDoesNotRestoreTheDraftSavedByTheCloseFlush() = runBlocking {
+        val chat = ReopenChat(holdEvents = true)
+        val id = chat.submit(quick = true)
+        assertEquals(listOf("POST /api/sessions/first/prompt", "PUT /api/sessions/first/draft"), chat.writes)
+        assertEquals(listOf(chat.text), chat.completedSaves)
+        assertEquals(chat.text, chat.saved.get())
+
+        val reopened = chat.read(receipt = id)
+        assertEquals(2, chat.writes.size)
+        assertEquals(chat.text, chat.saved.get())
+        assertEquals("first loaded draft after a successful close flush of the accepted prompt", "", reopened)
+    }
+
+    @Test
+    fun erasingAnUnsavedCharacterDoesNotBringBackTheAcceptedDraft() = runBlocking {
+        val chat = ReopenChat(holdEvents = true)
+        val id = chat.submit()
+        assertEquals(listOf(chat.text), chat.completedSaves)
+        assertEquals(chat.text, chat.saved.get())
+        val first = chat.read(receipt = id) { vm ->
+            assertEquals("", vm.state.value.draft)
+            vm.onDraftChange("x")
+            assertEquals("x", vm.state.value.draft)
+            vm.onDraftChange("")
+            assertEquals("", vm.state.value.draft)
+        }
+        assertEquals("accepted draft hidden on first load", "", first)
+        assertEquals(listOf("PUT /api/sessions/first/draft", "POST /api/sessions/first/prompt"), chat.writes)
+        assertEquals(chat.text, chat.saved.get())
+
+        val reopened = chat.read(receipt = id)
+        assertEquals(2, chat.writes.size)
+        assertEquals(chat.text, chat.saved.get())
+        assertEquals("first loaded draft after typing and erasing an unsaved character", "", reopened)
+    }
+
     private inner class ReopenChat(
         val text: String = "first text",
         private val restored: Boolean = false,
         private val holdSave: Boolean = false,
         private val later: Boolean = false,
+        private val holdEvents: Boolean = false,
     ) {
         val saved = AtomicReference(if (restored) text else "")
+        val writes = CopyOnWriteArrayList<String>()
+        val completedSaves = CopyOnWriteArrayList<String>()
+        private val listening = CompletableDeferred<Unit>()
+        private val posted = CopyOnWriteArrayList<PromptBody>()
         private val received = CompletableDeferred<String>()
         private val included = AtomicReference<String?>(null)
         private val saveStarted = CompletableDeferred<Unit>()
@@ -1059,19 +1101,39 @@ class ChatViewModelTest {
         private val snapshotStarted = CompletableDeferred<Unit>()
         private val resumeSnapshot = CountDownLatch(1).also { latches += it }
         private val idle = Channel<Unit>(Channel.UNLIMITED)
-        private val http = newHttpClient().apply { dispatcher.idleCallback = Runnable { idle.trySend(Unit) } }
+        private val http = newHttpClient(object : EventListener() {
+            override fun callStart(call: Call) {
+                val request = call.request()
+                if (request.method != "GET") writes += "${request.method} ${request.url.encodedPath}"
+            }
+
+            override fun callEnd(call: Call) {
+                if (call.request().method == "PUT") completedSaves += saved.get()
+            }
+        }).apply { dispatcher.idleCallback = Runnable { idle.trySend(Unit) } }
         val server = startServer { request ->
             when {
                 request.method == "DELETE" -> MockResponse.Builder().code(204).build()
+                request.url.encodedPath.endsWith("/events") -> {
+                    listening.complete(Unit)
+                    release.await()
+                    val event = if (received.isCompleted) receipt(received.getCompleted()) else ": idle\n\n"
+                    MockResponse.Builder().addHeader("Content-Type", "text/event-stream").body(event).build()
+                }
                 request.method == "GET" -> {
                     val draft = saved.get()
                     if (pauseSnapshot.getAndSet(false)) {
                         snapshotStarted.complete(Unit)
                         resumeSnapshot.await()
                     }
-                    val messages = if (later || received.isCompleted) user("previous message") else ""
+                    val messages = when {
+                        holdEvents && received.isCompleted -> user(posted.first().text)
+                        later || received.isCompleted -> user("previous message")
+                        else -> ""
+                    }
+                    val cursor = if (holdEvents && !received.isCompleted) "e1:1" else null
                     jsonAnswer("""{
-                        "session":{"id":${quoted(request.url.pathSegments.last())}},"draft":${quoted(draft)},
+                        "session":{"id":${quoted(request.url.pathSegments.last())}},"draft":${quoted(draft)},"cursor":${quoted(cursor)},
                         "view":{"messages":[$messages],"promptReceipts":[${included.get()?.let(::quoted).orEmpty()}]}
                     }""")
                 }
@@ -1083,25 +1145,48 @@ class ChatViewModelTest {
                 else -> {
                     val id = if (request.url.encodedPath.endsWith("/bash")) {
                         AppPreferences.json.decodeFromString<BashBody>(request.body!!.utf8()).requestId
-                    } else promptBody(request).requestId
+                    } else promptBody(request).also { posted += it }.requestId
                     received.complete(requireNotNull(id))
                     release.await()
-                    ambiguousResponse()
+                    if (holdEvents) jsonAnswer("""{"disposition":"started"}""", 202) else ambiguousResponse()
                 }
             }
         }
-        val api = ApiClient(server.url("/"), http, http, { "csrf" }) {}
+        val api = ApiClient(server.url("/"), http, if (holdEvents) newHttpClient() else http, { "csrf" }) {}
 
-        suspend fun submit(retype: Boolean = false): String = withTimeout(5_000) {
-            val (vm, store) = withContext(mainDispatcher) { createViewModel(server, "first", api = api, draftDebounceMs = 0) }
-            idle.receive()
-            if (!restored) {
-                withContext(mainDispatcher) { vm.onDraftChange(text) }
-                if (holdSave) saveStarted.await() else idle.receive()
+        suspend fun submit(retype: Boolean = false, quick: Boolean = false): String = withTimeout(5_000) {
+            val (vm, store) = withContext(mainDispatcher) {
+                createViewModel(server, "first", api = api, draftDebounceMs = if (quick) 700L else 0L)
             }
-            assertEquals(text, saved.get())
-            withContext(mainDispatcher) { vm.send() }
+            idle.receive()
+            if (holdEvents) listening.await()
+            if (quick) {
+                withContext(mainDispatcher) {
+                    assertFalse(vm.state.value.hasMessages)
+                    vm.onDraftChange(text)
+                    vm.send()
+                }
+            } else {
+                if (!restored) {
+                    withContext(mainDispatcher) { vm.onDraftChange(text) }
+                    if (holdSave) saveStarted.await() else idle.receive()
+                }
+                assertEquals(text, saved.get())
+                withContext(mainDispatcher) { vm.send() }
+            }
             val id = received.await()
+            if (holdEvents) {
+                assertTrue(id.isNotBlank())
+                assertEquals(listOf(PromptBody(text = text, requestId = id)), posted)
+                assertTrue(vm.state.value.sending)
+                assertTrue(vm.state.value.view.promptReceipts.isEmpty())
+                assertEquals(text, vm.state.value.draft)
+            }
+            if (quick) {
+                assertEquals(listOf("POST /api/sessions/first/prompt"), writes)
+                assertEquals("", saved.get())
+            }
+            val job = requireNotNull(vm.viewModelScope.coroutineContext[Job])
             withContext(mainDispatcher) {
                 if (retype) {
                     vm.onDraftChange("")
@@ -1109,6 +1194,7 @@ class ChatViewModelTest {
                 }
                 store.clear()
             }
+            if (holdEvents) job.join()
             release.countDown()
             requireNotNull(flushScope.coroutineContext[Job]).children.toList().joinAll()
             id
@@ -1119,18 +1205,29 @@ class ChatViewModelTest {
             client: ApiClient = api,
             receipt: String? = received.getCompleted(),
             editDuringSnapshot: String? = null,
+            onLoaded: ((ChatViewModel) -> Unit)? = null,
         ): String = withTimeout(5_000) {
             included.set(receipt)
             pauseSnapshot.set(editDuringSnapshot != null)
-            val (vm, store) = withContext(mainDispatcher) { createViewModel(server, session, api = client) }
+            val loaded = CompletableDeferred<ChatUiState>()
+            val (vm, store) = withContext(mainDispatcher) {
+                createViewModel(server, session, api = client, draftDebounceMs = if (holdEvents) 700L else 50L).also { (vm, _) ->
+                    vm.viewModelScope.launch(Dispatchers.Unconfined) {
+                        loaded.complete(vm.state.first { it.loaded })
+                    }
+                }
+            }
             if (editDuringSnapshot != null) {
                 snapshotStarted.await()
                 withContext(mainDispatcher) { vm.onDraftChange(editDuringSnapshot) }
                 resumeSnapshot.countDown()
             }
-            val state = vm.state.first { it.loaded }
+            val state = loaded.await()
             assertEquals(listOfNotNull(receipt), state.view.promptReceipts)
-            withContext(mainDispatcher) { store.clear() }
+            withContext(mainDispatcher) {
+                onLoaded?.invoke(vm)
+                store.clear()
+            }
             requireNotNull(flushScope.coroutineContext[Job]).children.toList().joinAll()
             state.draft
         }
