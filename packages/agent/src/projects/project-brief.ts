@@ -36,8 +36,8 @@ export class ProjectBrief {
 
   recentChats(sessionId: string) {
     if (!this.privateChat(sessionId)) {return []}
-    return this.db.query<{ file: string }, [string, string, string]>(`
-      SELECT pi_session_file AS file FROM sessions
+    return this.db.query<{ id: string; file: string }, [string, string, string]>(`
+      SELECT session_id AS id, pi_session_file AS file FROM sessions
       WHERE user_id = ?1 AND cwd = ?2 AND session_id != ?3
         AND archived = 0 AND shared = 0 AND prompted = 1 AND deleted_at IS NULL
         AND pi_session_file IS NOT NULL AND run_started_at IS NULL

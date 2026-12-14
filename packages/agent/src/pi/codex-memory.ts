@@ -40,7 +40,7 @@ type Pipeline = (input: {
   checkSource(): boolean
   model: { validate(): void; complete(request: Request): Promise<{ text: string; usage: unknown }> }
 }) => Promise<{ failed: number }>
-type Match = { path: string; content: string; source_id: string; matched_queries: Array<string> }
+type Match = { path: string; content: string; matched_queries: Array<string> }
 type Reader = {
   search(options: { queries: Array<string>; path: string; max_results: number; normalized: boolean; context_lines: number }): { matches: Array<Match> }
 }
@@ -53,6 +53,10 @@ const hash = (value: string) => new Bun.CryptoHasher('sha256').update(value).dig
 export const memoryScope = (owner: string, cwd: string) => `workspace-${hash(JSON.stringify([owner, cwd])).slice(0, 24)}`
 const settings = { useMemories: true, generateMemories: true, timeoutMs: 60_000, maxOutputTokens: 3072, maxInputBytes: 96 * 1024 }
 const segmenter = new Intl.Segmenter('zh', { granularity: 'word' })
+
+function excerpt(record: Memory, text: string) {
+  return { source: `/s/${encodeURIComponent(record.source.sessionId)}`, at: record.generatedAtMs, excerpt: text }
+}
 
 function terms(text: string) {
   const words = new Set<string>()
@@ -101,15 +105,17 @@ export class CodexMemory {
     }).matches : []
     // Upstream orders by filename. Prefer stronger and more recent evidence,
     // ignoring matches on generated headers such as the project path.
-    const matches = hits.filter(hit => byPath.get(hit.path)?.body.includes(hit.content))
-      .sort((a, b) => b.matched_queries.length - a.matched_queries.length || (byPath.get(b.path)?.generatedAtMs ?? 0) - (byPath.get(a.path)?.generatedAtMs ?? 0))
+    const matches = hits.flatMap(hit => {
+      const record = byPath.get(hit.path)
+      return record?.body.includes(hit.content) ? [{ hit, record }] : []
+    }).sort((a, b) => b.hit.matched_queries.length - a.hit.matched_queries.length || b.record.generatedAtMs - a.record.generatedAtMs)
       .slice(0, 4)
-    if (matches.length) {records.markUsed(scope, matches.map(match => match.path))}
+    if (matches.length) {records.markUsed(scope, matches.map(({ record }) => record.path))}
     const { summary, inputs } = records.state(scope)
     const pending = current.filter(record => !summary || !Object.hasOwn(inputs, record.path))
       .sort((a, b) => b.generatedAtMs - a.generatedAtMs).slice(0, 3)
-      .map(record => ({ chat: record.source.sessionId, at: record.generatedAtMs, excerpt: record.body.slice(0, 600) }))
-    return JSON.stringify({ summary, pending, matches: matches.map(match => ({ chat: match.source_id, at: byPath.get(match.path)?.generatedAtMs, excerpt: match.content.slice(0, 500) })) })
+      .map(record => excerpt(record, record.body.slice(0, 600)))
+    return JSON.stringify({ summary, pending, matches: matches.map(({ record, hit }) => excerpt(record, hit.content.slice(0, 500))) })
   }
 
   async remember(scope: string, ctx: ExtensionContext, sessionId: string, conversation: (since?: string) => string, signal: AbortSignal, valid: () => boolean, redact: (value: string) => string) {
