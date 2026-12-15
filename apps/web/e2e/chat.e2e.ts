@@ -414,6 +414,39 @@ test("the model's error ends the reply in place", async ({ page }) => {
   await expect(page.getByTestId('reply-error').last()).toContainText('400')
 })
 
+test('a late answer refreshes a closed question without announcing success', async ({ page }) => {
+  await open(page)
+  await newChat(page)
+  await send(page, '[[project_default: {"action":"add","text":"Use metric units"}]]')
+  const id = await sessionReady(page)
+  await expect(page.getByTestId('ask-no')).toBeVisible()
+  const other = await page.context().newPage()
+  const events = Promise.withResolvers<void>()
+  const answer = Promise.withResolvers<void>()
+  try {
+    await other.route(`**/sessions/${id}/events*`, async route => { await events.promise; await route.continue() }, { times: 1 })
+    await other.goto(page.url())
+    await expect(other.getByTestId('ask-yes')).toBeVisible()
+    await page.getByTestId('ask-no').click()
+    await expect(page.getByTestId('ask-live')).toHaveText('Response received.')
+    await expect(lastAssistantText(page)).toContainText('Not confirmed')
+    const path = `**/sessions/${id}/ui/*`
+    await other.route(path, async route => { await answer.promise; await route.continue() })
+    const requested = other.waitForRequest(path)
+    await other.getByTestId('ask-yes').click()
+    await requested
+    await expect(other.getByTestId('ask-live')).toBeEmpty()
+    answer.resolve()
+    await expect(other.getByTestId('ask-live')).toHaveText('This question is closed. Your response was not accepted.')
+    await expect(other.getByTestId('ask')).toHaveCount(0)
+    await expect(lastAssistantText(other)).toContainText('Not confirmed')
+  } finally {
+    answer.resolve()
+    events.resolve()
+    await other.close()
+  }
+})
+
 test("an extension's question appears above the composer; the answer reaches it; Escape cancels", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   await open(page)
