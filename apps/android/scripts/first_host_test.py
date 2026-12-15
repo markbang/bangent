@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -67,7 +68,6 @@ def frame(directory, name, texts=(), draft='', rows=()):
                 xml=name + '.xml', xmlSha256=sha256(raw).hexdigest(), foreground='app', keyboard=False, activity=MAIN)
 
 
-SYNTHETIC_MARK = sha256(b'\x55' * (954 * 135 * 4)).hexdigest()
 UNTRUSTED = 'UnrecognizedStartupContent'
 
 
@@ -181,105 +181,23 @@ def evidence_test():
 
 
 class BootAdb:
-    """A stateful fake at the adb boundary, not a ready/success callback."""
-    def __init__(self, origin, language, request=None, mode='success', events=None):
-        self.origin, self.lang, self.request, self.mode = origin, language, request, mode
-        self.actions, self.screens, self.phase, self.ime = [], [], 'empty', False
+    """Synthetic input sink. It never provides a tree, pixels or an editable value."""
+    targets = {'address': [63, 763, 1017, 889], 'connect': [63, 926, 1017, 1052],
+               'email': [63, 530, 1017, 645], 'password': [63, 763, 1017, 889], 'sign-in': [63, 926, 1017, 1052]}
+
+    def __init__(self, origin, scope=None, events=None, request=None):
+        self.origin, self.scope, self.events, self.request = origin, scope, events, request
         self.port = 'tcp:' + origin.rsplit(':', 1)[1]
-        self.events = events if events is not None else []
-        self.focus = None
-        self.operations = []
-        self.inputs = []
-        self.target = None
+        self.phase, self.ime = 'address', False
+        self.actions, self.submits = [], []
+        self.authorized_row = None
 
     def acquire(self, channel):
-        if channel == 'startup-pixels':
-            return self.pixels()
-        if channel == 'startup-tree':
-            if self.mode in ('null-root', 'dump-timeout', 'bad-xml'):
-                return None, {'null-root': 'null-root', 'dump-timeout': 'adb-timeout', 'bad-xml': 'invalid-xml'}[self.mode]
-            if self.phase == 'sessions':
-                self.target = dict(role='sessions', bounds=[726, 1956, 1038, 2082], pid='1234', at=len(self.events))
-            return ET.fromstring(self.page()), 'ok'
-        args = {'pid': ('pidof',), 'activity': ('dumpsys', 'activity'), 'window': ('dumpsys', 'window'),
-                'dispatcher': ('dumpsys', 'input'), 'composition': ('dumpsys', 'SurfaceFlinger'),
-                'ime': ('dumpsys', 'input_method'), 'am': ('cmd', 'activity', 'get-config'),
-                'app': ('cmd', 'locale', 'get-app-locales')}
-        return self('shell', *args[channel])
-
-    def touch(self, x, y):
-        role, bounds = {'empty': ('address', [63, 763, 1017, 889]), 'filled': ('connect', [63, 926, 1017, 1052]),
-                        'login': ('login', [63, 530, 1017, 645]), 'password': ('password', [63, 763, 1017, 889]),
-                        'sign-in': ('sign-in', [63, 926, 1017, 1052])}[self.phase]
-        require(bounds[0] <= x < bounds[2] and bounds[1] <= y < bounds[3], 'missed synthetic target')
-        self.operations.append(dict(kind='tap', role=role, at=len(self.events), bounds=bounds, x=x, y=y, pid='1234'))
-        if role in ('address', 'login', 'password'):
-            before = self.focus == role
-            self.focus = role
-            self.operations[-1].update(before=before, after=self.focus == role)
-
-    def page(self):
-        root = ET.Element('hierarchy', rotation='0')
-        def node(parent, kind, bounds, text='', active=False, **values):
-            attributes = {'class': kind, 'resource-id': '', 'content-desc': '', 'package': 'dev.bangent.app',
-                          'text': text, 'index': str(len(parent)), 'bounds': bounds, 'password': 'false',
-                          'enabled': 'true', 'clickable': str(active).lower(), 'focusable': str(active).lower()}
-            return ET.SubElement(parent, 'node', attrib={**attributes, **values})
-        scroll = node(root, 'android.widget.ScrollView', '[0,128][1080,1517]')
-        text = 'android.widget.TextView'
-        if self.phase in ('empty', 'filled'):
-            title, body, label, button = diag.CONNECT[self.lang]
-            node(scroll, text, '[63,427][708,509]', title)
-            node(scroll, text, '[63,530][1017,645]', body)
-            node(scroll, text, '[63,708][273,752]', label)
-            filled = self.phase == 'filled'
-            field = node(scroll, diag.EDIT, '[63,763][1017,889]', self.origin if filled else '', True,
-                         focused=str(self.focus == 'address').lower())
-            if not filled:
-                node(field, text, '[95,800][600,852]', diag.HINT)
-            if self.mode == 'disabled':
-                field.set('enabled', 'false')
-            if self.mode == 'unknown-attribute':
-                field.set('unknown', UNTRUSTED)
-            if self.mode == 'unexpected-text':
-                node(scroll, text, '[0,20][50,70]', UNTRUSTED)
-            if self.mode == 'password-node':
-                field.set('password', 'true')
-            if self.mode == 'missing':
-                scroll.remove(field)
-            enabled = filled and self.mode != 'disabled-submit'
-        elif self.phase == 'sessions':
-            node(scroll, text, '[42,161][832,243]', 'Chats' if self.lang == 'en' else '对话')
-            control = node(scroll, 'android.view.View', '[726,1956][1038,2082]', active=True)
-            node(control, text, '[831,1995][991,2043]', 'New chat' if self.lang == 'en' else '新对话')
-            return ET.tostring(root)
-        else:
-            node(scroll, text, '[63,427][708,509]', 'Welcome back' if self.lang == 'en' else '欢迎回来')
-            node(scroll, diag.EDIT, '[63,530][1017,645]', active=True,
-                 focused=str(self.focus == 'login').lower())
-            node(scroll, diag.EDIT, '[63,763][1017,889]', active=True, password='true',
-                 focused=str(self.focus == 'password').lower())
-            button = 'Sign in' if self.lang == 'en' else '登录'
-            enabled = self.phase == 'sign-in'
-        container = node(scroll, 'android.view.View', '[63,926][1017,1052]', active=enabled, enabled=str(enabled).lower())
-        node(container, text, '[469,965][611,1013]', button)
-        node(container, 'android.widget.Button', '[63,931][1017,1047]')
-        return ET.tostring(root)
-
-    def pixels(self):
-        self.screens.append(self.phase)
-        data = bytearray(b'\x55' * (1080 * 2400 * 4))
-        color = b'\x20' if self.phase == 'filled' else b'\xf0'
-        for row in range(950, 1028):
-            i = row * 4320 + 103 * 4
-            data[i:i + 874 * 4] = (color * 3 + b'\xff') * 874
-        marker = UNTRUSTED.encode()
-        pos = 270 * 4320 + 300 if self.mode == 'pixel-overlay' else 820 * 4320 + 700
-        data[pos:pos+len(marker)] = marker
-        return struct.pack('<4I', 1080, 2400, 1, 0) + data
+        require(channel == 'target-' + self.phase, 'unexpected acquisition: ' + channel)
+        return dict(role=self.phase, bounds=self.targets[self.phase], pid='1234', activity=MAIN,
+                    keyboard=self.ime, enabled=True)
 
     def __call__(self, *args, **kwargs):
-        mode = self.mode
         if args[0] == 'reverse':
             if args[1] == '--remove':
                 self.actions.append('reverse-removed')
@@ -288,90 +206,48 @@ class BootAdb:
             return ''
         if args[1:3] == ('am', 'force-stop'):
             self.actions.append('force-stop')
-            if mode == 'clear-error':
-                raise OSError(UNTRUSTED)
             return ''
-        if args[1] == 'pm':
-            if mode == 'clear-error':
-                raise ValueError(UNTRUSTED)
+        if args[1:] == ('pm', 'clear', checker.APP):
             return 'Success'
-        if args[1] == 'am':
-            return 'Status: error ' + UNTRUSTED if mode == 'start-rejected' else 'Status: ok'
-        if args[1:4] == ('cmd', 'activity', 'get-config'):
-            tags = 'b+zh+Hans+CN,en-rUS' if self.lang == 'zh' else 'en-rUS,b+zh+Hans+CN'
-            if mode == 'unparsed':
-                tags = UNTRUSTED
-            return f'config: mcc310-mnc260-{tags}-ldltr-sw411dp-port-2400x1080-v35\nabi: x86_64'
-        if args[1:4] == ('cmd', 'locale', 'get-app-locales'):
-            return 'Locales for dev.bangent.app for user 0 are []'
-        if args[1].startswith('pidof'):
-            return '' if mode == 'no-pid' else '1234'
-        if args[1:3] == ('dumpsys', 'activity'):
-            actual = 'unknown.pkg/.' + UNTRUSTED if mode == 'other' else MAIN
-            return f'topResumedActivity=ActivityRecord{{1 u0 {actual} t1}}'
-        if args[1] == 'dumpsys' and args[2] in ('window', 'input', 'SurfaceFlinger'):
-            idx = ('window', 'input', 'SurfaceFlinger').index(args[2])
-            if mode == 'scene-error' and idx == 2:
-                raise RuntimeError(UNTRUSTED)
-            blocked = mode == 'login-covered' and self.phase == 'login'
-            stack = mock_stack(self.ime, 'visual-only' if blocked else mode, self.lang)
-            if mode == 'unstable' and idx == 1:
-                self.switch = not getattr(self, 'switch', False)
-                if self.switch:
-                    return stack[idx].replace('ownerPid=1000', 'ownerPid=1001', 1)
-            return stack[idx]
-        if args[1:3] == ('dumpsys', 'input_method'):
-            return 'mInputShown=' + str(self.ime).lower()
-        if args[1] == 'input':
-            self.actions.append(args[2])
-            if args[2] == 'tap':
-                self.touch(*map(int, args[3:]))
-            if args[2] == 'keyevent':
-                self.ime = False
-            elif args[2] == 'text':
-                value, after = {'empty': (self.origin, 'filled'), 'login': (diag.FIXTURE_LOGIN['email'], 'password'),
-                                'password': (diag.FIXTURE_LOGIN['password'], 'sign-in')}[self.phase]
-                require(args[3] == value, 'unexpected field input')
-                role = 'address' if self.phase == 'empty' else self.phase
-                require(self.focus == role, 'input without touch focus')
-                if self.phase == 'login' and mode == 'credential-error':
-                    raise RuntimeError(UNTRUSTED + value)
-                self.operations.append(dict(kind='input', role=role, at=len(self.events), pid='1234'))
-                if role != 'address':
-                    self.inputs.append(args[3])
-                self.phase, self.ime = after, True
-            elif self.phase == 'filled':
-                require(args[3:] == ('540', '989') and not self.ime, 'wrong submit tap')
-                self.phase = 'login'
-                if self.request:
+        if args[1:] == ('am', 'start', '-W', '-n', checker.APP + '/.MainActivity'):
+            return 'Status: ok'
+        if args[1:3] == ('pidof', checker.APP):
+            return '1234'
+        require(args[:2] == ('shell', 'input'), 'unexpected transport')
+        role = self.phase
+        self.actions.append(args[2])
+        if args[2:] == ('keyevent', 'KEYCODE_BACK'):
+            require(self.ime, 'unexpected back')
+            self.ime = False
+        elif args[2] == 'text':
+            require(self.actions[-2] == 'tap' and args[3] == (self.origin if role == 'address' else diag.FIXTURE_LOGIN[role]),
+                    'fixture rejected input')
+            self.phase = {'address': 'connect', 'email': 'password', 'password': 'sign-in'}[role]
+            self.ime = True
+        else:
+            require(args[2] == 'tap', 'unknown action')
+            x, y = map(int, args[3:])
+            bounds = self.targets[role]
+            require(bounds[0] <= x < bounds[2] and bounds[1] <= y < bounds[3], 'missed target')
+            if role in ('connect', 'sign-in'):
+                require(not self.ime, 'tap behind keyboard')
+                self.submits.append(dict(**self.scope, role=role, pid='1234', activity=MAIN,
+                                         at=len(self.events) - 1, bounds=bounds, x=x, y=y))
+                if role == 'connect':
                     self.request('health', '/api/health')
                     self.request('auth-state', '/api/auth/state')
-            elif self.phase == 'sign-in':
-                require(not self.ime, 'login behind IME')
-                require(self.request('login-transport', '/api/auth/login', 'POST', self.inputs),
-                        'synthetic service refused submission')
-                self.phase = 'sessions'
-            return ''
-        raise AssertionError('unexpected startup adb operation')
-
-
-@contextmanager
-def boot_environment(fake):
-    import first_wire as wire
-    clock = [0]
-    def advance(_):
-        clock[0] += 10
-    with (patch.object(wire, 'adb', fake), patch.dict(wire.ReadingQa.tap.__globals__, adb=fake),
-          patch.object(wire, 'acquire', fake.acquire),
-          patch.dict(wire.until.__globals__, time=type('Clock', (), dict(monotonic=lambda: clock[0], sleep=advance)))):
-        yield
+                    self.phase = 'email'
+                else:
+                    self.authorized_row = self.request(uuid4().hex, '/api/auth/login', 'POST')
+                    self.phase = 'sessions'
+        return ''
 
 
 def privacy_test():
     import first_wire as wire
 
     attempts = []
-    fake = BootAdb('http://127.0.0.1:43127', 'en')
+    fake = BootAdb('http://127.0.0.1:43127')
 
     def transport(*args, **kwargs):
         if args[0] == 'reverse' or args[1] in ('am', 'pm', 'pidof'):
@@ -415,40 +291,37 @@ def privacy_test():
 
         denied('install', lambda: wire.install(None, root), 'device-preflight')
         denied('case', lambda: wire.case('en-S', None, root), 'device-preflight')
-        denied('context', wire.startup_context, 'activity')
-        denied('dump', lambda: wire.startup_dump(trace), 'startup-tree')
         denied('foreground', device.foreground, 'activity')
         denied('back observation', lambda: device.observe_system_back('pending'), 'ime')
         relay = type('Relay', (), dict(server_port=43127, trace=trace))
         with wire.journey(relay):
-            denied('launch', lambda: wire.launch(device), 'activity')
+            denied('launch', lambda: wire.launch(device), 'target-address')
         require(fake.actions == ['force-stop', 'reverse-removed'] and trace.find('probe-unresolved'), 'teardown')
         print('PASS synthetic guard: force-stop and reverse removal forbidden=0')
-        with patch.object(wire, 'startup_context', return_value={'activity': MAIN, 'pid': '1234'}):
-            for phase in ('empty', 'focused', 'entered', 'submit', 'login', 'password', 'sign-in', 'sessions'):
-                startup.phase = phase
-                startup.credentials = phase in ('login', 'password', 'sign-in', 'sessions')
-                denied('sample-' + phase, startup.sample, 'startup-tree')
-                denied('error-' + phase, lambda: startup.sample(diagnostic=True), 'startup-tree')
-            with patch.object(wire.Startup, 'login', side_effect=ValueError(UNTRUSTED)), patch.object(
-                    wire, 'acquire', wraps=source) as gate:
+        for role in fake.targets:
+            denied('target-' + role, lambda: startup.tap(role), 'target-' + role)
+            mock = BootAdb(fake.origin, {}, trace.events, lambda *args: None)
+            calls = []
+            def abort(channel):
+                calls.append(channel)
+                if channel == 'target-' + role:
+                    raise ValueError(UNTRUSTED)
+                return mock.acquire(channel)
+            with (patch.dict(wire.ReadingQa.tap.__globals__, adb=mock), patch.object(wire, 'acquire', abort)):
                 try:
                     wire.launch(device)
                 except ValueError as error:
-                    require(str(error) == UNTRUSTED, 'primary failure lost')
-                gate.assert_called_once_with('startup-tree')
-                require(trace.find('startup-diagnostic-error', reason='capture-source-unproven'), 'unsafe diagnostic')
-        with patch.object(wire, 'acquire', fake.acquire):
-            context = wire.startup_context()
-        with (patch.object(wire, 'startup_context', return_value=context),
-              patch.object(wire, 'startup_dump', return_value=fake.acquire('startup-tree'))):
-            startup.phase, startup.credentials = 'empty', False
-            denied('after Connect precheck', startup.sample, 'startup-pixels')
+                    require(str(error) == UNTRUSTED, 'lost primary failure')
+                else:
+                    raise AssertionError('missing startup failure')
+            require(calls[-1] == 'target-' + role and not attempts and not trace.find('frame'), 'diagnostic fallback')
+            print('PASS synthetic guard: exception at', role, 'forbidden=0')
         trace('signed-in', pid='1234')
         trace('wire', channel='create', sid='new', xid='req')
         with patch.object(device, 'foreground', return_value=MAIN):
             denied('wait', lambda: device.see(lambda _: True, 'wait'), 'business-tree')
-            denied('transition', lambda: device.snap('language-and-seed'), 'business-tree')
+            denied('login animation', lambda: device.snap('language-and-seed'), 'business-tree')
+            denied('language wait after login', lambda: device.prepare_language('en'), 'business-tree')
             denied('same-activity return', lambda: device.capture_page('business'), 'business-tree')
             denied('late page', lambda: device.late_create_page('new', 'req', 'seed', 'one', 'two'), 'business-tree')
             denied('reply', lambda: device.observe_reply('H-return-to-submitted-chat'), 'business-tree')
@@ -465,86 +338,59 @@ def privacy_test():
         handler.server, handler.path, handler.command = relay, '/api/auth/login', 'POST'
         handler.headers = {'Content-Length': '19'}
         handler.rfile = type('Reader', (), {'read': lambda *_: attempts.append('auth-body')})()
-        handler.relay()
+        for path in ('/api/auth/state', '/api/auth/login', '/api/auth/login?retry'):
+            handler.path, handler.close_connection = path, False
+            handler.relay()
+            require(handler.close_connection, 'auth path opened')
         require(handler.close_connection and wire.Handler.rbufsize == 0 and not attempts, 'body prefetch or fallback')
+        # No body is sent. A read past the headers would block until the socket deadline.
+        client, server = socket.socketpair()
+        with client, server:
+            server.settimeout(1)
+            client.sendall(b'POST /api/auth/login HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 19\r\n\r\n')
+            with patch.object(wire.Handler, 'log_error', side_effect=AssertionError('auth read timed out')):
+                wire.Handler(server, ('127.0.0.1', 1), relay)
+        require(len(trace.find('probe-unresolved', reason='request-content-unproven')) == 4, 'auth read before deny')
+        print('PASS synthetic guard: real socket pair, headers only, no wait for auth body forbidden=0')
         require(UNTRUSTED not in json.dumps(trace.events), 'error leaked')
         print('PASS synthetic guard: exception, XML missing/throws, no screen fallback, login body forbidden=0')
 
 
-@patch.object(diag, 'MARK', SYNTHETIC_MARK)
 def startup_test():
     import first_wire as wire
 
     privacy_test()
     evidence_test()
-    modes = {
-        'visual-only': 'window-obstructed', 'touch-only': 'window-obstructed', 'unreachable': 'window-obstructed',
-        'conflict': 'locale-unproven', 'unparsed': 'locale-unproven', 'unstable': 'unstable-window', 'scene-error': 'observation-failed',
-        'clear-error': 'diagnostic', 'start-rejected': 'diagnostic', 'other': 'not-foreground',
-        'no-pid': 'no-app-process', 'dialog': 'window-obstructed', 'overlay': 'window-obstructed',
-        'missing': 'controls-incomplete', 'disabled': 'not-interactive', 'disabled-submit': 'not-interactive',
-        'null-root': 'observation-failed', 'dump-timeout': 'observation-failed', 'bad-xml': 'observation-failed',
-        'unexpected-text': 'unsafe-content', 'unknown-attribute': 'unsafe-content', 'password-node': 'unsafe-content',
-        'login-covered': 'window-obstructed', 'pixel-overlay': 'observation-failed', 'credential-error': 'diagnostic',
-    }
-    with tempfile.TemporaryDirectory(prefix='first-startup-') as tmp:
-        for mode, reason in modes.items():
-            trace = wire.Trace(Path(tmp) / mode)
-            fake = BootAdb('http://127.0.0.1:43127', 'zh', mode=mode)
-            relay = type('Relay', (), dict(server_port=43127, trace=trace))
-            with boot_environment(fake):
+    with tempfile.TemporaryDirectory() as tmp:
+        trace = wire.Trace(Path(tmp) / 'scope')
+        device = wire.Device(trace.out, 'http://127.0.0.1:43127', trace)
+        fake = BootAdb(device.origin)
+        for label, fields in [('foreign', dict(activity='other')), ('disabled', dict(enabled=False)),
+                              ('wrong role', dict(role='sign-in')), ('no PID', dict(pid='')),
+                              ('unexpected content', dict(text=UNTRUSTED)), ('invalid geometry', dict(bounds=[]))]:
+            with (patch.object(wire, 'acquire', return_value={**fake.acquire('target-address'), **fields}),
+                  patch.object(device, 'tap') as tap):
                 try:
-                    with wire.journey(relay):
-                        wire.launch(wire.Device(trace.out, fake.origin, trace))
-                except (ValueError, RuntimeError) as failure:
-                    if mode == 'clear-error':
-                        require(type(failure) is ValueError and str(failure) == UNTRUSTED, 'cleanup masked primary')
-                    elif mode == 'credential-error':
-                        require(UNTRUSTED in str(failure), 'lost adb exception')
-                    elif mode not in ('start-rejected', 'pixel-overlay'):
-                        require(str(failure).startswith('Timed out:'), 'premature exit ' + mode)
+                    wire.Startup(device).tap('address')
+                except wire.ObservationUnavailable:
+                    tap.assert_not_called()
                 else:
-                    raise AssertionError('unexpected startup success ' + mode)
-            failed, = trace.find('startup-failed')
-            latest = trace.find('startup-sample')[-1]
-            stopped, = trace.find('force-stop')
-            removed, = trace.find('reverse-removed')
-            require(failed['seq'] < latest['seq'] < stopped['seq'] < removed['seq'] and latest['reason'] == reason
-                    and (stopped['result'] == 'ok') == (mode != 'clear-error') and removed['errors'] == [],
-                    'failed observation or teardown: ' + mode)
-            if mode in ('null-root', 'dump-timeout', 'bad-xml'):
-                require(latest['dump'] == {'null-root': 'null-root', 'dump-timeout': 'adb-timeout', 'bad-xml': 'invalid-xml'}[mode],
-                        'missing dump reason')
-            if mode == 'login-covered':
-                require(fake.actions == ['tap', 'text', 'keyevent', 'tap', 'force-stop', 'reverse-removed'], 'typed behind a login overlay')
-            elif mode not in ('credential-error', 'disabled-submit'):
-                require(fake.actions == ['force-stop', 'reverse-removed'], 'tap on non-ready page: ' + mode)
-            if mode in ('clear-error', 'start-rejected', 'disabled', 'missing'):
-                row = trace.find('startup-diagnostic')[-1]
-                require(row['seq'] < stopped['seq'] and (trace.out / row['xml']).is_file()
-                        and (trace.out / row['filename']).is_file(), 'lost diagnostic image pair')
-            elif mode in ('other', 'dialog', 'overlay', 'no-pid', 'unexpected-text', 'unknown-attribute', 'password-node'):
-                require(not fake.screens and not list(trace.out.glob('*.xml')), 'untrusted screen retained')
-            if mode == 'pixel-overlay':
-                require(not list(trace.out.glob('*.png')) and latest['pixels'] == 'pixels-not-approved', 'unapproved image')
-            if mode in ('credential-error', 'login-covered'):
-                require(fake.screens == ['empty', 'filled', 'filled'] and latest['pixels'] == 'withheld'
-                        and not trace.find('startup-diagnostic'), 'credential capture')
-            for path in trace.out.iterdir():
-                raw = path.read_bytes()
-                if path.suffix == '.png':
-                    raw = zlib.decompress(raw[len(diag.PREFIX)+8:-len(diag.END)-4])
-                require(not any(value.encode() in raw for value in (UNTRUSTED, *diag.FIXTURE_LOGIN.values())),
-                        'untrusted startup content survived')
-            print('PASS mocked startup:', mode, reason, 'before cleanup')
+                    raise AssertionError(label)
+            print('PASS rejected unsafe synthetic action target:', label)
 
 
-def fixture(directory, name):
+def fixture(directory, name, anchors):
     import first_wire as wire
     trace = wire.Trace(directory)
     language, kind = name.split('-')
-    sid, seed, rid, port = 'observed-created-id', 'observed-seed-id', 'observed-request-id', 43127
-    title, target_title, origin = 'HarborSynthetic', 'Untitled', f'http://127.0.0.1:{port}'
+    sid, rid, port = 'observed-created-id', 'observed-request-id', 43127
+    seed, seed_rid, title = uuid4().hex, uuid4().hex, 'Harbor' + uuid4().hex[:6]
+    target_title, origin = 'Untitled', f'http://127.0.0.1:{port}'
+    scope = dict(origin=origin, attempt=uuid4().hex, service=uuid4().hex)
+    owner = 'user-' + str(uuid4())
+    expected = dict(**scope, case=name, owner=owner, seed=dict(sid=seed, title=title, rid=seed_rid))
+    anchors[directory] = expected
+    write_json(directory, 'synthetic-setup.json', expected)
     new_chat = '新对话' if language == 'zh' else 'New chat'
     composer = '给 Bangent 发消息…' if language == 'zh' else 'Message Bangent…'
     events = trace.events
@@ -552,16 +398,18 @@ def fixture(directory, name):
     def emit(event, **values):
         events.append(dict(event=event, **values))
 
-    service = {}
+    account = {}
 
-    def request(xid, path, method='GET', submitted=None):
+    def request(xid, path, method='GET'):
         emit('request', xid=xid, path=path, method=method, source='android',
              host=f'127.0.0.1:{port}', origin=origin, localPort=port, peerHost='127.0.0.1')
         if path == '/api/auth/login':
-            if method != 'POST' or submitted != [diag.FIXTURE_LOGIN['email'], diag.FIXTURE_LOGIN['password']]:
-                return False
-            service.update(origin=origin, xid=xid, account='fixture-owner', outcome='authenticated', at=len(events))
-            return True
+            require(method == 'POST' and fake.phase == 'sign-in', 'login outside UI submission')
+            before = rows()
+            issued = db.execute('INSERT INTO auth_sessions VALUES (?)', (owner,)).lastrowid
+            account.update(**scope, xid=xid, at=len(events), before=before, after=rows())
+            emit('auth-boundary', xid=xid)
+            return issued
 
     def snapshot(key, session, display, text, receipts):
         path = f'/api/sessions/{session}'
@@ -589,25 +437,49 @@ def fixture(directory, name):
 
     seed_record = record(seed, title, prompted=1)
     written(seed_record, 'seed')
-    seed_record['api']['receipts'] = ['seed-request']
+    seed_record['api']['receipts'] = [seed_rid]
+    seed_record['sessionEntries'].append(dict(type='custom', customType='bangent_prompt',
+                                              data=dict(requestId=seed_rid, disposition='started')))
     target = record(sid, target_title)
-    state = dict(records={seed: seed_record, sid: target}, calls=[[1, 'fake-1', 'user', digest(title)]],
+    state = dict(records={seed: seed_record}, calls=[[1, 'fake-1', 'user', digest(title)]],
                  listed=[dict(id=seed, title=title)], nextCursor=None)
 
     def inventory(stage):
         emit('inventory', stage=stage, **write_json(directory, 'inventory-' + stage + '.json', state))
 
-    emit('backend', provider='pi', model='fake/fake-1')
-    emit('seed', sid=seed, title=title, rid='seed-request')
+    emit('backend', provider='pi', model='fake/fake-1', **scope)
+    emit('seed', **expected['seed'])
     emit('listener-started', port=port)
     emit('reverse', port=port, mappings=[['emulator-synthetic', f'tcp:{port}', f'tcp:{port}']])
-    fake = BootAdb(origin, language, request, events=events)
-    with boot_environment(fake):
-        wire.launch(wire.Device(directory, origin, trace))
-    require(fake.phase == 'sessions' and fake.screens == ['empty', 'filled', 'filled'], 'startup captures crossed credentials')
-    write_json(directory, 'synthetic-login.json', dict(operations=fake.operations, service=service, target=fake.target))
-    events.append(frame(directory, 'language-and-seed', ('新对话' if language == 'zh' else 'New chat', title)))
+    fake = BootAdb(origin, scope, events, request)
+    with closing(sqlite3.connect(':memory:')) as db:
+        # Simulate only the public issuance projection. No cookie, token or submitted value exists in this DB.
+        db.execute('CREATE TABLE auth_sessions (user_id TEXT NOT NULL)')
+        db.execute('INSERT INTO auth_sessions VALUES (?)', (owner,))
+        db.execute('CREATE TABLE sessions (user_id TEXT, sid TEXT, title TEXT)')
+        db.execute('INSERT INTO sessions VALUES (?, ?, ?)', (owner, seed, title))
+
+        def rows():
+            return [list(r) for r in db.execute('SELECT rowid, user_id FROM auth_sessions ORDER BY rowid')]
+
+        with (patch.object(wire, 'adb', fake), patch.dict(wire.ReadingQa.tap.__globals__, adb=fake),
+              patch.object(wire, 'acquire', fake.acquire)):
+            wire.launch(wire.Device(directory, origin, trace))
+        require(fake.phase == 'sessions' and len(rows()) == 2, 'mock login incomplete')
+        key = uuid4().hex
+        request(key, '/api/sessions')
+        events[-1]['subscription'] = False
+        emit('forward', sid=None, xid=key)
+        page = db.execute('SELECT sid, title FROM sessions JOIN auth_sessions a USING (user_id) WHERE a.rowid = ?',
+                          (fake.authorized_row,)).fetchall()
+        link = dict(**scope, xid=key, login=account['xid'], row=fake.authorized_row, at=len(events))
+        emit('list', xid=key, rows=[dict(id=k, titleHash=digest(t)) for k, t in page])
+        emit('wire', channel='list', xid=key)
+    write_json(directory, 'synthetic-login.json', dict(actions=fake.submits, account=account, listing=link))
+    emit('capture-start', name='language-and-seed')
+    events.append(dict(frame(directory, 'language-and-seed', (new_chat,), rows=[t for _, t in page]), pid='1234'))
     inventory('seed-visible')
+    state['records'][sid] = target
     request('create-transport', '/api/sessions', 'POST')
     emit('create', source='android', xid='create-transport')
     emit('forward', sid=None, xid='create-transport')
@@ -618,7 +490,7 @@ def fixture(directory, name):
         inventory('create-held')
         seed_text = (title, 'ack: ' + title, composer)
         if kind == 'C':
-            snapshot('seed-snapshot', seed, title, '', ['seed-request'])
+            snapshot('seed-snapshot', seed, title, '', [seed_rid])
             request('seed-draft', f'/api/sessions/{seed}/draft', 'PUT')
             emit('draft', sid=seed, xid='seed-draft', source='android', draft=digest(OTHER))
             emit('forward', sid=seed, xid='seed-draft', draft=digest(OTHER))
@@ -645,7 +517,7 @@ def fixture(directory, name):
             emit('late-create-back')
             events.append(frame(directory, 'C-first-back', (new_chat, title)))
             events.append(frame(directory, 'C-returned-to-list', (new_chat, title)))
-            snapshot('reopen-seed', seed, title, OTHER, ['seed-request'])
+            snapshot('reopen-seed', seed, title, OTHER, [seed_rid])
             events.append(frame(directory, 'C-seed-draft-restored', seed_text, OTHER))
         else:
             emit('draft-persisted', sid=seed, draft=digest(OTHER))
@@ -753,13 +625,13 @@ def fixture(directory, name):
         if kind == 'H':
             emit('closed', channel='http', reason='client-eof', **http)
             emit('closed', channel='sse', reason='client-eof', **sse)
-        snapshot('other', seed, title, '', ['seed-request'])
+        snapshot('other', seed, title, '', [seed_rid])
         save('other-save', seed, OTHER)
         if kind == 'H':
             complete()
             emit('release')
         capture(kind + '-other-chat-new-draft', (title, composer, 'ack: ' + title), OTHER)
-        snapshot('other-again', seed, title, OTHER, ['seed-request'])
+        snapshot('other-again', seed, title, OTHER, [seed_rid])
         capture(kind + '-other-chat-draft-restored', (title, composer, 'ack: ' + title), OTHER)
         if kind == 'H':
             reopen('H-return-to-submitted-chat', FIRST, '')
@@ -793,27 +665,32 @@ def synthetic_observations(directory):
 device_observations = checker.login_observations
 
 
-@patch.object(diag, 'MARK', SYNTHETIC_MARK)
-@patch.object(checker, 'login_observations', synthetic_observations)
 def gate_test(output=None):
+    anchors = {}
+    def observations(directory):
+        return anchors[directory], synthetic_observations(directory)
+
     temporary = tempfile.TemporaryDirectory(prefix='first-gate-test-') if output is None else nullcontext(str(output))
     if output is not None:
         Path(output).mkdir()
-    with temporary as tmp:
+    with temporary as tmp, patch.object(checker, 'login_observations', observations):
         root = Path(tmp)
         fixtures = {}
         for language in ('en', 'zh'):
             for kind in ('C', 'CB', 'D', 'I', 'H', 'S'):
                 name = language + '-' + kind
-                events = fixture(root / name, name)
+                events = fixture(root / name, name, anchors)
                 fixtures[name] = events
                 result = evaluate_case(name, events, root / name)
                 require(result['status'] == 'pass', f'positive {name}: {result}')
+                require(not any(value in json.dumps(events) for value in (UNTRUSTED, *diag.FIXTURE_LOGIN.values())),
+                        'preparation content in timeline')
+                print('PASS synthetic login and business:', name, 'two submissions, fresh owner authorization and visible seed')
                 (root / name / 'timeline.jsonl').write_text(''.join(json.dumps(event) + '\n' for event in events))
         apk = '1' * 64
         qa = 'a' * 40
         manifest = {'qa': qa, 'qa-tree': 'b' * 40, 'join': 'c' * 40, 'prior-qa': 'd' * 40, 'phase1': 'f' * 40, 'phase2': '2' * 40, 'phase3': '3' * 40, **PINS,
-                    'phase4': '4' * 40,
+                    'phase4': '4' * 40, 'phase5': '5' * 40,
                     'archive-sha256': 'e' * 64, 'verified-pristine': 'true', 'debug-apk-sha256': apk}
         (root / 'source.tsv').write_text(''.join(f'{key}\t{value}\n' for key, value in manifest.items()))
         (root / 'installed.json').write_text(json.dumps(dict(sdk=35, abi='x86_64', kvm=True, apkSha256=apk, deviceSha256=apk)))
@@ -828,7 +705,7 @@ def gate_test(output=None):
         if output is not None:
             write_json(root, 'device-rejection.json', rejected)
             (root / 'synthetic-verdict.json').write_text(json.dumps(evaluate_selection(root, 'all', qa), indent=2) + '\n')
-            (root / 'SYNTHETIC.txt').write_text('Synthetic only. Mocked startup mark digest and 1x1 business PNGs. Not device evidence; the production mask rejects this test mark.\n')
+            (root / 'SYNTHETIC.txt').write_text('Synthetic only. In-memory setup anchors, mock inputs, simulated DB and transport, 1x1 business PNGs. Not device evidence.\n')
         print('PASS complete synthetic fixtures: 12 cases and selection gate, with hash-verified PNG/XML/state files')
 
         def negative(name, label, mutate, expected, status='probe-failure', no_red=False):
@@ -857,7 +734,7 @@ def gate_test(output=None):
             item = next(row for row in events if row['event'] == 'frame' and row['name'] == 'language-and-seed')
             replacement = frame(root / 'en-C', 'forged-language', ('New chat',))
             item.update({key: value for key, value in replacement.items() if key != 'name'})
-            events.append(dict(event='seed-visible-reference', sid='observed-seed-id', title='HarborSynthetic'))
+            events.append(dict(event='seed-visible-reference', **anchors[root / 'en-C']['seed']))
         negative('en-C', 'seed-visible-reference without visible node', forged_seed, 'recognizable-existing-chat-not-visible')
 
         def forged_unreceived(events):
@@ -900,10 +777,6 @@ def gate_test(output=None):
                  'app-request-endpoint-mismatch')
         negative('en-C', 'listener closed before journey',
                  lambda rows: rows.insert(3, rows.pop()), 'relay-lifecycle-incomplete')
-        negative('en-C', 'UI address differs from mapped endpoint',
-                 lambda rows: next(row for row in rows if row['event'] == 'frame' and row['name'] == 'connect-address-entered').update(
-                     **{key: value for key, value in frame(root / 'en-C', 'wrong-address', (), 'http://127.0.0.1:9').items() if key != 'name'}),
-                 'ui-server-address-mismatch')
 
         def change_frame(events, label, replacement):
             row = next(row for row in events if row['event'] == 'frame' and row['name'] == label)
@@ -919,111 +792,110 @@ def gate_test(output=None):
         def find(rows, event, **keys):
             return next(row for row in rows if row['event'] == event and keys.items() <= row.items())
 
-        def forge_context(rows, phase, alter):
-            sample = find(rows, 'startup-sample', phase=phase)
-            alter(sample['before'])
-            sample['after'] = deepcopy(sample['before'])
-
-        def swapped(rows):
-            for row in checker.matches(rows, 'startup-sample', phase='login'):
-                row['controls']['login'] = [63, 763, 1017, 889]
-
-        def reversed_inputs(rows):
-            first, second = [find(rows, 'startup-action', name=key + '-input') for key in ('login', 'password')]
-            first['name'], second['name'] = second['name'], first['name']
+        def rewrite_inventory(name, events, stage, suffix, edit):
+            directory = root / name
+            row = next(row for row in events if row['event'] == 'inventory' and row['stage'] == stage)
+            payload = json.loads((directory / row['filename']).read_text())
+            edit(payload)
+            row.update(write_json(directory, 'modified-' + suffix + '.json', payload))
 
         for name in ('en-S', 'zh-S'):
-            for label, mutate in (
-                ('already focused', lambda rows: find(rows, 'startup-sample', phase='login')['page'].update(focused=True)),
-                ('unchanged focus', lambda rows: checker.matches(rows, 'startup-sample', phase='password')[-1]['page'].update(focused=False)),
-                ('both login targets swapped', swapped),
-                ('target moved', lambda rows: find(rows, 'startup-sample', phase='login')['controls'].update(login=[63, 531, 1017, 645])),
-                ('missing input', lambda rows: discard(rows, 'startup-action', name='login-input')),
-                ('reversed inputs', reversed_inputs),
-                ('missing submit', lambda rows: discard(rows, 'startup-action', name='login-touch')),
-                ('duplicate submit', lambda rows: rows.append(dict(event='startup-action', name='login-touch'))),
-                ('wrong service', lambda rows: find(rows, 'request', path='/api/auth/login').update(localPort=1)),
-                ('contradictory login result', lambda rows: rows.append(dict(event='login-result', status=401))),
-                ('unresolved return', lambda rows: rows.append(dict(event='probe-unresolved'))),
-            ):
-                negative(name, name + ' ' + label, mutate, 'startup-not-proven', no_red=True)
+            directory = root / name
+            expected = anchors[directory]
+            current = fixtures[name]
+            label = '新对话' if name.startswith('zh') else 'New chat'
+            prior = tempfile.TemporaryDirectory() if output is None else nullcontext(root / 'replay')
+            with prior as previous_root:
+                Path(previous_root).mkdir(exist_ok=True)
+                previous = Path(previous_root) / name
+                old = fixture(previous, name, {})
+                stale = synthetic_observations(previous)
+                with patch.object(checker, 'login_observations', return_value=(expected, stale)):
+                    replay = evaluate_case(name, old, previous)
+                    require(replay['status'] == 'probe-failure' and not replay['productRed'], 'whole-attempt replay')
+                    if output is not None:
+                        write_json(previous, 'replay.json', dict(events=old, result=replay))
+                print('PASS rejected synthetic observation:', name, 'whole prior attempt with matching old artifacts')
+            old_seed = find(old, 'seed')
 
-            for label, mutate in (
-                ('missing independent observations', lambda proof: proof.clear()),
-                ('no touch before state', lambda proof: proof['operations'][3].pop('before')),
-                ('numeric focus', lambda proof: proof['operations'][3].update(before=0, after=1)),
-                ('missed tap', lambda proof: proof['operations'][3].update(y=826)),
-                ('no focus transfer', lambda proof: proof['operations'][5].update(after=False)),
-                ('input without receipt', lambda proof: proof['operations'].pop(4)),
-                ('missing submission', lambda proof: proof['operations'].pop()),
-                ('wrong service origin', lambda proof: proof['service'].update(origin='http://127.0.0.1:1')),
-                ('wrong account', lambda proof: proof['service'].update(account='other')),
-                ('different transaction', lambda proof: proof['service'].update(xid='another')),
-                ('request alone', lambda proof: proof.pop('service')),
-                ('status only', lambda proof: proof.update(service=dict(status=200))),
-                ('self-reported success', lambda proof: proof.update(service=dict(success=True, accountMatches=True))),
-                ('failed authentication', lambda proof: proof['service'].update(outcome='rejected')),
-                ('wrong page', lambda proof: proof['target'].update(role='login')),
+            def before(rows, row, other):
+                rows.remove(row)
+                rows.insert(rows.index(other), row)
+
+            for issue, mutate in (
+                ('missing clear', lambda rows: discard(rows, 'startup-command', name='clear')),
+                ('launch rejected', lambda rows: find(rows, 'startup-result', name='start').update(result='rejected')),
+                ('no Connect', lambda rows: discard(rows, 'startup-action', name='connect')),
+                ('no sign-in', lambda rows: discard(rows, 'startup-action', name='sign-in')),
+                ('missing login', lambda rows: discard(rows, 'request', path='/api/auth/login')),
+                ('host login', lambda rows: find(rows, 'request', path='/api/auth/login').update(source='host')),
+                ('cached authorization', lambda rows: find(rows, 'request', path='/api/auth/state').update(path='/api/auth/me')),
+                ('wrong login port', lambda rows: find(rows, 'request', path='/api/auth/login').update(localPort=1)),
+                ('wrong list service', lambda rows: find(rows, 'request', path='/api/sessions').update(host='127.0.0.1:1')),
+                ('wrong attempt', lambda rows: find(rows, 'backend').update(attempt=stale['account']['attempt'])),
+                ('stale seed', lambda rows: find(rows, 'seed').update(sid=old_seed['sid'], rid=old_seed['rid'])),
+                ('list before login', lambda rows: before(rows, find(rows, 'request', path='/api/sessions'),
+                                                         find(rows, 'request', path='/api/auth/login'))),
+                ('login boundary after list', lambda rows: before(rows, find(rows, 'list'), find(rows, 'auth-boundary'))),
+                ('frame started before response', lambda rows: before(rows, find(rows, 'capture-start'), find(rows, 'list'))),
+                ('missing post-login list', lambda rows: discard(rows, 'request', path='/api/sessions', method='GET')),
+                ('no list forward', lambda rows: discard(rows, 'forward', xid=find(rows, 'list')['xid'])),
+                ('SSE not a listing', lambda rows: find(rows, 'request', path='/api/sessions').update(subscription=True)),
+                ('missing list result', lambda rows: discard(rows, 'list')),
+                ('no list delivery', lambda rows: discard(rows, 'wire', channel='list')),
+                ('unrelated session', lambda rows: find(rows, 'list')['rows'][0].update(id=old_seed['sid'])),
+                ('wrong title', lambda rows: find(rows, 'list')['rows'][0].update(titleHash=digest(old_seed['title']))),
+                ('login repeated', lambda rows: rows.append(dict(find(rows, 'request', path='/api/auth/login')))),
+                ('wrong process', lambda rows: find(rows, 'frame', name='language-and-seed').update(pid='4321')),
+                ('self-reported success', lambda rows: rows.append(dict(event='signed-in', pid='1234'))),
+                ('unexpected login frame', lambda rows: rows.insert(1, dict(event='frame', name='forbidden'))),
+                ('returned to login', lambda rows: rows.append(dict(event='probe-unresolved'))),
+                ('no force stop', lambda rows: discard(rows, 'force-stop')),
             ):
-                proof = synthetic_observations(root / name)
+                negative(name, name + ' ' + issue, mutate, 'startup-not-proven', no_red=True)
+            for issue, titles in [('stale row', [old_seed['title']]), ('title prefix', [expected['seed']['title'] + 'other']),
+                                  ('ambiguous row', [expected['seed']['title']] * 2)]:
+                negative(name, name + ' ' + issue, lambda rows: change_frame(rows, 'language-and-seed',
+                         frame(directory, issue.replace(' ', '-'), (label,), rows=titles)),
+                         'recognizable-existing-chat-not-visible', no_red=True)
+            negative(name, name + ' old receipt in inventory', lambda rows: rewrite_inventory(name, rows, 'seed-visible',
+                     'old-seed', lambda p: p['records'][expected['seed']['sid']]['api'].update(receipts=[old_seed['rid']])),
+                     'fresh-seed-not-proven', no_red=True)
+
+            for issue, mutate in (
+                ('no source', lambda p: p.clear()),
+                ('UI claims only', lambda p: p.pop('actions')),
+                ('wrong Connect endpoint', lambda p: p['actions'][0].update(origin='http://127.0.0.1:1')),
+                ('wrong tap', lambda p: p['actions'][1].update(x=0)),
+                ('wrong submit role', lambda p: p['actions'][1].update(role='connect')),
+                ('stale actions', lambda p: p.update(actions=stale['actions'])),
+                ('old account evidence', lambda p: p.update(account=stale['account'])),
+                ('old list evidence', lambda p: p.update(listing=stale['listing'])),
+                ('wrong account', lambda p: p['account'].update(after=p['account']['before'] + [[2, 'other']])),
+                ('fixed stub', lambda p: p['account'].update(after=p['account']['before'])),
+                ('host authorization reused', lambda p: p['listing'].update(row=p['account']['before'][0][0])),
+                ('extra issuance', lambda p: p['account']['after'].append([3, expected['owner']])),
+                ('wrong service instance', lambda p: p['account'].update(service=uuid4().hex)),
+                ('wrong account origin', lambda p: p['account'].update(origin='http://127.0.0.1:1')),
+                ('wrong login transaction', lambda p: p['account'].update(xid=uuid4().hex)),
+                ('wrong list transaction', lambda p: p['listing'].update(xid=uuid4().hex)),
+                ('wrong list login', lambda p: p['listing'].update(login=uuid4().hex)),
+                ('wrong issuance time', lambda p: p['account'].update(at=p['listing']['at'])),
+                ('wrong list time', lambda p: p['listing'].update(at=p['account']['at'])),
+                ('request alone', lambda p: p.pop('account')),
+                ('missing listing', lambda p: p.pop('listing')),
+                ('status only', lambda p: p.update(account=dict(status=200))),
+                ('self reported', lambda p: p.update(account=dict(success=True, accountMatches=True))),
+            ):
+                proof = synthetic_observations(directory)
                 mutate(proof)
-                with patch.object(checker, 'login_observations', return_value=proof):
-                    result = evaluate_case(name, fixtures[name], root / name)
+                with patch.object(checker, 'login_observations', return_value=(expected, proof)):
+                    result = evaluate_case(name, current, directory)
                 require(result['status'] == 'probe-failure' and 'startup-not-proven' in result['probeFailures']
-                        and not result['productRed'], label)
+                        and not result['productRed'], issue)
                 if output is not None:
-                    write_json(root, name + '-' + label.replace(' ', '-') + '.json', dict(observed=proof, result=result))
-                print('PASS rejected synthetic observation:', name, label)
-
-        for label, mutate in (
-            ('forged empty visual pass', lambda rows: forge_context(rows, 'empty', lambda c: c['scene']['drawing'][-1].update(frame=diag.SCREEN))),
-            ('forged post-touch login reach', lambda rows: forge_context(rows, 'login', lambda c: c['scene']['inputs'][2].update(touch=[diag.SCREEN]))),
-            ('forged context summary', lambda rows: forge_context(rows, 'password', lambda c: c['proof'].update(intercept=[['password', 1]]))),
-            ('forged composition z', lambda rows: forge_context(rows, 'entered', lambda c: c['scene']['drawing'].reverse())),
-            ('missing channel input', lambda rows: forge_context(rows, 'submit', lambda c: c['scene']['inputs'].pop(1))),
-            ('wrong display scope', lambda rows: forge_context(rows, 'focused', lambda c: c['scene'].update(display=3))),
-            ('missing coverage field', lambda rows: forge_context(rows, 'sessions', lambda c: c['scene']['windows'][0].pop('visible'))),
-            ('unapproved window metadata', lambda rows: forge_context(rows, 'login', lambda c: c['scene']['windows'][0].update(title=UNTRUSTED))),
-            ('forged AM sources', lambda rows: forge_context(rows, 'empty', lambda c: c['locales']['sources']['am'].update(tags=['en-US']))),
-            ('forged locale summary', lambda rows: forge_context(rows, 'empty', lambda c: c['locales'].update(systemLanguage='en'))),
-            ('missing app-locale status', lambda rows: forge_context(rows, 'empty', lambda c: c['locales']['sources']['app'].pop('status'))),
-            ('missing locale authority', lambda rows: forge_context(rows, 'sign-in', lambda c: c['locales']['sources'].pop('wm'))),
-            ('forged XML control geometry', lambda rows: find(rows, 'startup-sample', phase='empty')['controls'].update(address=[1, 1, 2, 2])),
-            ('missing focused address', lambda rows: discard(rows, 'startup-sample', phase='focused')),
-            ('missing credential focus', lambda rows: discard(rows, 'startup-action', name='password-focus')),
-            ('missing clear', lambda rows: discard(rows, 'startup-command', name='clear')),
-            ('launch returned error', lambda rows: find(rows, 'startup-result', name='start').update(result='rejected')),
-            ('title without a pre-input frame', lambda rows: discard(rows, 'frame', name='connect-empty')),
-            ('stale startup link', lambda rows: find(rows, 'frame', name='connect-empty').update(observation=-1)),
-            ('missing system language', lambda rows: find(rows, 'startup-sample', phase='empty').pop('systemLanguage')),
-            ('unstable foreground', lambda rows: find(rows, 'startup-sample', phase='empty')['after'].update(activity='other')),
-            ('permission overlay', lambda rows: find(rows, 'startup-sample', phase='empty')['before'].update(window='system')),
-            ('missing PID', lambda rows: find(rows, 'frame', name='connect-submit').pop('pid')),
-            ('post-touch pixels', lambda rows: find(rows, 'startup-sample', phase='login').update(pixels='masked')),
-            ('no real login', lambda rows: discard(rows, 'request', path='/api/auth/login')),
-            ('no force stop', lambda rows: discard(rows, 'force-stop')),
-        ):
-            negative('zh-S', label, mutate, 'startup-not-proven', no_red=True)
-        for label, key, checksum, replacement in (
-            ('title but no field', 'xml', 'xmlSha256', BootAdb('http://127.0.0.1:43127', 'en', mode='missing').page()),
-            ('not clickable', 'xml', 'xmlSha256', BootAdb('http://127.0.0.1:43127', 'en', mode='disabled').page()),
-            ('untrusted attribute', 'xml', 'xmlSha256', BootAdb('http://127.0.0.1:43127', 'en', mode='unknown-attribute').page()),
-            ('one pixel', 'filename', 'sha256', png()),
-            ('truncated PNG', 'filename', 'sha256', diag.PREFIX),
-            ('filled PNG for empty field', 'filename', 'sha256', (root / 'en-S/frame-00-connect-address-entered.png').read_bytes()),
-        ):
-            rows = deepcopy(fixtures['en-S'])
-            event = find(rows, 'frame', name='connect-empty')
-            path = root / 'en-S' / event[key]
-            original = path.read_bytes()
-            try:
-                path.write_bytes(replacement)
-                event[checksum] = sha256(replacement).hexdigest()
-                result = evaluate_case('en-S', rows, path.parent)
-                require(result['status'] == 'probe-failure' and 'startup-not-proven' in result['probeFailures'], label)
-            finally:
-                path.write_bytes(original)
-            print('PASS rejected rehashed startup artifact:', label)
+                    write_json(root, name + '-' + issue.replace(' ', '-') + '.json', dict(observed=proof, result=result))
+                print('PASS rejected synthetic observation:', name, issue)
 
         def created_page(events, language='en', samples=LATE_FRAMES[1:]):
             directory = root / (language + '-C')
@@ -1031,7 +903,8 @@ def gate_test(output=None):
             for label in samples:
                 change_frame(events, label, frame(directory, 'late-created-' + label, ('Untitled', greeting, composer)))
                 find(events, 'late-create-page', name=label).update(page='created', displayedSid='observed-created-id')
-            change_frame(events, 'C-first-back', frame(directory, 'back-to-seed', ('HarborSynthetic', 'ack: HarborSynthetic', composer), OTHER))
+            seed_title = find(events, 'seed')['title']
+            change_frame(events, 'C-first-back', frame(directory, 'back-to-seed', (seed_title, 'ack: ' + seed_title, composer), OTHER))
 
         for language in ('en', 'zh'):
             negative(language + '-C', language + ' confirmed takeover after seed, cursor follow and two created frames',
@@ -1044,7 +917,7 @@ def gate_test(output=None):
                     row.update(event='client-consumed-create', consumed=True)
         negative('en-C', 'first seed frame lost the competing draft',
                  lambda rows: change_frame(rows, LATE_FRAMES[0], frame(root / 'en-C', 'blank-draft',
-                                                                       ('HarborSynthetic', 'Message Bangent…'))),
+                                                                       (find(rows, 'seed')['title'], 'Message Bangent…'))),
                  'late-create-initial-seed-draft-unproven', no_red=True)
         negative('en-C', 'wire and stable seed with only literal consumed flags', unconsumed, unproven, no_red=True)
         negative('en-C', 'stable created title without Android snapshot',
@@ -1057,7 +930,7 @@ def gate_test(output=None):
         negative('en-C', 'snapshot delivered without cursor follow',
                  lambda rows: discard(rows, 'request', xid='target-snapshot-events'), unproven, no_red=True)
         for label, event, xid, fields in (
-            ('snapshot of wrong session', 'request', 'target-snapshot', dict(path='/api/sessions/observed-seed-id')),
+            ('snapshot of wrong session', 'request', 'target-snapshot', dict(path='/api/sessions/' + anchors[root / 'en-C']['seed']['sid'])),
             ('snapshot from host', 'request', 'target-snapshot', dict(source='host')),
             ('response body for different session', 'snapshot', 'target-snapshot', dict(responseSid='another-sid')),
             ('snapshot wire missing transport link', 'wire', 'target-snapshot', dict(xid='another-xid')),
@@ -1105,13 +978,6 @@ def gate_test(output=None):
                  lambda rows: (created_page(rows), find(rows, 'snapshot', xid='reopen-seed').update(draft=digest(''))),
                  'late-create-back-stack-or-reopen-unproven', no_red=True)
 
-        def rewrite_inventory(name, events, stage, suffix, edit):
-            directory = root / name
-            row = next(row for row in events if row['event'] == 'inventory' and row['stage'] == stage)
-            payload = json.loads((directory / row['filename']).read_text())
-            edit(payload)
-            row.update(write_json(directory, 'modified-' + suffix + '.json', payload))
-
         for suffix, edit, expected in (
             ('no-rows', lambda p: p.pop('listed'), 'inventory-unverifiable:D-list-state'),
             ('row-invalid', lambda p: p['listed'].append({'id': None}), 'inventory-unverifiable:D-list-state'),
@@ -1135,7 +1001,7 @@ def gate_test(output=None):
 
         def missing_list_row(rows, api_lists=False):
             change_frame(rows, 'D-list-after-return',
-                         frame(root / 'en-D', 'D-listed-seed-only', ('New chat', 'All projects'), rows=('HarborSynthetic',)))
+                         frame(root / 'en-D', 'D-listed-seed-only', ('New chat', 'All projects'), rows=(find(rows, 'seed')['title'],)))
             discard(rows, 'frame', name='D-first-draft-reopened')
             if api_lists:
                 rewrite_inventory('en-D', rows, 'D-list-state', 'D-api-lists',
@@ -1292,6 +1158,8 @@ def relay_test():
                 return
             body = (b'{"session":{"id":"C-sid","title":"Untitled"},"cursor":"fixture:51","draft":""}'
                     if self.path == '/api/sessions/C-sid' else b'{"ok":true}')
+            if self.path == '/api/sessions?limit=100':
+                body = b'{"sessions":[{"id":"result-sid","title":"TestHarbor"}]}'
             self.send_response(200)
             self.send_header('Content-Length', str(len(body)))
             self.end_headers()
@@ -1362,6 +1230,17 @@ def relay_test():
                 print('PASS Relay creation -> real HTTP service -> held request -> ' + ('exception' if exceptional else 'normal') + ' teardown')
             with wire.Relay(upstream.server_port, trace, 'C') as relay:
                 headers = {'User-Agent': 'Bangent-Android/synthetic-host'}
+                with closing(HTTPConnection('127.0.0.1', relay.server_port, timeout=2)) as client:
+                    client.request('GET', '/api/sessions?limit=100', headers={**headers, 'Origin': relay.origin})
+                    page = json.loads(client.getresponse().read())['sessions']
+                sent = trace.need('wire', channel='list')
+                key = sent['xid']
+                request = trace.need('request', source='android', xid=key, origin=relay.origin, subscription=False)
+                rows = trace.need('list', xid=key)
+                require(checker.ordered(request, trace.need('forward', xid=key), rows, sent)
+                        and rows['rows'] == [dict(id=r['id'], titleHash=digest(r['title'])) for r in page]
+                        and 'TestHarbor' not in (trace.out / 'timeline.jsonl').read_text(), 'list delivery link')
+                print('PASS real loopback synthetic list: app-like GET -> forward -> result ids/title hashes -> wire')
                 with closing(HTTPConnection('127.0.0.1', relay.server_port, timeout=2)) as client:
                     client.request('POST', '/api/sessions', b'{}', headers)
                     held = trace.need('hold', channel='create', sid='C-sid')

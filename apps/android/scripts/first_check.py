@@ -10,8 +10,6 @@ import sys
 import traceback
 from xml.etree import ElementTree as ET
 
-from first_diagnostics import connect_controls, connect_page, locale_matches, valid_connect_png, visibility
-
 BASE = 'adf100f1bb225a178506d8900f3ae1a7922f3bb6'
 TREE = '3695169010d3928f6efa536a7364287c9b8d17cd'
 OLD_BASE = 'cc32558eecafdd491cf5e3954798395535896af4'
@@ -27,8 +25,10 @@ PHASE1_TREE = '4684e3dda7fe999d0404f98a0a357563c6891275'
 PHASE2_TREE = '4a2a227d2b6cafc7826df50451c6fa2a2b297614'
 PHASE3_TREE = 'a95fa182ef283b8354282375268e429cee534280'
 PHASE4_TREE = 'cbddca2ed6c22b4f670d66f2b2076c097c7145f5'
+PHASE5_TREE = 'e3f61efb3a15ffb72256fedd373e853f25177e22'
 PINS = {'candidate': BASE, 'candidate-tree': TREE, 'prior-qa-tree': QA_TREES[-1], 'join-tree': JOIN_TREE,
-        'phase1-tree': PHASE1_TREE, 'phase2-tree': PHASE2_TREE, 'phase3-tree': PHASE3_TREE, 'phase4-tree': PHASE4_TREE}
+        'phase1-tree': PHASE1_TREE, 'phase2-tree': PHASE2_TREE, 'phase3-tree': PHASE3_TREE,
+        'phase4-tree': PHASE4_TREE, 'phase5-tree': PHASE5_TREE}
 QA_PATHS = {'apps/android/scripts/' + name for name in (
     'first-native.sh', 'first_check.py', 'first_diagnostics.py', 'first_host_test.py', 'first_wire.py',
 )} | {'docs/qa/qa.md', 'docs/qa/evidence-index.md'}
@@ -65,8 +65,12 @@ def source_manifest(qa_sha):
         return set(paths.rstrip('\0').split('\0')) if paths else set()
 
     if qa_sha != git('rev-parse', 'HEAD') or len(commit('HEAD')) != 2:
-        raise ValueError('Expected the exact dispatched SHA with five single-parent QA deltas above the join')
-    qa_tree, phase4 = commit('HEAD')
+        raise ValueError('Expected the exact dispatched SHA with six single-parent QA deltas above the join')
+    qa_tree, phase5 = commit('HEAD')
+    fifth = commit(phase5)
+    if len(fifth) != 2 or fifth[0] != PHASE5_TREE:
+        raise ValueError('Expected the reviewed login guard as the single parent')
+    phase4 = fifth[1]
     fourth = commit(phase4)
     if len(fourth) != 2 or fourth[0] != PHASE4_TREE:
         raise ValueError('Expected the reviewed window and locale QA delta as the single parent')
@@ -94,13 +98,15 @@ def source_manifest(qa_sha):
         current = row[1]
     if current != OLD_BASE or git('rev-parse', OLD_BASE + '^{tree}') != '3f0c62dd3dfbdd391847115e1345c7b8f5814c59':
         raise ValueError('Wrong original QA base')
-    delta = changed(phase4)
+    delta = changed(phase5)
     if (delta != QA_PATHS - {'apps/android/scripts/first-native.sh', 'apps/android/scripts/first_diagnostics.py'}
+            or not changed(phase4) <= QA_PATHS
             or not changed(phase3) <= QA_PATHS or not changed(phase2) <= QA_PATHS
             or not changed(phase1) <= QA_PATHS or not changed(join) <= QA_PATHS
             or not changed(BASE) <= QA_PATHS | {'.github/workflows/android-emulator-qa.yml'}):
         raise ValueError('Unexpected path outside the reviewed QA overlay or incomplete delta')
-    return {'qa': qa_sha, 'qa-tree': qa_tree, 'phase4': phase4, 'phase3': phase3, 'phase2': phase2, 'phase1': phase1,
+    return {'qa': qa_sha, 'qa-tree': qa_tree, 'phase5': phase5, 'phase4': phase4,
+            'phase3': phase3, 'phase2': phase2, 'phase1': phase1,
             'join': join, 'prior-qa': prior, **PINS}
 
 
@@ -304,165 +310,100 @@ def valid_entry(entry):
     return True
 
 
-def verified_context(sample, pid, language, locales, controls):
-    try:
-        before, after = sample['before'], sample['after']
-        proof = visibility(before['scene'], controls, pid, before['keyboard'])
-        return (set(sample) == set('seq ms event phase before after dump pixels page controls reason systemLanguage appLocaleOverride'.split())
-                and set(before) == set('activity pid scene locales keyboard errors proof window'.split())
-                and before == after and before['errors'] == [] and before['activity'] == MAIN and before['pid'] == pid
-                and type(before['keyboard']) is bool and before['window'] == 'target' and before['proof'] == proof
-                and proof['status'] == 'clear' and sample['controls'] == controls and sample['dump'] == 'ok'
-                and sample['page']['language'] == language and before['locales'] == locales and locale_matches(locales, language)
-                and sample['systemLanguage'] == locales['systemLanguage'] and sample['appLocaleOverride'] == locales['appLocaleOverride'])
-    except (KeyError, TypeError, ValueError, AttributeError, IndexError):
-        return False
-
-
 def login_observations(directory):
     # No trusted device source exists. Neither files nor timeline claims can supply it.
     return None
 
 
-def login_matches(observed, events, origin, pid, contexts, address, connect, signed):
-    def tap(role, sample, index):
-        left, top, right, bottom = sample['controls'][role]
-        operation = dict(kind='tap', role=role, at=index, bounds=[left, top, right, bottom],
-                         x=(left + right) // 2, y=(top + bottom) // 2, pid=pid)
-        if role in ('address', 'login', 'password'):
-            operation.update(before=False, after=True)
-        return operation
-
-    def entry(role, index):
-        return dict(kind='input', role=role, at=index, pid=pid)
-
-    expected = [tap('address', address, single(events, 'startup-action', name='address-focus')['seq']),
-                entry('address', single(events, 'startup-sample', phase='focused', reason='ready')['seq'] + 1),
-                tap('connect', connect, single(events, 'startup-action', name='connect-touch')['seq'] + 1)]
-    for role in ('login', 'password'):
-        expected.extend((tap(role, contexts[role], single(events, 'startup-action', name=role + '-focus')['seq']),
-                         entry(role, single(events, 'startup-action', name=role + '-input')['seq'] + 1)))
-    expected.append(tap('sign-in', contexts['sign-in'], single(events, 'startup-action', name='login-touch')['seq'] + 1))
-    login = single(events, 'request', path='/api/auth/login')
-    if not login or not login.get('xid') or single(events, 'request', xid=login['xid']) != login:
-        return False
-    if (login['seq'] != expected[-1]['at'] or login.get('source') != 'android' or login.get('method') != 'POST'
-            or login.get('origin') != origin or login.get('host') != origin.removeprefix('http://')
-            or login.get('localPort') != int(origin.rsplit(':', 1)[1]) or login.get('peerHost') != '127.0.0.1'):
-        return False
-    result = dict(origin=origin, xid=login['xid'], account='fixture-owner', outcome='authenticated',
-                  at=login['seq'] + 1)
-    target = dict(role='sessions', bounds=contexts['sessions']['controls']['sessions'], pid=pid,
-                  at=contexts['sessions']['seq'])
-    if not isinstance(observed, dict) or observed != dict(operations=expected, service=result, target=target):
-        return False
-    for operation in observed['operations']:
-        if 'before' in operation and (operation['before'] is not False or operation['after'] is not True):
-            return False
-    return result['at'] <= target['at'] < signed['seq']
-
-
-def startup_proven(events, directory, origin, roots):
-    observed = login_observations(directory)
-    if not observed or any(matches(events, event) for event in (
-            'startup-failed', 'startup-diagnostic-error', 'probe-unresolved', 'login-result')):
-        return False
-    actions = [row.get('name') for row in matches(events, 'startup-action')]
-    required = ['address-focus', 'connect-touch', 'login-focus', 'login-input', 'password-focus', 'password-input']
-    if actions not in (required + ['login-touch'], required + ['login-ime-back', 'login-touch']):
+def startup_proven(name, events, proof, origin):
+    expected, observed = proof
+    seed = single(events, 'seed')
+    backend = single(events, 'backend')
+    scope = dict(attempt=expected['attempt'], service=expected['service'], origin=origin)
+    if (expected['case'] != name or origin != expected['origin'] or not scope.items() <= backend.items()
+            or not expected['seed'].items() <= seed.items() or not isinstance(observed, dict)
+            or set(observed) != {'actions', 'account', 'listing'}):
         return False
     commands = [e for e in events if e['event'] in ('startup-command', 'startup-result')]
     if [(e['event'], e.get('name'), e.get('result')) for e in commands] != [
             ('startup-command', 'clear', None), ('startup-result', 'clear', 'ok'),
             ('startup-command', 'start', None), ('startup-result', 'start', 'ok')]:
         return False
-    order = [single(events, 'reverse'), *commands]
-    pid, language, locales = None, None, None
-    for phase, name in (('empty', 'connect-empty'), ('entered', 'connect-address-entered'), ('submit', 'connect-submit')):
-        sample = single(events, 'startup-sample', phase=phase, reason='ready')
-        item = single(events, 'frame', name=name)
-        stem = ('frame-00-' if phase == 'entered' else 'startup-') + name
-        if (name not in roots or not sample or not item or item.get('xml') != stem + '.xml'
-                or item.get('filename') != stem + '.png' or item.get('captureErrors') != []
-                or item.get('observation') != sample['seq'] or item.get('foreground') != 'app'
-                or item.get('activity') != MAIN or type(item.get('keyboard')) is not bool
-                or phase == 'submit' and item['keyboard']):
-            return False
-        page, safe, field, button = connect_page(roots[name], origin, phase != 'empty')
-        if (page['reason'] != 'ready' or page != sample.get('page') or not safe
-                or safe != observed_file(directory, item, 'xml', 'xmlSha256')
-                or not valid_connect_png(observed_file(directory, item), button)):
-            return False
-        if not pid:
-            pid, language, locales = item.get('pid'), page['language'], sample.get('before', {}).get('locales')
-        controls = connect_controls(field, button)
-        if (not isinstance(pid, str) or not re.fullmatch('[1-9][0-9]{0,7}', pid) or item.get('pid') != pid
-                or page['language'] != language or sample.get('pixels') != 'masked'
-                or not verified_context(sample, pid, language, locales, controls) or sample['after']['keyboard'] != item['keyboard']):
-            return False
-        order.extend((sample, item))
-        if phase == 'empty':
-            address = sample
-            focused = single(events, 'startup-sample', phase='focused', reason='ready')
-            if (field.get('focused') != 'false' or not verified_context(focused, pid, language, locales, controls)
-                    or focused['page'] != dict(page, focused=True)
-                    or focused.get('pixels') != 'withheld'):
-                return False
-            order.extend((single(events, 'startup-action', name='address-focus'), focused))
-        if phase == 'entered':
-            order.append(single(events, 'connect-address-entered', frame=name))
-        if phase == 'submit':
-            connect = sample
-    touch = single(events, 'startup-action', name='connect-touch')
-    login = single(events, 'startup-action', name='login-touch')
-    signed = single(events, 'signed-in')
-    if not touch or not login or not signed or signed.get('pid') != pid:
+    actions = matches(events, 'startup-action')
+    if [row.get('name') for row in actions] != ['connect', 'sign-in']:
         return False
-    contexts = {}
-    form_order = []
-    if any(touch['seq'] < row['seq'] < signed['seq'] and row['event'] in ('frame', 'startup-diagnostic') for row in events):
+    frame = single(events, 'frame', name='language-and-seed')
+    pid = frame.get('pid')
+    if (not isinstance(pid, str) or not re.fullmatch('[1-9][0-9]{0,7}', pid) or frame.get('activity') != MAIN
+            or frame.get('foreground') != 'app' or matches(events, 'frame')[:1] != [frame]
+            or any(matches(events, event) for event in ('startup-failed', 'startup-sample', 'startup-diagnostic',
+                   'startup-diagnostic-error', 'probe-unresolved', 'login-result', 'signed-in'))):
         return False
-    for sample in matches(events, 'startup-sample'):
-        if sample['seq'] <= touch['seq']:
-            continue
-        if sample.get('pixels') != 'withheld' or sample['seq'] >= signed['seq']:
+    taps = observed['actions']
+    if not isinstance(taps, list) or len(taps) != 2:
+        return False
+    for action, tap in zip(actions, taps):
+        if (not isinstance(tap, dict) or type(tap.get('at')) is not int
+                or tap != dict(**scope, role=action['name'], pid=pid, activity=MAIN, at=action['seq'],
+                               bounds=tap.get('bounds'), x=tap.get('x'), y=tap.get('y'))):
             return False
-        if sample.get('reason') == 'context-observed':
-            phase = sample.get('phase')
-            controls = sample.get('controls', {})
-            if (phase not in ('login', 'password', 'sign-in', 'sessions') or set(controls) != {phase}
-                    or not verified_context(sample, pid, language, locales, controls)):
-                return False
-            page = dict(fields=0 if phase == 'sessions' else 2, language=language)
-            if phase in ('login', 'password'):
-                page['focused'] = sample['page'].get('focused')
-                if type(page['focused']) is not bool:
-                    return False
-            if page != sample['page']:
-                return False
-            contexts[phase] = sample
-    for phase in ('login', 'password'):
-        focus = single(events, 'startup-action', name=phase + '-focus')
-        entry = single(events, 'startup-action', name=phase + '-input')
-        seen = matches(events, 'startup-sample', phase=phase, reason='context-observed')
-        if (len(seen) != 2 or seen[0]['page']['focused'] or not seen[1]['page']['focused']
-                or seen[0]['controls'] != seen[1]['controls'] or not ordered(seen[0], focus, seen[1], entry)):
+        bounds = tap.get('bounds')
+        if not isinstance(bounds, list) or len(bounds) != 4 or not all(type(v) is int for v in bounds):
             return False
-        form_order.extend((seen[0], focus, seen[-1], entry))
-    if (not contexts.get('sign-in') or contexts['sign-in']['after']['keyboard'] or not contexts.get('sessions')
-            or contexts['sessions'].get('page', {}).get('language') != language
-            or len(matches(events, 'force-stop')) != 1 or len(matches(events, 'signed-in')) != 1):
+        left, top, right, bottom = bounds
+        if not (type(tap.get('x')) is type(tap.get('y')) is int and 0 <= left <= tap['x'] < right <= 1080
+                and 0 <= top <= tap['y'] < bottom <= 2400):
+            return False
+
+    requests = matches(events, 'request')
+    startup = [r for r in requests if r['seq'] < frame['seq']]
+    # Project refresh and the events subscription can overlap the list GET.
+    navigation = [r for r in startup if r.get('method') == 'GET' and (r.get('path') in ('/api/projects', '/api/settings')
+                  or r.get('path') == '/api/sessions' and r.get('subscription') is True)]
+    path = [r for r in startup if r not in navigation]
+    if [(r.get('method'), r.get('path')) for r in path] != [
+            ('GET', '/api/health'), ('GET', '/api/auth/state'), ('POST', '/api/auth/login'), ('GET', '/api/sessions')]:
         return False
-    requests = matches(events, 'request', source='android')
-    if not requests or any(r['seq'] <= touch['seq'] for r in requests):
+    health, state, login, listing = path
+    if (any(not r.get('xid') or single(events, 'request', xid=r['xid']) != r or r.get('source') != 'android'
+            or r.get('origin') != origin or r.get('host') != origin.removeprefix('http://')
+            or r.get('localPort') != int(origin.rsplit(':', 1)[1]) or r.get('peerHost') != '127.0.0.1' for r in startup)
+            or any(r.get('path', '').startswith('/api/auth/') for r in requests[len(startup):])):
         return False
-    order.extend((touch, single(requests, 'request', path='/api/health', method='GET'),
-                  single(requests, 'request', path='/api/auth/state', method='GET'),
-                  *form_order, contexts['sign-in'], login,
-                  single(requests, 'request', path='/api/auth/login', method='POST'), contexts['sessions'], signed,
-                  single(events, 'frame', name='language-and-seed'), single(events, 'case-finished'),
-                  single(events, 'force-stop', result='ok'), single(events, 'reverse-removed')))
-    return ordered(*order) and login_matches(observed, events, origin, pid, contexts, address, connect, signed)
+    end = single(events, 'auth-boundary')
+    forward = single(events, 'forward', xid=listing['xid'])
+    page = single(events, 'list', xid=listing['xid'])
+    delivery = single(events, 'wire', channel='list', xid=listing['xid'])
+    capture = single(events, 'capture-start', name='language-and-seed')
+    visible = single(events, 'inventory', stage='seed-visible')
+    if not ordered(backend, seed, single(events, 'listener-started'), single(events, 'reverse'), *commands,
+                   actions[0], health, state, actions[1], login, end, listing, forward, page, delivery, capture, frame, visible,
+                   single(events, 'case-finished', name=name), single(events, 'force-stop', result='ok'),
+                   single(events, 'reverse-removed')):
+        return False
+    if (end.get('xid') != login['xid'] or len(matches(events, 'force-stop')) != 1
+            or any(row['seq'] < end['seq'] for row in navigation)
+            or any(row['seq'] < capture['seq'] for row in matches(events, 'capture-start'))
+            or any(row['seq'] < visible['seq'] and row.get('method') != 'GET' for row in requests[len(startup):])
+            or listing.get('subscription') is not False or any(matches(events, 'list', xid=r['xid']) for r in navigation)
+            or page.get('rows') != [dict(id=seed['sid'], titleHash=digest(seed['title']))]):
+        return False
+
+    # Public row numbers are meaningful only inside this isolated database. A count alone cannot
+    # attribute an issuance to a specific login or prove which authorization the list GET used.
+    account, link = observed['account'], observed['listing']
+    if not isinstance(account, dict) or not isinstance(link, dict):
+        return False
+    before, after = account.get('before'), account.get('after')
+    if (not isinstance(before, list) or len(before) != 1 or not isinstance(after, list) or len(after) != 2
+            or after[:1] != before or not all(isinstance(row, list) and len(row) == 2
+            and type(row[0]) is int and row[0] > 0 and row[1] == expected['owner'] for row in before + after)
+            or after[1][0] <= before[0][0]):
+        return False
+    return (type(account.get('at')) is type(link.get('at')) is int
+            and account == dict(**scope, xid=login['xid'], at=end['seq'], before=before, after=after)
+            and type(link.get('row')) is int and link == dict(**scope, login=login['xid'], row=after[1][0],
+                                                            xid=listing['xid'], at=page['seq']))
 
 
 def unresolved():
@@ -470,7 +411,8 @@ def unresolved():
 
 
 def evaluate_case(name, events, directory=None):
-    if not login_observations(directory):
+    proof = login_observations(directory)
+    if not proof:
         return unresolved()
     language, kind = name.split('-')
     probe, red = [], []
@@ -534,45 +476,12 @@ def evaluate_case(name, events, directory=None):
     need(all(type(event.get('ms')) is int and event['ms'] >= 0 and (index == 0 or
              type(events[index-1].get('ms')) is int and events[index-1]['ms'] <= event['ms'])
              for index, event in enumerate(events)), 'timeline-time-invalid')
-    ui, roots, frame_events = {}, {}, {}
-    for item in matches(events, 'frame'):
-        label = item.get('name')
-        frame_events[label] = item
-        png = observed_file(directory, item)
-        raw = observed_file(directory, item, 'xml', 'xmlSha256')
-        png_ok = bool(png and png.startswith(b'\x89PNG\r\n\x1a\n'))
-        need(png_ok, 'frame-unverifiable:' + str(label))
-        try:
-            root = ET.fromstring(raw) if raw else None
-        except ET.ParseError:
-            root = None
-        xml_ok = root is not None and root.tag == 'hierarchy'
-        need(xml_ok, 'ui-nodes-unverifiable:' + str(label))
-        need(not item.get('captureErrors'), 'frame-capture-incomplete:' + str(label))
-        if png_ok and xml_ok and not item.get('captureErrors'):
-            roots[label] = root
-            nodes = [node.attrib for node in root.iter('node') if node.get('package') == APP]
-            if item.get('foreground') == 'app' and nodes:
-                ui[label] = nodes
-    for label in ('connect-address-entered', 'language-and-seed') + FRAMES[kind]:
-        need(label in frame_events, 'missing-frame:' + label)
-        if label in frame_events and label not in ('C-system-back-pending', *LATE_FRAMES):
-            need(label in ui, 'app-not-foreground:' + label)
-
-    def labeled(frame, text):
-        return any(text in (node.get('text'), node.get('content-desc')) for node in ui.get(frame, []))
-
-    def draft(frame, text):
-        return any(node.get('class') == 'android.widget.EditText' and node.get('text') == text
-                   for node in ui.get(frame, []))
-
     reverse = one('reverse')
     port = reverse.get('port')
     endpoint, origin = f'tcp:{port}', f'http://127.0.0.1:{port}'
     need(isinstance(port, int) and 0 < port < 65536, 'dynamic-relay-port-missing')
     need(any(row[-2:] == [endpoint, endpoint] for row in reverse.get('mappings', [])), 'reverse-endpoint-mismatch')
-    need(draft('connect-address-entered', origin), 'ui-server-address-mismatch')
-    need(startup_proven(events, directory, origin, roots), 'startup-not-proven')
+    need(startup_proven(name, events, proof, origin), 'startup-not-proven')
     start, stop, finish = one('listener-started', port=port), one('listener-stopped', port=port), one('case-finished')
     need(bool(start and stop and finish) and start.get('seq', 0) < reverse.get('seq', 0)
          < finish.get('seq', 0) < stop.get('seq', 0), 'relay-lifecycle-incomplete')
@@ -604,6 +513,39 @@ def evaluate_case(name, events, directory=None):
          'app-login-request-not-observed')
     if 'startup-not-proven' in probe:
         return {'status': 'probe-failure', 'probeFailures': probe, 'productRed': []}
+    ui, roots, frame_events = {}, {}, {}
+    for item in matches(events, 'frame'):
+        label = item.get('name')
+        frame_events[label] = item
+        png = observed_file(directory, item)
+        raw = observed_file(directory, item, 'xml', 'xmlSha256')
+        png_ok = bool(png and png.startswith(b'\x89PNG\r\n\x1a\n'))
+        need(png_ok, 'frame-unverifiable:' + str(label))
+        try:
+            root = ET.fromstring(raw) if raw else None
+        except ET.ParseError:
+            root = None
+        xml_ok = root is not None and root.tag == 'hierarchy'
+        need(xml_ok, 'ui-nodes-unverifiable:' + str(label))
+        need(not item.get('captureErrors'), 'frame-capture-incomplete:' + str(label))
+        if png_ok and xml_ok and not item.get('captureErrors'):
+            roots[label] = root
+            nodes = [node.attrib for node in root.iter('node') if node.get('package') == APP]
+            if item.get('foreground') == 'app' and nodes:
+                ui[label] = nodes
+    for label in ('language-and-seed',) + FRAMES[kind]:
+        need(label in frame_events, 'missing-frame:' + label)
+        if label in frame_events and label not in ('C-system-back-pending', *LATE_FRAMES):
+            need(label in ui, 'app-not-foreground:' + label)
+
+    def labeled(frame, text):
+        return any(text in (node.get('text'), node.get('content-desc')) for node in ui.get(frame, []))
+
+    def draft(frame, text):
+        return any(node.get('class') == 'android.widget.EditText' and node.get('text') == text
+                   for node in ui.get(frame, []))
+
+    before_seed = len(probe)
     need(labeled('language-and-seed', '新对话' if language == 'zh' else 'New chat'), 'language-not-proven')
     seed = one('seed')
     seed_id, title = seed.get('sid'), seed.get('title')
@@ -612,8 +554,17 @@ def evaluate_case(name, events, directory=None):
     need(bool(title) and seed_record.get('api', {}).get('title') == title
          and any(row.get('id') == seed_id and row.get('title') == title for row in seed_state.get('listed', [])),
          'seed-list-identity-missing')
-    need(bool(title) and any(node.get('text', '').startswith(title) for node in ui.get('language-and-seed', [])),
+    listing = roots.get('language-and-seed')
+    need(list_page(listing, language) and len(chat_rows(listing, title)) == 1,
          'recognizable-existing-chat-not-visible')
+    need(seed_record.get('api', {}).get('receipts') == [seed.get('rid')]
+         and seed_record.get('db', {}).get('prompted') == 1 and set(seed_state.get('records', {})) == {seed_id}
+         and any(entry.get('customType') == 'bangent_prompt' and entry.get('data') == {
+             'requestId': seed.get('rid'), 'disposition': 'started'} for entry in seed_record.get('sessionEntries', []))
+         and seed_state.get('listed') == [dict(id=seed_id, title=title)] and seed_state.get('nextCursor') is None,
+         'fresh-seed-not-proven')
+    if len(probe) > before_seed:
+        return {'status': 'probe-failure', 'probeFailures': probe, 'productRed': []}
 
     creates, create_requests = matches(events, 'created', source='android', status=201), matches(events, 'create', source='android')
     need(len(creates) == len(create_requests) == 1, 'android-session-create-not-unique')
@@ -1114,7 +1065,7 @@ def evaluate_selection(out, selection, qa_sha):
     else:
         source = read_source(source_path)
         if (source.get('qa') != qa_sha or not PINS.items() <= source.items() or source.get('verified-pristine') != 'true'
-                or not all(re.fullmatch(r'[0-9a-f]{40}', source.get(key, '')) for key in ('qa', 'qa-tree', 'phase4', 'phase3', 'phase2', 'phase1', 'prior-qa', 'join'))
+                or not all(re.fullmatch(r'[0-9a-f]{40}', source.get(key, '')) for key in ('qa', 'qa-tree', 'phase5', 'phase4', 'phase3', 'phase2', 'phase1', 'prior-qa', 'join'))
                 or not is_digest(source.get('archive-sha256'))):
             report['probeFailures'].append('source-provenance-mismatch')
         installed_path = out / 'installed.json'

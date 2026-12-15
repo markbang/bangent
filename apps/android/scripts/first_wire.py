@@ -24,9 +24,7 @@ from xml.etree import ElementTree as ET
 import runpy
 
 from first_check import FIRST, OTHER, FRESH, LATE_FRAMES, chat_rows, create_consumption, create_return, list_page, page_identity, read_source, valid_listing
-from first_diagnostics import (EDIT, FAKE_KEY, FIXTURE_LOGIN as LOGIN, actionable, button_for, connect_controls,
-                               connect_page, connect_png, language_record, locale_matches, locale_summary, rectangle,
-                               redact, save_stream, visibility, window_record)
+from first_diagnostics import FAKE_KEY, FIXTURE_LOGIN as LOGIN, redact, save_stream
 
 ROOT = Path(__file__).resolve().parent
 reading = runpy.run_path(str(ROOT / 'reading-qa.py'))
@@ -573,6 +571,8 @@ class Handler(BaseHTTPRequestHandler):
         body = bytes(body)
         xid = uuid4().hex
         meta = {}
+        if path == SESSIONS and self.command == 'GET':
+            meta['subscription'] = self.headers.get('Accept') == 'text/event-stream'
         if r.kind in ('C', 'H', 'S') and endpoint == 'events' and self.headers.get('last-event-id'):
             meta['lastEventIdHash'] = digest(self.headers['last-event-id'])
         r.trace('request', xid=xid, source=source, method=self.command, path=path,
@@ -641,8 +641,10 @@ class Handler(BaseHTTPRequestHandler):
                 if r.kind == 'H' and sid == r.target and r.submitted.is_set() and not r.released.is_set():
                     if not self.hold(channel, **fields):
                         return
-            elif path == SESSIONS and response.status == 200:
-                r.trace('list', xid=xid, ids=[s['id'] for s in json.loads(answer)['sessions']])
+            elif path == SESSIONS and self.command == 'GET' and response.status == 200:
+                rows = json.loads(answer)['sessions']
+                r.trace('list', xid=xid, rows=[dict(id=s['id'], titleHash=digest(s['title'])) for s in rows])
+                channel = 'list'
             self.respond(response, answer)
             self.wfile.flush()
             if channel:
@@ -690,7 +692,7 @@ class Device:
                 errors.append(f'{label}:{type(failure).__name__}')
                 return None
 
-        if self.trace.out.name.endswith(('-H', '-S')):
+        if name == 'language-and-seed' or self.trace.out.name.endswith(('-H', '-S')):
             self.trace('capture-start', name=name)
             evidence['pid'] = probe('pid', lambda: adb('shell', 'pidof', APP))
         before = probe('foreground-before', self.foreground)
@@ -915,104 +917,11 @@ def error_code(error):
     return 'command-error'
 
 
-def startup_context():
-    errors = []
-
-    def query(label):
-        try:
-            return acquire(label)
-        except ObservationUnavailable:
-            raise
-        except (RuntimeError, subprocess.TimeoutExpired, OSError) as error:
-            if str(error) == 'qa-interrupted':
-                raise
-            errors.append(label + ':' + error_code(error))
-            return ''
-
-    activity = reading['foreground_activity'](query('activity'))
-    if activity and activity != MAIN:
-        activity = 'system' if activity.startswith(('android/', 'com.android.', 'com.google.android.')) else 'other'
-    pid = query('pid')
-    wm = query('window')
-    scene = window_record(wm, query('dispatcher'), query('composition'))
-    ime = re.findall(r'\bmInputShown=(true|false)\b', query('ime'))
-    locales = locale_summary(dict(wm=language_record(wm, 'wm'), am=language_record(query('am'), 'am'),
-                                  app=language_record(query('app'), 'app')))
-    return dict(activity=activity, pid=pid if re.fullmatch('[1-9][0-9]{0,7}', pid) else None,
-                scene=scene, locales=locales, keyboard=ime[0] == 'true' if len(set(ime)) == 1 else None, errors=errors)
-
-
-def private_controls(root, phase):
-    nodes = list(root.iter('node'))
-    fields = [n for n in nodes if n.get('class') == EDIT]
-    labels = [n.get('text') for n in nodes]
-    titles = ('New chat', '新对话') if phase == 'sessions' else ('Welcome back', '欢迎回来')
-    found = [title for title in titles if title in labels]
-    data = dict(language=None, fields=len(fields))
-    if (len(found) != 1 or labels.count(found[0]) != 1 or root.attrib.get('rotation') != '0'
-            or any(n.get('package') != APP for n in nodes)):
-        return data, {}
-    chinese = found[0] == titles[1]
-    data['language'] = 'zh' if chinese else 'en'
-    if phase == 'sessions':
-        if fields or ('对话' if chinese else 'Chats') not in labels:
-            return data, {}
-        node = button_for(root, found[0])
-    else:
-        if len(fields) != 2 or not all(actionable(n) for n in fields):
-            return data, {}
-        fields.sort(key=lambda n: rectangle(n)[1])
-        if ([n.get('password') for n in fields] != ['false', 'true'] or rectangle(fields[0])[3] > rectangle(fields[1])[1]):
-            return data, {}
-        if phase == 'sign-in':
-            node = button_for(root, '登录' if chinese else 'Sign in')
-        else:
-            node = fields[phase == 'password']
-            if sum(n.get('focused') == 'true' for n in fields) > 1:
-                return data, {}
-            data['focused'] = node.get('focused') == 'true'
-    if node is None or not actionable(node):
-        return data, {}
-    return data, {phase: list(rectangle(node))}
-
-
-def startup_dump(trace):
-    return acquire('startup-tree')
-
-
-def assess_context(context, controls):
-    proof = visibility(context['scene'], controls, context['pid'], context['keyboard'])
-    context['proof'] = proof
-    context['window'] = {'clear': 'target', 'blocked': 'covered', 'other': 'other'}.get(proof['status'], 'unknown')
-
-
-def startup_reason(before, after, dump):
-    for context in (before, after):
-        if context['errors']:
-            return 'observation-failed'
-        if not context['pid']:
-            return 'no-app-process'
-        if context['window'] in ('other', 'covered'):
-            return 'window-obstructed'
-        if not context['activity'] or context['keyboard'] is None:
-            return 'observation-failed'
-        if context['activity'] != MAIN:
-            return 'not-foreground'
-        if context['window'] != 'target' and context['proof']['status'] != 'no-controls':
-            return 'window-unproven'
-    if before != after:
-        return 'unstable-window'
-    return None if dump == 'ok' else 'observation-failed'
-
-
 class Startup:
     def __init__(self, device):
         self.device, self.trace = device, device.trace
         self.phase = 'clear'
-        self.credentials = False
         self.pid = None
-        self.language = None
-        self.locales = None
 
     def command(self, name, *args, timeout=15):
         self.phase = name
@@ -1026,172 +935,46 @@ class Startup:
         self.trace('startup-result', name=name, result='ok' if ok else 'rejected')
         check(ok, 'startup-rejected:' + name)
 
-    def sample(self, diagnostic=False):
-        before = startup_context()
-        root, dump = startup_dump(self.trace)
-        data, xml, field, button, controls = {}, None, None, None, {}
-        if root is not None and not self.credentials:
-            data, xml, field, button = connect_page(root, self.device.origin, self.phase in ('entered', 'submit'))
-            controls = connect_controls(field, button)
-            if self.phase == 'focused':
-                data['focused'] = field is not None and field.get('focused') == 'true'
-                xml = None
-        elif root is not None:
-            data, controls = private_controls(root, self.phase)
-        assess_context(before, controls)
-        pixels, pixel_status = None, 'withheld'
-        if xml and not startup_reason(before, before, dump):
-            try:
-                pixels = connect_png(acquire('startup-pixels'), button)
-                pixel_status = 'masked' if pixels else 'pixels-not-approved'
-            except ObservationUnavailable:
-                raise
-            except (RuntimeError, subprocess.TimeoutExpired, OSError) as failure:
-                if str(failure) == 'qa-interrupted':
-                    raise
-                pixel_status = error_code(failure)
-        after = startup_context()
-        assess_context(after, controls)
-        problem = startup_reason(before, after, dump)
-        if problem or (self.pid and self.pid != after['pid']):
-            xml, pixels, pixel_status = None, None, 'withheld'
-            problem = problem or 'process-changed'
-        elif not controls or not self.credentials and data.get('reason') != 'ready':
-            problem = data.get('reason', 'controls-incomplete')
-        elif not locale_matches(after['locales'], data['language']):
-            problem = 'locale-unproven'
-        elif (self.locales and self.locales != after['locales']) or (self.language and self.language != data['language']):
-            problem = 'language-changed'
-        elif self.phase == 'focused':
-            if not data['focused']:
-                problem = 'field-not-focused'
-        elif not self.credentials:
-            if not pixels:
-                problem = 'observation-failed'
-            elif self.phase == 'submit' and after['keyboard']:
-                problem = 'keyboard-visible'
-        ready = not diagnostic and not problem
-        reason = 'context-observed' if self.credentials else 'ready'
-        event = self.trace('startup-sample', phase=self.phase, before=before, after=after, dump=dump,
-                           pixels=pixel_status, page=data, controls=controls, reason=problem or ('diagnostic' if diagnostic else reason),
-                           systemLanguage=after['locales']['systemLanguage'], appLocaleOverride=after['locales']['appLocaleOverride'])
-        if xml:
-            names = {'empty': 'connect-empty', 'entered': 'connect-address-entered', 'submit': 'connect-submit'}
-            name = names.get(self.phase) if ready else None
-            stem = ('frame-00-' if self.phase == 'entered' else 'startup-') + name if name else f'startup-diagnostic-{event["seq"]}'
-            files = {}
-            for suffix, key, sha, raw in (('.xml', 'xml', 'xmlSha256', xml), ('.png', 'filename', 'sha256', pixels)):
-                if raw:
-                    with (self.device.out / (stem + suffix)).open('xb') as out:
-                        out.write(raw)
-                    files.update({key: stem + suffix, sha: sha256(raw).hexdigest()})
-            self.trace('frame' if name else 'startup-diagnostic', name=name, observation=event['seq'],
-                       foreground='app', activity=after['activity'], pid=after['pid'], keyboard=after['keyboard'],
-                       captureErrors=[] if pixels else [pixel_status], **files)
-            if not pixels and data.get('reason') == 'ready' and not diagnostic:
-                raise RuntimeError('startup-pixels-not-verifiable')
-        if ready:
-            self.pid = after['pid']
-            self.locales = after['locales']
-            if not self.credentials:
-                self.language = data['language']
-                return field, button, after['keyboard']
-            if all(n.get('package') == APP for n in root.iter('node')):
-                return root, after['keyboard']
-        return None
+    def tap(self, role):
+        self.phase = role
 
-    def connect(self):
-        self.command('clear', 'pm', 'clear', APP)
-        self.command('start', 'am', 'start', '-W', '-n', f'{APP}/.MainActivity', timeout=30)
-        self.phase = 'empty'
-
-        def focus_address():
-            result = self.sample()
-            if not result:
+        def target():
+            # Only an action-ready, content-free target is eligible. Never inspect a form or a frame.
+            item = acquire('target-' + role)
+            if item is None:
                 return None
-            if self.phase == 'focused':
-                return True
-            self.device.tap(result[0].attrib)
-            self.trace('startup-action', name='address-focus')
-            self.phase = 'focused'
-            return None
+            if (not isinstance(item, dict) or set(item) != {'activity', 'pid', 'role', 'bounds', 'enabled', 'keyboard'}
+                    or item['role'] != role or item['activity'] != MAIN or item['enabled'] is not True
+                    or type(item['keyboard']) is not bool or not isinstance(item['pid'], str)
+                    or not re.fullmatch('[1-9][0-9]{0,7}', item['pid']) or self.pid not in (None, item['pid'])):
+                raise ObservationUnavailable('target-unproven')
+            self.pid = item['pid']
+            bounds = item['bounds']
+            if (not isinstance(bounds, list) or len(bounds) != 4 or not all(type(v) is int for v in bounds)
+                    or not (0 <= bounds[0] < bounds[2] <= 1080 and 0 <= bounds[1] < bounds[3] <= 2400)):
+                raise ObservationUnavailable('bounds-unproven')
+            return item
 
-        until('fresh Connect screen', focus_address)
-        self.device.type_text(self.device.origin)
-        self.phase = 'entered'
-        _, _, keyboard = until('entered Connect address', self.sample)
-        self.trace('connect-address-entered', frame='connect-address-entered')
-        self.device.index += 1
-        if keyboard:
-            self.device.back()
-        self.phase = 'submit'
-        _, button, _ = until('enabled Connect', self.sample)
-        self.credentials = True
-        self.phase = 'login'
-        self.trace('startup-action', name='connect-touch')
-        self.device.tap(button.attrib)
+        item = until('action target', target)
+        if role in ('connect', 'sign-in'):
+            if item['keyboard']:
+                self.device.back()
+                item = until('action target after IME', target)
+                if item['keyboard']:
+                    raise ObservationUnavailable('keyboard-state-unproven')
+            self.trace('startup-action', name=role)
+        self.device.tap({'bounds': '[%d,%d][%d,%d]' % tuple(item['bounds'])})
 
     def login(self):
-        self.connect()
-        title, submit, chats = ('Welcome back', 'Sign in', 'Chats') if self.language == 'en' else ('欢迎回来', '登录', '对话')
-
-        def form():
-            result = self.sample()
-            if not result:
-                return None
-            root, keyboard = result
-            fields = [n for n in root.iter('node') if n.get('class') == EDIT]
-            if (len(fields) != 2 or not all(actionable(n) for n in fields)
-                    or not any(n.get('text') == title for n in root.iter('node'))):
-                return None
-            fields.sort(key=lambda n: Frame.bounds(n.attrib)[1])
-            if fields[0].get('password') != 'false' or fields[1].get('password') != 'true':
-                return None
-            if self.phase != 'sign-in':
-                return fields[self.phase == 'password']
-            if keyboard:
-                if not self.trace.find('startup-action', name='login-ime-back'):
-                    self.trace('startup-action', name='login-ime-back')
-                    self.device.back()
-                return None
-            button = button_for(root, submit)
-            if button is not None and actionable(button):
-                return button
-            return None
-
-        for phase, key in (('login', 'email'), ('password', 'password')):
-            self.phase = phase
-            tapped = False
-
-            def focus_field():
-                nonlocal tapped
-                field = form()
-                if field is not None:
-                    if not tapped:
-                        self.device.tap(field.attrib)
-                        self.trace('startup-action', name=phase + '-focus')
-                        tapped = True
-                    elif field.get('focused') == 'true':
-                        self.trace('startup-action', name=phase + '-input')
-                        return True
-                return None
-
-            until('focused login field', focus_field)
-            self.device.type_text(LOGIN[key])
-        self.phase = 'sign-in'
-        button = until('enabled sign-in', form)
-        self.trace('startup-action', name='login-touch')
-        self.device.tap(button.attrib)
-        self.phase = 'sessions'
-
-        def signed_in():
-            result = self.sample()
-            if result:
-                labels = [n.get('text') for n in result[0].iter('node')]
-                if chats in labels and ('New chat' in labels or '新对话' in labels):
-                    return True
-        until('signed-in-sessions', signed_in)
-        self.trace('signed-in', pid=self.pid)
+        self.command('clear', 'pm', 'clear', APP)
+        self.command('start', 'am', 'start', '-W', '-n', f'{APP}/.MainActivity', timeout=30)
+        self.tap('address')
+        self.device.type_text(self.device.origin)
+        self.tap('connect')
+        for role in ('email', 'password'):
+            self.tap(role)
+            self.device.type_text(LOGIN[role])
+        self.tap('sign-in')
 
 
 def launch(device):
@@ -1202,11 +985,7 @@ def launch(device):
         device.trace('probe-unresolved', phase=startup.phase, reason=error_code(failure))
         raise
     except Exception as failure:
-        device.trace('startup-failed', phase=startup.phase, reason=error_code(failure), credentials=startup.credentials)
-        try:
-            startup.sample(diagnostic=True)
-        except Exception as secondary:
-            device.trace('startup-diagnostic-error', reason=error_code(secondary))
+        device.trace('startup-failed', phase=startup.phase, reason=error_code(failure))
         raise
 
 
