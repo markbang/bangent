@@ -5,9 +5,13 @@ type Brief = { revision: string; updated_at: number; body: string }
 export class ProjectBrief {
   constructor(private readonly db: Database, readonly owner: string, readonly cwd: string) {}
 
+  privateChatCreatedAt(sessionId: string) {
+    return this.db.query<{ created_at: number }, [string, string, string]>(`SELECT created_at FROM sessions WHERE user_id = ? AND cwd = ? AND session_id = ?
+      AND shared = 0 AND archived = 0 AND deleted_at IS NULL`).get(this.owner, this.cwd, sessionId)?.created_at
+  }
+
   privateChat(sessionId: string) {
-    return this.db.query(`SELECT 1 FROM sessions WHERE user_id = ? AND cwd = ? AND session_id = ?
-      AND shared = 0 AND archived = 0 AND deleted_at IS NULL`).get(this.owner, this.cwd, sessionId) !== null
+    return this.privateChatCreatedAt(sessionId) !== undefined
   }
 
   defaults(sessionId: string) {
@@ -36,8 +40,8 @@ export class ProjectBrief {
 
   recentChats(sessionId: string) {
     if (!this.privateChat(sessionId)) {return []}
-    return this.db.query<{ id: string; file: string }, [string, string, string]>(`
-      SELECT session_id AS id, pi_session_file AS file FROM sessions
+    return this.db.query<{ id: string; file: string; createdAt: number }, [string, string, string]>(`
+      SELECT session_id AS id, pi_session_file AS file, created_at AS createdAt FROM sessions
       WHERE user_id = ?1 AND cwd = ?2 AND session_id != ?3
         AND archived = 0 AND shared = 0 AND prompted = 1 AND deleted_at IS NULL
         AND pi_session_file IS NOT NULL AND run_started_at IS NULL

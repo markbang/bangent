@@ -24,7 +24,7 @@ CI watches are owner-only. In the remote sandbox, install a recent [GitHub CLI](
 
 Open a private chat in the same project and ask “Where did we leave off?” No commands needed. For an immediate handoff, Pi includes completed assistant reply excerpts from up to three recent private chats in this account and project (about 1,000 characters each, from the last 128 KiB of each transcript). It skips archived, deleted and running chats.
 
-You can also ask “Which chat was that in? Link me to it.” Recent replies and matching memory excerpts include a link back to the original chat. A summary alone has no single source. A link doesn’t share the chat or change who can open it.
+You can also ask “Which chat was that in? Link me to it.” Recent replies and matching memory excerpts include a link back to the original chat. A summary alone has no single source. A link doesn’t share the chat or change who can open it. Forks and clones keep their inherited history, but only new turns contribute recent replies or new long-term memories under the new chat’s name.
 
 For longer-term recall, [pi-codex-memory](https://github.com/buYoung/pi-packages/tree/main/apps/pi-codex-memory) runs in the agent after a successful turn and 90 seconds of inactivity by default. It sends recent user and assistant text (not tool results or thinking) and, for consolidation, existing project memories to the chat's model. This uses provider quota: up to 12 background calls per account and project per UTC day. Set `BANGENT_MEMORY_IDLE_MS=0` and restart the agent to disable generation and recall without erasing stored memories or disabling immediate handoffs.
 
