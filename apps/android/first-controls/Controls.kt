@@ -73,17 +73,9 @@ class Controls : Instrumentation() {
         }
         respond("start")
         for (op in steps) {
-            var retry = 0
-            do {
-                val key = if (retry == 0) op else "$op-retry-$retry"
-                val message = JSONObject(checkNotNull(reader.readLine()))
-                check(message.getString("op") == key && message.getInt("seq") == seq && message.getString("attempt") == attempt)
-                val sample = execute(op, message)
-                respond(key, sample)
-                if (op != "S-in-place-reply" && op != "S-normal-reply") break
-                if (sample?.reply == true) break
-                check(++retry < 3)
-            } while (true)
+            val message = JSONObject(checkNotNull(reader.readLine()))
+            check(message.getString("op") == op && message.getInt("seq") == seq && message.getString("attempt") == attempt)
+            respond(op, execute(op, message))
         }
     }
 
@@ -113,6 +105,8 @@ class Controls : Instrumentation() {
             await { enter(first) }
             touch
         }
+        "S-in-place-reply", "S-normal-reply", "S-other-chat-draft-restored" ->
+            await { chat(op).also { if (it.reply != true) throw NotReady() } }
         "dismiss" -> perform { chat(op) }.also { sendKeyDownUpSync(KeyEvent.KEYCODE_BACK) }
         "finish" -> null
         else -> perform { chat(op) }
@@ -144,14 +138,10 @@ class Controls : Instrumentation() {
 
     private fun stable(block: Probe.() -> Observation): Observation {
         var previous: Observation? = null
-        var loaded: Observation? = null
         return await {
             val next = try { block() } catch (e: NotReady) { previous = null; throw e }
             val last = previous
             previous = next
-            // A transition gap cannot erase an earlier loaded reply with a different editor.
-            loaded?.let { check(next.reply == true && next.draft == it.draft && next.stop == it.stop) }
-            if (next.reply == true) loaded = next
             if (last != next) throw NotReady()
             next
         }

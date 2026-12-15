@@ -32,25 +32,9 @@ case $1 in
   smoke)
     exec timeout --kill-after=20s 150s python3 -B "$scripts/first_wire.py" smoke "$checkout" "$out" ;;
   device)
-    finalize_device() {
-      local status=$?
-      trap - EXIT
-      FIRST_DEVICE_STATUS=$status python3 -B "$scripts/first_check.py" "$out" "${FIRST_NATIVE:-invalid}" "$qa_sha" --save || status=1
-      exit "$status"
-    }
-    trap finalize_device EXIT
-    [[ ${FIRST_NATIVE:-} =~ ^(all|(en|zh)(-(C|CB|D|I|H|S))?)$ ]]
-    "${capture[@]}" install-apk timeout --kill-after=15s 180s python3 -B "$scripts/first_wire.py" install "$checkout" "$out"
-    failed=0
-    for lang in en zh; do
-      for kind in S C CB D I H; do
-        name=$lang-$kind
-        [[ $FIRST_NATIVE == all || $FIRST_NATIVE == "$lang" || $FIRST_NATIVE == "$name" ]] || continue
-        echo "Starting $name"
-        "${capture[@]}" "$name" timeout --kill-after=20s 480s python3 -B "$scripts/first_wire.py" "$name" "$checkout" "$out" || failed=1
-      done
-    done
-    exit "$failed" ;;
+    [[ ${FIRST_NATIVE:-} =~ ^(en|zh)-S$ ]] || { echo 'Only the two individual S paths have a control driver.' >&2; exit 2; }
+    [[ -z $(git status --porcelain --untracked-files=all) ]]
+    exec timeout --kill-after=20s 660s python3 -B "$scripts/first_wire.py" device "$checkout" "$out" "$FIRST_NATIVE" "$qa_sha" ;;
   prepare|host-prepare) ;;
   *) exit 2 ;;
 esac
@@ -79,6 +63,10 @@ if [[ $1 == prepare ]]; then
   (cd apps/android && "${capture[@]}" assemble-debug timeout --kill-after=30s 1200s ./gradlew :app:assembleDebug --no-daemon)
   apk=apps/android/app/build/outputs/apk/debug/app-debug.apk
   printf 'debug-apk-sha256\t%s\n' "$(sha256sum "$apk" | cut -d' ' -f1)" >> "$out/source.tsv"
+  controls=$runner/first-controls
+  mkdir -m 700 "$controls"
+  "${capture[@]}" assemble-controls timeout --kill-after=30s 1200s bash "$scripts/../first-controls/build.sh" "$controls" "$checkout/$apk"
+  awk -F '\t' '$1=="controls-tree" || $1=="controls-apk-sha256" || $1=="debug-certificate-sha256"' "$controls/controls.tsv" >> "$out/source.tsv"
 fi
 python3 - "$archive" "$checkout" <<'VERIFY'
 from pathlib import Path

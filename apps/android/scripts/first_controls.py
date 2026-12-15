@@ -1,13 +1,18 @@
 """Private host bridge for the independent API 35 S instrumentation APK."""
 from contextlib import contextmanager
+from dataclasses import dataclass
+from io import BytesIO
 from hashlib import sha256
 import json
 from pathlib import Path
 import re
 import socket
 import subprocess
+import tarfile
+from uuid import UUID
 
-from first_check import APP, MAIN, FIRST, OTHER, digest, read_source, source_manifest
+from first_check import (APP, MAIN, FIRST, OTHER, digest, matches, ordered, read_source,
+                         single, source_manifest, startup_proven)
 from first_diagnostics import FIXTURE_LOGIN
 
 
@@ -50,8 +55,7 @@ def preflight():
     return serial
 
 
-def install(checkout, controls, out, qa):
-    serial = preflight()
+def build_proof(checkout, controls, out, qa):
     product = checkout / 'apps/android/app/build/outputs/apk/debug/app-debug.apk'
     test = controls / 'controls.apk'
     source, build = read_source(out / 'source.tsv'), read_source(controls / 'controls.tsv')
@@ -63,6 +67,23 @@ def install(checkout, controls, out, qa):
             and expected == source.get('debug-apk-sha256') == build.get('debug-apk-sha256')
             and second == build.get('controls-apk-sha256') and tree == build.get('controls-tree')
             and re.fullmatch('[a-f0-9]{64}', build.get('debug-certificate-sha256', '')))
+    require(all(source.get(key) == build[key] for key in ('controls-tree', 'controls-apk-sha256', 'debug-certificate-sha256')))
+    archive = subprocess.check_output(['git', '--no-replace-objects', 'archive', manifest['candidate']])
+    require(sha256(archive).hexdigest() == source['archive-sha256'])
+    with tarfile.open(fileobj=BytesIO(archive)) as tar:
+        for item in tar:
+            if item.isfile():
+                path = checkout / item.name
+                require(not path.is_symlink() and path.read_bytes() == tar.extractfile(item).read())
+    return source
+
+
+def install(checkout, controls, out, qa):
+    serial = preflight()
+    source = build_proof(checkout, controls, out, qa)
+    expected, second = source['debug-apk-sha256'], source['controls-apk-sha256']
+    product = checkout / 'apps/android/app/build/outputs/apk/debug/app-debug.apk'
+    test = controls / 'controls.apk'
     for apk in (product, test):
         require(adb('install', '-t', str(apk), timeout=90).splitlines()[-1] == 'Success')
     actual = installed(APP, expected)
@@ -70,10 +91,10 @@ def install(checkout, controls, out, qa):
     require(adb('shell', 'pm', 'clear', APP) == 'Success')
     evidence = dict(serial=serial, sdk=35, abi='x86_64', kvm=True, package=APP, apkSha256=expected,
                     deviceSha256=actual, runner=COMPONENT, controlsSha256=second, deviceControlsSha256=probe,
-                    controlsTree=tree, certificateSha256=build['debug-certificate-sha256'])
+                    controlsTree=source['controls-tree'], certificateSha256=source['debug-certificate-sha256'])
     with (out / 'installed.json').open('x') as f:
         print(json.dumps(evidence), file=f)
-    return evidence
+    return source, evidence
 
 
 def validate(op, sample):
@@ -88,6 +109,11 @@ def validate(op, sample):
                 and 0 <= bounds[0] < bounds[2] <= sample['width'] and 0 <= bounds[1] < bounds[3] <= sample['height'])
     roles = {'touch'} if op in TOUCHES else set()
     if op in LISTS:
+        keys.add('row')
+        require(str(UUID(sample['row'])) == sample['row'])
+        if op != 'settings':
+            keys.add('language')
+            require(sample['language'] in ('en', 'zh'))
         roles |= {'list', 'new', 'row', 'marker'}
         row, marker = boxes['row'], boxes['marker']
         require(row[0] <= marker[0] < marker[2] <= row[2] and row[1] <= marker[1] < marker[3] <= row[3])
@@ -115,12 +141,24 @@ def validate(op, sample):
                 if sample['stop']:
                     roles.add('stop')
                 if op == 'S-running':
+                    require(sample['stop'])
                     roles.add('running')
                 if op in ('back', 'return', 'leave'):
                     require(boxes['touch'] == boxes['back'])
                 if op in ('dismiss', 'keyboard-dismissed'):
                     require(sample['ime'] == (op == 'dismiss'))
     require(set(boxes) == roles and set(sample) == keys)
+    if 'row' in boxes:
+        require(inside(boxes['row'], boxes['list']))
+    if 'thread' in boxes:
+        require(boxes['thread'][3] <= boxes['editor'][1])
+        for key in ('user', 'reply', 'copy'):
+            if key in boxes:
+                require(inside(boxes[key], boxes['thread']))
+
+
+def inside(box, parent):
+    return parent[0] <= box[0] and parent[1] <= box[1] and box[2] <= parent[2] and box[3] <= parent[3]
 
 
 def unique_pairs(pairs):
@@ -133,11 +171,12 @@ class Channel:
     def __init__(self, stream, attempt):
         self.stream, self.attempt = stream, attempt
         self.pid = None
-        self.time = self.seq = self.step = self.retry = 0
+        self.time = self.seq = self.step = 0
+        self.packets = []
 
     def call(self, op, **fields):
         base = STEPS[self.step]
-        require(op == (base if not self.retry else f'{base}-retry-{self.retry}'))
+        require(op == base)
         identity = dict(attempt=self.attempt, seq=self.seq, op=op)
         if self.seq:
             self.stream.write(json.dumps(dict(**identity, **fields)).encode() + b'\n')
@@ -153,13 +192,9 @@ class Channel:
         sample = packet.get('sample')
         if has_sample:
             validate(base, sample)
+        self.packets.append(packet)
         self.seq += 1
-        if base in REPLIES and not sample['reply']:
-            self.retry += 1
-            require(self.retry <= 2)
-        else:
-            self.step += 1
-            self.retry = 0
+        self.step += 1
         return sample
 
 
@@ -178,14 +213,17 @@ class Controls:
             self.trace('capture-start', name=op)
         if op in ('connect', 'sign-in'):
             self.trace('startup-action', name=op)
+        self.trace('control-begin', name=op, index=self.channel.seq)
         sample = self.channel.call(op, **payload)
-        require(not self.trace.find('probe-unresolved') and not self.trace.find('unauthorized'))
-        if sample is not None:
-            if observe:
-                self.trace('frame', name=op, pid=str(self.channel.pid), activity=MAIN, foreground='app',
-                           keyboard=sample['ime'], controls=sample, controlSeq=self.channel.seq - 1)
-            else:
-                self.trace('control-action', name=op, controlSeq=self.channel.seq - 1, controls=sample)
+        with self.trace.lock:
+            require(not self.trace.find('probe-unresolved') and not self.trace.find('unauthorized'))
+            self.trace('control-end', name=op, index=self.channel.seq - 1, uptime=self.channel.time)
+            if sample is not None:
+                if observe:
+                    self.trace('frame', name=op, pid=str(self.channel.pid), activity=MAIN, foreground='app',
+                               keyboard=sample['ime'], controls=sample, controlSeq=self.channel.seq - 1)
+                else:
+                    self.trace('control-action', name=op, controlSeq=self.channel.seq - 1, controls=sample)
         return sample
 
     def prepare_language(self, lang):
@@ -224,10 +262,7 @@ class Controls:
         self.trace('physical-send-tap')
 
     def observe_reply(self, name):
-        for i in range(3):
-            if self.snap(name if not i else f'{name}-retry-{i}')['reply']:
-                return
-        raise RuntimeError('controls-no-reply')
+        require(name in REPLIES and self.snap(name)['reply'])
 
     def open_seed(self, title):
         require(title == self.seed['title'])
@@ -270,6 +305,8 @@ def session(relay, seed, proof):
         adb('reverse', '--no-rebind', endpoint, endpoint)
         try:
             require(any(r.split()[-2:] == [endpoint, endpoint] for r in adb('reverse', '--list').splitlines()))
+            trace('controls-connected', port=port, serial=proof['serial'], runner=COMPONENT,
+                  controlsSha256=proof['controlsSha256'], apkSha256=proof['apkSha256'], attempt=attempt)
             trace('startup-command', name='clear')
             require(adb('shell', 'pm', 'clear', APP) == 'Success')
             trace('startup-result', name='clear', result='ok')
@@ -290,6 +327,7 @@ def session(relay, seed, proof):
                         device.call('finish')
                         require(channel.step == len(STEPS) and not stream.read(1))
                 require(process.wait(timeout=15) == 0)
+                trace('controls-finished', pid=str(channel.pid), attempt=attempt, count=channel.seq)
             finally:
                 if process.poll() is None:
                     process.kill()
@@ -298,3 +336,81 @@ def session(relay, seed, proof):
             adb('reverse', '--remove', endpoint)
             require(all(endpoint not in r.split()[-2:] for r in adb('reverse', '--list').splitlines()))
             trace('controls-removed', port=port)
+
+
+@dataclass(frozen=True)
+class HostRun:
+    """Live references owned by the install/relay process; never reconstructed from an export."""
+    checkout: Path
+    out: Path
+    source: dict
+    installation: dict
+    login: tuple
+    events: list
+    channel: Channel
+
+    def verify(self, out, name, qa):
+        require(out == self.out and name in ('en-S', 'zh-S') and qa == self.source['qa'])
+        require(self.source == build_proof(self.checkout, out.parent / 'first-controls', out, qa))
+        proof = self.installation
+        require(proof == json.loads((out / 'installed.json').read_bytes(), object_pairs_hook=unique_pairs))
+        require(proof['controlsSha256'] == proof['deviceControlsSha256'] == self.source['controls-apk-sha256']
+                and proof['controlsTree'] == self.source['controls-tree'] and proof['runner'] == COMPONENT
+                and proof['certificateSha256'] == self.source['debug-certificate-sha256']
+                and proof['apkSha256'] == proof['deviceSha256'] == self.source['debug-apk-sha256'])
+        expected, observed = self.login
+        directory = out / name
+        events = self.events
+        require((directory / 'timeline.jsonl').read_bytes() == b''.join((json.dumps(e) + '\n').encode() for e in events))
+        require((directory / 'owner-issuance.json').read_bytes() == (json.dumps(observed['account'], indent=2) + '\n').encode())
+        require(startup_proven(name, events, self.login, expected['origin']))
+        attempt, pid = expected['attempt'], str(self.channel.pid)
+        link = single(events, 'controls-connected', serial=proof['serial'], runner=COMPONENT,
+                      controlsSha256=proof['controlsSha256'], apkSha256=proof['apkSha256'], attempt=attempt)
+        start = single(events, 'startup-result', name='start', pid=pid)
+        close = single(events, 'controls-finished', attempt=attempt, pid=pid, count=len(self.channel.packets))
+        require(ordered(link, start, single(events, 'case-finished', name=name), close,
+                        single(events, 'controls-removed', port=link['port']), single(events, 'force-stop', result='ok')))
+        require(not any(matches(events, k) for k in ('unauthorized', 'probe-unresolved', 'probe-failed', 'relay-error'))
+                and all(e.get('source') == 'android' for e in matches(events, 'request')))
+        require(all(single(events, 'process-stopped', service=service) for service in ('model', 'agent', 'server')))
+        for listener in matches(events, 'listener-started'):
+            require(ordered(listener, single(events, 'listener-stopped', port=listener['port'])))
+        seed, created = expected['seed']['sid'], single(events, 'created')['sid']
+        require(created != seed and self.channel.step == len(STEPS) and self.channel.attempt == attempt)
+        require([p['op'] for p in self.channel.packets] == list(STEPS))
+        previous = start
+        for i, packet in enumerate(self.channel.packets):
+            require(packet['seq'] == i and packet['attempt'] == attempt and str(packet['pid']) == pid)
+            if not i:
+                continue
+            op = packet['op']
+            begin = single(events, 'control-begin', name=op, index=i)
+            end = single(events, 'control-end', name=op, index=i, uptime=packet['time'])
+            require(ordered(previous, begin, end))
+            previous = end
+            if op in ('connect', 'sign-in', 'finish'):
+                continue
+            sample = packet['sample']
+            validate(op, sample)
+            if op in LISTS:
+                require(sample['row'] == (created if op in ('S-normal-reply-list', 'reopen') else seed))
+                require(op == 'settings' or sample['language'] == name[:2])
+            if op.startswith('S-') or op in ('language-and-seed', 'keyboard-dismissed'):
+                view = single(events, 'frame', name=op, controlSeq=i, pid=pid, activity=MAIN, foreground='app',
+                              keyboard=sample['ime'], controls=sample)
+                require(ordered(single(events, 'capture-start', name=op), begin, end, view))
+            else:
+                view = single(events, 'control-action', name=op, controlSeq=i, controls=sample)
+                require(ordered(end, view))
+            previous = view
+        require(ordered(previous, close) and len(matches(events, 'control-begin')) == len(matches(events, 'control-end')) == len(STEPS)-1
+                and len(matches(events, 'frame')) == len(matches(events, 'capture-start')) == 9
+                and len(matches(events, 'control-action')) == 14)
+        for action, event in [('new', 'create'), ('send', 'prompt')]:
+            require(ordered(single(events, 'control-begin', name=action), single(events, event)))
+        require(ordered(single(events, 'control-begin', name='open-seed'), single(events, 'control-end', name='enter-other'),
+                        single(events, 'control-begin', name='dismiss'), single(events, 'frame', name='keyboard-dismissed'),
+                        single(events, 'control-begin', name='restore-seed'), single(events, 'frame', name='S-other-chat-draft-restored')))
+        for op in ('dismiss', 'keyboard-dismissed'):
+            require(self.channel.packets[STEPS.index(op)]['sample']['draft'] == 'other')

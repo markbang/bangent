@@ -69,12 +69,14 @@ internal data class Observation(
     var draft: String? = null,
     var reply: Boolean? = null,
     var stop: Boolean? = null,
+    var row: String? = null,
+    var language: String? = null,
 ) {
     fun report(): JSONObject {
         val bounds = JSONObject()
         for ((key, box) in boxes) bounds.put(key, box.report())
         return JSONObject().put("width", width).put("height", height).put("ime", ime).put("boxes", bounds)
-            .put("draft", draft).put("reply", reply).put("stop", stop)
+            .put("draft", draft).put("reply", reply).put("stop", stop).put("row", row).put("language", language)
     }
 }
 
@@ -181,6 +183,8 @@ internal class Probe(activity: Activity, private val fixture: Fixture) {
         ready(row.one { it.label(title) }.id == label.id)
         mark("row", enabled(label.action()))
         mark("marker", label)
+        result.row = target
+        if (localized) result.language = if (fixture.zh) "zh" else "en"
         return label
     }
     fun navigation(op: String): Observation {
@@ -191,7 +195,9 @@ internal class Probe(activity: Activity, private val fixture: Fixture) {
             }
             "language", "chats" -> {
                 noForm()
-                ready(settings() != null && listTag() == null && back() == null && fields() == 0)
+                // Extensions has its own input even when below the fold. Never inspect it.
+                ready(settings() != null && listTag() == null && back() == null && fields() == 1)
+                root.one { it.label("npm package") || it.label("npm 包名") }
                 val choice = root.one { it.label(loc("English", "简体中文")) }
                 if (op == "language") return tap(choice)
                 ready(choice.action().config.getOrNull(SemanticsProperties.Selected) == true)
@@ -269,6 +275,7 @@ internal class Probe(activity: Activity, private val fixture: Fixture) {
         result.stop = stop != null
         if (stop != null) mark("stop", enabled(stop.action()))
         if (running) {
+            ready(stop != null)
             val status = root.one { it.config.getOrNull(SemanticsActions.OnClick)?.label == loc("View chat details", "查看对话信息") }
                 .one { it.label(loc("Running", "运行中")) }
             mark("running", status)

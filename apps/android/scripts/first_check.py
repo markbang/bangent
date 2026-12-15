@@ -28,9 +28,11 @@ PHASE4_TREE = 'cbddca2ed6c22b4f670d66f2b2076c097c7145f5'
 PHASE5_TREE = 'e3f61efb3a15ffb72256fedd373e853f25177e22'
 PHASE6_TREE = '34da4c03581dbe3c65abe50e9fa975f41365b7a1'
 PHASE7_TREE = 'c745a7bbc72f111cab42966bb8844373415b5504'
+PHASE8_TREE = '69a85ab17aa7faf36a6b7a003cb07c89f589547f'
 PINS = {'candidate': BASE, 'candidate-tree': TREE, 'prior-qa-tree': QA_TREES[-1], 'join-tree': JOIN_TREE,
         'phase1-tree': PHASE1_TREE, 'phase2-tree': PHASE2_TREE, 'phase3-tree': PHASE3_TREE,
-        'phase4-tree': PHASE4_TREE, 'phase5-tree': PHASE5_TREE, 'phase6-tree': PHASE6_TREE, 'phase7-tree': PHASE7_TREE}
+        'phase4-tree': PHASE4_TREE, 'phase5-tree': PHASE5_TREE, 'phase6-tree': PHASE6_TREE, 'phase7-tree': PHASE7_TREE,
+        'phase8-tree': PHASE8_TREE}
 CONTROLS_PATHS = {'apps/android/first-controls/' + name for name in (
     'Controls.kt', 'Probe.kt', 'build.sh', 'runner.gradle',
 )} | {'apps/android/scripts/first_controls.py'}
@@ -65,13 +67,17 @@ def source_manifest(qa_sha):
     def commit(ref):
         return git('show', '-s', '--format=%T %P', ref).split()
 
-    def changed(base):
-        paths = git('diff', '--name-only', '--no-renames', '-z', base, 'HEAD')
+    def changed(base, head='HEAD'):
+        paths = git('diff', '--name-only', '--no-renames', '-z', base, head)
         return set(paths.rstrip('\0').split('\0')) if paths else set()
 
     if qa_sha != git('rev-parse', 'HEAD') or len(commit('HEAD')) != 2:
-        raise ValueError('Expected the exact dispatched SHA with eight single-parent QA deltas above the join')
-    qa_tree, phase7 = commit('HEAD')
+        raise ValueError('Expected the exact dispatched SHA with nine single-parent QA deltas above the join')
+    qa_tree, phase8 = commit('HEAD')
+    eighth = commit(phase8)
+    if len(eighth) != 2 or eighth[0] != PHASE8_TREE:
+        raise ValueError('Expected the reviewed independent controls delta as the single parent')
+    phase7 = eighth[1]
     seventh = commit(phase7)
     if len(seventh) != 2 or seventh[0] != PHASE7_TREE:
         raise ValueError('Expected the reviewed owner issuance QA delta as the single parent')
@@ -112,14 +118,17 @@ def source_manifest(qa_sha):
     if current != OLD_BASE or git('rev-parse', OLD_BASE + '^{tree}') != '3f0c62dd3dfbdd391847115e1345c7b8f5814c59':
         raise ValueError('Wrong original QA base')
     allowed = QA_PATHS | CONTROLS_PATHS
-    if (changed(phase7) != CONTROLS_PATHS | {'apps/android/scripts/first_check.py', 'apps/android/scripts/first_host_test.py'}
-            or changed(phase6) != allowed - {'apps/android/scripts/first-native.sh', 'apps/android/scripts/first_diagnostics.py'}
+    live_paths = (allowed - {'apps/android/scripts/first_diagnostics.py', 'docs/qa/qa.md', 'docs/qa/evidence-index.md',
+                             'apps/android/first-controls/build.sh', 'apps/android/first-controls/runner.gradle'})
+    if (changed(phase8) != live_paths
+            or changed(phase7, phase8) != CONTROLS_PATHS | {'apps/android/scripts/first_check.py', 'apps/android/scripts/first_host_test.py'}
+            or changed(phase6, phase8) != allowed - {'apps/android/scripts/first-native.sh', 'apps/android/scripts/first_diagnostics.py'}
             or not changed(phase5) <= allowed or not changed(phase4) <= allowed
             or not changed(phase3) <= allowed or not changed(phase2) <= allowed
             or not changed(phase1) <= allowed or not changed(join) <= allowed
             or not changed(BASE) <= allowed | {'.github/workflows/android-emulator-qa.yml'}):
         raise ValueError('Unexpected path outside the reviewed QA overlay or incomplete delta')
-    return {'qa': qa_sha, 'qa-tree': qa_tree, 'phase7': phase7, 'phase6': phase6, 'phase5': phase5, 'phase4': phase4,
+    return {'qa': qa_sha, 'qa-tree': qa_tree, 'phase8': phase8, 'phase7': phase7, 'phase6': phase6, 'phase5': phase5, 'phase4': phase4,
             'phase3': phase3, 'phase2': phase2, 'phase1': phase1,
             'join': join, 'prior-qa': prior, **PINS}
 
@@ -325,7 +334,7 @@ def valid_entry(entry):
 
 
 def login_observations(directory):
-    # No trusted device source exists. Neither files nor timeline claims can supply it.
+    # An old directory, including a full device export, has no live host witness.
     return None
 
 
@@ -381,10 +390,11 @@ def startup_proven(name, events, proof, origin):
     end = single(events, 'auth-boundary')
     capture = single(events, 'capture-start', name='language-and-seed')
     visible = single(events, 'inventory', stage='seed-visible')
-    if not ordered(backend, seed, single(events, 'listener-started'), single(events, 'reverse'), *commands,
+    listener = single(events, 'listener-started', port=int(origin.rsplit(':', 1)[1]))
+    if not ordered(backend, seed, listener, single(events, 'reverse'), *commands,
                    actions[0], health, state, actions[1], login, end, capture, frame, visible,
                    single(events, 'case-finished', name=name), single(events, 'force-stop', result='ok'),
-                   single(events, 'reverse-removed')):
+                   single(events, 'reverse-removed')) or matches(events, 'unauthorized'):
         return False
     if (end.get('xid') != login['xid'] or len(matches(events, 'force-stop')) != 1
             or any(row['seq'] < end['seq'] for row in navigation)
@@ -413,8 +423,8 @@ def unresolved():
     return {'status': 'probe-failure', 'probeFailures': ['capture-source-unproven', 'startup-not-proven'], 'productRed': []}
 
 
-def evaluate_case(name, events, directory=None):
-    proof = login_observations(directory)
+def evaluate_case(name, events, directory=None, live=None):
+    proof = live.login if live is not None else login_observations(directory)
     if not proof:
         return unresolved()
     language, kind = name.split('-')
@@ -520,6 +530,9 @@ def evaluate_case(name, events, directory=None):
     for item in matches(events, 'frame'):
         label = item.get('name')
         frame_events[label] = item
+        if live is not None:
+            ui[label] = item['controls']
+            continue
         png = observed_file(directory, item)
         raw = observed_file(directory, item, 'xml', 'xmlSha256')
         png_ok = bool(png and png.startswith(b'\x89PNG\r\n\x1a\n'))
@@ -549,8 +562,11 @@ def evaluate_case(name, events, directory=None):
                    for node in ui.get(frame, []))
 
     before_seed = len(probe)
-    need(labeled('language-and-seed', '新对话' if language == 'zh' else 'New chat'), 'language-not-proven')
     seed = one('seed')
+    if live is not None:
+        need(ui.get('language-and-seed', {}).get('language') == language, 'language-not-proven')
+    else:
+        need(labeled('language-and-seed', '新对话' if language == 'zh' else 'New chat'), 'language-not-proven')
     seed_id, title = seed.get('sid'), seed.get('title')
     seed_state = state('seed-visible')
     seed_record = record(seed_state, seed_id, 'seed-api-db-missing')
@@ -558,8 +574,8 @@ def evaluate_case(name, events, directory=None):
          and any(row.get('id') == seed_id and row.get('title') == title for row in seed_state.get('listed', [])),
          'seed-list-identity-missing')
     listing = roots.get('language-and-seed')
-    need(list_page(listing, language) and len(chat_rows(listing, title)) == 1,
-         'recognizable-existing-chat-not-visible')
+    need(ui.get('language-and-seed', {}).get('row') == seed_id if live is not None else
+         list_page(listing, language) and len(chat_rows(listing, title)) == 1, 'recognizable-existing-chat-not-visible')
     need(seed_record.get('api', {}).get('receipts') == [seed.get('rid')]
          and seed_record.get('db', {}).get('prompted') == 1 and set(seed_state.get('records', {})) == {seed_id}
          and any(entry.get('customType') == 'bangent_prompt' and entry.get('data') == {
@@ -823,6 +839,10 @@ def evaluate_case(name, events, directory=None):
                 return {}
 
             def editor(label):
+                if live is not None:
+                    if captured(label) and 'editor' in ui[label]['boxes']:
+                        return {'first': FIRST, 'other': OTHER, 'empty': '', 'unmatched': 'unmatched'}[ui[label]['draft']]
+                    return None
                 values = [n.get('text') for n in ui.get(label, []) if n.get('class') == 'android.widget.EditText']
                 if (captured(label) and len(values) == 1 and isinstance(values[0], str)
                         and labeled(label, COMPOSER[language == 'zh'])):
@@ -852,7 +872,8 @@ def evaluate_case(name, events, directory=None):
             frames = [item for item in matches(events, 'frame') if item.get('seq', -1) >= frame_events.get(before, {}).get('seq', 0)]
             same_process = need(isinstance(pid, str) and re.fullmatch('[1-9][0-9]*', pid)
                                 and all(item.get('pid') == pid for item in frames), 'same-android-process-unproven')
-            need(all(len({item.get(key) for item in frames}) == len(frames) for key in ('filename', 'xml')),
+            frame_keys = ('controlSeq',) if live is not None else ('filename', 'xml')
+            need(all(len({item.get(key) for item in frames}) == len(frames) for key in frame_keys),
                  'reused-journey-frame')
             path = f'/api/sessions/{sid}'
             post = android_request(events, xid, path + '/prompt', 'POST')
@@ -876,7 +897,8 @@ def evaluate_case(name, events, directory=None):
                              initial_put, initial_wire, single(events, 'draft-persisted', sid=sid, draft=digest(FIRST)),
                              single(events, 'inventory', stage=initial_stage), captured(before), single(events, 'send-touch-start'),
                              post, prompt, forward, ack, http_hold)
-                 and editor(before) == FIRST and labeled(before, 'Untitled') and text_hash == digest(FIRST)
+                 and editor(before) == FIRST and ('title' in ui[before]['boxes'] if live is not None else labeled(before, 'Untitled'))
+                 and text_hash == digest(FIRST)
                  and is_digest(prompt.get('body')) and len(matches(events, 'prompt')) == 1
                  and ordered(single(events, 'send-touch-start'), single(events, 'physical-send-tap'), leave, left),
                  'saved-first-draft-before-single-submit-unproven')
@@ -912,7 +934,9 @@ def evaluate_case(name, events, directory=None):
             need(ordered(left, other_open, other_put, other_wire, other_saved, captured(other_first), other_reopen,
                          captured(other_restored), final_event), 'other-chat-write-and-reopen-unproven')
             for label in (other_first, other_restored):
-                if need(editor(label) is not None and labeled(label, title) and labeled(label, 'ack: ' + (title or '')),
+                identity = (ui[label]['reply'] and 'title' in ui[label]['boxes'] if live is not None else
+                            labeled(label, title) and labeled(label, 'ack: ' + (title or '')))
+                if need(editor(label) is not None and identity,
                         'other-chat-identity-unproven:' + label):
                     product(editor(label) == OTHER, 'draft-not-restored:' + label)
             if other_record:
@@ -928,7 +952,8 @@ def evaluate_case(name, events, directory=None):
                     next_get = next((r for r in fresh_snapshots if ordered(touch, r)), {})
                     valid = (ordered(after, captured(listing), touch, single(events, 'capture-start', name=label))
                              and next_get.get('xid') == boundary.get('xid') and ordered(next_get, boundary)
-                             and list_page(roots.get(listing), language) and len(chat_rows(roots.get(listing), FIRST)) == 1
+                             and (ui[listing]['row'] == sid if live is not None else
+                                  list_page(roots.get(listing), language) and len(chat_rows(roots.get(listing), FIRST)) == 1)
                              and boundary.get('running') is False and complete_turn(boundary.get('messages'))
                              and snap.get('messages') == boundary.get('messages') and snap.get('running') is False)
                     if not need(valid, 'fresh-reopen-snapshot-unproven:' + label):
@@ -940,14 +965,17 @@ def evaluate_case(name, events, directory=None):
                     if not need(ordered(previous, single(events, 'capture-start', name=sample), item), 'reply-sample-order:' + sample):
                         return {}
                     previous = item
-                    if not labeled(sample, 'ack: ' + FIRST):
+                    reply = ui[sample]['reply'] if live is not None else labeled(sample, 'ack: ' + FIRST)
+                    if not reply:
                         continue
                     value = editor(sample)
                     if reopen and boundary:
                         need(ordered(boundary, item), 'fresh-reopen-snapshot-unproven:' + label)
-                    if need(ordered(boundary, item) and value is not None and labeled(sample, FIRST)
-                            and not labeled(sample, 'Stop' if language == 'en' else '停止')
-                            and labeled(sample, 'Copy prompt' if language == 'en' else '复制提示词'),
+                    complete = (not ui[sample]['stop'] and {'reply', 'user', 'copy'} <= ui[sample]['boxes'].keys()
+                                if live is not None else labeled(sample, FIRST)
+                                and not labeled(sample, 'Stop' if language == 'en' else '停止')
+                                and labeled(sample, 'Copy prompt' if language == 'en' else '复制提示词'))
+                    if need(ordered(boundary, item) and value is not None and complete,
                             'loaded-reply-or-editor-unproven:' + label):
                         if flow_ok:
                             if expected == FIRST and value not in ('', FIRST):
@@ -1035,9 +1063,10 @@ def evaluate_case(name, events, directory=None):
                                 and len({r.get('eventIdHash') for r in (sse, started, stopped)}) == 3
                                 and not matches(events, 'wire', channel='lifecycle', recordType='bangent_reset'),
                                 'same-stream-agent-start-and-settle-unproven')
-                need(editor('S-running') == '' and labeled('S-running', 'Running' if language == 'en' else '运行中')
-                     and labeled('S-running', 'Stop' if language == 'en' else '停止') and not labeled('S-running', 'ack: ' + FIRST),
-                     'live-android-running-state-unproven')
+                running_ui = (ui['S-running']['stop'] and not ui['S-running']['reply'] and 'running' in ui['S-running']['boxes']
+                              if live is not None else labeled('S-running', 'Running' if language == 'en' else '运行中')
+                              and labeled('S-running', 'Stop' if language == 'en' else '停止') and not labeled('S-running', 'ack: ' + FIRST))
+                need(editor('S-running') == '' and running_ui, 'live-android-running-state-unproven')
                 in_place = observed_reply('S-in-place-reply', stopped, '', 'normal-send-left-text-in-composer', reopen=False)
                 need(ordered(in_place, leave), 'normal-user-message-or-reply-not-visible-in-place')
                 last = observed_reply('S-normal-reply', captured(other_restored), '', 'normal-reopen-left-text-in-composer')
@@ -1055,7 +1084,7 @@ def evaluate_case(name, events, directory=None):
             'probeFailures': probe, 'productRed': red}
 
 
-def evaluate_selection(out, selection, qa_sha):
+def evaluate_selection(out, selection, qa_sha, live=None):
     report = {'qaSha': qa_sha, 'selection': selection, 'cases': {}, 'probeFailures': [], 'productRed': []}
     try:
         cases = selected_cases(selection)
@@ -1068,7 +1097,7 @@ def evaluate_selection(out, selection, qa_sha):
     else:
         source = read_source(source_path)
         if (source.get('qa') != qa_sha or not PINS.items() <= source.items() or source.get('verified-pristine') != 'true'
-                or not all(re.fullmatch(r'[0-9a-f]{40}', source.get(key, '')) for key in ('qa', 'qa-tree', 'phase7', 'phase6', 'phase5', 'phase4', 'phase3', 'phase2', 'phase1', 'prior-qa', 'join'))
+                or not all(re.fullmatch(r'[0-9a-f]{40}', source.get(key, '')) for key in ('qa', 'qa-tree', 'phase8', 'phase7', 'phase6', 'phase5', 'phase4', 'phase3', 'phase2', 'phase1', 'prior-qa', 'join'))
                 or not is_digest(source.get('archive-sha256'))):
             report['probeFailures'].append('source-provenance-mismatch')
         installed_path = out / 'installed.json'
@@ -1083,12 +1112,15 @@ def evaluate_selection(out, selection, qa_sha):
     for name in cases:
         directory = out / name
         try:
-            if login_observations(directory):
+            if live is not None:
+                live.verify(out, name, qa_sha)
+                result = evaluate_case(name, live.events, directory, live)
+            elif login_observations(directory):
                 events = [json.loads(line) for line in (directory / 'timeline.jsonl').read_text().splitlines() if line]
                 result = evaluate_case(name, events, directory)
             else:
                 result = unresolved()
-        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, IndexError):
             result = {'status': 'probe-failure', 'probeFailures': ['timeline-or-artifact-invalid'], 'productRed': []}
         report['cases'][name] = result
         report['probeFailures'].extend(f'{name}:{issue}' for issue in result['probeFailures'])
@@ -1102,7 +1134,7 @@ def self_test():
     gate_test()
 
 
-def main(argv):
+def main(argv, live=None):
     if len(argv) in (2, 3) and argv[0] == '--source':
         manifest = source_manifest(argv[1])
         if len(argv) == 3:
@@ -1121,9 +1153,8 @@ def main(argv):
     out, selection, qa_sha = Path(argv[0]), argv[1], argv[2]
     out.mkdir(parents=True, exist_ok=True)
     try:
-        report = evaluate_selection(out, selection, qa_sha)
+        report = evaluate_selection(out, selection, qa_sha, live)
     except Exception as failure:
-        traceback.print_exc()
         report = {'qaSha': qa_sha, 'selection': selection, 'status': 'fail',
                   'probeFailures': ['validator-error:' + type(failure).__name__], 'productRed': [], 'cases': {}}
     if (device_status := os.environ.get('FIRST_DEVICE_STATUS', '0')) != '0':

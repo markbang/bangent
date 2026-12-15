@@ -182,6 +182,12 @@ def backend(checkout, trace):
             trace('process-stopped', service=name, exit=proc.returncode)
 
         def start(name, *args):
+            if name == 'server':
+                # No server diagnostics are needed for the health probe or for the auth boundary.
+                proc = stack.enter_context(subprocess.Popen(['bun', '--no-env-file', *args], cwd=checkout, env=env,
+                                                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+                stack.callback(stopped, proc, name)
+                return proc, None
             streams = {name: stack.enter_context(tempfile.TemporaryFile()) for name in ('stdout', 'stderr')}
             for stream, raw in streams.items():
                 stack.callback(save_stream, raw, trace.out / f'{name}.{stream}.log', secrets)
@@ -393,7 +399,6 @@ class FixtureServer(ThreadingHTTPServer):
     def handle_error(self, *_):
         if not self.cancelled.is_set():
             self.trace('relay-error')
-            print(redact(traceback.format_exc(), PROCESS_SECRETS), file=sys.stderr)
 
 
 class LoginWindow:
@@ -612,6 +617,21 @@ class Handler(BaseHTTPRequestHandler):
             if receipt or lifecycle:
                 r.trace('wire', channel='sse' if receipt else 'lifecycle', **fields)
 
+    def response_status(self, sock, xid):
+        # Observe only the status prefix. Leave headers and body in the kernel, including on 401.
+        deadline = monotonic() + 45
+        while monotonic() < deadline:
+            check(select([sock], [], [], max(0, deadline - monotonic()))[0], 'status-timeout')
+            prefix = sock.recv(12, socket.MSG_PEEK)
+            check(prefix, 'status-eof')
+            if len(prefix) == 12:
+                check(re.fullmatch(rb'HTTP/1\.[01] [2-5][0-9]{2}', prefix), 'status-invalid')
+                status = int(prefix[-3:])
+                self.server.trace('unauthorized' if status == 401 else 'response-status', xid=xid, status=status)
+                return status
+            sleep(.005)
+        raise RuntimeError('status-timeout')
+
     def preparation(self, window):
         r, path = self.server, self.path
         self.close_connection = True
@@ -654,7 +674,8 @@ class Handler(BaseHTTPRequestHandler):
                 upstream.request(self.command, path, headers=headers)
                 if login:
                     splice_stream(self.connection, upstream.sock, int(lengths[0]))
-                    check(select([upstream.sock], [], [], 45)[0], 'login-response-timeout')
+                status = self.response_status(upstream.sock, xid)
+                if login and status == 200:
                     window.finish(xid)
                 splice_stream(upstream.sock, self.connection)
         except Exception:
@@ -723,6 +744,10 @@ class Handler(BaseHTTPRequestHandler):
             upstream.request(self.command, self.path, body or None,
                              {k: v for k, v in self.headers.items() if k.lower() not in HOP})
             r.trace('forward', **fields)
+            if getattr(r, 'login', None) is not None and self.response_status(upstream.sock, xid) == 401:
+                self.close_connection = True
+                splice_stream(upstream.sock, self.connection)
+                return
             response = upstream.getresponse()
             if response.getheader('Content-Type', '').startswith('text/event-stream'):
                 self.stream(response, sid, endpoint, xid)
@@ -1221,6 +1246,41 @@ def case(name, checkout, evidence):
         raise
 
 
+def device_run(checkout, evidence, name, qa):
+    import first_controls as controls
+    from first_check import main as validate
+
+    check(name in ('en-S', 'zh-S') and not (evidence / 'verdict.json').exists(), 'new-single-S-run-required')
+    def expired(*_):
+        raise TimeoutError('device-stage-timeout')
+
+    signal.signal(signal.SIGALRM, expired)
+    live = trace = None
+    try:
+        signal.alarm(180)
+        source, installed = controls.install(checkout, evidence.parent / 'first-controls', evidence, qa)
+        signal.alarm(480)
+        trace = Trace(evidence / name)
+        with backend(checkout, trace) as (api, root, model_gate):
+            sid, title = api.seed(trace)
+            with Relay(api.port, trace, 'S') as relay:
+                window = relay.login = LoginWindow(root, sid, relay.origin, trace)
+                seed = dict(sid=sid, title=title, rid=trace.find('seed')[0]['rid'])
+                expected = dict(**window.scope, case=name, owner=window.owner, seed=seed)
+                relay.model_gate = model_gate
+                with journey(relay), controls.session(relay, seed, installed) as ui:
+                    run_journey(name, name[:2], 'S', api, root, model_gate, relay, ui, trace, sid, title)
+        live = controls.HostRun(checkout, evidence, source, installed, (expected, {'account': window.account}),
+                                trace.events, ui.channel)
+    except Exception as failure:
+        if trace is not None:
+            trace('probe-failed', case=name, reason=error_code(failure))
+        print('Device probe:', error_code(failure), file=sys.stderr)
+    finally:
+        signal.alarm(0)
+    return validate([str(evidence), name, qa, '--save'], live)
+
+
 def run_journey(name, lang, kind, api, root, model_gate, relay, device, trace, sid_seed, seed_title):
     device.prepare_language(lang)
     device.snap('language-and-seed')
@@ -1478,8 +1538,8 @@ def main():
 
     signal.signal(signal.SIGTERM, interrupted)
     mode, *args = sys.argv[1:]
-    if mode == 'install':
-        install(Path(args[0]), Path(args[1]))
+    if mode == 'device':
+        raise SystemExit(device_run(Path(args[0]), Path(args[1]), *args[2:]))
     elif mode == 'smoke':
         smoke(Path(args[0]), Path(args[1]))
     elif mode == 'host-check':
@@ -1498,14 +1558,14 @@ def main():
         from first_check import self_test
         self_test()
     else:
-        case(mode, Path(args[0]), Path(args[1]))
+        raise RuntimeError('unsupported-device-path')
 
 
 if __name__ == '__main__':
     try:
         main()
     except Exception as failure:
-        if re.fullmatch(r'(en|zh)-(S|H|C|CB|D|I)|install', sys.argv[1]):
+        if re.fullmatch(r'(en|zh)-(S|H|C|CB|D|I)|install|device', sys.argv[1]):
             # adb exceptions may quote the input command, a UI node or an arbitrary system response.
             frames = [f'{Path(t.filename).name}:{t.lineno}' for t in traceback.extract_tb(failure.__traceback__)
                       if Path(t.filename).name in ('first_wire.py', 'reading-qa.py', 'first_diagnostics.py')]
