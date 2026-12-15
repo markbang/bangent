@@ -733,7 +733,10 @@ class Handler(BaseHTTPRequestHandler):
                 r.model_gate.identity = dict(sid=sid, rid=obj['requestId'])
                 if r.kind not in ('H', 'S'):
                     r.model_gate.released.set()
-            if r.kind == 'I' and not r.released.is_set() and not self.hold('request', **fields):
+            if r.kind == 'I':
+                # Even teardown wakes gates. This case must never fall through to an upstream POST.
+                self.hold('request', **fields)
+                self.close_connection = True
                 return
         elif draft:
             fields.update(draft=digest(json.loads(body)['draft']))
@@ -769,15 +772,15 @@ class Handler(BaseHTTPRequestHandler):
                     return
             elif draft:
                 r.trace('draft-ack', **fields, status=response.status)
-                if r.kind in ('H', 'S'):
+                if r.kind in ('D', 'I', 'H', 'S'):
                     channel = 'draft'
             elif snap:
                 result = json.loads(answer) if response.status == 200 else {}
                 fields.update(receipts=result.get('view', {}).get('promptReceipts', []), draft=digest(result.get('draft', '')))
-                if r.kind in ('H', 'S'):
+                if r.kind in ('D', 'I', 'H', 'S'):
                     view = result.get('view', {})
                     fields.update(running=view.get('running'), messages=conversation(view.get('messages', [])))
-                if r.kind in ('C', 'H', 'S'):
+                if r.kind in ('C', 'D', 'I', 'H', 'S'):
                     session = result.get('session', {})
                     fields.update(responseSid=session.get('id'), titleHash=digest(session.get('title') or ''),
                                   cursorHash=digest(result.get('cursor') or ''))
@@ -1329,25 +1332,17 @@ def run_journey(name, lang, kind, api, root, model_gate, relay, device, trace, s
 
     elif kind == 'D':
         device.click('New chat', '新对话')
-        page = device.see(lambda f: f.labeled('Message Bangent…') or f.labeled('给 Bangent 发消息…'), 'new-chat')
         sid = trace.need('created', source='android')['sid']
-        check(page is not None, 'D-new-chat')
+        device.chat(row_title(api, sid))
         device.enter(FIRST)
         device.wait_draft(api, sid, FIRST)
         device.snap('D-unsent-first-letter')
         device.keyboard_back(FIRST)
-        device.back_icon()
-        trace('returned-to-list', target=sid)
-        device.see(lambda f: list_page(f.root, lang), 'D-list')
-        listing = device.snap('D-list-after-return')
+        device.call('back-first')
+        visible = device.draft_list(sid)
         inventory(root, api, trace, 'D-list-state')
-        title = row_title(api, sid)
-        candidates = chat_rows(listing.root, title)
-        if len(candidates) == 1:
-            device.tap(candidates[0].attrib)
-            device.chat(title)
-            device.snap('D-first-draft-reopened')
-            device.back_icon()
+        if visible:
+            device.reopen_unsent(sid)
         device.open_seed(seed_title)
         device.enter(OTHER)
         device.wait_draft(api, sid_seed, OTHER)
@@ -1355,7 +1350,6 @@ def run_journey(name, lang, kind, api, root, model_gate, relay, device, trace, s
         device.keyboard_back(OTHER)
         device.back_icon()
         device.open_seed(seed_title)
-        device.chat(seed_title)
         device.snap('D-existing-draft-after-reopen')
         inventory(root, api, trace, 'D-unsent-and-findable-reference')
 
@@ -1368,10 +1362,11 @@ def run_journey(name, lang, kind, api, root, model_gate, relay, device, trace, s
         device.send()
         event = trace.need('prompt', source='android', sid=sid)
         check(event['plain'], 'I-not-plain-ordinary-text')
-        trace.need('hold', channel='request', sid=sid, rid=event['rid'])
+        trace.need('hold', channel='request', sid=sid, rid=event['rid'], xid=event['xid'])
         inventory(root, api, trace, 'I-request-held')
         device.snap('I-request-withheld-before-leave')
-        device.back_icon()
+        device.click('Back', '返回', before_tap=lambda: trace('leave-touch-start', sid=sid, case=kind))
+        trace('left-sending-chat', sid=sid, case=kind)
         device.open_seed(seed_title)
         device.enter(OTHER)
         device.wait_draft(api, sid_seed, OTHER)
@@ -1379,9 +1374,8 @@ def run_journey(name, lang, kind, api, root, model_gate, relay, device, trace, s
         device.keyboard_back(OTHER)
         device.back_icon()
         device.open_seed(seed_title)
-        device.chat(seed_title)
         device.snap('I-seed-new-draft-restored')
-        trace.need('closed', channel='request', sid=sid, rid=event['rid'])
+        trace.need('closed', channel='request', sid=sid, rid=event['rid'], xid=event['xid'])
         inventory(root, api, trace, 'I-client-request-not-forwarded')
 
     elif kind in ('H', 'S'):

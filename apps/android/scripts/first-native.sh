@@ -32,7 +32,7 @@ case $1 in
   smoke)
     exec timeout --kill-after=20s 150s python3 -B "$scripts/first_wire.py" smoke "$checkout" "$out" ;;
   device)
-    [[ ${FIRST_NATIVE:-} =~ ^(en|zh)-(S|H)$ ]] || { echo 'Expected one individual S or H path.' >&2; exit 2; }
+    [[ ${FIRST_NATIVE:-} =~ ^(en|zh)-(S|H|D|I)$ ]] || { echo 'Expected one individual S, H, D or I path.' >&2; exit 2; }
     [[ -z $(git status --porcelain --untracked-files=all) ]]
     exec timeout --kill-after=20s 660s python3 -B "$scripts/first_wire.py" device "$checkout" "$out" "$FIRST_NATIVE" "$qa_sha" ;;
   prepare|host-prepare) ;;

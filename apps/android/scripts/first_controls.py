@@ -1,4 +1,4 @@
-"""Private host bridge for the independent API 35 S/H instrumentation APK."""
+"""Private host bridge for the independent API 35 instrumentation APK."""
 from contextlib import contextmanager
 from dataclasses import dataclass
 from io import BytesIO
@@ -17,11 +17,23 @@ from first_diagnostics import FIXTURE_LOGIN
 
 
 COMPONENT = APP + '.test/dev.bangent.r23.Controls'
-CASES = ('en-S', 'zh-S', 'en-H', 'zh-H')
+CASES = tuple(language + '-' + kind for language in ('en', 'zh') for kind in ('S', 'H', 'D', 'I'))
 RETURNS = {'H-return-to-submitted-chat': 'reopen-first', 'H-second-return': 'reopen-second',
            'H-new-draft-after-reopen': 'reopen-fresh'}
 START = ('start', 'connect', 'sign-in', 'settings', 'language', 'chats', 'language-and-seed', 'new', 'enter-first')
+D_START = START + ('D-unsent-first-letter', 'dismiss-first', 'D-first-keyboard-dismissed', 'back-first',
+                   'D-list-ready', 'D-list-after-return')
+D_TAIL = ('enter-other', 'D-existing-chat-new-draft', 'dismiss', 'keyboard-dismissed', 'back',
+          'restore-seed', 'D-existing-draft-after-reopen', 'finish')
+D_ABSENT = D_START + ('open-after-absent',) + D_TAIL
+D_LIST = ('D-list-ready', 'D-list-after-return', 'reopen-draft', 'open-after-absent')
+D_EDITOR = ('D-unsent-first-letter', 'dismiss-first', 'D-first-keyboard-dismissed', 'back-first',
+            'D-first-draft-reopened', 'back-unsent')
 STEPS = {
+    'D': D_START + ('reopen-draft', 'D-first-draft-reopened', 'back-unsent', 'open-seed') + D_TAIL,
+    'I': START + ('I-before-send', 'send', 'I-request-withheld-before-leave', 'leave-interrupted',
+                  'open-seed', 'enter-other', 'I-next-chat-draft', 'dismiss', 'keyboard-dismissed', 'back',
+                  'restore-seed', 'I-seed-new-draft-restored', 'finish'),
     'S': START + ('S-before-send', 'send', 'S-running', 'S-in-place-reply', 'leave', 'open-seed', 'enter-other',
                   'S-other-chat-new-draft', 'dismiss', 'keyboard-dismissed', 'back', 'restore-seed',
                   'S-other-chat-draft-restored', 'return', 'S-normal-reply-list', 'reopen', 'S-normal-reply', 'finish'),
@@ -34,14 +46,15 @@ STEPS = {
 }
 TARGET_LISTS = ('S-normal-reply-list', *(name + '-list' for name in RETURNS))
 ROW_TAPS = ('open-seed', 'restore-seed', 'reopen', *RETURNS.values())
-LISTS = ('settings', 'new', 'language-and-seed', *TARGET_LISTS, *ROW_TAPS)
+LISTS = ('settings', 'new', 'language-and-seed', *TARGET_LISTS, *ROW_TAPS, *D_LIST)
 BACKS = ('back', 'return', 'back-again', 'back-fresh')
 EDITS = ('enter-first', 'enter-other', 'replace')
-TOUCHES = ('settings', 'language', 'chats', 'new', 'send', 'leave', 'leave-held', *EDITS, *BACKS, *ROW_TAPS)
+TOUCHES = ('settings', 'language', 'chats', 'new', 'send', 'leave', 'leave-held', 'leave-interrupted',
+           'back-first', 'back-unsent', 'reopen-draft', 'open-after-absent', *EDITS, *BACKS, *ROW_TAPS)
 
 
 def observation(op):
-    return op.startswith(('S-', 'H-')) or op in ('language-and-seed', 'keyboard-dismissed', 'fresh-keyboard-dismissed')
+    return op.startswith(('S-', 'H-', 'D-', 'I-')) or op in ('language-and-seed', 'keyboard-dismissed', 'fresh-keyboard-dismissed')
 
 
 def require(ok):
@@ -134,6 +147,24 @@ def validate(op, sample):
         roles |= {'list', 'new', 'row', 'marker'}
         row, marker = boxes['row'], boxes['marker']
         require(row[0] <= marker[0] < marker[2] <= row[2] and row[1] <= marker[1] < marker[3] <= row[3])
+        if op in D_LIST:
+            roles |= {'scope', 'search'}
+            keys.add('draftRow')
+            require(not sample['ime'] and boxes['search'][3] <= boxes['scope'][1]
+                    and boxes['scope'][3] <= boxes['list'][1] and row[3] <= boxes['new'][1])
+            target = sample['draftRow']
+            if target == 'absent':
+                require(op != 'reopen-draft')
+                if op == 'open-after-absent':
+                    require(boxes['touch'] == row)
+            else:
+                roles |= {'target', 'targetMarker'}
+                hit = boxes['target']
+                require(op != 'open-after-absent' and str(UUID(target)) == target and target != sample['row']
+                        and inside(boxes['targetMarker'], hit) and inside(hit, boxes['list'])
+                        and (hit[3] <= row[1] or row[3] <= hit[1]) and hit[3] <= boxes['new'][1])
+                if op == 'reopen-draft':
+                    require(boxes['touch'] == hit)
         if op in ROW_TAPS or op == 'new':
             require(boxes['touch'] == boxes['new' if op == 'new' else 'row'])
     elif op not in ('language', 'chats'):
@@ -145,13 +176,20 @@ def validate(op, sample):
         else:
             keys.add('draft')
             require(sample.get('draft') in ('empty', 'first', 'other', 'fresh', 'unmatched'))
-            if op in ('H-both-confirmations-withheld', 'leave-held'):
+            if op in D_EDITOR:
+                roles.add('empty')
+                require(boxes['empty'][3] <= boxes['editor'][1])
+                if op not in ('D-first-draft-reopened', 'back-unsent'):
+                    require(sample['draft'] == 'first' and sample['ime'] == (op in ('D-unsent-first-letter', 'dismiss-first')))
+                if op in ('back-first', 'back-unsent'):
+                    require(boxes['touch'] == boxes['back'])
+            elif op in ('H-both-confirmations-withheld', 'leave-held', 'I-request-withheld-before-leave', 'leave-interrupted'):
                 roles |= {'sending', 'empty'}
                 require(sample['draft'] == 'first' and boxes['empty'][3] <= boxes['editor'][1]
                         and boxes['editor'][3] <= boxes['sending'][1])
-                if op == 'leave-held':
+                if op in ('leave-held', 'leave-interrupted'):
                     require(boxes['touch'] == boxes['back'])
-            elif op in ('send', 'S-before-send', 'H-before-send'):
+            elif op in ('send', 'S-before-send', 'H-before-send', 'I-before-send'):
                 roles.add('send')
                 if op == 'send':
                     require(boxes['touch'] == boxes['send'] and sample['draft'] == 'first')
@@ -216,6 +254,8 @@ class Channel:
         sample = packet.get('sample')
         if has_sample:
             validate(base, sample)
+            if op == 'D-list-after-return' and sample['draftRow'] == 'absent':
+                self.steps = D_ABSENT
         self.packets.append(packet)
         self.seq += 1
         self.step += 1
@@ -223,7 +263,7 @@ class Channel:
 
 
 class Controls:
-    """S and H use only the instrumentation channel. No legacy device fallbacks."""
+    """Use only the instrumentation channel. No legacy device fallbacks."""
 
     def __init__(self, relay, channel, seed):
         self.relay, self.trace, self.channel, self.seed = relay, relay.trace, channel, seed
@@ -263,7 +303,7 @@ class Controls:
     def click(self, label, fallback, before_tap=None):
         if before_tap:
             before_tap()
-        leave = 'leave-held' if self.relay.kind == 'H' else 'leave'
+        leave = {'H': 'leave-held', 'I': 'leave-interrupted'}.get(self.relay.kind, 'leave')
         self.call({('New chat', '新对话'): 'new', ('Back', '返回'): leave}[label, fallback])
 
     def chat(self, title):
@@ -289,15 +329,30 @@ class Controls:
     def observe_reply(self, name):
         require(name in ('S-in-place-reply', 'S-normal-reply', *RETURNS) and self.snap(name)['reply'])
 
+    def draft_list(self, sid):
+        require(sid == self.relay.target)
+        ready = self.snap('D-list-ready')
+        self.trace('returned-to-list', target=sid)
+        listing = self.snap('D-list-after-return')
+        require(ready == listing and listing['row'] == self.seed['sid'] and listing['draftRow'] in ('absent', sid))
+        return listing['draftRow'] == sid
+
+    def reopen_unsent(self, sid):
+        self.trace('reopen-touch', name='D-first-draft-reopened', sid=sid)
+        require(self.call('reopen-draft')['draftRow'] == sid)
+        self.snap('D-first-draft-reopened')
+        self.call('back-unsent')
+
     def open_seed(self, title):
         require(title == self.seed['title'])
-        self.call(('open-seed', 'restore-seed')[self.opens])
+        first = 'open-after-absent' if self.channel.steps == D_ABSENT else 'open-seed'
+        self.call((first, 'restore-seed')[self.opens])
         self.opens += 1
 
     def keyboard_back(self, text):
-        require(text in (OTHER, FRESH))
-        self.call('dismiss' if text == OTHER else 'dismiss-fresh')
-        self.snap('keyboard-dismissed' if text == OTHER else 'fresh-keyboard-dismissed')
+        suffix = {FIRST: '-first', OTHER: '', FRESH: '-fresh'}[text]
+        self.call('dismiss' + suffix)
+        self.snap({FIRST: 'D-first-keyboard-dismissed', OTHER: 'keyboard-dismissed', FRESH: 'fresh-keyboard-dismissed'}[text])
         self.trace('system-back', phase='ime-dismissal', result='keyboard-dismissed', foreground='app',
                    keyboardAfter=False, draft=digest(text), page='chat')
 
@@ -385,6 +440,9 @@ class HostRun:
         require(out == self.out and name in CASES and qa == self.source['qa'])
         kind = name[-1]
         steps = STEPS[kind]
+        if kind == 'D' and self.channel.packets[len(D_START)-1]['sample']['draftRow'] == 'absent':
+            steps = D_ABSENT
+        require(self.channel.steps == steps)
         require(self.source == build_proof(self.checkout, out.parent / 'first-controls', out, qa))
         proof = self.installation
         require(proof == json.loads((out / 'installed.json').read_bytes(), object_pairs_hook=unique_pairs))
@@ -431,6 +489,8 @@ class HostRun:
                 target = op in TARGET_LISTS or op == 'reopen' or op in RETURNS.values()
                 require(sample['row'] == (created if target else seed))
                 require(op == 'settings' or sample['language'] == name[:2])
+                if op in D_LIST:
+                    require(sample['draftRow'] == ('absent' if steps == D_ABSENT else created))
             if observation(op):
                 view = single(events, 'frame', name=op, controlSeq=i, pid=pid, activity=MAIN, foreground='app',
                               keyboard=sample['ime'], controls=sample)
@@ -443,11 +503,20 @@ class HostRun:
         require(ordered(previous, close) and len(matches(events, 'control-begin')) == len(matches(events, 'control-end')) == len(steps)-1
                 and len(matches(events, 'frame')) == len(matches(events, 'capture-start')) == frames
                 and len(matches(events, 'control-action')) == len(steps)-frames-4)
-        for action, event in [('new', 'create'), ('send', 'prompt')]:
-            require(ordered(single(events, 'control-begin', name=action), single(events, event)))
-        require(ordered(single(events, 'control-begin', name='open-seed'), single(events, 'control-end', name='enter-other'),
+        require(ordered(single(events, 'control-begin', name='new'), single(events, 'create')))
+        if kind != 'D':
+            require(ordered(single(events, 'control-begin', name='send'), single(events, 'prompt')))
+        if kind == 'D':
+            first, second = (self.channel.packets[steps.index(op)] for op in ('D-list-ready', 'D-list-after-return'))
+            require(first['sample'] == second['sample'] and second['time'] - first['time'] >= 250)
+            if steps != D_ABSENT:
+                require(self.channel.packets[steps.index('D-first-draft-reopened')]['sample']['draft']
+                        == self.channel.packets[steps.index('back-unsent')]['sample']['draft'])
+        open_seed = 'open-after-absent' if steps == D_ABSENT else 'open-seed'
+        restored = {'D': 'D-existing-draft-after-reopen', 'I': 'I-seed-new-draft-restored'}.get(kind, kind + '-other-chat-draft-restored')
+        require(ordered(single(events, 'control-begin', name=open_seed), single(events, 'control-end', name='enter-other'),
                         single(events, 'control-begin', name='dismiss'), single(events, 'frame', name='keyboard-dismissed'),
-                        single(events, 'control-begin', name='restore-seed'), single(events, 'frame', name=kind + '-other-chat-draft-restored')))
+                        single(events, 'control-begin', name='restore-seed'), single(events, 'frame', name=restored)))
         for op in ('dismiss', 'keyboard-dismissed'):
             require(self.channel.packets[steps.index(op)]['sample']['draft'] == 'other')
         if kind == 'H':

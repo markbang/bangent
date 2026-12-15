@@ -37,6 +37,20 @@ class Controls : Instrumentation() {
         "open-seed", "enter-other", "S-other-chat-new-draft", "dismiss", "keyboard-dismissed", "back",
         "restore-seed", "S-other-chat-draft-restored", "return", "S-normal-reply-list", "reopen", "S-normal-reply", "finish",
     )
+    private val draft = listOf(
+        "D-unsent-first-letter", "dismiss-first", "D-first-keyboard-dismissed", "back-first",
+        "D-list-ready", "D-list-after-return",
+    )
+    private val visibleDraft = listOf("reopen-draft", "D-first-draft-reopened", "back-unsent", "open-seed")
+    private val draftTail = listOf(
+        "enter-other", "D-existing-chat-new-draft", "dismiss", "keyboard-dismissed", "back",
+        "restore-seed", "D-existing-draft-after-reopen", "finish",
+    )
+    private val interrupted = listOf(
+        "I-before-send", "send", "I-request-withheld-before-leave", "leave-interrupted",
+        "open-seed", "enter-other", "I-next-chat-draft", "dismiss", "keyboard-dismissed", "back",
+        "restore-seed", "I-seed-new-draft-restored", "finish",
+    )
     private val held = listOf(
         "H-before-send", "send", "H-both-confirmations-withheld", "leave-held",
         "open-seed", "enter-other", "H-other-chat-new-draft", "dismiss", "keyboard-dismissed", "back",
@@ -91,17 +105,26 @@ class Controls : Instrumentation() {
             writer.flush()
             seq++
         }
-        val steps = startSteps + when (params.getString("kind")) {
+        fun exchangeStep(op: String): Observation? {
+            val message = JSONObject(checkNotNull(reader.readLine()))
+            check(message.getString("op") == op && message.getInt("seq") == seq && message.getString("attempt") == attempt)
+            return execute(op, message).also { respond(op, it) }
+        }
+        respond("start")
+        for (op in startSteps) exchangeStep(op)
+        val steps = when (params.getString("kind")) {
+            "D" -> {
+                var list: Observation? = null
+                for (op in draft) list = exchangeStep(op)
+                val open = if (checkNotNull(list).draftRow == "absent") listOf("open-after-absent") else visibleDraft
+                open + draftTail
+            }
+            "I" -> interrupted
             "H" -> held
             "S" -> normal
             else -> error("case")
         }
-        respond("start")
-        for (op in steps) {
-            val message = JSONObject(checkNotNull(reader.readLine()))
-            check(message.getString("op") == op && message.getInt("seq") == seq && message.getString("attempt") == attempt)
-            respond(op, execute(op, message))
-        }
+        for (op in steps) exchangeStep(op)
     }
 
     private fun execute(op: String, message: JSONObject): Observation? = when (op) {
@@ -120,6 +143,8 @@ class Controls : Instrumentation() {
         }
         "settings", "language", "chats", "language-and-seed", "new", "open-seed", "restore-seed", "S-normal-reply-list", "reopen",
         "H-return-to-submitted-chat-list", "H-second-return-list", "H-new-draft-after-reopen-list" -> perform { navigation(op) }
+        "D-list-ready", "reopen-draft", "open-after-absent" -> perform { draftList(op) }
+        "D-list-after-return" -> stable(settleMs = 250) { draftList(op) }
         in returns -> reopen(op, returns.getValue(op))
         in returns.values -> checkNotNull(loaded).also { loaded = null }
         "enter-first", "enter-other", "replace" -> {
@@ -131,9 +156,10 @@ class Controls : Instrumentation() {
             await { enter(op) }
             touch
         }
-        "S-in-place-reply", "S-normal-reply", "S-other-chat-draft-restored", "H-other-chat-draft-restored" ->
+        "S-in-place-reply", "S-normal-reply", "S-other-chat-draft-restored", "H-other-chat-draft-restored",
+        "D-existing-draft-after-reopen", "I-seed-new-draft-restored" ->
             await { chat(op).also { if (it.reply != true) throw NotReady() } }
-        "dismiss", "dismiss-fresh" -> perform { chat(op) }.also { sendKeyDownUpSync(KeyEvent.KEYCODE_BACK) }
+        "dismiss", "dismiss-fresh", "dismiss-first" -> perform { chat(op) }.also { sendKeyDownUpSync(KeyEvent.KEYCODE_BACK) }
         "finish" -> null
         else -> perform { chat(op) }
     }
@@ -162,13 +188,17 @@ class Controls : Instrumentation() {
         throw NotReady()
     }
 
-    private fun stable(block: Probe.() -> Observation): Observation {
+    private fun stable(settleMs: Long = 0, block: Probe.() -> Observation): Observation {
         var previous: Observation? = null
+        var since = 0L
         return await {
             val next = try { block() } catch (e: NotReady) { previous = null; throw e }
-            val last = previous
-            previous = next
-            if (last != next) throw NotReady()
+            if (previous != next) {
+                previous = next
+                since = SystemClock.uptimeMillis()
+                throw NotReady()
+            }
+            if (SystemClock.uptimeMillis() - since < settleMs) throw NotReady()
             next
         }
     }
@@ -198,7 +228,7 @@ class Controls : Instrumentation() {
         }
     }
 
-    private fun perform(block: Probe.() -> Observation): Observation = touch(stable(block))
+    private fun perform(block: Probe.() -> Observation): Observation = touch(stable(block = block))
 
     private fun touch(sample: Observation): Observation {
         val hit = sample.boxes["touch"] ?: return sample

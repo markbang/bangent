@@ -71,6 +71,7 @@ internal data class Observation(
     var reply: Boolean? = null,
     var stop: Boolean? = null,
     var row: String? = null,
+    var draftRow: String? = null,
     var language: String? = null,
 ) {
     fun report(): JSONObject {
@@ -78,6 +79,7 @@ internal data class Observation(
         for ((key, box) in boxes) bounds.put(key, box.report())
         return JSONObject().put("width", width).put("height", height).put("ime", ime).put("boxes", bounds)
             .put("draft", draft).put("reply", reply).put("stop", stop).put("row", row).put("language", language)
+            .put("draftRow", draftRow)
     }
 }
 
@@ -188,6 +190,45 @@ internal class Probe(activity: Activity, private val fixture: Fixture) {
         if (localized) result.language = if (fixture.zh) "zh" else "en"
         return label
     }
+    // A seed alone is not negative evidence until the entire unfiltered collection fits on screen.
+    fun draftList(op: String): Observation {
+        val seed = listing(seed = true)
+        val list = listTag() ?: throw NotReady()
+        ready(!result.ime && fixture.newId.isNotEmpty())
+        mark("scope", enabled(root.one { it.label(loc("All projects", "所有项目")) }.action()))
+        val search = enabled(root.one { it.editable() && !it.password() })
+        mark("search", search)
+        // The normal walk stops at editors. Inspect only the list search decoration, never its value.
+        ready(search.children.none { child -> child.find { it.description(loc("Close", "关闭")) } != null })
+        ready(root.find {
+            it.description(loc("Close", "关闭")) || it.tag("sessions_pull_refresh_indicator") ||
+                it.tag("sessions_archived_toggle") || it.label(loc("Load more", "加载更多")) ||
+                it.description(loc("Working…", "正在工作…")) || it.label(loc("Reconnecting…", "正在重新连接…"))
+        } == null)
+        val scroll = list.config.getOrNull(SemanticsProperties.VerticalScrollAxisRange) ?: throw NotReady()
+        ready(scroll.value() == 0f && scroll.maxValue() == 0f)
+        list.visit { node ->
+            val tag = node.config.getOrNull(SemanticsProperties.TestTag)
+            if (tag != null && tag.startsWith("session_row_")) {
+                check(tag == "session_row_${fixture.seedId}" || tag == "session_row_${fixture.newId}")
+            }
+        }
+        val row = list.find { it.tag("session_row_${fixture.newId}") }
+        val marker = list.find { it.label("Untitled") }
+        if (row == null) {
+            ready(marker == null && op != "reopen-draft")
+            result.draftRow = "absent"
+            return if (op == "open-after-absent") tap(seed) else result
+        }
+        ready(op != "open-after-absent")
+        val label = row.one { it.label("Untitled") }
+        ready(label.id == marker?.id)
+        mark("target", enabled(label.action()))
+        mark("targetMarker", label)
+        result.draftRow = fixture.newId
+        return if (op == "reopen-draft") tap(label) else result
+    }
+
     fun navigation(op: String): Observation {
         when (op) {
             "settings" -> {
@@ -266,13 +307,16 @@ internal class Probe(activity: Activity, private val fixture: Fixture) {
     fun chat(op: String): Observation {
         val field = detail()
         val other = op in setOf("S-other-chat-new-draft", "S-other-chat-draft-restored", "H-other-chat-new-draft",
-            "H-other-chat-draft-restored", "dismiss", "keyboard-dismissed", "back", "return")
-        val before = op == "S-before-send" || op == "H-before-send" || op == "send"
-        val held = op == "H-both-confirmations-withheld" || op == "leave-held"
+            "H-other-chat-draft-restored", "D-existing-chat-new-draft", "D-existing-draft-after-reopen",
+            "I-next-chat-draft", "I-seed-new-draft-restored", "dismiss", "keyboard-dismissed", "back", "return")
+        val before = op in setOf("S-before-send", "H-before-send", "I-before-send", "send")
+        val held = op in setOf("H-both-confirmations-withheld", "leave-held", "I-request-withheld-before-leave", "leave-interrupted")
+        val unsent = op in setOf("D-unsent-first-letter", "dismiss-first", "D-first-keyboard-dismissed", "back-first",
+            "D-first-draft-reopened", "back-unsent")
         val running = op == "S-running"
         when {
             other -> header(fixture.seed)
-            before || held -> header("Untitled")
+            before || held || unsent -> header("Untitled")
             op != "S-in-place-reply" && op != "leave" && !running -> header(FIRST)
         }
         result.draft = when (field.config.getOrNull(SemanticsProperties.EditableText)?.text) {
@@ -283,13 +327,21 @@ internal class Probe(activity: Activity, private val fixture: Fixture) {
             FRESH -> "fresh"
             else -> "unmatched"
         }
+        if (unsent) {
+            ready(root.find { it.tag("chat_thread") || it.description(loc("Stop", "停止")) ||
+                it.description(loc("Working…", "正在工作…")) } == null)
+            mark("empty", root.one { it.label(loc("Say hello", "打个招呼")) })
+            if (op == "D-unsent-first-letter" || op == "dismiss-first") ready(result.ime)
+            if (op == "D-first-keyboard-dismissed" || op == "back-first") ready(!result.ime)
+            return if (op == "back-first" || op == "back-unsent") tap(back() ?: throw NotReady()) else result
+        }
         if (held) {
             // No receipt has reached Android. This page still has the empty-state heading, not a transcript.
             ready(root.find { it.tag("chat_thread") || it.description(loc("Stop", "停止")) ||
                 it.description(loc("Send", "发送")) || it.label("ack: $FIRST") } == null)
             mark("empty", root.one { it.label(loc("Say hello", "打个招呼")) })
             mark("sending", root.one { it.description(loc("Working…", "正在工作…")) })
-            return if (op == "leave-held") tap(back() ?: throw NotReady()) else result
+            return if (op == "leave-held" || op == "leave-interrupted") tap(back() ?: throw NotReady()) else result
         }
         if (before) {
             val send = enabled(root.one { it.description(loc("Send", "发送")) }.action())
