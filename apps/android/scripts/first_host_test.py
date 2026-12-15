@@ -801,7 +801,7 @@ def gate_test(output=None):
         apk = '1' * 64
         qa = 'a' * 40
         manifest = {'qa': qa, 'qa-tree': 'b' * 40, 'join': 'c' * 40, 'prior-qa': 'd' * 40, 'phase1': 'f' * 40, 'phase2': '2' * 40, 'phase3': '3' * 40, **PINS,
-                    'phase4': '4' * 40, 'phase5': '5' * 40, 'phase6': '6' * 40,
+                    'phase4': '4' * 40, 'phase5': '5' * 40, 'phase6': '6' * 40, 'phase7': '7' * 40,
                     'archive-sha256': 'e' * 64, 'verified-pristine': 'true', 'debug-apk-sha256': apk}
         (root / 'source.tsv').write_text(''.join(f'{key}\t{value}\n' for key, value in manifest.items()))
         (root / 'installed.json').write_text(json.dumps(dict(sdk=35, abi='x86_64', kvm=True, apkSha256=apk, deviceSha256=apk)))

@@ -1,0 +1,7 @@
+beforeProject { p ->
+    p.pluginManager.withPlugin('com.android.application') {
+        p.androidComponents.finalizeDsl { dsl ->
+            dsl.defaultConfig.testInstrumentationRunner = 'dev.bangent.r23.Controls'
+        }
+    }
+}

@@ -1,0 +1,292 @@
+@file:OptIn(androidx.compose.ui.InternalComposeUiApi::class, androidx.compose.ui.ExperimentalComposeUiApi::class)
+
+package dev.bangent.r23
+
+import android.app.Activity
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowInsets
+import android.view.inspector.WindowInspector
+import androidx.compose.ui.platform.ViewRootForTest
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.text.AnnotatedString
+import kotlin.math.roundToInt
+import org.json.JSONArray
+import org.json.JSONObject
+
+internal const val FIRST = "FirstLetter23"
+internal const val OTHER = "NextDraft23"
+internal class NotReady : Exception()
+private fun ready(ok: Boolean) { if (!ok) throw NotReady() }
+private typealias Node = SemanticsNode
+
+private fun View.composeRoots(): Sequence<ViewRootForTest> = sequence {
+    if (this@composeRoots is ViewRootForTest) {
+        yield(this@composeRoots)
+    } else if (this@composeRoots is ViewGroup) {
+        for (i in 0 until childCount) yieldAll(getChildAt(i).composeRoots())
+    }
+}
+
+private fun Node.editable() = SemanticsActions.SetText in config
+private fun Node.password() = SemanticsProperties.Password in config
+private fun Node.description(label: String) = config.getOrNull(SemanticsProperties.ContentDescription)?.contains(label) == true
+private fun Node.label(text: String) = !editable() && !password() &&
+    config.getOrNull(SemanticsProperties.Text)?.singleOrNull()?.text == text
+private fun Node.tag(name: String) = config.getOrNull(SemanticsProperties.TestTag) == name
+private fun Node.action(): Node = generateSequence(this) { it.parent }.firstOrNull { SemanticsActions.OnClick in it.config }
+    ?: throw NotReady()
+
+// Walk unmerged selectors on the UI thread. Never flatten nodes, merge form subtrees or render matcher failures.
+private fun Node.visit(match: (Node) -> Unit) {
+    if (!layoutInfo.isPlaced || !layoutInfo.isAttached || SemanticsProperties.HideFromAccessibility in config) return
+    if (config.getOrNull(SemanticsActions.OnClick)?.label in listOf("Accounts", "账号")) return
+    match(this)
+    if (!editable() && !password()) for (child in children) child.visit(match)
+}
+
+private fun Node.find(match: (Node) -> Boolean): Node? {
+    var found: Node? = null
+    visit { if (match(it)) { ready(found == null); found = it } }
+    return found
+}
+private fun Node.one(match: (Node) -> Boolean) = find(match) ?: throw NotReady()
+
+internal data class Box(val l: Int, val t: Int, val r: Int, val b: Int) {
+    val x get() = (l + r) / 2f
+    val y get() = (t + b) / 2f
+    fun report() = JSONArray(listOf(l, t, r, b))
+}
+
+internal data class Observation(
+    val width: Int,
+    val height: Int,
+    val ime: Boolean,
+    val boxes: MutableMap<String, Box> = linkedMapOf(),
+    var draft: String? = null,
+    var reply: Boolean? = null,
+    var stop: Boolean? = null,
+) {
+    fun report(): JSONObject {
+        val bounds = JSONObject()
+        for ((key, box) in boxes) bounds.put(key, box.report())
+        return JSONObject().put("width", width).put("height", height).put("ime", ime).put("boxes", bounds)
+            .put("draft", draft).put("reply", reply).put("stop", stop)
+    }
+}
+
+internal data class Fixture(val zh: Boolean, val seed: String, val seedId: String, var newId: String = "")
+
+internal class Probe(activity: Activity, private val fixture: Fixture) {
+    private val decor = activity.window.decorView
+    private val root: Node
+    private val left: Int
+    private val top: Int
+    private val result: Observation
+
+    init {
+        ready(!activity.isFinishing && !activity.isDestroyed && activity.hasWindowFocus() && decor.isShown)
+        ready(WindowInspector.getGlobalWindowViews().filter { it.isAttachedToWindow && it.isShown }.singleOrNull() === decor)
+        val compose = decor.composeRoots().singleOrNull() ?: throw NotReady()
+        ready(compose.view.isShown && compose.view.alpha > 0f && !compose.view.isLayoutRequested)
+        root = compose.semanticsOwner.unmergedRootSemanticsNode
+        val insets = decor.rootWindowInsets ?: throw NotReady()
+        val safe = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.ime() or WindowInsets.Type.displayCutout())
+        left = safe.left
+        top = safe.top
+        result = Observation(decor.width - safe.right, decor.height - safe.bottom, insets.isVisible(WindowInsets.Type.ime()))
+    }
+
+    private fun loc(en: String, zh: String) = if (fixture.zh) zh else en
+    private fun visible(n: Node): Box {
+        val b = n.boundsInWindow
+        val box = Box(b.left.roundToInt(), b.top.roundToInt(), b.right.roundToInt(), b.bottom.roundToInt())
+        ready(box.l >= left && box.t >= top && box.l < box.r && box.t < box.b && box.r <= result.width && box.b <= result.height)
+        return box
+    }
+    private fun mark(key: String, n: Node) { result.boxes[key] = visible(n) }
+    private fun enabled(n: Node): Node {
+        ready(SemanticsProperties.Disabled !in n.config)
+        visible(n)
+        return n
+    }
+    private fun tap(n: Node): Observation {
+        mark("touch", enabled(n.action()))
+        return result
+    }
+    private fun formTitle() = root.find {
+        it.label("Welcome back") || it.label("欢迎回来") || it.label("Your agent, your server") || it.label("你的智能体，你的服务器") ||
+            it.label("Create your account") || it.label("创建你的账号") || it.label("Add account") || it.label("添加账号")
+    }
+    private fun noForm() {
+        ready(formTitle() == null && root.find { it.password() } == null)
+    }
+    private fun fields(): Int {
+        var count = 0
+        root.visit { if (it.editable()) count++ }
+        return count
+    }
+    private fun listTag() = root.find { it.tag("sessions_list") }
+    private fun back() = root.find { it.description("Back") || it.description("返回") }
+    private fun settings() = root.find { it.label("Sign out") || it.label("退出登录") }
+    private fun composerLabel() = loc("Message Bangent…", "给 Bangent 发消息…")
+    private fun composer() = root.one { it.description(composerLabel()) }
+    private fun input(n: Node, text: String) {
+        val set = enabled(n).config.getOrNull(SemanticsActions.SetText)?.action ?: throw NotReady()
+        check(set(AnnotatedString(text)))
+    }
+
+    private fun auth(login: Boolean) {
+        val title = formTitle() ?: throw NotReady()
+        ready(if (login) title.label("Welcome back") || title.label("欢迎回来")
+              else title.label("Your agent, your server") || title.label("你的智能体，你的服务器"))
+        ready(fields() == (if (login) 2 else 1) && listTag() == null && back() == null && settings() == null)
+        ready(root.find { it.tag("chat_thread") } == null)
+        visible(title)
+    }
+    fun fillTarget(login: Boolean): Observation {
+        auth(login)
+        mark("first", enabled(root.one { it.editable() && !it.password() }))
+        if (login) mark("second", enabled(root.one { it.editable() && it.password() }))
+        return result
+    }
+    fun fill(login: Boolean, value: String, password: String?, bound: Observation) {
+        check(fillTarget(login) == bound)
+        val first = root.one { it.editable() && !it.password() }
+        val second = if (login) root.one { it.editable() && it.password() } else null
+        if (second != null) ready(visible(second).t > visible(first).t)
+        input(first, value)
+        if (second != null) input(second, checkNotNull(password))
+    }
+    fun submit(login: Boolean): Observation {
+        auth(login)
+        return tap(root.one { if (login) it.label("Sign in") || it.label("登录") else it.label("Connect") || it.label("连接") })
+    }
+
+    private fun listing(seed: Boolean, localized: Boolean = true): Node {
+        noForm()
+        ready(back() == null && settings() == null && fields() == 1)
+        val list = listTag() ?: throw NotReady()
+        mark("list", list)
+        val create = root.one { if (localized) it.label(loc("New chat", "新对话")) else it.label("New chat") || it.label("新对话") }
+        mark("new", enabled(create.action()))
+        val target = if (seed) fixture.seedId else fixture.newId
+        ready(target.isNotEmpty())
+        val title = if (seed) fixture.seed else FIRST
+        val row = list.one { it.tag("session_row_$target") }
+        val label = list.one { it.label(title) }
+        ready(row.one { it.label(title) }.id == label.id)
+        mark("row", enabled(label.action()))
+        mark("marker", label)
+        return label
+    }
+    fun navigation(op: String): Observation {
+        when (op) {
+            "settings" -> {
+                listing(seed = true, localized = false)
+                return tap(root.one { it.label("Settings") || it.label("设置") })
+            }
+            "language", "chats" -> {
+                noForm()
+                ready(settings() != null && listTag() == null && back() == null && fields() == 0)
+                val choice = root.one { it.label(loc("English", "简体中文")) }
+                if (op == "language") return tap(choice)
+                ready(choice.action().config.getOrNull(SemanticsProperties.Selected) == true)
+                return tap(root.one { it.label(loc("Chats", "对话")) })
+            }
+            "new" -> {
+                listing(seed = true)
+                return tap(root.one { it.label(loc("New chat", "新对话")) })
+            }
+            "open-seed", "restore-seed" -> return tap(listing(seed = true))
+            "reopen" -> return tap(listing(seed = false))
+            "language-and-seed", "S-normal-reply-list" -> listing(seed = op == "language-and-seed")
+            else -> error("navigation")
+        }
+        return result
+    }
+
+    private fun detail(): Node {
+        noForm()
+        ready(listTag() == null && settings() == null && fields() == 1)
+        val nav = root.one { it.description(loc("Back", "返回")) }
+        mark("back", enabled(nav.action()))
+        val field = root.one { it.editable() && !it.password() }
+        val named = composer()
+        ready(named.id == field.id || named.find { it.id == field.id } != null)
+        mark("editor", enabled(field))
+        return field
+    }
+    private fun header(title: String) {
+        val head = root.one { it.config.getOrNull(SemanticsActions.OnClick)?.label == loc("View chat details", "查看对话信息") }
+        mark("title", head.one { it.label(title) })
+    }
+    fun focus(first: Boolean): Observation {
+        val field = detail()
+        header(if (first) "Untitled" else fixture.seed)
+        mark("touch", field)
+        return result
+    }
+    fun enter(first: Boolean) {
+        val field = detail()
+        header(if (first) "Untitled" else fixture.seed)
+        ready(field.config.getOrNull(SemanticsProperties.Focused) == true && result.ime)
+        ready(field.config.getOrNull(SemanticsProperties.EditableText)?.text == "")
+        input(field, if (first) FIRST else OTHER)
+    }
+    fun chat(op: String): Observation {
+        val field = detail()
+        val other = op in setOf("S-other-chat-new-draft", "S-other-chat-draft-restored", "dismiss", "keyboard-dismissed", "back", "return")
+        val before = op == "S-before-send" || op == "send"
+        val running = op == "S-running"
+        when {
+            other -> header(fixture.seed)
+            before -> header("Untitled")
+            op == "S-normal-reply" -> header(FIRST)
+        }
+        result.draft = when (field.config.getOrNull(SemanticsProperties.EditableText)?.text) {
+            null -> throw NotReady()
+            "" -> "empty"
+            FIRST -> "first"
+            OTHER -> "other"
+            else -> "unmatched"
+        }
+        if (before) {
+            val send = enabled(root.one { it.description(loc("Send", "发送")) }.action())
+            mark("send", send)
+            if (op == "send") {
+                ready(result.draft == "first")
+                return tap(send)
+            }
+            return result
+        }
+        val thread = root.one { it.tag("chat_thread") }
+        mark("thread", thread)
+        val stop = root.find { it.description(loc("Stop", "停止")) }
+        result.stop = stop != null
+        if (stop != null) mark("stop", enabled(stop.action()))
+        if (running) {
+            val status = root.one { it.config.getOrNull(SemanticsActions.OnClick)?.label == loc("View chat details", "查看对话信息") }
+                .one { it.label(loc("Running", "运行中")) }
+            mark("running", status)
+        }
+        val marker = if (other) fixture.seed else FIRST
+        val answer = root.find { it.label("ack: $marker") }
+        result.reply = answer != null
+        if (answer != null) {
+            ready(thread.one { it.label("ack: $marker") }.id == answer.id)
+            mark("reply", answer)
+            mark("user", thread.one { it.label(marker) })
+            mark("copy", enabled(thread.one { it.description(loc("Copy prompt", "复制提示词")) }.action()))
+        }
+        return when (op) {
+            "back", "return", "leave" -> tap(back() ?: throw NotReady())
+            "dismiss" -> { ready(result.ime); result }
+            "keyboard-dismissed" -> { ready(!result.ime); result }
+            else -> result
+        }
+    }
+}
