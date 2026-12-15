@@ -11,16 +11,26 @@ import subprocess
 import tarfile
 from uuid import UUID
 
-from first_check import (APP, MAIN, FIRST, OTHER, FRESH, digest, matches, ordered, read_source,
-                         single, source_manifest, startup_proven)
+from first_check import (APP, MAIN, FIRST, OTHER, FRESH, LATE_FRAMES,
+                         digest, matches, ordered, read_source, single, source_manifest, startup_proven)
 from first_diagnostics import FIXTURE_LOGIN
 
 
 COMPONENT = APP + '.test/dev.bangent.r23.Controls'
-CASES = tuple(language + '-' + kind for language in ('en', 'zh') for kind in ('S', 'H', 'D', 'I'))
+CASES = tuple(language + '-' + kind for language in ('en', 'zh') for kind in ('S', 'H', 'D', 'I', 'C', 'CB'))
 RETURNS = {'H-return-to-submitted-chat': 'reopen-first', 'H-second-return': 'reopen-second',
            'H-new-draft-after-reopen': 'reopen-fresh'}
-START = ('start', 'connect', 'sign-in', 'settings', 'language', 'chats', 'language-and-seed', 'new', 'enter-first')
+CREATE = ('start', 'connect', 'sign-in', 'settings', 'language', 'chats', 'language-and-seed', 'new')
+START = CREATE + ('enter-first',)
+COMPETING = CREATE + ('open-pending', 'enter-other', 'C-competing-chat-before-create-return', 'dismiss',
+                      'keyboard-dismissed', 'C-competing-chat-ime-hidden', *LATE_FRAMES, 'late-back', 'C-first-back')
+PENDING_BACK = CREATE + ('system-back', 'C-system-back-pending', 'C-foreground')
+CREATE_TAIL = ('C-returned-to-list', 'restore-seed', 'C-seed-draft-restored', 'finish')
+BACK_TAIL = ('C-returned-to-list', 'open-seed', 'enter-other', 'C-after-reopen-seed-draft', 'dismiss',
+             'keyboard-dismissed', 'back', 'restore-seed', 'C-seed-draft-restored', 'finish')
+PENDING_LIST = ('system-back', 'C-system-back-pending', 'open-pending')
+STACK = ('C-first-back', 'C-foreground')
+CREATE_CHAT = (*LATE_FRAMES, *STACK, 'late-back', 'cb-back')
 D_START = START + ('D-unsent-first-letter', 'dismiss-first', 'D-first-keyboard-dismissed', 'back-first',
                    'D-list-ready', 'D-list-after-return')
 D_TAIL = ('enter-other', 'D-existing-chat-new-draft', 'dismiss', 'keyboard-dismissed', 'back',
@@ -30,6 +40,8 @@ D_LIST = ('D-list-ready', 'D-list-after-return', 'reopen-draft', 'open-after-abs
 D_EDITOR = ('D-unsent-first-letter', 'dismiss-first', 'D-first-keyboard-dismissed', 'back-first',
             'D-first-draft-reopened', 'back-unsent')
 STEPS = {
+    'C': COMPETING + CREATE_TAIL,
+    'CB': PENDING_BACK + BACK_TAIL,
     'D': D_START + ('reopen-draft', 'D-first-draft-reopened', 'back-unsent', 'open-seed') + D_TAIL,
     'I': START + ('I-before-send', 'send', 'I-request-withheld-before-leave', 'leave-interrupted',
                   'open-seed', 'enter-other', 'I-next-chat-draft', 'dismiss', 'keyboard-dismissed', 'back',
@@ -45,16 +57,30 @@ STEPS = {
                   'H-new-draft-after-reopen-list', 'reopen-fresh', 'H-new-draft-after-reopen', 'finish'),
 }
 TARGET_LISTS = ('S-normal-reply-list', *(name + '-list' for name in RETURNS))
-ROW_TAPS = ('open-seed', 'restore-seed', 'reopen', *RETURNS.values())
-LISTS = ('settings', 'new', 'language-and-seed', *TARGET_LISTS, *ROW_TAPS, *D_LIST)
-BACKS = ('back', 'return', 'back-again', 'back-fresh')
+ROW_TAPS = ('open-seed', 'open-pending', 'restore-seed', 'reopen', *RETURNS.values())
+LISTS = ('settings', 'new', 'language-and-seed', 'C-returned-to-list', *PENDING_LIST, *TARGET_LISTS, *ROW_TAPS, *D_LIST)
+BACKS = ('back', 'return', 'back-again', 'back-fresh', 'late-back', 'cb-back')
 EDITS = ('enter-first', 'enter-other', 'replace')
 TOUCHES = ('settings', 'language', 'chats', 'new', 'send', 'leave', 'leave-held', 'leave-interrupted',
            'back-first', 'back-unsent', 'reopen-draft', 'open-after-absent', *EDITS, *BACKS, *ROW_TAPS)
 
 
 def observation(op):
-    return op.startswith(('S-', 'H-', 'D-', 'I-')) or op in ('language-and-seed', 'keyboard-dismissed', 'fresh-keyboard-dismissed')
+    return op.startswith(('S-', 'H-', 'D-', 'I-', 'C-')) or op in ('language-and-seed', 'keyboard-dismissed', 'fresh-keyboard-dismissed')
+
+
+def route(steps, op, sample):
+    if op == 'D-list-after-return' and sample['draftRow'] == 'absent':
+        return D_ABSENT
+    if op == 'C-first-back' and 'list' not in sample['boxes']:
+        return COMPETING + ('back',) + CREATE_TAIL
+    if op == 'C-foreground' and 'list' not in sample['boxes']:
+        return PENDING_BACK + ('cb-back',) + BACK_TAIL
+    return steps
+
+
+def foreground(sample):
+    return {'activity': None, 'foreground': 'other'} if sample.get('stopped') else {'activity': MAIN, 'foreground': 'app'}
 
 
 def require(ok):
@@ -138,7 +164,15 @@ def validate(op, sample):
         require(isinstance(bounds, list) and len(bounds) == 4 and all(type(x) is int for x in bounds)
                 and 0 <= bounds[0] < bounds[2] <= sample['width'] and 0 <= bounds[1] < bounds[3] <= sample['height'])
     roles = {'touch'} if op in TOUCHES else set()
-    if op in LISTS:
+    if op == 'C-system-back-pending' and 'stopped' in sample:
+        require(set(sample) == keys | {'stopped'} and sample['stopped'] is True and not boxes and not sample['ime'])
+        return
+    if op in CREATE_CHAT or op in PENDING_LIST or op == 'C-returned-to-list':
+        require(not sample['ime'])
+    if op in LISTS or (op in STACK and 'list' in boxes):
+        if op in PENDING_LIST:
+            require(sample['creating'] is True)
+            keys.add('creating')
         keys.add('row')
         require(str(UUID(sample['row'])) == sample['row'])
         if op != 'settings':
@@ -176,7 +210,12 @@ def validate(op, sample):
         else:
             keys.add('draft')
             require(sample.get('draft') in ('empty', 'first', 'other', 'fresh', 'unmatched'))
-            if op in D_EDITOR:
+            if op in CREATE_CHAT and 'empty' in boxes:
+                roles.add('empty')
+                require(boxes['empty'][3] <= boxes['editor'][1])
+                if op in BACKS:
+                    require(boxes['touch'] == boxes['back'])
+            elif op in D_EDITOR:
                 roles.add('empty')
                 require(boxes['empty'][3] <= boxes['editor'][1])
                 if op not in ('D-first-draft-reopened', 'back-unsent'):
@@ -254,8 +293,7 @@ class Channel:
         sample = packet.get('sample')
         if has_sample:
             validate(base, sample)
-            if op == 'D-list-after-return' and sample['draftRow'] == 'absent':
-                self.steps = D_ABSENT
+            self.steps = route(self.steps, op, sample)
         self.packets.append(packet)
         self.seq += 1
         self.step += 1
@@ -284,7 +322,7 @@ class Controls:
             self.trace('control-end', name=op, index=self.channel.seq - 1, uptime=self.channel.time)
             if sample is not None:
                 if observe:
-                    self.trace('frame', name=op, pid=str(self.channel.pid), activity=MAIN, foreground='app',
+                    self.trace('frame', name=op, pid=str(self.channel.pid), **foreground(sample),
                                keyboard=sample['ime'], controls=sample, controlSeq=self.channel.seq - 1)
                 else:
                     self.trace('control-action', name=op, controlSeq=self.channel.seq - 1, controls=sample)
@@ -329,6 +367,43 @@ class Controls:
     def observe_reply(self, name):
         require(name in ('S-in-place-reply', 'S-normal-reply', *RETURNS) and self.snap(name)['reply'])
 
+    def late_create_page(self, sid, xid, seed_id, seed_title, target_title):
+        from first_wire import late_samples
+        require(seed_title == self.seed['title'] and target_title == 'Untitled' and sid != seed_id)
+        for name, boundary in late_samples(self.trace, sid, xid, target_title):
+            sample = self.snap(name)
+            event = single(self.trace.events, 'frame', name=name)
+            created = 'empty' in sample['boxes']
+            self.trace('late-create-page', name=name, sid=sid, xid=xid, seed=seed_id, boundarySeq=boundary.get('seq'),
+                       frameSeq=event['seq'], page='created' if created else 'seed', displayedSid=sid if created else seed_id)
+        return sample, event
+
+    def reopen_after_create(self, frame, event, seed_title, lang):
+        self.trace('late-create-back')
+        self.call('late-back')
+        if 'list' not in self.snap('C-first-back')['boxes']:
+            self.call('back')
+        self.snap('C-returned-to-list')
+        self.open_seed(seed_title)
+        self.snap('C-seed-draft-restored')
+
+    def observe_system_back(self, name):
+        before = self.call('system-back')
+        after = self.snap(name)
+        self.trace('system-back', phase='create-pending', result='left-app' if after.get('stopped') else 'sessions',
+                   **foreground(after), keyboardBefore=before['ime'], keyboardAfter=after['ime'])
+
+    def resume_after_back(self):
+        if single(self.trace.events, 'system-back', phase='create-pending')['result'] == 'left-app':
+            self.trace('launcher-start')
+            result = adb('shell', 'am', 'start', '-W', '-a', 'android.intent.action.MAIN', '-c',
+                         'android.intent.category.LAUNCHER', '-f', '0x10200000', '-n', MAIN)
+            require('Status: ok' in result.splitlines() and adb('shell', 'pidof', APP) == str(self.channel.pid))
+            self.trace('launcher-result', pid=str(self.channel.pid))
+        if 'list' not in self.snap('C-foreground')['boxes']:
+            self.call('cb-back')
+        self.snap('C-returned-to-list')
+
     def draft_list(self, sid):
         require(sid == self.relay.target)
         ready = self.snap('D-list-ready')
@@ -346,6 +421,8 @@ class Controls:
     def open_seed(self, title):
         require(title == self.seed['title'])
         first = 'open-after-absent' if self.channel.steps == D_ABSENT else 'open-seed'
+        if self.relay.kind == 'C':
+            first = 'open-pending'
         self.call((first, 'restore-seed')[self.opens])
         self.opens += 1
 
@@ -438,10 +515,10 @@ class HostRun:
 
     def verify(self, out, name, qa):
         require(out == self.out and name in CASES and qa == self.source['qa'])
-        kind = name[-1]
+        kind = name.split('-')[1]
         steps = STEPS[kind]
-        if kind == 'D' and self.channel.packets[len(D_START)-1]['sample']['draftRow'] == 'absent':
-            steps = D_ABSENT
+        for packet in self.channel.packets:
+            steps = route(steps, packet['op'], packet.get('sample'))
         require(self.channel.steps == steps)
         require(self.source == build_proof(self.checkout, out.parent / 'first-controls', out, qa))
         proof = self.installation
@@ -485,14 +562,14 @@ class HostRun:
                 continue
             sample = packet['sample']
             validate(op, sample)
-            if op in LISTS:
+            if 'row' in sample:
                 target = op in TARGET_LISTS or op == 'reopen' or op in RETURNS.values()
                 require(sample['row'] == (created if target else seed))
                 require(op == 'settings' or sample['language'] == name[:2])
                 if op in D_LIST:
                     require(sample['draftRow'] == ('absent' if steps == D_ABSENT else created))
             if observation(op):
-                view = single(events, 'frame', name=op, controlSeq=i, pid=pid, activity=MAIN, foreground='app',
+                view = single(events, 'frame', name=op, controlSeq=i, pid=pid, **foreground(sample),
                               keyboard=sample['ime'], controls=sample)
                 require(ordered(single(events, 'capture-start', name=op), begin, end, view))
             else:
@@ -504,8 +581,19 @@ class HostRun:
                 and len(matches(events, 'frame')) == len(matches(events, 'capture-start')) == frames
                 and len(matches(events, 'control-action')) == len(steps)-frames-4)
         require(ordered(single(events, 'control-begin', name='new'), single(events, 'create')))
-        if kind != 'D':
+        if kind in ('H', 'I', 'S'):
             require(ordered(single(events, 'control-begin', name='send'), single(events, 'prompt')))
+        if kind in ('C', 'CB'):
+            for op in ('C-returned-to-list', *STACK, *LATE_FRAMES[1:], 'C-system-back-pending'):
+                if op in steps:
+                    i = steps.index(op)
+                    duration = self.channel.packets[i]['time'] - self.channel.packets[i-1]['time']
+                    require(duration >= (500 if op == 'C-system-back-pending' else 250))
+            for action, prior in (('late-back', LATE_FRAMES[-1]), ('cb-back', 'C-foreground')):
+                if action in steps:
+                    sample = self.channel.packets[steps.index(action)]['sample']
+                    frame = self.channel.packets[steps.index(prior)]['sample']
+                    require(sample == {**frame, 'boxes': {**frame['boxes'], 'touch': frame['boxes']['back']}})
         if kind == 'D':
             first, second = (self.channel.packets[steps.index(op)] for op in ('D-list-ready', 'D-list-after-return'))
             require(first['sample'] == second['sample'] and second['time'] - first['time'] >= 250)
@@ -513,7 +601,10 @@ class HostRun:
                 require(self.channel.packets[steps.index('D-first-draft-reopened')]['sample']['draft']
                         == self.channel.packets[steps.index('back-unsent')]['sample']['draft'])
         open_seed = 'open-after-absent' if steps == D_ABSENT else 'open-seed'
-        restored = {'D': 'D-existing-draft-after-reopen', 'I': 'I-seed-new-draft-restored'}.get(kind, kind + '-other-chat-draft-restored')
+        if kind == 'C':
+            open_seed = 'open-pending'
+        restored = {'D': 'D-existing-draft-after-reopen', 'I': 'I-seed-new-draft-restored', 'C': 'C-seed-draft-restored',
+                    'CB': 'C-seed-draft-restored'}.get(kind, kind + '-other-chat-draft-restored')
         require(ordered(single(events, 'control-begin', name=open_seed), single(events, 'control-end', name='enter-other'),
                         single(events, 'control-begin', name='dismiss'), single(events, 'frame', name='keyboard-dismissed'),
                         single(events, 'control-begin', name='restore-seed'), single(events, 'frame', name=restored)))

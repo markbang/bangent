@@ -10,6 +10,8 @@ import android.os.SystemClock
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.View
+import android.view.WindowInsets
 import android.view.ViewTreeObserver
 import java.net.InetSocketAddress
 import java.net.Socket
@@ -24,14 +26,25 @@ class Controls : Instrumentation() {
     private lateinit var activity: Activity
     private lateinit var fixture: Fixture
     private var loaded: Observation? = null
+    private var stopped = false
     private val returns = mapOf(
         "reopen-first" to "H-return-to-submitted-chat",
         "reopen-second" to "H-second-return",
         "reopen-fresh" to "H-new-draft-after-reopen",
     )
     private val startSteps = listOf(
-        "connect", "sign-in", "settings", "language", "chats", "language-and-seed", "new", "enter-first",
+        "connect", "sign-in", "settings", "language", "chats", "language-and-seed", "new",
     )
+    private val competing = listOf(
+        "open-pending", "enter-other", "C-competing-chat-before-create-return", "dismiss", "keyboard-dismissed",
+        "C-competing-chat-ime-hidden", "C-after-late-create", "C-consumption-sample-1", "C-consumption-sample-2",
+        "late-back", "C-first-back",
+    )
+    private val pendingBack = listOf("system-back", "C-system-back-pending", "C-foreground")
+    private val afterBack = listOf(
+        "open-seed", "enter-other", "C-after-reopen-seed-draft", "dismiss", "keyboard-dismissed", "back",
+    )
+    private val createTail = listOf("restore-seed", "C-seed-draft-restored", "finish")
     private val normal = listOf(
         "S-before-send", "send", "S-running", "S-in-place-reply", "leave",
         "open-seed", "enter-other", "S-other-chat-new-draft", "dismiss", "keyboard-dismissed", "back",
@@ -64,6 +77,16 @@ class Controls : Instrumentation() {
     override fun onCreate(arguments: Bundle?) {
         params = arguments ?: Bundle()
         start()
+    }
+
+    override fun callActivityOnStop(target: Activity) {
+        super.callActivityOnStop(target)
+        if (::activity.isInitialized && target === activity) stopped = true
+    }
+
+    override fun callActivityOnResume(target: Activity) {
+        super.callActivityOnResume(target)
+        if (::activity.isInitialized && target === activity) stopped = false
     }
 
     override fun onException(obj: Any?, e: Throwable?): Boolean {
@@ -112,7 +135,17 @@ class Controls : Instrumentation() {
         }
         respond("start")
         for (op in startSteps) exchangeStep(op)
-        val steps = when (params.getString("kind")) {
+        val kind = params.getString("kind")
+        if (kind != "C" && kind != "CB") exchangeStep("enter-first")
+        val steps = when (kind) {
+            "C", "CB" -> {
+                val competingChat = kind == "C"
+                var page: Observation? = null
+                for (op in (if (competingChat) competing else pendingBack)) page = exchangeStep(op)
+                if ("list" !in checkNotNull(page).boxes) exchangeStep(if (competingChat) "back" else "cb-back")
+                exchangeStep("C-returned-to-list")
+                if (competingChat) createTail else afterBack + createTail
+            }
             "D" -> {
                 var list: Observation? = null
                 for (op in draft) list = exchangeStep(op)
@@ -143,6 +176,15 @@ class Controls : Instrumentation() {
         }
         "settings", "language", "chats", "language-and-seed", "new", "open-seed", "restore-seed", "S-normal-reply-list", "reopen",
         "H-return-to-submitted-chat-list", "H-second-return-list", "H-new-draft-after-reopen-list" -> perform { navigation(op) }
+        "open-pending" -> perform { pendingList(open = true) }
+        "system-back" -> stable { pendingList() }.also { sendKeyDownUpSync(KeyEvent.KEYCODE_BACK) }
+        "C-system-back-pending" -> pendingBackResult()
+        "C-foreground", "C-first-back", "C-consumption-sample-1", "C-consumption-sample-2" ->
+            stable(settleMs = 250) { createPage(op) }
+        "C-after-late-create", "late-back", "cb-back" -> perform { createPage(op) }
+        "C-returned-to-list" -> stable(settleMs = 250) { navigation(op) }
+        "C-seed-draft-restored", "C-after-reopen-seed-draft", "C-competing-chat-before-create-return",
+        "C-competing-chat-ime-hidden" -> stable { chat(op).also { if (it.reply != true || it.stop != false) throw NotReady() } }
         "D-list-ready", "reopen-draft", "open-after-absent" -> perform { draftList(op) }
         "D-list-after-return" -> stable(settleMs = 250) { draftList(op) }
         in returns -> reopen(op, returns.getValue(op))
@@ -170,17 +212,36 @@ class Controls : Instrumentation() {
         perform { submit(login) }
     }
 
-    private fun <T> ui(block: Probe.() -> T): T {
+    // Do not inspect another app, or the contents of our own stopped window.
+    private fun pendingBackResult(): Observation = settled(500) {
+        onMain {
+            if (!stopped) return@onMain Probe(activity, fixture).pendingList()
+            val decor = activity.window.decorView
+            if (activity.isDestroyed || activity.isFinishing || activity.hasWindowFocus() ||
+                !decor.isAttachedToWindow || decor.windowVisibility == View.VISIBLE) throw NotReady()
+            val insets = decor.rootWindowInsets ?: throw NotReady()
+            Observation(decor.width, decor.height, insets.isVisible(WindowInsets.Type.ime()), stopped = true)
+        }
+    }
+
+    private fun <T> onMain(block: () -> T): T {
         var answer: Result<T>? = null
-        runOnMainSync { answer = runCatching { Probe(activity, fixture).block() } }
+        runOnMainSync { answer = runCatching(block) }
         return checkNotNull(answer).getOrThrow()
     }
 
-    private fun <T> await(block: Probe.() -> T): T {
+    private fun <T> ui(block: Probe.() -> T) = onMain {
+        if (stopped) throw NotReady()
+        Probe(activity, fixture).block()
+    }
+
+    private fun <T> await(block: Probe.() -> T): T = retry { ui(block) }
+
+    private fun <T> retry(block: () -> T): T {
         val deadline = SystemClock.uptimeMillis() + 12000
         while (SystemClock.uptimeMillis() < deadline) {
             try {
-                return ui(block)
+                return block()
             } catch (_: NotReady) {
                 SystemClock.sleep(40)
             }
@@ -188,10 +249,12 @@ class Controls : Instrumentation() {
         throw NotReady()
     }
 
-    private fun stable(settleMs: Long = 0, block: Probe.() -> Observation): Observation {
+    private fun stable(settleMs: Long = 0, block: Probe.() -> Observation): Observation = settled(settleMs) { ui(block) }
+
+    private fun settled(settleMs: Long, block: () -> Observation): Observation {
         var previous: Observation? = null
         var since = 0L
-        return await {
+        return retry {
             val next = try { block() } catch (e: NotReady) { previous = null; throw e }
             if (previous != next) {
                 previous = next

@@ -714,7 +714,7 @@ class Handler(BaseHTTPRequestHandler):
             meta['subscription'] = self.headers.get('Accept') == 'text/event-stream'
             if r.login is not None and not meta['subscription'] and not r.trace.find('list'):
                 r.login.check_list()
-        if r.kind in ('C', 'H', 'S') and endpoint == 'events' and self.headers.get('last-event-id'):
+        if r.kind in ('C', 'CB', 'H', 'S') and endpoint == 'events' and self.headers.get('last-event-id'):
             meta['lastEventIdHash'] = digest(self.headers['last-event-id'])
         r.trace('request', xid=xid, source=source, method=self.command, path=path,
                 host=self.headers.get('Host'), origin=self.headers.get('Origin'),
@@ -772,15 +772,13 @@ class Handler(BaseHTTPRequestHandler):
                     return
             elif draft:
                 r.trace('draft-ack', **fields, status=response.status)
-                if r.kind in ('D', 'I', 'H', 'S'):
-                    channel = 'draft'
+                channel = 'draft'
             elif snap:
                 result = json.loads(answer) if response.status == 200 else {}
-                fields.update(receipts=result.get('view', {}).get('promptReceipts', []), draft=digest(result.get('draft', '')))
-                if r.kind in ('D', 'I', 'H', 'S'):
-                    view = result.get('view', {})
+                view = result.get('view', {})
+                fields.update(receipts=view.get('promptReceipts', []), draft=digest(result.get('draft', '')))
+                if r.kind in ('C', 'CB', 'D', 'I', 'H', 'S'):
                     fields.update(running=view.get('running'), messages=conversation(view.get('messages', [])))
-                if r.kind in ('C', 'D', 'I', 'H', 'S'):
                     session = result.get('session', {})
                     fields.update(responseSid=session.get('id'), titleHash=digest(session.get('title') or ''),
                                   cursorHash=digest(result.get('cursor') or ''))
@@ -806,6 +804,19 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True
 
     do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = run_relay
+
+
+def late_samples(trace, sid, xid, target_title):
+    deadline = monotonic() + 12
+    while monotonic() < deadline and not create_return(trace.events, sid, xid):
+        sleep(.1)
+    boundary = create_return(trace.events, sid, xid) or {}
+    for name in LATE_FRAMES:
+        if name == LATE_FRAMES[1] and boundary.get('event') == 'wire':
+            deadline = monotonic() + 12
+            while monotonic() < deadline and not create_consumption(trace.events, boundary, sid, target_title):
+                sleep(.1)
+        yield name, boundary
 
 
 class Device:
@@ -873,15 +884,7 @@ class Device:
         return frame
 
     def late_create_page(self, sid, xid, seed_id, seed_title, target_title):
-        deadline = monotonic() + 12
-        while monotonic() < deadline and not create_return(self.trace.events, sid, xid):
-            sleep(.1)
-        boundary = create_return(self.trace.events, sid, xid) or {}
-        for name in LATE_FRAMES:
-            if name == LATE_FRAMES[1] and boundary.get('event') == 'wire':
-                deadline = monotonic() + 12
-                while monotonic() < deadline and not create_consumption(self.trace.events, boundary, sid, target_title):
-                    sleep(.1)
+        for name, boundary in late_samples(self.trace, sid, xid, target_title):
             self.trace('capture-start', name=name)
             frame, event = self.capture_page(name)
             page = page_identity(frame.root if frame else None, event.get('activity'), seed_title, target_title)
@@ -1008,6 +1011,12 @@ class Device:
             result = 'left-app'
         self.trace('system-back', phase='create-pending', result=result, activity=focus,
                    keyboardBefore=keyboard_before, keyboardAfter=keyboard_after)
+
+    def resume_after_back(self):
+        if self.foreground() != MAIN:
+            self.launch()
+        page = self.see(lambda f: f.labeled('New chat') or f.labeled('新对话'), 'post-system-back-list')
+        check(page.labeled('New chat') is not None or page.labeled('新对话') is not None, 'post-back-list')
 
     def wait_draft(self, api, sid, text):
         marker = digest(text)
@@ -1298,12 +1307,9 @@ def run_journey(name, lang, kind, api, root, model_gate, relay, device, trace, s
         if kind == 'CB':
             device.observe_system_back('C-system-back-pending')
             relay.release()
-            wait('create-response-resolved', lambda: relay.trace.find('resume', channel='create', sid=sid)
-                 or relay.trace.find('closed', channel='create', sid=sid))
-            if device.foreground() != MAIN:
-                device.launch()
-            page = device.see(lambda f: f.labeled('New chat') or f.labeled('新对话'), 'post-system-back-list')
-            check(page.labeled('New chat') is not None or page.labeled('新对话') is not None, 'post-back-list')
+            created = trace.need('created', source='android', sid=sid)
+            wait('create-response-resolved', lambda: create_return(trace.events, sid, created['xid']))
+            device.resume_after_back()
             device.open_seed(seed_title)
             device.enter(OTHER)
             device.wait_draft(api, sid_seed, OTHER)

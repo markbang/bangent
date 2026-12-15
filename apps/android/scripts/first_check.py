@@ -31,10 +31,11 @@ PHASE7_TREE = 'c745a7bbc72f111cab42966bb8844373415b5504'
 PHASE8_TREE = '69a85ab17aa7faf36a6b7a003cb07c89f589547f'
 PHASE9_TREE = 'deb6dc1c904153b6d0085024f6c290f3e346d95d'
 PHASE10_TREE = '8d608412da48e46011766af80fa4d86c70dbfa46'
+PHASE11_TREE = '664e1d39ec7d5ff45c8443cc2d89d22f186617c9'
 PINS = {'candidate': BASE, 'candidate-tree': TREE, 'prior-qa-tree': QA_TREES[-1], 'join-tree': JOIN_TREE,
         'phase1-tree': PHASE1_TREE, 'phase2-tree': PHASE2_TREE, 'phase3-tree': PHASE3_TREE,
         'phase4-tree': PHASE4_TREE, 'phase5-tree': PHASE5_TREE, 'phase6-tree': PHASE6_TREE, 'phase7-tree': PHASE7_TREE,
-        'phase8-tree': PHASE8_TREE, 'phase9-tree': PHASE9_TREE, 'phase10-tree': PHASE10_TREE}
+        'phase8-tree': PHASE8_TREE, 'phase9-tree': PHASE9_TREE, 'phase10-tree': PHASE10_TREE, 'phase11-tree': PHASE11_TREE}
 CONTROLS_PATHS = {'apps/android/first-controls/' + name for name in (
     'Controls.kt', 'Probe.kt', 'build.sh', 'runner.gradle',
 )} | {'apps/android/scripts/first_controls.py'}
@@ -74,8 +75,12 @@ def source_manifest(qa_sha):
         return set(paths.rstrip('\0').split('\0')) if paths else set()
 
     if qa_sha != git('rev-parse', 'HEAD') or len(commit('HEAD')) != 2:
-        raise ValueError('Expected the exact dispatched SHA with eleven single-parent QA deltas above the join')
-    qa_tree, phase10 = commit('HEAD')
+        raise ValueError('Expected the exact dispatched SHA with twelve single-parent QA deltas above the join')
+    qa_tree, phase11 = commit('HEAD')
+    eleventh = commit(phase11)
+    if len(eleventh) != 2 or eleventh[0] != PHASE11_TREE:
+        raise ValueError('Expected the reviewed D/I control delta as the single parent')
+    phase10 = eleventh[1]
     tenth = commit(phase10)
     if len(tenth) != 2 or tenth[0] != PHASE10_TREE:
         raise ValueError('Expected the reviewed H control delta as the single parent')
@@ -130,7 +135,8 @@ def source_manifest(qa_sha):
     allowed = QA_PATHS | CONTROLS_PATHS
     live_paths = (allowed - {'apps/android/scripts/first_diagnostics.py', 'docs/qa/qa.md', 'docs/qa/evidence-index.md',
                              'apps/android/first-controls/build.sh', 'apps/android/first-controls/runner.gradle'})
-    if (changed(phase10) != live_paths or changed(phase9, phase10) != live_paths or changed(phase8, phase9) != live_paths
+    if (changed(phase11) != live_paths or changed(phase10, phase11) != live_paths
+            or changed(phase9, phase10) != live_paths or changed(phase8, phase9) != live_paths
             or changed(phase7, phase8) != CONTROLS_PATHS | {'apps/android/scripts/first_check.py', 'apps/android/scripts/first_host_test.py'}
             or changed(phase6, phase8) != allowed - {'apps/android/scripts/first-native.sh', 'apps/android/scripts/first_diagnostics.py'}
             or not changed(phase5) <= allowed or not changed(phase4) <= allowed
@@ -138,7 +144,8 @@ def source_manifest(qa_sha):
             or not changed(phase1) <= allowed or not changed(join) <= allowed
             or not changed(BASE) <= allowed | {'.github/workflows/android-emulator-qa.yml'}):
         raise ValueError('Unexpected path outside the reviewed QA overlay or incomplete delta')
-    return {'qa': qa_sha, 'qa-tree': qa_tree, 'phase10': phase10, 'phase9': phase9, 'phase8': phase8, 'phase7': phase7, 'phase6': phase6, 'phase5': phase5, 'phase4': phase4,
+    return {'qa': qa_sha, 'qa-tree': qa_tree, 'phase11': phase11, 'phase10': phase10, 'phase9': phase9, 'phase8': phase8,
+            'phase7': phase7, 'phase6': phase6, 'phase5': phase5, 'phase4': phase4,
             'phase3': phase3, 'phase2': phase2, 'phase1': phase1,
             'join': join, 'prior-qa': prior, **PINS}
 
@@ -569,7 +576,7 @@ def evaluate_case(name, events, directory=None, live=None):
 
     def draft(frame, text):
         if live is not None:
-            expected = {FIRST: 'first', OTHER: 'other'}[text]
+            expected = {FIRST: 'first', OTHER: 'other', '': 'empty'}[text]
             return ui.get(frame, {}).get('draft') == expected
         return any(node.get('class') == 'android.widget.EditText' and node.get('text') == text
                    for node in ui.get(frame, []))
@@ -642,21 +649,21 @@ def evaluate_case(name, events, directory=None, live=None):
             return request, wire
         return {}, {}
 
+    def frame(label):
+        return single(events, 'frame', name=label)
+
+    def tap(action):
+        return single(events, 'control-begin', name=action)
+
+    def read_after(action, session, heading, value, ids, before):
+        sample = c_snapshot(events, session, heading, action, value, ids)
+        response = single(events, 'snapshot', xid=sample.get('xid'))
+        if (sample.get('running') is False and response.get('running') is False
+                and response.get('messages') == sample.get('messages') and ordered(sample, before)):
+            return sample
+        return {}
+
     if live is not None and kind in ('D', 'I'):
-        def frame(label):
-            return single(events, 'frame', name=label)
-
-        def tap(action):
-            return single(events, 'control-begin', name=action)
-
-        def read_after(action, session, heading, value, ids, before):
-            sample = c_snapshot(events, session, heading, action, value, ids)
-            response = single(events, 'snapshot', xid=sample.get('xid'))
-            if (sample.get('running') is False and response.get('running') is False
-                    and response.get('messages') == sample.get('messages') and ordered(sample, before)):
-                return sample
-            return {}
-
         create_wire = single(events, 'wire', channel='create', sid=sid, xid=create_xid)
         start_label = 'D-unsent-first-letter' if kind == 'D' else 'I-before-send'
         opened = read_after(create_wire, sid, 'Untitled', '', [], frame(start_label))
@@ -702,6 +709,69 @@ def evaluate_case(name, events, directory=None, live=None):
         need(saved and saved.get('seq', 0) < final_event.get('seq', 0), 'seed-draft-save-not-observed')
         if final_seed:
             product(final_seed['api']['draftHash'] == digest(OTHER), 'seed-draft-not-persisted')
+        target_title = pending_record.get('api', {}).get('title')
+        target_path = f'/api/sessions/{sid}'
+        held_inventory = one('inventory', stage='create-held')
+        release = single(events, 'release')
+        wire = single(events, 'wire', channel='create')
+        if kind == 'C' or live is not None:
+            need(bool(title and target_title and sid and seed_id and title != target_title and sid != seed_id)
+                 and api.get('title') == target_title and final_seed.get('api', {}).get('title') == title
+                 and set(pending.get('records', {})) == set(final.get('records', {})) == {seed_id, sid},
+                 'competing-chat-identities-not-distinct')
+            post = android_request(events, create_xid, '/api/sessions', 'POST')
+            resume = single(events, 'resume', channel='create')
+            closed = single(events, 'closed', channel='create')
+            identity = dict(xid=create_xid, sid=sid, source='android')
+            delivered = (ordered(held_inventory, release, resume, wire) and wire == boundary
+                         and all(identity.items() <= row.items() for row in (resume, wire))
+                         and not matches(events, 'closed', channel='create'))
+            interrupted = (kind == 'CB' and boundary == closed and identity.items() <= closed.items()
+                           and not matches(events, 'resume', channel='create') and not matches(events, 'wire', channel='create'))
+            need(ordered(post, single(events, 'create'), single(events, 'forward', xid=create_xid),
+                         created, single(events, 'hold', channel='create'), held_inventory)
+                 and identity.items() <= held.items() and (delivered or interrupted)
+                 and not any(req['seq'] <= boundary['seq'] and req.get('path') in (target_path, target_path + '/events')
+                             for req in requests), 'late-create-wire-chain-not-proven')
+
+        def page(label):
+            item = frame(label)
+            if label not in ui or item.get('activity') != MAIN:
+                return 'unknown'
+            if live is not None:
+                sample = ui[label]
+                if sample.get('row') == seed_id:
+                    return 'sessions'
+                if 'empty' in sample['boxes'] and target_title == 'Untitled':
+                    return 'created'
+                if sample.get('reply') and not sample['stop'] and 'title' in sample['boxes']:
+                    return 'seed'
+                return 'unknown'
+            return page_identity(roots.get(label), MAIN, title, target_title)
+
+        if live is not None:
+            pending_back = kind == 'CB'
+            first = 'C-after-reopen-seed-draft' if pending_back else 'C-competing-chat-before-create-return'
+            opening = tap('open-seed' if pending_back else 'open-pending')
+            restore = 'C-seed-draft-restored'
+            put, ack = saved_write(seed_id, OTHER)
+            opened = read_after(opening, seed_id, title, '', [seed['rid']], put)
+            reread = read_after(tap('restore-seed'), seed_id, title, OTHER, [seed['rid']], frame(restore))
+            need(ordered(held_inventory, opening, opened, put, ack, saved, frame(first), tap('dismiss'),
+                         frame('keyboard-dismissed'), tap('restore-seed'), reread, frame(restore), final_event)
+                 and ordered(tap('enter-other'), put) and ui[first]['ime'] and not ui[restore]['ime']
+                 and all(page(label) == 'seed' for label in (first, 'keyboard-dismissed', restore))
+                 and draft(first, OTHER) and target_title == 'Untitled'
+                 and len(matches(events, 'request', method='GET', path=f'/api/sessions/{seed_id}')) == 2
+                 and opened['messages'] == reread['messages'] == seed_record['api']['messages'] == final_seed['api']['messages']
+                 and final_seed['api']['receipts'] == [seed['rid']] and final_seed['db']['prompted'] == 1,
+                 'create-seed-write-and-reopen-unproven')
+            writes = [r for r in requests if r['method'] != 'GET' and r['path'].startswith('/api/sessions/')]
+            need(writes == [put] and not any(matches(events, event) for event in ('prompt', 'ack', 'receipt', 'model-computed', 'other-write'))
+                 and pending_record.get('api', {}).get('draftHash') == api.get('draftHash') == digest(''),
+                 'create-only-unexpected-write-or-execution')
+            need(page('C-returned-to-list') == 'sessions', 'create-list-not-observed')
+
         if kind == 'CB':
             restored('C-seed-draft-restored')
             back = one('system-back', phase='create-pending')
@@ -709,33 +779,26 @@ def evaluate_case(name, events, directory=None, live=None):
                  and back.get('keyboardBefore') is False and back.get('keyboardAfter') is False
                  and held.get('seq', 0) < back.get('seq', 0) < boundary.get('seq', 0),
                  'true-system-back-not-observed')
+            if live is not None:
+                after = frame('C-system-back-pending')
+                foreground = frame('C-foreground')
+                left = after['foreground'] == 'other'
+                resumed = [single(events, 'launcher-start'), single(events, 'launcher-result', pid=foreground['pid'])] if left else []
+                need(ordered(held_inventory, tap('system-back'), single(events, 'control-action', name='system-back'),
+                             after, back, release, *resumed, tap('C-foreground'), foreground, frame('C-returned-to-list'), opening)
+                     and ordered(back, boundary, *resumed, tap('C-foreground'))
+                     and len(matches(events, 'launcher-start')) == len(matches(events, 'launcher-result')) == int(left)
+                     and back['result'] == ('left-app' if left else 'sessions')
+                     and (after['controls'].get('stopped') if left else page('C-system-back-pending') == 'sessions')
+                     and ordered(frame('keyboard-dismissed'), tap('back'), tap('restore-seed')),
+                     'system-back-or-foreground-restore-unproven')
+                if page('C-foreground') == 'created':
+                    loaded = read_after(wire, sid, target_title, '', [], foreground)
+                    need(loaded and not loaded['messages'] and draft('C-foreground', '')
+                         and ordered(foreground, tap('cb-back'), frame('C-returned-to-list')), 'post-back-created-chat-unproven')
+                else:
+                    need(page('C-foreground') == 'sessions' and not tap('cb-back'), 'post-back-sessions-unproven')
         else:
-            target_title = pending_record.get('api', {}).get('title')
-            target_path = f'/api/sessions/{sid}'
-            need(bool(title and target_title and sid and seed_id and title != target_title and sid != seed_id)
-                 and api.get('title') == target_title and final_seed.get('api', {}).get('title') == title
-                 and set(pending.get('records', {})) == set(final.get('records', {})) == {seed_id, sid},
-                 'competing-chat-identities-not-distinct')
-            post = android_request(events, create_xid, '/api/sessions', 'POST')
-            held_inventory = one('inventory', stage='create-held')
-            resume = single(events, 'resume', channel='create')
-            wire = single(events, 'wire', channel='create')
-            release = single(events, 'release')
-            identity = dict(xid=create_xid, sid=sid, source='android')
-            need(ordered(post, single(events, 'create'), single(events, 'forward', xid=create_xid),
-                         created, single(events, 'hold', channel='create'), held_inventory)
-                 and ordered(held_inventory, release, resume, wire) and wire == boundary
-                 and all(identity.items() <= row.items() for row in (held, resume, wire))
-                 and not matches(events, 'closed', channel='create')
-                 and not any(req['seq'] <= wire['seq'] and req.get('path') in (target_path, target_path + '/events')
-                             for req in requests), 'late-create-wire-chain-not-proven')
-
-            def page(label):
-                item = single(events, 'frame', name=label)
-                if label not in ui or item.get('activity') != MAIN:
-                    return 'unknown'
-                return page_identity(roots.get(label), MAIN, title, target_title)
-
             before, hidden = FRAMES['C'][:2]
             pre_release = state('C-seed-draft-held')
             saved_seed = record(pre_release, seed_id, 'competing-draft-inventory-missing')
@@ -757,6 +820,14 @@ def evaluate_case(name, events, directory=None, live=None):
             consumed = create_consumption(events, boundary, sid, target_title)
             need(ordered(consumed, single(events, 'capture-start', name=LATE_FRAMES[1])),
                  'late-create-android-consumption-unproven')
+            if live is not None:
+                no_prompt(record(pre_release, sid, 'competing-target-inventory-missing'), pre_release,
+                          'competing-target-was-prompted')
+                loaded = read_after(boundary, sid, target_title, '', [], consumed)
+                need(loaded and loaded['messages'] == []
+                     and len(matches(events, 'request', method='GET', path=target_path + '/events')) == 1,
+                     'late-create-unique-target-follow-unproven')
+                need(ordered(frame('keyboard-dismissed'), frame(hidden), release), 'competing-ime-order-unproven')
             previous = boundary
             pages = []
             for label in LATE_FRAMES:
@@ -773,8 +844,11 @@ def evaluate_case(name, events, directory=None, live=None):
                      'late-create-page-identity-not-proven:' + label)
                 previous = observed
             if all(label in frame_events for label in LATE_FRAMES):
+                frame_keys = ('controlSeq',) if live is not None else ('filename', 'xml')
                 need(all(len({frame_events[label].get(key) for label in LATE_FRAMES}) == len(LATE_FRAMES)
-                         for key in ('filename', 'xml')), 'late-create-reused-capture')
+                         for key in frame_keys), 'late-create-reused-capture')
+                if live is not None:
+                    need(ui[LATE_FRAMES[1]] == ui[LATE_FRAMES[2]], 'late-create-controls-not-stable')
             result_page = pages[-1]
             if pages[0] == 'seed':
                 need(draft(LATE_FRAMES[0], OTHER), 'late-create-initial-seed-draft-unproven')
@@ -783,7 +857,8 @@ def evaluate_case(name, events, directory=None, live=None):
             for label in LATE_FRAMES[1:]:
                 expected = ('ack: ' + (title or '') if result_page == 'seed'
                             else 'Say hello' if language == 'en' else '打个招呼')
-                need(labeled(label, expected) and draft(label, OTHER if result_page == 'seed' else ''),
+                content = page(label) == result_page if live is not None else labeled(label, expected)
+                need(content and draft(label, OTHER if result_page == 'seed' else ''),
                      'late-create-chat-content-unproven:' + label)
 
             first_back = frame_events.get('C-first-back')
@@ -797,8 +872,13 @@ def evaluate_case(name, events, directory=None, live=None):
                  'late-create-back-stack-or-reopen-unproven')
             if page('C-seed-draft-restored') == 'seed' and reopened:
                 restored('C-seed-draft-restored')
+            if live is not None:
+                extra = [tap('back')] if result_page == 'created' else []
+                need(ordered(previous, single(events, 'late-create-back'), tap('late-back'), first_back,
+                             *extra, listed, tap('restore-seed'), reopened), 'late-create-real-pop-order-unproven')
             if result_page == 'created':
-                need(draft('C-first-back', OTHER) and labeled('C-first-back', 'ack: ' + (title or '')),
+                reply = ui['C-first-back']['reply'] if live is not None else labeled('C-first-back', 'ack: ' + (title or ''))
+                need(draft('C-first-back', OTHER) and reply,
                      'late-create-seed-behind-created-unproven')
                 if not probe:
                     product(False, 'late-create-took-over-competing-chat')
@@ -1178,7 +1258,7 @@ def evaluate_case(name, events, directory=None, live=None):
             if api and (kind == 'S' or saved_write(sid, FRESH)[1]):
                 product(api['draftHash'] == digest(expected_final), 'final-target-draft-mismatch')
 
-    if live is not None and kind in ('D', 'I') and probe:
+    if live is not None and kind in ('C', 'CB', 'D', 'I') and probe:
         red = []  # An incomplete route cannot establish a product contradiction.
     return {'status': 'probe-failure' if probe else 'product-red' if red else 'pass',
             'probeFailures': probe, 'productRed': red}
@@ -1197,7 +1277,7 @@ def evaluate_selection(out, selection, qa_sha, live=None):
     else:
         source = read_source(source_path)
         if (source.get('qa') != qa_sha or not PINS.items() <= source.items() or source.get('verified-pristine') != 'true'
-                or not all(re.fullmatch(r'[0-9a-f]{40}', source.get(key, '')) for key in ('qa', 'qa-tree', 'phase10', 'phase9', 'phase8', 'phase7', 'phase6', 'phase5', 'phase4', 'phase3', 'phase2', 'phase1', 'prior-qa', 'join'))
+                or not all(re.fullmatch(r'[0-9a-f]{40}', source.get(key, '')) for key in ('qa', 'qa-tree', 'phase11', 'phase10', 'phase9', 'phase8', 'phase7', 'phase6', 'phase5', 'phase4', 'phase3', 'phase2', 'phase1', 'prior-qa', 'join'))
                 or not is_digest(source.get('archive-sha256'))):
             report['probeFailures'].append('source-provenance-mismatch')
         installed_path = out / 'installed.json'

@@ -73,13 +73,15 @@ internal data class Observation(
     var row: String? = null,
     var draftRow: String? = null,
     var language: String? = null,
+    var creating: Boolean? = null,
+    var stopped: Boolean? = null,
 ) {
     fun report(): JSONObject {
         val bounds = JSONObject()
         for ((key, box) in boxes) bounds.put(key, box.report())
         return JSONObject().put("width", width).put("height", height).put("ime", ime).put("boxes", bounds)
             .put("draft", draft).put("reply", reply).put("stop", stop).put("row", row).put("language", language)
-            .put("draftRow", draftRow)
+            .put("draftRow", draftRow).put("creating", creating).put("stopped", stopped)
     }
 }
 
@@ -171,13 +173,18 @@ internal class Probe(activity: Activity, private val fixture: Fixture) {
         return tap(root.one { if (login) it.label("Sign in") || it.label("登录") else it.label("Connect") || it.label("连接") })
     }
 
-    private fun listing(seed: Boolean, localized: Boolean = true): Node {
+    private fun listing(seed: Boolean, localized: Boolean = true, pending: Boolean = false): Node {
         noForm()
         ready(back() == null && settings() == null && fields() == 1)
         val list = listTag() ?: throw NotReady()
         mark("list", list)
         val create = root.one { if (localized) it.label(loc("New chat", "新对话")) else it.label("New chat") || it.label("新对话") }
-        mark("new", enabled(create.action()))
+        val action = create.action()
+        if (pending) {
+            ready(!result.ime && SemanticsProperties.Disabled in action.config)
+            result.creating = true
+        } else enabled(action)
+        mark("new", action)
         val target = if (seed) fixture.seedId else fixture.newId
         ready(target.isNotEmpty())
         val title = if (seed) fixture.seed else FIRST
@@ -229,6 +236,32 @@ internal class Probe(activity: Activity, private val fixture: Fixture) {
         return if (op == "reopen-draft") tap(label) else result
     }
 
+    fun pendingList(open: Boolean = false): Observation {
+        val seed = listing(seed = true, pending = true)
+        return if (open) tap(seed) else result
+    }
+
+    // Inspect the actual top page, never wait for a predicted navigation outcome.
+    fun createPage(op: String): Observation {
+        noForm()
+        ready(!result.ime)
+        val pop = op == "late-back" || op == "cb-back"
+        if (listTag() != null) {
+            ready(!pop)
+            listing(seed = true)
+            return result
+        }
+        val empty = root.find { it.label(loc("Say hello", "打个招呼")) } != null
+        if (empty) {
+            chat("created-empty")
+            ready(root.find { it.label(fixture.seed) || it.label("ack: ${fixture.seed}") } == null)
+        } else {
+            chat("C-seed-draft-restored")
+            ready(result.reply == true && result.stop == false && root.find { it.label("Untitled") } == null)
+        }
+        return if (pop) tap(back() ?: throw NotReady()) else result
+    }
+
     fun navigation(op: String): Observation {
         when (op) {
             "settings" -> {
@@ -249,6 +282,7 @@ internal class Probe(activity: Activity, private val fixture: Fixture) {
                 listing(seed = true)
                 return tap(root.one { it.label(loc("New chat", "新对话")) })
             }
+            "C-returned-to-list" -> { listing(seed = true); ready(!result.ime) }
             "open-seed", "restore-seed" -> return tap(listing(seed = true))
             "reopen", "reopen-first", "reopen-second", "reopen-fresh" -> return tap(listing(seed = false))
             "language-and-seed", "S-normal-reply-list", "H-return-to-submitted-chat-list", "H-second-return-list",
@@ -308,11 +342,13 @@ internal class Probe(activity: Activity, private val fixture: Fixture) {
         val field = detail()
         val other = op in setOf("S-other-chat-new-draft", "S-other-chat-draft-restored", "H-other-chat-new-draft",
             "H-other-chat-draft-restored", "D-existing-chat-new-draft", "D-existing-draft-after-reopen",
-            "I-next-chat-draft", "I-seed-new-draft-restored", "dismiss", "keyboard-dismissed", "back", "return")
+            "I-next-chat-draft", "I-seed-new-draft-restored", "dismiss", "keyboard-dismissed", "back", "return",
+            "C-competing-chat-before-create-return", "C-competing-chat-ime-hidden", "C-after-reopen-seed-draft",
+            "C-seed-draft-restored")
         val before = op in setOf("S-before-send", "H-before-send", "I-before-send", "send")
         val held = op in setOf("H-both-confirmations-withheld", "leave-held", "I-request-withheld-before-leave", "leave-interrupted")
         val unsent = op in setOf("D-unsent-first-letter", "dismiss-first", "D-first-keyboard-dismissed", "back-first",
-            "D-first-draft-reopened", "back-unsent")
+            "D-first-draft-reopened", "back-unsent", "created-empty")
         val running = op == "S-running"
         when {
             other -> header(fixture.seed)
