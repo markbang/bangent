@@ -56,6 +56,7 @@ internal class AccountViewModelStores {
         if (activeApi === api) {
             owner?.let { return it }
         } else {
+            activeApi?.firstPromptDrafts?.clear()
             owner?.clear()
             activeApi = api
         }
@@ -65,6 +66,7 @@ internal class AccountViewModelStores {
     fun sync(state: AuthState) {
         val active = (state as? AuthState.SignedIn)?.api
         if (activeApi !== active) {
+            activeApi?.firstPromptDrafts?.clear()
             owner?.clear()
             owner = null
             activeApi = active
