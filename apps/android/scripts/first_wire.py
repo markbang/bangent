@@ -1250,7 +1250,8 @@ def device_run(checkout, evidence, name, qa):
     import first_controls as controls
     from first_check import main as validate
 
-    check(name in ('en-S', 'zh-S') and not (evidence / 'verdict.json').exists(), 'new-single-S-run-required')
+    check(name in controls.CASES and not (evidence / 'verdict.json').exists(), 'new-single-control-run-required')
+    lang, kind = name.split('-')
     def expired(*_):
         raise TimeoutError('device-stage-timeout')
 
@@ -1263,13 +1264,13 @@ def device_run(checkout, evidence, name, qa):
         trace = Trace(evidence / name)
         with backend(checkout, trace) as (api, root, model_gate):
             sid, title = api.seed(trace)
-            with Relay(api.port, trace, 'S') as relay:
+            with Relay(api.port, trace, kind) as relay:
                 window = relay.login = LoginWindow(root, sid, relay.origin, trace)
                 seed = dict(sid=sid, title=title, rid=trace.find('seed')[0]['rid'])
                 expected = dict(**window.scope, case=name, owner=window.owner, seed=seed)
                 relay.model_gate = model_gate
                 with journey(relay), controls.session(relay, seed, installed) as ui:
-                    run_journey(name, name[:2], 'S', api, root, model_gate, relay, ui, trace, sid, title)
+                    run_journey(name, lang, kind, api, root, model_gate, relay, ui, trace, sid, title)
         live = controls.HostRun(checkout, evidence, source, installed, (expected, {'account': window.account}),
                                 trace.events, ui.channel)
     except Exception as failure:
@@ -1396,8 +1397,8 @@ def run_journey(name, lang, kind, api, root, model_gate, relay, device, trace, s
         check(prompt['plain'], kind + '-not-plain-ordinary-text')
         if kind == 'H':
             trace.need('hold', channel='http', sid=sid, rid=prompt['rid'])
-            trace.need('receipt', sid=sid, rid=prompt['rid'], started=True)
-            trace.need('hold', channel='sse', sid=sid, rid=prompt['rid'])
+            receipt = trace.need('receipt', sid=sid, rid=prompt['rid'], started=True)
+            trace.need('hold', channel='sse', sid=sid, rid=prompt['rid'], xid=receipt['xid'])
             trace.need('model-computed', sid=sid, rid=prompt['rid'], text=digest(FIRST))
             inventory(root, api, trace, 'H-confirmations-held')
             device.snap('H-both-confirmations-withheld')
@@ -1423,8 +1424,12 @@ def run_journey(name, lang, kind, api, root, model_gate, relay, device, trace, s
         device.enter(OTHER)
         device.wait_draft(api, sid_seed, OTHER)
         if kind == 'H':
-            trace.need('closed', channel='http', sid=sid, rid=prompt['rid'])
-            trace.need('closed', channel='sse', sid=sid, rid=prompt['rid'])
+            leave, = trace.find('leave-touch-start', sid=sid, case=kind)
+            for channel, xid in (('http', prompt['xid']), ('sse', receipt['xid'])):
+                closed = trace.need('closed', channel=channel, sid=sid, rid=prompt['rid'], xid=xid)
+                check(closed['reason'] in ('client-eof', 'socket-error') and leave['seq'] < closed['seq']
+                      and not trace.find('wire', channel=channel) and not trace.find('resume', channel=channel),
+                      'H-confirmation-disconnect-unproven')
             release_model(root, trace, api, sid, prompt['rid'], model_gate)
             relay.release()
             check(not trace.find('wire', channel='http', sid=sid, rid=prompt['rid'])

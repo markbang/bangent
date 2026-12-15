@@ -10,9 +10,12 @@ import android.os.SystemClock
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.ViewTreeObserver
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.util.UUID
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
 import org.json.JSONObject
 
 // No JUnit, rule, result printer, or implicit hierarchy capture on failures.
@@ -20,11 +23,28 @@ class Controls : Instrumentation() {
     private lateinit var params: Bundle
     private lateinit var activity: Activity
     private lateinit var fixture: Fixture
-    private val steps = listOf(
-        "connect", "sign-in", "settings", "language", "chats", "language-and-seed",
-        "new", "enter-first", "S-before-send", "send", "S-running", "S-in-place-reply", "leave",
+    private var loaded: Observation? = null
+    private val returns = mapOf(
+        "reopen-first" to "H-return-to-submitted-chat",
+        "reopen-second" to "H-second-return",
+        "reopen-fresh" to "H-new-draft-after-reopen",
+    )
+    private val startSteps = listOf(
+        "connect", "sign-in", "settings", "language", "chats", "language-and-seed", "new", "enter-first",
+    )
+    private val normal = listOf(
+        "S-before-send", "send", "S-running", "S-in-place-reply", "leave",
         "open-seed", "enter-other", "S-other-chat-new-draft", "dismiss", "keyboard-dismissed", "back",
         "restore-seed", "S-other-chat-draft-restored", "return", "S-normal-reply-list", "reopen", "S-normal-reply", "finish",
+    )
+    private val held = listOf(
+        "H-before-send", "send", "H-both-confirmations-withheld", "leave-held",
+        "open-seed", "enter-other", "H-other-chat-new-draft", "dismiss", "keyboard-dismissed", "back",
+        "restore-seed", "H-other-chat-draft-restored", "return",
+        "H-return-to-submitted-chat-list", "reopen-first", "H-return-to-submitted-chat", "back-again",
+        "H-second-return-list", "reopen-second", "H-second-return", "replace", "H-new-draft-after-return",
+        "dismiss-fresh", "fresh-keyboard-dismissed", "back-fresh",
+        "H-new-draft-after-reopen-list", "reopen-fresh", "H-new-draft-after-reopen", "finish",
     )
 
     override fun onCreate(arguments: Bundle?) {
@@ -71,6 +91,11 @@ class Controls : Instrumentation() {
             writer.flush()
             seq++
         }
+        val steps = startSteps + when (params.getString("kind")) {
+            "H" -> held
+            "S" -> normal
+            else -> error("case")
+        }
         respond("start")
         for (op in steps) {
             val message = JSONObject(checkNotNull(reader.readLine()))
@@ -93,21 +118,22 @@ class Controls : Instrumentation() {
             submit(true, message.getString("email"), message.getString("password"))
             null
         }
-        "settings", "language", "chats", "language-and-seed", "new", "open-seed", "restore-seed", "S-normal-reply-list", "reopen" ->
-            perform { navigation(op) }
-        "enter-first", "enter-other" -> {
-            val first = op == "enter-first"
-            if (first) {
+        "settings", "language", "chats", "language-and-seed", "new", "open-seed", "restore-seed", "S-normal-reply-list", "reopen",
+        "H-return-to-submitted-chat-list", "H-second-return-list", "H-new-draft-after-reopen-list" -> perform { navigation(op) }
+        in returns -> reopen(op, returns.getValue(op))
+        in returns.values -> checkNotNull(loaded).also { loaded = null }
+        "enter-first", "enter-other", "replace" -> {
+            if (op == "enter-first") {
                 fixture.newId = UUID.fromString(message.getString("id")).toString()
                 check(fixture.newId != fixture.seedId)
             }
-            val touch = perform { focus(first) }
-            await { enter(first) }
+            val touch = perform { focus(op) }
+            await { enter(op) }
             touch
         }
-        "S-in-place-reply", "S-normal-reply", "S-other-chat-draft-restored" ->
+        "S-in-place-reply", "S-normal-reply", "S-other-chat-draft-restored", "H-other-chat-draft-restored" ->
             await { chat(op).also { if (it.reply != true) throw NotReady() } }
-        "dismiss" -> perform { chat(op) }.also { sendKeyDownUpSync(KeyEvent.KEYCODE_BACK) }
+        "dismiss", "dismiss-fresh" -> perform { chat(op) }.also { sendKeyDownUpSync(KeyEvent.KEYCODE_BACK) }
         "finish" -> null
         else -> perform { chat(op) }
     }
@@ -147,8 +173,34 @@ class Controls : Instrumentation() {
         }
     }
 
-    private fun perform(block: Probe.() -> Observation): Observation {
-        val sample = stable(block)
+    // Arm before the tap. A loaded page gets exactly one inspection, including on failure.
+    private fun reopen(action: String, reply: String): Observation {
+        check(loaded == null)
+        val row = stable { navigation(action) }
+        val first = CompletableFuture<Observation>()
+        val latch = ViewTreeObserver.OnPreDrawListener {
+            if (!first.isDone) {
+                try {
+                    Probe(activity, fixture).firstLoaded(reply)?.let { first.complete(it) }
+                } catch (_: Throwable) {
+                    first.completeExceptionally(NotReady())
+                }
+            }
+            true
+        }
+        runOnMainSync { activity.window.decorView.viewTreeObserver.addOnPreDrawListener(latch) }
+        try {
+            touch(row)
+            loaded = first.get(12, TimeUnit.SECONDS)
+            return row
+        } finally {
+            runOnMainSync { activity.window.decorView.viewTreeObserver.removeOnPreDrawListener(latch) }
+        }
+    }
+
+    private fun perform(block: Probe.() -> Observation): Observation = touch(stable(block))
+
+    private fun touch(sample: Observation): Observation {
         val hit = sample.boxes["touch"] ?: return sample
         val down = SystemClock.uptimeMillis()
         fun inject(action: Int) {

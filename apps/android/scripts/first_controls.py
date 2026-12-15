@@ -1,4 +1,4 @@
-"""Private host bridge for the independent API 35 S instrumentation APK."""
+"""Private host bridge for the independent API 35 S/H instrumentation APK."""
 from contextlib import contextmanager
 from dataclasses import dataclass
 from io import BytesIO
@@ -11,20 +11,37 @@ import subprocess
 import tarfile
 from uuid import UUID
 
-from first_check import (APP, MAIN, FIRST, OTHER, digest, matches, ordered, read_source,
+from first_check import (APP, MAIN, FIRST, OTHER, FRESH, digest, matches, ordered, read_source,
                          single, source_manifest, startup_proven)
 from first_diagnostics import FIXTURE_LOGIN
 
 
 COMPONENT = APP + '.test/dev.bangent.r23.Controls'
-STEPS = ('start', 'connect', 'sign-in', 'settings', 'language', 'chats', 'language-and-seed', 'new', 'enter-first',
-         'S-before-send', 'send', 'S-running', 'S-in-place-reply', 'leave', 'open-seed', 'enter-other',
-         'S-other-chat-new-draft', 'dismiss', 'keyboard-dismissed', 'back', 'restore-seed',
-         'S-other-chat-draft-restored', 'return', 'S-normal-reply-list', 'reopen', 'S-normal-reply', 'finish')
-REPLIES = ('S-in-place-reply', 'S-normal-reply')
-LISTS = ('settings', 'new', 'open-seed', 'restore-seed', 'reopen', 'language-and-seed', 'S-normal-reply-list')
-TOUCHES = ('settings', 'language', 'chats', 'new', 'enter-first', 'enter-other', 'send', 'leave', 'open-seed',
-           'back', 'restore-seed', 'return', 'reopen')
+CASES = ('en-S', 'zh-S', 'en-H', 'zh-H')
+RETURNS = {'H-return-to-submitted-chat': 'reopen-first', 'H-second-return': 'reopen-second',
+           'H-new-draft-after-reopen': 'reopen-fresh'}
+START = ('start', 'connect', 'sign-in', 'settings', 'language', 'chats', 'language-and-seed', 'new', 'enter-first')
+STEPS = {
+    'S': START + ('S-before-send', 'send', 'S-running', 'S-in-place-reply', 'leave', 'open-seed', 'enter-other',
+                  'S-other-chat-new-draft', 'dismiss', 'keyboard-dismissed', 'back', 'restore-seed',
+                  'S-other-chat-draft-restored', 'return', 'S-normal-reply-list', 'reopen', 'S-normal-reply', 'finish'),
+    'H': START + ('H-before-send', 'send', 'H-both-confirmations-withheld', 'leave-held', 'open-seed', 'enter-other',
+                  'H-other-chat-new-draft', 'dismiss', 'keyboard-dismissed', 'back', 'restore-seed',
+                  'H-other-chat-draft-restored', 'return', 'H-return-to-submitted-chat-list', 'reopen-first',
+                  'H-return-to-submitted-chat', 'back-again', 'H-second-return-list', 'reopen-second', 'H-second-return',
+                  'replace', 'H-new-draft-after-return', 'dismiss-fresh', 'fresh-keyboard-dismissed', 'back-fresh',
+                  'H-new-draft-after-reopen-list', 'reopen-fresh', 'H-new-draft-after-reopen', 'finish'),
+}
+TARGET_LISTS = ('S-normal-reply-list', *(name + '-list' for name in RETURNS))
+ROW_TAPS = ('open-seed', 'restore-seed', 'reopen', *RETURNS.values())
+LISTS = ('settings', 'new', 'language-and-seed', *TARGET_LISTS, *ROW_TAPS)
+BACKS = ('back', 'return', 'back-again', 'back-fresh')
+EDITS = ('enter-first', 'enter-other', 'replace')
+TOUCHES = ('settings', 'language', 'chats', 'new', 'send', 'leave', 'leave-held', *EDITS, *BACKS, *ROW_TAPS)
+
+
+def observation(op):
+    return op.startswith(('S-', 'H-')) or op in ('language-and-seed', 'keyboard-dismissed', 'fresh-keyboard-dismissed')
 
 
 def require(ok):
@@ -117,18 +134,24 @@ def validate(op, sample):
         roles |= {'list', 'new', 'row', 'marker'}
         row, marker = boxes['row'], boxes['marker']
         require(row[0] <= marker[0] < marker[2] <= row[2] and row[1] <= marker[1] < marker[3] <= row[3])
-        if op in ('open-seed', 'restore-seed', 'reopen', 'new'):
+        if op in ROW_TAPS or op == 'new':
             require(boxes['touch'] == boxes['new' if op == 'new' else 'row'])
     elif op not in ('language', 'chats'):
         roles |= {'back', 'editor'}
         if op not in ('S-running', 'S-in-place-reply', 'leave'):
             roles.add('title')
-        if op in ('enter-first', 'enter-other'):
+        if op in EDITS:
             require(boxes.get('touch') == boxes['editor'])
         else:
             keys.add('draft')
-            require(sample.get('draft') in ('empty', 'first', 'other', 'unmatched'))
-            if op in ('send', 'S-before-send'):
+            require(sample.get('draft') in ('empty', 'first', 'other', 'fresh', 'unmatched'))
+            if op in ('H-both-confirmations-withheld', 'leave-held'):
+                roles |= {'sending', 'empty'}
+                require(sample['draft'] == 'first' and boxes['empty'][3] <= boxes['editor'][1]
+                        and boxes['editor'][3] <= boxes['sending'][1])
+                if op == 'leave-held':
+                    require(boxes['touch'] == boxes['back'])
+            elif op in ('send', 'S-before-send', 'H-before-send'):
                 roles.add('send')
                 if op == 'send':
                     require(boxes['touch'] == boxes['send'] and sample['draft'] == 'first')
@@ -143,10 +166,10 @@ def validate(op, sample):
                 if op == 'S-running':
                     require(sample['stop'])
                     roles.add('running')
-                if op in ('back', 'return', 'leave'):
+                if op in BACKS or op == 'leave':
                     require(boxes['touch'] == boxes['back'])
-                if op in ('dismiss', 'keyboard-dismissed'):
-                    require(sample['ime'] == (op == 'dismiss'))
+                if op in ('dismiss', 'dismiss-fresh', 'keyboard-dismissed', 'fresh-keyboard-dismissed'):
+                    require(sample['ime'] == op.startswith('dismiss'))
     require(set(boxes) == roles and set(sample) == keys)
     if 'row' in boxes:
         require(inside(boxes['row'], boxes['list']))
@@ -168,14 +191,15 @@ def unique_pairs(pairs):
 
 
 class Channel:
-    def __init__(self, stream, attempt):
+    def __init__(self, stream, attempt, kind):
+        self.steps = STEPS[kind]
         self.stream, self.attempt = stream, attempt
         self.pid = None
         self.time = self.seq = self.step = 0
         self.packets = []
 
     def call(self, op, **fields):
-        base = STEPS[self.step]
+        base = self.steps[self.step]
         require(op == base)
         identity = dict(attempt=self.attempt, seq=self.seq, op=op)
         if self.seq:
@@ -199,7 +223,7 @@ class Channel:
 
 
 class Controls:
-    """Only the en-S/zh-S surface of run_journey. No legacy device fallbacks."""
+    """S and H use only the instrumentation channel. No legacy device fallbacks."""
 
     def __init__(self, relay, channel, seed):
         self.relay, self.trace, self.channel, self.seed = relay, relay.trace, channel, seed
@@ -208,8 +232,8 @@ class Controls:
 
     def call(self, op, **payload):
         require(not self.trace.find('probe-unresolved') and not self.trace.find('unauthorized'))
-        observe = op.startswith('S-') or op in ('language-and-seed', 'keyboard-dismissed')
-        if observe:
+        observe = observation(op)
+        if observe and op not in RETURNS:
             self.trace('capture-start', name=op)
         if op in ('connect', 'sign-in'):
             self.trace('startup-action', name=op)
@@ -239,7 +263,8 @@ class Controls:
     def click(self, label, fallback, before_tap=None):
         if before_tap:
             before_tap()
-        self.call({('New chat', '新对话'): 'new', ('Back', '返回'): 'leave'}[label, fallback])
+        leave = 'leave-held' if self.relay.kind == 'H' else 'leave'
+        self.call({('New chat', '新对话'): 'new', ('Back', '返回'): leave}[label, fallback])
 
     def chat(self, title):
         require(title == 'Untitled')
@@ -262,7 +287,7 @@ class Controls:
         self.trace('physical-send-tap')
 
     def observe_reply(self, name):
-        require(name in REPLIES and self.snap(name)['reply'])
+        require(name in ('S-in-place-reply', 'S-normal-reply', *RETURNS) and self.snap(name)['reply'])
 
     def open_seed(self, title):
         require(title == self.seed['title'])
@@ -270,27 +295,33 @@ class Controls:
         self.opens += 1
 
     def keyboard_back(self, text):
-        require(text == OTHER)
-        self.call('dismiss')
-        self.snap('keyboard-dismissed')
+        require(text in (OTHER, FRESH))
+        self.call('dismiss' if text == OTHER else 'dismiss-fresh')
+        self.snap('keyboard-dismissed' if text == OTHER else 'fresh-keyboard-dismissed')
         self.trace('system-back', phase='ime-dismissal', result='keyboard-dismissed', foreground='app',
-                   keyboardAfter=False, draft=digest(OTHER), page='chat')
+                   keyboardAfter=False, draft=digest(text), page='chat')
 
     def back_icon(self):
-        self.call(('back', 'return')[self.back_count])
+        self.call(BACKS[self.back_count])
         self.back_count += 1
 
+    def replace_first_draft(self):
+        self.trace('replace-touch', draft=digest(FRESH))
+        self.call('replace')
+
     def reopen_reply(self, title, name):
-        require(title == FIRST and name == 'S-normal-reply')
+        require(title == FIRST and name in ('S-normal-reply', *RETURNS))
         self.snap(name + '-list')
         self.trace('reopen-touch', name=name, titleHash=digest(FIRST))
-        self.call('reopen')
+        if name in RETURNS:
+            self.trace('capture-start', name=name)
+        self.call(RETURNS.get(name, 'reopen'))
         self.observe_reply(name)
 
 
 @contextmanager
 def session(relay, seed, proof):
-    require(relay.kind == 'S' and preflight() == proof['serial'] and proof['runner'] == COMPONENT)
+    require(relay.kind in STEPS and preflight() == proof['serial'] and proof['runner'] == COMPONENT)
     installed(APP, proof['apkSha256'])
     installed(APP + '.test', proof['controlsSha256'])
     trace = relay.trace
@@ -311,13 +342,14 @@ def session(relay, seed, proof):
             require(adb('shell', 'pm', 'clear', APP) == 'Success')
             trace('startup-result', name='clear', result='ok')
             trace('startup-command', name='start')
-            cmd = ['adb', 'shell', 'am', 'instrument', '-w', '-e', 'port', str(port), '-e', 'attempt', attempt, COMPONENT]
+            cmd = ['adb', 'shell', 'am', 'instrument', '-w', '-e', 'port', str(port), '-e', 'attempt', attempt,
+                   '-e', 'kind', relay.kind, COMPONENT]
             process = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             try:
                 with listener.accept()[0] as connection:
                     connection.settimeout(30)
                     with connection.makefile('rwb') as stream:
-                        channel = Channel(stream, attempt)
+                        channel = Channel(stream, attempt, relay.kind)
                         channel.call('start')
                         require(adb('shell', 'pidof', APP) == str(channel.pid) and process.poll() is None)
                         trace('startup-result', name='start', result='ok', pid=str(channel.pid))
@@ -325,7 +357,7 @@ def session(relay, seed, proof):
                         yield device
                         require(adb('shell', 'pidof', APP) == str(channel.pid) and process.poll() is None)
                         device.call('finish')
-                        require(channel.step == len(STEPS) and not stream.read(1))
+                        require(channel.step == len(channel.steps) and not stream.read(1))
                 require(process.wait(timeout=15) == 0)
                 trace('controls-finished', pid=str(channel.pid), attempt=attempt, count=channel.seq)
             finally:
@@ -350,7 +382,9 @@ class HostRun:
     channel: Channel
 
     def verify(self, out, name, qa):
-        require(out == self.out and name in ('en-S', 'zh-S') and qa == self.source['qa'])
+        require(out == self.out and name in CASES and qa == self.source['qa'])
+        kind = name[-1]
+        steps = STEPS[kind]
         require(self.source == build_proof(self.checkout, out.parent / 'first-controls', out, qa))
         proof = self.installation
         require(proof == json.loads((out / 'installed.json').read_bytes(), object_pairs_hook=unique_pairs))
@@ -377,8 +411,8 @@ class HostRun:
         for listener in matches(events, 'listener-started'):
             require(ordered(listener, single(events, 'listener-stopped', port=listener['port'])))
         seed, created = expected['seed']['sid'], single(events, 'created')['sid']
-        require(created != seed and self.channel.step == len(STEPS) and self.channel.attempt == attempt)
-        require([p['op'] for p in self.channel.packets] == list(STEPS))
+        require(created != seed and self.channel.step == len(steps) and self.channel.attempt == attempt)
+        require([p['op'] for p in self.channel.packets] == list(steps))
         previous = start
         for i, packet in enumerate(self.channel.packets):
             require(packet['seq'] == i and packet['attempt'] == attempt and str(packet['pid']) == pid)
@@ -394,9 +428,10 @@ class HostRun:
             sample = packet['sample']
             validate(op, sample)
             if op in LISTS:
-                require(sample['row'] == (created if op in ('S-normal-reply-list', 'reopen') else seed))
+                target = op in TARGET_LISTS or op == 'reopen' or op in RETURNS.values()
+                require(sample['row'] == (created if target else seed))
                 require(op == 'settings' or sample['language'] == name[:2])
-            if op.startswith('S-') or op in ('language-and-seed', 'keyboard-dismissed'):
+            if observation(op):
                 view = single(events, 'frame', name=op, controlSeq=i, pid=pid, activity=MAIN, foreground='app',
                               keyboard=sample['ime'], controls=sample)
                 require(ordered(single(events, 'capture-start', name=op), begin, end, view))
@@ -404,13 +439,30 @@ class HostRun:
                 view = single(events, 'control-action', name=op, controlSeq=i, controls=sample)
                 require(ordered(end, view))
             previous = view
-        require(ordered(previous, close) and len(matches(events, 'control-begin')) == len(matches(events, 'control-end')) == len(STEPS)-1
-                and len(matches(events, 'frame')) == len(matches(events, 'capture-start')) == 9
-                and len(matches(events, 'control-action')) == 14)
+        frames = sum(map(observation, steps))
+        require(ordered(previous, close) and len(matches(events, 'control-begin')) == len(matches(events, 'control-end')) == len(steps)-1
+                and len(matches(events, 'frame')) == len(matches(events, 'capture-start')) == frames
+                and len(matches(events, 'control-action')) == len(steps)-frames-4)
         for action, event in [('new', 'create'), ('send', 'prompt')]:
             require(ordered(single(events, 'control-begin', name=action), single(events, event)))
         require(ordered(single(events, 'control-begin', name='open-seed'), single(events, 'control-end', name='enter-other'),
                         single(events, 'control-begin', name='dismiss'), single(events, 'frame', name='keyboard-dismissed'),
-                        single(events, 'control-begin', name='restore-seed'), single(events, 'frame', name='S-other-chat-draft-restored')))
+                        single(events, 'control-begin', name='restore-seed'), single(events, 'frame', name=kind + '-other-chat-draft-restored')))
         for op in ('dismiss', 'keyboard-dismissed'):
-            require(self.channel.packets[STEPS.index(op)]['sample']['draft'] == 'other')
+            require(self.channel.packets[steps.index(op)]['sample']['draft'] == 'other')
+        if kind == 'H':
+            for op in ('dismiss-fresh', 'fresh-keyboard-dismissed'):
+                require(self.channel.packets[steps.index(op)]['sample']['draft'] == 'fresh')
+            for channel in ('http', 'sse'):
+                require(ordered(single(events, 'leave-touch-start'), single(events, 'control-begin', name='leave-held'),
+                                single(events, 'closed', channel=channel), single(events, 'model-release')))
+            for label, action in RETURNS.items():
+                begin, end = (single(events, event, name=action) for event in ('control-begin', 'control-end'))
+                requests = [r for r in matches(events, 'request', method='GET', path='/api/sessions/' + created)
+                            if ordered(begin, r, end)]
+                require(len(requests) == 1)
+                require(ordered(single(events, 'reopen-touch', name=label), single(events, 'capture-start', name=label),
+                                begin, requests[0], single(events, 'wire', channel='snapshot', xid=requests[0]['xid']),
+                                end, single(events, 'frame', name=label)))
+            require(ordered(single(events, 'replace-touch'), single(events, 'control-begin', name='replace'),
+                            single(events, 'draft', sid=created, draft=digest(FRESH))))

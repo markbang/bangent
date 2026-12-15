@@ -29,10 +29,11 @@ PHASE5_TREE = 'e3f61efb3a15ffb72256fedd373e853f25177e22'
 PHASE6_TREE = '34da4c03581dbe3c65abe50e9fa975f41365b7a1'
 PHASE7_TREE = 'c745a7bbc72f111cab42966bb8844373415b5504'
 PHASE8_TREE = '69a85ab17aa7faf36a6b7a003cb07c89f589547f'
+PHASE9_TREE = 'deb6dc1c904153b6d0085024f6c290f3e346d95d'
 PINS = {'candidate': BASE, 'candidate-tree': TREE, 'prior-qa-tree': QA_TREES[-1], 'join-tree': JOIN_TREE,
         'phase1-tree': PHASE1_TREE, 'phase2-tree': PHASE2_TREE, 'phase3-tree': PHASE3_TREE,
         'phase4-tree': PHASE4_TREE, 'phase5-tree': PHASE5_TREE, 'phase6-tree': PHASE6_TREE, 'phase7-tree': PHASE7_TREE,
-        'phase8-tree': PHASE8_TREE}
+        'phase8-tree': PHASE8_TREE, 'phase9-tree': PHASE9_TREE}
 CONTROLS_PATHS = {'apps/android/first-controls/' + name for name in (
     'Controls.kt', 'Probe.kt', 'build.sh', 'runner.gradle',
 )} | {'apps/android/scripts/first_controls.py'}
@@ -72,8 +73,12 @@ def source_manifest(qa_sha):
         return set(paths.rstrip('\0').split('\0')) if paths else set()
 
     if qa_sha != git('rev-parse', 'HEAD') or len(commit('HEAD')) != 2:
-        raise ValueError('Expected the exact dispatched SHA with nine single-parent QA deltas above the join')
-    qa_tree, phase8 = commit('HEAD')
+        raise ValueError('Expected the exact dispatched SHA with ten single-parent QA deltas above the join')
+    qa_tree, phase9 = commit('HEAD')
+    ninth = commit(phase9)
+    if len(ninth) != 2 or ninth[0] != PHASE9_TREE:
+        raise ValueError('Expected the reviewed S host and control delta as the single parent')
+    phase8 = ninth[1]
     eighth = commit(phase8)
     if len(eighth) != 2 or eighth[0] != PHASE8_TREE:
         raise ValueError('Expected the reviewed independent controls delta as the single parent')
@@ -120,7 +125,7 @@ def source_manifest(qa_sha):
     allowed = QA_PATHS | CONTROLS_PATHS
     live_paths = (allowed - {'apps/android/scripts/first_diagnostics.py', 'docs/qa/qa.md', 'docs/qa/evidence-index.md',
                              'apps/android/first-controls/build.sh', 'apps/android/first-controls/runner.gradle'})
-    if (changed(phase8) != live_paths
+    if (changed(phase9) != live_paths or changed(phase8, phase9) != live_paths
             or changed(phase7, phase8) != CONTROLS_PATHS | {'apps/android/scripts/first_check.py', 'apps/android/scripts/first_host_test.py'}
             or changed(phase6, phase8) != allowed - {'apps/android/scripts/first-native.sh', 'apps/android/scripts/first_diagnostics.py'}
             or not changed(phase5) <= allowed or not changed(phase4) <= allowed
@@ -128,7 +133,7 @@ def source_manifest(qa_sha):
             or not changed(phase1) <= allowed or not changed(join) <= allowed
             or not changed(BASE) <= allowed | {'.github/workflows/android-emulator-qa.yml'}):
         raise ValueError('Unexpected path outside the reviewed QA overlay or incomplete delta')
-    return {'qa': qa_sha, 'qa-tree': qa_tree, 'phase8': phase8, 'phase7': phase7, 'phase6': phase6, 'phase5': phase5, 'phase4': phase4,
+    return {'qa': qa_sha, 'qa-tree': qa_tree, 'phase9': phase9, 'phase8': phase8, 'phase7': phase7, 'phase6': phase6, 'phase5': phase5, 'phase4': phase4,
             'phase3': phase3, 'phase2': phase2, 'phase1': phase1,
             'join': join, 'prior-qa': prior, **PINS}
 
@@ -841,7 +846,7 @@ def evaluate_case(name, events, directory=None, live=None):
             def editor(label):
                 if live is not None:
                     if captured(label) and 'editor' in ui[label]['boxes']:
-                        return {'first': FIRST, 'other': OTHER, 'empty': '', 'unmatched': 'unmatched'}[ui[label]['draft']]
+                        return {'first': FIRST, 'other': OTHER, 'fresh': FRESH, 'empty': '', 'unmatched': 'unmatched'}[ui[label]['draft']]
                     return None
                 values = [n.get('text') for n in ui.get(label, []) if n.get('class') == 'android.widget.EditText']
                 if (captured(label) and len(values) == 1 and isinstance(values[0], str)
@@ -995,7 +1000,7 @@ def evaluate_case(name, events, directory=None, live=None):
                      'held-confirmations-pi-receipt-missing')
                 held_inventory = single(events, 'inventory', stage='H-confirmations-held')
                 held_ui = captured('H-both-confirmations-withheld')
-                flow_ok = need(initial_ok and stream_ok and held_record and held_record['api']['receipts'] == [rid]
+                flow_ok = need(initial_ok and stream_ok and reads_ok and held_record and held_record['api']['receipts'] == [rid]
                      and held_record['api']['running'] is True and held_record['api']['draftHash'] == digest(FIRST)
                      and [e['data'] for e in held_record['sessionEntries'] if e.get('customType') == 'bangent_prompt'] == proof_rid
                      and ordered(held_inventory, held_ui, leave, left, other_saved, model_release, settled, released)
@@ -1024,7 +1029,9 @@ def evaluate_case(name, events, directory=None, live=None):
                      and old['api']['draftHash'] == old['db']['draftHash'] == digest(FIRST)
                      and ordered(second_return, single(events, 'inventory', stage='H-before-replacement'), replace,
                                  new_put, new_wire, single(events, 'draft-persisted', sid=sid, draft=digest(FRESH)), replacement)
-                     and editor('H-new-draft-after-return') == FRESH and labeled('H-new-draft-after-return', 'ack: ' + FIRST),
+                     and editor('H-new-draft-after-return') == FRESH
+                     and (ui['H-new-draft-after-return']['reply'] and not ui['H-new-draft-after-return']['stop']
+                          if live is not None else labeled('H-new-draft-after-return', 'ack: ' + FIRST)),
                      'old-to-new-draft-replacement-unproven')
                 last = observed_reply('H-new-draft-after-reopen', replacement, FRESH, 'draft-not-restored:H-new-draft-after-reopen')
                 writes = [initial_put, post, other_put, new_put]
@@ -1097,7 +1104,7 @@ def evaluate_selection(out, selection, qa_sha, live=None):
     else:
         source = read_source(source_path)
         if (source.get('qa') != qa_sha or not PINS.items() <= source.items() or source.get('verified-pristine') != 'true'
-                or not all(re.fullmatch(r'[0-9a-f]{40}', source.get(key, '')) for key in ('qa', 'qa-tree', 'phase8', 'phase7', 'phase6', 'phase5', 'phase4', 'phase3', 'phase2', 'phase1', 'prior-qa', 'join'))
+                or not all(re.fullmatch(r'[0-9a-f]{40}', source.get(key, '')) for key in ('qa', 'qa-tree', 'phase9', 'phase8', 'phase7', 'phase6', 'phase5', 'phase4', 'phase3', 'phase2', 'phase1', 'prior-qa', 'join'))
                 or not is_digest(source.get('archive-sha256'))):
             report['probeFailures'].append('source-provenance-mismatch')
         installed_path = out / 'installed.json'

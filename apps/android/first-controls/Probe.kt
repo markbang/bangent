@@ -19,6 +19,7 @@ import org.json.JSONObject
 
 internal const val FIRST = "FirstLetter23"
 internal const val OTHER = "NextDraft23"
+internal const val FRESH = "ReturnDraft23"
 internal class NotReady : Exception()
 private fun ready(ok: Boolean) { if (!ok) throw NotReady() }
 private typealias Node = SemanticsNode
@@ -208,8 +209,9 @@ internal class Probe(activity: Activity, private val fixture: Fixture) {
                 return tap(root.one { it.label(loc("New chat", "新对话")) })
             }
             "open-seed", "restore-seed" -> return tap(listing(seed = true))
-            "reopen" -> return tap(listing(seed = false))
-            "language-and-seed", "S-normal-reply-list" -> listing(seed = op == "language-and-seed")
+            "reopen", "reopen-first", "reopen-second", "reopen-fresh" -> return tap(listing(seed = false))
+            "language-and-seed", "S-normal-reply-list", "H-return-to-submitted-chat-list", "H-second-return-list",
+            "H-new-draft-after-reopen-list" -> listing(seed = op == "language-and-seed")
             else -> error("navigation")
         }
         return result
@@ -230,35 +232,64 @@ internal class Probe(activity: Activity, private val fixture: Fixture) {
         val head = root.one { it.config.getOrNull(SemanticsActions.OnClick)?.label == loc("View chat details", "查看对话信息") }
         mark("title", head.one { it.label(title) })
     }
-    fun focus(first: Boolean): Observation {
+    private fun editTarget(op: String): Node {
         val field = detail()
-        header(if (first) "Untitled" else fixture.seed)
-        mark("touch", field)
+        header(when (op) {
+            "enter-first" -> "Untitled"
+            "enter-other" -> fixture.seed
+            "replace" -> FIRST
+            else -> error("edit")
+        })
+        return field
+    }
+    fun focus(op: String): Observation {
+        mark("touch", editTarget(op))
         return result
     }
-    fun enter(first: Boolean) {
-        val field = detail()
-        header(if (first) "Untitled" else fixture.seed)
+    fun enter(op: String) {
+        val field = editTarget(op)
         ready(field.config.getOrNull(SemanticsProperties.Focused) == true && result.ime)
-        ready(field.config.getOrNull(SemanticsProperties.EditableText)?.text == "")
-        input(field, if (first) FIRST else OTHER)
+        if (op != "replace") ready(field.config.getOrNull(SemanticsProperties.EditableText)?.text == "")
+        input(field, when (op) {
+            "enter-first" -> FIRST
+            "enter-other" -> OTHER
+            "replace" -> FRESH
+            else -> error("edit")
+        })
+    }
+    fun firstLoaded(op: String): Observation? {
+        noForm()
+        if (listTag() != null || root.find { it.tag("chat_thread") } == null) return null
+        if (root.find { it.label("ack: $FIRST") } == null) return null
+        return chat(op).also { ready(it.reply == true) }
     }
     fun chat(op: String): Observation {
         val field = detail()
-        val other = op in setOf("S-other-chat-new-draft", "S-other-chat-draft-restored", "dismiss", "keyboard-dismissed", "back", "return")
-        val before = op == "S-before-send" || op == "send"
+        val other = op in setOf("S-other-chat-new-draft", "S-other-chat-draft-restored", "H-other-chat-new-draft",
+            "H-other-chat-draft-restored", "dismiss", "keyboard-dismissed", "back", "return")
+        val before = op == "S-before-send" || op == "H-before-send" || op == "send"
+        val held = op == "H-both-confirmations-withheld" || op == "leave-held"
         val running = op == "S-running"
         when {
             other -> header(fixture.seed)
-            before -> header("Untitled")
-            op == "S-normal-reply" -> header(FIRST)
+            before || held -> header("Untitled")
+            op != "S-in-place-reply" && op != "leave" && !running -> header(FIRST)
         }
         result.draft = when (field.config.getOrNull(SemanticsProperties.EditableText)?.text) {
             null -> throw NotReady()
             "" -> "empty"
             FIRST -> "first"
             OTHER -> "other"
+            FRESH -> "fresh"
             else -> "unmatched"
+        }
+        if (held) {
+            // No receipt has reached Android. This page still has the empty-state heading, not a transcript.
+            ready(root.find { it.tag("chat_thread") || it.description(loc("Stop", "停止")) ||
+                it.description(loc("Send", "发送")) || it.label("ack: $FIRST") } == null)
+            mark("empty", root.one { it.label(loc("Say hello", "打个招呼")) })
+            mark("sending", root.one { it.description(loc("Working…", "正在工作…")) })
+            return if (op == "leave-held") tap(back() ?: throw NotReady()) else result
         }
         if (before) {
             val send = enabled(root.one { it.description(loc("Send", "发送")) }.action())
@@ -290,9 +321,9 @@ internal class Probe(activity: Activity, private val fixture: Fixture) {
             mark("copy", enabled(thread.one { it.description(loc("Copy prompt", "复制提示词")) }.action()))
         }
         return when (op) {
-            "back", "return", "leave" -> tap(back() ?: throw NotReady())
-            "dismiss" -> { ready(result.ime); result }
-            "keyboard-dismissed" -> { ready(!result.ime); result }
+            "back", "return", "leave", "back-again", "back-fresh" -> tap(back() ?: throw NotReady())
+            "dismiss", "dismiss-fresh" -> { ready(result.ime); result }
+            "keyboard-dismissed", "fresh-keyboard-dismissed" -> { ready(!result.ime); result }
             else -> result
         }
     }
