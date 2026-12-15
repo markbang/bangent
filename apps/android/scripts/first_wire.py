@@ -23,7 +23,8 @@ from uuid import uuid4
 from xml.etree import ElementTree as ET
 import runpy
 
-from first_check import FIRST, OTHER, FRESH, LATE_FRAMES, chat_rows, create_consumption, create_return, list_page, page_identity, read_source, valid_listing
+from first_check import (FIRST, OTHER, FRESH, LATE_FRAMES, chat_rows, create_consumption, create_return,
+                         issued_to, list_page, page_identity, read_source, startup_proven, valid_listing)
 from first_diagnostics import FAKE_KEY, FIXTURE_LOGIN as LOGIN, redact, save_stream
 
 ROOT = Path(__file__).resolve().parent
@@ -219,7 +220,7 @@ def backend(checkout, trace):
                 return False
         wait('health-and-fake-pi', ready, seconds=20)
         api.read('/api/auth/setup', LOGIN, 201)
-        trace('backend', provider='pi', model='fake/fake-1')
+        trace('backend', provider='pi', model='fake/fake-1', attempt=uuid4().hex, service=uuid4().hex)
         yield api, root, model_gate
 
 
@@ -395,9 +396,75 @@ class FixtureServer(ThreadingHTTPServer):
             print(redact(traceback.format_exc(), PROCESS_SECRETS), file=sys.stderr)
 
 
+class LoginWindow:
+    """One setup owner, one seed and one fresh login in the case's private SQLite database."""
+
+    def __init__(self, root, seed, origin, trace):
+        self.file = root / 'db'
+        self.identity = self.file.lstat()
+        check(S_ISREG(self.identity.st_mode), 'login-db-file')
+        self.seed, self.trace = seed, trace
+        backend, = trace.find('backend')
+        self.scope = dict(attempt=backend['attempt'], service=backend['service'], origin=origin)
+        self.before = self.rows()
+        check(len(self.before) == 1, 'login-setup-not-isolated')
+        self.owner = self.before[0][1]
+        self.account = None
+
+    def check_list(self):
+        check(self.account is not None and self.rows() == self.account['after'], 'login-list-source-changed')
+
+    def rows(self):
+        check(os.path.samestat(self.identity, self.file.lstat()), 'login-db-replaced')
+        with closing(sqlite3.connect(self.file.as_uri() + '?mode=ro', uri=True)) as db:
+            db.execute('BEGIN')
+            owners = db.execute('SELECT user_id FROM users WHERE email = ? AND (SELECT count(*) FROM users) = 1',
+                                (LOGIN['email'].strip().lower(),)).fetchall()
+            check(len(owners) == 1, 'login-unexpected-owner')
+            owner = owners[0][0]
+            check(db.execute('SELECT session_id, user_id FROM sessions').fetchall() == [(self.seed, owner)],
+                  'login-seed-owner')
+            rows = [list(row) for row in db.execute('SELECT rowid, user_id FROM auth_sessions ORDER BY rowid')]
+            check(all(user == owner for _, user in rows), 'login-authorization-owner')
+            return rows
+
+    def begin(self):
+        check(self.account is None and self.rows() == self.before, 'login-before-changed')
+
+    def finish(self, xid):
+        after = self.rows()
+        check(self.account is None and issued_to(self.owner, self.before, after), 'login-issuance-unproven')
+        end = self.trace('auth-boundary', xid=xid)
+        self.account = dict(**self.scope, xid=xid, at=end['seq'], before=self.before, after=after)
+        artifact(self.trace, 'owner-issuance.json', self.account)
+
+
+def splice_stream(source, destination, remaining=None):
+    # Linux socket -> pipe -> socket. No Python buffer, file, body parser or read fallback.
+    reader, writer = os.pipe()
+    try:
+        while remaining != 0:
+            check(select([source], [], [], 45)[0], 'opaque-source-timeout')
+            count = os.splice(source.fileno(), writer, remaining or 65536)
+            if not count:
+                check(remaining is None, 'opaque-short-body')
+                return
+            if remaining is not None:
+                remaining -= count
+            while count:
+                check(select([], [destination], [], 45)[1], 'opaque-destination-timeout')
+                written = os.splice(reader, destination.fileno(), count)
+                check(written, 'opaque-short-write')
+                count -= written
+    finally:
+        os.close(reader)
+        os.close(writer)
+
+
 class Relay(FixtureServer):
     def __init__(self, port, trace, kind):
         super().__init__(Handler, port, trace)
+        self.login = None
         self.kind = kind
         self.origin = f'http://127.0.0.1:{self.server_port}'
         self.target = None
@@ -545,9 +612,60 @@ class Handler(BaseHTTPRequestHandler):
             if receipt or lifecycle:
                 r.trace('wire', channel='sse' if receipt else 'lifecycle', **fields)
 
+    def preparation(self, window):
+        r, path = self.server, self.path
+        self.close_connection = True
+        login = path == '/api/auth/login'
+        state = path == '/api/auth/state'
+        lengths = self.headers.get_all('Content-Length', [])
+        try:
+            check(hasattr(os, 'splice') and window.scope['origin'] == r.origin and self.command == ('POST' if login else 'GET')
+                  and self.client_address[0] == '127.0.0.1' and self.connection.getsockname()[1] == r.server_port
+                  and self.headers.get_all('Host') == [r.origin.removeprefix('http://')]
+                  and self.headers.get_all('Origin') == [r.origin]
+                  and self.headers.get('User-Agent', '').startswith('Bangent-Android/')
+                  and not any(k in self.headers for k in ('Authorization', 'Transfer-Encoding', 'Expect')),
+                  'preparation-endpoint')
+            if login:
+                check(len(lengths) == 1 and re.fullmatch('[1-9][0-9]{0,4}', lengths[0])
+                      and self.headers.get_content_type() == 'application/json', 'login-framing')
+            else:
+                check(lengths in ([], ['0']), 'preparation-body')
+            xid = uuid4().hex
+            with r.trace.lock:
+                if login or state:
+                    actions = ['connect', 'sign-in'] if login else ['connect']
+                    paths = ['/api/health', '/api/auth/state'] if login else ['/api/health']
+                    check('Cookie' not in self.headers and 'x-csrf-token' not in self.headers
+                          and not r.trace.find('probe-unresolved') and not r.trace.find('startup-failed')
+                          and [e['name'] for e in r.trace.find('startup-action')] == actions
+                          and [e['path'] for e in r.trace.find('request')] == paths, 'preparation-sequence')
+                else:
+                    check(window.account is not None, 'navigation-before-login')
+                r.trace('request', xid=xid, source='android', method=self.command, path=path,
+                        host=self.headers['Host'], origin=r.origin, localPort=r.server_port, peerHost='127.0.0.1')
+            if login:
+                window.begin()
+            with r.connection() as upstream:
+                headers = {k: v for k, v in self.headers.items() if k.lower() not in HOP}
+                headers['Connection'] = 'close'
+                if login:
+                    headers['Content-Length'] = lengths[0]
+                upstream.request(self.command, path, headers=headers)
+                if login:
+                    splice_stream(self.connection, upstream.sock, int(lengths[0]))
+                    check(select([upstream.sock], [], [], 45)[0], 'login-response-timeout')
+                    window.finish(xid)
+                splice_stream(upstream.sock, self.connection)
+        except Exception:
+            r.trace('probe-unresolved', reason='preparation-unproven')
+
     def relay(self):
         r = self.server
         path = self.path.split('?')[0]
+        if getattr(r, 'login', None) is not None and self.path in (
+                '/api/auth/state', '/api/auth/login', '/api/projects', '/api/settings', '/api/settings/extensions'):
+            return self.preparation(r.login)
         if not (path == '/api/health' or path == SESSIONS or path.startswith(SESSIONS + '/')):
             self.close_connection = True
             r.trace('probe-unresolved', reason='request-content-unproven')
@@ -573,6 +691,8 @@ class Handler(BaseHTTPRequestHandler):
         meta = {}
         if path == SESSIONS and self.command == 'GET':
             meta['subscription'] = self.headers.get('Accept') == 'text/event-stream'
+            if r.login is not None and not meta['subscription'] and not r.trace.find('list'):
+                r.login.check_list()
         if r.kind in ('C', 'H', 'S') and endpoint == 'events' and self.headers.get('last-event-id'):
             meta['lastEventIdHash'] = digest(self.headers['last-event-id'])
         r.trace('request', xid=xid, source=source, method=self.command, path=path,
@@ -935,7 +1055,7 @@ class Startup:
         self.trace('startup-result', name=name, result='ok' if ok else 'rejected')
         check(ok, 'startup-rejected:' + name)
 
-    def tap(self, role):
+    def tap(self, role, text=None):
         self.phase = role
 
         def target():
@@ -964,16 +1084,18 @@ class Startup:
                     raise ObservationUnavailable('keyboard-state-unproven')
             self.trace('startup-action', name=role)
         self.device.tap({'bounds': '[%d,%d][%d,%d]' % tuple(item['bounds'])})
+        if text is not None:
+            if target() is None:
+                raise ObservationUnavailable('input-target-lost')
+            self.device.type_text(text)
 
     def login(self):
         self.command('clear', 'pm', 'clear', APP)
         self.command('start', 'am', 'start', '-W', '-n', f'{APP}/.MainActivity', timeout=30)
-        self.tap('address')
-        self.device.type_text(self.device.origin)
+        self.tap('address', self.device.origin)
         self.tap('connect')
         for role in ('email', 'password'):
-            self.tap(role)
-            self.device.type_text(LOGIN[role])
+            self.tap(role, LOGIN[role])
         self.tap('sign-in')
 
 
@@ -1075,6 +1197,9 @@ def case(name, checkout, evidence):
         with backend(checkout, trace) as (api, root, model_gate):
             sid_seed, seed_title = api.seed(trace)
             with Relay(api.port, trace, kind) as relay:
+                login = relay.login = LoginWindow(root, sid_seed, relay.origin, trace)
+                expected = dict(**login.scope, case=name, owner=login.owner,
+                                seed=dict(sid=sid_seed, title=seed_title, rid=trace.find('seed')[0]['rid']))
                 relay.model_gate = model_gate
                 device = Device(out, relay.origin, trace)
                 with journey(relay):
@@ -1086,6 +1211,8 @@ def case(name, checkout, evidence):
                     except Exception:
                         capture_failure(device)
                         raise
+                check(startup_proven(name, trace.events, (expected, {'account': login.account}), relay.origin),
+                      'startup-not-proven')
     except ObservationUnavailable as failure:
         trace('probe-unresolved', reason=error_code(failure))
         raise

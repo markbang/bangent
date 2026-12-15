@@ -26,9 +26,10 @@ PHASE2_TREE = '4a2a227d2b6cafc7826df50451c6fa2a2b297614'
 PHASE3_TREE = 'a95fa182ef283b8354282375268e429cee534280'
 PHASE4_TREE = 'cbddca2ed6c22b4f670d66f2b2076c097c7145f5'
 PHASE5_TREE = 'e3f61efb3a15ffb72256fedd373e853f25177e22'
+PHASE6_TREE = '34da4c03581dbe3c65abe50e9fa975f41365b7a1'
 PINS = {'candidate': BASE, 'candidate-tree': TREE, 'prior-qa-tree': QA_TREES[-1], 'join-tree': JOIN_TREE,
         'phase1-tree': PHASE1_TREE, 'phase2-tree': PHASE2_TREE, 'phase3-tree': PHASE3_TREE,
-        'phase4-tree': PHASE4_TREE, 'phase5-tree': PHASE5_TREE}
+        'phase4-tree': PHASE4_TREE, 'phase5-tree': PHASE5_TREE, 'phase6-tree': PHASE6_TREE}
 QA_PATHS = {'apps/android/scripts/' + name for name in (
     'first-native.sh', 'first_check.py', 'first_diagnostics.py', 'first_host_test.py', 'first_wire.py',
 )} | {'docs/qa/qa.md', 'docs/qa/evidence-index.md'}
@@ -65,8 +66,12 @@ def source_manifest(qa_sha):
         return set(paths.rstrip('\0').split('\0')) if paths else set()
 
     if qa_sha != git('rev-parse', 'HEAD') or len(commit('HEAD')) != 2:
-        raise ValueError('Expected the exact dispatched SHA with six single-parent QA deltas above the join')
-    qa_tree, phase5 = commit('HEAD')
+        raise ValueError('Expected the exact dispatched SHA with seven single-parent QA deltas above the join')
+    qa_tree, phase6 = commit('HEAD')
+    sixth = commit(phase6)
+    if len(sixth) != 2 or sixth[0] != PHASE6_TREE:
+        raise ValueError('Expected the reviewed login results QA delta as the single parent')
+    phase5 = sixth[1]
     fifth = commit(phase5)
     if len(fifth) != 2 or fifth[0] != PHASE5_TREE:
         raise ValueError('Expected the reviewed login guard as the single parent')
@@ -98,14 +103,14 @@ def source_manifest(qa_sha):
         current = row[1]
     if current != OLD_BASE or git('rev-parse', OLD_BASE + '^{tree}') != '3f0c62dd3dfbdd391847115e1345c7b8f5814c59':
         raise ValueError('Wrong original QA base')
-    delta = changed(phase5)
+    delta = changed(phase6)
     if (delta != QA_PATHS - {'apps/android/scripts/first-native.sh', 'apps/android/scripts/first_diagnostics.py'}
-            or not changed(phase4) <= QA_PATHS
+            or not changed(phase5) <= QA_PATHS or not changed(phase4) <= QA_PATHS
             or not changed(phase3) <= QA_PATHS or not changed(phase2) <= QA_PATHS
             or not changed(phase1) <= QA_PATHS or not changed(join) <= QA_PATHS
             or not changed(BASE) <= QA_PATHS | {'.github/workflows/android-emulator-qa.yml'}):
         raise ValueError('Unexpected path outside the reviewed QA overlay or incomplete delta')
-    return {'qa': qa_sha, 'qa-tree': qa_tree, 'phase5': phase5, 'phase4': phase4,
+    return {'qa': qa_sha, 'qa-tree': qa_tree, 'phase6': phase6, 'phase5': phase5, 'phase4': phase4,
             'phase3': phase3, 'phase2': phase2, 'phase1': phase1,
             'join': join, 'prior-qa': prior, **PINS}
 
@@ -315,14 +320,22 @@ def login_observations(directory):
     return None
 
 
+def issued_to(owner, before, after):
+    return (isinstance(owner, str) and bool(owner) and isinstance(before, list) and len(before) == 1
+            and isinstance(after, list) and len(after) == 2 and after[:1] == before
+            and all(isinstance(row, list) and len(row) == 2 and type(row[0]) is int and row[0] > 0
+                    and row[1] == owner for row in before + after) and after[1][0] > before[0][0])
+
+
 def startup_proven(name, events, proof, origin):
     expected, observed = proof
     seed = single(events, 'seed')
     backend = single(events, 'backend')
     scope = dict(attempt=expected['attempt'], service=expected['service'], origin=origin)
-    if (expected['case'] != name or origin != expected['origin'] or not scope.items() <= backend.items()
+    if (expected['case'] != name or origin != expected['origin'] or backend.get('origin', origin) != origin
+            or any(not scope[k] or backend.get(k) != scope[k] for k in ('attempt', 'service'))
             or not expected['seed'].items() <= seed.items() or not isinstance(observed, dict)
-            or set(observed) != {'actions', 'account', 'listing'}):
+            or set(observed) != {'account'}):
         return False
     commands = [e for e in events if e['event'] in ('startup-command', 'startup-result')]
     if [(e['event'], e.get('name'), e.get('result')) for e in commands] != [
@@ -339,45 +352,28 @@ def startup_proven(name, events, proof, origin):
             or any(matches(events, event) for event in ('startup-failed', 'startup-sample', 'startup-diagnostic',
                    'startup-diagnostic-error', 'probe-unresolved', 'login-result', 'signed-in'))):
         return False
-    taps = observed['actions']
-    if not isinstance(taps, list) or len(taps) != 2:
-        return False
-    for action, tap in zip(actions, taps):
-        if (not isinstance(tap, dict) or type(tap.get('at')) is not int
-                or tap != dict(**scope, role=action['name'], pid=pid, activity=MAIN, at=action['seq'],
-                               bounds=tap.get('bounds'), x=tap.get('x'), y=tap.get('y'))):
-            return False
-        bounds = tap.get('bounds')
-        if not isinstance(bounds, list) or len(bounds) != 4 or not all(type(v) is int for v in bounds):
-            return False
-        left, top, right, bottom = bounds
-        if not (type(tap.get('x')) is type(tap.get('y')) is int and 0 <= left <= tap['x'] < right <= 1080
-                and 0 <= top <= tap['y'] < bottom <= 2400):
-            return False
 
     requests = matches(events, 'request')
     startup = [r for r in requests if r['seq'] < frame['seq']]
-    # Project refresh and the events subscription can overlap the list GET.
-    navigation = [r for r in startup if r.get('method') == 'GET' and (r.get('path') in ('/api/projects', '/api/settings')
-                  or r.get('path') == '/api/sessions' and r.get('subscription') is True)]
+    # The initial GET and a refresh on SSE ready may overlap navigation.
+    navigation = [r for r in startup if r.get('method') == 'GET' and (
+        r.get('path') in ('/api/projects', '/api/settings', '/api/settings/extensions')
+        or r.get('path') == '/api/sessions' and r.get('subscription') is True)]
     path = [r for r in startup if r not in navigation]
-    if [(r.get('method'), r.get('path')) for r in path] != [
-            ('GET', '/api/health'), ('GET', '/api/auth/state'), ('POST', '/api/auth/login'), ('GET', '/api/sessions')]:
+    if [(r.get('method'), r.get('path')) for r in path[:3]] != [
+            ('GET', '/api/health'), ('GET', '/api/auth/state'), ('POST', '/api/auth/login')]:
         return False
-    health, state, login, listing = path
+    health, state, login, *listings = path
     if (any(not r.get('xid') or single(events, 'request', xid=r['xid']) != r or r.get('source') != 'android'
             or r.get('origin') != origin or r.get('host') != origin.removeprefix('http://')
             or r.get('localPort') != int(origin.rsplit(':', 1)[1]) or r.get('peerHost') != '127.0.0.1' for r in startup)
             or any(r.get('path', '').startswith('/api/auth/') for r in requests[len(startup):])):
         return False
     end = single(events, 'auth-boundary')
-    forward = single(events, 'forward', xid=listing['xid'])
-    page = single(events, 'list', xid=listing['xid'])
-    delivery = single(events, 'wire', channel='list', xid=listing['xid'])
     capture = single(events, 'capture-start', name='language-and-seed')
     visible = single(events, 'inventory', stage='seed-visible')
     if not ordered(backend, seed, single(events, 'listener-started'), single(events, 'reverse'), *commands,
-                   actions[0], health, state, actions[1], login, end, listing, forward, page, delivery, capture, frame, visible,
+                   actions[0], health, state, actions[1], login, end, capture, frame, visible,
                    single(events, 'case-finished', name=name), single(events, 'force-stop', result='ok'),
                    single(events, 'reverse-removed')):
         return False
@@ -385,25 +381,23 @@ def startup_proven(name, events, proof, origin):
             or any(row['seq'] < end['seq'] for row in navigation)
             or any(row['seq'] < capture['seq'] for row in matches(events, 'capture-start'))
             or any(row['seq'] < visible['seq'] and row.get('method') != 'GET' for row in requests[len(startup):])
-            or listing.get('subscription') is not False or any(matches(events, 'list', xid=r['xid']) for r in navigation)
-            or page.get('rows') != [dict(id=seed['sid'], titleHash=digest(seed['title']))]):
+            or not listings or len([row for row in matches(events, 'list') if row['seq'] < frame['seq']]) != len(listings)):
         return False
+    for listing in listings:
+        xid = listing['xid']
+        page = single(events, 'list', xid=xid)
+        if (listing['method'] != 'GET' or listing['path'] != '/api/sessions' or listing.get('subscription') is not False
+                or not ordered(end, listing, single(events, 'forward', xid=xid), page,
+                               single(events, 'wire', channel='list', xid=xid), capture)
+                or page.get('rows') != [dict(id=seed['sid'], titleHash=digest(seed['title']))]):
+            return False
 
-    # Public row numbers are meaningful only inside this isolated database. A count alone cannot
-    # attribute an issuance to a specific login or prove which authorization the list GET used.
-    account, link = observed['account'], observed['listing']
-    if not isinstance(account, dict) or not isinstance(link, dict):
+    account = observed['account']
+    if not isinstance(account, dict):
         return False
     before, after = account.get('before'), account.get('after')
-    if (not isinstance(before, list) or len(before) != 1 or not isinstance(after, list) or len(after) != 2
-            or after[:1] != before or not all(isinstance(row, list) and len(row) == 2
-            and type(row[0]) is int and row[0] > 0 and row[1] == expected['owner'] for row in before + after)
-            or after[1][0] <= before[0][0]):
-        return False
-    return (type(account.get('at')) is type(link.get('at')) is int
-            and account == dict(**scope, xid=login['xid'], at=end['seq'], before=before, after=after)
-            and type(link.get('row')) is int and link == dict(**scope, login=login['xid'], row=after[1][0],
-                                                            xid=listing['xid'], at=page['seq']))
+    return (issued_to(expected['owner'], before, after) and type(account.get('at')) is int
+            and account == dict(**scope, xid=login['xid'], at=end['seq'], before=before, after=after))
 
 
 def unresolved():
@@ -1065,7 +1059,7 @@ def evaluate_selection(out, selection, qa_sha):
     else:
         source = read_source(source_path)
         if (source.get('qa') != qa_sha or not PINS.items() <= source.items() or source.get('verified-pristine') != 'true'
-                or not all(re.fullmatch(r'[0-9a-f]{40}', source.get(key, '')) for key in ('qa', 'qa-tree', 'phase5', 'phase4', 'phase3', 'phase2', 'phase1', 'prior-qa', 'join'))
+                or not all(re.fullmatch(r'[0-9a-f]{40}', source.get(key, '')) for key in ('qa', 'qa-tree', 'phase6', 'phase5', 'phase4', 'phase3', 'phase2', 'phase1', 'prior-qa', 'join'))
                 or not is_digest(source.get('archive-sha256'))):
             report['probeFailures'].append('source-provenance-mismatch')
         installed_path = out / 'installed.json'
