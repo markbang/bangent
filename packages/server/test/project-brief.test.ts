@@ -1,4 +1,4 @@
-import type { ForkPoints, SessionAnswer } from '@bangent/protocol'
+import type { ForkPoints, SessionAnswer, SessionListPage } from '@bangent/protocol'
 import { afterEach, expect, test } from 'bun:test'
 import { recentProjectReplies } from '../../agent/src/pi/recent-reply'
 import { assistantText, boot, cleanup, follow, settled, tempBase } from './helpers'
@@ -213,6 +213,38 @@ test('a shared destination or archived source does not carry over private replie
   expect(answer).not.toContain(first)
   expect((await server.call('PATCH', `/api/sessions/${first}`, { archived: true })).status).toBe(200)
   expect(assistantText(await chat(await server.session(), '[[recall]]'))).not.toContain('private project detail')
+}, 30_000)
+
+test('opening the project brief does not displace recent work or add empty chats to history', async () => {
+  server = await boot(tempBase())
+  const history = async () => (await server.call<SessionListPage>('GET', '/api/sessions')).body
+  const sources: Array<string> = []
+  for (const text of ['north gate', 'name cards', 'staff rota']) {
+    const id = await server.session()
+    await chat(id, `[[echo]] ${text}`)
+    sources.unshift(id)
+  }
+  expect((await server.call('PATCH', `/api/sessions/${sources[2]}`, { title: '/brief' })).status).toBe(200)
+  const empty = await server.session()
+  for (const id of [empty, empty, await server.session(), await server.session()]) {
+    await (await editor(id)).answer()
+  }
+  const list = await history()
+  expect(list.sessions.map(row => row.id)).toEqual(sources)
+  expect(list.counts).toEqual({ '.': 3 })
+  const answer = assistantText(await chat(await server.session(), '[[recall]]'))
+  for (const id of sources) {expect(answer).toContain(`/s/${id}`)}
+
+  await (await editor(empty)).answer('Next: write the notice')
+  expect((await history()).sessions).toHaveLength(4)
+  const continued = assistantText(await chat(empty, '[[recall]]'))
+  expect(continued).toContain('Next: write the notice')
+  expect(continued).not.toContain('north gate')
+  const withArgs = await server.session()
+  await (await editor(withArgs, '/brief my words')).answer()
+  expect((await history()).sessions[0]).toMatchObject({ id: withArgs, title: '/brief my words', hasMessages: true })
+  await (await editor(empty)).answer()
+  expect((await history()).sessions[0]).toMatchObject({ id: empty, title: '[[recall]]', hasMessages: true })
 }, 30_000)
 
 test('a reviewed handoff reaches only this project, outside chat history, even after restart', async () => {
