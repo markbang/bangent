@@ -26,8 +26,10 @@ export class ProjectMemory {
     }
   }
 
-  schedule(project: ProjectBrief, id: string, ctx: ExtensionContext, conversation: (since?: string) => string, redact: (text: string) => string) {
-    if (!this.idleMs || this.#closed || !project.privateChat(id)) {return}
+  schedule(project: ProjectBrief, id: string, ctx: ExtensionContext, conversation: (since: string | undefined, createdAt: number) => string, redact: (text: string) => string) {
+    if (!this.idleMs || this.#closed) {return}
+    const createdAt = project.privateChatCreatedAt(id)
+    if (createdAt === undefined) {return}
     this.cancel(id)
     const scope = memoryScope(project.owner, project.cwd)
     const controller = new AbortController()
@@ -36,7 +38,7 @@ export class ProjectMemory {
     const valid = () => !signal.aborted && project.privateChat(id) && ctx.isIdle()
     const timer = setTimeout(() => {
       this.#queue = this.#queue.then(async () => {
-        if (valid()) {await this.engine.remember(scope, ctx, id, conversation, signal, valid, redact)}
+        if (valid()) {await this.engine.remember(scope, ctx, id, since => conversation(since, createdAt), signal, valid, redact)}
       }).catch(() => {
         if (!signal.aborted) {this.log('Project memory update failed; check model availability, quota and storage.')}
       }).finally(() => {

@@ -1,3 +1,4 @@
+import type { ForkPoints, SessionAnswer } from '@bangent/protocol'
 import { afterEach, expect, test } from 'bun:test'
 import { recentProjectReplies } from '../../agent/src/pi/recent-reply'
 import { assistantText, boot, cleanup, follow, settled, tempBase } from './helpers'
@@ -139,6 +140,39 @@ test('a normal chat picks up completed work across a restart without a command o
   await server.call('DELETE', `/api/sessions/${next}`)
   await server.call('DELETE', `/api/sessions/${first}`)
   expect(assistantText(await chat(await server.session('Atlas'), '[[recall]]'))).not.toContain('杭州')
+}, 30_000)
+
+test('a fork contributes its own replies, not the archived original’s replies', async () => {
+  server = await boot(tempBase())
+  const original = await server.session()
+  await chat(original, '[[echo]] 原方案：杭州')
+  await chat(original, '换个场地')
+  const points = await server.call<ForkPoints>('GET', `/api/sessions/${original}/fork-points`)
+  const { entryId } = points.body.messages[1]
+  const copy = (await server.call<SessionAnswer>('POST', `/api/sessions/${original}/fork`, { entryId })).body.session.id
+  expect(assistantText((await server.snapshot(copy)).view)).toContain('原方案：杭州')
+  await server.call('PATCH', `/api/sessions/${original}`, { archived: true })
+  await chat(copy, '[[echo]] 新方案：南京')
+  const answer = assistantText(await chat(await server.session(), '[[recall]]'))
+  expect(answer).toContain('新方案：南京')
+  expect(answer).toContain(`/s/${copy}`)
+  expect(answer).not.toContain('原方案：杭州')
+}, 30_000)
+
+test('a clone does not extract inherited decisions into long-term memory', async () => {
+  const base = tempBase()
+  server = await boot(base, { env: { BANGENT_MEMORY_IDLE_MS: '0' } })
+  const original = await server.session()
+  await chat(original, '[[decision: Decision: 原方案杭州]]')
+  const copy = (await server.call<SessionAnswer>('POST', `/api/sessions/${original}/clone`)).body.session.id
+  await server.call('PATCH', `/api/sessions/${original}`, { archived: true })
+  await server.close()
+  server = await boot(base, { env: { BANGENT_MEMORY_IDLE_MS: '30' } })
+  await chat(copy, '[[decision: Decision: 新方案南京]]')
+  await waitForSummary(base, '方案')
+  const answer = assistantText(await chat(await server.session(), '[[recall]] 方案'))
+  expect(answer).toContain('新方案南京')
+  expect(answer).not.toContain('原方案杭州')
 }, 30_000)
 
 test('project excerpts respect visibility changes during a transcript read', async () => {

@@ -6,7 +6,7 @@ const replyLimit = 1000
 export async function recentProjectReplies(store: ProjectBrief, id: string, redact: (text: string) => string, signal?: AbortSignal) {
   const chats = store.recentChats(id)
   if (!chats.length) {return []}
-  const replies = await Promise.all(chats.map(chat => recentReplies(chat.file, redact)))
+  const replies = await Promise.all(chats.map(chat => recentReplies(chat.file, chat.createdAt, redact)))
   if (signal?.aborted) {return []}
   // Either chat can change visibility while the transcripts are read.
   const visible = new Map(store.recentChats(id).map(chat => [chat.id, chat.file]))
@@ -19,13 +19,13 @@ export async function recentProjectReplies(store: ProjectBrief, id: string, reda
 }
 
 /** Read only the active Pi branch. Never forward prompts, thinking, tool results or partial answers. */
-async function recentReplies(path: string, redact: (text: string) => string) {
+async function recentReplies(path: string, createdAt: number, redact: (text: string) => string) {
   const replies: Array<{ at: number; text: string }> = []
   try {
     const messages = await recentMessages(path)
     let remaining = replyLimit
     for (const message of messages.reverse()) {
-      if (message.role !== 'assistant' || message.stopReason !== 'stop') {continue}
+      if (message.role !== 'assistant' || message.stopReason !== 'stop' || message.timestamp < createdAt) {continue}
       const body = redact(message.content.filter(part => part.type === 'text').map(part => part.text).join('\n').trim())
       if (!body || !Number.isFinite(message.timestamp)) {continue}
       const half = Math.floor(remaining / 2)
