@@ -235,6 +235,10 @@ internal class DraftSaver(
 
     fun isDirty(currentDraft: String): Boolean = shouldSave(currentDraft)
 
+    // A cancelled in-flight write loses lastSaved; a retry waiting for backoff isn't a fresh debounce.
+    val awaitingDebounce: Boolean
+        get() = job?.isActive == true && activeSave == null && lastSaved != null && consecutiveFailures == 0
+
     fun applyServerSnapshot(token: Long, serverDraft: String, currentDraft: String): Boolean {
         if (token < 0L || revision != token || hasPendingSave() || isDirty(currentDraft)) return false
         syncFromServer(serverDraft)
