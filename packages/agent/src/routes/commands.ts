@@ -32,8 +32,13 @@ export function commandRoutes(app: AgentRoutes, { pi, attachments }: RouteDeps, 
     const prompt = [text, ...others].filter((part) => part !== '').join('\n\n')
     const live = await hostOf(c, row)
     const owner = ownerSessions(c)
-    owner.prompted(row.id, text || files[0]?.filename || '', deviceZone(timeZone))
-    rail.changed(owner, row.id)
+    // A bare project editor doesn't start a conversation. Leave the empty session out of both history and recent replies.
+    const briefOnly = text === '/brief' && !files.length && !row.hasMessages && !row.draft && !row.archived && !row.shared
+      && !live.view.messages.length && live.hasProjectBriefCommand
+    if (!briefOnly) {
+      owner.prompted(row.id, text || files[0]?.filename || '', deviceZone(timeZone))
+      rail.changed(owner, row.id)
+    }
     const disposition = await piCall(() => live.prompt(prompt, images, behavior, requestId))
     return c.json({ disposition })
   })

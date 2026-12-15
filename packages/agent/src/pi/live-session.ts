@@ -232,6 +232,11 @@ export class LiveSession {
     return this.#runtime.session
   }
 
+  /** A name collision or a missing extension must not hide a real prompt. */
+  get hasProjectBriefCommand(): boolean {
+    return this.#session.extensionRunner.getCommand('brief')?.sourceInfo.path === '<inline:project-brief>'
+  }
+
   hasFollowUp(id: string): boolean {
     return this.#session.sessionManager.getEntries().some(entry => entry.type === 'custom_message' && entry.customType === 'bangent-follow-up' && entry.details === id)
   }
