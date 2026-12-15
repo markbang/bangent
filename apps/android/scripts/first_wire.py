@@ -68,6 +68,8 @@ class Trace:
         out.mkdir()
         self.out = out
         self.events = []
+        self.channel = None
+        self.artifacts = {}
         self.lock = RLock()
         self.start = monotonic()
 
@@ -241,6 +243,7 @@ def conversation(messages):
 def artifact(trace, name, value):
     raw = (json.dumps(value, indent=2) + '\n').encode()
     (trace.out / name).write_bytes(raw)
+    trace.artifacts[name] = raw
     return dict(filename=name, sha256=sha256(raw).hexdigest())
 
 
@@ -1258,22 +1261,13 @@ def case(name, checkout, evidence):
         raise
 
 
-def device_run(checkout, evidence, name, qa):
+def device_case(name, checkout, trace, source, installed):
     import first_controls as controls
-    from first_check import main as validate
 
-    check(name in controls.CASES and not (evidence / 'verdict.json').exists(), 'new-single-control-run-required')
     lang, kind = name.split('-')
-    def expired(*_):
-        raise TimeoutError('device-stage-timeout')
-
-    signal.signal(signal.SIGALRM, expired)
-    live = trace = None
     try:
-        signal.alarm(180)
-        source, installed = controls.install(checkout, evidence.parent / 'first-controls', evidence, qa)
-        signal.alarm(480)
-        trace = Trace(evidence / name)
+        trace('case-begin', name=name, batch=source['batch'])
+        controls.idle(installed['serial'])
         with backend(checkout, trace) as (api, root, model_gate):
             sid, title = api.seed(trace)
             with Relay(api.port, trace, kind) as relay:
@@ -1283,15 +1277,52 @@ def device_run(checkout, evidence, name, qa):
                 relay.model_gate = model_gate
                 with journey(relay), controls.session(relay, seed, installed) as ui:
                     run_journey(name, lang, kind, api, root, model_gate, relay, ui, trace, sid, title)
-        live = controls.HostRun(checkout, evidence, source, installed, (expected, {'account': window.account}),
+        controls.idle(installed['serial'])
+        trace('device-idle', serial=installed['serial'])
+        return controls.HostRun(checkout, trace.out.parent, source, installed, (expected, {'account': window.account}),
                                 trace.events, ui.channel)
     except Exception as failure:
-        if trace is not None:
-            trace('probe-failed', case=name, reason=error_code(failure))
-        print('Device probe:', error_code(failure), file=sys.stderr)
+        trace('probe-failed', case=name, reason=error_code(failure))
+        return None
+
+
+def device_run(checkout, evidence, selection, qa):
+    import first_controls as controls
+    from first_batch import Batch, lines
+    from first_check import evaluate_selection
+
+    check(selection == 'all', 'full-batch-required')
+    batch = Batch(evidence, qa)
+    check(set(controls.CASES) == set(batch.order), 'incomplete-case-coverage')
+
+    def expired(*_):
+        signal.signal(signal.SIGALRM, signal.SIG_DFL)
+        signal.alarm(20)
+        raise TimeoutError('device-stage-timeout')
+
+    try:
+        signal.signal(signal.SIGALRM, expired)
+        signal.alarm(180)
+        controls_dir = evidence.parent / 'first-controls'
+        source = controls.build_proof(checkout, controls_dir, evidence, qa)
+        batch.build(source)
+        installed = controls.install(checkout, controls_dir, evidence, source)
+        batch.add(evidence / 'installed.json', lines([installed]))
+        for name in batch.order:
+            signal.alarm(480)
+            batch.begin(name)
+            trace = Trace(evidence / name)
+            live = device_case(name, checkout, trace, source, installed)
+            result = evaluate_selection(evidence, name, qa, live)
+            batch.finish(name, trace, result, PROCESS_SECRETS)
+            print(name, result['cases'][name]['status'], flush=True)
+            if result['status'] != 'pass':
+                break
+    except Exception as failure:
+        batch.abort(error_code(failure))
     finally:
         signal.alarm(0)
-    return validate([str(evidence), name, qa, '--save'], live)
+    return 0 if batch.report['status'] == 'pass' else 1
 
 
 def run_journey(name, lang, kind, api, root, model_gate, relay, device, trace, sid_seed, seed_title):
@@ -1534,6 +1565,8 @@ def smoke(checkout, evidence):
               'smoke-accepted-pi-file-receipt-and-provider')
         trace('host-accepted-checked', sid=target, rid=rid, interruptedRid=interrupted_rid)
         print('PASS accepted request on the same real Pi: written file, original rid, Pi receipt and one model execution')
+    from first_batch import Bundle
+    Bundle(evidence).smoke(trace, PROCESS_SECRETS)
     print('Verified isolated real API + Pi + built-in fake provider; no Android UI claimed.')
 
 

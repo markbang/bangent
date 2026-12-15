@@ -32,10 +32,12 @@ PHASE8_TREE = '69a85ab17aa7faf36a6b7a003cb07c89f589547f'
 PHASE9_TREE = 'deb6dc1c904153b6d0085024f6c290f3e346d95d'
 PHASE10_TREE = '8d608412da48e46011766af80fa4d86c70dbfa46'
 PHASE11_TREE = '664e1d39ec7d5ff45c8443cc2d89d22f186617c9'
+PHASE12_TREE = '5179b991b2970c55503ebeb90e025c3e518c8349'
 PINS = {'candidate': BASE, 'candidate-tree': TREE, 'prior-qa-tree': QA_TREES[-1], 'join-tree': JOIN_TREE,
         'phase1-tree': PHASE1_TREE, 'phase2-tree': PHASE2_TREE, 'phase3-tree': PHASE3_TREE,
         'phase4-tree': PHASE4_TREE, 'phase5-tree': PHASE5_TREE, 'phase6-tree': PHASE6_TREE, 'phase7-tree': PHASE7_TREE,
-        'phase8-tree': PHASE8_TREE, 'phase9-tree': PHASE9_TREE, 'phase10-tree': PHASE10_TREE, 'phase11-tree': PHASE11_TREE}
+        'phase8-tree': PHASE8_TREE, 'phase9-tree': PHASE9_TREE, 'phase10-tree': PHASE10_TREE,
+        'phase11-tree': PHASE11_TREE, 'phase12-tree': PHASE12_TREE}
 CONTROLS_PATHS = {'apps/android/first-controls/' + name for name in (
     'Controls.kt', 'Probe.kt', 'build.sh', 'runner.gradle',
 )} | {'apps/android/scripts/first_controls.py'}
@@ -75,8 +77,12 @@ def source_manifest(qa_sha):
         return set(paths.rstrip('\0').split('\0')) if paths else set()
 
     if qa_sha != git('rev-parse', 'HEAD') or len(commit('HEAD')) != 2:
-        raise ValueError('Expected the exact dispatched SHA with twelve single-parent QA deltas above the join')
-    qa_tree, phase11 = commit('HEAD')
+        raise ValueError('Expected the exact dispatched SHA with thirteen single-parent QA deltas above the join')
+    qa_tree, phase12 = commit('HEAD')
+    twelfth = commit(phase12)
+    if len(twelfth) != 2 or twelfth[0] != PHASE12_TREE:
+        raise ValueError('Expected the reviewed C/CB control delta as the single parent')
+    phase11 = twelfth[1]
     eleventh = commit(phase11)
     if len(eleventh) != 2 or eleventh[0] != PHASE11_TREE:
         raise ValueError('Expected the reviewed D/I control delta as the single parent')
@@ -135,16 +141,24 @@ def source_manifest(qa_sha):
     allowed = QA_PATHS | CONTROLS_PATHS
     live_paths = (allowed - {'apps/android/scripts/first_diagnostics.py', 'docs/qa/qa.md', 'docs/qa/evidence-index.md',
                              'apps/android/first-controls/build.sh', 'apps/android/first-controls/runner.gradle'})
-    if (changed(phase11) != live_paths or changed(phase10, phase11) != live_paths
+    workflow = '.github/workflows/android-emulator-qa.yml'
+    batch_paths = (QA_PATHS - {'apps/android/scripts/first_diagnostics.py'}) | {
+        workflow, 'apps/android/first-controls/build.sh', 'apps/android/scripts/first_controls.py',
+        'apps/android/scripts/first_batch.py'}
+    if (changed(phase12) != batch_paths or changed(phase11, phase12) != live_paths or changed(phase10, phase11) != live_paths
             or changed(phase9, phase10) != live_paths or changed(phase8, phase9) != live_paths
             or changed(phase7, phase8) != CONTROLS_PATHS | {'apps/android/scripts/first_check.py', 'apps/android/scripts/first_host_test.py'}
             or changed(phase6, phase8) != allowed - {'apps/android/scripts/first-native.sh', 'apps/android/scripts/first_diagnostics.py'}
-            or not changed(phase5) <= allowed or not changed(phase4) <= allowed
-            or not changed(phase3) <= allowed or not changed(phase2) <= allowed
-            or not changed(phase1) <= allowed or not changed(join) <= allowed
-            or not changed(BASE) <= allowed | {'.github/workflows/android-emulator-qa.yml'}):
+            or not changed(phase5, phase12) <= allowed or not changed(phase4, phase12) <= allowed
+            or not changed(phase3, phase12) <= allowed or not changed(phase2, phase12) <= allowed
+            or not changed(phase1, phase12) <= allowed or not changed(join, phase12) <= allowed
+            or not changed(BASE) <= allowed | batch_paths):
         raise ValueError('Unexpected path outside the reviewed QA overlay or incomplete delta')
-    return {'qa': qa_sha, 'qa-tree': qa_tree, 'phase11': phase11, 'phase10': phase10, 'phase9': phase9, 'phase8': phase8,
+    original, current = (git('show', f'{rev}:{workflow}') for rev in (phase12, qa_sha))
+    original = original.replace('all, en, zh, or a single en-C, en-CB, en-D, en-I, en-H, en-S (also zh-)', 'all only, first attempt')
+    if original.split('  first-native-host:', 1)[0] != current.split('  first-native-host:', 1)[0]:
+        raise ValueError('Unexpected change to default workflow or triggers')
+    return {'qa': qa_sha, 'qa-tree': qa_tree, 'phase12': phase12, 'phase11': phase11, 'phase10': phase10, 'phase9': phase9, 'phase8': phase8,
             'phase7': phase7, 'phase6': phase6, 'phase5': phase5, 'phase4': phase4,
             'phase3': phase3, 'phase2': phase2, 'phase1': phase1,
             'join': join, 'prior-qa': prior, **PINS}
@@ -1277,7 +1291,7 @@ def evaluate_selection(out, selection, qa_sha, live=None):
     else:
         source = read_source(source_path)
         if (source.get('qa') != qa_sha or not PINS.items() <= source.items() or source.get('verified-pristine') != 'true'
-                or not all(re.fullmatch(r'[0-9a-f]{40}', source.get(key, '')) for key in ('qa', 'qa-tree', 'phase11', 'phase10', 'phase9', 'phase8', 'phase7', 'phase6', 'phase5', 'phase4', 'phase3', 'phase2', 'phase1', 'prior-qa', 'join'))
+                or not all(re.fullmatch(r'[0-9a-f]{40}', source.get(key, '')) for key in ('qa', 'qa-tree', 'phase12', 'phase11', 'phase10', 'phase9', 'phase8', 'phase7', 'phase6', 'phase5', 'phase4', 'phase3', 'phase2', 'phase1', 'prior-qa', 'join'))
                 or not is_digest(source.get('archive-sha256'))):
             report['probeFailures'].append('source-provenance-mismatch')
         installed_path = out / 'installed.json'

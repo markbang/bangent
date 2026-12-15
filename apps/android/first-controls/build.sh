@@ -26,7 +26,13 @@ project=$out/driver/apps/android
 src=$project/app/src/androidTest/java/dev/bangent/r23
 mkdir -p "$src"
 cp "$project/first-controls/"{Controls,Probe}.kt "$src/"
-(cd "$project" && ./gradlew --offline --no-daemon -I first-controls/runner.gradle :app:assembleDebugAndroidTest)
+offline=(--offline)
+if [[ $2 != both && ${GITHUB_ACTIONS:-} == true ]]; then
+    # A pristine assembleDebug does not populate AndroidTest's dependency graph.
+    [[ ${GITHUB_WORKFLOW_SHA:-} == "$qa" && ${GITHUB_RUN_ATTEMPT:-} == 1 && ${FIRST_NATIVE:-} == all ]]
+    offline=()
+fi
+(cd "$project" && ./gradlew "${offline[@]}" --no-daemon -I first-controls/runner.gradle :app:assembleDebugAndroidTest)
 controls=$project/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 cert() {
     "$tools/apksigner" verify --print-certs "$1" | awk -F ': ' '/^Signer #1 certificate SHA-256 digest:/ {print $2}'
@@ -48,4 +54,8 @@ cp "$controls" "$out/controls.apk"
     printf 'debug-apk-sha256\t%s\n' "$(sha256sum "$product" | cut -d' ' -f1)"
     printf 'controls-apk-sha256\t%s\n' "$(sha256sum "$out/controls.apk" | cut -d' ' -f1)"
     printf 'debug-certificate-sha256\t%s\n' "$original"
+    if [[ -n ${FIRST_BATCH:-} ]]; then
+        [[ $FIRST_BATCH =~ ^(local|[0-9]+)-[a-f0-9]{32}$ ]]
+        printf 'batch\t%s\n' "$FIRST_BATCH"
+    fi
 } > "$out/controls.tsv"

@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from io import BytesIO
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import re
 import socket
@@ -118,6 +119,12 @@ def build_proof(checkout, controls, out, qa):
     manifest = source_manifest(qa)
     expected, second = (sha256(p.read_bytes()).hexdigest() for p in (product, test))
     tree = subprocess.check_output(['git', '--no-replace-objects', 'rev-parse', qa + ':apps/android/first-controls'], text=True).strip()
+    run = os.environ.get('GITHUB_RUN_ID', 'local')
+    require(re.fullmatch('local|[0-9]+', run) and re.fullmatch(run + '-[0-9a-f]{32}', source.get('batch', '')))
+    fields = {'batch', 'debug-apk-sha256', 'controls-tree', 'controls-apk-sha256', 'debug-certificate-sha256'}
+    require(set(build) == manifest.keys() | fields and build.items() <= source.items()
+            and set(source) == build.keys() | {'archive-sha256', 'verified-pristine', 'bun', 'pi-sdk'}
+            and re.fullmatch(r'1\.4\.5\+[0-9a-f]+', source['bun']) and source['pi-sdk'] == '1.7.0')
     require(manifest.items() <= source.items() and manifest.items() <= build.items() and source.get('verified-pristine') == 'true'
             and re.fullmatch('[a-f0-9]{64}', source.get('archive-sha256', '')) and expected != second
             and expected == source.get('debug-apk-sha256') == build.get('debug-apk-sha256')
@@ -134,9 +141,19 @@ def build_proof(checkout, controls, out, qa):
     return source
 
 
-def install(checkout, controls, out, qa):
+def idle(serial):
+    require(preflight() == serial and not adb('reverse', '--list'))
+    for package in (APP, APP + '.test'):
+        require(adb('shell', f'pidof {package}; echo $?') == '1')
+
+
+def install(checkout, controls, out, source):
+    ready = out.parent / 'first-ready'
+    require(not ready.is_symlink() and ready.read_bytes() == (sha256((out / 'source.tsv').read_bytes()).hexdigest() + '\n').encode())
+    ready.unlink()
     serial = preflight()
-    source = build_proof(checkout, controls, out, qa)
+    idle(serial)
+    require(not adb('shell', 'pm', 'list', 'packages', APP))
     expected, second = source['debug-apk-sha256'], source['controls-apk-sha256']
     product = checkout / 'apps/android/app/build/outputs/apk/debug/app-debug.apk'
     test = controls / 'controls.apk'
@@ -145,12 +162,12 @@ def install(checkout, controls, out, qa):
     actual = installed(APP, expected)
     probe = installed(APP + '.test', second)
     require(adb('shell', 'pm', 'clear', APP) == 'Success')
-    evidence = dict(serial=serial, sdk=35, abi='x86_64', kvm=True, package=APP, apkSha256=expected,
+    evidence = dict(batch=source['batch'], serial=serial, sdk=35, abi='x86_64', kvm=True, package=APP, apkSha256=expected,
                     deviceSha256=actual, runner=COMPONENT, controlsSha256=second, deviceControlsSha256=probe,
                     controlsTree=source['controls-tree'], certificateSha256=source['debug-certificate-sha256'])
     with (out / 'installed.json').open('x') as f:
         print(json.dumps(evidence), file=f)
-    return source, evidence
+    return evidence
 
 
 def validate(op, sample):
@@ -457,6 +474,7 @@ def session(relay, seed, proof):
     installed(APP, proof['apkSha256'])
     installed(APP + '.test', proof['controlsSha256'])
     trace = relay.trace
+    require(adb('shell', 'pm', 'clear', APP + '.test') == 'Success')
     attempt = relay.login.scope['attempt']
     require(re.fullmatch('[a-f0-9]{32}', attempt))
     with socket.socket() as listener:
@@ -467,8 +485,10 @@ def session(relay, seed, proof):
         endpoint = 'tcp:' + str(port)
         adb('reverse', '--no-rebind', endpoint, endpoint)
         try:
-            require(any(r.split()[-2:] == [endpoint, endpoint] for r in adb('reverse', '--list').splitlines()))
-            trace('controls-connected', port=port, serial=proof['serial'], runner=COMPONENT,
+            endpoints = {endpoint, 'tcp:' + str(relay.server_port)}
+            mappings = [r.split()[-2:] for r in adb('reverse', '--list').splitlines()]
+            require(len(mappings) == 2 and all([p, p] in mappings for p in endpoints))
+            trace('controls-connected', port=port, serial=proof['serial'], runner=COMPONENT, batch=proof['batch'],
                   controlsSha256=proof['controlsSha256'], apkSha256=proof['apkSha256'], attempt=attempt)
             trace('startup-command', name='clear')
             require(adb('shell', 'pm', 'clear', APP) == 'Success')
@@ -482,6 +502,7 @@ def session(relay, seed, proof):
                     connection.settimeout(30)
                     with connection.makefile('rwb') as stream:
                         channel = Channel(stream, attempt, relay.kind)
+                        trace.channel = channel
                         channel.call('start')
                         require(adb('shell', 'pidof', APP) == str(channel.pid) and process.poll() is None)
                         trace('startup-result', name='start', result='ok', pid=str(channel.pid))
@@ -523,7 +544,7 @@ class HostRun:
         require(self.source == build_proof(self.checkout, out.parent / 'first-controls', out, qa))
         proof = self.installation
         require(proof == json.loads((out / 'installed.json').read_bytes(), object_pairs_hook=unique_pairs))
-        require(proof['controlsSha256'] == proof['deviceControlsSha256'] == self.source['controls-apk-sha256']
+        require(proof['batch'] == self.source['batch'] and proof['controlsSha256'] == proof['deviceControlsSha256'] == self.source['controls-apk-sha256']
                 and proof['controlsTree'] == self.source['controls-tree'] and proof['runner'] == COMPONENT
                 and proof['certificateSha256'] == self.source['debug-certificate-sha256']
                 and proof['apkSha256'] == proof['deviceSha256'] == self.source['debug-apk-sha256'])
@@ -534,12 +555,15 @@ class HostRun:
         require((directory / 'owner-issuance.json').read_bytes() == (json.dumps(observed['account'], indent=2) + '\n').encode())
         require(startup_proven(name, events, self.login, expected['origin']))
         attempt, pid = expected['attempt'], str(self.channel.pid)
-        link = single(events, 'controls-connected', serial=proof['serial'], runner=COMPONENT,
+        link = single(events, 'controls-connected', serial=proof['serial'], runner=COMPONENT, batch=proof['batch'],
                       controlsSha256=proof['controlsSha256'], apkSha256=proof['apkSha256'], attempt=attempt)
         start = single(events, 'startup-result', name='start', pid=pid)
         close = single(events, 'controls-finished', attempt=attempt, pid=pid, count=len(self.channel.packets))
-        require(ordered(link, start, single(events, 'case-finished', name=name), close,
-                        single(events, 'controls-removed', port=link['port']), single(events, 'force-stop', result='ok')))
+        require(ordered(single(events, 'case-begin', name=name, batch=proof['batch']), link, start,
+                        single(events, 'case-finished', name=name), close,
+                        single(events, 'controls-removed', port=link['port']), single(events, 'force-stop', result='ok'),
+                        single(events, 'reverse-removed', mappings=[], errors=[]),
+                        single(events, 'device-idle', serial=proof['serial'])))
         require(not any(matches(events, k) for k in ('unauthorized', 'probe-unresolved', 'probe-failed', 'relay-error'))
                 and all(e.get('source') == 'android' for e in matches(events, 'request')))
         require(all(single(events, 'process-stopped', service=service) for service in ('model', 'agent', 'server')))

@@ -16,7 +16,8 @@ cd "$(git -C "$scripts" rev-parse --show-toplevel)"
 export GIT_NO_REPLACE_OBJECTS=1
 qa_sha=${GITHUB_SHA:-$(git rev-parse HEAD)}
 if [[ ${GITHUB_ACTIONS:-} == true ]] && ! [[ ${GITHUB_REF:-} == refs/heads/wt/r23-first-kvm \
-    && ${GITHUB_WORKFLOW_SHA:-} == "$qa_sha" && ${GITHUB_EVENT_NAME:-} == workflow_dispatch ]]; then
+    && ${GITHUB_WORKFLOW_SHA:-} == "$qa_sha" && ${GITHUB_EVENT_NAME:-} == workflow_dispatch \
+    && ${GITHUB_RUN_ATTEMPT:-} == 1 && ${FIRST_NATIVE:-} == all && ${GITHUB_RUN_ID:-} =~ ^[0-9]+$ ]]; then
   echo 'Expected manual dispatch of the exact reviewed QA workflow.' >&2
   exit 1
 fi
@@ -32,9 +33,9 @@ case $1 in
   smoke)
     exec timeout --kill-after=20s 150s python3 -B "$scripts/first_wire.py" smoke "$checkout" "$out" ;;
   device)
-    [[ ${FIRST_NATIVE:-} =~ ^(en|zh)-(S|H|D|I|C|CB)$ ]] || { echo 'Expected one individual S, H, D, I, C or CB path.' >&2; exit 2; }
+    [[ ${FIRST_NATIVE:-} == all ]] || { echo 'Only the full first-native batch is supported.' >&2; exit 2; }
     [[ -z $(git status --porcelain --untracked-files=all) ]]
-    exec timeout --kill-after=20s 660s python3 -B "$scripts/first_wire.py" device "$checkout" "$out" "$FIRST_NATIVE" "$qa_sha" ;;
+    exec timeout --kill-after=20s 6220s python3 -B "$scripts/first_wire.py" device "$checkout" "$out" "$FIRST_NATIVE" "$qa_sha" ;;
   prepare|host-prepare) ;;
   *) exit 2 ;;
 esac
@@ -42,9 +43,13 @@ if [[ -n $(git status --porcelain --untracked-files=all) || $(bun --version) != 
   echo 'Pristine preparation requires a clean QA worktree and Bun 1.4.5.' >&2
   exit 1
 fi
-if [[ $1 == prepare ]] && ! [[ -c /dev/kvm && -r /dev/kvm && -w /dev/kvm && $qa_sha == "$(git rev-parse HEAD)" ]]; then
-  echo 'Device preparation requires readable/writable KVM and the exact QA checkout SHA.' >&2
-  exit 1
+if [[ $1 == prepare ]]; then
+  [[ ${FIRST_NATIVE:-} == all && $qa_sha == "$(git rev-parse HEAD)" ]]
+  python3 -B -c 'import os, pathlib, sys; sys.exit(not (pathlib.Path("/dev/kvm").is_char_device() and os.access("/dev/kvm", os.R_OK | os.W_OK)))' || {
+    echo 'Device preparation requires readable/writable KVM.' >&2; exit 1;
+  }
+  export FIRST_BATCH="${GITHUB_RUN_ID:-local}-$(python3 -c 'import uuid; print(uuid.uuid4().hex)')"
+  [[ ! -e $runner/first-ready && ! -e $runner/first-controls ]]
 fi
 archive=$runner/first-source.tar
 [[ ! -e $checkout && ! -e $archive && ! -e $out/source.tsv ]] || { echo 'Refusing to overwrite prior candidate or evidence' >&2; exit 1; }
@@ -60,6 +65,7 @@ cd "$checkout"
 "${capture[@]}" frozen-install timeout --kill-after=15s 720s bun install --frozen-lockfile
 printf 'pi-sdk\t%s\n' "$(bun -e 'console.log(require("./node_modules/@earendil-works/pi-coding-agent/package.json").version)')" >> "$out/source.tsv"
 if [[ $1 == prepare ]]; then
+  printf 'batch\t%s\n' "$FIRST_BATCH" >> "$out/source.tsv"
   (cd apps/android && "${capture[@]}" assemble-debug timeout --kill-after=30s 1200s ./gradlew :app:assembleDebug --no-daemon)
   apk=apps/android/app/build/outputs/apk/debug/app-debug.apk
   printf 'debug-apk-sha256\t%s\n' "$(sha256sum "$apk" | cut -d' ' -f1)" >> "$out/source.tsv"
@@ -82,3 +88,6 @@ with tarfile.open(sys.argv[1]) as archive:
 VERIFY
 printf 'verified-pristine\ttrue\n' >> "$out/source.tsv"
 rm "$archive"
+if [[ $1 == prepare ]]; then
+  (set -C; sha256sum "$out/source.tsv" | cut -d' ' -f1 > "$runner/first-ready")
+fi
