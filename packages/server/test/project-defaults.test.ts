@@ -1,3 +1,4 @@
+import { paths } from '@bangent/protocol'
 import type { JsonObject, SessionSnapshot } from '@bangent/protocol'
 import { afterEach, expect, test } from 'bun:test'
 import { assistantText, boot, cleanup, follow, parseTestBody, settled, tempBase } from './helpers'
@@ -115,6 +116,47 @@ test('replacing or removing a default expires the old confirmation before an ans
   const removed = await recall()
   expect(removed).not.toContain(replacement)
   expect(removed).not.toContain('Confirmed project defaults:')
+}, 30_000)
+
+test('a conflicting write leaves another confirmation open, but sharing that chat prevents a late write', async () => {
+  server = await boot(tempBase())
+  server.pi.projects.create('Atlas')
+  const source = await server.session('Atlas')
+  await change(source, add)
+  const [original] = confirmedDefaults(await recall())
+  const conflict = await propose(await server.session('Atlas'), { action: 'replace', id: original.id, text: replacement })
+  const pending = await propose(await server.session('Atlas'), { action: 'remove', id: original.id })
+  const expectRefused = async ({ id, path, from }: typeof pending) => {
+    expect((await server.call('POST', path, { confirmed: true })).status).toBe(200)
+    const { view } = await follow(server, id, settled, { from })
+    const result = view.messages.find(message => message.role === 'toolResult')
+    expect(result).toMatchObject({ toolName: 'project_default', isError: true, content: [{ type: 'text', text: expect.stringContaining('defaults changed') }] })
+    expect(result?.details).not.toBe('project-default-expired')
+  }
+
+  await change(source, { ...add, text: replacement })
+  await expectRefused(conflict)
+  expect((await server.snapshot(pending.id)).view.dialogs).toEqual(pending.from.view.dialogs)
+  const entries = confirmedDefaults(await recall())
+  expect(entries).toEqual([original, { id: expect.any(String), text: replacement }])
+
+  expect((await server.call('PATCH', paths.session(pending.id), { shared: true })).status).toBe(200)
+  const shared = async () => {
+    const response = await server.api.request(paths.sharedSession(pending.id))
+    expect(response.status).toBe(200)
+    return response.text()
+  }
+  const before = await shared()
+  const winner = '周报先写预算'
+  await change(source, { action: 'replace', id: original.id, text: winner })
+  expect(await shared()).toBe(before)
+  expect((await server.snapshot(pending.id)).view.dialogs).toEqual(pending.from.view.dialogs)
+  await expectRefused(pending)
+  const after = await shared()
+  expect(after).not.toContain(winner)
+  expect(after).not.toContain(source)
+  expect(after).not.toContain('project-default-expired')
+  expect(confirmedDefaults(await recall())).toEqual([{ id: expect.not.stringMatching(original.id), text: winner }, entries[1]])
 }, 30_000)
 
 test('racing confirmations have one winner without closing another entry or project', async () => {
