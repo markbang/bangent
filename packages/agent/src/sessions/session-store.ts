@@ -56,6 +56,7 @@ export function parsePageCursor(raw: string): SessionCursor | undefined {
 /** Durable sessions in SQLite, each owned by one account. Pi keeps the conversation; a row names its file and directory. */
 export class SessionStore {
   readonly #db: Database
+  readonly #defaultChanges = new EventTarget()
   readonly #clock = { last: 0 }
   readonly followUps: FollowUps
   readonly #notifications: boolean
@@ -76,7 +77,7 @@ export class SessionStore {
 
   projectBrief(id: string, cwd: string) {
     const row = this.#db.query<{ user_id: string | null }, [string, string]>('SELECT user_id FROM sessions WHERE session_id = ? AND cwd = ? AND deleted_at IS NULL').get(id, cwd)
-    return row?.user_id ? new ProjectBrief(this.#db, row.user_id, cwd) : undefined
+    return row?.user_id ? new ProjectBrief(this.#db, row.user_id, cwd, this.#defaultChanges) : undefined
   }
 
   forgetProject(cwd: string) {

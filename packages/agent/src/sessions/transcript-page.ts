@@ -1,3 +1,4 @@
+import { expiredProjectDefault } from '@bangent/protocol'
 import type { AgentMessage, AssistantMessage, JsonObject, SessionRecord, SessionView, TextContent, TraceDetails, TraceMessage, TraceSummaryContent } from '@bangent/protocol'
 
 /** JSON bytes of one page of Pi's messages read with a cursor: a few screens, quick to draw, not the whole transcript. */
@@ -20,8 +21,9 @@ export function toolTarget(args: JsonObject) {
 /** Keep the call, its display target, and its result status, not the payloads. */
 export function compactMessage(message: AgentMessage): AgentMessage {
   if (message.role === 'toolResult') {
-    const { toolCallId, toolName, isError, timestamp } = message
-    return { role: 'toolResult', toolCallId, toolName, isError, timestamp, content: [], outputDeferred: true }
+    const { toolCallId, toolName, isError, timestamp, details } = message
+    const expired = toolName === 'project_default' && isError && details === expiredProjectDefault
+    return { role: 'toolResult', toolCallId, toolName, isError, timestamp, content: [], outputDeferred: true, ...(expired && { details }) }
   }
   if (message.role !== 'assistant') {return message}
   return { ...message, content: message.content.map((block) => {

@@ -1,3 +1,4 @@
+import { expiredProjectDefault } from '@bangent/sdk'
 import type { AgentMessage, AssistantMessage, ImageContent, SessionView, TextContent, ToolCall, ToolResult, ToolResultMessage } from '@bangent/sdk'
 import { translator } from '../i18n/translate'
 import type { Translate } from '../i18n/translate'
@@ -40,7 +41,7 @@ export type TurnMetrics = {
 export type Block =
   | { kind: 'user'; id: string; text: string; images: Array<ImageContent> }
   | { kind: 'text'; id: string; text: string; streaming: boolean }
-  | { kind: 'trace'; id: string; items: Array<TraceItem> }
+  | { kind: 'trace'; id: string; items: Array<TraceItem>; notice?: string }
   | { kind: 'bash'; id: string; command: string; output: string; exitCode?: number; running: boolean; cancelled: boolean }
   | { kind: 'summary'; id: string; title: string; text: string }
   | { kind: 'note'; id: string; text: string; tone: 'muted' | 'error' }
@@ -80,6 +81,7 @@ export function blocksOf(view: SessionView, t: Translate = translator('en'), bas
   let metrics: TurnMetrics = {}
   type TurnItem = TraceItem | { kind: 'text'; id: string; text: string; streaming: boolean }
   let turn: Array<TurnItem> = []
+  let notice: string | undefined
   const flush = (atEnd = false) => {
     if (turn.length === 0) {return}
     const tail = turn.at(-1)
@@ -89,7 +91,8 @@ export function blocksOf(view: SessionView, t: Translate = translator('en'), bas
       const items: Array<TraceItem> = prefix.map((item) =>
         item.kind === 'text' ? { kind: 'message', step: { id: item.id, text: item.text } } : item,
       )
-      blocks.push({ kind: 'trace', id: `trace-${items[0].step.id}`, items })
+      blocks.push({ kind: 'trace', id: `trace-${items[0].step.id}`, items, ...(notice && { notice }) })
+      notice = undefined
     }
     if (finalText) {blocks.push(finalText)}
     if ((!atEnd || !view.running) && (metrics.durationMs !== undefined || metrics.tokens !== undefined)) {
@@ -122,6 +125,9 @@ export function blocksOf(view: SessionView, t: Translate = translator('en'), bas
         const args = streaming && Object.keys(block.arguments).length === 0 ? parsedArgs(view.partialArgs[index]) : block.arguments
         const status: StepStatus = result ? (result.isError ? 'failed' : 'done') : run ? (run.running ? 'running' : run.isError ? 'failed' : 'done') : streaming ? 'streaming' : open && view.running ? 'running' : 'failed'
         const output = result && !result.outputDeferred ? { content: result.content, details: result.details } : (run?.result ?? run?.partialResult)
+        if (block.name === 'project_default' && status === 'failed' && (result ?? run?.result)?.details === expiredProjectDefault) {
+          notice = t('transcript.defaultExpired')
+        }
         turn.push({
           kind: 'tool',
           step: { id: block.id, name: block.name, args, status, ...(output && { output }), ...(result?.outputDeferred && { outputDeferred: true }), ...(run?.durationMs !== undefined && { durationMs: run.durationMs }) },

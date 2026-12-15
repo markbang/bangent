@@ -237,6 +237,7 @@ const en = {
 
   'trace.outputUnavailable': 'Could not load tool output.',
   'transcript.error': 'The model returned an error.',
+  'transcript.defaultExpired': 'This confirmation expired because the project default changed or was removed. This request made no changes.',
   'transcript.stopped': 'Stopped.',
   'transcript.compacted': 'Earlier messages compacted',
   'transcript.branch': 'Summary of another branch',
@@ -594,6 +595,7 @@ const zh: Record<MessageKey, string> = {
 
   'trace.outputUnavailable': '无法加载工具输出。',
   'transcript.error': '模型返回了错误。',
+  'transcript.defaultExpired': '这条项目偏好已更改或移除，确认已失效。本次未修改。',
   'transcript.stopped': '已停止。',
   'transcript.compacted': '较早的消息已压缩',
   'transcript.branch': '另一分支的摘要',

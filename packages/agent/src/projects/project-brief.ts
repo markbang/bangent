@@ -3,7 +3,7 @@ import type { Database } from 'bun:sqlite'
 type Brief = { revision: string; updated_at: number; body: string }
 
 export class ProjectBrief {
-  constructor(private readonly db: Database, readonly owner: string, readonly cwd: string) {}
+  constructor(private readonly db: Database, readonly owner: string, readonly cwd: string, private readonly changes: EventTarget) {}
 
   privateChatCreatedAt(sessionId: string) {
     return this.db.query<{ created_at: number }, [string, string, string]>(`SELECT created_at FROM sessions WHERE user_id = ? AND cwd = ? AND session_id = ?
@@ -21,21 +21,33 @@ export class ProjectBrief {
     `).all(this.owner, this.cwd)
   }
 
+  private defaultKey(id: string) {
+    return JSON.stringify([this.owner, this.cwd, id])
+  }
+
+  onDefaultChanged(id: string, listener: () => void) {
+    const key = this.defaultKey(id)
+    this.changes.addEventListener(key, listener, { once: true })
+    return () => this.changes.removeEventListener(key, listener)
+  }
+
   // Every edit gets a new id, so another chat's outstanding confirmation cannot overwrite it.
   changeDefault(sessionId: string, previous: string | undefined, text: string | undefined) {
     if (!this.privateChat(sessionId)) {return false}
-    if (!text) {
-      return !!previous && this.db.query('DELETE FROM project_defaults WHERE user_id = ? AND cwd = ? AND id = ?')
-        .run(this.owner, this.cwd, previous).changes === 1
-    }
-    const id = crypto.randomUUID()
     if (previous) {
-      return this.db.query('UPDATE OR IGNORE project_defaults SET id = ?, body = ? WHERE user_id = ? AND cwd = ? AND id = ?')
-        .run(id, text, this.owner, this.cwd, previous).changes === 1
+      const result = text
+        ? this.db.query('UPDATE OR IGNORE project_defaults SET id = ?, body = ? WHERE user_id = ? AND cwd = ? AND id = ?')
+          .run(crypto.randomUUID(), text, this.owner, this.cwd, previous)
+        : this.db.query('DELETE FROM project_defaults WHERE user_id = ? AND cwd = ? AND id = ?')
+          .run(this.owner, this.cwd, previous)
+      if (result.changes !== 1) {return false}
+      this.changes.dispatchEvent(new Event(this.defaultKey(previous)))
+      return true
     }
+    if (!text) {return false}
     return this.db.query(`INSERT OR IGNORE INTO project_defaults (id, user_id, cwd, body)
       SELECT ?1, ?2, ?3, ?4 WHERE (SELECT COUNT(*) FROM project_defaults WHERE user_id = ?2 AND cwd = ?3) < 10`)
-      .run(id, this.owner, this.cwd, text).changes === 1
+      .run(crypto.randomUUID(), this.owner, this.cwd, text).changes === 1
   }
 
   recentChats(sessionId: string) {

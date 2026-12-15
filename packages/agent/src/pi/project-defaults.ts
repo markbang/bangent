@@ -1,3 +1,4 @@
+import { expiredProjectDefault } from '@bangent/protocol'
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
 import { Type } from 'typebox'
 import type { ProjectBrief } from '../projects/project-brief'
@@ -37,7 +38,22 @@ export function registerProjectDefaults(pi: ExtensionAPI, store: ProjectBrief, p
       const title = removing ? (zh ? '移除项目偏好？' : 'Remove project default?') : (zh ? '今后在这个项目里沿用？' : 'Use by default in this project?')
       const scope = zh ? `${project} · 仅限私有对话` : `${project} · Private chats only`
       const change = previous && text ? `${previous.text}\n→ ${text}` : previous?.text ?? text
-      const confirmed = await ctx.ui.confirm(title, `${scope}\n\n${change}`, { signal })
+      const expired = new AbortController()
+      const unsubscribe = previous && store.onDefaultChanged(previous.id, () => {
+        // Sharing or archiving a waiting chat must not bring another chat's activity into it.
+        if (!signal?.aborted && sessionId() === session && store.privateChat(session)) {expired.abort()}
+      })
+      let confirmed: boolean
+      try {
+        const dialog = signal ? AbortSignal.any([signal, expired.signal]) : expired.signal
+        confirmed = await ctx.ui.confirm(title, `${scope}\n\n${change}`, { signal: dialog })
+      } finally {
+        unsubscribe?.()
+      }
+      if (expired.signal.aborted) {
+        const reason = zh ? '项目偏好已更改或移除。确认已失效，本次未修改。' : 'Project default changed or was removed. Confirmation expired. No changes made here.'
+        return { ...reply(reason), isError: true, details: expiredProjectDefault }
+      }
       if (!confirmed || signal?.aborted || sessionId() !== session) {return reply('Not confirmed. No changes made.')}
       if (!store.changeDefault(session, previous?.id, text)) {throw new Error('Chat or defaults changed. Check current project defaults before retrying.')}
       return reply(removing ? 'Removed project default.' : 'Saved project default.')

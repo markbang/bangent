@@ -113,7 +113,10 @@ function AssistantBlock({ block, last, running, sessionId }: { block: Exclude<Bl
     case 'text':
       return <ReplyText text={block.text} streaming={block.streaming} searchId={block.id} />
     case 'trace':
-      return <ToolTrace items={block.items} blockId={block.id} pending={running && last} {...(sessionId !== undefined && { sessionId })} />
+      return <>
+        <ToolTrace items={block.items} blockId={block.id} pending={running && last} {...(sessionId !== undefined && { sessionId })} />
+        {block.notice && <p {...props(styles.caption)}>{block.notice}</p>}
+      </>
     case 'bash':
       return (
         <div data-testid="bash-run">
