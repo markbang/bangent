@@ -1,4 +1,5 @@
 import { maxFileChecks } from '@bangent/sdk'
+import type { AgentMessage } from '@bangent/sdk'
 import { warn } from '../warn'
 
 /** The project-relative path `mention` names, or undefined when it cannot name a file the viewer opens. */
@@ -7,6 +8,35 @@ export function mentionedPath(mention: string, cwd: string): string | undefined 
   if (!path || /\s/.test(path) || /^[a-z][a-z\d+.-]*:/i.test(path)) {return undefined}
   const relative = path.startsWith(cwd + '/') ? path.slice(cwd.length + 1) : path.replace(/^\.\//, '')
   return relative.startsWith('/') ? undefined : relative
+}
+
+export type PreviewSession = { cwd: string; base: number; messages: ReadonlyArray<AgentMessage> }
+
+/** Compare Pi's path to the open file. Only the viewer supplies the path used for a read. */
+function sameFile(cwd: string, path: string, argument: unknown) {
+  if (typeof argument !== 'string') {return false}
+  const file = argument.replace(/^@/, '')
+  if (file.startsWith('~/')) {return false}
+  const parts: Array<string> = []
+  for (const part of (file.startsWith('/') ? file : `${cwd}/${file}`).split('/')) {
+    if (part === '..') {parts.pop()}
+    else if (part && part !== '.') {parts.push(part)}
+  }
+  return `/${parts.join('/')}` === `${cwd}/${path}`
+}
+
+/** Only results appended since the last render count. Older pages prepend without moving the absolute end. */
+export function changedPreview({ cwd, base, messages }: PreviewSession, path: string, from: number) {
+  for (let i = Math.max(0, from - base); i < messages.length; i++) {
+    const result = messages[i]
+    if (result.role !== 'toolResult' || result.isError !== false || (result.toolName !== 'edit' && result.toolName !== 'write')) {continue}
+    let j = i - 1
+    while (messages[j]?.role === 'toolResult') {j--}
+    const call = messages[j]
+    if (call?.role === 'assistant' && call.content.some(block => block.type === 'toolCall' && block.id === result.toolCallId &&
+      block.name === result.toolName && sameFile(cwd, path, block.arguments.path))) {return true}
+  }
+  return false
 }
 
 /** Which mentioned paths exist in the session's project, asked for in batches and re-asked when files may have changed. */
