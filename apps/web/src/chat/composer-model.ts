@@ -15,7 +15,7 @@ export const builtinCommands: ReadonlyArray<BuiltinCommand> = ['model', 'thinkin
 
 export const maxMentionFiles = 50
 
-const mentionPattern = /(^|\s)@([\w./-]*)$/
+const mentionPattern = /(^|\s)@([\p{L}\p{N}\p{M}_./-]*)$/u
 const commandPattern = /^\/([\w:.-]*)$/
 
 /** The open `@` token ending at the caret, after whitespace or at the start; or a `/` command, which only starts a draft. */
@@ -30,8 +30,10 @@ export function detectTrigger(value: string, caret: number): Trigger | null {
 
 const matches = (text: string, query: string) => text.toLowerCase().includes(query.toLowerCase())
 
+export const fileMention = (path: string) => `@${path}`
+
 export function mentionItems(files: ReadonlyArray<string>, query: string): Array<ComposerItem> {
-  return files.flatMap((path) => matches(path, query) ? [{ id: `file:${path}`, label: path, mono: true, insert: `@${path}` }] : [])
+  return files.flatMap((path) => matches(path, query) ? [{ id: `file:${path}`, label: path, mono: true, insert: fileMention(path) }] : [])
 }
 
 /** bangent's own commands, then Pi's: its extensions' commands, prompt templates and skills. */

@@ -4,7 +4,7 @@ import { useEffect, useMemo } from 'react';
 import type { RefObject } from 'react';
 import { Icon } from './icons'
 import { surface } from './styles'
-import { border, breakpoint, color, radius, size, space, type } from './tokens.stylex'
+import { border, breakpoint, color, pointer, radius, size, space, type } from './tokens.stylex'
 
 export interface ComposerMenuOption {
   id: string
@@ -49,7 +49,7 @@ const styles = create({
     alignItems: 'center',
     gap: space.sm,
     boxSizing: 'border-box',
-    height: { default: size.control, [breakpoint.compact]: size.touchTarget },
+    minHeight: { default: size.control, [breakpoint.compact]: size.touchTarget, [pointer.coarse]: size.touchTarget },
     borderRadius: radius.sm,
     minWidth: 0,
     paddingBlock: 0,
@@ -64,9 +64,8 @@ const styles = create({
   label: {
     flexGrow: 1,
     minWidth: 0,
-    overflow: 'hidden',
-    textOverflow: 'ellipsis',
-    whiteSpace: 'nowrap',
+    overflowWrap: 'anywhere',
+    whiteSpace: 'pre-wrap',
   },
   mono: {
     fontFamily: type.monoFont,

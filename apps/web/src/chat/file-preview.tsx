@@ -5,7 +5,8 @@ import { border, breakpoint, color, pointer, radius, size, space, type } from '@
 import { create, props } from '@stylexjs/stylex'
 import { createContext, useContext, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { ReactNode, RefObject } from 'react';
-import { api } from '../api'
+import { reader, useFileSearch } from './use-file-search'
+import type { FileScope } from './use-file-search'
 import { useI18n } from '../i18n/locale'
 import type { Translate } from '../i18n/translate'
 import { mentionedPath } from './file-index';
@@ -38,7 +39,8 @@ const styles = create({
   panel: { minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column', flexGrow: 1, gap: space.sm, overflow: 'hidden' },
   edge: { padding: space.lg },
   toolbar: { display: 'flex', gap: space.sm, alignItems: 'center' },
-  path: { flexGrow: 1, margin: 0, overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis', fontFamily: type.monoFont, fontSize: type.monoSize },
+  actions: { display: 'flex', justifyContent: 'flex-end', gap: space.sm, flexWrap: 'wrap', marginBlockStart: 'auto' },
+  path: { flexGrow: 1, margin: 0, maxHeight: '20dvh', overflow: 'auto', overflowWrap: 'anywhere', whiteSpace: 'pre-wrap', fontFamily: type.monoFont, fontSize: type.monoSize },
   frame: { flexGrow: 1, minHeight: 0, width: '100%', borderWidth: 0, backgroundColor: color.surface },
   scroll: { flexGrow: 1, minHeight: 0, overflow: 'auto' },
   fit: { display: 'block', maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' },
@@ -97,11 +99,6 @@ export function ToolImage({ image, label }: { image: ImageContent; label: string
   return preview ? <Button variant="quiet" aria-label={label} style={styles.thumb} onClick={() => preview.open({ image, label })}>{thumbnail}</Button> : thumbnail
 }
 
-const fileQueryDelayMs = 150
-
-export type FileScope = { kind: 'session' | 'project'; id: string }
-const reader = (scope: FileScope) => scope.kind === 'session' ? api.sessions : api.projectFiles
-
 type TreeProps = { scope: FileScope; selectSession: (id: string) => void; open: (target: PreviewTarget) => void; expanded: ReadonlySet<string>; toggle: (path: string) => void }
 
 function Directory({ path, ...tree }: TreeProps & { path: string }) {
@@ -156,23 +153,13 @@ function FileList(tree: TreeProps) {
   const { scope, open } = tree
   const { t } = useI18n()
   const [query, setQuery] = useState('')
-  const [files, setFiles] = useState<ReadonlyArray<string> | { error: string } | null>(null)
-  useEffect(() => {
-    if (!query.trim()) {return}
-    const abort = new AbortController()
-    const timer = setTimeout(() => {
-      reader(scope).files(scope.id, query.trim(), { signal: abort.signal })
-        .then((next) => { if (!abort.signal.aborted) {setFiles(next)} })
-        .catch((error: unknown) => { if (!abort.signal.aborted) {setFiles({ error: error instanceof ApiError ? error.message : t('files.listingFailed') })} })
-    }, fileQueryDelayMs)
-    return () => { clearTimeout(timer); abort.abort() }
-  }, [scope, query, t])
+  const files = useFileSearch(scope, query.trim() || null)
   return <>
     <TextInput label={t('files.search')} hideLabel placeholder={t('files.search')} autoFocus value={query} onChange={(event) => setQuery(event.target.value)} />
     <div {...props(styles.scroll)}>
       {!query.trim() ? <Directory path="" {...tree} /> : files === null ? <p role="status">{t('common.loading')}</p> : 'error' in files ? <p role="alert">{files.error}</p> : files.length === 0 ? <p role="status">{t('files.none')}</p> : (
         <ul aria-label={t('files.project')} {...props(styles.list)}>
-          {files.map((file) => <li key={file}><Button block variant="quiet" title={file} style={styles.file} onClick={() => open({ path: file })}><span {...props(styles.name)}>{file}</span></Button></li>)}
+          {files.map((file) => <li key={file}><Button block variant="quiet" title={file} style={styles.file} onClick={() => open({ path: file })}><span {...props(styles.path)}>{file}</span></Button></li>)}
         </ul>
       )}
     </div>
@@ -188,8 +175,9 @@ function failure(error: unknown, t: Translate): string {
 }
 
 /** The right-hand column: the project's files, or one of them, read-only. */
-export function FilePanel({ scope, selectSession, target, open, back, close, mobile }: {
+export function FilePanel({ scope, selectSession, target, open, back, close, mobile, reference }: {
   scope: FileScope
+  reference: ((path: string) => void) | undefined
   selectSession: (id: string) => void
   target: PreviewTarget | null
   open: (target: PreviewTarget) => void
@@ -207,9 +195,9 @@ export function FilePanel({ scope, selectSession, target, open, back, close, mob
     })
   }
   const heading = useRef<HTMLHeadingElement>(null)
-  useEffect(() => { if (!mobile && target) {heading.current?.focus({ preventScroll: true })} }, [target, mobile])
+  useEffect(() => { if (target) {heading.current?.focus({ preventScroll: true })} }, [target])
   return <section aria-label={t('nav.files')} onKeyDown={(event) => { if (!mobile && event.key === 'Escape') {close()} }} {...props(styles.panel, !mobile && styles.edge)}>
-    {target ? <FileView scope={scope} target={target} back={back} close={close} mobile={mobile} heading={heading} /> : <>
+    {target ? <FileView scope={scope} target={target} back={back} close={close} mobile={mobile} heading={heading} reference={reference} /> : <>
       {!mobile ? (
         <div {...props(styles.toolbar)}>
           <h2 {...props(styles.path)}>{t('nav.files')}</h2>
@@ -221,8 +209,9 @@ export function FilePanel({ scope, selectSession, target, open, back, close, mob
   </section>
 }
 
-function FileView({ scope, target, back, close, mobile, heading }: {
+function FileView({ scope, target, back, close, mobile, heading, reference }: {
   scope: FileScope
+  reference: ((path: string) => void) | undefined
   target: PreviewTarget
   back: () => void
   close: () => void
@@ -260,6 +249,9 @@ function FileView({ scope, target, back, close, mobile, heading }: {
     })
     return () => { controller.abort(); if (url) {URL.revokeObjectURL(url)} }
   }, [scope, target, revision, t])
+  const cite = 'path' in target && content && !('error' in content) ? (
+    <Button disabled={!reference} onClick={() => reference?.(target.path)}>{t('files.reference')}</Button>
+  ) : null
   return <>
     <div {...props(styles.toolbar)}>
       <IconButton name="arrow-left" label={t('files.all')} onClick={back} />
@@ -272,5 +264,9 @@ function FileView({ scope, target, back, close, mobile, heading }: {
       <iframe title={label} sandbox="" referrerPolicy="no-referrer" srcDoc={content.html} {...props(styles.frame)} /> :
       'text' in content ? <div tabIndex={0} role="group" aria-label={label} {...props(styles.scroll)}><pre {...props(styles.text)}>{content.text}</pre></div> :
       <div {...props(styles.scroll)}><img alt={label} src={content.src} onError={() => setContent({ error: t('files.unavailable') })} {...props(styles.fit, natural && styles.natural)} /></div>}
+    {mobile || cite ? <div {...props(styles.actions)}>
+      {mobile && <Button onClick={close}>{t('nav.closeFiles')}</Button>}
+      {cite}
+    </div> : null}
   </>
 }

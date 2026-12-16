@@ -30,6 +30,7 @@ describe('@ references', () => {
     expect(detectTrigger('look at @app_web-2', 18)).toEqual({ kind: 'mention', start: 8, end: 18, query: 'app_web-2' })
     expect(detectTrigger('first\n@doc', 10)).toEqual({ kind: 'mention', start: 6, end: 10, query: 'doc' })
     expect(detectTrigger('@foo/bar.ts', 11)).toEqual({ kind: 'mention', start: 0, end: 11, query: 'foo/bar.ts' })
+    expect(detectTrigger('@北区/交付/周报', 9)).toEqual({ kind: 'mention', start: 0, end: 9, query: '北区/交付/周报' })
     expect(detectTrigger('mail me@example', 15)).toBeNull()
     expect(detectTrigger('word@', 5)).toBeNull()
     expect(detectTrigger('@done ', 6)).toBeNull()

@@ -1881,10 +1881,109 @@ test('private defaults before the first prompt: cancel, edit, stale removal and 
   await other.close()
 })
 
+test('first @: choose, remove and change projects without deleting matching prose or uploading anything', async ({ page }) => {
+  const name = '周报-草案.md'
+  const path = `北区/${name}`
+  for (const region of ['北区', '南区']) {
+    const dir = join(e2eWorkspace, 'app', region)
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, name), region)
+  }
+  await page.goto('/?project=app')
+  const picker = page.getByTestId('project-picker')
+  await expect(picker).toHaveText('app')
+  const input = composerInput(page)
+  const draft = `保留手写 @${path}  和空格\n`
+  await page.getByTestId('attach-input').setInputFiles({ name: 'note.txt', mimeType: 'text/plain', buffer: Buffer.from('note') })
+  const selectFile = async () => {
+    await input.fill(`${draft}@周报-草`)
+    await expect(page.getByTestId('composer-option')).toHaveText([path, `南区/${name}`])
+    await input.press('Enter')
+    await expect(input).toHaveValue(draft)
+    await expect(button(page, `Remove reference to ${path}`)).toBeVisible()
+  }
+  await selectFile()
+  await button(page, `Remove reference to ${path}`).click()
+  await expect(input).toBeFocused()
+  await expect(input).toHaveValue(draft)
+  await expect(button(page, `Remove reference to ${path}`)).toHaveCount(0)
+  await selectFile()
+  const gate = Promise.withResolvers<void>()
+  await page.route('**/api/projects/app/files?q=*', async route => {
+    await gate.promise
+    await route.fulfill({ json: { files: [path] } })
+  })
+  const request = page.waitForRequest('**/api/projects/app/files?q=*')
+  await page.keyboard.insertText('@')
+  await request
+  await input.press('Escape')
+  await picker.click()
+  await page.getByRole('menuitem', { name: 'trusty' }).click()
+  await expect(picker).toHaveText('trusty')
+  gate.resolve()
+  await expect(button(page, `Remove reference to ${path}`)).toHaveCount(0)
+  await expect(page.getByTestId('attachment-name')).toHaveText('note.txt')
+  await expect(input).toHaveValue(`${draft}@`)
+  await input.fill(draft)
+  await input.fill(`${draft}@周报-草`)
+  await expect(page.getByTestId('composer-menu-empty')).toHaveText('No files')
+  await expect(page.getByTestId('composer-option')).toHaveCount(0)
+})
+
 for (const [width, height] of [[1440, 900], [768, 1024], [390, 844]] as const) {
   const viewport = width < 900 ? `simulated-${width}` : `desktop-${width}`
   test.describe(`project files before the first message (${viewport})`, () => {
     test.use({ viewport: { width, height }, hasTouch: width < 900, colorScheme: width === 768 ? 'dark' : 'light' })
+    test('reference the report in view, then continue in the same editor', async ({ page }) => {
+      const region = width === 1440 ? '北区' : '南区'
+      const path = `${region}/交付/周报.md`
+      const task = '把这份周报的验收时间改成周五三点'
+      const start = width === 390 ? '' : task.slice(0, 6)
+      for (const area of ['北区', '南区']) {
+        const dir = join(e2eWorkspace, 'app', area, '交付')
+        mkdirSync(dir, { recursive: true })
+        writeFileSync(join(dir, '周报.md'), `${area}验收`)
+      }
+      const posts: Array<string> = []
+      page.on('request', req => { if (req.method() === 'POST') {posts.push(new URL(req.url()).pathname)} })
+      await page.goto('/?project=app')
+      const input = composerInput(page)
+      await expect(page.getByTestId('project-picker')).toHaveText('app')
+      if (start) {
+        await input.fill(start)
+        await page.getByTestId('attach-input').setInputFiles({ name: 'note.txt', mimeType: 'text/plain', buffer: Buffer.from('note') })
+      }
+      for (const row of [button(page, 'Open files'), button(page, region), page.getByTitle(`${region}/交付`, { exact: true }), button(page, '周报.md')]) {
+        if (width < 900) {await row.tap()}
+        else {await row.click()}
+      }
+      const panel = page.getByRole('region', { name: 'Files' })
+      await expect(panel.getByRole('group', { name: path })).toHaveText(`${region}验收`)
+      const cite = button(page, 'Reference in message')
+      await shot(page, `${viewport}-cite`)
+      if (width < 900) {await cite.tap()}
+      else {await cite.press('Enter')}
+      await expect(input).toBeFocused()
+      await expect(panel).toHaveCount(width < 900 ? 0 : 1)
+      await expect(input).toHaveValue(start)
+      const composer = page.getByTestId('composer')
+      await expect(composer.getByText(`@${path}`, { exact: true })).toBeVisible()
+      await expect(button(page, `Remove reference to ${path}`)).toBeVisible()
+      await page.keyboard.insertText(task.slice(start.length))
+      await expect(input).toHaveValue(task)
+      await expectNoHorizontalOverflow(page)
+      await shot(page, `${viewport}-referenced`)
+      expect(posts).toEqual([])
+      const sent = page.waitForRequest('**/prompt')
+      await page.getByTestId('send-button').click()
+      const body: PromptBody = (await sent).postDataJSON()
+      expect(body.text).toBe(`@${path} ${task}`)
+      expect(body.attachments).toHaveLength(start ? 1 : 0)
+      await sessionReady(page)
+      await expect(lastAssistantText(page)).toContainText(`ack: @${path} ${task}`)
+      await expect(composer).not.toContainText(path)
+    })
+
     test('read an existing report and send the untouched draft in the selected project', async ({ page }) => {
       const dir = join(e2eWorkspace, 'app', '交付')
       const report = '本周进展：联调完成。\n下周计划：验收。'
