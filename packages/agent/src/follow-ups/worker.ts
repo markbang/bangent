@@ -19,7 +19,7 @@ async function content(job: Job, brief: ProjectBrief, pi: PiService, now: number
   const { plan } = job
   const zh = plan.language === 'zh'
   if (plan.kind === 'reminder') {return `${zh ? '提醒' : 'Reminder'} · ${plan.text}`}
-  if (plan.kind === 'digest') {return digest(brief, job.session_id, now, pi.followUp.redact, zh)}
+  if (plan.kind === 'digest') {return digest(brief, job.session_id, now, pi.redact, zh)}
   const label = `CI · ${plan.repo}#${plan.pr}`
   if (now >= plan.expires) {return `${label} · ${zh ? '已停止跟踪，24 小时内未确认结果。' : 'Watch expired without a confirmed result after 24 hours.'}`}
   const status = await pi.followUp.check(brief.cwd, plan.repo, plan.pr, signal)

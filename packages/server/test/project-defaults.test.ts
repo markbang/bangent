@@ -1,7 +1,7 @@
 import { paths } from '@bangent/protocol'
 import type { JsonObject, SessionSnapshot } from '@bangent/protocol'
 import { afterEach, expect, test } from 'bun:test'
-import { assistantText, boot, cleanup, follow, parseTestBody, settled, tempBase } from './helpers'
+import { assistantText, boot, cleanup, follow, parseTestBody, put, settled, tempBase } from './helpers'
 import type { Booted } from './helpers'
 
 let server: Booted
@@ -89,6 +89,83 @@ test('only confirmed defaults survive restart and reach private chats until the 
   expect((await server.call('DELETE', '/api/projects/Atlas')).status).toBe(204)
   server.pi.projects.create('Atlas')
   expect(await recall()).not.toContain(add.text)
+}, 30_000)
+
+test('the private pre-chat editor shares revisions and confirmation expiry with the tool, not chat history', async () => {
+  server = await boot(tempBase())
+  server.pi.projects.create('Atlas')
+  server.pi.projects.create('Other')
+  const source = await server.session('Atlas')
+  await change(source, add)
+  await change(source, { ...add, text: '使用公制' })
+  const empty = await server.session('Atlas')
+  const path = `/api/sessions/${empty}/project-defaults?project=Atlas`
+  const list = async () => {
+    const response = await server.request('GET', path)
+    expect(response.status).toBe(200)
+    expect(response.headers.get('cache-control')).toContain('no-store')
+    return parseTestBody<{ defaults: Array<{ id: string; text: string }> }>(await response.text()).defaults
+  }
+  const [original, second] = await list()
+  expect([original.text, second.text]).toEqual([add.text, '使用公制'])
+  const pending = await propose(await server.session('Atlas'), { action: 'remove', id: original.id })
+  const replace = { id: original.id, action: 'replace', text: replacement, confirmed: true }
+  const remove = { id: original.id, action: 'remove', confirmed: true }
+  for (const invalid of [{ ...replace, confirmed: false }, { ...replace, id: '' }, { ...replace, action: 'add' }, { ...remove, text: replacement },
+    ...[' ', 'a\nb', 'x'.repeat(201), 'a\u200bb', second.text].map(text => ({ ...replace, text }))]) {
+    expect((await server.call('PATCH', path, invalid)).status).toBe(400)
+  }
+  expect((await server.snapshot(pending.id)).view.dialogs).toHaveLength(1)
+  const result = await server.call('PATCH', path, replace)
+  const [updated] = await list()
+  expect(updated).toEqual({ id: expect.not.stringMatching(original.id), text: replacement })
+  expect(result).toEqual({ status: 200, body: { defaults: [updated, second] } })
+  await expectExpired(pending, 'Project default changed or was removed. Confirmation expired. No changes made here.')
+  for (const stale of [replace, remove]) {expect((await server.call('PATCH', path, stale)).status).toBe(409)}
+  expect(confirmedDefaults(await recall())).toEqual([updated, second])
+  expect(await recall('Atlas', true)).not.toContain(replacement)
+  expect(await recall('Other')).not.toContain(replacement)
+  await change(source, { action: 'replace', id: updated.id, text: '预算优先' })
+  expect((await server.call('PATCH', path, { ...remove, id: updated.id })).status).toBe(409)
+  const [winner] = await list()
+  const stale = await propose(await server.session('Atlas'), { action: 'replace', id: winner.id, text: replacement })
+  expect(await server.call('PATCH', path, { ...remove, id: winner.id })).toEqual({ status: 200, body: { defaults: [second] } })
+  await expectExpired(stale, 'Project default changed or was removed. Confirmation expired. No changes made here.')
+  expect(confirmedDefaults(await recall())).toEqual([second])
+  expect(server.pi.hosts.get(empty)).toBeUndefined()
+  expect(await (await server.request('GET', paths.sessions)).text()).not.toContain(empty)
+  expect((await server.snapshot(empty)).view.messages).toEqual([])
+}, 30_000)
+
+test('the editor checks the owner, private chat, selected project and trust again before changing anything', async () => {
+  server = await boot(tempBase())
+  const project = server.pi.projects.create('Atlas')
+  server.pi.projects.create('Other')
+  await change(await server.session('Atlas'), add)
+  const empty = await server.session('Atlas')
+  const path = `/api/sessions/${empty}/project-defaults?project=Atlas`
+  const [{ id }] = confirmedDefaults(await recall())
+  const remove = { id, action: 'remove', confirmed: true }
+  expect((await server.api.request(path)).status).toBe(401)
+  put(`${project.path}/.pi/settings.json`, {})
+  expect(await server.call('GET', path)).toMatchObject({ status: 200, body: { trust: { cwd: project.path } } })
+  expect((await server.call('PATCH', path, remove)).status).toBe(409)
+  expect((await server.call('POST', paths.trust(empty), { choice: 'distrust', project: 'Other' })).status).toBe(409)
+  expect((await server.call('POST', paths.trust(empty), { choice: 'distrust', project: 'Atlas' })).status).toBe(200)
+  expect(await server.call('GET', path)).toEqual({ status: 200, body: { defaults: [{ id, text: add.text }] } })
+  for (const update of [{ shared: true }, { shared: false, archived: true }, { archived: false, project: 'Other' }]) {
+    expect((await server.call('PATCH', paths.session(empty), update)).status).toBe(200)
+    expect((await server.call('GET', path)).status).toBe(409)
+    expect((await server.call('PATCH', path, remove)).status).toBe(409)
+  }
+  expect(confirmedDefaults(await recall())).toEqual([{ id, text: add.text }])
+  const fresh = paths.projectDefaults(await server.session('Atlas'), 'Atlas')
+  const synthetic = crypto.randomUUID()
+  put(`${server.pi.agentDir}/models.json`, { providers: { demo: { apiKey: synthetic } } })
+  const refused = await server.request('PATCH', fresh, { ...remove, action: 'replace', text: synthetic })
+  expect(refused.status).toBe(400)
+  expect(await refused.text()).not.toContain(synthetic)
+  expect(await server.call('GET', fresh)).toEqual({ status: 200, body: { defaults: [{ id, text: add.text }] } })
 }, 30_000)
 
 test('replacing or removing a default expires the old confirmation before an answer', async () => {

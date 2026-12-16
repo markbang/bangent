@@ -228,7 +228,8 @@ export function idlePi(root: string, agentDir: string): PiService {
   const view = async () => ({ provider: 'fake' as const, status: 'ready' as const, model: 'fake/fake-1', providers: [], models: [], modelOverrides: {}, agentDir })
   return {
     config: { ...config },
-    followUp: { redact: text => text, check: async () => 'unavailable' },
+    redact: text => text,
+    followUp: { check: async () => 'unavailable' },
     hosts,
     projects,
     trust: new ProjectTrust(agentDir, () => undefined),

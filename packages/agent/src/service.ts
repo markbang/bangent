@@ -187,8 +187,8 @@ export interface PiService {
   protectedPaths?: Array<string>
   platformAccess?: PlatformAccess
   memory?: ProjectMemory
+  redact: (text: string) => string
   followUp: {
-    redact: (text: string) => string
     check: (cwd: string, repo: string, pr: number, signal: AbortSignal) => ReturnType<typeof checkPullRequest>
   }
   hosts: SessionHosts
@@ -570,7 +570,8 @@ export async function startPiService({ env = process.env, cwd = process.cwd(), d
     platformAccess,
     protectedPaths: [dataDir, databasePath],
     memory,
-    followUp: { redact, check: (cwd, repo, pr, signal) => checkPullRequest(sandbox, cwd, repo, pr, signal) },
+    redact,
+    followUp: { check: (cwd, repo, pr, signal) => checkPullRequest(sandbox, cwd, repo, pr, signal) },
     hosts,
     projects,
     trust,

@@ -1,5 +1,5 @@
 import { paths } from '@bangent/protocol';
-import type { ToolResult } from '@bangent/protocol'
+import type { ChangeProjectDefault, ProjectDefaults, ToolResult, TrustQuestion } from '@bangent/protocol'
 import type { ApiErrorBody, AttachmentAnswer, AttachmentChunkAnswer, AttachmentReference, AttachmentUpload, AttachmentUploadAnswer, AuthState, BashBody, BeginUploadBody, ChoicesAnswer, CommandsAnswer, CreateProjectBody, CreateSessionBody, Credentials, DiagnosticsReport, DirectoryList, FileList, ForkPoints, HealthStatus, ModelRef, ModelsAnswer, Ok, PiStateInfo, Project, ProjectAnswer, ProjectList, PromptAnswer, PromptBody, ServerConfig, SessionAnswer, SessionListPage, SessionListEvent, SessionRecord, SessionHistory, SessionHistoryAfter, SessionSearchAnswer, SessionSearchBody, SessionSnapshot, SessionStats, SessionSummary, SharedSession, ProviderBody, SettingsView, PiExtensionList, SignedIn, TrustChoice, UiAnswer, UsageReport } from '@bangent/protocol';
 
 /** A non-2xx answer: its status, the server's error code (`unknown` when the body has none) and the server's message. */
@@ -198,7 +198,9 @@ export function createClient({ baseUrl = '', fetch: send = (input, init) => glob
       fork: async (sessionId: string, entryId: string): Promise<SessionSummary> => (await read<SessionAnswer>(paths.fork(sessionId), jsonBody('POST', { entryId }))).session,
       clone: async (sessionId: string): Promise<SessionSummary> => (await read<SessionAnswer>(paths.clone(sessionId), { method: 'POST' })).session,
       answer: (sessionId: string, requestId: string, answer: UiAnswer) => read<Ok>(paths.ui(sessionId, requestId), jsonBody('POST', answer)),
-      trust: (sessionId: string, choice: TrustChoice) => read<Ok>(paths.trust(sessionId), jsonBody('POST', { choice })),
+      trust: (sessionId: string, choice: TrustChoice, project?: string) => read<Ok>(paths.trust(sessionId), jsonBody('POST', { choice, project })),
+      projectDefaults: (id: string, project: string, options?: CallOptions) => read<ProjectDefaults | { trust: TrustQuestion }>(paths.projectDefaults(id, project), options),
+      changeProjectDefault: (id: string, project: string, change: ChangeProjectDefault) => read<ProjectDefaults>(paths.projectDefaults(id, project), jsonBody('PATCH', change)),
       saveDraft: (sessionId: string, draft: string, options?: CallOptions) => read<Ok>(paths.draft(sessionId), jsonBody('PUT', { draft }, options)),
       setArchived: async (sessionId: string, archived: boolean): Promise<SessionSummary> => (await read<SessionAnswer>(paths.session(sessionId), jsonBody('PATCH', { archived }))).session,
       rename: async (sessionId: string, title: string): Promise<SessionSummary> => (await read<SessionAnswer>(paths.session(sessionId), jsonBody('PATCH', { title }))).session,
