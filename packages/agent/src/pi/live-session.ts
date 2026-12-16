@@ -13,6 +13,7 @@ import type { PendingCall } from './resume';
 import { bashJobId, sandboxBashOperations, sandboxBashTool } from './sandbox-tools';
 import type { CommandEnvironment, Sandbox } from './sandbox-tools';
 import { SandboxOperationError } from '@bangent/sandbox'
+import type { FirstMemory } from './first-memory'
 import { PiUi } from './ui'
 
 export type BufferedRecord = { seq: number; record: SessionRecord }
@@ -273,7 +274,7 @@ export class LiveSession {
    * submission twice, whether a browser resent the request or the page retried one whose answer was lost. The session file
    * records each one taken, so this holds across an idle close and a restart.
    */
-  prompt(text: string, images: Array<ImageContent> = [], behavior?: 'steer' | 'followUp', requestId?: string): Promise<Disposition> {
+  prompt(text: string, images: Array<ImageContent> = [], behavior?: 'steer' | 'followUp', requestId?: string, first?: FirstMemory): Promise<Disposition> {
     const answered = requestId === undefined ? undefined : this.#answers.get(requestId)
     if (answered) {return answered}
     if (this.#resuming) {return Promise.reject(resumingError())}
@@ -282,6 +283,9 @@ export class LiveSession {
       let taken = false
       const accept = (disposition: Disposition) => {
         taken = true
+        if (first && disposition === 'started' && !this.#session.sessionManager.getEntries().some(entry => entry.type === 'message' && entry.message.role === 'user')) {
+          first.start(requestId)
+        }
         if (requestId) {this.#taken(requestId, disposition)}
         resolve(disposition)
       }
@@ -298,6 +302,7 @@ export class LiveSession {
         .catch((error: unknown) => {
           if (!taken) {reject(new LiveSessionError('refused', message(error)))}
         })
+        .finally(() => first?.finish())
     })
     if (requestId === undefined) {return answer}
     // A refused prompt is forgotten, so retrying it after the cause is fixed can work; a taken one stays answered.

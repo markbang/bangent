@@ -12,7 +12,7 @@ import {
   watchSessionListLoop,
 } from './agent-restart'
 import type { RestartChannels } from './agent-restart'
-import { useFirstPrompts } from './use-submissions'
+import { useFirstMemory, useFirstPrompts } from './use-submissions'
 
 /** Sessions in one page: enough to fill the rail, few enough to read in one query. */
 const pageSize = 30
@@ -105,6 +105,7 @@ export function useSessionList(enabled: boolean) {
   // The rail survives page remounts between a new chat and a session.
   const [picked, setPicked] = useState<string>()
   const [scopePreference, setScopePreference] = useState<string>()
+  const memory = useFirstMemory()
   const { unconfirmed: firstPrompts, sessionChanged } = useFirstPrompts()
   const [removals] = useState(createRemovalTracker)
   const [view, setViewState] = useState<SessionView>()
@@ -206,6 +207,7 @@ export function useSessionList(enabled: boolean) {
       if (generation.current !== mine) {return}
       if (result.ok) {
         const page = result.value
+        memory.listed(page.sessions)
         setLive((now) => ({ rows: merged(now.rows, page.sessions), cursor: page.nextCursor }))
         setCounts(page.counts)
         updateArchivedCount(page.archivedCount)
@@ -218,7 +220,7 @@ export function useSessionList(enabled: boolean) {
       }
     })
     return () => abort.abort()
-  }, [enabled, ready, view, markRestarting, updateArchivedCount])
+  }, [enabled, ready, view, markRestarting, updateArchivedCount, memory])
 
   useEffect(() => {
     if (!enabled || !ready || view === undefined || !archiveOpen) {return}
@@ -236,6 +238,7 @@ export function useSessionList(enabled: boolean) {
       if (archiveGeneration.current !== mine) {return}
       if (result.ok) {
         const page = result.value
+        memory.listed(page.sessions)
         setArchived((now) => ({ rows: merged(now.rows, page.sessions), cursor: page.nextCursor }))
         setArchivedLoading(false)
         return
@@ -246,7 +249,7 @@ export function useSessionList(enabled: boolean) {
       }
     })
     return () => abort.abort()
-  }, [enabled, ready, view, archiveOpen, markRestarting])
+  }, [enabled, ready, view, archiveOpen, markRestarting, memory])
 
   const loadMore = useCallback(async () => {
     const current = viewRef.current
@@ -257,6 +260,7 @@ export function useSessionList(enabled: boolean) {
     const mine = generation.current
     try {
       const next = await api.sessions.list({ scope: current.scope, q: current.q, before: page.cursor, limit: pageSize })
+      memory.listed(next.sessions)
       if (generation.current === mine) {setLive((now) => ({ rows: merge(now.rows, next.sessions), cursor: next.nextCursor }))}
     } catch (error) {
       if (!isAgentRestarting(error)) {warn('Reading the next page of sessions failed', error)}
@@ -264,7 +268,7 @@ export function useSessionList(enabled: boolean) {
       more.current = false
       setLoadingMore(false)
     }
-  }, [])
+  }, [memory])
 
   const loadMoreArchived = useCallback(async () => {
     const current = viewRef.current
@@ -275,6 +279,7 @@ export function useSessionList(enabled: boolean) {
     const mine = archiveGeneration.current
     try {
       const next = await api.sessions.list({ q: current.q, archived: true, before: page.cursor, limit: pageSize })
+      memory.listed(next.sessions)
       if (archiveGeneration.current === mine) {setArchived((now) => ({ rows: merge(now.rows, next.sessions), cursor: next.nextCursor }))}
     } catch (error) {
       if (!isAgentRestarting(error)) {warn('Reading the next page of archived sessions failed', error)}
@@ -282,7 +287,7 @@ export function useSessionList(enabled: boolean) {
       moreArchived.current = false
       setArchivedLoadingMore(false)
     }
-  }, [])
+  }, [memory])
 
   /** One row is enough to read the counts a page carries, and is cheaper than recounting by hand from merges. */
   const refreshCounts = useCallback((delayMs = 400) => {
@@ -291,6 +296,7 @@ export function useSessionList(enabled: boolean) {
       void api.sessions
         .list({ limit: 1 })
         .then((page) => {
+          memory.listed(page.sessions)
           setCounts(page.counts)
           updateArchivedCount(page.archivedCount)
         })
@@ -303,7 +309,7 @@ export function useSessionList(enabled: boolean) {
       return
     }
     countsTimer.current = setTimeout(run, delayMs)
-  }, [updateArchivedCount])
+  }, [updateArchivedCount, memory])
   useEffect(() => () => {
     clearTimeout(countsTimer.current)
     resyncAbort.current?.abort()
@@ -329,6 +335,7 @@ export function useSessionList(enabled: boolean) {
       if (generation.current !== mine) {return}
       if (result.ok) {
         const page = result.value
+        memory.listed(page.sessions)
         setCounts(page.counts)
         updateArchivedCount(page.archivedCount)
         setLive((now) => (now.cursor === null
@@ -389,7 +396,10 @@ export function useSessionList(enabled: boolean) {
     void watchSessionListLoop({
       async *watch(signal) {
         try {yield* api.sessions.watchList({ signal })}
-        finally {removals.clear()}
+        finally {
+          removals.clear()
+          if (!signal.aborted) {memory.leave()}
+        }
       },
       signal: abort.signal,
       onReady: () => {
@@ -408,7 +418,7 @@ export function useSessionList(enabled: boolean) {
       document.removeEventListener('visibilitychange', onVisible)
       window.removeEventListener('online', onVisible)
     }
-  }, [enabled, markRestarting, removals])
+  }, [enabled, markRestarting, removals, memory])
 
   const rename = async (id: string, title: string) => {
     const token = Symbol()

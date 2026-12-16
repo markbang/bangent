@@ -1,5 +1,7 @@
 import { csrfCookie, csrfHeader } from '@bangent/protocol'
 
+export const loginEnded = 'bangent:login-ended'
+
 const stateChanging = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
 const authPages = new Set(['/login', '/setup'])
 
@@ -19,6 +21,7 @@ export function currentLogin(): () => boolean {
 
 /** Leaves the app for the sign-in page, keeping the current page as `next`. */
 export function goToLogin(): void {
+  window.dispatchEvent(new Event(loginEnded))
   if (authPages.has(window.location.pathname)) {return}
   const next = `${window.location.pathname}${window.location.search}`
   window.location.assign(`/login?next=${encodeURIComponent(next)}`)

@@ -1,5 +1,6 @@
 import { ApiError, createClient } from '@bangent/sdk'
 import { api } from '../api'
+import { loginEnded } from '../api-fetch'
 
 /** Plain `fetch`: login answers 401 for a wrong password, which is the form's error, not a lost session. */
 const { auth } = createClient()
@@ -10,6 +11,7 @@ export const setup = async (email: string, password: string) => void (await auth
 
 /** Ends the session on the server, then leaves for the sign-in page. */
 export async function signOut(): Promise<void> {
+  window.dispatchEvent(new Event(loginEnded))
   await api.auth.logout().catch((error: unknown) => {
     if (!(error instanceof ApiError)) {throw error}
   })

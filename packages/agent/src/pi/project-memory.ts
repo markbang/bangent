@@ -8,6 +8,7 @@ type Job = { scope: string; controller: AbortController }
 /** One idle timer per chat, one background model request at a time across the service. */
 export class ProjectMemory {
   readonly #jobs = new Map<string, Job>()
+  readonly #visibility = new Map<string, AbortController>()
   #queue = Promise.resolve()
   #engine?: CodexMemory
   #closed = false
@@ -16,13 +17,22 @@ export class ProjectMemory {
 
   get engine() {return this.#engine ??= new CodexMemory(this.root)}
 
-  recall(project: ProjectBrief, id: string, question: string) {
-    if (!this.idleMs || this.#closed || !project.privateChat(id) || !existsSync(this.root)) {return ''}
+  visibility(owner: string, cwd: string) {
+    const scope = memoryScope(owner, cwd)
+    let lifetime = this.#visibility.get(scope)
+    if (!lifetime) {
+      lifetime = new AbortController()
+      this.#visibility.set(scope, lifetime)
+    }
+    return lifetime.signal
+  }
+
+  recall(project: ProjectBrief, id: string, question: string, includeSources: boolean) {
+    if (!this.idleMs || this.#closed || !project.privateChat(id) || !existsSync(this.root)) {return}
     try {
-      return this.engine.recall(memoryScope(project.owner, project.cwd), question)
+      return this.engine.recall(memoryScope(project.owner, project.cwd), question, includeSources)
     } catch {
       this.log('Project memory unavailable; check the agent data directory and memory database.')
-      return ''
     }
   }
 
@@ -55,6 +65,8 @@ export class ProjectMemory {
 
   forget(owner: string, cwd: string, sessionId?: string) {
     const scope = memoryScope(owner, cwd)
+    this.#visibility.get(scope)?.abort()
+    this.#visibility.delete(scope)
     for (const [id, job] of this.#jobs) {
       if (job.scope === scope && (!sessionId || sessionId === id)) {this.cancel(id)}
     }
@@ -64,6 +76,8 @@ export class ProjectMemory {
 
   async close() {
     this.#closed = true
+    for (const lifetime of this.#visibility.values()) {lifetime.abort()}
+    this.#visibility.clear()
     for (const id of this.#jobs.keys()) {this.cancel(id)}
     await this.#queue
     this.#engine?.close()

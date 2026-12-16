@@ -14,7 +14,7 @@ async function load<T>(path: string, name: string): Promise<T> {
 
 type Settings = { generateMemories: boolean; useMemories: boolean }
 type Source = { id: string; sessionId: string; file: string; cwd: string; leafId: string; fingerprint: string; text: string; updatedAtMs: number }
-type Memory = { id: string; source: Source; path: string; body: string; generatedAtMs: number }
+type Memory = { id: string; source: Source; path: string; body: string; generatedAtMs: number; expiresAtMs: number | null }
 type Store = {
   close(): void
   database: { transaction(run: () => void): void }
@@ -93,11 +93,11 @@ export class CodexMemory {
     })
   }
 
-  recall(scope: string, question: string) {
+  recall(scope: string, question: string, includeSources: boolean) {
     const store = this.#store
     const { records } = store
     const current = records.list(scope)
-    if (!current.length) {return ''}
+    if (!current.length) {return { history: '', sources: [], expires: Infinity }}
     const byPath = new Map(current.map(record => [record.path, record]))
     const queries = terms(question)
     const hits = queries.length ? new MemoryReader(store, scope).search({
@@ -115,7 +115,16 @@ export class CodexMemory {
     const pending = current.filter(record => !summary || !Object.hasOwn(inputs, record.path))
       .sort((a, b) => b.generatedAtMs - a.generatedAtMs).slice(0, 3)
       .map(record => excerpt(record, record.body.slice(0, 600)))
-    return JSON.stringify({ summary, pending, matches: matches.map(({ record, hit }) => excerpt(record, hit.content.slice(0, 500))) })
+    const history = JSON.stringify({ summary, pending, matches: matches.map(({ record, hit }) => excerpt(record, hit.content.slice(0, 500))) })
+    if (!includeSources) {return { history, sources: undefined, expires: 0 }}
+    const dependencies = Object.keys(inputs)
+    const known = (!summary || (dependencies.length > 0 && dependencies.every(path => byPath.has(path)))) &&
+      current.every(record => typeof record.source?.sessionId === 'string')
+    return {
+      history,
+      sources: known ? [...new Set(current.map(record => record.source.sessionId))] : undefined,
+      expires: current.reduce((at, record) => Math.min(at, record.expiresAtMs ?? Infinity), Infinity),
+    }
   }
 
   async remember(scope: string, ctx: ExtensionContext, sessionId: string, conversation: (since?: string) => string, signal: AbortSignal, valid: () => boolean, redact: (value: string) => string) {

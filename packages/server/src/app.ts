@@ -1,4 +1,4 @@
-import { paths } from '@bangent/protocol'
+import { memoryPageHeader, paths } from '@bangent/protocol'
 import type {
   DiagnosticsAgentCode,
   DiagnosticsAgentStatus,
@@ -230,8 +230,15 @@ async function fetchDiagnosticsPayload(
 export type ChatAppOptions = {
   auth: AuthService
   access: PlatformAccess
-  agent: (request: Request, owner?: string) => Promise<Response>
+  agent: (request: Request, owner?: string, memoryPage?: string) => Promise<Response>
   diagnosticsTimeoutMs?: number
+}
+
+// Bind the page's ephemeral nonce to this login without forwarding either browser credential.
+function memoryPage(request: Request, login?: string) {
+  const page = request.headers.get(memoryPageHeader)
+  if (!login || !page || page.length > 64 || request.headers.has('authorization')) {return}
+  return new Bun.CryptoHasher('sha256', login).update(`memory-page:${page}`).digest('base64url')
 }
 
 export function createChatApp({ auth, access, agent, diagnosticsTimeoutMs = DEFAULT_DIAGNOSTICS_TIMEOUT_MS }: ChatAppOptions) {
@@ -289,6 +296,35 @@ export function createChatApp({ auth, access, agent, diagnosticsTimeoutMs = DEFA
       return c.json(degradedDiagnostics(startedAt, agentLatencyMs, result.timedOut))
     }
     return c.json(sanitizeAgentDiagnostics(result.body, startedAt, agentLatencyMs))
+  })
+
+  app.post('/api/sessions/:id/memory-check', async c => {
+    const owner = c.get('user').id
+    const login = currentSession(c)
+    const page = memoryPage(c.req.raw, login)
+    c.header('cache-control', 'private, no-store')
+    if (!page) {return c.body(null, 409)}
+    const response = await agent(c.req.raw, owner, page)
+    if (auth.authenticate(login, false)?.user.id !== owner || auth.ownerId() !== owner) {return c.body(null, 409)}
+    return response
+  })
+
+  app.post('/api/sessions/:id/prompt', async c => {
+    const owner = c.get('user').id
+    const login = currentSession(c)
+    const response = await agent(c.req.raw, owner, memoryPage(c.req.raw, login))
+    if (!response.body || !response.headers.get('content-type')?.startsWith('text/event-stream')) {return response}
+    // Recheck the original browser login on every private frame, including heartbeats. Observation never extends it.
+    const guarded = response.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        if (c.req.header('authorization') || auth.authenticate(login, false)?.user.id !== owner || auth.ownerId() !== owner) {
+          controller.terminate()
+          return
+        }
+        controller.enqueue(chunk)
+      },
+    }))
+    return new Response(guarded, { headers: response.headers, status: response.status })
   })
 
   app.all('/api/*', (c) => agent(c.req.raw, c.get('user').id))

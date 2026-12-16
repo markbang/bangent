@@ -3,6 +3,7 @@ import type { DeletedSessions } from '../sessions/deleted-sessions'
 import type { Context, Hono } from 'hono';
 import type { AttachmentStore } from '../attachments/attachment-store';
 import { LiveSessionError } from '../pi/live-session';
+import type { FirstMemory } from '../pi/first-memory'
 import type { LiveSession } from '../pi/live-session';
 import { ProjectActivity } from '../projects/project-activity'
 import type { PiService } from '../service'
@@ -11,7 +12,7 @@ import type { OwnerSessions, SessionRow, SessionStore } from '../sessions/sessio
 import type { UsageStore } from '../usage/usage-store'
 import { ApiError } from '@bangent/internal/http'
 
-export type AgentEnv = { Variables: { owner: string } }
+export type AgentEnv = { Variables: { owner: string; firstMemory?: FirstMemory | undefined } }
 
 export type AgentRoutes = Hono<AgentEnv>
 
