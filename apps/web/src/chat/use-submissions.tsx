@@ -1,8 +1,11 @@
 import { deliver } from '@bangent/sdk'
-import type { PromptAnswer, SessionSummary } from '@bangent/sdk'
+import type { MemoryPage, PromptAnswer, SessionSummary } from '@bangent/sdk'
+import { useRouter } from '@tanstack/react-router'
 import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode, RefObject } from 'react'
 import { api } from '../api'
+import { loginEnded } from '../api-fetch'
+import { createFirstMemory, promptAttempt } from './first-memory'
 import { translator } from '../i18n/translate'
 import type { Translate } from '../i18n/translate'
 import { uploadAttachment } from './attachments-client'
@@ -20,6 +23,7 @@ type Feed = { session: string | undefined; refresh: (() => void) | undefined; ha
 type FirstPrompt = { id: string; request: string; session: SessionSummary | null }
 
 type Store = {
+  memory: ReturnType<typeof createFirstMemory>
   unconfirmed: ReadonlyArray<{ session: SessionSummary; text: string }>
   start: (session: SessionSummary, request: string) => void
   sessionChanged: (id: string, session: SessionSummary | null) => void
@@ -33,14 +37,31 @@ const Context = createContext<Store | undefined>(undefined)
 
 /** A submission in flight belongs to the run, not to the page that started it: it must survive the jump from the new-session page to the session. */
 export function SubmissionsProvider({ children }: { children: ReactNode }) {
+  const [memory] = useState(createFirstMemory)
+  const router = useRouter()
+  useLayoutEffect(() => {
+    const unsubscribe = router.subscribe('onBeforeNavigate', ({ toLocation }) => memory.navigate(toLocation.pathname))
+    const events = new AbortController()
+    const options = { signal: events.signal }
+    for (const name of ['popstate', 'pagehide', 'offline', loginEnded]) {window.addEventListener(name, memory.leave, options)}
+    document.addEventListener('visibilitychange', () => document.hidden ? memory.leave() : memory.checkLogin(), options)
+    window.addEventListener('focus', memory.checkLogin, options)
+    window.cookieStore?.addEventListener('change', memory.checkLogin, options)
+    return () => {
+      unsubscribe()
+      events.abort()
+      memory.leave()
+    }
+  }, [router, memory])
   const [items, setItems] = useState<ReadonlyArray<PendingSubmission>>([])
   const [firsts, setFirsts] = useState<ReadonlyArray<FirstPrompt>>([])
   const start = useCallback((session: SessionSummary, request: string) => {
     setFirsts((rows) => [{ id: session.id, request, session }, ...rows])
   }, [])
   const sessionChanged = useCallback((id: string, session: SessionSummary | null) => {
+    memory.changed(id, session)
     setFirsts((rows) => rows.some((row) => row.id === id) ? rows.map((row) => row.id === id ? { ...row, session } : row) : rows)
-  }, [])
+  }, [memory])
   const current = useRef<ReadonlyArray<PendingSubmission>>([])
   const feedRef = useRef<Feed>({ session: undefined, refresh: undefined, hasReceipt: () => false, t: translator('en') })
   const update = useCallback<Store['update']>((change) => {
@@ -56,8 +77,8 @@ export function SubmissionsProvider({ children }: { children: ReactNode }) {
       const item = items.find((row) => row.session === id && row.id === request)
       return session && item?.status === 'unconfirmed' ? [{ session, text: item.text }] : []
     })
-    return { items, current, update, feedRef, unconfirmed, start, sessionChanged }
-  }, [items, update, firsts, start, sessionChanged])
+    return { memory, items, current, update, feedRef, unconfirmed, start, sessionChanged }
+  }, [memory, items, update, firsts, start, sessionChanged])
   return <Context.Provider value={store}>{children}</Context.Provider>
 }
 
@@ -66,6 +87,8 @@ function useStore(): Store {
   if (store === undefined) {throw new Error('Submissions are used outside SubmissionsProvider')}
   return store
 }
+
+export const useFirstMemory = () => useStore().memory
 
 /** Only the submission sent with the creation reply can stand in for a missing history row. */
 export function useFirstPrompts() {
@@ -95,7 +118,7 @@ export function useSubmissions(session: string | undefined, receipts: ReadonlyAr
    * Sends one submission until the agent answers. Every attempt carries the same request id, which the agent records when it
    * takes the submission (ADR 0031), so a resend never runs it twice. The row stays until the session's receipts show it.
    */
-  const send = useCallback(async (item: Submission | PendingSubmission) => {
+  const send = useCallback(async (item: Submission | PendingSubmission, page?: MemoryPage) => {
     const { id, text, files, behavior } = item
     let attachmentIds = 'status' in item ? item.attachmentIds : undefined
     const sending: PendingSubmission = { id, session: item.session, text, files, behavior, attachmentIds, status: 'sending' }
@@ -112,19 +135,19 @@ export function useSubmissions(session: string | undefined, receipts: ReadonlyAr
     try {
       attachmentIds ??= await Promise.all(files.map(async (file) => (await uploadAttachment(item.session, file, feedRef.current.t)).id))
     } catch (error) {
+      page?.update(undefined)
       fail(error)
       return
     }
     if (!current.current.includes(sending)) {return}
     const shell = files.length ? undefined : shellCommand(text)
+    const prompt = promptAttempt(api.sessions, item.session, {
+      requestId: id, text, attachments: attachmentIds, behavior,
+      timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    }, page)
     const attempt = shell
       ? async () => { await api.sessions.bash(item.session, shell.command, shell.excludeFromContext, id) }
-      : async () => {
-          acknowledged(await api.sessions.prompt(item.session, {
-            requestId: id, text, attachments: attachmentIds, behavior,
-            timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-          }))
-        }
+      : async () => acknowledged(await prompt())
     const delivery = await deliver(attempt, { received })
     if (delivery.status === 'delivered') {
       if (received()) {replace()}
@@ -139,10 +162,10 @@ export function useSubmissions(session: string | undefined, receipts: ReadonlyAr
     fail(delivery.error, !(delivery.status === 'refused' && delivery.error.code === 'attachment-not-found'))
   }, [current, feedRef, update])
 
-  const submit = useCallback((item: Submission, created?: SessionSummary) => {
+  const submit = useCallback((item: Submission, created?: SessionSummary, page?: MemoryPage) => {
     if (current.current.some((row) => row.id === item.id && row.session === item.session)) {return}
     if (created) {start(created, item.id)}
-    void send(item)
+    void send(item, page)
   }, [current, send, start])
 
   /** Sends a failed submission again, with the same request id: if an earlier attempt was taken after all, it is answered, not run. */

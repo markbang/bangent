@@ -5,6 +5,7 @@ import { useState } from 'react'
 import { api } from '../api'
 import { useI18n } from '../i18n/locale'
 import { page } from '../page-styles'
+import { useFirstMemory } from './use-submissions'
 
 const styles = create({
   actions: { display: 'flex', flexWrap: 'wrap', justifyContent: 'flex-end', gap: space.sm },
@@ -18,6 +19,7 @@ const styles = create({
  */
 export function ShareSessionDialog({ id, shared, close }: { id: string; shared: boolean; close: () => void }) {
   const { t } = useI18n()
+  const memory = useFirstMemory()
   const url = new URL(`/s/${encodeURIComponent(id)}`, window.location.origin).href
   const [optimistic, setOptimistic] = useState<boolean>()
   const [busy, setBusy] = useState(false)
@@ -34,6 +36,7 @@ export function ShareSessionDialog({ id, shared, close }: { id: string; shared: 
     setBusy(true)
     setError('')
     if (enabled) {
+      memory.leave()
       setOptimistic(true)
       void copy()
     }

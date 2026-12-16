@@ -6,17 +6,20 @@ import type { FormEvent } from 'react';
 import { api } from '../api'
 import { useI18n } from '../i18n/locale'
 import { styles } from './chat-page-styles'
+import { useFirstMemory } from './use-submissions'
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
 export function DeleteProjectDialog({ project, close, removed }: { project: Project; close: () => void; removed: () => void }) {
   const { t } = useI18n()
+  const memory = useFirstMemory()
   const [name, setName] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const submit = async (event: FormEvent) => {
     event.preventDefault()
     if (busy || name !== project.name || project.id === '.' || project.id === 'platform') {return}
+    if (memory.snapshot()?.project === project.id) {memory.leave()}
     setBusy(true)
     setError('')
     try {

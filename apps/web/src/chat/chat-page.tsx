@@ -7,6 +7,7 @@ import { useNavigate } from '@tanstack/react-router'
 import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { api } from '../api'
+import { currentLogin } from '../api-fetch'
 import { BrandMark } from '../brand-mark'
 import { useI18n } from '../i18n/locale'
 import { page } from '../page-styles'
@@ -49,7 +50,8 @@ import { useHistorySearch } from './use-history-search'
 import { TranscriptSearchBar } from './transcript-search-bar'
 import { outputSpeed } from './usage'
 import { useSessionStats } from './use-session-stats'
-import { useSubmissions } from './use-submissions'
+import { useFirstMemory, useSubmissions } from './use-submissions'
+import { FirstMemory } from './first-memory-view'
 import { useLiveSessions } from './session-list-provider'
 import { styles } from './chat-page-styles'
 import { DeleteProjectDialog } from './delete-project-dialog'
@@ -99,6 +101,7 @@ const desk = () => typeof window !== 'undefined' && window.matchMedia('(pointer:
 export function ChatPage({ sessionId: routeId, project: routeProject, readingOwner }: { sessionId?: string; project?: string; readingOwner?: string | undefined }) {
   const { t } = useI18n()
   const navigate = useNavigate()
+  const memory = useFirstMemory()
   const [created, setCreated] = useState<string>()
   const { sessions, loading: sessionsLoading, rename, setView, ...rail } = useLiveSessions()
   /**
@@ -375,6 +378,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
     setCreated(undefined)
     setStartError(undefined)
     if (id !== activeId) {
+      memory.leave()
       draftSave.flush()
       void goTo(id)
     }
@@ -382,6 +386,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   }
 
   const newSession = (project?: string) => {
+    memory.leave()
     const target = project ?? newChatProject
     unsent.leave()
     creation.current++
@@ -403,6 +408,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
 
   const switchProject = async (project: string) => {
     if (hasMessages) {return}
+    memory.leave()
     setComposerError(undefined)
     selectScope(project)
     if (sessionId === undefined) {
@@ -428,6 +434,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
    * own project comes back through here, so the rail never hides the conversation it is showing.
    */
   const selectScope = (next: string) => {
+    if (next !== scope) {memory.leave()}
     rail.setScopePreference(next)
     setScope(next)
     if (sessionId === undefined) {void navigate({ to: '/', search: next === allProjects || next === '.' ? {} : { project: next }, replace: true })}
@@ -446,6 +453,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
       setProjectError(t('session.enterProjectName'))
       return
     }
+    memory.leave()
     setCreatingProject(true)
     setProjectError(undefined)
     const moveCurrent = ready && !hasMessages && sessionId !== undefined
@@ -468,6 +476,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
 
   /** Deletes at once and offers Undo where the question used to be (ADR 0035). */
   const deleteSession = (id: string, label: string) => {
+    memory.leave()
     setAnnouncement(t('session.deleted', { title: label }))
     forget(`session:${id}:`)
     trash.remove({ id, label }, (error) => setComposerError(message(error)))
@@ -548,6 +557,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
     }
     setLocalAsks((current) => current.filter((entry) => askId(entry) !== askId(ask)))
     if (ask.kind === 'pick' && reply.kind === 'pick' && reply.value !== undefined) {
+      memory.leave()
       void api.sessions
         .fork(id, reply.value)
         .then((session) => void goTo(session.id))
@@ -569,6 +579,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
       case 'compact':
         return void api.sessions.compact(id).catch(failed)
       case 'clone':
+        memory.leave()
         return void api.sessions
           .clone(id)
           .then((session) => void goTo(session.id))
@@ -637,6 +648,9 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
     const reuse = created
     const body = currentProject === '.' ? {} : { project: currentProject }
     const wasRemoved = plainFirst ? rail.trackCreation() : undefined
+    const observe = !reuse && !behavior && !shellCommand(text) && !text.startsWith('/') && !document.hidden &&
+      typeof AbortSignal.any === 'function' && typeof AbortSignal.timeout === 'function'
+      ? memory.begin(currentProject, currentLogin()) : undefined
     const made = reuse === undefined ? await api.sessions.create(body).catch((error: unknown) => {
       if (creation.current === attempt) {setStartError(message(error))}
       return undefined
@@ -651,8 +665,11 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
       setCreated(id)
       setDraft('')
       setAttachments([])
-      void submit({ id: crypto.randomUUID(), session: id, text, files, behavior }, made)
-      await goTo(id).catch((error: unknown) => { if (creation.current === attempt) {setStartError(message(error))} })
+      void submit({ id: crypto.randomUUID(), session: id, text, files, behavior }, made, made && !removed ? observe?.(made) : undefined)
+      await goTo(id).catch((error: unknown) => {
+        if (memory.snapshot()?.id === id) {memory.leave()}
+        if (creation.current === attempt) {setStartError(message(error))}
+      })
     }
     if (creation.current === attempt) {setStarting(false)}
   }
@@ -698,8 +715,10 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   const renameSession = (id: string, title: string) =>
     void rename(id, title).catch((error: unknown) => setComposerError(message(error)))
 
-  const setSessionArchived = (id: string, nextArchived: boolean) =>
+  const setSessionArchived = (id: string, nextArchived: boolean) => {
+    if (nextArchived) {memory.leave()}
     void rail.setArchived(id, nextArchived).catch((error: unknown) => setComposerError(message(error)))
+  }
 
   const openSettings = () => void navigate({ to: '/settings' })
   const openUsage = () => void navigate({ to: '/usage' })
@@ -723,7 +742,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
 
   const searchRef = useRef<HTMLInputElement>(null)
   const onShortcut = useEffectEvent((event: KeyboardEvent) => {
-    if (panel || event.isComposing || event.defaultPrevented) {return}
+    if (panel || memory.snapshot()?.dialog || event.isComposing || event.defaultPrevented) {return}
     if (!isEditableTarget(event.target) && ['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) {reading.cancel()}
     if (searchOpen && event.key === 'Escape' && !event.metaKey && !event.ctrlKey && !event.altKey && !hasModal) {
       event.preventDefault()
@@ -1032,6 +1051,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
             {hasMessages || transcriptWindow.start || transcriptWindow.apart ? (
               <div ref={observeContent} {...props(page.column, styles.messages)}>
                 {transcriptWindow.start ? <HistoryEdge side="start" root={scrollRef} {...transcriptWindow.start} onLoad={transcriptWindow.start.load} /> : null}
+                {snapshot && !archived && !activeSession?.shared ? <FirstMemory session={snapshot.session} /> : null}
                 <PreviewContext value={previewContext}>
                   <MessageList view={transcriptWindow.view ?? emptyTranscript} sessionId={sessionId} base={transcriptWindow.base}
                     {...(!transcriptWindow.apart && { awaiting: awaitingResponse, retry, ...(pending.length > 0 && { pending }) })} />

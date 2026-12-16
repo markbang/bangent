@@ -3,6 +3,7 @@ import type { SessionSnapshot, SessionView } from '@bangent/sdk';
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import { api } from '../api'
 import { warn } from '../warn'
+import { useFirstMemory } from './use-submissions'
 import { agentRetryMs, createRetryWaiter, isAgentRestarting } from './agent-restart'
 import { combineAbortSignals } from './combine-abort-signals'
 import { takeEarly } from './early-snapshot'
@@ -58,6 +59,7 @@ export function createSessionSync(options: {
   isLive?: () => boolean
   onLoad: (load: SessionLoad) => void
   onMoved: (sessionId: string) => void
+  onDisconnect?: () => void
   schedule?: (publish: () => void) => void
   wait?: (ms: number) => Promise<boolean>
   wake?: () => void
@@ -172,6 +174,7 @@ export function createSessionSync(options: {
         if (next !== undefined) {cursor = next}
         schedule()
       }
+      if (!signal.aborted) {options.onDisconnect?.()}
     } catch (error) {
       if (!controller.signal.aborted) {throw error}
     } finally {
@@ -250,6 +253,7 @@ export function createSessionSync(options: {
         else {await wait(retryMs)}
       } catch (error) {
         if (!live()) {return}
+        options.onDisconnect?.()
         connected = false
         restarting = isAgentRestarting(error)
         if (restarting) {cursor = null; traceEpoch = undefined; recovering = false}
@@ -276,6 +280,7 @@ export function createSessionSync(options: {
  * Updates reach React at most once a frame.
  */
 export function useSession(sessionId: string | undefined, { onMoved }: { onMoved: (sessionId: string) => void }) {
+  const memory = useFirstMemory()
   const visit = useMemo(() => ({ sessionId }), [sessionId])
   const [result, setResult] = useState<{ visit: typeof visit; load: SessionLoad }>()
   const generation = useRef(0)
@@ -299,7 +304,12 @@ export function useSession(sessionId: string | undefined, { onMoved }: { onMoved
       sessionId,
       signal: abort.signal,
       isLive: () => run === generation.current,
-      onLoad: (load) => setResult({ visit, load }),
+      onLoad: (load) => {
+        if (load.status === 'missing') {memory.changed(sessionId, null)}
+        if (load.status === 'ready') {memory.changed(sessionId, load.snapshot.session)}
+        setResult({ visit, load })
+      },
+      onDisconnect: memory.leave,
       onMoved: notifyMoved,
       first: takeEarly(sessionId),
       schedule: (publish) => {
@@ -341,7 +351,7 @@ export function useSession(sessionId: string | undefined, { onMoved }: { onMoved
       document.removeEventListener('visibilitychange', onVisible)
       window.removeEventListener('online', onVisible)
     }
-  }, [visit])
+  }, [visit, memory])
 
   /** Reads the session again from a snapshot: after a trust decision, or a prompt that started its Pi. */
   const reload = useCallback(() => restart.current(), [])
