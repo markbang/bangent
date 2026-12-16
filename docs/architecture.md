@@ -60,6 +60,7 @@ Pi's tools keep their definitions; only their operations cross to the sandbox. `
 - **Browser and Android** sign in with a cookie session. Every write is checked for same-origin and carries a CSRF token.
 - **Bearer keys.** The `bangent` extension uses the owner's bearer key. Each sandbox command gets a key that only reaches its own chat ([0021](decisions/0021-platform-client.md), [0022](decisions/0022-agent-service.md)).
 - **Shared sessions.** A shared session is readable at `/api/shared/sessions/:id` without signing in.
+- **Project files.** Before the first prompt, the owner can use `GET /api/projects/:projectId/files` (`dir` or `q`) and `GET /api/projects/:projectId/preview` (`path`). The agent resolves the project directory without a session or Pi. Shared links and chat-scoped keys do not grant access. Recent edits and their source chats stay on the session route.
 
 ## Storage
 

@@ -1880,3 +1880,72 @@ test('private defaults before the first prompt: cancel, edit, stale removal and 
   await expect(dialog(other)).toContainText('Preference removed.')
   await other.close()
 })
+
+for (const [width, height] of [[1440, 900], [768, 1024], [390, 844]] as const) {
+  const viewport = width < 900 ? `simulated-${width}` : `desktop-${width}`
+  test.describe(`project files before the first message (${viewport})`, () => {
+    test.use({ viewport: { width, height }, hasTouch: width < 900, colorScheme: width === 768 ? 'dark' : 'light' })
+    test('read an existing report and send the untouched draft in the selected project', async ({ page }) => {
+      const dir = join(e2eWorkspace, 'app', '交付')
+      const report = '本周进展：联调完成。\n下周计划：验收。'
+      const draft = '请接着写交付/周报.md，补充验收时间。'
+      mkdirSync(dir, { recursive: true })
+      writeFileSync(join(dir, '周报.md'), report)
+      writeFileSync(join(dir, 'index.html'), '<link rel="stylesheet" href="report.css"><h1>Weekly report</h1>')
+      writeFileSync(join(dir, 'report.css'), 'h1 { color: rgb(30, 80, 120) }')
+      const writes: Array<string> = []
+      const sessions: Array<string> = []
+      page.on('request', request => {
+        const { pathname } = new URL(request.url())
+        if (pathname.startsWith('/api/') && request.method() !== 'GET') {writes.push(pathname)}
+        if (pathname.startsWith('/api/sessions/')) {sessions.push(pathname)}
+      })
+      await page.goto('/?project=trusty')
+      const picker = page.getByTestId('project-picker')
+      const choose = async (name: string) => {
+        await picker.click()
+        await page.getByRole('menuitem', { name, exact: true }).click()
+        await expect(picker).toHaveText(name)
+      }
+      await choose('app')
+      await composerInput(page).fill(draft)
+      const panel = page.getByRole('region', { name: 'Files' })
+      const close = width < 900 ? page.getByRole('dialog', { name: 'Files' }) : panel
+      await shot(page, `${viewport}-draft`)
+      await button(page, 'Open files').click()
+      await panel.getByRole('button', { name: '交付', exact: true }).click()
+      await expect(panel.getByRole('button', { name: '周报.md' })).toBeVisible()
+      await shot(page, `${viewport}-tree`)
+      await panel.getByRole('button', { name: '周报.md' }).click()
+      await expect(panel.getByRole('group', { name: '交付/周报.md' })).toHaveText(report)
+      await expectNoHorizontalOverflow(page)
+      await shot(page, `${viewport}-preview`)
+      if (width === 1440) {
+        await choose('trusty')
+        await expect(panel).toHaveCount(0)
+        await choose('app')
+        await button(page, 'Open files').click()
+        await panel.getByRole('textbox', { name: 'Search files' }).fill('交付/index')
+        await panel.getByRole('button', { name: '交付/index.html' }).click()
+        await expect(page.frameLocator('iframe[title="交付/index.html"]').getByRole('heading')).toHaveCSS('color', 'rgb(30, 80, 120)')
+      }
+      await close.getByRole('button', { name: 'Close files' }).click()
+      await expect(panel).toHaveCount(0)
+      await expect(button(page, 'Open files')).toBeFocused()
+      await expect(picker).toHaveText('app')
+      await expect(composerInput(page)).toHaveValue(draft)
+      await expect(page.getByTestId('empty-state')).toBeVisible()
+      await shot(page, `${viewport}-return`)
+      expect(writes).toEqual([])
+      expect(sessions).toEqual([])
+      await page.getByTestId('send-button').click()
+      const id = await sessionReady(page)
+      await expect(page.getByTestId('user-message')).toHaveText(draft)
+      await expect(lastAssistantText(page)).toContainText('ack:')
+      expect(writes.filter(path => path === '/api/sessions')).toHaveLength(1)
+      expect(writes.filter(path => path === `/api/sessions/${id}/prompt`)).toHaveLength(1)
+      expect((await (await ownerApi(page)).sessions.list()).sessions.find(row => row.id === id)?.project).toBe('app')
+      await shot(page, `${viewport}-sent`)
+    })
+  })
+}

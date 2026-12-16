@@ -99,7 +99,10 @@ export function ToolImage({ image, label }: { image: ImageContent; label: string
 
 const fileQueryDelayMs = 150
 
-type TreeProps = { session: string; selectSession: (id: string) => void; open: (target: PreviewTarget) => void; expanded: ReadonlySet<string>; toggle: (path: string) => void }
+export type FileScope = { kind: 'session' | 'project'; id: string }
+const reader = (scope: FileScope) => scope.kind === 'session' ? api.sessions : api.projectFiles
+
+type TreeProps = { scope: FileScope; selectSession: (id: string) => void; open: (target: PreviewTarget) => void; expanded: ReadonlySet<string>; toggle: (path: string) => void }
 
 function Directory({ path, ...tree }: TreeProps & { path: string }) {
   const { t } = useI18n()
@@ -107,18 +110,19 @@ function Directory({ path, ...tree }: TreeProps & { path: string }) {
   useEffect(() => {
     const abort = new AbortController()
     const options = { signal: abort.signal }
+    const files = reader(tree.scope)
     const request = path
-      ? api.sessions.directory(tree.session, path, options).then((entries) => ({ entries }))
-      : api.sessions.rootDirectory(tree.session, options)
+      ? files.directory(tree.scope.id, path, options).then((entries) => ({ entries }))
+      : files.rootDirectory(tree.scope.id, options)
     request.then((result) => {
       if (!abort.signal.aborted) {setListing(result)}
     }).catch(() => { if (!abort.signal.aborted) {setListing('error')} })
     return () => abort.abort()
-  }, [tree.session, path])
+  }, [tree.scope, path])
   if (listing === 'error') {return <p role="alert">{t('files.listingFailed')}</p>}
   if (!listing) {return <p role="status">{t('common.loading')}</p>}
   const { entries } = listing
-  const recent = recentRows(listing.recent, tree.session)
+  const recent = tree.scope.kind === 'session' ? recentRows(listing.recent, tree.scope.id) : []
   if (!entries.length && !recent.length) {return <p role="status">{t('files.none')}</p>}
   return <>
     {recent.length > 0 && <div {...props(styles.recent)}>
@@ -149,7 +153,7 @@ function Directory({ path, ...tree }: TreeProps & { path: string }) {
 }
 
 function FileList(tree: TreeProps) {
-  const { session, open } = tree
+  const { scope, open } = tree
   const { t } = useI18n()
   const [query, setQuery] = useState('')
   const [files, setFiles] = useState<ReadonlyArray<string> | { error: string } | null>(null)
@@ -157,16 +161,16 @@ function FileList(tree: TreeProps) {
     if (!query.trim()) {return}
     const abort = new AbortController()
     const timer = setTimeout(() => {
-      api.sessions.files(session, query.trim(), { signal: abort.signal })
-        .then(setFiles)
+      reader(scope).files(scope.id, query.trim(), { signal: abort.signal })
+        .then((next) => { if (!abort.signal.aborted) {setFiles(next)} })
         .catch((error: unknown) => { if (!abort.signal.aborted) {setFiles({ error: error instanceof ApiError ? error.message : t('files.listingFailed') })} })
     }, fileQueryDelayMs)
     return () => { clearTimeout(timer); abort.abort() }
-  }, [session, query, t])
+  }, [scope, query, t])
   return <>
     <TextInput label={t('files.search')} hideLabel placeholder={t('files.search')} autoFocus value={query} onChange={(event) => setQuery(event.target.value)} />
     <div {...props(styles.scroll)}>
-      {!query.trim() ? <Directory key={session} path="" {...tree} /> : files === null ? <p role="status">{t('common.loading')}</p> : 'error' in files ? <p role="alert">{files.error}</p> : files.length === 0 ? <p role="status">{t('files.none')}</p> : (
+      {!query.trim() ? <Directory path="" {...tree} /> : files === null ? <p role="status">{t('common.loading')}</p> : 'error' in files ? <p role="alert">{files.error}</p> : files.length === 0 ? <p role="status">{t('files.none')}</p> : (
         <ul aria-label={t('files.project')} {...props(styles.list)}>
           {files.map((file) => <li key={file}><Button block variant="quiet" title={file} style={styles.file} onClick={() => open({ path: file })}><span {...props(styles.name)}>{file}</span></Button></li>)}
         </ul>
@@ -184,8 +188,8 @@ function failure(error: unknown, t: Translate): string {
 }
 
 /** The right-hand column: the project's files, or one of them, read-only. */
-export function FilePanel({ session, selectSession, target, open, back, close, mobile }: {
-  session: string
+export function FilePanel({ scope, selectSession, target, open, back, close, mobile }: {
+  scope: FileScope
   selectSession: (id: string) => void
   target: PreviewTarget | null
   open: (target: PreviewTarget) => void
@@ -205,20 +209,20 @@ export function FilePanel({ session, selectSession, target, open, back, close, m
   const heading = useRef<HTMLHeadingElement>(null)
   useEffect(() => { if (!mobile && target) {heading.current?.focus({ preventScroll: true })} }, [target, mobile])
   return <section aria-label={t('nav.files')} onKeyDown={(event) => { if (!mobile && event.key === 'Escape') {close()} }} {...props(styles.panel, !mobile && styles.edge)}>
-    {target ? <FileView session={session} target={target} back={back} close={close} mobile={mobile} heading={heading} /> : <>
+    {target ? <FileView scope={scope} target={target} back={back} close={close} mobile={mobile} heading={heading} /> : <>
       {!mobile ? (
         <div {...props(styles.toolbar)}>
           <h2 {...props(styles.path)}>{t('nav.files')}</h2>
           <IconButton name="x" label={t('nav.closeFiles')} onClick={close} />
         </div>
       ) : null}
-      <FileList session={session} selectSession={selectSession} open={open} expanded={expanded} toggle={toggle} />
+      <FileList scope={scope} selectSession={selectSession} open={open} expanded={expanded} toggle={toggle} />
     </>}
   </section>
 }
 
-function FileView({ session, target, back, close, mobile, heading }: {
-  session: string
+function FileView({ scope, target, back, close, mobile, heading }: {
+  scope: FileScope
   target: PreviewTarget
   back: () => void
   close: () => void
@@ -230,9 +234,9 @@ function FileView({ session, target, back, close, mobile, heading }: {
   const [revision, setRevision] = useState(0)
   const [natural, setNatural] = useState(false)
   const label = 'path' in target ? target.path : target.label
-  const [previous, setPrevious] = useState({ session, target, revision })
-  if (previous.session !== session || previous.target !== target || previous.revision !== revision) {
-    setPrevious({ session, target, revision })
+  const [previous, setPrevious] = useState({ target, revision })
+  if (previous.target !== target || previous.revision !== revision) {
+    setPrevious({ target, revision })
     setContent(null)
     setNatural(false)
   }
@@ -242,9 +246,10 @@ function FileView({ session, target, back, close, mobile, heading }: {
     let url: string | undefined
     async function load(): Promise<Content> {
       if ('image' in target) {return { src: `data:${target.image.mimeType};base64,${target.image.data}` }}
-      const blob = await api.sessions.preview(session, target.path, { signal })
+      const preview = (path: string) => reader(scope).preview(scope.id, path, { signal })
+      const blob = await preview(target.path)
       signal.throwIfAborted()
-      if (blob.type === 'text/html') {return { html: await staticDocument(await blob.text(), session, target.path, signal) }}
+      if (blob.type === 'text/html') {return { html: await staticDocument(await blob.text(), preview, target.path, signal) }}
       if (blob.type.startsWith('text/')) {return { text: await blob.text() }}
       if (!isPreviewImage(blob.type)) {throw new Error(t('files.unsupported'))}
       url = URL.createObjectURL(blob)
@@ -254,7 +259,7 @@ function FileView({ session, target, back, close, mobile, heading }: {
       if (!signal.aborted) {setContent({ error: failure(error, t) })}
     })
     return () => { controller.abort(); if (url) {URL.revokeObjectURL(url)} }
-  }, [session, target, revision, t])
+  }, [scope, target, revision, t])
   return <>
     <div {...props(styles.toolbar)}>
       <IconButton name="arrow-left" label={t('files.all')} onClick={back} />
