@@ -395,7 +395,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   }, [sessionId, ready, activeProject, movingProject])
   // Only a receipt visit parks the new-chat editor. Never hydrate a session or a different project from it.
   const [parked, setParked] = useState(() => sessionId === undefined ? unsent.parked : undefined)
-  const [resumed, setResumed] = useState<string>()
+  const [resumed, setResumed] = useState<string | null>()
   const [previewProject, setPreviewProject] = useState(currentProject)
   if (currentProject !== previewProject && (sessionId === undefined || ready)) {
     if (resumed) {
@@ -412,12 +412,13 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
     setDraft(parked.text)
     setAttachments(parked.attachments)
     setReferences(parked.references)
-    setResumed(parked.session)
+    // null consumes an empty visit without tying a later draft to this project.
+    setResumed(parked.text || parked.attachments.length || parked.references.length ? parked.session : null)
     setParked(undefined)
   }
   const { parkDraft } = unsent
   useLayoutEffect(() => {
-    if (resumed) {parkDraft(undefined)}
+    if (resumed !== undefined) {parkDraft(undefined)}
   }, [resumed, parkDraft])
   /** A remembered scope whose project is gone falls back to every project. */
   const activeScope = projects.some((project) => project.id === scope) ? scope : allProjects
