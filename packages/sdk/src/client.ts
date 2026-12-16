@@ -108,6 +108,17 @@ export function createClient({ baseUrl = '', fetch: send = (input, init) => glob
 
   const read = async <T>(path: string, init?: RequestInit): Promise<T> => responseJson<T>(await call(path, init))
 
+  function fileReader(files: (id: string) => string, preview: (id: string, path: string) => string, recent = false) {
+    return {
+      preview: async (id: string, path: string, options?: CallOptions) => (await call(preview(id, path), options)).blob(),
+      rootDirectory: (id: string, options?: CallOptions) => read<DirectoryList>(`${files(id)}?dir=${recent ? '&recent=1' : ''}`, options),
+      directory: async (id: string, directory: string, options?: CallOptions) =>
+        (await read<DirectoryList>(`${files(id)}?dir=${encodeURIComponent(directory)}`, options)).entries,
+      files: async (id: string, query: string, options?: CallOptions) =>
+        (await read<FileList>(`${files(id)}?q=${encodeURIComponent(query)}`, options)).files,
+    }
+  }
+
   return {
     /** Never throws for an unhealthy server: 503 answers `{ ok: false }`. */
     async health(options?: CallOptions): Promise<HealthStatus> {
@@ -143,6 +154,7 @@ export function createClient({ baseUrl = '', fetch: send = (input, init) => glob
 
     deleteProject: async (projectId: string): Promise<void> => void (await call(paths.project(projectId), { method: 'DELETE' })),
     projects: (options?: CallOptions) => read<ProjectList>(paths.projects, { ...options }),
+    projectFiles: fileReader(paths.projectFiles, paths.projectPreview),
     /** Every model call of the account's sessions over the last 53 weeks, by day in `timeZone` (an IANA name), model and project. */
     usage: (timeZone: string, options?: CallOptions) => read<UsageReport>(paths.usage(timeZone), { ...options }),
     createProject: async (body: CreateProjectBody): Promise<Project> => (await read<ProjectAnswer>(paths.projects, jsonBody('POST', body))).project,
@@ -244,12 +256,7 @@ export function createClient({ baseUrl = '', fetch: send = (input, init) => glob
       /** Hides the session; `restore` brings it back while its restore window is open. */
       delete: async (sessionId: string) => void (await call(paths.session(sessionId), { method: 'DELETE' })),
       restore: async (sessionId: string): Promise<SessionSummary> => (await read<SessionAnswer>(paths.restore(sessionId), { method: 'POST' })).session,
-      preview: async (sessionId: string, path: string, options?: CallOptions) => (await call(paths.preview(sessionId, path), options)).blob(),
-      rootDirectory: (sessionId: string, options?: CallOptions) => read<DirectoryList>(`${paths.files(sessionId)}?dir=&recent=1`, { ...options }),
-      directory: async (sessionId: string, directory: string, options?: CallOptions) =>
-        (await read<DirectoryList>(`${paths.files(sessionId)}?dir=${encodeURIComponent(directory)}`, { ...options })).entries,
-      files: async (sessionId: string, query: string, options?: CallOptions): Promise<Array<string>> =>
-        (await read<FileList>(`${paths.files(sessionId)}?q=${encodeURIComponent(query)}`, { ...options })).files,
+      ...fileReader(paths.files, paths.preview, true),
       /** Which of `paths` exist in the session's project and can be opened in the viewer. */
       checkFiles: async (sessionId: string, files: ReadonlyArray<string>, options?: CallOptions): Promise<Array<string>> =>
         (await read<FileList>(paths.fileCheck(sessionId), jsonBody('POST', { paths: files }, options))).files,

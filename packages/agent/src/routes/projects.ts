@@ -2,6 +2,8 @@ import { paths } from '@bangent/protocol';
 import { realpathSync, rmSync } from 'node:fs'
 import { projectTranscripts } from '../pi/runtime'
 import { ProjectError, ProjectExistsError } from '../projects/projects'
+import { InvalidFileQueryError, listDirectory, listFiles } from '../files/list-files'
+import { readPreview } from '../files/preview'
 import { ApiError, assertNoQuery, jsonCached, readJson } from '@bangent/internal/http'
 import type { AgentRoutes, RouteDeps, SessionAccess } from './context'
 
@@ -18,6 +20,41 @@ export function projectRoutes(app: AgentRoutes, { pi, sessions, attachments }: R
   const { hosts, projects, trust } = pi
 
   app.get(paths.projects, (c) => jsonCached(c.req.raw, { root: projects.root, projects: projects.list() }))
+
+  function fileRoot(id: string, owner: string) {
+    try {
+      const { path } = projects.resolve(id)
+      activity.assertAvailable(path)
+      if (sessions.hasForeignSessions(path, owner)) {throw new ApiError(403, 'not-owner', 'This project contains another account’s sessions.')}
+      return path
+    } catch (error) {
+      if (error instanceof ProjectError) {throw new ApiError(404, 'invalid-project', 'Project not found.')}
+      throw error
+    }
+  }
+
+  app.get('/api/projects/:projectId/preview', async c => {
+    const root = fileRoot(c.req.param('projectId'), ownerSessions(c).userId)
+    const query = new URL(c.req.url).searchParams
+    const path = query.get('path')
+    if (query.size !== 1 || !path) {throw new ApiError(400, 'invalid-query', 'Expected one file path.')}
+    activity.use(c.req.raw, root)
+    try { return await readPreview(root, path) } finally { activity.done(c.req.raw) }
+  })
+
+  app.get('/api/projects/:projectId/files', c => {
+    const root = fileRoot(c.req.param('projectId'), ownerSessions(c).userId)
+    const query = new URL(c.req.url).searchParams
+    if (query.size !== 1 || !(query.has('dir') || query.has('q'))) {throw new ApiError(400, 'invalid-query', 'Expected a directory or search query.')}
+    try {
+      const directory = query.get('dir')
+      if (directory !== null) {return jsonCached(c.req.raw, { entries: listDirectory(root, directory) })}
+      return jsonCached(c.req.raw, { files: listFiles(query.get('q') ?? '', { root }) })
+    } catch (error) {
+      if (error instanceof InvalidFileQueryError) {throw new ApiError(400, 'invalid-query', error.message)}
+      throw error
+    }
+  })
 
   app.post(paths.projects, async (c) => {
     const { name } = await readJson(c, '{ "name": string }', 'invalid-project')

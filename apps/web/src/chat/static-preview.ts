@@ -1,5 +1,4 @@
 import { previewFileLimit, previewType } from '@bangent/sdk'
-import { api } from '../api'
 
 const raster = /^image\/(?:png|jpeg|webp|gif)$/
 export const isPreviewImage = (mime: string) => raster.test(mime)
@@ -35,7 +34,7 @@ function dataUrl(blob: Blob): Promise<string> {
 }
 
 /** Parse in an inert template (no image loads), then serialize *only* static markup. The opaque sandbox gets no server URLs or credentials. */
-export async function staticDocument(html: string, session: string, path: string, signal: AbortSignal) {
+export async function staticDocument(html: string, preview: (file: string) => Promise<Blob>, path: string, signal: AbortSignal) {
   if (html.length > 2_000_000) {throw new Error('Page too large to preview.')}
   const input = document.createElement('template')
   input.innerHTML = html
@@ -54,7 +53,7 @@ export async function staticDocument(html: string, session: string, path: string
       if (++reads > 64 || bytes >= previewFileLimit * 2) {return}
       cache.set(file, null)
       try {
-        const blob = await api.sessions.preview(session, file, { signal })
+        const blob = await preview(file)
         bytes += blob.size
         if (bytes <= previewFileLimit * 2 && blob.type === mime) {cache.set(file, { file, blob })}
       } catch { signal.throwIfAborted() }

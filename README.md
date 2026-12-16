@@ -42,7 +42,9 @@ Up to ten confirmed preferences (200 characters each) are stored per account and
 
 In a new private chat, say “Pick up the weekly report we worked on last time.” Pi can look up recent edits on demand, then read the current file. The lookup returns relative paths and source chat links, not file contents or chat titles.
 
-Open **Files → Recent edits** to preview a file or jump back to the chat that changed it. The list shows the current project files, not saved versions. Searching still covers the project tree.
+On the web, choose a project and open **Files** to browse, search or preview its files before sending the first message. This keeps your draft and doesn’t start a chat or run Pi.
+
+In a chat, **Files → Recent edits** lets you preview a file or jump back to the chat that changed it. The list shows the current project files, not saved versions.
 
 Up to four distinct paths come from successful Pi `write` and `edit` calls in the last 128 KiB of each of your eight most recent private, idle chats in this project. Shared, archived or deleted chats are excluded. Shell commands and uploads are not tracked. No extra file or transcript copies are stored.
 

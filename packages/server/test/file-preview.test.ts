@@ -1,8 +1,86 @@
 import { expect, test } from 'bun:test'
+import { createClient } from '@bangent/sdk'
 import { paths, previewFileLimit, previewTextLimit } from '@bangent/protocol'
 import { symlinkSync, truncateSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { boot, cleanup, projectsOf, put, tempBase } from './helpers'
+
+test('the owner can browse one project before creating a chat, without starting Pi or changing files', async () => {
+  const base = tempBase()
+  const root = projectsOf(base)
+  const project = '展会 计划'
+  const path = '交付/周报.md'
+  const report = join(root, project, path)
+  put(report, '进度：已联调。')
+  put(join(root, 'other', path), 'Another report')
+  const server = await boot(base)
+  const api = createClient({ baseUrl: 'http://localhost', fetch: (input, init) => server.app.fetch(new Request(input, init)) })
+  try {
+    expect(await api.projectFiles.rootDirectory(project)).toEqual({ entries: [{ name: '交付', kind: 'folder' }] })
+    expect(await api.projectFiles.directory(project, '交付')).toEqual([{ name: '周报.md', kind: 'file' }])
+    expect(await api.projectFiles.files(project, '周报')).toEqual([path])
+    expect(await (await api.projectFiles.preview(project, path)).text()).toBe('进度：已联调。')
+    const address = paths.projectPreview(project, path)
+    const response = await server.request('GET', address)
+    expect(response.headers.get('content-disposition')).toBe('attachment')
+    expect(response.headers.get('content-security-policy')).toContain('sandbox')
+    expect(response.headers.get('cache-control')).toContain('no-store')
+    for (const endpoint of [address, `${paths.projectFiles(project)}?dir=`]) {
+      for (const method of ['POST', 'PUT', 'PATCH', 'DELETE']) {
+        expect((await server.request(method, endpoint)).status).toBe(404)
+      }
+    }
+    expect(await Bun.file(report).text()).toBe('进度：已联调。')
+    expect(server.store.forOwner(server.ownerId).list()).toEqual([])
+    expect(server.pi.hosts.running).toEqual([])
+    expect(server.store.runsInFlight()).toEqual([])
+  } finally { await server.close(); cleanup() }
+})
+
+test('project files require the owner, not a shared chat or a session identity, and stay inside the selected project', async () => {
+  const base = tempBase()
+  const root = projectsOf(base)
+  put(join(root, 'app/draft.md'), 'Private draft')
+  put(join(root, 'other/report.md'), 'Other report')
+  put(join(root, 'app/.hidden/report.md'), 'Hidden report')
+  put(join(root, 'app/large.txt'), '')
+  truncateSync(join(root, 'app/large.txt'), previewTextLimit + 1)
+  put(join(root, 'app/data.bin'), 'binary\0file')
+  symlinkSync(join(root, 'other'), join(root, 'app/linked'))
+  symlinkSync(join(root, 'other'), join(root, 'alias'))
+  const server = await boot(base)
+  try {
+    const selected = 'app'
+    const shared = await server.session(selected)
+    await server.call('PATCH', paths.session(shared), { shared: true })
+    expect((await server.api.request(paths.sharedSession(shared))).status).toBe(200)
+    const files = paths.projectFiles(selected)
+    const preview = (path: string) => paths.projectPreview(selected, path)
+    const access = server.pi.platformAccess!
+    for (const endpoint of [`${files}?dir=`, `${files}?q=draft`, preview('draft.md')]) {
+      expect((await server.api.request(endpoint)).status).toBe(401)
+      expect((await server.api.request(endpoint, { headers: { authorization: `Bearer ${access.sessionKey(shared)}` } })).status).toBe(401)
+      expect((await server.request('GET', `${endpoint}&sessionId=${shared}`)).status).toBe(400)
+    }
+    for (const path of ['../other/report.md', '/other/report.md', 'linked/report.md', '.hidden/report.md', 'report.md']) {
+      expect((await server.request('GET', preview(path))).status).toBe(404)
+    }
+    for (const query of ['dir=../other', 'dir=linked', 'q=../other', 'dir=&recent=1']) {
+      expect((await server.request('GET', `${files}?${query}`)).status).toBe(400)
+    }
+    expect((await server.request('GET', preview('large.txt'))).status).toBe(413)
+    expect((await server.request('GET', preview('data.bin'))).status).toBe(415)
+    for (const project of ['alias', 'missing', '../other', '.hidden']) {
+      expect((await server.request('GET', `${paths.projectFiles(project)}?dir=`)).status).toBe(404)
+      expect((await server.request('GET', paths.projectPreview(project, 'report.md'))).status).toBe(404)
+    }
+    server.store.forOwner('another-account').create({ cwd: join(root, 'other') })
+    for (const endpoint of [`${paths.projectFiles('other')}?dir=`, `${paths.projectFiles('other')}?q=report`, paths.projectPreview('other', 'report.md')]) {
+      expect((await server.request('GET', endpoint)).status).toBe(403)
+    }
+    expect(server.pi.hosts.get(shared)).toBeUndefined()
+  } finally { await server.close(); cleanup() }
+})
 
 test('only an owner can download a bounded static file from the selected project', async () => {
   const base = tempBase()

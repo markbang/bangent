@@ -30,7 +30,7 @@ import { MarkdownExportStatus } from './markdown-export-status'
 import { useMarkdownExport } from './use-markdown-export'
 import { FileIndex } from './file-index'
 import { FilePanel, PreviewContext } from './file-preview';
-import type { PreviewTarget } from './file-preview';
+import type { FileScope, PreviewTarget } from './file-preview';
 import { ShareSessionDialog } from './share-session-dialog'
 import { LoadingSkeleton, LoadingStatus } from './loading-skeleton'
 import { MessageList } from './message-list'
@@ -358,6 +358,15 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   const startModel = chosenModel ?? settingsModel
   const startThinking = chosenThinking ?? startModel?.thinkingLevel
   const activeProject = projects.find((project) => project.id === currentProject)
+  const fileScope = useMemo<FileScope | undefined>(() => {
+    if (sessionId !== undefined) {return ready ? { kind: 'session', id: sessionId } : undefined}
+    return activeProject ? { kind: 'project', id: activeProject.id } : undefined
+  }, [sessionId, ready, activeProject])
+  const [previewProject, setPreviewProject] = useState(currentProject)
+  if (currentProject !== previewProject) {
+    setPreviewProject(currentProject)
+    setPreview(null)
+  }
   /** A remembered scope whose project is gone falls back to every project. */
   const activeScope = projects.some((project) => project.id === scope) ? scope : allProjects
   const newChatProject = activeScope === allProjects ? currentProject : activeScope
@@ -784,16 +793,17 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
     newSession()
     setFocusRequest((count) => (count ?? 0) + 1)
   }
+  const filesCommand: ChatCommand = { value: 'files', label: preview ? t('nav.closeFiles') : t('nav.openFiles'), icon: 'panel-right', run: () => (preview ? closePreview() : openPreview(null)) }
   const chatCommands: ReadonlyArray<ChatCommand> = ready && sessionId !== undefined ? [
     ...(canSearch ? [{ value: 'search', label: t('search.open'), icon: 'search' as const, shortcut: '/', run: openTranscriptSearch }] : []),
-    { value: 'files', label: preview ? t('nav.closeFiles') : t('nav.openFiles'), icon: 'panel-right' as const, run: () => (preview ? closePreview() : openPreview(null)) },
+    filesCommand,
     { value: 'share', label: shareAction, icon: 'share' as const, run: () => setSharingId(activeId) },
     { value: 'download', label: downloadMarkdownAction, icon: 'download' as const, run: () => markdownExport.start('download') },
     { value: 'copy', label: copyMarkdownAction, icon: 'copy' as const, run: () => markdownExport.start('copy') },
     { value: 'rename', label: renameAction, icon: 'pencil' as const, run: startRename },
     { value: 'archive', label: archiveAction, icon: archived ? 'archive-restore' as const : 'archive' as const, run: () => setSessionArchived(activeId, !archived) },
     { value: 'delete', label: deleteAction, icon: 'trash' as const, tone: 'danger' as const, run: () => deleteSession(activeId, activeLabel) },
-  ] : []
+  ] : fileScope ? [filesCommand] : []
   const appCommands: ReadonlyArray<ChatCommand> = [
     { value: 'new', label: t('nav.newChat'), icon: 'plus', shortcut: 'mod+shift+o', run: startNewSession },
     ...(deleted ? [{ value: 'undo', label: t('commands.undoDelete'), icon: 'rotate-ccw' as const, shortcut: 'mod+z', keywords: [deleted.label], run: undoDelete }] : []),
@@ -862,6 +872,11 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
       }}
     />
   )
+
+  const filePanel = preview && fileScope ? (
+    <FilePanel key={`${fileScope.kind}:${fileScope.id}`} mobile={stacked} selectSession={selectSession} scope={fileScope} target={preview.target}
+      open={(target) => setPreview({ target })} back={() => setPreview({ target: null })} close={closePreview} />
+  ) : null
 
   const notices = (view?.notices ?? []).filter((notice) => !hiddenNotices.has(notice.id))
   const hostError = view?.host.status === 'exited' ? view.host.error : undefined
@@ -959,14 +974,12 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
                 onClick={() => (searchOpen ? closeTranscriptSearch() : openTranscriptSearch())}
               />
             ) : null}
-            {ready ? (
-              <IconButton
-                name="panel-right"
-                label={preview ? t('nav.closeFiles') : t('nav.openFiles')}
-                aria-expanded={preview !== null}
-                active={preview !== null}
-                onClick={() => (preview ? closePreview() : openPreview(null))}
-              />
+            {fileScope?.kind === 'project' ? (
+              <Button variant="quiet" aria-label={filesCommand.label} aria-expanded={preview !== null} onClick={filesCommand.run}>
+                <Icon name="panel-right" tone="inherit" />{t('nav.files')}
+              </Button>
+            ) : ready ? (
+              <IconButton name="panel-right" label={filesCommand.label} aria-expanded={preview !== null} active={preview !== null} onClick={filesCommand.run} />
             ) : null}
             {ready ? <Menu
               align="end"
@@ -1235,18 +1248,18 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
         </footer>
       </main>
       </Pane>
-      {preview && ready && sessionId && stacked === false && <>
+      {filePanel && !stacked && <>
         <PaneDivider label={t('nav.resizeFiles')} />
         <Pane id="files-pane" defaultSize={32} minSize={size.filesPaneMin} className={props(styles.pane).className}>
-          <FilePanel key={sessionId} mobile={false} selectSession={selectSession} session={sessionId} target={preview.target} open={(target) => setPreview({ target })} back={() => setPreview({ target: null })} close={closePreview} />
+          {filePanel}
         </Pane>
       </>}
       </PaneGroup>
 
       {sharingId === activeId && sharingId ? <ShareSessionDialog id={sharingId} shared={!!(activeSession ?? snapshot?.session)?.shared} close={() => setSharingId(undefined)} /> : null}
-      {preview && ready && sessionId && stacked ? (
+      {filePanel && stacked ? (
         <Dialog fullScreen open title={t('nav.files')} closeLabel={t('nav.closeFiles')} onOpenChange={(open) => { if (!open) {closePreview()} }}>
-          <FilePanel mobile selectSession={selectSession} session={sessionId} target={preview.target} open={(target) => setPreview({ target })} back={() => setPreview({ target: null })} close={closePreview} />
+          {filePanel}
         </Dialog>
       ) : null}
 

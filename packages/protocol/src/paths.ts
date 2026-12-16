@@ -54,4 +54,6 @@ export const paths = {
   preview: (sessionId: string, path: string) => `/api/sessions/${segment(sessionId)}/preview?path=${segment(path)}`,
   files: (sessionId: string) => `/api/sessions/${segment(sessionId)}/files`,
   fileCheck: (sessionId: string) => `/api/sessions/${segment(sessionId)}/files/check`,
+  projectPreview: (projectId: string, path: string) => `/api/projects/${segment(projectId)}/preview?path=${segment(path)}`,
+  projectFiles: (projectId: string) => `/api/projects/${segment(projectId)}/files`,
 } as const

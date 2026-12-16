@@ -60,6 +60,7 @@ Pi 的工具定义保持不变，只有底层操作转到 sandbox 执行：`bash
 - **浏览器和 Android** 用 cookie 会话登录。每个写请求都检查同源，并携带 CSRF token。
 - **Bearer 密钥。** `bangent` 扩展使用 owner 的 bearer 密钥；每条 sandbox 命令拿到的密钥只能访问它所在的聊天（[0021](decisions/0021-platform-client.md)、[0022](decisions/0022-agent-service.md)）。
 - **共享会话。** 共享的会话无需登录即可通过 `/api/shared/sessions/:id` 读取。
+- **项目文件。** 首次发送前，owner 可用 `GET /api/projects/:projectId/files`（`dir` 或 `q`）浏览和搜索，用 `GET /api/projects/:projectId/preview`（`path`）预览。agent 直接解析项目目录，不创建会话或启动 Pi。共享链接和会话专用密钥不授予访问权限。最近修改及其来源对话仍只在会话接口中返回。
 
 ## 存储
 
