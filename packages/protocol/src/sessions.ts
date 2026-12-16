@@ -158,6 +158,7 @@ export type PromptBody = { requestId?: string; timeZone?: string; text: string; 
 
 export type PromptAnswer = { disposition: 'started' | 'queued' | 'handled' }
 
+export const memoryPageHeader = 'x-bangent-memory-page'
 export type MemoryExcerpt = { source: string; at: number; excerpt: string }
 export type AutomaticMemory = { summary: string; pending: Array<MemoryExcerpt>; matches: Array<MemoryExcerpt> }
 export type FirstMemoryResult = { status: 'available'; memory: AutomaticMemory } | { status: 'empty' } | { status: 'unavailable' }

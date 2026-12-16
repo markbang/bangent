@@ -1,6 +1,6 @@
-import { paths } from '@bangent/protocol';
+import { memoryPageHeader, paths } from '@bangent/protocol';
 import type { FirstMemoryFrame } from '@bangent/protocol'
-import { observeMemory } from './first-memory'
+import { observeMemory, submissionAnswer } from './first-memory'
 import type { MemoryPage } from './first-memory'
 import type { ChangeProjectDefault, ProjectDefaults, ToolResult, TrustQuestion } from '@bangent/protocol'
 import type { ApiErrorBody, AttachmentAnswer, AttachmentChunkAnswer, AttachmentReference, AttachmentUpload, AttachmentUploadAnswer, AuthState, BashBody, BeginUploadBody, ChoicesAnswer, CommandsAnswer, CreateProjectBody, CreateSessionBody, Credentials, DiagnosticsReport, DirectoryList, FileList, ForkPoints, HealthStatus, ModelRef, ModelsAnswer, Ok, PiStateInfo, Project, ProjectAnswer, ProjectList, PromptAnswer, PromptBody, ServerConfig, SessionAnswer, SessionListPage, SessionListEvent, SessionRecord, SessionHistory, SessionHistoryAfter, SessionSearchAnswer, SessionSearchBody, SessionSnapshot, SessionStats, SessionSummary, SharedSession, ProviderBody, SettingsView, PiExtensionList, SignedIn, TrustChoice, UiAnswer, UsageReport } from '@bangent/protocol';
@@ -190,6 +190,8 @@ export function createClient({ baseUrl = '', fetch: send = (input, init) => glob
       async firstPrompt(sessionId: string, body: PromptBody & { requestId: string }, page: MemoryPage): Promise<PromptAnswer> {
         const init = jsonBody('POST', { ...body, memoryProject: page.project })
         const headers = new Headers(init.headers)
+        const pageId = crypto.randomUUID()
+        headers.set(memoryPageHeader, pageId)
         headers.set('accept', 'text/event-stream')
         const response = await call(paths.prompt(sessionId), { ...init, headers })
         if (!response.headers.get('content-type')?.startsWith('text/event-stream')) {
@@ -198,13 +200,17 @@ export function createClient({ baseUrl = '', fetch: send = (input, init) => glob
         }
         const reader = new AbortController()
         const frames = readFrames<FirstMemoryFrame>(response, reader.signal)
-        const first = await frames.next()
-        if (first.done || !('disposition' in first.value.record)) {
-          reader.abort()
-          throw new Error('The prompt stream ended without a submission answer.')
-        }
-        void observeMemory(frames, page, reader, check => call(paths.memoryCheck(sessionId), jsonBody('POST', { check }, { signal: reader.signal }))).catch(() => {})
-        return first.value.record
+        const first = await submissionAnswer(frames, page, reader)
+        // Leaving after acceptance abandons the stream, not the submission. Recover only its original disposition.
+        if (!first) {return read<PromptAnswer>(paths.prompt(sessionId), jsonBody('POST', body))}
+        void observeMemory(frames, page, reader, async challenge => {
+          const request = jsonBody('POST', challenge, { signal: reader.signal })
+          const proof = new Headers(request.headers)
+          proof.set(memoryPageHeader, pageId)
+          const reply = await call(paths.memoryCheck(sessionId), { ...request, headers: proof })
+          if (reply.status !== 204) {throw new Error('Memory check failed.')}
+        }).catch(() => {})
+        return first
       },
       /** A `!` command; with `requestId`, a repeat of the same submission is answered, not run again. */
       bash: (sessionId: string, command: string, excludeFromContext = false, requestId?: string) =>

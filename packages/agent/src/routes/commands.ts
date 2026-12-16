@@ -1,3 +1,4 @@
+import { memoryPageHeader } from '@bangent/protocol'
 import type { ImageContent, UiAnswer } from '@bangent/protocol';
 import { contextStorage } from 'hono/context-storage'
 import { FirstMemory } from '../pi/first-memory'
@@ -20,10 +21,12 @@ export function commandRoutes(app: AgentRoutes, { pi, attachments, sessions }: R
   const scope = contextStorage()
   app.post('/api/sessions/:id/memory-check', async c => {
     const row = rowOf(c)
-    const { check } = await readJson(c, '{ "check": string }')
-    if (typeof check !== 'string' || !submissionIdPattern.test(check)) {throw new ApiError(400, 'invalid-body', 'Invalid check.')}
-    responses.check(row.id, check)
-    return c.body(null, 204)
+    const page = c.req.header(memoryPageHeader)
+    const { check, confirm } = await readJson(c, '{ "check": string } or { "confirm": string }')
+    const challenge = confirm ?? check
+    if (!page || typeof challenge !== 'string' || !submissionIdPattern.test(challenge)) {return c.body(null, 409)}
+    const valid = responses.check(row.id, page, challenge, confirm !== undefined)
+    return c.body(null, confirm !== undefined && !valid ? 409 : 204)
   })
 
   app.post('/api/sessions/:id/prompt', (c, next) => c.req.header('accept') === 'text/event-stream' ? scope(c, next) : next(), async (c) => {
@@ -61,7 +64,7 @@ export function commandRoutes(app: AgentRoutes, { pi, attachments, sessions }: R
       ? new FirstMemory(requestId, row.id, owner.userId, row.cwd) : undefined
     c.set('firstMemory', first)
     const disposition = await piCall(() => live.prompt(prompt, images, behavior, requestId, first))
-    return responses.open(row.id, { disposition }, first, sessions.projectBrief(row.id, row.cwd), owner.userId, visibility, c.req.raw.signal)
+    return responses.open(row.id, { disposition }, first, sessions.projectBrief(row.id, row.cwd), owner.userId, visibility, c.req.raw.signal, c.req.header(memoryPageHeader))
   })
 
   app.post('/api/sessions/:id/bash', async (c) => {

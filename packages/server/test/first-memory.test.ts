@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from 'bun:test'
 import { createClient } from '@bangent/sdk'
 import type { MemoryView } from '@bangent/sdk'
-import { boot, cleanup, follow, frames, settled, tempBase } from './helpers'
+import { agentDirOf, boot, cleanup, follow, frames, put, settled, tempBase } from './helpers'
 import type { Booted } from './helpers'
 
 let server: Booted
@@ -10,8 +10,9 @@ afterEach(async () => {
   cleanup()
 })
 
-async function seed() {
+async function seed(extension?: string) {
   const base = tempBase()
+  if (extension) {put(`${agentDirOf(base)}/extensions/slow.ts`, extension)}
   server = await boot(base, { env: { BANGENT_PROVIDER: 'fake', BANGENT_MEMORY_IDLE_MS: '30' } })
   server.pi.projects.create('Atlas')
   const source = await server.session('Atlas')
@@ -178,3 +179,141 @@ test('a late open confirmation cannot bring back a page which has left', async (
   expect(await opening).toEqual({ status: 'unavailable' })
   expect(await view?.open()).toEqual({ status: 'unavailable' })
 })
+
+function holdFrame(field: 'disposition' | 'check') {
+  const held = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const end = Promise.withResolvers<void>()
+  const sessions = createClient({ baseUrl: 'http://localhost', fetch: async (url, init) => {
+    const response = await server.app.fetch(new Request(url, init))
+    if (!response.body || !response.headers.get('content-type')?.startsWith('text/event-stream')) {return response}
+    const stream = response.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+      async transform(bytes, controller) {
+        if (new TextDecoder().decode(bytes).startsWith(`data: {"${field}":`)) {
+          held.resolve()
+          await release.promise
+        }
+        controller.enqueue(bytes)
+      },
+      flush: () => end.promise,
+    }))
+    return new Response(stream, { headers: response.headers })
+  } }).sessions
+  return { sessions, held: held.promise, release: release.resolve, end: end.resolve }
+}
+
+test('a delayed stream check cannot authorize opening after the summary source was deleted and restored, even before EOF', async () => {
+  const source = await seed()
+  const id = await server.session('Atlas')
+  const page = new AbortController()
+  const stream = holdFrame('check')
+  const ready = Promise.withResolvers<MemoryView | undefined>()
+  try {
+    await stream.sessions.firstPrompt(id, { text: '把数字 27 写成中文。', requestId: 'first' }, {
+      project: 'Atlas', signal: page.signal, update: ready.resolve,
+    })
+    const view = await ready.promise
+    const opening = view?.open()
+    await stream.held
+    await browser().delete(source)
+    await browser().restore(source)
+    stream.release()
+    expect((await opening)?.status).toBe('unavailable')
+    expect(await view?.open()).toEqual({ status: 'unavailable' })
+  } finally {
+    page.abort()
+    stream.release()
+    stream.end()
+  }
+})
+
+test('an already observed stream close defeats an in-flight final response; another page cannot confirm', async () => {
+  await seed()
+  const id = await server.session('Atlas')
+  const page = new AbortController()
+  const ready = Promise.withResolvers<MemoryView | undefined>()
+  const held = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const removed = Promise.withResolvers<void>()
+  const sessions = createClient({ baseUrl: 'http://localhost', fetch: async (url, init) => {
+    if (url.endsWith('/memory-check') && String(init.body).includes('"confirm"')) {
+      const other = new Headers(init.headers)
+      other.set('x-bangent-memory-page', crypto.randomUUID())
+      const denied = await server.app.fetch(new Request(url, { ...init, headers: other }))
+      expect(denied.status).toBe(409)
+      expect(await denied.text()).toBe('')
+      const response = await server.app.fetch(new Request(url, init))
+      expect(response.status).toBe(204)
+      const replay = await server.app.fetch(new Request(url, init))
+      expect(replay.status).toBe(409)
+      held.resolve()
+      await release.promise
+      return response
+    }
+    return server.app.fetch(new Request(url, init))
+  } }).sessions
+  try {
+    await sessions.firstPrompt(id, { text: question, requestId: 'first' }, {
+      project: 'Atlas', signal: page.signal, update(view) {
+        ready.resolve(view)
+        if (!view) {removed.resolve()}
+      },
+    })
+    const view = await ready.promise
+    const opening = view?.open()
+    await held.promise
+    await browser().setShared(id, true)
+    await removed.promise
+    release.resolve()
+    expect(await opening).toEqual({ status: 'unavailable' })
+    expect(await view?.open()).toEqual({ status: 'unavailable' })
+  } finally {
+    page.abort()
+    release.resolve()
+  }
+})
+
+test('leaving with an accepted but silent first frame recovers the disposition without a second run', async () => {
+  await seed()
+  const id = await server.session('Atlas')
+  const from = await server.snapshot(id)
+  const page = new AbortController()
+  const stream = holdFrame('disposition')
+  const updates: Array<MemoryView | undefined> = []
+  const body = { text: question, requestId: 'first' }
+  try {
+    const submitted = stream.sessions.firstPrompt(id, body, { project: 'Atlas', signal: page.signal, update: view => updates.push(view) })
+    await stream.held
+    page.abort()
+    expect(await submitted).toEqual({ disposition: 'started' })
+    expect(await browser().prompt(id, body)).toEqual({ disposition: 'started' })
+    stream.release()
+    const { records } = await follow(server, id, settled, { from })
+    expect(records.filter(record => record.type === 'turn_start')).toHaveLength(1)
+    expect(records.at(-1)).toMatchObject({ aborted: false })
+    expect(updates).toEqual([undefined])
+  } finally {
+    stream.release()
+    stream.end()
+  }
+})
+
+test('a healthy stream keeps a slow first context verifiable after acceptance', async () => {
+  await seed(`export default function (pi) {
+    let slow = false
+    pi.on('before_agent_start', event => {slow = event.prompt === 'slow assembly'})
+    pi.on('agent_start', async () => {
+      if (slow) await new Promise(resolve => setTimeout(resolve, 6400))
+    })
+  }`)
+  const id = await server.session('Atlas')
+  const live = await start(id, 'slow assembly')
+  const accepted = performance.now()
+  try {
+    const view = await live.ready
+    expect((await view?.open())?.status).toBe('available')
+    expect(performance.now() - accepted).toBeGreaterThan(6000)
+  } finally {
+    live.page.abort()
+  }
+}, 15_000)

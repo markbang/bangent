@@ -1,15 +1,17 @@
+import { memoryPageHeader } from '@bangent/protocol'
 import { ownerHeader } from '@bangent/internal/agent-link'
 
 /** Forward content, not browser credentials or client-supplied identity. Keep both bodies streaming. */
 export function agentClient(origin: string, authorization: string, send: (request: Request) => Promise<Response> = fetch) {
   const base = new URL(origin)
   if (!['http:', 'https:'].includes(base.protocol) || base.username || base.password || base.search || base.hash || base.pathname !== '/') {throw new Error('BANGENT_AGENT_URL must be an HTTP(S) origin.')}
-  return async (request: Request, owner?: string) => {
+  return async (request: Request, owner?: string, memoryPage?: string) => {
     const url = new URL(base)
     const incoming = new URL(request.url)
     url.pathname = incoming.pathname
     url.search = incoming.search
     const headers = new Headers({ authorization, ...(owner && { [ownerHeader]: owner }), 'accept-encoding': 'identity' })
+    if (memoryPage) {headers.set(memoryPageHeader, memoryPage)}
     // A GET can revalidate: the agent answers 304 when the browser already holds the body.
     const forwarded = request.method === 'GET' || request.method === 'HEAD'
       ? ['accept', 'content-type', 'content-length', 'last-event-id', 'upload-offset', 'if-none-match', 'if-modified-since']

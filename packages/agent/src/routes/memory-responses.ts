@@ -2,19 +2,26 @@ import type { FirstMemoryFrame, PromptAnswer } from '@bangent/protocol'
 import type { FirstMemory } from '../pi/first-memory'
 import type { ProjectBrief } from '../projects/project-brief'
 
-/** Checks can only acknowledge a fresh challenge on the original POST. No receipt or content is addressable. */
+type Check = (page: string, challenge: string, confirm: boolean) => boolean
+
+/** Only the original page can finish a challenge. No receipt or content is addressable. */
 export function memoryResponses() {
-  const checks = new Map<string, (check: string) => void>()
+  const checks = new Map<string, Check>()
   return {
-    check(id: string, check: string) {checks.get(id)?.(check)},
-    open(id: string, answer: PromptAnswer, first: FirstMemory | undefined, project: ProjectBrief | undefined, owner: string, visibility: AbortSignal | undefined, signal: AbortSignal) {
+    check(id: string, page: string, challenge: string, confirm: boolean) {return checks.get(id)?.(page, challenge, confirm)},
+    open(id: string, answer: PromptAnswer, first: FirstMemory | undefined, project: ProjectBrief | undefined, owner: string, visibility: AbortSignal | undefined, signal: AbortSignal, page?: string) {
       let cancel: () => void
       const body = new ReadableStream<Uint8Array>({
         start(controller) {
           const send = (frame: FirstMemoryFrame) => controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(frame)}\n\n`))
+          send(answer)
+          if (!visibility || visibility.aborted || signal.aborted || !first?.started || project?.owner !== owner) {
+            send({ status: 'unavailable' })
+            controller.close()
+            return
+          }
           let closed = false
-          let timer: ReturnType<typeof setInterval> | undefined
-          let check: ((value: string) => void) | undefined
+          let check: Check | undefined
           const dispose = () => {
             closed = true
             clearInterval(timer)
@@ -28,30 +35,43 @@ export function memoryResponses() {
             controller.close()
           }
           cancel = dispose
-          const unavailable = () => {
-            if (!closed) {send({ status: 'unavailable' }); close()}
-          }
-          send(answer)
-          if (!visibility || visibility.aborted || signal.aborted || !first?.started || project?.owner !== owner) {unavailable(); return}
           signal.addEventListener('abort', close, { once: true })
           visibility.addEventListener('abort', close, { once: true })
-          void first.take().then(({ result, sources, expires }) => {
+          let sources: Array<string> = []
+          let expires = Infinity
+          const valid = () => {
+            try {
+              return !closed && !visibility.aborted && !signal.aborted && Date.now() < expires && project.privateChat(id) && sources.every(source => project.privateChat(source))
+            } catch {return false}
+          }
+          const timer = setInterval(() => {
+            if (!valid() || (controller.desiredSize ?? 0) <= 0) {close(); return}
+            send({ heartbeat: true })
+          }, 2000)
+          void first.take().then(capture => {
             if (closed) {return}
-            const valid = () => {
-              try {
-                return !visibility.aborted && !signal.aborted && Date.now() < expires && project.privateChat(id) && sources.every(source => project.privateChat(source))
-              } catch {return false}
+            sources = capture.sources
+            expires = capture.expires
+            if (!valid() || capture.result.status === 'unavailable' || checks.has(id)) {
+              send({ status: 'unavailable' })
+              close()
+              return
             }
-            if (!valid() || result.status === 'unavailable' || checks.has(id)) {unavailable(); return}
-            send(result)
-            check = value => {
-              if (valid()) {send({ check: value })} else {close()}
+            send(capture.result)
+            let pending: string | undefined
+            check = (origin, challenge, confirm) => {
+              if (page !== origin) {return false}
+              if (!valid()) {close(); return false}
+              if (confirm) {
+                if (pending !== challenge) {return false}
+                pending = undefined
+              } else {
+                pending = challenge
+                send({ check: challenge })
+              }
+              return true
             }
             checks.set(id, check)
-            timer = setInterval(() => {
-              if (!valid() || (controller.desiredSize ?? 0) <= 0) {close(); return}
-              send({ heartbeat: true })
-            }, 2000)
           })
         },
         cancel() {cancel()},
