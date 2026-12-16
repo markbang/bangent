@@ -25,7 +25,8 @@
   },
   "overrides": {
     "cross-spawn": "7.1.1",
-    "minimatch": "11.0.10"
+    "minimatch": "11.0.10",
+    "semver@7.8.5": "7.8.6"
   },
   "devDependencies": {
     "@cloudflare/oxlint-config": "0.2.0",
