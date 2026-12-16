@@ -4,6 +4,7 @@ import type { SessionRecord, SessionView } from '@bangent/sdk';
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { blocksOf, formatToolSummary, formatTraceSummary, stepDiff, stepDiffStats, thinkingPreview, toolGroupStats, traceStats } from '../src/chat/transcript';
+import { translator } from '../src/i18n/translate'
 import type { ToolStep } from '../src/chat/transcript';
 
 const capture = (file: string): Array<SessionRecord> =>
@@ -38,6 +39,20 @@ describe('a captured Pi run folds intermediate replies and tool calls before the
     const trace = blocks[1]
     expect(trace.kind === 'trace' && trace.items[1]?.kind === 'tool' && trace.items[1].step.status).toBe('running')
   })
+})
+
+test('an expired default has a localized notice outside the collapsed trace without an assistant reply', () => {
+  const call = { toolName: 'project_default', toolCallId: 'a' }
+  const view = createSessionView({ messages: [
+    { role: 'assistant', timestamp: 1, stopReason: 'toolUse', content: [{ type: 'toolCall', id: 'a', name: 'project_default', arguments: {} }] },
+  ] })
+  const details = 'project-default-expired'
+  const live = applyRecord(view, { type: 'tool_execution_end', ...call, isError: true, result: { content: [], details } })
+  expect(blocksOf(live)[0]).toMatchObject({ kind: 'trace', notice: expect.stringContaining('made no changes') })
+  const replay = applyRecord(view, { type: 'message_end', message: { role: 'toolResult', ...call, timestamp: 2, isError: true, content: [], outputDeferred: true, details } })
+  expect(blocksOf(replay, translator('zh'))[0]).toMatchObject({ kind: 'trace', notice: expect.stringContaining('本次未修改') })
+  const otherError = applyRecord(view, { type: 'tool_execution_end', ...call, isError: true, result: { content: [{ type: 'text', text: details }] } })
+  expect(blocksOf(otherError)[0]).not.toHaveProperty('notice')
 })
 
 describe('thinking, intermediate replies and tool calls fold into one collapsible trace', () => {

@@ -72,6 +72,9 @@ export type AgentMessage =
 
 export type ToolResult = { content: Array<TextContent | ImageContent>; details?: unknown }
 
+/** A project_default error whose details survive compact replay without the tool output. */
+export const expiredProjectDefault = 'project-default-expired'
+
 export type AssistantMessageEvent =
   | { type: 'text_start'; contentIndex: number }
   | { type: 'text_delta'; contentIndex: number; delta: string }

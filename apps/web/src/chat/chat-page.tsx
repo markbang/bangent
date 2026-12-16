@@ -1,6 +1,6 @@
 import { Button, Dialog, Icon, IconButton, Menu, Pane, PaneDivider, PaneGroup, Sheet, Spinner, TextInput, visuallyHidden } from '@bangent/ui'
 import { size } from '@bangent/ui/tokens.stylex'
-import { createSessionView, modelKey } from '@bangent/sdk';
+import { ApiError, createSessionView, modelKey } from '@bangent/sdk';
 import type { CatalogModel, ChoicesAnswer, Project, ProjectList, SettingsView } from '@bangent/sdk';
 import { props } from '@stylexjs/stylex'
 import { useNavigate } from '@tanstack/react-router'
@@ -57,6 +57,8 @@ import { useDeletedSession } from './deleted-session'
 import { useDraftSave } from './use-draft-save'
 import { stackQuery, useStacked } from './use-stacked'
 import { useStickToBottom } from './use-stick-to-bottom'
+
+type DialogFeedback = { dialog: string; status?: 'session.answerReceived' | 'session.answerClosed' | 'session.answerUnconfirmed' }
 
 const choicesOf = ({ models, commands }: ChoicesAnswer): PiChoices => ({
   models,
@@ -139,7 +141,8 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   const [draft, setDraft] = useState('')
   const [draftFor, setDraftFor] = useState<string | undefined>(undefined)
   const [localAsks, setLocalAsks] = useState<ReadonlyArray<Ask>>([])
-  const [announcement, setAnnouncement] = useState('')
+  const [announcement, setAnnouncement] = useState<string | DialogFeedback>('')
+  const [closedDialog, setClosedDialog] = useState<string>()
   const trash = useDeletedSession()
   const [commandsOpen, setCommandsOpen] = useState(false)
   const deleted = trash.deleted
@@ -209,6 +212,8 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   const [previousRoute, setPreviousRoute] = useState(routeId)
   if (previousRoute !== routeId) {
     setPreviousRoute(routeId)
+    if (typeof announcement !== 'string') {setAnnouncement('')}
+    setClosedDialog(undefined)
     setChoices(undefined)
     setChosenThinking(undefined)
     setSharingId(undefined)
@@ -259,11 +264,17 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   const asks: Array<Ask> = useMemo(
     () => [
       ...(trust ? [{ kind: 'trust' as const, question: trust }] : []),
-      ...(dialogs ?? []).map((dialog) => ({ kind: 'dialog' as const, dialog })),
+      ...(dialogs ?? []).filter(dialog => dialog.id !== closedDialog).map((dialog) => ({ kind: 'dialog' as const, dialog })),
       ...localAsks,
     ],
-    [trust, dialogs, localAsks],
+    [trust, dialogs, closedDialog, localAsks],
   )
+  const feedback = typeof announcement === 'string' ? undefined : announcement
+  if (feedback && asks[0] && askId(asks[0]) !== feedback.dialog) {setAnnouncement('')}
+  else if (feedback?.status === 'session.answerClosed' && asks[0]?.kind === 'dialog') {setClosedDialog(feedback.dialog)}
+  useEffect(() => {
+    if (closedDialog) {reload()}
+  }, [closedDialog, reload])
   const search = useHistorySearch(sessionId, snapshot, ready ? load.traceEpoch : undefined, reload)
   const searchOpen = search.open && ready
   const location = search.selection.location
@@ -506,11 +517,27 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   const answer = (ask: Ask, reply: AskAnswer) => {
     if (sessionId === undefined) {return}
     const id = sessionId
-    setAnnouncement(t('session.answered'))
     if (ask.kind === 'dialog' && reply.kind === 'dialog') {
-      void api.sessions.answer(id, ask.dialog.id, reply.answer).catch((error: unknown) => warn('Answering the dialog failed', error))
+      if (feedback?.dialog === ask.dialog.id && feedback.status !== 'session.answerUnconfirmed') {return}
+      const attempt = { dialog: ask.dialog.id }
+      setAnnouncement(attempt)
+      const finish = (status: NonNullable<DialogFeedback['status']>) => {
+        setAnnouncement(current => current === attempt ? { ...attempt, status } : current)
+      }
+      void api.sessions.answer(id, ask.dialog.id, reply.answer).then(
+        () => finish('session.answerReceived'),
+        (error: unknown) => {
+          if (error instanceof ApiError && error.status === 404 && error.code === 'dialog-not-found') {
+            finish('session.answerClosed')
+          } else {
+            finish('session.answerUnconfirmed')
+            warn('Answering the dialog failed', error)
+          }
+        },
+      )
       return
     }
+    setAnnouncement(t('session.answered'))
     if (ask.kind === 'trust' && reply.kind === 'trust') {
       void api.sessions
         .trust(id, reply.choice)
@@ -1036,7 +1063,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
           ) : null}
         </div>
         <p data-testid="ask-live" role="status" aria-live="polite" {...props(visuallyHidden.root)}>
-          {announcement}
+          {typeof announcement === 'string' ? announcement : announcement.status && t(announcement.status)}
         </p>
 
         <footer {...props(page.column, styles.footer, firstPrompt && styles.entryFooter)}>
