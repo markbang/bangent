@@ -1,4 +1,7 @@
 import type { ImageContent, UiAnswer } from '@bangent/protocol';
+import { contextStorage } from 'hono/context-storage'
+import { FirstMemory } from '../pi/first-memory'
+import { memoryResponses } from './memory-responses'
 import type { Context } from 'hono';
 import { readFileSync } from 'node:fs'
 import { ApiError, jsonCached, readJson } from '@bangent/internal/http'
@@ -11,12 +14,24 @@ const submissionIdPattern = /^[a-zA-Z0-9_-]{1,64}$/
 const maxPromptLength = 200_000
 const imageTypes = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp'])
 
-export function commandRoutes(app: AgentRoutes, { pi, attachments }: RouteDeps, { ownerSessions, summary, rail, rowOf, hostOf, liveOf }: SessionAccess) {
+export function commandRoutes(app: AgentRoutes, { pi, attachments, sessions }: RouteDeps, { ownerSessions, summary, rail, rowOf, hostOf, liveOf }: SessionAccess) {
   const { hosts } = pi
-
-  app.post('/api/sessions/:id/prompt', async (c) => {
+  const responses = memoryResponses()
+  const scope = contextStorage()
+  app.post('/api/sessions/:id/memory-check', async c => {
     const row = rowOf(c)
-    const { text = '', attachments: ids = [], behavior, requestId, timeZone } = await readJson(c, '{ "text": string, "attachments"?: string[], "behavior"?: "steer" | "followUp" }')
+    const { check } = await readJson(c, '{ "check": string }')
+    if (typeof check !== 'string' || !submissionIdPattern.test(check)) {throw new ApiError(400, 'invalid-body', 'Invalid check.')}
+    responses.check(row.id, check)
+    return c.body(null, 204)
+  })
+
+  app.post('/api/sessions/:id/prompt', (c, next) => c.req.header('accept') === 'text/event-stream' ? scope(c, next) : next(), async (c) => {
+    const row = rowOf(c)
+    const owner = ownerSessions(c)
+    const streaming = c.req.header('accept') === 'text/event-stream'
+    const visibility = streaming ? pi.memory?.visibility(owner.userId, row.cwd) : undefined
+    const { text = '', attachments: ids = [], behavior, requestId, timeZone, memoryProject } = await readJson(c, '{ "text": string, "attachments"?: string[], "behavior"?: "steer" | "followUp" }')
     if (requestId !== undefined && (typeof requestId !== 'string' || !submissionIdPattern.test(requestId))) {throw new ApiError(400, 'invalid-body', 'Invalid prompt requestId.')}
     if (typeof text !== 'string' || text.length > maxPromptLength) {throw new ApiError(400, 'invalid-body', `"text" must be a string of at most ${maxPromptLength} characters.`)}
     if (!Array.isArray(ids) || ids.length > 20 || !ids.every((id) => typeof id === 'string')) {throw new ApiError(400, 'invalid-body', '"attachments" must be at most 20 attachment ids.')}
@@ -31,7 +46,6 @@ export function commandRoutes(app: AgentRoutes, { pi, attachments }: RouteDeps, 
     const others = files.filter((file) => !imageTypes.has(file.mediaType)).map((file) => `[Attached file ${file.filename}: ${file.path} (${file.mediaType}, ${file.size} bytes)]`)
     const prompt = [text, ...others].filter((part) => part !== '').join('\n\n')
     const live = await hostOf(c, row)
-    const owner = ownerSessions(c)
     // A bare project editor doesn't start a conversation. Leave the empty session out of both history and recent replies.
     const briefOnly = text === '/brief' && !files.length && !row.hasMessages && !row.draft && !row.archived && !row.shared
       && !live.view.messages.length && live.hasProjectBriefCommand
@@ -39,8 +53,15 @@ export function commandRoutes(app: AgentRoutes, { pi, attachments }: RouteDeps, 
       owner.prompted(row.id, text || files[0]?.filename || '', deviceZone(timeZone))
       rail.changed(owner, row.id)
     }
-    const disposition = await piCall(() => live.prompt(prompt, images, behavior, requestId))
-    return c.json({ disposition })
+    if (!streaming || typeof memoryProject !== 'string') {
+      const disposition = await piCall(() => live.prompt(prompt, images, behavior, requestId))
+      return c.json({ disposition })
+    }
+    const first = requestId && memoryProject === summary(row).project && !row.archived && !row.shared && !visibility?.aborted
+      ? new FirstMemory(requestId, row.id, owner.userId, row.cwd) : undefined
+    c.set('firstMemory', first)
+    const disposition = await piCall(() => live.prompt(prompt, images, behavior, requestId, first))
+    return responses.open(row.id, { disposition }, first, sessions.projectBrief(row.id, row.cwd), owner.userId, visibility, c.req.raw.signal)
   })
 
   app.post('/api/sessions/:id/bash', async (c) => {

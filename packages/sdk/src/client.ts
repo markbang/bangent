@@ -1,4 +1,7 @@
 import { paths } from '@bangent/protocol';
+import type { FirstMemoryFrame } from '@bangent/protocol'
+import { observeMemory } from './first-memory'
+import type { MemoryPage } from './first-memory'
 import type { ChangeProjectDefault, ProjectDefaults, ToolResult, TrustQuestion } from '@bangent/protocol'
 import type { ApiErrorBody, AttachmentAnswer, AttachmentChunkAnswer, AttachmentReference, AttachmentUpload, AttachmentUploadAnswer, AuthState, BashBody, BeginUploadBody, ChoicesAnswer, CommandsAnswer, CreateProjectBody, CreateSessionBody, Credentials, DiagnosticsReport, DirectoryList, FileList, ForkPoints, HealthStatus, ModelRef, ModelsAnswer, Ok, PiStateInfo, Project, ProjectAnswer, ProjectList, PromptAnswer, PromptBody, ServerConfig, SessionAnswer, SessionListPage, SessionListEvent, SessionRecord, SessionHistory, SessionHistoryAfter, SessionSearchAnswer, SessionSearchBody, SessionSnapshot, SessionStats, SessionSummary, SharedSession, ProviderBody, SettingsView, PiExtensionList, SignedIn, TrustChoice, UiAnswer, UsageReport } from '@bangent/protocol';
 
@@ -62,9 +65,9 @@ async function errorOf(response: Response, method: string, path: string): Promis
   return new ApiError(response.status, error?.code ?? 'unknown', message, error ? body : undefined)
 }
 
-async function* readFrames<T>(response: Response): AsyncGenerator<{ cursor?: string; record: T }> {
+async function* readFrames<T>(response: Response, signal?: AbortSignal): AsyncGenerator<{ cursor?: string; record: T }> {
   if (!response.body) {return}
-  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
+  const reader = response.body.pipeThrough(new TextDecoderStream(), { signal }).getReader()
   let buffer = ''
   try {
     for (;;) {
@@ -183,6 +186,26 @@ export function createClient({ baseUrl = '', fetch: send = (input, init) => glob
         yield* readRecords(await call(`${paths.events(sessionId)}${compact ? '?compact=1' : ''}`, { ...options, headers: { accept: 'text/event-stream', 'last-event-id': cursor } }))
       },
       prompt: (sessionId: string, body: PromptBody) => read<PromptAnswer>(paths.prompt(sessionId), jsonBody('POST', body)),
+      /** First attempt only. Retry through prompt with the same requestId; leaving the page never cancels submission. */
+      async firstPrompt(sessionId: string, body: PromptBody & { requestId: string }, page: MemoryPage): Promise<PromptAnswer> {
+        const init = jsonBody('POST', { ...body, memoryProject: page.project })
+        const headers = new Headers(init.headers)
+        headers.set('accept', 'text/event-stream')
+        const response = await call(paths.prompt(sessionId), { ...init, headers })
+        if (!response.headers.get('content-type')?.startsWith('text/event-stream')) {
+          page.update(undefined)
+          return responseJson<PromptAnswer>(response)
+        }
+        const reader = new AbortController()
+        const frames = readFrames<FirstMemoryFrame>(response, reader.signal)
+        const first = await frames.next()
+        if (first.done || !('disposition' in first.value.record)) {
+          reader.abort()
+          throw new Error('The prompt stream ended without a submission answer.')
+        }
+        void observeMemory(frames, page, reader, check => call(paths.memoryCheck(sessionId), jsonBody('POST', { check }, { signal: reader.signal }))).catch(() => {})
+        return first.value.record
+      },
       /** A `!` command; with `requestId`, a repeat of the same submission is answered, not run again. */
       bash: (sessionId: string, command: string, excludeFromContext = false, requestId?: string) =>
         read<Ok>(paths.bash(sessionId), jsonBody('POST', { command, ...(excludeFromContext && { excludeFromContext }), ...(requestId !== undefined && { requestId }) } satisfies BashBody)),

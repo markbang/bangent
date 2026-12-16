@@ -291,6 +291,24 @@ export function createChatApp({ auth, access, agent, diagnosticsTimeoutMs = DEFA
     return c.json(sanitizeAgentDiagnostics(result.body, startedAt, agentLatencyMs))
   })
 
+  app.post('/api/sessions/:id/prompt', async c => {
+    const owner = c.get('user').id
+    const response = await agent(c.req.raw, owner)
+    if (!response.body || !response.headers.get('content-type')?.startsWith('text/event-stream')) {return response}
+    const login = currentSession(c)
+    // Recheck the original browser login on every private frame, including heartbeats. Observation never extends it.
+    const guarded = response.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        if (c.req.header('authorization') || auth.authenticate(login, false)?.user.id !== owner || auth.ownerId() !== owner) {
+          controller.terminate()
+          return
+        }
+        controller.enqueue(chunk)
+      },
+    }))
+    return new Response(guarded, { headers: response.headers, status: response.status })
+  })
+
   app.all('/api/*', (c) => agent(c.req.raw, c.get('user').id))
   finishRoutes(app)
   return app

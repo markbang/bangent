@@ -121,7 +121,7 @@ export class AuthService {
   }
 
   /** The signed-in user and the session's CSRF token, if the session exists and has expired neither way. Touches the idle clock. */
-  authenticate(sessionId: string | undefined): { user: AuthUser; csrfToken: string } | undefined {
+  authenticate(sessionId: string | undefined, touch = true): { user: AuthUser; csrfToken: string } | undefined {
     if (sessionId === undefined || sessionId === '' || sessionId.length > 128) {return undefined}
     const key = hash(sessionId)
     const row = this.#db
@@ -135,7 +135,7 @@ export class AuthService {
       this.#db.query('DELETE FROM auth_sessions WHERE session_hash = ?').run(key)
       return undefined
     }
-    if (now - row.last_seen_at >= 60_000) {this.#db.query('UPDATE auth_sessions SET last_seen_at = ? WHERE session_hash = ?').run(now, key)}
+    if (touch && now - row.last_seen_at >= 60_000) {this.#db.query('UPDATE auth_sessions SET last_seen_at = ? WHERE session_hash = ?').run(now, key)}
     return { user: { id: row.user_id, email: row.email }, csrfToken: row.csrf_token }
   }
 

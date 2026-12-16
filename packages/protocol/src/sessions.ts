@@ -158,6 +158,12 @@ export type PromptBody = { requestId?: string; timeZone?: string; text: string; 
 
 export type PromptAnswer = { disposition: 'started' | 'queued' | 'handled' }
 
+export type MemoryExcerpt = { source: string; at: number; excerpt: string }
+export type AutomaticMemory = { summary: string; pending: Array<MemoryExcerpt>; matches: Array<MemoryExcerpt> }
+export type FirstMemoryResult = { status: 'available'; memory: AutomaticMemory } | { status: 'empty' } | { status: 'unavailable' }
+/** Exclusive to the initiating POST. Checks and heartbeats never carry the memory again. */
+export type FirstMemoryFrame = PromptAnswer | FirstMemoryResult | { check: string } | { heartbeat: true }
+
 /**
  * A `!` command: runs in the session's directory and, unless excluded, reaches the model with the next prompt. `requestId`
  * names one submission, as a prompt's does: a repeat of it is answered, not run again.
