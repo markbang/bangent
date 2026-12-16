@@ -78,8 +78,8 @@ const styles = create({
 
 export async function answerDialog(session: string, id: string, answer: UiAnswer) {
   try {
-    await api.sessions.answer(session, id, answer)
-    return 'session.answerReceived' as const
+    const result = await api.sessions.answer(session, id, answer)
+    return result.ok === true ? 'session.answerReceived' as const : 'session.answerUnconfirmed' as const
   } catch (error) {
     if (error instanceof ApiError && error.status === 404 && error.code === 'dialog-not-found') {
       return 'session.answerClosed' as const

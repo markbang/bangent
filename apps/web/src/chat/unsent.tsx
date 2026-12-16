@@ -5,7 +5,10 @@ import { currentLogin } from '../api-fetch'
 
 type Original = { id: number; project: string; text: string }
 type Waiting = { original: Original; cancel: () => void }
+type Draft = { session: string; project: string; text: string; references: ReadonlyArray<string>; attachments: ReadonlyArray<File> }
 type Store = {
+  parked: Draft | undefined
+  parkDraft: (draft: Draft | undefined) => void
   rows: ReadonlyArray<Original>
   begin: (project: string, text: string, cancel: () => void) => () => boolean
   leave: () => void
@@ -20,6 +23,7 @@ export function UnsentProvider({ children }: { children: ReactNode }) {
   const router = useRouter()
   const [rows, setRows] = useState<ReadonlyArray<Original>>([])
   const waiting = useRef<Waiting | undefined>(undefined)
+  const [parked, setParked] = useState<Draft>()
   const sequence = useRef(0)
   const login = useRef<(() => boolean) | undefined>(undefined)
 
@@ -27,6 +31,7 @@ export function UnsentProvider({ children }: { children: ReactNode }) {
     waiting.current?.cancel()
     waiting.current = undefined
     login.current = undefined
+    setParked(undefined)
     setRows([])
   }, [])
   const checkLogin = useCallback(() => {
@@ -74,7 +79,13 @@ export function UnsentProvider({ children }: { children: ReactNode }) {
     }
   }
   const discard = (id: number) => setRows((list) => list.filter((row) => row.id !== id))
+  const parkDraft = useCallback((draft: Draft | undefined) => {
+    checkLogin()
+    if (draft) {login.current ??= currentLogin()}
+    setParked(draft)
+  }, [checkLogin])
   const removeProject = (project: string) => {
+    if (parked?.project === project) {setParked(undefined)}
     if (waiting.current?.original.project === project) {
       waiting.current.cancel()
       waiting.current = undefined
@@ -82,7 +93,7 @@ export function UnsentProvider({ children }: { children: ReactNode }) {
     setRows((list) => list.filter((row) => row.project !== project))
     return { stillCreating: waiting.current !== undefined }
   }
-  return <Context.Provider value={{ rows, begin, leave, discard, removeProject }}>{children}</Context.Provider>
+  return <Context.Provider value={{ rows, begin, leave, discard, removeProject, parked, parkDraft }}>{children}</Context.Provider>
 }
 
 export function useUnsent(project: string) {

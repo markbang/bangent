@@ -10,6 +10,7 @@ import { createSessionSync } from './use-session'
 
 const styles = create({
   trigger: { color: color.iris, flexShrink: 0 },
+  receipt: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: space.sm, padding: space.xs },
   body: { display: 'grid', gap: space.md, padding: space.xs, overflowWrap: 'anywhere' },
   prompt: { margin: 0, maxHeight: '20dvh', overflowY: 'auto', whiteSpace: 'pre-wrap', color: color.ink2, fontSize: type.bodySize, lineHeight: type.bodyLineHeight },
 })
@@ -17,7 +18,7 @@ const styles = create({
 type Question = { dialog: UiDialog; prompt: string } | 'ask.closed' | 'ask.unavailable'
 
 /** One explicit visit, not a transcript visit: follow the original question without caching history or marking results read. */
-function Review({ id, project, listed }: { id: string; project: string; listed: boolean }) {
+function Review({ id, project, listed, onVisit }: { id: string; project: string; listed: boolean; onVisit: (id: string) => void }) {
   const { t } = useI18n()
   const [question, setQuestion] = useState<Question>()
   const [feedback, setFeedback] = useState<Awaited<ReturnType<typeof answerDialog>> | 'common.loading'>()
@@ -55,7 +56,15 @@ function Review({ id, project, listed }: { id: string; project: string; listed: 
     return () => abort.abort()
   }, [id, project, closed])
 
-  if (feedback === 'session.answerClosed' || feedback === 'session.answerReceived') {return <p role="status">{t(feedback)}</p>}
+  if (feedback === 'session.answerReceived') {
+    return <div {...props(styles.receipt)}>
+      <span role="status">{t(feedback)}</span>
+      <Button variant="quiet" style={styles.trigger} onClick={() => onVisit(id)}>
+        {t('common.backToChat')}<Icon name="arrow-up-right" tone="inherit" />
+      </Button>
+    </div>
+  }
+  if (feedback === 'session.answerClosed') {return <p role="status">{t(feedback)}</p>}
   if (!question || typeof question === 'string') {return <p role="status">{t(feedback ?? question ?? 'common.loading')}</p>}
   const { dialog, prompt } = question
   const sending = feedback === 'common.loading'
@@ -78,10 +87,11 @@ type Props = {
   disabled: boolean
   open: boolean
   onOpenChange: (open: boolean) => void
+  onVisit: (id: string) => void
   onReturn: () => void
 }
 
-export function HomeQuestions({ project, sessions, disabled, open, onOpenChange, onReturn }: Props) {
+export function HomeQuestions({ project, sessions, disabled, open, onOpenChange, onVisit, onReturn }: Props) {
   const { t } = useI18n()
   const trigger = useRef<HTMLButtonElement>(null)
   const [id, setId] = useState<string>()
@@ -102,7 +112,7 @@ export function HomeQuestions({ project, sessions, disabled, open, onOpenChange,
         if (trigger.current) {trigger.current.focus()}
         else {onReturn()}
       }}>
-      <Review key={id} id={id} project={project} listed={index >= 0} />
+      <Review key={id} id={id} project={project} listed={index >= 0} onVisit={onVisit} />
     </Dialog> : null}
   </>
 }
