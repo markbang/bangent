@@ -47,7 +47,7 @@ export type Block =
   | { kind: 'note'; id: string; text: string; tone: 'muted' | 'error' }
   | { kind: 'metrics'; id: string; metrics: TurnMetrics }
 
-const textOf = (content: string | Array<TextContent | ImageContent>): string =>
+export const textOf = (content: string | Array<TextContent | ImageContent>): string =>
   typeof content === 'string' ? content : content.flatMap((block) => (block.type === 'text' ? [block.text] : [])).join('\n')
 
 const imagesOf = (content: string | Array<TextContent | ImageContent>): Array<ImageContent> => (typeof content === 'string' ? [] : content.filter((block): block is ImageContent => block.type === 'image'))

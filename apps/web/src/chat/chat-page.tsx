@@ -1,6 +1,6 @@
 import { Button, Dialog, Icon, IconButton, Menu, Pane, PaneDivider, PaneGroup, Sheet, Spinner, TextInput, visuallyHidden } from '@bangent/ui'
 import { size } from '@bangent/ui/tokens.stylex'
-import { ApiError, createSessionView, modelKey } from '@bangent/sdk';
+import { createSessionView, modelKey } from '@bangent/sdk';
 import type { CatalogModel, ChoicesAnswer, Project, ProjectList, SettingsView } from '@bangent/sdk';
 import { props } from '@stylexjs/stylex'
 import { useNavigate } from '@tanstack/react-router'
@@ -15,8 +15,9 @@ import { page } from '../page-styles'
 import { cached, forget, peek, remember } from '../request-cache'
 import { warn } from '../warn'
 import { isAgentRestarting, isChatAgentRestarting } from './agent-restart'
-import { askId, AskStack } from './asks';
+import { answerDialog, askId, AskStack } from './asks';
 import type { Ask, AskAnswer } from './asks';
+import { HomeQuestions } from './home-questions'
 import { oversizeMessage } from './attachments-client'
 import { Composer } from './composer';
 import type { PiChoices } from './composer';
@@ -63,7 +64,7 @@ import { useDraftSave } from './use-draft-save'
 import { stackQuery, useStacked } from './use-stacked'
 import { useStickToBottom } from './use-stick-to-bottom'
 
-type DialogFeedback = { dialog: string; status?: 'session.answerReceived' | 'session.answerClosed' | 'session.answerUnconfirmed' }
+type DialogFeedback = { dialog: string; status?: Awaited<ReturnType<typeof answerDialog>> }
 
 const choicesOf = ({ models, commands }: ChoicesAnswer): PiChoices => ({
   models,
@@ -366,7 +367,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   const orderedProjects = useMemo(() => orderProjects(projects), [projects])
   /** Without one in the URL, a new chat goes where the server would put it: the first project, else the workspace root. */
   const currentProject = sessionId === undefined ? (routeProject ?? orderedProjects[0]?.id ?? '.') : (snapshot?.session.project ?? '.')
-  const [projectPanel, setProjectPanel] = useState<{ project: string; kind: 'brief' | 'defaults' }>()
+  const [projectPanel, setProjectPanel] = useState<{ project: string; kind: 'brief' | 'defaults' | 'questions' }>()
   const panel = sessionId === undefined && projectPanel?.project === currentProject ? projectPanel.kind : undefined
   if (projectPanel && !panel) {setProjectPanel(undefined)}
   const unsent = useUnsent(currentProject)
@@ -567,20 +568,9 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
       if (feedback?.dialog === ask.dialog.id && feedback.status !== 'session.answerUnconfirmed') {return}
       const attempt = { dialog: ask.dialog.id }
       setAnnouncement(attempt)
-      const finish = (status: NonNullable<DialogFeedback['status']>) => {
+      void answerDialog(id, ask.dialog.id, reply.answer).then(status => {
         setAnnouncement(current => current === attempt ? { ...attempt, status } : current)
-      }
-      void api.sessions.answer(id, ask.dialog.id, reply.answer).then(
-        () => finish('session.answerReceived'),
-        (error: unknown) => {
-          if (error instanceof ApiError && error.status === 404 && error.code === 'dialog-not-found') {
-            finish('session.answerClosed')
-          } else {
-            finish('session.answerUnconfirmed')
-            warn('Answering the dialog failed', error)
-          }
-        },
-      )
+      })
       return
     }
     setAnnouncement(t('session.answered'))
@@ -1136,12 +1126,20 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
 
         <footer {...props(page.column, styles.footer, firstPrompt && styles.entryFooter)}>
           {firstPrompt ? (
-            <h1 data-testid="empty-state" {...props(styles.entryTitle)}>
-              <BrandMark />
-              <span title={activeLabel} {...props(styles.entryLabel)}>
-                {activeLabel}
-              </span>
-            </h1>
+            <div aria-live="polite" {...props(styles.entryHeading)}>
+              <h1 data-testid="empty-state" {...props(styles.entryTitle)}>
+                <BrandMark />
+                <span title={activeLabel} {...props(styles.entryLabel)}>
+                  {activeLabel}
+                </span>
+              </h1>
+              {sessionId === undefined && (routeProject !== undefined || projectList !== undefined) ? (
+                <HomeQuestions key={currentProject} project={currentProject} disabled={starting} open={panel === 'questions'}
+                  sessions={visibleSessions.filter(row => row.waiting && !row.archived && row.project === currentProject)}
+                  onOpenChange={open => setProjectPanel(open ? { project: currentProject, kind: 'questions' } : undefined)}
+                  onReturn={() => {if (desk()) {setFocusRequest(count => (count ?? 0) + 1)}}} />
+              ) : null}
+            </div>
           ) : null}
           <div {...props(styles.writingArea)}>
             {firstPrompt ? (

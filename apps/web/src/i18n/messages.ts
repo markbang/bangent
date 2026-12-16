@@ -377,6 +377,9 @@ const en = {
   'ask.no': 'No',
   'ask.submit': 'Submit',
   'ask.position': '{index}/{total}',
+  'ask.nextChat': 'Next chat',
+  'ask.closed': 'This question is no longer open.',
+  'ask.unavailable': 'Could not load this question. Close and reopen to retry.',
 
   'time.now': 'now',
   'time.minutes': '{count}m',
@@ -769,6 +772,9 @@ const zh: Record<MessageKey, string> = {
   'ask.no': '否',
   'ask.submit': '提交',
   'ask.position': '{index}/{total}',
+  'ask.nextChat': '下一条对话',
+  'ask.closed': '这个问题已关闭。',
+  'ask.unavailable': '无法读取问题，请关闭后重新打开。',
 
   'time.now': '刚刚',
   'time.minutes': '{count} 分钟',

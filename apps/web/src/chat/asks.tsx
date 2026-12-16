@@ -1,6 +1,9 @@
 import { Button, Textarea, TextInput } from '@bangent/ui'
 import { border, color, space, type } from '@bangent/ui/tokens.stylex'
+import { ApiError } from '@bangent/sdk'
 import type { TrustChoice, TrustQuestion, UiAnswer, UiDialog } from '@bangent/sdk'
+import { api } from '../api'
+import { warn } from '../warn'
 import { useI18n } from '../i18n/locale'
 import type { Translate } from '../i18n/translate'
 import { create, props } from '@stylexjs/stylex'
@@ -73,19 +76,32 @@ const styles = create({
   },
 })
 
-function DialogBody({ dialog, onAnswer }: { dialog: UiDialog; onAnswer: (answer: UiAnswer) => void }) {
+export async function answerDialog(session: string, id: string, answer: UiAnswer) {
+  try {
+    await api.sessions.answer(session, id, answer)
+    return 'session.answerReceived' as const
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404 && error.code === 'dialog-not-found') {
+      return 'session.answerClosed' as const
+    }
+    warn('Answering the dialog failed', error)
+    return 'session.answerUnconfirmed' as const
+  }
+}
+
+function DialogBody({ dialog, autoFocus, onAnswer }: { dialog: UiDialog; autoFocus: boolean; onAnswer: (answer: UiAnswer) => void }) {
   const { t } = useI18n()
   const [text, setText] = useState(dialog.method === 'editor' ? (dialog.prefill ?? '') : '')
   const cancel = () => onAnswer({ cancelled: true })
   switch (dialog.method) {
     case 'select':
-      return <Options label={dialog.title} options={dialog.options.map((option) => ({ value: option, label: option }))} onPick={(value) => onAnswer({ value })} onCancel={cancel} />
+      return <Options autoFocus={autoFocus} label={dialog.title} options={dialog.options.map((option) => ({ value: option, label: option }))} onPick={(value) => onAnswer({ value })} onCancel={cancel} />
     case 'confirm':
       return (
         <>
           {dialog.message ? <p data-testid="ask-detail" {...props(styles.detail)}>{dialog.message}</p> : null}
           <div {...props(styles.actions)}>
-            <Button variant="quiet" data-testid="ask-yes" autoFocus onClick={() => onAnswer({ confirmed: true })}>
+            <Button variant="quiet" data-testid="ask-yes" autoFocus={autoFocus} onClick={() => onAnswer({ confirmed: true })}>
               {t('ask.yes')}
             </Button>
             <Button variant="quiet" data-testid="ask-no" onClick={() => onAnswer({ confirmed: false })}>
@@ -103,7 +119,7 @@ function DialogBody({ dialog, onAnswer }: { dialog: UiDialog; onAnswer: (answer:
               label={dialog.title}
               hideLabel
               testId="ask-input"
-              autoFocus
+              autoFocus={autoFocus}
               value={text}
               {...(dialog.placeholder !== undefined && { placeholder: dialog.placeholder })}
               onChange={(event) => setText(event.target.value)}
@@ -135,13 +151,13 @@ function questionOf(ask: Ask, t: Translate): string {
   return ask.question
 }
 
-function Options({ label, options, onPick, onCancel }: { label: string; options: ReadonlyArray<{ value: string; label: string }>; onPick: (value: string) => void; onCancel: () => void }) {
+function Options({ label, options, onPick, onCancel, autoFocus = true }: { label: string; options: ReadonlyArray<{ value: string; label: string }>; onPick: (value: string) => void; onCancel: () => void; autoFocus?: boolean }) {
   const { t } = useI18n()
   return (
     <>
       <div role="group" aria-label={label} {...props(styles.options)}>
         {options.map((option, index) => (
-          <Button key={`${index}-${option.value}`} block variant="quiet" data-testid="ask-option" autoFocus={index === 0} onClick={() => onPick(option.value)}>
+          <Button key={`${index}-${option.value}`} block variant="quiet" data-testid="ask-option" autoFocus={autoFocus && index === 0} onClick={() => onPick(option.value)}>
             {option.label}
           </Button>
         ))}
@@ -155,13 +171,13 @@ function Options({ label, options, onPick, onCancel }: { label: string; options:
   )
 }
 
-/** The oldest open ask, one at a time; Escape cancels it. */
-export function AskStack({ asks, onAnswer }: { asks: ReadonlyArray<Ask>; onAnswer: (ask: Ask, answer: AskAnswer) => void }) {
+/** Escape cancels an inline ask. In a dialog it only dismisses the preview. */
+export function AskStack({ asks, onAnswer, inDialog = false }: { asks: ReadonlyArray<Ask>; onAnswer: (ask: Ask, answer: AskAnswer) => void; inDialog?: boolean }) {
   const { t } = useI18n()
   const ask = asks[0]
   if (!ask) {return null}
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.key !== 'Escape' || ask.kind === 'trust') {return}
+    if (inDialog || event.key !== 'Escape' || ask.kind === 'trust') {return}
     event.preventDefault()
     onAnswer(ask, cancelOf(ask))
   }
@@ -178,7 +194,7 @@ export function AskStack({ asks, onAnswer }: { asks: ReadonlyArray<Ask>; onAnswe
         ) : null}
       </div>
       {ask.kind === 'dialog' ? (
-        <DialogBody key={ask.dialog.id} dialog={ask.dialog} onAnswer={(answer) => onAnswer(ask, { kind: 'dialog', answer })} />
+        <DialogBody key={ask.dialog.id} autoFocus={!inDialog} dialog={ask.dialog} onAnswer={(answer) => onAnswer(ask, { kind: 'dialog', answer })} />
       ) : ask.kind === 'pick' ? (
         <Options label={ask.question} options={ask.options} onPick={(value) => onAnswer(ask, { kind: 'pick', value })} onCancel={() => onAnswer(ask, cancelOf(ask))} />
       ) : (

@@ -1,0 +1,108 @@
+import type { SessionListEntry, UiDialog } from '@bangent/sdk'
+import { Button, Dialog, Icon } from '@bangent/ui'
+import { color, space, type } from '@bangent/ui/tokens.stylex'
+import { create, props } from '@stylexjs/stylex'
+import { useEffect, useRef, useState } from 'react'
+import { useI18n } from '../i18n/locale'
+import { answerDialog, AskStack } from './asks'
+import { textOf } from './transcript'
+import { createSessionSync } from './use-session'
+
+const styles = create({
+  trigger: { color: color.iris, flexShrink: 0 },
+  body: { display: 'grid', gap: space.md, padding: space.xs, overflowWrap: 'anywhere' },
+  prompt: { margin: 0, maxHeight: '20dvh', overflowY: 'auto', whiteSpace: 'pre-wrap', color: color.ink2, fontSize: type.bodySize, lineHeight: type.bodyLineHeight },
+})
+
+type Question = { dialog: UiDialog; prompt: string } | 'ask.closed' | 'ask.unavailable'
+
+/** One explicit visit, not a transcript visit: follow the original question without caching history or marking results read. */
+function Review({ id, project, listed }: { id: string; project: string; listed: boolean }) {
+  const { t } = useI18n()
+  const [question, setQuestion] = useState<Question>()
+  const [feedback, setFeedback] = useState<Awaited<ReturnType<typeof answerDialog>> | 'common.loading'>()
+  if (!listed && question !== 'ask.closed') {setQuestion('ask.closed')}
+  const closed = typeof question === 'string'
+  useEffect(() => {
+    if (closed) {return}
+    const abort = new AbortController()
+    let original: string | undefined
+    const end = (status: 'ask.closed' | 'ask.unavailable') => {
+      if (abort.signal.aborted) {return}
+      abort.abort()
+      setQuestion(status)
+    }
+    const sync = createSessionSync({
+      sessionId: id,
+      signal: abort.signal,
+      onMoved: () => end('ask.closed'),
+      onDisconnect: () => end('ask.unavailable'),
+      onLoad(load) {
+        if (load.status === 'missing') {return end('ask.closed')}
+        if (load.status !== 'ready') {return}
+        const { session } = load.snapshot
+        const dialog = load.view.dialogs[0]
+        if (session.id !== id || session.project !== project || session.archived || load.snapshot.cursor === null || !dialog || (original && dialog.id !== original)) {
+          return end('ask.closed')
+        }
+        if (original) {return}
+        original = dialog.id
+        const message = load.view.messages.filter(item => item.role === 'user').at(-1)
+        setQuestion({ dialog, prompt: (message && textOf(message.content)) || session.title })
+      },
+    })
+    void sync.start()
+    return () => abort.abort()
+  }, [id, project, closed])
+
+  if (feedback === 'session.answerClosed' || feedback === 'session.answerReceived') {return <p role="status">{t(feedback)}</p>}
+  if (!question || typeof question === 'string') {return <p role="status">{t(feedback ?? question ?? 'common.loading')}</p>}
+  const { dialog, prompt } = question
+  const sending = feedback === 'common.loading'
+  return <div {...props(styles.body)}>
+    <p {...props(styles.prompt)}>{prompt}</p>
+    <div inert={sending}>
+      <AskStack inDialog asks={[{ kind: 'dialog', dialog }]} onAnswer={(_, reply) => {
+        if (sending || reply.kind !== 'dialog') {return}
+        setFeedback('common.loading')
+        void answerDialog(id, dialog.id, reply.answer).then(setFeedback)
+      }} />
+    </div>
+    {feedback ? <span role={sending ? 'status' : 'alert'}>{t(feedback)}</span> : null}
+  </div>
+}
+
+type Props = {
+  project: string
+  sessions: ReadonlyArray<SessionListEntry>
+  disabled: boolean
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  onReturn: () => void
+}
+
+export function HomeQuestions({ project, sessions, disabled, open, onOpenChange, onReturn }: Props) {
+  const { t } = useI18n()
+  const trigger = useRef<HTMLButtonElement>(null)
+  const [id, setId] = useState<string>()
+  const first = sessions[0]
+  const index = sessions.findIndex(row => row.id === id)
+  const next = sessions[index + 1] ?? first
+  const position = index >= 0 && sessions.length > 1 ? t('ask.position', { index: index + 1, total: sessions.length }) : ''
+  return <>
+    {first ? <Button ref={trigger} variant="quiet" style={styles.trigger} aria-haspopup="dialog" disabled={disabled}
+      onClick={() => {setId(first.id); onOpenChange(true)}}>
+      {t('nav.waiting')} {sessions.length}<Icon name="arrow-up-right" tone="inherit" />
+    </Button> : null}
+    {open && id ? <Dialog wide open title={`${t('nav.waiting')} ${position}`.trim()} closeLabel={t('common.close')}
+      actions={next && next.id !== id ? <Button variant="quiet" onClick={() => setId(next.id)}>{t('ask.nextChat')}</Button> : null}
+      onOpenChange={show => {
+        if (show) {return}
+        onOpenChange(false)
+        if (trigger.current) {trigger.current.focus()}
+        else {onReturn()}
+      }}>
+      <Review key={id} id={id} project={project} listed={index >= 0} />
+    </Dialog> : null}
+  </>
+}
