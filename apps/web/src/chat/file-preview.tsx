@@ -170,10 +170,10 @@ function FileList(tree: TreeProps) {
 type Content = { html: string } | { src: string } | { text: string }
 type PreviewRead = { revision: number; content?: Content; error?: string }
 
-function failure(error: unknown, t: Translate, refreshing: boolean): string {
+function failure(error: unknown, t: Translate, hasContent: boolean): string {
   const reason = error instanceof ApiError && error.status === 413 ? t('files.tooLarge')
     : error instanceof ApiError && error.status === 415 ? t('files.binary') : undefined
-  if (!refreshing) {return reason ?? t('files.unavailable')}
+  if (!hasContent) {return reason ?? t('files.unavailable')}
   return reason ? `${reason} ${t('files.stale')}` : t('files.stale')
 }
 
@@ -254,7 +254,7 @@ function FileView({ scope, session, target, back, close, mobile, heading, refere
       return { src: url }
     }
     void load().then((content) => { if (!signal.aborted) {setRead({ revision, content })} }).catch((error: unknown) => {
-      if (!signal.aborted) {setRead(last => ({ revision, content: last?.content, error: failure(error, t, revision > 0) }))}
+      if (!signal.aborted) {setRead(last => ({ revision, content: last?.content, error: failure(error, t, last?.content !== undefined) }))}
     })
     return () => { controller.abort(); if (url) {URL.revokeObjectURL(url)} }
   }, [scope, target, revision, t])
@@ -280,7 +280,7 @@ function FileView({ scope, session, target, back, close, mobile, heading, refere
     {!content ? null : 'html' in content ?
       <iframe title={label} sandbox="" referrerPolicy="no-referrer" srcDoc={content.html} {...props(styles.frame)} /> :
       'text' in content ? <div tabIndex={0} role="group" aria-label={label} {...props(styles.scroll)}><pre {...props(styles.text)}>{content.text}</pre></div> :
-      <div {...props(styles.scroll)}><img alt={label} src={content.src} onError={() => setRead({ revision, error: t(revision > 0 ? 'files.stale' : 'files.unavailable') })} {...props(styles.fit, natural && styles.natural)} /></div>}
+      <div {...props(styles.scroll)}><img alt={label} src={content.src} onError={() => setRead({ revision, error: t('files.unavailable') })} {...props(styles.fit, natural && styles.natural)} /></div>}
     {pending && <span role="status">{t(content ? 'files.refreshing' : 'common.loading')}</span>}
     {mobile || cite ? <div {...props(styles.actions)}>
       {mobile && <Button onClick={close}>{t('nav.closeFiles')}</Button>}

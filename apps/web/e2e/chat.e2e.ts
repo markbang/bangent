@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { expect, test } from '@playwright/test';
 import type { Locator, Page } from '@playwright/test';
 import { iconNames } from '../../../packages/ui/src/icon-names'
-import { createClient, csrfCookie, csrfHeader, parseCursor } from '@bangent/sdk'
+import { createClient, csrfCookie, csrfHeader, parseCursor, previewTextLimit } from '@bangent/sdk'
 import type { PromptBody } from '@bangent/sdk'
 import { e2eWorkspace } from './owner'
 
@@ -286,6 +286,29 @@ test('preview a generated page and tool image without leaving the draft', async 
   expect(external).toEqual([])
 })
 
+for (const [name, reason] of [['oversize.txt', 'File too large to preview.'], ['broken.png', 'Preview unavailable.']] as const) {
+  test(`retrying ${name} without an earlier preview keeps the reason until recovery`, async ({ page }) => {
+    const path = join(e2eWorkspace, 'app', name)
+    const image = name.endsWith('.png')
+    writeFileSync(path, image ? 'not a PNG' : new Uint8Array(previewTextLimit + 1))
+    await page.goto('/?project=app')
+    await page.getByRole('button', { name: 'Open files' }).click()
+    const panel = page.getByRole('region', { name: 'Files' })
+    await panel.getByRole('button', { name }).click()
+    const retry = panel.getByRole('button', { name: 'Retry' })
+    await expect(panel.getByRole('alert')).toHaveText(reason)
+    const next = page.waitForResponse('**/preview?*')
+    await retry.click()
+    await next
+    await expect(panel.getByRole('alert')).toHaveText(reason)
+    writeFileSync(path, image ? await page.screenshot({ clip: { x: 0, y: 0, width: 24, height: 24 } }) : 'Recovered')
+    await retry.click()
+    if (image) {await expect(panel.getByRole('img')).toHaveJSProperty('naturalWidth', 24)}
+    else {await expect(panel.getByRole('group')).toHaveText('Recovered')}
+    await expect(panel.getByRole('alert')).toHaveCount(0)
+  })
+}
+
 test('an open preview follows successful edits to that file and retries a failed refresh', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   await open(page)
@@ -324,6 +347,7 @@ test('an open preview follows successful edits to that file and retries a failed
   fail = true
   await send(page, `[[write: ${path}|周五 17:00]]`)
   await expect(panel.getByRole('alert')).toContainText('Preview may be out of date')
+  await expect(preview).toHaveText('周五 16:30')
   expect(disk()).toBe('周五 17:00')
   fail = false
   await panel.getByRole('button', { name: 'Retry' }).click()
