@@ -417,12 +417,59 @@ test("an edit shows Pi's diff with its signs", async ({ page }) => {
   await send(page, 'Write it. [[write: notes.md|alpha line]]')
   await expect(lastAssistantText(page)).toContainText('Tool said:')
   await send(page, 'Change it. [[edit: notes.md|alpha|beta]]')
-  await page.getByRole('button', { name: /^edit notes\.md, / }).click()
+  await expect(page.getByRole('button', { name: 'Review edit notes.md', exact: true })).toBeVisible()
+  await page.getByRole('button', { name: /^1 tool call, 1 message/ }).click()
   await page.getByRole('button', { name: /^Done edit notes\.md/ }).click()
   const preview = page.getByTestId('diff-preview')
   await expect(preview).toContainText('-alpha line')
   await expect(preview).toContainText('+beta line')
   expect(readFileSync(join(e2eWorkspace, 'app', 'notes.md'), 'utf8')).toBe('beta line')
+})
+
+test('review each saved edit in one action without loading other tools or the current file', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await open(page)
+  const path = '南区/交付/周报.md'
+  const north = '北区/交付/周报.md'
+  const prompts = [
+    `[[write: ${path}|15:00]]`, `[[write: ${north}|15:00]]`, `[[read: ${path}]]`,
+    `[[edit: ${path}|missing|wrong]]`, `[[edit: ${path}|15:00|16:00]]`,
+    `[[edit: ${north}|15:00|09:00]]`, `[[edit: ${path}|16:00|17:00]]`,
+  ]
+  for (const [index, prompt] of prompts.entries()) {
+    await send(page, prompt)
+    await expect(page.getByTestId('assistant-text').filter({ hasText: 'Tool said:' })).toHaveCount(index + 1)
+  }
+  const reads: Array<string> = []
+  page.on('request', (request) => {
+    const endpoint = new URL(request.url()).pathname.split('/').at(-1)
+    if (endpoint === 'tool-result' || endpoint === 'preview') {reads.push(endpoint)}
+  })
+  await page.reload()
+  const edits = page.getByRole('button', { name: /^Review edit / })
+  await expect(edits).toHaveCount(3)
+  await expect(page.getByTestId('diff-preview')).toHaveCount(0)
+  expect(reads).toEqual([])
+  await composerInput(page).fill('keep this draft')
+  for (const [index, file, before, after] of [[2, path, '16:00', '17:00'], [0, path, '15:00', '16:00'], [1, north, '15:00', '09:00']] as const) {
+    const review = edits.nth(index)
+    await expect(review).toHaveAccessibleName(`Review edit ${file}`)
+    await expect(review).toHaveAttribute('aria-expanded', 'false')
+    const box = (await review.boundingBox())!
+    expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44)
+    await review.click()
+    await expect(review).toHaveAttribute('aria-expanded', 'true')
+    const preview = page.getByTestId('diff-preview')
+    await expect(preview).toContainText(`--- ${file}`)
+    await expect(preview).toContainText(`-${before}`)
+    await expect(preview).toContainText(`+${after}`)
+    await expectNoHorizontalOverflow(page)
+    await review.press('Space')
+    await expectFocusRing(review)
+    await expect(preview).toHaveCount(0)
+  }
+  expect(reads).toEqual(['tool-result', 'tool-result', 'tool-result'])
+  await expect(composerInput(page)).toHaveValue('keep this draft')
 })
 
 test('a run belongs to Pi: reloading mid-answer picks the stream back up, and Stop stops it', async ({ page }) => {

@@ -3,7 +3,7 @@ import { applyRecord, createSessionView } from '@bangent/sdk';
 import type { SessionRecord, SessionView } from '@bangent/sdk';
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { blocksOf, formatToolSummary, formatTraceSummary, stepDiff, stepDiffStats, thinkingPreview, toolGroupStats, traceStats } from '../src/chat/transcript';
+import { blocksOf, editReviewPath, formatToolSummary, formatTraceSummary, stepDiff, stepDiffStats, thinkingPreview, toolGroupStats, traceStats } from '../src/chat/transcript';
 import { translator } from '../src/i18n/translate'
 import type { ToolStep } from '../src/chat/transcript';
 
@@ -259,6 +259,24 @@ test("an edit shows Pi's unified patch and diff counts; a group sums its duratio
   expect(thinkingPreview('\n  First   line\nSecond line')).toBe('First line')
   expect(formatToolSummary(toolGroupStats(steps), steps)).toBe('2 tool calls · 300ms · bash')
   expect(formatToolSummary(toolGroupStats([steps[0]]), [steps[0]])).toBe('edit x.ts · 300ms')
+})
+
+test('edit review requires a completed file edit with changes or a retrievable result', () => {
+  const path = '南区/交付/周报.md'
+  const edit: ToolStep = { id: 'edit1', name: 'edit', args: { path }, status: 'done', output: { content: [], details: { patch: '-15:00\n+16:00' } } }
+  const deferred: ToolStep = { ...edit, output: undefined, outputDeferred: true }
+  expect(editReviewPath(edit)).toBe(path)
+  expect(editReviewPath(deferred, 's')).toBe(path)
+  expect(editReviewPath(deferred)).toBeUndefined()
+  for (const status of ['failed', 'running', 'streaming'] as const) {
+    expect(editReviewPath({ ...edit, status })).toBeUndefined()
+    expect(editReviewPath({ ...deferred, status }, 's')).toBeUndefined()
+  }
+  expect(editReviewPath({ ...edit, name: 'read' })).toBeUndefined()
+  expect(editReviewPath({ ...edit, args: { command: path } })).toBeUndefined()
+  for (const patch of [undefined, '', '--- file\n+++ file\n context']) {
+    expect(editReviewPath({ ...edit, output: { content: [], details: { patch } } })).toBeUndefined()
+  }
 })
 
 const lostStatus = (view: SessionView) =>

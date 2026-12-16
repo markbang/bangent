@@ -208,6 +208,16 @@ export function stepDiff(step: ToolStep): string | undefined {
   return typeof patch === 'string' && patch !== '' ? patch : undefined
 }
 
+export function editReviewPath(step: ToolStep, sessionId?: string): string | undefined {
+  if (step.name !== 'edit' || step.status !== 'done') {return undefined}
+  const path = asString(step.args.path) ?? asString(step.args.file_path)
+  if (!path?.trim()) {return undefined}
+  // Compact history only tells us an edit succeeded. Don't fetch or promise a diff until opened.
+  if (!step.output) {return step.outputDeferred && sessionId !== undefined ? path : undefined}
+  const diff = stepDiff(step)
+  return diff && /^(?!\+\+\+|---)[+-]/m.test(diff) ? path : undefined
+}
+
 export function stepOutputText(step: ToolStep): string {
   return (step.output?.content ?? []).flatMap((block) => (block.type === 'text' ? [block.text] : [])).join('\n')
 }
@@ -306,7 +316,7 @@ export function traceStats(items: ReadonlyArray<TraceItem>): TraceStats {
 
 const messagesLabel = (count: number, t: Translate) => count === 1 ? t('trace.messageOne', { count }) : t('trace.messageMany', { count })
 
-export function formatTraceSummary(stats: TraceStats, items: ReadonlyArray<TraceItem>, pending = false, t: Translate = translator('en')): string {
+export function formatTraceSummary(stats: TraceStats, items: ReadonlyArray<TraceItem>, pending = false, t: Translate = translator('en'), countsOnly = false): string {
   if (stats.toolCount === 0) {
     if (stats.messageCount === 0) {return stats.thinking || pending ? t('trace.thinkingEllipsis') : t('trace.thought')}
     const msg = messagesLabel(stats.messageCount, t)
@@ -314,7 +324,7 @@ export function formatTraceSummary(stats: TraceStats, items: ReadonlyArray<Trace
     return `${stats.thinking || pending ? t('trace.thinkingEllipsis') : t('trace.thought')} · ${msg}`
   }
   const tools = toolSteps(items)
-  const only = tools.length === 1 ? tools[0] : undefined
+  const only = !countsOnly && tools.length === 1 ? tools[0] : undefined
   const single = only ? stepText(only) : undefined
   const head = single && single.length <= 40 ? single : only ? only.name : calls(stats.toolCount, t)
   const parts = [stats.messageCount > 0 ? `${head}, ${messagesLabel(stats.messageCount, t)}` : head]

@@ -7,7 +7,7 @@ import { api } from '../api'
 import { useI18n } from '../i18n/locale'
 import type { Translate } from '../i18n/translate'
 import { ReplyText } from './reply-text'
-import { formatDuration, formatTraceAnnouncement, formatTraceSummary, stepDiffStats, stepTarget, stepText, thinkingPreview, traceStats } from './transcript';
+import { editReviewPath, formatDuration, formatTraceAnnouncement, formatTraceSummary, stepDiffStats, stepTarget, stepText, thinkingPreview, traceStats } from './transcript';
 import type { MessageStep, StepStatus, ThinkingStep, ToolStep, TraceItem, TraceStats } from './transcript';
 import { ToolOutput } from './tool-output'
 import { HighlightedText, useAutoExpandForSearch, useTranscriptSearch } from './transcript-search-context'
@@ -49,6 +49,7 @@ const styles = create({
     flexShrink: 1,
     overflowWrap: 'anywhere',
   },
+  reviewPath: { fontFamily: type.monoFont, color: color.ink },
   summaryLive: {
     color: color.ink2,
   },
@@ -292,7 +293,7 @@ function StepLine({ step, blockId }: { step: ToolStep; blockId?: string }) {
   )
 }
 
-function ToolStepRow({ step, sessionId, blockId }: { step: ToolStep; sessionId: string | undefined; blockId?: string }) {
+function ToolStepRow({ step, sessionId, blockId, reviewPath }: { step: ToolStep; sessionId: string | undefined; blockId?: string; reviewPath?: string }) {
   const { t } = useI18n()
   const [open, setOpen] = useState(false)
   const search = useTranscriptSearch()
@@ -314,16 +315,25 @@ function ToolStepRow({ step, sessionId, blockId }: { step: ToolStep; sessionId: 
     return () => controller.abort()
   }, [needsOutput, sessionId, callId])
   return (
-    <li data-testid="tool-step" {...props(styles.step)}>
+    <li data-testid={reviewPath ? undefined : 'tool-step'} {...props(styles.step)}>
       {step.output || deferred ? (
         <Disclosure
           open={open}
           onOpenChange={setOpen}
-          triggerTestId={failed ? 'tool-step-failed' : 'tool-step-trigger'}
+          inline={!!reviewPath}
+          triggerTestId={reviewPath ? 'edit-review' : failed ? 'tool-step-failed' : 'tool-step-trigger'}
           panelTestId="tool-step-panel"
-          trigger={<StepLine step={output ? { ...step, output } : step} {...(blockId !== undefined && { blockId })} />}
+          trigger={reviewPath ? (
+            <span {...props(styles.row, styles.summary)}>
+              <span {...props(styles.proseLabel)}>{t('trace.reviewEdit')}</span>
+              <span {...props(styles.summaryText, styles.reviewPath)}>{reviewPath}</span>
+              <span aria-hidden {...props(styles.cell, styles.chevron, open && styles.chevronOpen)}>
+                <Icon name="chevron-down" tone="inherit" />
+              </span>
+            </span>
+          ) : <StepLine step={output ? { ...step, output } : step} {...(blockId !== undefined && { blockId })} />}
         >
-          {open ? <div {...props(styles.stepPanel)}>
+          {open ? <div {...props(!reviewPath && styles.stepPanel)}>
             <div aria-busy={needsOutput} {...props(deferred && styles.deferredOutput)}>
               {output ? <ToolOutput step={{ ...step, output }} scrollable={!deferred} {...(blockId !== undefined && { blockId })} /> : loaded === 'failed' ? (
                 <>
@@ -437,6 +447,11 @@ export function ToolTrace({ items, sessionId, blockId, pending = false }: ToolTr
   const singleThought = items.length === 1 && items[0]?.kind === 'thinking' ? items[0].step : null
   const singleMessage = items.length === 1 && items[0]?.kind === 'message' ? items[0].step : null
 
+  const reviews = search ? [] : items.flatMap((item) => {
+    if (item.kind !== 'tool') {return []}
+    const path = editReviewPath(item.step, sessionId)
+    return path ? [{ step: item.step, path }] : []
+  })
   const announcement = useAnnouncement(stats, live)
 
   return (
@@ -455,7 +470,7 @@ export function ToolTrace({ items, sessionId, blockId, pending = false }: ToolTr
               </span>
             ) : null}
             <span {...props(styles.summaryText)}>
-              <span {...props(live && styles.shimmerText)}>{formatTraceSummary(stats, items, pending, t)}</span>
+              <span {...props(live && styles.shimmerText)}>{formatTraceSummary(stats, items, pending, t, reviews.length > 0)}</span>
               {failures > 0 && <span {...props(styles.failed)}> · {t('trace.failed', { count: failures })}</span>}
             </span>
             <span aria-hidden {...props(styles.cell)}>
@@ -490,6 +505,13 @@ export function ToolTrace({ items, sessionId, blockId, pending = false }: ToolTr
           )}
         </div>
       </Disclosure>
+      {!open && reviews.length > 0 ? (
+        <ol {...props(styles.steps)}>
+          {reviews.map(({ step, path }) => (
+            <ToolStepRow key={`${sessionId ?? ''}:${step.id}`} step={step} sessionId={sessionId} reviewPath={path} />
+          ))}
+        </ol>
+      ) : null}
       <span data-testid="tool-live" role="status" aria-live="polite" aria-atomic="true" {...props(visuallyHidden.root)}>
         {announcement}
       </span>
