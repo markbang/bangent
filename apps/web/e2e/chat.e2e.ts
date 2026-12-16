@@ -286,6 +286,52 @@ test('preview a generated page and tool image without leaving the draft', async 
   expect(external).toEqual([])
 })
 
+test('an open preview follows successful edits to that file and retries a failed refresh', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await open(page)
+  await newChat(page)
+  const path = '南区/交付/周报.md'
+  const disk = () => readFileSync(join(e2eWorkspace, 'app', path), 'utf8')
+  await send(page, `[[write: ${path}|周五 15:00]]`)
+  const id = await sessionReady(page)
+  await expect(lastAssistantText(page)).toContainText('Tool said:')
+  await page.reload()
+  let reads = 0
+  let fail = false
+  await page.route(`**/api/sessions/${id}/preview?*`, async (route) => {
+    reads++
+    if (fail) {await route.abort()}
+    else {await route.continue()}
+  })
+  await lastAssistantText(page).getByRole('button', { name: path }).click()
+  const panel = page.getByRole('region', { name: 'Files' })
+  const preview = panel.getByRole('group', { name: path })
+  await expect(preview).toHaveText('周五 15:00')
+  await send(page, '[[write: 北区/交付/周报.md|周五 15:00]]')
+  const replies = page.getByTestId('assistant-text').filter({ hasText: 'Tool said:' })
+  await expect(replies).toHaveCount(2)
+  await send(page, `[[edit: ${path}|missing|wrong]]`)
+  await expect(replies).toHaveCount(3)
+  expect(reads).toBe(1)
+  await send(page, `[[edit: ${path}|15:00|16:00]]`)
+  await expect(preview).toHaveText('周五 16:00')
+  expect(disk()).toBe('周五 16:00')
+  await expect(replies).toHaveCount(4)
+  await send(page, `[[write: ${path}|周五 16:30]]`)
+  await expect(preview).toHaveText('周五 16:30')
+  expect(disk()).toBe('周五 16:30')
+  await expect(replies).toHaveCount(5)
+  fail = true
+  await send(page, `[[write: ${path}|周五 17:00]]`)
+  await expect(panel.getByRole('alert')).toContainText('Preview may be out of date')
+  expect(disk()).toBe('周五 17:00')
+  fail = false
+  await panel.getByRole('button', { name: 'Retry' }).click()
+  await expect(preview).toHaveText(disk())
+  await expect(panel.getByRole('alert')).toHaveCount(0)
+  expect(reads).toBe(5)
+})
+
 test('a relative session link in a private reply opens the source chat', async ({ page }) => {
   await open(page)
   await newChat(page)

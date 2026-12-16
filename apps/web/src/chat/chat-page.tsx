@@ -907,6 +907,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   }
   const filePanel = preview && fileScope ? (
     <FilePanel key={`${fileScope.kind}:${fileScope.id}`} mobile={stacked} selectSession={selectSession} scope={fileScope} target={preview.target}
+      session={view && cwd !== undefined ? { cwd, base, messages: view.messages } : undefined}
       reference={editorDisabled ? undefined : referencePreview}
       open={(target) => setPreview({ target })} back={() => setPreview({ target: null })} close={closePreview} />
   ) : null

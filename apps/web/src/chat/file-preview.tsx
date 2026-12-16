@@ -9,8 +9,8 @@ import { reader, useFileSearch } from './use-file-search'
 import type { FileScope } from './use-file-search'
 import { useI18n } from '../i18n/locale'
 import type { Translate } from '../i18n/translate'
-import { mentionedPath } from './file-index';
-import type { FileIndex } from './file-index';
+import { changedPreview, mentionedPath } from './file-index';
+import type { FileIndex, PreviewSession } from './file-index';
 import { recentRows } from './recent-edits'
 import { isPreviewImage, staticDocument } from './static-preview'
 
@@ -39,6 +39,7 @@ const styles = create({
   panel: { minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column', flexGrow: 1, gap: space.sm, overflow: 'hidden' },
   edge: { padding: space.lg },
   toolbar: { display: 'flex', gap: space.sm, alignItems: 'center' },
+  error: { color: color.bad },
   actions: { display: 'flex', justifyContent: 'flex-end', gap: space.sm, flexWrap: 'wrap', marginBlockStart: 'auto' },
   path: { flexGrow: 1, margin: 0, maxHeight: '20dvh', overflow: 'auto', overflowWrap: 'anywhere', whiteSpace: 'pre-wrap', fontFamily: type.monoFont, fontSize: type.monoSize },
   frame: { flexGrow: 1, minHeight: 0, width: '100%', borderWidth: 0, backgroundColor: color.surface },
@@ -166,17 +167,20 @@ function FileList(tree: TreeProps) {
   </>
 }
 
-type Content = { html: string } | { src: string } | { text: string } | { error: string }
+type Content = { html: string } | { src: string } | { text: string }
+type PreviewRead = { revision: number; content?: Content; error?: string }
 
-function failure(error: unknown, t: Translate): string {
-  if (error instanceof ApiError && error.status === 413) {return t('files.tooLarge')}
-  if (error instanceof ApiError && error.status === 415) {return t('files.binary')}
-  return t('files.unavailable')
+function failure(error: unknown, t: Translate, refreshing: boolean): string {
+  const reason = error instanceof ApiError && error.status === 413 ? t('files.tooLarge')
+    : error instanceof ApiError && error.status === 415 ? t('files.binary') : undefined
+  if (!refreshing) {return reason ?? t('files.unavailable')}
+  return reason ? `${reason} ${t('files.stale')}` : t('files.stale')
 }
 
 /** The right-hand column: the project's files, or one of them, read-only. */
-export function FilePanel({ scope, selectSession, target, open, back, close, mobile, reference }: {
+export function FilePanel({ scope, session, selectSession, target, open, back, close, mobile, reference }: {
   scope: FileScope
+  session: PreviewSession | undefined
   reference: ((path: string) => void) | undefined
   selectSession: (id: string) => void
   target: PreviewTarget | null
@@ -197,7 +201,7 @@ export function FilePanel({ scope, selectSession, target, open, back, close, mob
   const heading = useRef<HTMLHeadingElement>(null)
   useEffect(() => { if (target) {heading.current?.focus({ preventScroll: true })} }, [target])
   return <section aria-label={t('nav.files')} onKeyDown={(event) => { if (!mobile && event.key === 'Escape') {close()} }} {...props(styles.panel, !mobile && styles.edge)}>
-    {target ? <FileView scope={scope} target={target} back={back} close={close} mobile={mobile} heading={heading} reference={reference} /> : <>
+    {target ? <FileView scope={scope} session={session} target={target} back={back} close={close} mobile={mobile} heading={heading} reference={reference} /> : <>
       {!mobile ? (
         <div {...props(styles.toolbar)}>
           <h2 {...props(styles.path)}>{t('nav.files')}</h2>
@@ -209,8 +213,9 @@ export function FilePanel({ scope, selectSession, target, open, back, close, mob
   </section>
 }
 
-function FileView({ scope, target, back, close, mobile, heading, reference }: {
+function FileView({ scope, session, target, back, close, mobile, heading, reference }: {
   scope: FileScope
+  session: PreviewSession | undefined
   reference: ((path: string) => void) | undefined
   target: PreviewTarget
   back: () => void
@@ -219,16 +224,20 @@ function FileView({ scope, target, back, close, mobile, heading, reference }: {
   heading: RefObject<HTMLHeadingElement | null>
 }) {
   const { t } = useI18n()
-  const [content, setContent] = useState<Content | null>(null)
-  const [revision, setRevision] = useState(0)
+  const [read, setRead] = useState<PreviewRead>()
   const [natural, setNatural] = useState(false)
   const label = 'path' in target ? target.path : target.label
-  const [previous, setPrevious] = useState({ target, revision })
-  if (previous.target !== target || previous.revision !== revision) {
-    setPrevious({ target, revision })
-    setContent(null)
+  const end = session ? session.base + session.messages.length : 0
+  const [{ target: previous, end: from, revision }, setRequest] = useState({ target, end, revision: 0 })
+  if (previous !== target) {
+    setRequest({ target, end, revision: 0 })
+    setRead(undefined)
     setNatural(false)
+  } else if (from !== end) {
+    const changed = session && 'path' in target && changedPreview(session, target.path, from)
+    setRequest({ target, end, revision: changed ? revision + 1 : revision })
   }
+  const refresh = () => setRequest(current => ({ ...current, revision: current.revision + 1 }))
   useEffect(() => {
     const controller = new AbortController()
     const { signal } = controller
@@ -244,12 +253,14 @@ function FileView({ scope, target, back, close, mobile, heading, reference }: {
       url = URL.createObjectURL(blob)
       return { src: url }
     }
-    void load().then((result) => { if (!signal.aborted) {setContent(result)} }).catch((error: unknown) => {
-      if (!signal.aborted) {setContent({ error: failure(error, t) })}
+    void load().then((content) => { if (!signal.aborted) {setRead({ revision, content })} }).catch((error: unknown) => {
+      if (!signal.aborted) {setRead(last => ({ revision, content: last?.content, error: failure(error, t, revision > 0) }))}
     })
     return () => { controller.abort(); if (url) {URL.revokeObjectURL(url)} }
   }, [scope, target, revision, t])
-  const cite = 'path' in target && content && !('error' in content) ? (
+  const content = read?.content
+  const pending = read?.revision !== revision
+  const cite = 'path' in target && content ? (
     <Button disabled={!reference} onClick={() => reference?.(target.path)}>{t('files.reference')}</Button>
   ) : null
   return <>
@@ -257,13 +268,20 @@ function FileView({ scope, target, back, close, mobile, heading, reference }: {
       <IconButton name="arrow-left" label={t('files.all')} onClick={back} />
       <h2 ref={heading} tabIndex={-1} title={label} {...props(styles.path)}>{label}</h2>
       {content && 'src' in content ? <Button variant="quiet" aria-pressed={natural} onClick={() => setNatural(!natural)}>1:1</Button> : null}
-      {'path' in target ? <IconButton name="rotate-ccw" label={t('files.refresh')} onClick={() => setRevision((r) => r + 1)} /> : null}
+      {'path' in target ? <IconButton name="rotate-ccw" label={t('files.refresh')} onClick={refresh} /> : null}
       {!mobile ? <IconButton name="x" label={t('nav.closeFiles')} onClick={close} /> : null}
     </div>
-    {!content ? <p role="status">{t('common.loading')}</p> : 'error' in content ? <p role="alert">{content.error}</p> : 'html' in content ?
+    {!pending && read.error && (
+      <div {...props(styles.toolbar)}>
+        <span role="alert" {...props(styles.error)}>{read.error}</span>
+        {'path' in target && <Button onClick={refresh}>{t('common.retry')}</Button>}
+      </div>
+    )}
+    {!content ? null : 'html' in content ?
       <iframe title={label} sandbox="" referrerPolicy="no-referrer" srcDoc={content.html} {...props(styles.frame)} /> :
       'text' in content ? <div tabIndex={0} role="group" aria-label={label} {...props(styles.scroll)}><pre {...props(styles.text)}>{content.text}</pre></div> :
-      <div {...props(styles.scroll)}><img alt={label} src={content.src} onError={() => setContent({ error: t('files.unavailable') })} {...props(styles.fit, natural && styles.natural)} /></div>}
+      <div {...props(styles.scroll)}><img alt={label} src={content.src} onError={() => setRead({ revision, error: t(revision > 0 ? 'files.stale' : 'files.unavailable') })} {...props(styles.fit, natural && styles.natural)} /></div>}
+    {pending && <span role="status">{t(content ? 'files.refreshing' : 'common.loading')}</span>}
     {mobile || cite ? <div {...props(styles.actions)}>
       {mobile && <Button onClick={close}>{t('nav.closeFiles')}</Button>}
       {cite}
