@@ -1918,23 +1918,42 @@ test('file references block commands without clearing the draft, running /new or
   expect(posts.some(path => path.endsWith('/prompt'))).toBe(false)
 })
 
-test('a command never takes a selected path as an argument or reopens as an ordinary message', async ({ page }) => {
+test('an existing chat completes @ inline but never adds preview references to commands', async ({ page }) => {
   await page.goto('/?project=app')
   await send(page, 'before command')
   const id = await sessionReady(page)
   await expect(lastAssistantText(page)).toHaveText('ack: before command')
   const input = composerInput(page)
-  await input.fill('!echo hello @READ')
-  await page.getByRole('option', { name: 'README.md', exact: true }).click()
+  const submissions: Array<string> = []
+  page.on('request', req => {
+    const path = new URL(req.url()).pathname
+    if (path.endsWith('/prompt') || path.endsWith('/bash')) {submissions.push(path)}
+  })
+  for (const prefix of ['look at', '/review', '!echo hello']) {
+    await input.fill(`${prefix} @READ`)
+    const option = page.getByRole('option', { name: 'README.md', exact: true })
+    await expect(option).toBeVisible()
+    if (prefix === '/review') {await input.press('Enter')}
+    else {await option.click()}
+    await expect(input).toHaveValue(`${prefix} @README.md `)
+    await expect(button(page, 'Remove reference to README.md')).toHaveCount(0)
+    await expect(page.getByTestId('send-button')).toBeEnabled()
+    await page.keyboard.insertText('more')
+    await expect(input).toHaveValue(`${prefix} @README.md more`)
+  }
+  await input.fill('!echo hello ')
+  await button(page, 'Open files').click()
+  await button(page, 'README.md').click()
+  await button(page, 'Reference in message').click()
+  await input.press('Enter')
   await expect(input).toHaveValue('!echo hello ')
   await expect(page.getByTestId('send-button')).toBeDisabled()
+  expect(submissions).toEqual([])
   await button(page, 'Remove reference to README.md').click()
   const bash = page.waitForRequest('**/bash')
   await page.getByTestId('send-button').click()
   expect((await bash).postDataJSON()).toMatchObject({ command: 'echo hello' })
   await expect(page.getByTestId('bash-run')).toContainText('hello')
-  await button(page, 'Open files').click()
-  await button(page, 'README.md').click()
   await button(page, 'Reference in message').click()
   const saved = page.waitForResponse(response => response.url().endsWith('/draft') && response.request().postData()?.includes('/review') === true)
   await input.fill('/review ')

@@ -21,7 +21,7 @@ export interface ComposerProps {
   inputRef: RefObject<HTMLTextAreaElement | null>
   fileScope: FileScope | undefined
   references: ReadonlyArray<string>
-  /** Keep selected files out of command arguments and drafts that can still switch projects. */
+  /** Before the first turn, keep selected paths separate so changing projects can drop them. */
   onReference?: (path: string) => void
   onRemoveReference: (path: string) => void
   value: string

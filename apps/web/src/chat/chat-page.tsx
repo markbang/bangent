@@ -1230,7 +1230,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
               inputRef={composerInput}
               fileScope={fileScope}
               references={references}
-              onReference={hadContent && !commandDraft ? undefined : addReference}
+              onReference={hadContent ? undefined : addReference}
               onRemoveReference={(path) => setReferences((paths) => paths.filter((item) => item !== path))}
               sendDisabled={editorDisabled || awaitingProject || sending || referenceConflict}
               disabled={editorDisabled}
