@@ -194,6 +194,10 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   const markdownExport = useMarkdownExport(sessionId, ready ? load.traceEpoch : undefined, t)
   const view = ready ? load.view : undefined
   const snapshot = ready ? load.snapshot : undefined
+  const orderedProjects = useMemo(() => orderProjects(projects), [projects])
+  /** Without one in the URL, a new chat goes where the server would put it: the first project, else the workspace root. */
+  const currentProject = sessionId === undefined ? (routeProject ?? orderedProjects[0]?.id ?? '.') : (snapshot?.session.project ?? '.')
+  const unsent = useUnsent(currentProject)
   const transcript = view ?? (load.status !== 'missing' ? history?.view : undefined)
   const transcriptLoading = sessionId !== undefined && !ready && load.status !== 'missing' && transcript === undefined
   const base = ready ? load.base : (history?.base ?? 0)
@@ -248,6 +252,12 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   const recoverMissingSession = useEffectEvent(() => {
     if (!sessionId) {return}
     rail.sessionChanged(sessionId, null)
+    if (unsent.parked?.session === sessionId) {
+      const { project } = unsent.parked
+      trash.setGone(true)
+      void navigate({ to: '/', search: project === '.' ? {} : { project }, replace: true })
+      return
+    }
     void (async () => {
       const list = await api.sessions.list({ limit: 50 })
       const fallback = list.sessions.find((entry) => !entry.archived && entry.hasMessages && entry.id !== sessionId)
@@ -364,13 +374,9 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
     document.addEventListener('visibilitychange', update)
     return () => document.removeEventListener('visibilitychange', update)
   }, [activeLabel, needsAttention])
-  const orderedProjects = useMemo(() => orderProjects(projects), [projects])
-  /** Without one in the URL, a new chat goes where the server would put it: the first project, else the workspace root. */
-  const currentProject = sessionId === undefined ? (routeProject ?? orderedProjects[0]?.id ?? '.') : (snapshot?.session.project ?? '.')
   const [projectPanel, setProjectPanel] = useState<{ project: string; kind: 'brief' | 'defaults' | 'questions' }>()
   const panel = sessionId === undefined && projectPanel?.project === currentProject ? projectPanel.kind : undefined
   if (projectPanel && !panel) {setProjectPanel(undefined)}
-  const unsent = useUnsent(currentProject)
   const plainFirst = sessionId === undefined && created === undefined && !attachments.length && !shellCommand(prompt) && !prompt.trimStart().startsWith('/')
   // Only an actual empty project list means the workspace root is the default.
   const awaitingProject = plainFirst && routeProject === undefined && projectList === undefined
@@ -387,12 +393,32 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
     if (sessionId !== undefined) {return ready && !movingProject ? { kind: 'session', id: sessionId } : undefined}
     return activeProject ? { kind: 'project', id: activeProject.id } : undefined
   }, [sessionId, ready, activeProject, movingProject])
+  // Only a receipt visit parks the new-chat editor. Never hydrate a session or a different project from it.
+  const [parked, setParked] = useState(() => sessionId === undefined ? unsent.parked : undefined)
+  const [resumed, setResumed] = useState<string>()
   const [previewProject, setPreviewProject] = useState(currentProject)
   if (currentProject !== previewProject && (sessionId === undefined || ready)) {
+    if (resumed) {
+      setParked({ session: resumed, project: previewProject, text: draft, attachments, references })
+      setResumed(undefined)
+      setDraft('')
+      setAttachments([])
+    }
     setPreviewProject(currentProject)
     setPreview(null)
     setReferences([])
   }
+  if (parked?.project === currentProject && (routeProject !== undefined || projectList !== undefined) && !draft && !attachments.length && !references.length) {
+    setDraft(parked.text)
+    setAttachments(parked.attachments)
+    setReferences(parked.references)
+    setResumed(parked.session)
+    setParked(undefined)
+  }
+  const { parkDraft } = unsent
+  useLayoutEffect(() => {
+    if (resumed) {parkDraft(undefined)}
+  }, [resumed, parkDraft])
   /** A remembered scope whose project is gone falls back to every project. */
   const activeScope = projects.some((project) => project.id === scope) ? scope : allProjects
   const newChatProject = activeScope === allProjects ? currentProject : activeScope
@@ -1137,6 +1163,10 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
                 <HomeQuestions key={currentProject} project={currentProject} disabled={starting} open={panel === 'questions'}
                   sessions={visibleSessions.filter(row => row.waiting && !row.archived && row.project === currentProject)}
                   onOpenChange={open => setProjectPanel(open ? { project: currentProject, kind: 'questions' } : undefined)}
+                  onVisit={id => {
+                    parkDraft({ session: id, project: currentProject, text: draft, attachments, references })
+                    selectSession(id, true)
+                  }}
                   onReturn={() => {if (desk()) {setFocusRequest(count => (count ?? 0) + 1)}}} />
               ) : null}
             </div>
@@ -1312,7 +1342,13 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
           rail.setScopePreference(allProjects)
           setScope(allProjects)
         }
+        if (parked?.project === deleteTarget.id) {setParked(undefined)}
         if (currentProject === deleteTarget.id) {
+          if (resumed) {
+            setResumed(undefined)
+            replaceDraft('')
+            setAttachments([])
+          }
           if (!stillCreating) {creation.current++}
           setCreated(undefined)
           setStartError(undefined)
