@@ -2099,6 +2099,9 @@ test('private defaults before the first prompt: cancel, edit, stale removal and 
   }
   await other.goto('/?project=app')
   await trigger(other).click()
+  await expect(dialog(other)).toBeVisible()
+  await expect(dialog(other).getByText('Only private chats in app use these preferences. The project brief also applies to shared chats.', { exact: true })).toBeVisible()
+  await expect(dialog(other).getByRole('button', { name: `Remove ${original}`, exact: true })).toBeVisible()
   await button(other, `Remove ${original}`).click()
   await expect(button(other, 'Cancel')).toBeFocused()
   await composerInput(page).fill(draft)
