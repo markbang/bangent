@@ -531,6 +531,72 @@ test("the model's error ends the reply in place", async ({ page }) => {
   await expect(page.getByTestId('reply-error').last()).toContainText('400')
 })
 
+test('review only the requested question from the draft, without opening or reading a chat', async ({ page, context }) => {
+  const other = await context.newPage()
+  const task = async (gate: string) => {
+    await other.goto('/?project=app')
+    await send(other, `[[project_default: {"action":"add","text":"Meet at ${gate}"}]]`)
+    await expect(other.getByTestId('ask-yes')).toBeVisible()
+    return sessionReady(other)
+  }
+  const reads: Array<string> = []
+  const posts: Array<string> = []
+  page.on('request', request => {
+    const path = new URL(request.url()).pathname
+    if (request.method() === 'POST') {posts.push(path)}
+    if (request.method() === 'GET' && /^\/api\/sessions\/[^/]+$/.test(path)) {reads.push(path)}
+  })
+  try {
+    const west = await task('West')
+    await page.goto('/?project=app')
+    const review = page.getByRole('button', { name: /^Needs input \d+$/ })
+    await expect(review).toHaveText('Needs input 1')
+    const input = composerInput(page)
+    await input.fill('@READ')
+    await page.getByRole('option', { name: 'README.md', exact: true }).click()
+    await page.getByTestId('attach-input').setInputFiles({ name: 'note.txt', mimeType: 'text/plain', buffer: Buffer.from('note') })
+    await input.fill('Unsaved draft')
+    const east = await task('East')
+    await page.bringToFront()
+    await expect(review).toHaveText('Needs input 2')
+    await expect(input).toBeFocused()
+    expect(reads).toEqual([])
+    await review.press('Enter')
+    const dialog = page.getByRole('dialog')
+    const detail = dialog.getByTestId('ask-detail')
+    await expect(detail).toContainText('Meet at East')
+    expect(reads).toEqual([`/api/sessions/${east}`])
+    await dialog.getByRole('button', { name: 'Next chat' }).click()
+    await expect(detail).toContainText('Meet at West')
+    expect(reads).toEqual([`/api/sessions/${east}`, `/api/sessions/${west}`])
+    await dialog.getByTestId('ask-no').press('Enter')
+    await expect(dialog).toContainText('Response received.')
+    await expect(other.getByTestId('ask-yes')).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(review).toHaveText('Needs input 1')
+    await review.click()
+    await expect(detail).toContainText('Meet at East')
+    await dialog.getByTestId('ask-no').press('Escape')
+    await expect(review).toBeFocused()
+    await review.press('Enter')
+    await expect(detail).toContainText('Meet at East')
+    await other.bringToFront()
+    await other.getByTestId('ask-no').click()
+    await page.bringToFront()
+    await expect(dialog.getByTestId('ask')).toHaveCount(0)
+    await expect(dialog).toContainText('This question is no longer open.')
+    await dialog.getByRole('button', { name: 'Close' }).click()
+    await expect(review).toHaveCount(0)
+    await expect(input).toBeFocused()
+    await expect(input).toHaveValue('Unsaved draft')
+    await expect(page.getByTestId('attachment-name')).toHaveText('note.txt')
+    await expect(page.getByRole('button', { name: 'Remove reference to README.md' })).toBeVisible()
+    expect(posts).toEqual([expect.stringContaining(`/api/sessions/${west}/ui/`)])
+  } finally {
+    await other.close()
+  }
+})
+
 test('a late answer refreshes a closed question without announcing success', async ({ page }) => {
   await open(page)
   await newChat(page)
