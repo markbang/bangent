@@ -83,15 +83,16 @@ const styles = create({
   },
 })
 
-export function diffLineTone(line: string): 'meta' | 'added' | 'removed' | null {
-  if (line.startsWith('+++') || line.startsWith('---') || line.startsWith('@@') || line.startsWith('diff ') || line.startsWith('index ')) {return 'meta'}
+export function diffLineTone(line: string, inHunk = false): 'meta' | 'added' | 'removed' | null {
+  if (!inHunk && (line.startsWith('+++') || line.startsWith('---'))) {return 'meta'}
+  if (line.startsWith('@@') || line.startsWith('diff ') || line.startsWith('index ')) {return 'meta'}
   if (line.startsWith('+')) {return 'added'}
   if (line.startsWith('-')) {return 'removed'}
   return null
 }
 
-function lineStyle(line: string) {
-  const tone = diffLineTone(line)
+function lineStyle(line: string, inHunk: boolean) {
+  const tone = diffLineTone(line, inHunk)
   if (tone === 'meta') {return styles.meta}
   if (tone === 'added') {return styles.added}
   if (tone === 'removed') {return styles.removed}
@@ -100,10 +101,11 @@ function lineStyle(line: string) {
 
 function DiffLines({ lines, testId, range }: { lines: ReadonlyArray<string>; testId?: string; range?: TextMatchOffset }) {
   const renderedLines = renderHighlightedLines(lines, range)
+  const firstHunk = lines.findIndex((line) => line.startsWith('@@'))
   return (
     <pre data-testid={testId} {...props(styles.pre)}>
       {lines.map((line, index) => (
-        <span key={index} {...props(styles.line, lineStyle(line))}>
+        <span key={index} {...props(styles.line, lineStyle(line, firstHunk !== -1 && index > firstHunk))}>
           {renderedLines[index]}
         </span>
       ))}

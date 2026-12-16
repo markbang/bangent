@@ -7,8 +7,8 @@ import { api } from '../api'
 import { useI18n } from '../i18n/locale'
 import type { Translate } from '../i18n/translate'
 import { ReplyText } from './reply-text'
-import { editReviewPath, formatDuration, formatTraceAnnouncement, formatTraceSummary, stepDiffStats, stepTarget, stepText, thinkingPreview, traceStats } from './transcript';
-import type { MessageStep, StepStatus, ThinkingStep, ToolStep, TraceItem, TraceStats } from './transcript';
+import { editReviews, formatDuration, formatTraceAnnouncement, formatTraceSummary, stepDiffStats, stepTarget, stepText, thinkingPreview, traceStats } from './transcript';
+import type { EditReview, MessageStep, StepStatus, ThinkingStep, ToolStep, TraceItem, TraceStats } from './transcript';
 import { ToolOutput } from './tool-output'
 import { HighlightedText, useAutoExpandForSearch, useTranscriptSearch } from './transcript-search-context'
 
@@ -293,7 +293,7 @@ function StepLine({ step, blockId }: { step: ToolStep; blockId?: string }) {
   )
 }
 
-function ToolStepRow({ step, sessionId, blockId, reviewPath }: { step: ToolStep; sessionId: string | undefined; blockId?: string; reviewPath?: string }) {
+function ToolStepRow({ step, sessionId, blockId, reviewPath, reviewOrder }: { step: ToolStep; sessionId: string | undefined; blockId?: string; reviewPath?: string; reviewOrder?: string }) {
   const { t } = useI18n()
   const [open, setOpen] = useState(false)
   const search = useTranscriptSearch()
@@ -325,7 +325,7 @@ function ToolStepRow({ step, sessionId, blockId, reviewPath }: { step: ToolStep;
           panelTestId="tool-step-panel"
           trigger={reviewPath ? (
             <span {...props(styles.row, styles.summary)}>
-              <span {...props(styles.proseLabel)}>{t('trace.reviewEdit')}</span>
+              <span {...props(styles.proseLabel)}>{t('trace.reviewEdit')}{reviewOrder && ` ${reviewOrder}`}</span>
               <span {...props(styles.summaryText, styles.reviewPath)}>{reviewPath}</span>
               <span aria-hidden {...props(styles.cell, styles.chevron, open && styles.chevronOpen)}>
                 <Icon name="chevron-down" tone="inherit" />
@@ -447,11 +447,11 @@ export function ToolTrace({ items, sessionId, blockId, pending = false }: ToolTr
   const singleThought = items.length === 1 && items[0]?.kind === 'thinking' ? items[0].step : null
   const singleMessage = items.length === 1 && items[0]?.kind === 'message' ? items[0].step : null
 
-  const reviews = search ? [] : items.flatMap((item) => {
-    if (item.kind !== 'tool') {return []}
-    const path = editReviewPath(item.step, sessionId)
-    return path ? [{ step: item.step, path }] : []
-  })
+  const { earlier, recent, total } = editReviews(search ? [] : items, sessionId)
+  const [showEarlier, setShowEarlier] = useState(false)
+  const reviewRow = ({ step, path, position }: EditReview) => (
+    <ToolStepRow key={`${sessionId ?? ''}:${step.id}`} step={step} sessionId={sessionId} reviewPath={path} reviewOrder={total > 1 ? `${position}/${total}` : undefined} />
+  )
   const announcement = useAnnouncement(stats, live)
 
   return (
@@ -470,7 +470,7 @@ export function ToolTrace({ items, sessionId, blockId, pending = false }: ToolTr
               </span>
             ) : null}
             <span {...props(styles.summaryText)}>
-              <span {...props(live && styles.shimmerText)}>{formatTraceSummary(stats, items, pending, t, reviews.length > 0)}</span>
+              <span {...props(live && styles.shimmerText)}>{formatTraceSummary(stats, items, pending, t, total > 0)}</span>
               {failures > 0 && <span {...props(styles.failed)}> · {t('trace.failed', { count: failures })}</span>}
             </span>
             <span aria-hidden {...props(styles.cell)}>
@@ -505,13 +505,25 @@ export function ToolTrace({ items, sessionId, blockId, pending = false }: ToolTr
           )}
         </div>
       </Disclosure>
-      {!open && reviews.length > 0 ? (
-        <ol {...props(styles.steps)}>
-          {reviews.map(({ step, path }) => (
-            <ToolStepRow key={`${sessionId ?? ''}:${step.id}`} step={step} sessionId={sessionId} reviewPath={path} />
-          ))}
-        </ol>
+      {!open && earlier.length > 0 ? (
+        <Disclosure
+          inline
+          open={showEarlier}
+          onOpenChange={setShowEarlier}
+          triggerTestId="earlier-edits"
+          trigger={
+            <span {...props(styles.row, styles.summary)}>
+              {t('trace.earlierEdits', { count: earlier.length })}
+              <span aria-hidden {...props(styles.cell, styles.chevron, showEarlier && styles.chevronOpen)}>
+                <Icon name="chevron-down" tone="inherit" />
+              </span>
+            </span>
+          }
+        >
+          {showEarlier ? <ol {...props(styles.steps)}>{earlier.map(reviewRow)}</ol> : null}
+        </Disclosure>
       ) : null}
+      {!open && total > 0 ? <ol {...props(styles.steps)}>{recent.map(reviewRow)}</ol> : null}
       <span data-testid="tool-live" role="status" aria-live="polite" aria-atomic="true" {...props(visuallyHidden.root)}>
         {announcement}
       </span>

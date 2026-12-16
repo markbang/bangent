@@ -64,6 +64,11 @@ describe('diff folding boundaries', () => {
     })
   })
 
+  test('header-like SQL deletions after a hunk count toward the compact body limit', () => {
+    const lines = [...makeUnifiedDiff(0), ...Array.from({ length: 12 }, (_, i) => `--- note ${i}`)]
+    expect(foldDiffLines(lines, diffPreviewLimits.compact, false).hiddenCount).toBe(4)
+  })
+
   test('compact body limit preserves all leading metadata lines plus body quota', () => {
     const exactCompact = makeUnifiedDiff(diffFoldLimits.compact.body)
     expect(leadingMetaCount(exactCompact)).toBe(5)
