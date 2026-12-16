@@ -152,7 +152,10 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
     setReferences([])
     setDraft(text)
   }
-  const prompt = references.length ? `${references.map(fileMention).join(' ')} ${draft}` : draft
+  const commandDraft = /^[!/]/.test(draft.trimStart())
+  const referenceConflict = references.length > 0 && commandDraft
+  // A reopened draft is editable text, not chips. Never turn a command into an @-prefixed prompt on save.
+  const prompt = references.length && !commandDraft ? `${references.map(fileMention).join(' ')} ${draft}` : draft
   const [movingTo, setMovingTo] = useState<string>()
   const [draftFor, setDraftFor] = useState<string | undefined>(undefined)
   const [localAsks, setLocalAsks] = useState<ReadonlyArray<Ask>>([])
@@ -162,6 +165,9 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   const [commandsOpen, setCommandsOpen] = useState(false)
   const deleted = trash.deleted
   const [attachments, setAttachments] = useState<ReadonlyArray<File>>([])
+  const conflictMessage = referenceConflict
+    ? t(attachments.length && draft.trimStart().startsWith('!') ? 'compose.shellReferences' : 'compose.commandReferences')
+    : undefined
   const [composerError, setComposerError] = useState<string | undefined>(undefined)
   const [deleteTarget, setDeleteTarget] = useState<Project | null>(null)
   const [newProjectOpen, setNewProjectOpen] = useState(false)
@@ -706,7 +712,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
 
   const send = (behavior?: 'followUp') => {
     const text = prompt.trim()
-    if ((!text && attachments.length === 0) || editorDisabled) {return}
+    if ((!text && attachments.length === 0) || editorDisabled || referenceConflict) {return}
     const oversize = attachments.map((file) => oversizeMessage(file, t)).find(Boolean)
     if (oversize) {return setComposerError(oversize)}
     setComposerError(undefined)
@@ -1219,18 +1225,18 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
                   </pre>
                 ))}
             </div>
-            {startError ? <div role="alert" {...props(styles.status)}>{startError}<Button onClick={() => send()}>{t('common.retry')}</Button></div> : null}
+            {startError ? <div role="alert" {...props(styles.status)}>{startError}<Button disabled={referenceConflict} onClick={() => send()}>{t('common.retry')}</Button></div> : null}
             <Composer
               inputRef={composerInput}
               fileScope={fileScope}
               references={references}
-              onReference={hadContent ? undefined : addReference}
+              onReference={hadContent && !commandDraft ? undefined : addReference}
               onRemoveReference={(path) => setReferences((paths) => paths.filter((item) => item !== path))}
-              sendDisabled={editorDisabled || awaitingProject || sending}
+              sendDisabled={editorDisabled || awaitingProject || sending || referenceConflict}
               disabled={editorDisabled}
               focusRequest={focusRequest}
               attachments={attachments}
-              error={composerError}
+              error={conflictMessage ?? composerError}
               stats={stats}
               speed={speed}
               onAttach={(files) => {

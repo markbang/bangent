@@ -21,7 +21,7 @@ export interface ComposerProps {
   inputRef: RefObject<HTMLTextAreaElement | null>
   fileScope: FileScope | undefined
   references: ReadonlyArray<string>
-  /** Before the first turn the project can still change. Keep selected paths separate from hand-written text. */
+  /** Keep selected files out of command arguments and drafts that can still switch projects. */
   onReference?: (path: string) => void
   onRemoveReference: (path: string) => void
   value: string
@@ -223,7 +223,9 @@ export function Composer({
   }, [value, inputRef])
 
   const catalog = useModelCatalog(choices === null ? null : choices?.models, model)
-  const trigger = modelOpen || thinkingOpen ? null : detectTrigger(value, caret)
+  const candidate = modelOpen || thinkingOpen ? null : detectTrigger(value, caret)
+  // Built-ins such as /new run from the menu, before the form's send guard.
+  const trigger = candidate?.kind === 'command' && references.length ? null : candidate
   const open = focused && (thinkingOpen || (trigger !== null && trigger.start !== dismissedAt))
   const files = useFileSearch(fileScope, open && trigger?.kind === 'mention' ? trigger.query : null)
   const fileStatus = files === null ? t('common.loading') : 'error' in files ? files.error : t('compose.noFiles')
