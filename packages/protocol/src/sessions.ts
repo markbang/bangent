@@ -11,6 +11,11 @@ export type CreateProjectBody = { name: string }
 
 export type ProjectAnswer = { project: Project }
 
+/** Private chat preferences. Replacing a default gives it a new id; only the observed revision can change. */
+export type ProjectDefault = { id: string; text: string }
+export type ProjectDefaults = { defaults: Array<ProjectDefault> }
+export type ChangeProjectDefault = { id: string; confirmed: true } & ({ action: 'replace'; text: string } | { action: 'remove' })
+
 export type SessionSummary = { id: string; title: string; project: string; archived?: true; shared?: true }
 
 export type SharedSession = { title: string; messages: Array<{ role: 'user' | 'assistant'; text: string }> }

@@ -3,10 +3,16 @@ import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
 import { Type } from 'typebox'
 import type { ProjectBrief } from '../projects/project-brief'
 
+const limit = 200
+
+export function validDefaultText(text: string, redact: (text: string) => string) {
+  return !!text && Array.from(text).length <= limit && !/[\p{Cc}\p{Cf}]/u.test(text) && redact(text) === text
+}
+
 const parameters = Type.Object({
   action: Type.Enum(['add', 'replace', 'remove'] as const),
   id: Type.Optional(Type.String({ description: 'For replace or remove: id from Confirmed project defaults.' })),
-  text: Type.Optional(Type.String({ maxLength: 200, description: 'For add or replace: one concise preference in the user’s language. No secrets or permissions.' })),
+  text: Type.Optional(Type.String({ maxLength: limit, description: 'For add or replace: one concise preference in the user’s language. No secrets or permissions.' })),
   language: Type.Optional(Type.Enum(['zh', 'en'] as const)),
 }, { additionalProperties: false })
 
@@ -29,7 +35,7 @@ export function registerProjectDefaults(pi: ExtensionAPI, store: ProjectBrief, p
       const removing = input.action === 'remove'
       if (adding ? input.id !== undefined : !previous) {throw new Error('Only replace/remove take an id. Use a current project default id.')}
       const text = input.text?.trim()
-      if (removing ? input.text !== undefined : !text || /[\p{Cc}\p{Cf}]/u.test(text) || redact(text) !== text) {
+      if (removing ? input.text !== undefined : !text || !validDefaultText(text, redact)) {
         throw new Error('Add or replace requires one line without secrets. Remove takes no text.')
       }
       if (defaults.some(item => item.text === text)) {return reply('Already saved. No changes made.')}

@@ -2,6 +2,7 @@ import { paths } from '@bangent/protocol';
 import type { SessionListPage } from '@bangent/protocol';
 import type { Context } from 'hono';
 import { rmSync } from 'node:fs'
+import { validDefaultText } from '../pi/project-defaults'
 import { ProjectError } from '../projects/projects'
 import type { SessionQuery } from '../sessions/session-store'
 import { formatPageCursor, parsePageCursor } from '../sessions/session-store'
@@ -14,7 +15,7 @@ const maxTitleLength = 200
 const pageSize = 30
 const maxPageSize = 100
 
-export function sessionRoutes(app: AgentRoutes, { pi, deleted }: RouteDeps, { activity, ownerSessions, summary, listEntry, rail, rowOf }: SessionAccess) {
+export function sessionRoutes(app: AgentRoutes, { pi, sessions, deleted }: RouteDeps, { activity, ownerSessions, summary, listEntry, rail, rowOf }: SessionAccess) {
   const { hosts, projects, trust } = pi
 
   /** The rail's page request: `scope` is a project id or `all`, `archived=1` the archive, `q` the search text. */
@@ -96,12 +97,53 @@ export function sessionRoutes(app: AgentRoutes, { pi, deleted }: RouteDeps, { ac
     return c.body(null, 204)
   })
 
-  app.post('/api/sessions/:id/trust', async (c) => {
+  function privateProject(c: Context<AgentEnv>, project: unknown) {
     const row = rowOf(c)
-    const { choice } = await readJson(c, '{ "choice": "trust" | "trust-parent" | "distrust" }')
+    if (typeof project === 'string' && !row.shared && !row.archived) {
+      try {
+        if (projects.resolve(project).path === row.cwd) {return row}
+      } catch (error) {
+        if (!(error instanceof ProjectError)) {throw error}
+      }
+    }
+    throw new ApiError(409, 'invalid-project', 'Open a private chat in the selected project.')
+  }
+
+  app.post('/api/sessions/:id/trust', async (c) => {
+    const { choice, project } = await readJson(c, '{ "choice": "trust" | "trust-parent" | "distrust" }')
+    const row = project === undefined ? rowOf(c) : privateProject(c, project)
     if (choice !== 'trust' && choice !== 'trust-parent' && choice !== 'distrust') {throw new ApiError(400, 'invalid-body', '"choice" must be "trust", "trust-parent" or "distrust".')}
     await trust.decide(row.cwd, choice)
     return c.json({ ok: true })
+  })
+
+  app.on(['GET', 'PATCH'], '/api/sessions/:id/project-defaults', async (c) => {
+    c.header('cache-control', 'no-store')
+    const change = c.req.method === 'PATCH' ? await readJson(c, 'Confirm one replacement or removal.') : undefined
+    const project = c.req.query('project')
+    const { cwd, id } = privateProject(c, project)
+    const question = await trust.question(cwd)
+    // Empty sessions can move or become shared while the trust check is in flight.
+    const store = sessions.projectBrief(id, cwd)
+    if (!store?.privateChat(id)) {throw new ApiError(409, 'invalid-project', 'Chat changed. Reopen project defaults.')}
+    if (question) {
+      if (change) {throw new ApiError(409, 'trust-required', 'Decide whether Pi may load this project first.')}
+      return c.json({ trust: question })
+    }
+    if (change) {
+      const previous = change.id
+      const text = typeof change.text === 'string' ? change.text.trim() : undefined
+      const valid = change.action === 'remove' ? change.text === undefined : change.action === 'replace' && text && validDefaultText(text, pi.redact)
+      if (change.confirmed !== true || typeof previous !== 'string' || !previous || !valid) {
+        throw new ApiError(400, 'invalid-body', 'Confirm one removal or a single line of up to 200 characters without secrets.')
+      }
+      const defaults = store.defaults(id)
+      if (defaults.some(item => item.id === previous) && defaults.some(item => item.text === text)) {
+        throw new ApiError(400, 'invalid-body', 'This preference already exists.')
+      }
+      if (!store.changeDefault(id, previous, text)) {throw new ApiError(409, 'project-default-changed', 'This default changed or was removed.')}
+    }
+    return c.json({ defaults: store.defaults(id).map(item => ({ id: item.id, text: pi.redact(item.text) })) })
   })
 
   app.put('/api/sessions/:id/draft', async (c) => {

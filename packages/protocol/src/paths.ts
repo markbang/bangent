@@ -44,6 +44,7 @@ export const paths = {
   clone: (sessionId: string) => `/api/sessions/${segment(sessionId)}/clone`,
   ui: (sessionId: string, requestId: string) => `/api/sessions/${segment(sessionId)}/ui/${segment(requestId)}`,
   trust: (sessionId: string) => `/api/sessions/${segment(sessionId)}/trust`,
+  projectDefaults: (sessionId: string, project: string) => `/api/sessions/${segment(sessionId)}/project-defaults?project=${segment(project)}`,
   draft: (sessionId: string) => `/api/sessions/${segment(sessionId)}/draft`,
   attachments: (sessionId: string) => `/api/sessions/${segment(sessionId)}/attachments`,
   attachment: (sessionId: string, attachmentId: string) => `/api/sessions/${segment(sessionId)}/attachments/${segment(attachmentId)}`,

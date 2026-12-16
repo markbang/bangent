@@ -11,6 +11,7 @@ export type ApiErrorCode =
   | 'invalid-project'
   | 'project-exists'
   | 'project-busy'
+  | 'project-default-changed'
   | 'invalid-query'
   | 'invalid-title'
   | 'invalid-draft'

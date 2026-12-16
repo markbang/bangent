@@ -22,6 +22,7 @@ import { shellCommand } from './composer-model'
 import type { BuiltinCommand } from './composer-model';
 import { useUnsent } from './unsent'
 import { ProjectBrief } from './project-brief'
+import { PrivateDefaults } from './private-defaults'
 import { UnsentDialog } from './unsent-dialog'
 import { ConversationList, allProjects, orderProjects, sessionLabel } from './conversation-list'
 import { MarkdownExportStatus } from './markdown-export-status'
@@ -342,9 +343,9 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   const orderedProjects = useMemo(() => orderProjects(projects), [projects])
   /** Without one in the URL, a new chat goes where the server would put it: the first project, else the workspace root. */
   const currentProject = sessionId === undefined ? (routeProject ?? orderedProjects[0]?.id ?? '.') : (snapshot?.session.project ?? '.')
-  const [briefProject, setBriefProject] = useState<string>()
-  const briefOpen = sessionId === undefined && briefProject === currentProject
-  if (briefProject !== undefined && !briefOpen) {setBriefProject(undefined)}
+  const [projectPanel, setProjectPanel] = useState<{ project: string; kind: 'brief' | 'defaults' }>()
+  const panel = sessionId === undefined && projectPanel?.project === currentProject ? projectPanel.kind : undefined
+  if (projectPanel && !panel) {setProjectPanel(undefined)}
   const unsent = useUnsent(currentProject)
   const plainFirst = sessionId === undefined && created === undefined && !attachments.length && !shellCommand(draft) && !draft.trimStart().startsWith('/')
   // Only an actual empty project list means the workspace root is the default.
@@ -722,7 +723,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
 
   const searchRef = useRef<HTMLInputElement>(null)
   const onShortcut = useEffectEvent((event: KeyboardEvent) => {
-    if (briefOpen || event.isComposing || event.defaultPrevented) {return}
+    if (panel || event.isComposing || event.defaultPrevented) {return}
     if (!isEditableTarget(event.target) && ['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) {reading.cancel()}
     if (searchOpen && event.key === 'Escape' && !event.metaKey && !event.ctrlKey && !event.altKey && !hasModal) {
       event.preventDefault()
@@ -1098,10 +1099,12 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
                     if (target && target.id !== currentProject) {void switchProject(target.id)}
                   }}
                 /> : null}
-                {sessionId === undefined && (routeProject !== undefined || projectList !== undefined) ? (
-                  <ProjectBrief key={currentProject} project={currentProject} disabled={starting} open={briefOpen}
-                    onOpenChange={(open) => setBriefProject(open ? currentProject : undefined)} />
-                ) : null}
+                {sessionId === undefined && (routeProject !== undefined || projectList !== undefined) ? <>
+                  <PrivateDefaults key={`defaults:${currentProject}`} project={currentProject} disabled={starting} open={panel === 'defaults'}
+                    onOpenChange={(open) => setProjectPanel(open ? { project: currentProject, kind: 'defaults' } : undefined)} />
+                  <ProjectBrief key={`brief:${currentProject}`} project={currentProject} disabled={starting} open={panel === 'brief'}
+                    onOpenChange={(open) => setProjectPanel(open ? { project: currentProject, kind: 'brief' } : undefined)} />
+                </> : null}
                 {sessionId === undefined && unsent.rows.length > 0 ? (
                   <UnsentDialog key={currentProject} rows={unsent.rows} discard={(id) => leaveNotice(unsent.rows.length === 1, () => unsent.discard(id))} />
                 ) : null}
