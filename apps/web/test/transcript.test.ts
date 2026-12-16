@@ -3,7 +3,7 @@ import { applyRecord, createSessionView } from '@bangent/sdk';
 import type { SessionRecord, SessionView } from '@bangent/sdk';
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { blocksOf, formatToolSummary, formatTraceSummary, stepDiff, stepDiffStats, thinkingPreview, toolGroupStats, traceStats } from '../src/chat/transcript';
+import { blocksOf, editReviewPath, editReviews, formatToolSummary, formatTraceSummary, stepDiff, stepDiffStats, thinkingPreview, toolGroupStats, traceStats } from '../src/chat/transcript';
 import { translator } from '../src/i18n/translate'
 import type { ToolStep } from '../src/chat/transcript';
 
@@ -259,6 +259,49 @@ test("an edit shows Pi's unified patch and diff counts; a group sums its duratio
   expect(thinkingPreview('\n  First   line\nSecond line')).toBe('First line')
   expect(formatToolSummary(toolGroupStats(steps), steps)).toBe('2 tool calls · 300ms · bash')
   expect(formatToolSummary(toolGroupStats([steps[0]]), [steps[0]])).toBe('edit x.ts · 300ms')
+})
+
+test('edit review requires a completed file edit with changes or a retrievable result', () => {
+  const path = '南区/交付/周报.md'
+  const edit: ToolStep = { id: 'edit1', name: 'edit', args: { path }, status: 'done', output: { content: [], details: { patch: '-15:00\n+16:00' } } }
+  const deferred: ToolStep = { ...edit, output: undefined, outputDeferred: true }
+  expect(editReviewPath(edit)).toBe(path)
+  expect(editReviewPath(deferred, 's')).toBe(path)
+  expect(editReviewPath(deferred)).toBeUndefined()
+  for (const status of ['failed', 'running', 'streaming'] as const) {
+    expect(editReviewPath({ ...edit, status })).toBeUndefined()
+    expect(editReviewPath({ ...deferred, status }, 's')).toBeUndefined()
+  }
+  expect(editReviewPath({ ...edit, name: 'read' })).toBeUndefined()
+  expect(editReviewPath({ ...edit, args: { command: path } })).toBeUndefined()
+  for (const patch of [undefined, '', '--- file\n+++ file\n context']) {
+    expect(editReviewPath({ ...edit, output: { content: [], details: { patch } } })).toBeUndefined()
+  }
+})
+
+test('edit review and the tool counts distinguish signed body lines from file headers', () => {
+  const headers = '--- x\n+++ x\n'
+  const step = (body: string): ToolStep => ({ id: 'a', name: 'edit', args: { path: 'x' }, status: 'done', output: { content: [], details: { patch: headers + body } } })
+  for (const line of ['----', '--- todo', '+++i;']) {
+    const edit = step(`${line.startsWith('+') ? '@@ -1,0 +1 @@' : '@@ -1 +1,0 @@'}\n${line}\n`)
+    expect(editReviewPath(edit)).toBe('x')
+    expect(stepDiffStats(edit)).toEqual(line.startsWith('+') ? { added: 1, removed: 0 } : { added: 0, removed: 1 })
+  }
+  for (const body of ['', '@@ -1 +1 @@\n unchanged']) {
+    expect(editReviewPath(step(body))).toBeUndefined()
+    expect(stepDiffStats(step(body))).toBeUndefined()
+  }
+})
+
+test('only the latest three edits remain inline; earlier calls retain order and identity', () => {
+  const items = Array.from({ length: 18 }, (_, index) => ({
+    kind: 'tool' as const,
+    step: { id: String(index + 1), name: 'edit', args: { path: index < 9 ? 'a/x' : 'b/x' }, status: 'done' as const, outputDeferred: true as const },
+  }))
+  const { earlier, recent } = editReviews([...items, { kind: 'tool', step: { ...items[0].step, status: 'failed' } }], 's')
+  expect(recent.map(({ step }) => step.id)).toEqual(['16', '17', '18'])
+  expect([...earlier, ...recent].map(({ step, position }) => [step.id, position])).toEqual(items.map(({ step }, i) => [step.id, i + 1]))
+  expect(editReviews(items.slice(0, 3), 's').earlier).toEqual([])
 })
 
 const lostStatus = (view: SessionView) =>

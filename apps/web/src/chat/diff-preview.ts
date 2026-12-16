@@ -16,7 +16,10 @@ const metaLine = /^(diff |index |--- |\+\+\+ |@@)/
 /** Leading diff metadata lines (`diff`, `index`, `---`, `+++`, `@@`). */
 export function leadingMetaCount(lines: ReadonlyArray<string>): number {
   let count = 0
-  while (count < lines.length && metaLine.test(lines[count])) {count++}
+  while (count < lines.length && metaLine.test(lines[count])) {
+    count++
+    if (lines[count - 1].startsWith('@@')) {break}
+  }
   return count
 }
 

@@ -208,6 +208,35 @@ export function stepDiff(step: ToolStep): string | undefined {
   return typeof patch === 'string' && patch !== '' ? patch : undefined
 }
 
+// Pi edits one file per patch. After the first hunk header even --- and +++ mark body lines.
+function editSigns(step: ToolStep) {
+  const patch = stepDiff(step) ?? ''
+  const hunk = patch.search(/^@@/m)
+  return hunk < 0 ? patch.matchAll(/^(?!\+\+\+|---)[+-]/gm) : patch.slice(hunk).matchAll(/^[+-]/gm)
+}
+
+export function editReviewPath(step: ToolStep, sessionId?: string): string | undefined {
+  if (step.name !== 'edit' || step.status !== 'done') {return undefined}
+  const path = asString(step.args.path) ?? asString(step.args.file_path)
+  if (!path?.trim()) {return undefined}
+  // Compact history only tells us an edit succeeded. Don't fetch or promise a diff until opened.
+  if (!step.output) {return step.outputDeferred && sessionId !== undefined ? path : undefined}
+  return editSigns(step).next().done ? undefined : path
+}
+
+export type EditReview = { step: ToolStep; path: string; position: number }
+
+export function editReviews(items: ReadonlyArray<TraceItem>, sessionId?: string) {
+  const edits: Array<EditReview> = []
+  for (const item of items) {
+    if (item.kind !== 'tool') {continue}
+    const path = editReviewPath(item.step, sessionId)
+    if (path) {edits.push({ step: item.step, path, position: edits.length + 1 })}
+  }
+  const limit = 3
+  return { earlier: edits.slice(0, -limit), recent: edits.slice(-limit), total: edits.length }
+}
+
 export function stepOutputText(step: ToolStep): string {
   return (step.output?.content ?? []).flatMap((block) => (block.type === 'text' ? [block.text] : [])).join('\n')
 }
@@ -251,14 +280,11 @@ export function formatToolSummary(
 
 /** Added and removed line counts from a tool step's unified patch, if any. */
 export function stepDiffStats(step: ToolStep): { added: number; removed: number } | undefined {
-  const diff = stepDiff(step)
-  if (!diff) {return undefined}
   let added = 0
   let removed = 0
-  for (const line of diff.split('\n')) {
-    if (line.startsWith('+++') || line.startsWith('---')) {continue}
-    if (line.startsWith('+')) {added += 1}
-    else if (line.startsWith('-')) {removed += 1}
+  for (const [sign] of editSigns(step)) {
+    if (sign === '+') {added += 1}
+    else {removed += 1}
   }
   return added > 0 || removed > 0 ? { added, removed } : undefined
 }
@@ -306,7 +332,7 @@ export function traceStats(items: ReadonlyArray<TraceItem>): TraceStats {
 
 const messagesLabel = (count: number, t: Translate) => count === 1 ? t('trace.messageOne', { count }) : t('trace.messageMany', { count })
 
-export function formatTraceSummary(stats: TraceStats, items: ReadonlyArray<TraceItem>, pending = false, t: Translate = translator('en')): string {
+export function formatTraceSummary(stats: TraceStats, items: ReadonlyArray<TraceItem>, pending = false, t: Translate = translator('en'), countsOnly = false): string {
   if (stats.toolCount === 0) {
     if (stats.messageCount === 0) {return stats.thinking || pending ? t('trace.thinkingEllipsis') : t('trace.thought')}
     const msg = messagesLabel(stats.messageCount, t)
@@ -314,7 +340,7 @@ export function formatTraceSummary(stats: TraceStats, items: ReadonlyArray<Trace
     return `${stats.thinking || pending ? t('trace.thinkingEllipsis') : t('trace.thought')} · ${msg}`
   }
   const tools = toolSteps(items)
-  const only = tools.length === 1 ? tools[0] : undefined
+  const only = !countsOnly && tools.length === 1 ? tools[0] : undefined
   const single = only ? stepText(only) : undefined
   const head = single && single.length <= 40 ? single : only ? only.name : calls(stats.toolCount, t)
   const parts = [stats.messageCount > 0 ? `${head}, ${messagesLabel(stats.messageCount, t)}` : head]
