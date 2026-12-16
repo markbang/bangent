@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from 'bun:test'
-import { createClient } from '@bangent/sdk'
+import { createClient, memoryPageHeader, memoryProjectHeader } from '@bangent/sdk'
 import type { MemoryView } from '@bangent/sdk'
 import { agentDirOf, boot, cleanup, follow, frames, put, settled, tempBase } from './helpers'
 import type { Booted } from './helpers'
@@ -30,7 +30,9 @@ async function seed(extension?: string) {
 }
 
 const question = '给周五书展志愿者写一条可直接发群的签到通知，写清集合地点和到场时间。'
-const post = (id: string, text = question, requestId = 'first') => server.request('POST', `/api/sessions/${id}/prompt`, { text, requestId, memoryProject: 'Atlas' }, { accept: 'text/event-stream' })
+const post = (id: string, text = question, requestId = 'first') => server.request('POST', `/api/sessions/${id}/prompt`, { text, requestId }, {
+  accept: 'text/event-stream', [memoryPageHeader]: crypto.randomUUID(), [memoryProjectHeader]: 'Atlas',
+})
 
 test('only the initiating first prompt receives its automatic memory after acceptance', async () => {
   const source = await seed()
@@ -73,6 +75,36 @@ async function start(id: string, text = question, project = 'Atlas') {
   expect(answer).toEqual({ disposition: 'started' })
   return { page, ready: ready.promise, removed: removed.promise }
 }
+
+test('missing page or project proof and malformed project metadata still submit an ordinary prompt', async () => {
+  await seed()
+  const variants: Array<Record<string, string>> = [
+    { [memoryProjectHeader]: 'Atlas' },
+    { [memoryPageHeader]: crypto.randomUUID() },
+    { [memoryPageHeader]: crypto.randomUUID(), [memoryProjectHeader]: '%' },
+  ]
+  for (const headers of variants) {
+    const id = await server.session('Atlas')
+    const response = await server.request('POST', `/api/sessions/${id}/prompt`, { text: question, requestId: 'first' }, { accept: 'text/event-stream', ...headers })
+    expect(response.status).toBe(200)
+    expect(response.headers.get('content-type')).toContain('application/json')
+    expect(await response.json()).toEqual({ disposition: 'started' })
+    expect(await (await start(id)).ready).toBeUndefined()
+  }
+})
+
+test('a non-ASCII project with delimiters matches only its exact name', async () => {
+  await seed()
+  const project = '书展 %2B + #, 🦉'
+  server.pi.projects.create(project)
+  const live = await start(await server.session(project), question, project)
+  try {
+    expect(await (await live.ready)?.open()).toEqual({ status: 'empty' })
+    expect(await (await start(await server.session(project), question, decodeURIComponent(project))).ready).toBeUndefined()
+  } finally {
+    live.page.abort()
+  }
+})
 
 test('a summary without links still expires when its source disappears, even after restoration', async () => {
   const source = await seed()

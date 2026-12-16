@@ -159,6 +159,13 @@ export type PromptBody = { requestId?: string; timeZone?: string; text: string; 
 export type PromptAnswer = { disposition: 'started' | 'queued' | 'handled' }
 
 export const memoryPageHeader = 'x-bangent-memory-page'
+export const memoryProjectHeader = 'x-bangent-memory-project'
+
+/** Compare canonical ASCII header values; invalid project metadata must not prevent submission. */
+export function encodeMemoryProject(project: string) {
+  if (!project) {return}
+  try {return encodeURIComponent(project)} catch {return}
+}
 export type MemoryExcerpt = { source: string; at: number; excerpt: string }
 export type AutomaticMemory = { summary: string; pending: Array<MemoryExcerpt>; matches: Array<MemoryExcerpt> }
 export type FirstMemoryResult = { status: 'available'; memory: AutomaticMemory } | { status: 'empty' } | { status: 'unavailable' }

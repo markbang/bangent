@@ -1,4 +1,4 @@
-import { memoryPageHeader, paths } from '@bangent/protocol';
+import { encodeMemoryProject, memoryPageHeader, memoryProjectHeader, paths } from '@bangent/protocol';
 import type { FirstMemoryFrame } from '@bangent/protocol'
 import { observeMemory, submissionAnswer } from './first-memory'
 import type { MemoryPage } from './first-memory'
@@ -188,10 +188,16 @@ export function createClient({ baseUrl = '', fetch: send = (input, init) => glob
       prompt: (sessionId: string, body: PromptBody) => read<PromptAnswer>(paths.prompt(sessionId), jsonBody('POST', body)),
       /** First attempt only. Retry through prompt with the same requestId; leaving the page never cancels submission. */
       async firstPrompt(sessionId: string, body: PromptBody & { requestId: string }, page: MemoryPage): Promise<PromptAnswer> {
-        const init = jsonBody('POST', { ...body, memoryProject: page.project })
+        const init = jsonBody('POST', body)
+        const project = encodeMemoryProject(page.project)
+        if (!project || page.signal.aborted) {
+          page.update(undefined)
+          return read<PromptAnswer>(paths.prompt(sessionId), init)
+        }
         const headers = new Headers(init.headers)
         const pageId = crypto.randomUUID()
         headers.set(memoryPageHeader, pageId)
+        headers.set(memoryProjectHeader, project)
         headers.set('accept', 'text/event-stream')
         const response = await call(paths.prompt(sessionId), { ...init, headers })
         if (!response.headers.get('content-type')?.startsWith('text/event-stream')) {
@@ -202,7 +208,7 @@ export function createClient({ baseUrl = '', fetch: send = (input, init) => glob
         const frames = readFrames<FirstMemoryFrame>(response, reader.signal)
         const first = await submissionAnswer(frames, page, reader)
         // Leaving after acceptance abandons the stream, not the submission. Recover only its original disposition.
-        if (!first) {return read<PromptAnswer>(paths.prompt(sessionId), jsonBody('POST', body))}
+        if (!first) {return read<PromptAnswer>(paths.prompt(sessionId), init)}
         void observeMemory(frames, page, reader, async challenge => {
           const request = jsonBody('POST', challenge, { signal: reader.signal })
           const proof = new Headers(request.headers)

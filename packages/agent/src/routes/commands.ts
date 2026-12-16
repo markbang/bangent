@@ -1,4 +1,4 @@
-import { memoryPageHeader } from '@bangent/protocol'
+import { encodeMemoryProject, memoryPageHeader, memoryProjectHeader } from '@bangent/protocol'
 import type { ImageContent, UiAnswer } from '@bangent/protocol';
 import { contextStorage } from 'hono/context-storage'
 import { FirstMemory } from '../pi/first-memory'
@@ -34,7 +34,7 @@ export function commandRoutes(app: AgentRoutes, { pi, attachments, sessions }: R
     const owner = ownerSessions(c)
     const streaming = c.req.header('accept') === 'text/event-stream'
     const visibility = streaming ? pi.memory?.visibility(owner.userId, row.cwd) : undefined
-    const { text = '', attachments: ids = [], behavior, requestId, timeZone, memoryProject } = await readJson(c, '{ "text": string, "attachments"?: string[], "behavior"?: "steer" | "followUp" }')
+    const { text = '', attachments: ids = [], behavior, requestId, timeZone } = await readJson(c, '{ "text": string, "attachments"?: string[], "behavior"?: "steer" | "followUp" }')
     if (requestId !== undefined && (typeof requestId !== 'string' || !submissionIdPattern.test(requestId))) {throw new ApiError(400, 'invalid-body', 'Invalid prompt requestId.')}
     if (typeof text !== 'string' || text.length > maxPromptLength) {throw new ApiError(400, 'invalid-body', `"text" must be a string of at most ${maxPromptLength} characters.`)}
     if (!Array.isArray(ids) || ids.length > 20 || !ids.every((id) => typeof id === 'string')) {throw new ApiError(400, 'invalid-body', '"attachments" must be at most 20 attachment ids.')}
@@ -56,15 +56,17 @@ export function commandRoutes(app: AgentRoutes, { pi, attachments, sessions }: R
       owner.prompted(row.id, text || files[0]?.filename || '', deviceZone(timeZone))
       rail.changed(owner, row.id)
     }
-    if (!streaming || typeof memoryProject !== 'string') {
+    const page = c.req.header(memoryPageHeader)
+    const project = c.req.header(memoryProjectHeader)
+    if (!streaming || !page || !project || project !== encodeMemoryProject(summary(row).project)) {
       const disposition = await piCall(() => live.prompt(prompt, images, behavior, requestId))
       return c.json({ disposition })
     }
-    const first = requestId && memoryProject === summary(row).project && !row.archived && !row.shared && !visibility?.aborted
+    const first = requestId && !row.archived && !row.shared && !visibility?.aborted
       ? new FirstMemory(requestId, row.id, owner.userId, row.cwd) : undefined
     c.set('firstMemory', first)
     const disposition = await piCall(() => live.prompt(prompt, images, behavior, requestId, first))
-    return responses.open(row.id, { disposition }, first, sessions.projectBrief(row.id, row.cwd), owner.userId, visibility, c.req.raw.signal, c.req.header(memoryPageHeader))
+    return responses.open(row.id, { disposition }, first, sessions.projectBrief(row.id, row.cwd), owner.userId, visibility, c.req.raw.signal, page)
   })
 
   app.post('/api/sessions/:id/bash', async (c) => {

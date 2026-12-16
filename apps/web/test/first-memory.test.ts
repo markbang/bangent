@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { createClient, deliver } from '@bangent/sdk'
+import { createClient, deliver, memoryPageHeader, memoryProjectHeader } from '@bangent/sdk'
 import type { FirstMemoryResult } from '@bangent/sdk'
 import { createFirstMemory, promptAttempt } from '../src/chat/first-memory'
 
@@ -124,12 +124,30 @@ test('an observed receipt still settles an unknown acceptance without a second P
   expect(sent).toBe(1)
 })
 
+test('a JSON-only server confirms the first prompt without a view or a resend', async () => {
+  const { memory, page } = start()
+  const body = { requestId: 'same', text: 'hello' }
+  const requests: Array<string> = []
+  const { sessions } = createClient({ fetch: async (_, init) => {
+    requests.push(String(init.body))
+    return Response.json({ disposition: 'started' })
+  } })
+  expect(await promptAttempt(sessions, session.id, body, page)()).toEqual({ disposition: 'started' })
+  expect(requests).toEqual([JSON.stringify(body)])
+  await memory.show()
+  expect(memory.snapshot()?.dialog?.status).toBe('unavailable')
+})
+
 for (const lost of ['first frame', 'response', 'silence']) {
-  test(`${lost}: only the original attempt opts in; retry uses the same ID without memory`, async () => {
+  test(`${lost}: only the original attempt opts in; retry uses the same ID and raw JSON without memory`, async () => {
     const { memory, page } = start()
-    const requests: Array<unknown> = []
+    const requests: Array<{ body: string; stream: boolean; page: boolean; project: boolean }> = []
     const client = createClient({ fetch: async (_, init) => {
-      requests.push(JSON.parse(String(init?.body)))
+      const headers = new Headers(init.headers)
+      requests.push({
+        body: String(init.body), stream: headers.get('accept') === 'text/event-stream',
+        page: headers.has(memoryPageHeader), project: headers.has(memoryProjectHeader),
+      })
       if (requests.length !== 1) {return Response.json({ disposition: 'started' })}
       if (lost === 'response') {throw new Error('lost response')}
       return new Response(lost === 'silence' ? new ReadableStream() : '', { headers: { 'content-type': 'text/event-stream' } })
@@ -138,7 +156,10 @@ for (const lost of ['first frame', 'response', 'silence']) {
     const attempt = promptAttempt(client.sessions, session.id, body, page)
     const answer = await deliver(attempt)
     expect(answer.status).toBe('delivered')
-    expect(requests).toEqual([{ ...body, memoryProject: session.project }, body])
+    expect(requests).toEqual([
+      { body: JSON.stringify(body), stream: true, page: true, project: true },
+      { body: JSON.stringify(body), stream: false, page: false, project: false },
+    ])
     await memory.show()
     expect(memory.snapshot()?.dialog?.status).toBe('unavailable')
   }, 10_000)

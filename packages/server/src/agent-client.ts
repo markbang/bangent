@@ -1,4 +1,4 @@
-import { memoryPageHeader } from '@bangent/protocol'
+import { memoryPageHeader, memoryProjectHeader } from '@bangent/protocol'
 import { ownerHeader } from '@bangent/internal/agent-link'
 
 /** Forward content, not browser credentials or client-supplied identity. Keep both bodies streaming. */
@@ -11,7 +11,11 @@ export function agentClient(origin: string, authorization: string, send: (reques
     url.pathname = incoming.pathname
     url.search = incoming.search
     const headers = new Headers({ authorization, ...(owner && { [ownerHeader]: owner }), 'accept-encoding': 'identity' })
-    if (memoryPage) {headers.set(memoryPageHeader, memoryPage)}
+    if (memoryPage) {
+      headers.set(memoryPageHeader, memoryPage)
+      const project = request.headers.get(memoryProjectHeader)
+      if (project) {headers.set(memoryProjectHeader, project)}
+    }
     // A GET can revalidate: the agent answers 304 when the browser already holds the body.
     const forwarded = request.method === 'GET' || request.method === 'HEAD'
       ? ['accept', 'content-type', 'content-length', 'last-event-id', 'upload-offset', 'if-none-match', 'if-modified-since']
