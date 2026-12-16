@@ -2,22 +2,28 @@ import { Button, ComposerMenu, composerOptionId, FilePicker, Icon, SearchPicker,
 import { border, breakpoint, color, focus, pointer, radius, size, space, type } from '@bangent/ui/tokens.stylex'
 import { create, props } from '@stylexjs/stylex'
 import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState } from 'react';
-import type { FormEvent, KeyboardEvent } from 'react';
+import type { FormEvent, KeyboardEvent, RefObject } from 'react';
 import { modelKey } from '@bangent/sdk';
 import type { CatalogModel, ModelRef } from '@bangent/sdk';
 import type { SessionStats } from '@bangent/protocol'
 import { useI18n } from '../i18n/locale'
-import { builtinCommands, choiceItems, commandItems, createSendGuard, detectTrigger, insertReference, maxMentionFiles, mentionItems, moveIndex, removeTrigger } from './composer-model';
+import { builtinCommands, choiceItems, commandItems, createSendGuard, detectTrigger, fileMention, insertReference, maxMentionFiles, mentionItems, moveIndex, removeTrigger } from './composer-model';
 import type { BuiltinCommand, ComposerItem, Trigger } from './composer-model';
 import { useModelCatalog } from './model-catalog'
 import { UsagePopover } from './usage-popover'
-import { api } from '../api'
+import { useFileSearch } from './use-file-search'
+import type { FileScope } from './use-file-search'
 
 /** What Pi offers in this session: its models, the current model's thinking levels and its `/` commands. */
 export type PiChoices = { models: ReadonlyArray<CatalogModel>; commands: ReadonlyArray<string> }
 
 export interface ComposerProps {
-  sessionId: string | undefined
+  inputRef: RefObject<HTMLTextAreaElement | null>
+  fileScope: FileScope | undefined
+  references: ReadonlyArray<string>
+  /** Before the first turn, keep selected paths separate so changing projects can drop them. */
+  onReference?: (path: string) => void
+  onRemoveReference: (path: string) => void
   value: string
   onChange: (value: string) => void
   /** `followUp`: Alt+Enter while Pi answers, to wait until it is done instead of steering it. */
@@ -128,6 +134,14 @@ const styles = create({
     minWidth: 0,
     maxWidth: '100%',
   },
+  reference: {
+    minWidth: 0,
+    overflowWrap: 'anywhere',
+    whiteSpace: 'pre-wrap',
+    fontFamily: type.monoFont,
+    fontSize: type.monoSize,
+    lineHeight: type.monoLineHeight,
+  },
   chipName: {
     minWidth: 0,
     overflow: 'hidden',
@@ -149,32 +163,12 @@ const styles = create({
   },
 })
 
-const fileQueryDelayMs = 150
-
-/** Files in the session's directory matching `query`; empty while closed and on any error. */
-function useProjectFiles(sessionId: string | undefined, query: string | null): ReadonlyArray<string> {
-  const [files, setFiles] = useState<ReadonlyArray<string>>([])
-  useEffect(() => {
-    if (query === null || sessionId === undefined) {return}
-    const abort = new AbortController()
-    const timer = setTimeout(() => {
-      api.sessions
-        .files(sessionId, query, { signal: abort.signal })
-        .then((next) => setFiles(next.slice(0, maxMentionFiles)))
-        .catch(() => {
-          if (!abort.signal.aborted) {setFiles([])}
-        })
-    }, fileQueryDelayMs)
-    return () => {
-      clearTimeout(timer)
-      abort.abort()
-    }
-  }, [sessionId, query])
-  return files
-}
-
 export function Composer({
-  sessionId,
+  inputRef,
+  fileScope,
+  references,
+  onReference,
+  onRemoveReference,
   value,
   onChange,
   onSend,
@@ -201,7 +195,6 @@ export function Composer({
   const { t } = useI18n()
   const menuId = useId()
   const formRef = useRef<HTMLFormElement>(null)
-  const inputRef = useRef<HTMLTextAreaElement>(null)
   const served = useRef<number>(undefined)
   useEffect(() => {
     if (focusRequest === undefined || disabled || served.current === focusRequest) {return}
@@ -211,7 +204,7 @@ export function Composer({
       inputRef.current?.focus()
     })
     return () => cancelAnimationFrame(frame)
-  }, [focusRequest, disabled])
+  }, [focusRequest, disabled, inputRef])
   const [guard] = useState(createSendGuard)
   const pendingCaret = useRef<number | null>(null)
   const [caret, setCaret] = useState(0)
@@ -227,12 +220,15 @@ export function Composer({
       input.setSelectionRange(pendingCaret.current, pendingCaret.current)
       pendingCaret.current = null
     }
-  }, [value])
+  }, [value, inputRef])
 
   const catalog = useModelCatalog(choices === null ? null : choices?.models, model)
-  const trigger = modelOpen || thinkingOpen ? null : detectTrigger(value, caret)
+  const candidate = modelOpen || thinkingOpen ? null : detectTrigger(value, caret)
+  // Built-ins such as /new run from the menu, before the form's send guard.
+  const trigger = candidate?.kind === 'command' && references.length ? null : candidate
   const open = focused && (thinkingOpen || (trigger !== null && trigger.start !== dismissedAt))
-  const files = useProjectFiles(sessionId, open && trigger?.kind === 'mention' ? trigger.query : null)
+  const files = useFileSearch(fileScope, open && trigger?.kind === 'mention' ? trigger.query : null)
+  const fileStatus = files === null ? t('common.loading') : 'error' in files ? files.error : t('compose.noFiles')
   const commandsWanted = focused && trigger?.kind === 'command'
   const loadCommandChoices = useEffectEvent(onLoadChoices)
   useEffect(() => {
@@ -241,7 +237,7 @@ export function Composer({
   const items: Array<ComposerItem> = thinkingOpen
     ? choiceItems('thinking', thinkingLevels ?? [], thinkingLevel)
     : trigger?.kind === 'mention'
-      ? mentionItems(files, trigger.query)
+      ? mentionItems(files && !('error' in files) ? files.slice(0, maxMentionFiles) : [], trigger.query)
       : trigger?.kind === 'command' ? commandItems(choices?.commands ?? [], trigger.query) : []
   const activeIndex = Math.min(active, Math.max(items.length - 1, 0))
   const thinkingShown = thinkingLevel !== undefined && (thinkingLevels?.length ?? 0) > 1
@@ -295,12 +291,18 @@ export function Composer({
       runCommand(command, trigger)
       return
     }
+    if (trigger.kind === 'mention' && onReference) {
+      onReference(item.label)
+      setDraft(value.slice(0, trigger.start) + value.slice(trigger.end), trigger.start)
+      focusInput()
+      return
+    }
     const next = insertReference(value, trigger, item.insert)
     setDraft(next.value, next.caret)
     focusInput()
   }
 
-  const blank = value.trim() === '' && attachments.length === 0
+  const blank = value.trim() === '' && attachments.length === 0 && references.length === 0
   const messageLabel = t('compose.message')
   /** While Pi works, the field says what sending does now, and on a keyboard how to wait for the answer instead. */
   const placeholder = !running ? messageLabel
@@ -321,6 +323,10 @@ export function Composer({
       if (event.key === 'Escape') {
         event.preventDefault()
         close()
+        return
+      }
+      if (event.key === 'Enter' && !event.shiftKey && files === null) {
+        event.preventDefault()
         return
       }
       if (((event.key === 'Enter' && !event.shiftKey) || event.key === 'Tab') && items.length > 0) {
@@ -351,8 +357,17 @@ export function Composer({
           {error}
         </p>
       ) : null}
-      {attachments.length > 0 ? (
-        <ul aria-label={t('compose.attachments')} {...props(styles.attachments)}>
+      {attachments.length > 0 || references.length > 0 ? (
+        <ul aria-label={references.length ? t('compose.files') : t('compose.attachments')} {...props(styles.attachments)}>
+          {references.map((path) => (
+            <li key={`reference:${path}`} {...props(styles.chip)}>
+              <span {...props(styles.reference)}>{fileMention(path)}</span>
+              <Button variant="quiet" disabled={disabled} aria-label={t('compose.removeReference', { name: path })}
+                onClick={() => { onRemoveReference(path); focusInput() }}>
+                <Icon name="x" />
+              </Button>
+            </li>
+          ))}
           {attachments.map((file, index) => (
             <li key={`${index}-${file.name}`} data-testid="attachment-chip" {...props(styles.chip)}>
               <span data-testid="attachment-name" title={file.name} {...props(styles.chipName)}>
@@ -469,7 +484,7 @@ export function Composer({
         anchor={formRef}
         options={items}
         activeIndex={activeIndex}
-        emptyText={thinkingOpen ? t('compose.noLevels') : trigger?.kind === 'command' ? t('compose.noCommands') : t('compose.noFiles')}
+        emptyText={thinkingOpen ? t('compose.noLevels') : trigger?.kind === 'command' ? t('compose.noCommands') : fileStatus}
         onActiveChange={setActive}
         onSelect={choose}
         onClose={close}

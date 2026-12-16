@@ -1881,10 +1881,232 @@ test('private defaults before the first prompt: cancel, edit, stale removal and 
   await other.close()
 })
 
+test('file references block commands without clearing the draft, running /new or starting a session', async ({ page }) => {
+  await page.goto('/?project=app')
+  await expect(page.getByTestId('project-picker')).toHaveText('app')
+  const posts: Array<string> = []
+  page.on('request', req => { if (req.method() === 'POST') {posts.push(new URL(req.url()).pathname)} })
+  const input = composerInput(page)
+  await input.fill('@READ')
+  await page.getByRole('option', { name: 'README.md', exact: true }).click()
+  const remove = button(page, 'Remove reference to README.md')
+  await page.getByTestId('attach-input').setInputFiles({ name: 'note.txt', mimeType: 'text/plain', buffer: Buffer.from('note') })
+  const sendButton = page.getByTestId('send-button')
+  for (const command of ['/new', '  !echo hello', '\n!!echo private']) {
+    await input.fill(command)
+    await expect(page.getByTestId('composer-error')).toContainText('Remove file references')
+    await expect(sendButton).toBeDisabled()
+    await input.press('Enter')
+    await sendButton.click({ force: true })
+    await expect(input).toHaveValue(command)
+    await expect(remove).toBeVisible()
+    await expect(page.getByTestId('attachment-name')).toHaveText('note.txt')
+  }
+  await expect(page.getByTestId('composer-error')).toContainText('With attachments, the text goes to the model')
+  await shot(page, 'reference-command-attachment')
+  await page.getByTestId('attachment-remove').click()
+  await input.press('Enter')
+  await expect(sendButton).toBeDisabled()
+  await shot(page, 'reference-command-blocked')
+  expect(posts).toEqual([])
+  await remove.click()
+  await expect(page.getByTestId('composer-error')).toHaveCount(0)
+  const bash = page.waitForRequest('**/bash')
+  await input.press('Enter')
+  expect((await bash).postDataJSON()).toMatchObject({ command: 'echo private', excludeFromContext: true })
+  await expect(page.getByTestId('bash-run')).toContainText('private')
+  expect(posts.some(path => path.endsWith('/prompt'))).toBe(false)
+})
+
+test('an existing chat completes @ inline but never adds preview references to commands', async ({ page }) => {
+  await page.goto('/?project=app')
+  await send(page, 'before command')
+  const id = await sessionReady(page)
+  await expect(lastAssistantText(page)).toHaveText('ack: before command')
+  const input = composerInput(page)
+  const submissions: Array<string> = []
+  page.on('request', req => {
+    const path = new URL(req.url()).pathname
+    if (path.endsWith('/prompt') || path.endsWith('/bash')) {submissions.push(path)}
+  })
+  for (const prefix of ['look at', '/review', '!echo hello']) {
+    await input.fill(`${prefix} @READ`)
+    const option = page.getByRole('option', { name: 'README.md', exact: true })
+    await expect(option).toBeVisible()
+    if (prefix === '/review') {await input.press('Enter')}
+    else {await option.click()}
+    await expect(input).toHaveValue(`${prefix} @README.md `)
+    await expect(button(page, 'Remove reference to README.md')).toHaveCount(0)
+    await expect(page.getByTestId('send-button')).toBeEnabled()
+    await page.keyboard.insertText('more')
+    await expect(input).toHaveValue(`${prefix} @README.md more`)
+  }
+  await input.fill('!echo hello ')
+  await button(page, 'Open files').click()
+  await button(page, 'README.md').click()
+  await button(page, 'Reference in message').click()
+  await input.press('Enter')
+  await expect(input).toHaveValue('!echo hello ')
+  await expect(page.getByTestId('send-button')).toBeDisabled()
+  expect(submissions).toEqual([])
+  await button(page, 'Remove reference to README.md').click()
+  const bash = page.waitForRequest('**/bash')
+  await page.getByTestId('send-button').click()
+  expect((await bash).postDataJSON()).toMatchObject({ command: 'echo hello' })
+  await expect(page.getByTestId('bash-run')).toContainText('hello')
+  await button(page, 'Reference in message').click()
+  const saved = page.waitForResponse(response => response.url().endsWith('/draft') && response.request().postData()?.includes('/review') === true)
+  await input.fill('/review ')
+  await input.press('Enter')
+  await expect(page.getByTestId('send-button')).toBeDisabled()
+  expect((await saved).request().postDataJSON()).toEqual({ draft: '/review ' })
+  await page.reload()
+  expect(await sessionReady(page)).toBe(id)
+  await expect(input).toHaveValue('/review ')
+  await expect(page.getByTestId('user-message')).toHaveCount(1)
+  await page.getByTestId('send-button').click()
+  await expect(lastAssistantText(page)).toHaveText('Review the current diff.')
+})
+
+test('creating a project before the first message keeps text and uploads but drops the old file reference', async ({ page }) => {
+  await page.goto('/?project=app')
+  const picker = page.getByTestId('project-picker')
+  await expect(picker).toHaveText('app')
+  const projects: Array<string> = []
+  page.on('request', req => {
+    if (req.method() === 'POST' && new URL(req.url()).pathname === '/api/sessions') {projects.push(req.postDataJSON().project)}
+  })
+  const draft = 'keep  this draft\nwith its file'
+  const input = composerInput(page)
+  await input.fill(draft)
+  await page.getByTestId('attach-input').setInputFiles({ name: 'note.txt', mimeType: 'text/plain', buffer: Buffer.from('note') })
+  await button(page, 'Open files').click()
+  await button(page, 'README.md').click()
+  await button(page, 'Reference in message').click()
+  const remove = button(page, 'Remove reference to README.md')
+  await expect(remove).toBeVisible()
+  await picker.click()
+  await page.getByRole('menuitem', { name: 'New project…' }).click()
+  await page.getByTestId('new-project-name').fill('weekly-guard')
+  await page.getByTestId('new-project-submit').click()
+  await expect(picker).toHaveText('weekly-guard')
+  await expect(input).toHaveValue(draft)
+  await expect(remove).toHaveCount(0)
+  await expect(page.getByTestId('attachment-name')).toHaveText('note.txt')
+  expect(projects).toEqual([])
+  await shot(page, 'reference-new-project')
+  const sent = page.waitForRequest('**/prompt')
+  await page.getByTestId('send-button').click()
+  const body: PromptBody = (await sent).postDataJSON()
+  expect(projects).toEqual(['weekly-guard'])
+  expect(body.text).toBe(draft)
+  expect(body.attachments).toHaveLength(1)
+  await expect(lastAssistantText(page)).toContainText('Attached file note.txt:')
+})
+
+test('first @: choose, remove and change projects without deleting matching prose or uploading anything', async ({ page }) => {
+  const name = '周报-草案.md'
+  const path = `北区/${name}`
+  for (const region of ['北区', '南区']) {
+    const dir = join(e2eWorkspace, 'app', region)
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, name), region)
+  }
+  await page.goto('/?project=app')
+  const picker = page.getByTestId('project-picker')
+  await expect(picker).toHaveText('app')
+  const input = composerInput(page)
+  const draft = `保留手写 @${path}  和空格\n`
+  await page.getByTestId('attach-input').setInputFiles({ name: 'note.txt', mimeType: 'text/plain', buffer: Buffer.from('note') })
+  const selectFile = async () => {
+    await input.fill(`${draft}@周报-草`)
+    await expect(page.getByTestId('composer-option')).toHaveText([path, `南区/${name}`])
+    await input.press('Enter')
+    await expect(input).toHaveValue(draft)
+    await expect(button(page, `Remove reference to ${path}`)).toBeVisible()
+  }
+  await selectFile()
+  await button(page, `Remove reference to ${path}`).click()
+  await expect(input).toBeFocused()
+  await expect(input).toHaveValue(draft)
+  await expect(button(page, `Remove reference to ${path}`)).toHaveCount(0)
+  await selectFile()
+  const gate = Promise.withResolvers<void>()
+  await page.route('**/api/projects/app/files?q=*', async route => {
+    await gate.promise
+    await route.fulfill({ json: { files: [path] } })
+  })
+  const request = page.waitForRequest('**/api/projects/app/files?q=*')
+  await page.keyboard.insertText('@')
+  await request
+  await input.press('Escape')
+  await picker.click()
+  await page.getByRole('menuitem', { name: 'trusty' }).click()
+  await expect(picker).toHaveText('trusty')
+  gate.resolve()
+  await expect(button(page, `Remove reference to ${path}`)).toHaveCount(0)
+  await expect(page.getByTestId('attachment-name')).toHaveText('note.txt')
+  await expect(input).toHaveValue(`${draft}@`)
+  await input.fill(draft)
+  await input.fill(`${draft}@周报-草`)
+  await expect(page.getByTestId('composer-menu-empty')).toHaveText('No files')
+  await expect(page.getByTestId('composer-option')).toHaveCount(0)
+})
+
 for (const [width, height] of [[1440, 900], [768, 1024], [390, 844]] as const) {
   const viewport = width < 900 ? `simulated-${width}` : `desktop-${width}`
   test.describe(`project files before the first message (${viewport})`, () => {
     test.use({ viewport: { width, height }, hasTouch: width < 900, colorScheme: width === 768 ? 'dark' : 'light' })
+    test('reference the report in view, then continue in the same editor', async ({ page }) => {
+      const region = width === 1440 ? '北区' : '南区'
+      const path = `${region}/交付/周报.md`
+      const task = '把这份周报的验收时间改成周五三点'
+      const start = width === 390 ? '' : task.slice(0, 6)
+      for (const area of ['北区', '南区']) {
+        const dir = join(e2eWorkspace, 'app', area, '交付')
+        mkdirSync(dir, { recursive: true })
+        writeFileSync(join(dir, '周报.md'), `${area}验收`)
+      }
+      const posts: Array<string> = []
+      page.on('request', req => { if (req.method() === 'POST') {posts.push(new URL(req.url()).pathname)} })
+      await page.goto('/?project=app')
+      const input = composerInput(page)
+      await expect(page.getByTestId('project-picker')).toHaveText('app')
+      if (start) {
+        await input.fill(start)
+        await page.getByTestId('attach-input').setInputFiles({ name: 'note.txt', mimeType: 'text/plain', buffer: Buffer.from('note') })
+      }
+      for (const row of [button(page, 'Open files'), button(page, region), page.getByTitle(`${region}/交付`, { exact: true }), button(page, '周报.md')]) {
+        if (width < 900) {await row.tap()}
+        else {await row.click()}
+      }
+      const panel = page.getByRole('region', { name: 'Files' })
+      await expect(panel.getByRole('group', { name: path })).toHaveText(`${region}验收`)
+      const cite = button(page, 'Reference in message')
+      await shot(page, `${viewport}-cite`)
+      if (width < 900) {await cite.tap()}
+      else {await cite.press('Enter')}
+      await expect(input).toBeFocused()
+      await expect(panel).toHaveCount(width < 900 ? 0 : 1)
+      await expect(input).toHaveValue(start)
+      const composer = page.getByTestId('composer')
+      await expect(composer.getByText(`@${path}`, { exact: true })).toBeVisible()
+      await expect(button(page, `Remove reference to ${path}`)).toBeVisible()
+      await page.keyboard.insertText(task.slice(start.length))
+      await expect(input).toHaveValue(task)
+      await expectNoHorizontalOverflow(page)
+      await shot(page, `${viewport}-referenced`)
+      expect(posts).toEqual([])
+      const sent = page.waitForRequest('**/prompt')
+      await page.getByTestId('send-button').click()
+      const body: PromptBody = (await sent).postDataJSON()
+      expect(body.text).toBe(`@${path} ${task}`)
+      expect(body.attachments).toHaveLength(start ? 1 : 0)
+      await sessionReady(page)
+      await expect(lastAssistantText(page)).toContainText(`ack: @${path} ${task}`)
+      await expect(composer).not.toContainText(path)
+    })
+
     test('read an existing report and send the untouched draft in the selected project', async ({ page }) => {
       const dir = join(e2eWorkspace, 'app', '交付')
       const report = '本周进展：联调完成。\n下周计划：验收。'

@@ -6,6 +6,7 @@ import { props } from '@stylexjs/stylex'
 import { useNavigate } from '@tanstack/react-router'
 import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
+import { flushSync } from 'react-dom'
 import { api } from '../api'
 import { currentLogin } from '../api-fetch'
 import { BrandMark } from '../brand-mark'
@@ -19,7 +20,7 @@ import type { Ask, AskAnswer } from './asks';
 import { oversizeMessage } from './attachments-client'
 import { Composer } from './composer';
 import type { PiChoices } from './composer';
-import { shellCommand } from './composer-model'
+import { fileMention, shellCommand } from './composer-model'
 import type { BuiltinCommand } from './composer-model';
 import { useUnsent } from './unsent'
 import { ProjectBrief } from './project-brief'
@@ -30,7 +31,8 @@ import { MarkdownExportStatus } from './markdown-export-status'
 import { useMarkdownExport } from './use-markdown-export'
 import { FileIndex } from './file-index'
 import { FilePanel, PreviewContext } from './file-preview';
-import type { FileScope, PreviewTarget } from './file-preview';
+import type { PreviewTarget } from './file-preview';
+import type { FileScope } from './use-file-search'
 import { ShareSessionDialog } from './share-session-dialog'
 import { LoadingSkeleton, LoadingStatus } from './loading-skeleton'
 import { MessageList } from './message-list'
@@ -142,7 +144,19 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   const transcriptSearchTriggerRef = useRef<HTMLButtonElement>(null)
   const [renameSignal, setRenameSignal] = useState(0)
   const [sheetRename, setSheetRename] = useState(false)
+  const composerInput = useRef<HTMLTextAreaElement>(null)
   const [draft, setDraft] = useState('')
+  const [references, setReferences] = useState<ReadonlyArray<string>>([])
+  const addReference = (path: string) => setReferences((paths) => paths.includes(path) ? paths : [...paths, path])
+  const replaceDraft = (text: string) => {
+    setReferences([])
+    setDraft(text)
+  }
+  const commandDraft = /^[!/]/.test(draft.trimStart())
+  const referenceConflict = references.length > 0 && commandDraft
+  // A reopened draft is editable text, not chips. Never turn a command into an @-prefixed prompt on save.
+  const prompt = references.length && !commandDraft ? `${references.map(fileMention).join(' ')} ${draft}` : draft
+  const [movingTo, setMovingTo] = useState<string>()
   const [draftFor, setDraftFor] = useState<string | undefined>(undefined)
   const [localAsks, setLocalAsks] = useState<ReadonlyArray<Ask>>([])
   const [announcement, setAnnouncement] = useState<string | DialogFeedback>('')
@@ -151,6 +165,9 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   const [commandsOpen, setCommandsOpen] = useState(false)
   const deleted = trash.deleted
   const [attachments, setAttachments] = useState<ReadonlyArray<File>>([])
+  const conflictMessage = referenceConflict
+    ? t(attachments.length && draft.trimStart().startsWith('!') ? 'compose.shellReferences' : 'compose.commandReferences')
+    : undefined
   const [composerError, setComposerError] = useState<string | undefined>(undefined)
   const [deleteTarget, setDeleteTarget] = useState<Project | null>(null)
   const [newProjectOpen, setNewProjectOpen] = useState(false)
@@ -188,7 +205,6 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
     [cwd, fileIndex],
   )
   const loaded = ready && draftFor === sessionId
-  const draftSave = useDraftSave(sessionId, draft, loaded, snapshot?.draft)
   const agentRestarting = isChatAgentRestarting(sessionId, load, rail.restarting)
 
   const loadProjects = () => {
@@ -216,12 +232,14 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   const [previousRoute, setPreviousRoute] = useState(routeId)
   if (previousRoute !== routeId) {
     setPreviousRoute(routeId)
+    setMovingTo(undefined)
     if (typeof announcement !== 'string') {setAnnouncement('')}
     setClosedDialog(undefined)
     setChoices(undefined)
     setChosenThinking(undefined)
     setSharingId(undefined)
     setAttachments([])
+    setReferences([])
     setPreview(null)
     setComposerError(undefined)
   }
@@ -242,7 +260,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   }, [load.status])
 
   if (snapshot && draftFor !== snapshot.session.id) {
-    setDraft(snapshot.draft)
+    replaceDraft(snapshot.draft)
     setDraftFor(snapshot.session.id)
     setHiddenNotices(new Set(snapshot.view.notices.map((notice) => notice.id)))
   }
@@ -251,7 +269,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   const [previousEditorId, setPreviousEditorId] = useState<string>()
   if (previousEditorId !== editorText?.id) {
     setPreviousEditorId(editorText?.id)
-    if (editorText) {setDraft(editorText.text)}
+    if (editorText) {replaceDraft(editorText.text)}
   }
 
   const running = view?.running ?? false
@@ -312,6 +330,8 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   const hadContent = sessionId !== undefined && (sessionId === contentSession || hasMessages || snapshotHasMessages)
   if (hadContent && sessionId !== contentSession) {setContentSession(sessionId)}
   const firstPrompt = sessionId === undefined || (ready && !hadContent && asks.length === 0)
+  // Only a started conversation is pinned to its project. Save its references as ordinary editable @ text.
+  const draftSave = useDraftSave(sessionId, hadContent ? prompt : draft, loaded, snapshot?.draft)
   const visibleSessions = sessions.filter((session) => session.id !== deleted?.id && (
     session.archived || session.hasMessages || session.waiting || session.result || session.id === activeId || rail.unconfirmed.has(session.id)
   ))
@@ -350,7 +370,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   const panel = sessionId === undefined && projectPanel?.project === currentProject ? projectPanel.kind : undefined
   if (projectPanel && !panel) {setProjectPanel(undefined)}
   const unsent = useUnsent(currentProject)
-  const plainFirst = sessionId === undefined && created === undefined && !attachments.length && !shellCommand(draft) && !draft.trimStart().startsWith('/')
+  const plainFirst = sessionId === undefined && created === undefined && !attachments.length && !shellCommand(prompt) && !prompt.trimStart().startsWith('/')
   // Only an actual empty project list means the workspace root is the default.
   const awaitingProject = plainFirst && routeProject === undefined && projectList === undefined
   const settingsModel = settings?.models.find((entry) => modelKey(entry) === settings.model)
@@ -358,14 +378,19 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   const startModel = chosenModel ?? settingsModel
   const startThinking = chosenThinking ?? startModel?.thinkingLevel
   const activeProject = projects.find((project) => project.id === currentProject)
+  // A move keeps the session id; wait for its new snapshot before accepting another selection or send.
+  const movingProject = movingTo !== undefined
+  if (movingProject && ready && currentProject === movingTo) {setMovingTo(undefined)}
+  const editorDisabled = starting || movingProject || (sessionId !== undefined && !loaded)
   const fileScope = useMemo<FileScope | undefined>(() => {
-    if (sessionId !== undefined) {return ready ? { kind: 'session', id: sessionId } : undefined}
+    if (sessionId !== undefined) {return ready && !movingProject ? { kind: 'session', id: sessionId } : undefined}
     return activeProject ? { kind: 'project', id: activeProject.id } : undefined
-  }, [sessionId, ready, activeProject])
+  }, [sessionId, ready, activeProject, movingProject])
   const [previewProject, setPreviewProject] = useState(currentProject)
-  if (currentProject !== previewProject) {
+  if (currentProject !== previewProject && (sessionId === undefined || ready)) {
     setPreviewProject(currentProject)
     setPreview(null)
+    setReferences([])
   }
   /** A remembered scope whose project is gone falls back to every project. */
   const activeScope = projects.some((project) => project.id === scope) ? scope : allProjects
@@ -403,7 +428,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
     setCreated(undefined)
     setStartError(undefined)
     setStarting(false)
-    setDraft('')
+    replaceDraft('')
     setAttachments([])
     setDraftFor(undefined)
     setLocalAsks([])
@@ -416,7 +441,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   }
 
   const switchProject = async (project: string) => {
-    if (hasMessages) {return}
+    if (hasMessages || movingProject) {return}
     memory.leave()
     setComposerError(undefined)
     selectScope(project)
@@ -427,12 +452,14 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
       return
     }
     draftSave.flush()
+    setMovingTo(project)
     try {
       await api.sessions.setProject(sessionId, project)
       forget(`session:${sessionId}:`)
       setChoices(undefined)
       reload()
     } catch (error) {
+      setMovingTo(undefined)
       setComposerError(message(error))
     }
   }
@@ -465,7 +492,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
     memory.leave()
     setCreatingProject(true)
     setProjectError(undefined)
-    const moveCurrent = ready && !hasMessages && sessionId !== undefined
+    const moveCurrent = sessionId === undefined || (ready && !hasMessages)
     const created = await api.createProject({ name: trimmed }).catch((error: unknown) => {
       setProjectError(message(error))
       return undefined
@@ -645,11 +672,11 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   /** The first message: starts a session for it, then sends it from the session page, where Pi's own questions can open. */
   const startSession = async (text: string, files: ReadonlyArray<File>, behavior?: 'followUp') => {
     if (awaitingProject || (plainFirst && unsent.full)) {return}
-    const finish = plainFirst ? unsent.begin(currentProject, draft, () => {
+    const finish = plainFirst ? unsent.begin(currentProject, prompt, () => {
       creation.current++
       setStarting(false)
       setStartError(undefined)
-      setDraft('')
+      replaceDraft('')
     }) : undefined
     const attempt = ++creation.current
     setStarting(true)
@@ -672,7 +699,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
     }
     if (id !== undefined && creation.current === attempt) {
       setCreated(id)
-      setDraft('')
+      replaceDraft('')
       setAttachments([])
       void submit({ id: crypto.randomUUID(), session: id, text, files, behavior }, made, made && !removed ? observe?.(made) : undefined)
       await goTo(id).catch((error: unknown) => {
@@ -684,9 +711,8 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   }
 
   const send = (behavior?: 'followUp') => {
-    const text = draft.trim()
-    const busy = sessionId === undefined ? starting : !loaded
-    if ((!text && attachments.length === 0) || busy) {return}
+    const text = prompt.trim()
+    if ((!text && attachments.length === 0) || editorDisabled || referenceConflict) {return}
     const oversize = attachments.map((file) => oversizeMessage(file, t)).find(Boolean)
     if (oversize) {return setComposerError(oversize)}
     setComposerError(undefined)
@@ -695,7 +721,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
       return
     }
     setHiddenNotices(new Set(view?.notices.map((notice) => notice.id)))
-    setDraft('')
+    replaceDraft('')
     setAttachments([])
     transcriptWindow.leave()
     reading.cancel()
@@ -873,8 +899,15 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
     />
   )
 
+  const referencePreview = (path: string) => {
+    addReference(path)
+    // Remove the modal before focusing, still inside the tap that can raise the keyboard.
+    if (stacked) {flushSync(() => setPreview(null))}
+    composerInput.current?.focus()
+  }
   const filePanel = preview && fileScope ? (
     <FilePanel key={`${fileScope.kind}:${fileScope.id}`} mobile={stacked} selectSession={selectSession} scope={fileScope} target={preview.target}
+      reference={editorDisabled ? undefined : referencePreview}
       open={(target) => setPreview({ target })} back={() => setPreview({ target: null })} close={closePreview} />
   ) : null
 
@@ -1192,14 +1225,18 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
                   </pre>
                 ))}
             </div>
-            {startError ? <div role="alert" {...props(styles.status)}>{startError}<Button onClick={() => send()}>{t('common.retry')}</Button></div> : null}
+            {startError ? <div role="alert" {...props(styles.status)}>{startError}<Button disabled={referenceConflict} onClick={() => send()}>{t('common.retry')}</Button></div> : null}
             <Composer
-              sessionId={sessionId}
-              sendDisabled={starting || awaitingProject || (sessionId !== undefined && !loaded) || sending}
-              disabled={starting || (sessionId !== undefined && !loaded)}
+              inputRef={composerInput}
+              fileScope={fileScope}
+              references={references}
+              onReference={hadContent ? undefined : addReference}
+              onRemoveReference={(path) => setReferences((paths) => paths.filter((item) => item !== path))}
+              sendDisabled={editorDisabled || awaitingProject || sending || referenceConflict}
+              disabled={editorDisabled}
               focusRequest={focusRequest}
               attachments={attachments}
-              error={composerError}
+              error={conflictMessage ?? composerError}
               stats={stats}
               speed={speed}
               onAttach={(files) => {
@@ -1258,7 +1295,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
 
       {sharingId === activeId && sharingId ? <ShareSessionDialog id={sharingId} shared={!!(activeSession ?? snapshot?.session)?.shared} close={() => setSharingId(undefined)} /> : null}
       {filePanel && stacked ? (
-        <Dialog fullScreen open title={t('nav.files')} closeLabel={t('nav.closeFiles')} onOpenChange={(open) => { if (!open) {closePreview()} }}>
+        <Dialog fullScreen open title={t('nav.files')} closeLabel={preview?.target ? undefined : t('nav.closeFiles')} onOpenChange={(open) => { if (!open) {closePreview()} }}>
           {filePanel}
         </Dialog>
       ) : null}
