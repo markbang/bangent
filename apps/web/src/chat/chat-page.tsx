@@ -1153,7 +1153,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
             {reading.waiting ? (
               <div {...props(page.column, styles.messages)}><p role="status" {...props(styles.notice)}>{t('transcript.loading')}</p></div>
             ) : hasMessages || transcriptWindow.start || transcriptWindow.apart ? (
-              <div ref={observeContent} {...props(page.column, styles.messages)}>
+              <div ref={observeContent} {...props(page.column, styles.messages)} style={{ minHeight: reading.previewHeight }}>
                 {history && base > 0 ? <HistoryEdgeSpace /> : null}
                 {transcriptWindow.start ? <HistoryEdge side="start" root={scrollRef} {...transcriptWindow.start} onLoad={transcriptWindow.start.load} /> : null}
                 {snapshot && !archived && !activeSession?.shared ? <FirstMemory session={snapshot.session} /> : null}
@@ -1167,7 +1167,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
           </div>
           {location ? <PreviewContext value={previewContext}><HistoryMatchView key={`${location.highlight.messageId}:${location.highlight.messageSlot}:${location.highlight.stepId}:${location.highlight.slot}:${location.highlight.range.start}`} location={location} /></PreviewContext> : null}
           {!location && !firstPrompt && hasMessages && !reading.waiting ? <ScrollRail container={scrollRef} /> : null}
-          {!location && !firstPrompt && hasMessages && (reading.waiting || showJump) ? (
+          {!location && !firstPrompt && hasMessages && (reading.waiting || reading.previewHeight || showJump) ? (
             <div {...props(styles.jumpWrap)}>
               <Button
                 variant="line"

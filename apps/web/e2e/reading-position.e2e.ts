@@ -229,6 +229,35 @@ test('returns to an ordinary position across reopen, a session switch, and brows
   expect(await storage()).toEqual(saved)
 })
 
+test('keeps the saved row when a taller viewport needs an append missing from the preview', async ({ page, baseURL }) => {
+  const { create, turn } = await fixture(page, baseURL!)
+  const id = await create('Taller viewport')
+  const other = await create('Other viewport')
+  for (let i = 0; i < 6; i++) {await turn(id, `Reading ${i} ${line.repeat(8)}`)}
+  await turn(other, 'Another conversation')
+  const ui = thread(page)
+  await page.setViewportSize({ width: 1366, height: 665 })
+  await page.goto(`/s/${id}`)
+  await ui.ready(id, 'Reading 5')
+  await ui.port.hover()
+  await page.mouse.wheel(0, -145)
+  await expect(ui.jump).toBeVisible()
+  const saved = await ui.read()
+  expect(saved.id).toBeTruthy()
+  expect(saved.gap).toBeLessThan(290)
+
+  await ui.select('Other viewport')
+  await ui.ready(other, 'Another conversation')
+  await page.setViewportSize({ width: 1366, height: 955 })
+  await turn(id, `Appended while away ${line.repeat(20)}`)
+  await ui.cachedReturn(id, 'Taller viewport', saved)
+  await ui.ready(id, 'Appended while away')
+  await ui.same(saved, 'the actual append fills the new space')
+  await page.reload()
+  await ui.ready(id, 'Appended while away')
+  await ui.same(saved, 'the preview did not forget the position')
+})
+
 test('seeks a far compact page with bounded versioned history; newer navigation wins and a replaced transcript follows the tail', async ({ page, baseURL }) => {
   test.setTimeout(120_000)
   const { api, create, turn } = await fixture(page, baseURL!)

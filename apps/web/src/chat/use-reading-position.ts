@@ -6,7 +6,7 @@ import { measurePosition, readingIndex, readingKey, readPosition, readReadingPag
 import type { ReadingPage, ReadingPosition } from './reading-position'
 import type { SessionLoad } from './use-session'
 
-type RestoredPage = ReadingPage & { visit: object; key: string }
+type RestoredPage = ReadingPage & { visit: object; key: string; previewHeight?: number }
 type Attempt = { controller: AbortController; timeout: ReturnType<typeof setTimeout>; position: ReadingPosition; page?: RestoredPage }
 type Visit = { key?: string; snapshot?: SessionSnapshot | undefined; attempted: boolean; attempt?: Attempt; write?: { timer: ReturnType<typeof setTimeout>; run: () => void } }
 
@@ -106,18 +106,27 @@ export function useReadingPosition({ session, owner, snapshot, cached, paused, n
     const position = readPosition(key)
     const index = position && readingIndex(position.id)
     const here = index !== undefined && index >= source.base && index < source.base + source.view.messages.length
-    // The preview can place a known row, but only the new snapshot can invalidate it or supply a cursor.
-    if (cached && position && !here) {
-      setRestoring(cached)
-      return
+    if (cached && position) {
+      if (!here) {setRestoring(cached); return}
+      const top = scrollTopForPosition(scroll, position)
+      if (top === undefined || top < -2 || top > scroll.scrollHeight) {return}
+      // A taller viewport can need rows not in the preview yet. Leave just enough room below the
+      // cached text, then check the real extent on arrival unless the reader has already moved.
+      if (!page) {
+        const height = Math.ceil(top + scroll.clientHeight)
+        const short = height > scroll.scrollHeight + 2
+        setRestored({ base: cached.base, messages: cached.view.messages, key, visit: marker, ...(short && { previewHeight: height }) })
+        if (short) {return}
+      }
+      lockAt(top)
+      if (page?.previewHeight) {return}
     }
     visit.attempted = true
     decide()
     setRestoring(undefined)
-    if (!position) {return}
-    if (here) {
-      // Keep the visible prefix when the fresh tail arrives. A newer scroll in this visit must win.
-      if (apply(position) && cached) {setRestored({ base: cached.base, messages: cached.view.messages, key, visit: marker })}
+    if (!position || cached) {return}
+    if (here || page?.previewHeight) {
+      if (!apply(position)) {setRestored(undefined)}
       return
     }
     if (!snapshot?.before || index === undefined || index >= source.base) {
@@ -175,5 +184,6 @@ export function useReadingPosition({ session, owner, snapshot, cached, paused, n
 
   const undecided = key !== undefined && (decided?.marker !== marker || decided.key !== key)
   const pending = restoring === marker || (cached !== undefined && restoring === cached)
-  return { page, waiting: pending && !page, restoring: pending || undecided, extendPage, cancel, release, record }
+  const previewHeight = cached ? page?.previewHeight : undefined
+  return { page, previewHeight, waiting: pending && !page, restoring: pending || undecided, extendPage, cancel, release, record }
 }
