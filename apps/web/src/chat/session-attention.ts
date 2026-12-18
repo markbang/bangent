@@ -7,9 +7,17 @@ export function sessionStatus(session: SessionListEntry) {
 
 // The marker can land on the metrics row. Check the text fragments of the
 // final line, not its full-width block (empty space beside a reply may overlap).
-function coveringDialog(root: HTMLElement) {
-  const dialogs = document.querySelectorAll('[role="dialog"]')
-  if (!dialogs.length) {return}
+function coveringLayer(root: HTMLElement, marker: DOMRect) {
+  const layers = document.querySelectorAll('[role="dialog"], [popover]')
+  if (!layers.length) {return}
+  const overlaps = (line: DOMRect) => {
+    for (const layer of layers) {
+      const box = layer.getBoundingClientRect()
+      if (box.bottom > line.top && box.top < line.bottom && box.right > line.left && box.left < line.right) {return layer}
+    }
+  }
+  const cover = overlaps(marker)
+  if (cover) {return cover}
   const row = root.querySelector('[data-result-content]')
   if (!row) {return}
   const text = document.createTreeWalker(row, NodeFilter.SHOW_TEXT)
@@ -21,10 +29,8 @@ function coveringDialog(root: HTMLElement) {
       if (!line.width || !line.height) {continue}
       last ??= line
       if (line.bottom <= last.top) {return}
-      for (const dialog of dialogs) {
-        const box = dialog.getBoundingClientRect()
-        if (box.bottom > line.top && box.top < line.bottom && box.right > line.left && box.left < line.right) {return dialog}
-      }
+      const layer = overlaps(line)
+      if (layer) {return layer}
     }
   }
 }
@@ -36,14 +42,14 @@ export function observeResultEnd(root: HTMLElement, read: () => void) {
   const changes = new ResizeObserver(() => check())
   const visible = () => {
     if (!root.contains(end) || root.closest('[inert], [aria-hidden="true"]')) {return false}
-    const dialog = coveringDialog(root)
-    if (dialog) {
+    const rect = end.getBoundingClientRect()
+    const layer = coveringLayer(root, rect)
+    if (layer) {
       // Removing the popover resizes it to zero without moving the transcript.
-      changes.observe(dialog)
+      changes.observe(layer)
       return false
     }
     changes.disconnect()
-    const rect = end.getBoundingClientRect()
     const port = root.getBoundingClientRect()
     const top = viewport?.offsetTop ?? 0
     const left = viewport?.offsetLeft ?? 0
@@ -54,9 +60,13 @@ export function observeResultEnd(root: HTMLElement, read: () => void) {
   let frame = 0
   const check = () => {
     cancelAnimationFrame(frame)
-    // Intersection reports layout, not a presented frame. Recheck across a paint.
+    // rAF runs before paint. Let input queued during the second presentation
+    // interrupt the visit before committing the still-visible result.
     frame = requestAnimationFrame(() => {
-      if (visible()) {frame = requestAnimationFrame(() => {if (visible()) {read()}})}
+      if (!visible()) {return}
+      frame = requestAnimationFrame(() => {
+        if (visible()) {frame = requestAnimationFrame(() => {if (visible()) {read()}})}
+      })
     })
   }
   const observer = new IntersectionObserver((entries) => {
