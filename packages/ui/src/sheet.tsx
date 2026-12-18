@@ -115,7 +115,7 @@ export function Sheet({ trigger, triggerLabel, side = 'end', title, closeLabel, 
       }
       if (!reduced && open && from) {
         const motion = { duration: 140, easing: 'ease-out' }
-        popup.current?.animate({ translate: [from.translate, '0px'] }, motion)
+        popup.current?.animate({ translate: [from.translate, '0'] }, motion)
         backdrop.current?.animate({ opacity: [from.opacity, '1'] }, motion)
       }
     })
