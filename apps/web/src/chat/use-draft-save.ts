@@ -22,7 +22,7 @@ function openDraft(id: string): Draft {
   const current = () => scope === pending && login()
   let latest: string | undefined
   let confirmed: string | undefined
-  let writing = false
+  let writing: AbortController | undefined
   const draft: Draft = {
     current,
     restore: (remote) => current() ? latest ?? remote : remote,
@@ -31,21 +31,28 @@ function openDraft(id: string): Draft {
       latest = text
     },
     async flush(keepalive = false) {
-      if (writing || latest === undefined || latest === confirmed || !current()) {return}
+      if (latest === undefined || !current()) {return}
+      if (writing) {
+        // Only pagehide cannot wait for the queue. Replace even a write that the user has since undone.
+        if (!keepalive) {return}
+        writing.abort()
+      } else if (latest === confirmed) {return}
       const text = latest
-      writing = true
+      const request = new AbortController()
+      writing = request
       pending.set(id, draft)
       try {
-        await api.sessions.saveDraft(id, text, { keepalive })
+        await api.sessions.saveDraft(id, text, { keepalive, signal: request.signal })
+        if (request.signal.aborted) {return}
         confirmed = text
       } catch (error) {
+        if (request.signal.aborted) {return}
         confirmed = undefined
         warn('Saving the draft failed', error)
       }
-      writing = false
+      writing = undefined
       if (pending.get(id) !== draft) {return}
-      // Never race two PUTs for the same chat. An edit or clear supersedes the in-flight text.
-      if (latest !== text) {void draft.flush(keepalive)}
+      if (latest !== text) {void draft.flush()}
       else if (confirmed === text) {pending.delete(id)}
     },
   }

@@ -5,7 +5,7 @@ import type { Locator, Page } from '@playwright/test';
 import { iconNames } from '../../../packages/ui/src/icon-names'
 import { createClient, csrfCookie, csrfHeader, parseCursor, previewTextLimit } from '@bangent/sdk'
 import type { PromptBody } from '@bangent/sdk'
-import { e2eWorkspace } from './owner'
+import { e2eOwner, e2eWorkspace } from './owner'
 
 const screenshotDir = process.env.CHAT_UI_SCREENSHOT_DIR ?? join(process.cwd(), 'docs/spikes/artifacts/chat-ui')
 
@@ -1525,6 +1525,78 @@ for (const readLast of [false, true]) {
     expect(writes).toBe(2)
   })
 }
+
+test('a reload saves the latest edit while the first draft write is still on its way', async ({ page }) => {
+  const api = await ownerApi(page)
+  const { id } = await api.sessions.create({ project: 'app' })
+  await page.goto(`/s/${id}`)
+  const input = composerInput(page)
+  const held = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  await page.route(`**/sessions/${id}/draft`, async (route) => {
+    held.resolve()
+    await release.promise
+    await route.continue()
+  }, { times: 1 })
+  try {
+    await input.fill('北门')
+    await held.promise
+    await input.fill('北门禁停')
+    expect((await api.sessions.get(id)).draft).toBe('')
+    await page.reload({ waitUntil: 'commit' })
+  } finally {
+    release.resolve()
+  }
+  await expect(input).toHaveValue('北门禁停')
+  expect((await api.sessions.get(id)).draft).toBe('北门禁停')
+})
+
+test('an open chat checks the new login before accepting edits and never retries the previous login’s draft', async ({ page, context, baseURL }) => {
+  // A new login revokes the session it replaces. Keep the suite's shared login intact.
+  await context.clearCookies()
+  const login = async () => {
+    const response = await context.request.post('/api/auth/login', { headers: { origin: baseURL! }, data: e2eOwner })
+    expect(response.ok()).toBe(true)
+  }
+  await login()
+  const api = await ownerApi(page)
+  const { id } = await api.sessions.create({ project: 'app' })
+  await api.sessions.saveDraft(id, '已保存')
+  await page.goto(`/s/${id}`)
+  const input = composerInput(page)
+  await expect(input).toHaveValue('已保存')
+  const path = `**/sessions/${id}/draft`
+  const writes: Array<unknown> = []
+  await page.route(path, (route) => {
+    writes.push(route.request().postDataJSON())
+    return writes.length === 1 ? route.fulfill({ status: 403 }) : route.continue()
+  })
+  const rejected = page.waitForResponse(path)
+  await input.fill('未保存的旧稿')
+  expect((await rejected).status()).toBe(403)
+
+  const release = Promise.withResolvers<void>()
+  const snapshot = `**/sessions/${id}?compact=1`
+  await page.route(snapshot, async (route) => { await release.promise; await route.continue() })
+  try {
+    const request = page.waitForRequest(snapshot)
+    await login()
+    await page.bringToFront()
+    await request
+    await expect(input).toBeDisabled()
+    await expect(input).toHaveValue('')
+  } finally {
+    release.resolve()
+  }
+  await expect(input).toBeEnabled()
+  await expect(input).toHaveValue('已保存')
+  const saved = page.waitForResponse(path)
+  await input.fill('新登录的新稿')
+  expect((await saved).ok()).toBe(true)
+  expect(writes).toEqual([{ draft: '未保存的旧稿' }, { draft: '新登录的新稿' }])
+  const current = await ownerApi(page)
+  expect((await current.sessions.get(id)).draft).toBe('新登录的新稿')
+})
 
 test('a session keeps its conversation and draft across reloads; an unknown one falls back', async ({ page }) => {
   const errors = trackErrors(page)
