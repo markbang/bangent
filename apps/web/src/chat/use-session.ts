@@ -245,6 +245,12 @@ export function createSessionSync(options: {
     let fresh = true
     while (live()) {
       try {
+        // A resumed idle stream can send only heartbeats. Revalidate a pending
+        // result against a fresh snapshot, keeping the joined reading window.
+        if (reconnecting && cursor !== null && view.resultId && !view.running) {
+          recovering = true
+          cursor = null
+        }
         if (fresh || cursor === null) {
           if (!(await fetchSnapshot())) {return}
           fresh = false

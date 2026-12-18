@@ -123,19 +123,21 @@ export function Sheet({ trigger, triggerLabel, side = 'end', title, closeLabel, 
   useLayoutEffect(() => {
     const sheet = popup.current
     if (!navigation || open || !sheet) {return}
-    // The exiting sheet is already inert. A touch behind it must not focus
-    // the editor or activate a hidden action; the opener can reverse the exit.
+    // The exiting sheet is inert. Capture a covered press on a neutral target
+    // through release, even if the sheet unmounts before the pointer comes up.
     const guard = new AbortController()
-    const block = (event: TouchEvent) => {
-      const touch = event.changedTouches[0]
-      if (!touch || (opener.current && event.composedPath().includes(opener.current))) {return}
+    const block = (event: PointerEvent | TouchEvent) => {
+      const point = 'changedTouches' in event ? event.changedTouches[0] : event
+      if (!point || (opener.current && event.composedPath().includes(opener.current))) {return}
       const { left, right, top, bottom } = sheet.getBoundingClientRect()
-      if (touch.clientX >= left && touch.clientX < right && touch.clientY >= top && touch.clientY < bottom) {
-        event.preventDefault()
-        event.stopPropagation()
-      }
+      if (point.clientX < left || point.clientX >= right || point.clientY < top || point.clientY >= bottom) {return}
+      event.preventDefault()
+      event.stopPropagation()
+      if ('pointerId' in event) {document.documentElement.setPointerCapture(event.pointerId)}
     }
-    document.addEventListener('touchstart', block, { capture: true, passive: false, signal: guard.signal })
+    const options = { capture: true, passive: false, signal: guard.signal }
+    document.addEventListener('pointerdown', block, options)
+    document.addEventListener('touchstart', block, options)
     void Promise.allSettled(sheet.getAnimations().map(animation => animation.finished)).then(() => guard.abort())
     return () => guard.abort()
   }, [navigation, open])

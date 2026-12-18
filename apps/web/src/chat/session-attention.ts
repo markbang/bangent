@@ -5,12 +5,44 @@ export function sessionStatus(session: SessionListEntry) {
   return session.result?.outcome ?? (session.running ? 'running' : undefined)
 }
 
+// The marker can land on the metrics row. Check the text fragments of the
+// final line, not its full-width block (empty space beside a reply may overlap).
+function coveringDialog(root: HTMLElement) {
+  const dialogs = document.querySelectorAll('[role="dialog"]')
+  if (!dialogs.length) {return}
+  const row = root.querySelector('[data-result-content]')
+  if (!row) {return}
+  const text = document.createTreeWalker(row, NodeFilter.SHOW_TEXT)
+  const range = document.createRange()
+  let last: DOMRect | undefined
+  for (let node = text.lastChild(); node; node = text.previousNode()) {
+    range.selectNodeContents(node)
+    for (const line of Array.from(range.getClientRects()).reverse()) {
+      if (!line.width || !line.height) {continue}
+      last ??= line
+      if (line.bottom <= last.top) {return}
+      for (const dialog of dialogs) {
+        const box = dialog.getBoundingClientRect()
+        if (box.bottom > line.top && box.top < line.bottom && box.right > line.left && box.left < line.right) {return dialog}
+      }
+    }
+  }
+}
+
 export function observeResultEnd(root: HTMLElement, read: () => void) {
   const end = root.querySelector('[data-result-end]')
   if (!end) {return}
   const viewport = window.visualViewport
+  const changes = new ResizeObserver(() => check())
   const visible = () => {
     if (!root.contains(end) || root.closest('[inert], [aria-hidden="true"]')) {return false}
+    const dialog = coveringDialog(root)
+    if (dialog) {
+      // Removing the popover resizes it to zero without moving the transcript.
+      changes.observe(dialog)
+      return false
+    }
+    changes.disconnect()
     const rect = end.getBoundingClientRect()
     const port = root.getBoundingClientRect()
     const top = viewport?.offsetTop ?? 0
@@ -37,6 +69,7 @@ export function observeResultEnd(root: HTMLElement, read: () => void) {
   return () => {
     cancelAnimationFrame(frame)
     observer.disconnect()
+    changes.disconnect()
     viewport?.removeEventListener('resize', check)
     viewport?.removeEventListener('scroll', check)
   }
@@ -44,7 +77,7 @@ export function observeResultEnd(root: HTMLElement, read: () => void) {
 
 /** Watch only the result delivered to the open transcript, never a possibly newer list entry. */
 export function watchResult(
-  page: Pick<Document, 'visibilityState' | 'addEventListener' | 'removeEventListener'>,
+  page: Pick<Document, 'visibilityState' | 'hasFocus' | 'addEventListener' | 'removeEventListener'> & { defaultView: EventTarget | null },
   sessionId: string | undefined,
   resultId: string | undefined,
   observe: (read: () => void) => (() => void) | undefined,
@@ -55,12 +88,13 @@ export function watchResult(
   let sent = false
   let disconnect: (() => void) | undefined
   let visit = 0
+  const foreground = () => page.visibilityState === 'visible' && page.hasFocus()
   const update = () => {
     const current = ++visit
     disconnect?.()
-    if (sent || page.visibilityState !== 'visible') {return}
+    if (sent || !foreground()) {return}
     disconnect = observe(() => {
-      if (sent || visit !== current || page.visibilityState !== 'visible') {return}
+      if (sent || visit !== current || !foreground()) {return}
       sent = true
       disconnect?.()
       void acknowledge(sessionId, resultId).catch((error: unknown) => {
@@ -69,11 +103,15 @@ export function watchResult(
       })
     })
   }
+  page.defaultView?.addEventListener('blur', update)
+  page.defaultView?.addEventListener('focus', update)
   page.addEventListener('visibilitychange', update)
   update()
   return () => {
     visit++
     disconnect?.()
+    page.defaultView?.removeEventListener('blur', update)
+    page.defaultView?.removeEventListener('focus', update)
     page.removeEventListener('visibilitychange', update)
   }
 }

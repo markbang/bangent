@@ -655,21 +655,22 @@ test.describe('touch session selection', () => {
 
   test('keeps a reduced-motion row under a held finger from the first hit', async ({ page, baseURL }) => {
     const { create, turn } = await fixture(page, baseURL!)
-    const id = await create('Dock inventory')
+    const title = `Dock inventory ${Date.now()}`
+    const id = await create(title)
     await turn(id, 'count the ropes')
     await page.emulateMedia({ reducedMotion: 'reduce' })
     await page.goto('/')
     const touch = await page.context().newCDPSession(page)
-    const row = page.getByTestId('session-row').filter({ hasText: 'Dock inventory' })
+    const row = page.getByTestId('session-row').filter({ hasText: title })
     await page.getByTestId('sessions-trigger').tap()
-    const point = await page.waitForFunction(() => {
-      const button = Array.from(document.querySelectorAll('[data-testid="session-row"]')).find(node => node.textContent?.includes('Dock inventory'))
+    const point = await page.waitForFunction(label => {
+      const button = Array.from(document.querySelectorAll('[data-testid="session-row"]')).find(node => node.textContent?.includes(label))
       if (!button) {return}
       const rect = button.getBoundingClientRect()
       const x = rect.x + rect.width / 2
       const y = rect.y + rect.height / 2
       if (button.contains(document.elementFromPoint(x, y))) {return { x, y, left: rect.left }}
-    })
+    }, title)
     const { x, y, left } = (await point.jsonValue())!
     await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] })
     await page.evaluate(() => new Promise(resolve => {requestAnimationFrame(() => requestAnimationFrame(resolve))}))
@@ -684,9 +685,11 @@ test.describe('touch session selection', () => {
     const { api, create, turn } = await fixture(page, baseURL!)
     const a = await create('Packing')
     await turn(a, 'packing checklist')
-    const b = await create('Harbour')
+    const harbour = `Harbour ${Date.now()}`
+    const b = await create(harbour)
     await turn(b, 'four ropes missing')
-    const c = await create('Friday')
+    const friday = `Friday ${Date.now()}`
+    const c = await create(friday)
     await turn(c, 'reserve the front row')
     const unread = async () => (await api.list()).sessions.find(item => item.id === b)?.result?.id
     const result = await unread()
@@ -702,19 +705,85 @@ test.describe('touch session selection', () => {
     const touch = await page.context().newCDPSession(page)
     const box = (await trigger.boundingBox())!
     await trigger.tap()
-    await row('Harbour').tap()
+    await row(harbour).tap()
     await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: box.x + box.width / 2, y: box.y + box.height / 2 }] })
     await expect(page.getByTestId('assistant-text').last()).toContainText('four ropes missing')
     await expect(page.getByTestId('sessions-sheet')).toBeHidden()
     await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
-    await row('Friday').tap()
+    await row(friday).tap()
     await expect(page.getByTestId('assistant-text').last()).toContainText('reserve the front row')
     expect(receipts).toEqual([])
     expect(await unread()).toBe(result)
     await trigger.tap()
-    await row('Harbour').tap()
+    await row(harbour).tap()
     await expect(page.getByTestId('assistant-text').last()).toContainText('four ropes missing')
     await expect.poll(unread).toBeUndefined()
     expect(receipts).toEqual([result])
+  })
+})
+
+test.describe('touch session selection boundaries', () => {
+  test.use({ viewport: { width: 390, height: 844 } })
+
+  test('a mouse press behind the retreating sheet cannot open the model picker, even if released later', async ({ page, baseURL }) => {
+    const { create, turn } = await fixture(page, baseURL!)
+    const a = await create('Old shift')
+    await turn(a, 'yesterday')
+    const title = `Next shift ${Date.now()}`
+    const b = await create(title)
+    await turn(b, 'tomorrow')
+    await page.goto(`/s/${a}`)
+    const model = page.getByTestId('model-button')
+    await expect(model).toBeEnabled()
+    const box = (await model.boundingBox())!
+    const x = box.x + box.width / 2
+    const y = box.y + box.height / 2
+    await page.getByTestId('sessions-trigger').click()
+    const row = page.getByTestId('session-row').filter({ hasText: title })
+    await row.hover()
+    await page.mouse.down()
+    const hit = page.evaluate(() => new Promise<boolean>(resolve => {
+      window.addEventListener('pointerdown', event => {
+        const rect = document.querySelector('[data-testid="sessions-sheet"]')?.getBoundingClientRect()
+        resolve(!!rect && event.clientX < rect.right && event.clientY < rect.bottom)
+      }, { capture: true, once: true })
+    }))
+    await page.mouse.up()
+    await page.mouse.move(x, y)
+    await page.mouse.down()
+    await expect(page.getByTestId('sessions-sheet')).toBeHidden()
+    await page.mouse.up()
+    expect(await hit).toBe(true)
+    await expect(page.getByTestId('assistant-text').last()).toContainText('tomorrow')
+    const search = page.getByRole('combobox', { name: 'Search models' })
+    await expect(search).toBeHidden()
+    await page.mouse.click(x, y)
+    await expect(search).toBeFocused()
+  })
+
+  test('usage covering the end of a reply defers its receipt until dismissal without scrolling', async ({ page, baseURL }) => {
+    const { create, turn, api } = await fixture(page, baseURL!)
+    const id = await create('Delivery desk')
+    await turn(id, 'inventory')
+    const unread = async () => (await api.list()).sessions.find(item => item.id === id)?.result?.id
+    await page.goto(`/s/${id}`)
+    await expect.poll(unread).toBeUndefined()
+    await page.getByTestId('context-usage').click()
+    await turn(id, `Delivery\n${'✓\n'.repeat(12)}four ropes missing`)
+    const answer = page.getByTestId('assistant-text').last()
+    await expect(answer).toContainText('four ropes missing')
+    await expect(page.getByRole('dialog')).toBeVisible()
+    const hits = await answer.evaluate(async node => {
+      await new Promise(resolve => {requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(resolve)))})
+      const range = document.createRange()
+      range.selectNodeContents(node)
+      const last = Array.from(range.getClientRects()).at(-1)!
+      const y = last.y + last.height / 2
+      return [last.left + 1, last.right - 1].map(x => node.contains(document.elementFromPoint(x, y)))
+    })
+    expect(hits).toEqual([true, false])
+    expect(await unread()).toBeTruthy()
+    await page.keyboard.press('Escape')
+    await expect.poll(unread).toBeUndefined()
   })
 })
