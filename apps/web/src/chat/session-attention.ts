@@ -8,11 +8,38 @@ export function sessionStatus(session: SessionListEntry) {
 export function observeResultEnd(root: HTMLElement, read: () => void) {
   const end = root.querySelector('[data-result-end]')
   if (!end) {return}
+  const viewport = window.visualViewport
+  const visible = () => {
+    if (!root.contains(end) || root.closest('[inert], [aria-hidden="true"]')) {return false}
+    const rect = end.getBoundingClientRect()
+    const port = root.getBoundingClientRect()
+    const top = viewport?.offsetTop ?? 0
+    const left = viewport?.offsetLeft ?? 0
+    return rect.height > 0 && rect.width > 0 && rect.top >= Math.max(port.top, top) && rect.left >= Math.max(port.left, left) &&
+      rect.bottom <= Math.min(port.bottom, top + (viewport?.height ?? innerHeight)) && rect.right <= Math.min(port.right, left + (viewport?.width ?? innerWidth)) &&
+      end.parentElement?.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2))
+  }
+  let frame = 0
+  const check = () => {
+    cancelAnimationFrame(frame)
+    // Intersection reports layout, not a presented frame. Recheck across a paint.
+    frame = requestAnimationFrame(() => {
+      if (visible()) {frame = requestAnimationFrame(() => {if (visible()) {read()}})}
+    })
+  }
   const observer = new IntersectionObserver((entries) => {
-    if (entries.at(-1)?.intersectionRatio === 1) {read()}
-  }, { root, threshold: 1 })
+    if (entries.at(-1)?.intersectionRatio === 1) {check()}
+    else {cancelAnimationFrame(frame)}
+  }, { threshold: 1 })
   observer.observe(end)
-  return () => observer.disconnect()
+  viewport?.addEventListener('resize', check)
+  viewport?.addEventListener('scroll', check)
+  return () => {
+    cancelAnimationFrame(frame)
+    observer.disconnect()
+    viewport?.removeEventListener('resize', check)
+    viewport?.removeEventListener('scroll', check)
+  }
 }
 
 /** Watch only the result delivered to the open transcript, never a possibly newer list entry. */

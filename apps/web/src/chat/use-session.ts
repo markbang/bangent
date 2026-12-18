@@ -21,6 +21,7 @@ export type SessionLoad =
       resetReading?: true
       view: SessionView
       connected: boolean
+      reconnecting?: true
       restarting: boolean
       /** Pi's index of `view.messages[0]`: a page loaded before it is prepended here, so block ids stay absolute. */
       base: number
@@ -87,6 +88,7 @@ export function createSessionSync(options: {
   let base = 0
   let before: string | null = null
   let connected = false
+  let reconnecting = false
   let restarting = false
   let traceEpoch: string | undefined
   let recovering = false
@@ -99,7 +101,7 @@ export function createSessionSync(options: {
       options.onLoad(restarting ? { status: 'loading', restarting: true } : { status: 'loading' })
       return
     }
-    options.onLoad({ status: 'ready', snapshot, view, connected, restarting, base, before, ...(traceEpoch !== undefined && { traceEpoch }), ...(resetReading && { resetReading: true }) })
+    options.onLoad({ status: 'ready', snapshot, view, connected, restarting, base, before, ...(reconnecting && { reconnecting: true }), ...(traceEpoch !== undefined && { traceEpoch }), ...(resetReading && { resetReading: true }) })
   }
 
   const schedule = () => {
@@ -109,6 +111,7 @@ export function createSessionSync(options: {
 
   const restart = () => {
     cursor = null
+    reconnecting = true
     traceEpoch = undefined
     recovering = false
     stream?.abort()
@@ -148,6 +151,7 @@ export function createSessionSync(options: {
     recovering = false
     restarting = false
     traceEpoch = next.traceEpoch
+    reconnecting = false
     snapshot = next
     cursor = next.cursor
     publish()
@@ -162,7 +166,8 @@ export function createSessionSync(options: {
     try {
       for await (const { cursor: next, record } of client.events(options.sessionId, cursor, { compact: true, signal })) {
         if (signal.aborted) {return 'dropped'}
-        if (!connected || restarting) {
+        if (!connected || reconnecting || restarting) {
+          reconnecting = false
           connected = true
           restarting = false
           schedule()
@@ -247,6 +252,7 @@ export function createSessionSync(options: {
         const ended = await follow()
         if (ended === 'moved') {return}
         connected = false
+        reconnecting = snapshot?.cursor !== null
         if (ended === 'reset') {
           cursor = null
           publish()
@@ -258,6 +264,7 @@ export function createSessionSync(options: {
         if (!live()) {return}
         options.onDisconnect?.()
         connected = false
+        reconnecting = true
         restarting = isAgentRestarting(error)
         if (restarting) {cursor = null; traceEpoch = undefined; recovering = false}
         publish()

@@ -649,3 +649,72 @@ test.describe('scrolling pages a restored compact history window both ways', () 
     })
   }
 })
+
+test.describe('touch session selection', () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
+
+  test('keeps a reduced-motion row under a held finger from the first hit', async ({ page, baseURL }) => {
+    const { create, turn } = await fixture(page, baseURL!)
+    const id = await create('Dock inventory')
+    await turn(id, 'count the ropes')
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await page.goto('/')
+    const touch = await page.context().newCDPSession(page)
+    const row = page.getByTestId('session-row').filter({ hasText: 'Dock inventory' })
+    await page.getByTestId('sessions-trigger').tap()
+    const point = await page.waitForFunction(() => {
+      const button = Array.from(document.querySelectorAll('[data-testid="session-row"]')).find(node => node.textContent?.includes('Dock inventory'))
+      if (!button) {return}
+      const rect = button.getBoundingClientRect()
+      const x = rect.x + rect.width / 2
+      const y = rect.y + rect.height / 2
+      if (button.contains(document.elementFromPoint(x, y))) {return { x, y, left: rect.left }}
+    })
+    const { x, y, left } = (await point.jsonValue())!
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] })
+    await page.evaluate(() => new Promise(resolve => {requestAnimationFrame(() => requestAnimationFrame(resolve))}))
+    expect(new URL(page.url()).pathname).toBe('/')
+    expect((await row.boundingBox())?.x).toBe(left)
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    await page.waitForURL(`**/s/${id}`)
+    await expect(page.getByTestId('assistant-text').last()).toContainText('count the ropes')
+  })
+
+  test('an interrupted visit keeps the reply unread until a real return to its end', async ({ page, baseURL }) => {
+    const { api, create, turn } = await fixture(page, baseURL!)
+    const a = await create('Packing')
+    await turn(a, 'packing checklist')
+    const b = await create('Harbour')
+    await turn(b, 'four ropes missing')
+    const c = await create('Friday')
+    await turn(c, 'reserve the front row')
+    const unread = async () => (await api.list()).sessions.find(item => item.id === b)?.result?.id
+    const result = await unread()
+    expect(result).toBeTruthy()
+    const receipts: Array<string> = []
+    page.on('request', request => {
+      if (request.url().endsWith(`/sessions/${b}/result/ack`)) {receipts.push(request.postDataJSON().resultId)}
+    })
+    await page.goto(`/s/${a}`)
+    await expect(page.getByTestId('assistant-text').last()).toContainText('packing checklist')
+    const trigger = page.getByTestId('sessions-trigger')
+    const row = (title: string) => page.getByTestId('session-row').filter({ hasText: title })
+    const touch = await page.context().newCDPSession(page)
+    const box = (await trigger.boundingBox())!
+    await trigger.tap()
+    await row('Harbour').tap()
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: box.x + box.width / 2, y: box.y + box.height / 2 }] })
+    await expect(page.getByTestId('assistant-text').last()).toContainText('four ropes missing')
+    await expect(page.getByTestId('sessions-sheet')).toBeHidden()
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    await row('Friday').tap()
+    await expect(page.getByTestId('assistant-text').last()).toContainText('reserve the front row')
+    expect(receipts).toEqual([])
+    expect(await unread()).toBe(result)
+    await trigger.tap()
+    await row('Harbour').tap()
+    await expect(page.getByTestId('assistant-text').last()).toContainText('four ropes missing')
+    await expect.poll(unread).toBeUndefined()
+    expect(receipts).toEqual([result])
+  })
+})

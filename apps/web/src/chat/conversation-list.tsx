@@ -491,6 +491,7 @@ export function ConversationList({
         block
         variant="quiet"
         data-testid="session-row"
+        data-chat-navigation=""
         data-archived={isArchivedRow ? 'true' : undefined}
         title={project ? `${label} — ${project}` : label}
         aria-current={current ? 'page' : undefined}

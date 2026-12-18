@@ -122,7 +122,30 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   const [projectList, setProjects] = useState<ReadonlyArray<Project> | undefined>(() => peek<ProjectList>('projects')?.projects)
   const [listFailed, setListFailed] = useState(false)
   const projects = projectList ?? noProjects
-  const [sheetOpen, setSheetOpen] = useState(false)
+  const [sheetOpen, showSheet] = useState(false)
+  const [sheetPresent, setSheetPresent] = useState(false)
+  const [navigating, setNavigating] = useState(false)
+  const setSheetOpen = (open: boolean) => {
+    showSheet(open)
+    if (open) {setSheetPresent(true)}
+  }
+  useLayoutEffect(() => {
+    const down = (event: PointerEvent) => {
+      if (event.isPrimary && event.button === 0 && event.composedPath().some(node => isEventHtmlElement(node) && node.hasAttribute('data-chat-navigation'))) {setNavigating(true)}
+    }
+    const up = (event: PointerEvent) => {if (event.isPrimary) {setNavigating(false)}}
+    const reset = () => setNavigating(false)
+    document.addEventListener('pointerdown', down, true)
+    document.addEventListener('pointerup', up, true)
+    document.addEventListener('pointercancel', up, true)
+    window.addEventListener('blur', reset)
+    return () => {
+      document.removeEventListener('pointerdown', down, true)
+      document.removeEventListener('pointerup', up, true)
+      document.removeEventListener('pointercancel', up, true)
+      window.removeEventListener('blur', reset)
+    }
+  }, [])
   /** The file panel: closed, open on the file list (`target` null), or open on one file. */
   const [preview, setPreview] = useState<{ target: PreviewTarget | null } | null>(null)
   const trigger = useRef<HTMLElement | null>(null)
@@ -372,12 +395,20 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   const focusAsk = asks.length > 0 && desk() && !covered && !draft &&
     (document.activeElement === document.body || !!document.activeElement?.closest('footer form'))
   const readingHistory = reading.restoring || transcriptWindow.apart || showJump
-  const resultId = covered || readingHistory ? undefined : view?.resultId
+  const acknowledged = useRef<string | undefined>(undefined)
+  const resultId = covered || sheetPresent || navigating || readingHistory || running || agentRestarting || sending || !ready || load.reconnecting ? undefined : view?.resultId
   useLayoutEffect(() => {
     const root = scrollRef.current
-    if (!root) {return}
+    if (!root || acknowledged.current === resultId) {return}
     return watchResult(document, sessionId, resultId, (read) => observeResultEnd(root, read),
-      api.sessions.acknowledgeResult, (error) => warn('Marking a chat result as read failed', error))
+      async (id, result) => {
+        acknowledged.current = result
+        try {await api.sessions.acknowledgeResult(id, result)}
+        catch (error) {
+          if (acknowledged.current === result) {acknowledged.current = undefined}
+          throw error
+        }
+      }, (error) => warn('Marking a chat result as read failed', error))
   }, [sessionId, resultId, scrollRef])
 
   const needsAttention = visibleSessions.some((session) => session.waiting || session.result)
@@ -1020,8 +1051,10 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
       <Pane id="chat-pane" minSize={size.chatPaneMin} className={props(styles.pane).className}>
       <main aria-busy={sessionId !== undefined && !ready} {...props(styles.main)}>
         <header {...props(page.column, styles.header)}>
-          <div {...props(styles.mobileOnly)}>
+          <div data-chat-navigation="" {...props(styles.mobileOnly)}>
             <Sheet
+              navigation
+              onOpenChangeComplete={setSheetPresent}
               side="start"
               trigger={<IconButton name="panel-left" size={20} label={t('nav.openSessions')} />}
               title={t('nav.sessions')}
