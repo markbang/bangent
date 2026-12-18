@@ -1270,12 +1270,107 @@ test('an unconfirmed first message can be reopened from a fresh list after switc
   expect(new Set(sent).size).toBe(1)
 })
 
+async function holdSnapshot(page: Page, id: string) {
+  const snapshot = Promise.withResolvers<void>()
+  await page.route(`**/sessions/${id}?compact=1`, async (route) => {
+    await snapshot.promise
+    await route.continue()
+  }, { times: 1 })
+  return snapshot
+}
+
+test('reading a new result keeps its title and the next target in place without interrupting search', async ({ page }) => {
+  const api = await ownerApi(page)
+  const previous = await api.sessions.create({ project: 'app' })
+  await api.sessions.prompt(previous.id, { text: 'Blue harbour equipment handover' })
+  await expect.poll(async () => (await api.sessions.get(previous.id)).view.resultId).toBeTruthy()
+  const { id } = await api.sessions.create({ project: 'app' })
+  const title = 'C区 · 青原开场时间'
+  await api.sessions.prompt(id, { text: title })
+  await expect.poll(async () => (await api.sessions.get(id)).view.resultId).toBeTruthy()
+  await api.sessions.rename(id, title)
+  await api.sessions.saveDraft(id, 'C区：确认入口')
+  await open(page)
+  const rows = sidebar(page).getByTestId('session-row')
+  const target = rows.filter({ hasText: title })
+  const neighbour = rows.filter({ hasText: 'Blue harbour equipment' })
+  await expect(target).toContainText('New reply')
+  const measure = async () => ({
+    row: await target.boundingBox(),
+    next: await neighbour.boundingBox(),
+    title: await target.getByText(title, { exact: true }).evaluate((node) => ({ width: node.clientWidth, text: node.scrollWidth })),
+  })
+  const before = await measure()
+  expect(before.title.text).toBe(before.title.width)
+  const snapshot = await holdSnapshot(page, id)
+  const search = sidebar(page).getByTestId('session-search')
+  const actions = page.locator('main header button:visible')
+  try {
+    await target.click()
+    await expect(page.getByTestId('transcript-skeleton')).toBeVisible()
+    await expect(target).toHaveAttribute('aria-current', 'page')
+    await expect(page.locator('main h1')).toHaveText(title)
+    await expect(composerInput(page)).toBeDisabled()
+    await expect(page.getByTestId('send-button')).toBeDisabled()
+    await expect(actions).toHaveCount(3)
+    await expect(page.locator('main header button:visible:disabled')).toHaveCount(3)
+    await search.click()
+  } finally {snapshot.resolve()}
+  await expect(lastAssistantText(page)).toContainText(title)
+  await expect(composerInput(page)).toHaveValue('C区：确认入口')
+  await expect(target).not.toContainText('New reply')
+  await expect(actions).toHaveCount(3)
+  await expect(page.locator('main header button:visible:enabled')).toHaveCount(3)
+  expect(await measure()).toEqual(before)
+  await page.keyboard.insertText('specific gate query')
+  await expect(search).toHaveValue('specific gate query')
+  await expect(composerInput(page)).toHaveValue('C区：确认入口')
+  await expect(sidebar(page)).toContainText('No matching sessions')
+  await search.press('Escape')
+  await expect(neighbour).toBeVisible()
+  await neighbour.focus()
+  await expect(neighbour).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(lastAssistantText(page)).toContainText('Blue harbour equipment')
+  await expect(neighbour).toBeFocused()
+  await expect(composerInput(page)).toHaveValue('')
+})
+
+test('a question arriving after a second search leaves its title and the search cursor alone', async ({ page }) => {
+  const api = await ownerApi(page)
+  const { id } = await api.sessions.create({ project: 'app' })
+  const title = 'West Gate access / 门禁时间'
+  await api.sessions.prompt(id, { text: '[[project_default: {"action":"add","text":"Meet at west"}]]' })
+  await expect.poll(async () => (await api.sessions.get(id)).view.dialogs.length).toBeGreaterThan(0)
+  await api.sessions.rename(id, title)
+  await open(page)
+  const search = sidebar(page).getByTestId('session-search')
+  await search.fill('West Gate')
+  const target = sidebar(page).getByTestId('session-row').filter({ hasText: title })
+  await expect(target).toContainText('Needs input')
+  const snapshot = await holdSnapshot(page, id)
+  try {
+    await target.click()
+    await expect(page.getByTestId('transcript-skeleton')).toBeVisible()
+    await expect(sidebar(page).getByTestId('scope-trigger')).toContainText('app')
+    await search.fill('no other gate matches this')
+    await expect(sidebar(page)).toContainText('No matching sessions')
+    await expect(page.locator('main h1')).toHaveText(title)
+  } finally {snapshot.resolve()}
+  await expect(page.getByTestId('ask-yes')).toBeVisible()
+  await page.keyboard.type('!')
+  await expect(search).toHaveValue('no other gate matches this!')
+  await page.getByTestId('ask-no').click()
+  await expect(page.getByTestId('ask')).toHaveCount(0)
+})
+
 test('rename rolls back and a visited transcript renders before its snapshot', async ({ page }) => {
   await open(page)
   await newChat(page)
   await send(page, 'cached conversation')
   const first = await sessionReady(page)
   await expect(lastAssistantText(page)).toHaveText('ack: cached conversation')
+  await composerInput(page).fill('First draft')
   await newChat(page)
   await send(page, 'original title')
   const second = await sessionReady(page)
@@ -1294,13 +1389,17 @@ test('rename rolls back and a visited transcript renders before its snapshot', a
   patch.resolve()
   await expect(page.locator('main h1')).toHaveText('original title')
   await expect(page.getByTestId('composer-error')).toBeVisible()
-  const snapshot = Promise.withResolvers<void>()
-  await page.route((url) => url.pathname === `/api/sessions/${first}`, async (route) => { await snapshot.promise; await route.continue() }, { times: 1 })
+  const snapshot = await holdSnapshot(page, first)
   await sidebar(page).getByTestId('session-row').filter({ hasText: 'cached conversation' }).click()
   await expect(page.getByTestId('transcript-skeleton')).toHaveCount(0)
   await expect(lastAssistantText(page)).toHaveText('ack: cached conversation')
+  await expect(composerInput(page)).toHaveValue('First draft')
+  await expect(composerInput(page)).toBeDisabled()
+  await expect(page.getByTestId('send-button')).toBeDisabled()
   snapshot.resolve()
   await sessionReady(page)
+  await expect(composerInput(page)).toHaveValue('First draft')
+  await expect(composerInput(page)).toBeFocused()
 })
 
 test('attachments: an image goes with the prompt and shows in it; an oversize file is refused before sending', async ({ page }) => {

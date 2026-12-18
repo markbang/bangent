@@ -40,7 +40,7 @@ export interface ConversationListProps {
   scope: string
   onSelectScope: (scope: string) => void
   /** `pointer` is true for a click, false for Enter or Space, which keep the keyboard in the list. */
-  onSelect: (id: string, pointer: boolean) => void
+  onSelect: (id: string, pointer: boolean, project?: string) => void
   onRename: (id: string, title: string) => void
   onRestore?: (id: string) => void
   restoringIds?: ReadonlySet<string>
@@ -178,21 +178,16 @@ const styles = create({
     textOverflow: 'ellipsis',
     whiteSpace: 'nowrap',
   },
-  stackedRow: {
+  session: {
     flexDirection: 'column',
     alignItems: 'stretch',
     gap: 0,
   },
-  stackedMeta: {
-    marginInlineStart: 0,
-    minWidth: 0,
-  },
-  stackedProject: { flexShrink: 1 },
+  pressed: { backgroundColor: color.surfacePressed },
   attention: { color: color.iris },
   failure: { color: color.bad },
   statusLabel: {
     flexShrink: 0,
-    marginInlineEnd: 'auto',
     fontSize: type.captionSize,
     lineHeight: type.captionLineHeight,
     color: color.ink3,
@@ -214,11 +209,12 @@ const styles = create({
     alignItems: 'center',
     flexShrink: 0,
     gap: space.sm,
-    marginInlineStart: space.sm,
+    minWidth: 0,
+    fontSize: type.captionSize,
+    minHeight: `${type.captionLineHeight}em`,
   },
   project: {
-    flexShrink: 0,
-    maxWidth: '7rem',
+    minWidth: 0,
     overflow: 'hidden',
     textOverflow: 'ellipsis',
     whiteSpace: 'nowrap',
@@ -228,6 +224,7 @@ const styles = create({
   },
   time: {
     flexShrink: 0,
+    marginInlineStart: 'auto',
     minInlineSize: '4ch',
     textAlign: 'end',
     fontVariantNumeric: 'tabular-nums',
@@ -413,6 +410,7 @@ export function ConversationList({
   const { locale, t } = useI18n()
   const now = useSessionNow()
   const [pickerOpen, setPickerOpen] = useState(false)
+  const [pressed, setPressed] = useState<string>()
   const [editing, setEditing] = useState<{ id: string; value: string; initial: string } | null>(null)
   const settled = useRef<typeof editing>(null)
   const inputRef = useRef<HTMLInputElement>(null)
@@ -484,7 +482,6 @@ export function ConversationList({
   const renderSessionRow = (session: Session, isArchivedRow = false) => {
     const pending = unconfirmed.get(session.id)
     const status = sessionStatus(session)
-    const stacked = !!pending || (!!status && status !== 'running')
     const label = pending && session.title === untitled && !session.hasMessages ? pending : sessionLabel(session.title, session.hasMessages, t)
     const current = session.id === activeId
     const project = labelled ? projectName(session.project) : undefined
@@ -497,27 +494,30 @@ export function ConversationList({
         data-archived={isArchivedRow ? 'true' : undefined}
         title={project ? `${label} — ${project}` : label}
         aria-current={current ? 'page' : undefined}
-        style={[railStyles.item, styles.row, stacked && styles.stackedRow, isArchivedRow && onRestore !== undefined && styles.archivedRowButton, current && railStyles.current]}
+        style={[railStyles.item, styles.row, styles.session, isArchivedRow && onRestore !== undefined && styles.archivedRowButton, current && railStyles.current, pressed === session.id && styles.pressed]}
+        onPointerDown={(event) => {
+          if (event.isPrimary && event.pointerType === 'touch') {setPressed(session.id)}
+        }}
+        onPointerCancel={() => setPressed(undefined)}
+        onPointerUp={() => setPressed(undefined)}
+        onPointerLeave={() => setPressed(undefined)}
         ref={(node: HTMLButtonElement | null) => {
           if (node) {rowRefs.current.set(session.id, node)}
           else {rowRefs.current.delete(session.id)}
         }}
-        onClick={(event) => {
-          onSelect(session.id, event.detail > 0)
-          if (needle !== '') {onSelectScope(session.project)}
-        }}
+        onClick={(event) => onSelect(session.id, event.detail > 0, needle ? session.project : undefined)}
         onDoubleClick={() => startEditing(session)}
         onKeyDown={(event) => onRowKeyDown(event, session)}
       >
         <span {...props(styles.title, !pending && !session.hasMessages && styles.placeholder)}>{label}</span>
-        {stacked || project || session.hasMessages || session.running ? (
-          <span {...props(styles.meta, stacked && styles.stackedMeta)}>
+        {status || pending || project || time ? (
+          <span {...props(styles.meta)}>
+            {project ? <span data-testid="session-project" {...props(styles.project)}>{project}</span> : null}
             {status && status !== 'running' ? <span {...props(styles.statusLabel, status === 'error' ? styles.failure : styles.attention)}>
               {t(`nav.${status}`)}
             </span> : pending ? <span {...props(styles.statusLabel)}>
               {t('nav.unconfirmed')}{pendingIds.length > 1 ? ` ${pendingIds.indexOf(session.id) + 1}` : ''}
             </span> : null}
-            {project ? <span data-testid="session-project" {...props(styles.project, stacked && styles.stackedProject)}>{project}</span> : null}
             {time ? (
               <span data-testid="session-time" title={time.title} {...props(styles.time, !current && styles.timeIdle)}>
                 {time.label}

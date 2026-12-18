@@ -123,7 +123,6 @@ export const styles = create({
     flexShrink: 0,
     gap: space.sm,
     paddingBlock: { default: space.lg, [breakpoint.compact]: 0 },
-    /** Holds the height of the action icons, which only render once the session has loaded. */
     minBlockSize: {
       default: `calc(${space.lg} * 2 + ${size.iconButton})`,
       [breakpoint.compact]: size.touchTarget,

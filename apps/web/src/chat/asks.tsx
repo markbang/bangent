@@ -172,7 +172,7 @@ function Options({ label, options, onPick, onCancel, autoFocus = true }: { label
 }
 
 /** Escape cancels an inline ask. In a dialog it only dismisses the preview. */
-export function AskStack({ asks, onAnswer, inDialog = false }: { asks: ReadonlyArray<Ask>; onAnswer: (ask: Ask, answer: AskAnswer) => void; inDialog?: boolean }) {
+export function AskStack({ asks, onAnswer, inDialog = false, autoFocus = !inDialog }: { asks: ReadonlyArray<Ask>; onAnswer: (ask: Ask, answer: AskAnswer) => void; inDialog?: boolean; autoFocus?: boolean }) {
   const { t } = useI18n()
   const ask = asks[0]
   if (!ask) {return null}
@@ -194,14 +194,14 @@ export function AskStack({ asks, onAnswer, inDialog = false }: { asks: ReadonlyA
         ) : null}
       </div>
       {ask.kind === 'dialog' ? (
-        <DialogBody key={ask.dialog.id} autoFocus={!inDialog} dialog={ask.dialog} onAnswer={(answer) => onAnswer(ask, { kind: 'dialog', answer })} />
+        <DialogBody key={ask.dialog.id} autoFocus={autoFocus} dialog={ask.dialog} onAnswer={(answer) => onAnswer(ask, { kind: 'dialog', answer })} />
       ) : ask.kind === 'pick' ? (
-        <Options label={ask.question} options={ask.options} onPick={(value) => onAnswer(ask, { kind: 'pick', value })} onCancel={() => onAnswer(ask, cancelOf(ask))} />
+        <Options autoFocus={autoFocus} label={ask.question} options={ask.options} onPick={(value) => onAnswer(ask, { kind: 'pick', value })} onCancel={() => onAnswer(ask, cancelOf(ask))} />
       ) : (
         <>
           <p data-testid="ask-detail" {...props(styles.detail)}>{ask.question.cwd}</p>
           <div {...props(styles.actions)}>
-            <Button variant="quiet" data-testid="trust-folder" autoFocus onClick={() => onAnswer(ask, { kind: 'trust', choice: 'trust' })}>
+            <Button variant="quiet" data-testid="trust-folder" autoFocus={autoFocus} onClick={() => onAnswer(ask, { kind: 'trust', choice: 'trust' })}>
               {t('ask.trust')}
             </Button>
             {ask.question.parent ? (

@@ -33,7 +33,7 @@ const idleLoad: SessionLoad = { status: 'loading' }
 
 /** A visited transcript outlives the page that showed it; a snapshot replaces it on the next visit. */
 type Transcript = { view: SessionView; base: number; traceEpoch: string }
-const history = new Map<string, Transcript & { owner: string; sameLogin: () => boolean }>()
+const history = new Map<string, Transcript & { draft: string; owner: string; sameLogin: () => boolean }>()
 if (typeof window !== 'undefined') {window.addEventListener(loginEnded, () => history.clear())}
 
 /** The Pi message index a history cursor names; `null` means the whole transcript is loaded. */
@@ -286,9 +286,9 @@ export function useSession(sessionId: string | undefined, { owner, onMoved }: { 
   const memory = useFirstMemory()
   const visit = useMemo(() => ({ sessionId, owner }), [sessionId, owner])
   const cached = sessionId ? history.get(sessionId) : undefined
-  const visible = useRef<(Transcript & { snapshot: SessionSnapshot }) | undefined>(undefined)
-  const rememberWindow = useCallback((snapshot: SessionSnapshot, traceEpoch: string, view: SessionView, base: number) => {
-    visible.current = { snapshot, traceEpoch, view, base }
+  const visible = useRef<(Transcript & { snapshot: SessionSnapshot; draft: string }) | undefined>(undefined)
+  const rememberWindow = useCallback((snapshot: SessionSnapshot, traceEpoch: string, view: SessionView, base: number, draft: string) => {
+    visible.current = { snapshot, traceEpoch, view, base, draft }
   }, [])
   const [result, setResult] = useState<{ visit: typeof visit; load: SessionLoad }>()
   const generation = useRef(0)
@@ -354,8 +354,8 @@ export function useSession(sessionId: string | undefined, { owner, onMoved }: { 
       if (snapshot?.session.id === sessionId && owner && traceEpoch && !ended && sameLogin()) {
         // A restored stretch may be several pages away from the live tail. Remember the one the owner saw.
         const shown = visible.current
-        const saved = shown?.snapshot === snapshot && shown.traceEpoch === traceEpoch ? shown : { view, base }
-        history.set(sessionId, { view: saved.view, base: saved.base, traceEpoch, owner, sameLogin })
+        const saved = shown?.snapshot === snapshot && shown.traceEpoch === traceEpoch ? shown : { view, base, draft: '' }
+        history.set(sessionId, { view: saved.view, base: saved.base, draft: saved.draft, traceEpoch, owner, sameLogin })
         if (history.size > 8) {
           const oldest = history.keys().next()
           if (!oldest.done) {history.delete(oldest.value)}

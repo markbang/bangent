@@ -111,8 +111,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
    * On a desk, the new-session page and a session picked with the pointer open with the cursor in the composer; a phone waits
    * for a tap rather than raise its keyboard.
    */
-  const [focusRequest, setFocusRequest] = useState<number | undefined>(() =>
-    desk() && (routeId === undefined || routeId === rail.picked) ? 0 : undefined)
+  const [focusRequest, setFocusRequest] = useState<number | undefined>(() => desk() && routeId === undefined ? 0 : undefined)
   const [starting, setStarting] = useState(false)
   const [startError, setStartError] = useState<string>()
   const [settings, setSettings] = useState<SettingsView | undefined>(() => peek<SettingsView>('settings'))
@@ -238,6 +237,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   if (previousRoute !== routeId) {
     setPreviousRoute(routeId)
     setMovingTo(undefined)
+    setLocalAsks([])
     if (typeof announcement !== 'string') {setAnnouncement('')}
     setClosedDialog(undefined)
     setChoices(undefined)
@@ -260,6 +260,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
     }
     void (async () => {
       const list = await api.sessions.list({ limit: 50 })
+      if (sessionRef.current !== sessionId) {return}
       const fallback = list.sessions.find((entry) => !entry.archived && entry.hasMessages && entry.id !== sessionId)
       if (sessionId !== trash.deleted?.id) {trash.setGone(true)}
       if (fallback) {await goTo(fallback.id, true)}
@@ -319,9 +320,9 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   })
   useLayoutEffect(() => {
     if (ready && load.traceEpoch && transcriptWindow.view && !reading.waiting) {
-      rememberWindow(load.snapshot, load.traceEpoch, transcriptWindow.view, transcriptWindow.base)
+      rememberWindow(load.snapshot, load.traceEpoch, transcriptWindow.view, transcriptWindow.base, prompt)
     }
-  }, [ready, load, transcriptWindow.view, transcriptWindow.base, reading.waiting, rememberWindow])
+  }, [ready, load, transcriptWindow.view, transcriptWindow.base, reading.waiting, rememberWindow, prompt])
   const sessionsRef = useRef<HTMLElement>(null)
   const onThreadScroll = () => {
     const pinned = onScroll()
@@ -359,9 +360,16 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   const archiveAction = archived ? t('nav.restoreSession') : t('nav.archiveSession')
   const renameAction = t('nav.renameSession')
   const deleteAction = t('nav.deleteSession')
-  const activeLabel = sessionId === undefined ? t('nav.newSession') : activeSession ? sessionLabel(activeSession.title, activeSession.hasMessages, t) : snapshot ? sessionLabel(snapshot.session.title, hasMessages, t) : ''
+  // A new rail search clears its page, not the title of the conversation being opened.
+  const [opening, setOpening] = useState<typeof activeSession>()
+  if (!ready && activeSession && opening?.id !== activeId) {setOpening(activeSession)}
+  else if (opening && (ready || opening.id !== activeId)) {setOpening(undefined)}
+  const heading = activeSession ?? (opening?.id === activeId && !ready ? opening : undefined)
+  const activeLabel = sessionId === undefined ? t('nav.newSession') : heading ? sessionLabel(heading.title, heading.hasMessages, t) : snapshot ? sessionLabel(snapshot.session.title, hasMessages, t) : ''
   const hasModal = sheetOpen || newProjectOpen || deleteTarget !== null || sharingId !== undefined || commandsOpen
   const covered = hasModal || (stacked && preview !== null) || searchOpen || location !== undefined
+  const focusAsk = asks.length > 0 && desk() && !covered && !draft &&
+    (document.activeElement === document.body || !!document.activeElement?.closest('footer form'))
   const readingHistory = reading.restoring || transcriptWindow.apart || showJump
   const resultId = covered || readingHistory ? undefined : view?.resultId
   useLayoutEffect(() => {
@@ -394,6 +402,26 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   const movingProject = movingTo !== undefined
   if (movingProject && ready && currentProject === movingTo) {setMovingTo(undefined)}
   const editorDisabled = starting || movingProject || (sessionId !== undefined && !loaded)
+  const { picked, setPicked } = rail
+  useLayoutEffect(() => {
+    if (!picked || picked.id !== sessionId) {return}
+    // The rail remounts on the way from the new-chat page. Keep the keyboard on the selected row.
+    if (document.activeElement === document.body) {
+      sessionsRef.current?.querySelector<HTMLButtonElement>('[aria-current="page"]')?.focus()
+    }
+    const cancel = () => setPicked(undefined)
+    if (!picked.pointer || !editorDisabled) {
+      if (picked.pointer) {composerInput.current?.focus({ preventScroll: true })}
+      cancel()
+      return
+    }
+    // A second interaction while loading owns focus, even if it lands outside an input.
+    const events = ['pointerdown', 'keydown', 'focusin']
+    for (const event of events) {window.addEventListener(event, cancel, true)}
+    return () => {
+      for (const event of events) {window.removeEventListener(event, cancel, true)}
+    }
+  }, [picked, setPicked, sessionId, editorDisabled])
   const fileScope = useMemo<FileScope | undefined>(() => {
     if (sessionId !== undefined) {return ready && !movingProject ? { kind: 'session', id: sessionId } : undefined}
     return activeProject ? { kind: 'project', id: activeProject.id } : undefined
@@ -436,11 +464,14 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
     setView(activeScope === allProjects ? undefined : activeScope, listQuery)
   }, [activeScope, listQuery, setView])
 
-  const selectSession = (id: string, focus = false) => {
+  const selectSession = (id: string, focus = false, project?: string) => {
     unsent.leave()
-    const picked = focus && desk() ? id : undefined
-    rail.setPicked(picked)
-    if (picked !== undefined) {setFocusRequest((count) => (count ?? 0) + 1)}
+    // A search hit changes scope without a second navigation back to the new-chat page.
+    if (project !== undefined) {
+      rail.setScopePreference(project)
+      if (sessionId !== undefined) {setScope(project)}
+    }
+    rail.setPicked(desk() && !stacked ? { id, pointer: focus } : undefined)
     creation.current++
     setCreated(undefined)
     setStartError(undefined)
@@ -461,9 +492,10 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
     setCreated(undefined)
     setStartError(undefined)
     setStarting(false)
-    replaceDraft('')
-    setAttachments([])
-    setDraftFor(undefined)
+    if (sessionId === undefined) {
+      replaceDraft('')
+      setAttachments([])
+    }
     setLocalAsks([])
     setPreview(null)
     setChoices(undefined)
@@ -1019,8 +1051,9 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
             </h1>
           )}
           <div {...props(styles.actions)}>
-            {canSearch ? (
+            {canSearch || (sessionId !== undefined && !ready && heading?.hasMessages !== false) ? (
               <IconButton
+                disabled={!canSearch}
                 ref={transcriptSearchTriggerRef}
                 data-testid="transcript-search-trigger"
                 name="search"
@@ -1034,8 +1067,8 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
               <Button variant="quiet" aria-label={filesCommand.label} aria-expanded={preview !== null} onClick={filesCommand.run}>
                 <Icon name="panel-right" tone="inherit" />{t('nav.files')}
               </Button>
-            ) : ready ? (
-              <IconButton name="panel-right" label={filesCommand.label} aria-expanded={preview !== null} active={preview !== null} onClick={filesCommand.run} />
+            ) : sessionId !== undefined ? (
+              <IconButton name="panel-right" disabled={!ready} label={filesCommand.label} aria-expanded={preview !== null} active={preview !== null} onClick={filesCommand.run} />
             ) : null}
             {ready ? <Menu
               align="end"
@@ -1058,7 +1091,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
                 else if (item === archiveAction) {setSessionArchived(activeId, !archived)}
                 else if (item === deleteAction) {deleteSession(activeId, activeLabel)}
               }}
-            /> : null}
+            /> : sessionId !== undefined ? <IconButton disabled label={t('nav.sessionActions')} name="more-horizontal" /> : null}
           </div>
         </header>
 
@@ -1214,7 +1247,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
                 ) : null}
               </div>
             ) : null}
-            <AskStack asks={asks} onAnswer={answer} />
+            <AskStack asks={asks} onAnswer={answer} autoFocus={focusAsk} />
             {deleted ? <DeletedNotice key={deleted.id} since={deleted.at} text={t('session.deleted', { title: deleted.label })} onUndo={undoDelete} onExpire={(heldFocus) => leaveNotice(heldFocus, () => trash.dismiss(deleted.id))} />
               : trash.goneAt === undefined ? null : <DeletedNotice key="gone" since={trash.goneAt} text={t('session.gone')} onExpire={(heldFocus) => leaveNotice(heldFocus, () => trash.setGone(false))} />}
             <div data-testid="chat-status" role={hostError || notices.some((notice) => notice.kind === 'error') ? 'alert' : 'status'} {...props(styles.footerLines)}>
@@ -1285,14 +1318,14 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
                 setComposerError(undefined)
                 setAttachments((current) => current.filter((_, at) => at !== index))
               }}
-              value={sessionId === undefined || loaded ? draft : ''}
+              value={sessionId === undefined || loaded ? draft : history?.draft ?? ''}
               onChange={setDraft}
               onSend={(behavior) => void send(behavior)}
               onStop={stop}
               running={running || Boolean(view?.bash)}
-              model={view?.state.model ?? startModel}
-              thinkingLevel={view?.state.thinkingLevel ?? startThinking}
-              thinkingLevels={view?.state.thinkingLevels ?? startModel?.thinkingLevels}
+              model={transcript?.state.model ?? startModel}
+              thinkingLevel={transcript?.state.thinkingLevel ?? startThinking}
+              thinkingLevels={transcript?.state.thinkingLevels ?? startModel?.thinkingLevels}
               choices={choices ?? (sessionId === undefined && settings ? { models: settings.models, commands: [] } : rememberedChoices)}
               onLoadChoices={loadChoices}
               onModelChange={changeModel}
