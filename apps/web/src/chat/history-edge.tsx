@@ -29,6 +29,11 @@ const styles = create({
   failed: { color: color.bad },
 })
 
+/** The cached start has the same geometry but no live cursor yet. */
+export function HistoryEdgeSpace() {
+  return <div aria-hidden="true" {...props(styles.edge)} />
+}
+
 /**
  * The end of the loaded transcript. It reads the next page while the reader is still `reach` screens away, once per
  * position `at`; a failed read waits for Retry.

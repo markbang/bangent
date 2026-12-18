@@ -88,13 +88,13 @@ export function useTranscriptWindow({ transcript, base, snapshot, version, befor
   }, [first, scrollRef, snapshot, version, placeAt])
 
   // A window shown alone that goes away without joining the tail (the jump, a send, a replaced transcript) lands on the tail.
-  const wasApart = useRef(false)
+  const apartSession = useRef<string | undefined>(undefined)
   useLayoutEffect(() => {
-    const dropped = wasApart.current && !apart && restored === undefined
-    wasApart.current = apart
+    const dropped = apartSession.current !== undefined && apartSession.current === snapshot?.session.id && !apart && restored === undefined
+    apartSession.current = apart ? snapshot?.session.id : undefined
     detach(apart)
     if (dropped) {resetToTail()}
-  }, [apart, restored, detach, resetToTail])
+  }, [apart, restored, detach, resetToTail, snapshot])
 
   const edge = (side: Edge, snapshot: SessionSnapshot, version: string, index: number): WindowEdge => ({
     at: { snapshot, version, index },

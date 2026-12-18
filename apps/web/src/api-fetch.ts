@@ -19,6 +19,29 @@ export function currentLogin(): () => boolean {
   return () => initial !== undefined && readCookie(csrfCookie) === initial
 }
 
+/** A tab can miss the signed-out interval entirely. Check again before the first edit or send. */
+export function watchLogin(change: () => void) {
+  let login = readCookie(csrfCookie)
+  const events = new AbortController()
+  const options = { signal: events.signal, capture: true }
+  const check = (event: Event) => {
+    if ('key' in event && event.key !== 'Enter') {return}
+    const next = readCookie(csrfCookie)
+    if (next === login) {return}
+    login = next
+    if (event.type === 'beforeinput' || event.type === 'submit' || event.type === 'keydown') {
+      event.preventDefault()
+      event.stopPropagation()
+    }
+    window.dispatchEvent(new Event(loginEnded))
+    change()
+  }
+  window.cookieStore?.addEventListener('change', check, options)
+  document.addEventListener('visibilitychange', check, options)
+  for (const name of ['pageshow', 'focus', 'beforeinput', 'submit', 'keydown']) {window.addEventListener(name, check, options)}
+  return () => events.abort()
+}
+
 /** Leaves the app for the sign-in page, keeping the current page as `next`. */
 export function goToLogin(): void {
   window.dispatchEvent(new Event(loginEnded))

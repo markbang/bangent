@@ -428,7 +428,7 @@ export function Composer({
         />
       </div>
       <div {...props(styles.tools)}>
-        <div {...props(styles.context)}>
+        <div inert={disabled} {...props(styles.context)}>
           <FilePicker label={t('compose.attach')} onFiles={onAttach} testIds={{ button: 'attach-button', input: 'attach-input' }} />
           <SearchPicker
             align="start"

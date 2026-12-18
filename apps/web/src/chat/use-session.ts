@@ -2,6 +2,7 @@ import { ApiError, applyRecord, createSessionView, formatCursor, parseCursor } f
 import type { SessionSnapshot, SessionView } from '@bangent/sdk';
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import { api } from '../api'
+import { currentLogin, loginEnded } from '../api-fetch'
 import { warn } from '../warn'
 import { useFirstMemory } from './use-submissions'
 import { agentRetryMs, createRetryWaiter, isAgentRestarting } from './agent-restart'
@@ -31,7 +32,9 @@ const idleRetryMs = 60_000
 const idleLoad: SessionLoad = { status: 'loading' }
 
 /** A visited transcript outlives the page that showed it; a snapshot replaces it on the next visit. */
-const history = new Map<string, { view: SessionView; base: number; traceEpoch: string | undefined }>()
+type Transcript = { view: SessionView; base: number; traceEpoch: string }
+const history = new Map<string, Transcript & { draft: string; owner: string; sameLogin: () => boolean }>()
+if (typeof window !== 'undefined') {window.addEventListener(loginEnded, () => history.clear())}
 
 /** The Pi message index a history cursor names; `null` means the whole transcript is loaded. */
 const startOf = (cursor: string | null) => (cursor === null ? 0 : (parseCursor(cursor)?.seq ?? 0))
@@ -279,9 +282,14 @@ export function createSessionSync(options: {
  * reconnects from the last record it got; a cursor the server cannot continue, or a new Pi, starts again from a snapshot.
  * Updates reach React at most once a frame.
  */
-export function useSession(sessionId: string | undefined, { onMoved }: { onMoved: (sessionId: string) => void }) {
+export function useSession(sessionId: string | undefined, { owner, onMoved }: { owner: string | undefined; onMoved: (sessionId: string) => void }) {
   const memory = useFirstMemory()
-  const visit = useMemo(() => ({ sessionId }), [sessionId])
+  const visit = useMemo(() => ({ sessionId, owner }), [sessionId, owner])
+  const cached = sessionId ? history.get(sessionId) : undefined
+  const visible = useRef<(Transcript & { snapshot: SessionSnapshot; draft: string }) | undefined>(undefined)
+  const rememberWindow = useCallback((snapshot: SessionSnapshot, traceEpoch: string, view: SessionView, base: number, draft: string) => {
+    visible.current = { snapshot, traceEpoch, view, base, draft }
+  }, [])
   const [result, setResult] = useState<{ visit: typeof visit; load: SessionLoad }>()
   const generation = useRef(0)
   const notifyMoved = useEffectEvent(onMoved)
@@ -295,8 +303,12 @@ export function useSession(sessionId: string | undefined, { onMoved }: { onMoved
   }, [])
 
   useEffect(() => {
-    const { sessionId } = visit
+    const { sessionId, owner } = visit
     if (sessionId === undefined) {return}
+    const sameLogin = currentLogin()
+    let ended = false
+    const end = () => {ended = true}
+    window.addEventListener(loginEnded, end)
     const run = ++generation.current
     const abort = new AbortController()
     let frame = 0
@@ -305,7 +317,7 @@ export function useSession(sessionId: string | undefined, { onMoved }: { onMoved
       signal: abort.signal,
       isLive: () => run === generation.current,
       onLoad: (load) => {
-        if (load.status === 'missing') {memory.changed(sessionId, null)}
+        if (load.status === 'missing') {history.delete(sessionId); ended = true; memory.changed(sessionId, null)}
         if (load.status === 'ready') {memory.changed(sessionId, load.snapshot.session)}
         setResult({ visit, load })
       },
@@ -336,10 +348,14 @@ export function useSession(sessionId: string | undefined, { onMoved }: { onMoved
 
     return () => {
       receiptSource.current = undefined
+      window.removeEventListener(loginEnded, end)
       const { snapshot, view, base, traceEpoch } = controller.current()
-      if (snapshot) {
-        history.delete(sessionId)
-        history.set(sessionId, { view, base, traceEpoch })
+      if (snapshot) {history.delete(sessionId)}
+      if (snapshot?.session.id === sessionId && owner && traceEpoch && !ended && sameLogin()) {
+        // A restored stretch may be several pages away from the live tail. Remember the one the owner saw.
+        const shown = visible.current
+        const saved = shown?.snapshot === snapshot && shown.traceEpoch === traceEpoch ? shown : { view, base, draft: '' }
+        history.set(sessionId, { view: saved.view, base: saved.base, draft: saved.draft, traceEpoch, owner, sameLogin })
         if (history.size > 8) {
           const oldest = history.keys().next()
           if (!oldest.done) {history.delete(oldest.value)}
@@ -356,12 +372,14 @@ export function useSession(sessionId: string | undefined, { onMoved }: { onMoved
   /** Reads the session again from a snapshot: after a trust decision, or a prompt that started its Pi. */
   const reload = useCallback(() => restart.current(), [])
 
+  const load = result?.visit === visit ? result.load : idleLoad
   return {
-    load: result?.visit === visit ? result.load : idleLoad,
+    load,
     reload,
     loadEarlier,
     loadLater,
     hasPromptReceipt,
-    history: sessionId ? history.get(sessionId) : undefined,
+    rememberWindow,
+    history: load.status === 'loading' && cached && cached.owner === owner && cached.sameLogin() ? cached : undefined,
   }
 }

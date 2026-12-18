@@ -2,11 +2,11 @@ import type { SessionSnapshot } from '@bangent/sdk'
 import { useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { RefObject } from 'react'
 import { api } from '../api'
-import { fromCall, measurePosition, readingIndex, readingKey, readPosition, readReadingPage, scrollTopForPosition, writePosition } from './reading-position'
+import { measurePosition, readingIndex, readingKey, readPosition, readReadingPage, scrollTopForPosition, writePosition } from './reading-position'
 import type { ReadingPage, ReadingPosition } from './reading-position'
 import type { SessionLoad } from './use-session'
 
-type RestoredPage = ReadingPage & { visit: object; key: string }
+type RestoredPage = ReadingPage & { visit: object; key: string; previewHeight?: number }
 type Attempt = { controller: AbortController; timeout: ReturnType<typeof setTimeout>; position: ReadingPosition; page?: RestoredPage }
 type Visit = { key?: string; snapshot?: SessionSnapshot | undefined; attempted: boolean; attempt?: Attempt; write?: { timer: ReturnType<typeof setTimeout>; run: () => void } }
 
@@ -34,7 +34,8 @@ export function useReadingPosition({ session, owner, snapshot, cached, paused, n
   const [restoring, setRestoring] = useState<object>()
   // Until a visit has looked for its saved position, nothing may read ahead: it could be about to show another window.
   const [decided, setDecided] = useState<{ marker: object; key: string }>()
-  const key = readingKey(owner, session, snapshot?.traceEpoch)
+  const source = snapshot ?? cached
+  const key = readingKey(owner, session, source?.traceEpoch)
   const page = key && restored?.visit === marker && restored.key === key ? restored : undefined
   const stop = (visit: Visit) => {
     stopAttempt(visit)
@@ -78,7 +79,7 @@ export function useReadingPosition({ session, owner, snapshot, cached, paused, n
       return
     }
     const scroll = node.current
-    if (!key || !snapshot || !scroll || !session || !snapshot.traceEpoch) {return}
+    if (!key || !source || !scroll || !session || !source.traceEpoch) {return}
     const apply = (position: ReadingPosition) => {
       const top = scrollTopForPosition(scroll, position)
       if (top === undefined || top < -2 || top > scroll.scrollHeight - scroll.clientHeight + 2) {
@@ -102,31 +103,42 @@ export function useReadingPosition({ session, owner, snapshot, cached, paused, n
       decide()
       return
     }
+    const position = readPosition(key)
+    const index = position && readingIndex(position.id)
+    const here = index !== undefined && index >= source.base && index < source.base + source.view.messages.length
+    if (cached && position) {
+      if (!here) {setRestoring(cached); return}
+      const top = scrollTopForPosition(scroll, position)
+      if (top === undefined || top < -2 || top > scroll.scrollHeight) {return}
+      // A taller viewport can need rows not in the preview yet. Leave just enough room below the
+      // cached text, then check the real extent on arrival unless the reader has already moved.
+      if (!page) {
+        const height = Math.ceil(top + scroll.clientHeight)
+        const short = height > scroll.scrollHeight + 2
+        setRestored({ base: cached.base, messages: cached.view.messages, key, visit: marker, ...(short && { previewHeight: height }) })
+        if (short) {return}
+      }
+      lockAt(top)
+      if (page?.previewHeight) {return}
+    }
     visit.attempted = true
     decide()
-    const position = readPosition(key)
-    if (!position) {return}
-    const index = readingIndex(position.id)
-    if (index === undefined || index >= snapshot.base + snapshot.view.messages.length) {
+    setRestoring(undefined)
+    if (!position || cached) {return}
+    if (here || page?.previewHeight) {
+      if (!apply(position)) {setRestored(undefined)}
+      return
+    }
+    if (!snapshot?.before || index === undefined || index >= source.base) {
       writePosition(key, undefined)
       return
     }
-    if (index >= snapshot.base) {
-      apply(position)
-      return
-    }
-    if (!snapshot.before) {return}
     const controller = new AbortController()
     const timeout = setTimeout(() => stop(visit), 5000)
     const attempt: Attempt = { controller, timeout, position }
     visit.attempt = attempt
     setRestoring(marker)
-    const local = cached !== undefined && cached.traceEpoch === snapshot.traceEpoch && index >= cached.base && index < cached.base + cached.view.messages.length
-    const base = local ? Math.max(cached.base, index - 8) : 0
-    const getPage = local
-      ? Promise.resolve(fromCall({ base, messages: cached.view.messages.slice(base - cached.base) }))
-      : readReadingPage(api.sessions, session, snapshot.traceEpoch, snapshot.before, index, controller.signal)
-    void getPage.then((result) => {
+    void readReadingPage(api.sessions, session, source.traceEpoch, snapshot.before, index, controller.signal).then((result) => {
       if (visit.attempt !== attempt) {return}
       if (!result) {
         stop(visit)
@@ -148,6 +160,10 @@ export function useReadingPosition({ session, owner, snapshot, cached, paused, n
     const visit = visitRef.current
     const position = pinned || !node.current ? undefined : measurePosition(node.current)
     if (!pinned && !position) {return}
+    if (cached && !page && position) {
+      setRestored({ base: cached.base, messages: cached.view.messages, key, visit: marker })
+    }
+    if (cached && pinned) {setRestored(undefined)}
     if (visit.write) {clearTimeout(visit.write.timer)}
     const run = () => {
       if (visit.write) {clearTimeout(visit.write.timer); delete visit.write}
@@ -167,5 +183,7 @@ export function useReadingPosition({ session, owner, snapshot, cached, paused, n
   }
 
   const undecided = key !== undefined && (decided?.marker !== marker || decided.key !== key)
-  return { page, restoring: restoring === marker || undecided, extendPage, cancel, release, record }
+  const pending = restoring === marker || (cached !== undefined && restoring === cached)
+  const previewHeight = cached ? page?.previewHeight : undefined
+  return { page, previewHeight, waiting: pending && !page, restoring: pending || undecided, extendPage, cancel, release, record }
 }

@@ -103,7 +103,7 @@ function placeIn(page: Page, entry: SessionListEntry, belongs: boolean): Page {
  */
 export function useSessionList(enabled: boolean) {
   // The rail survives page remounts between a new chat and a session.
-  const [picked, setPicked] = useState<string>()
+  const [picked, setPicked] = useState<{ id: string; pointer: boolean }>()
   const [scopePreference, setScopePreference] = useState<string>()
   const memory = useFirstMemory()
   const { unconfirmed: firstPrompts, sessionChanged } = useFirstPrompts()

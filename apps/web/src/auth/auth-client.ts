@@ -1,6 +1,6 @@
 import { ApiError, createClient } from '@bangent/sdk'
 import { api } from '../api'
-import { loginEnded } from '../api-fetch'
+import { currentLogin, loginEnded } from '../api-fetch'
 
 /** Plain `fetch`: login answers 401 for a wrong password, which is the form's error, not a lost session. */
 const { auth } = createClient()
@@ -20,7 +20,7 @@ export async function signOut(): Promise<void> {
 
 export const setupRequired = async () => (await auth.state()).setupRequired
 
-let owner = false
+let owner: (() => boolean) | undefined
 let readingScope: string | undefined
 
 export const ownerReadingScope = () => readingScope
@@ -31,18 +31,18 @@ async function ownerFingerprint(email: string): Promise<string | undefined> {
 }
 
 /** True once this page has confirmed its session, so a page can render for the owner without waiting a turn. */
-export const knownOwner = () => owner
+export const knownOwner = () => owner?.() ?? false
 
-/**
- * Whether this browser has a live session, without leaving the page when it has none. A yes holds for the page's life: a
- * session that ends later answers the next request with 401, which leaves for sign-in.
- */
+/** Confirm the owner for this login only, without redirecting guests. */
 export async function signedIn(): Promise<boolean> {
-  if (owner) {return true}
+  if (knownOwner()) {return true}
+  const sameLogin = currentLogin()
   try {
     const { user } = await auth.me()
-    readingScope = await ownerFingerprint(user.email).catch(() => undefined)
-    owner = true
+    const scope = await ownerFingerprint(user.email).catch(() => undefined)
+    if (!sameLogin()) {return false}
+    readingScope = scope
+    owner = sameLogin
     return true
   } catch (error) {
     if (error instanceof ApiError) {return false}

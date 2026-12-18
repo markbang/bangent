@@ -5,7 +5,7 @@ import type { Locator, Page } from '@playwright/test';
 import { iconNames } from '../../../packages/ui/src/icon-names'
 import { createClient, csrfCookie, csrfHeader, parseCursor, previewTextLimit } from '@bangent/sdk'
 import type { PromptBody } from '@bangent/sdk'
-import { e2eWorkspace } from './owner'
+import { e2eOwner, e2eWorkspace } from './owner'
 
 const screenshotDir = process.env.CHAT_UI_SCREENSHOT_DIR ?? join(process.cwd(), 'docs/spikes/artifacts/chat-ui')
 
@@ -1270,12 +1270,107 @@ test('an unconfirmed first message can be reopened from a fresh list after switc
   expect(new Set(sent).size).toBe(1)
 })
 
+async function holdSnapshot(page: Page, id: string) {
+  const snapshot = Promise.withResolvers<void>()
+  await page.route(`**/sessions/${id}?compact=1`, async (route) => {
+    await snapshot.promise
+    await route.continue()
+  }, { times: 1 })
+  return snapshot
+}
+
+test('reading a new result keeps its title and the next target in place without interrupting search', async ({ page }) => {
+  const api = await ownerApi(page)
+  const previous = await api.sessions.create({ project: 'app' })
+  await api.sessions.prompt(previous.id, { text: 'Blue harbour equipment handover' })
+  await expect.poll(async () => (await api.sessions.get(previous.id)).view.resultId).toBeTruthy()
+  const { id } = await api.sessions.create({ project: 'app' })
+  const title = 'C区 · 青原开场时间'
+  await api.sessions.prompt(id, { text: title })
+  await expect.poll(async () => (await api.sessions.get(id)).view.resultId).toBeTruthy()
+  await api.sessions.rename(id, title)
+  await api.sessions.saveDraft(id, 'C区：确认入口')
+  await open(page)
+  const rows = sidebar(page).getByTestId('session-row')
+  const target = rows.filter({ hasText: title })
+  const neighbour = rows.filter({ hasText: 'Blue harbour equipment' })
+  await expect(target).toContainText('New reply')
+  const measure = async () => ({
+    row: await target.boundingBox(),
+    next: await neighbour.boundingBox(),
+    title: await target.getByText(title, { exact: true }).evaluate((node) => ({ width: node.clientWidth, text: node.scrollWidth })),
+  })
+  const before = await measure()
+  expect(before.title.text).toBe(before.title.width)
+  const snapshot = await holdSnapshot(page, id)
+  const search = sidebar(page).getByTestId('session-search')
+  const actions = page.locator('main header button:visible')
+  try {
+    await target.click()
+    await expect(page.getByTestId('transcript-skeleton')).toBeVisible()
+    await expect(target).toHaveAttribute('aria-current', 'page')
+    await expect(page.locator('main h1')).toHaveText(title)
+    await expect(composerInput(page)).toBeDisabled()
+    await expect(page.getByTestId('send-button')).toBeDisabled()
+    await expect(actions).toHaveCount(3)
+    await expect(page.locator('main header button:visible:disabled')).toHaveCount(3)
+    await search.click()
+  } finally {snapshot.resolve()}
+  await expect(lastAssistantText(page)).toContainText(title)
+  await expect(composerInput(page)).toHaveValue('C区：确认入口')
+  await expect(target).not.toContainText('New reply')
+  await expect(actions).toHaveCount(3)
+  await expect(page.locator('main header button:visible:enabled')).toHaveCount(3)
+  expect(await measure()).toEqual(before)
+  await page.keyboard.insertText('specific gate query')
+  await expect(search).toHaveValue('specific gate query')
+  await expect(composerInput(page)).toHaveValue('C区：确认入口')
+  await expect(sidebar(page)).toContainText('No matching sessions')
+  await search.press('Escape')
+  await expect(neighbour).toBeVisible()
+  await neighbour.focus()
+  await expect(neighbour).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(lastAssistantText(page)).toContainText('Blue harbour equipment')
+  await expect(neighbour).toBeFocused()
+  await expect(composerInput(page)).toHaveValue('')
+})
+
+test('a question arriving after a second search leaves its title and the search cursor alone', async ({ page }) => {
+  const api = await ownerApi(page)
+  const { id } = await api.sessions.create({ project: 'app' })
+  const title = 'West Gate access / 门禁时间'
+  await api.sessions.prompt(id, { text: '[[project_default: {"action":"add","text":"Meet at west"}]]' })
+  await expect.poll(async () => (await api.sessions.get(id)).view.dialogs.length).toBeGreaterThan(0)
+  await api.sessions.rename(id, title)
+  await open(page)
+  const search = sidebar(page).getByTestId('session-search')
+  await search.fill('West Gate')
+  const target = sidebar(page).getByTestId('session-row').filter({ hasText: title })
+  await expect(target).toContainText('Needs input')
+  const snapshot = await holdSnapshot(page, id)
+  try {
+    await target.click()
+    await expect(page.getByTestId('transcript-skeleton')).toBeVisible()
+    await expect(sidebar(page).getByTestId('scope-trigger')).toContainText('app')
+    await search.fill('no other gate matches this')
+    await expect(sidebar(page)).toContainText('No matching sessions')
+    await expect(page.locator('main h1')).toHaveText(title)
+  } finally {snapshot.resolve()}
+  await expect(page.getByTestId('ask-yes')).toBeVisible()
+  await page.keyboard.type('!')
+  await expect(search).toHaveValue('no other gate matches this!')
+  await page.getByTestId('ask-no').click()
+  await expect(page.getByTestId('ask')).toHaveCount(0)
+})
+
 test('rename rolls back and a visited transcript renders before its snapshot', async ({ page }) => {
   await open(page)
   await newChat(page)
   await send(page, 'cached conversation')
   const first = await sessionReady(page)
   await expect(lastAssistantText(page)).toHaveText('ack: cached conversation')
+  await composerInput(page).fill('First draft')
   await newChat(page)
   await send(page, 'original title')
   const second = await sessionReady(page)
@@ -1294,13 +1389,17 @@ test('rename rolls back and a visited transcript renders before its snapshot', a
   patch.resolve()
   await expect(page.locator('main h1')).toHaveText('original title')
   await expect(page.getByTestId('composer-error')).toBeVisible()
-  const snapshot = Promise.withResolvers<void>()
-  await page.route((url) => url.pathname === `/api/sessions/${first}`, async (route) => { await snapshot.promise; await route.continue() }, { times: 1 })
+  const snapshot = await holdSnapshot(page, first)
   await sidebar(page).getByTestId('session-row').filter({ hasText: 'cached conversation' }).click()
   await expect(page.getByTestId('transcript-skeleton')).toHaveCount(0)
   await expect(lastAssistantText(page)).toHaveText('ack: cached conversation')
+  await expect(composerInput(page)).toHaveValue('First draft')
+  await expect(composerInput(page)).toBeDisabled()
+  await expect(page.getByTestId('send-button')).toBeDisabled()
   snapshot.resolve()
   await sessionReady(page)
+  await expect(composerInput(page)).toHaveValue('First draft')
+  await expect(composerInput(page)).toBeFocused()
 })
 
 test('attachments: an image goes with the prompt and shows in it; an oversize file is refused before sending', async ({ page }) => {
@@ -1351,6 +1450,152 @@ test('a cold reload loads the transcript and session list independently', async 
   list.resolve()
   await expect(sidebar(page).getByTestId('session-row').filter({ hasText: 'slow reload' })).toBeVisible()
   await expect(sidebar(page).getByTestId('sessions-skeleton')).toHaveCount(0)
+})
+
+for (const readLast of [false, true]) {
+  test(`a returning draft survives a stale snapshot delivered ${readLast ? 'after' : 'before'} the save`, async ({ page }) => {
+    const api = await ownerApi(page)
+    const create = async (title: string, draft: string) => {
+      const { id } = await api.sessions.create({ project: 'app' })
+      await api.sessions.prompt(id, { text: title })
+      await expect.poll(async () => (await api.sessions.get(id)).view.resultId).toBeTruthy()
+      await api.sessions.saveDraft(id, draft)
+      return { id, row: sidebar(page).getByTestId('session-row').filter({ hasText: title }) }
+    }
+    const a = await create(`North entrance ${readLast}`, '入口')
+    const b = await create(`Blue harbour ${readLast}`, '海港')
+    const input = composerInput(page)
+    const openChat = async ({ id, row }: typeof a) => {
+      await row.click()
+      await page.waitForURL(`**/s/${id}`)
+      await expect(input).toBeEnabled()
+    }
+    await open(page)
+    await openChat(a)
+    const write = Promise.withResolvers<void>()
+    const snapshot = Promise.withResolvers<void>()
+    const taken = Promise.withResolvers<void>()
+    const path = `**/sessions/${a.id}/draft`
+    let writes = 0
+    await page.route(path, async (route) => {
+      writes++
+      await write.promise
+      await route.continue()
+    })
+    try {
+      await input.fill('入口：北门')
+      await openChat(b)
+      await expect(input).toHaveValue('海港')
+      await page.route(`**/sessions/${a.id}?compact=1`, async (route) => {
+        const response = await route.fetch()
+        taken.resolve()
+        await snapshot.promise
+        await route.fulfill({ response })
+      })
+      await a.row.click()
+      await taken.promise
+      expect((await api.sessions.get(a.id)).draft).toBe('入口')
+      await expect(input).toBeDisabled()
+      await expect(input).toHaveValue('入口：北门')
+      if (readLast) {
+        const saved = page.waitForResponse(path)
+        write.resolve()
+        expect((await saved).ok()).toBe(true)
+        expect((await api.sessions.get(a.id)).draft).toBe('入口：北门')
+      }
+      snapshot.resolve()
+      await expect(input).toBeEnabled()
+      await expect(input).toHaveValue('入口：北门')
+      await input.press('End')
+      await page.keyboard.insertText('，禁停')
+      await openChat(b)
+      await openChat(a)
+      await expect(input).toHaveValue('入口：北门，禁停')
+      if (!readLast) {expect(writes).toBe(1)}
+    } finally {
+      write.resolve()
+      snapshot.resolve()
+    }
+    await expect.poll(async () => (await api.sessions.get(a.id)).draft).toBe('入口：北门，禁停')
+    await openChat(b)
+    expect((await api.sessions.get(b.id)).draft).toBe('海港')
+    await api.sessions.saveDraft(a.id, '远端新稿')
+    await openChat(a)
+    await expect(input).toHaveValue('远端新稿')
+    expect(writes).toBe(2)
+  })
+}
+
+test('a reload saves the latest edit while the first draft write is still on its way', async ({ page }) => {
+  const api = await ownerApi(page)
+  const { id } = await api.sessions.create({ project: 'app' })
+  await page.goto(`/s/${id}`)
+  const input = composerInput(page)
+  const held = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  await page.route(`**/sessions/${id}/draft`, async (route) => {
+    held.resolve()
+    await release.promise
+    await route.continue()
+  }, { times: 1 })
+  try {
+    await input.fill('北门')
+    await held.promise
+    await input.fill('北门禁停')
+    expect((await api.sessions.get(id)).draft).toBe('')
+    await page.reload({ waitUntil: 'commit' })
+  } finally {
+    release.resolve()
+  }
+  await expect(input).toHaveValue('北门禁停')
+  expect((await api.sessions.get(id)).draft).toBe('北门禁停')
+})
+
+test('an open chat checks the new login before accepting edits and never retries the previous login’s draft', async ({ page, context, baseURL }) => {
+  // A new login revokes the session it replaces. Keep the suite's shared login intact.
+  await context.clearCookies()
+  const login = async () => {
+    const response = await context.request.post('/api/auth/login', { headers: { origin: baseURL! }, data: e2eOwner })
+    expect(response.ok()).toBe(true)
+  }
+  await login()
+  const api = await ownerApi(page)
+  const { id } = await api.sessions.create({ project: 'app' })
+  await api.sessions.saveDraft(id, '已保存')
+  await page.goto(`/s/${id}`)
+  const input = composerInput(page)
+  await expect(input).toHaveValue('已保存')
+  const path = `**/sessions/${id}/draft`
+  const writes: Array<unknown> = []
+  await page.route(path, (route) => {
+    writes.push(route.request().postDataJSON())
+    return writes.length === 1 ? route.fulfill({ status: 403 }) : route.continue()
+  })
+  const rejected = page.waitForResponse(path)
+  await input.fill('未保存的旧稿')
+  expect((await rejected).status()).toBe(403)
+
+  const release = Promise.withResolvers<void>()
+  const snapshot = `**/sessions/${id}?compact=1`
+  await page.route(snapshot, async (route) => { await release.promise; await route.continue() })
+  try {
+    const request = page.waitForRequest(snapshot)
+    await login()
+    await page.bringToFront()
+    await request
+    await expect(input).toBeDisabled()
+    await expect(input).toHaveValue('')
+  } finally {
+    release.resolve()
+  }
+  await expect(input).toBeEnabled()
+  await expect(input).toHaveValue('已保存')
+  const saved = page.waitForResponse(path)
+  await input.fill('新登录的新稿')
+  expect((await saved).ok()).toBe(true)
+  expect(writes).toEqual([{ draft: '未保存的旧稿' }, { draft: '新登录的新稿' }])
+  const current = await ownerApi(page)
+  expect((await current.sessions.get(id)).draft).toBe('新登录的新稿')
 })
 
 test('a session keeps its conversation and draft across reloads; an unknown one falls back', async ({ page }) => {
