@@ -1452,6 +1452,80 @@ test('a cold reload loads the transcript and session list independently', async 
   await expect(sidebar(page).getByTestId('sessions-skeleton')).toHaveCount(0)
 })
 
+for (const readLast of [false, true]) {
+  test(`a returning draft survives a stale snapshot delivered ${readLast ? 'after' : 'before'} the save`, async ({ page }) => {
+    const api = await ownerApi(page)
+    const create = async (title: string, draft: string) => {
+      const { id } = await api.sessions.create({ project: 'app' })
+      await api.sessions.prompt(id, { text: title })
+      await expect.poll(async () => (await api.sessions.get(id)).view.resultId).toBeTruthy()
+      await api.sessions.saveDraft(id, draft)
+      return { id, row: sidebar(page).getByTestId('session-row').filter({ hasText: title }) }
+    }
+    const a = await create(`North entrance ${readLast}`, '入口')
+    const b = await create(`Blue harbour ${readLast}`, '海港')
+    const input = composerInput(page)
+    const openChat = async ({ id, row }: typeof a) => {
+      await row.click()
+      await page.waitForURL(`**/s/${id}`)
+      await expect(input).toBeEnabled()
+    }
+    await open(page)
+    await openChat(a)
+    const write = Promise.withResolvers<void>()
+    const snapshot = Promise.withResolvers<void>()
+    const taken = Promise.withResolvers<void>()
+    const path = `**/sessions/${a.id}/draft`
+    let writes = 0
+    await page.route(path, async (route) => {
+      writes++
+      await write.promise
+      await route.continue()
+    })
+    try {
+      await input.fill('入口：北门')
+      await openChat(b)
+      await expect(input).toHaveValue('海港')
+      await page.route(`**/sessions/${a.id}?compact=1`, async (route) => {
+        const response = await route.fetch()
+        taken.resolve()
+        await snapshot.promise
+        await route.fulfill({ response })
+      })
+      await a.row.click()
+      await taken.promise
+      expect((await api.sessions.get(a.id)).draft).toBe('入口')
+      await expect(input).toBeDisabled()
+      await expect(input).toHaveValue('入口：北门')
+      if (readLast) {
+        const saved = page.waitForResponse(path)
+        write.resolve()
+        expect((await saved).ok()).toBe(true)
+        expect((await api.sessions.get(a.id)).draft).toBe('入口：北门')
+      }
+      snapshot.resolve()
+      await expect(input).toBeEnabled()
+      await expect(input).toHaveValue('入口：北门')
+      await input.press('End')
+      await page.keyboard.insertText('，禁停')
+      await openChat(b)
+      await openChat(a)
+      await expect(input).toHaveValue('入口：北门，禁停')
+      if (!readLast) {expect(writes).toBe(1)}
+    } finally {
+      write.resolve()
+      snapshot.resolve()
+    }
+    await expect.poll(async () => (await api.sessions.get(a.id)).draft).toBe('入口：北门，禁停')
+    await openChat(b)
+    expect((await api.sessions.get(b.id)).draft).toBe('海港')
+    await api.sessions.saveDraft(a.id, '远端新稿')
+    await openChat(a)
+    await expect(input).toHaveValue('远端新稿')
+    expect(writes).toBe(2)
+  })
+}
+
 test('a session keeps its conversation and draft across reloads; an unknown one falls back', async ({ page }) => {
   const errors = trackErrors(page)
   await page.setViewportSize({ width: 1440, height: 900 })

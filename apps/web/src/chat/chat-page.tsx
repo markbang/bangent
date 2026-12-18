@@ -236,6 +236,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   const [previousRoute, setPreviousRoute] = useState(routeId)
   if (previousRoute !== routeId) {
     setPreviousRoute(routeId)
+    setDraftFor(undefined)
     setMovingTo(undefined)
     setLocalAsks([])
     if (typeof announcement !== 'string') {setAnnouncement('')}
@@ -270,19 +271,6 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   useEffect(() => {
     if (load.status === 'missing') {recoverMissingSession()}
   }, [load.status])
-
-  if (snapshot && draftFor !== snapshot.session.id) {
-    replaceDraft(snapshot.draft)
-    setDraftFor(snapshot.session.id)
-    setHiddenNotices(new Set(snapshot.view.notices.map((notice) => notice.id)))
-  }
-
-  const editorText = view?.editorText
-  const [previousEditorId, setPreviousEditorId] = useState<string>()
-  if (previousEditorId !== editorText?.id) {
-    setPreviousEditorId(editorText?.id)
-    if (editorText) {replaceDraft(editorText.text)}
-  }
 
   const running = view?.running ?? false
   const compacting = view?.compacting !== null && view?.compacting !== undefined
@@ -349,6 +337,19 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   const firstPrompt = sessionId === undefined || (ready && !hadContent && asks.length === 0)
   // Only a started conversation is pinned to its project. Save its references as ordinary editable @ text.
   const draftSave = useDraftSave(sessionId, hadContent ? prompt : draft, loaded, snapshot?.draft)
+  if (snapshot && draftFor !== snapshot.session.id) {
+    replaceDraft(draftSave.restore(snapshot.draft))
+    setDraftFor(snapshot.session.id)
+    setHiddenNotices(new Set(snapshot.view.notices.map((notice) => notice.id)))
+  }
+
+  const editorText = view?.editorText
+  const [previousEditorId, setPreviousEditorId] = useState<string>()
+  if (previousEditorId !== editorText?.id) {
+    setPreviousEditorId(editorText?.id)
+    if (editorText) {replaceDraft(editorText.text)}
+  }
+
   const visibleSessions = sessions.filter((session) => session.id !== deleted?.id && (
     session.archived || session.hasMessages || session.waiting || session.result || session.id === activeId || rail.unconfirmed.has(session.id)
   ))
