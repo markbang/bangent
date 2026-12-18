@@ -107,6 +107,7 @@ export function useStickToBottom(sessionId: string | undefined, messages: unknow
   // The follow state belongs to the session, not the container it shares with the last one.
   useLayoutEffect(() => {
     sessionRef.current = sessionId
+    detached.current = false
     clearSettleTimer()
     stateRef.current = onSessionChange()
     const node = ref.current

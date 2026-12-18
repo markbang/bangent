@@ -45,7 +45,7 @@ import { CommandMenu } from './commands'
 import type { ChatCommand } from './commands'
 import { observeResultEnd, watchResult } from './session-attention'
 import { useSession } from './use-session'
-import { HistoryEdge } from './history-edge'
+import { HistoryEdge, HistoryEdgeSpace } from './history-edge'
 import { useTranscriptWindow } from './use-transcript-window'
 import { useReadingPosition } from './use-reading-position'
 import { HistoryMatchView } from './history-location'
@@ -189,7 +189,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
 
   const goTo = (id: string, replace = false) => navigate({ to: '/s/$sessionId', params: { sessionId: id }, replace })
 
-  const { load, reload, loadEarlier, loadLater, hasPromptReceipt, history } = useSession(sessionId, { onMoved: (id) => void goTo(id, true) })
+  const { load, reload, loadEarlier, loadLater, hasPromptReceipt, history, rememberWindow } = useSession(sessionId, { owner: readingOwner, onMoved: (id) => void goTo(id, true) })
   const ready = load.status === 'ready' && load.snapshot.session.id === sessionId
   const markdownExport = useMarkdownExport(sessionId, ready ? load.traceEpoch : undefined, t)
   const view = ready ? load.view : undefined
@@ -198,7 +198,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   /** Without one in the URL, a new chat goes where the server would put it: the first project, else the workspace root. */
   const currentProject = sessionId === undefined ? (routeProject ?? orderedProjects[0]?.id ?? '.') : (snapshot?.session.project ?? '.')
   const unsent = useUnsent(currentProject)
-  const transcript = view ?? (load.status !== 'missing' ? history?.view : undefined)
+  const transcript = view ?? history?.view
   const transcriptLoading = sessionId !== undefined && !ready && load.status !== 'missing' && transcript === undefined
   const base = ready ? load.base : (history?.base ?? 0)
   const { pending, submit, retry } = useSubmissions(sessionId, view?.promptReceipts, hasPromptReceipt, snapshot?.cursor === null ? reload : undefined, t)
@@ -317,10 +317,15 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
     transcript, base, snapshot, version: ready ? load.traceEpoch : undefined, before: ready ? load.before : undefined,
     reading, loadEarlier, loadLater, scrollRef, placeAt, resetToTail, detach, paused: searchOpen,
   })
+  useLayoutEffect(() => {
+    if (ready && load.traceEpoch && transcriptWindow.view && !reading.waiting) {
+      rememberWindow(load.snapshot, load.traceEpoch, transcriptWindow.view, transcriptWindow.base)
+    }
+  }, [ready, load, transcriptWindow.view, transcriptWindow.base, reading.waiting, rememberWindow])
   const sessionsRef = useRef<HTMLElement>(null)
   const onThreadScroll = () => {
     const pinned = onScroll()
-    if (pinned !== undefined) {
+    if (pinned !== undefined && !reading.waiting) {
       reading.cancel()
       reading.record(pinned)
     }
@@ -1107,13 +1112,16 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
           />
         ) : null}
 
-        <div {...props(styles.viewport)} onPointerDownCapture={reading.cancel} onWheelCapture={reading.cancel} onTouchMoveCapture={reading.cancel}>
+        <div {...props(styles.viewport)} onPointerDownCapture={reading.waiting ? undefined : reading.cancel} onWheelCapture={reading.cancel} onTouchMoveCapture={reading.cancel}>
           <MarkdownExportStatus {...markdownExport} />
           <LoadingStatus loading={transcriptLoading} label={t('transcript.loading')} />
-          <div ref={scrollRef} onScroll={onThreadScroll} inert={location !== undefined} data-testid="transcript-scroll" aria-busy={transcriptLoading} {...props(styles.scroll, firstPrompt && styles.emptyScroll)}>
+          <div ref={scrollRef} onScroll={onThreadScroll} inert={location !== undefined} data-testid="transcript-scroll" aria-busy={transcriptLoading || reading.waiting} {...props(styles.scroll, firstPrompt && styles.emptyScroll)}>
             {transcriptLoading && pending.length === 0 ? <div {...props(page.column, styles.messages)}><LoadingSkeleton kind="transcript" /></div> : null}
-            {hasMessages || transcriptWindow.start || transcriptWindow.apart ? (
+            {reading.waiting ? (
+              <div {...props(page.column, styles.messages)}><p role="status" {...props(styles.notice)}>{t('transcript.loading')}</p></div>
+            ) : hasMessages || transcriptWindow.start || transcriptWindow.apart ? (
               <div ref={observeContent} {...props(page.column, styles.messages)}>
+                {history && base > 0 ? <HistoryEdgeSpace /> : null}
                 {transcriptWindow.start ? <HistoryEdge side="start" root={scrollRef} {...transcriptWindow.start} onLoad={transcriptWindow.start.load} /> : null}
                 {snapshot && !archived && !activeSession?.shared ? <FirstMemory session={snapshot.session} /> : null}
                 <PreviewContext value={previewContext}>
@@ -1125,8 +1133,8 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
             ) : null}
           </div>
           {location ? <PreviewContext value={previewContext}><HistoryMatchView key={`${location.highlight.messageId}:${location.highlight.messageSlot}:${location.highlight.stepId}:${location.highlight.slot}:${location.highlight.range.start}`} location={location} /></PreviewContext> : null}
-          {!location && !firstPrompt && hasMessages ? <ScrollRail container={scrollRef} /> : null}
-          {!location && !firstPrompt && hasMessages && showJump ? (
+          {!location && !firstPrompt && hasMessages && !reading.waiting ? <ScrollRail container={scrollRef} /> : null}
+          {!location && !firstPrompt && hasMessages && (reading.waiting || showJump) ? (
             <div {...props(styles.jumpWrap)}>
               <Button
                 variant="line"

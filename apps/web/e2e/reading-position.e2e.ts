@@ -88,7 +88,24 @@ function thread(page: Page) {
     }, { intervals: [500] }).toBe(true)
     return reads.length
   }
-  return { port, users, jump, reads, read, tail, same, offTail, ready, select, top, settled }
+  /** A held response splits a visit in two: waiting must already show the right spot, not just settle there later. */
+  const cachedReturn = async (id: string, title: string, saved: Awaited<ReturnType<typeof read>>) => {
+    const release = Promise.withResolvers<void>()
+    await page.route(`**/sessions/${id}?compact=1`, async (route) => {
+      await release.promise
+      await route.continue()
+    }, { times: 1 })
+    try {
+      await select(title)
+      await expect(users.first()).toBeVisible()
+      await expect(page.locator('main')).toHaveAttribute('aria-busy', 'true')
+      const first = await read()
+      expect.soft(first.id, `first cached row of ${title}`).toBe(saved.id)
+      expect.soft(Math.abs(first.offset - saved.offset)).toBeLessThanOrEqual(2)
+      await expect.soft(jump).toBeVisible()
+    } finally {release.resolve()}
+  }
+  return { port, users, jump, reads, read, tail, same, offTail, ready, select, top, settled, cachedReturn }
 }
 
 const line = 'A quiet line for a stable viewport measurement. '
@@ -127,7 +144,7 @@ test('returns to an ordinary position across reopen, a session switch, and brows
   await ui.select('Reading position beta')
   await ui.ready(beta, 'Independent beta')
   await ui.tail()
-  await ui.select('Reading position alpha')
+  await ui.cachedReturn(alpha, 'Reading position alpha', switchedFrom)
   await ui.ready(alpha, 'QuietAlpha-14')
   await ui.same(switchedFrom, 'A → B → A', true)
   const reloadedFrom = (await ui.read()).gap <= 64 ? await ui.offTail() : await ui.read()
@@ -159,6 +176,17 @@ test('returns to an ordinary position across reopen, a session switch, and brows
   await turn(alpha, 'A real append during locked reading')
   await expect(page.getByTestId('assistant-text').filter({ hasText: 'A real append during locked reading' })).toHaveCount(1)
   await ui.same(beforeSearch, 'locked after an SSE append')
+
+  await api.prompt(alpha, { text: 'Still generating [[slow]]' })
+  await expect(ui.jump).toHaveAttribute('data-streaming', 'true')
+  await ui.select('Reading position beta')
+  await ui.ready(beta, 'Independent beta')
+  await ui.cachedReturn(alpha, 'Reading position alpha', beforeSearch)
+  await ui.ready(alpha, 'Still generating')
+  await expect(ui.jump).toHaveAttribute('data-streaming', 'true')
+  await ui.same(beforeSearch, 'back while still generating')
+  await page.getByTestId('stop-button').click()
+  await expect(page.getByTestId('stop-button')).toHaveCount(0)
   await ui.jump.click()
   await ui.tail()
   await turn(alpha, 'A real append while following')
@@ -218,17 +246,20 @@ test('seeks a far compact page with bounded versioned history; newer navigation 
   await page.goto(`/s/${alpha}`)
   await ui.ready(alpha, 'Latest page end')
   await expect(ui.users.filter({ hasText: marker })).toHaveCount(0)
-  for (let i = 0; i < 5 && await ui.users.filter({ hasText: marker }).count() === 0; i++) {
-    const shown = await ui.users.count()
-    await ui.top()
-    await expect.poll(() => ui.users.count()).toBeGreaterThan(shown)
+  const readEarly = async () => {
+    for (let i = 0; i < 5 && await ui.users.filter({ hasText: marker }).count() === 0; i++) {
+      const shown = await ui.users.count()
+      await ui.top()
+      await expect.poll(() => ui.users.count()).toBeGreaterThan(shown)
+    }
+    expect(ui.reads.length).toBeGreaterThan(1)
+    await ui.users.filter({ hasText: marker }).evaluate((row) => {
+      const port = row.closest<HTMLElement>('[data-testid="transcript-scroll"]')!
+      port.scrollTop += row.getBoundingClientRect().top - port.getBoundingClientRect().top + 37
+    })
+    await expect.poll(async () => (await ui.read()).marker).toContain(marker)
   }
-  expect(ui.reads.length).toBeGreaterThan(1)
-  await ui.users.filter({ hasText: marker }).evaluate((row) => {
-    const port = row.closest<HTMLElement>('[data-testid="transcript-scroll"]')!
-    port.scrollTop += row.getBoundingClientRect().top - port.getBoundingClientRect().top + 37
-  })
-  await expect.poll(async () => (await ui.read()).marker).toContain(marker)
+  await readEarly()
   const saved = await ui.read()
   expect(saved.offset).toBeCloseTo(-37, 0)
   expect(Number(saved.id?.slice(1))).toBeLessThan(parseCursor(snapshot.history.before!)!.seq)
@@ -236,7 +267,7 @@ test('seeks a far compact page with bounded versioned history; newer navigation 
   ui.reads.length = 0
   await ui.select('Paged reading beta')
   await ui.ready(beta, 'Different page in beta')
-  await ui.select('Paged reading alpha')
+  await ui.cachedReturn(alpha, 'Paged reading alpha', saved)
   await ui.ready(alpha, marker)
   await ui.same(saved, 'same-version page already in browser memory')
   expect(ui.reads).toHaveLength(0)
@@ -260,6 +291,10 @@ test('seeks a far compact page with bounded versioned history; newer navigation 
   await page.reload()
   try {
     await started.promise
+    await expect(ui.port).toHaveAttribute('aria-busy', 'true')
+    await expect(ui.port.getByRole('status')).toHaveText('Loading messages')
+    await expect(ui.users).toHaveCount(0)
+    await expect(ui.jump).toBeVisible()
     await page.getByTestId('composer-input').fill('Draft stays editable while history is pending')
     await expect(page.getByTestId('composer-input')).toHaveValue('Draft stays editable while history is pending')
     await ui.select('Paged reading beta')
@@ -272,6 +307,35 @@ test('seeks a far compact page with bounded versioned history; newer navigation 
   await ui.ready(alpha, marker)
   await ui.same(saved, 'late response did not overwrite the saved position')
 
+  await page.route(`**/api/sessions/${alpha}/history?*`, (route) => route.fulfill({ status: 503 }), { times: 1 })
+  await page.reload()
+  await ui.ready(alpha, 'Latest page end')
+  await ui.tail()
+  await expect(ui.port).toHaveAttribute('aria-busy', 'false')
+
+  const hold = Promise.withResolvers<void>()
+  const held = Promise.withResolvers<void>()
+  const done = Promise.withResolvers<void>()
+  await page.route(`**/api/sessions/${alpha}/history?*`, async (route) => {
+    const response = await route.fetch()
+    held.resolve()
+    try {await hold.promise; await route.fulfill({ response })} catch { /* Cancelled by the jump. */ }
+    finally {done.resolve()}
+  }, { times: 1 })
+  await page.reload()
+  try {
+    await held.promise
+    await expect(ui.port.getByRole('status')).toHaveText('Loading messages')
+    await ui.jump.click()
+    await ui.ready(alpha, 'Latest page end')
+    await ui.tail()
+  } finally {hold.resolve()}
+  await done.promise
+  await ui.tail()
+  await expect(ui.users.filter({ hasText: marker })).toHaveCount(0)
+
+  await readEarly()
+  await ui.same(saved, 'manual return after cancelling a seek')
   ui.reads.length = 0
   await api.bash(alpha, 'printf round9-real-replacement')
   await expect.poll(async () => (await api.get(alpha, { compact: true })).traceEpoch).not.toBe(snapshot.traceEpoch)
