@@ -1,7 +1,7 @@
 import { Button, Dialog, Icon } from '@bangent/ui'
 import { breakpoint, color, motion, space, type } from '@bangent/ui/tokens.stylex'
 import { create, props } from '@stylexjs/stylex'
-import { useEffect, useState } from 'react'
+import { useState, useSyncExternalStore } from 'react'
 import { useI18n } from '../i18n/locale'
 import { diffPreviewLimits, foldDiffLines } from './diff-preview'
 import type { DiffPreviewLimit } from './diff-preview'
@@ -11,16 +11,15 @@ import type { TextMatchOffset } from './history-search'
 const compactQuery = breakpoint.compact.replace(/^@media\s+/, '')
 const reducedMotion = '@media (prefers-reduced-motion: reduce)'
 
-/** Preview length follows the viewport; SSR renders the desktop length. */
+function subscribeCompact(onChange: () => void) {
+  const media = window.matchMedia(compactQuery)
+  media.addEventListener('change', onChange)
+  return () => media.removeEventListener('change', onChange)
+}
+
+/** Restore reading offsets against the actual fold lengths, not a temporary desktop preview. */
 export function useDiffLimit(limits: { desktop: DiffPreviewLimit; compact: DiffPreviewLimit } = diffPreviewLimits): DiffPreviewLimit {
-  const [compact, setCompact] = useState(false)
-  useEffect(() => {
-    const media = window.matchMedia(compactQuery)
-    const update = () => setCompact(media.matches)
-    update()
-    media.addEventListener('change', update)
-    return () => media.removeEventListener('change', update)
-  }, [])
+  const compact = useSyncExternalStore(subscribeCompact, () => window.matchMedia(compactQuery).matches, () => false)
   return compact ? limits.compact : limits.desktop
 }
 

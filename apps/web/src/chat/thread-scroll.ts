@@ -2,6 +2,7 @@ export interface ViewportMetrics {
   scrollTop: number
   scrollHeight: number
   clientHeight: number
+  upwardKey?: boolean
 }
 
 export interface ThreadScrollState {
@@ -61,11 +62,18 @@ export function onUpwardIntent(_state: ThreadScrollState, metrics: ViewportMetri
   }
 }
 
+/** A fold can move the browser's anchor farther than the net height loss. Growth alone
+ * isn't evidence of reflow: the reader may be moving up as the next line arrives. */
+export function isLayoutScroll(previous: ViewportMetrics | null, current: ViewportMetrics): boolean {
+  if (!previous || (previous.upwardKey && scrolledUp(previous, current))) {return false}
+  const shrank = current.scrollHeight < previous.scrollHeight - threadScrollThresholds.upwardEpsilon
+  return shrank || (current.clientHeight !== previous.clientHeight
+    && current.scrollTop >= previous.scrollTop - threadScrollThresholds.upwardEpsilon)
+}
+
 function scrolledUp(previous: ViewportMetrics | null, current: ViewportMetrics): boolean {
-  if (!previous || current.scrollTop >= previous.scrollTop - threadScrollThresholds.upwardEpsilon) {return false}
-  const dist = distanceToBottom(current)
-  const heightNotShrunk = current.scrollHeight >= previous.scrollHeight - threadScrollThresholds.upwardEpsilon
-  return dist > threadScrollThresholds.repinDistance || (heightNotShrunk && dist > threadScrollThresholds.upwardEpsilon)
+  return previous !== null && current.scrollTop < previous.scrollTop - threadScrollThresholds.upwardEpsilon
+    && distanceToBottom(current) > threadScrollThresholds.upwardEpsilon
 }
 
 /**
@@ -77,6 +85,7 @@ export function onViewportScroll(
   previous: ViewportMetrics | null,
   current: ViewportMetrics,
 ): ThreadScrollState {
+  if (isLayoutScroll(previous, current)) {return onContentResize(state, current)}
   if (!canScrollThread(current)) {return initialThreadScrollState()}
   const dist = distanceToBottom(current)
   if (scrolledUp(previous, current)) {return onUpwardIntent(state, current)}
@@ -115,7 +124,7 @@ export function onViewportScroll(
  */
 export function onContentResize(state: ThreadScrollState, metrics: ViewportMetrics, previous: ViewportMetrics | null = null): ThreadScrollState {
   if (!canScrollThread(metrics)) {return initialThreadScrollState()}
-  if (state.pinned && !scrolledUp(previous, metrics)) {return state}
+  if (state.pinned && (isLayoutScroll(previous, metrics) || !scrolledUp(previous, metrics))) {return state}
   return onUpwardIntent(state, metrics)
 }
 

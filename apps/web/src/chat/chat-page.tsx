@@ -393,7 +393,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   const search = useHistorySearch(sessionId, snapshot, ready ? load.traceEpoch : undefined, reload)
   const searchOpen = search.open && ready
   const location = search.selection.location
-  const { ref: scrollRef, onScroll, showJump, toBottom, scrollOnSend, scrollToTurn, observeContent, placeAt, resetToTail, detach } = useStickToBottom(sessionId, transcript?.messages, view?.streaming, view?.bash, asks.length, pending.length)
+  const { ref: scrollRef, onScroll, notePageUp, showJump, toBottom, scrollOnSend, scrollToTurn, observeContent, placeAt, resetToTail, detach } = useStickToBottom(sessionId, transcript?.messages, view?.streaming, view?.bash, asks.length, pending.length)
   const reading = useReadingPosition({ session: sessionId, owner: readingOwner, snapshot: ready ? load : undefined, cached: history, paused: searchOpen, node: scrollRef, lockAt: (top) => placeAt(top, 'lock'), resetToTail })
   const transcriptWindow = useTranscriptWindow({
     transcript, base, snapshot, version: ready ? load.traceEpoch : undefined, before: ready ? load.before : undefined,
@@ -938,6 +938,9 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   const searchRef = useRef<HTMLInputElement>(null)
   const onShortcut = useEffectEvent((event: KeyboardEvent) => {
     if (panel || memory.snapshot()?.dialog || event.isComposing || event.defaultPrevented) {return}
+    if (event.key === 'PageUp' && event.isTrusted && !covered && !reading.waiting && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
+      notePageUp(event.target)
+    }
     if (!isEditableTarget(event.target) && ['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) {reading.cancel()}
     if (searchOpen && event.key === 'Escape' && !event.metaKey && !event.ctrlKey && !event.altKey && !hasModal) {
       event.preventDefault()
@@ -1256,20 +1259,22 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
         <div {...props(styles.viewport)} onPointerDownCapture={reading.waiting ? undefined : reading.cancel} onWheelCapture={reading.cancel} onTouchMoveCapture={reading.cancel}>
           <MarkdownExportStatus {...markdownExport} />
           <LoadingStatus loading={transcriptLoading} label={t('transcript.loading')} />
-          <div ref={scrollRef} onScroll={onThreadScroll} inert={location !== undefined} data-testid="transcript-scroll" aria-busy={transcriptLoading || reading.waiting} {...props(styles.scroll, firstPrompt && styles.emptyScroll)}>
-            {transcriptLoading && pending.length === 0 ? <div {...props(page.column, styles.messages)}><LoadingSkeleton kind="transcript" /></div> : null}
+          <div ref={scrollRef} onScroll={onThreadScroll} inert={location !== undefined} data-testid="transcript-scroll" aria-busy={transcriptLoading || reading.waiting} {...props(styles.scroll, showJump && styles.readingHistory, firstPrompt && styles.emptyScroll)}>
+            {transcriptLoading && pending.length === 0 ? <div {...props(page.column, styles.messagePlaceholder)}><LoadingSkeleton kind="transcript" /></div> : null}
             {reading.waiting ? (
-              <div {...props(page.column, styles.messages)}><p role="status" {...props(styles.notice)}>{t('transcript.loading')}</p></div>
+              <div {...props(page.column, styles.messagePlaceholder)}><p role="status" {...props(styles.notice)}>{t('transcript.loading')}</p></div>
             ) : hasMessages || transcriptWindow.start || transcriptWindow.apart ? (
-              <div ref={observeContent} {...props(page.column, styles.messages)} style={{ minHeight: reading.previewHeight }}>
-                {history && base > 0 ? <HistoryEdgeSpace /> : null}
-                {transcriptWindow.start ? <HistoryEdge side="start" root={scrollRef} {...transcriptWindow.start} onLoad={transcriptWindow.start.load} /> : null}
-                {snapshot && !archived && !activeSession?.shared ? <FirstMemory session={snapshot.session} /> : null}
-                <PreviewContext value={previewContext}>
-                  <MessageList view={transcriptWindow.view ?? emptyTranscript} sessionId={sessionId} base={transcriptWindow.base}
-                    {...(!transcriptWindow.apart && { awaiting: awaitingResponse, retry, ...(pending.length > 0 && { pending }) })} />
-                </PreviewContext>
-                {transcriptWindow.end ? <HistoryEdge side="end" root={scrollRef} {...transcriptWindow.end} onLoad={transcriptWindow.end.load} /> : null}
+              <div ref={observeContent} {...props(page.column, styles.messageGutters)} style={{ minHeight: reading.previewHeight }}>
+                <div {...props(styles.messages)}>
+                  {history && base > 0 ? <HistoryEdgeSpace /> : null}
+                  {transcriptWindow.start ? <HistoryEdge side="start" root={scrollRef} {...transcriptWindow.start} onLoad={transcriptWindow.start.load} /> : null}
+                  {snapshot && !archived && !activeSession?.shared ? <FirstMemory session={snapshot.session} /> : null}
+                  <PreviewContext value={previewContext}>
+                    <MessageList view={transcriptWindow.view ?? emptyTranscript} sessionId={sessionId} base={transcriptWindow.base}
+                      {...(!transcriptWindow.apart && { awaiting: awaitingResponse, retry, ...(pending.length > 0 && { pending }) })} />
+                  </PreviewContext>
+                  {transcriptWindow.end ? <HistoryEdge side="end" root={scrollRef} {...transcriptWindow.end} onLoad={transcriptWindow.end.load} /> : null}
+                </div>
               </div>
             ) : null}
           </div>
