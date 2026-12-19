@@ -301,5 +301,6 @@ export function useStickToBottom(sessionId: string | undefined, messages: unknow
     content.current = observer
   }
   useEffect(() => () => content.current?.disconnect(), [])
-  return { ref, onScroll, notePageUp, showJump, toBottom, scrollOnSend, scrollToTurn, observeContent, placeAt, resetToTail, detach }
+  const isLocked = () => !stateRef.current.pinned && !stateRef.current.jumping
+  return { ref, onScroll, notePageUp, showJump, toBottom, scrollOnSend, scrollToTurn, observeContent, isLocked, placeAt, resetToTail, detach }
 }

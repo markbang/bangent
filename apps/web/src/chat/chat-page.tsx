@@ -393,8 +393,8 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   const search = useHistorySearch(sessionId, snapshot, ready ? load.traceEpoch : undefined, reload)
   const searchOpen = search.open && ready
   const location = search.selection.location
-  const { ref: scrollRef, onScroll, notePageUp, showJump, toBottom, scrollOnSend, scrollToTurn, observeContent, placeAt, resetToTail, detach } = useStickToBottom(sessionId, transcript?.messages, view?.streaming, view?.bash, asks.length, pending.length)
-  const reading = useReadingPosition({ session: sessionId, owner: readingOwner, snapshot: ready ? load : undefined, cached: history, paused: searchOpen, node: scrollRef, lockAt: (top) => placeAt(top, 'lock'), resetToTail })
+  const { ref: scrollRef, onScroll, notePageUp, showJump, toBottom, scrollOnSend, scrollToTurn, observeContent, isLocked, placeAt, resetToTail, detach } = useStickToBottom(sessionId, transcript?.messages, view?.streaming, view?.bash, asks.length, pending.length)
+  const reading = useReadingPosition({ session: sessionId, owner: readingOwner, snapshot: ready ? load : undefined, cached: history, paused: searchOpen, node: scrollRef, isLocked, lockAt: (top) => placeAt(top, 'lock'), resetToTail })
   const transcriptWindow = useTranscriptWindow({
     transcript, base, snapshot, version: ready ? load.traceEpoch : undefined, before: ready ? load.before : undefined,
     reading, loadEarlier, loadLater, scrollRef, placeAt, resetToTail, detach, paused: searchOpen,
