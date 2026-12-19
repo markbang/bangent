@@ -126,11 +126,29 @@ export function Sheet({ trigger, triggerLabel, side = 'end', title, closeLabel, 
     // The exiting sheet is inert. Capture a covered press on a neutral target
     // through release, even if the sheet unmounts before the pointer comes up.
     const guard = new AbortController()
+    // A disabled editor can remember a press without a click. The compositor may move
+    // the sheet before dispatch: keep the bounds from the last completed frame at press time.
+    let bounds = sheet.getBoundingClientRect()
+    const frames = [{ at: 0, bounds }]
+    const sample = () => {
+      if (bounds.left !== frames[0].bounds.left) {frames.unshift({ at: performance.now(), bounds })}
+      if (bounds.right <= 0 || bounds.left >= innerWidth) {return}
+      bounds = sheet.getBoundingClientRect()
+      frame = requestAnimationFrame(sample)
+    }
+    let frame = requestAnimationFrame(sample)
+    guard.signal.addEventListener('abort', () => cancelAnimationFrame(frame))
     const block = (event: PointerEvent | TouchEvent) => {
       const point = 'changedTouches' in event ? event.changedTouches[0] : event
       if (!point || (opener.current && event.composedPath().includes(opener.current))) {return}
-      const { left, right, top, bottom } = sheet.getBoundingClientRect()
-      if (point.clientX < left || point.clientX >= right || point.clientY < top || point.clientY >= bottom) {return}
+      const covers = ({ left, right, top, bottom }: DOMRect) =>
+        point.clientX >= left && point.clientX < right && point.clientY >= top && point.clientY < bottom
+      if (!covers(sheet.getBoundingClientRect())) {
+        const target = event.target
+        if (!target || !('tagName' in target) || target.tagName !== 'TEXTAREA' || !('disabled' in target) || target.disabled !== true) {return}
+        const pressed = frames.find(item => item.at <= event.timeStamp)
+        if (!pressed || !covers(pressed.bounds)) {return}
+      }
       event.preventDefault()
       event.stopPropagation()
       if ('pointerId' in event) {document.documentElement.setPointerCapture(event.pointerId)}

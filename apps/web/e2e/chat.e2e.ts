@@ -1563,6 +1563,70 @@ test('a cold reload loads the transcript and session list independently', async 
   await expect(sidebar(page).getByTestId('sessions-skeleton')).toHaveCount(0)
 })
 
+for (const touch of [false, true]) {
+  test.describe(`early composer ${touch ? 'tap' : 'click'}`, () => {
+    test.use({ hasTouch: touch, viewport: touch ? { width: 390, height: 844 } : { width: 1366, height: 860 } })
+
+    test('only new keystrokes append to the restored draft unless focus moved on', async ({ page }) => {
+      const api = await ownerApi(page)
+      const create = async (title: string, draft: string) => {
+        const { id } = await api.sessions.create({ project: 'app' })
+        await api.sessions.prompt(id, { text: title })
+        await expect.poll(async () => (await api.sessions.get(id)).view.resultId).toBeTruthy()
+        await api.sessions.saveDraft(id, draft)
+        return { id, title }
+      }
+      let draft = '清单 909：查一下纸箱，'
+      const a = await create(`Warehouse ${touch}`, draft)
+      const b = await create(`Harbour ${touch}`, '留在海港')
+      const input = composerInput(page)
+      const pick = async ({ id, title }: typeof a) => {
+        if (touch) {await page.getByTestId('sessions-trigger').tap()}
+        const row = sidebarOrSheet(page).getByTestId('session-row').filter({ hasText: title })
+        if (touch) {await row.tap()} else {await row.click()}
+        await page.waitForURL(`**/s/${id}`)
+        if (touch) {await expect(page.getByTestId('sessions-sheet')).toBeHidden()}
+      }
+      await page.goto(`/s/${a.id}`)
+      const writes: Array<string> = []
+      page.on('request', (request) => {
+        if (/\/(draft|prompt)$/.test(request.url())) {writes.push(new URL(request.url()).pathname)}
+      })
+      for (const cancel of [false, true]) {
+        await expect(input).toHaveValue(draft)
+        await pick(b)
+        await expect(input).toHaveValue('留在海港')
+        const latest = cancel ? draft : `${draft}改到东门。`
+        if (!cancel) {await api.sessions.saveDraft(a.id, latest)}
+        const snapshot = await holdSnapshot(page, a.id)
+        try {
+          await pick(a)
+          await expect(input).toBeDisabled()
+          await expect(input).toHaveValue(draft)
+          const { x, y } = await input.evaluate((node) => {
+            const box = node.getBoundingClientRect()
+            return { x: box.x + 50, y: box.y + 14 }
+          })
+          if (touch) {await page.touchscreen.tap(x, y)} else {await page.mouse.click(x, y)}
+          await page.keyboard.press('8')
+          await page.keyboard.press('Enter')
+          await expect(input).toHaveValue(draft)
+          if (cancel) {await page.keyboard.press('Escape')}
+        } finally {snapshot.resolve()}
+        await expect(input).toBeEnabled()
+        await expect(input).toHaveValue(latest)
+        await page.keyboard.press('1')
+        await page.keyboard.press('6')
+        draft = cancel ? latest : `${latest}16`
+        await expect(input).toHaveValue(draft)
+        await expect.poll(async () => (await api.sessions.get(a.id)).draft).toBe(draft)
+      }
+      expect(writes).toEqual([`/api/sessions/${a.id}/draft`])
+      expect((await api.sessions.get(b.id)).draft).toBe('留在海港')
+    })
+  })
+}
+
 for (const readLast of [false, true]) {
   test(`a returning draft survives a stale snapshot delivered ${readLast ? 'after' : 'before'} the save`, async ({ page }) => {
     const api = await ownerApi(page)
