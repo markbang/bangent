@@ -1279,6 +1279,117 @@ async function holdSnapshot(page: Page, id: string) {
   return snapshot
 }
 
+test('a held Enter from a loading draft cannot send the next chat’s draft', async ({ page }) => {
+  const api = await ownerApi(page)
+  const create = async (title: string, draft: string) => {
+    const { id } = await api.sessions.create({ project: 'app' })
+    await api.sessions.prompt(id, { text: title })
+    await expect.poll(async () => (await api.sessions.get(id)).view.resultId).toBeTruthy()
+    await api.sessions.saveDraft(id, draft)
+    return { id, draft, row: sidebar(page).getByTestId('session-row').filter({ hasText: title }) }
+  }
+  const a = await create('North shore schedule', '北岸午后集合。')
+  const c = await create('Guest check-in', '给嘉宾发提醒。')
+  const input = composerInput(page)
+  const visit = async (chat: typeof a) => {
+    await chat.row.click()
+    await expect(input).toHaveValue(chat.draft)
+    await expect(input).toBeFocused()
+  }
+  await open(page)
+  await visit(a)
+  await visit(c)
+  const latest = `${a.draft}改到东门。`
+  await api.sessions.saveDraft(a.id, latest)
+  const writes: Array<string> = []
+  page.on('request', (request) => {
+    const path = new URL(request.url()).pathname
+    if (/\/(prompt|draft)$/.test(path)) {writes.push(`${request.method()} ${path}`)}
+  })
+  const snapshot = await holdSnapshot(page, a.id)
+  try {
+    await a.row.click()
+    await expect(input).toBeDisabled()
+    await expect(input).toHaveValue(a.draft)
+    await input.click({ force: true })
+    await page.keyboard.down('Enter')
+    await visit(c)
+  } finally {snapshot.resolve()}
+  // A second down without an up delivers a browser keydown with repeat=true.
+  await page.keyboard.down('Enter')
+  await page.keyboard.up('Enter')
+  await expect.soft(input).toHaveValue(c.draft)
+  const state = async (id: string) => {
+    const { draft, view } = await api.sessions.get(id)
+    return { draft, users: view.messages.filter((message) => message.role === 'user').length }
+  }
+  expect({ a: await state(a.id), c: await state(c.id), writes }).toEqual({
+    a: { draft: latest, users: 1 }, c: { draft: c.draft, users: 1 }, writes: [],
+  })
+
+  await page.keyboard.press('Enter')
+  await expect(page.getByTestId('user-message').last()).toHaveText(c.draft)
+  await expect(input).toHaveValue('')
+  await expect.poll(() => state(c.id)).toEqual({ draft: '', users: 2 })
+  expect(writes).toEqual([`POST /api/sessions/${c.id}/prompt`, `PUT /api/sessions/${c.id}/draft`])
+  expect(await state(a.id)).toEqual({ draft: latest, users: 1 })
+})
+
+test('held editing keys repeat only in the uninterrupted editor where they started', async ({ page }) => {
+  await open(page)
+  const input = composerInput(page)
+  const keyboard = page.keyboard
+  await newChat(page)
+  await send(page, 'Editing handoff')
+  const id = await sessionReady(page)
+  await expect(lastAssistantText(page)).toHaveText('ack: Editing handoff')
+  const saved = page.waitForResponse(`**/sessions/${id}/draft`)
+  await input.fill('Keep this')
+  await saved
+  await newChat(page)
+  await expect(input).toBeFocused()
+  await keyboard.down('x')
+  await keyboard.down('x')
+  await expect(input).toHaveValue('xx')
+  await sidebar(page).getByTestId('session-row').filter({ hasText: 'Editing handoff' }).click()
+  await expect(input).toHaveValue('Keep this')
+  await expect(input).toBeFocused()
+  await keyboard.down('x')
+  await keyboard.up('x')
+  await expect(input).toHaveValue('Keep this')
+
+  const leaveAndReturn = async () => {
+    await keyboard.press('Tab')
+    await expect(input).not.toBeFocused()
+    await keyboard.press('Shift+Tab')
+    await expect(input).toBeFocused()
+  }
+  await keyboard.press('End')
+  await keyboard.down('Backspace')
+  await keyboard.down('Backspace')
+  await expect(input).toHaveValue('Keep th')
+  await leaveAndReturn()
+  await keyboard.down('Backspace')
+  await keyboard.up('Backspace')
+  await expect(input).toHaveValue('Keep th')
+  await keyboard.press('End')
+  await keyboard.type('is')
+  await keyboard.down('Shift')
+  await keyboard.down('Enter')
+  await keyboard.up('Shift')
+  await expect(input).toHaveValue('Keep this\n')
+  await leaveAndReturn()
+  await keyboard.down('Shift')
+  await keyboard.down('Enter')
+  await keyboard.up('Shift')
+  await keyboard.down('Enter')
+  await keyboard.up('Enter')
+  await expect(input).toHaveValue('Keep this\n')
+  await expect(page.getByTestId('user-message')).toHaveCount(1)
+  const api = await ownerApi(page)
+  await expect.poll(async () => (await api.sessions.get(id)).draft).toBe('Keep this\n')
+})
+
 test('reading a new result keeps its title and the next target in place without interrupting search', async ({ page }) => {
   const api = await ownerApi(page)
   const previous = await api.sessions.create({ project: 'app' })

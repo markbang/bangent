@@ -18,6 +18,7 @@ import type { FileScope } from './use-file-search'
 export type PiChoices = { models: ReadonlyArray<CatalogModel>; commands: ReadonlyArray<string> }
 
 export interface ComposerProps {
+  sessionId?: string
   inputRef: RefObject<HTMLTextAreaElement | null>
   fileScope: FileScope | undefined
   references: ReadonlyArray<string>
@@ -164,6 +165,7 @@ const styles = create({
 })
 
 export function Composer({
+  sessionId,
   inputRef,
   fileScope,
   references,
@@ -206,6 +208,19 @@ export function Composer({
     return () => cancelAnimationFrame(frame)
   }, [focusRequest, disabled, inputRef])
   const [guard] = useState(createSendGuard)
+  // Browsers retarget repeats to the newly focused control, even across drafts.
+  const held = useRef(new Set<string>())
+  useLayoutEffect(() => {
+    const keys = held.current
+    const clear = () => keys.clear()
+    window.addEventListener('blur', clear)
+    document.addEventListener('visibilitychange', clear)
+    return () => {
+      clear()
+      window.removeEventListener('blur', clear)
+      document.removeEventListener('visibilitychange', clear)
+    }
+  }, [sessionId, disabled, focusRequest])
   const pendingCaret = useRef<number | null>(null)
   const [caret, setCaret] = useState(0)
   const [modelOpen, setModelOpen] = useState(false)
@@ -347,6 +362,20 @@ export function Composer({
       lang={catalog.lang}
       data-testid="composer"
       {...props(styles.form)}
+      onBlurCapture={() => held.current.clear()}
+      onKeyUpCapture={(event) => held.current.delete(event.code || event.key)}
+      onKeyDownCapture={(event) => {
+        const { target, key } = event
+        if (target !== inputRef.current && !(target instanceof HTMLButtonElement && target.type === 'submit')) {return}
+        if (key.length !== 1 && key !== 'Enter' && key !== 'Backspace' && key !== 'Delete') {return}
+        if (guard.isComposing(event.nativeEvent)) {return}
+        const code = event.code || key
+        if (!event.repeat) {held.current.add(code)}
+        else if (!held.current.has(code)) {
+          event.preventDefault()
+          event.stopPropagation()
+        }
+      }}
       onSubmit={(event: FormEvent) => {
         event.preventDefault()
         submit()
