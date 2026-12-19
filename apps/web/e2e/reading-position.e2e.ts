@@ -650,6 +650,75 @@ test.describe('scrolling pages a restored compact history window both ways', () 
   }
 })
 
+for (const touch of [false, true]) {
+  test.describe(`interrupting the scroll on send by ${touch ? 'touch' : 'wheel'}`, () => {
+    test.use({ viewport: { width: touch ? 390 : 1366, height: 844 }, hasTouch: touch, isMobile: touch })
+
+    test('one reverse gesture moves back into history and keeps the same line while the answer grows', async ({ page, baseURL }) => {
+      const { create, turn } = await fixture(page, baseURL!)
+      const id = await create('Reading the inventory')
+      await turn(id, Array.from({ length: 300 }, (_, i) => `Box ${i}: check the label`).join('\n'))
+      const ui = thread(page)
+      await page.goto(`/s/${id}`)
+      await ui.ready(id, 'Box 299')
+      await ui.tail()
+      await ui.port.hover()
+      await page.mouse.wheel(0, -4000)
+      await expect.poll(async () => (await ui.read()).gap).toBeGreaterThan(3500)
+      await page.getByTestId('composer-input').fill('Continue [[slow]]')
+      const port = await ui.port.elementHandle()
+      const start = await port.evaluate(node => node.scrollTop)
+      const { x, width } = (await ui.users.first().boundingBox())!
+      const { y, height } = (await ui.port.boundingBox())!
+      const point = (fraction: number) => ({ x: x + width / 2, y: y + height * fraction })
+      const finger = touch ? await page.context().newCDPSession(page) : null
+      await page.getByTestId('send-button').click()
+      if (!finger) {await page.mouse.move(x + width / 2, y + height / 3)}
+      await page.waitForFunction(({ node, start }) => node.scrollTop > start + 150, { node: port, start })
+
+      // A passive wheel listener can already see the wheel delta. Compare with the frame before the input.
+      const hit = await port.evaluateHandle((node, touch) => {
+        let before: { top: number; remaining: number } | undefined
+        let top = node.scrollTop
+        const frame = () => { top = node.scrollTop; raf = requestAnimationFrame(frame) }
+        let raf = requestAnimationFrame(frame)
+        node.addEventListener(touch ? 'touchmove' : 'wheel', event => {
+          cancelAnimationFrame(raf)
+          const message = node.querySelector('[data-testid="user-message"]')
+          if (event.isTrusted && message && event.composedPath().includes(message)) {
+            before = { top, remaining: node.scrollHeight - node.clientHeight - top }
+          }
+        }, { once: true, passive: true })
+        return () => before
+      }, touch)
+      if (finger) {
+        await finger.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point(0.15)] })
+        for (const y of [0.35, 0.55, 0.7, 0.8, 0.85]) {
+          await finger.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [point(y)] })
+        }
+        await finger.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+      } else {await page.mouse.wheel(0, -535)}
+
+      const reply = page.getByTestId('assistant-text').last()
+      await expect(reply).toContainText('w12')
+      const before = (await hit.evaluate(read => read()))!
+      expect(before).toBeDefined()
+      expect(before.remaining).toBeGreaterThan(500)
+      expect(await port.evaluate(node => node.scrollTop)).toBeLessThan(before.top)
+      const saved = await ui.read()
+      expect(saved.id).toBeTruthy()
+      await expect(reply).toContainText('w40')
+      expect((await ui.read()).height).toBeGreaterThan(saved.height)
+      await ui.same(saved, 'held the line after reversing')
+      await expect(ui.jump).toHaveAttribute('data-streaming', 'true')
+      await ui.jump.click()
+      await ui.tail()
+      await expect(reply).toContainText('w59')
+      await ui.tail()
+    })
+  })
+}
+
 test.describe('touch session selection', () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
 
@@ -811,4 +880,25 @@ test.describe('touch session selection boundaries', () => {
     await page.keyboard.press('Escape')
     await expect.poll(unread).toBeUndefined()
   })
+})
+
+test('keeps the first turn selected on the map while the reply streams', async ({ page, baseURL }) => {
+  const { create, turn, api } = await fixture(page, baseURL!)
+  const id = await create('Reviewing the first turn')
+  await turn(id, `First turn ${line.repeat(30)}`)
+  const ui = thread(page)
+  await page.goto(`/s/${id}`)
+  await ui.ready(id, 'First turn')
+  await api.prompt(id, { text: 'Continue [[slow]]' })
+  const reply = page.getByTestId('assistant-text').last()
+  await expect(reply).toContainText('w2 ')
+  await ui.tail()
+  await page.getByRole('button', { name: 'Go to message 1', exact: true }).click()
+  await expect(ui.jump).toHaveAttribute('data-streaming', 'true')
+  await expect.poll(async () => (await ui.read()).offset).toBe(8)
+  const saved = await ui.read()
+  expect(saved.marker).toContain('First turn')
+  await expect(reply).toContainText('w25 ')
+  await ui.same(saved, 'still reading the first turn')
+  await page.getByTestId('stop-button').click()
 })

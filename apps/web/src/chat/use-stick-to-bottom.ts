@@ -61,12 +61,23 @@ export function useStickToBottom(sessionId: string | undefined, messages: unknow
     return next
   }
 
+  // A layout update can see a reader's movement before the browser dispatches scroll.
+  const readBeforeFollow = (node: HTMLDivElement) => {
+    const metrics = readViewportMetrics(node)
+    const next = onContentResize(stateRef.current, metrics, lastMetricsRef.current)
+    if (shouldAutoFollow(stateRef.current) && next.pinned) {return metrics}
+    clearSettleTimer()
+    if (next.pinned) {lastMetricsRef.current = metrics}
+    commit(next)
+  }
+
   const settleJump = () => {
     clearSettleTimer()
     const node = ref.current
     if (!node || !stateRef.current.jumping) {return}
-    const metrics = readViewportMetrics(node)
-    if (stateRef.current.pinned && distanceToBottom(metrics) > threadScrollThresholds.repinDistance) {
+    const metrics = readBeforeFollow(node)
+    if (!metrics) {return}
+    if (distanceToBottom(metrics) > threadScrollThresholds.repinDistance) {
       node.scrollTop = node.scrollHeight
     }
     const settled = readViewportMetrics(node)
@@ -92,17 +103,13 @@ export function useStickToBottom(sessionId: string | undefined, messages: unknow
     settleTimerRef.current = setTimeout(settleJump, 450)
   }
 
-  const syncAfterContentUpdate = useEffectEvent(() => {
+  const syncAfterContentUpdate = () => {
     const node = ref.current
-    if (!node) {return}
-    if (shouldAutoFollow(stateRef.current)) {
+    if (node && readBeforeFollow(node)) {
       followBottom(node, stateRef.current.jumping ? 'smooth' : 'instant')
-    } else {
-      const metrics = readViewportMetrics(node)
-      lastMetricsRef.current = metrics
-      commit(onContentResize(stateRef.current, metrics))
     }
-  })
+  }
+  const syncOnChange = useEffectEvent(syncAfterContentUpdate)
 
   // The follow state belongs to the session, not the container it shares with the last one.
   useLayoutEffect(() => {
@@ -122,7 +129,7 @@ export function useStickToBottom(sessionId: string | undefined, messages: unknow
   }, [sessionId])
 
   useLayoutEffect(() => {
-    syncAfterContentUpdate()
+    syncOnChange()
   }, [messages, streaming, bash, asks, pending])
 
   const handleUpwardIntent = useEffectEvent(() => {
@@ -130,6 +137,8 @@ export function useStickToBottom(sessionId: string | undefined, messages: unknow
     if (!node) {return}
     clearSettleTimer()
     const metrics = readViewportMetrics(node)
+    // Supersede the native smooth scroll without replaying a delta the browser may already have applied.
+    if (stateRef.current.jumping) {node.scrollTo({ top: metrics.scrollTop, behavior: 'instant' })}
     lastMetricsRef.current = metrics
     commit(onUpwardIntent(stateRef.current, metrics))
   })
@@ -190,11 +199,23 @@ export function useStickToBottom(sessionId: string | undefined, messages: unknow
     if (changed && !settled.jumping) {return settled.pinned}
   }
 
+  const scrollToTurn = (top: number) => {
+    const node = ref.current
+    if (!node) {return}
+    const metrics = readViewportMetrics(node)
+    if (top < metrics.scrollHeight - metrics.clientHeight - threadScrollThresholds.upwardEpsilon) {
+      clearSettleTimer()
+      lastMetricsRef.current = metrics
+      commit(onUpwardIntent(stateRef.current, metrics))
+    }
+    node.scrollTo({ top, behavior: resolveScrollBehavior('smooth') })
+  }
+
   const placeAt = (top: number, mode: 'lock' | 'preserve') => {
     const node = ref.current
     if (!node) {return}
     if (mode === 'preserve' && shouldAutoFollow(stateRef.current)) {
-      followBottom(node, stateRef.current.jumping ? 'smooth' : 'instant')
+      syncAfterContentUpdate()
       return
     }
     clearSettleTimer()
@@ -254,22 +275,12 @@ export function useStickToBottom(sessionId: string | undefined, messages: unknow
     content.current?.disconnect()
     content.current = null
     if (!node) {return}
-    const observer = new ResizeObserver(() => {
-      const scroll = ref.current
-      if (!scroll) {return}
-      if (shouldAutoFollow(stateRef.current)) {
-        followBottom(scroll, stateRef.current.jumping ? 'smooth' : 'instant')
-      } else {
-        const metrics = readViewportMetrics(scroll)
-        lastMetricsRef.current = metrics
-        commit(onContentResize(stateRef.current, metrics))
-      }
-    })
+    const observer = new ResizeObserver(syncAfterContentUpdate)
     observer.observe(node)
     const scroll = ref.current
     if (scroll) {observer.observe(scroll)}
     content.current = observer
   }
   useEffect(() => () => content.current?.disconnect(), [])
-  return { ref, onScroll, showJump, toBottom, scrollOnSend, observeContent, placeAt, resetToTail, detach }
+  return { ref, onScroll, showJump, toBottom, scrollOnSend, scrollToTurn, observeContent, placeAt, resetToTail, detach }
 }

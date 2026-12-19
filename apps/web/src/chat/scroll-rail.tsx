@@ -141,7 +141,7 @@ function same(a: Layout, b: Layout): boolean {
 }
 
 /** A quiet map of the conversation in the left gutter: hover previews a turn, click goes there. */
-export function ScrollRail({ container }: { container: RefObject<HTMLDivElement | null> }) {
+export function ScrollRail({ container, onJump }: { container: RefObject<HTMLDivElement | null>; onJump: (top: number) => void }) {
   const { t } = useI18n()
   const { layout, elements } = useTurns(container)
   const [hovered, setHovered] = useState<{ index: number; text: string } | null>(null)
@@ -160,7 +160,7 @@ export function ScrollRail({ container }: { container: RefObject<HTMLDivElement 
     const node = container.current
     const target = elements.current[index]
     if (!node || !target) {return}
-    node.scrollTo({ top: node.scrollTop + target.getBoundingClientRect().top - node.getBoundingClientRect().top - 8, behavior: 'smooth' })
+    onJump(node.scrollTop + target.getBoundingClientRect().top - node.getBoundingClientRect().top - 8)
   }
   const previewTurn = (index: number) => setHovered({ index, text: (elements.current[index]?.innerText ?? '').replaceAll(/\n{2,}/g, '\n').trim().slice(0, 240) })
   const preview = hovered ? percent(turns[hovered.index].top) : 0

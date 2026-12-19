@@ -49,6 +49,29 @@ describe('thread scroll state machine', () => {
     expect(state).toEqual({ pinned: false, jumping: false, showJump: true })
   })
 
+  test('a content update sees an upward move even before the scroll event', () => {
+    const bottom = { scrollTop: 891, scrollHeight: 1570, clientHeight: 679 }
+    const reading = { ...bottom, scrollTop: 154 }
+    const locked = onContentResize(initialThreadScrollState(), reading, bottom)
+    expect(locked).toEqual({ pinned: false, jumping: false, showJump: true })
+    expect(onViewportScroll(locked, reading, reading)).toEqual(locked)
+    expect(onContentResize(locked, { ...reading, scrollHeight: 1700 }, reading)).toEqual(locked)
+
+    const collapsed = { ...bottom, scrollTop: 700, scrollHeight: 1379 }
+    const pinned = onContentResize(initialThreadScrollState(), collapsed, bottom)
+    expect(shouldAutoFollow(pinned)).toBe(true)
+    expect(shouldAutoFollow(onContentResize(pinned, { ...bottom, scrollTop: 700 }, collapsed))).toBe(true)
+  })
+
+  test('a pending scroll or the first tiny step cannot re-pin an explicit trip into history', () => {
+    const bottom = { scrollTop: 900, scrollHeight: 1500, clientHeight: 600 }
+    const started = onUpwardIntent(initialThreadScrollState(), bottom)
+    const first = { ...bottom, scrollTop: 898 }
+    expect(onViewportScroll(started, bottom, bottom)).toEqual(started)
+    expect(onViewportScroll(started, bottom, first)).toEqual(started)
+    expect(shouldAutoFollow(onViewportScroll(started, first, bottom))).toBe(true)
+  })
+
   test('re-pins when the reader scrolls back down within the repin threshold', () => {
     let state = { pinned: false, jumping: false, showJump: true }
     const mid = { scrollTop: 400, scrollHeight: 1500, clientHeight: 600 }

@@ -61,6 +61,13 @@ export function onUpwardIntent(_state: ThreadScrollState, metrics: ViewportMetri
   }
 }
 
+function scrolledUp(previous: ViewportMetrics | null, current: ViewportMetrics): boolean {
+  if (!previous || current.scrollTop >= previous.scrollTop - threadScrollThresholds.upwardEpsilon) {return false}
+  const dist = distanceToBottom(current)
+  const heightNotShrunk = current.scrollHeight >= previous.scrollHeight - threadScrollThresholds.upwardEpsilon
+  return dist > threadScrollThresholds.repinDistance || (heightNotShrunk && dist > threadScrollThresholds.upwardEpsilon)
+}
+
 /**
  * Updates reading lock state from viewport scroll events while distinguishing genuine
  * reader scrolling from streaming content growing at the trailing edge.
@@ -72,20 +79,7 @@ export function onViewportScroll(
 ): ThreadScrollState {
   if (!canScrollThread(current)) {return initialThreadScrollState()}
   const dist = distanceToBottom(current)
-  const heightNotShrunk = previous !== null && current.scrollHeight >= previous.scrollHeight - threadScrollThresholds.upwardEpsilon
-  const movedUp = previous !== null && current.scrollTop < previous.scrollTop - threadScrollThresholds.upwardEpsilon
-  const scrolledUp = movedUp && (
-    dist > threadScrollThresholds.repinDistance
-    || (heightNotShrunk && dist > threadScrollThresholds.upwardEpsilon)
-  )
-
-  if (scrolledUp) {
-    return {
-      pinned: false,
-      jumping: false,
-      showJump: dist > threadScrollThresholds.showJumpDistance,
-    }
-  }
+  if (scrolledUp(previous, current)) {return onUpwardIntent(state, current)}
 
   if (state.jumping) {
     if (dist <= threadScrollThresholds.repinDistance) {
@@ -95,7 +89,9 @@ export function onViewportScroll(
   }
 
   const movedDown = previous === null || current.scrollTop > previous.scrollTop + threadScrollThresholds.upwardEpsilon
-  if (dist <= threadScrollThresholds.repinDistance && (state.pinned || movedDown || dist <= threadScrollThresholds.upwardEpsilon)) {
+  // The first frames of a trip into history can still be within rounding distance of the tail.
+  const reachedBottom = dist <= threadScrollThresholds.upwardEpsilon && previous !== null && dist < distanceToBottom(previous)
+  if (dist <= threadScrollThresholds.repinDistance && (state.pinned || movedDown || reachedBottom)) {
     return { pinned: true, jumping: false, showJump: false }
   }
 
@@ -117,14 +113,10 @@ export function onViewportScroll(
  * Re-evaluates pill visibility when content resizes without ever stealing an unpinned
  * reader's scroll position.
  */
-export function onContentResize(state: ThreadScrollState, metrics: ViewportMetrics): ThreadScrollState {
+export function onContentResize(state: ThreadScrollState, metrics: ViewportMetrics, previous: ViewportMetrics | null = null): ThreadScrollState {
   if (!canScrollThread(metrics)) {return initialThreadScrollState()}
-  if (state.pinned) {return state}
-  return {
-    pinned: false,
-    jumping: false,
-    showJump: distanceToBottom(metrics) > threadScrollThresholds.showJumpDistance,
-  }
+  if (state.pinned && !scrolledUp(previous, metrics)) {return state}
+  return onUpwardIntent(state, metrics)
 }
 
 /** Returns to the trailing edge when the reader clicks the jump-to-latest pill. */
