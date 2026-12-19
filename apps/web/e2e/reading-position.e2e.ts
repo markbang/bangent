@@ -851,12 +851,13 @@ for (const touch of [false, true]) {
         if (!touch) {return { read }}
 
         // Find the first fully visible Box label by its rendered glyph, not the message prefix or a guessed line height.
-        const visibleBox = (message: Element | null | undefined, edge: number) => {
+        const visibleBox = (message: Element | null | undefined, edge: number, box?: number) => {
           const text = message?.querySelector('p')?.firstChild
           if (text?.nodeType !== Node.TEXT_NODE) {return null}
           const labels = Array.from((text.textContent ?? '').matchAll(/^Box (\d{1,3}):/gm))
           const range = document.createRange()
-          let low = 0, high = labels.length
+          // Once stopped, remeasure that label even if it just crosses the top edge.
+          let low = box ?? 0, high = box === undefined ? labels.length : low + 1
           let visible = null
           while (low < high) {
             const mid = (low + high) >>> 1
@@ -864,7 +865,7 @@ for (const touch of [false, true]) {
             range.setStart(text, label.index)
             range.setEnd(text, label.index + label[0].length)
             const rect = range.getBoundingClientRect()
-            if (rect.top < edge) {low = mid + 1; continue}
+            if (box === undefined && rect.top < edge) {low = mid + 1; continue}
             high = mid
             if (rect.height && rect.bottom <= edge + node.clientHeight) {
               visible = { box: Number(label[1]), lineOffset: rect.top - edge }
@@ -872,44 +873,103 @@ for (const touch of [false, true]) {
           }
           return visible
         }
+        let line: ReturnType<typeof visibleBox> = null
         const sample = (event?: Event, user?: Element, measuredOffset?: number) => {
           const ms = performance.now()
           try {
             const edge = node.getBoundingClientRect().top
             const message = event ? node.querySelector('[data-testid="user-message"]') : user
             const offset = measuredOffset ?? (message ? Math.round(message.getBoundingClientRect().top - edge) : null)
-            return { ms, eventMs: event?.timeStamp, scrollTop: node.scrollTop, offset, line: visibleBox(message, edge),
+            return { ms, eventMs: event?.timeStamp, scrollTop: node.scrollTop, offset, line: visibleBox(message, edge, line?.box),
               height: node.scrollHeight, viewport: node.clientHeight, sampleMs: performance.now() - ms }
           } catch {return null}
         }
         type Moment = Exclude<TouchStage, 'done'> | 'firstPoll' | 'release' | 'preMoveEnd' | 'preReleaseEnd'
-          | 'otherEnd' | 'firstReversedEnd' | 'laterReversedEnd'
+          | 'otherEnd' | 'staleEnd' | 'firstReversedEnd' | 'laterReversedEnd' | 'firstMismatch'
         const points: Partial<Record<Moment, ReturnType<typeof sample>>> = { release: null, firstReversedEnd: null }
+        const events = new AbortController()
+        const options = { passive: true, signal: events.signal }
         let touchStartMs: number | undefined
+        let finger: Touch | undefined
+        let interruption: Record<string, number> | undefined
+        const interrupt = (event: Event) => {
+          interruption ??= { [event.type]: event.timeStamp, top: node.scrollTop }
+        }
+        let reverse: { eventMs: number; top: number } | undefined
+        let drag: typeof reverse
+        const isTouch = (event: Event): event is TouchEvent =>
+          event.isTrusted && 'touches' in event && 'changedTouches' in event && event.composedPath().includes(node)
         node.addEventListener('touchstart', event => {
-          if (event.isTrusted) {touchStartMs = event.timeStamp}
-        }, { once: true, passive: true })
+          if (!isTouch(event)) {return}
+          if (finger || event.touches.length !== 1) {interrupt(event)}
+          finger = event.touches[0]
+          touchStartMs = event.timeStamp
+        }, options)
+        node.addEventListener('touchmove', event => {
+          if (!isTouch(event)) {return}
+          const current = event.touches[0]
+          if (!finger || current?.identifier !== finger.identifier || current.target !== finger.target
+            || current.clientY <= finger.clientY || moveMs === undefined || moveMs < touchStartMs!) {interrupt(event)}
+        }, options)
+        node.addEventListener('touchcancel', interrupt, options)
+        node.addEventListener('scroll', event => {
+          if (!event.isTrusted || event.target !== node || !before || moveMs === undefined || event.timeStamp < moveMs || points.firstReversedEnd) {return}
+          const top = node.scrollTop
+          if (reverse && (event.timeStamp < reverse.eventMs || top > reverse.top)) {interrupt(event); return}
+          // Further scroll events must continue the reversal. Text can grow without scrolling.
+          if (points.release && (top === reverse?.top || top > points.release.scrollTop)) {interrupt(event); return}
+          if (top < (reverse?.top ?? before.top)) {reverse = { eventMs: event.timeStamp, top }}
+        }, options)
         node.addEventListener('touchend', event => {
-          if (event.isTrusted) {points.release = sample(event)}
-        }, { once: true, passive: true })
-        const ended = (event: Event) => {
-          if (!event.isTrusted) {return}
+          if (!isTouch(event)) {return}
+          drag = reverse
+          const released = event.changedTouches[0]
+          if (!finger || released?.identifier !== finger.identifier || released.target !== finger.target || event.touches.length
+            || !drag || node.scrollTop > drag.top || event.timeStamp < moveMs!) {interrupt(event)}
+          points.release = sample(event)
+        }, { ...options, once: true })
+
+        let stopped: Awaited<ReturnType<typeof ui.read>> | undefined
+        node.addEventListener('scrollend', event => {
+          if (!event.isTrusted || event.target !== node) {return}
           const point = sample(event)
+          // Same-frame events can predate the touchend callback. Compare creation times as well as delivery order.
           if (!before || moveMs === undefined || event.timeStamp < moveMs) {points.preMoveEnd = point}
           else if (!points.release || event.timeStamp < points.release.eventMs!) {points.preReleaseEnd = point}
-          else if (point && point.scrollTop < before.top) {
-            if (points.firstReversedEnd) {points.laterReversedEnd = point}
-            else {points.firstReversedEnd = point}
-          } else {points.otherEnd = point}
-        }
-        node.addEventListener('scrollend', ended, { passive: true })
+          else if (reverse && event.timeStamp < reverse.eventMs) {points.staleEnd = point}
+          else if (points.firstReversedEnd) {points.laterReversedEnd = point}
+          else if (interruption || !reverse || point?.scrollTop !== reverse.top || point.scrollTop > points.release.scrollTop) {
+            points.otherEnd = point
+            interrupt(event)
+          } else {
+            points.firstReversedEnd = point
+            line = point.line
+            const message = node.querySelector('[data-testid="user-message"]')
+            const id = message?.getAttribute('data-turn'), marker = message?.textContent?.slice(0, 32)
+            const { offset, height, viewport, scrollTop } = point
+            if (id && marker && line && offset !== null) {
+              stopped = { id, marker, offset, height, viewport, gap: Math.round(height - viewport - scrollTop) }
+            }
+          }
+        }, options)
+        let held = true
         const record = (stage: TouchStage, user: Element | undefined, offset: number) => {
-          if (stage === 'done') {node.removeEventListener('scrollend', ended); return}
+          if (stage === 'w40') {events.abort()}
           const point = sample(undefined, user, offset)
+          if (stopped && line && held) {
+            held = user?.getAttribute('data-turn') === stopped.id && user?.textContent?.slice(0, 32) === stopped.marker
+              && Math.abs(stopped.offset - offset) <= 2 && point?.line?.box === line.box
+              && Math.abs(point.line.lineOffset - line.lineOffset) <= 2
+            if (!held) {points.firstMismatch = point}
+          }
+          if (stage === 'done') {return}
           if (stage === 'poll') {points.firstPoll ??= point}
           points[stage] = point
         }
-        return { read, record, report: () => ({ touchStartMs, moveMs, beforeTop: before?.top, ...points, untilMs: performance.now() }) }
+        return { read, record, baseline: () => stopped, held: () => held, report: () => ({
+          touchStartMs, moveMs, beforeTop: before?.top, drag, reverse, interrupted: Number(!!interruption), interruption,
+          ...points, untilMs: performance.now(),
+        }) }
       }, touch)
       if (finger) {
         await finger.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point(0.15)] })
@@ -930,8 +990,17 @@ for (const touch of [false, true]) {
         const saved = await ui.read(probe, 'w12')
         expect(saved.id).toBeTruthy()
         await expect(reply).toContainText('w40')
-        expect((await ui.read(probe, 'w40')).height).toBeGreaterThan(saved.height)
-        await ui.same(saved, 'held the line after reversing', false, probe)
+        const grown = await ui.read(probe, 'w40')
+        let stopped = saved
+        if (probe) {
+          const baseline = await probe.evaluate(state => state.baseline?.())
+          expect(baseline, 'the reverse touch scroll ended before w40').toBeDefined()
+          stopped = baseline!
+          expect(grown.height, 'the answer grew after scrollend').toBeGreaterThan(stopped.height)
+        }
+        expect(grown.height).toBeGreaterThan(saved.height)
+        await ui.same(stopped, 'held the line after reversing', false, probe)
+        if (probe) {expect(await probe.evaluate(state => state.held?.()), 'same Box and offset since scrollend').toBe(true)}
       } catch (error) {
         if (probe) {
           const report = await probe.evaluate(state => state.report?.()).catch(() => null)
