@@ -682,6 +682,46 @@ test('compact diffs keep the last sentence in view until the reader scrolls up, 
   await expect.poll(async () => Math.abs(await y() - before)).toBeLessThanOrEqual(2)
 })
 
+const northStop = (tab: Page) => tab.getByTestId('assistant-message').getByText('+north stop 1', { exact: true })
+const northOffset = (tab: Page) => northStop(tab).evaluate(el => el.getBoundingClientRect().top - el.closest('[data-testid="transcript-scroll"]')!.getBoundingClientRect().top)
+
+test('closing as a diff above the reader folds preserves the first line, but not after jumping to latest', async ({ page, context, baseURL }) => {
+  const { create, turn } = await fixture(page, baseURL!)
+  const id = await create('Reading during resize')
+  await turn(id, `[[echo]] ${[deliveryDiff('routes', 27), deliveryDiff('north', 9), deliveryDiff('central', 9), 'Delivery confirmed.'].join('\n\n')}`)
+  const ui = thread(page)
+  await page.setViewportSize({ width: 780, height: 720 })
+  await page.goto(`/s/${id}`)
+  await expect(northStop(page)).toBeVisible()
+  await ui.tail()
+  await ui.port.hover()
+  await page.mouse.wheel(0, Math.round(await northOffset(page)) - 4)
+  await expect(ui.jump).toBeVisible()
+  await expect(northStop(page)).toBeInViewport({ ratio: 1 })
+  const before = await northOffset(page)
+
+  // Close on the fold itself: waiting for a scroll event would let the ordinary scroll handler catch up.
+  const compact = { width: 480, height: 720 }
+  const first = ui.port.getByTestId('diff-block').first()
+  const height = await first.evaluate(el => el.clientHeight)
+  await Promise.all([
+    page.waitForFunction(h => document.querySelector('[data-testid="diff-block"]')!.clientHeight < h, height),
+    page.setViewportSize(compact),
+  ])
+  const closed = page.waitForEvent('close')
+  await page.close({ runBeforeUnload: true })
+  await closed
+  const next = await context.newPage()
+  await next.setViewportSize(compact)
+  await next.goto(`/s/${id}`)
+  await expect(northStop(next)).toBeInViewport({ ratio: 1 })
+  await expect.poll(async () => Math.abs(await northOffset(next) - before)).toBeLessThanOrEqual(2)
+  await thread(next).jump.click()
+  await next.reload()
+  await expect(northStop(next)).toBeVisible()
+  await thread(next).tail()
+})
+
 test('a line in a long reply stays put across the compact breakpoint and on reopen', async ({ page, baseURL }) => {
   const { create, turn } = await fixture(page, baseURL!)
   const id = await create('Route changes')

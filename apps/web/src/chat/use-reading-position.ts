@@ -1,4 +1,5 @@
 import type { SessionSnapshot } from '@bangent/sdk'
+import { useRouter } from '@tanstack/react-router'
 import { useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { RefObject } from 'react'
 import { api } from '../api'
@@ -8,7 +9,24 @@ import type { SessionLoad } from './use-session'
 
 type RestoredPage = ReadingPage & { visit: object; key: string; previewHeight?: number }
 type Attempt = { controller: AbortController; timeout: ReturnType<typeof setTimeout>; position: ReadingPosition; page?: RestoredPage }
-type Visit = { key?: string; snapshot?: SessionSnapshot | undefined; attempted: boolean; attempt?: Attempt; write?: { timer: ReturnType<typeof setTimeout>; run: () => void } }
+type Visit = {
+  key?: string
+  snapshot?: SessionSnapshot | undefined
+  attempted: boolean
+  attempt?: Attempt
+  position?: ReadingPosition | undefined
+  timer?: ReturnType<typeof setTimeout>
+}
+
+function flush(visit: Visit, measured?: ReadingPosition) {
+  const previous = visit.position
+  const position = measured ?? previous
+  if (!visit.key || (visit.timer === undefined && position?.id === previous?.id && position?.offset === previous?.offset)) {return}
+  clearTimeout(visit.timer)
+  delete visit.timer
+  visit.position = position
+  writePosition(visit.key, position)
+}
 
 function stopAttempt(visit: Visit) {
   const attempt = visit.attempt
@@ -18,16 +36,18 @@ function stopAttempt(visit: Visit) {
   attempt.controller.abort()
 }
 
-export function useReadingPosition({ session, owner, snapshot, cached, paused, node, lockAt, resetToTail }: {
+export function useReadingPosition({ session, owner, snapshot, cached, paused, node, isLocked, lockAt, resetToTail }: {
   session: string | undefined
   owner: string | undefined
   snapshot: Extract<SessionLoad, { status: 'ready' }> | undefined
   cached: { base: number; view: { messages: ReadingPage['messages'] }; traceEpoch: string | undefined } | undefined
   paused: boolean
   node: RefObject<HTMLDivElement | null>
+  isLocked: () => boolean
   lockAt: (top: number) => void
   resetToTail: () => void
 }) {
+  const router = useRouter()
   const marker = useMemo(() => ({ session, owner }), [session, owner])
   const visitRef = useRef<Visit>({ attempted: false })
   const [restored, setRestored] = useState<RestoredPage>()
@@ -42,17 +62,30 @@ export function useReadingPosition({ session, owner, snapshot, cached, paused, n
     setRestoring(undefined)
   }
 
+  const undecided = key !== undefined && (decided?.marker !== marker || decided.key !== key)
+  const awaitingPage = restoring === marker || (cached !== undefined && restoring === cached)
+  // Reflow can move the reading edge before scroll fires. Only refresh a confirmed position,
+  // and do so before navigation: by layout cleanup the same scrollport can hold another chat.
+  const saveOnLeave = useEffectEvent((visit: Visit) => {
+    const scroll = node.current
+    const reading = visit === visitRef.current && visit.key === key && visit.position && snapshot
+      && !paused && !awaitingPage && !undecided && isLocked()
+    flush(visit, reading && scroll ? measurePosition(scroll) : undefined)
+  })
+
   useLayoutEffect(() => {
     const visit: Visit = { attempted: false }
     visitRef.current = visit
-    const flush = () => visit.write?.run()
-    window.addEventListener('pagehide', flush)
+    const save = () => saveOnLeave(visit)
+    const unsubscribe = router.subscribe('onBeforeNavigate', ({ pathChanged }) => { if (pathChanged) {save()} })
+    window.addEventListener('pagehide', save)
     return () => {
-      flush()
+      unsubscribe()
+      window.removeEventListener('pagehide', save)
+      flush(visit)
       stop(visit)
-      window.removeEventListener('pagehide', flush)
     }
-  }, [marker])
+  }, [marker, router])
 
   const cancel = () => {
     const visit = visitRef.current
@@ -69,7 +102,9 @@ export function useReadingPosition({ session, owner, snapshot, cached, paused, n
     if (replaced || (visit.key !== undefined && visit.key !== key)) {
       cancel()
       setRestored(undefined)
-      if (visit.write) {clearTimeout(visit.write.timer); delete visit.write}
+      clearTimeout(visit.timer)
+      delete visit.timer
+      delete visit.position
       resetToTail()
     }
     if (key === undefined) {delete visit.key}
@@ -88,6 +123,7 @@ export function useReadingPosition({ session, owner, snapshot, cached, paused, n
         return false
       }
       lockAt(top)
+      visit.position = position
       return true
     }
     const pending = visit.attempt
@@ -120,6 +156,7 @@ export function useReadingPosition({ session, owner, snapshot, cached, paused, n
       }
       lockAt(top)
       if (page?.previewHeight) {return}
+      visit.position = position
     }
     visit.attempted = true
     decide()
@@ -164,12 +201,9 @@ export function useReadingPosition({ session, owner, snapshot, cached, paused, n
       setRestored({ base: cached.base, messages: cached.view.messages, key, visit: marker })
     }
     if (cached && pinned) {setRestored(undefined)}
-    if (visit.write) {clearTimeout(visit.write.timer)}
-    const run = () => {
-      if (visit.write) {clearTimeout(visit.write.timer); delete visit.write}
-      writePosition(key, position)
-    }
-    visit.write = { timer: setTimeout(run, 120), run }
+    clearTimeout(visit.timer)
+    visit.position = position
+    visit.timer = setTimeout(() => flush(visit), 120)
   }
 
   const extendPage = (previous: ReadingPage, next: ReadingPage) => {
@@ -182,8 +216,6 @@ export function useReadingPosition({ session, owner, snapshot, cached, paused, n
     setRestored(undefined)
   }
 
-  const undecided = key !== undefined && (decided?.marker !== marker || decided.key !== key)
-  const pending = restoring === marker || (cached !== undefined && restoring === cached)
   const previewHeight = cached ? page?.previewHeight : undefined
-  return { page, previewHeight, waiting: pending && !page, restoring: pending || undecided, extendPage, cancel, release, record }
+  return { page, previewHeight, waiting: awaitingPage && !page, restoring: awaitingPage || undecided, extendPage, cancel, release, record }
 }
