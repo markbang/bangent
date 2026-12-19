@@ -8,7 +8,7 @@ import {
 } from '@ui-sdk/react/drawer'
 import { create } from '@stylexjs/stylex'
 import { useLayoutEffect, useRef } from 'react'
-import type { ReactElement, ReactNode } from 'react'
+import type { KeyboardEvent, ReactElement, ReactNode } from 'react'
 import { Button } from './button'
 import { cx } from './styles'
 import { border, color, size, space, type } from './tokens.stylex'
@@ -94,6 +94,9 @@ export function Sheet({ trigger, triggerLabel, side = 'end', title, closeLabel, 
   const popup = useRef<HTMLDivElement>(null)
   const backdrop = useRef<HTMLDivElement>(null)
   const reverse = useRef<{ translate: string; opacity: string } | null>(null)
+  const onToggleKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
+    if (navigation && event.key === 'Enter' && event.repeat) {event.preventDefault()}
+  }
   const change = (next: boolean) => {
     // The SDK normally starts every opening off screen, even while still sliding out.
     if (navigation && next && popup.current && backdrop.current) {
@@ -161,13 +164,13 @@ export function Sheet({ trigger, triggerLabel, side = 'end', title, closeLabel, 
   }, [navigation, open])
   return (
     <Drawer side={side} open={open} onOpenChange={onOpenChange ? change : undefined} onOpenChangeComplete={onOpenChangeComplete} physics={navigation ? navigationPhysics : undefined} preventEdgeSwipe>
-      <DrawerTrigger ref={opener} data-testid={testIds.trigger} render={trigger ?? <Button>{triggerLabel}</Button>} />
+      <DrawerTrigger ref={opener} data-testid={testIds.trigger} onKeyDown={onToggleKeyDown} render={trigger ?? <Button>{triggerLabel}</Button>} />
       <DrawerBackdrop ref={backdrop} className={cx(styles.backdrop)} />
       <DrawerContent ref={popup} data-testid={testIds.popup} className={cx(styles.popup, side === 'start' ? styles.start : styles.end)}>
         <div className={cx(styles.content)}>
           <div className={cx(styles.header)}>
             <DrawerTitle className={cx(styles.title)}>{title}</DrawerTitle>
-            <DrawerClose data-testid={testIds.close} render={<Button variant="quiet" />}>
+            <DrawerClose data-testid={testIds.close} onKeyDown={onToggleKeyDown} render={<Button variant="quiet" />}>
               {closeLabel}
             </DrawerClose>
           </div>

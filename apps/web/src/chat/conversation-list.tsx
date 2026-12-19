@@ -451,6 +451,7 @@ export function ConversationList({
   }
 
   const onRowKeyDown = (event: KeyboardEvent<HTMLButtonElement>, session: Session) => {
+    if (event.key === 'Enter' && event.repeat) {event.preventDefault()}
     if ((event.key === 'r' || event.key === 'R') && !event.altKey && !event.ctrlKey && !event.metaKey) {
       event.preventDefault()
       startEditing(session)
