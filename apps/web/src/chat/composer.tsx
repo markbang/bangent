@@ -366,7 +366,8 @@ export function Composer({
       onKeyUpCapture={(event) => held.current.delete(event.code || event.key)}
       onKeyDownCapture={(event) => {
         const { target, key } = event
-        if (target !== inputRef.current && !(target instanceof HTMLButtonElement && target.type === 'submit')) {return}
+        const submitButton = 'tagName' in target && target.tagName === 'BUTTON' && 'type' in target && target.type === 'submit'
+        if (target !== inputRef.current && !submitButton) {return}
         if (key.length !== 1 && key !== 'Enter' && key !== 'Backspace' && key !== 'Delete') {return}
         if (guard.isComposing(event.nativeEvent)) {return}
         const code = event.code || key
