@@ -682,6 +682,33 @@ test('compact diffs keep the last sentence in view until the reader scrolls up, 
   await expect.poll(async () => Math.abs(await y() - before)).toBeLessThanOrEqual(2)
 })
 
+test('a line in a long reply stays put across the compact breakpoint and on reopen', async ({ page, baseURL }) => {
+  const { create, turn } = await fixture(page, baseURL!)
+  const id = await create('Route changes')
+  const marker = 'Warehouse gate'
+  await turn(id, `[[echo]] ${[...Array<string>(16).fill(line.repeat(4)), `## ${marker}`, ...Array<string>(30).fill('Confirm delivery.')].join('\n\n')}`)
+  const ui = thread(page)
+  const heading = ui.port.getByRole('heading', { name: marker })
+  const y = () => heading.evaluate(el => el.getBoundingClientRect().top - el.closest('[data-testid="transcript-scroll"]')!.getBoundingClientRect().top)
+  const sameLine = async (before: number) => {
+    await expect(heading).toBeInViewport({ ratio: 1 })
+    await expect.poll(async () => Math.abs(await y() - before)).toBeLessThanOrEqual(2)
+  }
+  await page.setViewportSize({ width: 860, height: 720 })
+  await page.goto(`/s/${id}`)
+  await expect(heading).toBeVisible()
+  await ui.tail()
+  await ui.port.hover()
+  await page.mouse.wheel(0, Math.round(await y()) - 12)
+  await expect(ui.jump).toBeVisible()
+  await expect(heading).toBeInViewport({ ratio: 1 })
+  const before = await y()
+  await page.setViewportSize({ width: 480, height: 720 })
+  await sameLine(before)
+  await page.reload()
+  await sameLine(before)
+})
+
 test('one wheel back to the tail after a resize resumes following and clears the reading position', async ({ page, baseURL }) => {
   const { create, turn } = await fixture(page, baseURL!)
   const id = await create('Resized notes')

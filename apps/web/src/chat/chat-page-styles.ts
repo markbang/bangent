@@ -191,6 +191,10 @@ export const styles = create({
     overflowY: 'auto',
     overscrollBehavior: 'contain',
   },
+  readingHistory: {
+    // A sliver of leading above the first readable line is not a useful scroll anchor.
+    scrollPaddingBlockStart: 'calc((1lh - 1em) / 2)',
+  },
   viewport: {
     position: 'relative',
     display: 'flex',
@@ -234,11 +238,23 @@ export const styles = create({
     color: color.ink2,
   },
   emptyScroll: { display: 'none' },
+  messagePlaceholder: {
+    paddingBlock: { default: space.xl, [breakpoint.compact]: space.lg },
+  },
+  // Changing an ancestor's padding suppresses native scroll anchoring during reflow.
+  messageGutters: {
+    paddingInline: 0,
+    display: 'grid',
+    gridTemplateColumns: '0 minmax(0, 1fr) 0',
+    gridTemplateRows: '0 auto 0',
+    gap: { default: space.xl, [breakpoint.compact]: space.lg },
+  },
   messages: {
+    gridColumnStart: 2,
+    gridRowStart: 2,
     display: 'flex',
     flexDirection: 'column',
     gap: space.xl,
-    paddingBlock: { default: space.xl, [breakpoint.compact]: space.lg },
   },
   entryHeading: {
     display: 'flex',

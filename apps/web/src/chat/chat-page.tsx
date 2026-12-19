@@ -1259,20 +1259,22 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
         <div {...props(styles.viewport)} onPointerDownCapture={reading.waiting ? undefined : reading.cancel} onWheelCapture={reading.cancel} onTouchMoveCapture={reading.cancel}>
           <MarkdownExportStatus {...markdownExport} />
           <LoadingStatus loading={transcriptLoading} label={t('transcript.loading')} />
-          <div ref={scrollRef} onScroll={onThreadScroll} inert={location !== undefined} data-testid="transcript-scroll" aria-busy={transcriptLoading || reading.waiting} {...props(styles.scroll, firstPrompt && styles.emptyScroll)}>
-            {transcriptLoading && pending.length === 0 ? <div {...props(page.column, styles.messages)}><LoadingSkeleton kind="transcript" /></div> : null}
+          <div ref={scrollRef} onScroll={onThreadScroll} inert={location !== undefined} data-testid="transcript-scroll" aria-busy={transcriptLoading || reading.waiting} {...props(styles.scroll, showJump && styles.readingHistory, firstPrompt && styles.emptyScroll)}>
+            {transcriptLoading && pending.length === 0 ? <div {...props(page.column, styles.messagePlaceholder)}><LoadingSkeleton kind="transcript" /></div> : null}
             {reading.waiting ? (
-              <div {...props(page.column, styles.messages)}><p role="status" {...props(styles.notice)}>{t('transcript.loading')}</p></div>
+              <div {...props(page.column, styles.messagePlaceholder)}><p role="status" {...props(styles.notice)}>{t('transcript.loading')}</p></div>
             ) : hasMessages || transcriptWindow.start || transcriptWindow.apart ? (
-              <div ref={observeContent} {...props(page.column, styles.messages)} style={{ minHeight: reading.previewHeight }}>
-                {history && base > 0 ? <HistoryEdgeSpace /> : null}
-                {transcriptWindow.start ? <HistoryEdge side="start" root={scrollRef} {...transcriptWindow.start} onLoad={transcriptWindow.start.load} /> : null}
-                {snapshot && !archived && !activeSession?.shared ? <FirstMemory session={snapshot.session} /> : null}
-                <PreviewContext value={previewContext}>
-                  <MessageList view={transcriptWindow.view ?? emptyTranscript} sessionId={sessionId} base={transcriptWindow.base}
-                    {...(!transcriptWindow.apart && { awaiting: awaitingResponse, retry, ...(pending.length > 0 && { pending }) })} />
-                </PreviewContext>
-                {transcriptWindow.end ? <HistoryEdge side="end" root={scrollRef} {...transcriptWindow.end} onLoad={transcriptWindow.end.load} /> : null}
+              <div ref={observeContent} {...props(page.column, styles.messageGutters)} style={{ minHeight: reading.previewHeight }}>
+                <div {...props(styles.messages)}>
+                  {history && base > 0 ? <HistoryEdgeSpace /> : null}
+                  {transcriptWindow.start ? <HistoryEdge side="start" root={scrollRef} {...transcriptWindow.start} onLoad={transcriptWindow.start.load} /> : null}
+                  {snapshot && !archived && !activeSession?.shared ? <FirstMemory session={snapshot.session} /> : null}
+                  <PreviewContext value={previewContext}>
+                    <MessageList view={transcriptWindow.view ?? emptyTranscript} sessionId={sessionId} base={transcriptWindow.base}
+                      {...(!transcriptWindow.apart && { awaiting: awaitingResponse, retry, ...(pending.length > 0 && { pending }) })} />
+                  </PreviewContext>
+                  {transcriptWindow.end ? <HistoryEdge side="end" root={scrollRef} {...transcriptWindow.end} onLoad={transcriptWindow.end.load} /> : null}
+                </div>
               </div>
             ) : null}
           </div>
