@@ -1,6 +1,6 @@
 import { join } from 'node:path'
 import { expect, test } from '@playwright/test'
-import type { Page } from '@playwright/test'
+import type { JSHandle, Page } from '@playwright/test'
 import { createClient, csrfCookie, csrfHeader, parseCursor } from '@bangent/sdk'
 
 async function fixture(page: Page, origin: string) {
@@ -28,6 +28,9 @@ async function fixture(page: Page, origin: string) {
   return { api, create, turn }
 }
 
+type TouchStage = 'w12' | 'w40' | 'poll' | 'done'
+type TouchProbe = JSHandle<{ record?: (stage: TouchStage, user: Element | undefined, offset: number) => void }>
+
 function thread(page: Page) {
   const port = page.getByTestId('transcript-scroll')
   const users = port.getByTestId('user-message')
@@ -37,29 +40,34 @@ function thread(page: Page) {
     const url = new URL(req.url())
     if (req.method() === 'GET' && url.pathname.endsWith('/history')) {reads.push(url)}
   })
-  const read = () => port.evaluate((node) => {
+  const read = (probe?: TouchProbe, stage: TouchStage = 'poll') => port.evaluate((node, observation) => {
     const top = node.getBoundingClientRect().top
     const user = Array.from(node.querySelectorAll('[data-testid="user-message"]')).find((el) => {
       const rect = el.getBoundingClientRect()
       return rect.bottom > top && rect.top < top + node.clientHeight
     })
-    return {
+    const position = {
       id: user?.getAttribute('data-turn'), marker: user?.textContent?.slice(0, 32),
       offset: Math.round((user?.getBoundingClientRect().top ?? top) - top),
       gap: Math.round(node.scrollHeight - node.clientHeight - node.scrollTop),
       height: node.scrollHeight, viewport: node.clientHeight,
     }
-  })
+    observation?.probe.record?.(observation.stage, user, position.offset)
+    return position
+  }, probe ? { probe, stage } : undefined)
   const tail = () => expect.poll(async () => (await read()).gap).toBeLessThanOrEqual(2)
-  const same = async (saved: Awaited<ReturnType<typeof read>>, label: string, soft = false) => {
+  const same = async (saved: Awaited<ReturnType<typeof read>>, label: string, soft = false, probe?: TouchProbe) => {
+    const identity = (position: typeof saved) => probe
+      ? { idMatches: position.id === saved.id, markerMatches: position.marker === saved.marker }
+      : { id: position.id, marker: position.marker }
     const check = async () => {
-      const found = await read()
-      return { id: found.id, marker: found.marker, offsetWithinTwoPixels: Math.abs(saved.offset - found.offset) <= 2 }
+      const found = await read(probe)
+      return { ...identity(found), offsetWithinTwoPixels: Math.abs(saved.offset - found.offset) <= 2 }
     }
-    const expected = { id: saved.id, marker: saved.marker, offsetWithinTwoPixels: true }
+    const expected = { ...identity(saved), offsetWithinTwoPixels: true }
     if (soft) {await expect.soft.poll(check, { message: label }).toEqual(expected)}
     else {await expect.poll(check, { message: label }).toEqual(expected)}
-    const viewport = await read()
+    const viewport = await read(probe, 'done')
     await test.info().attach(label, { contentType: 'application/json', body: JSON.stringify({ saved, viewport, historyReads: reads.length }) })
   }
   const offTail = async () => {
@@ -682,6 +690,46 @@ test('compact diffs keep the last sentence in view until the reader scrolls up, 
   await expect.poll(async () => Math.abs(await y() - before)).toBeLessThanOrEqual(2)
 })
 
+const northStop = (tab: Page) => tab.getByTestId('assistant-message').getByText('+north stop 1', { exact: true })
+const northOffset = (tab: Page) => northStop(tab).evaluate(el => el.getBoundingClientRect().top - el.closest('[data-testid="transcript-scroll"]')!.getBoundingClientRect().top)
+
+test('closing as a diff above the reader folds preserves the first line, but not after jumping to latest', async ({ page, context, baseURL }) => {
+  const { create, turn } = await fixture(page, baseURL!)
+  const id = await create('Reading during resize')
+  await turn(id, `[[echo]] ${[deliveryDiff('routes', 27), deliveryDiff('north', 9), deliveryDiff('central', 9), 'Delivery confirmed.'].join('\n\n')}`)
+  const ui = thread(page)
+  await page.setViewportSize({ width: 780, height: 720 })
+  await page.goto(`/s/${id}`)
+  await expect(northStop(page)).toBeVisible()
+  await ui.tail()
+  await ui.port.hover()
+  await page.mouse.wheel(0, Math.round(await northOffset(page)) - 4)
+  await expect(ui.jump).toBeVisible()
+  await expect(northStop(page)).toBeInViewport({ ratio: 1 })
+  const before = await northOffset(page)
+
+  // Close on the fold itself: waiting for a scroll event would let the ordinary scroll handler catch up.
+  const compact = { width: 480, height: 720 }
+  const first = ui.port.getByTestId('diff-block').first()
+  const height = await first.evaluate(el => el.clientHeight)
+  await Promise.all([
+    page.waitForFunction(h => document.querySelector('[data-testid="diff-block"]')!.clientHeight < h, height),
+    page.setViewportSize(compact),
+  ])
+  const closed = page.waitForEvent('close')
+  await page.close({ runBeforeUnload: true })
+  await closed
+  const next = await context.newPage()
+  await next.setViewportSize(compact)
+  await next.goto(`/s/${id}`)
+  await expect(northStop(next)).toBeInViewport({ ratio: 1 })
+  await expect.poll(async () => Math.abs(await northOffset(next) - before)).toBeLessThanOrEqual(2)
+  await thread(next).jump.click()
+  await next.reload()
+  await expect(northStop(next)).toBeVisible()
+  await thread(next).tail()
+})
+
 test('a line in a long reply stays put across the compact breakpoint and on reopen', async ({ page, baseURL }) => {
   const { create, turn } = await fixture(page, baseURL!)
   const id = await create('Route changes')
@@ -787,6 +835,7 @@ for (const touch of [false, true]) {
       // A passive wheel listener can already see the wheel delta. Compare with the frame before the input.
       const hit = await port.evaluateHandle((node, touch) => {
         let before: { top: number; remaining: number } | undefined
+        let moveMs: number | undefined
         let top = node.scrollTop
         const frame = () => { top = node.scrollTop; raf = requestAnimationFrame(frame) }
         let raf = requestAnimationFrame(frame)
@@ -795,9 +844,72 @@ for (const touch of [false, true]) {
           const message = node.querySelector('[data-testid="user-message"]')
           if (event.isTrusted && message && event.composedPath().includes(message)) {
             before = { top, remaining: node.scrollHeight - node.clientHeight - top }
+            moveMs = event.timeStamp
           }
         }, { once: true, passive: true })
-        return () => before
+        const read = () => before
+        if (!touch) {return { read }}
+
+        // Find the first fully visible Box label by its rendered glyph, not the message prefix or a guessed line height.
+        const visibleBox = (message: Element | null | undefined, edge: number) => {
+          const text = message?.querySelector('p')?.firstChild
+          if (text?.nodeType !== Node.TEXT_NODE) {return null}
+          const labels = Array.from((text.textContent ?? '').matchAll(/^Box (\d{1,3}):/gm))
+          const range = document.createRange()
+          let low = 0, high = labels.length
+          let visible = null
+          while (low < high) {
+            const mid = (low + high) >>> 1
+            const label = labels[mid]
+            range.setStart(text, label.index)
+            range.setEnd(text, label.index + label[0].length)
+            const rect = range.getBoundingClientRect()
+            if (rect.top < edge) {low = mid + 1; continue}
+            high = mid
+            if (rect.height && rect.bottom <= edge + node.clientHeight) {
+              visible = { box: Number(label[1]), lineOffset: rect.top - edge }
+            }
+          }
+          return visible
+        }
+        const sample = (event?: Event, user?: Element, measuredOffset?: number) => {
+          const ms = performance.now()
+          try {
+            const edge = node.getBoundingClientRect().top
+            const message = event ? node.querySelector('[data-testid="user-message"]') : user
+            const offset = measuredOffset ?? (message ? Math.round(message.getBoundingClientRect().top - edge) : null)
+            return { ms, eventMs: event?.timeStamp, scrollTop: node.scrollTop, offset, line: visibleBox(message, edge),
+              height: node.scrollHeight, viewport: node.clientHeight, sampleMs: performance.now() - ms }
+          } catch {return null}
+        }
+        type Moment = Exclude<TouchStage, 'done'> | 'firstPoll' | 'release' | 'preMoveEnd' | 'preReleaseEnd'
+          | 'otherEnd' | 'firstReversedEnd' | 'laterReversedEnd'
+        const points: Partial<Record<Moment, ReturnType<typeof sample>>> = { release: null, firstReversedEnd: null }
+        let touchStartMs: number | undefined
+        node.addEventListener('touchstart', event => {
+          if (event.isTrusted) {touchStartMs = event.timeStamp}
+        }, { once: true, passive: true })
+        node.addEventListener('touchend', event => {
+          if (event.isTrusted) {points.release = sample(event)}
+        }, { once: true, passive: true })
+        const ended = (event: Event) => {
+          if (!event.isTrusted) {return}
+          const point = sample(event)
+          if (!before || moveMs === undefined || event.timeStamp < moveMs) {points.preMoveEnd = point}
+          else if (!points.release || event.timeStamp < points.release.eventMs!) {points.preReleaseEnd = point}
+          else if (point && point.scrollTop < before.top) {
+            if (points.firstReversedEnd) {points.laterReversedEnd = point}
+            else {points.firstReversedEnd = point}
+          } else {points.otherEnd = point}
+        }
+        node.addEventListener('scrollend', ended, { passive: true })
+        const record = (stage: TouchStage, user: Element | undefined, offset: number) => {
+          if (stage === 'done') {node.removeEventListener('scrollend', ended); return}
+          const point = sample(undefined, user, offset)
+          if (stage === 'poll') {points.firstPoll ??= point}
+          points[stage] = point
+        }
+        return { read, record, report: () => ({ touchStartMs, moveMs, beforeTop: before?.top, ...points, untilMs: performance.now() }) }
       }, touch)
       if (finger) {
         await finger.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point(0.15)] })
@@ -807,17 +919,26 @@ for (const touch of [false, true]) {
         await finger.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
       } else {await page.mouse.wheel(0, -535)}
 
+      const probe = touch ? hit : undefined
       const reply = page.getByTestId('assistant-text').last()
-      await expect(reply).toContainText('w12')
-      const before = (await hit.evaluate(read => read()))!
-      expect(before).toBeDefined()
-      expect(before.remaining).toBeGreaterThan(500)
-      expect(await port.evaluate(node => node.scrollTop)).toBeLessThan(before.top)
-      const saved = await ui.read()
-      expect(saved.id).toBeTruthy()
-      await expect(reply).toContainText('w40')
-      expect((await ui.read()).height).toBeGreaterThan(saved.height)
-      await ui.same(saved, 'held the line after reversing')
+      try {
+        await expect(reply).toContainText('w12')
+        const before = (await hit.evaluate(state => state.read()))!
+        expect(before).toBeDefined()
+        expect(before.remaining).toBeGreaterThan(500)
+        expect(await port.evaluate(node => node.scrollTop)).toBeLessThan(before.top)
+        const saved = await ui.read(probe, 'w12')
+        expect(saved.id).toBeTruthy()
+        await expect(reply).toContainText('w40')
+        expect((await ui.read(probe, 'w40')).height).toBeGreaterThan(saved.height)
+        await ui.same(saved, 'held the line after reversing', false, probe)
+      } catch (error) {
+        if (probe) {
+          const report = await probe.evaluate(state => state.report?.()).catch(() => null)
+          process.stderr.write(`touch reading: ${JSON.stringify(report)}\n`)
+        }
+        throw error
+      }
       await expect(ui.jump).toHaveAttribute('data-streaming', 'true')
       await ui.jump.click()
       await ui.tail()
