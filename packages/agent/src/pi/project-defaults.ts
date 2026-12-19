@@ -33,9 +33,9 @@ export function registerProjectDefaults(pi: ExtensionAPI, store: ProjectBrief, p
       const previous = defaults.find(item => item.id === input.id)
       const adding = input.action === 'add'
       const removing = input.action === 'remove'
-      if (adding ? input.id !== undefined : !previous) {throw new Error('Only replace/remove take an id. Use a current project default id.')}
-      const text = input.text?.trim()
-      if (removing ? input.text !== undefined : !text || !validDefaultText(text, redact)) {
+      if (adding ? !!input.id : !previous) {throw new Error('Only replace/remove take an id. Use a current project default id.')}
+      const text = input.text?.trim() || undefined
+      if (removing ? !!input.text : !text || !validDefaultText(text, redact)) {
         throw new Error('Add or replace requires one line without secrets. Remove takes no text.')
       }
       if (defaults.some(item => item.text === text)) {return reply('Already saved. No changes made.')}

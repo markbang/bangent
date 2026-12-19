@@ -72,6 +72,17 @@ function confirmedDefaults(context: string): Array<{ id: string; text: string }>
   return parseTestBody(match![1])
 }
 
+test('empty placeholders for unused tool fields still require confirmation', async () => {
+  server = await boot(tempBase())
+  server.pi.projects.create('Atlas')
+  const source = await server.session('Atlas')
+  await change(source, { ...add, id: '' })
+  const [saved] = confirmedDefaults(await recall())
+  expect(saved.text).toBe(add.text)
+  await change(source, { action: 'remove', id: saved.id, text: '' })
+  expect(await recall()).not.toContain(add.text)
+})
+
 test('only confirmed defaults survive restart and reach private chats until the project is deleted', async () => {
   const base = tempBase()
   server = await boot(base)
