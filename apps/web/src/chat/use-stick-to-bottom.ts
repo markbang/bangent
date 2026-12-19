@@ -2,6 +2,7 @@ import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 're
 import {
   distanceToBottom,
   initialThreadScrollState,
+  isLayoutScroll,
   onContentResize,
   onJumpSettled,
   onJumpToBottom,
@@ -192,10 +193,16 @@ export function useStickToBottom(sessionId: string | undefined, messages: unknow
     const current = readViewportMetrics(node)
     const changed = Math.abs(current.scrollTop - lastScrollTop.current) > 0.5
     lastScrollTop.current = current.scrollTop
-    const next = onViewportScroll(stateRef.current, lastMetricsRef.current, current)
+    const previous = lastMetricsRef.current
+    const next = onViewportScroll(stateRef.current, previous, current)
     lastMetricsRef.current = current
     if (!next.jumping) {clearSettleTimer()}
     const settled = commit(next)
+    // A resize can dispatch scroll before the observer, with no more tokens to follow.
+    if (settled.pinned && !settled.jumping && isLayoutScroll(previous, current)) {
+      if (distanceToBottom(current) > threadScrollThresholds.upwardEpsilon) {followBottom(node, 'instant')}
+      return
+    }
     if (changed && !settled.jumping) {return settled.pinned}
   }
 

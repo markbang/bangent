@@ -63,6 +63,35 @@ describe('thread scroll state machine', () => {
     expect(shouldAutoFollow(onContentResize(pinned, { ...bottom, scrollTop: 700 }, collapsed))).toBe(true)
   })
 
+  test('layout compensation keeps the existing follow or reading intent whichever callback runs first', () => {
+    const bottom = { scrollTop: 5730, scrollHeight: 6276, clientHeight: 546 }
+    for (const changed of [
+      { scrollTop: 5735, scrollHeight: 6276, clientHeight: 346 }, // shorter viewport
+      { scrollTop: 5423, scrollHeight: 5916, clientHeight: 346 }, // shorter and wider
+      { scrollTop: 5590, scrollHeight: 6202, clientHeight: 546 }, // folds above and below the anchor
+    ]) {
+      const following = initialThreadScrollState()
+      expect(onViewportScroll(following, bottom, changed)).toEqual(following)
+      expect(onContentResize(following, changed, bottom)).toEqual(following)
+
+      const before = { ...bottom, scrollTop: bottom.scrollTop - 400 }
+      const after = { ...changed, scrollTop: changed.scrollTop - 400 }
+      const reading = onUpwardIntent(following, before)
+      expect(onViewportScroll(reading, before, after)).toEqual(reading)
+      expect(onContentResize(reading, after, before)).toEqual(reading)
+    }
+  })
+
+  test('a small upward move still takes over even alongside a new line of output', () => {
+    const bottom = { scrollTop: 891, scrollHeight: 1570, clientHeight: 679 }
+    for (const growth of [0, 24]) {
+      const moved = { ...bottom, scrollTop: 870, scrollHeight: bottom.scrollHeight + growth }
+      const following = initialThreadScrollState()
+      expect(shouldAutoFollow(onContentResize(following, moved, bottom))).toBe(false)
+      expect(shouldAutoFollow(onViewportScroll(following, bottom, moved))).toBe(false)
+    }
+  })
+
   test('a pending scroll or the first tiny step cannot re-pin an explicit trip into history', () => {
     const bottom = { scrollTop: 900, scrollHeight: 1500, clientHeight: 600 }
     const started = onUpwardIntent(initialThreadScrollState(), bottom)

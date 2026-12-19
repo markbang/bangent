@@ -650,6 +650,38 @@ test.describe('scrolling pages a restored compact history window both ways', () 
   }
 })
 
+const deliveryDiff = (site: string, rows: number) => [
+  '```diff', `--- a/${site}`, `+++ b/${site}`, `@@ -0,0 +1,${rows} @@`,
+  ...Array.from({ length: rows }, (_, i) => `+${site} stop ${i + 1}`), '```',
+].join('\n')
+
+test('compact diffs keep the last sentence in view until the reader scrolls up, then restore the same line', async ({ page, baseURL }) => {
+  const { create, turn } = await fixture(page, baseURL!)
+  const id = await create('Delivery notes')
+  const end = 'Both sites are ready for delivery.'
+  await turn(id, `[[echo]] ${[deliveryDiff('routes', 27), deliveryDiff('north', 9), deliveryDiff('central', 9), end].join('\n\n')}`)
+  const ui = thread(page)
+  const answer = ui.port.getByTestId('assistant-message')
+  const folded = () => expect(answer.locator('[data-folded="true"]')).toHaveCount(3)
+  await page.setViewportSize({ width: 480, height: 720 })
+  await page.goto(`/s/${id}`)
+  await folded()
+  await expect(answer.getByText(end)).toBeInViewport({ ratio: 1 })
+  await ui.tail()
+
+  await ui.port.hover()
+  await page.mouse.wheel(0, -100)
+  await expect.poll(async () => (await ui.read()).gap).toBeGreaterThan(95)
+  const marker = answer.getByText('+north stop 8', { exact: true })
+  const y = () => marker.evaluate((line) => line.getBoundingClientRect().top)
+  await expect(marker).toBeInViewport({ ratio: 1 })
+  const before = await y()
+  await page.reload()
+  await folded()
+  await expect(ui.jump).toBeVisible()
+  await expect.poll(async () => Math.abs(await y() - before)).toBeLessThanOrEqual(2)
+})
+
 for (const touch of [false, true]) {
   test.describe(`interrupting the scroll on send by ${touch ? 'touch' : 'wheel'}`, () => {
     test.use({ viewport: { width: touch ? 390 : 1366, height: 844 }, hasTouch: touch, isMobile: touch })
