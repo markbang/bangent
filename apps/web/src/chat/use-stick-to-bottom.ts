@@ -130,6 +130,8 @@ export function useStickToBottom(sessionId: string | undefined, messages: unknow
     if (!node) {return}
     clearSettleTimer()
     const metrics = readViewportMetrics(node)
+    // Supersede the native smooth scroll without replaying a delta the browser may already have applied.
+    if (stateRef.current.jumping) {node.scrollTo({ top: metrics.scrollTop, behavior: 'instant' })}
     lastMetricsRef.current = metrics
     commit(onUpwardIntent(stateRef.current, metrics))
   })
