@@ -5,10 +5,10 @@ import type { CatalogModel, ChoicesAnswer, Project, ProjectList, SettingsView } 
 import { props } from '@stylexjs/stylex'
 import { useNavigate } from '@tanstack/react-router'
 import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { FormEvent } from 'react';
+import type { FormEvent, RefObject } from 'react';
 import { flushSync } from 'react-dom'
 import { api } from '../api'
-import { currentLogin } from '../api-fetch'
+import { currentLogin, loginEnded } from '../api-fetch'
 import { BrandMark } from '../brand-mark'
 import { useI18n } from '../i18n/locale'
 import { page } from '../page-styles'
@@ -45,6 +45,7 @@ import { CommandMenu } from './commands'
 import type { ChatCommand } from './commands'
 import { observeResultEnd, watchResult } from './session-attention'
 import { useSession } from './use-session'
+import type { SessionLoad } from './use-session'
 import { HistoryEdge, HistoryEdgeSpace } from './history-edge'
 import { useTranscriptWindow } from './use-transcript-window'
 import { useReadingPosition } from './use-reading-position'
@@ -98,6 +99,75 @@ function holdsText(target: EventTarget | null): boolean {
 }
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
+
+// Disabled textareas receive pointer events but no click. A tap and the restored draft can finish in either order.
+function useDraftFocus(ref: RefObject<HTMLTextAreaElement | null>, session: string | undefined, load: SessionLoad, blocked: boolean) {
+  const pending = useRef<{ cancel: () => void; resume: () => void } | undefined>(undefined)
+  const waiting = !blocked && load.status === 'loading' ? load : undefined
+  const ready = !blocked && load.status === 'ready' && load.snapshot.session.id === session
+  useLayoutEffect(() => () => pending.current?.cancel(), [session])
+  useLayoutEffect(() => {
+    if (ready) {pending.current?.resume(); return}
+    // A new loading publication after a failed read starts a separate attempt.
+    pending.current?.cancel()
+    const input = ref.current
+    if (!session || !waiting || !input) {return}
+    const down = (start: PointerEvent) => {
+      if (!start.isPrimary || start.button !== 0 || !input.disabled) {return}
+      const sameLogin = currentLogin()
+      const events = new AbortController()
+      const options = { capture: true, passive: true, signal: events.signal }
+      let released = false
+      const cancel = () => {
+        events.abort()
+        pending.current = undefined
+      }
+      const resume = () => {
+        if (!released || input.disabled) {return}
+        cancel()
+        if (ref.current !== input || document.hidden || !document.hasFocus() || !sameLogin()) {return}
+        if (document.activeElement !== document.body && document.activeElement !== input) {return}
+        // Discard the preview's invisible insertion point, never a new selection.
+        if (document.activeElement === input && input.selectionStart !== input.selectionEnd) {return}
+        const end = input.value.length
+        input.setSelectionRange(end, end)
+        if (document.activeElement === input) {return}
+        const mode = input.getAttribute('inputmode')
+        if (start.pointerType === 'touch') {input.inputMode = 'none'}
+        input.focus({ preventScroll: true })
+        if (start.pointerType === 'touch') {
+          if (mode === null) {input.removeAttribute('inputmode')} else {input.inputMode = mode}
+        }
+      }
+      const moved = (event: PointerEvent) => Math.hypot(event.clientX - start.clientX, event.clientY - start.clientY) > 8
+      window.addEventListener('pointermove', (event) => {
+        if (!released && event.pointerId === start.pointerId && moved(event)) {cancel()}
+      }, options)
+      window.addEventListener('pointerup', (event) => {
+        if (event.pointerId !== start.pointerId || moved(event) || document.elementFromPoint(event.clientX, event.clientY) !== input) {cancel(); return}
+        released = true
+        // Enabled under the finger: native tap focus and caret placement follow pointerup.
+        if (start.pointerType === 'touch' && !input.disabled) {
+          input.addEventListener('click', resume, options)
+        } else {resume()}
+      }, options)
+      window.addEventListener('focusin', (event) => {
+        if (!released || event.target !== input) {cancel()}
+      }, options)
+      window.addEventListener('keydown', (event) => {
+        if (event.key === 'Escape' || event.key === 'Tab' || event.target !== document.body) {cancel()}
+      }, options)
+      for (const name of ['pointerdown', 'pointercancel', 'contextmenu', 'wheel', 'scroll', 'beforeinput', 'pagehide', 'popstate', loginEnded]) {
+        window.addEventListener(name, cancel, options)
+      }
+      window.addEventListener('blur', cancel, { signal: events.signal })
+      document.addEventListener('visibilitychange', cancel, options)
+      pending.current = { cancel, resume }
+    }
+    input.addEventListener('pointerdown', down)
+    return () => input.removeEventListener('pointerdown', down)
+  }, [ref, session, waiting, ready])
+}
 
 const desk = () => typeof window !== 'undefined' && window.matchMedia('(pointer: fine)').matches
 
@@ -434,6 +504,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   const movingProject = movingTo !== undefined
   if (movingProject && ready && currentProject === movingTo) {setMovingTo(undefined)}
   const editorDisabled = starting || movingProject || (sessionId !== undefined && !loaded)
+  useDraftFocus(composerInput, sessionId, load, covered || starting || movingProject || asks.length > 0 || (ready && !loaded))
   const { picked, setPicked } = rail
   useLayoutEffect(() => {
     if (!picked || picked.id !== sessionId) {return}
