@@ -709,6 +709,30 @@ test('a line in a long reply stays put across the compact breakpoint and on reop
   await sameLine(before)
 })
 
+test('a short user message stays at the reading edge when earlier turns reflow across the compact breakpoint', async ({ page, baseURL }) => {
+  const { create, turn } = await fixture(page, baseURL!)
+  const id = await create('Delivery schedule')
+  await turn(id, `[[echo]] ${line.repeat(50)}`)
+  const marker = 'Confirm the delivery time.'
+  await turn(id, marker)
+  await turn(id, line.repeat(50))
+  const ui = thread(page)
+  await page.setViewportSize({ width: 480, height: 720 })
+  await page.goto(`/s/${id}`)
+  await ui.ready(id, marker)
+  await ui.tail()
+  const prompt = ui.users.filter({ hasText: marker })
+  const offset = await prompt.evaluate(el => el.getBoundingClientRect().top - el.closest('[data-testid="transcript-scroll"]')!.getBoundingClientRect().top)
+  await ui.port.hover()
+  await page.mouse.wheel(0, Math.round(offset) + 6)
+  await expect(ui.jump).toBeVisible()
+  const saved = await ui.read()
+  expect(saved.marker).toBe(marker)
+  expect(saved.offset).toBeLessThanOrEqual(0)
+  await page.setViewportSize({ width: 860, height: 720 })
+  await ui.same(saved, 'user message after reflow')
+})
+
 test('one wheel back to the tail after a resize resumes following and clears the reading position', async ({ page, baseURL }) => {
   const { create, turn } = await fixture(page, baseURL!)
   const id = await create('Resized notes')

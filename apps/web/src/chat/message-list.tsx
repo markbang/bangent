@@ -15,17 +15,19 @@ import { readingIndex } from './reading-position'
 
 const styles = create({
   list: {
-    display: 'flex',
-    flexDirection: 'column',
-    gap: space.sm,
+    display: 'grid',
+    // Changing max-width on the prompt itself suppresses native scroll anchoring.
+    gridTemplateColumns: { default: 'minmax(0, 1fr) min(85%, 64ch)', [breakpoint.compact]: 'minmax(0, 1fr) 92%' },
+    rowGap: space.sm,
     margin: 0,
     padding: 0,
     listStyle: 'none',
     minWidth: 0,
   },
   user: {
-    alignSelf: 'flex-end',
-    maxWidth: { default: 'min(85%, 64ch)', [breakpoint.compact]: '92%' },
+    gridColumnStart: 2,
+    justifySelf: 'end',
+    maxWidth: '100%',
     minWidth: 0,
     marginBlockStart: { default: space.xl, ':first-child': 0 },
     marginBlockEnd: space.sm,
@@ -36,7 +38,7 @@ const styles = create({
     backgroundColor: color.surface2,
     textAlign: 'start',
   },
-  assistant: { minWidth: 0 },
+  assistant: { gridColumnStart: 1, gridColumnEnd: -1, minWidth: 0 },
   resultRow: { position: 'relative' },
   resultEnd: { position: 'absolute', bottom: 0, insetInlineStart: 0, width: border.hairline, height: border.hairline, pointerEvents: 'none' },
   awaiting: {
