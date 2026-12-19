@@ -1332,6 +1332,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
             </div>
             {startError ? <div role="alert" {...props(styles.status)}>{startError}<Button disabled={referenceConflict} onClick={() => send()}>{t('common.retry')}</Button></div> : null}
             <Composer
+              sessionId={sessionId}
               inputRef={composerInput}
               fileScope={fileScope}
               references={references}
