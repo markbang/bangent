@@ -2,6 +2,7 @@ export interface ViewportMetrics {
   scrollTop: number
   scrollHeight: number
   clientHeight: number
+  upwardKey?: boolean
 }
 
 export interface ThreadScrollState {
@@ -64,7 +65,7 @@ export function onUpwardIntent(_state: ThreadScrollState, metrics: ViewportMetri
 /** A fold can move the browser's anchor farther than the net height loss. Growth alone
  * isn't evidence of reflow: the reader may be moving up as the next line arrives. */
 export function isLayoutScroll(previous: ViewportMetrics | null, current: ViewportMetrics): boolean {
-  if (!previous) {return false}
+  if (!previous || (previous.upwardKey && scrolledUp(previous, current))) {return false}
   const shrank = current.scrollHeight < previous.scrollHeight - threadScrollThresholds.upwardEpsilon
   return shrank || (current.clientHeight !== previous.clientHeight
     && current.scrollTop >= previous.scrollTop - threadScrollThresholds.upwardEpsilon)

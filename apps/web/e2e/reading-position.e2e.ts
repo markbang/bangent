@@ -682,6 +682,31 @@ test('compact diffs keep the last sentence in view until the reader scrolls up, 
   await expect.poll(async () => Math.abs(await y() - before)).toBeLessThanOrEqual(2)
 })
 
+test('one wheel back to the tail after a resize resumes following and clears the reading position', async ({ page, baseURL }) => {
+  const { create, turn } = await fixture(page, baseURL!)
+  const id = await create('Resized notes')
+  await turn(id, `[[echo]] ${line.repeat(80)}`)
+  const ui = thread(page)
+  await page.setViewportSize({ width: 480, height: 720 })
+  await page.goto(`/s/${id}`)
+  await expect(ui.port.getByTestId('assistant-message')).toBeVisible()
+  await ui.tail()
+  await ui.port.hover()
+  await page.mouse.wheel(0, -96)
+  await expect.poll(async () => (await ui.read()).gap).toBe(96)
+  await page.setViewportSize({ width: 480, height: 760 })
+  await expect.poll(async () => (await ui.read()).gap).toBe(56)
+  await page.mouse.wheel(0, 500)
+  await ui.tail()
+  await turn(id, `[[echo]] Updated notes. ${line.repeat(10)}`)
+  const latest = ui.port.getByTestId('assistant-message').last()
+  await expect(latest).toContainText('Updated notes.')
+  await ui.tail()
+  await page.reload()
+  await expect(latest).toContainText('Updated notes.')
+  await ui.tail()
+})
+
 for (const touch of [false, true]) {
   test.describe(`interrupting the scroll on send by ${touch ? 'touch' : 'wheel'}`, () => {
     test.use({ viewport: { width: touch ? 390 : 1366, height: 844 }, hasTouch: touch, isMobile: touch })

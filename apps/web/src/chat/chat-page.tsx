@@ -393,7 +393,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   const search = useHistorySearch(sessionId, snapshot, ready ? load.traceEpoch : undefined, reload)
   const searchOpen = search.open && ready
   const location = search.selection.location
-  const { ref: scrollRef, onScroll, showJump, toBottom, scrollOnSend, scrollToTurn, observeContent, placeAt, resetToTail, detach } = useStickToBottom(sessionId, transcript?.messages, view?.streaming, view?.bash, asks.length, pending.length)
+  const { ref: scrollRef, onScroll, notePageUp, showJump, toBottom, scrollOnSend, scrollToTurn, observeContent, placeAt, resetToTail, detach } = useStickToBottom(sessionId, transcript?.messages, view?.streaming, view?.bash, asks.length, pending.length)
   const reading = useReadingPosition({ session: sessionId, owner: readingOwner, snapshot: ready ? load : undefined, cached: history, paused: searchOpen, node: scrollRef, lockAt: (top) => placeAt(top, 'lock'), resetToTail })
   const transcriptWindow = useTranscriptWindow({
     transcript, base, snapshot, version: ready ? load.traceEpoch : undefined, before: ready ? load.before : undefined,
@@ -938,6 +938,9 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   const searchRef = useRef<HTMLInputElement>(null)
   const onShortcut = useEffectEvent((event: KeyboardEvent) => {
     if (panel || memory.snapshot()?.dialog || event.isComposing || event.defaultPrevented) {return}
+    if (event.key === 'PageUp' && event.isTrusted && !covered && !reading.waiting && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
+      notePageUp(event.target)
+    }
     if (!isEditableTarget(event.target) && ['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) {reading.cancel()}
     if (searchOpen && event.key === 'Escape' && !event.metaKey && !event.ctrlKey && !event.altKey && !hasModal) {
       event.preventDefault()

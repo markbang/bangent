@@ -68,7 +68,8 @@ export function useStickToBottom(sessionId: string | undefined, messages: unknow
     const next = onContentResize(stateRef.current, metrics, lastMetricsRef.current)
     if (shouldAutoFollow(stateRef.current) && next.pinned) {return metrics}
     clearSettleTimer()
-    if (next.pinned) {lastMetricsRef.current = metrics}
+    // A resize without movement is already accounted for. Keep any pending scroll delta for onScroll.
+    if (next.pinned || lastMetricsRef.current?.scrollTop === metrics.scrollTop) {lastMetricsRef.current = metrics}
     commit(next)
   }
 
@@ -187,6 +188,17 @@ export function useStickToBottom(sessionId: string | undefined, messages: unknow
     }
   }, [sessionId])
 
+  const notePageUp = (target: EventTarget | null) => {
+    const node = ref.current
+    const previous = lastMetricsRef.current
+    if (!node || !previous || !stateRef.current.pinned || previous.scrollTop <= threadScrollThresholds.upwardEpsilon) {return}
+    // A click in plain text leaves focus on body. The caret still identifies the scrollport.
+    const selection = window.getSelection()
+    if (!selection?.isCollapsed || (target !== node && !(target === document.body && node.contains(selection.anchorNode)))) {return}
+    // Only the next sample can confirm movement; a key alone never unlocks the thread.
+    lastMetricsRef.current = { ...previous, upwardKey: true }
+  }
+
   const onScroll = () => {
     const node = ref.current
     if (!node) {return}
@@ -289,5 +301,5 @@ export function useStickToBottom(sessionId: string | undefined, messages: unknow
     content.current = observer
   }
   useEffect(() => () => content.current?.disconnect(), [])
-  return { ref, onScroll, showJump, toBottom, scrollOnSend, scrollToTurn, observeContent, placeAt, resetToTail, detach }
+  return { ref, onScroll, notePageUp, showJump, toBottom, scrollOnSend, scrollToTurn, observeContent, placeAt, resetToTail, detach }
 }

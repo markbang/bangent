@@ -82,6 +82,23 @@ describe('thread scroll state machine', () => {
     }
   })
 
+  test('a page key only overrides simultaneous reflow once the viewport really moves up', () => {
+    const following = initialThreadScrollState()
+    const bottom = { scrollTop: 900, scrollHeight: 1500, clientHeight: 600, upwardKey: true }
+    for (const moved of [
+      { scrollTop: 555, scrollHeight: 1140, clientHeight: 400 },
+      { scrollTop: 862, scrollHeight: 1480, clientHeight: 600 },
+    ]) {
+      const reading = onUpwardIntent(following, moved)
+      expect(onViewportScroll(following, bottom, moved)).toEqual(reading)
+      expect(onContentResize(following, moved, bottom)).toEqual(reading)
+    }
+    for (const idle of [bottom, { ...bottom, clientHeight: 400 }, { ...bottom, scrollTop: 880, scrollHeight: 1480 }]) {
+      expect(onViewportScroll(following, bottom, idle)).toEqual(following)
+      expect(onContentResize(following, idle, bottom)).toEqual(following)
+    }
+  })
+
   test('a small upward move still takes over even alongside a new line of output', () => {
     const bottom = { scrollTop: 891, scrollHeight: 1570, clientHeight: 679 }
     for (const growth of [0, 24]) {
