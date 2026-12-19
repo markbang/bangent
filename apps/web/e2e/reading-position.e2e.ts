@@ -732,6 +732,7 @@ test.describe('touch session selection boundaries', () => {
     const title = `Next shift ${Date.now()}`
     const b = await create(title)
     await turn(b, 'tomorrow')
+    await page.clock.install()
     await page.goto(`/s/${a}`)
     const model = page.getByTestId('model-button')
     await expect(model).toBeEnabled()
@@ -742,22 +743,46 @@ test.describe('touch session selection boundaries', () => {
     const row = page.getByTestId('session-row').filter({ hasText: title })
     await row.hover()
     await page.mouse.down()
-    const hit = page.evaluate(() => new Promise<boolean>(resolve => {
+    // Hold both the SDK's exit fallback timer and the native slide before another mouse command can race them.
+    await page.clock.pauseAt(Date.now() + test.info().timeout)
+    const sheet = page.getByTestId('sessions-sheet')
+    const exit = await sheet.evaluateHandle(node => {
+      let slide: Animation
+      const observer = new MutationObserver(() => {
+        observer.disconnect()
+        slide = node.getAnimations()[0]
+        slide.pause()
+        slide.currentTime = Number(slide.effect!.getComputedTiming().duration) / 10
+      })
+      observer.observe(node, { attributeFilter: ['data-ending-style'] })
+      let hit: Record<string, boolean> | undefined
       window.addEventListener('pointerdown', event => {
-        const rect = document.querySelector('[data-testid="sessions-sheet"]')?.getBoundingClientRect()
-        resolve(!!rect && event.clientX < rect.right && event.clientY < rect.bottom)
+        const { left, right, top, bottom } = node.getBoundingClientRect()
+        const button = document.querySelector('button[data-testid="model-button"]:enabled')
+        hit = {
+          mouse: event.isTrusted && event.pointerType === 'mouse',
+          model: !!button && event.composedPath().includes(button) && !button.closest('[inert], [aria-disabled="true"]'),
+          exiting: node.hasAttribute('data-ending-style') && slide?.playState === 'paused' && left < 0,
+          covered: node.checkVisibility({ opacityProperty: true, visibilityProperty: true }) &&
+            event.clientX >= left && event.clientX < right && event.clientY >= top && event.clientY < bottom,
+        }
       }, { capture: true, once: true })
-    }))
+      return { hit: () => hit, resume: () => slide.play() }
+    })
     await page.mouse.up()
+    await expect(page.getByTestId('assistant-text').last()).toContainText('tomorrow')
     await page.mouse.move(x, y)
     await page.mouse.down()
-    await expect(page.getByTestId('sessions-sheet')).toBeHidden()
+    expect(await exit.evaluate(state => state.hit())).toEqual({ mouse: true, model: true, exiting: true, covered: true })
+    await exit.evaluate(state => state.resume())
+    await page.clock.resume()
+    await expect(sheet).toBeHidden()
     await page.mouse.up()
-    expect(await hit).toBe(true)
     await expect(page.getByTestId('assistant-text').last()).toContainText('tomorrow')
     const search = page.getByRole('combobox', { name: 'Search models' })
     await expect(search).toBeHidden()
     await page.mouse.click(x, y)
+    await expect(search).toBeVisible()
     await expect(search).toBeFocused()
   })
 
