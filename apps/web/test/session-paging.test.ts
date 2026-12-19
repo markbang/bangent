@@ -145,3 +145,32 @@ describe('a first page read early', () => {
     session.close()
   })
 })
+
+test('an idle reconnect revalidates the pending reply before resuming, without waiting for another event', async () => {
+  for (const current of ['original', 'newer']) {
+    const abort = new AbortController()
+    const states: Array<SessionLoad> = []
+    let attempts = 0
+    const sync = createSessionSync({
+      sessionId: 's1', signal: abort.signal,
+      onLoad: load => states.push(load), onMoved: () => {}, wait: async () => true,
+      client: {
+        async get() {
+          const resultId = attempts === 0 ? 'original' : current
+          return {
+            session: { id: 's1', project: '.', cwd: '/workspace', title: 'Idle' }, draft: '', traceEpoch: revision,
+            cursor: formatCursor({ epoch, seq: 2 }), history: { before: null }, view: { ...createSessionView(), resultId },
+          }
+        },
+        async *events(): AsyncGenerator<StreamedRecord> {
+          if (++attempts === 1) {throw new TypeError('offline')}
+          abort.abort()
+          for (const record of [] as Array<StreamedRecord>) {yield record}
+        },
+        history: async () => ({ messages: [], before: null }), historyAfter: async () => ({ messages: [], after: null }),
+      },
+    })
+    await sync.start()
+    expect(states.flatMap(load => load.status === 'ready' ? [load.reconnecting ? 'offline' : load.view.resultId] : [])).toEqual(['original', 'offline', current])
+  }
+})

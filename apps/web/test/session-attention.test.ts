@@ -8,6 +8,9 @@ const row: SessionListEntry = { id: 'chat', title: 'Chat', project: '.', updated
 const fail = (error: unknown) => {throw error}
 
 class Tab extends EventTarget {
+  defaultView = new EventTarget()
+  focused = true
+  hasFocus() {return this.focused}
   visibilityState: DocumentVisibilityState = 'hidden'
   enterTail: () => void = () => {}
   observe = (read: () => void) => {
@@ -105,5 +108,25 @@ test('an unsuccessful acknowledgement can retry on the next visible visit', asyn
   page.show('visible')
   page.enterTail()
   expect(attempts).toBe(2)
+  stop?.()
+})
+
+test('losing window focus invalidates a queued read even if the tab stays visible', () => {
+  const page = new Tab()
+  page.show('visible')
+  let calls = 0
+  const stop = watchResult(page, 'chat', 'result', page.observe, async () => {calls++}, fail)
+  const stale = page.enterTail
+  page.focused = false
+  page.defaultView.dispatchEvent(new Event('blur'))
+  stale()
+  page.enterTail()
+  expect(calls).toBe(0)
+  page.focused = true
+  page.defaultView.dispatchEvent(new Event('focus'))
+  stale()
+  expect(calls).toBe(0)
+  page.enterTail()
+  expect(calls).toBe(1)
   stop?.()
 })

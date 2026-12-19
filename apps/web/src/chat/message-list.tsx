@@ -216,6 +216,7 @@ export const MessageList = memo(function MessageList({
 }) {
   const { t } = useI18n()
   const blocks = useMemo(() => blocksOf(view, t, base), [view, t, base])
+  const conclusion = blocks.length - (blocks.at(-1)?.kind === 'metrics' ? 2 : 1)
   return (
     <ol data-testid="message-list" aria-live={partial ? 'off' : 'polite'} {...props(styles.list)}>
       {blocks.map((block, index) => {
@@ -236,8 +237,9 @@ export const MessageList = memo(function MessageList({
           )
         }
         const result = index === blocks.length - 1 && view.resultId !== undefined
+        const content = index === conclusion && view.resultId !== undefined
         return (
-          <li key={block.id} aria-label={t('common.bangent')} data-testid={block.kind === 'text' ? 'assistant-message' : undefined} data-reading-anchor={anchor} {...props(styles.assistant, result && styles.resultRow)}>
+          <li key={block.id} data-result-content={content ? '' : undefined} aria-label={t('common.bangent')} data-testid={block.kind === 'text' ? 'assistant-message' : undefined} data-reading-anchor={anchor} {...props(styles.assistant, result && styles.resultRow)}>
             <AssistantBlock block={block} last={index === blocks.length - 1} running={view.running} sessionId={sessionId} />
             {result ? <span aria-hidden="true" data-result-end="" {...props(styles.resultEnd)} /> : null}
           </li>

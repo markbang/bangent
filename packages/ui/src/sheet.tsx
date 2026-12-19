@@ -7,6 +7,7 @@ import {
   DrawerTrigger,
 } from '@ui-sdk/react/drawer'
 import { create } from '@stylexjs/stylex'
+import { useLayoutEffect, useRef } from 'react'
 import type { ReactElement, ReactNode } from 'react'
 import { Button } from './button'
 import { cx } from './styles'
@@ -21,6 +22,8 @@ interface SheetBaseProps {
   footer?: ReactNode
   open?: boolean
   onOpenChange?: (open: boolean) => void
+  navigation?: boolean
+  onOpenChangeComplete?: (open: boolean) => void
   testIds?: { trigger?: string; popup?: string; close?: string }
 }
 
@@ -84,12 +87,65 @@ const styles = create({
   },
 })
 
-export function Sheet({ trigger, triggerLabel, side = 'end', title, closeLabel, children, footer, open, onOpenChange, testIds = {} }: SheetProps) {
+const navigationPhysics = { response: 0.16 }
+
+export function Sheet({ trigger, triggerLabel, side = 'end', title, closeLabel, children, footer, open, onOpenChange, navigation, onOpenChangeComplete, testIds = {} }: SheetProps) {
+  const opener = useRef<HTMLButtonElement>(null)
+  const popup = useRef<HTMLDivElement>(null)
+  const backdrop = useRef<HTMLDivElement>(null)
+  const reverse = useRef<{ translate: string; opacity: string } | null>(null)
+  const change = (next: boolean) => {
+    // The SDK normally starts every opening off screen, even while still sliding out.
+    if (navigation && next && popup.current && backdrop.current) {
+      reverse.current = { translate: getComputedStyle(popup.current).translate, opacity: getComputedStyle(backdrop.current).opacity }
+    }
+    onOpenChange?.(next)
+  }
+  useLayoutEffect(() => {
+    if (!navigation) {return}
+    const from = reverse.current
+    reverse.current = null
+    const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches
+    if (!reduced && !(open && from)) {return}
+    // Finish both SDK tracks together. A press during its reduced-motion fade
+    // would otherwise pick up the invisible horizontal spring as a drag.
+    queueMicrotask(() => {
+      for (const node of [popup.current, backdrop.current]) {
+        for (const animation of node?.getAnimations() ?? []) {animation.finish()}
+      }
+      if (!reduced && open && from) {
+        const motion = { duration: 140, easing: 'ease-out' }
+        popup.current?.animate({ translate: [from.translate, '0'] }, motion)
+        backdrop.current?.animate({ opacity: [from.opacity, '1'] }, motion)
+      }
+    })
+  }, [navigation, open])
+  useLayoutEffect(() => {
+    const sheet = popup.current
+    if (!navigation || open || !sheet) {return}
+    // The exiting sheet is inert. Capture a covered press on a neutral target
+    // through release, even if the sheet unmounts before the pointer comes up.
+    const guard = new AbortController()
+    const block = (event: PointerEvent | TouchEvent) => {
+      const point = 'changedTouches' in event ? event.changedTouches[0] : event
+      if (!point || (opener.current && event.composedPath().includes(opener.current))) {return}
+      const { left, right, top, bottom } = sheet.getBoundingClientRect()
+      if (point.clientX < left || point.clientX >= right || point.clientY < top || point.clientY >= bottom) {return}
+      event.preventDefault()
+      event.stopPropagation()
+      if ('pointerId' in event) {document.documentElement.setPointerCapture(event.pointerId)}
+    }
+    const options = { capture: true, passive: false, signal: guard.signal }
+    document.addEventListener('pointerdown', block, options)
+    document.addEventListener('touchstart', block, options)
+    void Promise.allSettled(sheet.getAnimations().map(animation => animation.finished)).then(() => guard.abort())
+    return () => guard.abort()
+  }, [navigation, open])
   return (
-    <Drawer side={side} open={open} onOpenChange={onOpenChange ? (next) => onOpenChange(next) : undefined} preventEdgeSwipe>
-      <DrawerTrigger data-testid={testIds.trigger} render={trigger ?? <Button>{triggerLabel}</Button>} />
-      <DrawerBackdrop className={cx(styles.backdrop)} />
-      <DrawerContent data-testid={testIds.popup} className={cx(styles.popup, side === 'start' ? styles.start : styles.end)}>
+    <Drawer side={side} open={open} onOpenChange={onOpenChange ? change : undefined} onOpenChangeComplete={onOpenChangeComplete} physics={navigation ? navigationPhysics : undefined} preventEdgeSwipe>
+      <DrawerTrigger ref={opener} data-testid={testIds.trigger} render={trigger ?? <Button>{triggerLabel}</Button>} />
+      <DrawerBackdrop ref={backdrop} className={cx(styles.backdrop)} />
+      <DrawerContent ref={popup} data-testid={testIds.popup} className={cx(styles.popup, side === 'start' ? styles.start : styles.end)}>
         <div className={cx(styles.content)}>
           <div className={cx(styles.header)}>
             <DrawerTitle className={cx(styles.title)}>{title}</DrawerTitle>

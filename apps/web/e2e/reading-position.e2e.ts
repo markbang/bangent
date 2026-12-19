@@ -649,3 +649,166 @@ test.describe('scrolling pages a restored compact history window both ways', () 
     })
   }
 })
+
+test.describe('touch session selection', () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
+
+  test('keeps a reduced-motion row under a held finger from the first hit', async ({ page, baseURL }) => {
+    const { create, turn } = await fixture(page, baseURL!)
+    const title = `Dock inventory ${Date.now()}`
+    const id = await create(title)
+    await turn(id, 'count the ropes')
+    await page.emulateMedia({ reducedMotion: 'reduce' })
+    await page.goto('/')
+    const touch = await page.context().newCDPSession(page)
+    const row = page.getByTestId('session-row').filter({ hasText: title })
+    await page.getByTestId('sessions-trigger').tap()
+    const point = await page.waitForFunction(label => {
+      const button = Array.from(document.querySelectorAll('[data-testid="session-row"]')).find(node => node.textContent?.includes(label))
+      if (!button) {return}
+      const rect = button.getBoundingClientRect()
+      const x = rect.x + rect.width / 2
+      const y = rect.y + rect.height / 2
+      if (button.contains(document.elementFromPoint(x, y))) {return { x, y, left: rect.left }}
+    }, title)
+    const { x, y, left } = (await point.jsonValue())!
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x, y }] })
+    await page.evaluate(() => new Promise(resolve => {requestAnimationFrame(() => requestAnimationFrame(resolve))}))
+    expect(new URL(page.url()).pathname).toBe('/')
+    expect((await row.boundingBox())?.x).toBe(left)
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    await page.waitForURL(`**/s/${id}`)
+    await expect(page.getByTestId('assistant-text').last()).toContainText('count the ropes')
+  })
+
+  test('an interrupted visit keeps the reply unread until a real return to its end', async ({ page, baseURL }) => {
+    const { api, create, turn } = await fixture(page, baseURL!)
+    const a = await create('Packing')
+    await turn(a, 'packing checklist')
+    const harbour = `Harbour ${Date.now()}`
+    const b = await create(harbour)
+    await turn(b, 'four ropes missing')
+    const friday = `Friday ${Date.now()}`
+    const c = await create(friday)
+    await turn(c, 'reserve the front row')
+    const unread = async () => (await api.list()).sessions.find(item => item.id === b)?.result?.id
+    const result = await unread()
+    expect(result).toBeTruthy()
+    const receipts: Array<string> = []
+    page.on('request', request => {
+      if (request.url().endsWith(`/sessions/${b}/result/ack`)) {receipts.push(request.postDataJSON().resultId)}
+    })
+    await page.goto(`/s/${a}`)
+    await expect(page.getByTestId('assistant-text').last()).toContainText('packing checklist')
+    const trigger = page.getByTestId('sessions-trigger')
+    const row = (title: string) => page.getByTestId('session-row').filter({ hasText: title })
+    const touch = await page.context().newCDPSession(page)
+    const box = (await trigger.boundingBox())!
+    await trigger.tap()
+    await row(harbour).tap()
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: box.x + box.width / 2, y: box.y + box.height / 2 }] })
+    await expect(page.getByTestId('assistant-text').last()).toContainText('four ropes missing')
+    await expect(page.getByTestId('sessions-sheet')).toBeHidden()
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })
+    await row(friday).tap()
+    await expect(page.getByTestId('assistant-text').last()).toContainText('reserve the front row')
+    expect(receipts).toEqual([])
+    expect(await unread()).toBe(result)
+    await trigger.tap()
+    await row(harbour).tap()
+    await expect(page.getByTestId('assistant-text').last()).toContainText('four ropes missing')
+    await expect.poll(unread).toBeUndefined()
+    expect(receipts).toEqual([result])
+  })
+})
+
+test.describe('touch session selection boundaries', () => {
+  test.use({ viewport: { width: 390, height: 844 } })
+
+  test('a mouse press behind the retreating sheet cannot open the model picker, even if released later', async ({ page, baseURL }) => {
+    const { create, turn } = await fixture(page, baseURL!)
+    const a = await create('Old shift')
+    await turn(a, 'yesterday')
+    const title = `Next shift ${Date.now()}`
+    const b = await create(title)
+    await turn(b, 'tomorrow')
+    await page.clock.install()
+    await page.goto(`/s/${a}`)
+    const model = page.getByTestId('model-button')
+    await expect(model).toBeEnabled()
+    const box = (await model.boundingBox())!
+    const x = box.x + box.width / 2
+    const y = box.y + box.height / 2
+    await page.getByTestId('sessions-trigger').click()
+    const row = page.getByTestId('session-row').filter({ hasText: title })
+    await row.hover()
+    await page.mouse.down()
+    // Hold both the SDK's exit fallback timer and the native slide before another mouse command can race them.
+    await page.clock.pauseAt(Date.now() + test.info().timeout)
+    const sheet = page.getByTestId('sessions-sheet')
+    const exit = await sheet.evaluateHandle(node => {
+      let slide: Animation
+      const observer = new MutationObserver(() => {
+        observer.disconnect()
+        slide = node.getAnimations()[0]
+        slide.pause()
+        slide.currentTime = Number(slide.effect!.getComputedTiming().duration) / 10
+      })
+      observer.observe(node, { attributeFilter: ['data-ending-style'] })
+      let hit: Record<string, boolean> | undefined
+      window.addEventListener('pointerdown', event => {
+        const { left, right, top, bottom } = node.getBoundingClientRect()
+        const button = document.querySelector('button[data-testid="model-button"]:enabled')
+        hit = {
+          mouse: event.isTrusted && event.pointerType === 'mouse',
+          model: !!button && event.composedPath().includes(button) && !button.closest('[inert], [aria-disabled="true"]'),
+          exiting: node.hasAttribute('data-ending-style') && slide?.playState === 'paused' && left < 0,
+          covered: node.checkVisibility({ opacityProperty: true, visibilityProperty: true }) &&
+            event.clientX >= left && event.clientX < right && event.clientY >= top && event.clientY < bottom,
+        }
+      }, { capture: true, once: true })
+      return { hit: () => hit, resume: () => slide.play() }
+    })
+    await page.mouse.up()
+    await expect(page.getByTestId('assistant-text').last()).toContainText('tomorrow')
+    await page.mouse.move(x, y)
+    await page.mouse.down()
+    expect(await exit.evaluate(state => state.hit())).toEqual({ mouse: true, model: true, exiting: true, covered: true })
+    await exit.evaluate(state => state.resume())
+    await page.clock.resume()
+    await expect(sheet).toBeHidden()
+    await page.mouse.up()
+    await expect(page.getByTestId('assistant-text').last()).toContainText('tomorrow')
+    const search = page.getByRole('combobox', { name: 'Search models' })
+    await expect(search).toBeHidden()
+    await page.mouse.click(x, y)
+    await expect(search).toBeVisible()
+    await expect(search).toBeFocused()
+  })
+
+  test('usage covering the end of a reply defers its receipt until dismissal without scrolling', async ({ page, baseURL }) => {
+    const { create, turn, api } = await fixture(page, baseURL!)
+    const id = await create('Delivery desk')
+    await turn(id, 'inventory')
+    const unread = async () => (await api.list()).sessions.find(item => item.id === id)?.result?.id
+    await page.goto(`/s/${id}`)
+    await expect.poll(unread).toBeUndefined()
+    await page.getByTestId('context-usage').click()
+    await turn(id, `Delivery\n${'✓\n'.repeat(12)}four ropes missing`)
+    const answer = page.getByTestId('assistant-text').last()
+    await expect(answer).toContainText('four ropes missing')
+    await expect(page.getByRole('dialog')).toBeVisible()
+    const hits = await answer.evaluate(async node => {
+      await new Promise(resolve => {requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(resolve)))})
+      const range = document.createRange()
+      range.selectNodeContents(node)
+      const last = Array.from(range.getClientRects()).at(-1)!
+      const y = last.y + last.height / 2
+      return [last.left + 1, last.right - 1].map(x => node.contains(document.elementFromPoint(x, y)))
+    })
+    expect(hits).toEqual([true, false])
+    expect(await unread()).toBeTruthy()
+    await page.keyboard.press('Escape')
+    await expect.poll(unread).toBeUndefined()
+  })
+})
