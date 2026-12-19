@@ -509,17 +509,20 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   useLayoutEffect(() => {
     if (!picked || picked.id !== sessionId) {return}
     // The rail remounts on the way from the new-chat page. Keep the keyboard on the selected row.
-    if (document.activeElement === document.body) {
-      sessionsRef.current?.querySelector<HTMLButtonElement>('[aria-current="page"]')?.focus()
+    const row = sessionsRef.current?.querySelector<HTMLButtonElement>('[aria-current="page"]')
+    if (document.activeElement === document.body) {row?.focus()}
+    const cancel = (event?: PointerEvent | KeyboardEvent | FocusEvent) => {
+      // Capture runs before the row can prevent a held Enter from activating it again.
+      if (event && 'key' in event && event.target === row && event.key === 'Enter' && event.repeat) {return}
+      setPicked(undefined)
     }
-    const cancel = () => setPicked(undefined)
     if (!picked.pointer || !editorDisabled) {
       if (picked.pointer) {composerInput.current?.focus({ preventScroll: true })}
       cancel()
       return
     }
     // A second interaction while loading owns focus, even if it lands outside an input.
-    const events = ['pointerdown', 'keydown', 'focusin']
+    const events = ['pointerdown', 'keydown', 'focusin'] as const
     for (const event of events) {window.addEventListener(event, cancel, true)}
     return () => {
       for (const event of events) {window.removeEventListener(event, cancel, true)}

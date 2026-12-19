@@ -1335,6 +1335,55 @@ test('a held Enter from a loading draft cannot send the next chat’s draft', as
   expect(await state(a.id)).toEqual({ draft: latest, users: 1 })
 })
 
+test('a held Enter on the selected row keeps the pending pointer handoff to the draft', async ({ page }) => {
+  const api = await ownerApi(page)
+  const { id } = await api.sessions.create({ project: 'app' })
+  const title = 'Guest arrival times'
+  await api.sessions.prompt(id, { text: title })
+  await expect.poll(async () => (await api.sessions.get(id)).view.resultId).toBeTruthy()
+  await api.sessions.saveDraft(id, '东门集合。')
+  await open(page)
+  const row = sidebar(page).getByTestId('session-row').filter({ hasText: title })
+  const input = composerInput(page)
+  const snapshot = await holdSnapshot(page, id)
+  try {
+    await sidebar(page).getByTestId('session-search').click()
+    await page.keyboard.down('Enter')
+    await row.click()
+    await expect(row).toHaveAttribute('aria-current', 'page')
+    await expect(row).toBeFocused()
+    await expect(input).toBeDisabled()
+    await page.keyboard.down('Enter')
+    await page.keyboard.up('Enter')
+  } finally {snapshot.resolve()}
+  await expect(input).toHaveValue('东门集合。')
+  await expect(input).toBeFocused()
+})
+
+test.describe('sessions sheet', () => {
+  test.use({ hasTouch: true, viewport: { width: 390, height: 844 } })
+
+  test('a held Enter opens or closes the list only once', async ({ page }) => {
+    await open(page)
+    const trigger = page.getByTestId('sessions-trigger')
+    const close = page.getByTestId('sessions-close')
+    await trigger.tap()
+    await close.tap()
+    await expect(trigger).toBeFocused()
+    await page.keyboard.down('Enter')
+    await expect(close).toBeFocused()
+    await page.keyboard.down('Enter')
+    await page.keyboard.up('Enter')
+    await expect(close).toBeFocused()
+    await page.keyboard.down('Enter')
+    await expect(trigger).toBeFocused()
+    await page.keyboard.down('Enter')
+    await page.keyboard.up('Enter')
+    await expect(page.getByTestId('sessions-sheet')).toBeHidden()
+    await expect(trigger).toBeFocused()
+  })
+})
+
 test('held editing keys repeat only in the uninterrupted editor where they started', async ({ page }) => {
   await open(page)
   const input = composerInput(page)
