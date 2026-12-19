@@ -93,10 +93,11 @@ docker compose up -d --wait
 
 ## Local development
 
-With Bun 1.4.5 and Node.js 24.22.3 (CI and container baseline; 22.19+ minimum):
+With Bun 1.5.0 and Node.js 24.22.3 (CI and container baseline; 22.19+ minimum):
 
 ```sh
 bun install --frozen-lockfile
+bun lint
 bun dev
 ```
 

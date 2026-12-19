@@ -1,8 +1,10 @@
 import cloudflare from "@cloudflare/oxlint-config";
-import { defineConfig } from "oxlint";
 
-export default defineConfig({
+export default {
   extends: [cloudflare],
-  env: cloudflare.env,
-  ignorePatterns: [...(cloudflare.ignorePatterns ?? []), "apps/web/src/routeTree.gen.ts"],
-});
+  options: { typeAware: true, reportUnusedDisableDirectives: "error" },
+  env: { browser: true, builtin: true, es2024: true, node: true },
+  // Bun 1.5 also checks non-promises in mixed arrays; it has no allowMixedPromiseArrays option.
+  rules: { "@typescript-eslint/await-thenable": "error" },
+  ignorePatterns: ["**/node_modules/**", "apps/web/src/routeTree.gen.ts"],
+};
