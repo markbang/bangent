@@ -4,7 +4,7 @@
   "license": "MIT",
   "type": "module",
   "engines": {
-    "bun": ">=1.4.5",
+    "bun": ">=1.5.0",
     "node": ">=22.19.0"
   },
   "workspaces": ["apps/*", "packages/*"],
@@ -13,7 +13,6 @@
     "build": "bun run --filter @bangent/web build",
     "start": "bun scripts/dev.ts --production",
     "test": "bun test && bun scripts/check-server-boundary.ts",
-    "lint": "oxlint .",
     "typecheck": "bun check -b",
     "theme:colors": "bun scripts/theme-colors.ts",
     "contrast": "bun scripts/check-contrast.ts",
@@ -31,9 +30,7 @@
   "devDependencies": {
     "@cloudflare/oxlint-config": "0.2.0",
     "@playwright/test": "1.64.1",
-    "@types/bun": "1.4.5",
-    "oxlint": "1.94.0",
-    "tsrs": "7.1.0-beta.tsrs2",
+    "@types/bun": "1.5.0",
     "typescript": "7.0.2"
   }
 }

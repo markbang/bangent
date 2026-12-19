@@ -135,7 +135,8 @@ describe('setup', () => {
 
   test('two setups at once make one account', async () => {
     const s = server()
-    const answers = await Promise.all(['a@example.test', 'b@example.test'].map((address) => s.json('POST', '/api/auth/setup', { email: address, password })))
+    const answers = await Promise.all(['a@example.test', 'b@example.test'].map((address) =>
+      Promise.resolve(s.json('POST', '/api/auth/setup', { email: address, password }))))
     expect(answers.map((answer) => answer.status).sort((a, b) => a - b)).toEqual([201, 409])
     expect(new Database(s.path, { readonly: true }).query('SELECT count(*) AS n FROM users').get()).toEqual({ n: 1 })
   })

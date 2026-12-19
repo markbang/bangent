@@ -51,7 +51,7 @@ async function stop(code: number): Promise<void> {
   if (stopping) {return}
   stopping = true
   for (const [, child] of children) {signalGroup(child, 'SIGTERM')}
-  const exited = Promise.all(children.map(([, child]) => (child.exitCode !== null || child.signalCode !== null ? undefined : child.exited)))
+  const exited = Promise.all(children.flatMap(([, child]) => child.exitCode !== null || child.signalCode !== null ? [] : [child.exited]))
   const late = Bun.sleep(5000).then(() => 'late' as const)
   if ((await Promise.race([exited, late])) === 'late') {
     for (const [, child] of children) {signalGroup(child, 'SIGKILL')}

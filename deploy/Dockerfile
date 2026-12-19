@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 # Build from the repository root with --target server, agent or sandbox.
 
-FROM oven/bun:1.4.5-slim AS manifests
+FROM oven/bun:1.5.0-slim AS manifests
 WORKDIR /app
 COPY package.json bun.lock ./
 COPY apps/web/package.json apps/web/
@@ -32,7 +32,7 @@ FROM node:24.22.3-trixie-slim AS node
 # Shared runtime: Bun, Node with npm, and the tools Pi's own tools shell out to (ripgrep and fd for grep and find, git
 # for its undo, ssh for remotes, curl and ca-certificates for the network), procps and less (ADR 0018). The base image's `node`
 # is a fallback symlink to bun; remove it so only real Node answers.
-FROM oven/bun:1.4.5-slim AS runtime
+FROM oven/bun:1.5.0-slim AS runtime
 COPY LICENSE /usr/share/doc/bangent/LICENSE
 RUN rm -rf /usr/local/bun-node-fallback-bin
 COPY --from=node /usr/local/bin/node /usr/local/bin/node

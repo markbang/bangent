@@ -21,9 +21,9 @@ jobs:
           node-version: 24.22.3
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.4.5
+          bun-version: 1.5.0
       - run: bun install --frozen-lockfile
-      - run: bun run lint
+      - run: bun lint
       - run: bun run contrast
       - run: bun scripts/check-server-boundary.ts
       - run: bun audit --prod
@@ -39,7 +39,7 @@ jobs:
           node-version: 24.22.3
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.4.5
+          bun-version: 1.5.0
       - run: bun install --frozen-lockfile
       - run: bun run typecheck
 
@@ -54,7 +54,7 @@ jobs:
           node-version: 24.22.3
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.4.5
+          bun-version: 1.5.0
       - run: bun install --frozen-lockfile
       - run: bun run build
 
@@ -73,7 +73,7 @@ jobs:
           node-version: 24.22.3
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.4.5
+          bun-version: 1.5.0
       - run: bun install --frozen-lockfile
       - uses: actions/cache/restore@v4
         with:
@@ -98,7 +98,7 @@ jobs:
           persist-credentials: false
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.4.5
+          bun-version: 1.5.0
       - uses: actions/download-artifact@v4
         with:
           pattern: timings-shard-*
@@ -120,7 +120,7 @@ jobs:
           node-version: 24.22.3
       - uses: oven-sh/setup-bun@v2
         with:
-          bun-version: 1.4.5
+          bun-version: 1.5.0
       - run: bun install --frozen-lockfile
       - run: bun x --no-install playwright install --with-deps --only-shell chromium
       - run: bun run test:e2e
@@ -194,6 +194,20 @@ jobs:
         if: steps.filter.outputs.run == 'true'
         run: |
           docker compose up -d --wait --wait-timeout 120 --pull never
+          for service in server agent sandbox; do
+            docker compose exec -T "$service" sh -ec '
+              # Each init starts the service as its first child. The sandbox CLI lives on a persistent volume.
+              pid=$(pgrep -o -P 1)
+              bun=/usr/local/bin/bun
+              if [ "$1" = sandbox ]; then bun=/app/bin/bun; fi
+              test "/proc/$pid/exe" -ef "$bun"
+              bun_version=$("$bun" --version)
+              node_version=$(node -p "if (process.versions.bun) process.exit(1); process.version")
+              printf "%s: %s %s, node %s\n" "$1" "$bun" "$bun_version" "$node_version"
+              test "$bun_version" = 1.5.0
+              test "$node_version" = v24.22.3
+            ' sh "$service"
+          done
           base=http://localhost:3000
           cookie="$RUNNER_TEMP/owner.cookies"
           curl -fsS -o /dev/null -c "$cookie" -H "Origin: $base" --json '{"email":"ci@example.test","password":"release-smoke-test"}' "$base/api/auth/setup"

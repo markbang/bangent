@@ -4,8 +4,10 @@ Read [`AGENTS.md`](AGENTS.md) first. Its product invariants, style and test rule
 
 ## Requirements
 
-- Bun 1.4.5 (1.4 line)
+- Bun 1.5.0
 - Node.js 24.22.3 (CI and container baseline; 22.19+ minimum)
+
+The frozen Android emulator QA workflow is the only exception: its fixture still uses Bun 1.4.5. Upgrade it only when emulator runs are authorized again.
 
 ## Setup
 
@@ -18,12 +20,16 @@ bun install --frozen-lockfile
 ```bash
 bun dev               # development server
 bun run test          # unit, integration and structural checks
-bun run lint          # Oxlint with the Cloudflare preset
+bun lint              # Bun's native, type-aware JS/TS linter
 bun run typecheck     # bun check, all workspaces
 bun run build         # production build
 bun run test:e2e      # Playwright end-to-end
 bun run contrast      # colour contrast check for design tokens
 ```
+
+Run `bun lint` from the repository root. Bun reads the Cloudflare preset in `oxlint.config.ts` directly; do not add a `lint` script that would shadow it. Use `bun lint --doctor` to inspect the active rules and plugins.
+
+Two differences from Oxlint: Bun 1.5 rejects synchronous values in mixed promise arrays and may report an unawaited `expect.poll` twice.
 
 ## Tests
 

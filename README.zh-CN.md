@@ -93,10 +93,11 @@ docker compose up -d --wait
 
 ## 本地开发
 
-安装 Bun 1.4.5 和 Node.js 24.22.3（CI 与容器镜像基线；最低要求 22.19+）后，运行：
+安装 Bun 1.5.0 和 Node.js 24.22.3（CI 与容器镜像基线；最低要求 22.19+）后，运行：
 
 ```sh
 bun install --frozen-lockfile
+bun lint
 bun dev
 ```
 
