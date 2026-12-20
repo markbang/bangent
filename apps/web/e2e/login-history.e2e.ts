@@ -94,6 +94,70 @@ test('replacing an open login drops the project scope, not a new explicit projec
   await expect(page.getByTestId('project-picker')).toHaveText('trusty')
 })
 
+const project = '/?project=trusty'
+
+for (const visit of ['back', 'back with normal cache', 'new link'] as const) {
+  test(`a signed-out project visit chooses the login destination before the first login request: ${visit}`, async ({ page, context, baseURL }) => {
+    const browser = await context.newCDPSession(page)
+    const returning = visit !== 'new link'
+    if (returning) {
+      await login(context, baseURL!)
+      await page.goto(project)
+      await expect(page.getByTestId('project-picker')).toHaveText('trusty')
+      await page.goto('/favicon.svg')
+      await logout(context, baseURL!)
+      // Force a real document request, not a cached copy of the signed-in shell.
+      if (visit === 'back') {await browser.send('Network.clearBrowserCache')}
+    }
+    const logins: Array<string> = []
+    page.on('request', request => {
+      const url = new URL(request.url())
+      if (url.pathname === '/login') {logins.push(url.pathname + url.search)}
+    })
+    const response = returning ? await page.goBack({ waitUntil: 'commit' }) : await page.goto(project, { waitUntil: 'commit' })
+    await expect(page.getByTestId('login')).toBeVisible()
+    const expected = returning ? '/login' : `/login?next=${encodeURIComponent(project)}`
+    expect(logins).toEqual([expected])
+    if (visit !== 'back with normal cache') {
+      expect(response?.url()).toBe(baseURL + project)
+      expect(response?.headers()['cache-control']).toBe('private, no-cache')
+    }
+    await expect(page).toHaveURL(expected)
+    const history = await browser.send('Page.getNavigationHistory')
+    expect(history.entries[history.currentIndex].url).toBe(baseURL + expected)
+    await page.getByTestId('login-email').fill(e2eOwner.email)
+    await page.getByTestId('login-password').fill(e2eOwner.password)
+    await page.getByTestId('login-submit').click()
+    if (returning) {
+      await neutral(page)
+      await expect(page.locator('aside').getByTestId('scope-trigger')).toHaveText('All projects')
+    } else {
+      await expect(page).toHaveURL(project)
+      await expect(page.getByTestId('project-picker')).toHaveText('trusty')
+    }
+  })
+}
+
+test.describe('project links without scripts', () => {
+  test.use({ javaScriptEnabled: false })
+  test('the page itself offers a neutral keyboard path to sign in', async ({ page }) => {
+    const requests: Array<string> = []
+    page.on('request', request => {
+      if (new URL(request.url()).pathname.startsWith('/api/')) {requests.push(request.method())}
+    })
+    const response = await page.goto(`${project}&note=UntrustedMarker`)
+    expect(await response?.text()).not.toMatch(/trusty|UntrustedMarker|prefetch/i)
+    const link = page.getByRole('link', { name: 'Sign in' })
+    await expect(link).toBeVisible()
+    await page.keyboard.press('Tab')
+    await expect(link).toBeFocused()
+    expect(requests).toEqual([])
+    await page.keyboard.press('Enter')
+    await expect(page).toHaveURL('/login')
+    await expect(page.getByTestId('login')).toBeVisible()
+  })
+})
+
 test('signing out abandons a private target without turning it into a guest deep link', async ({ page, context, baseURL }) => {
   const sessions = await login(context, baseURL!)
   const { id } = await sessions.create({ project: 'app' })

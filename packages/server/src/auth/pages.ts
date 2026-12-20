@@ -30,7 +30,7 @@ const redirect = (location: string) => new Response(null, { status: 302, headers
  * Decides a page request before any app HTML is rendered: `/setup` until the account exists, `/login?next=` without a live
  * session, and the app otherwise; a signed-in visit to `/login` or `/setup` goes to the app. Undefined means serve the page.
  */
-export function guardPage(request: Request, auth: AuthService): Response | undefined {
+export function guardPage(request: Request, auth: AuthService, projectEntry?: (request: Request, search: string) => Response | undefined): Response | undefined {
   const url = new URL(request.url)
   const page = url.pathname
   const navigation = request.method === 'GET' || request.method === 'HEAD'
@@ -44,5 +44,11 @@ export function guardPage(request: Request, auth: AuthService): Response | undef
   if (page === loginPath) {return owner ? redirect(safeNext(url.searchParams.get('next'))) : undefined}
   if (owner || (navigation && isSessionPage(page))) {return undefined}
   if (!navigation) {return Response.json({ error: { code: 'unauthorized', message: 'Sign in to continue.' } }, { status: 401 })}
-  return redirect(`${loginPath}?next=${encodeURIComponent(safeNext(page + url.search))}`)
+  const next = safeNext(page + url.search)
+  // A redirect discards the original history state before the login page can inspect it.
+  if (request.method === 'GET' && page === '/' && next !== '/' && url.searchParams.has('project')) {
+    const entry = projectEntry?.(request, url.search)
+    if (entry) {return entry}
+  }
+  return redirect(`${loginPath}?next=${encodeURIComponent(next)}`)
 }

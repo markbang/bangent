@@ -1,15 +1,14 @@
 import { join } from 'node:path'
 import { clientIpOf, closeOnSignal, guardPage, isApi, publicRequest, startApiServer } from '@bangent/server'
+import type web from './src/server'
 import { createStaticFileHandler } from './static'
-
-type FetchHandler = { fetch(request: Request): Response | Promise<Response> }
 
 const clientDir = join(import.meta.dir, 'dist', 'client')
 const serverEntry = join(import.meta.dir, 'dist', 'server', 'server.js')
 const staticFile = createStaticFileHandler(clientDir)
 
 const app = await import(serverEntry)
-  .then((mod: { default: FetchHandler }) => mod.default)
+  .then((mod: { default: typeof web }) => mod.default)
   .catch((error: unknown) => {
     throw new Error(`Cannot load ${serverEntry}. Run \`bun run build\` first.`, { cause: error })
   })
@@ -28,7 +27,7 @@ const server = Bun.serve({
     const request = publicRequest(incoming)
     const { pathname } = new URL(request.url)
     if (isApi(pathname)) {return api.app.fetch(request, { ip: clientIpOf(incoming, bun.requestIP(incoming)?.address) })}
-    return (await staticFile(request, pathname)) ?? guardPage(request, api.auth) ?? app.fetch(request)
+    return (await staticFile(request, pathname)) ?? guardPage(request, api.auth, app.projectEntry) ?? app.fetch(request)
   },
 })
 
