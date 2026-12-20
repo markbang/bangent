@@ -136,6 +136,28 @@ test('the new-session page creates nothing until its first message is sent', asy
   await expect(lastAssistantText(page)).toHaveText('ack: first words')
 })
 
+test.describe('current-project work on touch', () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
+
+  test('a new chat shows current-project work and opens a selected recent title', async ({ page }) => {
+    await page.goto('/?project=app')
+    await newSessionPage(page)
+    await send(page, 'recent parking route [[echo]]')
+    await page.getByTestId('sessions-trigger').tap()
+    await page.getByTestId('new-chat').tap()
+    await send(page, 'recent volunteer schedule [[echo]]')
+    await page.getByTestId('sessions-trigger').tap()
+    await page.getByTestId('new-chat').tap()
+
+    const recent = page.getByTestId('recent-sessions')
+    await expect(recent).toBeVisible()
+    await expect(recent).toContainText('recent volunteer schedule [[echo]]')
+    await expect(recent).toContainText('recent parking route [[echo]]')
+    await recent.getByTestId('recent-session-row').first().tap()
+    await expect(page).toHaveURL(sessionUrl)
+  })
+})
+
 test('the transcript shows progress until the first visible reply', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   await open(page)

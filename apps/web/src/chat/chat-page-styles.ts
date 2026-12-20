@@ -65,6 +65,21 @@ export const styles = create({
     textOverflow: 'ellipsis',
     whiteSpace: 'nowrap',
   },
+  headerProjectPicker: {
+    flexGrow: 1,
+    justifyContent: 'flex-start',
+    gap: space.sm,
+    minWidth: 0,
+    minHeight: { default: 0, [breakpoint.compact]: size.touchTarget, [breakpoint.stack]: size.touchTarget, [pointer.coarse]: size.touchTarget },
+    paddingInline: 0,
+    color: color.ink,
+  },
+  headerProjectName: {
+    minWidth: 0,
+    overflow: 'hidden',
+    textOverflow: 'ellipsis',
+    whiteSpace: 'nowrap',
+  },
   dialogForm: {
     display: 'flex',
     flexDirection: 'column',
@@ -238,6 +253,15 @@ export const styles = create({
     color: color.ink2,
   },
   emptyScroll: { display: 'none' },
+  recentViewport: {
+    flexGrow: 1,
+    display: 'flex',
+    flexDirection: 'column',
+    justifyContent: 'center',
+    minWidth: 0,
+    minHeight: 0,
+    paddingBlock: space.lg,
+  },
   messagePlaceholder: {
     paddingBlock: { default: space.xl, [breakpoint.compact]: space.lg },
   },
