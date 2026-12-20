@@ -79,7 +79,8 @@ export async function apiFetch(input: RequestInfo | URL, init: RequestInit = {})
   requireLogin()
   if (response.status === 401) {window.dispatchEvent(new Event(loginChanged))}
   if (response.status === 403) {window.dispatchEvent(new Event(loginRequired))}
-  if (!response.body) {return response}
+  // Some browsers expose an empty stream even for a status that forbids a response body.
+  if (!response.body || response.status === 204 || response.status === 205 || response.status === 304) {return response}
   // Headers can arrive well before the body, especially for event streams and file previews.
   const body = response.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
     transform(chunk, stream) {

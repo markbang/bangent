@@ -1,3 +1,4 @@
+import { createClient } from '@bangent/sdk'
 import { expect, test } from '@playwright/test'
 import type { BrowserContext, Page } from '@playwright/test'
 import { e2eOwner } from './owner'
@@ -32,6 +33,53 @@ function submissions(page: Page) {
 }
 
 test.beforeEach(async ({ context, baseURL }) => login(context, baseURL!))
+
+test('a 204 read acknowledgement clears the reminder without reporting a failure', async ({ page }) => {
+  let failures = 0
+  page.on('console', message => {if (message.text().includes('Marking a chat result as read failed')) {failures++}})
+  await page.goto('/?project=app')
+  await editor(page).fill('Read this reply')
+  const receipt = page.waitForResponse('**/result/ack')
+  await page.getByTestId('send-button').click()
+  expect((await receipt).status()).toBe(204)
+  await expect(page.getByTestId('assistant-text').last()).toContainText('Read this reply')
+  await expect(page.locator('aside [aria-current="page"]')).not.toContainText('New reply')
+  expect(failures).toBe(0)
+})
+
+test('a result at the reading edge waits for login confirmation but not a second visit', async ({ page, context }) => {
+  const { sessions } = createClient({ fetch: async url => {
+    const response = await context.request.get(url)
+    return new Response(await response.text(), { status: response.status() })
+  } })
+  await page.goto('/?project=app')
+  await editor(page).fill('Check the final line [[slow]]')
+  await page.getByTestId('send-button').click()
+  await expect(page.getByTestId('assistant-text').last()).toContainText('w0')
+  const id = new URL(page.url()).pathname.split('/').at(-1)!
+  const unread = async () => (await sessions.list()).sessions.find(item => item.id === id)?.result?.id
+  const row = page.locator('aside [aria-current="page"]')
+  const receipts: Array<string> = []
+  page.on('request', request => {
+    if (request.url().endsWith(`/sessions/${id}/result/ack`)) {receipts.push(request.postDataJSON().resultId)}
+  })
+  const release = Promise.withResolvers<void>()
+  await page.route('**/api/auth/me', async route => {await release.promise; await route.continue()})
+  let result: string | undefined
+  try {
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await expect(editor(page)).toBeHidden()
+    await expect.poll(unread, { timeout: 15_000 }).toBeTruthy()
+    result = await unread()
+    await expect(row).toContainText('New reply')
+    await expect(page.getByTestId('assistant-text').last()).toContainText('w59')
+    expect(receipts).toEqual([])
+  } finally {release.resolve()}
+  await expect(editor(page)).toBeVisible()
+  await expect.poll(unread).toBeUndefined()
+  await expect(row).not.toContainText('New reply')
+  expect(receipts).toEqual([result])
+})
 
 async function restorePage(page: Page) {
   const confirmed = page.waitForResponse('**/api/auth/me')
