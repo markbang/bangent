@@ -63,7 +63,15 @@ function Review({ id, project, listed, onVisit }: { id: string; project: string;
   if (feedback === 'session.answerReceived') {
     return <div {...props(styles.receipt)}>
       <span role="status">{t(feedback)}</span>
-      <Button ref={receiptAction} variant="quiet" style={styles.trigger} onClick={() => onVisit(id)}>
+      <Button
+        ref={receiptAction}
+        variant="quiet"
+        style={styles.trigger}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter' && event.repeat) {event.preventDefault(); event.stopPropagation()}
+        }}
+        onClick={() => onVisit(id)}
+      >
         {t('common.backToChat')}<Icon name="arrow-up-right" tone="inherit" />
       </Button>
     </div>

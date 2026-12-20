@@ -1155,40 +1155,42 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
               <IconButton label={t('nav.expandSidebar')} name="panel-left" onClick={() => setCollapsed(false)} />
             </div>
           ) : null}
-          {firstPrompt ? activeProject ? (
-            <Menu
-              align="start"
-              triggerTestId="project-picker"
-              trigger={
-                <Button variant="quiet" style={styles.headerProjectPicker}>
-                  <Icon name="folder" tone="muted" />
-                  <span title={activeProject.path} {...props(styles.headerProjectName)}>
-                    {activeProject.name}
-                  </span>
-                  <Icon name="chevron-down" tone="muted" />
-                </Button>
-              }
-              items={[
-                ...orderedProjects.map((project) => project.name),
-                ...(orderedProjects.length > 0 ? [{ separator: true as const }] : []),
-                { label: newProjectAction, icon: 'plus' as const },
-              ]}
-              onSelect={(item) => {
-                if (item === newProjectAction) {return openNewProject()}
-                const target = orderedProjects.find((project) => project.name === item)
-                if (target && target.id !== currentProject) {void switchProject(target.id)}
-              }}
-            />
-          ) : (
-            <div data-testid="project-picker" {...props(styles.headerProjectEmpty)}>
-              <span {...props(styles.headerProjectLabel)}>bangent</span>
-              {projectList !== undefined && orderedProjects.length === 0 ? (
-                <Button variant="quiet" data-testid="empty-new-project" style={styles.headerNewProject} onClick={openNewProject}>
-                  <Icon name="plus" tone="inherit" />
-                  {t('nav.newProject')}
-                </Button>
-              ) : null}
-            </div>
+          {firstPrompt ? (
+            activeProject || orderedProjects.length > 0 ? (
+              <Menu
+                align="start"
+                triggerTestId="project-picker"
+                trigger={
+                  <Button variant="quiet" style={styles.headerProjectPicker}>
+                    <Icon name="folder" tone="muted" />
+                    <span title={activeProject?.path} {...props(styles.headerProjectName)}>
+                      {activeProject?.name ?? t('nav.allProjects')}
+                    </span>
+                    <Icon name="chevron-down" tone="muted" />
+                  </Button>
+                }
+                items={[
+                  ...orderedProjects.map((project) => project.name),
+                  ...(orderedProjects.length > 0 ? [{ separator: true as const }] : []),
+                  { label: newProjectAction, icon: 'plus' as const },
+                ]}
+                onSelect={(item) => {
+                  if (item === newProjectAction) {return openNewProject()}
+                  const target = orderedProjects.find((project) => project.name === item)
+                  if (target && target.id !== currentProject) {void switchProject(target.id)}
+                }}
+              />
+            ) : (
+              <div data-testid="project-picker" {...props(styles.headerProjectEmpty)}>
+                <span {...props(styles.headerProjectLabel)}>bangent</span>
+                {projectList !== undefined && orderedProjects.length === 0 ? (
+                  <Button variant="quiet" data-testid="empty-new-project" style={styles.headerNewProject} onClick={openNewProject}>
+                    <Icon name="plus" tone="inherit" />
+                    {t('nav.newProject')}
+                  </Button>
+                ) : null}
+              </div>
+            )
           ) : (
             <h1 title={activeLabel} {...props(styles.title)}>
               {activeLabel}

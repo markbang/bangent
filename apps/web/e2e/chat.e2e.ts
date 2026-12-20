@@ -159,8 +159,11 @@ test.describe('current-project work on touch', () => {
     await expect(recent).toHaveCount(0)
     await page.getByTestId('sessions-close').tap()
     await expect(recent).toBeVisible()
-    await recent.getByTestId('recent-session-row').first().tap()
+    const selected = recent.getByTestId('recent-session-row').first()
+    const selectedTitle = await selected.getByTestId('recent-session-title').textContent()
+    await selected.tap()
     await expect(page).toHaveURL(sessionUrl)
+    await expect(page.locator('main h1')).toHaveText(selectedTitle ?? '')
   })
 })
 

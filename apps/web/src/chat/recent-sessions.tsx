@@ -78,21 +78,22 @@ export function RecentSessions({ project, sessions, onSelect }: Props) {
         {recent.map((session) => {
           const status = sessionStatus(session)
           const title = sessionLabel(session.title, session.hasMessages, t)
+          const statusText = status === 'running' ? t('nav.running') : status ? t(`nav.${status}`) : undefined
           return (
             <li key={session.id}>
               <Button
                 block
                 variant="quiet"
                 data-testid="recent-session-row"
-                aria-label={t('nav.openSessionNamed', { title })}
+                aria-label={statusText ? t('nav.openSessionNamedStatus', { title, status: statusText }) : t('nav.openSessionNamed', { title })}
                 title={title}
                 style={styles.row}
                 onClick={() => onSelect(session)}
               >
-                <span {...props(styles.title)}>{title}</span>
-                {status ? (
+                <span data-testid="recent-session-title" {...props(styles.title)}>{title}</span>
+                {statusText ? (
                   <span {...props(styles.meta, status === 'error' && styles.failure)}>
-                    {status === 'running' ? <Spinner label={t('nav.running')} /> : t(`nav.${status}`)}
+                    {status === 'running' ? <Spinner label={statusText} /> : statusText}
                   </span>
                 ) : null}
               </Button>
