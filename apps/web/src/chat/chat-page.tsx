@@ -1163,8 +1163,8 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
                 trigger={
                   <Button variant="quiet" style={styles.headerProjectPicker}>
                     <Icon name="folder" tone="muted" />
-                    <span title={activeProject?.path} {...props(styles.headerProjectName)}>
-                      {activeProject?.name ?? t('nav.allProjects')}
+                    <span title={activeProject?.path ?? currentProject} {...props(styles.headerProjectName)}>
+                      {activeProject?.name ?? currentProject}
                     </span>
                     <Icon name="chevron-down" tone="muted" />
                   </Button>
@@ -1181,7 +1181,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
                 }}
               />
             ) : (
-              <div data-testid="project-picker" {...props(styles.headerProjectEmpty)}>
+              <div {...props(styles.headerProjectEmpty)}>
                 <span {...props(styles.headerProjectLabel)}>bangent</span>
                 {projectList !== undefined && orderedProjects.length === 0 ? (
                   <Button variant="quiet" data-testid="empty-new-project" style={styles.headerNewProject} onClick={openNewProject}>

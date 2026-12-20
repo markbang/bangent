@@ -59,12 +59,6 @@ export const styles = create({
     fontWeight: type.headingWeight,
   },
   railBrand: { paddingInlineStart: size.railInset },
-  brandName: {
-    minWidth: 0,
-    overflow: 'hidden',
-    textOverflow: 'ellipsis',
-    whiteSpace: 'nowrap',
-  },
   headerProjectPicker: {
     flexGrow: 1,
     justifyContent: 'flex-start',
@@ -281,7 +275,7 @@ export const styles = create({
     flexGrow: 1,
     display: 'flex',
     flexDirection: 'column',
-    justifyContent: 'center',
+    justifyContent: 'safe center',
     minWidth: 0,
     minHeight: 0,
     overflowY: 'auto',
@@ -349,10 +343,6 @@ export const styles = create({
     minHeight: size.projectBar,
     boxSizing: 'border-box',
     paddingBottom: space.xs,
-  },
-  projectName: {
-    overflow: 'hidden',
-    textOverflow: 'ellipsis',
   },
   projectPicker: {
     maxWidth: '100%',
