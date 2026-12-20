@@ -2,7 +2,7 @@ import type { SessionListEntry, UiDialog } from '@bangent/sdk'
 import { Button, Dialog, Icon } from '@bangent/ui'
 import { color, space, type } from '@bangent/ui/tokens.stylex'
 import { create, props } from '@stylexjs/stylex'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useI18n } from '../i18n/locale'
 import { answerDialog, AskStack } from './asks'
 import { textOf } from './transcript'
@@ -22,6 +22,12 @@ function Review({ id, project, listed, onVisit }: { id: string; project: string;
   const { t } = useI18n()
   const [question, setQuestion] = useState<Question>()
   const [feedback, setFeedback] = useState<Awaited<ReturnType<typeof answerDialog>> | 'common.loading'>()
+  const receiptAction = useRef<HTMLButtonElement>(null)
+  useLayoutEffect(() => {
+    if (feedback === 'session.answerReceived' && document.activeElement === document.body) {
+      receiptAction.current?.focus({ preventScroll: true })
+    }
+  }, [feedback])
   if (!listed && question !== 'ask.closed') {setQuestion('ask.closed')}
   const closed = typeof question === 'string'
   useEffect(() => {
@@ -59,7 +65,15 @@ function Review({ id, project, listed, onVisit }: { id: string; project: string;
   if (feedback === 'session.answerReceived') {
     return <div {...props(styles.receipt)}>
       <span role="status">{t(feedback)}</span>
-      <Button variant="quiet" style={styles.trigger} onClick={() => onVisit(id)}>
+      <Button
+        ref={receiptAction}
+        variant="quiet"
+        style={styles.trigger}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter' && event.repeat) {event.preventDefault(); event.stopPropagation()}
+        }}
+        onClick={() => onVisit(id)}
+      >
         {t('common.backToChat')}<Icon name="arrow-up-right" tone="inherit" />
       </Button>
     </div>

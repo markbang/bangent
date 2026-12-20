@@ -136,6 +136,37 @@ test('the new-session page creates nothing until its first message is sent', asy
   await expect(lastAssistantText(page)).toHaveText('ack: first words')
 })
 
+test.describe('current-project work on touch', () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
+
+  test('a new chat shows current-project work and opens a selected recent title', async ({ page }) => {
+    await page.goto('/?project=app')
+    await newSessionPage(page)
+    await send(page, 'recent parking route [[echo]]')
+    await page.getByTestId('sessions-trigger').tap()
+    await page.getByTestId('new-chat').tap()
+    await send(page, 'recent volunteer schedule [[echo]]')
+    await page.getByTestId('sessions-trigger').tap()
+    await page.getByTestId('new-chat').tap()
+
+    const recent = page.getByTestId('recent-sessions')
+    await expect(recent).toBeVisible()
+    await expect(recent).toContainText('recent volunteer schedule [[echo]]')
+    await expect(recent).toContainText('recent parking route [[echo]]')
+    await page.getByTestId('sessions-trigger').tap()
+    const sheet = page.getByTestId('sessions-sheet')
+    await sheet.getByRole('textbox', { name: 'Search sessions' }).fill('volunteer')
+    await expect(recent).toHaveCount(0)
+    await page.getByTestId('sessions-close').tap()
+    await expect(recent).toBeVisible()
+    const selected = recent.getByTestId('recent-session-row').first()
+    const selectedTitle = await selected.getByTestId('recent-session-title').textContent()
+    await selected.tap()
+    await expect(page).toHaveURL(sessionUrl)
+    await expect(page.locator('main h1')).toHaveText(selectedTitle ?? '')
+  })
+})
+
 test('the transcript shows progress until the first visible reply', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   await open(page)
@@ -571,7 +602,7 @@ test('review only the requested question from the draft, without opening or read
     expect(reads).toEqual([`/api/sessions/${east}`, `/api/sessions/${west}`])
     await dialog.getByTestId('ask-no').press('Enter')
     await expect(dialog).toContainText('Response received.')
-    await expect(dialog.getByRole('button', { name: 'Back to chat' })).toBeVisible()
+    await expect(dialog.getByRole('button', { name: 'Back to chat' })).toBeFocused()
     await expect(other.getByTestId('ask-yes')).toBeVisible()
     await page.keyboard.press('Escape')
     await expect(review).toHaveText('Needs input 1')
@@ -622,8 +653,19 @@ test('visit only the answered chat from its receipt and resume the separate new-
   await dialog.getByTestId('ask-no').press('Enter')
   await expect(dialog).toContainText('Could not confirm whether your response was received.')
   await expect(visit).toHaveCount(0)
-  await dialog.getByTestId('ask-no').press('Enter')
+  const release = Promise.withResolvers<void>()
+  const close = dialog.getByRole('button', { name: 'Close' })
+  await page.route(`**/sessions/${id}/ui/*`, async route => {
+    await release.promise
+    await route.continue()
+  }, { times: 1 })
+  try {
+    await dialog.getByTestId('ask-no').press('Enter')
+    await close.focus()
+    await expect(close).toBeFocused()
+  } finally {release.resolve()}
   await expect(dialog).toContainText('Response received.')
+  await expect(close).toBeFocused()
   await expect(page).toHaveURL('/?project=app')
   await visit.press('Enter')
   expect(await sessionReady(page)).toBe(id)
@@ -1560,6 +1602,50 @@ test('rename rolls back and a visited transcript renders before its snapshot', a
   await sessionReady(page)
   await expect(composerInput(page)).toHaveValue('First draft')
   await expect(composerInput(page)).toBeFocused()
+})
+
+test('attachments: inspect selected and pasted images locally, even when their names match', async ({ page }) => {
+  await open(page)
+  await newChat(page)
+  const input = composerInput(page)
+  await input.fill('Compare the two entrances')
+  const requests: Array<string> = []
+  page.on('request', request => {
+    const { pathname, hostname } = new URL(request.url())
+    if (hostname === 'external.invalid' || /\/attachments\/|\/prompt$/.test(pathname)) {requests.push(pathname)}
+  })
+  const picker = page.getByTestId('attach-input')
+  const image = await page.screenshot({ clip: { x: 0, y: 0, width: 80, height: 60 } })
+  await picker.setInputFiles({ name: 'map.png', mimeType: 'image/png', buffer: image })
+  const pasted = await page.screenshot({ clip: { x: 0, y: 0, width: 160, height: 90 } })
+  await input.evaluate((node, bytes) => {
+    const clipboardData = new DataTransfer()
+    clipboardData.items.add(new File([new Uint8Array(bytes)], 'map.png', { type: 'image/png' }))
+    node.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }))
+  }, Array.from(pasted))
+  const previews = page.getByTestId('attachment-preview')
+  await expect(previews.first().locator('img')).toHaveJSProperty('naturalWidth', 80)
+  const second = page.getByRole('button', { name: 'Preview image: map.png (2)' })
+  await second.press('Enter')
+  const dialog = page.getByRole('dialog', { name: 'Preview image' })
+  await expect(dialog.getByRole('img', { name: 'map.png (2)' })).toHaveJSProperty('naturalWidth', 160)
+  await dialog.getByRole('button', { name: '1:1' }).press('Space')
+  await expect(dialog.getByRole('img')).toHaveCSS('width', '160px')
+  await page.keyboard.press('Tab')
+  await expect(dialog.getByRole('group', { name: 'map.png (2)' })).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(second).toBeFocused()
+  await page.getByRole('button', { name: 'Remove map.png (1)' }).click()
+  await expect(input).toBeFocused()
+  await expect(previews.locator('img')).toHaveJSProperty('naturalWidth', 160)
+  await picker.setInputFiles([
+    { name: 'broken.png', mimeType: 'image/png', buffer: Buffer.from('not an image') },
+    { name: 'external.svg', mimeType: 'image/svg+xml', buffer: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><image href="https://external.invalid/image"/></svg>') },
+  ])
+  await expect(page.getByTestId('attachment-name')).toHaveText(['map.png', 'broken.png', 'external.svg'])
+  await expect(previews).toHaveCount(1)
+  await expect(input).toHaveValue('Compare the two entrances')
+  expect(requests).toEqual([])
 })
 
 test('attachments: an image goes with the prompt and shows in it; an oversize file is refused before sending', async ({ page }) => {
@@ -2912,3 +2998,49 @@ for (const [width, height] of [[1440, 900], [768, 1024], [390, 844]] as const) {
     })
   })
 }
+
+test('opening a waiting recent chat leaves another project’s receipt draft intact', async ({ page }) => {
+  const api = await ownerApi(page)
+  const waiting = async (name: string) => {
+    const project = await api.createProject({ name })
+    const { id } = await api.sessions.create({ project: project.id })
+    await api.sessions.prompt(id, { text: `[[project_default: {"action":"add","text":"Check ${name}"}]]` })
+    await expect.poll(async () => (await api.sessions.get(id)).view.dialogs.length).toBe(1)
+    return id
+  }
+  const p = await waiting('receipt-p')
+  const q = await waiting('receipt-q')
+  writeFileSync(join(e2eWorkspace, 'receipt-q', 'doors.md'), 'South entrance')
+  await page.goto('/?project=receipt-q')
+  await newSessionPage(page)
+  const input = composerInput(page)
+  await input.fill('@door')
+  await page.getByRole('option', { name: 'doors.md', exact: true }).click()
+  const reference = button(page, 'Remove reference to doors.md')
+  const image = await page.screenshot({ clip: { x: 0, y: 0, width: 80, height: 60 } })
+  await page.getByTestId('attach-input').setInputFiles({ name: 'entrance.png', mimeType: 'image/png', buffer: image })
+  await input.fill('Only for Q')
+  await button(page, 'Needs input 1').click()
+  await page.getByTestId('ask-no').focus()
+  await page.keyboard.down('Enter')
+  const visit = button(page, 'Back to chat')
+  await expect(visit).toBeFocused()
+  await page.keyboard.down('Enter')
+  await page.keyboard.up('Enter')
+  await expect(visit).toBeFocused()
+  await visit.press('Enter')
+  expect(await sessionReady(page)).toBe(q)
+  await newChat(page, 'receipt-p')
+  const row = page.getByTestId('recent-session-row')
+  await expect(row).toContainText('Needs input')
+  await row.click()
+  expect(await sessionReady(page)).toBe(p)
+  await expect(input).toHaveValue('')
+  await expect(reference).toHaveCount(0)
+  await expect(page.getByTestId('attachment-chip')).toHaveCount(0)
+  await newChat(page, 'receipt-q')
+  await expect(input).toHaveValue('Only for Q')
+  await expect(reference).toBeVisible()
+  await expect(button(page, 'Preview image: entrance.png').locator('img')).toHaveJSProperty('naturalWidth', 80)
+  await api.sessions.abort(p)
+})
