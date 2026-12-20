@@ -1590,6 +1590,50 @@ test('rename rolls back and a visited transcript renders before its snapshot', a
   await expect(composerInput(page)).toBeFocused()
 })
 
+test('attachments: inspect selected and pasted images locally, even when their names match', async ({ page }) => {
+  await open(page)
+  await newChat(page)
+  const input = composerInput(page)
+  await input.fill('Compare the two entrances')
+  const requests: Array<string> = []
+  page.on('request', request => {
+    const { pathname, hostname } = new URL(request.url())
+    if (hostname === 'external.invalid' || /\/attachments\/|\/prompt$/.test(pathname)) {requests.push(pathname)}
+  })
+  const picker = page.getByTestId('attach-input')
+  const image = await page.screenshot({ clip: { x: 0, y: 0, width: 80, height: 60 } })
+  await picker.setInputFiles({ name: 'map.png', mimeType: 'image/png', buffer: image })
+  const pasted = await page.screenshot({ clip: { x: 0, y: 0, width: 160, height: 90 } })
+  await input.evaluate((node, bytes) => {
+    const clipboardData = new DataTransfer()
+    clipboardData.items.add(new File([new Uint8Array(bytes)], 'map.png', { type: 'image/png' }))
+    node.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }))
+  }, Array.from(pasted))
+  const previews = page.getByTestId('attachment-preview')
+  await expect(previews.first().locator('img')).toHaveJSProperty('naturalWidth', 80)
+  const second = page.getByRole('button', { name: 'Preview image: map.png (2)' })
+  await second.press('Enter')
+  const dialog = page.getByRole('dialog', { name: 'Preview image' })
+  await expect(dialog.getByRole('img', { name: 'map.png (2)' })).toHaveJSProperty('naturalWidth', 160)
+  await dialog.getByRole('button', { name: '1:1' }).press('Space')
+  await expect(dialog.getByRole('img')).toHaveCSS('width', '160px')
+  await page.keyboard.press('Tab')
+  await expect(dialog.getByRole('group', { name: 'map.png (2)' })).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(second).toBeFocused()
+  await page.getByRole('button', { name: 'Remove map.png (1)' }).click()
+  await expect(input).toBeFocused()
+  await expect(previews.locator('img')).toHaveJSProperty('naturalWidth', 160)
+  await picker.setInputFiles([
+    { name: 'broken.png', mimeType: 'image/png', buffer: Buffer.from('not an image') },
+    { name: 'external.svg', mimeType: 'image/svg+xml', buffer: Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><image href="https://external.invalid/image"/></svg>') },
+  ])
+  await expect(page.getByTestId('attachment-name')).toHaveText(['map.png', 'broken.png', 'external.svg'])
+  await expect(previews).toHaveCount(1)
+  await expect(input).toHaveValue('Compare the two entrances')
+  expect(requests).toEqual([])
+})
+
 test('attachments: an image goes with the prompt and shows in it; an oversize file is refused before sending', async ({ page }) => {
   await open(page)
   await newChat(page)

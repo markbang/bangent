@@ -9,6 +9,7 @@ import type { SessionStats } from '@bangent/protocol'
 import { useI18n } from '../i18n/locale'
 import { builtinCommands, choiceItems, commandItems, createSendGuard, detectTrigger, fileMention, insertReference, maxMentionFiles, mentionItems, moveIndex, removeTrigger } from './composer-model';
 import type { BuiltinCommand, ComposerItem, Trigger } from './composer-model';
+import { DraftAttachment } from './draft-attachment'
 import { useModelCatalog } from './model-catalog'
 import { UsagePopover } from './usage-popover'
 import { useFileSearch } from './use-file-search'
@@ -142,15 +143,6 @@ const styles = create({
     fontFamily: type.monoFont,
     fontSize: type.monoSize,
     lineHeight: type.monoLineHeight,
-  },
-  chipName: {
-    minWidth: 0,
-    overflow: 'hidden',
-    textOverflow: 'ellipsis',
-    whiteSpace: 'nowrap',
-    fontSize: type.captionSize,
-    lineHeight: type.captionLineHeight,
-    color: color.ink2,
   },
   error: {
     paddingBlockStart: space.sm,
@@ -400,20 +392,9 @@ export function Composer({
           ))}
           {attachments.map((file, index) => (
             <li key={`${index}-${file.name}`} data-testid="attachment-chip" {...props(styles.chip)}>
-              <span data-testid="attachment-name" title={file.name} {...props(styles.chipName)}>
-                {file.name}
-              </span>
-              <Button
-                variant="quiet"
-                data-testid="attachment-remove"
-                aria-label={t('compose.removeFile', { name: file.name })}
-                onClick={() => {
-                  onRemoveAttachment(index)
-                  focusInput()
-                }}
-              >
-                <Icon name="x" />
-              </Button>
+              <DraftAttachment file={file}
+                label={attachments.some((other, i) => i !== index && other.name === file.name) ? `${file.name} (${index + 1})` : file.name}
+                onRemove={() => { onRemoveAttachment(index); focusInput() }} />
             </li>
           ))}
         </ul>
