@@ -503,7 +503,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   const activeProject = projects.find((project) => project.id === currentProject)
   const openRecentSession = (session: (typeof visibleSessions)[number]) => {
     if (session.waiting) {parkDraft({ session: session.id, project: session.project, text: draft, attachments, references })}
-    selectSession(session.id, true, session.project)
+    selectSession(session.id, true)
   }
   // A move keeps the session id; wait for its new snapshot before accepting another selection or send.
   const movingProject = movingTo !== undefined
@@ -1155,15 +1155,15 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
               <IconButton label={t('nav.expandSidebar')} name="panel-left" onClick={() => setCollapsed(false)} />
             </div>
           ) : null}
-          {firstPrompt ? (
+          {firstPrompt ? activeProject ? (
             <Menu
               align="start"
               triggerTestId="project-picker"
               trigger={
                 <Button variant="quiet" style={styles.headerProjectPicker}>
                   <Icon name="folder" tone="muted" />
-                  <span title={activeProject?.path ?? activeLabel} {...props(styles.headerProjectName)}>
-                    {activeProject?.name ?? 'bangent'}
+                  <span title={activeProject.path} {...props(styles.headerProjectName)}>
+                    {activeProject.name}
                   </span>
                   <Icon name="chevron-down" tone="muted" />
                 </Button>
@@ -1179,6 +1179,16 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
                 if (target && target.id !== currentProject) {void switchProject(target.id)}
               }}
             />
+          ) : (
+            <div data-testid="project-picker" {...props(styles.headerProjectEmpty)}>
+              <span {...props(styles.headerProjectLabel)}>bangent</span>
+              {projectList !== undefined && orderedProjects.length === 0 ? (
+                <Button variant="quiet" data-testid="empty-new-project" style={styles.headerNewProject} onClick={openNewProject}>
+                  <Icon name="plus" tone="inherit" />
+                  {t('nav.newProject')}
+                </Button>
+              ) : null}
+            </div>
           ) : (
             <h1 title={activeLabel} {...props(styles.title)}>
               {activeLabel}
@@ -1282,7 +1292,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
         <div {...props(styles.viewport)} onPointerDownCapture={reading.waiting ? undefined : reading.cancel} onWheelCapture={reading.cancel} onTouchMoveCapture={reading.cancel}>
           <MarkdownExportStatus {...markdownExport} />
           <LoadingStatus loading={transcriptLoading} label={t('transcript.loading')} />
-          {firstPrompt && sessionId === undefined && !prompt.trim() && attachments.length === 0 && asks.length === 0 ? (
+          {firstPrompt && sessionId === undefined && !prompt.trim() && attachments.length === 0 && asks.length === 0 && listQuery.trim() === '' && projectList !== undefined && (currentProject === '.' || activeProject !== undefined) ? (
             <div {...props(page.column, styles.recentViewport)}>
               <RecentSessions project={currentProject} sessions={visibleSessions} onSelect={openRecentSession} />
             </div>
@@ -1362,12 +1372,6 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
                   <ProjectBrief key={`brief:${currentProject}`} project={currentProject} disabled={starting} open={panel === 'brief'}
                     onOpenChange={(open) => setProjectPanel(open ? { project: currentProject, kind: 'brief' } : undefined)} />
                 </> : null}
-                {sessionId === undefined && projectList !== undefined && orderedProjects.length === 0 ? (
-                  <Button variant="quiet" data-testid="empty-new-project" style={styles.projectPicker} onClick={openNewProject}>
-                    <Icon name="plus" tone="inherit" />
-                    {t('nav.newProject')}
-                  </Button>
-                ) : null}
                 {sessionId === undefined && unsent.rows.length > 0 ? (
                   <UnsentDialog key={currentProject} rows={unsent.rows} discard={(id) => leaveNotice(unsent.rows.length === 1, () => unsent.discard(id))} />
                 ) : null}

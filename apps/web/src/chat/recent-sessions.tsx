@@ -1,12 +1,11 @@
 import type { SessionListEntry as Session } from '@bangent/sdk'
-import { Button, Icon, Spinner } from '@bangent/ui'
+import { Button, Spinner } from '@bangent/ui'
 import { breakpoint, color, pointer, size, space, type } from '@bangent/ui/tokens.stylex'
 import { create, props } from '@stylexjs/stylex'
 import { useI18n } from '../i18n/locale'
 import { sessionStatus } from './session-attention'
 import { sessionLabel } from './conversation-list'
 import { recentSessionsForProject } from './recent-sessions-model'
-import { sessionTimePresentation, useSessionNow } from './session-time'
 
 const styles = create({
   root: {
@@ -33,9 +32,9 @@ const styles = create({
   },
   row: {
     display: 'flex',
-    flexDirection: 'column',
-    alignItems: 'stretch',
-    gap: space.xs,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: space.md,
     minWidth: 0,
     minHeight: { default: size.control, [breakpoint.stack]: size.touchTarget, [pointer.coarse]: size.touchTarget },
     paddingInline: 0,
@@ -50,26 +49,16 @@ const styles = create({
     textAlign: 'start',
   },
   meta: {
-    display: 'flex',
-    alignItems: 'center',
-    gap: space.sm,
+    flexShrink: 0,
     minWidth: 0,
-    color: color.ink3,
+    color: color.iris,
     fontSize: type.captionSize,
     lineHeight: type.captionLineHeight,
-  },
-  status: {
-    color: color.iris,
+    whiteSpace: 'nowrap',
   },
   failure: {
     color: color.bad,
   },
-  time: {
-    marginInlineStart: 'auto',
-    flexShrink: 0,
-    fontVariantNumeric: 'tabular-nums',
-  },
-  live: { display: 'inline-flex', color: color.iris },
 })
 
 type Props = {
@@ -79,8 +68,7 @@ type Props = {
 }
 
 export function RecentSessions({ project, sessions, onSelect }: Props) {
-  const { locale, t } = useI18n()
-  const now = useSessionNow()
+  const { t } = useI18n()
   const recent = recentSessionsForProject(sessions, project)
   if (recent.length === 0) {return null}
   return (
@@ -89,7 +77,6 @@ export function RecentSessions({ project, sessions, onSelect }: Props) {
       <ul {...props(styles.list)}>
         {recent.map((session) => {
           const status = sessionStatus(session)
-          const time = sessionTimePresentation(session.updatedAt, now, t, locale)
           const title = sessionLabel(session.title, session.hasMessages, t)
           return (
             <li key={session.id}>
@@ -103,13 +90,9 @@ export function RecentSessions({ project, sessions, onSelect }: Props) {
                 onClick={() => onSelect(session)}
               >
                 <span {...props(styles.title)}>{title}</span>
-                {status || time.label ? (
-                  <span {...props(styles.meta)}>
-                    {status === 'running' ? <span {...props(styles.live)}><Spinner label={t('nav.running')} /></span> : status ? (
-                      <span {...props(styles.status, status === 'error' && styles.failure)}>{t(`nav.${status}`)}</span>
-                    ) : null}
-                    {time.label ? <span title={time.title ?? undefined} {...props(styles.time)}>{time.label}</span> : null}
-                    <Icon name="arrow-up-right" size={16} tone="muted" />
+                {status ? (
+                  <span {...props(styles.meta, status === 'error' && styles.failure)}>
+                    {status === 'running' ? <Spinner label={t('nav.running')} /> : t(`nav.${status}`)}
                   </span>
                 ) : null}
               </Button>
