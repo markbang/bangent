@@ -74,16 +74,11 @@ export async function apiFetch(input: RequestInfo | URL, init: RequestInit = {})
     if (!source) {signal = lifetime.signal}
     else if (typeof AbortSignal.any === 'function') {signal = AbortSignal.any([source, lifetime.signal])}
   }
-  const response = await fetch(input, { ...init, headers, signal, credentials: 'same-origin' }).catch((error: unknown) => {
-    if (permission && method === 'GET' && !signal?.aborted) {window.dispatchEvent(new Event(loginRequired))}
-    throw error
-  })
+  const response = await fetch(input, { ...init, headers, signal, credentials: 'same-origin' })
   if (input === paths.logout || typeof window === 'undefined') {return response}
   requireLogin()
   if (response.status === 401) {window.dispatchEvent(new Event(loginChanged))}
-  if (response.status === 403 || (permission && method === 'GET' && response.status >= 500)) {
-    window.dispatchEvent(new Event(loginRequired))
-  }
+  if (response.status === 403) {window.dispatchEvent(new Event(loginRequired))}
   if (!response.body) {return response}
   // Headers can arrive well before the body, especially for event streams and file previews.
   const body = response.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({

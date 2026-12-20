@@ -5,6 +5,10 @@ import type { Viewer } from './auth-client'
 
 let workspaceTitle = 'bangent'
 
+function canFocus(element: Element): element is Element & Pick<HTMLElement, 'focus'> {
+  return 'focus' in element && typeof element.focus === 'function'
+}
+
 export function setWorkspaceTitle(title: string) {
   workspaceTitle = title
   if (!document.body.inert && sameDocumentLogin()) {document.title = title}
@@ -17,17 +21,23 @@ export function protectWorkspace(show: (viewer: Viewer | undefined) => void, rec
   let viewer: Viewer | undefined
   let check: AbortController | undefined
   let retry: ReturnType<typeof setTimeout> | undefined
-  let focus: HTMLElement | undefined
+  let focus: Element | null = null
+  let previewFrame: number | undefined
   let away = false
   let ended = false
 
+  const stopPreview = () => {
+    if (previewFrame !== undefined) {cancelAnimationFrame(previewFrame)}
+    previewFrame = undefined
+  }
   const lock = () => {
     clearTimeout(retry)
     check?.abort()
     lockWorkspace()
+    stopPreview()
     if (!document.body.inert) {
       workspaceTitle = document.title
-      focus = document.querySelector<HTMLElement>(':focus') ?? undefined
+      focus = document.activeElement
     }
     document.body.inert = true
     document.title = 'bangent'
@@ -48,8 +58,11 @@ export function protectWorkspace(show: (viewer: Viewer | undefined) => void, rec
     document.body.inert = false
     document.title = workspaceTitle
     show(next)
-    if (focus?.isConnected && document.activeElement === document.body) {focus.focus({ preventScroll: true })}
-    focus = undefined
+    if (focus?.isConnected && document.activeElement === document.body && canFocus(focus)) {
+      focus.focus({ preventScroll: true })
+    }
+    focus = null
+    if (document.activeElement?.tagName === 'IFRAME' && previewFrame === undefined) {watchPreview()}
   }
   const verify = async () => {
     if (ended || !sameDocumentLogin() || viewer?.kind === 'guest') {return}
@@ -90,8 +103,29 @@ export function protectWorkspace(show: (viewer: Viewer | undefined) => void, rec
   window.addEventListener('pageshow', (event) => {
     if (away || event.persisted) {away = false; resume()}
   }, options)
-  window.addEventListener('blur', suspend, options)
-  window.addEventListener('focus', resume, options)
+  // A sandboxed preview takes window focus. While it owns focus, leaving the browser and
+  // returning need not produce another event in this document. Never unlock from a frame.
+  function watchPreview() {
+    if (!document.hasFocus()) {
+      if (!document.body.inert) {suspend()}
+    } else if (document.body.inert) {
+      resume()
+      return
+    } else if (document.activeElement?.tagName !== 'IFRAME') {
+      stopPreview()
+      return
+    }
+    previewFrame = requestAnimationFrame(watchPreview)
+  }
+  window.addEventListener('blur', () => {
+    if (!document.body.inert && document.hasFocus() && document.activeElement?.tagName === 'IFRAME') {
+      if (previewFrame === undefined) {watchPreview()}
+    } else {suspend()}
+  }, options)
+  window.addEventListener('focus', () => {
+    if (previewFrame !== undefined && !document.body.inert && sameDocumentLogin()) {stopPreview(); return}
+    resume()
+  }, options)
   window.addEventListener('offline', suspend, options)
   window.addEventListener('online', resume, options)
   document.addEventListener('visibilitychange', () => document.visibilityState === 'hidden' ? suspend() : resume(), options)
@@ -107,6 +141,7 @@ export function protectWorkspace(show: (viewer: Viewer | undefined) => void, rec
   resume()
   return () => {
     events.abort()
+    stopPreview()
     check?.abort()
     clearTimeout(retry)
     lockWorkspace()

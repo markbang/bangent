@@ -89,7 +89,7 @@ export function ProjectBrief({ project, disabled, open, onOpenChange }: BriefPro
   const failed = (signal: AbortSignal, reason: unknown) => {
     if (signal.aborted) {return}
     session.current = undefined
-    setError(reason instanceof Error ? reason.message : String(reason))
+    setError(reason instanceof Error && reason.name === 'AbortError' ? t('brief.unavailable') : reason instanceof Error ? reason.message : String(reason))
     setBusy(false)
   }
   const advance = async (command: Command, snapshot: SessionSnapshot) => {
@@ -105,12 +105,14 @@ export function ProjectBrief({ project, disabled, open, onOpenChange }: BriefPro
     setStep({ command, kind: 'dialog', dialog: view.dialogs[0] })
     setBusy(false)
   }
-  const start = async (signal: AbortSignal) => {
-    const permission = actionSignal()
+  const start = async (signal: AbortSignal, permission: AbortSignal) => {
+    permission.throwIfAborted()
     const id = session.current ?? (await api.sessions.create({ project })).id
     if (signal.aborted) {return}
+    permission.throwIfAborted()
     session.current = id
     const snapshot = await api.sessions.get(id, { signal })
+    permission.throwIfAborted()
     const { session: target, view, trust } = snapshot
     if (target.project !== project || target.shared || target.archived || view.running || view.dialogs.length || view.messages.length) {
       throw new Error(t('brief.unavailable'))
@@ -134,7 +136,7 @@ export function ProjectBrief({ project, disabled, open, onOpenChange }: BriefPro
     onOpenChange(true)
     active.current = new AbortController()
     const { signal } = active.current
-    void start(signal).catch((error_: unknown) => failed(signal, error_))
+    void start(signal, actionSignal()).catch((error_: unknown) => failed(signal, error_))
   }
   const answer = (reply: UiAnswer) => {
     if (step?.kind !== 'dialog' || busy) {return}
@@ -142,8 +144,12 @@ export function ProjectBrief({ project, disabled, open, onOpenChange }: BriefPro
     const { command, dialog } = step
     setBusy(true)
     setError(undefined)
+    const permission = actionSignal()
     void api.sessions.answer(command.session, dialog.id, reply)
-      .then(() => api.sessions.get(command.session, { signal: command.signal }))
+      .then(() => {
+        permission.throwIfAborted()
+        return api.sessions.get(command.session, { signal: command.signal })
+      })
       .then(snapshot => advance(command, snapshot))
       .catch((error_: unknown) => failed(command.signal, error_))
   }
@@ -172,7 +178,8 @@ export function ProjectBrief({ project, disabled, open, onOpenChange }: BriefPro
             const signal = active.current?.signal
             if (reply.kind === 'trust' && session.current && signal) {
               setStep(undefined)
-              void api.sessions.trust(session.current, reply.choice).then(() => start(signal)).catch((error_: unknown) => failed(signal, error_))
+              const permission = actionSignal()
+              void api.sessions.trust(session.current, reply.choice).then(() => start(signal, permission)).catch((error_: unknown) => failed(signal, error_))
             }
           }} /> : null}
           {step?.kind !== 'dialog' ? <div {...props(layout.actions)}>

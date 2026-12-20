@@ -665,6 +665,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
     setCreatingProject(true)
     setProjectError(undefined)
     const moveCurrent = sessionId === undefined || (ready && !hasMessages)
+    const permission = actionSignal()
     const created = await api.createProject({ name: trimmed }).catch((error: unknown) => {
       setProjectError(message(error))
       return undefined
@@ -674,10 +675,12 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
       setProjects((current) => [...(current ?? []).filter((entry) => entry.id !== created.id), created].sort((a, b) => a.name.localeCompare(b.name)))
       setNewProjectOpen(false)
       setProjectName('')
-      rail.setScopePreference(created.id)
-      setScope(created.id)
-      if (moveCurrent) {await switchProject(created.id)}
-      else {newSession(created.id)}
+      if (!permission.aborted) {
+        rail.setScopePreference(created.id)
+        setScope(created.id)
+        if (moveCurrent) {await switchProject(created.id)}
+        else {newSession(created.id)}
+      }
     }
     setCreatingProject(false)
   }

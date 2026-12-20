@@ -33,6 +33,98 @@ function submissions(page: Page) {
 
 test.beforeEach(async ({ context, baseURL }) => login(context, baseURL!))
 
+async function restorePage(page: Page) {
+  const confirmed = page.waitForResponse('**/api/auth/me')
+  await page.evaluate(() => {
+    window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }))
+    window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))
+  })
+  await confirmed
+  await expect(editor(page)).toBeVisible()
+}
+
+for (const claimed of [false, true]) {
+  test(`leaving after a receipt ${claimed ? 'keeps the edited draft' : 'clears an unclaimed draft'}`, async ({ page }) => {
+    await page.goto('/?project=app')
+    await editor(page).fill('[[project_default: {"action":"add","text":"Use the side gate"}]]')
+    await page.getByTestId('send-button').click()
+    await expect(page.getByTestId('ask-no')).toBeVisible()
+    await draft(page)
+    await page.getByRole('button', { name: /^Needs input \d+$/ }).click()
+    const dialog = page.getByRole('dialog')
+    await dialog.getByTestId('ask-no').press('Enter')
+    await expect(dialog).toContainText('Response received.')
+    await dialog.getByRole('button', { name: 'Back to chat' }).press('Enter')
+    await expect(page.getByTestId('assistant-message').last()).toContainText('Not confirmed')
+    if (!claimed) {await restorePage(page)}
+    await page.goBack()
+    await expect(page.getByTestId('project-picker')).toHaveText('app')
+    if (claimed) {
+      await expect(editor(page)).toHaveValue('Edited before leaving')
+      await editor(page).fill('Edited again')
+      await restorePage(page)
+    }
+    await expect(editor(page)).toHaveValue(claimed ? 'Edited again' : '')
+    await expect(reference(page)).toHaveCount(claimed ? 1 : 0)
+    await expect(page.getByTestId('attachment-name')).toHaveText(claimed ? ['original.png'] : [])
+  })
+}
+
+test('a failed file lookup does not interrupt editing or require another login check', async ({ page }) => {
+  await page.goto('/?project=app')
+  await expect(page.getByTestId('project-picker')).toHaveText('app')
+  let checks = 0
+  page.on('request', request => {if (request.url().endsWith('/api/auth/me')) {checks++}})
+  await page.route(url => url.pathname.endsWith('/files') && url.searchParams.has('q'),
+    route => route.fulfill({ status: 503, json: { error: { code: 'pi-unavailable', message: 'Temporarily unavailable' } } }), { times: 1 })
+  await editor(page).fill('@READ')
+  await expect(page.getByText('Temporarily unavailable')).toBeVisible()
+  await page.keyboard.type('ME')
+  await expect(editor(page)).toHaveValue('@README')
+  expect(checks).toBe(0)
+})
+
+test('moving focus into an HTML preview and back stays within the same workspace', async ({ page }) => {
+  await page.goto('/?project=app')
+  await editor(page).fill('[[write: focus.html|<h1>Review this page</h1>]]')
+  await page.getByTestId('send-button').click()
+  await page.getByRole('button', { name: 'focus.html', exact: true }).first().click()
+  await editor(page).fill('Review draft')
+  let checks = 0
+  page.on('request', request => {if (request.url().endsWith('/api/auth/me')) {checks++}})
+  await page.frameLocator('iframe[title="focus.html"]').getByRole('heading').click()
+  await expect(editor(page)).toBeVisible()
+  await editor(page).press('End')
+  await page.keyboard.type('!')
+  await expect(editor(page)).toHaveValue('Review draft!')
+  expect(checks).toBe(0)
+})
+
+test('an interrupted private defaults action does not continue after login confirmation', async ({ page }) => {
+  await page.goto('/?project=app')
+  const waiting = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  let reads = 0
+  page.on('request', request => {if (request.url().includes('/project-defaults?')) {reads++}})
+  await page.route('**/api/sessions', async route => {
+    if (route.request().method() !== 'POST') {return route.continue()}
+    const response = await route.fetch()
+    waiting.resolve()
+    await release.promise
+    await route.fulfill({ response })
+  })
+  try {
+    await page.getByRole('button', { name: 'Private defaults' }).click()
+    await waiting.promise
+    await restorePage(page)
+  } finally {release.resolve()}
+  const retry = page.getByRole('button', { name: 'Check current preferences' })
+  await expect(retry).toBeVisible()
+  expect(reads).toBe(0)
+  await retry.click()
+  await expect.poll(() => reads).toBe(1)
+})
+
 test('return and refocus with a failed or superseded check: nothing visible or sent until this login is confirmed', async ({ page }) => {
   await draft(page)
   const writes = submissions(page)
