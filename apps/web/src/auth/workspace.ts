@@ -1,9 +1,21 @@
 import { isSessionPage } from '@bangent/sdk'
-import { hasLogin, lockWorkspace, loginChanged, loginEnded, loginRequired, retireWorkspace, sameDocumentLogin, unlockWorkspace } from '../api-fetch'
+import type { RouterHistory } from '@tanstack/react-router'
+import { hasLogin, lockWorkspace, loginChanged, loginCheckForEntry, loginEnded, loginRequired, retireWorkspace, sameDocumentLogin, unlockWorkspace } from '../api-fetch'
 import { identify, setupRequired } from './auth-client'
 import type { Viewer } from './auth-client'
 
 let workspaceTitle = 'bangent'
+
+/** A cold traversal or reload loses the document's login. A fresh deep link has no previous visit. */
+async function rememberPrivateVisit(history: RouterHistory) {
+  const { pathname, search, state } = history.location
+  if (!isSessionPage(pathname) && !(pathname === '/' && new URLSearchParams(search).has('project'))) {return}
+  if (!state.__TSR_key || 'privateVisit' in state) {return}
+  const privateVisit = await loginCheckForEntry(state.__TSR_key)
+  if (sameDocumentLogin() && history.location.state === state) {
+    window.history.replaceState({ ...state, privateVisit }, '')
+  }
+}
 
 function canFocus(element: Element): element is Element & Pick<HTMLElement, 'focus'> {
   return 'focus' in element && typeof element.focus === 'function'
@@ -15,7 +27,7 @@ export function setWorkspaceTitle(title: string) {
 }
 
 /** Protect the whole document, including portals. Keep the mounted editor only while this login can still be confirmed. */
-export function protectWorkspace(show: (viewer: Viewer | undefined) => void, reconnecting: string) {
+export function protectWorkspace(history: RouterHistory, show: (viewer: Viewer | undefined) => void, reconnecting: string) {
   const events = new AbortController()
   const options = { signal: events.signal }
   let viewer: Viewer | undefined
@@ -50,7 +62,8 @@ export function protectWorkspace(show: (viewer: Viewer | undefined) => void, rec
   const replace = () => {
     if (ended) {return}
     retireWorkspace()
-    window.location.reload()
+    if (viewer?.kind === 'guest') {window.location.reload()}
+    else {window.location.replace('/login')}
   }
   const reveal = (next: Viewer) => {
     if (next.kind === 'owner') {unlockWorkspace()}
@@ -80,13 +93,25 @@ export function protectWorkspace(show: (viewer: Viewer | undefined) => void, rec
       }
       const next = hasLogin ? await identify(request.signal) : { kind: 'guest' as const }
       if (!current()) {return}
-      if (next.kind === 'guest' && !shared) {
+      const { state } = history.location
+      if (!viewer && 'privateVisit' in state) {
+        const matches = next.kind === 'owner' && state.__TSR_key && state.privateVisit === await loginCheckForEntry(state.__TSR_key)
+        if (!current()) {return}
+        if (!matches) {return replace()}
+      }
+      if (viewer?.kind === 'owner' && (next.kind !== 'owner' || viewer.readingScope !== next.readingScope)) {return replace()}
+      // If /login just redirected a still-cookie-bearing browser home but /me disagrees,
+      // offer sign-in there instead of bouncing between /login and / indefinitely.
+      if (next.kind === 'guest' && !shared && !(hasLogin && history.location.href === '/')) {
         retireWorkspace()
         const path = window.location.pathname + window.location.search
         window.location.replace(`/login?next=${encodeURIComponent(path)}`)
         return
       }
-      if (viewer?.kind === 'owner' && (next.kind !== 'owner' || viewer.readingScope !== next.readingScope)) {return replace()}
+      if (!viewer && next.kind === 'owner') {
+        await rememberPrivateVisit(history)
+        if (!current()) {return}
+      }
       reveal(next)
     } catch {
       if (!current()) {return}
@@ -96,6 +121,9 @@ export function protectWorkspace(show: (viewer: Viewer | undefined) => void, rec
   }
   const suspend = () => {if (viewer?.kind !== 'guest') {lock()}}
   const resume = () => {void verify()}
+  const unsubscribe = history.subscribe(() => {
+    if (viewer?.kind === 'owner') {void rememberPrivateVisit(history)}
+  })
   window.addEventListener(loginEnded, end, options)
   window.addEventListener(loginChanged, replace, options)
   window.addEventListener(loginRequired, resume, options)
@@ -141,6 +169,7 @@ export function protectWorkspace(show: (viewer: Viewer | undefined) => void, rec
   resume()
   return () => {
     events.abort()
+    unsubscribe()
     stopPreview()
     check?.abort()
     clearTimeout(retry)

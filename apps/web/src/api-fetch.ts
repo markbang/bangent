@@ -26,6 +26,13 @@ let permission: AbortController | undefined
 export const loginChanged = 'bangent:login-changed'
 export const loginRequired = 'bangent:login-required'
 
+/** A different, non-reusable check per history entry. Never put a cookie or owner identifier in history. */
+export async function loginCheckForEntry(key: string): Promise<string> {
+  const input = new TextEncoder().encode(`bangent:history:${key}:${token}`)
+  const digest = await crypto.subtle.digest('SHA-256', input)
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
+}
+
 export function sameDocumentLogin(): boolean {
   if (lifetime.signal.aborted) {return false}
   if (token === readCookie(csrfCookie)) {return true}

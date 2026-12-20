@@ -1,6 +1,6 @@
 import { color, type } from '@bangent/ui/tokens.stylex'
 import { create, props } from '@stylexjs/stylex'
-import { createRootRoute, HeadContent, Outlet, Scripts, useLocation, useRouterState } from '@tanstack/react-router'
+import { createRootRoute, HeadContent, Outlet, Scripts, useLocation, useRouter, useRouterState } from '@tanstack/react-router'
 import { createIsomorphicFn } from '@tanstack/react-start'
 import { getCookie, getRequestHeader } from '@tanstack/react-start/server'
 import { useEffect, useEffectEvent, useLayoutEffect, useState } from 'react';
@@ -10,6 +10,7 @@ import appCss from '../app.css?url'
 import { ViewerContext } from '../auth/auth-client'
 import type { Viewer } from '../auth/auth-client'
 import { protectWorkspace } from '../auth/workspace'
+import { page } from '../page-styles'
 import { defaultLocaleState, localeCookieName, LocaleProvider, resolveServerLocale, useI18n } from '../i18n/locale'
 import type { LocaleState } from '../i18n/locale'
 import { warn } from '../warn'
@@ -50,15 +51,19 @@ export const Route = createRootRoute({
 const openPages = new Set(['/login', '/setup'])
 
 function AuthGate() {
+  const { history } = useRouter()
   const { pathname } = useLocation()
   const open = openPages.has(pathname)
   const { t } = useI18n()
   const reconnecting = useEffectEvent(() => t('shared.reconnecting'))
   const [viewer, setViewer] = useState<Viewer>()
   useLayoutEffect(() => {
-    if (!open) {return protectWorkspace(setViewer, reconnecting())}
-  }, [open])
+    if (!open) {return protectWorkspace(history, setViewer, reconnecting())}
+  }, [open, history])
   if (open) {return <Outlet />}
+  if (viewer?.kind === 'guest' && pathname === '/') {
+    return <main {...props(page.column, page.document)}><a href="/login" {...props(page.link)}>{t('shared.signIn')}</a></main>
+  }
   // Settings also serves its localized, inert shell in the initial HTML.
   if (!viewer && pathname !== '/settings') {return null}
   return <ViewerContext.Provider value={viewer}><Outlet /></ViewerContext.Provider>
