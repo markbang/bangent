@@ -4,7 +4,7 @@ import { useRouter } from '@tanstack/react-router'
 import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode, RefObject } from 'react'
 import { api } from '../api'
-import { loginEnded } from '../api-fetch'
+import { actionSignal, loginEnded } from '../api-fetch'
 import { createFirstMemory, promptAttempt } from './first-memory'
 import { translator } from '../i18n/translate'
 import type { Translate } from '../i18n/translate'
@@ -119,6 +119,8 @@ export function useSubmissions(session: string | undefined, receipts: ReadonlyAr
    * takes the submission (ADR 0031), so a resend never runs it twice. The row stays until the session's receipts show it.
    */
   const send = useCallback(async (item: Submission | PendingSubmission, page?: MemoryPage) => {
+    const signal = actionSignal()
+    if (signal.aborted) {return}
     const { id, text, files, behavior } = item
     let attachmentIds = 'status' in item ? item.attachmentIds : undefined
     const sending: PendingSubmission = { id, session: item.session, text, files, behavior, attachmentIds, status: 'sending' }
@@ -148,7 +150,10 @@ export function useSubmissions(session: string | undefined, receipts: ReadonlyAr
     const attempt = shell
       ? async () => { await api.sessions.bash(item.session, shell.command, shell.excludeFromContext, id) }
       : async () => acknowledged(await prompt())
-    const delivery = await deliver(attempt, { received })
+    const delivery = await deliver(() => {
+      signal.throwIfAborted()
+      return attempt()
+    }, { received })
     if (delivery.status === 'delivered') {
       if (received()) {replace()}
       refreshPage()

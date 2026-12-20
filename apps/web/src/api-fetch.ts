@@ -1,9 +1,8 @@
-import { csrfCookie, csrfHeader } from '@bangent/protocol'
+import { csrfCookie, csrfHeader, paths } from '@bangent/protocol'
 
 export const loginEnded = 'bangent:login-ended'
 
 const stateChanging = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
-const authPages = new Set(['/login', '/setup'])
 
 function readCookie(name: string): string | undefined {
   for (const part of document.cookie.split(';')) {
@@ -19,50 +18,79 @@ export function currentLogin(): () => boolean {
   return () => initial !== undefined && readCookie(csrfCookie) === initial
 }
 
-/** A tab can miss the signed-out interval entirely. Check again before the first edit or send. */
-export function watchLogin(change: () => void) {
-  let login = readCookie(csrfCookie)
-  const events = new AbortController()
-  const options = { signal: events.signal, capture: true }
-  const check = (event: Event) => {
-    if ('key' in event && event.key !== 'Enter') {return}
-    const next = readCookie(csrfCookie)
-    if (next === login) {return}
-    login = next
-    if (event.type === 'beforeinput' || event.type === 'submit' || event.type === 'keydown') {
-      event.preventDefault()
-      event.stopPropagation()
-    }
-    window.dispatchEvent(new Event(loginEnded))
-    change()
-  }
-  window.cookieStore?.addEventListener('change', check, options)
-  document.addEventListener('visibilitychange', check, options)
-  for (const name of ['pageshow', 'focus', 'beforeinput', 'submit', 'keydown']) {window.addEventListener(name, check, options)}
-  return () => events.abort()
+/** A document never adopts a replacement login. Its caches, streams and outstanding callbacks all retire together. */
+const token = typeof window === 'undefined' ? undefined : readCookie(csrfCookie)
+export const hasLogin = Boolean(token)
+const lifetime = new AbortController()
+let permission: AbortController | undefined
+export const loginChanged = 'bangent:login-changed'
+export const loginRequired = 'bangent:login-required'
+
+export function sameDocumentLogin(): boolean {
+  if (lifetime.signal.aborted) {return false}
+  if (token === readCookie(csrfCookie)) {return true}
+  window.dispatchEvent(new Event(loginChanged))
+  return false
 }
 
-/** Leaves the app for the sign-in page, keeping the current page as `next`. */
-export function goToLogin(): void {
+export function lockWorkspace(): void {
+  permission?.abort()
+  permission = undefined
+}
+
+export function retireWorkspace(): void {
+  lockWorkspace()
+  lifetime.abort()
   window.dispatchEvent(new Event(loginEnded))
-  if (authPages.has(window.location.pathname)) {return}
-  const next = `${window.location.pathname}${window.location.search}`
-  window.location.assign(`/login?next=${encodeURIComponent(next)}`)
 }
 
-/**
- * `fetch` for `/api`: a state-changing request carries the session's CSRF token in `x-csrf-token`, and an answer of 401 means
- * the session is gone, so the page goes to sign-in.
- */
+export function unlockWorkspace(): void {
+  permission = new AbortController()
+}
+
+/** Capture once for a whole action, including uploads and retries. A later confirmation cannot resume that action. */
+export function actionSignal(): AbortSignal {
+  if (typeof window === 'undefined') {return lifetime.signal}
+  return permission && sameDocumentLogin() ? permission.signal : AbortSignal.abort()
+}
+
+function requireLogin() {
+  if (typeof window !== 'undefined' && (!sameDocumentLogin() || !token)) {throw new DOMException('Login changed', 'AbortError')}
+}
+
+/** Only a same-login draft may finish saving while the page is leaving. */
 export async function apiFetch(input: RequestInfo | URL, init: RequestInit = {}): Promise<Response> {
   const request = typeof input === 'object' && 'method' in input ? input : undefined
   const method = (init.method ?? request?.method ?? 'GET').toUpperCase()
   const headers = new Headers(init.headers ?? request?.headers)
+  requireLogin()
   if (stateChanging.has(method)) {
-    const token = readCookie(csrfCookie)
+    if (!(method === 'PUT' && typeof input === 'string' && input.endsWith('/draft'))) {actionSignal().throwIfAborted()}
     if (token !== undefined) {headers.set(csrfHeader, token)}
   }
-  const response = await fetch(input, { ...init, headers, credentials: 'same-origin' })
-  if (response.status === 401) {goToLogin()}
-  return response
+  const source = init.signal ?? request?.signal
+  let signal = source
+  if (input !== paths.logout) {
+    if (!source) {signal = lifetime.signal}
+    else if (typeof AbortSignal.any === 'function') {signal = AbortSignal.any([source, lifetime.signal])}
+  }
+  const response = await fetch(input, { ...init, headers, signal, credentials: 'same-origin' }).catch((error: unknown) => {
+    if (permission && method === 'GET' && !signal?.aborted) {window.dispatchEvent(new Event(loginRequired))}
+    throw error
+  })
+  if (input === paths.logout || typeof window === 'undefined') {return response}
+  requireLogin()
+  if (response.status === 401) {window.dispatchEvent(new Event(loginChanged))}
+  if (response.status === 403 || (permission && method === 'GET' && response.status >= 500)) {
+    window.dispatchEvent(new Event(loginRequired))
+  }
+  if (!response.body) {return response}
+  // Headers can arrive well before the body, especially for event streams and file previews.
+  const body = response.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+    transform(chunk, stream) {
+      requireLogin()
+      stream.enqueue(chunk)
+    },
+  }))
+  return new Response(body, { status: response.status, headers: response.headers })
 }

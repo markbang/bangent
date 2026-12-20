@@ -1,0 +1,173 @@
+import { expect, test } from '@playwright/test'
+import type { BrowserContext, Page } from '@playwright/test'
+import { e2eOwner } from './owner'
+
+test.use({ storageState: { cookies: [], origins: [] } })
+
+async function login(context: BrowserContext, baseURL: string) {
+  const response = await context.request.post('/api/auth/login', { headers: { origin: baseURL }, data: e2eOwner })
+  expect(response.ok()).toBe(true)
+}
+
+const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64')
+const editor = (page: Page) => page.getByTestId('composer-input')
+const reference = (page: Page) => page.getByRole('button', { name: 'Remove reference to README.md' })
+
+async function draft(page: Page) {
+  await page.goto('/?project=app')
+  await editor(page).fill('@READ')
+  await page.getByRole('option', { name: 'README.md', exact: true }).click()
+  await page.getByTestId('attach-input').setInputFiles({ name: 'original.png', mimeType: 'image/png', buffer: image })
+  await editor(page).fill('Edited before leaving')
+  await expect(reference(page)).toBeVisible()
+}
+
+function submissions(page: Page) {
+  const paths: Array<string> = []
+  page.on('request', (request) => {
+    const { pathname } = new URL(request.url())
+    if (['POST', 'PATCH'].includes(request.method()) && pathname.startsWith('/api/sessions')) {paths.push(pathname)}
+  })
+  return paths
+}
+
+test.beforeEach(async ({ context, baseURL }) => login(context, baseURL!))
+
+test('return and refocus with a failed or superseded check: nothing visible or sent until this login is confirmed', async ({ page }) => {
+  await draft(page)
+  const writes = submissions(page)
+  const old = Promise.withResolvers<void>()
+  const current = Promise.withResolvers<void>()
+  let checks = 0
+  await page.route('**/api/auth/me', async (route) => {
+    checks++
+    if (checks === 1) {
+      const response = await route.fetch()
+      await old.promise
+      await route.fulfill({ response })
+    } else if (checks === 2) {await route.fulfill({ status: 503 })}
+    else {await current.promise; await route.continue()}
+  })
+  try {
+    const hidden = await page.evaluate(() => {
+      window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }))
+      const concealed = document.body.innerText.trim() === '' && document.title === 'bangent'
+      window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))
+      return concealed
+    })
+    expect(hidden).toBe(true)
+    await expect.poll(() => checks).toBe(1)
+    await page.keyboard.press('Enter')
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await expect(page).toHaveTitle(/Reconnecting/)
+    old.resolve()
+    await page.evaluate(() => window.dispatchEvent(new Event('offline')))
+    await expect(page.getByTestId('chat-page')).toBeHidden()
+    await expect(page.locator('aside')).toBeHidden()
+    await expect(page.getByTestId('attachment-name')).toBeHidden()
+    await page.keyboard.press('Enter')
+    await page.evaluate(() => window.dispatchEvent(new Event('online')))
+    await expect.poll(() => checks).toBeGreaterThan(2)
+    await expect(editor(page)).toBeHidden()
+    await page.keyboard.press('Enter')
+  } finally {old.resolve(); current.resolve()}
+  await expect(editor(page)).toBeVisible()
+  await expect(editor(page)).toHaveValue('Edited before leaving')
+  await expect(reference(page)).toBeVisible()
+  await expect(page.getByTestId('attachment-name')).toHaveText('original.png')
+  expect(writes).toEqual([])
+  const uploaded = page.waitForRequest((request) => request.method() === 'PATCH' && request.url().includes('/attachments/uploads/'))
+  await page.getByTestId('send-button').click()
+  expect((await uploaded).postDataBuffer()?.equals(image)).toBe(true)
+  await expect(page.getByTestId('user-image')).toHaveCount(1)
+})
+
+test('another login with the same email discards the entire workspace, even an open palette and its draft', async ({ page, context, baseURL }) => {
+  let title = 'Earlier private work'
+  let streams = 0
+  await page.route((url) => url.pathname === '/api/sessions', async (route) => {
+    if (route.request().headers().accept?.includes('text/event-stream')) {
+      streams++
+      return route.continue()
+    }
+    const session = { id: 'example', title, project: 'app', hasMessages: true, running: false, updatedAt: 1000 }
+    return route.fulfill({ json: { sessions: [session], nextCursor: null, counts: { app: 1 }, archivedCount: 0 } })
+  })
+  await draft(page)
+  await expect(page.locator('aside')).toContainText(title)
+  await page.keyboard.press('Control+k')
+  await page.getByTestId('command-input').fill('private search')
+  const writes = submissions(page)
+  const release = Promise.withResolvers<void>()
+  await page.route('**/api/auth/me', async (route) => {await release.promise; await route.continue()})
+  try {
+    title = 'Freshly loaded work'
+    const pending = page.waitForRequest('**/api/auth/me')
+    await login(context, baseURL!)
+    await pending
+    await expect(page.getByTestId('command-palette')).toBeHidden()
+    await expect(page.getByTestId('chat-page')).toBeHidden()
+    await page.keyboard.press('Enter')
+  } finally {release.resolve()}
+  await expect(editor(page)).toBeVisible()
+  await expect(editor(page)).toHaveValue('')
+  await expect(page.getByTestId('attachment-name')).toHaveCount(0)
+  await expect(reference(page)).toHaveCount(0)
+  await expect(page.getByTestId('command-palette')).toHaveCount(0)
+  await expect(page.locator('aside')).toContainText(title)
+  await expect(page.getByText('Earlier private work')).toHaveCount(0)
+  expect(streams).toBeGreaterThanOrEqual(2)
+  expect(writes).toEqual([])
+})
+
+test('an expired session conceals the title, transcript and portal before leaving the owner view', async ({ page }) => {
+  await page.goto('/?project=app')
+  await editor(page).fill('Private transcript')
+  await page.getByTestId('send-button').click()
+  await expect(page.getByTestId('assistant-message')).toContainText('Private transcript')
+  await expect(page).toHaveTitle(/Private transcript/)
+  await page.keyboard.press('Control+k')
+  await expect(page.getByTestId('command-palette')).toBeVisible()
+  const release = Promise.withResolvers<void>()
+  await page.route('**/api/auth/me', async (route) => {await release.promise; await route.fulfill({ status: 401 })})
+  try {
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await expect(page).toHaveTitle('bangent')
+    await expect(page.getByTestId('command-palette')).toBeHidden()
+    await expect(page.getByTestId('assistant-message')).toBeHidden()
+  } finally {release.resolve()}
+  await expect(page.getByTestId('chat-page')).toHaveCount(0)
+  await expect(page.getByRole('link', { name: 'Sign in' })).toBeVisible()
+})
+
+for (const pause of ['create', 'upload'] as const) {
+  test(`a late ${pause} response cannot advance the old submission after a fresh confirmation`, async ({ page }) => {
+    await draft(page)
+    const writes = submissions(page)
+    const waiting = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const create = pause === 'create'
+    await page.route(create ? '**/api/sessions' : '**/attachments/uploads', async (route) => {
+      if (route.request().method() !== 'POST') {return route.continue()}
+      const response = await route.fetch()
+      waiting.resolve()
+      await release.promise
+      await route.fulfill({ response })
+    })
+    try {
+      await page.getByTestId('send-button').click()
+      await waiting.promise
+      const confirmed = page.waitForResponse('**/api/auth/me')
+      await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+      await confirmed
+      await expect(page.getByTestId('chat-page')).toBeVisible()
+    } finally {release.resolve()}
+    if (create) {
+      await expect(editor(page)).toBeEnabled()
+      await expect(editor(page)).toHaveValue('Edited before leaving')
+    } else {
+      await expect(page.getByTestId('pending-message').getByRole('button', { name: 'Retry' })).toBeVisible()
+    }
+    expect(writes).toHaveLength(create ? 1 : 2)
+  })
+}

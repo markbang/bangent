@@ -7,7 +7,6 @@ import { warn } from '../warn'
 import { useFirstMemory } from './use-submissions'
 import { agentRetryMs, createRetryWaiter, isAgentRestarting } from './agent-restart'
 import { combineAbortSignals } from './combine-abort-signals'
-import { takeEarly } from './early-snapshot'
 import { readCompactPage } from './reading-position'
 import type { ReadingPage } from './reading-position'
 
@@ -336,7 +335,6 @@ export function useSession(sessionId: string | undefined, { owner, onMoved }: { 
       },
       onDisconnect: memory.leave,
       onMoved: notifyMoved,
-      first: takeEarly(sessionId),
       schedule: (publish) => {
         if (frame !== 0) {return}
         frame = requestAnimationFrame(() => {

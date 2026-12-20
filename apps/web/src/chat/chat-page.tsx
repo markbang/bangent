@@ -8,7 +8,8 @@ import { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState }
 import type { FormEvent, RefObject } from 'react';
 import { flushSync } from 'react-dom'
 import { api } from '../api'
-import { currentLogin, loginEnded } from '../api-fetch'
+import { actionSignal, currentLogin, loginEnded } from '../api-fetch'
+import { setWorkspaceTitle } from '../auth/workspace'
 import { BrandMark } from '../brand-mark'
 import { useI18n } from '../i18n/locale'
 import { page } from '../page-styles'
@@ -484,7 +485,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   const needsAttention = visibleSessions.some((session) => session.waiting || session.result)
   useEffect(() => {
     const title = activeLabel === '' ? 'bangent' : `${activeLabel} · bangent`
-    const update = () => {document.title = needsAttention && document.visibilityState === 'hidden' ? `● ${title}` : title}
+    const update = () => setWorkspaceTitle(needsAttention && document.visibilityState === 'hidden' ? `● ${title}` : title)
     update()
     document.addEventListener('visibilitychange', update)
     return () => document.removeEventListener('visibilitychange', update)
@@ -831,7 +832,8 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
 
   /** The first message: starts a session for it, then sends it from the session page, where Pi's own questions can open. */
   const startSession = async (text: string, files: ReadonlyArray<File>, behavior?: 'followUp') => {
-    if (awaitingProject || (plainFirst && unsent.full)) {return}
+    const signal = actionSignal()
+    if (signal.aborted || awaitingProject || (plainFirst && unsent.full)) {return}
     const finish = plainFirst ? unsent.begin(currentProject, prompt, () => {
       creation.current++
       setStarting(false)
@@ -853,6 +855,10 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
     }) : undefined
     const removed = wasRemoved?.(made?.id)
     if (finish && !finish()) {return}
+    if (signal.aborted) {
+      if (creation.current === attempt) {setStarting(false)}
+      return
+    }
     const id = reuse ?? made?.id
     if (id !== undefined && creation.current !== attempt && reuse === undefined && !removed) {
       void api.sessions.delete(id).catch((error: unknown) => warn('Deleting the unused session failed', error))
@@ -872,7 +878,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
 
   const send = (behavior?: 'followUp') => {
     const text = prompt.trim()
-    if ((!text && attachments.length === 0) || editorDisabled || referenceConflict) {return}
+    if (actionSignal().aborted || (!text && attachments.length === 0) || editorDisabled || referenceConflict) {return}
     const oversize = attachments.map((file) => oversizeMessage(file, t)).find(Boolean)
     if (oversize) {return setComposerError(oversize)}
     setComposerError(undefined)

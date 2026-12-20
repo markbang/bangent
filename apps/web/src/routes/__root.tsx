@@ -1,15 +1,15 @@
-import { isSessionPage } from '@bangent/sdk'
 import { color, type } from '@bangent/ui/tokens.stylex'
 import { create, props } from '@stylexjs/stylex'
 import { createRootRoute, HeadContent, Outlet, Scripts, useLocation, useRouterState } from '@tanstack/react-router'
 import { createIsomorphicFn } from '@tanstack/react-start'
 import { getCookie, getRequestHeader } from '@tanstack/react-start/server'
-import { useEffect, useState } from 'react';
+import { useEffect, useEffectEvent, useLayoutEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import { restoreThemeScript, subscribeTheme, syncThemeTabs } from '../appearance'
 import appCss from '../app.css?url'
-import { goToLogin } from '../api-fetch'
-import { setupRequired, signedIn } from '../auth/auth-client'
+import { ViewerContext } from '../auth/auth-client'
+import type { Viewer } from '../auth/auth-client'
+import { protectWorkspace } from '../auth/workspace'
 import { defaultLocaleState, localeCookieName, LocaleProvider, resolveServerLocale, useI18n } from '../i18n/locale'
 import type { LocaleState } from '../i18n/locale'
 import { warn } from '../warn'
@@ -49,28 +49,19 @@ export const Route = createRootRoute({
 
 const openPages = new Set(['/login', '/setup'])
 
-/**
- * The server answers an unauthenticated page with a redirect before any app HTML. Under Vite the pages come from Vite
- * instead, so in development the app renders nothing until the API confirms the session.
- */
 function AuthGate() {
   const { pathname } = useLocation()
-  const open = openPages.has(pathname) || isSessionPage(pathname)
-  const [authenticated, setAuthenticated] = useState(false)
-  const ready = !import.meta.env.DEV || open || authenticated
-  useEffect(() => {
-    if (ready) {return}
-    let live = true
-    void (async () => {
-      if (await setupRequired()) {return window.location.replace('/setup')}
-      if (await signedIn()) {return live && setAuthenticated(true)}
-      if (live) {goToLogin()}
-    })()
-    return () => {
-      live = false
-    }
-  }, [ready])
-  return ready ? <Outlet /> : null
+  const open = openPages.has(pathname)
+  const { t } = useI18n()
+  const reconnecting = useEffectEvent(() => t('shared.reconnecting'))
+  const [viewer, setViewer] = useState<Viewer>()
+  useLayoutEffect(() => {
+    if (!open) {return protectWorkspace(setViewer, reconnecting())}
+  }, [open])
+  if (open) {return <Outlet />}
+  // Settings also serves its localized, inert shell in the initial HTML.
+  if (!viewer && pathname !== '/settings') {return null}
+  return <ViewerContext.Provider value={viewer}><Outlet /></ViewerContext.Provider>
 }
 
 const styles = create({
@@ -78,6 +69,7 @@ const styles = create({
     backgroundColor: color.paper,
   },
   body: {
+    visibility: { default: null, ':is([inert])': 'hidden' },
     margin: 0,
     backgroundColor: color.paper,
     color: color.ink,

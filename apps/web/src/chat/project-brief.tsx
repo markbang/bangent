@@ -5,6 +5,7 @@ import { space } from '@bangent/ui/tokens.stylex'
 import { create, props } from '@stylexjs/stylex'
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
 import { api } from '../api'
+import { actionSignal } from '../api-fetch'
 import { useI18n } from '../i18n/locale'
 import { warn } from '../warn'
 import { AskStack } from './asks'
@@ -105,6 +106,7 @@ export function ProjectBrief({ project, disabled, open, onOpenChange }: BriefPro
     setBusy(false)
   }
   const start = async (signal: AbortSignal) => {
+    const permission = actionSignal()
     const id = session.current ?? (await api.sessions.create({ project })).id
     if (signal.aborted) {return}
     session.current = id
@@ -119,6 +121,7 @@ export function ProjectBrief({ project, disabled, open, onOpenChange }: BriefPro
     const commands = await api.sessions.commands(id, { signal })
     if (!commands.some(command => command.source === 'extension' && command.name === 'brief')) {throw new Error(t('brief.unavailable'))}
     signal.throwIfAborted()
+    permission.throwIfAborted()
     const command = { session: id, id: crypto.randomUUID(), notices: view.noticeCount, signal }
     void api.sessions.prompt(id, { text: '/brief', requestId: command.id }).catch((error_: unknown) => failed(signal, error_))
     await advance(command, snapshot)

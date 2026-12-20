@@ -1,9 +1,10 @@
 import { ApiError, createClient } from '@bangent/sdk'
+import { createContext } from 'react'
 import { api } from '../api'
-import { currentLogin, loginEnded } from '../api-fetch'
+import { retireWorkspace } from '../api-fetch'
 
 /** Plain `fetch`: login answers 401 for a wrong password, which is the form's error, not a lost session. */
-const { auth } = createClient()
+const { auth } = createClient({ fetch: (url, init) => fetch(url, { ...init, cache: 'no-store' }) })
 
 export const login = async (email: string, password: string) => void (await auth.login({ email, password }))
 
@@ -11,8 +12,9 @@ export const setup = async (email: string, password: string) => void (await auth
 
 /** Ends the session on the server, then leaves for the sign-in page. */
 export async function signOut(): Promise<void> {
-  window.dispatchEvent(new Event(loginEnded))
-  await api.auth.logout().catch((error: unknown) => {
+  const request = api.auth.logout()
+  retireWorkspace()
+  await request.catch((error: unknown) => {
     if (!(error instanceof ApiError)) {throw error}
   })
   window.location.replace('/login')
@@ -20,32 +22,22 @@ export async function signOut(): Promise<void> {
 
 export const setupRequired = async () => (await auth.state()).setupRequired
 
-let owner: (() => boolean) | undefined
-let readingScope: string | undefined
-
-export const ownerReadingScope = () => readingScope
+export type Viewer = { kind: 'owner'; readingScope: string | undefined } | { kind: 'guest' }
+export const ViewerContext = createContext<Viewer | undefined>(undefined)
 
 async function ownerFingerprint(email: string): Promise<string | undefined> {
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(email))
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('')
 }
 
-/** True once this page has confirmed its session, so a page can render for the owner without waiting a turn. */
-export const knownOwner = () => owner?.() ?? false
-
-/** Confirm the owner for this login only, without redirecting guests. */
-export async function signedIn(): Promise<boolean> {
-  if (knownOwner()) {return true}
-  const sameLogin = currentLogin()
+/** A failed check is not a guest login, nor permission to keep using an earlier answer. */
+export async function identify(signal: AbortSignal): Promise<Viewer> {
   try {
-    const { user } = await auth.me()
-    const scope = await ownerFingerprint(user.email).catch(() => undefined)
-    if (!sameLogin()) {return false}
-    readingScope = scope
-    owner = sameLogin
-    return true
+    const { user } = await auth.me({ signal })
+    if (!user.email || typeof user.email !== 'string') {throw new Error('Invalid login response')}
+    return { kind: 'owner', readingScope: await ownerFingerprint(user.email).catch(() => undefined) }
   } catch (error) {
-    if (error instanceof ApiError) {return false}
+    if (error instanceof ApiError && (error.status === 401 || error.status === 403)) {return { kind: 'guest' }}
     throw error
   }
 }
