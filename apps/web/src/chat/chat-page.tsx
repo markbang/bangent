@@ -501,10 +501,6 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   const startModel = chosenModel ?? settingsModel
   const startThinking = chosenThinking ?? startModel?.thinkingLevel
   const activeProject = projects.find((project) => project.id === currentProject)
-  const openRecentSession = (session: (typeof visibleSessions)[number]) => {
-    if (session.waiting) {parkDraft({ session: session.id, project: session.project, text: draft, attachments, references })}
-    selectSession(session.id, true)
-  }
   // A move keeps the session id; wait for its new snapshot before accepting another selection or send.
   const movingProject = movingTo !== undefined
   if (movingProject && ready && currentProject === movingTo) {setMovingTo(undefined)}
@@ -1296,7 +1292,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
           <LoadingStatus loading={transcriptLoading} label={t('transcript.loading')} />
           {firstPrompt && sessionId === undefined && !prompt.trim() && attachments.length === 0 && asks.length === 0 && listQuery.trim() === '' && projectList !== undefined && (currentProject === '.' || activeProject !== undefined) ? (
             <div {...props(page.column, styles.recentViewport)}>
-              <RecentSessions project={currentProject} sessions={visibleSessions} onSelect={openRecentSession} />
+              <RecentSessions project={currentProject} sessions={visibleSessions} onSelect={session => selectSession(session.id, true)} />
             </div>
           ) : null}
           <div ref={scrollRef} onScroll={onThreadScroll} inert={location !== undefined} data-testid="transcript-scroll" aria-busy={transcriptLoading || reading.waiting} {...props(styles.scroll, showJump && styles.readingHistory, firstPrompt && styles.emptyScroll)}>

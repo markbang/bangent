@@ -24,7 +24,9 @@ function Review({ id, project, listed, onVisit }: { id: string; project: string;
   const [feedback, setFeedback] = useState<Awaited<ReturnType<typeof answerDialog>> | 'common.loading'>()
   const receiptAction = useRef<HTMLButtonElement>(null)
   useLayoutEffect(() => {
-    if (feedback === 'session.answerReceived') {receiptAction.current?.focus({ preventScroll: true })}
+    if (feedback === 'session.answerReceived' && document.activeElement === document.body) {
+      receiptAction.current?.focus({ preventScroll: true })
+    }
   }, [feedback])
   if (!listed && question !== 'ask.closed') {setQuestion('ask.closed')}
   const closed = typeof question === 'string'
