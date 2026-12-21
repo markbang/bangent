@@ -41,6 +41,7 @@ function projectEntry(request: Request, search: string): Response | undefined {
         <title>{`${signIn} · bangent`}</title>
         <script dangerouslySetInnerHTML={{ __html: chooseLogin }} />
         <link rel="stylesheet" href={appCss} />
+        <link rel="icon" href="/favicon-32.png" sizes="32x32" type="image/png" />
       </head>
       <body {...props(page.entry)}>
         <main {...props(page.column, page.document)}>

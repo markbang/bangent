@@ -141,10 +141,14 @@ for (const visit of ['back', 'back with normal cache', 'new link'] as const) {
 test.describe('project links without scripts', () => {
   test.use({ javaScriptEnabled: false })
   test('the page itself offers a neutral keyboard path to sign in', async ({ page }) => {
+    // Playwright's page request events omit the browser's own favicon requests.
+    const browser = await page.context().newCDPSession(page)
     const requests: Array<string> = []
-    page.on('request', request => {
-      if (new URL(request.url()).pathname.startsWith('/api/')) {requests.push(request.method())}
+    browser.on('Network.requestWillBeSent', ({ request }) => {
+      const url = new URL(request.url)
+      if (url.pathname.startsWith('/api/') || url.pathname === '/login') {requests.push(`${request.method} ${url.pathname}${url.search}`)}
     })
+    await browser.send('Network.enable')
     const response = await page.goto(`${project}&note=UntrustedMarker`)
     expect(await response?.text()).not.toMatch(/trusty|UntrustedMarker|prefetch/i)
     const link = page.getByRole('link', { name: 'Sign in' })
@@ -155,6 +159,7 @@ test.describe('project links without scripts', () => {
     await page.keyboard.press('Enter')
     await expect(page).toHaveURL('/login')
     await expect(page.getByTestId('login')).toBeVisible()
+    expect(requests).toEqual(['GET /login'])
   })
 })
 
