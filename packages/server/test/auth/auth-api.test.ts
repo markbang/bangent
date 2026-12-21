@@ -220,6 +220,26 @@ describe('sessions', () => {
     expect((await as(s, session, '/api/sessions')).status).toBe(401)
   })
 
+  test('Web logout revokes only the initiating login and cannot clear cookies on a late response', async () => {
+    const s = server()
+    const { session: original } = await setUp(s)
+    const login = await s.json('POST', '/api/auth/login', { email, password })
+    const other = { sessionId: cookieOf(login, 'bangent_session')!, csrfToken: cookieOf(login, 'bangent_csrf')! }
+    const path = '/api/auth/logout/revoke'
+    const request = new Request(origin + path, { method: 'POST' })
+    const headers = sessionHeaders(request, other)
+    headers.set('x-csrf-token', original.csrfToken)
+    expect((await s.fetch(path, { method: 'POST', headers })).status).toBe(403)
+    expect((await as(s, original, path, { method: 'POST', headers: { origin: 'https://other.invalid' } })).status).toBe(403)
+    expect((await as(s, original, '/api/auth/me')).status).toBe(200)
+    const logout = await as(s, original, path, { method: 'POST' })
+    expect(await body(logout)).toEqual({ status: 200, body: { revoked: true } })
+    expect(logout.headers.has('set-cookie')).toBe(false)
+    expect((await as(s, original, '/api/auth/me')).status).toBe(401)
+    expect((await as(s, original, path, { method: 'POST' })).status).toBe(401)
+    expect((await as(s, other, '/api/auth/me')).status).toBe(200)
+  })
+
   test('an idle session and an old one expire on the configured clock', async () => {
     let now = 5_000_000
     const s = server({ now: () => now, idleMs: 60 * 60 * 1000, absoluteMs: 3 * 60 * 60 * 1000 })

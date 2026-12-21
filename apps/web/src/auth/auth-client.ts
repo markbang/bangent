@@ -1,7 +1,5 @@
 import { ApiError, createClient } from '@bangent/sdk'
 import { createContext } from 'react'
-import { api } from '../api'
-import { retireWorkspace } from '../api-fetch'
 
 /** Plain `fetch`: login answers 401 for a wrong password, which is the form's error, not a lost session. */
 const { auth } = createClient({ fetch: (url, init) => fetch(url, { ...init, cache: 'no-store' }) })
@@ -9,16 +7,6 @@ const { auth } = createClient({ fetch: (url, init) => fetch(url, { ...init, cach
 export const login = async (email: string, password: string) => void (await auth.login({ email, password }))
 
 export const setup = async (email: string, password: string) => void (await auth.setup({ email, password }))
-
-/** Ends the session on the server, then leaves for the sign-in page. */
-export async function signOut(): Promise<void> {
-  const request = api.auth.logout()
-  retireWorkspace()
-  await request.catch((error: unknown) => {
-    if (!(error instanceof ApiError)) {throw error}
-  })
-  window.location.replace('/login')
-}
 
 export const setupRequired = async () => (await auth.state()).setupRequired
 

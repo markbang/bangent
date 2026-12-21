@@ -3,6 +3,7 @@ import type { RouterHistory } from '@tanstack/react-router'
 import { hasLogin, lockWorkspace, loginChanged, loginCheckForEntry, loginEnded, loginRequired, retireWorkspace, sameDocumentLogin, unlockWorkspace } from '../api-fetch'
 import { identify, setupRequired } from './auth-client'
 import type { Viewer } from './auth-client'
+import { restoreSignOut, watchSignOut } from './sign-out'
 
 let workspaceTitle = 'bangent'
 
@@ -81,7 +82,7 @@ export function protectWorkspace(history: RouterHistory, show: (viewer: Viewer |
     if (document.activeElement?.tagName === 'IFRAME' && previewFrame === undefined) {watchPreview()}
   }
   const verify = async () => {
-    if (ended || !sameDocumentLogin() || viewer?.kind === 'guest') {return}
+    if (ended || restoreSignOut() || !sameDocumentLogin() || viewer?.kind === 'guest') {return}
     lock()
     if (away || document.visibilityState === 'hidden' || !navigator.onLine) {return}
     const request = new AbortController()
@@ -169,6 +170,7 @@ export function protectWorkspace(history: RouterHistory, show: (viewer: Viewer |
   for (const name of ['pointerdown', 'click', 'keydown', 'beforeinput', 'submit', 'paste', 'drop']) {
     window.addEventListener(name, guard, { ...options, capture: true })
   }
+  if (hasLogin) {watchSignOut(events.signal)}
   resume()
   return () => {
     events.abort()

@@ -284,6 +284,15 @@ export function createChatApp({ auth, access, agent, diagnosticsTimeoutMs = DEFA
     return c.json({ ok: true })
   })
 
+  // Web revokes the request's session without a late Set-Cookie expiring a newer login.
+  app.post(paths.revokeLogin, (c) => {
+    assertNoQuery(c)
+    const session = currentSession(c)
+    if (!session || c.req.header('authorization')) {return c.body(null, 403)}
+    auth.logout(session)
+    return c.json({ revoked: true })
+  })
+
   app.get(paths.me, (c) => c.json({ user: { email: c.get('user').email } }))
 
   app.get(paths.settingsDiagnostics, async (c) => {

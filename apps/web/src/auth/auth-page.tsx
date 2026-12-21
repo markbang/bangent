@@ -1,10 +1,13 @@
-import { Button } from '@bangent/ui'
+import { Button } from '@bangent/ui/button'
 import { breakpoint, color, size, space, type } from '@bangent/ui/tokens.stylex'
 import { create, props } from '@stylexjs/stylex'
 import { useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { BrandMark } from '../brand-mark'
+import { useI18n } from '../i18n/locale'
 import { page } from '../page-styles'
+import { retrySignOut } from './sign-out'
+import type { SignOutState } from './sign-out'
 
 const styles = create({
   main: {
@@ -32,6 +35,18 @@ const styles = create({
     color: color.bad,
   },
 })
+
+export function SignOutPage({ state }: { state: SignOutState }) {
+  const { t } = useI18n()
+  const title = state === 'changed' ? t('auth.changed') : state === 'pending' ? t('auth.signingOut') : t('auth.uncertain')
+  return (
+    <main {...props(page.column, styles.main)}>
+      <BrandMark />
+      <h1 aria-live="polite" {...props(page.title, styles.title)}>{title}</h1>
+      {state === 'uncertain' ? <Button autoFocus variant="fill" onClick={retrySignOut}>{t('auth.retrySignOut')}</Button> : null}
+    </main>
+  )
+}
 
 /** The quiet page login and setup share: the mark, one title, the fields, one action and the server's error. */
 export function AuthPage({ title, action, testId, onSubmit, children }: { title: string; action: string; testId: string; onSubmit: () => Promise<void>; children: ReactNode }) {

@@ -33,6 +33,23 @@ export async function loginCheckForEntry(key: string): Promise<string> {
   return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
 }
 
+export function originalLogin(): boolean {
+  return token !== undefined && token === readCookie(csrfCookie)
+}
+
+/** The one write allowed after retirement. The server checks this document's token even if cookies change in flight. */
+export async function revokeLogin(signal: AbortSignal): Promise<boolean> {
+  if (!token || !originalLogin() || !lifetime.signal.aborted) {return false}
+  const response = await fetch(paths.revokeLogin, {
+    method: 'POST', credentials: 'same-origin', redirect: 'error', headers: { [csrfHeader]: token }, signal,
+  })
+  if (response.status !== 200 && response.status !== 401) {return false}
+  const result: unknown = await response.json()
+  if (!result || typeof result !== 'object') {return false}
+  if (response.status === 200) {return 'revoked' in result && result.revoked === true}
+  return 'error' in result && !!result.error && typeof result.error === 'object' && 'code' in result.error && result.error.code === 'unauthorized'
+}
+
 export function sameDocumentLogin(): boolean {
   if (lifetime.signal.aborted) {return false}
   if (token === readCookie(csrfCookie)) {return true}

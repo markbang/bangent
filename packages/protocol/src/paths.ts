@@ -9,6 +9,7 @@ export const paths = {
   setup: '/api/auth/setup',
   login: '/api/auth/login',
   logout: '/api/auth/logout',
+  revokeLogin: '/api/auth/logout/revoke',
   me: '/api/auth/me',
   config: '/api/config',
   settings: '/api/settings',

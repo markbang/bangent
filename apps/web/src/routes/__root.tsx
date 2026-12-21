@@ -9,6 +9,8 @@ import { restoreThemeScript, subscribeTheme, syncThemeTabs } from '../appearance
 import appCss from '../app.css?url'
 import { ViewerContext } from '../auth/auth-client'
 import type { Viewer } from '../auth/auth-client'
+import { SignOutPage } from '../auth/auth-page'
+import { useSignOutState } from '../auth/sign-out'
 import { protectWorkspace } from '../auth/workspace'
 import { page } from '../page-styles'
 import { defaultLocaleState, localeCookieName, LocaleProvider, resolveServerLocale, useI18n } from '../i18n/locale'
@@ -57,9 +59,11 @@ function AuthGate() {
   const { t } = useI18n()
   const reconnecting = useEffectEvent(() => t('shared.reconnecting'))
   const [viewer, setViewer] = useState<Viewer>()
+  const leaving = useSignOutState()
   useLayoutEffect(() => {
-    if (!open) {return protectWorkspace(history, setViewer, reconnecting())}
-  }, [open, history])
+    if (!open && !leaving) {return protectWorkspace(history, setViewer, reconnecting())}
+  }, [open, history, leaving])
+  if (leaving) {return <SignOutPage state={leaving} />}
   if (open) {return <Outlet />}
   if (viewer?.kind === 'guest' && pathname === '/') {
     return <main {...props(page.column, page.document)}><a href="/login" {...props(page.link)}>{t('shared.signIn')}</a></main>

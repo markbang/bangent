@@ -7,7 +7,8 @@ import { border, breakpoint, color, radius, size, space, type } from '@bangent/u
 import { create, props } from '@stylexjs/stylex'
 import { Link } from '@tanstack/react-router'
 import type { ReactNode } from 'react'
-import { signOut, ViewerContext } from '../auth/auth-client'
+import { ViewerContext } from '../auth/auth-client'
+import { useSignOut } from '../auth/sign-out'
 import { isThemePreference } from '../appearance'
 import { isLocalePreference, useI18n } from '../i18n/locale'
 import { page } from '../page-styles'
@@ -148,6 +149,7 @@ function Section({ id, title, children }: { id: string; title: string; children:
 
 export function SettingsPage() {
   const ready = useContext(ViewerContext)?.kind === 'owner'
+  const signOut = useSignOut()
   const { locale: resolvedLocale, t, preference: locale, setPreference: setLocale } = useI18n()
   const { preference: theme, setPreference: setTheme } = useTheme()
   const [settings, setSettings] = useState<SettingsView>()
@@ -230,7 +232,7 @@ export function SettingsPage() {
         <Link to="/" {...props(page.link, focusRing.ring)}>
           {t('common.backToChat')}
         </Link>
-        <Button variant="quiet" data-testid="sign-out" onClick={() => void signOut()}>
+        <Button variant="quiet" data-testid="sign-out" disabled={!signOut} onClick={signOut}>
           {t('common.signOut')}
         </Button>
       </header>
