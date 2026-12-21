@@ -273,8 +273,6 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   const theme = useTheme()
   const stacked = useStacked()
   const activeId = sessionId ?? ''
-  const sessionRef = useRef(sessionId)
-  useLayoutEffect(() => { sessionRef.current = sessionId }, [sessionId])
   const rememberedChoices = useMemo(() => {
     if (sessionId === undefined) {return undefined}
     return peek<PiChoices>(`session:${sessionId}:choices`)
@@ -282,7 +280,17 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
 
   const goTo = (id: string, replace = false) => navigate({ to: '/s/$sessionId', params: { sessionId: id }, replace })
 
-  const { load, reload, loadEarlier, loadLater, hasPromptReceipt, history, rememberWindow } = useSession(sessionId, { owner: readingOwner, onMoved: (id) => void goTo(id, true) })
+  const { load, reload, loadEarlier, loadLater, hasPromptReceipt, history, rememberWindow, isCurrent } = useSession(sessionId, {
+    owner: readingOwner,
+    onMoved: (id) => void goTo(id, true),
+    onDeleted: (id) => {
+      if (id !== sessionId || id === deleted?.id) {return}
+      draftSave.discard()
+      discardSubmissions()
+      replaceDraft('')
+      setAttachments([])
+    },
+  })
   const ready = load.status === 'ready' && load.snapshot.session.id === sessionId
   const markdownExport = useMarkdownExport(sessionId, ready ? load.traceEpoch : undefined, t)
   const view = ready ? load.view : undefined
@@ -294,7 +302,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   const transcript = view ?? history?.view
   const transcriptLoading = sessionId !== undefined && !ready && load.status !== 'missing' && transcript === undefined
   const base = ready ? load.base : (history?.base ?? 0)
-  const { pending, submit, retry } = useSubmissions(sessionId, view?.promptReceipts, hasPromptReceipt, snapshot?.cursor === null ? reload : undefined, t)
+  const { pending, submit, retry, discard: discardSubmissions } = useSubmissions(sessionId, view?.promptReceipts, hasPromptReceipt, snapshot?.cursor === null ? reload : undefined, t)
   const sending = pending.some((item) => item.status === 'sending')
   const fileIndex = useMemo(() => (sessionId ? new FileIndex((paths) => api.sessions.checkFiles(sessionId, paths)) : undefined), [sessionId])
   const cwd = snapshot?.session.cwd
@@ -353,19 +361,10 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
       void navigate({ to: '/', search: project === '.' ? {} : { project }, replace: true })
       return
     }
-    if (!wasOpen) {
-      if (sessionId !== trash.deleted?.id) {trash.setGone(true)}
-      void navigate({ to: '/', search: {}, replace: true })
-      return
-    }
-    void (async () => {
-      const list = await api.sessions.list({ limit: 50 })
-      if (sessionRef.current !== sessionId) {return}
-      const fallback = list.sessions.find((entry) => !entry.archived && entry.hasMessages && entry.id !== sessionId)
-      if (sessionId !== trash.deleted?.id) {trash.setGone(true)}
-      if (fallback) {await goTo(fallback.id, true)}
-      else {await navigate({ to: '/', replace: true })}
-    })().catch((error: unknown) => warn('Opening another session failed', error))
+    // A local delete has already chosen its next page and carries its own Undo notice.
+    if (wasOpen && sessionId === trash.deleted?.id) {return}
+    if (sessionId !== trash.deleted?.id) {trash.setGone(true)}
+    void navigate({ to: '/', search: {}, replace: true })
   })
   const missing = load.status === 'missing' ? load : undefined
   useEffect(() => {
@@ -725,13 +724,12 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
     const id = sessionId
     void cached(`session:${id}:choices`, async () => choicesOf(await api.sessions.choices(id)), 60_000)
       .then((result) => {
-        if (sessionRef.current !== id) {return}
-        setChoices(result)
+        if (isCurrent()) {setChoices(result)}
       })
       .catch((error: unknown) => {
         if (isAgentRestarting(error)) {return}
         warn('Asking Pi for its models and commands failed', error)
-        if (sessionRef.current === id) {setChoices(null)}
+        if (isCurrent()) {setChoices(null)}
       })
   }
 
@@ -766,7 +764,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
       memory.leave()
       void api.sessions
         .fork(id, reply.value)
-        .then((session) => void goTo(session.id))
+        .then((session) => {if (isCurrent()) {void goTo(session.id)}})
         .catch((error: unknown) => setComposerError(message(error)))
     }
   }
@@ -788,12 +786,13 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
         memory.leave()
         return void api.sessions
           .clone(id)
-          .then((session) => void goTo(session.id))
+          .then((session) => {if (isCurrent()) {void goTo(session.id)}})
           .catch(failed)
       case 'fork':
         return void api.sessions
           .forkPoints(id)
           .then((points) => {
+            if (!isCurrent()) {return}
             if (points.length === 0) {return setComposerError(t('session.noEarlierPrompt'))}
             ask({ kind: 'pick', id: `fork:${id}`, question: t('session.forkQuestion'), options: points.map((point) => ({ value: point.entryId, label: (point.text.split('\n', 1)[0] ?? '').slice(0, 120) })) })
           })
@@ -886,6 +885,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   }
 
   const send = (behavior?: 'followUp') => {
+    if (sessionId !== undefined && !isCurrent()) {return}
     const text = prompt.trim()
     if (actionSignal().aborted || (!text && attachments.length === 0) || editorDisabled || referenceConflict) {return}
     const oversize = attachments.map((file) => oversizeMessage(file, t)).find(Boolean)
@@ -1440,6 +1440,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
               stats={stats}
               speed={speed}
               onAttach={(files) => {
+                if (sessionId !== undefined && !isCurrent()) {return}
                 setComposerError(undefined)
                 setAttachments((current) => [...current, ...files])
               }}
@@ -1448,7 +1449,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
                 setAttachments((current) => current.filter((_, at) => at !== index))
               }}
               value={sessionId === undefined || loaded ? draft : history?.draft ?? ''}
-              onChange={setDraft}
+              onChange={(text) => {if (sessionId === undefined || isCurrent()) {setDraft(text)}}}
               onSend={(behavior) => void send(behavior)}
               onStop={stop}
               running={running || Boolean(view?.bash)}

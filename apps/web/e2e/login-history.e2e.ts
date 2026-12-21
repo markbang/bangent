@@ -87,6 +87,71 @@ for (const guest of [false, true]) {
   })
 }
 
+test('deletion from another login leaves an empty editor and stops a pending send before opening any other chat', async ({ browser, context, page, baseURL }) => {
+  const sessions = await login(context, baseURL!)
+  const other = await browser.newContext({ baseURL, storageState: { cookies: [], origins: [] } })
+  const release = Promise.withResolvers<void>()
+  try {
+    const remote = await login(other, baseURL!)
+    const { id } = await sessions.create({ project: 'app' })
+    await sessions.prompt(id, { text: 'Trip notes' })
+    await expect.poll(async () => (await sessions.get(id)).view.resultId).toBeTruthy()
+    const next = await sessions.create({ project: 'app' })
+    const title = `Next trip ${next.id.slice(-8)}`
+    await sessions.prompt(next.id, { text: title })
+    await expect.poll(async () => (await sessions.get(next.id)).view.resultId).toBeTruthy()
+    await sessions.rename(next.id, title)
+
+    const writes: Array<string> = []
+    page.on('request', request => {
+      const { pathname } = new URL(request.url())
+      if (request.method() === 'POST' && (pathname === '/api/sessions' || pathname.endsWith('/prompt'))) {writes.push('send')}
+      if (pathname.startsWith(`/api/sessions/${next.id}`)) {writes.push('visit')}
+    })
+    await page.goto(`/s/${id}`)
+    await expect(page.getByTestId('assistant-text').last()).toContainText('Trip notes')
+    const uploaded = Promise.withResolvers<boolean>()
+    const chunk = `**/sessions/${id}/attachments/uploads/*`
+    await page.route(chunk, async route => {
+      const response = await route.fetch()
+      uploaded.resolve(response.ok())
+      await release.promise
+      await route.fulfill({ response })
+    }, { times: 1 })
+    const input = page.getByTestId('composer-input')
+    const file = { name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('notes') }
+    await page.getByTestId('attach-input').setInputFiles(file)
+    await input.fill('Send with notes')
+    await page.getByTestId('send-button').click()
+    expect(await uploaded.promise).toBe(true)
+    await input.fill('Unsent draft')
+    await page.getByTestId('attach-input').setInputFiles(file)
+    const missing = page.waitForResponse(response => response.status() === 404 && new URL(response.url()).pathname === `/api/sessions/${id}`)
+    await remote.delete(id)
+    await missing
+    await neutral(page)
+    await expect(page.getByTestId('session-deleted')).toHaveText('The session you opened no longer exists.')
+    await expect(input).toBeEditable()
+    await expect(input).toHaveValue('')
+    await expect(page.getByTestId('attachment-chip')).toHaveCount(0)
+    await expect(page.getByTestId('assistant-text')).toHaveCount(0)
+    const late = page.waitForResponse(chunk)
+    release.resolve()
+    await late
+    const row = page.locator('aside').getByTestId('session-row').filter({ hasText: title })
+    await expect(row).toContainText('New reply')
+    expect(writes).toEqual([])
+    const read = page.waitForResponse(`**/sessions/${next.id}/result/ack`)
+    await row.click()
+    expect((await read).status()).toBe(204)
+    await expect(input).toHaveValue('')
+    expect(writes).not.toContain('send')
+  } finally {
+    release.resolve()
+    await other.close()
+  }
+})
+
 for (const direction of ['back', 'forward'] as const) {
   test(`a new login cannot open or read a previous private entry on ${direction}`, async ({ page, context, baseURL }) => {
     const sessions = await login(context, baseURL!)

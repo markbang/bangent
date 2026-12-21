@@ -8,6 +8,7 @@ type Draft = {
   restore: (remote: string) => string
   edit: (text: string, remote: string | undefined) => void
   flush: (keepalive?: boolean) => Promise<void>
+  discard: () => void
 }
 
 // Only unfinished writes outlive a visit. A later, independent visit reads the server again.
@@ -29,6 +30,11 @@ function openDraft(id: string): Draft {
     edit(text, remote) {
       if (latest === undefined) {confirmed = remote}
       latest = text
+    },
+    discard() {
+      latest = undefined
+      writing?.abort()
+      if (pending.get(id) === draft) {pending.delete(id)}
     },
     async flush(keepalive = false) {
       if (latest === undefined || !current()) {return}
@@ -82,5 +88,6 @@ export function useDraftSave(sessionId: string | undefined, text: string, loaded
   return {
     restore: (remote: string) => draft?.restore(remote) ?? remote,
     flush: () => {if (loaded) {void draft?.flush()}},
+    discard: () => draft?.discard(),
   }
 }

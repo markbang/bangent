@@ -153,7 +153,8 @@ export function useSubmissions(session: string | undefined, receipts: ReadonlyAr
     const delivery = await deliver(() => {
       signal.throwIfAborted()
       return attempt()
-    }, { received })
+    }, { received: () => !current.current.includes(sending) || received() })
+    if (!current.current.includes(sending)) {return}
     if (delivery.status === 'delivered') {
       if (received()) {replace()}
       refreshPage()
@@ -180,5 +181,6 @@ export function useSubmissions(session: string | undefined, receipts: ReadonlyAr
     void send(item)
   }, [current, feedRef, send])
 
-  return { pending: items.filter((row) => row.session === session && !receipts?.includes(row.id)), submit, retry }
+  const discard = () => update(rows => rows.some(row => row.session === session) ? rows.filter(row => row.session !== session) : rows)
+  return { pending: items.filter((row) => row.session === session && !receipts?.includes(row.id)), submit, retry, discard }
 }
