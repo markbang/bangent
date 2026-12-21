@@ -354,6 +354,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
       return
     }
     if (!wasOpen) {
+      if (sessionId !== trash.deleted?.id) {trash.setGone(true)}
       void navigate({ to: '/', search: {}, replace: true })
       return
     }

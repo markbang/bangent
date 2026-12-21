@@ -1822,7 +1822,7 @@ test('an open chat checks the new login before accepting edits and never retries
   expect((await current.sessions.get(id)).draft).toBe('新登录的新稿')
 })
 
-test('a session keeps its conversation and draft across reloads; an unknown one falls back', async ({ page }) => {
+test('a session keeps its conversation and draft across reloads; an unknown link opens an empty new chat', async ({ page }) => {
   const errors = trackErrors(page)
   await page.setViewportSize({ width: 1440, height: 900 })
   await open(page)
@@ -1843,7 +1843,10 @@ test('a session keeps its conversation and draft across reloads; an unknown one 
   const missing = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/sessions/session-does-not-exist')
   await page.goto('/s/session-does-not-exist', { waitUntil: 'load' })
   expect((await missing).status()).toBe(404)
-  await sessionReady(page)
+  await expect(page).toHaveURL('/')
+  await newSessionPage(page)
+  await expect(sidebar(page).locator('[aria-current="page"]')).toHaveCount(0)
+  await expect(composerInput(page)).toBeEditable()
   await expect(page.getByTestId('session-deleted')).toHaveText('The session you opened no longer exists.')
   expect(errors.filter((error) => !error.includes('404'))).toEqual([])
 })
