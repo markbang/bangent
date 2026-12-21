@@ -138,6 +138,22 @@ for (const visit of ['back', 'back with normal cache', 'new link'] as const) {
   })
 }
 
+for (const button of ['left', 'middle'] as const) {
+  test(`a signed-out project link opened in a new tab keeps its scope through login: ${button} click`, async ({ page, context, baseURL }) => {
+    const target = button === 'left' ? ' target="_blank"' : ''
+    await page.setContent(`<a href="${baseURL}${project}"${target}>trusty</a>`)
+    const opened = context.waitForEvent('page')
+    await page.getByRole('link').click({ button })
+    const tab = await opened
+    await expect(tab).toHaveURL(`/login?next=${encodeURIComponent(project)}`)
+    await tab.getByTestId('login-email').fill(e2eOwner.email)
+    await tab.getByTestId('login-password').fill(e2eOwner.password)
+    await tab.getByTestId('login-submit').click()
+    await expect(tab).toHaveURL(project)
+    await expect(tab.locator('aside').getByTestId('scope-trigger')).toHaveText('trusty')
+  })
+}
+
 test.describe('project links without scripts', () => {
   test.use({ javaScriptEnabled: false })
   test('the page itself offers a neutral keyboard path to sign in', async ({ page }) => {
