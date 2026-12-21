@@ -15,7 +15,8 @@ const chooseLogin = `try {
   if (timing?.redirectCount === 0 && activation?.entry?.url === location.href && !document.prerendering) {
     if (timing.type === 'back_forward' && activation.navigationType === 'traverse' && 'privateVisit' in (history.state ?? {})) {
       location.replace('/login')
-    } else if (timing.type === 'navigate' && (activation.navigationType === 'push' || activation.navigationType === 'replace') && history.state === null) {
+    } else if (timing.type === 'navigate' && document.prerendering === false &&
+      (activation.navigationType === 'push' || activation.navigationType === 'replace') && history.state === null) {
       location.replace('/login?next=' + encodeURIComponent('/' + location.search))
     }
   }
