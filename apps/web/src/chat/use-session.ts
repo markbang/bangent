@@ -12,7 +12,7 @@ import type { ReadingPage } from './reading-position'
 
 export type SessionLoad =
   | { status: 'loading'; restarting?: boolean }
-  | { status: 'missing' }
+  | { status: 'missing'; wasOpen: boolean }
   | {
       status: 'ready'
       snapshot: SessionSnapshot
@@ -127,7 +127,7 @@ export function createSessionSync(options: {
       next = (early && await early) ?? await client.get(options.sessionId, { compact: true, signal: options.signal })
     } catch (error) {
       if (error instanceof ApiError && (error.status === 404 || error.status === 400)) {
-        if (live()) {options.onLoad({ status: 'missing' })}
+        if (live()) {options.onLoad({ status: 'missing', wasOpen: snapshot !== undefined })}
         return false
       }
       throw error
@@ -273,7 +273,7 @@ export function createSessionSync(options: {
         restarting = isAgentRestarting(error)
         if (restarting) {cursor = null; traceEpoch = undefined; recovering = false}
         publish()
-        if (error instanceof ApiError && error.status === 404) {return options.onLoad({ status: 'missing' })}
+        if (error instanceof ApiError && error.status === 404) {return options.onLoad({ status: 'missing', wasOpen: snapshot !== undefined })}
         await wait(retryMs)
       }
     }

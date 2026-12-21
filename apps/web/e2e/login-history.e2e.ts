@@ -31,6 +31,62 @@ async function neutral(page: Page) {
   await expect(page.locator('aside [aria-current="page"]')).toHaveCount(0)
 }
 
+for (const guest of [false, true]) {
+  test(`a missing private link stays neutral ${guest ? 'after sign-in' : 'when signed in'} until a chat is chosen`, async ({ page, context, baseURL }) => {
+    const sessions = await login(context, baseURL!)
+    const { id } = await sessions.create({ project: 'app' })
+    const title = `Unread itinerary ${id.slice(-8)}`
+    await sessions.prompt(id, { text: title })
+    await expect.poll(async () => (await sessions.get(id)).view.resultId).toBeTruthy()
+    await sessions.rename(id, title)
+    if (guest) {await logout(context, baseURL!)}
+    else {
+      // An extension inspecting entry keys in an isolated world can leave Chromium's main-world history read stale.
+      const browser = await context.newCDPSession(page)
+      await browser.send('Page.enable')
+      await browser.send('Page.addScriptToEvaluateOnNewDocument', {
+        worldName: 'history-observer',
+        source: `let pushed = false
+          navigation.addEventListener('currententrychange', function inspect(event) {
+            Object.keys(history.state ?? {})
+            if (pushed) navigation.removeEventListener('currententrychange', inspect)
+            pushed = event.navigationType === 'push'
+          })`,
+      })
+    }
+
+    const missing = crypto.randomUUID()
+    const denied = page.waitForResponse(response => new URL(response.url()).pathname === `/api/sessions/${missing}`)
+    const requests: Array<string> = []
+    page.on('request', request => {
+      const { pathname } = new URL(request.url())
+      if (pathname.startsWith(`/api/sessions/${id}`)) {requests.push(pathname)}
+    })
+    await page.goto(`/s/${missing}`)
+    if (guest) {
+      await page.getByRole('link', { name: 'Sign in' }).click()
+      await page.getByTestId('login-email').fill(e2eOwner.email)
+      await page.getByTestId('login-password').fill(e2eOwner.password)
+      await page.getByTestId('login-submit').click()
+    }
+    expect((await denied).status()).toBe(404)
+    await neutral(page)
+    await expect(page.getByTestId('composer-input')).toBeEditable()
+    const row = page.locator('aside').getByTestId('session-row').filter({ hasText: title })
+    await expect(row).toContainText('New reply')
+    expect(requests).toEqual([])
+
+    let visits = 0
+    page.on('framenavigated', frame => {if (frame === page.mainFrame()) {visits++}})
+    const read = page.waitForResponse(`**/sessions/${id}/result/ack`)
+    if (guest) {await row.press('Enter')} else {await row.click()}
+    await expect(page).toHaveURL(`/s/${id}`)
+    await expect(page.getByTestId('assistant-text').last()).toContainText(title)
+    expect((await read).status()).toBe(204)
+    expect(visits).toBeLessThanOrEqual(2) // One navigation and at most one visit mark.
+  })
+}
+
 for (const direction of ['back', 'forward'] as const) {
   test(`a new login cannot open or read a previous private entry on ${direction}`, async ({ page, context, baseURL }) => {
     const sessions = await login(context, baseURL!)

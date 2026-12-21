@@ -344,13 +344,17 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
     setComposerError(undefined)
   }
 
-  const recoverMissingSession = useEffectEvent(() => {
+  const recoverMissingSession = useEffectEvent((wasOpen: boolean) => {
     if (!sessionId) {return}
     rail.sessionChanged(sessionId, null)
     if (unsent.parked?.session === sessionId) {
       const { project } = unsent.parked
       trash.setGone(true)
       void navigate({ to: '/', search: project === '.' ? {} : { project }, replace: true })
+      return
+    }
+    if (!wasOpen) {
+      void navigate({ to: '/', search: {}, replace: true })
       return
     }
     void (async () => {
@@ -362,9 +366,10 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
       else {await navigate({ to: '/', replace: true })}
     })().catch((error: unknown) => warn('Opening another session failed', error))
   })
+  const missing = load.status === 'missing' ? load : undefined
   useEffect(() => {
-    if (load.status === 'missing') {recoverMissingSession()}
-  }, [load.status])
+    if (missing) {recoverMissingSession(missing.wasOpen)}
+  }, [missing])
 
   const running = view?.running ?? false
   const compacting = view?.compacting !== null && view?.compacting !== undefined

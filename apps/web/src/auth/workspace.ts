@@ -6,17 +6,6 @@ import type { Viewer } from './auth-client'
 
 let workspaceTitle = 'bangent'
 
-/** A cold traversal or reload loses the document's login. A fresh deep link has no previous visit. */
-async function rememberPrivateVisit(history: RouterHistory) {
-  const { pathname, search, state } = history.location
-  if (!isSessionPage(pathname) && !(pathname === '/' && new URLSearchParams(search).has('project'))) {return}
-  if (!state.__TSR_key || 'privateVisit' in state) {return}
-  const privateVisit = await loginCheckForEntry(state.__TSR_key)
-  if (sameDocumentLogin() && history.location.state === state) {
-    window.history.replaceState({ ...state, privateVisit }, '')
-  }
-}
-
 function canFocus(element: Element): element is Element & Pick<HTMLElement, 'focus'> {
   return 'focus' in element && typeof element.focus === 'function'
 }
@@ -37,7 +26,21 @@ export function protectWorkspace(history: RouterHistory, show: (viewer: Viewer |
   let previewFrame: number | undefined
   let away = false
   let ended = false
+  let markingVisit = false
 
+  /** A cold traversal or reload loses the document's login. A fresh deep link has no previous visit. */
+  const rememberPrivateVisit = async () => {
+    const { pathname, search, state } = history.location
+    if (!isSessionPage(pathname) && !(pathname === '/' && new URLSearchParams(search).has('project'))) {return}
+    if (!state.__TSR_key || 'privateVisit' in state) {return}
+    const privateVisit = await loginCheckForEntry(state.__TSR_key)
+    if (sameDocumentLogin() && history.location.state === state) {
+      // TanStack notifies subscribers synchronously here, sometimes with stale, still unmarked state.
+      markingVisit = true
+      try {window.history.replaceState({ ...state, privateVisit }, '')}
+      finally {markingVisit = false}
+    }
+  }
   const stopPreview = () => {
     if (previewFrame !== undefined) {cancelAnimationFrame(previewFrame)}
     previewFrame = undefined
@@ -109,7 +112,7 @@ export function protectWorkspace(history: RouterHistory, show: (viewer: Viewer |
         return
       }
       if (!viewer && next.kind === 'owner') {
-        await rememberPrivateVisit(history)
+        await rememberPrivateVisit()
         if (!current()) {return}
       }
       reveal(next)
@@ -122,7 +125,7 @@ export function protectWorkspace(history: RouterHistory, show: (viewer: Viewer |
   const suspend = () => {if (viewer?.kind !== 'guest') {lock()}}
   const resume = () => {void verify()}
   const unsubscribe = history.subscribe(() => {
-    if (viewer?.kind === 'owner') {void rememberPrivateVisit(history)}
+    if (!markingVisit && viewer?.kind === 'owner') {void rememberPrivateVisit()}
   })
   window.addEventListener(loginEnded, end, options)
   window.addEventListener(loginChanged, replace, options)
