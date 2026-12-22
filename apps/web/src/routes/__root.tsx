@@ -58,18 +58,21 @@ function AuthGate() {
   const open = openPages.has(pathname)
   const { t } = useI18n()
   const reconnecting = useEffectEvent(() => t('shared.reconnecting'))
-  const [viewer, setViewer] = useState<Viewer>()
+  const [viewer, setViewer] = useState<Viewer | 'retired'>()
   const leaving = useSignOutState()
   useLayoutEffect(() => {
-    if (!open && !leaving) {return protectWorkspace(history, setViewer, reconnecting())}
+    if (!open && !leaving) {return protectWorkspace(history, next => setViewer(next ?? 'retired'), reconnecting())}
   }, [open, history, leaving])
   if (leaving) {return <SignOutPage state={leaving} />}
   if (open) {return <Outlet />}
+  if (viewer === 'retired') {return null}
   if (viewer?.kind === 'guest' && pathname === '/') {
     return <main {...props(page.column, page.document)}><a href="/login" {...props(page.link)}>{t('shared.signIn')}</a></main>
   }
-  // Settings also serves its localized, inert shell in the initial HTML.
-  if (!viewer && pathname !== '/settings') {return null}
+  // Only the initial document can show these inert, data-free pages before verification.
+  const appearance = pathname === '/settings' || pathname === '/theme'
+  if (!viewer && !appearance) {return null}
+  if (viewer?.kind === 'guest' && appearance) {return null}
   return <ViewerContext.Provider value={viewer}><Outlet /></ViewerContext.Provider>
 }
 

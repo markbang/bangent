@@ -226,7 +226,7 @@ export function SettingsPage() {
   ]
 
   return (
-    <main data-testid="settings-page" hidden={!ready} inert={!ready} {...props(page.column, page.document)}>
+    <main data-testid="settings-page" inert={!ready} {...props(page.column, page.document)}>
       <header {...props(page.header)}>
         <h1 {...props(page.title)}>{t('common.settings')}</h1>
         <Link to="/" {...props(page.link, focusRing.ring)}>

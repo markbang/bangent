@@ -27,9 +27,13 @@ test('system appearance follows the device; an override survives reload and rese
   const other = settings.locator('body')
   await expect(other).toHaveCSS('background-color', dark)
   await expect(settings.getByTestId('settings-page')).toBeVisible()
+  await expect(settings.getByTestId('settings-theme')).toBeVisible()
+  await expect(settings.getByTestId('settings-page')).toHaveAttribute('inert', '')
+  await expect(settings.getByTestId('settings-model')).toHaveCount(0)
   await settings.unroute('**/*.js')
   await settings.reload()
   await expect(settings.getByTestId('settings-page')).toBeVisible()
+  await expect(settings.getByTestId('settings-theme').getByRole('radio', { name: 'Dark' })).toBeChecked()
   await toLight.click()
   await expect(other).toHaveCSS('background-color', light)
   await settings.emulateMedia({ colorScheme: 'dark' })
@@ -112,6 +116,10 @@ test.describe('without JavaScript', () => {
   test('the document adopts the system palette before hydration', async ({ page }) => {
     await page.goto('/theme')
     const body = page.locator('body')
+    await expect(page.getByTestId('theme-page')).toHaveAttribute('inert', '')
+    for (const mode of ['light', 'dark']) {
+      await expect(page.locator(`[data-theme="${mode}"]`).getByTestId(`theme-${mode}-controls`)).toBeVisible()
+    }
     const graphite = await page.locator('[data-theme="dark"]').evaluate((node) => getComputedStyle(node).backgroundColor)
     const paper = await page.locator('[data-theme="light"]').evaluate((node) => getComputedStyle(node).backgroundColor)
     expect(paper).not.toBe(graphite)
