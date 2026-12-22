@@ -1,7 +1,7 @@
 import { createClient } from '@bangent/sdk'
 import { expect, test } from '@playwright/test'
 import type { BrowserContext, Page } from '@playwright/test'
-import { loginOwner, signInAgain } from './owner-client'
+import { loginOwner, ownerClient, signInAgain } from './owner-client'
 
 test.use({ storageState: { cookies: [], origins: [] } })
 
@@ -219,6 +219,27 @@ test('return and refocus with a failed or superseded check: nothing visible or s
   await page.getByTestId('send-button').click()
   expect((await uploaded).postDataBuffer()?.equals(image)).toBe(true)
   await expect(page.getByTestId('user-image')).toHaveCount(1)
+})
+
+test('a queued draft retires a replaced login without a Cookie Store event or another keystroke', async ({ page, context, baseURL }) => {
+  const original = await ownerClient(context, baseURL!)
+  const { id } = await original.sessions.create({ project: 'app' })
+  await original.sessions.saveDraft(id, 'Saved before switching')
+  await page.addInitScript(() => {Object.defineProperty(window, 'cookieStore', { value: undefined })})
+  await page.clock.install()
+  await page.goto(`/s/${id}`)
+  await expect(editor(page)).toHaveValue('Saved before switching')
+  await page.clock.pauseAt(Date.now() + test.info().timeout)
+  let writes = 0
+  page.on('request', request => {if (request.url().endsWith(`/sessions/${id}/draft`)) {writes++}})
+  await editor(page).fill('Queued in the old tab')
+  await login(context, baseURL!)
+  await page.clock.runFor(1000)
+  await expect(page.getByRole('button', { name: 'Sign in again' })).toBeVisible()
+  await expect(editor(page)).toHaveCount(0)
+  expect(writes).toBe(0)
+  const current = await ownerClient(context, baseURL!)
+  expect((await current.sessions.get(id)).draft).toBe('Saved before switching')
 })
 
 test('another login with the same email discards the entire workspace, even an open palette and its draft', async ({ page, context, baseURL }) => {

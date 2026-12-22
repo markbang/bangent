@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo } from 'react'
 import { api } from '../api'
-import { currentLogin, loginEnded } from '../api-fetch'
+import { currentLogin, hasLogin, loginEnded, sameDocumentLogin } from '../api-fetch'
 import { warn } from '../warn'
 
 type Draft = {
@@ -37,7 +37,8 @@ function openDraft(id: string): Draft {
       if (pending.get(id) === draft) {pending.delete(id)}
     },
     async flush(keepalive = false) {
-      if (latest === undefined || !current()) {return}
+      // Render-time restore only reads the binding. A queued save must also retire a changed login.
+      if (latest === undefined || scope !== pending || !hasLogin || !sameDocumentLogin()) {return}
       if (writing) {
         // Only pagehide cannot wait for the queue. Replace even a write that the user has since undone.
         if (!keepalive) {return}
