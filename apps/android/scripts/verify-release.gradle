@@ -1,0 +1,64 @@
+import java.security.MessageDigest
+import java.util.jar.JarFile
+import javax.xml.parsers.DocumentBuilderFactory
+
+// A valid JAR signature alone doesn't rule out unsigned additions or deleted entries.
+def verifySignatures = { File bundle, String certificate ->
+    new JarFile(bundle, true).withCloseable { jar ->
+        def names = new HashSet<String>()
+        def payload = new HashSet<String>()
+        def metadata = new HashSet<String>()
+        jar.entries().each { entry ->
+            def name = entry.name
+            if (!names.add(name)) throw new GradleException("Duplicate AAB entry: $name")
+            if (entry.directory && entry.size == 0) return
+            if (name == 'META-INF/MANIFEST.MF' || name ==~ /META-INF\/[^\/]+\.(SF|RSA|DSA|EC)/) {
+                metadata.add(name)
+                return
+            }
+            // JarFile verifies the digest and attaches CodeSigners only after reading to EOF.
+            jar.getInputStream(entry).withCloseable { it.transferTo(OutputStream.nullOutputStream()) }
+            def signers = entry.codeSigners
+            if (signers?.length != 1) throw new GradleException("Expected one AAB signer: $name")
+            def leaf = signers[0].signerCertPath.certificates[0]
+            def digest = MessageDigest.getInstance('SHA-256').digest(leaf.encoded).encodeHex().toString()
+            if (digest != certificate) throw new GradleException("Unexpected AAB certificate: $name")
+            payload.add(name)
+        }
+        def block = metadata.find { it ==~ /.*\.(RSA|DSA|EC)/ }
+        if (metadata.size() != 3 || !block || !metadata.contains(block.replaceFirst(/\.[^.]+$/, '.SF')) ||
+                !payload.contains('base/manifest/AndroidManifest.xml') || payload != jar.manifest?.entries?.keySet()) {
+            throw new GradleException('Incomplete AAB signature or payload')
+        }
+    }
+}
+
+// Use bundletool from the project's resolved Android Gradle plugin, with no new downloads.
+rootProject { root ->
+    root.tasks.register('verifyReleaseBundle', JavaExec) {
+        def bundle = root.file(root.property('verifyBundle'))
+        def certificate = root.property('verifyCertificate')
+        def appId = root.property('verifyPackage')
+        def version = root.property('verifyName')
+        def code = root.property('verifyCode')
+        def xml = new ByteArrayOutputStream()
+        classpath = root.buildscript.configurations.classpath
+        mainClass.set('com.android.tools.build.bundletool.BundleToolMain')
+        args 'dump', 'manifest', '--module=base', "--bundle=$bundle"
+        standardOutput = xml
+        doFirst { verifySignatures(bundle, certificate) }
+        doLast {
+            def factory = DocumentBuilderFactory.newDefaultNSInstance()
+            factory.setFeature('http://apache.org/xml/features/disallow-doctype-decl', true)
+            def manifest = factory.newDocumentBuilder().parse(new ByteArrayInputStream(xml.toByteArray())).documentElement
+            def android = 'http://schemas.android.com/apk/res/android'
+            if (manifest.nodeName != 'manifest' || manifest.getAttribute('package') != appId ||
+                    manifest.getAttributeNS(android, 'versionName') != version ||
+                    manifest.getAttributeNS(android, 'versionCode') != code ||
+                    manifest.hasAttributeNS(android, 'versionCodeMajor')) {
+                throw new GradleException("Expected AAB $appId $version ($code)")
+            }
+            println "Verified AAB $appId $version ($code) SHA-256 signer $certificate"
+        }
+    }
+}
