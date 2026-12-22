@@ -53,22 +53,49 @@ jobs:
           version="${GITHUB_REF_NAME#android-v}"
           IFS=. read -r major minor patch <<< "$version"
           code=$((10#$major * 10000 + 10#$minor * 100 + 10#$patch))
+          if (( code <= 1100 )); then
+            echo '::error::versionCode must be newer than android-v0.11.0 (1100)'
+            exit 1
+          fi
           echo "Building version $version ($code)"
           ./gradlew :app:testDebugUnitTest :app:assembleRelease :app:bundleRelease --no-daemon \
             -PversionName="$version" -PversionCode="$code"
-          mkdir -p "$RUNNER_TEMP/dist"
+          mkdir "$RUNNER_TEMP/dist"
           cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/dist/bangent-$version.apk"
           cp app/build/outputs/bundle/release/app-release.aab "$RUNNER_TEMP/dist/bangent-$version.aab"
+      - name: Verify final APK and bundle
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#android-v}"
+          assets=("$RUNNER_TEMP/dist/bangent-$version".{apk,aab})
+          checksums=$(sha256sum "${assets[@]}")
+          bash scripts/verify-release.sh "$version" "${assets[@]}"
+          printf '%s\n' "$checksums" > "$RUNNER_TEMP/release.sha256"
+          printf 'Verified release assets (SHA-256):\n%s\n' "$checksums"
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
           version="${GITHUB_REF_NAME#android-v}"
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" "$RUNNER_TEMP"/dist/* --clobber
-          else
-            gh release create "$GITHUB_REF_NAME" \
-              --title "Bangent Android $version" \
-              --generate-notes \
-              "$RUNNER_TEMP"/dist/*
-          fi
+          assets=("$RUNNER_TEMP/dist/bangent-$version".{apk,aab})
+          sha256sum "${assets[@]}" | cmp - "$RUNNER_TEMP/release.sha256"
+          gh release create "$GITHUB_REF_NAME" --verify-tag \
+            --title "Bangent Android $version" \
+            --latest=false \
+            --notes '### 升级前
+
+          先另存未同步的文字和文件。保持旧服务端运行，先升级到兼容的 APK，确认编辑已同步后再切换到严格服务端。
+
+          严格服务端会拒绝旧 APK（v0.11.0 及更早版本）的所有受 Cookie 保护的写入，包括退出登录。本机移除登录不代表服务端已撤销该会话。
+
+          覆盖安装和 Android Keystore 迁移均未实测，数据可能丢失。
+
+          ### Before upgrading
+
+          Save copies of unsynced text and files first. Keep the old server running while you upgrade to the compatible APK. Check that edits have synced before switching to the strict server.
+
+          The strict server rejects all cookie-protected writes from older APKs (v0.11.0 and earlier), including sign-out. Removing a sign-in locally does not prove the server revoked the session.
+
+          Neither an in-place upgrade nor Android Keystore migration has been tested. Data may be lost.' \
+            "${assets[@]}"

@@ -85,8 +85,7 @@ class AccountSessionTest {
         assertEquals(email, expired.email)
         assertEquals(AppFailure.Unauthorized, expired.error)
         controller.submit(email, "password")
-        controller.await<AuthState.SignedIn>()
-        controller.signOut()
+        controller.signOut(controller.await<AuthState.SignedIn>().api)
         controller.await<AuthState.Accounts>()
         assertEquals(listOf(second), controller.accounts.value.map { it.origin })
         controller.select(second)
@@ -94,13 +93,15 @@ class AccountSessionTest {
     }
 
     @Test
-    fun `an unauthorized response from the previous account cannot interrupt the current account`() = runBlocking {
+    fun `a retired connection cannot dispatch or interrupt the current account`() = runBlocking {
         val controller = controller(this)
         val old = controller.signIn(first)
         controller.addAccount()
         controller.signIn(second)
         sessions.remove(firstServer.port)
-        assertEquals(401, (runCatching { old.api.me() }.exceptionOrNull() as? AppFailure.Http)?.status)
+        val count = firstServer.requestCount
+        assertEquals(AppFailure.Unauthorized, runCatching { old.api.me() }.exceptionOrNull())
+        assertEquals(count, firstServer.requestCount)
         yield()
         assertEquals(second, (controller.auth.value as AuthState.SignedIn).baseUrl)
     }

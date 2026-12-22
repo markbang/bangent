@@ -42,7 +42,9 @@ import dev.bangent.app.ui.theme.TextStyles
 
 @Composable
 fun LoginScreen(container: AppContainer, state: AuthState.Credentials) {
-    LoginContent(state, container.session::submit, container.session::changeServer) {
+    LoginContent(state, { email, password ->
+        if (container.session.auth.value === state) container.session.submit(email, password)
+    }, container.session::changeServer) {
         SavedAccountsLink(container, enabled = !state.busy)
     }
 }

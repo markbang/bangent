@@ -131,6 +131,7 @@ class ApiClient(
     }
 
     private fun ioFailure(e: IOException): AppFailure = when (e) {
+        is LoginRejected -> e.failure
         is UnknownHostException, is ConnectException, is SocketTimeoutException, is InterruptedIOException -> AppFailure.Unreachable
         is SSLException -> AppFailure.Network(e.message ?: "TLS handshake failed.")
         else -> AppFailure.Network(e.message ?: "The connection failed.")

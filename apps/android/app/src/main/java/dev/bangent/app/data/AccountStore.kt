@@ -18,7 +18,11 @@ import javax.crypto.spec.GCMParameterSpec
 internal class SavedAccount(val origin: String, val email: String, val cookies: List<StoredCookie>)
 
 @Serializable
-internal data class SavedAccounts(val activeOrigin: String? = null, val entries: List<SavedAccount> = emptyList()) {
+internal data class SavedAccounts(
+    val activeOrigin: String? = null,
+    val entries: List<SavedAccount> = emptyList(),
+    val strictOrigins: Set<String> = emptySet(),
+) {
     fun withAccount(account: SavedAccount) = copy(
         activeOrigin = account.origin,
         entries = if (entries.any { it.origin == account.origin }) {

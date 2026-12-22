@@ -172,7 +172,12 @@ suspend fun uploadAttachment(api: UploadApi, file: PickedFile, pause: suspend (L
             pause(minOf(200L shl failures, 4000L))
             // An upload that is gone or already full may have finished with its reply lost: keep the offset so the last chunk goes
             // again and the server answers with the attachment.
-            val serverOffset = runCatching { api.state(upload.id).upload.offset }.getOrNull()
+            val serverOffset = try {
+                api.state(upload.id).upload.offset
+            } catch (failure: AppFailure) {
+                if (failure is AppFailure.Unauthorized || (failure is AppFailure.Http && failure.status in setOf(401, 403))) throw failure
+                null
+            }
             if (serverOffset != null && serverOffset < upload.size) offset = serverOffset
         }
     }
