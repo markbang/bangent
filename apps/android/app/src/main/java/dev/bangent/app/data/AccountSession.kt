@@ -24,8 +24,7 @@ internal class AccountSession(
     private val storageDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
     // The configured address is also the only destination allowed to receive the password or CSRF header.
-    private val http = http.newBuilder().followRedirects(false).retryOnConnectionFailure(false)
-        .cookieJar(CookieJar.NO_COOKIES).build()
+    private val http = http.newBuilder().followRedirects(false).cookieJar(CookieJar.NO_COOKIES).build()
     private val _auth = MutableStateFlow<AuthState>(AuthState.Loading)
     val auth = _auth.asStateFlow()
     private val _accounts = MutableStateFlow<List<AccountSummary>>(emptyList())

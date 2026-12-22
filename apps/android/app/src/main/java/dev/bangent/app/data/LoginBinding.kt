@@ -5,10 +5,10 @@ import okhttp3.Cookie
 import okhttp3.HttpUrl
 import okhttp3.Interceptor
 import okhttp3.Response
-import java.io.IOException
+import java.net.ProtocolException
 import java.util.concurrent.atomic.AtomicReference
 
-internal class LoginRejected(val failure: AppFailure = AppFailure.Unauthorized) : IOException()
+internal class LoginRejected(val failure: AppFailure = AppFailure.Unauthorized) : ProtocolException()
 
 /** One handshake, then one immutable login. Never let OkHttp merge a late Set-Cookie into another request. */
 internal class LoginBinding(
@@ -48,9 +48,13 @@ internal class LoginBinding(
     fun dispatch(chain: Interceptor.Chain): Response {
         val request = chain.request()
         if (originOf(request.url) != originOf(origin)) throw LoginRejected()
-        val exchange = request.tag(Exchange::class.java) ?: throw LoginRejected()
-        if (exchange.dispatched) throw IOException("Unexpected HTTP follow-up.")
-        exchange.dispatched = true
+        // OkHttp can replace a stale pooled socket for reads, but only the caller may retry a write.
+        val writing = request.method != "GET"
+        if (writing) {
+            val exchange = request.tag(Exchange::class.java) ?: throw LoginRejected()
+            if (exchange.dispatched) throw ProtocolException("Unexpected HTTP follow-up.")
+            exchange.dispatched = true
+        }
         val path = request.url.encodedPath
         when (path) {
             HEALTH, STATE, LOGIN, SETUP -> {
@@ -65,7 +69,6 @@ internal class LoginBinding(
         if (pair.size != 2 || (path != ME && !issuedGeneration && requiresGeneration())) reject()
         val authenticated = request.newBuilder()
             .header("Cookie", pair.joinToString("; ") { "${it.name}=${it.value}" })
-        val writing = request.method != "GET"
         if (writing || path == ME) authenticated.header("x-csrf-token", pair.single { it.name == ApiClient.CSRF_COOKIE }.value)
         if (writing) generation?.let { authenticated.header(GENERATION, it) }
         return chain.proceed(authenticated.build())
@@ -86,7 +89,7 @@ internal class LoginBinding(
             }
             if (path == HEALTH || path == STATE || path == LOGOUT) return response
             if (phase.get() == Phase.Closed || phase.get() == Phase.SigningOut) throw LoginRejected()
-            val denied = response.code == 403 && (path == ME || response.errorCode() in setOf("csrf", "cross-origin"))
+            val denied = active && response.code == 403 && (path == ME || response.errorCode() in setOf("csrf", "cross-origin"))
             if (!issuing && (response.code == 401 || denied)) reject()
             if (response.isSuccessful && (issuing || path == ME)) {
                 val values = response.headers.values(GENERATION)
@@ -95,7 +98,8 @@ internal class LoginBinding(
                     if ((active || issuedGeneration) && value != generation) reject(strict = true)
                     rememberStrict()
                     if (!active) generation = value
-                } else if (issuedGeneration || requiresGeneration()) reject()
+                } else if (issuedGeneration || ((issuing || active) && requiresGeneration())) reject()
+                // An unbound restore may verify again. bind() still requires a generation for a known strict site.
                 if (active && response.userEmail() != owner) reject()
             }
             val received = Cookie.parseAll(origin, response.headers).filter { it.name == "bangent_session" || it.name == ApiClient.CSRF_COOKIE }

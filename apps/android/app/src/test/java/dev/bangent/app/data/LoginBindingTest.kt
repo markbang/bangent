@@ -204,6 +204,96 @@ class LoginBindingTest {
     }
 
     @Test
+    fun `a pre-update account file survives an outage a switch and strict recovery without new credentials`() = runBlocking {
+        val other = MockWebServer()
+        other.start()
+        try {
+            val second = originOf(other.url("/"))
+            fun legacyEntry(site: String, host: String, id: Int) = """{
+                "origin":"$site","email":"$email","cookies":[
+                {"name":"bangent_session","value":"s$id","domain":"$host","path":"/","hostOnly":true,"secure":true,"httpOnly":true,"expiresAt":253402300799999},
+                {"name":"bangent_csrf","value":"c$id","domain":"$host","path":"/","hostOnly":true,"secure":true,"httpOnly":false,"expiresAt":253402300799999}]
+            }"""
+            store.encoded = """{"activeOrigin":"$origin","entries":[
+                ${legacyEntry(origin, server.url("/").host, 7)},${legacyEntry(second, other.url("/").host, 8)}]}"""
+            val original = store.encoded
+            live.add(7)
+            repeat(2) { other.enqueue(json(user)) }
+            val offline = AtomicBoolean(true)
+            val network = http.newBuilder().addInterceptor { chain ->
+                if (offline.get() && chain.request().url.port == server.port) throw UnknownHostException()
+                chain.proceed(chain.request())
+            }.build()
+            val accounts = AccountSession(store, this, network)
+            assertEquals(AppFailure.Unreachable, accounts.await<AuthState.Accounts>().error)
+            assertTrue(store.encoded == original)
+            assertEquals(listOf(origin, second), accounts.accounts.value.map { it.origin })
+            accounts.select(second)
+            val previous = accounts.await<AuthState.SignedIn>()
+            assertEquals(second, previous.baseUrl)
+            assertEquals(2, other.requestCount)
+            repeat(2) {
+                val request = other.takeRequest()
+                assertEquals("/api/auth/me", request.url.encodedPath)
+                assertTrue(request.headers["x-csrf-token"] == "c8")
+                assertTrue(request.headers["Cookie"]?.split("; ")?.toSet() == setOf("bangent_session=s8", "bangent_csrf=c8"))
+            }
+            offline.set(false)
+            accounts.select(origin)
+            val current = accounts.await<AuthState.SignedIn>()
+            assertEquals(origin, current.baseUrl)
+            assertEquals(AppFailure.Unauthorized, runCatching { previous.api.saveDraft("s", "stale") }.exceptionOrNull())
+            assertEquals(2, other.requestCount)
+            current.api.saveDraft("s", "recovered")
+            assertEquals("recovered", current.api.snapshot("s").draft)
+            assertEquals(listOf("GET /api/auth/me", "PUT $session/draft", "GET $session"), received)
+            assertEquals(setOf(origin), store.load().strictOrigins)
+            assertEquals(listOf(2, 2), store.load().entries.map { it.cookies.size })
+        } finally {
+            other.close()
+        }
+    }
+
+    @Test
+    fun `a forbidden restore retains the login and one missing header still requires strict verification`() = runBlocking {
+        AccountSession(store, this, http).signIn()
+        val original = store.encoded
+        intercept = { request, _ ->
+            if (request.url.encodedPath == "/api/auth/me") json("""{"error":{"code":"cross-origin"}}""", 403) else null
+        }
+        val restored = AccountSession(store, this, http)
+        assertEquals(403, (restored.await<AuthState.Accounts>().error as? AppFailure.Http)?.status)
+        assertTrue(store.encoded == original)
+        intercept = { _, _ -> null }
+        val checks = AtomicInteger()
+        identity = { _, id -> if (checks.incrementAndGet() == 1) emptyList() else listOf(generation(id)) }
+        restored.select(origin)
+        val current = restored.await<AuthState.SignedIn>().api
+        assertEquals(2, checks.get())
+        current.saveDraft("s", "verified")
+        assertEquals("verified", draft)
+        assertEquals(1, serial.get())
+        assertEquals(1, committed.size)
+    }
+
+    @Test
+    fun `a transport follow-up may recover a read but never dispatch the same project creation twice`() = runBlocking {
+        val api = AccountSession(store, this, http).signIn()
+        val firstRead = AtomicBoolean(true)
+        intercept = { request, _ ->
+            if (request.url.encodedPath == "/api/projects" ||
+                (request.url.encodedPath == session && firstRead.getAndSet(false))) {
+                MockResponse.Builder().code(503).addHeader("Retry-After", "0").body("{}").build()
+            } else null
+        }
+        assertTrue(runCatching { api.createProject("once") }.isFailure)
+        assertEquals(1, received.count { it == "POST /api/projects" })
+        api.saveDraft("s", "still active")
+        assertEquals("still active", api.snapshot("s").draft)
+        assertEquals(2, received.count { it == "GET $session" })
+    }
+
+    @Test
     fun `one absent header cannot select legacy and a changed generation never rebinds`() = runBlocking {
         identity = { path, id -> if (path.endsWith("/me")) listOf(generation(id)) else emptyList() }
         val accounts = AccountSession(store, this, http)

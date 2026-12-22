@@ -86,6 +86,7 @@
     <string name="status_unread_error">Failed</string>
     <string name="status_exited">Stopped</string>
     <string name="session_expired">Session changed or expired. Sign in again.</string>
+    <string name="login_verification_failed">Couldn’t verify this session. Sign in again. If this persists, check that the server and proxy pass the login generation header.</string>
     <string name="logout_unconfirmed">Removed from this device. Couldn’t confirm sign-out on the server.</string>
     <string name="expand">Show more</string>
     <string name="collapse">Show less</string>
