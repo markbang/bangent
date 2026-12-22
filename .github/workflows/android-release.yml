@@ -71,6 +71,7 @@ jobs:
           checksums=$(sha256sum "${assets[@]}")
           bash scripts/verify-release.sh "$version" "${assets[@]}"
           printf '%s\n' "$checksums" > "$RUNNER_TEMP/release.sha256"
+          printf 'Verified release assets (SHA-256):\n%s\n' "$checksums"
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
