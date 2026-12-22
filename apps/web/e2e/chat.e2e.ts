@@ -4,7 +4,7 @@ import { expect, test } from '@playwright/test';
 import type { Locator, Page } from '@playwright/test';
 import { iconNames } from '../../../packages/ui/src/icon-names'
 import { parseCursor, previewTextLimit } from '@bangent/sdk'
-import type { PromptBody } from '@bangent/sdk'
+import type { PromptBody, SessionHistory } from '@bangent/sdk'
 import { loginOwner, ownerClient, signInAgain } from './owner-client'
 import { e2eWorkspace } from './owner'
 
@@ -2250,7 +2250,8 @@ test('finds an old repeated match without backfilling history or disturbing the 
   const api = await ownerApi(page)
   const session = await api.sessions.create({ project: 'app' })
   const line = `\n${'Pagination filler. '.repeat(8).trimEnd()}`
-  for (const text of [`oldest first; oldest second.${line.repeat(1000)}`, `newest${line.repeat(160)}`]) {
+  const repeated = 'oldest first; oldest second.'
+  for (const text of [`${repeated}${line.repeat(1000)}`, `newest${line.repeat(160)}`]) {
     await api.sessions.prompt(session.id, { text })
     await expect.poll(async () => {
       const { view } = await api.sessions.get(session.id)
@@ -2277,7 +2278,7 @@ test('finds an old repeated match without backfilling history or disturbing the 
     if (url.pathname === historyPath) {reads.push(url)}
   })
   // Hold the first real response at the fetch boundary, even after its caller cancels.
-  await page.addInitScript((path) => {
+  await page.addInitScript(({ path, repeated }) => {
     const browser: Window = window
     const fetch = browser.fetch
     let first = true
@@ -2285,18 +2286,30 @@ test('finds an old repeated match without backfilling history or disturbing the 
       if (!first || typeof input !== 'string' || !input.startsWith(`${path}?`)) {return fetch(input, init)}
       first = false
       const response = await fetch(input, init)
-      const payload: unknown = await response.json()
+      const bytes = await response.arrayBuffer()
       await new Promise<void>((resolve) => {
         window.addEventListener('release-late-history', () => resolve(), { once: true })
         document.body.dataset.lateHistory = 'held'
       })
-      response.json = async () => {
-        requestAnimationFrame(() => requestAnimationFrame(() => { document.body.dataset.lateHistory = 'delivered' }))
-        return payload
+      // The login guard can rewrap the stream. Observe successful decoding of this page, not the original Response.
+      const tag = 'x-test-late-history'
+      const headers = new Headers(response.headers)
+      headers.set(tag, '1')
+      const json = Response.prototype.json
+      Response.prototype.json = function () {
+        if (!this.headers.has(tag)) {return json.call(this)}
+        Response.prototype.json = json
+        return json.call(this).then((history: SessionHistory) => {
+          const saved = history.messages?.at(-1)
+          if (this.ok && saved?.role === 'user' && JSON.stringify(saved.content).includes(repeated)) {
+            requestAnimationFrame(() => requestAnimationFrame(() => { document.body.dataset.lateHistory = 'delivered' }))
+          }
+          return history
+        })
       }
-      return response
+      return new Response(bytes, { status: response.status, headers })
     }
-  }, historyPath)
+  }, { path: historyPath, repeated })
   await page.goto(`/s/${session.id}`)
   await sessionReady(page)
   await expect(lastAssistantText(page)).toContainText('ack: newest')
@@ -2331,6 +2344,7 @@ test('finds an old repeated match without backfilling history or disturbing the 
   await expect(match).toHaveText('oldest')
   await expect(location.getByTestId('user-message')).toHaveAttribute('data-turn', `m${firstHit.messageIndex}`)
   await expect.poll(() => match.evaluate((node) => node.nextSibling?.textContent?.slice(0, 8))).toBe(' second.')
+  expect(await body.getAttribute('data-late-history')).toBe('held')
   await page.evaluate(() => { window.dispatchEvent(new Event('release-late-history')) })
   await expect(body).toHaveAttribute('data-late-history', 'delivered')
   expect(await match.evaluate((node) => node.nextSibling?.textContent?.slice(0, 8))).toBe(' second.')
