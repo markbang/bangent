@@ -1,10 +1,9 @@
 import { TextInput } from '@bangent/ui'
 import { createFileRoute } from '@tanstack/react-router'
 import { useState, useEffect, useLayoutEffect } from 'react'
-import { lockForConflict } from '../api-fetch'
 import { login, prepareLogin } from '../auth/auth-client'
 import { AuthPage } from '../auth/auth-page'
-import { finishSignOut, reachedLogin } from '../auth/sign-out'
+import { finishSignOut, reachedLogin, requireFreshLogin } from '../auth/sign-out'
 import { useI18n } from '../i18n/locale'
 
 export const Route = createFileRoute('/login')({
@@ -20,10 +19,19 @@ function LoginPage() {
   useLayoutEffect(() => {
     reachedLogin()
     const request = new AbortController()
+    const deadline = setTimeout(() => {
+      request.abort()
+      requireFreshLogin('unverified')
+    }, 10_000)
     void prepareLogin(request.signal).then(() => {
       if (!request.signal.aborted) {setReady(true)}
-    }, () => {if (!request.signal.aborted) {lockForConflict()}})
-    return () => request.abort()
+    }, () => {
+      if (!request.signal.aborted) {requireFreshLogin('unverified')}
+    }).finally(() => clearTimeout(deadline))
+    return () => {
+      clearTimeout(deadline)
+      request.abort()
+    }
   }, [])
   useEffect(() => { document.title = `${t('auth.signIn')} · bangent` }, [t])
   return (
@@ -33,9 +41,10 @@ function LoginPage() {
       testId="login"
       ready={ready}
       onSubmit={async signal => {
-        const target = await login(email, password, signal)
+        const result = await login(email, password, signal)
         signal.throwIfAborted()
-        window.location.replace(finishSignOut() ? '/' : target)
+        if (typeof result !== 'string') {return requireFreshLogin(result.issue)}
+        window.location.replace(finishSignOut() ? '/' : result)
       }}
     >
       <TextInput label={t('common.email')} type="email" name="email" autoComplete="username" testId="login-email" required autoFocus value={email} onChange={(event) => setEmail(event.target.value)} />

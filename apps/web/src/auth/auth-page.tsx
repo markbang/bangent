@@ -36,16 +36,24 @@ const styles = create({
   },
 })
 
+const signOutTitle = {
+  changed: 'auth.changed',
+  expired: 'auth.expired',
+  unverified: 'auth.unverified',
+  pending: 'auth.signingOut',
+  uncertain: 'auth.uncertain',
+} as const
+
 export function SignOutPage({ state }: { state: SignOutState }) {
   const { t } = useI18n()
-  const title = state === 'changed' ? t('auth.changed') : state === 'pending' ? t('auth.signingOut') : t('auth.uncertain')
+  const title = t(signOutTitle[state])
   return (
     <main {...props(page.column, styles.main)}>
       <BrandMark />
       <h1 aria-live="polite" {...props(page.title, styles.title)}>{title}</h1>
       {state === 'uncertain' ? <Button autoFocus variant="fill" onClick={retrySignOut}>{t('auth.retrySignOut')}</Button> : null}
       {state !== 'pending' ? (
-        <Button autoFocus={state === 'changed'} variant={state === 'changed' ? 'fill' : 'quiet'} onClick={() => window.location.replace('/login?reauth=1')}>{t('auth.signInAgain')}</Button>
+        <Button autoFocus={state !== 'uncertain'} variant={state === 'uncertain' ? 'quiet' : 'fill'} onClick={() => window.location.replace('/login?reauth=1')}>{t('auth.signInAgain')}</Button>
       ) : null}
     </main>
   )

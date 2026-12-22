@@ -3,7 +3,8 @@ import { actionSignal, loginCheckForEntry, loginConflict, originalLogin, retireW
 import { identify, ViewerContext } from './auth-client'
 
 const key = 'bangent:sign-out'
-export type SignOutState = 'pending' | 'uncertain' | 'changed'
+type LoginIssue = 'expired' | 'unverified'
+export type SignOutState = 'pending' | 'uncertain' | 'changed' | LoginIssue
 let state: SignOutState | undefined
 let marker: string | undefined
 
@@ -43,6 +44,14 @@ if (typeof window !== 'undefined') {
     remember('changed')
     update('changed')
   })
+}
+
+/** Leave a login fence, never a proof that could retry revocation. A confirmed conflict takes precedence. */
+export function requireFreshLogin(issue: LoginIssue) {
+  if (state) {return}
+  retireWorkspace()
+  remember('changed')
+  update(issue)
 }
 
 /** Keep the fence through /login: a racing login can redirect the old tab to a private page instead. */

@@ -79,10 +79,25 @@ async function submit(kind: 'setup' | 'login', email: string, password: string, 
       else if (!sameDocumentLogin() || (replacing && response.status === 403)) {conflict()}
       return response
     } })
-    await client.auth[kind]({ email, password })
+    try {
+      await client.auth[kind]({ email, password })
+    } catch (error) {
+      if (kind === 'setup') {throw error}
+      signal.throwIfAborted()
+      if (error instanceof ApiError) {
+        if (replacing && error.status === 401 && error.code === 'unauthorized') {return { issue: 'expired' as const }}
+        if (error.status < 500) {throw error}
+      }
+      return { issue: 'unverified' as const }
+    }
     const csrf = csrfValue()
     if (!csrf || originalLogin() || !issued) {conflict()}
-    const current = await identity(new Headers({ [csrfHeader]: csrf }), signal).catch(conflict)
+    const current = await identity(new Headers({ [csrfHeader]: csrf }), signal).catch(() => {
+      if (kind === 'setup') {conflict()}
+      return undefined
+    })
+    signal.throwIfAborted()
+    if (!current) {return { issue: 'unverified' as const }}
     if (current !== issued || csrf !== csrfValue()) {conflict()}
     const nonce = crypto.randomUUID()
     const hash = await fingerprint(`bangent:history:${nonce}:${csrf}:${issued}`)
