@@ -4,6 +4,7 @@ import type { JSHandle, Page } from '@playwright/test'
 import { createClient, parseCursor } from '@bangent/sdk'
 
 import { ownerClient } from './owner-client'
+import { watchReadingEntry } from './reading-entry-probe'
 
 async function fixture(page: Page, origin: string) {
   const api = (await ownerClient(page.context(), origin)).sessions
@@ -212,24 +213,127 @@ test('returns to an ordinary position across reopen, a session switch, and brows
     await denied.getByTestId('composer-input').fill('Draft with browser storage denied')
     await expect(denied.getByTestId('composer-input')).toHaveValue('Draft with browser storage denied')
   } finally {await withoutStorage.close()}
+})
 
-  await api.setShared(alpha, true)
-  await page.evaluate((entries) => { for (const [key, value] of entries) {localStorage.setItem(key, value)} }, saved)
-  await page.addInitScript((keys) => {
-    const get = Storage.prototype.getItem
-    const set = Storage.prototype.setItem
-    const note = (key: string) => {
-      if (keys.includes(key)) {performance.mark('accessed-owner-reading-position')}
-    }
-    Storage.prototype.getItem = function (key) { note(key); return get.call(this, key) }
-    Storage.prototype.setItem = function (key, value) { note(key); set.call(this, key, value) }
-  }, saved.map(([key]) => key))
-  await page.context().clearCookies()
+const entries = (page: Page) => page.evaluate(() => Object.entries<string>(localStorage).sort(([a], [b]) => a.localeCompare(b)))
+
+async function savedReading(page: Page, origin: string, title: string) {
+  const { api, create, turn } = await fixture(page, origin)
+  const id = await create(title)
+  for (let i = 0; i < 15; i++) {await turn(id, `QuietAlpha-${i} ${line.repeat(8)}`)}
+  const ui = thread(page)
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.goto(`/s/${id}`)
+  await ui.ready(id, 'QuietAlpha-14')
+  await ui.tail()
+  const target = await ui.offTail()
   await page.reload()
-  await expect(page.getByRole('heading', { name: 'Reading position alpha' })).toBeVisible()
-  await expect(page.getByText(/QuietAlpha-14/).first()).toBeVisible()
-  expect(await page.evaluate(() => performance.getEntriesByName('accessed-owner-reading-position').length)).toBe(0)
-  expect(await storage()).toEqual(saved)
+  await ui.ready(id, 'QuietAlpha-14')
+  await expect.poll(async () => {
+    const found = await ui.read()
+    return found.id === target.id && found.marker === target.marker && Math.abs(found.offset - target.offset) <= 2
+  }).toBe(true)
+  expect(ui.reads).toHaveLength(0)
+  const saved = await entries(page)
+  expect(saved.some(([key, value]) => key.startsWith('bangent:reading-position:v2:') && value.includes(`:${id}:`))).toBe(true)
+  return { api, id, ui, saved }
+}
+
+test.describe('reading a shared session across the login boundary', () => {
+  let probe: Awaited<ReturnType<typeof watchReadingEntry>> | undefined
+  test.afterEach(async () => {
+    const info = test.info()
+    if (probe && info.status !== 'passed') {
+      const body = JSON.stringify(await probe.report())
+      process.stdout.write(`reading-entry-order ${body}\n`)
+      await info.attach('reading-entry-order', { contentType: 'application/json', body })
+    }
+    probe = undefined
+  })
+
+  test('a fresh guest link reads the shared transcript without touching a valid owner position', async ({ page, browser, baseURL }) => {
+    const title = 'Reading position alpha'
+    const { api, id, saved } = await savedReading(page, baseURL!, title)
+    await api.setShared(id, true)
+    const localStorage = saved.map(([name, value]) => ({ name, value }))
+    const guest = await browser.newContext({ baseURL, storageState: { cookies: [], origins: [{ origin: baseURL!, localStorage }] } })
+    try {
+      const state = await guest.storageState()
+      expect(state.cookies.length).toBe(0)
+      const seeded = state.origins.find(item => item.origin === baseURL)?.localStorage.map(({ name, value }) => [name, value])
+      expect(JSON.stringify(seeded?.sort(([a], [b]) => a.localeCompare(b))) === JSON.stringify(saved)).toBe(true)
+      const tab = await guest.newPage()
+      probe = await watchReadingEntry(tab)
+      await tab.goto(`/s/${id}`)
+      await expect(tab.getByRole('heading', { name: title })).toBeVisible()
+      await expect(tab.getByText(/QuietAlpha-14/).first()).toBeVisible()
+      expect(JSON.stringify(await entries(tab)) === JSON.stringify(saved)).toBe(true)
+      const { events, dropped } = await probe.report()
+      expect(dropped).toBe(0)
+      const kinds = events.map(event => event.kind)
+      expect(kinds).toContain('unmarked')
+      expect(kinds).toContain('watching-storage')
+      expect(kinds).toContain('guest-read')
+      expect(kinds.filter(kind => ['getItem', 'setItem', 'removeItem', 'clear', 'api-write'].includes(kind))).toEqual([])
+    } finally {await guest.close()}
+  })
+
+  for (const reload of [false, true]) {
+    test(reload ? 'immediate reload races cookie loss on the marked entry' : 'losing login locks the marked entry before leaving for neutral sign-in', async ({ page, baseURL }) => {
+      const title = reload ? 'Reading during reload' : 'Reading during login loss'
+      const { api, id, ui, saved } = await savedReading(page, baseURL!, title)
+      if (reload) {
+        await ui.jump.click()
+        await ui.tail()
+        await page.reload()
+        await ui.ready(id, 'QuietAlpha-14')
+        await ui.tail()
+      }
+      await api.setShared(id, true)
+      if (reload) {
+        await page.evaluate(entries => {for (const [key, value] of entries) {localStorage.setItem(key, value)}}, saved)
+      }
+      probe = await watchReadingEntry(page)
+      expect(probe.marked).toBe(true)
+      const release = Promise.withResolvers<void>()
+      if (!reload) {await page.route('**/login', async route => {await release.promise; await route.continue()})}
+      try {
+        probe.record('clear-start')
+        await page.context().clearCookies()
+        probe.record('clear-done')
+        if (reload) {
+          probe.record('reload-call')
+          const response = await page.reload().catch((error: unknown) => {
+            probe?.record('reload-error')
+            throw error
+          })
+          probe.record('reload-return')
+          expect(response !== null).toBe(true)
+        } else {
+          // A real input also exercises the guard on browsers that don't signal CookieStore changes.
+          await page.keyboard.press('Tab')
+          await expect.poll(() => page.evaluate(old => document.body.inert && getComputedStyle(document.body).visibility === 'hidden'
+            && document.title === 'bangent' && !document.body.innerText.includes(old) && !document.body.innerText.includes('QuietAlpha')
+            && !document.querySelector('[data-testid="chat-page"]'), title)).toBe(true)
+        }
+      } finally {release.resolve()}
+      await expect(page).toHaveURL('/login')
+      await expect(page.getByTestId('login')).toBeVisible()
+      await expect(page.getByTestId('chat-page')).toHaveCount(0)
+      expect(await page.evaluate(old => !document.title.includes(old) && !document.body.innerText.includes(old)
+        && !document.body.innerText.includes('QuietAlpha'), title)).toBe(true)
+      const { events, dropped } = await probe.report()
+      expect(dropped).toBe(0)
+      const kinds = events.map(event => event.kind)
+      expect(kinds).toContain('marked')
+      expect(kinds.filter(kind => ['guest-read', 'api-write', 'setItem', 'clear'].includes(kind))).toEqual([])
+      if (!reload) {
+        expect(kinds).toContain('locked')
+        expect(kinds).toContain('removeItem')
+        expect((await entries(page)).some(([key]) => key.startsWith('bangent:reading-position:'))).toBe(false)
+      }
+    })
+  }
 })
 
 test('keeps the saved row when a taller viewport needs an append missing from the preview', async ({ page, baseURL }) => {
