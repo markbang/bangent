@@ -24,10 +24,11 @@ export const diagnoseDeletion: TestFixture<Page, { page: Page }> = async ({ page
   const timer = setInterval(tick, 250)
   let lastSample: Array<number> | undefined
   const receive = async (row: Array<number>) => {
-    if (!stages.has(page) || !Array.isArray(row) || row.length !== 14 ||
-      !row.every((value, i) => Number.isSafeInteger(value) && value >= 0 && value <= (i < 2 ? 120_000 : 255))) {return false}
+    if (!stages.has(page) || !Array.isArray(row) || row.length !== 16 ||
+      !row.every((value, i) => Number.isSafeInteger(value) && value >= 0 && value <= (i < 2 || i >= 14 ? 120_000 : 255))) {return false}
     const sample = [ms(), ...row]
-    if (row[2] || !lastSample || (row[1] > 500 && row[1] > lastSample[2]) || sample.slice(4).some((value, i) => value !== lastSample?.[i + 4])) {
+    // Fresh box times alone update the last sample, not the change history.
+    if (row[2] || !lastSample || (row[1] > 500 && row[1] > lastSample[2]) || sample.slice(4, -2).some((value, i) => value !== lastSample?.[i + 4])) {
       if (changes.length === 20) {changes.splice(changes.findIndex((item, i) => i >= 4 && !item[3]), 1)}
       changes.push(sample)
     }
@@ -51,8 +52,8 @@ export const diagnoseDeletion: TestFixture<Page, { page: Page }> = async ({ page
     tick()
     process.stderr.write(`narrow-deletion ${JSON.stringify({
       status: info.status, testMs: info.duration, bodyMs: ms(), workerMaxGapMs: maxGap, gapEnd, steps,
-      fields: 'workerMs pageMs pageMaxGapMs event focus [generation detached lastMotion lastView blocked]x2(sheet,actions)',
-      event: '0 sample 1 actions 2 cancel 3 nextFrame', focus: '0 body 1 actions 2 sheet 3 opener 4 dialog 5 other',
+      fields: 'workerMs pageMs pageMaxGapMs event focus [generation detached lastMotion lastView blocked]x2(sheet,actions) sheetBoxPageMs actionsBoxPageMs',
+      event: '0 sample 1 actionsClickCapture 2 dialogFormButtonClickCapture 3 nextFrame', focus: '0 body 1 actions 2 sheet 3 opener 4 dialog 5 other',
       motion: '0 unknown 1 firstBox 2 changed 3 repeatedBox', inView: '0 unknown 1 none 2 some',
       changes, lastSample: lastSample ?? 'unobserved',
     })}\n`)
@@ -63,9 +64,11 @@ function observeSheet(send: (row: Array<number>) => Promise<boolean>) {
   const start = performance.now()
   let lastTick = start
   let maxGap = 0
+  let stopped = false
   const body = document.body
   const boxes = new IntersectionObserver(entries => sample(0, entries))
-  const track = () => {
+  const lastBoxMs = [0, 0]
+  const track = (slot: 0 | 1) => {
     let previous: Element | null = null
     let generation = 0
     let prior: IntersectionObserverEntry | undefined
@@ -87,13 +90,15 @@ function observeSheet(send: (row: Array<number>) => Promise<boolean>) {
         // A fresh async observation also measures motion wholly inside the viewport.
         boxes.observe(node)
       }
+      lastBoxMs[slot] = prior ? Math.round(prior.time - start) : 0
       const inView = !prior ? 0 : prior.intersectionRatio > 0 ? 2 : 1
       return [node ? generation : 0, detached, motion, inView, node?.closest('[inert],[hidden],[aria-hidden="true"],:disabled') ? 1 : 0]
     }
   }
-  const sheetState = track()
-  const buttonState = track()
+  const sheetState = track(0)
+  const buttonState = track(1)
   function sample(event: number, entries?: Array<IntersectionObserverEntry>) {
+    if (stopped) {return}
     boxes.disconnect()
     const now = performance.now()
     maxGap = Math.max(maxGap, now - lastTick)
@@ -104,13 +109,13 @@ function observeSheet(send: (row: Array<number>) => Promise<boolean>) {
     const focus = !active || active === body ? 0 : button?.contains(active) ? 1 : sheet?.contains(active) ? 2
       : active.closest('[data-testid="sessions-trigger"]') ? 3 : active.closest('[role="dialog"]') ? 4 : 5
     void send([Math.round(now - start), Math.round(maxGap), event, focus,
-      ...sheetState(sheet, entries), ...buttonState(button, entries)]).then(keep => { if (!keep) {stop()} }).catch(stop)
+      ...sheetState(sheet, entries), ...buttonState(button, entries), ...lastBoxMs]).then(keep => { if (!keep) {stop()} }).catch(stop)
   }
   function isControlTarget(target: EventTarget | null): target is Element {
     return !!target && target !== body && 'closest' in target && typeof target.closest === 'function'
   }
   function click({ target }: MouseEvent) {
-    if (!isControlTarget(target)) {return}
+    if (stopped || !isControlTarget(target)) {return}
     if (target.closest('[data-testid="project-actions"]')) {sample(1)}
     if (target.closest('[role="dialog"] form button[type="button"]')) {
       sample(2)
@@ -120,6 +125,7 @@ function observeSheet(send: (row: Array<number>) => Promise<boolean>) {
   let frame = 0
   const timer = setInterval(() => sample(0), 250)
   function stop() {
+    stopped = true
     clearInterval(timer)
     cancelAnimationFrame(frame)
     boxes.disconnect()
