@@ -11,6 +11,7 @@ import { clientIpOf } from '../../src/forwarded'
 import { SessionStore } from '../../../agent/src/sessions/session-store'
 import { UsageStore } from '../../../agent/src/usage/usage-store'
 import { idlePi, testApp } from '../helpers'
+import { loginGenerationHeader } from '@bangent/protocol'
 import { sessionHeaders } from './helpers'
 
 const email = 'Owner@Example.test'
@@ -50,13 +51,19 @@ const cookieOf = (response: Response, name: string) =>
     ?.split(';')[0]!
     .slice(name.length + 1)
 
+const sessionOf = (response: Response) => ({
+  sessionId: cookieOf(response, 'bangent_session')!,
+  csrfToken: cookieOf(response, 'bangent_csrf')!,
+  generation: response.headers.get(loginGenerationHeader)!,
+})
+
 async function setUp(s: Server) {
   const response = await s.json('POST', '/api/auth/setup', { email, password })
   expect(response.status).toBe(201)
-  return { response, session: { sessionId: cookieOf(response, 'bangent_session')!, csrfToken: cookieOf(response, 'bangent_csrf')! } }
+  return { response, session: sessionOf(response) }
 }
 
-type Session = { sessionId: string; csrfToken: string }
+type Session = ReturnType<typeof sessionOf>
 
 function as(s: Server, session: Session, path: string, init: RequestInit = {}) {
   const request = new Request(`${origin}${path}`, init)
@@ -209,14 +216,16 @@ describe('sessions', () => {
   test('login rotates the session id; logout ends the old cookie at once', async () => {
     const s = server()
     const { session: setupSession } = await setUp(s)
-    const login = await s.json('POST', '/api/auth/login', { email, password }, { cookie: `bangent_session=${setupSession.sessionId}` })
-    const session = { sessionId: cookieOf(login, 'bangent_session')!, csrfToken: cookieOf(login, 'bangent_csrf')! }
-    expect(session.sessionId).not.toBe(setupSession.sessionId)
+    const login = await as(s, setupSession, '/api/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) })
+    expect(login.status).toBe(200)
+    const session = sessionOf(login)
+    expect(session.generation === setupSession.generation).toBe(false)
+    expect(session.sessionId === setupSession.sessionId).toBe(false)
     expect((await as(s, setupSession, '/api/sessions')).status).toBe(401)
     expect((await as(s, session, '/api/sessions')).status).toBe(200)
     const logout = await as(s, session, '/api/auth/logout', { method: 'POST' })
     expect(logout.status).toBe(200)
-    expect(logout.headers.getSetCookie().some((c) => c.startsWith('bangent_session=;'))).toBe(true)
+    expect(logout.headers.has('set-cookie')).toBe(false)
     expect((await as(s, session, '/api/sessions')).status).toBe(401)
   })
 
@@ -224,7 +233,7 @@ describe('sessions', () => {
     const s = server()
     const { session: original } = await setUp(s)
     const login = await s.json('POST', '/api/auth/login', { email, password })
-    const other = { sessionId: cookieOf(login, 'bangent_session')!, csrfToken: cookieOf(login, 'bangent_csrf')! }
+    const other = sessionOf(login)
     const path = '/api/auth/logout/revoke'
     const request = new Request(origin + path, { method: 'POST' })
     const headers = sessionHeaders(request, other)
@@ -252,7 +261,7 @@ describe('sessions', () => {
     expect((await as(s, session, '/api/sessions')).status).toBe(401)
 
     const login = await s.json('POST', '/api/auth/login', { email, password })
-    const fresh = { sessionId: cookieOf(login, 'bangent_session')!, csrfToken: cookieOf(login, 'bangent_csrf')! }
+    const fresh = sessionOf(login)
     for (let i = 0; i < 6; i++) {
       now += 30 * 60 * 1000
       expect((await as(s, fresh, '/api/sessions')).status).toBe(i < 5 ? 200 : 401)
@@ -268,7 +277,7 @@ describe('sessions', () => {
     db.run(`UPDATE auth_sessions SET last_seen_at = ${Date.now() - 7 * 24 * 60 * 60 * 1000 - 1}`)
     expect((await as(s, session, '/api/sessions')).status).toBe(401)
     const login = await s.json('POST', '/api/auth/login', { email, password })
-    const fresh = { sessionId: cookieOf(login, 'bangent_session')!, csrfToken: cookieOf(login, 'bangent_csrf')! }
+    const fresh = sessionOf(login)
     db.run(`UPDATE auth_sessions SET created_at = ${Date.now() - 30 * 24 * 60 * 60 * 1000 - 1}`)
     expect((await as(s, fresh, '/api/sessions')).status).toBe(401)
     db.close()
@@ -321,7 +330,7 @@ describe('ownership', () => {
     expect((await as(s, session, '/api/sessions/session-other/prompt', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"text":"hi"}' })).status).toBe(404)
 
     const otherLogin = new Database(s.path)
-    const forged = { sessionId: 'forged-session-of-other', csrfToken: 'c' }
+    const forged = { sessionId: 'forged-session-of-other', csrfToken: 'c', generation: 'not-owner' }
     const hashed = new Bun.CryptoHasher('sha256').update(forged.sessionId).digest('hex')
     otherLogin.run(`INSERT INTO auth_sessions (session_hash, user_id, csrf_token, created_at, last_seen_at) VALUES ('${hashed}', 'user-other', 'c', ${Date.now()}, ${Date.now()})`)
     otherLogin.close()
@@ -349,6 +358,8 @@ describe('pages', () => {
       'serve',
     ])
     const cookie = `bangent_session=${session.sessionId}`
+    expect(where(page('/login?reauth=1', cookie))).toBe('serve')
+    expect(where(page('/login?reauth=1'))).toBe('serve')
     expect(['/', '/settings', '/login', '/login?next=/settings', '/setup'].map((path) => where(page(path, cookie)))).toEqual(['serve', 'serve', '302 /', '302 /settings', '302 /'])
   })
 

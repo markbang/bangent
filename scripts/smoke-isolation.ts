@@ -3,6 +3,7 @@ import { expect } from 'bun:test'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { loginGenerationHeader } from '../packages/protocol/src'
 import { createClient } from '../packages/sdk/src/client'
 
 const root = mkdtempSync(join(tmpdir(), 'bangent-isolation-'))
@@ -39,14 +40,16 @@ try {
   let server = startApi()
   await Promise.all([ready(`${api}/api/health`), ready(`${agent}/health`), ready(`${sandbox}/health`)])
   expect((await fetch(`${agent}/api/config`, { headers: { 'x-bangent-owner': 'unverified' } })).status, 'owner header alone must not authorize').toBe(401)
-  let cookie = '', csrf = ''
+  let cookie = '', csrf = '', generation = ''
   const client = createClient({ baseUrl: api, fetch: async (url, init) => {
     const headers = new Headers(init.headers)
     headers.set('origin', api); headers.set('cookie', cookie); headers.set('x-csrf-token', csrf)
+    if (generation) {headers.set(loginGenerationHeader, generation)}
     const r = await fetch(url, { ...init, headers })
     const pairs = r.headers.getSetCookie().map((line) => line.split(';')[0])
     if (pairs.length) {
       const csrfCookie = required(pairs.find((s) => s.startsWith('bangent_csrf=')), 'missing CSRF cookie')
+      generation = required(r.headers.get(loginGenerationHeader), 'missing login generation')
       cookie = pairs.join('; ')
       csrf = csrfCookie.slice('bangent_csrf='.length)
     }

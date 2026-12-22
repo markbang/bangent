@@ -1,6 +1,6 @@
 import { AuthService } from '../../src/auth/auth';
 import type { AuthOptions, IssuedSession } from '../../src/auth/auth';
-import { csrfCookie, csrfHeader, sessionCookie } from '../../src/auth/http'
+import { csrfCookie, csrfHeader, loginGenerationHeader, sessionCookie } from '@bangent/protocol'
 
 export const ownerEmail = 'owner@example.test'
 export const ownerPassword = 'test-owner-password-1'
@@ -15,18 +15,20 @@ export async function testOwner(options: AuthOptions = {}): Promise<TestOwner> {
   return { auth, userId: result.session.user.id, session: result.session }
 }
 
-/** The headers a same-origin page with this session sends: its cookies, the CSRF header and its Origin. */
-export function sessionHeaders(request: Request, session: Pick<IssuedSession, 'sessionId' | 'csrfToken'>): Headers {
+type Login = Pick<IssuedSession, 'sessionId' | 'csrfToken' | 'generation'>
+
+export function sessionHeaders(request: Request, session: Login): Headers {
   const headers = new Headers(request.headers)
   const cookies = [`${sessionCookie}=${session.sessionId}`, `${csrfCookie}=${session.csrfToken}`]
   headers.set('cookie', [headers.get('cookie'), ...cookies].filter(Boolean).join('; '))
   headers.set(csrfHeader, session.csrfToken)
+  headers.set(loginGenerationHeader, session.generation)
   if (!headers.has('origin')) {headers.set('origin', new URL(request.url).origin)}
   return headers
 }
 
 /** `app` as the signed-in owner's browser calls it. */
-export function signedIn(app: { fetch(request: Request): Response | Promise<Response> }, session: Pick<IssuedSession, 'sessionId' | 'csrfToken'>) {
+export function signedIn(app: { fetch(request: Request): Response | Promise<Response> }, session: Login) {
   return {
     fetch(request: Request): Promise<Response> {
       const init: RequestInit & { duplex?: 'half' } = { headers: sessionHeaders(request, session), method: request.method, signal: request.signal }

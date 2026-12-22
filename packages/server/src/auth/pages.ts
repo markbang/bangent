@@ -28,7 +28,7 @@ const redirect = (location: string) => new Response(null, { status: 302, headers
 
 /**
  * Decides a page request before any app HTML is rendered: `/setup` until the account exists, `/login?next=` without a live
- * session, and the app otherwise; a signed-in visit to `/login` or `/setup` goes to the app. Undefined means serve the page.
+ * session, and the app otherwise. Explicit reauthentication always serves the login page. Undefined means serve the page.
  */
 export function guardPage(request: Request, auth: AuthService, projectEntry?: (request: Request, search: string) => Response | undefined): Response | undefined {
   const url = new URL(request.url)
@@ -38,8 +38,10 @@ export function guardPage(request: Request, auth: AuthService, projectEntry?: (r
     if (page === setupPath) {return undefined}
     return navigation ? redirect(setupPath) : Response.json({ error: { code: 'unauthorized', message: 'Finish setup first.' } }, { status: 401 })
   }
+  if (page === loginPath && navigation && url.searchParams.get('reauth') === '1') {return undefined}
   const signedIn = auth.authenticate(cookieOf(request, sessionCookie))
   const owner = signedIn !== undefined && signedIn.user.id === auth.ownerId()
+  if (owner) {signedIn.touch()}
   if (page === setupPath) {return redirect(owner ? '/' : loginPath)}
   if (page === loginPath) {return owner ? redirect(safeNext(url.searchParams.get('next'))) : undefined}
   if (owner || (navigation && isSessionPage(page))) {return undefined}

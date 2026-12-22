@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from 'bun:test'
 import { join } from 'node:path'
-import { csrfHeader, formatCursor, maxSessionSearchQueryLength, parseCursor, paths } from '@bangent/protocol'
+import { csrfHeader, formatCursor, loginGenerationHeader, maxSessionSearchQueryLength, parseCursor, paths } from '@bangent/protocol'
 import type { AgentMessage, SessionAnswer, SessionSearchAnswer, SessionSearchBody, SessionSearchHit, SessionSearchView, SessionSnapshot, TraceDetails, TraceHistory, TraceSnapshot } from '@bangent/protocol'
 import { createClient } from '@bangent/sdk'
 import { ownerEmail, ownerPassword } from './auth/helpers'
@@ -298,7 +298,7 @@ test('only the owner cookie session with valid CSRF may search; invalid bodies a
   }))
   expect(login.status).toBe(200)
   const cookie = login.headers.getSetCookie().map((part) => part.split(';', 1)[0]).join('; ')
-  const forbidden = await raw({ origin, cookie })
+  const forbidden = await raw({ origin, cookie, [loginGenerationHeader]: required(login.headers.get(loginGenerationHeader), 'login generation') })
   expect(forbidden.status).toBe(403)
   expect(await forbidden.json()).toMatchObject({ error: { code: 'csrf' } })
   expect((await raw({ origin: 'https://elsewhere.test', cookie, [csrfHeader]: 'ignored' })).status).toBe(403)
