@@ -82,5 +82,20 @@ jobs:
           sha256sum "${assets[@]}" | cmp - "$RUNNER_TEMP/release.sha256"
           gh release create "$GITHUB_REF_NAME" --verify-tag \
             --title "Bangent Android $version" \
-            --generate-notes \
+            --latest=false \
+            --notes '### 升级前
+
+          先另存未同步的文字和文件。保持旧服务端运行，先升级到兼容的 APK，确认编辑已同步后再切换到严格服务端。
+
+          严格服务端会拒绝旧 APK（v0.11.0 及更早版本）的所有受 Cookie 保护的写入，包括退出登录。本机移除登录不代表服务端已撤销该会话。
+
+          覆盖安装和 Android Keystore 迁移均未实测，数据可能丢失。
+
+          ### Before upgrading
+
+          Save copies of unsynced text and files first. Keep the old server running while you upgrade to the compatible APK. Check that edits have synced before switching to the strict server.
+
+          The strict server rejects all cookie-protected writes from older APKs (v0.11.0 and earlier), including sign-out. Removing a sign-in locally does not prove the server revoked the session.
+
+          Neither an in-place upgrade nor Android Keystore migration has been tested. Data may be lost.' \
             "${assets[@]}"
