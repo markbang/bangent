@@ -27,6 +27,8 @@ export function protectWorkspace(history: RouterHistory, show: (viewer: Viewer |
   let focus: Element | null = null
   let previewFrame: number | undefined
   let away = false
+  let reload: NavigateEvent | undefined
+  let pendingLogin = false
   let ended = false
   let markingVisit = false
 
@@ -67,11 +69,17 @@ export function protectWorkspace(history: RouterHistory, show: (viewer: Viewer |
     focus = null
     show(undefined)
   }
+  // Retire immediately. Only the redirect belongs to the next document if a reload commits.
+  const redirect = () => {
+    if (!pendingLogin || away || (reload && !reload.defaultPrevented && !reload.signal.aborted)) {return}
+    pendingLogin = false
+    window.location.replace('/login')
+  }
   const replace = () => {
     if (ended) {return}
     retireWorkspace()
     if (viewer?.kind === 'guest') {window.location.reload()}
-    else {window.location.replace('/login')}
+    else {pendingLogin = true; redirect()}
   }
   const reveal = (next: Viewer) => {
     if (next.kind === 'owner') {unlockWorkspace()}
@@ -137,9 +145,20 @@ export function protectWorkspace(history: RouterHistory, show: (viewer: Viewer |
   window.addEventListener(loginEnded, end, options)
   window.addEventListener(loginChanged, replace, options)
   window.addEventListener(loginRequired, resume, options)
+  const stayed = () => {
+    reload = undefined
+    redirect()
+  }
+  window.navigation?.addEventListener('navigate', event => {
+    if (event.navigationType !== 'reload' || event.destination.sameDocument || !event.signal) {return}
+    reload = event
+    event.signal.addEventListener('abort', redirect, { ...options, once: true })
+  }, options)
+  window.navigation?.addEventListener('navigateerror', stayed, options)
+  window.navigation?.addEventListener('navigatesuccess', stayed, options)
   window.addEventListener('pagehide', () => {away = true; suspend()}, options)
   window.addEventListener('pageshow', (event) => {
-    if (away || event.persisted) {away = false; resume()}
+    if (away || event.persisted) {away = false; stayed(); resume()}
   }, options)
   // A sandboxed preview takes window focus. While it owns focus, leaving the browser and
   // returning need not produce another event in this document. Never unlock from a frame.

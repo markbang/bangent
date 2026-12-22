@@ -1,0 +1,27 @@
+import { expect, test } from 'bun:test'
+
+// The transport binds its login once per document. Never reset it in a running workspace.
+function visit(steps: string) {
+  const result = Bun.spawnSync([process.execPath, '--no-install', '--no-env-file', `${import.meta.dir}/workspace-document.ts`, ...steps.split(' ')])
+  if (result.exitCode !== 0) {throw new Error(result.stderr.toString())}
+  return result.stdout.toString().trim()
+}
+
+test('login loss during reload retires the workspace without replacing the pending document', () => {
+  expect(visit('reload loss focus pagehide abort')).toBe('reload loss clear retire focus pagehide abort')
+})
+
+test('a canceled or failed reload leaves the retired document responsible for login once', () => {
+  for (const failure of ['abort', 'navigateerror']) {
+    expect(visit(`reload loss ${failure} focus`)).toBe(`reload loss clear retire ${failure} /login focus`)
+  }
+})
+
+test('a page hidden before login loss waits for restoration, not the next focus', () => {
+  expect(visit('pagehide loss focus pageshow pageshow')).toBe('pagehide loss clear retire focus pageshow /login pageshow')
+})
+
+test('beforeunload alone and an already canceled reload do not suppress a live redirect', () => {
+  expect(visit('unsupported beforeunload loss')).toBe('unsupported beforeunload loss clear retire /login')
+  expect(visit('reload abort loss')).toBe('reload abort loss clear retire /login')
+})
