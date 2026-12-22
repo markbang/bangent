@@ -370,6 +370,7 @@ const en = {
   'auth.uncertain': 'Sign-out not confirmed',
   'auth.retrySignOut': 'Retry sign-out',
   'auth.changed': 'Your sign-in has changed. Close this tab.',
+  'auth.signInAgain': 'Sign in again',
   'auth.setUp': 'Set up bangent',
   'auth.createAccount': 'Create account',
 
@@ -769,6 +770,7 @@ const zh: Record<MessageKey, string> = {
   'auth.uncertain': '尚未确认退出登录',
   'auth.retrySignOut': '重试退出登录',
   'auth.changed': '登录状态已更换，请关闭此标签页。',
+  'auth.signInAgain': '重新登录',
   'auth.setUp': '设置 Bangent',
   'auth.createAccount': '创建账号',
 

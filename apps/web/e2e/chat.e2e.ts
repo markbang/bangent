@@ -3,9 +3,10 @@ import { join } from 'node:path'
 import { expect, test } from '@playwright/test';
 import type { Locator, Page } from '@playwright/test';
 import { iconNames } from '../../../packages/ui/src/icon-names'
-import { createClient, csrfCookie, csrfHeader, parseCursor, previewTextLimit } from '@bangent/sdk'
+import { parseCursor, previewTextLimit } from '@bangent/sdk'
 import type { PromptBody } from '@bangent/sdk'
-import { e2eOwner, e2eWorkspace } from './owner'
+import { loginOwner, ownerClient, signInAgain } from './owner-client'
+import { e2eWorkspace } from './owner'
 
 const screenshotDir = process.env.CHAT_UI_SCREENSHOT_DIR ?? join(process.cwd(), 'docs/spikes/artifacts/chat-ui')
 
@@ -92,21 +93,7 @@ async function expectNoHorizontalOverflow(page: Page) {
   expect(scrollWidth, `scrollWidth ${scrollWidth} must fit innerWidth ${innerWidth}`).toBeLessThanOrEqual(innerWidth)
 }
 
-/** The API as the signed-in owner: the page's cookies, its origin and the CSRF header a page request would add. */
-async function ownerApi(page: Page) {
-  const cookies = await page.context().cookies()
-  const csrf = cookies.find((cookie) => cookie.name === csrfCookie)?.value ?? ''
-  return createClient({
-    baseUrl: 'http://127.0.0.1:3100',
-    fetch: (input, init) => {
-      const headers = new Headers(init.headers)
-      headers.set('cookie', cookies.map((cookie) => `${cookie.name}=${cookie.value}`).join('; '))
-      headers.set('origin', 'http://127.0.0.1:3100')
-      headers.set(csrfHeader, csrf)
-      return fetch(input, { ...init, headers })
-    },
-  })
-}
+const ownerApi = (page: Page) => ownerClient(page.context(), 'http://127.0.0.1:3100')
 
 async function expectFocusRing(node: Locator) {
   await expect(node).toBeFocused()
@@ -1778,10 +1765,7 @@ test('a reload saves the latest edit while the first draft write is still on its
 test('an open chat checks the new login before accepting edits and never retries the previous login’s draft', async ({ page, context, baseURL }) => {
   // A new login revokes the session it replaces. Keep the suite's shared login intact.
   await context.clearCookies()
-  const login = async () => {
-    const response = await context.request.post('/api/auth/login', { headers: { origin: baseURL! }, data: e2eOwner })
-    expect(response.ok()).toBe(true)
-  }
+  const login = () => loginOwner(context, baseURL!)
   await login()
   const api = await ownerApi(page)
   const { id } = await api.sessions.create({ project: 'app' })
@@ -1806,6 +1790,10 @@ test('an open chat checks the new login before accepting edits and never retries
     const request = page.waitForRequest(snapshot)
     await login()
     await page.bringToFront()
+    await signInAgain(page)
+    await expect(page.getByTestId('empty-state')).toBeVisible()
+    expect(writes).toEqual([{ draft: '未保存的旧稿' }])
+    await page.goto(`/s/${id}`)
     await request
     await expect(input).toBeDisabled()
     await expect(input).toHaveValue('')

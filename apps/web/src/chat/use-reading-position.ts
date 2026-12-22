@@ -3,6 +3,7 @@ import { useRouter } from '@tanstack/react-router'
 import { useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { RefObject } from 'react'
 import { api } from '../api'
+import { currentLogin } from '../api-fetch'
 import { measurePosition, readingIndex, readingKey, readPosition, readReadingPage, scrollTopForPosition, writePosition } from './reading-position'
 import type { ReadingPage, ReadingPosition } from './reading-position'
 import type { SessionLoad } from './use-session'
@@ -25,7 +26,7 @@ function flush(visit: Visit, measured?: ReadingPosition) {
   clearTimeout(visit.timer)
   delete visit.timer
   visit.position = position
-  writePosition(visit.key, position)
+  if (currentLogin()()) {writePosition(visit.key, position)}
 }
 
 function stopAttempt(visit: Visit) {

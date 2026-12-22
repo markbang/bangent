@@ -1,17 +1,12 @@
 import { join } from 'node:path'
 import { expect, test } from '@playwright/test'
 import type { JSHandle, Page } from '@playwright/test'
-import { createClient, csrfCookie, csrfHeader, parseCursor } from '@bangent/sdk'
+import { createClient, parseCursor } from '@bangent/sdk'
+
+import { ownerClient } from './owner-client'
 
 async function fixture(page: Page, origin: string) {
-  const cookies = await page.context().cookies(origin)
-  const api = createClient({ baseUrl: origin, fetch: (input, init) => {
-    const headers = new Headers(init.headers)
-    headers.set('cookie', cookies.map(({ name, value }) => `${name}=${value}`).join('; '))
-    headers.set('origin', origin)
-    headers.set(csrfHeader, cookies.find(({ name }) => name === csrfCookie)?.value ?? '')
-    return fetch(input, { ...init, headers })
-  } }).sessions
+  const api = (await ownerClient(page.context(), origin)).sessions
   const create = async (title: string) => {
     const { id } = await api.create({ project: 'app' })
     await api.rename(id, title)
@@ -534,7 +529,10 @@ test.describe('scrolling pages a restored compact history window both ways', () 
         await expect.poll(async () => (await ui.read()).marker).toContain(marker)
         const saved = await ui.read()
         expect(saved.offset).toBe(-37)
-        await expect.poll(() => page.evaluate(() => localStorage.getItem('bangent:reading-position:v1') ?? '')).toContain(`"${saved.id}"`)
+        await expect.poll(() => page.evaluate(() => {
+          const key = Object.keys(localStorage).find(name => name.startsWith('bangent:reading-position:v2:'))
+          return key ? localStorage.getItem(key) : ''
+        })).toContain(`"${saved.id}"`)
         return saved
       }
       const checkReads = (reads: ReadonlyArray<URL>) => {

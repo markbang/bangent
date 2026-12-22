@@ -1,4 +1,4 @@
-import { csrfCookie, csrfHeader } from '@bangent/sdk'
+import { loginOwner, ownerHeaders } from './owner-client'
 import { expect, test } from '@playwright/test'
 import { e2eOwner } from './owner'
 
@@ -6,8 +6,7 @@ test.use({ storageState: { cookies: [], origins: [] } })
 const revoke = '**/api/auth/logout/revoke'
 
 test.beforeEach(async ({ page, context, baseURL }) => {
-  const login = await context.request.post('/api/auth/login', { headers: { origin: baseURL! }, data: e2eOwner })
-  expect(login.ok()).toBe(true)
+  await loginOwner(context, baseURL!)
   await page.goto('/')
   await page.getByTestId('open-settings').click()
 })
@@ -49,8 +48,7 @@ test('a failed sign-out cannot adopt a new login in this browser after reload', 
   await page.route(revoke, route => {writes++; return route.abort('connectionreset')})
   await page.getByTestId('sign-out').click()
   await expect(page.getByRole('button', { name: 'Retry sign-out' })).toBeFocused()
-  const fresh = await context.request.post('/api/auth/login', { headers: { origin: baseURL! }, data: e2eOwner })
-  expect(fresh.ok()).toBe(true)
+  await loginOwner(context, baseURL!)
   await page.reload()
   await expect(page.getByText('Your sign-in has changed. Close this tab.')).toBeVisible()
   await expect(page.getByTestId('settings-page')).toHaveCount(0)
@@ -59,8 +57,7 @@ test('a failed sign-out cannot adopt a new login in this browser after reload', 
 })
 
 test('a confirmed sign-out leaves new guest links and new sign-in targets usable in the same tab', async ({ page, context, baseURL }) => {
-  const csrf = (await context.cookies()).find(cookie => cookie.name === csrfCookie)!.value
-  const headers = { origin: baseURL!, [csrfHeader]: csrf }
+  const headers = await ownerHeaders(context, baseURL!)
   const created = await context.request.post('/api/sessions', { headers, data: { project: 'app' } })
   const { session }: { session: { id: string } } = await created.json()
   const path = `/api/sessions/${session.id}`

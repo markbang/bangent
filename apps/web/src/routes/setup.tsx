@@ -20,8 +20,9 @@ function SetupPage() {
       title={t('auth.setUp')}
       action={t('auth.createAccount')}
       testId="setup"
-      onSubmit={async () => {
-        await setup(email, password)
+      onSubmit={async signal => {
+        await setup(email, password, signal)
+        signal.throwIfAborted()
         window.location.replace('/')
       }}
     >

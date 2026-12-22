@@ -1,13 +1,12 @@
 import { createClient } from '@bangent/sdk'
 import { expect, test } from '@playwright/test'
 import type { BrowserContext, Page } from '@playwright/test'
-import { e2eOwner } from './owner'
+import { loginOwner, signInAgain } from './owner-client'
 
 test.use({ storageState: { cookies: [], origins: [] } })
 
 async function login(context: BrowserContext, baseURL: string) {
-  const response = await context.request.post('/api/auth/login', { headers: { origin: baseURL }, data: e2eOwner })
-  expect(response.ok()).toBe(true)
+  await loginOwner(context, baseURL)
 }
 
 const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64')
@@ -243,12 +242,16 @@ test('another login with the same email discards the entire workspace, even an o
   try {
     title = 'Freshly loaded work'
     const pending = page.waitForRequest('**/api/auth/me')
-    await login(context, baseURL!)
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
     await pending
+    await login(context, baseURL!)
     await expect(page.getByTestId('command-palette')).toBeHidden()
     await expect(page.getByTestId('chat-page')).toBeHidden()
+    await page.keyboard.press('Tab')
     await page.keyboard.press('Enter')
   } finally {release.resolve()}
+  expect(writes).toEqual([])
+  await signInAgain(page)
   await expect(editor(page)).toBeVisible()
   await expect(editor(page)).toHaveValue('')
   await expect(page.getByTestId('attachment-name')).toHaveCount(0)

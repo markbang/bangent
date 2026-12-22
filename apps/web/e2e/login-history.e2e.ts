@@ -1,4 +1,4 @@
-import { createClient, csrfCookie, csrfHeader } from '@bangent/sdk'
+import { loginOwner, ownerClient, ownerHeaders, signInAgain } from './owner-client'
 import { expect, test } from '@playwright/test'
 import type { BrowserContext, Page } from '@playwright/test'
 import { e2eOwner } from './owner'
@@ -6,22 +6,13 @@ import { e2eOwner } from './owner'
 test.use({ storageState: { cookies: [], origins: [] } })
 
 async function login(context: BrowserContext, origin: string) {
-  const response = await context.request.post('/api/auth/login', { headers: { origin }, data: e2eOwner })
-  expect(response.ok()).toBe(true)
-  const cookies = await context.cookies(origin)
-  const csrf = cookies.find(cookie => cookie.name === csrfCookie)!.value
-  return createClient({ baseUrl: origin, fetch: (url, init) => {
-    const headers = new Headers(init.headers)
-    headers.set('origin', origin)
-    headers.set(csrfHeader, csrf)
-    headers.set('cookie', cookies.map(({ name, value }) => `${name}=${value}`).join('; '))
-    return fetch(url, { ...init, headers })
-  } }).sessions
+  await loginOwner(context, origin)
+  return (await ownerClient(context, origin)).sessions
 }
 
 async function logout(context: BrowserContext, origin: string) {
-  const csrf = (await context.cookies(origin)).find(cookie => cookie.name === csrfCookie)!.value
-  const response = await context.request.post('/api/auth/logout', { headers: { origin, [csrfHeader]: csrf } })
+  const headers = await ownerHeaders(context, origin)
+  const response = await context.request.post('/api/auth/logout', { headers })
   expect(response.ok()).toBe(true)
 }
 
@@ -180,7 +171,7 @@ for (const direction of ['back', 'forward'] as const) {
     }
     await expect(page).toHaveURL('/favicon.svg')
     await logout(context, baseURL!)
-    const active = await login(context, baseURL!)
+    let active = await login(context, baseURL!)
     await active.prompt(id, { text: 'A later departure' })
     const unread = async () => (await active.list()).sessions.find(item => item.id === id)?.result?.id
     await expect.poll(unread).toBeTruthy()
@@ -191,6 +182,11 @@ for (const direction of ['back', 'forward'] as const) {
       if (pathname.startsWith(`/api/sessions/${id}`)) {requests.push(pathname)}
     })
     if (direction === 'back') {await page.goBack()} else {await page.goForward()}
+    await expect(page.getByRole('button', { name: 'Sign in again' })).toBeVisible()
+    expect(requests).toEqual([])
+    expect(await unread()).toBe(result)
+    await signInAgain(page)
+    active = (await ownerClient(context, baseURL!)).sessions
     await neutral(page)
     await page.reload()
     await neutral(page)
@@ -210,6 +206,7 @@ test('replacing an open login drops the project scope, not a new explicit projec
   await page.goto('/?project=trusty')
   await expect(page.getByTestId('project-picker')).toHaveText('trusty')
   await login(context, baseURL!)
+  await signInAgain(page)
   await neutral(page)
   await page.goto('/?project=trusty')
   await expect(page.getByTestId('project-picker')).toHaveText('trusty')

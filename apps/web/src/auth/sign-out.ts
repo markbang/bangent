@@ -1,5 +1,6 @@
-import { useEffect, useState, useSyncExternalStore } from 'react'
-import { actionSignal, loginCheckForEntry, originalLogin, retireWorkspace, revokeLogin } from '../api-fetch'
+import { useContext, useEffect, useState, useSyncExternalStore } from 'react'
+import { actionSignal, loginCheckForEntry, loginConflict, originalLogin, retireWorkspace, revokeLogin } from '../api-fetch'
+import { identify, ViewerContext } from './auth-client'
 
 const key = 'bangent:sign-out'
 export type SignOutState = 'pending' | 'uncertain' | 'changed'
@@ -7,6 +8,7 @@ let state: SignOutState | undefined
 let marker: string | undefined
 
 function update(next: SignOutState) {
+  if (state === 'changed') {return}
   state = next
   window.dispatchEvent(new Event(key))
 }
@@ -36,6 +38,13 @@ function remember(value: string) {
   }
 }
 
+if (typeof window !== 'undefined') {
+  window.addEventListener(loginConflict, () => {
+    remember('changed')
+    update('changed')
+  })
+}
+
 /** Keep the fence through /login: a racing login can redirect the old tab to a private page instead. */
 export function reachedLogin() {
   if (stored() === 'confirmed') {finishSignOut()}
@@ -57,14 +66,30 @@ async function matches(value: string) {
   return value === await check(value.split(':')[0])
 }
 
+let needsCheck = false
+
+async function restoreBinding(saved: string, signal: AbortSignal) {
+  if (!originalLogin() || !saved.includes(':')) {return update('changed')}
+  const viewer = await identify(signal)
+  if (viewer.kind !== 'owner') {return update('uncertain')}
+  if (!await matches(saved) || !originalLogin()) {return update('changed')}
+  needsCheck = false
+}
+
 export function restoreSignOut(): boolean {
   if (state) {return true}
   const saved = stored()
   if (!saved) {return false}
   retireWorkspace()
   marker = saved
+  needsCheck = true
   update('pending')
-  void matches(saved).then(valid => update(valid && originalLogin() ? 'uncertain' : 'changed'), () => update('changed'))
+  const request = new AbortController()
+  const deadline = setTimeout(() => request.abort(), 10_000)
+  void restoreBinding(saved, request.signal).catch(() => {}).finally(() => {
+    clearTimeout(deadline)
+    update('uncertain')
+  })
   return true
 }
 
@@ -86,16 +111,20 @@ export function watchSignOut(signal: AbortSignal) {
 }
 
 async function attempt() {
-  if (!originalLogin()) {return update('changed')}
+  if (!originalLogin() || !marker) {return update('changed')}
   update('pending')
   const request = new AbortController()
   const deadline = setTimeout(() => request.abort(), 10_000)
   const channel = signOutChannel()
   const proof = marker
   try {
+    if (needsCheck) {
+      await restoreBinding(proof, request.signal)
+      if (needsCheck) {return}
+    }
     channel?.postMessage(proof)
     const confirmed = await revokeLogin(request.signal)
-    if (!originalLogin()) {return update('changed')}
+    if (!originalLogin() || state === 'changed') {return update('changed')}
     if (confirmed && !request.signal.aborted) {
       remember('confirmed')
       window.location.replace('/login')
@@ -113,10 +142,11 @@ async function attempt() {
 
 /** Prepare the check before enabling the button so even an immediate reload sees the fence. */
 export function useSignOut() {
+  const ready = useContext(ViewerContext)?.kind === 'owner'
   const [proof, setProof] = useState<string>()
   useEffect(() => {
-    void check().then(setProof, () => setProof('unbound'))
-  }, [])
+    if (ready) {void check().then(setProof, () => setProof('unbound'))}
+  }, [ready])
   if (!proof) {return undefined}
   return () => {
     if (state || actionSignal().aborted) {return}

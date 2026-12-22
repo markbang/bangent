@@ -1,7 +1,8 @@
 import { isSessionPage } from '@bangent/sdk'
 import type { RouterHistory } from '@tanstack/react-router'
-import { hasLogin, lockWorkspace, loginChanged, loginCheckForEntry, loginEnded, loginRequired, retireWorkspace, sameDocumentLogin, unlockWorkspace } from '../api-fetch'
-import { identify, setupRequired } from './auth-client'
+import { conflict, hasLogin, lockWorkspace, loginChanged, loginCheckForEntry, loginEnded, loginRequired, retireWorkspace, sameDocumentLogin, unlockWorkspace } from '../api-fetch'
+import { clearReadingPositions } from '../chat/reading-position'
+import { checkHandoff, identify, setupRequired } from './auth-client'
 import type { Viewer } from './auth-client'
 import { restoreSignOut, watchSignOut } from './sign-out'
 
@@ -61,6 +62,9 @@ export function protectWorkspace(history: RouterHistory, show: (viewer: Viewer |
   const end = () => {
     lock()
     ended = true
+    if (viewer?.kind === 'owner' && viewer.readingScope) {clearReadingPositions(viewer.readingScope)}
+    workspaceTitle = 'bangent'
+    focus = null
     show(undefined)
   }
   const replace = () => {
@@ -101,7 +105,7 @@ export function protectWorkspace(history: RouterHistory, show: (viewer: Viewer |
       if (!viewer && 'privateVisit' in state) {
         const matches = next.kind === 'owner' && state.__TSR_key && state.privateVisit === await loginCheckForEntry(state.__TSR_key)
         if (!current()) {return}
-        if (!matches) {return replace()}
+        if (!matches) {return next.kind === 'owner' ? conflict() : replace()}
       }
       if (viewer?.kind === 'owner' && (next.kind !== 'owner' || viewer.readingScope !== next.readingScope)) {return replace()}
       // If /login just redirected a still-cookie-bearing browser home but /me disagrees,
@@ -113,6 +117,8 @@ export function protectWorkspace(history: RouterHistory, show: (viewer: Viewer |
         return
       }
       if (!viewer && next.kind === 'owner') {
+        await checkHandoff()
+        if (!current()) {return}
         await rememberPrivateVisit()
         if (!current()) {return}
       }
