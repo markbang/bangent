@@ -8,6 +8,7 @@ sealed class AppFailure(message: String? = null, cause: Throwable? = null) : Exc
     data class Network(val detail: String) : AppFailure(detail)
     data object Unauthorized : AppFailure()
     data object AccountStorage : AppFailure()
+    data object LogoutUnconfirmed : AppFailure()
 }
 
 enum class UrlProblem { EMPTY, SCHEME, CREDENTIALS, PATH, QUERY, HOST }

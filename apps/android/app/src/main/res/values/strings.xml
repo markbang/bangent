@@ -85,7 +85,8 @@
     <string name="status_unread_reply">New reply</string>
     <string name="status_unread_error">Failed</string>
     <string name="status_exited">Stopped</string>
-    <string name="session_expired">Session expired. Sign in again.</string>
+    <string name="session_expired">Session changed or expired. Sign in again.</string>
+    <string name="logout_unconfirmed">Removed from this device. Couldn’t confirm sign-out on the server.</string>
     <string name="expand">Show more</string>
     <string name="collapse">Show less</string>
     <string name="compact">Compact context</string>

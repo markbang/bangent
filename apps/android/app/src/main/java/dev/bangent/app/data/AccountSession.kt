@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.CookieJar
 import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
@@ -23,18 +24,25 @@ internal class AccountSession(
     private val storageDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
     // The configured address is also the only destination allowed to receive the password or CSRF header.
-    private val http = http.newBuilder().followRedirects(false).build()
+    private val http = http.newBuilder().followRedirects(false).retryOnConnectionFailure(false)
+        .cookieJar(CookieJar.NO_COOKIES).build()
     private val _auth = MutableStateFlow<AuthState>(AuthState.Loading)
     val auth = _auth.asStateFlow()
     private val _accounts = MutableStateFlow<List<AccountSummary>>(emptyList())
     val accounts = _accounts.asStateFlow()
 
-    private var saved = SavedAccounts()
-    private var login: Connection? = null
+    @Volatile private var saved = SavedAccounts()
+    @Volatile private var seenStrict = emptySet<String>()
+    private var active: Connection? = null
 
     init { restore() }
 
-    fun isActive(api: ApiClient): Boolean = (_auth.value as? AuthState.SignedIn)?.api === api
+    fun isActive(api: ApiClient): Boolean = (_auth.value as? AuthState.SignedIn)?.api === api && active?.binding?.active == true
+
+    private fun leave(signOut: Boolean = false) {
+        active?.binding?.retire(signOut)
+        active = null
+    }
 
     private fun restore() {
         scope.launch {
@@ -66,6 +74,7 @@ internal class AccountSession(
     }
 
     private fun open(account: SavedAccount) {
+        leave()
         _auth.value = AuthState.Loading
         scope.launch {
             try {
@@ -83,6 +92,7 @@ internal class AccountSession(
             is AuthState.Accounts -> if (!current.storageAvailable) return
             else -> return
         }
+        leave()
         _auth.value = AuthState.Server()
     }
 
@@ -96,7 +106,6 @@ internal class AccountSession(
     }
 
     private fun showAccountList() {
-        login = null
         _auth.value = if (saved.entries.isEmpty()) AuthState.Server() else AuthState.Accounts()
     }
 
@@ -119,28 +128,22 @@ internal class AccountSession(
     }
 
     private suspend fun authenticate(connection: Connection, account: SavedAccount?) {
-        if (account != null && connection.cookies.csrf() != null) {
-            val user = try {
-                connection.api.me().user
-            } catch (failure: AppFailure.Http) {
-                if (failure.status != 401) throw failure
-                null
-            }
-            if (user != null) {
-                signIn(connection, user.email)
+        if (account != null && connection.binding.hasSession) {
+            try {
+                signIn(connection, account.email, restored = true)
                 return
+            } catch (_: AppFailure.Unauthorized) {
+                // Only a refused identity, never a transport error, discards a saved sign-in.
             }
         }
         if (account?.cookies?.isNotEmpty() == true) invalidate(account)
-        promptLogin(connection, account?.email.orEmpty(), expired = account != null)
+        promptLogin(connection.api.baseUrl, account?.email.orEmpty(), expired = account != null)
     }
 
-    private suspend fun promptLogin(connection: Connection, email: String, expired: Boolean) {
-        connection.cookies.clear()
-        val setup = connection.api.authState().setupRequired
-        login = connection
+    private suspend fun promptLogin(origin: HttpUrl, email: String, expired: Boolean) {
+        val setup = connection(origin).api.authState().setupRequired
         _auth.value = AuthState.Credentials(
-            originOf(connection.api.baseUrl), setup, email,
+            originOf(origin), setup, email,
             error = AppFailure.Unauthorized.takeIf { expired && !setup },
         )
     }
@@ -148,90 +151,125 @@ internal class AccountSession(
     fun changeServer() {
         val current = _auth.value as? AuthState.Credentials ?: return
         if (current.busy) return
-        login = null
         _auth.value = AuthState.Server(current.baseUrl)
     }
 
     fun submit(email: String, password: String) {
         val current = _auth.value as? AuthState.Credentials ?: return
-        val connection = login ?: return
         if (current.busy) return
         _auth.value = current.copy(busy = true, error = null)
         scope.launch {
+            var setup = current.setupRequired
             try {
+                val connection = connection(normalizeInstanceUrl(current.baseUrl))
                 val api = connection.api
-                val result = if (current.setupRequired) api.setup(email.trim(), password) else api.login(email.trim(), password)
-                signIn(connection, result.user.email)
+                val result = if (setup) api.setup(email.trim(), password) else api.login(email.trim(), password)
+                setup = false
+                if (!result.user.email.equals(email.trim(), ignoreCase = true)) throw AppFailure.Unauthorized
+                signIn(connection, result.user.email, restored = false)
             } catch (failure: Exception) {
-                connection.cookies.clear()
-                _auth.value = current.copy(error = failure.asAppFailure())
+                _auth.value = current.copy(setupRequired = setup, error = failure.asAppFailure())
             }
         }
     }
 
-    private suspend fun signIn(connection: Connection, email: String) {
+    private suspend fun signIn(connection: Connection, email: String, restored: Boolean) {
         val origin = originOf(connection.api.baseUrl)
-        val cookies = connection.cookies.snapshot()
-        if (!cookies.any { it.name == "bangent_session" } || !cookies.any { it.name == ApiClient.CSRF_COOKIE }) {
-            throw AppFailure.Network("The server did not issue a login session.")
+        suspend fun verify() {
+            val user = connection.api.me().user
+            if (user.email.isBlank() || user.email != email) throw AppFailure.Unauthorized
         }
-        persist(saved.withAccount(SavedAccount(origin, email, cookies)))
-        login = null
+        verify()
+        // Legacy compatibility needs two successful identity responses before unlocking, never one missing header.
+        if (restored && !connection.binding.issuedGeneration) verify()
+        val cookies = connection.binding.bind(email)
+        persist { it.withAccount(SavedAccount(origin, email, cookies)) }
+        active = connection
         _auth.value = AuthState.SignedIn(origin, email, connection.api)
     }
 
-    fun signOut() {
+    fun signOut(api: ApiClient) {
         val current = _auth.value as? AuthState.SignedIn ?: return
+        if (current.api !== api || !isActive(api)) return
+        leave(signOut = true)
         _auth.value = AuthState.Loading
         scope.launch {
             try {
-                persist(saved.withoutAccount(current.baseUrl))
+                persist { it.withoutAccount(current.baseUrl) }
             } catch (failure: Exception) {
                 _auth.value = AuthState.Accounts(failure.asAppFailure())
                 return@launch
             }
             showAccountList()
-            runCatching { current.api.logout() }
+            val page = _auth.value
+            if (runCatching { api.logout() }.isFailure && _auth.value === page) {
+                _auth.value = when (page) {
+                    is AuthState.Accounts -> page.copy(error = AppFailure.LogoutUnconfirmed)
+                    is AuthState.Server -> page.copy(error = AppFailure.LogoutUnconfirmed)
+                    else -> page
+                }
+            }
         }
     }
 
-    private fun connection(origin: HttpUrl, initial: List<StoredCookie>): Connection {
-        val cookies = AccountCookieJar(origin, initial)
-        val client = http.newBuilder().cookieJar(cookies).build()
-        val stream = client.newBuilder().readTimeout(0, TimeUnit.SECONDS).build()
+    private fun connection(origin: HttpUrl, initial: List<StoredCookie> = emptyList()): Connection {
+        val site = originOf(origin)
         lateinit var api: ApiClient
-        api = ApiClient(origin, client, stream, cookies::csrf) {
+        val binding = LoginBinding(origin, initial,
+            requiresGeneration = { site in saved.strictOrigins || site in seenStrict },
+            rememberStrict = { rememberStrict(site) },
+        ) {
             scope.launch {
                 val current = _auth.value as? AuthState.SignedIn ?: return@launch
                 if (current.api !== api) return@launch
+                leave()
                 _auth.value = AuthState.Loading
                 try {
-                    val expired = saved.entries.firstOrNull { it.origin == current.baseUrl }
-                    if (expired != null) invalidate(expired)
-                    cookies.clear()
-                    promptLogin(connection(origin, emptyList()), current.email, expired = true)
+                    saved.entries.firstOrNull { it.origin == site }?.let { invalidate(it) }
+                    promptLogin(origin, current.email, expired = true)
                 } catch (failure: Exception) {
                     _auth.value = AuthState.Accounts(failure.asAppFailure())
                 }
             }
         }
-        return Connection(api, cookies)
+        val client = http.newBuilder().addInterceptor(binding::inspect).addNetworkInterceptor(binding::dispatch).build()
+        val stream = client.newBuilder().readTimeout(0, TimeUnit.SECONDS).build()
+        api = ApiClient(origin, client, stream, { null }) {}
+        return Connection(api, binding)
     }
 
     private suspend fun invalidate(account: SavedAccount) {
-        persist(saved.copy(entries = saved.entries.map {
+        persist { accounts -> accounts.copy(entries = accounts.entries.map {
             if (it.origin == account.origin) SavedAccount(it.origin, it.email, emptyList()) else it
-        }))
+        }) }
     }
 
-    private suspend fun persist(next: SavedAccounts) {
+    // Late conflicts and account changes share the same encrypted record. Merge on the storage thread.
+    @Synchronized
+    private fun rememberStrict(origin: String) {
+        if (origin in saved.strictOrigins) return
+        seenStrict = seenStrict + origin
         try {
-            withContext(storageDispatcher) { store.save(next) }
+            commit { it }
+        } catch (_: Exception) {
+            throw LoginRejected(AppFailure.AccountStorage)
+        }
+    }
+
+    @Synchronized
+    private fun commit(change: (SavedAccounts) -> SavedAccounts) {
+        val next = change(saved).copy(strictOrigins = saved.strictOrigins + seenStrict)
+        store.save(next)
+        update(next)
+    }
+
+    private suspend fun persist(change: (SavedAccounts) -> SavedAccounts) {
+        try {
+            withContext(storageDispatcher) { commit(change) }
         } catch (failure: Exception) {
             if (failure is CancellationException) throw failure
             throw AppFailure.AccountStorage
         }
-        update(next)
     }
 
     private fun update(next: SavedAccounts) {
@@ -244,5 +282,5 @@ internal class AccountSession(
         return this as? AppFailure ?: AppFailure.Network(message ?: javaClass.simpleName)
     }
 
-    private class Connection(val api: ApiClient, val cookies: AccountCookieJar)
+    private class Connection(val api: ApiClient, val binding: LoginBinding)
 }

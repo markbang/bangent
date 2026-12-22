@@ -596,6 +596,7 @@ class ChatViewModel internal constructor(
                 if (failure is CancellationException) throw failure
                 Delivery.Undelivered(failure)
             }
+            if (!canFlush()) return@launch
             when (delivery) {
                 is Delivery.Delivered -> finishSubmission(attempt)
                 is Delivery.Refused -> {
@@ -632,7 +633,7 @@ class ChatViewModel internal constructor(
     }
 
     private fun finishSubmission(attempt: ComposerSubmission) {
-        if (submission !== attempt) return
+        if (submission !== attempt || !canFlush()) return
         submission = null
         val current = _state.value
         val clearDraft = draftEdit == attempt.edit && current.draft == attempt.draft

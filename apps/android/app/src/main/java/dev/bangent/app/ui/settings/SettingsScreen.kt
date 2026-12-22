@@ -80,7 +80,7 @@ fun SettingsScreen(container: AppContainer, viewModel: SettingsViewModel, signed
         onModel = viewModel::saveModel,
         onAddExtension = viewModel::addExtension,
         onRemoveExtension = viewModel::removeExtension,
-        onSignOut = container.session::signOut,
+        onSignOut = { container.session.signOut(signedIn.api) },
         onAccounts = { choosingAccount = true },
         onRunDiagnostics = viewModel::runDiagnostics,
     )

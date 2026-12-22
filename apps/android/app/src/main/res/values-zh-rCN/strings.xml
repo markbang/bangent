@@ -85,7 +85,8 @@
     <string name="status_unread_reply">新回复</string>
     <string name="status_unread_error">失败</string>
     <string name="status_exited">已停止</string>
-    <string name="session_expired">登录已过期，请重新登录。</string>
+    <string name="session_expired">登录已变更或过期，请重新登录。</string>
+    <string name="logout_unconfirmed">已从本机移除，无法确认服务器是否已撤销这次登录。</string>
     <string name="expand">展开</string>
     <string name="collapse">收起</string>
     <string name="compact">压缩上下文</string>
