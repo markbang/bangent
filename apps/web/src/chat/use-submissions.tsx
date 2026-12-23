@@ -5,6 +5,7 @@ import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useRe
 import type { ReactNode, RefObject } from 'react'
 import { api } from '../api'
 import { actionSignal, loginEnded } from '../api-fetch'
+import { watchWorkspaceVisits } from '../auth/workspace'
 import { createFirstMemory, promptAttempt } from './first-memory'
 import { translator } from '../i18n/translate'
 import type { Translate } from '../i18n/translate'
@@ -40,7 +41,7 @@ export function SubmissionsProvider({ children }: { children: ReactNode }) {
   const [memory] = useState(createFirstMemory)
   const router = useRouter()
   useLayoutEffect(() => {
-    const unsubscribe = router.subscribe('onBeforeNavigate', ({ toLocation }) => memory.navigate(toLocation.pathname))
+    const unsubscribe = watchWorkspaceVisits(router, path => memory.navigate(path))
     const events = new AbortController()
     const options = { signal: events.signal }
     for (const name of ['popstate', 'pagehide', 'offline', loginEnded]) {window.addEventListener(name, memory.leave, options)}

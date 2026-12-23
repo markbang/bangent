@@ -1,5 +1,5 @@
 import { isSessionPage } from '@bangent/sdk'
-import type { RouterHistory } from '@tanstack/react-router'
+import type { RegisteredRouter, RouterHistory } from '@tanstack/react-router'
 import { conflict, hasLogin, lockWorkspace, loginChanged, loginCheckForEntry, loginEnded, loginRequired, retireWorkspace, sameDocumentLogin, unlockWorkspace } from '../api-fetch'
 import { clearReadingPositions } from '../chat/reading-position'
 import { checkHandoff, identify, setupRequired } from './auth-client'
@@ -7,6 +7,15 @@ import type { Viewer } from './auth-client'
 import { restoreSignOut, watchSignOut } from './sign-out'
 
 let workspaceTitle = 'bangent'
+const markingVisit = new WeakMap<RouterHistory, string>()
+
+/** Only the synchronous notification from stamping this entry is not a new visit. */
+export function watchWorkspaceVisits(router: Pick<RegisteredRouter, 'history' | 'subscribe'>, navigate: (path: string) => void) {
+  return router.subscribe('onBeforeNavigate', ({ toLocation }) => {
+    const key = toLocation.state.__TSR_key
+    if (!key || markingVisit.get(router.history) !== key) {navigate(toLocation.pathname)}
+  })
+}
 
 function canFocus(element: Element): element is Element & Pick<HTMLElement, 'focus'> {
   return 'focus' in element && typeof element.focus === 'function'
@@ -30,7 +39,6 @@ export function protectWorkspace(history: RouterHistory, show: (viewer: Viewer |
   let reload: NavigateEvent | undefined
   let pendingLogin = false
   let ended = false
-  let markingVisit = false
 
   /** A cold traversal or reload loses the document's login. A fresh deep link has no previous visit. */
   const rememberPrivateVisit = async () => {
@@ -40,9 +48,9 @@ export function protectWorkspace(history: RouterHistory, show: (viewer: Viewer |
     const privateVisit = await loginCheckForEntry(state.__TSR_key)
     if (sameDocumentLogin() && history.location.state === state) {
       // TanStack notifies subscribers synchronously here, sometimes with stale, still unmarked state.
-      markingVisit = true
+      markingVisit.set(history, state.__TSR_key)
       try {window.history.replaceState({ ...state, privateVisit }, '')}
-      finally {markingVisit = false}
+      finally {markingVisit.delete(history)}
     }
   }
   const stopPreview = () => {
@@ -140,7 +148,7 @@ export function protectWorkspace(history: RouterHistory, show: (viewer: Viewer |
   const suspend = () => {if (viewer?.kind !== 'guest') {lock()}}
   const resume = () => {void verify()}
   const unsubscribe = history.subscribe(() => {
-    if (!markingVisit && viewer?.kind === 'owner') {void rememberPrivateVisit()}
+    if (!markingVisit.has(history) && viewer?.kind === 'owner') {void rememberPrivateVisit()}
   })
   window.addEventListener(loginEnded, end, options)
   window.addEventListener(loginChanged, replace, options)

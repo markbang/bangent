@@ -7,6 +7,10 @@ function visit(steps: string) {
   return result.stdout.toString().trim()
 }
 
+test('marking the new chat keeps first memory live, but another visit to the same path aborts it', () => {
+  expect(visit('first')).toBe('first marked live aborted')
+})
+
 test('login loss during reload retires the workspace without replacing the pending document', () => {
   expect(visit('reload loss focus pagehide abort')).toBe('reload loss clear retire focus pagehide abort')
 })
