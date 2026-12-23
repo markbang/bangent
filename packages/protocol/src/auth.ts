@@ -1,7 +1,9 @@
 export const sessionCookie = 'bangent_session'
 export const csrfCookie = 'bangent_csrf'
-/** Every state-changing request outside login and setup carries the session's CSRF token here, equal to `csrfCookie`. */
+/** Cookie-authenticated writes send both this session's CSRF token and the generation bound at sign-in or bootstrap. */
 export const csrfHeader = 'x-csrf-token'
+export const loginGenerationHeader = 'x-bangent-login-generation'
+export const loginConflictHeader = 'x-bangent-login-conflict'
 
 export const minPasswordLength = 8
 

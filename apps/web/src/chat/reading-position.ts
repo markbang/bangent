@@ -7,7 +7,11 @@ export type ReadingPage = { base: number; messages: SessionHistory['messages'] }
 type StorageAccess = Pick<Storage, 'getItem' | 'setItem'>
 type Entry = [string, ReadingPosition]
 
-const storageKey = 'bangent:reading-position:v1'
+const storageKey = (scope: string) => `bangent:reading-position:v2:${scope}`
+
+export function clearReadingPositions(scope: string) {
+  try {window.localStorage.removeItem(storageKey(scope))} catch { /* Storage can be disabled. */ }
+}
 const limit = 32
 const maxOffset = 10_000_000
 
@@ -16,8 +20,8 @@ export function readingIndex(id: string): number | undefined {
   return match ? Number(match[1]) : undefined
 }
 
-function parseEntries(storage: StorageAccess): Array<Entry> {
-  const raw = storage.getItem(storageKey)
+function parseEntries(storage: StorageAccess, key: string): Array<Entry> {
+  const raw = storage.getItem(key)
   if (!raw || raw.length > 12_000) {return []}
   let value: unknown
   try {value = JSON.parse(raw)} catch {return []}
@@ -41,18 +45,19 @@ export function readingKey(owner: string | undefined, session: string | undefine
 }
 
 export function readPosition(key: string, storage: () => StorageAccess = () => window.localStorage): ReadingPosition | undefined {
-  try {return parseEntries(storage()).find(([id]) => id === key)?.[1]} catch {return undefined}
+  try {return parseEntries(storage(), storageKey(key.slice(0, 64))).find(([id]) => id === key)?.[1]} catch {return undefined}
 }
 
 export function writePosition(key: string, position: ReadingPosition | undefined, storage: () => StorageAccess = () => window.localStorage): void {
   try {
     const target = storage()
-    const entries = parseEntries(target)
+    const bucket = storageKey(key.slice(0, 64))
+    const entries = parseEntries(target, bucket)
     const previous = entries.find(([id]) => id === key)?.[1]
     if (previous?.id === position?.id && previous?.offset === position?.offset) {return}
     const remaining = entries.filter(([id]) => id !== key)
     if (position) {remaining.push([key, position])}
-    target.setItem(storageKey, JSON.stringify(remaining.slice(-limit)))
+    target.setItem(bucket, JSON.stringify(remaining.slice(-limit)))
   } catch { /* Reading does not depend on storage availability. */ }
 }
 

@@ -2,6 +2,17 @@ import { border, breakpoint, color, pointer, size, space, type } from '@bangent/
 import { create } from '@stylexjs/stylex'
 
 export const page = create({
+  entry: {
+    margin: 0,
+    backgroundColor: color.paper,
+    fontFamily: type.font,
+  },
+  entryLink: {
+    gap: space.md,
+    color: color.ink,
+    fontSize: type.bodySize,
+    lineHeight: type.bodyLineHeight,
+  },
   column: {
     boxSizing: 'border-box',
     width: '100%',

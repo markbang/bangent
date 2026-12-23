@@ -14,7 +14,7 @@ import { compress } from 'hono/compress'
 import { ApiError, assertNoQuery, finishRoutes, readJson } from '@bangent/internal/http'
 import type { PlatformAccess } from '@bangent/internal/platform-access'
 import type { AuthService } from './auth/auth'
-import { clearCookies, clientIp, currentSession, issueCookies, requireOwner } from './auth/http';
+import { clientIp, currentSession, issueCookies, loginChanged, requireOwner } from './auth/http';
 import type { AuthEnv } from './auth/http';
 
 const DEFAULT_DIAGNOSTICS_TIMEOUT_MS = 5000
@@ -270,6 +270,7 @@ export function createChatApp({ auth, access, agent, diagnosticsTimeoutMs = DEFA
     const previous = currentSession(c)
     const result = await auth.login({ email, password, ip: clientIp(c), ...(previous !== undefined && { previous }) })
     if (!result.ok) {
+      if (result.reason === 'changed') {return loginChanged(c)}
       if (result.reason === 'limited') {throw new ApiError(429, 'rate-limited', 'Too many attempts. Try again later.')}
       throw new ApiError(401, 'invalid-credentials', 'The email or password is incorrect.')
     }
@@ -277,11 +278,18 @@ export function createChatApp({ auth, access, agent, diagnosticsTimeoutMs = DEFA
     return c.json({ user: { email: result.session.user.email } })
   })
 
+  // A late response must not expire another login's cookies. Revoke only the request's session.
   app.post(paths.logout, (c) => {
     const session = currentSession(c)
     if (session !== undefined) {auth.logout(session)}
-    clearCookies(c)
     return c.json({ ok: true })
+  })
+  app.post(paths.revokeLogin, (c) => {
+    assertNoQuery(c)
+    const session = currentSession(c)
+    if (!session || c.req.header('authorization')) {return c.body(null, 403)}
+    auth.logout(session)
+    return c.json({ revoked: true })
   })
 
   app.get(paths.me, (c) => c.json({ user: { email: c.get('user').email } }))
@@ -305,7 +313,7 @@ export function createChatApp({ auth, access, agent, diagnosticsTimeoutMs = DEFA
     c.header('cache-control', 'private, no-store')
     if (!page) {return c.body(null, 409)}
     const response = await agent(c.req.raw, owner, page)
-    if (auth.authenticate(login, false)?.user.id !== owner || auth.ownerId() !== owner) {return c.body(null, 409)}
+    if (auth.authenticate(login)?.user.id !== owner || auth.ownerId() !== owner) {return c.body(null, 409)}
     return response
   })
 
@@ -317,7 +325,7 @@ export function createChatApp({ auth, access, agent, diagnosticsTimeoutMs = DEFA
     // Recheck the original browser login on every private frame, including heartbeats. Observation never extends it.
     const guarded = response.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
       transform(chunk, controller) {
-        if (c.req.header('authorization') || auth.authenticate(login, false)?.user.id !== owner || auth.ownerId() !== owner) {
+        if (c.req.header('authorization') || auth.authenticate(login)?.user.id !== owner || auth.ownerId() !== owner) {
           controller.terminate()
           return
         }

@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState } from 'react'
 import { ApiError } from '@bangent/sdk'
+import { actionSignal } from '../api-fetch'
 import type { MessageKey } from '../i18n/messages'
 import type { Translate } from '../i18n/translate'
 import { downloadMarkdownFile } from './export-markdown'
@@ -38,6 +39,7 @@ export function useMarkdownExport(sessionId: string | undefined, traceEpoch: str
 
   const start = (mode: Mode) => {
     if (sessionId === undefined || active.current) {return}
+    const permission = actionSignal()
     const controller = new AbortController()
     const run = { controller, epoch: traceEpoch, mode, writing: false }
     active.current = run
@@ -46,6 +48,7 @@ export function useMarkdownExport(sessionId: string | undefined, traceEpoch: str
       try {
         const { markdown, filename } = await readMarkdownExport(sessionId, t, controller.signal)
         controller.signal.throwIfAborted()
+        permission.throwIfAborted()
         if (mode === 'download') {
           downloadMarkdownFile(filename, markdown)
         } else {

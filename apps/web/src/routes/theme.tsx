@@ -3,9 +3,10 @@ import { border, breakpoint, color, size, space, type } from '@bangent/ui/tokens
 import { create, props } from '@stylexjs/stylex'
 import type { StyleXStyles } from '@stylexjs/stylex'
 import { createFileRoute, Link } from '@tanstack/react-router'
-import { useState } from 'react';
+import { useContext, useState } from 'react'
 import type { ReactNode } from 'react';
 import type { Theme } from '../appearance'
+import { ViewerContext } from '../auth/auth-client'
 import { BrandMark } from '../brand-mark'
 import { DiffView } from '../chat/diff-view'
 import { MessageList } from '../chat/message-list'
@@ -341,10 +342,11 @@ function Pane({ theme, copy }: { theme: Theme; copy: SpecimenCopy }) {
 }
 
 function ThemePage() {
+  const ready = useContext(ViewerContext)?.kind === 'owner'
   const [language, setLanguage] = useState<keyof typeof specimenCopy>('en')
   const copy = specimenCopy[language]
   return (
-    <main lang={language === 'zh' ? 'zh-CN' : 'en'} data-testid="theme-page" {...props(styles.main)}>
+    <main lang={language === 'zh' ? 'zh-CN' : 'en'} data-testid="theme-page" inert={!ready} {...props(styles.main)}>
       <header {...props(styles.header)}>
         <BrandMark />
         <h1 {...props(page.title)}>{copy.theme}</h1>

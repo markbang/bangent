@@ -74,11 +74,15 @@ export function observeResultEnd(root: HTMLElement, read: () => void) {
     else {cancelAnimationFrame(frame)}
   }, { threshold: 1 })
   observer.observe(end)
+  // Login confirmation can reveal an already intersecting line without moving it.
+  const workspace = new MutationObserver(check)
+  workspace.observe(document.body, { attributes: true, attributeFilter: ['inert'] })
   viewport?.addEventListener('resize', check)
   viewport?.addEventListener('scroll', check)
   return () => {
     cancelAnimationFrame(frame)
     observer.disconnect()
+    workspace.disconnect()
     changes.disconnect()
     viewport?.removeEventListener('resize', check)
     viewport?.removeEventListener('scroll', check)

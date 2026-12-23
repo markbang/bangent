@@ -209,10 +209,19 @@ jobs:
             ' sh "$service"
           done
           base=http://localhost:3000
-          cookie="$RUNNER_TEMP/owner.cookies"
-          curl -fsS -o /dev/null -c "$cookie" -H "Origin: $base" --json '{"email":"ci@example.test","password":"release-smoke-test"}' "$base/api/auth/setup"
-          csrf=$(awk '$6 == "bangent_csrf" {print $7}' "$cookie")
-          post() { curl -fsS -b "$cookie" -H "Origin: $base" -H "x-csrf-token: $csrf" --json "$2" "$base/api/$1"; }
+          cookie=$(mktemp "$RUNNER_TEMP/owner.cookies.XXXXXX")
+          trap 'rm -f "$cookie"' EXIT
+          generation=$(curl -fsS -o /dev/null -c "$cookie" -w '%{header_json}' -H "Origin: $base" --json '{"email":"ci@example.test","password":"release-smoke-test"}' "$base/api/auth/setup" |
+            jq -er '."x-bangent-login-generation" | if length == 1 and (.[0] | test("^[A-Za-z0-9_-]{22,86}$")) then .[0] else error("Missing or invalid setup login generation") end')
+          csrf=$(awk '
+            $6 == "bangent_session" && $7 != "" { sessions++ }
+            $6 == "bangent_csrf" && $7 != "" { tokens++; csrf = $7 }
+            END { if (sessions != 1 || tokens != 1) exit 1; print csrf }
+          ' "$cookie") || { echo 'Missing or ambiguous setup cookies' >&2; exit 1; }
+          post() {
+            printf 'x-csrf-token: %s\nx-bangent-login-generation: %s\n' "$csrf" "$generation" |
+              curl -fsS -b "$cookie" -H "Origin: $base" -H @- --json "$2" "$base/api/$1"
+          }
           id=$(post sessions '{}' | jq -er '.session.id')
           post "sessions/$id/bash" '{"command":"touch /tmp/bangent-smoke-ok"}' > /dev/null
           docker compose exec -T sandbox timeout 30 sh -c 'until test -f /tmp/bangent-smoke-ok; do sleep 0.2; done'
@@ -254,10 +263,19 @@ jobs:
         run: |
           docker compose up -d --wait --wait-timeout 120 --pull never
           base=http://localhost:3000
-          cookie="$RUNNER_TEMP/owner.cookies"
-          curl -fsS -o /dev/null -c "$cookie" -H "Origin: $base" --json '{"email":"ci@example.test","password":"release-smoke-test"}' "$base/api/auth/setup"
-          csrf=$(awk '$6 == "bangent_csrf" {print $7}' "$cookie")
-          post() { curl -fsS -b "$cookie" -H "Origin: $base" -H "x-csrf-token: $csrf" --json "$2" "$base/api/$1"; }
+          cookie=$(mktemp "$RUNNER_TEMP/owner.cookies.XXXXXX")
+          trap 'rm -f "$cookie"' EXIT
+          generation=$(curl -fsS -o /dev/null -c "$cookie" -w '%{header_json}' -H "Origin: $base" --json '{"email":"ci@example.test","password":"release-smoke-test"}' "$base/api/auth/setup" |
+            jq -er '."x-bangent-login-generation" | if length == 1 and (.[0] | test("^[A-Za-z0-9_-]{22,86}$")) then .[0] else error("Missing or invalid setup login generation") end')
+          csrf=$(awk '
+            $6 == "bangent_session" && $7 != "" { sessions++ }
+            $6 == "bangent_csrf" && $7 != "" { tokens++; csrf = $7 }
+            END { if (sessions != 1 || tokens != 1) exit 1; print csrf }
+          ' "$cookie") || { echo 'Missing or ambiguous setup cookies' >&2; exit 1; }
+          post() {
+            printf 'x-csrf-token: %s\nx-bangent-login-generation: %s\n' "$csrf" "$generation" |
+              curl -fsS -b "$cookie" -H "Origin: $base" -H @- --json "$2" "$base/api/$1"
+          }
           id=$(post sessions '{}' | jq -er '.session.id')
           post "sessions/$id/bash" '{"command":"touch /tmp/bangent-smoke-ok"}' > /dev/null
           docker compose exec -T sandbox timeout 30 sh -c 'until test -f /tmp/bangent-smoke-ok; do sleep 0.2; done'

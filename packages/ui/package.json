@@ -4,6 +4,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
+    "./button": "./src/button.tsx",
     "./themes.css": "./src/themes.css",
     "./tokens.stylex": "./src/tokens.stylex.ts"
   },

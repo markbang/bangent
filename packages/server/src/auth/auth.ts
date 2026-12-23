@@ -23,9 +23,9 @@ export type AuthOptions = {
   now?: () => number
 }
 
-export type IssuedSession = { sessionId: string; csrfToken: string; user: AuthUser; maxAgeSeconds: number }
+export type IssuedSession = { sessionId: string; csrfToken: string; generation: string; user: AuthUser; maxAgeSeconds: number }
 
-export type LoginResult = { ok: true; session: IssuedSession } | { ok: false; reason: 'invalid' | 'limited' }
+export type LoginResult = { ok: true; session: IssuedSession } | { ok: false; reason: 'invalid' | 'limited' | 'changed' }
 
 export type SetupResult = { ok: true; session: IssuedSession } | { ok: false; reason: 'complete' | 'weak-password' | 'invalid-email' }
 
@@ -38,6 +38,8 @@ const maxEmailLength = 254
 const emailPattern = /^[^\s@]+@[^\s@]+$/
 
 const hash = (value: string) => new Bun.CryptoHasher('sha256').update(value).digest('hex')
+// A separate, non-credential tag for each login, stable across restarts and for already-issued cookies.
+const loginGeneration = (sessionId: string) => new Bun.CryptoHasher('sha256', sessionId).update('bangent:login-generation:v1').digest('base64url')
 const randomToken = () => crypto.getRandomValues(new Uint8Array(32)).toBase64({ alphabet: 'base64url', omitPadding: true })
 
 export const normalizeEmail = (email: string) => email.trim().toLowerCase()
@@ -111,17 +113,22 @@ export class AuthService {
     const candidate = typeof password === 'string' ? password.slice(0, maxPasswordLength) : ''
     const user = account === '' ? null : this.#db.query<{ user_id: string; email: string; password_hash: string }, [string]>('SELECT user_id, email, password_hash FROM users WHERE email = ?').get(account)
     const verified = await Bun.password.verify(candidate, user?.password_hash ?? (await this.#dummy()))
-    if (!user || !verified || candidate === '') {
-      this.#fail(keys)
-      return { ok: false, reason: 'invalid' }
-    }
-    this.#clear(keys)
-    if (previous !== undefined) {this.logout(previous)}
-    return { ok: true, session: this.#issue({ id: user.user_id, email: user.email }) }
+    // Password verification yields to other logins and logout. Only the first replacement may issue cookies.
+    return this.#db.transaction((): LoginResult => {
+      if (previous !== undefined && !this.authenticate(previous)) {return { ok: false, reason: 'changed' }}
+      this.#db.query('DELETE FROM login_failures WHERE at <= ?').run(this.#now() - this.#limits.windowMs)
+      if (!user || !verified || candidate === '' || user.user_id !== this.ownerId()) {
+        this.#fail(keys)
+        return { ok: false, reason: 'invalid' }
+      }
+      this.#clear(keys)
+      if (previous !== undefined) {this.logout(previous)}
+      return { ok: true, session: this.#issue({ id: user.user_id, email: user.email }) }
+    }).immediate()
   }
 
-  /** The signed-in user and the session's CSRF token, if the session exists and has expired neither way. Touches the idle clock. */
-  authenticate(sessionId: string | undefined, touch = true): { user: AuthUser; csrfToken: string } | undefined {
+  /** Inspect without side effects. Only an accepted request may renew the idle clock. */
+  authenticate(sessionId: string | undefined) {
     if (sessionId === undefined || sessionId === '' || sessionId.length > 128) {return undefined}
     const key = hash(sessionId)
     const row = this.#db
@@ -131,12 +138,15 @@ export class AuthService {
       .get(key)
     if (!row) {return undefined}
     const now = this.#now()
-    if (now - row.last_seen_at >= this.#idleMs || now - row.created_at >= this.#absoluteMs) {
-      this.#db.query('DELETE FROM auth_sessions WHERE session_hash = ?').run(key)
-      return undefined
+    if (now - row.last_seen_at >= this.#idleMs || now - row.created_at >= this.#absoluteMs) {return undefined}
+    return {
+      user: { id: row.user_id, email: row.email },
+      csrfToken: row.csrf_token,
+      generation: loginGeneration(sessionId),
+      touch: () => {
+        if (now - row.last_seen_at >= 60_000) {this.#db.query('UPDATE auth_sessions SET last_seen_at = ? WHERE session_hash = ?').run(now, key)}
+      },
     }
-    if (touch && now - row.last_seen_at >= 60_000) {this.#db.query('UPDATE auth_sessions SET last_seen_at = ? WHERE session_hash = ?').run(now, key)}
-    return { user: { id: row.user_id, email: row.email }, csrfToken: row.csrf_token }
   }
 
   logout(sessionId: string): void {
@@ -155,12 +165,11 @@ export class AuthService {
     const now = this.#now()
     this.#db.query('DELETE FROM auth_sessions WHERE user_id = ? AND (last_seen_at <= ? OR created_at <= ?)').run(user.id, now - this.#idleMs, now - this.#absoluteMs)
     this.#db.query('INSERT INTO auth_sessions (session_hash, user_id, csrf_token, created_at, last_seen_at) VALUES (?, ?, ?, ?, ?)').run(hash(sessionId), user.id, csrfToken, now, now)
-    return { sessionId, csrfToken, user, maxAgeSeconds: Math.floor(this.#absoluteMs / 1000) }
+    return { sessionId, csrfToken, generation: loginGeneration(sessionId), user, maxAgeSeconds: Math.floor(this.#absoluteMs / 1000) }
   }
 
   #limited(keys: Array<string>): boolean {
     const since = this.#now() - this.#limits.windowMs
-    this.#db.query('DELETE FROM login_failures WHERE at <= ?').run(since)
     const count = this.#db.query<{ n: number }, [string, number]>('SELECT count(*) AS n FROM login_failures WHERE key = ? AND at > ?')
     return keys.some((key) => (count.get(key, since)?.n ?? 0) >= (key.startsWith('ip:') ? this.#limits.ip : this.#limits.account))
   }
@@ -168,12 +177,12 @@ export class AuthService {
   #fail(keys: Array<string>): void {
     const insert = this.#db.query('INSERT INTO login_failures (key, at) VALUES (?, ?)')
     const now = this.#now()
-    this.#db.transaction(() => keys.forEach((key) => insert.run(key, now)))()
+    for (const key of keys) {insert.run(key, now)}
   }
 
   #clear(keys: Array<string>): void {
     const remove = this.#db.query('DELETE FROM login_failures WHERE key = ?')
-    this.#db.transaction(() => keys.forEach((key) => remove.run(key)))()
+    for (const key of keys) {remove.run(key)}
   }
 
   #dummy(): Promise<string> {

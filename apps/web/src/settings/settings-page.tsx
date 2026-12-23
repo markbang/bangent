@@ -1,13 +1,14 @@
 import { Button, Combobox, SegmentedControl, Spinner, TextInput, focusRing } from '@bangent/ui'
 import type { DiagnosticsReport, PiExtension, SettingsView } from '@bangent/protocol'
-import { useEffect, useRef, useState } from 'react'
+import { useContext, useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { api } from '../api'
 import { border, breakpoint, color, radius, size, space, type } from '@bangent/ui/tokens.stylex'
 import { create, props } from '@stylexjs/stylex'
 import { Link } from '@tanstack/react-router'
 import type { ReactNode } from 'react'
-import { signOut } from '../auth/auth-client'
+import { ViewerContext } from '../auth/auth-client'
+import { useSignOut } from '../auth/sign-out'
 import { isThemePreference } from '../appearance'
 import { isLocalePreference, useI18n } from '../i18n/locale'
 import { page } from '../page-styles'
@@ -147,6 +148,8 @@ function Section({ id, title, children }: { id: string; title: string; children:
 }
 
 export function SettingsPage() {
+  const ready = useContext(ViewerContext)?.kind === 'owner'
+  const signOut = useSignOut()
   const { locale: resolvedLocale, t, preference: locale, setPreference: setLocale } = useI18n()
   const { preference: theme, setPreference: setTheme } = useTheme()
   const [settings, setSettings] = useState<SettingsView>()
@@ -164,11 +167,12 @@ export function SettingsPage() {
   const diagnosticsAbort = useRef<AbortController | undefined>(undefined)
 
   useEffect(() => {
+    if (!ready) {return}
     void Promise.all([api.settings.get(), api.settings.extensions()]).then(([view, list]) => {
       setSettings(view)
       setExtensions(list.extensions)
     }).catch((error: unknown) => setLoadError(error instanceof Error ? error.message : String(error)))
-  }, [])
+  }, [ready])
 
   useEffect(() => () => {
     diagnosticsAbort.current?.abort()
@@ -222,13 +226,13 @@ export function SettingsPage() {
   ]
 
   return (
-    <main data-testid="settings-page" {...props(page.column, page.document)}>
+    <main data-testid="settings-page" inert={!ready} {...props(page.column, page.document)}>
       <header {...props(page.header)}>
         <h1 {...props(page.title)}>{t('common.settings')}</h1>
         <Link to="/" {...props(page.link, focusRing.ring)}>
           {t('common.backToChat')}
         </Link>
-        <Button variant="quiet" data-testid="sign-out" onClick={() => void signOut()}>
+        <Button variant="quiet" data-testid="sign-out" disabled={!signOut} onClick={signOut}>
           {t('common.signOut')}
         </Button>
       </header>

@@ -5,6 +5,7 @@ import { space } from '@bangent/ui/tokens.stylex'
 import { create, props } from '@stylexjs/stylex'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { api } from '../api'
+import { actionSignal } from '../api-fetch'
 import { useI18n } from '../i18n/locale'
 import { AskStack } from './asks'
 import { styles } from './chat-page-styles'
@@ -43,12 +44,18 @@ export function PrivateDefaults({ project, disabled, open, onOpenChange }: Props
     setReturnTo(undefined)
     active.current = new AbortController()
     const { signal } = active.current
+    const permission = actionSignal()
     try {
       const id = session.current ?? (await api.sessions.create({ project })).id
       if (signal.aborted) {return}
+      permission.throwIfAborted()
       session.current = id
-      if (choice) {await api.sessions.trust(id, choice, project)}
+      if (choice) {
+        await api.sessions.trust(id, choice, project)
+        permission.throwIfAborted()
+      }
       const result = await api.sessions.projectDefaults(id, project, { signal })
+      permission.throwIfAborted()
       if (!signal.aborted) {setView(result)}
     } catch {
       if (signal.aborted) {return}

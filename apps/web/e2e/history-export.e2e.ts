@@ -2,20 +2,14 @@ import { mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, test } from '@playwright/test'
 import type { Page } from '@playwright/test'
-import { createClient, csrfCookie, csrfHeader, parseCursor } from '@bangent/sdk'
+import { parseCursor } from '@bangent/sdk'
+import { ownerClient } from './owner-client'
 import { ownerState } from './owner'
 
 const origin = 'http://127.0.0.1:3100'
 
 async function ownerApi(page: Page) {
-  const cookies = await page.context().cookies(origin)
-  return createClient({ baseUrl: origin, fetch: (input, init) => {
-    const headers = new Headers(init.headers)
-    headers.set('cookie', cookies.map(({ name, value }) => `${name}=${value}`).join('; '))
-    headers.set('origin', origin)
-    headers.set(csrfHeader, cookies.find(({ name }) => name === csrfCookie)?.value ?? '')
-    return fetch(input, { ...init, headers })
-  } }).sessions
+  return (await ownerClient(page.context(), origin)).sessions
 }
 
 async function turn(api: Awaited<ReturnType<typeof ownerApi>>, id: string, text: string) {

@@ -6,7 +6,7 @@
  *
  *   bun scripts/smoke-local.ts
  */
-import { applyRecord } from '../packages/protocol/src'
+import { applyRecord, loginGenerationHeader } from '../packages/protocol/src'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -52,6 +52,7 @@ const send = async (url: string, init: RequestInit) => {
   const headers = new Headers(init.headers)
   headers.set('cookie', `bangent_session=${login.session.sessionId}; bangent_csrf=${login.session.csrfToken}`)
   headers.set('x-csrf-token', login.session.csrfToken)
+  headers.set(loginGenerationHeader, login.session.generation)
   headers.set('origin', 'http://localhost')
   headers.set('content-type', 'application/json')
   return app.fetch(new Request(url, { ...init, headers }))

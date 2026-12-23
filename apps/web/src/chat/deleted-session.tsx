@@ -1,6 +1,7 @@
 import { createContext, useContext, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { api } from '../api'
+import { actionSignal } from '../api-fetch'
 import { useFirstPrompts } from './use-submissions'
 
 /** How long Undo is offered once a session is deleted. */
@@ -50,9 +51,11 @@ export function DeletedSessionProvider({ children }: { children: ReactNode }) {
       const target = deleted
       setDeleted(undefined)
       if (!target || Date.now() > target.at + holdMs) {return undefined}
+      const permission = actionSignal()
       await landed.current
+      permission.throwIfAborted()
       sessionChanged(target.id, await api.sessions.restore(target.id))
-      return { id: target.id, label: target.label }
+      return permission.aborted ? undefined : { id: target.id, label: target.label }
     },
     dismiss: (id) => setDeleted((current) => (current?.id === id ? undefined : current)),
     goneAt,

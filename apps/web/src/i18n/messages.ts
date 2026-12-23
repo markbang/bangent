@@ -370,6 +370,13 @@ const en = {
   'shared.signIn': 'Sign in',
 
   'auth.signIn': 'Sign in',
+  'auth.signingOut': 'Signing out…',
+  'auth.uncertain': 'Sign-out not confirmed',
+  'auth.retrySignOut': 'Retry sign-out',
+  'auth.changed': 'Your sign-in has changed.',
+  'auth.expired': 'Your previous sign-in has expired.',
+  'auth.unverified': 'Could not verify your sign-in.',
+  'auth.signInAgain': 'Sign in again',
   'auth.setUp': 'Set up bangent',
   'auth.createAccount': 'Create account',
 
@@ -769,6 +776,13 @@ const zh: Record<MessageKey, string> = {
   'shared.signIn': '登录',
 
   'auth.signIn': '登录',
+  'auth.signingOut': '正在退出登录…',
+  'auth.uncertain': '尚未确认退出登录',
+  'auth.retrySignOut': '重试退出登录',
+  'auth.changed': '登录状态已更换。',
+  'auth.expired': '原登录已失效。',
+  'auth.unverified': '暂时无法确认登录状态。',
+  'auth.signInAgain': '重新登录',
   'auth.setUp': '设置 Bangent',
   'auth.createAccount': '创建账号',
 

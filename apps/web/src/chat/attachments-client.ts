@@ -1,6 +1,7 @@
 import { ApiError, maxAttachmentBytes, maxAttachmentChunkBytes } from '@bangent/sdk';
 import type { AttachmentReference } from '@bangent/sdk';
 import { api } from '../api'
+import { actionSignal } from '../api-fetch'
 import { translator } from '../i18n/translate'
 import type { Translate } from '../i18n/translate'
 
@@ -38,7 +39,9 @@ const worthRetrying = (error: unknown) => (error instanceof ApiError ? error.sta
  * offset is the truth, and a chunk it already has is answered, not written twice.
  */
 export async function uploadAttachment(sessionId: string, file: File, t: Translate = translator('en')): Promise<AttachmentReference> {
+  const signal = actionSignal()
   try {
+    signal.throwIfAborted()
     const { upload, attachment: done } = await api.attachments.begin(sessionId, {
       filename: file.name.trim() || 'attachment',
       mediaType: file.type || 'application/octet-stream',
@@ -51,6 +54,7 @@ export async function uploadAttachment(sessionId: string, file: File, t: Transla
     for (;;) {
       const end = Math.min(offset + maxAttachmentChunkBytes, upload.size)
       const chunk = new Uint8Array(await file.slice(offset, end).arrayBuffer())
+      signal.throwIfAborted()
       try {
         const answer = await api.attachments.append(sessionId, upload.id, chunk, offset)
         if (answer.attachment) {return answer.attachment}
@@ -59,6 +63,7 @@ export async function uploadAttachment(sessionId: string, file: File, t: Transla
       } catch (error) {
         if (!worthRetrying(error) || ++failures > chunkAttempts) {throw error}
         await pause(Math.min(200 * 2 ** failures, 4000))
+        signal.throwIfAborted()
         // The server's offset is the truth. An upload that is gone (404) or already full on disk may have finished with the reply
         // lost: keep the current offset so the last non-empty chunk goes again and the server answers with the attachment.
         const serverOffset = (await api.attachments.uploadState(sessionId, upload.id).catch(() => undefined))?.offset

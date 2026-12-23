@@ -1,6 +1,6 @@
-import { csrfCookie, csrfHeader, sessionCookie } from '@bangent/protocol'
+import { csrfCookie, csrfHeader, loginConflictHeader, loginGenerationHeader, paths, sessionCookie } from '@bangent/protocol'
 import type { Context, MiddlewareHandler } from 'hono'
-import { deleteCookie, getCookie, setCookie } from 'hono/cookie'
+import { getCookie, setCookie } from 'hono/cookie'
 import type { AuthService, AuthUser, IssuedSession } from './auth'
 
 import type { PlatformAccess } from '@bangent/internal/platform-access'
@@ -10,12 +10,11 @@ export { csrfCookie, csrfHeader, sessionCookie }
 /** What the Bun server passes to `app.fetch` beside the request. */
 export type ApiBindings = { ip?: string }
 
-export type AuthEnv = { Bindings: ApiBindings; Variables: { user: AuthUser } }
+export type AuthEnv = { Bindings: ApiBindings; Variables: { user: AuthUser; login?: string } }
 
 const stateChanging = new Set(['POST', 'PUT', 'PATCH', 'DELETE'])
 
-/** The only `/api` routes served without a signed-in owner. */
-const publicRoutes = new Set(['GET /api/health', 'GET /api/auth/state', 'POST /api/auth/login', 'POST /api/auth/setup'])
+const signInRoutes = new Set([`POST ${paths.login}`, `POST ${paths.setup}`])
 
 export const clientIp = (c: Context<AuthEnv>) => c.env?.ip ?? 'unknown'
 
@@ -40,22 +39,21 @@ export function sameOrigin(request: Request): boolean {
 const cookieBase = { path: '/', secure: true, sameSite: 'Lax' } as const
 
 export function issueCookies(c: Context, session: IssuedSession): void {
+  c.header(loginGenerationHeader, session.generation)
   setCookie(c, sessionCookie, session.sessionId, { ...cookieBase, httpOnly: true, maxAge: session.maxAgeSeconds })
   setCookie(c, csrfCookie, session.csrfToken, { ...cookieBase, maxAge: session.maxAgeSeconds })
 }
 
-export function clearCookies(c: Context): void {
-  deleteCookie(c, sessionCookie, { ...cookieBase, httpOnly: true })
-  deleteCookie(c, csrfCookie, cookieBase)
+export function loginChanged(c: Context) {
+  c.header('cache-control', 'no-store')
+  c.header(loginConflictHeader, '1')
+  return c.json({ error: { code: 'login-changed', message: 'Login changed or client out of date. Update or reload the app and sign in again.' } }, 409)
 }
 
-/**
- * Every `/api` request: a state-changing one must come from this origin; outside the public routes the session cookie must
- * name a live session of the owner, and a state-changing request must carry the session's CSRF token in both the
- * `bangent_csrf` cookie and the `x-csrf-token` header.
- */
+/** A cookie write must belong to the same login as the initiating client, even when replacing that login. */
 export function requireOwner(auth: AuthService, access?: PlatformAccess): MiddlewareHandler<AuthEnv> {
   return async (c, next) => {
+    if (c.req.path.startsWith('/api/auth/')) {c.header('cache-control', 'no-store')}
     const authorization = c.req.header('authorization')
     if (authorization !== undefined) {
       const key = /^Bearer ([^\s]+)$/i.exec(authorization)?.[1]
@@ -66,19 +64,32 @@ export function requireOwner(auth: AuthService, access?: PlatformAccess): Middle
     }
     const changing = stateChanging.has(c.req.method)
     if (changing && !sameOrigin(c.req.raw)) {return deny(c, 403, 'cross-origin', 'This request must come from a page of this site.')}
-    if (publicRoutes.has(`${c.req.method} ${c.req.path}`)) {return next()}
-    const signedIn = auth.authenticate(getCookie(c, sessionCookie))
-    if (!signedIn) {return unauthorized(c)}
+    if (c.req.method === 'GET' && (c.req.path === paths.health || c.req.path === paths.authState)) {return next()}
+    const signingIn = signInRoutes.has(`${c.req.method} ${c.req.path}`)
+    const generation = c.req.header(loginGenerationHeader)
+    const login = getCookie(c, sessionCookie)
+    const signedIn = auth.authenticate(login)
+    if (!signedIn) {
+      if (signingIn && generation === undefined) {return next()}
+      return unauthorized(c)
+    }
     if (signedIn.user.id !== auth.ownerId()) {return deny(c, 403, 'not-owner', 'This server serves its owner account only.')}
+    const header = c.req.header(csrfHeader)
+    const validCsrf = header === signedIn.csrfToken && header === getCookie(c, csrfCookie)
     if (changing) {
-      const header = c.req.header(csrfHeader)
-      if (header === undefined || header !== getCookie(c, csrfCookie) || header !== signedIn.csrfToken) {
+      if (generation !== signedIn.generation) {return loginChanged(c)}
+      if (!validCsrf) {
         return deny(c, 403, 'csrf', 'The request is missing its CSRF token; reload the page and try again.')
       }
+    } else if (c.req.method === 'GET' && c.req.path === paths.me) {
+      if ((header !== undefined && !validCsrf) || (generation !== undefined && generation !== signedIn.generation)) {return loginChanged(c)}
+      c.header(loginGenerationHeader, signedIn.generation)
     }
+    if (!signingIn) {signedIn.touch()}
     c.set('user', signedIn.user)
+    c.set('login', login)
     return next()
   }
 }
 
-export const currentSession = (c: Context) => getCookie(c, sessionCookie)
+export const currentSession = (c: Context<AuthEnv>) => c.get('login')

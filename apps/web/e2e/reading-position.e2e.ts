@@ -1,17 +1,15 @@
 import { join } from 'node:path'
 import { expect, test } from '@playwright/test'
 import type { JSHandle, Page } from '@playwright/test'
-import { createClient, csrfCookie, csrfHeader, parseCursor } from '@bangent/sdk'
+import { createClient, parseCursor } from '@bangent/sdk'
+
+import { loginOwner, ownerClient, ownerHeaders } from './owner-client'
+import { checkLogin, watchReadingEntry } from './reading-entry-probe'
+import { reloadEvidence } from './reading-entry-proof'
+import type { Loss } from './reading-entry-proof'
 
 async function fixture(page: Page, origin: string) {
-  const cookies = await page.context().cookies(origin)
-  const api = createClient({ baseUrl: origin, fetch: (input, init) => {
-    const headers = new Headers(init.headers)
-    headers.set('cookie', cookies.map(({ name, value }) => `${name}=${value}`).join('; '))
-    headers.set('origin', origin)
-    headers.set(csrfHeader, cookies.find(({ name }) => name === csrfCookie)?.value ?? '')
-    return fetch(input, { ...init, headers })
-  } }).sessions
+  const api = (await ownerClient(page.context(), origin)).sessions
   const create = async (title: string) => {
     const { id } = await api.create({ project: 'app' })
     await api.rename(id, title)
@@ -217,24 +215,177 @@ test('returns to an ordinary position across reopen, a session switch, and brows
     await denied.getByTestId('composer-input').fill('Draft with browser storage denied')
     await expect(denied.getByTestId('composer-input')).toHaveValue('Draft with browser storage denied')
   } finally {await withoutStorage.close()}
+})
 
-  await api.setShared(alpha, true)
-  await page.evaluate((entries) => { for (const [key, value] of entries) {localStorage.setItem(key, value)} }, saved)
-  await page.addInitScript((keys) => {
-    const get = Storage.prototype.getItem
-    const set = Storage.prototype.setItem
-    const note = (key: string) => {
-      if (keys.includes(key)) {performance.mark('accessed-owner-reading-position')}
-    }
-    Storage.prototype.getItem = function (key) { note(key); return get.call(this, key) }
-    Storage.prototype.setItem = function (key, value) { note(key); set.call(this, key, value) }
-  }, saved.map(([key]) => key))
-  await page.context().clearCookies()
+const entries = (page: Page) => page.evaluate(() => Object.entries<string>(localStorage).sort(([a], [b]) => a.localeCompare(b)))
+
+async function savedReading(page: Page, origin: string, title: string) {
+  const { api, create, turn } = await fixture(page, origin)
+  const id = await create(title)
+  for (let i = 0; i < 15; i++) {await turn(id, `QuietAlpha-${i} ${line.repeat(8)}`)}
+  const ui = thread(page)
+  await page.emulateMedia({ reducedMotion: 'reduce' })
+  await page.goto(`/s/${id}`)
+  await ui.ready(id, 'QuietAlpha-14')
+  await ui.tail()
+  const target = await ui.offTail()
   await page.reload()
-  await expect(page.getByRole('heading', { name: 'Reading position alpha' })).toBeVisible()
-  await expect(page.getByText(/QuietAlpha-14/).first()).toBeVisible()
-  expect(await page.evaluate(() => performance.getEntriesByName('accessed-owner-reading-position').length)).toBe(0)
-  expect(await storage()).toEqual(saved)
+  await ui.ready(id, 'QuietAlpha-14')
+  await expect.poll(async () => {
+    const found = await ui.read()
+    return found.id === target.id && found.marker === target.marker && Math.abs(found.offset - target.offset) <= 2
+  }).toBe(true)
+  expect(ui.reads).toHaveLength(0)
+  const saved = await entries(page)
+  expect(saved.some(([key, value]) => key.startsWith('bangent:reading-position:v2:') && value.includes(`:${id}:`))).toBe(true)
+  return { api, id, ui, saved }
+}
+
+test.describe('reading a shared session across the login boundary', () => {
+  let probe: Awaited<ReturnType<typeof watchReadingEntry>> | undefined
+  test.afterEach(async () => {
+    const info = test.info()
+    if (probe && info.status !== 'passed') {
+      const body = JSON.stringify(await probe.report())
+      process.stdout.write(`reading-entry-order ${body}\n`)
+      await info.attach('reading-entry-order', { contentType: 'application/json', body })
+    }
+    probe = undefined
+  })
+
+  test('a fresh guest link reads the shared transcript without touching a valid owner position', async ({ page, browser, baseURL }) => {
+    const title = 'Reading position alpha'
+    const { api, id, saved } = await savedReading(page, baseURL!, title)
+    await api.setShared(id, true)
+    const localStorage = saved.map(([name, value]) => ({ name, value }))
+    const guest = await browser.newContext({ baseURL, storageState: { cookies: [], origins: [{ origin: baseURL!, localStorage }] } })
+    try {
+      const state = await guest.storageState()
+      expect(state.cookies.length).toBe(0)
+      const seeded = state.origins.find(item => item.origin === baseURL)?.localStorage.map(({ name, value }) => [name, value])
+      expect(JSON.stringify(seeded?.sort(([a], [b]) => a.localeCompare(b))) === JSON.stringify(saved)).toBe(true)
+      const tab = await guest.newPage()
+      probe = await watchReadingEntry(tab)
+      await tab.goto(`/s/${id}`)
+      await expect(tab.getByRole('heading', { name: title })).toBeVisible()
+      await expect(tab.getByText(/QuietAlpha-14/).first()).toBeVisible()
+      expect(JSON.stringify(await entries(tab)) === JSON.stringify(saved)).toBe(true)
+      const { events, dropped } = await probe.report()
+      expect(dropped).toBe(0)
+      const kinds = events.map(event => event.kind)
+      expect(kinds).toContain('unmarked')
+      expect(kinds).toContain('watching-storage')
+      expect(kinds).toContain('guest-read')
+      expect(kinds.filter(kind => ['getItem', 'setItem', 'removeItem', 'clear', 'api-write'].includes(kind))).toEqual([])
+    } finally {await guest.close()}
+  })
+
+  async function markedEntry(page: Page, origin: string, title: string, reload: boolean) {
+    const { api, id, ui, saved } = await savedReading(page, origin, title)
+    if (reload) {
+      await ui.jump.click()
+      await ui.tail()
+      await page.reload()
+      await ui.ready(id, 'QuietAlpha-14')
+      await ui.tail()
+    }
+    await api.setShared(id, true)
+    if (reload) {
+      await page.evaluate(entries => {for (const [key, value] of entries) {localStorage.setItem(key, value)}}, saved)
+    }
+    await expect(page).toHaveURL(`/s/${id}`)
+    probe = await watchReadingEntry(page, title, !reload)
+    expect(probe.marked).toBe(true)
+    return { entry: probe, saved }
+  }
+
+  async function neutralLogin(page: Page, title: string, entry: NonNullable<typeof probe>, loss?: Loss) {
+    await expect(page).toHaveURL('/login')
+    await expect(page.getByTestId('login')).toBeVisible()
+    await expect(page.getByTestId('chat-page')).toHaveCount(0)
+    expect(await page.evaluate(old => !document.title.includes(old) && !document.body.innerText.includes(old)
+      && !document.body.innerText.includes('QuietAlpha'), title)).toBe(true)
+    await page.waitForLoadState('load')
+    await expect(page.getByTestId('login-submit')).toBeEnabled()
+    await checkLogin(page, title)
+    const remaining = await entries(page)
+    const log = await entry.report()
+    expect(log.dropped).toBe(0)
+    const kinds = log.events.map(event => event.kind)
+    expect(kinds).toContain('marked')
+    expect(kinds.filter(kind => ['guest-read', 'api-write', 'setItem', 'clear', 'unavailable', 'detach', 'private-content', 'failed'].includes(kind))).toEqual([])
+    if (loss) {
+      const proof = reloadEvidence(log, loss)
+      expect(proof).toBeDefined()
+      if (proof?.path === 'session') {return remaining}
+    } else {
+      expect(log.events.filter(event => event.kind === 'commit').map(event => event.target)).toEqual(['login'])
+      expect(kinds).toContain('locked')
+      expect(kinds).toContain('removeItem')
+    }
+    expect(remaining.some(([key]) => key.startsWith('bangent:reading-position:'))).toBe(false)
+    return remaining
+  }
+
+  for (const reload of [false, true]) {
+    test(reload ? 'immediate reload races cookie loss on the marked entry' : 'losing login locks the marked entry before leaving for neutral sign-in', async ({ page, baseURL }) => {
+      const title = reload ? 'Reading during reload' : 'Reading during login loss'
+      const { entry } = await markedEntry(page, baseURL!, title, reload)
+      const release = Promise.withResolvers<void>()
+      if (!reload) {
+        await page.route('/login', async route => {
+          const request = route.request()
+          if (request.isNavigationRequest() && request.frame() === page.mainFrame()) {
+            entry.record('gate-enter')
+            await release.promise
+          }
+          await route.continue()
+        })
+      }
+      try {
+        entry.record('clear-start')
+        await page.context().clearCookies()
+        entry.record('clear-done')
+        if (reload) {
+          await entry.reload('clear')
+        } else {
+          // A real input also exercises the guard on browsers that don't signal CookieStore changes.
+          await page.keyboard.press('Tab')
+          entry.record('sample-check')
+          await expect.poll(entry.retired).toBe(true)
+          expect(entry.retired()).toBe(true)
+        }
+      } finally {
+        if (!reload) {entry.record('gate-release')}
+        release.resolve()
+      }
+      await neutralLogin(page, title, entry, reload ? 'clear' : undefined)
+    })
+  }
+
+  test.describe('server-side loss without a cookie-change race', () => {
+    test.use({ storageState: { cookies: [], origins: [] } })
+
+    test('the marked session reloads completely after revocation and never becomes a guest view', async ({ page, context, baseURL }) => {
+      await loginOwner(context, baseURL!)
+      const headers = await ownerHeaders(context, baseURL!)
+      const title = 'Reading after revocation'
+      const { entry, saved } = await markedEntry(page, baseURL!, title, true)
+      // Keep the real first identity answer behind the marked document's load, not a timer or a mock.
+      const release = Promise.withResolvers<void>()
+      await page.route('/api/auth/me', async route => {await release.promise; await route.continue()}, { times: 1 })
+      try {
+        entry.record('revoke-start')
+        const revoked = await context.request.post('/api/auth/logout/revoke', { headers })
+        expect(revoked.status()).toBe(200)
+        expect(await revoked.json()).toEqual({ revoked: true })
+        entry.record('revoke-done')
+        await entry.reload('revoke')
+      } finally {release.resolve()}
+      const remaining = await neutralLogin(page, title, entry, 'revoke')
+      expect(JSON.stringify(remaining) === JSON.stringify(saved)).toBe(true)
+    })
+  })
 })
 
 test('keeps the saved row when a taller viewport needs an append missing from the preview', async ({ page, baseURL }) => {
@@ -534,7 +685,10 @@ test.describe('scrolling pages a restored compact history window both ways', () 
         await expect.poll(async () => (await ui.read()).marker).toContain(marker)
         const saved = await ui.read()
         expect(saved.offset).toBe(-37)
-        await expect.poll(() => page.evaluate(() => localStorage.getItem('bangent:reading-position:v1') ?? '')).toContain(`"${saved.id}"`)
+        await expect.poll(() => page.evaluate(() => {
+          const key = Object.keys(localStorage).find(name => name.startsWith('bangent:reading-position:v2:'))
+          return key ? localStorage.getItem(key) : ''
+        })).toContain(`"${saved.id}"`)
         return saved
       }
       const checkReads = (reads: ReadonlyArray<URL>) => {

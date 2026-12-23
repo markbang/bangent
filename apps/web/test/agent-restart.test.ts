@@ -74,6 +74,38 @@ describe('agent restart detection and state', () => {
 })
 
 describe('session sync restart recovery', () => {
+  for (const frame of ['before', 'after'] as const) {
+    test(`an open session stays missing when its queued frame runs ${frame} the deletion response`, async () => {
+      const loads: Array<string> = []
+      let queued: (() => void) | undefined
+      const controller = createSessionSync({
+        sessionId: 's1', signal: new AbortController().signal,
+        first: Promise.resolve(makeSnapshot()),
+        client: {
+          async *events(): AsyncGenerator<StreamedRecord> {
+            yield { record: { type: 'bangent_host', status: 'exited' } }
+            yield { record: { type: 'bangent_reset' } }
+          },
+          async get() {
+            if (frame === 'before') {queued?.()}
+            throw new ApiError(404, 'not-found', 'Missing')
+          },
+          history: async () => ({ messages: [], before: null }),
+          historyAfter: async () => ({ messages: [], after: null }),
+        },
+        schedule: publish => {queued ??= publish},
+        onLoad: load => {loads.push(load.status)},
+        onMoved: () => {},
+      })
+      await controller.start()
+      expect(queued).toBeDefined()
+      expect(loads).toContain('ready')
+      expect(loads.at(-1)).toBe('missing')
+      if (frame === 'after') {queued?.()}
+      controller.restart()
+      expect(loads.slice(loads.indexOf('missing'))).toEqual(['missing'])
+    })
+  }
   test('initial snapshot 503 pi-unavailable enters loading/restarting and clears automatically on recovery', async () => {
     const abort = new AbortController()
     const states: Array<SessionLoad> = []

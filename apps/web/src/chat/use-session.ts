@@ -1,19 +1,19 @@
 import { ApiError, applyRecord, createSessionView, formatCursor, parseCursor } from '@bangent/sdk';
 import type { SessionSnapshot, SessionView } from '@bangent/sdk';
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { api } from '../api'
 import { currentLogin, loginEnded } from '../api-fetch'
 import { warn } from '../warn'
 import { useFirstMemory } from './use-submissions'
 import { agentRetryMs, createRetryWaiter, isAgentRestarting } from './agent-restart'
 import { combineAbortSignals } from './combine-abort-signals'
-import { takeEarly } from './early-snapshot'
 import { readCompactPage } from './reading-position'
 import type { ReadingPage } from './reading-position'
 
 export type SessionLoad =
   | { status: 'loading'; restarting?: boolean }
-  | { status: 'missing' }
+  | { status: 'missing'; wasOpen: boolean }
   | {
       status: 'ready'
       snapshot: SessionSnapshot
@@ -76,7 +76,8 @@ export function createSessionSync(options: {
   const client = options.client ?? api.sessions
   const retryMs = options.retryMs ?? agentRetryMs
   const idleMs = options.idleMs ?? idleRetryMs
-  const live = () => !options.signal.aborted && (options.isLive ? options.isLive() : true)
+  let missing = false
+  const live = () => !missing && !options.signal.aborted && (options.isLive ? options.isLive() : true)
   const waiter = createRetryWaiter(options.signal)
   const wait = options.wait ?? waiter.wait
   const wake = options.wake ?? waiter.wake
@@ -95,6 +96,13 @@ export function createSessionSync(options: {
   let resetReading = false
   let stream: AbortController | undefined
 
+  // The last stream record can still have a frame queued when the replacement snapshot is refused.
+  const markMissing = () => {
+    if (!live()) {return}
+    missing = true
+    options.onLoad({ status: 'missing', wasOpen: snapshot !== undefined })
+  }
+
   const publish = () => {
     if (!live()) {return}
     if (!snapshot) {
@@ -110,6 +118,7 @@ export function createSessionSync(options: {
   }
 
   const restart = () => {
+    if (!live()) {return}
     cursor = null
     reconnecting = true
     traceEpoch = undefined
@@ -127,8 +136,8 @@ export function createSessionSync(options: {
     try {
       next = (early && await early) ?? await client.get(options.sessionId, { compact: true, signal: options.signal })
     } catch (error) {
-      if (error instanceof ApiError && (error.status === 404 || error.status === 400)) {
-        if (live()) {options.onLoad({ status: 'missing' })}
+      if (error instanceof ApiError && (error.status === 404 || (!snapshot && error.status === 400))) {
+        markMissing()
         return false
       }
       throw error
@@ -241,6 +250,7 @@ export function createSessionSync(options: {
   }
 
   const start = async () => {
+    if (!live()) {return}
     options.onLoad({ status: 'loading' })
     let fresh = true
     while (live()) {
@@ -269,12 +279,12 @@ export function createSessionSync(options: {
       } catch (error) {
         if (!live()) {return}
         options.onDisconnect?.()
+        if (error instanceof ApiError && error.status === 404) {return markMissing()}
         connected = false
         reconnecting = true
         restarting = isAgentRestarting(error)
         if (restarting) {cursor = null; traceEpoch = undefined; recovering = false}
         publish()
-        if (error instanceof ApiError && error.status === 404) {return options.onLoad({ status: 'missing' })}
         await wait(retryMs)
       }
     }
@@ -295,7 +305,11 @@ export function createSessionSync(options: {
  * reconnects from the last record it got; a cursor the server cannot continue, or a new Pi, starts again from a snapshot.
  * Updates reach React at most once a frame.
  */
-export function useSession(sessionId: string | undefined, { owner, onMoved }: { owner: string | undefined; onMoved: (sessionId: string) => void }) {
+export function useSession(sessionId: string | undefined, { owner, onMoved, onDeleted }: {
+  owner: string | undefined
+  onMoved: (sessionId: string) => void
+  onDeleted: (sessionId: string) => void
+}) {
   const memory = useFirstMemory()
   const visit = useMemo(() => ({ sessionId, owner }), [sessionId, owner])
   const cached = sessionId ? history.get(sessionId) : undefined
@@ -304,15 +318,14 @@ export function useSession(sessionId: string | undefined, { owner, onMoved }: { 
     visible.current = { snapshot, traceEpoch, view, base, draft }
   }, [])
   const [result, setResult] = useState<{ visit: typeof visit; load: SessionLoad }>()
-  const generation = useRef(0)
   const notifyMoved = useEffectEvent(onMoved)
-  const restart = useRef<() => void>(() => {})
+  const notifyDeleted = useEffectEvent(onDeleted)
+  const active = useRef<{ visit: typeof visit; controller: SessionSyncController } | undefined>(undefined)
   const loadEarlier = useRef<SessionSyncController['loadEarlier']>(async () => undefined)
   const loadLater = useRef<SessionSyncController['loadLater']>(async () => undefined)
-  const receiptSource = useRef<{ session: string; current: SessionSyncController['current'] } | undefined>(undefined)
   const hasPromptReceipt = useCallback((session: string, id: string) => {
-    const source = receiptSource.current
-    return source?.session === session && source.current().view.promptReceipts.includes(id)
+    const source = active.current
+    return source?.visit.sessionId === session && source.controller.current().view.promptReceipts.includes(id)
   }, [])
 
   useEffect(() => {
@@ -322,21 +335,31 @@ export function useSession(sessionId: string | undefined, { owner, onMoved }: { 
     let ended = false
     const end = () => {ended = true}
     window.addEventListener(loginEnded, end)
-    const run = ++generation.current
     const abort = new AbortController()
     let frame = 0
     const controller = createSessionSync({
       sessionId,
       signal: abort.signal,
-      isLive: () => run === generation.current,
+      isLive: () => active.current?.controller === controller,
       onLoad: (load) => {
-        if (load.status === 'missing') {history.delete(sessionId); ended = true; memory.changed(sessionId, null)}
+        if (load.status === 'missing') {
+          active.current = undefined
+          history.delete(sessionId)
+          ended = true
+          memory.changed(sessionId, null)
+          if (load.wasOpen) {
+            // Retire the editor before the next input event, even when navigation takes another turn.
+            return flushSync(() => {
+              notifyDeleted(sessionId)
+              setResult({ visit, load })
+            })
+          }
+        }
         if (load.status === 'ready') {memory.changed(sessionId, load.snapshot.session)}
         setResult({ visit, load })
       },
       onDisconnect: memory.leave,
       onMoved: notifyMoved,
-      first: takeEarly(sessionId),
       schedule: (publish) => {
         if (frame !== 0) {return}
         frame = requestAnimationFrame(() => {
@@ -346,10 +369,9 @@ export function useSession(sessionId: string | undefined, { owner, onMoved }: { 
       },
     })
 
-    restart.current = controller.restart
+    active.current = { visit, controller }
     loadEarlier.current = controller.loadEarlier
     loadLater.current = controller.loadLater
-    receiptSource.current = { session: sessionId, current: controller.current }
 
     const onVisible = () => {
       if (document.visibilityState === 'visible') {controller.wake()}
@@ -360,7 +382,7 @@ export function useSession(sessionId: string | undefined, { owner, onMoved }: { 
     void controller.start()
 
     return () => {
-      receiptSource.current = undefined
+      active.current = undefined
       window.removeEventListener(loginEnded, end)
       const { snapshot, view, base, traceEpoch } = controller.current()
       if (snapshot) {history.delete(sessionId)}
@@ -382,12 +404,14 @@ export function useSession(sessionId: string | undefined, { owner, onMoved }: { 
     }
   }, [visit, memory])
 
-  /** Reads the session again from a snapshot: after a trust decision, or a prompt that started its Pi. */
-  const reload = useCallback(() => restart.current(), [])
+  const isCurrent = useCallback(() => active.current?.visit === visit, [visit])
+  /** Reads this visit again after a trust decision, or a prompt that started its Pi. */
+  const reload = useCallback(() => {if (isCurrent()) {active.current?.controller.restart()}}, [isCurrent])
 
   const load = result?.visit === visit ? result.load : idleLoad
   return {
     load,
+    isCurrent,
     reload,
     loadEarlier,
     loadLater,

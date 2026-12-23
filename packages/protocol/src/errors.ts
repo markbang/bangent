@@ -3,6 +3,7 @@ export type ApiErrorCode =
   | 'not-owner'
   | 'cross-origin'
   | 'csrf'
+  | 'login-changed'
   | 'invalid-cursor'
   | 'stale-cursor'
   | 'invalid-body'

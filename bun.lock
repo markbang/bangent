@@ -51,7 +51,7 @@
         "@buyong/pi-codex-memory": "0.3.2",
         "@earendil-works/pi-ai": "1.7.0",
         "@earendil-works/pi-coding-agent": "1.7.0",
-        "hono": "4.13.23",
+        "hono": "4.13.26",
         "typebox": "1.3.27",
       },
     },
@@ -59,7 +59,7 @@
       "name": "@bangent/internal",
       "dependencies": {
         "@bangent/protocol": "workspace:*",
-        "hono": "4.13.23",
+        "hono": "4.13.26",
       },
     },
     "packages/pi-extension-bangent": {
@@ -93,7 +93,7 @@
       "dependencies": {
         "@bangent/internal": "workspace:*",
         "@bangent/protocol": "workspace:*",
-        "hono": "4.13.23",
+        "hono": "4.13.26",
       },
       "devDependencies": {
         "@bangent/sandbox": "workspace:*",
@@ -544,7 +544,7 @@
 
     "highlight.js": ["highlight.js@10.7.3", "", {}, "sha512-tzcUFauisWKNHaRkN4Wjl/ZA07gENAjFl3J/c480dprkGTg5EQstgaNFqBfUqCq54kZRIEcreTsAgF/m2quD7A=="],
 
-    "hono": ["hono@4.13.23", "", {}, "sha512-OS90dj7dcsftEEWCOef8jRbnHE5lbrOq0hNRqjSyPsOnaGZvvfof1KS05hQNb4kUOCfDq1mG3PmHoX37DMnHQg=="],
+    "hono": ["hono@4.13.26", "", {}, "sha512-VHFrQfA69ha3J0bpxZ0P0GgoKVv6vMH6kmhYC5jmWfRrDt3z5GspR7UrCSyDAc63reI9VvsfdWvPUXjzNU3xYQ=="],
 
     "hosted-git-info": ["hosted-git-info@9.0.3", "", { "dependencies": { "lru-cache": "^11.1.0" } }, "sha512-Hc+ghLoSt6QaYZUv0WBiIvmMDZuZZ7oaDvdH8MbfOO4lOsxdXLEvuC6ePoGs9H1X9oCLyq6+NVN0MKqD+ydxyg=="],
 

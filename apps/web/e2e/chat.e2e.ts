@@ -3,9 +3,10 @@ import { join } from 'node:path'
 import { expect, test } from '@playwright/test';
 import type { Locator, Page } from '@playwright/test';
 import { iconNames } from '../../../packages/ui/src/icon-names'
-import { createClient, csrfCookie, csrfHeader, parseCursor, previewTextLimit } from '@bangent/sdk'
-import type { PromptBody } from '@bangent/sdk'
-import { e2eOwner, e2eWorkspace } from './owner'
+import { parseCursor, previewTextLimit } from '@bangent/sdk'
+import type { PromptBody, SessionHistory } from '@bangent/sdk'
+import { loginOwner, ownerClient, signInAgain } from './owner-client'
+import { e2eWorkspace } from './owner'
 
 const screenshotDir = process.env.CHAT_UI_SCREENSHOT_DIR ?? join(process.cwd(), 'docs/spikes/artifacts/chat-ui')
 
@@ -92,21 +93,7 @@ async function expectNoHorizontalOverflow(page: Page) {
   expect(scrollWidth, `scrollWidth ${scrollWidth} must fit innerWidth ${innerWidth}`).toBeLessThanOrEqual(innerWidth)
 }
 
-/** The API as the signed-in owner: the page's cookies, its origin and the CSRF header a page request would add. */
-async function ownerApi(page: Page) {
-  const cookies = await page.context().cookies()
-  const csrf = cookies.find((cookie) => cookie.name === csrfCookie)?.value ?? ''
-  return createClient({
-    baseUrl: 'http://127.0.0.1:3100',
-    fetch: (input, init) => {
-      const headers = new Headers(init.headers)
-      headers.set('cookie', cookies.map((cookie) => `${cookie.name}=${cookie.value}`).join('; '))
-      headers.set('origin', 'http://127.0.0.1:3100')
-      headers.set(csrfHeader, csrf)
-      return fetch(input, { ...init, headers })
-    },
-  })
-}
+const ownerApi = (page: Page) => ownerClient(page.context(), 'http://127.0.0.1:3100')
 
 async function expectFocusRing(node: Locator) {
   await expect(node).toBeFocused()
@@ -1864,10 +1851,7 @@ test('a reload saves the latest edit while the first draft write is still on its
 test('an open chat checks the new login before accepting edits and never retries the previous login’s draft', async ({ page, context, baseURL }) => {
   // A new login revokes the session it replaces. Keep the suite's shared login intact.
   await context.clearCookies()
-  const login = async () => {
-    const response = await context.request.post('/api/auth/login', { headers: { origin: baseURL! }, data: e2eOwner })
-    expect(response.ok()).toBe(true)
-  }
+  const login = () => loginOwner(context, baseURL!)
   await login()
   const api = await ownerApi(page)
   const { id } = await api.sessions.create({ project: 'app' })
@@ -1892,6 +1876,10 @@ test('an open chat checks the new login before accepting edits and never retries
     const request = page.waitForRequest(snapshot)
     await login()
     await page.bringToFront()
+    await signInAgain(page)
+    await expect(page.getByTestId('empty-state')).toBeVisible()
+    expect(writes).toEqual([{ draft: '未保存的旧稿' }])
+    await page.goto(`/s/${id}`)
     await request
     await expect(input).toBeDisabled()
     await expect(input).toHaveValue('')
@@ -1908,7 +1896,7 @@ test('an open chat checks the new login before accepting edits and never retries
   expect((await current.sessions.get(id)).draft).toBe('新登录的新稿')
 })
 
-test('a session keeps its conversation and draft across reloads; an unknown one falls back', async ({ page }) => {
+test('a session keeps its conversation and draft across reloads; an unknown link opens an empty new chat', async ({ page }) => {
   const errors = trackErrors(page)
   await page.setViewportSize({ width: 1440, height: 900 })
   await open(page)
@@ -1929,7 +1917,10 @@ test('a session keeps its conversation and draft across reloads; an unknown one 
   const missing = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/sessions/session-does-not-exist')
   await page.goto('/s/session-does-not-exist', { waitUntil: 'load' })
   expect((await missing).status()).toBe(404)
-  await sessionReady(page)
+  await expect(page).toHaveURL('/')
+  await newSessionPage(page)
+  await expect(sidebar(page).locator('[aria-current="page"]')).toHaveCount(0)
+  await expect(composerInput(page)).toBeEditable()
   await expect(page.getByTestId('session-deleted')).toHaveText('The session you opened no longer exists.')
   expect(errors.filter((error) => !error.includes('404'))).toEqual([])
 })
@@ -2345,7 +2336,8 @@ test('finds an old repeated match without backfilling history or disturbing the 
   const api = await ownerApi(page)
   const session = await api.sessions.create({ project: 'app' })
   const line = `\n${'Pagination filler. '.repeat(8).trimEnd()}`
-  for (const text of [`oldest first; oldest second.${line.repeat(1000)}`, `newest${line.repeat(160)}`]) {
+  const repeated = 'oldest first; oldest second.'
+  for (const text of [`${repeated}${line.repeat(1000)}`, `newest${line.repeat(160)}`]) {
     await api.sessions.prompt(session.id, { text })
     await expect.poll(async () => {
       const { view } = await api.sessions.get(session.id)
@@ -2372,7 +2364,7 @@ test('finds an old repeated match without backfilling history or disturbing the 
     if (url.pathname === historyPath) {reads.push(url)}
   })
   // Hold the first real response at the fetch boundary, even after its caller cancels.
-  await page.addInitScript((path) => {
+  await page.addInitScript(({ path, repeated }) => {
     const browser: Window = window
     const fetch = browser.fetch
     let first = true
@@ -2380,18 +2372,30 @@ test('finds an old repeated match without backfilling history or disturbing the 
       if (!first || typeof input !== 'string' || !input.startsWith(`${path}?`)) {return fetch(input, init)}
       first = false
       const response = await fetch(input, init)
-      const payload: unknown = await response.json()
+      const bytes = await response.arrayBuffer()
       await new Promise<void>((resolve) => {
         window.addEventListener('release-late-history', () => resolve(), { once: true })
         document.body.dataset.lateHistory = 'held'
       })
-      response.json = async () => {
-        requestAnimationFrame(() => requestAnimationFrame(() => { document.body.dataset.lateHistory = 'delivered' }))
-        return payload
+      // The login guard can rewrap the stream. Observe successful decoding of this page, not the original Response.
+      const tag = 'x-test-late-history'
+      const headers = new Headers(response.headers)
+      headers.set(tag, '1')
+      const json = Response.prototype.json
+      Response.prototype.json = function () {
+        if (!this.headers.has(tag)) {return json.call(this)}
+        Response.prototype.json = json
+        return json.call(this).then((history: SessionHistory) => {
+          const saved = history.messages?.at(-1)
+          if (this.ok && saved?.role === 'user' && JSON.stringify(saved.content).includes(repeated)) {
+            requestAnimationFrame(() => requestAnimationFrame(() => { document.body.dataset.lateHistory = 'delivered' }))
+          }
+          return history
+        })
       }
-      return response
+      return new Response(bytes, { status: response.status, headers })
     }
-  }, historyPath)
+  }, { path: historyPath, repeated })
   await page.goto(`/s/${session.id}`)
   await sessionReady(page)
   await expect(lastAssistantText(page)).toContainText('ack: newest')
@@ -2426,6 +2430,7 @@ test('finds an old repeated match without backfilling history or disturbing the 
   await expect(match).toHaveText('oldest')
   await expect(location.getByTestId('user-message')).toHaveAttribute('data-turn', `m${firstHit.messageIndex}`)
   await expect.poll(() => match.evaluate((node) => node.nextSibling?.textContent?.slice(0, 8))).toBe(' second.')
+  expect(await body.getAttribute('data-late-history')).toBe('held')
   await page.evaluate(() => { window.dispatchEvent(new Event('release-late-history')) })
   await expect(body).toHaveAttribute('data-late-history', 'delivered')
   expect(await match.evaluate((node) => node.nextSibling?.textContent?.slice(0, 8))).toBe(' second.')
