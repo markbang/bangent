@@ -5,6 +5,7 @@ import { createClient, parseCursor } from '@bangent/sdk'
 
 import { ownerClient } from './owner-client'
 import { watchReadingEntry } from './reading-entry-probe'
+import { reloadEvidence } from './reading-entry-proof'
 
 async function fixture(page: Page, origin: string) {
   const api = (await ownerClient(page.context(), origin)).sessions
@@ -293,44 +294,59 @@ test.describe('reading a shared session across the login boundary', () => {
       if (reload) {
         await page.evaluate(entries => {for (const [key, value] of entries) {localStorage.setItem(key, value)}}, saved)
       }
-      probe = await watchReadingEntry(page)
-      expect(probe.marked).toBe(true)
+      const entry = await watchReadingEntry(page, reload ? undefined : title)
+      probe = entry
+      expect(entry.marked).toBe(true)
       const release = Promise.withResolvers<void>()
-      if (!reload) {await page.route('**/login', async route => {await release.promise; await route.continue()})}
+      if (!reload) {
+        await page.route('/login', async route => {
+          const request = route.request()
+          if (request.isNavigationRequest() && request.frame() === page.mainFrame()) {
+            entry.record('gate-enter')
+            await release.promise
+          }
+          await route.continue()
+        })
+      }
       try {
-        probe.record('clear-start')
+        entry.record('clear-start')
         await page.context().clearCookies()
-        probe.record('clear-done')
+        entry.record('clear-done')
         if (reload) {
-          probe.record('reload-call')
-          const response = await page.reload().catch((error: unknown) => {
-            probe?.record('reload-error')
-            throw error
-          })
-          probe.record('reload-return')
-          expect(response !== null).toBe(true)
+          await entry.reload()
         } else {
           // A real input also exercises the guard on browsers that don't signal CookieStore changes.
           await page.keyboard.press('Tab')
-          await expect.poll(() => page.evaluate(old => document.body.inert && getComputedStyle(document.body).visibility === 'hidden'
-            && document.title === 'bangent' && !document.body.innerText.includes(old) && !document.body.innerText.includes('QuietAlpha')
-            && !document.querySelector('[data-testid="chat-page"]'), title)).toBe(true)
+          entry.record('sample-check')
+          await expect.poll(entry.retired).toBe(true)
+          expect(entry.retired()).toBe(true)
         }
-      } finally {release.resolve()}
+      } finally {
+        if (!reload) {entry.record('gate-release')}
+        release.resolve()
+      }
       await expect(page).toHaveURL('/login')
       await expect(page.getByTestId('login')).toBeVisible()
       await expect(page.getByTestId('chat-page')).toHaveCount(0)
       expect(await page.evaluate(old => !document.title.includes(old) && !document.body.innerText.includes(old)
         && !document.body.innerText.includes('QuietAlpha'), title)).toBe(true)
-      const { events, dropped } = await probe.report()
+      if (!reload) {expect((await entries(page)).some(([key]) => key.startsWith('bangent:reading-position:'))).toBe(false)}
+      const { events, dropped } = await entry.report()
       expect(dropped).toBe(0)
       const kinds = events.map(event => event.kind)
       expect(kinds).toContain('marked')
-      expect(kinds.filter(kind => ['guest-read', 'api-write', 'setItem', 'clear'].includes(kind))).toEqual([])
-      if (!reload) {
+      expect(kinds.filter(kind => ['guest-read', 'api-write', 'setItem', 'clear', 'unavailable', 'detach'].includes(kind))).toEqual([])
+      expect(events.filter(event => event.kind === 'commit').map(event => event.target)).toEqual(reload ? ['session', 'login'] : ['login'])
+      if (reload) {
+        const proof = reloadEvidence({ events, dropped })
+        expect(proof).toBeDefined()
+        if (proof?.supersededLogin) {
+          await test.info().attach('superseded-login', { contentType: 'application/json', body: JSON.stringify({ events, dropped }) })
+        }
+      } else {
         expect(kinds).toContain('locked')
         expect(kinds).toContain('removeItem')
-        expect((await entries(page)).some(([key]) => key.startsWith('bangent:reading-position:'))).toBe(false)
+        expect(kinds).not.toContain('failed')
       }
     })
   }
