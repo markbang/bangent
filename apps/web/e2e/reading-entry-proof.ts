@@ -24,15 +24,25 @@ export function retired(log: EntryLog) {
   const { owner, clear, cleared } = original(log)
   const { events } = log
   requireEvidence(!events.some(event => ['commit', 'pagehide', 'context-end', 'failed', 'gate-release'].includes(event.kind)), 'owner left before release')
+  const sameDocument = (event: EntryEvent) => event.doc === owner.doc && event.loader === owner.loader
+  requireEvidence(!events.some(event => 'doc' in event && !sameDocument(event)), 'unexpected document before release')
   const armed = events.find(event => event.kind === 'sample-start')
   const gate = events.filter(event => event.kind === 'gate-enter')
   const check = events.find(event => event.kind === 'sample-check')
-  const sample = events.filter(event => event.kind === 'sample').at(-1)
-  return !!armed && armed.doc === owner.doc && armed.seq < clear.seq && gate.length === 1 && gate[0].seq > clear.seq
-    && !!check && check.seq > cleared.seq && !!sample && sample.seq > gate[0].seq && sample.seq > check.seq
-    && sample.doc === owner.doc && sample.loader === owner.loader
-    && sample.inert === true && sample.hidden === true && sample.neutralTitle === true
-    && sample.noTitle === true && sample.noText === true && sample.noChat === true
+  if (!armed || !sameDocument(armed) || armed.seq >= clear.seq || gate.length !== 1 || gate[0].seq <= clear.seq
+    || !check || check.seq <= cleared.seq) {return false}
+
+  // Tab and the gate bound acceptance, not sampling: a retiring document may never paint again.
+  const loss = events.filter(event => event.seq > clear.seq && sameDocument(event))
+  const locked = loss.find(event => event.kind === 'locked')
+  const ended = loss.find(event => event.kind === 'bangent:login-ended')
+  if (!locked || !ended || loss.some(event => event.kind === 'unlocked' && event.seq > locked.seq)) {return false}
+  const after = Math.max(cleared.seq, locked.seq, ended.seq)
+  const samples = events.filter(event => event.kind === 'sample' && event.seq > after)
+  const complete = (sample: EntryEvent) => sameDocument(sample) && sample.inert === true && sample.hidden === true
+    && sample.neutralTitle === true && sample.noTitle === true && sample.noText === true && sample.noChat === true
+  const first = samples.findIndex(complete)
+  return first !== -1 && samples.slice(first).every(complete)
 }
 
 // Validate the entire stream again after sign-in: a second reload or late failure must still fail.
