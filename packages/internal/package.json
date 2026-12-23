@@ -9,5 +9,5 @@
     "./http": "./src/http.ts",
     "./platform-access": "./src/platform-access.ts"
   },
-  "dependencies": { "@bangent/protocol": "workspace:*", "hono": "4.13.23" }
+  "dependencies": { "@bangent/protocol": "workspace:*", "hono": "4.13.26" }
 }
