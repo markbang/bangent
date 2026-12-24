@@ -11,6 +11,14 @@ test('marking the new chat keeps first memory live, but another visit to the sam
   expect(visit('first')).toBe('first marked live aborted')
 })
 
+test('a tab return checks once, without reusing a check from an earlier absence or history restore', () => {
+  for (const back of ['blur focus', 'hidden visible', 'blur hidden visible focus']) {
+    expect(visit(`${back} pending release`)).toBe(`${back} pending 1 checks release`)
+  }
+  expect(visit('hidden visible hidden visible focus pending release')).toBe('hidden visible hidden canceled visible focus pending 2 checks release')
+  expect(visit('pagehide pageshow focus pending release')).toBe('pagehide pageshow focus canceled pending 2 checks release')
+})
+
 test('login loss during reload retires the workspace without replacing the pending document', () => {
   expect(visit('reload loss focus pagehide abort')).toBe('reload loss clear retire focus pagehide abort')
 })

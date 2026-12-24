@@ -1141,7 +1141,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
         </aside>
       </Pane>}
       {!collapsed && stacked === false && <PaneDivider label={t('nav.resizeSessions')} style={styles.railOnly} />}
-      <Pane id="chat-pane" minSize={size.chatPaneMin} className={props(styles.pane).className}>
+      <Pane id="chat-pane" minSize={size.chatPaneMin} className={props(styles.pane, styles.readingSurface).className}>
       <main aria-busy={sessionId !== undefined && !ready} {...props(styles.main)}>
         <header {...props(page.column, styles.header)}>
           <div data-chat-navigation="" {...props(styles.mobileOnly)}>

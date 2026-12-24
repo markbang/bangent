@@ -17,14 +17,25 @@ function write(next: unknown, _: string, path?: string) {
   state = structuredClone(next)
   if (path) {page.location.href = new URL(path, page.location).href}
 }
-const doc = Object.assign(new EventTarget(), { cookie: `${csrfCookie}=first`, body: { inert: false }, title: 'private' })
+const doc = Object.assign(new EventTarget(), {
+  cookie: `${csrfCookie}=first`, body: { inert: false, toggleAttribute: () => {} }, title: 'private', hidden: false, visibilityState: 'visible', hasFocus: () => false,
+})
+let checks = 0
+const responses: Array<() => void> = []
+const confirmed = Promise.withResolvers<void>()
 Object.assign(globalThis, {
   window: page, document: doc, navigator: { onLine: true }, history: page.history, sessionStorage: { getItem: () => null },
-  fetch: (url: string) => {
+  fetch: async (url: string, init: RequestInit) => {
     if (url !== paths.me) {throw new Error(`Unexpected request: ${url}`)}
-    return Promise.resolve(Response.json({ user: { email: 'fixture@example.invalid' } }, {
+    if (checks++ && steps.includes('pending')) {
+      const canceled = () => calls.push('canceled')
+      init.signal?.addEventListener('abort', canceled)
+      await new Promise<void>(resolve => {responses.push(resolve)})
+      init.signal?.removeEventListener('abort', canceled)
+    }
+    return Response.json({ user: { email: 'fixture@example.invalid' } }, {
       headers: { 'x-bangent-login-generation': 'a'.repeat(32) },
-    }))
+    })
   },
 })
 
@@ -33,8 +44,10 @@ const { actionSignal, loginChanged, sameDocumentLogin } = await import('../src/a
 const ready = Promise.withResolvers<void>()
 const history = steps.includes('first') ? createBrowserHistory({ window: page }) : createMemoryHistory({ initialEntries: ['/'] })
 const dispose = protectWorkspace(history, viewer => {
-  if (viewer?.kind === 'owner') {ready.resolve()}
-  else {calls.push('retire')}
+  if (viewer?.kind === 'owner') {
+    if (checks > 1) {confirmed.resolve()}
+    ready.resolve()
+  } else {calls.push('retire')}
 }, 'Reconnecting')
 await ready.promise
 const action = actionSignal()
@@ -60,6 +73,21 @@ for (const step of steps) {
       calls.push(stream.signal.aborted ? 'aborted' : 'live')
       break
     }
+    case 'hidden':
+    case 'visible':
+      doc.hidden = step === 'hidden'
+      doc.visibilityState = step
+      doc.dispatchEvent(new Event('visibilitychange'))
+      break
+    case 'pending':
+      if (!doc.body.inert || doc.title !== 'bangent' || !action.aborted || !actionSignal().aborted) {throw new Error('Workspace exposed')}
+      calls.push(`${responses.length} checks`)
+      break
+    case 'release':
+      for (const release of responses) {release()}
+      await confirmed.promise
+      if (doc.body.inert || actionSignal().aborted || !action.aborted) {throw new Error('Unexpected write permission')}
+      break
     case 'unsupported': break
     case 'reload': {
       const event = Object.assign(new Event('navigate', { cancelable: true }), {

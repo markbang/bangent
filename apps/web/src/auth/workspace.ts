@@ -27,12 +27,13 @@ export function setWorkspaceTitle(title: string) {
 }
 
 /** Protect the whole document, including portals. Keep the mounted editor only while this login can still be confirmed. */
-export function protectWorkspace(history: RouterHistory, show: (viewer: Viewer | undefined) => void, reconnecting: string) {
+export function protectWorkspace(history: RouterHistory, show: (viewer: Viewer | undefined) => void, reconnecting: string, recovery?: HTMLDialogElement | null) {
   const events = new AbortController()
   const options = { signal: events.signal }
   let viewer: Viewer | undefined
   let check: AbortController | undefined
   let retry: ReturnType<typeof setTimeout> | undefined
+  let companion: 'visible' | 'focus' | undefined
   let focus: Element | null = null
   let previewFrame: number | undefined
   let away = false
@@ -57,9 +58,11 @@ export function protectWorkspace(history: RouterHistory, show: (viewer: Viewer |
     if (previewFrame !== undefined) {cancelAnimationFrame(previewFrame)}
     previewFrame = undefined
   }
-  const lock = () => {
+  const lock = (keepRecovery = false) => {
     clearTimeout(retry)
+    companion = undefined
     check?.abort()
+    if (!keepRecovery && recovery?.open) {recovery.close()}
     lockWorkspace()
     stopPreview()
     if (!document.body.inert) {
@@ -67,11 +70,12 @@ export function protectWorkspace(history: RouterHistory, show: (viewer: Viewer |
       focus = document.activeElement
     }
     document.body.inert = true
+    document.body.toggleAttribute('data-workspace-paused', viewer?.kind === 'owner' && !away && !ended)
     document.title = 'bangent'
   }
   const end = () => {
-    lock()
     ended = true
+    lock()
     if (viewer?.kind === 'owner' && viewer.readingScope) {clearReadingPositions(viewer.readingScope)}
     workspaceTitle = 'bangent'
     focus = null
@@ -90,26 +94,44 @@ export function protectWorkspace(history: RouterHistory, show: (viewer: Viewer |
     else {pendingLogin = true; redirect()}
   }
   const reveal = (next: Viewer) => {
+    if (recovery?.open) {recovery.close()}
     if (next.kind === 'owner') {unlockWorkspace()}
     viewer = next
+    document.body.toggleAttribute('data-workspace-paused', false)
     document.body.inert = false
     document.title = workspaceTitle
     show(next)
-    if (focus?.isConnected && document.activeElement === document.body && canFocus(focus)) {
+    // Closing a modal while the body is inert can leave focus on its retry button until the next paint.
+    const active = document.activeElement
+    if (focus?.isConnected && (active === document.body || recovery?.contains(active)) && canFocus(focus)) {
       focus.focus({ preventScroll: true })
     }
     focus = null
     if (document.activeElement?.tagName === 'IFRAME' && previewFrame === undefined) {watchPreview()}
   }
-  const verify = async () => {
+  const interrupted = () => {
+    companion = undefined
+    check?.abort()
+    document.title = `${reconnecting} · bangent`
+    if (recovery?.isConnected && !recovery.open) {recovery.showModal()}
+    if (navigator.onLine) {retry = setTimeout(() => void verify('retry'), 3000)}
+  }
+  const verify = async (source?: 'visible' | 'focus' | 'retry') => {
     if (ended || restoreSignOut() || !sameDocumentLogin() || viewer?.kind === 'guest') {return}
-    lock()
-    if (away || document.visibilityState === 'hidden' || !navigator.onLine) {return}
+    // Only the other half of this foreground transition may join its live request.
+    if (source && companion === source && !document.hidden && navigator.onLine) {
+      companion = undefined
+      return
+    }
+    lock(source === 'retry')
+    if (away || document.visibilityState === 'hidden') {return}
+    if (!navigator.onLine) {interrupted(); return}
     const request = new AbortController()
     check = request
+    if (source === 'focus' || source === 'visible') {companion = source === 'visible' ? 'focus' : 'visible'}
     const current = () => !request.signal.aborted && sameDocumentLogin() && !document.hidden && navigator.onLine
     const shared = isSessionPage(window.location.pathname)
-    const deadline = setTimeout(() => {if (current()) {void verify()}}, 10_000)
+    const deadline = setTimeout(() => {if (current()) {interrupted()}}, 10_000)
     try {
       if (import.meta.env.DEV && !viewer && !shared && await setupRequired()) {
         if (current()) {window.location.replace('/setup')}
@@ -140,10 +162,11 @@ export function protectWorkspace(history: RouterHistory, show: (viewer: Viewer |
       }
       reveal(next)
     } catch {
-      if (!current()) {return}
-      document.title = `${reconnecting} · bangent`
-      retry = setTimeout(() => void verify(), 3000)
-    } finally {clearTimeout(deadline)}
+      if (current()) {interrupted()}
+    } finally {
+      clearTimeout(deadline)
+      if (check === request) {companion = undefined}
+    }
   }
   const suspend = () => {if (viewer?.kind !== 'guest') {lock()}}
   const resume = () => {void verify()}
@@ -189,14 +212,30 @@ export function protectWorkspace(history: RouterHistory, show: (viewer: Viewer |
   }, options)
   window.addEventListener('focus', () => {
     if (previewFrame !== undefined && !document.body.inert && sameDocumentLogin()) {stopPreview(); return}
-    resume()
+    void verify('focus')
   }, options)
-  window.addEventListener('offline', suspend, options)
+  window.addEventListener('offline', () => {
+    if (ended || viewer?.kind === 'guest') {return}
+    suspend()
+    if (!away && !document.hidden) {interrupted()}
+  }, options)
   window.addEventListener('online', resume, options)
-  document.addEventListener('visibilitychange', () => document.visibilityState === 'hidden' ? suspend() : resume(), options)
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') {suspend()}
+    else {void verify('visible')}
+  }, options)
   window.cookieStore?.addEventListener('change', sameDocumentLogin, options)
   const guard = (event: Event) => {
-    if (!ended && sameDocumentLogin() && !document.body.inert) {return}
+    if (!ended && sameDocumentLogin()) {
+      if (!document.body.inert) {return}
+      if (recovery?.open && event.composedPath().includes(recovery)) {
+        if (event.type === 'click' || event.type === 'pointerdown') {return}
+        if (event.type === 'keydown' && 'key' in event && (event.key === 'Tab' || event.key === 'Enter' || event.key === ' ')) {
+          event.stopImmediatePropagation()
+          return
+        }
+      }
+    }
     event.preventDefault()
     event.stopImmediatePropagation()
   }
@@ -211,7 +250,9 @@ export function protectWorkspace(history: RouterHistory, show: (viewer: Viewer |
     stopPreview()
     check?.abort()
     clearTimeout(retry)
+    if (recovery?.open) {recovery.close()}
     lockWorkspace()
+    document.body.toggleAttribute('data-workspace-paused', false)
     document.body.inert = false
   }
 }

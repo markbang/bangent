@@ -142,7 +142,12 @@ export const styles = create({
     justifyContent: 'flex-start',
     minWidth: 0,
   },
+  readingSurface: {
+    backgroundColor: color.surface,
+    visibility: { default: null, ':is([data-workspace-paused] *)': 'visible' },
+  },
   main: {
+    visibility: { default: null, ':is([data-workspace-paused] *)': 'hidden' },
     flexGrow: 1,
     display: 'flex',
     flexDirection: 'column',
