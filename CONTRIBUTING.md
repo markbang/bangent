@@ -54,11 +54,34 @@ CI runs lint, typecheck, build, tests and Playwright E2E in parallel, and splits
 
 ## Container releases / 镜像发布
 
-Wait for the `image-check` job on `main` to pass, then push a stable tag of the form `vX.Y.Z` on that commit. [CI](.github/workflows/ci.yml) runs `image-check` (building the Linux/amd64 `server`, `agent` and `sandbox` targets and testing them together with the Compose template, without pushing) on every push to `main` and on pull requests that modify `deploy/`, `package.json`, `bun.lock` or `.github/workflows/ci.yml`. Only `vX.Y.Z` tag builds publish to GHCR, under the version and `latest`. No personal registry token is required.
+[CI](.github/workflows/ci.yml) runs `image-check` without pushing on `main` and PRs touching container inputs. Require green PR and `main` checks, independent approval of the version and full commit, and an unused version (no tag, image or release, including drafts). Push **one lightweight `vX.Y.Z` tag** on that commit. Only that natural run may push the three version tags. Never write GHCR `latest`, rerun, complete a partial set or reuse an aborted tag. `unknown blob` is client output, not a diagnosed cause.
 
-For the first public release, enable Actions and package writes for the release job, set **all three packages** to public in GitHub Packages after publication, and verify `docker compose pull` without a registry login. Making the repository public does not by itself make its packages public.
+`main` 和改动容器输入的 PR 都执行不推送的 `image-check`。PR 和 `main` 全绿、版本号及完整提交独立获批、查重确认标签、镜像和发布（含草稿）都不存在后，只推一次该提交的 `vX.Y.Z` 轻量标签。只有这次自然运行可写三个版本标签。永不写 GHCR `latest`，不重跑、不补推、不复用中止的标签。`unknown blob` 是客户端输出，不是已确认的根因。
 
-等 `main` 上的 `image-check` 镜像构建与联调烟测通过后，在同一提交上推送 `vX.Y.Z` 格式的正式标签。`main` 的每次推送以及改动 `deploy/`、`package.json`、`bun.lock` 或 `.github/workflows/ci.yml` 的 PR 都会执行无推送的镜像构建与 Compose 启动检查；只有 `vX.Y.Z` 标签流水线在三个镜像联调通过后会发布版本标签和 `latest` 到 GHCR。首次发布请在 GitHub Packages 将三个包分别设为 public，并在未登录 GHCR 的机器验证拉取；仓库可见性与镜像包可见性是独立的。
+Wait for first-attempt success including `images` and `readback`. All three packages must be public. A fresh runner compares anonymous reads of every layer and config with the push receipts, then pulls by digest and repeats the Compose smoke test. CI **cannot publish a Release**. From a clean approved checkout with Python 3.10+ and current `gh`, supply the tag run ID, approved version and full SHA, and a reviewed bilingual notes file:
+
+等标签首次全绿（含 `images` 和 `readback`）。三个包必须分别公开。新 runner 匿名读回所有层和配置，核对推送回执，再按摘要拉取并重做 Compose 联测。CI **不能公开 Release**。在获批提交的干净检出中，用 Python 3.10+ 和新版 `gh`，指定标签运行 ID、获批版本与完整 SHA、审过的双语说明文件：
+
+```sh
+set -eu
+dist=$(mktemp -d)
+gh run download "$run" -R markbang/bangent -n web-release -D "$dist"
+gh release create "$version" -R markbang/bangent --draft --verify-tag --target "$sha" \
+  --title "Bangent $version" --notes-file "$notes" \
+  "$dist/docker-compose.yml" "$dist/env.example" "$dist/images.json"
+```
+
+Use the numeric draft ID. The read-only review checks the refs, CI, registry, approved source, notes and exact draft downloads. Stop on any error. Have an independent reviewer check the evidence and explicitly approve **that fingerprint**. A tag is not approval. Never pipe the output to publication.
+
+使用草稿数字 ID。只读复验会核对引用、CI、仓库镜像、获批源文件、说明及草稿附件下载。任一失败即停。请独立复核人核对证据并明确放行**这次指纹**；打标签不等于放行。禁止把输出自动传给发布命令。
+
+```sh
+python3 deploy/review.py "$version" "$sha" "$draft_id" "$notes"
+```
+
+Only after separate approval, manually repeat with `--publish-approved "$approved_fingerprint"` to recheck and promote that same draft. Verify public Latest, notes and all downloads anonymously. On ambiguous results inspect public state, never retry.
+
+仅在另行获批后，手动在上条命令末尾加 `--publish-approved "$approved_fingerprint"`，复验并公开同一草稿。匿名核实正式 Latest、说明和全部附件。结果不明先核实公开状态，不重试。
 
 ## Decisions
 

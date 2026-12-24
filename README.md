@@ -58,22 +58,24 @@ Up to four distinct paths come from successful Pi `write` and `edit` calls in th
 
 ## Deploy
 
-Use Docker Engine 28+ ([loopback port publishing](https://docs.docker.com/engine/network/port-publishing/)) and Compose v2 on Linux/amd64. You only need the [Compose file](deploy/docker-compose.yml) and [environment example](deploy/.env.example) from the same release. The template pulls `bangent-server`, `bangent-agent` and `bangent-sandbox` from `ghcr.io/markbang`; no source build, domain or reverse proxy is required.
+Use Docker Engine 28+ ([loopback port publishing](https://docs.docker.com/engine/network/port-publishing/)) and Compose v2 on Linux/amd64. Start with a **published [Web release](https://github.com/markbang/bangent/releases/latest)** (`vX.Y.Z`), not a Git tag or an individual image. `v0.14.0` was aborted. GHCR `:latest` is frozen at `v0.13.2`; it does not track GitHub Latest. No source build, domain or reverse proxy is required.
 
-1. From a checkout, prepare the configuration:
+1. Download `docker-compose.yml` and `env.example` from that **same release** into a new `deploy/` directory. Check their SHA-256 values against the release assets.
 
    ```sh
    cd deploy
-   cp -n .env.example .env && chmod 600 .env
+   unset BANGENT_VERSION
+   cp -n env.example .env && chmod 600 .env
    ```
 
-   Run `openssl rand -hex 32` twice. Put one result in `BANGENT_AGENT_TOKEN` and the other in `BANGENT_SANDBOX_TOKEN` in `.env`. Set your provider variable there (for example `ANTHROPIC_API_KEY`), or choose `BANGENT_PROVIDER=fake` to try it without a model key. Set `BANGENT_VERSION` to a published `vX.Y.Z` tag to pin all three images; the default is `latest`.
+   Run `openssl rand -hex 32` twice. Put one result in `BANGENT_AGENT_TOKEN` and the other in `BANGENT_SANDBOX_TOKEN` in `.env`. Set your provider variable there (for example `ANTHROPIC_API_KEY`), or choose `BANGENT_PROVIDER=fake` to try it without a model key.
 
-2. Pull the images and start the services:
+   **For v0.13.2**, change the version line in the historical `.env` to `BANGENT_VERSION=v0.13.2` (the repository templates already pin this version). For releases with `images.json`, leave `BANGENT_VERSION=` empty to use the three verified manifest digests. An explicit version overrides all three.
+
+2. Check that `docker compose config --images` shows only `bangent-server`, `bangent-agent` and `bangent-sandbox` at those digests or the selected release version. Stop on any mismatch. Then run:
 
    ```sh
-   docker compose pull
-   docker compose up -d --wait
+   docker compose pull && docker compose up -d --wait --pull never
    ```
 
 3. Open <http://127.0.0.1:3000/setup> and create the owner account. **The first visitor can claim it.** On a remote host, use `ssh -L 3000:127.0.0.1:3000 user@your-server` first. Only the web port is published, on loopback; `PORT` changes its host port. After setup you can route your own HTTPS proxy to it. Have the proxy overwrite forwarded headers and stream responses without buffering. Do not expose `agent` or `sandbox`.
@@ -84,7 +86,9 @@ Use Docker Engine 28+ ([loopback port publishing](https://docs.docker.com/engine
 
 From `deploy/`, run `docker compose stop` before taking a backup. Back up `.env` and all project volumes to a private location **outside the checkout**, then `docker compose start`. `bangent_data` holds accounts, attachments and the session index; `bangent_workspace` holds projects and Pi sessions; `bangent_sandbox-*` holds installed software and logins. Do not use `down -v` unless you intend to erase them.
 
-To upgrade, choose the new image tag and run `docker compose pull && docker compose up -d --wait`. Existing three-service deployments keep their volume names. If your old template provided a public route, configure that route separately before switching. To roll back, select the previous tag; restore the matching backup if a database migration changed the schema.
+To upgrade, read the target Web release notes. Stop writes, back up as above (including the old Compose file) and leave the services stopped. Keep your `.env`, volume names and proxy settings. Replace the Compose file with the release asset, merge any new settings and **replace `BANGENT_VERSION=latest`** with `BANGENT_VERSION=` for a digest-locked bundle, or set the exact published version if keeping a compatible older template. Unset any shell override. Repeat step 2 to switch all three together.
+
+**Do not downgrade in place unless you can verify that all continuing watches have ended.** On the newer version, cancel them in their original chats or let them finish. If already downgraded, upgrade again first; waiting on the old version won't clear them. Before rolling back, check sensitive shares, stop writes and back up. Restore the previous release's Compose file and configuration (use its exact version instead of `latest`), restore the matching volume backup for incompatible data changes, then repeat step 2.
 
 The `bangent_sandbox-*` volumes (`/usr`, `/etc`, `/var`, `/opt`, `/home`, `/root`) keep software and logins installed inside the sandbox across upgrades. Because Docker only populates named volumes when they are empty, OS-level updates from a newer `bangent-sandbox` image (such as Node.js, `ca-certificates`, `ripgrep`, `fd`, or `/etc/sudoers.d/bun`) do not overwrite existing sandbox system volumes automatically — only `/app` updates. To refresh those system volumes from the new image without touching `bangent_data` or `bangent_workspace` (this clears packages and logins installed inside the sandbox):
 

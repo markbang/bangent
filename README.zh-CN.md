@@ -58,22 +58,24 @@ CI 跟踪仅限拥有者。请先在远程沙箱内安装较新的 [GitHub CLI](
 
 ## 部署
 
-需要 Linux/amd64、Docker Engine 28+（[回环端口的隔离说明](https://docs.docker.com/engine/network/port-publishing/)）和 Compose v2。使用同一发行版本的 [Compose 文件](deploy/docker-compose.yml) 和[环境变量示例](deploy/.env.example) 即可。模板从 `ghcr.io/markbang` 拉取 `bangent-server`、`bangent-agent` 和 `bangent-sandbox`，不需要编译源码、域名或反向代理。
+需要 Linux/amd64、Docker Engine 28+（[回环端口的隔离说明](https://docs.docker.com/engine/network/port-publishing/)）和 Compose v2。以**已正式发布的 [Web Release](https://github.com/markbang/bangent/releases/latest)**（`vX.Y.Z`）为准，不要凭 Git 标签或单个镜像安装。`v0.14.0` 已中止。GHCR 的 `:latest` 冻结在 `v0.13.2`，不会跟随 GitHub Latest 更新。不需要编译源码、域名或反向代理。
 
-1. 在仓库中准备配置：
+1. 从**同一个正式版**下载 `docker-compose.yml` 和 `env.example` 到新建的 `deploy/` 目录，对照发布页核对附件的 SHA-256。
 
    ```sh
    cd deploy
-   cp -n .env.example .env && chmod 600 .env
+   unset BANGENT_VERSION
+   cp -n env.example .env && chmod 600 .env
    ```
 
-   运行两次 `openssl rand -hex 32`，将两个不同的结果分别填入 `.env` 的 `BANGENT_AGENT_TOKEN` 和 `BANGENT_SANDBOX_TOKEN`。模型密钥也填在这里，例如 `ANTHROPIC_API_KEY`；不使用密钥试用时设 `BANGENT_PROVIDER=fake`。用 `BANGENT_VERSION` 指定已发布的 `vX.Y.Z` 标签可同时固定三个镜像的版本，默认是 `latest`。
+   运行两次 `openssl rand -hex 32`，将两个不同的结果分别填入 `.env` 的 `BANGENT_AGENT_TOKEN` 和 `BANGENT_SANDBOX_TOKEN`。模型密钥也填在这里，例如 `ANTHROPIC_API_KEY`；不使用密钥试用时设 `BANGENT_PROVIDER=fake`。
 
-2. 拉取镜像并启动：
+   **安装 v0.13.2** 时，把旧附件生成的 `.env` 中的版本行改为 `BANGENT_VERSION=v0.13.2`（仓库模板已锁定此版本）。带 `images.json` 的正式版保留 `BANGENT_VERSION=` 空值，使用已验证的三个清单摘要。显式版本会同时覆盖三个镜像。
+
+2. 用 `docker compose config --images` 确认只有 `bangent-server`、`bangent-agent` 和 `bangent-sandbox`，且三个摘要或所选正式版本完全匹配。不符就停止。确认后运行：
 
    ```sh
-   docker compose pull
-   docker compose up -d --wait
+   docker compose pull && docker compose up -d --wait --pull never
    ```
 
 3. 打开 <http://127.0.0.1:3000/setup> 创建管理员。**第一个访问者可以注册为唯一管理员。** 远程服务器请先用 `ssh -L 3000:127.0.0.1:3000 user@your-server` 建立隧道。默认只有网页端口绑定在宿主机回环地址上，可通过 `PORT` 更改。注册完成后，再按需接入自己的 HTTPS 反代，覆盖客户端传入的转发头、关闭流式响应缓冲。不要对外开放 `agent` 或 `sandbox`。
@@ -84,7 +86,9 @@ CI 跟踪仅限拥有者。请先在远程沙箱内安装较新的 [GitHub CLI](
 
 在 `deploy/` 运行 `docker compose stop`，将 `.env` 和所有项目卷备份到**仓库外的私有位置**后，再运行 `docker compose start`。`bangent_data` 保存账号、附件和会话索引，`bangent_workspace` 保存项目和 Pi 会话，`bangent_sandbox-*` 保存已安装的软件和登录信息。除非要删除这些数据，否则不要运行 `down -v`。
 
-升级时选择新版本标签，运行 `docker compose pull && docker compose up -d --wait`。已有三容器部署沿用原卷名；如果旧模板负责公网路由，请在切换前另行配置反代。回滚时选择上一版本的标签；若数据库结构已迁移，还需要恢复配套的备份。
+升级前先读目标 Web 正式版的说明。停写并按上文备份（包括旧 Compose 文件），保持服务停止。保留已有 `.env`、卷名和反代配置。换用正式版的 Compose 附件，合并新增配置；使用摘要锁定的附件时，**把旧的 `BANGENT_VERSION=latest` 改成 `BANGENT_VERSION=` 空值**，若沿用兼容的旧模板则写入确切的正式版本号。清除 shell 中的版本覆盖，重复第 2 步，一起切换三个服务。
+
+**无法确认所有持续跟踪都已结束，就不要直接降级。** 先在新版各原对话取消跟踪或等其结束。若已误退，先升回新版处理，在旧版等待不会清除。回退前先检查敏感分享、停写并备份。恢复上一正式版的 Compose 文件和配置（用确切版本号替代 `latest`）；若数据变更不兼容，恢复配套的卷备份，再重复第 2 步。
 
 `bangent_sandbox-*` 持久化卷（`/usr`、`/etc`、`/var`、`/opt`、`/home`、`/root`）用于在升级期间保留沙箱内自行安装的软件与登录态。由于 Docker 只会在命名卷首次为空时从镜像填充内容，新版 `bangent-sandbox` 镜像中的系统级更新（例如 Node.js、`ca-certificates`、`ripgrep`、`fd` 或 `/etc/sudoers.d/bun`）**不会**自动覆盖已有的沙箱系统卷，常规升级仅更新 `/app`。如需在不影响 `bangent_data` 与 `bangent_workspace` 的前提下从新镜像重置沙箱系统卷（会清空沙箱内手动安装的软件与登录态），请在 `deploy/` 目录执行：
 
