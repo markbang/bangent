@@ -1,6 +1,8 @@
 import { createSessionView, formatCursor, parseCursor } from '@bangent/protocol';
 import type { SessionHistory, SessionHistoryAfter, SessionSnapshot, TraceHistory, TraceHistoryAfter, TraceSnapshot } from '@bangent/protocol';
 import { streamSSE } from 'hono/streaming'
+import type { Context } from 'hono'
+import { readableRecord, readableStreaming } from '../sessions/readable-reply'
 import { compactPage, lightRecord, pageBytes, pageEnd, pageStart, snapshotBytes, summaryPage, summaryPageAfter, summaryView, traceDetails } from '../sessions/transcript-page'
 import { createTranscriptSearch, parseSearch, searchBodyBytes } from '../sessions/transcript-search'
 import { ApiError, readJson } from '@bangent/internal/http'
@@ -12,12 +14,25 @@ const beforeCursor = (epoch: string, start: number) => (start > 0 ? formatCursor
 
 const staleTranscript = () => new ApiError(409, 'stale-cursor', 'The transcript changed; load its snapshot again.')
 
+function presentation(c: Context) {
+  c.header('cache-control', 'private, no-store')
+  const params = new URL(c.req.url).searchParams
+  const summary = params.getAll('trace').includes('summary')
+  const modes = params.getAll('compact')
+  const compact = modes.includes('1')
+  const flags = params.getAll('openui')
+  const capable = c.req.method === 'GET' && modes.length === 1 && flags.length === 1 && flags[0] === '1'
+  const notice = c.req.header('accept-language') === 'zh' ? '这条交互回复无法显示，请重试。' : 'This interactive reply cannot be displayed. Please try again.'
+  return { summary, compact, notice, plain: summary || (compact && !capable) }
+}
+
 export function transcriptRoutes(app: AgentRoutes, { pi, heartbeatMs, sseQueueLimit }: RouteDeps, { summary, rowOf, ensure, hostOf, liveOf }: SessionAccess) {
   const { hosts, trust } = pi
   const search = createTranscriptSearch()
 
   app.get('/api/sessions/:id', async (c) => {
     const row = rowOf(c)
+    const { summary: light, compact, plain, notice } = presentation(c)
     const base = { session: { ...summary(row), cwd: row.cwd }, draft: row.draft }
     const empty = { ...base, view: createSessionView(), cursor: null, history: { before: null } }
     const question = hosts.get(row.id) ? undefined : await trust.question(row.cwd)
@@ -26,8 +41,8 @@ export function transcriptRoutes(app: AgentRoutes, { pi, heartbeatMs, sseQueueLi
       const live = await ensure(c, row)
       const { messages, tools } = live.view
       const resultId = rowOf(c).result?.id
-      if (c.req.query('trace') === 'summary') {
-        const page = summaryPage(messages, messages.length)
+      if (light) {
+        const page = summaryPage(messages, messages.length, notice)
         return c.json({
           ...base,
           view: { ...summaryView(live.view), resultId, messages: page.messages },
@@ -36,14 +51,14 @@ export function transcriptRoutes(app: AgentRoutes, { pi, heartbeatMs, sseQueueLi
           traceEpoch: live.transcriptEpoch,
         } satisfies TraceSnapshot)
       }
-      const compact = c.req.query('compact') === '1'
       const start = pageStart(messages, messages.length, snapshotBytes, compact)
-      const page = compact ? compactPage(messages, start) : messages.slice(start)
+      const page = compact ? compactPage(messages, start, messages.length, plain ? notice : undefined) : messages.slice(start)
       const saved = compact ? new Set(page.flatMap((entry) => entry.role === 'toolResult' ? [entry.toolCallId] : [])) : undefined
       return c.json({
         ...base,
         view: {
           ...live.view,
+          streaming: plain ? readableStreaming(live.view) : live.view.streaming,
           resultId,
           messages: page,
           // Keep unsaved live results; saved calls already have a deferred result in the transcript.
@@ -83,29 +98,27 @@ export function transcriptRoutes(app: AgentRoutes, { pi, heartbeatMs, sseQueueLi
     const live = traceEpoch === undefined ? await ensure(c, row) : liveOf(row)
     if (!live || (traceEpoch !== undefined && traceEpoch !== live.transcriptEpoch)) {throw staleTranscript()}
     const { messages } = live.view
-    const summary = c.req.query('trace') === 'summary'
+    const { summary, compact, plain, notice } = presentation(c)
     if (rawAfter !== undefined) {
       if (summary) {
         if (cursor.epoch !== live.transcriptEpoch || cursor.seq > messages.length) {throw staleTranscript()}
-        const page = summaryPageAfter(messages, cursor.seq)
+        const page = summaryPageAfter(messages, cursor.seq, notice)
         const after = page.end < messages.length ? formatCursor({ epoch: live.transcriptEpoch, seq: page.end }) : null
         return c.json({ messages: page.messages, after } satisfies TraceHistoryAfter)
       }
       if (cursor.epoch !== live.epoch || cursor.seq > messages.length) {throw staleTranscript()}
-      const compact = c.req.query('compact') === '1'
       const end = pageEnd(messages, cursor.seq, pageBytes, compact)
-      const page = compact ? compactPage(messages, cursor.seq, end) : messages.slice(cursor.seq, end)
+      const page = compact ? compactPage(messages, cursor.seq, end, plain ? notice : undefined) : messages.slice(cursor.seq, end)
       return c.json({ messages: page, after: end < messages.length ? formatCursor({ epoch: live.epoch, seq: end }) : null } satisfies SessionHistoryAfter)
     }
     const epoch = summary ? live.transcriptEpoch : live.epoch
     if (cursor.epoch !== epoch || cursor.seq > messages.length) {throw staleTranscript()}
     if (summary) {
-      const page = summaryPage(messages, cursor.seq)
+      const page = summaryPage(messages, cursor.seq, notice)
       return c.json({ messages: page.messages, before: beforeCursor(epoch, page.start) } satisfies TraceHistory)
     }
-    const compact = c.req.query('compact') === '1'
     const start = pageStart(messages, cursor.seq, pageBytes, compact)
-    const page = compact ? compactPage(messages, start, cursor.seq) : messages.slice(start, cursor.seq)
+    const page = compact ? compactPage(messages, start, cursor.seq, plain ? notice : undefined) : messages.slice(start, cursor.seq)
     return c.json({ messages: page, before: beforeCursor(live.epoch, start) } satisfies SessionHistory)
   })
 
@@ -145,8 +158,7 @@ export function transcriptRoutes(app: AgentRoutes, { pi, heartbeatMs, sseQueueLi
     const cursor = raw === undefined || raw === '' ? undefined : parseCursor(raw)
     if (raw !== undefined && raw !== '' && !cursor) {throw new ApiError(400, 'invalid-cursor', `Cursor ${JSON.stringify(raw)} must be "<epoch>:<seq>".`)}
     const live = hosts.get(row.id)
-    const compact = c.req.query('compact') === '1'
-    const summary = c.req.query('trace') === 'summary'
+    const { summary, compact, plain, notice } = presentation(c)
     const response = streamSSE(c, async (sse) => {
       const reset = () => sse.writeSSE({ data: JSON.stringify({ type: 'bangent_reset' }) })
       const backlog = live && cursor && cursor.epoch === live.epoch ? live.since(cursor.seq) : 'reset'
@@ -194,7 +206,9 @@ export function transcriptRoutes(app: AgentRoutes, { pi, heartbeatMs, sseQueueLi
             continue
           }
           if (entry.record.type === 'bangent_reset' || ((compact || summary) && entry.record.type === 'bangent_messages')) {await reset(); break}
-          const record = summary ? lightRecord(entry.record) : entry.record
+          if (summary && (entry.record.type === 'turn_end' || entry.record.type === 'agent_end')) {continue}
+          const projected = plain ? readableRecord(entry, notice) : entry.record
+          const record = summary ? lightRecord(projected) : projected
           if (record) {await sse.writeSSE({ id: formatCursor({ epoch: live.epoch, seq: entry.seq }), data: JSON.stringify(record) })}
           if (entry.record.type === 'bangent_moved') {break}
           if (entry.record.type === 'bangent_host' && entry.record.status === 'exited') {
@@ -209,7 +223,7 @@ export function transcriptRoutes(app: AgentRoutes, { pi, heartbeatMs, sseQueueLi
       }
     })
     // After streamSSE, which sets its own `no-cache`: proxies and CDNs must neither compress nor buffer the stream.
-    response.headers.set('cache-control', 'no-cache, no-transform')
+    response.headers.set('cache-control', 'private, no-store, no-cache, no-transform')
     response.headers.set('x-accel-buffering', 'no')
     return response
   })

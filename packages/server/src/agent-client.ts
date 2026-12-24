@@ -1,5 +1,17 @@
 import { memoryPageHeader, memoryProjectHeader } from '@bangent/protocol'
 import { ownerHeader } from '@bangent/internal/agent-link'
+import { parse } from 'hono/utils/cookie'
+
+/** Mirror the published Web locale choice, forwarding neither cookies nor a browser fingerprint. */
+function replyLanguage(headers: Headers) {
+  const preferred = parse(headers.get('cookie') ?? '', 'bangent_locale').bangent_locale
+  if (preferred === 'zh' || preferred === 'en') {return preferred}
+  const chinese = headers.get('accept-language')?.split(',').some(part => {
+    const [tag, ...params] = part.split(';')
+    return /^zh(?:[-_]|$)/i.test(tag.trim()) && params.every(p => !/^\s*q\s*=/i.test(p) || Number(p.split('=')[1]) > 0)
+  })
+  return chinese ? 'zh' : 'en'
+}
 
 /** Forward content, not browser credentials or client-supplied identity. Keep both bodies streaming. */
 export function agentClient(origin: string, authorization: string, send: (request: Request) => Promise<Response> = fetch) {
@@ -11,6 +23,9 @@ export function agentClient(origin: string, authorization: string, send: (reques
     url.pathname = incoming.pathname
     url.search = incoming.search
     const headers = new Headers({ authorization, ...(owner && { [ownerHeader]: owner }), 'accept-encoding': 'identity' })
+    if (owner && request.method === 'GET' && /^\/api\/sessions\/[^/]+(?:\/(?:events|history))?$/.test(incoming.pathname)) {
+      headers.set('accept-language', replyLanguage(request.headers))
+    }
     if (memoryPage) {
       headers.set(memoryPageHeader, memoryPage)
       const project = request.headers.get(memoryProjectHeader)
