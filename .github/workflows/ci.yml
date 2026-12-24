@@ -124,6 +124,17 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bun x --no-install playwright install --with-deps --only-shell chromium
       - run: bun run test:e2e
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'pull_request' && contains(github.head_ref, 'openui')
+        with:
+          name: openui-replies
+          path: |
+            test-results/openui/budget-before.png
+            test-results/openui/budget-after.png
+            test-results/openui/itinerary-before.png
+            test-results/openui/itinerary-after.png
+          if-no-files-found: error
+          retention-days: 3
 
   check:
     if: always() && !cancelled()
