@@ -126,6 +126,11 @@ const signals = new Set(['sample-start', 'sample-error', 'unmarked', 'locked', '
   'bangent:login-changed', 'bangent:login-ended', 'bangent:login-conflict', 'replace-login', 'reload', 'other-intent',
   'watching-storage', 'getItem', 'setItem', 'removeItem', 'clear'])
 
+type ReloadStage =
+  | { kind: 'document-finished'; request: number }
+  | { kind: 'init' | 'DOMContentLoaded' | 'firstPaint' | 'firstContentfulPaint'; loader: number | 'unknown' }
+  | { kind: 'filtered-main-context' | 'unattributed-context' | 'unattributed-init' | 'unattributed-guest-read' }
+
 export async function watchReadingEntry(page: Page, oldTitle?: string, sample = false) {
   const cdp = await page.context().newCDPSession(page)
   await cdp.send('Page.enable')
@@ -145,6 +150,14 @@ export async function watchReadingEntry(page: Page, oldTitle?: string, sample = 
     change.resolve()
     change = Promise.withResolvers<void>()
   }
+  // Receipt order only. Never allocate proof IDs, attribute a context to the active loader, or wake the waiter.
+  let stages: Array<ReloadStage & { after: number }> | undefined
+  let truncated = false
+  const note = (stage: ReloadStage) => {
+    if (!stages) {return}
+    if (stages.length < 16) {stages.push({ after: events.length, ...stage })}
+    else {truncated = true}
+  }
   const ids = new Map<string, number>()
   const id = (key: string) => {
     if (!key) {record('unavailable')}
@@ -161,7 +174,11 @@ export async function watchReadingEntry(page: Page, oldTitle?: string, sample = 
   let requestNo = 0
   const contexts = new Map<number, { doc: number; loader: number }>()
   cdp.on('Runtime.executionContextCreated', ({ context }) => {
-    if (context.auxData?.frameId !== frame.id || !context.auxData.isDefault) {return}
+    if (context.auxData?.frameId !== frame.id || !context.auxData.isDefault) {
+      if (!context.auxData?.frameId) {note({ kind: 'unattributed-context' })}
+      else if (context.auxData.frameId === frame.id) {note({ kind: 'filtered-main-context' })}
+      return
+    }
     if (!context.uniqueId || contexts.has(context.id)) {record('unavailable'); return}
     const document = { doc: id(`context:${context.uniqueId}`), loader: active }
     contexts.set(context.id, document)
@@ -179,7 +196,12 @@ export async function watchReadingEntry(page: Page, oldTitle?: string, sample = 
   cdp.on('Runtime.bindingCalled', ({ name, payload, executionContextId }) => {
     if (name !== 'readingEntryEvent') {return}
     const context = contexts.get(executionContextId)
-    if (!context) {record('unavailable'); return}
+    if (!context) {
+      if (stages && (payload === 'unmarked' || /^visit:[0-9a-f]{64}$/.test(payload) || payload === 'watching-storage')) {
+        note({ kind: 'unattributed-init' })
+      }
+      record('unavailable'); return
+    }
     const { doc, loader } = context
     if (/^sample:[01]{6}$/.test(payload)) {
       const [inert, hidden, neutralTitle, noTitle, noText, noChat] = payload.slice(7).split('').map(bit => bit === '1')
@@ -217,6 +239,9 @@ export async function watchReadingEntry(page: Page, oldTitle?: string, sample = 
   })
   cdp.on('Network.requestWillBeSent', ({ frameId, requestId, loaderId, type, request, initiator, redirectResponse }) => {
     if (!frameId && type === 'Document') {record('unavailable')}
+    if (stages && !frameId && request.method === 'GET' && URL.parse(request.url)?.pathname.startsWith('/api/shared/')) {
+      note({ kind: 'unattributed-guest-read' })
+    }
     if (frameId !== frame.id) {return}
     const path = new URL(request.url).pathname
     if (path.startsWith('/api/shared/')) {record('guest-read')}
@@ -247,6 +272,10 @@ export async function watchReadingEntry(page: Page, oldTitle?: string, sample = 
       record('response', { request, loader: id(loaderId), target: target(response.url), status: response.status })
     }
   })
+  cdp.on('Network.loadingFinished', ({ requestId }) => {
+    const request = requests.get(requestId)
+    if (request) {note({ kind: 'document-finished', request })}
+  })
   cdp.on('Network.loadingFailed', ({ requestId, canceled, errorText, type }) => {
     const request = requests.get(requestId) ?? queries.get(requestId)
     if (!request && type !== 'Document') {return}
@@ -264,6 +293,9 @@ export async function watchReadingEntry(page: Page, oldTitle?: string, sample = 
   cdp.on('Page.frameDetached', ({ frameId, reason }) => {if (frameId === frame.id) {record('detach', { reason })}})
   cdp.on('Page.lifecycleEvent', ({ frameId, name, loaderId }) => {
     if (frameId === frame.id && name === 'load') {record('load', { loader: id(loaderId) })}
+    if (frameId === frame.id && (name === 'init' || name === 'DOMContentLoaded' || name === 'firstPaint' || name === 'firstContentfulPaint')) {
+      note({ kind: name, loader: ids.get(loaderId) ?? 'unknown' })
+    }
   })
   await cdp.send('Page.setLifecycleEventsEnabled', { enabled: true })
   await cdp.send('Network.enable')
@@ -276,7 +308,9 @@ export async function watchReadingEntry(page: Page, oldTitle?: string, sample = 
     marked,
     record: (kind: 'clear-start' | 'clear-done' | 'revoke-start' | 'revoke-done' | 'gate-enter' | 'sample-check' | 'gate-release') => record(kind),
     retired: () => retired({ events, dropped }),
+    failureStages: () => stages && { observed: stages, truncated, unobserved: 'unknown' },
     async reload(loss: Loss) {
+      if (loss === 'clear') {stages = []}
       record('reload-call')
       try {await cdp.send('Page.reload', { loaderId: frame.loaderId })}
       catch (error) {record('reload-error'); throw error}
