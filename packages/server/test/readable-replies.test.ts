@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from 'bun:test'
-import type { SessionSearchAnswer, SessionSnapshot } from '@bangent/protocol'
+import type { SessionHistory, SessionSearchAnswer, SessionSnapshot } from '@bangent/protocol'
 import { agentDirOf, assistantText, boot, cleanup, frames, parseTestBody, put, tempBase } from './helpers'
 import type { Booted, Frame } from './helpers'
 
@@ -10,6 +10,10 @@ const program = '```openui-live\nroot = Col([amount])\namount = Input($budget)\n
 const reply = `${answer}\n\n${program}`
 const prompt = 'Show an interactive budget.'
 const only = 'Show an editable budget.'
+const burst = 'Give me an editable budget.'
+const markdown = 'Show an editable list.'
+const literal = '```js\nconst x = "```";\n```'
+const empty = 'Show a checkable list.'
 const code = 'Explain the interactive code example.'
 const chinese = '这条交互回复无法显示，请重试。'
 const english = 'This interactive reply cannot be displayed. Please try again.'
@@ -20,7 +24,10 @@ const summary = 'trace=summary&compact=1&openui=1'
 async function setup() {
   const base = tempBase()
   put(`${agentDirOf(base)}/extensions/answer.ts`, `export default function (pi) {
-    const replies = ${JSON.stringify({ [prompt]: `[[stream-echo]]${reply}`, [only]: `[[echo]]${program}`, [code]: `[[echo]]${reply}` })}
+    const replies = ${JSON.stringify({
+      [prompt]: `[[stream-echo]]${reply}`, [only]: `[[echo]]${program}`, [code]: `[[echo]]${reply}`,
+      [burst]: `[[echo]]${reply}`, [markdown]: `[[echo]]${literal}`, [empty]: '[[echo]]',
+    })}
     pi.on('before_provider_request', ({ payload }) => {
       if (payload.model !== 'fake-1') return
       const last = payload.messages.at(-1)
@@ -115,6 +122,62 @@ for (const stop of [false, true]) {
     } finally {await server.close()}
   })
 }
+
+test('the first chunk can contain the whole reply, including its program', async () => {
+  const server = await setup()
+  try {
+    const id = await server.session()
+    const cursor = (await server.snapshot(id)).cursor ?? ''
+    expect((await server.prompt(id, burst)).status).toBe(200)
+    for (const query of [compact, summary]) {
+      const seen = await collect(await watch(server, id, cursor, query))
+      expectPlain(seen)
+      expect(deltas(seen).join('').trimEnd()).toBe(answer)
+      const end = seen.flatMap(({ record }) => record.type === 'message_update' && record.assistantMessageEvent.type === 'text_end' ? [record.assistantMessageEvent.content.trimEnd()] : [])
+      expect(end).toEqual([answer])
+    }
+  } finally {await server.close()}
+})
+
+test('a literal inside a code block does not make its closing fence disappear from the hit page', async () => {
+  const server = await setup()
+  try {
+    const id = await server.session()
+    const path = `/api/sessions/${id}`
+    const cursor = (await server.snapshot(id)).cursor ?? ''
+    expect((await server.prompt(id, markdown)).status).toBe(200)
+    const seen = await collect(await watch(server, id, cursor, compact))
+    for (const view of ['compact', 'summary']) {
+      const { hits } = (await server.call<SessionSearchAnswer>('POST', `${path}/search`, { query: '```', view })).body
+      expect(hits.map(hit => hit.offset)).toEqual([0, 17, 23])
+      const hit = hits[2]
+      const query = view === 'compact' ? compact : summary
+      const page = await server.call<SessionHistory>('GET', `${path}/history?before=${hit.before}&${query}`)
+      const row = page.body.messages[hit.messageIndex]
+      expect(row.role === 'assistant' && row.content[hit.contentIndex]).toMatchObject({ text: literal })
+    }
+    for (const type of ['message_end', 'turn_end', 'agent_end']) {
+      expect(JSON.stringify(seen.filter(frame => frame.record.type === type))).toContain(JSON.stringify(literal))
+    }
+  } finally {await server.close()}
+})
+
+test('a successful empty reply has one localized notice only for text readers', async () => {
+  const server = await setup()
+  try {
+    const id = await server.session()
+    const cursor = (await server.snapshot(id)).cursor ?? ''
+    expect((await server.prompt(id, empty)).status).toBe(200)
+    for (const [query, language, expected] of [[compact, 'en', english], [summary, 'zh', chinese]] as const) {
+      const headers = { 'accept-language': language }
+      const seen = await collect(await watch(server, id, cursor, query, headers))
+      expect(seen.filter(frame => JSON.stringify(frame).includes(expected)).map(frame => frame.record.type)).toEqual(['message_end'])
+      const res = await server.request('GET', `/api/sessions/${id}?${query}`, undefined, headers)
+      expect(assistantText(parseTestBody<SessionSnapshot>(await res.text()).view)).toBe(expected)
+    }
+    expect(assistantText((await server.snapshot(id)).view)).toBe('')
+  } finally {await server.close()}
+})
 
 test('only the settled text projection gets one local notice, never search, a public share, Pi or a requested code example', async () => {
   const server = await setup()

@@ -3,37 +3,67 @@ import type { AssistantMessage, SessionRecord, SessionView } from '@bangent/prot
 
 // A slot can start its own marker or continue one from a previous slot. Only the
 // opening ticks can overlap. `end` is relative to this chunk (possibly negative).
-type Boundary = { head: boolean; prefixes: Array<number>; end: number }
-const initial: Boundary = { head: true, prefixes: [], end: 0 }
+type Boundary = { head: boolean; prefixes: Array<number>; end: number; held: string }
+const initial: Boundary = { head: true, prefixes: [], end: 0, held: '' }
 const hidden = (state: Boundary) => state.prefixes[0] === interactiveMarker.length
 
-function advance({ head, prefixes }: Boundary, text: string): Boundary {
-  if (prefixes[0] === interactiveMarker.length) {return { head, prefixes, end: 0 }}
+function advance({ head, prefixes, held }: Boundary, text: string): Boundary {
+  if (prefixes[0] === interactiveMarker.length) {return { head, prefixes, end: 0, held: '' }}
+  let waiting = held.length
   for (let i = 0; i < text.length; i++) {
     const ch = text[i]
+    const previous = prefixes[0] ?? 0
+    const leading = head
     if (prefixes.length) {
       prefixes = prefixes.filter(n => interactiveMarker[n] === ch.toLowerCase()).map(n => n + 1)
-      if (prefixes[0] === interactiveMarker.length) {return { head: false, prefixes, end: i + 1 - interactiveMarker.length }}
+      if (prefixes[0] === interactiveMarker.length) {return { head: false, prefixes, end: i + 1 - interactiveMarker.length, held: '' }}
     }
     if (head && ch === '`') {prefixes = [...prefixes, 1]}
     head = ch === '\n' || ch === '\r' || ch === '\u2028' || ch === '\u2029' || (head && (ch === ' ' || ch === '\t'))
+    // Keep a possible separator with the opener. A newline ruling out a marker
+    // finishes that line, unless it starts a fresh slot's own separator.
+    if (prefixes.length) {waiting = prefixes[0] === previous + 1 ? waiting + 1 : prefixes[0]}
+    else if (previous) {waiting = leading && head ? 1 : 0}
+    else {waiting = head ? waiting + 1 : 0}
   }
-  return { head, prefixes, end: text.length - (prefixes[0] ?? 0) }
+  const end = text.length - Math.min(waiting, interactiveMarker.length - 1)
+  return { head, prefixes, end, held: waiting ? (held + text).slice(held.length + end) : '' }
+}
+
+function visible(held: string, text: string, state: Boundary) {
+  return (held + text).slice(0, held.length + state.end)
+}
+
+function insideFence(answer: string) {
+  let width = 0
+  for (const [, ticks, rest] of answer.matchAll(/^[ \t]*(`{3,})(.*)$/gm)) {
+    if (!width && !rest.includes('`')) {width = ticks.length}
+    else if (ticks.length >= width && !rest.trim()) {width = 0}
+  }
+  return width > 0
 }
 
 /** Keep the original text slots, including empty ones, so a hit still points to the same UTF-16 offset. */
 export function readableReply(message: AssistantMessage, notice?: string, streaming = false): AssistantMessage {
   let state = initial
   let offset = 0
-  for (const part of message.content) {
+  // A disambiguated prefix belongs to the slot that released it until message_end.
+  // A snapshot must use that same slot or the next text_end will duplicate it.
+  const live = streaming ? [...message.content] : undefined
+  for (const [index, part] of message.content.entries()) {
     if (part.type !== 'text') {continue}
+    const { held } = state
     state = advance({ ...state, head: true }, part.text)
+    if (live) {live[index] = { ...part, text: visible(held, part.text, state) }}
     if (hidden(state)) {break}
     offset += part.text.length
   }
+  if (live && !hidden(state)) {return { ...message, content: live }}
   const pending = state.prefixes[0]
-  if (!pending) {return message}
-  const limit = hidden(state) ? offset + state.end : offset - pending
+  const settled = message.stopReason === 'stop' || message.stopReason === 'length'
+  let fallback = notice && settled && !message.errorMessage && !message.content.some(part => part.type === 'toolCall') ? notice : undefined
+  if (!pending && (!fallback || message.content.some(part => part.type === 'text' && part.text.trim()))) {return message}
+  const limit = hidden(state) ? offset + state.end : offset - (pending ?? 0)
   const parts: Array<string> = []
   let remaining = limit
   for (const part of message.content) {
@@ -44,16 +74,17 @@ export function readableReply(message: AssistantMessage, notice?: string, stream
   }
   const answer = parts.join('').trimEnd()
   // A final closing Markdown fence, unlike a still-ambiguous delta, is ordinary text.
-  if (!streaming && pending === 3 && (answer.match(/```/g)?.length ?? 0) % 2 === 1) {return message}
-  let fallback = !answer && (message.stopReason === 'stop' || message.stopReason === 'length') ? notice : undefined
+  if (pending === 3 && insideFence(answer)) {return message}
+  if (answer) {fallback = undefined}
   remaining = answer.length
-  const content = message.content.map(part => {
+  const content = (live ?? message.content).map(part => {
     if (part.type !== 'text') {return part}
     const text = fallback ?? part.text.slice(0, remaining)
     fallback = undefined
     remaining = Math.max(0, remaining - part.text.length)
     return { ...part, text }
   })
+  if (fallback) {content.push({ type: 'text', text: fallback })}
   return { ...message, content }
 }
 
@@ -69,11 +100,15 @@ export class ReplyStream {
   #firstReply: boolean | undefined
   #before = initial
   #current = initial
-  #held = ''
+  #index = -1
 
-  #startSlot() {
-    this.#before = this.#current = { ...this.#current, head: true }
-    this.#held = ''
+  // A start or end replaces this slot, including any text Pi already sent in message_start.
+  #startSlot(index: number) {
+    if (index !== this.#index) {
+      this.#before = index === 0 ? initial : { ...this.#current, head: true }
+      this.#index = index
+    }
+    this.#current = this.#before
   }
 
   capture(record: SessionRecord): ReplyProjection | undefined {
@@ -91,9 +126,9 @@ export class ReplyStream {
         this.#firstReply ??= this.#interactive
         if (!this.#interactive) {break}
         this.#current = initial
-        this.#startSlot()
-        for (const part of record.message.content) {
-          if (part.type === 'text') {this.#startSlot(); this.#delta(part.text)}
+        this.#index = -1
+        for (const [index, part] of record.message.content.entries()) {
+          if (part.type === 'text') {this.#startSlot(index); this.#delta(part.text)}
         }
         return { interactive: true }
       case 'message_end':
@@ -104,13 +139,11 @@ export class ReplyStream {
       case 'message_update': {
         if (!this.#interactive) {break}
         const event = record.assistantMessageEvent
-        if (event.type === 'text_start') {this.#startSlot()}
-        if (event.type === 'text_delta') {return this.#delta(event.delta)}
-        if (event.type === 'text_end') {
-          // Pi replaces this slot, rather than appending to it.
-          this.#current = this.#before
-          this.#held = ''
-          return this.#delta(event.content)
+        if (event.type === 'text_start' || event.type === 'text_end') {this.#startSlot(event.contentIndex)}
+        if (event.type === 'text_end') {return this.#delta(event.content)}
+        if (event.type === 'text_delta') {
+          if (event.contentIndex !== this.#index) {this.#startSlot(event.contentIndex)}
+          return this.#delta(event.delta)
         }
         break
       }
@@ -120,12 +153,10 @@ export class ReplyStream {
 
   #delta(text: string): ReplyProjection | undefined {
     if (hidden(this.#current)) {return { readableText: '' }}
+    const { held } = this.#current
     this.#current = advance(this.#current, text)
-    if (!this.#held && this.#current.end === text.length) {return}
-    const pending = this.#held + text
-    const end = Math.max(0, this.#held.length + this.#current.end)
-    this.#held = hidden(this.#current) ? '' : pending.slice(end)
-    return { readableText: pending.slice(0, end) }
+    if (!held && this.#current.end === text.length) {return}
+    return { readableText: visible(held, text, this.#current) }
   }
 }
 

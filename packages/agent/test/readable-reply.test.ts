@@ -56,6 +56,77 @@ test('every split including empty slots, single character deltas and a fresh ind
   }
 })
 
+test('replacing a prefilled Pi slot starts at its original boundary, not inside its own program', () => {
+  const first = `${answer}\n\n\`\`\`openui-live`
+  for (const initial of [[first], []]) {
+    const projector = new ReplyStream()
+    let reader = createSessionView()
+    const send = (record: SessionRecord) => {
+      reader = applyRecord(reader, readableRecord({ record, ...projector.capture(record) }, notice))
+      return text(reader.streaming)?.trimEnd()
+    }
+    send({ type: 'bangent_messages', messages: [user] })
+    expect(send({ type: 'message_start', message: message('stop', ...initial) })).toBe(initial.length ? answer : '')
+    for (const chunk of [first, `${answer}\n\n\`\`\`js`]) {
+      send({ type: 'message_update', assistantMessageEvent: { type: 'text_start', contentIndex: 0 } })
+      const expected = chunk === first ? answer : chunk
+      expect(send({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: chunk } })).toBe(expected)
+      expect(send({ type: 'message_update', assistantMessageEvent: { type: 'text_end', contentIndex: 0, content: chunk } })).toBe(expected)
+    }
+  }
+})
+
+test('rejoining a tentative fence restores ordinary Markdown once, even across text slots', () => {
+  for (const language of ['js', 'openui-livX']) {
+    const block = `Total\n\n\`\`\`${language}\nconst x = "\`\`\`";\n\`\`\`\n`
+    const markdown = `${block}\nNext line.`
+    for (const slots of [[markdown], [markdown.slice(0, 9), '', markdown.slice(9)], markdown.split(''), [block.slice(0, -1), '\n\nNext line.']]) {
+      const projector = new ReplyStream()
+      let raw = createSessionView({ messages: [user] })
+      let reader = raw
+      const send = (record: SessionRecord) => {
+        const event = readableRecord({ record, ...projector.capture(record) }, notice)
+        const resumed = applyRecord({ ...raw, streaming: readableStreaming(raw) }, event)
+        raw = applyRecord(raw, record)
+        reader = applyRecord(reader, event)
+        expect(text(resumed.streaming)).toBe(text(reader.streaming))
+        expect(text(readableStreaming(raw))).toBe(text(reader.streaming))
+      }
+      send({ type: 'bangent_messages', messages: [user] })
+      send({ type: 'message_start', message: message('pending') })
+      for (const [contentIndex, content] of slots.entries()) {
+        send({ type: 'message_update', assistantMessageEvent: { type: 'text_start', contentIndex } })
+        for (const delta of content) {
+          send({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', contentIndex, delta } })
+        }
+        send({ type: 'message_update', assistantMessageEvent: { type: 'text_end', contentIndex, content } })
+      }
+      expect(text(reader.streaming)).toBe(markdown)
+      const saved = message('stop', ...slots)
+      send({ type: 'message_end', message: saved })
+      expect(reader.messages.at(-1)).toEqual(saved)
+    }
+    const trailing = message('stop', ...block.split(''))
+    expect(readableReply(trailing, notice)).toEqual(trailing)
+  }
+})
+
+test('only empty settled interactive answers need a notice, not tool steps, errors or Stop', () => {
+  for (const slots of [[], [''], [' \n ', '\t']]) {
+    for (const reason of ['stop', 'length', 'aborted', 'error', 'toolUse', 'pending'] as const) {
+      const reply = message(reason, ...slots)
+      const expected = reason === 'stop' || reason === 'length' ? notice : slots.join('')
+      expect(text(readableReply(reply, notice))).toBe(expected)
+      expect(JSON.stringify(readableReply(reply, undefined, true))).not.toContain(notice)
+    }
+  }
+  const tool = message('stop')
+  tool.content.push({ type: 'toolCall', name: 'read', id: '1', arguments: {} })
+  expect(readableReply(tool, notice)).toEqual(tool)
+  const ordinary = { ...user, content: 'Hello' }
+  expect(compactPage([ordinary, message('stop')], 1, 2, notice)).toEqual([message('stop')])
+})
+
 test('a tentative marker does not suppress other Markdown, and only final program-only answers need a notice', () => {
   for (const language of ['js', 'openui-livX', '', 'openui']) {
     const body = `${answer}\n\n\`\`\`${language}\nconst x = 1;\n\`\`\``
