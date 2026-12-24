@@ -1,4 +1,4 @@
-import { expiredProjectDefault, wantsInteractiveReply } from '@bangent/sdk'
+import { expiredProjectDefault, interactiveParts, wantsInteractiveReply } from '@bangent/sdk'
 import type { AgentMessage, AssistantMessage, ImageContent, SessionView, TextContent, ToolCall, ToolResult, ToolResultMessage } from '@bangent/sdk'
 import { translator } from '../i18n/translate'
 import { openUIEnvelope } from './openui-envelope'
@@ -114,13 +114,17 @@ export function blocksOf(view: SessionView, t: Translate = translator('en'), bas
     const durationMs = turns.get(message.timestamp)
     if (durationMs !== undefined) {metrics = { ...metrics, durationMs: (metrics.durationMs ?? 0) + durationMs }}
     if (message.usage) {metrics = { ...metrics, tokens: (metrics.tokens ?? 0) + message.usage.totalTokens, cost: (metrics.cost ?? 0) + message.usage.cost.total }}
+    interactive ||= !!message.interactiveReply
+    const combined = interactive ? interactiveParts(message.content) : undefined
     message.content.forEach((block, index) => {
       const lastInMessage = index === message.content.length - 1
       if (block.type === 'text') {
-        if (block.text.trim() === '') {return}
-        const live = interactive || message.interactiveReply ? openUIEnvelope(block.text, streaming && lastInMessage) : null
+        if (combined && index !== combined.last) {return}
+        const text = combined?.text ?? block.text
+        if (text.trim() === '') {return}
+        const live = interactive && combined !== null ? openUIEnvelope(text, streaming && lastInMessage) : null
         const eligible = lastInMessage && (streaming || message.stopReason === 'stop')
-        turn.push({ kind: 'text', id: `${id}:${index}`, text: live?.answer ?? block.text, streaming: streaming && lastInMessage,
+        turn.push({ kind: 'text', id: `${id}:${combined?.first ?? index}`, text: live?.answer ?? text, streaming: streaming && lastInMessage,
           ...(live && { program: eligible ? live.program : null }) })
       } else if (block.type === 'thinking') {
         if (block.thinking.trim() === '') {return}

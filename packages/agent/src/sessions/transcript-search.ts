@@ -1,4 +1,4 @@
-import { constantTimeEqual, formatCursor, interactiveAnswer, interactiveTurn, maxSessionSearchQueryLength } from '@bangent/protocol'
+import { constantTimeEqual, formatCursor, interactiveAnswer, interactiveIntent, maxSessionSearchQueryLength } from '@bangent/protocol'
 import type { AgentMessage, JsonObject, SessionSearchAnswer, SessionSearchBody, SessionSearchHit, SessionSearchView, ImageContent, TextContent } from '@bangent/protocol'
 import { ApiError } from '@bangent/internal/http'
 import { compactTargetLength, toolTarget } from './transcript-page'
@@ -11,7 +11,7 @@ const maxHits = 32
 const maxReturnedCallIdLength = 1024
 const windowStarts = 4096
 
-const cursorPattern = /^1\.(\d{1,15}\.){5}[A-Za-z0-9_-]{43}$/
+const cursorPattern = /^2\.(\d{1,15}\.){5}[0-2]\.[A-Za-z0-9_-]{43}$/
 const encoder = new TextEncoder()
 const stale = () => new ApiError(409, 'stale-cursor', 'The search cannot be resumed; start a new search.')
 
@@ -114,11 +114,16 @@ export function createTranscriptSearch() {
     let slot = 0
     let offset = 0
     let matchIndex = 0
+    // Carry turn intent and a hidden program tail across batches, without rescanning earlier slots.
+    let interactive = false
+    let hidden = false
     if (cursor !== undefined) {
       const separator = cursor.lastIndexOf('.')
       const position = cursor.slice(0, separator)
       if (!constantTimeEqual(encoder.encode(mac(position)), encoder.encode(cursor.slice(separator + 1)))) {throw stale()}
-      const [, ceiling, message, field, start, occurrence] = position.split('.').map(Number)
+      const [, ceiling, message, field, start, occurrence, mode] = position.split('.').map(Number)
+      interactive = mode !== 0
+      hidden = mode === 2
       end = ceiling
       messageIndex = message
       slot = field
@@ -136,7 +141,7 @@ export function createTranscriptSearch() {
     for (; messageIndex < stop; messageIndex++) {
       const message = messages[messageIndex]
       const { count, source } = searchable(message, view)
-      const interactive = message.role === 'assistant' && interactiveTurn(messages, messageIndex)
+      interactive = interactiveIntent(message) ?? interactive
       for (; slot < count; slot++) {
         if (slots === maxSlots || units === maxUnits || hits.length === maxHits) {return more()}
         slots++
@@ -144,13 +149,17 @@ export function createTranscriptSearch() {
         if (item !== undefined) {
           const { text, ...location } = item
           // Look past the query overlap for a split control fence, still inside the scan budget.
-          const lookahead = interactive && location.field === 'text' ? 16 : 0
-          while (offset < text.length) {
+          const lookahead = interactive && message.role === 'assistant' && location.field === 'text' ? 16 : 0
+          while (offset < text.length && !(lookahead && hidden)) {
             const width = Math.min(windowStarts, text.length - offset, maxUnits - units - needle.length - lookahead)
             if (width <= 0 || hits.length === maxHits) {return more()}
             const sample = text.slice(offset, offset + width + needle.length + lookahead)
             units += sample.length
-            const answer = lookahead ? interactiveAnswer(sample, offset + sample.length === text.length) : undefined
+            const next = lookahead && offset + width === text.length && message.role === 'assistant'
+              ? message.content[location.contentIndex + 1] : undefined
+            const continuation = next?.type === 'text' ? next.text.slice(0, lookahead) : ''
+            units += continuation.length
+            const answer = lookahead ? interactiveAnswer(sample, offset + sample.length === text.length, continuation) : undefined
             const window = (answer ?? sample).slice(0, width + needle.length)
             pattern.lastIndex = 0
             let consumed = width
@@ -165,7 +174,10 @@ export function createTranscriptSearch() {
               }
               consumed = Math.max(consumed, pattern.lastIndex)
             }
-            if (answer !== undefined && consumed >= answer.length) {break}
+            if (answer !== undefined && consumed >= answer.length) {
+              hidden = true
+              break
+            }
             offset += consumed
             if (startsInsidePair(text, offset)) {offset++}
           }
@@ -174,11 +186,12 @@ export function createTranscriptSearch() {
         matchIndex = 0
       }
       slot = 0
+      hidden = false
     }
     return messageIndex < end ? more() : { hits, next: null, traceEpoch }
 
     function more(): SessionSearchAnswer {
-      const position = `1.${end}.${messageIndex}.${slot}.${offset}.${matchIndex}`
+      const position = `2.${end}.${messageIndex}.${slot}.${offset}.${matchIndex}.${hidden ? 2 : Number(interactive)}`
       return { hits, next: `${position}.${mac(position)}`, traceEpoch }
     }
   }

@@ -17,7 +17,7 @@ async function send(page: Page, prompt: string) {
 async function answer(page: Page, prompt: string) {
   await send(page, prompt)
   const widget = page.getByTestId('openui')
-  await expect(widget).toHaveAttribute('aria-busy', 'true')
+  await page.waitForFunction(() => document.querySelector('[data-testid="openui"][aria-busy="true"]') !== null)
   await expect(widget).toHaveAttribute('aria-busy', 'false')
   await expect(page.getByTestId('turn-metrics')).toBeVisible()
   await expect(page.getByTestId('stop-button')).toHaveCount(0)
@@ -118,6 +118,7 @@ test.describe('OpenUI on desktop', () => {
     })
     await page.goto('/')
     await send(page, budgetPrompt)
+    await page.waitForFunction(() => document.querySelector('[data-testid="openui"][aria-busy="true"] input:disabled') !== null)
     await expect(page.getByTestId('openui').getByLabel('总预算（元）')).toBeDisabled()
     await page.getByTestId('stop-button').click()
     const text = budgetReply.split('\n')[0]

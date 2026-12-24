@@ -1,4 +1,4 @@
-import { expiredProjectDefault, interactiveTurn } from '@bangent/protocol'
+import { expiredProjectDefault, interactiveIntent, interactiveTurn } from '@bangent/protocol'
 import type { AgentMessage, AssistantMessage, JsonObject, SessionRecord, SessionView, TextContent, TraceDetails, TraceMessage, TraceSummaryContent } from '@bangent/protocol'
 
 /** JSON bytes of one page of Pi's messages read with a cursor: a few screens, quick to draw, not the whole transcript. */
@@ -39,9 +39,11 @@ export function compactMessage(message: AgentMessage): AgentMessage {
 }
 
 export function compactPage(messages: ReadonlyArray<AgentMessage>, start: number, end = messages.length): Array<AgentMessage> {
-  return messages.slice(start, end).map((message, i) => {
+  let interactive = interactiveTurn(messages, start)
+  return messages.slice(start, end).map(message => {
+    interactive = interactiveIntent(message) ?? interactive
     const entry = compactMessage(message)
-    if (entry.role === 'assistant' && interactiveTurn(messages, start + i)) {return { ...entry, interactiveReply: true }}
+    if (entry.role === 'assistant' && interactive) {return { ...entry, interactiveReply: true }}
     return entry
   })
 }

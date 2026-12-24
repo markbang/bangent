@@ -1,4 +1,4 @@
-import { interactiveAnswer, wantsInteractiveReply } from '@bangent/protocol'
+import { interactiveAnswer, interactiveParts, wantsInteractiveReply } from '@bangent/protocol'
 import type { SessionView, SharedSession } from '@bangent/protocol'
 import { makeSessionTitle } from '@bangent/internal/title'
 import { buildSessionContext, migrateSessionEntries, parseSessionEntries } from '@earendil-works/pi-coding-agent'
@@ -179,7 +179,8 @@ export function sharedSession(
       interactive = wantsInteractiveReply(text)
       if (text.trim()) {collected.push({ role, text })}
     } else if (raw.trim()) {
-      collected.push({ role, text: interactive ? interactiveAnswer(raw) ?? raw : raw })
+      const reply = interactive ? interactiveParts(message.content)?.text ?? raw : raw
+      collected.push({ role, text: interactive ? interactiveAnswer(reply) ?? reply : reply })
     }
   }
   const messages: SharedSession['messages'] = []
