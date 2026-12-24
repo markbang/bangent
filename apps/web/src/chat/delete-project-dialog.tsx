@@ -2,7 +2,7 @@ import { Button, Dialog, TextInput } from '@bangent/ui'
 import type { Project } from '@bangent/sdk';
 import { props } from '@stylexjs/stylex'
 import { useState } from 'react';
-import type { FormEvent } from 'react';
+import type { FormEvent, Ref } from 'react';
 import { api } from '../api'
 import { useI18n } from '../i18n/locale'
 import { styles } from './chat-page-styles'
@@ -10,7 +10,7 @@ import { useFirstMemory } from './use-submissions'
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
 
-export function DeleteProjectDialog({ project, close, removed }: { project: Project; close: () => void; removed: () => void }) {
+export function DeleteProjectDialog({ project, cancelRef, close, removed }: { project: Project; cancelRef: Ref<HTMLButtonElement>; close: () => void; removed: () => void }) {
   const { t } = useI18n()
   const memory = useFirstMemory()
   const [name, setName] = useState('')
@@ -40,7 +40,7 @@ export function DeleteProjectDialog({ project, close, removed }: { project: Proj
           disabled={busy} onChange={(event) => setName(event.target.value)} />
         {error ? <p role="alert" {...props(styles.error)}>{error}</p> : null}
         <div {...props(styles.dialogActions)}>
-          <Button type="button" disabled={busy} onClick={close}>{t('common.cancel')}</Button>
+          <Button ref={cancelRef} type="button" disabled={busy} onClick={close}>{t('common.cancel')}</Button>
           <Button type="submit" variant="fill" disabled={busy || name !== project.name}>{t('session.deletePermanently')}</Button>
         </div>
       </form>
