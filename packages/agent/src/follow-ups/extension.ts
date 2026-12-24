@@ -6,7 +6,7 @@ import type { FollowUps, Plan } from './store'
 import { firstDue, formatDue } from './time'
 
 const parameters = Type.Object({
-  action: Type.Enum(['list', 'cancel', 'reminder', 'digest', 'ci'] as const),
+  action: Type.Enum(['list', 'cancel', 'reminder', 'digest', 'ci', 'ci_until_green'] as const),
   id: Type.Optional(Type.String({ description: 'Exact follow-up id to cancel, from list.' })),
   language: Type.Optional(Type.Enum(['zh', 'en'] as const)),
   text: Type.Optional(Type.String({ maxLength: 500, description: 'One-time reminder text, in the user’s language. No secrets.' })),
@@ -32,10 +32,11 @@ const reply = (text: string) => ({ content: [{ type: 'text' as const, text }], d
 function schedule(input: Static<typeof parameters>, zone: string | null, canCheck: boolean, now: number): Schedule {
   const { text, daily, repo, pr, delayMinutes, at, language = 'en' } = input
   const timeZone = input.timeZone ?? zone ?? 'UTC'
-  if (input.action === 'ci') {
+  if (input.action === 'ci' || input.action === 'ci_until_green') {
     if (!canCheck) {throw new Error('CI watches require the owner account and a remote sandbox with GitHub CLI.')}
     if (!repo || !pr || !isPullRequest(repo, pr) || daily || delayMinutes || at || text) {throw new Error('CI requires only owner/repo and a positive PR number.')}
-    return { plan: { kind: 'ci', repo, pr, language, expires: now + 86_400_000 }, due: now }
+    const ci = { repo, pr, language, expires: now + 86_400_000 }
+    return { plan: input.action === 'ci' ? { kind: 'ci', ...ci } : { kind: 'ci_until_green', ...ci, notified: [] }, due: now }
   }
   if (repo || pr) {throw new Error('Only CI watches accept repo and pr.')}
   if (input.action === 'digest') {
@@ -50,6 +51,7 @@ function describe(plan: Plan, due: number) {
   const zh = plan.language === 'zh'
   switch (plan.kind) {
     case 'ci': return `${plan.repo}#${plan.pr} · ${zh ? '每两分钟检查 CI，最长 24 小时' : 'Check CI every two minutes for up to 24 hours'}`
+    case 'ci_until_green': return `${plan.repo}#${plan.pr} · ${zh ? '每两分钟只读检查，最长 24 小时。失败后继续跟踪，直到当前提交的必跑检查全部通过。不合并。' : 'Read-only every two minutes for up to 24 hours. Keep watching after failures until all required checks pass on the current commit. Never merge.'}`
     case 'digest': return `${zh ? '每天将其他私有对话中的近期回复摘录保存到此对话' : 'Save daily excerpts of recent replies from other private project chats here'} · ${plan.daily} ${plan.timeZone}`
     case 'reminder': {
       const date = new Intl.DateTimeFormat(zh ? 'zh-CN' : 'en-GB', { timeZone: plan.timeZone, dateStyle: 'medium', timeStyle: 'medium', hour12: false })
@@ -80,9 +82,10 @@ export function followUpExtension(store: FollowUps, sessionId: () => string, red
     })
     pi.registerTool({
       name: 'follow_up', label: 'Follow-up', parameters,
-      description: 'Manage reminders, daily project chat digests and GitHub PR check watches in this private chat. Delivers a note, never runs a prompt or arbitrary command. List also returns the current device time and zone.',
+      description: 'Manage reminders, daily project chat digests and read-only GitHub PR watches in this private chat. Use ci for a one-time result when CI finishes. Use ci_until_green only when explicitly asked to keep watching until required checks pass. Never merges or reruns checks. List also returns the current device time and zone.',
       promptSnippet: 'Schedule, list or cancel reminders, daily project digests and GitHub PR CI watches.',
       promptGuidelines: [
+        'Ask which PR if unclear. For “CI 跑完告诉我” use ci once. For “盯到必跑检查全绿” use ci_until_green. Never silently change or replace an existing watch.',
         'Only schedule or cancel on explicit user request. Use follow_up list before calendar scheduling to get local time. Set language to match the user. Never claim success without a confirmed tool result.',
       ],
       async execute(_call, input, signal, _update, ctx) {

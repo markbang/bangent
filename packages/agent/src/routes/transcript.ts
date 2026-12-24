@@ -193,7 +193,7 @@ export function transcriptRoutes(app: AgentRoutes, { pi, heartbeatMs, sseQueueLi
             wake = undefined
             continue
           }
-          if ((compact || summary) && entry.record.type === 'bangent_messages') {await reset(); break}
+          if (entry.record.type === 'bangent_reset' || ((compact || summary) && entry.record.type === 'bangent_messages')) {await reset(); break}
           const record = summary ? lightRecord(entry.record) : entry.record
           if (record) {await sse.writeSSE({ id: formatCursor({ epoch: live.epoch, seq: entry.seq }), data: JSON.stringify(record) })}
           if (entry.record.type === 'bangent_moved') {break}

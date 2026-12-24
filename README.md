@@ -24,7 +24,9 @@ In a private chat, try “Remind me in 20 minutes to review the release”, “E
 
 The agent saves the schedule, then adds a note to the idle chat without starting a model run. It catches up after downtime, not once per missed day. Sharing, archiving or deleting the destination cancels its schedules. A daily digest **copies** the latest reply excerpts from up to three other recent private, idle chats in the same account and project (last 24 hours). Later deleting a source cannot retract a delivered copy.
 
-CI watches are owner-only. In the remote sandbox, install a recent [GitHub CLI](https://cli.github.com/) and run `docker compose exec sandbox gh auth login` from the Compose directory. The agent checks `gh pr checks --json bucket` every two minutes for up to 24 hours. It never merges or deploys. A failed query stops the watch and leaves a note. No GitHub access is needed for reminders or digests.
+“Tell me when CI finishes” reports once. To keep watching after failures, say “Watch this PR until all required checks pass. Don't merge.” A confirmed watch reports a failure once per commit and finishes only when every required status check on the current commit explicitly succeeds. Skipped and neutral results don't count. If the same app reports multiple runs of a required check, the watch waits for a clear result. If the PR closes or merges, the target branch has no required checks, or the agent can't verify the requirements, it stops and tells you why.
+
+CI watches are owner-only. In the remote sandbox, install a recent [GitHub CLI](https://cli.github.com/) and run `docker compose exec sandbox gh auth login` from the Compose directory. Checks are read-only every two minutes for up to 24 hours. A one-time watch uses `gh pr checks`; a continuing watch uses `gh api` to read the PR, checks, branch protection and active rules. Neither merges, reruns checks or deploys. No GitHub access is needed for reminders or digests.
 
 ## Pick up a project in a fresh chat
 
