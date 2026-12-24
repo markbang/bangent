@@ -19,12 +19,12 @@ const visible = (messages: Array<AgentMessage>, streaming?: AssistantMessage) =>
   .flatMap(block => block.kind === 'text' ? [block.text] : block.kind === 'trace' ? block.items.flatMap(item => item.kind === 'message' ? [item.step.text] : []) : [])
 const shared = (messages: Array<AgentMessage>) => sharedSession({ title: 'Test', title_manual: 1, pi_session_file: null }, createSessionView({ messages })).messages.at(-1)?.text
 
-function search(messages: Array<AgentMessage>, query: string) {
+function search(messages: Array<AgentMessage>, query: string, view: 'compact' | 'summary' = 'compact') {
   const scan = createTranscriptSearch()
   const hits: Array<SessionSearchHit> = []
   let cursor: string | undefined
   do {
-    const page = scan({ sessionId: 'test', epoch: 'current', traceEpoch: 'saved', messages }, { view: 'compact', query, cursor })
+    const page = scan({ sessionId: 'test', epoch: 'current', traceEpoch: 'saved', messages }, { view, query, cursor })
     hits.push(...page.hits)
     cursor = page.next ?? undefined
   } while (cursor)
@@ -70,6 +70,57 @@ test('a control fence can straddle text blocks without publishing a fragment on 
     const parts = [raw.slice(0, -1), raw.slice(-1)]
     expect(visible([user(budgetPrompt), assistant('aborted', ...parts)])).toEqual([answer])
   }
+})
+
+test('a fresh slot can start an indented control fence, even split into individual characters', () => {
+  const source = partial.slice(partial.indexOf('```'))
+  const marker = '```openui-live'
+  for (const indent of ['  ', ' ', '   ', '\t', '']) {
+    const prefix = indent + marker
+    for (let i = 0; i <= prefix.length; i++) {
+      const parts = i === prefix.length ? [answer, indent + source]
+        : [answer, prefix.slice(0, i), ...prefix.slice(i).split(''), source.slice(marker.length)]
+      const messages = [user(budgetPrompt), assistant('aborted', ...parts)]
+      expect(visible(messages)).toEqual([answer])
+      expect(visible(compactPage(messages, 1))).toEqual([answer])
+      expect(visible([user(budgetPrompt)], assistant('pending', ...parts))).toEqual([answer])
+      expect(shared(messages)).toBe(answer)
+      expect(search(messages, 'root = Col')).toHaveLength(0)
+      expect(search(messages, '@Ro', 'summary')).toHaveLength(0)
+      expect(search(messages, '初始预算')).toHaveLength(1)
+    }
+  }
+})
+
+test('ordinary fenced code split across slots stays verbatim and searchable when the prefix diverges', () => {
+  for (const label of ['js', 'openui', 'openui-livX', '']) {
+    const tag = '```' + label
+    const body = '\nconst example = 42\n```'
+    const head = 'Ordinary:\n\n'
+    for (let i = 1; i < tag.length; i++) {
+      const parts = [head + tag.slice(0, i), ...tag.slice(i, -1).split(''), tag.slice(-1) + body]
+      const messages = [user(budgetPrompt), assistant('stop', ...parts)]
+      expect(search(messages, 'example')).toHaveLength(1)
+      expect(search(messages, 'example', 'summary')).toHaveLength(1)
+      expect(search(messages, '```')).toHaveLength(i >= 3 ? 2 : 1)
+      expect(visible(messages)).toEqual([head + tag + body])
+      expect(shared(messages)).toBe(head + tag + body)
+    }
+  }
+})
+
+test('a split prefix at the last slot of a search batch does not decide the next batch prematurely', () => {
+  for (const label of ['js', 'openui-live']) {
+    const lead = Array.from({ length: 63 }, () => 'body\n')
+    const messages = [user(budgetPrompt), assistant('aborted', ...lead, '`', '`', '`' + label + '\nexample\n```')]
+    expect(search(messages, 'example')).toHaveLength(label === 'js' ? 1 : 0)
+    expect(search(messages, 'body')).toHaveLength(63)
+  }
+  const markdown = [user(budgetPrompt), assistant('stop', 'Ordinary:\n\n`', '`', '`js\n', 'line\n'.repeat(70), '```')]
+  expect(search(markdown, 'line')).toHaveLength(70)
+  expect(search(markdown, '```')).toHaveLength(1)
+  const sparse = [user(budgetPrompt), assistant('aborted', '```js\na\n```\n`', ...Array.from({ length: 130 }, () => ''), '``openui-live\nroot = Col')]
+  expect(search(sparse, 'root = Col')).toHaveLength(0)
 })
 
 test('the visible slot and offset still locate a prose match after text blocks are combined', async () => {

@@ -35,21 +35,22 @@ export function interactiveTurn(messages: ReadonlyArray<AgentMessage>, index: nu
 const marker = '```openui-live'
 
 /** Preserve source offsets for search. Hide even the first backtick of a possible control block. */
-export function interactiveAnswer(text: string, atEnd = true, continuation = '') {
+export function interactiveAnswer(text: string, atEnd = true, continuation = '', context?: { earlierFence: boolean; truncated: boolean }) {
   if (!text.includes('`')) {return undefined}
   const at = /^[ \t]*```openui-live/im.exec(text)?.index
   if (at !== undefined) {return text.slice(0, at).trimEnd()}
   if (!atEnd) {return undefined}
   const line = Math.max(text.lastIndexOf('\n'), text.lastIndexOf('\r')) + 1
-  if (text.length - line > marker.length + 3) {return undefined}
-  const tail = text.slice(line).trimStart()
-  if (!tail || !marker.startsWith((tail + continuation).slice(0, marker.length).toLowerCase())) {return undefined}
+  const tail = text.slice(line).replace(/^[ \t]*/, '')
+  if (!tail || tail.length >= marker.length) {return undefined}
+  const prefix = (tail + continuation).slice(0, marker.length).toLowerCase()
+  if (!marker.startsWith(prefix)) {return undefined}
   const before = text.slice(0, line)
-  if (before.includes('```')) {return undefined}
+  if (prefix.length <= 3 && !context?.truncated && (context?.earlierFence || before.includes('```'))) {return undefined}
   return before.trimEnd()
 }
 
-/** A split reply can break inside the tag. Undefined is a single slot, null keeps ordinary Markdown slots intact. */
+/** Join split fences for Markdown and the interactive envelope, keeping unrelated text slots separate. */
 export function interactiveParts(content: AssistantMessage['content']) {
   if (content.length < 2) {return undefined}
   const parts: Array<string> = []
@@ -64,15 +65,21 @@ export function interactiveParts(content: AssistantMessage['content']) {
   if (parts.length < 2) {return undefined}
   if (!parts.some(text => text.includes('`'))) {return null}
   const joined = parts.join('')
-  if (interactiveAnswer(joined) !== undefined) {return { text: joined, first, last }}
-  // A fresh text slot can also start the marker without a newline in the previous slot.
+  const original = interactiveAnswer(joined)
+  // A fresh slot can begin an indented marker without a preceding newline. Only insert
+  // a separator for this malformed envelope; never synthesize its required blank line.
   let offset = 0
   for (const part of parts) {
-    if (offset && part.startsWith('`') && marker.startsWith(joined.slice(offset, offset + marker.length).toLowerCase())) {
-      const text = `${joined.slice(0, offset)}\n${joined.slice(offset)}`
-      if (interactiveAnswer(text) !== undefined) {return { text, first, last }}
+    const indent = part.search(/[^ \t]/)
+    if (offset && indent >= 0 && part[indent] === '`' && (original === undefined || offset < original.length)) {
+      const at = offset + indent
+      const prefix = joined.slice(at, at + marker.length).toLowerCase()
+      if (marker.startsWith(prefix) && !/[\r\n]/.test(joined[offset - 1])) {
+        const text = `${joined.slice(0, offset)}\n${joined.slice(offset)}`
+        if (interactiveAnswer(text) !== undefined) {return { text, first, last }}
+      }
     }
     offset += part.length
   }
-  return null
+  return joined.includes('```') || original !== undefined ? { text: joined, first, last } : null
 }

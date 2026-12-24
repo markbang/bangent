@@ -11,7 +11,7 @@ const maxHits = 32
 const maxReturnedCallIdLength = 1024
 const windowStarts = 4096
 
-const cursorPattern = /^2\.(\d{1,15}\.){5}[0-2]\.[A-Za-z0-9_-]{43}$/
+const cursorPattern = /^2\.(\d{1,15}\.){5}[0-3]\.[A-Za-z0-9_-]{43}$/
 const encoder = new TextEncoder()
 const stale = () => new ApiError(409, 'stale-cursor', 'The search cannot be resumed; start a new search.')
 
@@ -117,6 +117,7 @@ export function createTranscriptSearch() {
     // Carry turn intent and a hidden program tail across batches, without rescanning earlier slots.
     let interactive = false
     let hidden = false
+    let earlierFence = false
     if (cursor !== undefined) {
       const separator = cursor.lastIndexOf('.')
       const position = cursor.slice(0, separator)
@@ -124,6 +125,7 @@ export function createTranscriptSearch() {
       const [, ceiling, message, field, start, occurrence, mode] = position.split('.').map(Number)
       interactive = mode !== 0
       hidden = mode === 2
+      earlierFence = mode === 3
       end = ceiling
       messageIndex = message
       slot = field
@@ -151,15 +153,27 @@ export function createTranscriptSearch() {
           // Look past the query overlap for a split control fence, still inside the scan budget.
           const lookahead = interactive && message.role === 'assistant' && location.field === 'text' ? 16 : 0
           while (offset < text.length && !(lookahead && hidden)) {
-            const width = Math.min(windowStarts, text.length - offset, maxUnits - units - needle.length - lookahead)
+            const width = Math.min(windowStarts, text.length - offset, maxUnits - units - needle.length - 2 * lookahead)
             if (width <= 0 || hits.length === maxHits) {return more()}
             const sample = text.slice(offset, offset + width + needle.length + lookahead)
             units += sample.length
-            const next = lookahead && offset + width === text.length && message.role === 'assistant'
-              ? message.content[location.contentIndex + 1] : undefined
-            const continuation = next?.type === 'text' ? next.text.slice(0, lookahead) : ''
-            units += continuation.length
-            const answer = lookahead ? interactiveAnswer(sample, offset + sample.length === text.length, continuation) : undefined
+            const atEnd = offset + sample.length === text.length
+            let continuation = ''
+            let truncated = false
+            // A possible marker can arrive one character at a time. Charge every peek;
+            // if the batch ends first, retry this window before publishing any hits.
+            if (lookahead && atEnd && sample.slice(-lookahead).includes('`') && message.role === 'assistant') {
+              const endIndex = Math.min(message.content.length, location.contentIndex + 1 + lookahead)
+              for (let i = location.contentIndex + 1; i < endIndex && continuation.length < lookahead; i++) {
+                if (slots === maxSlots) {return more()}
+                slots++
+                const next = message.content[i]
+                if (next.type === 'text') {continuation += next.text.slice(0, lookahead - continuation.length)}
+              }
+              units += continuation.length
+              truncated = endIndex < message.content.length && continuation.length < lookahead
+            }
+            const answer = lookahead ? interactiveAnswer(sample, atEnd, continuation, { earlierFence, truncated }) : undefined
             const window = (answer ?? sample).slice(0, width + needle.length)
             pattern.lastIndex = 0
             let consumed = width
@@ -178,6 +192,7 @@ export function createTranscriptSearch() {
               hidden = true
               break
             }
+            if (lookahead && !earlierFence) {earlierFence = (sample + continuation).slice(0, consumed + 2).includes('```')}
             offset += consumed
             if (startsInsidePair(text, offset)) {offset++}
           }
@@ -187,11 +202,13 @@ export function createTranscriptSearch() {
       }
       slot = 0
       hidden = false
+      earlierFence = false
     }
     return messageIndex < end ? more() : { hits, next: null, traceEpoch }
 
     function more(): SessionSearchAnswer {
-      const position = `2.${end}.${messageIndex}.${slot}.${offset}.${matchIndex}.${hidden ? 2 : Number(interactive)}`
+      const mode = hidden ? 2 : earlierFence ? 3 : Number(interactive)
+      const position = `2.${end}.${messageIndex}.${slot}.${offset}.${matchIndex}.${mode}`
       return { hits, next: `${position}.${mac(position)}`, traceEpoch }
     }
   }
