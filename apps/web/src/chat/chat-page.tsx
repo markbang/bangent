@@ -265,6 +265,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
     : undefined
   const [composerError, setComposerError] = useState<string | undefined>(undefined)
   const [deleteTarget, setDeleteTarget] = useState<Project | null>(null)
+  const cancelDeleteProject = useRef<HTMLButtonElement>(null)
   const [newProjectOpen, setNewProjectOpen] = useState(false)
   const [projectName, setProjectName] = useState('')
   const [projectError, setProjectError] = useState<string | undefined>(undefined)
@@ -1147,6 +1148,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
           <div data-chat-navigation="" {...props(styles.mobileOnly)}>
             <Sheet
               navigation
+              returnControl={cancelDeleteProject}
               onOpenChangeComplete={setSheetPresent}
               side="start"
               trigger={<IconButton name="panel-left" size={20} label={t('nav.openSessions')} />}
@@ -1517,7 +1519,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
       ) : null}
 
       <CommandMenu open={commandsOpen} onOpenChange={setCommandsOpen} commands={{ chat: chatCommands, app: appCommands, sessions: sessionCommands }} />
-      {deleteTarget ? <DeleteProjectDialog project={deleteTarget} close={() => {
+      {deleteTarget ? <DeleteProjectDialog project={deleteTarget} cancelRef={cancelDeleteProject} close={() => {
         setDeleteTarget(null)
         if (stacked) {setSheetOpen(true)}
       }} removed={() => {

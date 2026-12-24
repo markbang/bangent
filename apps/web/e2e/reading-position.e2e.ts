@@ -248,6 +248,8 @@ test.describe('reading a shared session across the login boundary', () => {
     if (probe && info.status !== 'passed') {
       const body = JSON.stringify(await probe.report())
       process.stdout.write(`reading-entry-order ${body}\n`)
+      const stages = probe.failureStages()
+      if (stages) {process.stdout.write(`reading-entry-stages ${JSON.stringify(stages)}\n`)}
       await info.attach('reading-entry-order', { contentType: 'application/json', body })
     }
     probe = undefined

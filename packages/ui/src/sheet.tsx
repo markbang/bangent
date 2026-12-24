@@ -8,7 +8,7 @@ import {
 } from '@ui-sdk/react/drawer'
 import { create } from '@stylexjs/stylex'
 import { useLayoutEffect, useRef } from 'react'
-import type { KeyboardEvent, ReactElement, ReactNode } from 'react'
+import type { KeyboardEvent, ReactElement, ReactNode, RefObject } from 'react'
 import { Button } from './button'
 import { cx } from './styles'
 import { border, color, size, space, type } from './tokens.stylex'
@@ -23,6 +23,8 @@ interface SheetBaseProps {
   open?: boolean
   onOpenChange?: (open: boolean) => void
   navigation?: boolean
+  /** An action in the new foreground layer that returns to this sheet during exit. */
+  returnControl?: RefObject<HTMLButtonElement | null>
   onOpenChangeComplete?: (open: boolean) => void
   testIds?: { trigger?: string; popup?: string; close?: string }
 }
@@ -89,7 +91,7 @@ const styles = create({
 
 const navigationPhysics = { response: 0.16 }
 
-export function Sheet({ trigger, triggerLabel, side = 'end', title, closeLabel, children, footer, open, onOpenChange, navigation, onOpenChangeComplete, testIds = {} }: SheetProps) {
+export function Sheet({ trigger, triggerLabel, side = 'end', title, closeLabel, children, footer, open, onOpenChange, navigation, returnControl, onOpenChangeComplete, testIds = {} }: SheetProps) {
   const opener = useRef<HTMLButtonElement>(null)
   const popup = useRef<HTMLDivElement>(null)
   const backdrop = useRef<HTMLDivElement>(null)
@@ -143,7 +145,10 @@ export function Sheet({ trigger, triggerLabel, side = 'end', title, closeLabel, 
     guard.signal.addEventListener('abort', () => cancelAnimationFrame(frame))
     const block = (event: PointerEvent | TouchEvent) => {
       const point = 'changedTouches' in event ? event.changedTouches[0] : event
-      if (!point || (opener.current && event.composedPath().includes(opener.current))) {return}
+      const path = event.composedPath()
+      if (!point || (opener.current && path.includes(opener.current))) {return}
+      const control = returnControl?.current
+      if (control?.isConnected && path.includes(control) && !control.closest(':disabled, [inert], [hidden], [aria-hidden="true"], [data-ending-style]')) {return}
       const covers = ({ left, right, top, bottom }: DOMRect) =>
         point.clientX >= left && point.clientX < right && point.clientY >= top && point.clientY < bottom
       if (!covers(sheet.getBoundingClientRect())) {
@@ -161,7 +166,7 @@ export function Sheet({ trigger, triggerLabel, side = 'end', title, closeLabel, 
     document.addEventListener('touchstart', block, options)
     void Promise.allSettled(sheet.getAnimations().map(animation => animation.finished)).then(() => guard.abort())
     return () => guard.abort()
-  }, [navigation, open])
+  }, [navigation, open, returnControl])
   return (
     <Drawer side={side} open={open} onOpenChange={onOpenChange ? change : undefined} onOpenChangeComplete={onOpenChangeComplete} physics={navigation ? navigationPhysics : undefined} preventEdgeSwipe>
       <DrawerTrigger ref={opener} data-testid={testIds.trigger} onKeyDown={onToggleKeyDown} render={trigger ?? <Button>{triggerLabel}</Button>} />
