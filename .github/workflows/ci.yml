@@ -145,11 +145,14 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Validate the Compose template
+      - name: Test release gates offline
+        run: python3 -m unittest discover -s deploy -p 'test_release.py' -v
+      - name: Validate checkout and digest-locked Compose templates
         working-directory: deploy
         run: |
           cp .env.example .env
           BANGENT_AGENT_TOKEN=$(openssl rand -hex 32) BANGENT_SANDBOX_TOKEN=$(openssl rand -hex 32) docker compose config --quiet
+          python3 release.py validate
       - name: Any check that did not pass fails this gate
         if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') || contains(needs.*.result, 'skipped')
         run: exit 1
@@ -246,6 +249,8 @@ jobs:
       contents: read
       packages: write
     concurrency: ghcr-release
+    outputs:
+      receipt: ${{ steps.push.outputs.receipt }}
     env:
       BANGENT_VERSION: ${{ github.ref_name }}
     defaults:
@@ -272,7 +277,7 @@ jobs:
               --label org.opencontainers.image.licenses=MIT ..
           done
       - name: Test the built images together
-        run: |
+        run: &tag-smoke |
           docker compose up -d --wait --wait-timeout 120 --pull never
           base=http://localhost:3000
           cookie=$(mktemp "$RUNNER_TEMP/owner.cookies.XXXXXX")
@@ -291,14 +296,39 @@ jobs:
           id=$(post sessions '{}' | jq -er '.session.id')
           post "sessions/$id/bash" '{"command":"touch /tmp/bangent-smoke-ok"}' > /dev/null
           docker compose exec -T sandbox timeout 30 sh -c 'until test -f /tmp/bangent-smoke-ok; do sleep 0.2; done'
-      - name: Publish versioned images, then latest
+      - name: Sign in for the version push
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          images=$(docker compose config --images)
-          for image in $images; do docker push "$image"; done
-          for image in $images; do
-            docker tag "$image" "${image%:*}:latest"
-            docker push "${image%:*}:latest"
-          done
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin >/dev/null 2>&1 ||
+            { echo 'GHCR login failed' >&2; exit 1; }
+      - name: Push only the three version tags
+        id: push
+        run: python3 release.py push
+
+  readback:
+    needs: images
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Verify every layer anonymously and pull the locked bundle
+        env:
+          RECEIPT: ${{ needs.images.outputs.receipt }}
+          DOCKER_CONFIG: ${{ runner.temp }}/anonymous
+        run: |
+          mkdir "$DOCKER_CONFIG"
+          python3 deploy/release.py verify
+      - name: Test the downloaded images together on a fresh runner
+        working-directory: ${{ runner.temp }}/web-release
+        shell: bash
+        run: *tag-smoke
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-release
+          path: |
+            ${{ runner.temp }}/web-release/docker-compose.yml
+            ${{ runner.temp }}/web-release/env.example
+            ${{ runner.temp }}/web-release/images.json
+          if-no-files-found: error

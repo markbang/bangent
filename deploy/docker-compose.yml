@@ -2,7 +2,7 @@ name: bangent
 
 services:
   server:
-    image: ghcr.io/markbang/bangent-server:${BANGENT_VERSION:-latest}
+    image: ghcr.io/markbang/bangent-server:${BANGENT_VERSION:-v0.13.2}
     init: true
     restart: unless-stopped
     environment:
@@ -21,7 +21,7 @@ services:
         condition: service_healthy
 
   agent:
-    image: ghcr.io/markbang/bangent-agent:${BANGENT_VERSION:-latest}
+    image: ghcr.io/markbang/bangent-agent:${BANGENT_VERSION:-v0.13.2}
     init: true
     restart: unless-stopped
     env_file: .env
@@ -43,7 +43,7 @@ services:
         condition: service_healthy
 
   sandbox:
-    image: ghcr.io/markbang/bangent-sandbox:${BANGENT_VERSION:-latest}
+    image: ghcr.io/markbang/bangent-sandbox:${BANGENT_VERSION:-v0.13.2}
     restart: unless-stopped
     # One sandbox may not take the host. These are cgroup caps, not
     # reservations: cpus is cores, memory is a ceiling, pids is host threads.
