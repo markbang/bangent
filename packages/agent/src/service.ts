@@ -11,7 +11,7 @@ import { startFakeModel } from './fake'
 import { AgentDir, fileStamp } from './pi/agent-dir'
 import { assertPiVersion } from './pi/cli'
 import type { Sandbox } from './pi/sandbox-tools'
-import { checkPullRequest } from './follow-ups/checks'
+import { checkPullRequest, checkRequired } from './follow-ups/checks'
 import { followUpExtension } from './follow-ups/extension'
 import { briefExtension } from './pi/project-brief'
 import { interactiveReply } from './pi/interactive-reply'
@@ -191,6 +191,7 @@ export interface PiService {
   redact: (text: string) => string
   followUp: {
     check: (cwd: string, repo: string, pr: number, signal: AbortSignal) => ReturnType<typeof checkPullRequest>
+    required: (cwd: string, repo: string, pr: number, signal: AbortSignal) => ReturnType<typeof checkRequired>
   }
   hosts: SessionHosts
   projects: Projects
@@ -572,7 +573,10 @@ export async function startPiService({ env = process.env, cwd = process.cwd(), d
     protectedPaths: [dataDir, databasePath],
     memory,
     redact,
-    followUp: { check: (cwd, repo, pr, signal) => checkPullRequest(sandbox, cwd, repo, pr, signal) },
+    followUp: {
+      check: (cwd, repo, pr, signal) => checkPullRequest(sandbox, cwd, repo, pr, signal),
+      required: (cwd, repo, pr, signal) => checkRequired(sandbox, cwd, repo, pr, signal),
+    },
     hosts,
     projects,
     trust,

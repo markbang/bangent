@@ -229,7 +229,7 @@ export function idlePi(root: string, agentDir: string): PiService {
   return {
     config: { ...config },
     redact: text => text,
-    followUp: { check: async () => 'unavailable' },
+    followUp: { check: async () => 'unavailable', required: async () => 'unavailable' },
     hosts,
     projects,
     trust: new ProjectTrust(agentDir, () => undefined),

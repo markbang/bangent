@@ -1,4 +1,6 @@
 import type { Sandbox } from '../pi/sandbox-tools'
+import { requiredChecks } from './required-checks'
+import type { RequiredResult } from './required-checks'
 
 type CheckStatus = 'pending' | 'passed' | 'failed' | 'unavailable'
 const timeout = 15
@@ -28,14 +30,13 @@ function status(output: string, exitCode: number | null): CheckStatus {
   return buckets.has('pass') ? 'passed' : 'pending'
 }
 
-export async function checkPullRequest(sandbox: Sandbox | undefined, cwd: string, repo: string, pr: number, signal: AbortSignal): Promise<CheckStatus> {
-  if (!sandbox || signal.aborted || !isPullRequest(repo, pr)) {return 'unavailable'}
+function reader(sandbox: Sandbox, cwd: string, signal: AbortSignal) {
   const limit = new AbortController()
   const stop = AbortSignal.any([signal, limit.signal, AbortSignal.timeout(timeout * 1000)])
-  const command = `gh pr checks ${pr} --repo ${repo} --json bucket`
-  const chunks: Array<Buffer> = []
   let bytes = 0
-  try {
+  return async (command: string) => {
+    stop.throwIfAborted()
+    const chunks: Array<Buffer> = []
     const { exitCode } = await sandbox.client.exec({ id: crypto.randomUUID(), command, cwd, timeout }, {
       signal: stop,
       onData(data) {
@@ -44,7 +45,30 @@ export async function checkPullRequest(sandbox: Sandbox | undefined, cwd: string
         else if (data.length) {chunks.push(data)}
       },
     })
-    return stop.aborted ? 'unavailable' : status(Buffer.concat(chunks).toString(), exitCode)
+    stop.throwIfAborted()
+    return { output: Buffer.concat(chunks).toString(), exitCode }
+  }
+}
+
+export async function checkPullRequest(sandbox: Sandbox | undefined, cwd: string, repo: string, pr: number, signal: AbortSignal): Promise<CheckStatus> {
+  if (!sandbox || signal.aborted || !isPullRequest(repo, pr)) {return 'unavailable'}
+  try {
+    const { output, exitCode } = await reader(sandbox, cwd, signal)(`gh pr checks ${pr} --repo ${repo} --json bucket`)
+    return status(output, exitCode)
+  } catch {
+    return 'unavailable'
+  }
+}
+
+export async function checkRequired(sandbox: Sandbox | undefined, cwd: string, repo: string, pr: number, signal: AbortSignal): Promise<RequiredResult> {
+  if (!sandbox || signal.aborted || !isPullRequest(repo, pr)) {return 'unavailable'}
+  const read = reader(sandbox, cwd, signal)
+  try {
+    return await requiredChecks(repo, pr, async command => {
+      const { output, exitCode } = await read(command)
+      if (exitCode !== 0) {throw new Error('Could not read GitHub checks.')}
+      return output
+    })
   } catch {
     return 'unavailable'
   }

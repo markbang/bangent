@@ -1,0 +1,80 @@
+import type { JsonObject } from '@bangent/protocol'
+import { SandboxClient } from '@bangent/sandbox'
+import { expect, test } from 'bun:test'
+import { checkRequired } from '../src/follow-ups/checks'
+
+const head = 'a'.repeat(40)
+const passed = { head, state: 'passed' } as const
+const run = (name: string, conclusion = 'SUCCESS', databaseId = 77) => ({ __typename: 'CheckRun', name, isRequired: true, status: 'COMPLETED', conclusion, checkSuite: { app: { databaseId } } })
+const legacy = { __typename: 'StatusContext', context: 'unit', state: 'SUCCESS', isRequired: true }
+const page = (nodes: Array<JsonObject>) => ({ totalCount: nodes.length, pageInfo: { hasNextPage: false }, nodes })
+const rule = { type: 'REQUIRED_STATUS_CHECKS', parameters: { requiredStatusChecks: [{ context: 'build', integrationId: 77 }] } }
+const classic = { requiresStatusChecks: true, requiredStatusChecks: [{ context: 'unit', app: null }] }
+const base = { refUpdateRule: { requiredStatusCheckContexts: ['unit'] }, branchProtectionRule: classic, rules: page([rule]) }
+const rulesOnly = { refUpdateRule: { requiredStatusCheckContexts: [] }, branchProtectionRule: null, rules: page([rule]) }
+const readOnly = { ...base, branchProtectionRule: null }
+const protection = (app_id: number | null) => ({ protection: { required_status_checks: { enforcement_level: 'non_admins', contexts: ['unit'], checks: [{ context: 'unit', app_id }] } } })
+function sample(nodes: Array<JsonObject> = [legacy, run('build')], ref: JsonObject = base) {
+  return { state: 'OPEN', headRefOid: head, baseRefName: 'release/latest', baseRef: ref,
+    commits: { nodes: [{ commit: { oid: head, statusCheckRollup: { contexts: page(nodes) } } }] } }
+}
+async function check(pullRequest: JsonObject, summary?: JsonObject, extra: JsonObject = {}) {
+  const client = new SandboxClient({ url: 'http://sandbox.invalid', token: '' })
+  const commands: Array<string> = []
+  client.exec = async (job, { onData }) => {
+    commands.push(job.command)
+    if (commands.length > 1 && !summary) {return { exitCode: 1 }}
+    onData(Buffer.from(JSON.stringify(commands.length === 1 ? { data: { repository: { pullRequest } }, ...extra } : summary)))
+    return { exitCode: 0 }
+  }
+  const result = await checkRequired({ client }, '/work', 'demo/project', 42, new AbortController().signal)
+  expect(commands[0]).toStartWith("gh api graphql -f query='query(")
+  expect(commands[0]).not.toContain('mutation')
+  expect(commands[0]).toEndWith("' -f owner=demo -f name=project -F number=42")
+  if (summary) {expect(commands.slice(1)).toEqual(['gh api --method GET repos/demo/project/branches/release%2Flatest'])}
+  else {expect(commands).toHaveLength(1)}
+  return result
+}
+
+test('requires the union of classic and active rules, including app pins even without admin visibility', async () => {
+  expect(await check(sample())).toEqual(passed)
+  expect(await check(sample([legacy]))).toBe('pending')
+  expect(await check(sample([run('build')]))).toBe('pending')
+  expect(await check(sample([legacy, run('build'), { ...run('optional', 'FAILURE'), isRequired: false }]))).toEqual(passed)
+  expect(await check(sample([run('build')], rulesOnly))).toEqual(passed)
+  expect(await check(sample([{ ...run('build', 'SUCCESS', 78), isRequired: false }], rulesOnly))).toBe('pending')
+  expect(await check(sample([run('build', 'SUCCESS', 78)], rulesOnly))).toBe('unavailable')
+  expect(await check(sample([legacy, run('build')], readOnly), protection(null))).toEqual(passed)
+  expect(await check(sample([legacy, run('build')], readOnly), protection(77))).toBe('unavailable')
+  expect(await check(sample([run('unit'), run('build')], readOnly), protection(77))).toEqual(passed)
+  expect(await check(sample([run('unit'), run('build')], readOnly), {})).toBe('unavailable')
+  expect(await check({ ...sample([], readOnly), baseRefName: 'x;echo bad' })).toBe('unavailable')
+})
+
+test('only current unambiguous explicit success counts', async () => {
+  for (const conclusion of ['CANCELLED', 'FAILURE', 'SKIPPED', 'NEUTRAL', 'TIMED_OUT']) {
+    expect(await check(sample([legacy, run('build', conclusion)]))).toEqual({ head, state: 'failed' })
+  }
+  expect(await check(sample([legacy, { ...run('build'), status: 'IN_PROGRESS', conclusion: null }]))).toBe('pending')
+  expect(await check(sample([{ ...legacy, state: 'EXPECTED' }, run('build')]))).toBe('pending')
+  expect(await check(sample([legacy, run('build'), run('build', 'FAILURE')]))).toBe('unavailable')
+  expect(await check(sample([legacy, run('build', 'UNRECOGNIZED')]))).toBe('unavailable')
+  expect(await check(sample([legacy, run('build'), run('unexpected')]))).toBe('unavailable')
+  expect(await check({ ...sample(), headRefOid: 'b'.repeat(40) })).toBe('pending')
+  expect(await check({ ...sample(), state: 'MERGED' })).toEqual({ head, state: 'merged' })
+  expect(await check({ ...sample(), state: 'CLOSED' })).toEqual({ head, state: 'closed' })
+  expect(await check(sample([{ ...legacy, isRequired: false }], { ...rulesOnly, rules: page([]) }))).toEqual({ head, state: 'none' })
+})
+
+test('partial reads, malformed rules, permission errors and oversized responses never turn green', async () => {
+  const truncated = sample()
+  truncated.commits.nodes[0].commit.statusCheckRollup.contexts.pageInfo.hasNextPage = true
+  expect(await check(truncated)).toBe('unavailable')
+  expect(await check(sample([legacy], { ...base, rules: { ...page([]), totalCount: 1 } }))).toBe('unavailable')
+  for (const type of ['REQUIRED_STATUS_CHECKS', 'WORKFLOWS', 'UNKNOWN']) {
+    expect(await check(sample([legacy], { ...base, rules: page([{ type, parameters: null }]) }))).toBe('unavailable')
+  }
+  expect(await check(sample(), undefined, { errors: [{ message: 'denied' }] })).toBe('unavailable')
+  expect(await check(sample(), undefined, { padding: 'x'.repeat(65_536) })).toBe('unavailable')
+  expect(await check({ ...sample(), baseRef: null })).toBe('unavailable')
+})
