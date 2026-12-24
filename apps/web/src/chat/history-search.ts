@@ -63,12 +63,12 @@ export async function scanHistory(
   return { cursor, overflow: [], recent: [...recent, ...traversed].slice(-maxSearchRequests) }
 }
 
-function textSlot(content: string | ReadonlyArray<{ type: string; text?: string }>, index: number, gap = 1): { text: string; prefix: number } | undefined {
+function textSlot(content: string | ReadonlyArray<{ type: string; text?: string }>, index: number, gap = 1, first = 0): { text: string; prefix: number } | undefined {
   if (typeof content === 'string') {return index === 0 ? { text: content, prefix: 0 } : undefined}
   const block = content[index]
   if (block?.type !== 'text' || block.text === undefined) {return undefined}
   let prefix = 0
-  for (let i = 0; i < index; i++) {
+  for (let i = first; i < index; i++) {
     if (content[i].type === 'text') {prefix += (content[i].text?.length ?? 0) + gap}
   }
   return { text: block.text, prefix }
@@ -120,8 +120,8 @@ export async function locateHistoryHit(client: HistorySearchClient, scope: Histo
   if (saved?.role === 'assistant') {
     const part = saved.content[contentIndex]
     if (part?.type === 'text' && field === 'text') {
-      const combined = saved.interactiveReply ? interactiveParts(saved.content) : undefined
-      const prefix = combined ? textSlot(saved.content, contentIndex, 0)?.prefix : 0
+      const combined = saved.interactiveReply ? interactiveParts(saved.content)?.find(run => run.first <= contentIndex && contentIndex <= run.last) : undefined
+      const prefix = combined ? textSlot(saved.content, contentIndex, 0, combined.first)?.prefix : 0
       return makeLocation([saved], messageIndex, 'markdown', range(part.text, prefix), { messageSlot: combined?.first ?? contentIndex, markdown: true })
     }
     if (part?.type === 'thinking' && !part.redacted && field === 'thinking') {

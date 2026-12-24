@@ -115,14 +115,17 @@ export function blocksOf(view: SessionView, t: Translate = translator('en'), bas
     if (durationMs !== undefined) {metrics = { ...metrics, durationMs: (metrics.durationMs ?? 0) + durationMs }}
     if (message.usage) {metrics = { ...metrics, tokens: (metrics.tokens ?? 0) + message.usage.totalTokens, cost: (metrics.cost ?? 0) + message.usage.cost.total }}
     interactive ||= !!message.interactiveReply
-    const combined = interactive ? interactiveParts(message.content) : undefined
+    const runs = interactive ? interactiveParts(message.content) : undefined
+    let run = 0
     message.content.forEach((block, index) => {
       const lastInMessage = index === message.content.length - 1
       if (block.type === 'text') {
+        const combined = runs?.[run]
         if (combined && index !== combined.last) {return}
+        run++
         const text = combined?.text ?? block.text
         if (text.trim() === '') {return}
-        const live = interactive && combined !== null ? openUIEnvelope(text, streaming && lastInMessage) : null
+        const live = interactive && (runs === undefined || runs?.length === 1) ? openUIEnvelope(text, streaming && lastInMessage) : null
         const eligible = lastInMessage && (streaming || message.stopReason === 'stop')
         turn.push({ kind: 'text', id: `${id}:${combined?.first ?? index}`, text: live?.answer ?? text, streaming: streaming && lastInMessage,
           ...(live && { program: eligible ? live.program : null }) })

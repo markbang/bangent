@@ -179,7 +179,7 @@ export function sharedSession(
       interactive = wantsInteractiveReply(text)
       if (text.trim()) {collected.push({ role, text })}
     } else if (raw.trim()) {
-      const reply = interactive ? interactiveParts(message.content)?.text ?? raw : raw
+      const reply = interactive ? interactiveParts(message.content)?.map(run => run.text).join('\n') ?? raw : raw
       collected.push({ role, text: interactive ? interactiveAnswer(reply) ?? reply : reply })
     }
   }

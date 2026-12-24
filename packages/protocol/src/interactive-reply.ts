@@ -50,36 +50,74 @@ export function interactiveAnswer(text: string, atEnd = true, continuation = '',
   return before.trimEnd()
 }
 
+type TextRun = { first: number; last: number; text: string }
+
+/** Only a fence that is still open or splits its opening ticks continues into the next slot. */
+function markdownRuns(parts: Array<TextRun>, joined: string) {
+  const runs: Array<TextRun> = []
+  let start = 0
+  let end = 0
+  let first: number | undefined
+  let width = 0
+  let ticks = 0
+  let afterTicks = false
+  for (const part of parts) {
+    first ??= part.first
+    for (const ch of part.text) {
+      if (ch === '\n' || ch === '\r') {
+        if (!width && ticks >= 3) {width = ticks}
+        else if (ticks >= width) {width = 0}
+        ticks = 0
+        afterTicks = false
+      } else if (ch === '`' && !afterTicks) {ticks++}
+      else if (ch === ' ' || ch === '\t') {afterTicks ||= ticks > 0}
+      else {
+        afterTicks = true
+        if (width || ch === '`') {ticks = 0}
+      }
+    }
+    end += part.text.length
+    const split = !afterTicks && ticks > 0 && ticks < 3 && joined.startsWith('`'.repeat(3 - ticks), end)
+    const continues = width ? ticks < width : ticks >= 3 || split
+    if (end < joined.length && continues) {continue}
+    runs.push({ first, last: part.last, text: joined.slice(start, end) })
+    start = end
+    first = undefined
+    width = 0
+    ticks = 0
+    afterTicks = false
+  }
+  return runs.length === parts.length ? null : runs
+}
+
 /** Join split fences for Markdown and the interactive envelope, keeping unrelated text slots separate. */
 export function interactiveParts(content: AssistantMessage['content']) {
   if (content.length < 2) {return undefined}
-  const parts: Array<string> = []
-  let first = -1
-  let last = -1
+  const parts: Array<TextRun> = []
   for (const [index, part] of content.entries()) {
-    if (part.type !== 'text') {continue}
-    if (first < 0) {first = index}
-    last = index
-    parts.push(part.text)
+    if (part.type === 'text') {parts.push({ first: index, last: index, text: part.text })}
   }
   if (parts.length < 2) {return undefined}
-  if (!parts.some(text => text.includes('`'))) {return null}
-  const joined = parts.join('')
+  if (!parts.some(part => part.text.includes('`'))) {return null}
+  const first = parts[0].first
+  const last = parts.at(-1)?.last ?? first
+  const joined = parts.map(part => part.text).join('')
   const original = interactiveAnswer(joined)
   // A fresh slot can begin an indented marker without a preceding newline. Only insert
   // a separator for this malformed envelope; never synthesize its required blank line.
   let offset = 0
-  for (const part of parts) {
+  for (const { text: part } of parts) {
     const indent = part.search(/[^ \t]/)
     if (offset && indent >= 0 && part[indent] === '`' && (original === undefined || offset < original.length)) {
       const at = offset + indent
       const prefix = joined.slice(at, at + marker.length).toLowerCase()
       if (marker.startsWith(prefix) && !/[\r\n]/.test(joined[offset - 1])) {
         const text = `${joined.slice(0, offset)}\n${joined.slice(offset)}`
-        if (interactiveAnswer(text) !== undefined) {return { text, first, last }}
+        if (interactiveAnswer(text) !== undefined) {return [{ text, first, last }]}
       }
     }
     offset += part.length
   }
-  return joined.includes('```') || original !== undefined ? { text: joined, first, last } : null
+  if (original !== undefined) {return [{ text: joined, first, last }]}
+  return joined.includes('```') ? markdownRuns(parts, joined) : null
 }

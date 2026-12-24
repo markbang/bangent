@@ -1,11 +1,13 @@
 import { createSessionView, interactiveTurn } from '@bangent/sdk'
 import type { AgentMessage, AssistantMessage, SessionSearchHit } from '@bangent/sdk'
 import { expect, test } from 'bun:test'
+import { compiler, RuleType } from 'markdown-to-jsx/react'
 import { compactPage } from '../../../packages/agent/src/sessions/transcript-page'
 import { createTranscriptSearch } from '../../../packages/agent/src/sessions/transcript-search'
 import { sharedSession } from '../../../packages/agent/src/sessions/shared-session'
 import { budgetPrompt, budgetReply, discussionPrompt } from '../e2e/openui-fixtures'
 import { locateHistoryHit } from '../src/chat/history-search'
+import { analyzeStreamingMarkdown } from '../src/chat/markdown-stream'
 import { openUIEnvelope } from '../src/chat/openui-envelope'
 import { blocksOf } from '../src/chat/transcript'
 
@@ -107,6 +109,67 @@ test('ordinary fenced code split across slots stays verbatim and searchable when
       expect(shared(messages)).toBe(head + tag + body)
     }
   }
+})
+
+test('a closed Markdown fence never absorbs the next prose slot, even after a fragmented opener', async () => {
+  const file = 'Here is the file:\n\n```js\nconst a = 1\n```'
+  const prose = 'Then run it.'
+  const tick = file.indexOf('`')
+  const example = [user(discussionPrompt), assistant('stop', file, prose)]
+  const expected = visible(example)
+  expect(expected).toEqual([file, prose])
+  const markdown = shared(example)
+  expect(markdown).toBe(`${file}\n${prose}`)
+  for (const chunks of [[file], [file.slice(0, tick + 1), '`', file.slice(tick + 2)],
+    [file.slice(0, tick + 3), 'js\nconst ', 'a = 1\n`', '`', '`']]) {
+    const parts = [...chunks, prose]
+    const messages = [user(budgetPrompt), assistant('stop', ...parts)]
+    const live = assistant('pending', ...parts)
+    expect(visible(messages)).toEqual(expected)
+    expect(visible(compactPage(messages, 1))).toEqual(expected)
+    expect(visible([user(budgetPrompt)], live)).toEqual(expected)
+    expect(shared(messages)).toBe(markdown)
+    const share = sharedSession({ title: 'Test', title_manual: 1, pi_session_file: null }, {
+      ...createSessionView({ messages: [user(budgetPrompt)] }), streaming: live, running: true,
+    })
+    expect(share.messages.at(-1)?.text).toBe(markdown)
+    const parsed = analyzeStreamingMarkdown(share.messages.at(-1)?.text ?? '', true)
+    expect(parsed.hasUnclosedFence).toBe(false)
+    const code: Array<string> = []
+    void compiler(parsed.text, { forceBlock: true, disableParsingRawHTML: true, renderRule(next, node) {
+      if (node.type === RuleType.codeBlock) {code.push(node.text)}
+      return next()
+    } })
+    expect(code).toEqual(['const a = 1'])
+    for (const view of ['compact', 'summary'] as const) {
+      for (const query of ['a = 1', 'Then run']) {
+        const hits = search(messages, query, view)
+        expect(hits).toHaveLength(1)
+        const { view: located, base, highlight } = await locateHistoryHit({
+          history: async () => ({ messages: compactPage(messages, 0), before: null }),
+          search: async () => {throw new Error('Unexpected search')},
+        }, { sessionId: 'test', traceEpoch: 'saved', query }, hits[0], new AbortController().signal)
+        const blocks = blocksOf(located, undefined, base)
+        const trace = blocks.find(block => block.kind === 'trace')?.items[0]
+        const text = blocks.find(block => block.kind === 'text')
+        expect(trace).toMatchObject({ kind: 'message', step: { text: file } })
+        expect(text?.text).toBe(prose)
+        const target = query === 'Then run' ? text : trace?.step
+        expect(target?.id).toBe(`${highlight.messageId}:${highlight.messageSlot}`)
+        expect((query === 'Then run' ? prose : file).slice(highlight.range.start, highlight.range.end)).toBe(query)
+      }
+    }
+  }
+})
+
+test('a compaction summary and assistant text are not evidence of a request for controls', () => {
+  const summary: AgentMessage = { role: 'compactionSummary', summary: budgetPrompt, tokensBefore: 1000, timestamp: 1 }
+  const messages = [summary, assistant('stop', budgetReply)]
+  expect(visible(messages)).toEqual([budgetReply])
+  expect(visible(compactPage(messages, 1))).toEqual([budgetReply])
+  expect(blocksOf(createSessionView({ messages })).find(block => block.kind === 'text')?.program).toBeUndefined()
+  expect(shared(messages)).toBe(budgetReply)
+  expect(search(messages, 'root = Col')).toHaveLength(1)
 })
 
 test('a split prefix at the last slot of a search batch does not decide the next batch prematurely', () => {
