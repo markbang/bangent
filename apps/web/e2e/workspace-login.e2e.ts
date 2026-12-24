@@ -223,29 +223,66 @@ test('returning to the same tab keeps the frame, checks once and restores the or
   expect(writes).toEqual([])
 })
 
-test('a failed check can be retried from the keyboard without losing the reading position', async ({ page }) => {
+async function retryAtReadingPosition(page: Page, via: 'keyboard' | 'automatic') {
+  await page.clock.install()
   await page.goto('/?project=app')
   await editor(page).fill('Private reading position\n' + 'Notes for this conversation.\n'.repeat(90))
   await page.getByTestId('send-button').click()
   await expect(page.getByTestId('assistant-text').last()).toContainText('Private reading position')
-  await editor(page).focus()
+  await editor(page).fill('Unsent reading notes')
+  await editor(page).evaluate((node: HTMLTextAreaElement) => node.setSelectionRange(2, 7, 'backward'))
   const port = page.getByTestId('transcript-scroll')
   const top = await port.evaluate(node => {node.scrollTop = 170; return node.scrollTop})
   expect(top).toBeGreaterThan(0)
   await expect(page.getByTestId('jump-to-latest')).toBeVisible()
-  await page.route('**/api/auth/me', route => route.fulfill({ status: 503 }), { times: 1 })
+  await page.clock.pauseAt(Date.now() + test.info().timeout)
+  await expect(editor(page)).toBeFocused()
+  const writes = submissions(page)
+  const release = Promise.withResolvers<void>()
+  let checks = 0
+  await page.route('**/api/auth/me', async route => {
+    if (++checks === 1) {return route.fulfill({ status: 503 })}
+    await release.promise
+    await route.continue()
+  })
   await page.evaluate(() => {window.dispatchEvent(new Event('blur')); window.dispatchEvent(new Event('focus'))})
   const retry = page.getByRole('button', { name: 'Retry', exact: true })
   await expect(retry).toBeFocused()
   await expect(page.getByText('Could not verify your sign-in.')).toBeVisible()
   await expect(page.getByTestId('assistant-message')).toBeHidden()
   await expect(editor(page)).toBeHidden()
+  expect(checks).toBe(1)
   const confirmed = page.waitForResponse('**/api/auth/me')
-  await page.keyboard.press('Enter')
+  try {
+    if (via === 'keyboard') {await page.keyboard.press('Enter')}
+    else {await page.clock.runFor(3000)}
+    await expect.poll(() => checks).toBe(2)
+    if (via === 'automatic') {
+      await expect(page.locator('dialog:modal')).toBeVisible()
+      await expect(retry).toBeFocused()
+    }
+    await expect(editor(page)).toBeHidden()
+  } finally {release.resolve()}
   expect((await confirmed).status()).toBe(200)
   await expect(editor(page)).toBeFocused()
   await expect(retry).toBeHidden()
+  await expect(editor(page)).toHaveValue('Unsent reading notes')
+  expect(await editor(page).evaluate((node: HTMLTextAreaElement) => [node.selectionStart, node.selectionEnd, node.selectionDirection])).toEqual([2, 7, 'backward'])
   expect(await port.evaluate(node => node.scrollTop)).toBe(top)
+  const search = page.getByTestId('session-search')
+  await search.click()
+  await page.clock.runFor(3000)
+  await expect(search).toBeFocused()
+  expect(checks).toBe(2)
+  expect(writes).toEqual([])
+}
+
+test('a failed check can be retried from the keyboard without losing the reading position', async ({ page }) => {
+  await retryAtReadingPosition(page, 'keyboard')
+})
+
+test('automatic retry restores the selection and reading position when closing the focused dialog', async ({ page }) => {
+  await retryAtReadingPosition(page, 'automatic')
 })
 
 test('a narrow offline tab offers a localized retry and verifies on reconnect', async ({ page }) => {

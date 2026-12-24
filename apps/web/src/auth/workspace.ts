@@ -101,7 +101,9 @@ export function protectWorkspace(history: RouterHistory, show: (viewer: Viewer |
     document.body.inert = false
     document.title = workspaceTitle
     show(next)
-    if (focus?.isConnected && document.activeElement === document.body && canFocus(focus)) {
+    // Closing a modal while the body is inert can leave focus on its retry button until the next paint.
+    const active = document.activeElement
+    if (focus?.isConnected && (active === document.body || recovery?.contains(active)) && canFocus(focus)) {
       focus.focus({ preventScroll: true })
     }
     focus = null
