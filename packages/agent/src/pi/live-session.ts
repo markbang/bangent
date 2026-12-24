@@ -242,6 +242,22 @@ export class LiveSession {
     return this.#session.sessionManager.getEntries().some(entry => entry.type === 'custom_message' && entry.customType === 'bangent-follow-up' && entry.details === id)
   }
 
+  /** Only the latest result on the open branch can become unread, even after a newer reply was acknowledged. */
+  isLatestFollowUp(id: string): boolean {
+    const messages = this.#session.messages
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const message = messages[i]
+      if (message.role === 'user' || message.role === 'assistant') {return false}
+      if (message.role === 'custom' && message.customType === 'bangent-follow-up') {return message.display && message.details === id}
+    }
+    return false
+  }
+
+  /** Readers may already have the note without its receipt. Refresh their snapshot without replaying the message. */
+  resetReaders(): void {
+    this.#push({ type: 'bangent_reset' })
+  }
+
   /** Pi appends synchronously only while idle. */
   async deliverFollowUp(id: string, content: string): Promise<boolean> {
     if (this.#closing || this.#resuming || this.#delivery || this.busy || !this.#session.isIdle) {return false}

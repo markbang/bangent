@@ -141,7 +141,7 @@ test('Pi compaction sees the conversation but not a private digest delivered to 
   expect(summary?.summary).not.toContain('private digest')
 }, 20_000)
 
-test('a crash after Pi appended a note cannot duplicate it, and archiving or deleting cancels remaining work', async () => {
+async function restartAfterAppend() {
   const base = tempBase()
   server = await boot(base)
   const id = await server.session()
@@ -153,8 +153,44 @@ test('a crash after Pi appended a note cannot duplicate it, and archiving or del
   expect(await live?.deliverFollowUp(job.delivery, 'Already appended')).toBe(true)
   await server.close()
   server = await boot(base)
-  const queue = server.store.followUps
   server.pi.followUp.check = async () => { throw new Error('Already delivered: should not poll CI again') }
+  return { id, job }
+}
+
+test('an open chat can refresh and acknowledge a recovered receipt without another message', async () => {
+  const { id, job } = await restartAfterAppend()
+  const from = await server.snapshot(id)
+  expect(await tick(job.due)).toBe(true)
+  const after = await server.snapshot(id)
+  expect(after.cursor).not.toBe(from.cursor)
+  const { records, last } = await follow(server, id, (_, record) => record.type === 'bangent_reset', { from })
+  expect(records).toEqual([{ type: 'bangent_reset' }])
+  expect(from.cursor).toBe(last)
+  expect(after.view.messages).toEqual(from.view.messages)
+  expect(after.view.resultId).toBe(job.delivery)
+  await server.call('POST', `/api/sessions/${id}/result/ack`, { resultId: after.view.resultId })
+  expect((await server.snapshot(id)).view.resultId).toBeUndefined()
+})
+
+test.each(['unread', 'read'])('a recovered receipt cannot replace a newer %s reply', async state => {
+  const { id, job } = await restartAfterAppend()
+  const { resultId } = await chat(id, 'another question')
+  expect(resultId).toBeString()
+  expect(resultId).not.toBe(job.delivery)
+  if (state === 'read') {await server.call('POST', `/api/sessions/${id}/result/ack`, { resultId })}
+  const before = await server.snapshot(id)
+  expect(before.view.resultId).toBe(state === 'read' ? undefined : resultId)
+  expect(await tick(job.due)).toBe(true)
+  const after = await server.snapshot(id)
+  expect(after.view.resultId).toBe(before.view.resultId)
+  expect(after.cursor).toBe(before.cursor)
+  expect(await notes(id)).toEqual(['Already appended'])
+  expect(server.store.followUps.list(id)).toEqual([])
+})
+
+test('a crash after Pi appended a note cannot duplicate it, and archiving or deleting cancels remaining work', async () => {
+  const { id, job } = await restartAfterAppend()
+  const queue = server.store.followUps
   expect(await tick(job.due)).toBe(true)
   expect((await server.snapshot(id)).view.resultId).toBe(job.delivery)
   expect(await notes(id)).toEqual(['Already appended'])

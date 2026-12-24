@@ -70,7 +70,8 @@ export async function deliverNext(store: SessionStore, pi: PiService, now: numbe
   const current = () => !signal.aborted && pi.hosts.get(id) === live && live.sessionFile === row.piSessionFile && !live.busy && queue.current(job) && eligible()
   if (!current()) {return true}
   // A crash may have persisted the note but not its receipt. Don't repeat a GitHub check in that case.
-  if (!live.hasFollowUp(job.delivery)) {
+  const recovering = live.hasFollowUp(job.delivery)
+  if (!recovering) {
     const note = await content(job, brief, pi, now, signal)
     if (!current()) {return true}
     if (!note) {
@@ -81,11 +82,17 @@ export async function deliverNext(store: SessionStore, pi: PiService, now: numbe
     queue.prepare(job, typeof note === 'string' ? undefined : note.reporting)
     if (!await live.deliverFollowUp(job.delivery, typeof note === 'string' ? note : note.text)) {return true}
   }
+  let published = false
   queue.complete(job, now, () => {
+    if (recovering && !live.isLatestFollowUp(job.delivery)) {return}
     const outcome = store.ownerOf(id)?.get(id)?.result?.outcome ?? 'reply'
     store.markRun(id, false, { id: job.delivery, outcome })
+    published = true
   })
-  live.onActivityChange?.()
+  if (published) {
+    if (recovering) {live.resetReaders()}
+    live.onActivityChange?.()
+  }
   return true
 }
 
