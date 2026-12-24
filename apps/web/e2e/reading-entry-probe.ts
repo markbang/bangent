@@ -24,10 +24,23 @@ function observeDocument(oldTitle?: string) {
     check()
   }
   const lock = () => emit(document.body?.inert ? 'locked' : 'unlocked')
+  const checkVisit = () => {
+    const current: unknown = history.state
+    if (marked && (!current || typeof current !== 'object' || !('privateVisit' in current) || current.privateVisit !== visit)) {emit('unavailable')}
+  }
   if (document.body) {lock()}
-  new MutationObserver(lock).observe(document, { subtree: true, attributes: true, attributeFilter: ['inert'] })
+  new MutationObserver(changes => {
+    // Observe intermediate body states too: an unlock and relock can share a mutation batch.
+    const body = changes.filter(change => change.target === document.body)
+    for (const change of body.slice(1)) {emit(change.oldValue === null ? 'unlocked' : 'locked')}
+    lock()
+  }).observe(document, { subtree: true, attributes: true, attributeOldValue: true, attributeFilter: ['inert'] })
   for (const kind of ['focus', 'pagehide', 'pageshow', 'bangent:login-changed', 'bangent:login-ended', 'bangent:login-conflict']) {
-    window.addEventListener(kind, () => {emit(kind); lock()}, true)
+    window.addEventListener(kind, () => {
+      if (kind === 'bangent:login-ended') {checkVisit(); lock()}
+      emit(kind)
+      lock()
+    }, true)
   }
   window.cookieStore?.addEventListener('change', () => emit('cookie-change'), true)
   if (!window.navigation) {emit('unavailable')}
@@ -36,13 +49,17 @@ function observeDocument(oldTitle?: string) {
     if (!event.isTrusted) {return}
     // The router stamps the current entry via replaceState, not a cross-document replace.
     if (event.destination.sameDocument && event.navigationType === 'replace' && event.destination.url === location.href) {return}
-    const current: unknown = history.state
-    if (marked && (!current || typeof current !== 'object' || !('privateVisit' in current) || current.privateVisit !== visit)) {emit('unavailable')}
-    const login = event.destination.sameDocument === false && event.destination.url === `${location.origin}/login`
-    emit(login && event.navigationType === 'replace' ? 'replace-login' : event.navigationType === 'reload' ? 'reload' : 'other-intent')
+    checkVisit()
+    const cross = event.destination.sameDocument === false
+    const login = cross && event.destination.url === `${location.origin}/login` && event.navigationType === 'replace'
+    const reload = cross && event.destination.url === location.href && event.navigationType === 'reload'
+    if (event.defaultPrevented || event.signal.aborted) {emit('failed')}
+    event.signal.addEventListener('abort', () => emit('failed'), { once: true })
+    emit(login ? 'replace-login' : reload ? 'reload' : 'other-intent')
     lock()
   })
   const savedKeys = new Set(Object.keys(localStorage))
+  const positions = [...savedKeys].filter(key => key.startsWith('bangent:reading-position:v2:'))
   for (const method of ['getItem', 'setItem', 'removeItem', 'clear'] as const) {
     Object.defineProperty(Storage.prototype, method, { value: new Proxy(Storage.prototype[method], {
       apply(original: (...values: Array<string>) => string | null | void, storage: Storage, args: Array<string>) {
@@ -50,8 +67,9 @@ function observeDocument(oldTitle?: string) {
           lock()
           emit(method)
         }
-        const removing = storage === localStorage && method === 'removeItem' && savedKeys.has(args[0])
-          && args[0].startsWith('bangent:reading-position:v2:') && Object.keys(storage).includes(args[0])
+        const removing = storage === localStorage && method === 'removeItem' && positions.length === 1
+          && positions[0] === args[0] && Object.keys(storage).includes(args[0])
+        if (removing) {checkVisit()}
         const result = original.apply(storage, args)
         if (removing && !Object.keys(storage).includes(args[0])) {emit('reading-cleared')}
         return result
@@ -138,6 +156,8 @@ export async function watchReadingEntry(page: Page, oldTitle?: string, sample = 
   let url = frame.url + (frame.urlFragment ?? '')
   record('current', { loader: active, target: target(url) })
   const requests = new Map<string, number>()
+  const identity = `${origin}/api/auth/me`
+  const queries = new Map<string, number>()
   let requestNo = 0
   const contexts = new Map<number, { doc: number; loader: number }>()
   cdp.on('Runtime.executionContextCreated', ({ context }) => {
@@ -201,17 +221,26 @@ export async function watchReadingEntry(page: Page, oldTitle?: string, sample = 
     const path = new URL(request.url).pathname
     if (path.startsWith('/api/shared/')) {record('guest-read')}
     if (path.startsWith('/api/') && !['GET', 'HEAD', 'OPTIONS'].includes(request.method)) {record('api-write')}
-    if (type !== 'Document') {return}
-    if (!loaderId || !requestId || request.method !== 'GET' || request.urlFragment) {record('unavailable')}
+    if (type !== 'Document' && request.url !== identity) {return}
+    if (!loaderId || !requestId || request.method !== 'GET' || request.urlFragment || queries.has(requestId)) {record('unavailable')}
     if (redirectResponse) {record('redirect', { request: requests.get(requestId) ?? 'unknown', status: redirectResponse.status })}
     else if (requests.has(requestId)) {record('unavailable')}
+    if (request.url === identity) {
+      if (type !== 'Fetch') {record('unavailable')}
+      queries.set(requestId, ++requestNo)
+      record('identity-request', { loader: id(loaderId), request: requestNo })
+      return
+    }
     requests.set(requestId, ++requestNo)
     record('request', { loader: id(loaderId), request: requestNo, target: target(request.url), initiator: initiator.type })
   })
   cdp.on('Network.responseReceived', ({ requestId, response, loaderId, frameId, type }) => {
     const request = requests.get(requestId)
-    if (frameId === frame.id && response.url === `${origin}/api/auth/me`) {
-      record('identity', { loader: id(loaderId), status: response.status })
+    const query = queries.get(requestId)
+    if (query || (frameId === frame.id && response.url === identity)) {
+      if (!query || frameId !== frame.id || type !== 'Fetch' || response.url !== identity
+        || response.fromDiskCache || response.fromPrefetchCache || response.fromServiceWorker) {record('unavailable'); return}
+      record('identity', { loader: id(loaderId), request: query, status: response.status })
     }
     if (request || (type === 'Document' && (!frameId || frameId === frame.id))) {
       if (!request || frameId !== frame.id || type !== 'Document') {record('unavailable'); return}
@@ -219,7 +248,7 @@ export async function watchReadingEntry(page: Page, oldTitle?: string, sample = 
     }
   })
   cdp.on('Network.loadingFailed', ({ requestId, canceled, errorText, type }) => {
-    const request = requests.get(requestId)
+    const request = requests.get(requestId) ?? queries.get(requestId)
     if (!request && type !== 'Document') {return}
     const error = /^net::ERR_[A-Z0-9_]{1,48}$/.test(errorText) ? errorText : 'loadingFailed'
     record('failed', { request: request ?? 'unknown', canceled: !!canceled, aborted: error === 'net::ERR_ABORTED', error })
@@ -249,15 +278,16 @@ export async function watchReadingEntry(page: Page, oldTitle?: string, sample = 
     retired: () => retired({ events, dropped }),
     async reload(loss: Loss) {
       record('reload-call')
+      try {await cdp.send('Page.reload', { loaderId: frame.loaderId })}
+      catch (error) {record('reload-error'); throw error}
       try {
-        await cdp.send('Page.reload')
         let proof = reloadEvidence({ events, dropped }, loss, 'load')
         while (!proof) {
           await change.promise
           proof = reloadEvidence({ events, dropped }, loss, 'load')
         }
         record('reload-return', proof)
-      } catch (error) {record('reload-error'); throw error}
+      } catch (error) {record('proof-error'); throw error}
     },
     async report() {
       try {
