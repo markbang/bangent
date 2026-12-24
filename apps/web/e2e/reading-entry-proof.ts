@@ -152,7 +152,7 @@ export function reloadEvidence(log: EntryLog, loss: Loss, checkpoint: 'load' | '
   if (!loginFirst) {
     document(1, login, 'login')
     const { ended } = retirement(source, watching[1])
-    requireEvidence(ordered(loads[0], ended, ends[1], commits[1]), 'session did not reach load before retirement')
+    requireEvidence(ordered(loads[0], ends[1], commits[1]), 'session did not reach load before leaving')
     if (loss === 'revoke') {
       const checks = all('identity').filter(event => event.loader === reload.loader)
       requireEvidence(checks.length === 1 && ordered(loads[0], one('reload-return'), checks[0], ended), 'missing revoked session check')

@@ -110,6 +110,24 @@ for (const [path, loss] of [['login-first', 'clear'], ['session', 'clear'], ['se
   })
 }
 
+test('a cookie-less session can retire before load but must load before its context ends', () => {
+  const { events } = scenario('session')
+  const index = events.findIndex(event => event.kind === 'load' && event.loader === session.loader)
+  const [load, returned] = events.splice(index, 2)
+  const ended = events.findIndex(event => event.kind === 'bangent:login-ended')
+  const exit = events.findIndex(event => event.kind === 'context-end' && event.doc === session.doc)
+  expect(() => reloadEvidence(sequence(events, ended + 1, 0, returned), 'clear')).toThrow()
+  expect(() => reloadEvidence(sequence(events, exit + 1, 0, load, returned), 'clear')).toThrow()
+  expect(reloadEvidence(sequence(events, ended + 1, 0, load, returned), 'clear')?.path).toBe('session')
+})
+
+test('a revoked session cannot retire before its identity response', () => {
+  const { events } = scenario('session', 'revoke')
+  const [ended] = events.splice(events.findIndex(event => event.kind === 'bangent:login-ended'), 1)
+  const answer = events.findIndex(event => event.kind === 'identity')
+  expect(() => reloadEvidence(sequence(events, answer, 0, ended), 'revoke')).toThrow()
+})
+
 test('revocation requires the matching session identity exchange, not just a 401 somewhere', () => {
   expect(() => reloadEvidence(scenario('login-first', 'revoke'), 'revoke')).toThrow()
   for (const [key, value] of [['request', 32], ['status', 200], ['loader', login.loader]] as const) {
