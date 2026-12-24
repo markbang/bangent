@@ -33,6 +33,7 @@ export function interactiveTurn(messages: ReadonlyArray<AgentMessage>, index: nu
 }
 
 const marker = '```openui-live'
+export { marker as interactiveMarker }
 
 /** Preserve source offsets for search. Hide even the first backtick of a possible control block. */
 export function interactiveAnswer(text: string, atEnd = true, continuation = '', context?: { earlierFence: boolean; truncated: boolean }) {

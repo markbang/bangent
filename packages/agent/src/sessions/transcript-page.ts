@@ -1,4 +1,5 @@
 import { expiredProjectDefault, interactiveIntent, interactiveTurn } from '@bangent/protocol'
+import { readableReply, readableStreaming } from './readable-reply'
 import type { AgentMessage, AssistantMessage, JsonObject, SessionRecord, SessionView, TextContent, TraceDetails, TraceMessage, TraceSummaryContent } from '@bangent/protocol'
 
 /** JSON bytes of one page of Pi's messages read with a cursor: a few screens, quick to draw, not the whole transcript. */
@@ -38,12 +39,12 @@ export function compactMessage(message: AgentMessage): AgentMessage {
   }) }
 }
 
-export function compactPage(messages: ReadonlyArray<AgentMessage>, start: number, end = messages.length): Array<AgentMessage> {
+export function compactPage(messages: ReadonlyArray<AgentMessage>, start: number, end = messages.length, notice?: string): Array<AgentMessage> {
   let interactive = interactiveTurn(messages, start)
   return messages.slice(start, end).map(message => {
     interactive = interactiveIntent(message) ?? interactive
     const entry = compactMessage(message)
-    if (entry.role === 'assistant' && interactive) {return { ...entry, interactiveReply: true }}
+    if (entry.role === 'assistant' && interactive) {return notice ? readableReply(entry, notice) : { ...entry, interactiveReply: true }}
     return entry
   })
 }
@@ -68,9 +69,10 @@ export function summarizeMessage(message: AgentMessage): TraceMessage {
 }
 
 export function summaryView(view: SessionView): SessionView {
+  const streaming = readableStreaming(view)
   return {
     ...view,
-    streaming: view.streaming && lightStreaming(view.streaming),
+    streaming: streaming && lightStreaming(streaming),
     partialArgs: {},
     tools: Object.fromEntries(Object.entries(view.tools).map(([id, { toolName, running, isError, durationMs }]) =>
       [id, { toolCallId: id, toolName, running, isError, durationMs, args: {} }],
@@ -130,8 +132,19 @@ export function lightRecord(record: SessionRecord) {
   }
 }
 
+/** Charge the original summaries first. Clipping a reply must not move a cursor or renumber a trace slot. */
+function readableSummaries(messages: ReadonlyArray<AgentMessage>, start: number, page: Array<TraceMessage>, notice: string) {
+  let interactive = interactiveTurn(messages, start)
+  for (let i = 0; i < page.length; i++) {
+    const message = messages[start + i]
+    interactive = interactiveIntent(message) ?? interactive
+    if (interactive && message.role === 'assistant') {page[i] = summarizeMessage(readableReply(message, notice))}
+  }
+  return page
+}
+
 /** Keep work on the newest page bounded by message count even when most rows are small stubs. */
-export function summaryPage(messages: ReadonlyArray<AgentMessage>, end: number) {
+export function summaryPage(messages: ReadonlyArray<AgentMessage>, end: number, notice: string) {
   const page: Array<TraceMessage> = []
   let start = end
   let bytes = 0
@@ -145,11 +158,11 @@ export function summaryPage(messages: ReadonlyArray<AgentMessage>, end: number) 
   }
   // Results belong with the assistant whose calls they answer, as in the raw and compact pages.
   while (start > 0 && messages[start].role === 'toolResult') {page.push(summarizeMessage(messages[--start]))}
-  return { start, messages: page.reverse() }
+  return { start, messages: readableSummaries(messages, start, page.reverse(), notice) }
 }
 
 /** The summary page that starts at `start`, read forward under the same caps, never ending between a call and its results. */
-export function summaryPageAfter(messages: ReadonlyArray<AgentMessage>, start: number) {
+export function summaryPageAfter(messages: ReadonlyArray<AgentMessage>, start: number, notice: string) {
   const page: Array<TraceMessage> = []
   let end = start
   let bytes = 0
@@ -159,7 +172,7 @@ export function summaryPageAfter(messages: ReadonlyArray<AgentMessage>, start: n
     page.push(entry)
   }
   while (end < messages.length && messages[end].role === 'toolResult') {page.push(summarizeMessage(messages[end++]))}
-  return { end, messages: page }
+  return { end, messages: readableSummaries(messages, start, page, notice) }
 }
 
 /**

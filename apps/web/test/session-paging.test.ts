@@ -1,6 +1,8 @@
 import { describe, expect, test } from 'bun:test'
-import { ApiError, createSessionView, formatCursor } from '@bangent/sdk'
-import type { SessionSnapshot, StreamedRecord } from '@bangent/sdk'
+import { ApiError, createClient, createSessionView, formatCursor } from '@bangent/sdk'
+import type { SessionSearchHit, SessionSnapshot, StreamedRecord } from '@bangent/sdk'
+import { locateHistoryHit, scanHistory } from '../src/chat/history-search'
+import { readReadingPage } from '../src/chat/reading-position'
 import { createSessionSync } from '../src/chat/use-session'
 import type { SessionLoad, SessionSyncClient } from '../src/chat/use-session'
 
@@ -52,6 +54,41 @@ async function open(client: Partial<SessionSyncClient>, first?: Promise<SessionS
   await ready.promise
   return { controller, snapshot, gets: () => gets, warnings, close: () => abort.abort() }
 }
+
+test('restoring, paging both ways and locating a hit opt in per page, not on the search POST', async () => {
+  const requests: Array<string> = []
+  const client = createClient({ fetch: async (url, init) => {
+    requests.push(`${init.method ?? 'GET'} ${url}`)
+    if (init.method === 'POST') {
+      expect(init.body).toBe(JSON.stringify({ query: 'm3', view: 'compact' }))
+      const hit = { messageIndex: 3, contentIndex: 0, matchIndex: 0, field: 'text', offset: 0, length: 2, before: 'e1:4' }
+      return Response.json({ hits: [hit], next: null, traceEpoch: revision })
+    }
+    const query = new URL(url, 'https://example.test').searchParams
+    if (query.get('after') === 'e1:4') {return Response.json({ messages: range(4, 6), after: 'e1:6' })}
+    if (query.get('after') === 'e1:2') {return Response.json({ messages: range(2, 4), after: 'e1:4' })}
+    if (query.get('before') === 'e1:2') {return Response.json({ messages: range(0, 2), before: null })}
+    return Response.json({ messages: range(2, 4), before: 'e1:2' })
+  } }).sessions
+  const session = await open({ historyAfter: client.historyAfter, history: client.history })
+  try {
+    const signal = new AbortController().signal
+    const restored = await readReadingPage(client, 's1', revision, 'e1:10', 3, signal)
+    if (!restored) {throw new Error('Missing reading page')}
+    expect((await session.controller.loadLater(revision, restored))?.kind).toBe('restored')
+    expect((await session.controller.loadEarlier(revision, restored))?.kind).toBe('restored')
+    const scope = { sessionId: 's1', traceEpoch: revision, query: 'm3' }
+    const hits: Array<SessionSearchHit> = []
+    await scanHistory(client, scope, signal, batch => hits.push(...batch))
+    expect((await locateHistoryHit(client, scope, hits[0], signal)).base).toBe(3)
+    const page = '/api/sessions/s1/history?'
+    const view = '&compact=1&openui=1&traceEpoch=r1'
+    expect(requests).toEqual([
+      `GET ${page}after=e1%3A2${view}`, `GET ${page}after=e1%3A4${view}`, `GET ${page}before=e1%3A2${view}`,
+      'POST /api/sessions/s1/search', `GET ${page}before=e1%3A4${view}`,
+    ])
+  } finally {session.close()}
+})
 
 describe('a restored window pages both ways', () => {
   test('forward pages grow the restored window toward the tail and leave the live view alone', async () => {

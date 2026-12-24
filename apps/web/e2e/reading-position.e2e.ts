@@ -97,7 +97,7 @@ function thread(page: Page) {
   /** A held response splits a visit in two: waiting must already show the right spot, not just settle there later. */
   const cachedReturn = async (id: string, title: string, saved: Awaited<ReturnType<typeof read>>) => {
     const release = Promise.withResolvers<void>()
-    await page.route(`**/sessions/${id}?compact=1`, async (route) => {
+    await page.route(`**/sessions/${id}?compact=1&openui=1`, async (route) => {
       await release.promise
       await route.continue()
     }, { times: 1 })
@@ -466,7 +466,7 @@ test('seeks a far compact page with bounded versioned history; newer navigation 
   await ui.same(saved, 'position on a page outside the newest compact snapshot')
   expect(requestAfter(ui.reads[0])).toBe(Number(saved.id?.slice(1)) - 1)
   expect(await ui.settled()).toBeLessThanOrEqual(2)
-  expect(ui.reads.every((url) => url.searchParams.get('traceEpoch') === snapshot.traceEpoch && url.searchParams.get('compact') === '1')).toBe(true)
+  expect(ui.reads.every((url) => url.searchParams.get('traceEpoch') === snapshot.traceEpoch && url.searchParams.get('compact') === '1' && url.searchParams.get('openui') === '1')).toBe(true)
   await shot(page, 'old-page-after-reload')
 
   const started = Promise.withResolvers<void>()
@@ -553,7 +553,7 @@ test('keeps locked reading through an idless SSE reset, but tails a replaced tra
   const sendReset = Promise.withResolvers<void>()
   const snapshotHeld = Promise.withResolvers<void>()
   const release = Promise.withResolvers<void>()
-  const events = `**/api/sessions/${id}/events?compact=1`
+  const events = `**/api/sessions/${id}/events?compact=1&openui=1`
   await page.route(events, async (route) => {
     await sendReset.promise
     const response = await route.fetch({ headers: { ...route.request().headers(), 'last-event-id': `${host}:2147483647` } })
@@ -568,7 +568,7 @@ test('keeps locked reading through an idless SSE reset, but tails a replaced tra
   await page.goto(`/s/${id}`)
   await ui.ready(id, 'Reset fixture 5')
   const saved = await ui.offTail()
-  await page.route(`**/api/sessions/${id}?compact=1`, async (route) => {
+  await page.route(`**/api/sessions/${id}?compact=1&openui=1`, async (route) => {
     const response = await route.fetch()
     expect(response.status()).toBe(200)
     const snapshot = await createClient({ fetch: async () => new Response(await response.text()) }).sessions.get(id)
@@ -696,6 +696,7 @@ test.describe('scrolling pages a restored compact history window both ways', () 
       const checkReads = (reads: ReadonlyArray<URL>) => {
         for (const url of reads) {
           expect(url.searchParams.get('compact')).toBe('1')
+          expect(url.searchParams.get('openui')).toBe('1')
           expect(url.searchParams.get('traceEpoch')).toBe(snapshot.traceEpoch)
         }
       }

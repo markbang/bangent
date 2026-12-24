@@ -29,8 +29,22 @@ export type ClientOptions = {
 /** Per call: an `AbortSignal`, and `keepalive` for a request that must outlive the page. */
 export type CallOptions = Pick<RequestInit, 'signal' | 'keepalive'>
 
-type TranscriptOptions = CallOptions & { compact?: boolean }
+type TranscriptOptions = CallOptions & {
+  compact?: boolean
+  /** Include interactive replies for a capable renderer, on this compact read only. */
+  openUI?: boolean
+}
 type HistoryOptions = TranscriptOptions & { traceEpoch?: string }
+
+function transcriptQuery({ compact, openUI, traceEpoch }: HistoryOptions, page?: { before: string } | { after: string }): string {
+  const query = new URLSearchParams(page)
+  if (compact) {
+    query.set('compact', '1')
+    if (openUI === true) {query.set('openui', '1')}
+  }
+  if (traceEpoch !== undefined) {query.set('traceEpoch', traceEpoch)}
+  return query.size === 0 ? '' : `?${query}`
+}
 
 /** One page of the rail: a project id or `all` (the default), an optional search, and the cursor of the page before. */
 export type SessionListQuery = { scope?: string; q?: string; archived?: boolean; before?: string; limit?: number }
@@ -174,28 +188,20 @@ export function createClient({ baseUrl = '', fetch: send = (input, init) => glob
       },
       create: async (body: CreateSessionBody = {}): Promise<SessionSummary> => (await read<SessionAnswer>(paths.sessions, jsonBody('POST', body))).session,
       /** The session's view and the cursor to follow it from; starts its Pi unless the project's trust is undecided. */
-      get: (sessionId: string, { compact, ...options }: TranscriptOptions = {}) =>
-        read<SessionSnapshot>(`${paths.session(sessionId)}${compact ? '?compact=1' : ''}`, options),
+      get: (sessionId: string, { compact, openUI, ...options }: TranscriptOptions = {}) =>
+        read<SessionSnapshot>(`${paths.session(sessionId)}${transcriptQuery({ compact, openUI })}`, options),
       /** The page before `before`; `traceEpoch` pins it to the transcript revision of the originating read. */
-      history: (sessionId: string, before: string, { compact, traceEpoch, ...options }: HistoryOptions = {}) => {
-        const query = new URLSearchParams({ before })
-        if (compact) {query.set('compact', '1')}
-        if (traceEpoch !== undefined) {query.set('traceEpoch', traceEpoch)}
-        return read<SessionHistory>(`${paths.history(sessionId)}?${query}`, options)
-      },
+      history: (sessionId: string, before: string, { compact, openUI, traceEpoch, ...options }: HistoryOptions = {}) =>
+        read<SessionHistory>(`${paths.history(sessionId)}${transcriptQuery({ compact, openUI, traceEpoch }, { before })}`, options),
       /** The page from `after` onwards: what a reader scrolling down from a restored position reads next. */
-      historyAfter: (sessionId: string, after: string, { compact, traceEpoch, ...options }: HistoryOptions = {}) => {
-        const query = new URLSearchParams({ after })
-        if (compact) {query.set('compact', '1')}
-        if (traceEpoch !== undefined) {query.set('traceEpoch', traceEpoch)}
-        return read<SessionHistoryAfter>(`${paths.history(sessionId)}?${query}`, options)
-      },
+      historyAfter: (sessionId: string, after: string, { compact, openUI, traceEpoch, ...options }: HistoryOptions = {}) =>
+        read<SessionHistoryAfter>(`${paths.history(sessionId)}${transcriptQuery({ compact, openUI, traceEpoch }, { after })}`, options),
       search: (sessionId: string, body: SessionSearchBody, options?: CallOptions) =>
         read<SessionSearchAnswer>(paths.search(sessionId), jsonBody('POST', body, options)),
       toolResult: (sessionId: string, callId: string, options?: CallOptions) => read<ToolResult>(paths.toolResult(sessionId, callId), options),
       /** The session's records after `cursor`; ends with `bangent_reset` when the cursor cannot be continued. */
-      async *events(sessionId: string, cursor: string, { compact, ...options }: TranscriptOptions = {}): AsyncGenerator<StreamedRecord> {
-        yield* readRecords(await call(`${paths.events(sessionId)}${compact ? '?compact=1' : ''}`, { ...options, headers: { accept: 'text/event-stream', 'last-event-id': cursor } }))
+      async *events(sessionId: string, cursor: string, { compact, openUI, ...options }: TranscriptOptions = {}): AsyncGenerator<StreamedRecord> {
+        yield* readRecords(await call(`${paths.events(sessionId)}${transcriptQuery({ compact, openUI })}`, { ...options, headers: { accept: 'text/event-stream', 'last-event-id': cursor } }))
       },
       prompt: (sessionId: string, body: PromptBody) => read<PromptAnswer>(paths.prompt(sessionId), jsonBody('POST', body)),
       /** First attempt only. Retry through prompt with the same requestId; leaving the page never cancels submission. */

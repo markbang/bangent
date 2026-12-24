@@ -104,7 +104,7 @@ export async function locateHistoryHit(client: HistorySearchClient, scope: Histo
   const cursor = parseCursor(hit.before)
   if (!cursor || cursor.seq !== messageIndex + 1) {throw staleHistory()}
   const { seq: end, epoch } = cursor
-  const page = await client.history(sessionId, hit.before, { compact: true, traceEpoch, signal })
+  const page = await client.history(sessionId, hit.before, { compact: true, openUI: true, traceEpoch, signal })
   signal.throwIfAborted()
   const start = checkPage(page, end, epoch)
   const saved = page.messages.at(-1)

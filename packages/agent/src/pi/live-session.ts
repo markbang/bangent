@@ -15,8 +15,10 @@ import type { CommandEnvironment, Sandbox } from './sandbox-tools';
 import { SandboxOperationError } from '@bangent/sandbox'
 import type { FirstMemory } from './first-memory'
 import { PiUi } from './ui'
+import { ReplyStream } from '../sessions/readable-reply'
+import type { ReplyProjection } from '../sessions/readable-reply'
 
-export type BufferedRecord = { seq: number; record: SessionRecord }
+export type BufferedRecord = { seq: number; record: SessionRecord } & ReplyProjection
 
 export type Listener = (entry: BufferedRecord) => void
 
@@ -116,6 +118,7 @@ export class LiveSession {
   #seq = 0
   #transcriptRevision = 0
   #buffer: Array<BufferedRecord> = []
+  readonly #replies = new ReplyStream()
   readonly #listeners = new Set<Listener>()
   readonly #ui = new PiUi((record) => this.#push(record))
   readonly #redact: (text: string) => string
@@ -644,7 +647,7 @@ export class LiveSession {
       this.#onRun?.(false, result)
       if (result) {record = { ...record, resultId: result.id }}
     }
-    const entry = { seq: ++this.#seq, record }
+    const entry = { seq: ++this.#seq, record, ...this.#replies.capture(record) }
     if (record.type === 'bangent_messages') {this.#transcriptRevision = entry.seq}
     const wasActive = this.active
     const wasWaiting = this.#view.dialogs.length > 0

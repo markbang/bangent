@@ -103,6 +103,7 @@ test('exports and copies the complete long history, with precise older matches i
   expect(file.text).toContain('Tool said: raw-toolpayload-marker')
   expect(file.text.match(/raw-toolpayload-marker/g)).toHaveLength(1)
   expect(reads[0].pathname).toBe(`/api/sessions/${id}`)
+  expect(reads.every((url) => !url.searchParams.has('openui'))).toBe(true)
   expect(reads.slice(1).length).toBeGreaterThan(1)
   expect(reads.slice(1).every((url) => url.pathname.endsWith('/history') && url.searchParams.get('compact') === '1' && url.searchParams.get('traceEpoch') === snapshot.traceEpoch)).toBe(true)
   const routeSequence = reads.map((url) => `${url.pathname}${url.search}`)
