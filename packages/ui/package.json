@@ -5,6 +5,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./button": "./src/button.tsx",
+    "./recovery": "./src/recovery.tsx",
     "./themes.css": "./src/themes.css",
     "./tokens.stylex": "./src/tokens.stylex.ts"
   },

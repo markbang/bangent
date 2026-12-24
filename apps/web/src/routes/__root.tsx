@@ -1,10 +1,12 @@
-import { color, type } from '@bangent/ui/tokens.stylex'
+import { RecoveryDialog } from '@bangent/ui/recovery'
+import { breakpoint, color, space, type } from '@bangent/ui/tokens.stylex'
 import { create, props } from '@stylexjs/stylex'
 import { createRootRoute, HeadContent, Outlet, Scripts, useLocation, useRouter, useRouterState } from '@tanstack/react-router'
 import { createIsomorphicFn } from '@tanstack/react-start'
 import { getCookie, getRequestHeader } from '@tanstack/react-start/server'
-import { useEffect, useEffectEvent, useLayoutEffect, useState } from 'react';
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
+import { loginRequired } from '../api-fetch'
 import { restoreThemeScript, subscribeTheme, syncThemeTabs } from '../appearance'
 import appCss from '../app.css?url'
 import { ViewerContext } from '../auth/auth-client'
@@ -12,6 +14,7 @@ import type { Viewer } from '../auth/auth-client'
 import { SignOutPage } from '../auth/auth-page'
 import { useSignOutState } from '../auth/sign-out'
 import { protectWorkspace } from '../auth/workspace'
+import { BrandMark } from '../brand-mark'
 import { page } from '../page-styles'
 import { defaultLocaleState, localeCookieName, LocaleProvider, resolveServerLocale, useI18n } from '../i18n/locale'
 import type { LocaleState } from '../i18n/locale'
@@ -60,8 +63,9 @@ function AuthGate() {
   const reconnecting = useEffectEvent(() => t('shared.reconnecting'))
   const [viewer, setViewer] = useState<Viewer | 'retired'>()
   const leaving = useSignOutState()
+  const recovery = useRef<HTMLDialogElement>(null)
   useLayoutEffect(() => {
-    if (!open && !leaving) {return protectWorkspace(history, next => setViewer(next ?? 'retired'), reconnecting())}
+    if (!open && !leaving) {return protectWorkspace(history, next => setViewer(next ?? 'retired'), reconnecting(), recovery.current)}
   }, [open, history, leaving])
   if (leaving) {return <SignOutPage state={leaving} />}
   if (open) {return <Outlet />}
@@ -71,14 +75,32 @@ function AuthGate() {
   }
   // Only the initial document can show these inert, data-free pages before verification.
   const appearance = pathname === '/settings' || pathname === '/theme'
-  if (!viewer && !appearance) {return null}
   if (viewer?.kind === 'guest' && appearance) {return null}
-  return <ViewerContext.Provider value={viewer}><Outlet /></ViewerContext.Provider>
+  return <>
+    {viewer?.kind === 'owner' ? <div data-testid="workspace-frame" {...props(styles.brand)}><BrandMark />bangent</div> : null}
+    <RecoveryDialog ref={recovery} message={t('auth.checkConnection')} retryLabel={t('common.retry')}
+      onRetry={() => window.dispatchEvent(new Event(loginRequired))} />
+    {viewer || appearance ? <ViewerContext.Provider value={viewer}><Outlet /></ViewerContext.Provider> : null}
+  </>
 }
 
 const styles = create({
   html: {
     backgroundColor: color.paper,
+  },
+  brand: {
+    position: 'fixed',
+    insetBlockStart: `calc(${space.xl} + env(safe-area-inset-top))`,
+    insetInlineStart: { default: `calc(${space.xl} + env(safe-area-inset-left))`, [breakpoint.stack]: `calc(${space.lg} + env(safe-area-inset-left))` },
+    display: { default: 'none', ':is([data-workspace-paused] *)': 'flex' },
+    visibility: 'visible',
+    alignItems: 'center',
+    gap: space.md,
+    fontSize: type.headingSize,
+    lineHeight: type.headingLineHeight,
+    letterSpacing: type.headingTracking,
+    fontWeight: type.headingWeight,
+    zIndex: 1,
   },
   body: {
     visibility: { default: null, ':is([inert])': 'hidden' },

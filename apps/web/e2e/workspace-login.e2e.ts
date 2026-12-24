@@ -172,6 +172,101 @@ test('an interrupted private defaults action does not continue after login confi
   await expect.poll(() => reads).toBe(1)
 })
 
+test('returning to the same tab keeps the frame, checks once and restores the original selection and attachments', async ({ page }) => {
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await draft(page)
+  const writes = submissions(page)
+  const input = await editor(page).evaluateHandle((node: HTMLTextAreaElement) => {
+    node.focus()
+    node.setSelectionRange(2, 7, 'backward')
+    return node
+  })
+  const surface = await page.locator('main').evaluate(node => getComputedStyle(node).backgroundColor)
+  const release = Promise.withResolvers<void>()
+  let checks = 0
+  await page.route('**/api/auth/me', async route => {
+    checks++
+    await release.promise
+    await route.continue()
+  })
+  try {
+    await page.evaluate(() => {
+      window.dispatchEvent(new Event('blur'))
+      for (const value of ['hidden', 'visible']) {
+        Object.defineProperty(document, 'visibilityState', { configurable: true, value })
+        Object.defineProperty(document, 'hidden', { configurable: true, value: value === 'hidden' })
+        document.dispatchEvent(new Event('visibilitychange'))
+      }
+      Reflect.deleteProperty(document, 'visibilityState')
+      Reflect.deleteProperty(document, 'hidden')
+    })
+    await expect.poll(() => checks).toBe(1)
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await expect(page.getByTestId('workspace-frame')).toBeVisible()
+    await expect(page.getByTestId('workspace-frame')).toHaveText('bangent')
+    await expect(page.locator('main').locator('..')).toHaveCSS('visibility', 'visible')
+    await expect(page.locator('main').locator('..')).toHaveCSS('background-color', surface)
+    await expect(page).toHaveTitle('bangent')
+    await expect(page.locator('aside')).toBeHidden()
+    await expect(page.locator('main')).toBeHidden()
+    await expect(editor(page)).toBeHidden()
+    await expect(page.getByTestId('attachment-name')).toBeHidden()
+    await page.keyboard.press('Enter')
+  } finally {release.resolve()}
+  await expect(editor(page)).toBeFocused()
+  await expect(page.getByTestId('workspace-frame')).toBeHidden()
+  expect(await input.evaluate(node => [node.isConnected, node.selectionStart, node.selectionEnd, node.selectionDirection])).toEqual([true, 2, 7, 'backward'])
+  await expect(editor(page)).toHaveValue('Edited before leaving')
+  await expect(reference(page)).toBeVisible()
+  await expect(page.getByTestId('attachment-name')).toHaveText('original.png')
+  expect(checks).toBe(1)
+  expect(writes).toEqual([])
+})
+
+test('a failed check can be retried from the keyboard without losing the reading position', async ({ page }) => {
+  await page.goto('/?project=app')
+  await editor(page).fill('Private reading position\n' + 'Notes for this conversation.\n'.repeat(90))
+  await page.getByTestId('send-button').click()
+  await expect(page.getByTestId('assistant-text').last()).toContainText('Private reading position')
+  await editor(page).focus()
+  const port = page.getByTestId('transcript-scroll')
+  const top = await port.evaluate(node => {node.scrollTop = 170; return node.scrollTop})
+  expect(top).toBeGreaterThan(0)
+  await expect(page.getByTestId('jump-to-latest')).toBeVisible()
+  await page.route('**/api/auth/me', route => route.fulfill({ status: 503 }), { times: 1 })
+  await page.evaluate(() => {window.dispatchEvent(new Event('blur')); window.dispatchEvent(new Event('focus'))})
+  const retry = page.getByRole('button', { name: 'Retry', exact: true })
+  await expect(retry).toBeFocused()
+  await expect(page.getByText('Could not verify your sign-in.')).toBeVisible()
+  await expect(page.getByTestId('assistant-message')).toBeHidden()
+  await expect(editor(page)).toBeHidden()
+  const confirmed = page.waitForResponse('**/api/auth/me')
+  await page.keyboard.press('Enter')
+  expect((await confirmed).status()).toBe(200)
+  await expect(editor(page)).toBeFocused()
+  await expect(retry).toBeHidden()
+  expect(await port.evaluate(node => node.scrollTop)).toBe(top)
+})
+
+test('a narrow offline tab offers a localized retry and verifies on reconnect', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.addInitScript(() => localStorage.setItem('bangent.locale', 'zh'))
+  await page.goto('/?project=app')
+  await editor(page).fill('私有草稿')
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, 'onLine', { configurable: true, value: false })
+    window.dispatchEvent(new Event('offline'))
+  })
+  await expect(page.getByTestId('workspace-frame')).toBeVisible()
+  await expect(page.getByRole('button', { name: '重试' })).toBeFocused()
+  await expect(editor(page)).toBeHidden()
+  const confirmed = page.waitForResponse('**/api/auth/me')
+  await page.evaluate(() => {Reflect.deleteProperty(navigator, 'onLine'); window.dispatchEvent(new Event('online'))})
+  expect((await confirmed).status()).toBe(200)
+  await expect(editor(page)).toBeFocused()
+  await expect(editor(page)).toHaveValue('私有草稿')
+})
+
 test('return and refocus with a failed or superseded check: nothing visible or sent until this login is confirmed', async ({ page }) => {
   await draft(page)
   const writes = submissions(page)
