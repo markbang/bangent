@@ -48,7 +48,7 @@ const snapshot = Type.Object({ data: Type.Object({ repository: Type.Object({ pul
   state: Type.Enum(['OPEN', 'CLOSED', 'MERGED'] as const), headRefOid: oid, baseRefName: name, baseRef: nullable(base),
   commits: Type.Object({ nodes: Type.Array(Type.Object({ commit: Type.Object({ oid, statusCheckRollup: nullable(Type.Object({ contexts })) }) })) }),
 }) }) }) })
-const summary = Type.Object({ protection: Type.Object({ required_status_checks: Type.Object({
+const summary = Type.Object({ name, protection: Type.Object({ required_status_checks: Type.Object({
   enforcement_level: Type.Enum(['non_admins', 'everyone'] as const), contexts: Type.Array(name),
   checks: Type.Array(Type.Object({ context: name, app_id: nullable(appId) })),
 }) }) })
@@ -80,7 +80,7 @@ async function requirements(ref: Static<typeof base>, repo: string, branch: stri
     // Non-admins can see the names but need the read-only branch summary for app pins.
     if (classic || !/^[\w.-][\w./-]{0,199}$/.test(branch) || branch.includes('..') || branch === '.') {return}
     const response: unknown = JSON.parse(await read(`gh api --method GET repos/${repo}/branches/${encodeURIComponent(branch)}`))
-    if (!Value.Check(summary, response)) {return}
+    if (!Value.Check(summary, response) || response.name !== branch) {return}
     const { checks: reported, contexts: declared } = response.protection.required_status_checks
     checks = reported.map(c => ({ context: c.context, source: c.app_id }))
     if (!sameNames(names, checks) || !sameNames(declared, checks)) {return}
@@ -107,8 +107,13 @@ function verdict(head: string, required: Array<Requirement>, rollup: Static<type
   for (const check of required) {
     const matches = reports.filter(r => r.context === check.context && (check.source === null || r.source === check.source))
     if (!matches.length) {pending = true; continue}
-    const { node } = matches[0]
-    if (matches.length !== 1 || !node.isRequired) {return 'unavailable'}
+    const { node, source } = matches[0]
+    if (matches.some(r => !r.node.isRequired || r.source !== source)) {return 'unavailable'}
+    if (matches.length > 1) {
+      if (source === undefined) {return 'unavailable'}
+      pending = true
+      continue
+    }
     if (node.__typename === 'StatusContext') {
       if (node.state === 'EXPECTED' || node.state === 'PENDING') {pending = true}
       else if (node.state !== 'SUCCESS') {failed = true}

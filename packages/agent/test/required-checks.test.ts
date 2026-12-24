@@ -13,7 +13,7 @@ const classic = { requiresStatusChecks: true, requiredStatusChecks: [{ context: 
 const base = { refUpdateRule: { requiredStatusCheckContexts: ['unit'] }, branchProtectionRule: classic, rules: page([rule]) }
 const rulesOnly = { refUpdateRule: { requiredStatusCheckContexts: [] }, branchProtectionRule: null, rules: page([rule]) }
 const readOnly = { ...base, branchProtectionRule: null }
-const protection = (app_id: number | null) => ({ protection: { required_status_checks: { enforcement_level: 'non_admins', contexts: ['unit'], checks: [{ context: 'unit', app_id }] } } })
+const protection = (app_id: number | null) => ({ name: 'release/latest', protection: { required_status_checks: { enforcement_level: 'non_admins', contexts: ['unit'], checks: [{ context: 'unit', app_id }] } } })
 function sample(nodes: Array<JsonObject> = [legacy, run('build')], ref: JsonObject = base) {
   return { state: 'OPEN', headRefOid: head, baseRefName: 'release/latest', baseRef: ref,
     commits: { nodes: [{ commit: { oid: head, statusCheckRollup: { contexts: page(nodes) } } }] } }
@@ -51,13 +51,31 @@ test('requires the union of classic and active rules, including app pins even wi
   expect(await check({ ...sample([], readOnly), baseRefName: 'x;echo bad' })).toBe('unavailable')
 })
 
+test.each(['trunk', 'Release/latest', 'release%2Flatest', '', 7, null, undefined])('rejects a protection summary with the wrong branch identity: %j', async name => {
+  const summary = protection(null)
+  const response = name === undefined ? { protection: summary.protection } : { ...summary, name }
+  expect(await check(sample([legacy, run('build')], readOnly), response)).toBe('unavailable')
+})
+
+test('waits for a unique run from the same app without guessing from order or outcome', async () => {
+  const success = run('build')
+  const failure = run('build', 'FAILURE')
+  const running = { ...success, status: 'IN_PROGRESS', conclusion: null }
+  for (const attempts of [[failure, running], [running, failure], [success, failure], [success, success], [failure, failure]]) {
+    expect(await check(sample([legacy, ...attempts]))).toBe('pending')
+  }
+  expect(await check(sample([{ ...legacy, state: 'FAILURE' }, success, success]))).toEqual({ head, state: 'failed' })
+  expect(await check(sample([legacy, success, run('build', 'SUCCESS', 78)]))).toBe('unavailable')
+  expect(await check(sample([run('unit'), run('unit', 'SUCCESS', 78), success]))).toBe('unavailable')
+  expect(await check(sample([legacy, legacy, success]))).toBe('unavailable')
+})
+
 test('only current unambiguous explicit success counts', async () => {
   for (const conclusion of ['CANCELLED', 'FAILURE', 'SKIPPED', 'NEUTRAL', 'TIMED_OUT']) {
     expect(await check(sample([legacy, run('build', conclusion)]))).toEqual({ head, state: 'failed' })
   }
   expect(await check(sample([legacy, { ...run('build'), status: 'IN_PROGRESS', conclusion: null }]))).toBe('pending')
   expect(await check(sample([{ ...legacy, state: 'EXPECTED' }, run('build')]))).toBe('pending')
-  expect(await check(sample([legacy, run('build'), run('build', 'FAILURE')]))).toBe('unavailable')
   expect(await check(sample([legacy, run('build', 'UNRECOGNIZED')]))).toBe('unavailable')
   expect(await check(sample([legacy, run('build'), run('unexpected')]))).toBe('unavailable')
   expect(await check({ ...sample(), headRefOid: 'b'.repeat(40) })).toBe('pending')
