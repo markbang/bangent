@@ -33,7 +33,9 @@ test('explicit intent and a completed assistant reply are both required on repla
       { role: 'user', timestamp: 1, content: budgetPrompt },
       { role: 'assistant', timestamp: 2, content: [{ type: 'text', text: budgetReply }], stopReason },
     ] }))
-    expect(!!blocks.find(block => block.kind === 'text')?.interactive).toBe(stopReason === 'stop')
+    const reply = blocks.find(block => block.kind === 'text')
+    expect(!!reply?.program).toBe(stopReason === 'stop')
+    expect(reply?.text).toBe(budgetReply.split('\n')[0])
   }
   for (const text of [budgetReply.replace('openui-live', 'openui'), '```md\n' + budgetReply + '\n```', budgetReply + '\nMore', budgetReply.slice(0, -1)]) {
     expect(source(text)).toBe('')
@@ -44,6 +46,7 @@ test('every streaming prefix is bounded; only complete statements render and a m
   for (let i = 0; i < budgetReply.length; i++) {
     const text = budgetReply.slice(0, i)
     const live = openUIEnvelope(text, true)
+    if (i > budgetReply.indexOf('```')) {expect(live?.answer).toBe(budgetReply.split('\n')[0])}
     if (live?.program) {
       expect(live.program.endsWith('\n')).toBe(true)
       expect(openUIRows(live.program, true)).not.toBeNull()
@@ -54,7 +57,22 @@ test('every streaming prefix is bounded; only complete statements render and a m
   for (const streaming of [true, false]) {
     const result = openUIEnvelope(huge, streaming)
     expect(result?.program).toBeNull()
-    expect(result?.fallback.length).toBeLessThanOrEqual(8193)
+    expect(result).toEqual({ answer: 'Answer', program: null })
+  }
+})
+
+test('never truncates a readable answer or treats a malformed or incomplete envelope as source', () => {
+  const answer = '长回答'.repeat(2400) + ' · 最后一句'
+  for (const tail of ['`', '```openui-li', '```openui-live\nroot = Col([', '```openui-live\n' + 'x'.repeat(8193), '```openui-live\nscript\n```']) {
+    expect(openUIEnvelope(`${answer}\n\n${tail}`, false)).toEqual({ answer, program: null })
+  }
+  expect(openUIEnvelope(budgetReply.replaceAll('\n', '\r\n'), false)?.program).toBe(source(budgetReply))
+  for (const code of ['实现一个交互式命令行', 'Make the settings form editable', 'Show a checkable UI code example']) {
+    expect(wantsInteractiveReply(code)).toBe(false)
+  }
+  for (const [suffix, lineThrough] of [['', false], [', false', false], [', true', true]] as const) {
+    const program = `root = Col([x])\n$a = true\nx = Checkbox($a, "Bag"${suffix})`
+    expect(openUIRows(program, false)?.[0]).toMatchObject({ kind: 'Checkbox', lineThrough })
   }
 })
 

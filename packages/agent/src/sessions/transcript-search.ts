@@ -1,4 +1,4 @@
-import { constantTimeEqual, formatCursor, maxSessionSearchQueryLength } from '@bangent/protocol'
+import { constantTimeEqual, formatCursor, interactiveAnswer, interactiveTurn, maxSessionSearchQueryLength } from '@bangent/protocol'
 import type { AgentMessage, JsonObject, SessionSearchAnswer, SessionSearchBody, SessionSearchHit, SessionSearchView, ImageContent, TextContent } from '@bangent/protocol'
 import { ApiError } from '@bangent/internal/http'
 import { compactTargetLength, toolTarget } from './transcript-page'
@@ -134,19 +134,24 @@ export function createTranscriptSearch() {
     let slots = 0
     const stop = Math.min(messageIndex + maxMessages, end)
     for (; messageIndex < stop; messageIndex++) {
-      const { count, source } = searchable(messages[messageIndex], view)
+      const message = messages[messageIndex]
+      const { count, source } = searchable(message, view)
+      const interactive = message.role === 'assistant' && interactiveTurn(messages, messageIndex)
       for (; slot < count; slot++) {
         if (slots === maxSlots || units === maxUnits || hits.length === maxHits) {return more()}
         slots++
         const item = source(slot)
         if (item !== undefined) {
           const { text, ...location } = item
+          // Look past the query overlap for a split control fence, still inside the scan budget.
+          const lookahead = interactive && location.field === 'text' ? 16 : 0
           while (offset < text.length) {
-            // Overlap covers all candidate starts near a cut without ever lowercasing/copying the entire field.
-            const width = Math.min(windowStarts, text.length - offset, maxUnits - units - needle.length)
+            const width = Math.min(windowStarts, text.length - offset, maxUnits - units - needle.length - lookahead)
             if (width <= 0 || hits.length === maxHits) {return more()}
-            const window = text.slice(offset, offset + width + needle.length)
-            units += window.length
+            const sample = text.slice(offset, offset + width + needle.length + lookahead)
+            units += sample.length
+            const answer = lookahead ? interactiveAnswer(sample, offset + sample.length === text.length) : undefined
+            const window = (answer ?? sample).slice(0, width + needle.length)
             pattern.lastIndex = 0
             let consumed = width
             for (let match = pattern.exec(window); match && match.index < width; match = pattern.exec(window)) {
@@ -160,6 +165,7 @@ export function createTranscriptSearch() {
               }
               consumed = Math.max(consumed, pattern.lastIndex)
             }
+            if (answer !== undefined && consumed >= answer.length) {break}
             offset += consumed
             if (startsInsidePair(text, offset)) {offset++}
           }

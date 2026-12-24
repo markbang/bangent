@@ -1,3 +1,4 @@
+import { interactiveAnswer, wantsInteractiveReply } from '@bangent/protocol'
 import type { SessionView, SharedSession } from '@bangent/protocol'
 import { makeSessionTitle } from '@bangent/internal/title'
 import { buildSessionContext, migrateSessionEntries, parseSessionEntries } from '@earendil-works/pi-coding-agent'
@@ -165,6 +166,7 @@ export function sharedSession(
   const source = live ? live.messages : savedMessages(row.pi_session_file)
   const collected: Array<{ role: 'user' | 'assistant'; text: string }> = []
   const strippedNotes: Array<StrippedAttachmentNote> = []
+  let interactive = false
   for (const message of live?.streaming ? [...source, live.streaming] : source) {
     const { role } = message
     if (role !== 'user' && role !== 'assistant') {continue}
@@ -174,9 +176,10 @@ export function sharedSession(
       // Pi receives non-image attachments as trailing generated notes separated by `\n\n`.
       const { text, stripped } = stripTrailingAttachmentNotes(raw, options)
       strippedNotes.push(...stripped)
+      interactive = wantsInteractiveReply(text)
       if (text.trim()) {collected.push({ role, text })}
     } else if (raw.trim()) {
-      collected.push({ role, text: raw })
+      collected.push({ role, text: interactive ? interactiveAnswer(raw) ?? raw : raw })
     }
   }
   const messages: SharedSession['messages'] = []

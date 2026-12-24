@@ -25,6 +25,8 @@ export type SystemMessage = { role: 'system'; content: string | Array<TextConten
 export type UserMessage = { role: 'user'; content: string | Array<TextContent | ImageContent>; timestamp: number }
 export type AssistantMessage = {
   role: 'assistant'
+  /** Derived from the preceding user prompt on compact replay, including single-message search hits. */
+  interactiveReply?: true
   content: Array<TextContent | ThinkingContent | ToolCall>
   provider?: string
   model?: string

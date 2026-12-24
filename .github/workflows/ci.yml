@@ -131,6 +131,7 @@ jobs:
           path: |
             test-results/openui/budget-before.png
             test-results/openui/budget-after.png
+            test-results/openui/budget-stopped.png
             test-results/openui/itinerary-before.png
             test-results/openui/itinerary-after.png
           if-no-files-found: error

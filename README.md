@@ -14,7 +14,7 @@ The agent only sends for the owner's private, unarchived chats still unread afte
 
 ## Ask for an interactive reply on the web
 
-Try “Make an interactive travel budget with editable costs and group size” or “Give me a checkable itinerary for London”. Pi uses the current model, so the result depends on its response. The answer starts with readable text for other clients. Edits and checks stay on this page, do not call the model and reset when you reopen the chat.
+Try “Make an interactive travel budget with editable costs and group size” or “Give me a checkable itinerary for London”. Pi uses the current model, so the result depends on its response. The web view shows the current values once. If the controls fail or you stop generation, you keep the readable answer, not the underlying program. Edits and checks stay on this page, do not call the model and reset when you reopen the chat.
 
 Bangent supports a subset of [Open Intelligent UI](https://github.com/thesysdev/open-intelligent-ui): one final `openui-live` fence with OpenUI Lang 1.0 `Col`, `Title`, `Text`, numeric `Input`, `Checkbox`, local variables, arithmetic and `@Round`. Text is literal. No HTML, actions, links or remote data. Incomplete or unsupported programs fall back to text. Ordinary code fences are not interactive.
 

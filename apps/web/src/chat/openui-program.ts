@@ -7,7 +7,7 @@ type Row =
   | { kind: 'Title'; label: string }
   | { kind: 'Text'; value: ASTNode }
   | { kind: 'Input'; label: string; name: string; initial: number }
-  | { kind: 'Checkbox'; label: string; name: string; initial: boolean }
+  | { kind: 'Checkbox'; label: string; name: string; initial: boolean; lineThrough: boolean }
 
 function requireValid<T>(valid: T): asserts valid {
   if (!valid) {throw new Error('Unsupported OpenUI program')}
@@ -95,8 +95,8 @@ function row(node: ASTNode, defaults: Defaults): Row {
     return { kind: 'Input', label: label(second), name: first.n, initial }
   }
   requireValid(node.name === 'Checkbox' && typeof initial === 'boolean' &&
-    (node.args.length === 2 || (node.args.length === 3 && type.k === 'Bool' && type.v)))
-  return { kind: 'Checkbox', label: label(second), name: first.n, initial }
+    (node.args.length === 2 || (node.args.length === 3 && type.k === 'Bool')))
+  return { kind: 'Checkbox', label: label(second), name: first.n, initial, lineThrough: type?.k === 'Bool' && type.v }
 }
 
 export function openUIRows(source: string, partial: boolean) {

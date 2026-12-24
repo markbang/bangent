@@ -1,7 +1,7 @@
 import { createSessionView, formatCursor, parseCursor } from '@bangent/protocol';
 import type { SessionHistory, SessionHistoryAfter, SessionSnapshot, TraceHistory, TraceHistoryAfter, TraceSnapshot } from '@bangent/protocol';
 import { streamSSE } from 'hono/streaming'
-import { compactMessage, lightRecord, pageBytes, pageEnd, pageStart, snapshotBytes, summaryPage, summaryPageAfter, summaryView, traceDetails } from '../sessions/transcript-page'
+import { compactPage, lightRecord, pageBytes, pageEnd, pageStart, snapshotBytes, summaryPage, summaryPageAfter, summaryView, traceDetails } from '../sessions/transcript-page'
 import { createTranscriptSearch, parseSearch, searchBodyBytes } from '../sessions/transcript-search'
 import { ApiError, readJson } from '@bangent/internal/http'
 import { message } from './context'
@@ -38,14 +38,14 @@ export function transcriptRoutes(app: AgentRoutes, { pi, heartbeatMs, sseQueueLi
       }
       const compact = c.req.query('compact') === '1'
       const start = pageStart(messages, messages.length, snapshotBytes, compact)
-      const page = messages.slice(start)
+      const page = compact ? compactPage(messages, start) : messages.slice(start)
       const saved = compact ? new Set(page.flatMap((entry) => entry.role === 'toolResult' ? [entry.toolCallId] : [])) : undefined
       return c.json({
         ...base,
         view: {
           ...live.view,
           resultId,
-          messages: compact ? page.map(compactMessage) : page,
+          messages: page,
           // Keep unsaved live results; saved calls already have a deferred result in the transcript.
           tools: saved ? Object.fromEntries(Object.entries(tools).map(([id, run]) => [id, saved.has(id) ? {
             toolCallId: run.toolCallId, toolName: run.toolName, args: undefined, running: run.running, durationMs: run.durationMs,
@@ -94,8 +94,8 @@ export function transcriptRoutes(app: AgentRoutes, { pi, heartbeatMs, sseQueueLi
       if (cursor.epoch !== live.epoch || cursor.seq > messages.length) {throw staleTranscript()}
       const compact = c.req.query('compact') === '1'
       const end = pageEnd(messages, cursor.seq, pageBytes, compact)
-      const page = messages.slice(cursor.seq, end)
-      return c.json({ messages: compact ? page.map(compactMessage) : page, after: end < messages.length ? formatCursor({ epoch: live.epoch, seq: end }) : null } satisfies SessionHistoryAfter)
+      const page = compact ? compactPage(messages, cursor.seq, end) : messages.slice(cursor.seq, end)
+      return c.json({ messages: page, after: end < messages.length ? formatCursor({ epoch: live.epoch, seq: end }) : null } satisfies SessionHistoryAfter)
     }
     const epoch = summary ? live.transcriptEpoch : live.epoch
     if (cursor.epoch !== epoch || cursor.seq > messages.length) {throw staleTranscript()}
@@ -105,8 +105,8 @@ export function transcriptRoutes(app: AgentRoutes, { pi, heartbeatMs, sseQueueLi
     }
     const compact = c.req.query('compact') === '1'
     const start = pageStart(messages, cursor.seq, pageBytes, compact)
-    const page = messages.slice(start, cursor.seq)
-    return c.json({ messages: compact ? page.map(compactMessage) : page, before: beforeCursor(live.epoch, start) } satisfies SessionHistory)
+    const page = compact ? compactPage(messages, start, cursor.seq) : messages.slice(start, cursor.seq)
+    return c.json({ messages: page, before: beforeCursor(live.epoch, start) } satisfies SessionHistory)
   })
 
   app.get('/api/sessions/:id/trace', async (c) => {

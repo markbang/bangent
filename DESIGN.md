@@ -11,6 +11,8 @@ Bangent is a phone-first window on Pi, the coding agent, running on the owner's 
 
 ### Foundations
 
+**把复杂留在后台，把秩序留给界面。 Keep complexity behind the scenes and the interface orderly.** Show one current result, not the controls plus a second copy of the answer. If an interaction cannot load, fails or stops, keep the readable answer. Never flash internal instructions, protocol or partial source while streaming, replaying or searching. Code the user asked for is the answer: show it in full, without executing it.
+
 Use [Radix Colors](https://www.radix-ui.com/colors) for the palette and Vercel’s [Typography](https://vercel.com/geist/typography), [Materials](https://vercel.com/geist/materials) and [Button](https://vercel.com/geist/button) for everything else. [Beautiful UI’s Prompt Bar](https://www.beautifului.dev/#prompt-bar) and the [model picker study](docs/design/model-picker-study.md) are interaction references. Do not copy Vercel's brand marks or marketing pages; the UI SDK owns widgets and behavior and StyleX owns appearance. `/theme` renders the [production widgets](packages/ui/src), not copies.
 
 - **Colour.** The palette is [Radix Colors](https://www.radix-ui.com/colors): Gray with Blue, Amber, Green and Red. `paper` is Gray 1 in both themes; `surface` is white in light mode and Gray 2 in dark mode. Hover and press use Gray 3/4, separators Gray 4/5. Ink is Gray 12; secondary and low-emphasis text share Gray 11, with size carrying the difference. Ink is the primary button fill and the surface colour is its label, so their polarity reverses in dark mode. Blue 11 is links, checks and focus over a Blue 2 or Blue 3 wash; Amber 11 is attention, Green and Red 11 are errors and diffs. Field edges use Gray 10 in light mode and Gray 9 in dark mode to keep 3:1. `inkHover` is the one derived value: Gray 12 nudged toward the surface.
@@ -34,6 +36,8 @@ Use [Radix Colors](https://www.radix-ui.com/colors) for the palette and Vercel�
 
 <a id="acceptance"></a>
 ## Acceptance
+
+- Edit the total and group size in an interactive reply. Only the current numbers should remain. Stop a partial reply, reopen it and find it in history: each view must show the readable answer without source. Check and uncheck itinerary items on a narrow touch screen without horizontal overflow.
 
 - Open an empty session and a populated one at 1440, 768 and 390 px. Sending the first message must not lose the draft before submission or duplicate the composer. On a phone, an existing session and an empty search result must both be recoverable.
 - Inspect a long path, a multi-line prompt and mixed English and Chinese. Keep horizontal scrolling inside code. Expanded changes must leave their actions and the message field reachable. Tool output must not push the page sideways.

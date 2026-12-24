@@ -19,8 +19,7 @@ export default function OpenUIView({ program, streaming, fallback }: {
   const rows = useMemo(() => openUIRows(program, streaming), [program, streaming])
   const [inputs, setInputs] = useState(() => new Map<string, string>())
   const [checks, setChecks] = useState(() => new Map<string, boolean>())
-  if (!rows) {return fallback}
-  if (!rows.length) {return null}
+  if (!rows?.length) {return fallback}
   const numbers = new Map<string, number | null>()
   for (const item of rows) {
     if (item.kind !== 'Input') {continue}
@@ -39,7 +38,7 @@ export default function OpenUIView({ program, streaming, fallback }: {
               const value = event.currentTarget.value
               if (value.length <= 24) {setInputs(new Map(inputs).set(item.name, value))}
             }} />
-          case 'Checkbox': return <CheckItem key={item.id} label={item.label} disabled={streaming}
+          case 'Checkbox': return <CheckItem key={item.id} label={item.label} lineThrough={item.lineThrough} disabled={streaming}
             checked={checks.get(item.name) ?? item.initial}
             onChange={value => setChecks(new Map(checks).set(item.name, value))} />
           default: return null

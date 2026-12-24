@@ -25,16 +25,17 @@ const styles = create({
   done: { color: color.ink2, textDecorationLine: 'line-through' },
 })
 
-export function CheckItem({ label, checked, disabled, onChange }: {
+export function CheckItem({ label, checked, lineThrough, disabled, onChange }: {
   label: string
   checked: boolean
+  lineThrough: boolean
   disabled?: boolean
   onChange: (checked: boolean) => void
 }) {
   return (
     <Checkbox checked={checked} disabled={disabled} onCheckedChange={value => onChange(value === true)} {...props(styles.row, focusRing.ring)}>
       <span {...props(surface.field, styles.box)}><CheckboxIndicator><Icon name="check" tone="inherit" /></CheckboxIndicator></span>
-      <span {...props(checked && styles.done)}>{label}</span>
+      <span {...props(checked && lineThrough && styles.done)}>{label}</span>
     </Checkbox>
   )
 }

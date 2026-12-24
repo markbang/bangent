@@ -25,9 +25,9 @@ $first = false
 $second = false
 $third = false
 heading = Title("Saturday · South Bank")
-market = Checkbox($first, "09:30 · Borough Market")
-museum = Checkbox($second, "13:00 · Tate Modern")
-walk = Checkbox($third, "17:00 · Thames Path")
+market = Checkbox($first, "09:30 · Borough Market", true)
+museum = Checkbox($second, "13:00 · Tate Modern", true)
+walk = Checkbox($third, "17:00 · Thames Path", true)
 \`\`\``
 
 // Only the isolated test Pi changes a fake provider request. The saved prompt and SSE stay real.
