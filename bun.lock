@@ -21,12 +21,14 @@
         "@bangent/sdk": "workspace:*",
         "@bangent/server": "workspace:*",
         "@bangent/ui": "workspace:*",
+        "@openuidev/lang-core": "1.4.2",
         "@stylexjs/stylex": "0.19.2",
         "@tanstack/react-router": "1.170.46",
         "@tanstack/react-start": "1.169.7",
         "markdown-to-jsx": "9.11.0",
         "react": "19.3.1",
         "react-dom": "19.3.1",
+        "zod": "4.6.7",
       },
       "devDependencies": {
         "@babel/core": "7.29.16",
@@ -275,6 +277,8 @@
     "@oozcitak/url": ["@oozcitak/url@3.0.0", "", { "dependencies": { "@oozcitak/infra": "^2.0.2", "@oozcitak/util": "^10.0.0" } }, "sha512-ZKfET8Ak1wsLAiLWNfFkZc/BraDccuTJKR6svTYc7sVjbR+Iu0vtXdiDMY4o6jaFl5TW2TlS7jbLl4VovtAJWQ=="],
 
     "@oozcitak/util": ["@oozcitak/util@10.0.0", "", {}, "sha512-hAX0pT/73190NLqBPPWSdBVGtbY6VOhWYK3qqHqtXQ1gK7kS2yz4+ivsN07hpJ6I3aeMtKP6J6npsEKOAzuTLA=="],
+
+    "@openuidev/lang-core": ["@openuidev/lang-core@1.4.2", "", { "peerDependencies": { "@modelcontextprotocol/sdk": ">=1.0.0", "zod": "^3.25.0 || ^4.0.0" }, "optionalPeers": ["@modelcontextprotocol/sdk"], "hasInstallScript": true }, "sha512-UJIh3wyQoa1Z0uT5VjB4uzY0EYc1AglJquTKOUIsFb12V3wL8xOroRDsq6f4yzfjYbJ2HqFdg5VbchnAvGGoJw=="],
 
     "@oxc-project/types": ["@oxc-project/types@0.160.0", "", {}, "sha512-gw4k9syEmnckbOgw2A2FU1TBDdX9hfwV9jEn/uio65pguPzwWiXQS3OIJDMEhv9m06tj9XiEe6RoD0YA+LgreA=="],
 

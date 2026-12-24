@@ -1,0 +1,40 @@
+import { create, props } from '@stylexjs/stylex'
+import { Checkbox, CheckboxIndicator } from '@ui-sdk/react/checkbox'
+import { Icon } from './icons'
+import { focusRing, surface } from './styles'
+import { color, size, space } from './tokens.stylex'
+
+const styles = create({
+  row: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: space.sm,
+    minWidth: 0,
+    minHeight: size.touchTarget,
+    padding: 0,
+    borderStyle: 'none',
+    backgroundColor: 'transparent',
+    fontFamily: 'inherit',
+    fontSize: 'inherit',
+    color: color.ink,
+    textAlign: 'start',
+    cursor: 'pointer',
+    overflowWrap: 'anywhere',
+  },
+  box: { display: 'grid', placeItems: 'center', width: '1.125rem', height: '1.125rem', flexShrink: 0, color: color.iris },
+  done: { color: color.ink2, textDecorationLine: 'line-through' },
+})
+
+export function CheckItem({ label, checked, disabled, onChange }: {
+  label: string
+  checked: boolean
+  disabled?: boolean
+  onChange: (checked: boolean) => void
+}) {
+  return (
+    <Checkbox checked={checked} disabled={disabled} onCheckedChange={value => onChange(value === true)} {...props(styles.row, focusRing.ring)}>
+      <span {...props(surface.field, styles.box)}><CheckboxIndicator><Icon name="check" tone="inherit" /></CheckboxIndicator></span>
+      <span {...props(checked && styles.done)}>{label}</span>
+    </Checkbox>
+  )
+}

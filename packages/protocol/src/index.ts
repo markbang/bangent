@@ -1,5 +1,6 @@
 export * from './auth'
 export * from './errors'
+export { wantsInteractiveReply } from './interactive-reply'
 export type { JsonObject, JsonValue } from './json'
 export * from './paths'
 export * from './preview'

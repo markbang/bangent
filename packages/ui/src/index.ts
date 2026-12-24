@@ -1,4 +1,5 @@
 export { Button, type ButtonProps, type ButtonVariant } from './button'
+export { CheckItem } from './check-item'
 export { ComposerMenu, composerOptionId, type ComposerMenuOption, type ComposerMenuProps } from './composer-menu'
 export { Combobox, SearchPicker, type ComboboxOption, type ComboboxProps, type SearchPickerProps } from './combobox'
 export { CommandPalette, type CommandPaletteProps, type PaletteCommand, type PaletteGroup } from './command-palette'

@@ -4,14 +4,15 @@ import { create, props } from '@stylexjs/stylex'
 import { Link } from '@tanstack/react-router'
 import Markdown, { RuleType, parser } from 'markdown-to-jsx/react'
 import type { MarkdownToJSX } from 'markdown-to-jsx/react'
-import { Fragment, memo, useContext, useEffect, useMemo, useRef, useState } from 'react'
-import type { PropsWithChildren } from 'react'
+import { Fragment, lazy, memo, Suspense, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import type { PropsWithChildren, ReactNode } from 'react'
 import { useI18n } from '../i18n/locale'
 import { warn } from '../warn'
 import { diffFoldLimits, diffLineStats, foldDiffLines, isDiffBlock } from './diff-preview'
 import { diffLineTone, useDiffLimit } from './diff-view'
 import { FileLink, PreviewContext } from './file-preview'
 import { analyzeStreamingMarkdown } from './markdown-stream'
+import { openUIEnvelope } from './openui-envelope'
 import type { TextMatchOffset } from './history-search'
 import { markRange, renderHighlightedLines, useAutoExpandForSearch, useTranscriptSearch } from './transcript-search-context'
 
@@ -375,15 +376,30 @@ function selectedMarkdown(prepared: string, source: string, range: TextMatchOffs
   return { probed, markedOptions }
 }
 
-export const ReplyText = memo(function ReplyText({ text, streaming, searchId }: {
+const OpenUIView = lazy(() => import('./openui-view').catch(() => ({
+  default: ({ fallback }: { fallback: ReactNode }) => fallback,
+})))
+
+export const ReplyText = memo(function ReplyText({ text, streaming, searchId, interactive }: {
   text: string
   streaming: boolean
   searchId?: string
+  interactive?: boolean
 }) {
-  const prepared = useMemo(() => analyzeStreamingMarkdown(text, streaming).text, [text, streaming])
   const search = useTranscriptSearch()
   const range = search?.markdown && searchId === `${search.messageId}:${search.messageSlot}` ? search.range : undefined
+  const live = useMemo(() => interactive && !range && openUIEnvelope(text, streaming), [interactive, range, text, streaming])
+  const prepared = useMemo(() => live ? '' : analyzeStreamingMarkdown(text, streaming).text, [live, text, streaming])
   const selected = useMemo(() => range && selectedMarkdown(prepared, text, range), [prepared, text, range])
+  if (live) {
+    const fallback = <CodeBlock lang="openui-live" code={live.fallback} />
+    return <div data-testid="assistant-text" {...props(styles.body)}>
+      <p {...props(styles.paragraph)}>{live.answer}</p>
+      {live.program === null ? fallback : <Suspense fallback={null}>
+        <OpenUIView key={streaming ? '' : live.program} program={live.program} streaming={streaming} fallback={fallback} />
+      </Suspense>}
+    </div>
+  }
   return (
     <div data-testid="assistant-text" {...props(styles.body)}>
       {selected ? <Markdown options={selected.markedOptions}>{selected.probed}</Markdown>
