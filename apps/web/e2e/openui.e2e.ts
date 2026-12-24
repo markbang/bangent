@@ -100,7 +100,7 @@ test.describe('OpenUI on desktop', () => {
     await rail.getByTestId('session-row').filter({ hasText: 'Explain the openui-live' }).first().click()
     await expect(page.getByTestId('code-block')).toContainText('Input($budget')
     await expect(widget).toHaveCount(0)
-    await rail.getByTestId('session-row').filter({ hasText: '杭州旅行预算' }).first().click()
+    await rail.getByTestId('session-row').filter({ hasText: '帮我做一份可交互…' }).first().click()
     await expect(budget).toHaveValue('6000')
     await expect(people).toHaveValue('2')
     await page.reload()
