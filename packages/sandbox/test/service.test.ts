@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict'
 import { afterEach, describe, expect, test } from 'bun:test'
+import type { ChildProcess } from 'node:child_process'
+import { tracingChannel } from 'node:diagnostics_channel'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { SandboxClient, SandboxOperationError, SandboxUnavailableError } from '../src/index'
 import { createSandboxService } from '../src/service'
 
@@ -40,6 +42,22 @@ async function run(client: SandboxClient, command: string, cwd: string, extra: {
   const { signal, id = crypto.randomUUID(), ...request } = extra
   const { exitCode } = await client.exec({ id, command, cwd, ...request }, { onData: (data) => (output += data.toString()), ...(signal && { signal }) })
   return { exitCode, output }
+}
+
+function traceSearchSpawns(mark: (stage: string) => void) {
+  const spawns = tracingChannel<{ process: ChildProcess }>('child_process.spawn')
+  const start = ({ process: child }: { process: ChildProcess }) => {
+    if (!child?.spawnfile) {return}
+    const name = basename(child.spawnfile, '.exe')
+    if (name !== 'rg' && name !== 'fd' && name !== 'fdfind') {return}
+    const tool = name === 'rg' ? 'grep' : 'find'
+    mark(`${tool}.launch`)
+    child.once('spawn', () => mark(`${tool}.running`))
+    child.once('exit', () => mark(`${tool}.exited`))
+    child.once('close', () => mark(`${tool}.closed`))
+  }
+  spawns.subscribe({ start })
+  return () => { spawns.unsubscribe({ start }) }
 }
 
 describe('the sandbox service', () => {
@@ -133,14 +151,32 @@ describe('the sandbox service', () => {
     expect(await client.fs({ op: 'mime', path: join(dir, 'a/b/f.txt') })).toBeNull()
   })
 
-  test('runs Pi’s grep and find where the files are', async () => {
+  test.extend({})('runs Pi’s grep and find where the files are', async ({ signal, onTestFinished, onTestFailed }) => {
+    const start = performance.now()
+    const stages: Array<string> = []
+    const mark = (stage: string) => { stages.push(`${stage}@${Math.round(performance.now() - start)}ms`) }
+    onTestFinished(traceSearchSpawns(mark))
+    signal.addEventListener('abort', () => mark('timeout'), { once: true })
+    onTestFailed(() => {
+      mark('failed')
+      const grepOnPath = Boolean(Bun.which('rg'))
+      const findOnPath = Boolean(Bun.which('fd') || Bun.which('fdfind'))
+      process.stderr.write(`[grep-find] grepOnPath=${grepOnPath} findOnPath=${findOnPath} ${stages.join(' ')}\n`)
+    })
+
+    mark('setup')
     const { dir, client } = setup()
     writeFileSync(join(dir, 'one.ts'), 'const needle = 1\n')
     writeFileSync(join(dir, 'two.md'), 'nothing here\n')
+    mark('grep.request')
     const grep = await client.tool('grep', dir, { pattern: 'needle' })
+    mark('grep.assert')
     expect(grep.content.map((block) => (block.type === 'text' ? block.text : '')).join('')).toContain('one.ts')
+    mark('find.request')
     const find = await client.tool('find', dir, { pattern: '*.md' })
+    mark('find.assert')
     expect(find.content.map((block) => (block.type === 'text' ? block.text : '')).join('')).toContain('two.md')
+    mark('cleanup')
   })
 
   test('readLocal rejects oversized files and non-regular files (FIFO) with 422 without hanging', async () => {
