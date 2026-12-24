@@ -8,7 +8,7 @@ import { space } from './tokens.stylex'
 
 export interface TextInputProps {
   label: string
-  type?: 'text' | 'password' | 'email'
+  type?: 'text' | 'password' | 'email' | 'number'
   name?: string
   autoComplete?: string
   required?: boolean
@@ -66,6 +66,8 @@ export function TextInput({
       <Input
         id={id}
         type={type}
+        step={type === 'number' ? 'any' : undefined}
+        inputMode={type === 'number' ? 'decimal' : undefined}
         name={name}
         autoComplete={autoComplete}
         required={required}

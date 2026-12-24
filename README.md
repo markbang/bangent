@@ -12,6 +12,12 @@ For optional lock-screen alerts, subscribe to an access-controlled private topic
 
 The agent only sends for the owner's private, unarchived chats still unread after 15 seconds. The service sees the time and outcome, never the project, title, transcript or chat link. Reading, sharing, archiving, deleting or starting another run cancels pending alerts. Transient failures retry once a minute for up to 10 minutes from completion. Delivery can be missed or duplicated; it never marks a result read.
 
+## Ask for an interactive reply on the web
+
+Try “Make an interactive travel budget with editable costs and group size” or “Give me a checkable itinerary for London”. Pi uses the current model, so the result depends on its response. The web view shows the current values once. If the controls fail or you stop generation, you keep the readable answer, not the underlying program. Edits and checks stay on this page, do not call the model and reset when you reopen the chat.
+
+Bangent supports a subset of [Open Intelligent UI](https://github.com/thesysdev/open-intelligent-ui): one final `openui-live` fence with OpenUI Lang 1.0 `Col`, `Title`, `Text`, numeric `Input`, `Checkbox`, local variables, arithmetic and `@Round`. Text is literal. No HTML, actions, links or remote data. Incomplete or unsupported programs fall back to text. Ordinary code fences are not interactive.
+
 ## Ask for a follow-up in chat
 
 In a private chat, try “Remind me in 20 minutes to review the release”, “Every morning at 9, show me this project's progress”, or “Tell me when CI finishes on markbang/bangent#58”. Review the time or target in the confirmation. Ask “What's scheduled here?” or “Cancel the digest” in the same chat. Web and Android send the device time zone; daily schedules keep the confirmed zone.

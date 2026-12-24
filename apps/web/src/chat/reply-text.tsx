@@ -1,11 +1,11 @@
 import { Button, focusRing, Icon, IconButton } from '@bangent/ui'
 import { border, color, motion, radius, space, type } from '@bangent/ui/tokens.stylex'
 import { create, props } from '@stylexjs/stylex'
-import { Link } from '@tanstack/react-router'
+import { CatchBoundary, Link } from '@tanstack/react-router'
 import Markdown, { RuleType, parser } from 'markdown-to-jsx/react'
 import type { MarkdownToJSX } from 'markdown-to-jsx/react'
-import { Fragment, memo, useContext, useEffect, useMemo, useRef, useState } from 'react'
-import type { PropsWithChildren } from 'react'
+import { Fragment, lazy, memo, Suspense, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import type { PropsWithChildren, ReactNode } from 'react'
 import { useI18n } from '../i18n/locale'
 import { warn } from '../warn'
 import { diffFoldLimits, diffLineStats, foldDiffLines, isDiffBlock } from './diff-preview'
@@ -375,15 +375,31 @@ function selectedMarkdown(prepared: string, source: string, range: TextMatchOffs
   return { probed, markedOptions }
 }
 
-export const ReplyText = memo(function ReplyText({ text, streaming, searchId }: {
+const OpenUIView = lazy(() => import('./openui-view').catch(() => ({
+  default: ({ fallback }: { fallback: ReactNode }) => fallback,
+})))
+
+export const ReplyText = memo(function ReplyText({ text, streaming, searchId, program }: {
   text: string
   streaming: boolean
   searchId?: string
+  program?: string | null
 }) {
-  const prepared = useMemo(() => analyzeStreamingMarkdown(text, streaming).text, [text, streaming])
+  const { t } = useI18n()
   const search = useTranscriptSearch()
   const range = search?.markdown && searchId === `${search.messageId}:${search.messageSlot}` ? search.range : undefined
-  const selected = useMemo(() => range && selectedMarkdown(prepared, text, range), [prepared, text, range])
+  const prepared = useMemo(() => program === undefined ? analyzeStreamingMarkdown(text, streaming).text : '', [program, text, streaming])
+  const selected = useMemo(() => program === undefined && range && selectedMarkdown(prepared, text, range), [prepared, text, range, program])
+  if (program !== undefined) {
+    const fallback = <p {...props(styles.paragraph)}>{text ? markRange(text, range) : !streaming && t('transcript.noAnswer')}</p>
+    return <div data-testid="assistant-text" {...props(styles.body)}>
+      {!program || range ? fallback : <CatchBoundary getResetKey={() => program} errorComponent={() => fallback}>
+        <Suspense fallback={fallback}>
+          <OpenUIView key={streaming ? '' : program} program={program} streaming={streaming} fallback={fallback} />
+        </Suspense>
+      </CatchBoundary>}
+    </div>
+  }
   return (
     <div data-testid="assistant-text" {...props(styles.body)}>
       {selected ? <Markdown options={selected.markedOptions}>{selected.probed}</Markdown>

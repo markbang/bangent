@@ -1,6 +1,7 @@
-import { expiredProjectDefault } from '@bangent/sdk'
+import { expiredProjectDefault, interactiveParts, wantsInteractiveReply } from '@bangent/sdk'
 import type { AgentMessage, AssistantMessage, ImageContent, SessionView, TextContent, ToolCall, ToolResult, ToolResultMessage } from '@bangent/sdk'
 import { translator } from '../i18n/translate'
+import { openUIEnvelope } from './openui-envelope'
 import type { Translate } from '../i18n/translate'
 
 export type StepStatus = 'streaming' | 'running' | 'done' | 'failed'
@@ -40,7 +41,7 @@ export type TurnMetrics = {
 
 export type Block =
   | { kind: 'user'; id: string; text: string; images: Array<ImageContent> }
-  | { kind: 'text'; id: string; text: string; streaming: boolean }
+  | { kind: 'text'; id: string; text: string; streaming: boolean; program?: string | null }
   | { kind: 'trace'; id: string; items: Array<TraceItem>; notice?: string }
   | { kind: 'bash'; id: string; command: string; output: string; exitCode?: number; running: boolean; cancelled: boolean }
   | { kind: 'summary'; id: string; title: string; text: string }
@@ -79,10 +80,12 @@ export function blocksOf(view: SessionView, t: Translate = translator('en'), bas
   const blocks: Array<Block> = []
   const turns = new Map(view.turns.map((turn) => [turn.timestamp, turn.durationMs]))
   let metrics: TurnMetrics = {}
-  type TurnItem = TraceItem | { kind: 'text'; id: string; text: string; streaming: boolean }
+  let interactive = false
+  type TurnItem = TraceItem | Extract<Block, { kind: 'text' }>
   let turn: Array<TurnItem> = []
   let notice: string | undefined
   const flush = (atEnd = false) => {
+    interactive = false
     if (turn.length === 0) {return}
     const tail = turn.at(-1)
     const finalText = tail?.kind === 'text' ? tail : undefined
@@ -111,11 +114,21 @@ export function blocksOf(view: SessionView, t: Translate = translator('en'), bas
     const durationMs = turns.get(message.timestamp)
     if (durationMs !== undefined) {metrics = { ...metrics, durationMs: (metrics.durationMs ?? 0) + durationMs }}
     if (message.usage) {metrics = { ...metrics, tokens: (metrics.tokens ?? 0) + message.usage.totalTokens, cost: (metrics.cost ?? 0) + message.usage.cost.total }}
+    interactive ||= !!message.interactiveReply
+    const runs = interactive ? interactiveParts(message.content) : undefined
+    let run = 0
     message.content.forEach((block, index) => {
       const lastInMessage = index === message.content.length - 1
       if (block.type === 'text') {
-        if (block.text.trim() === '') {return}
-        turn.push({ kind: 'text', id: `${id}:${index}`, text: block.text, streaming: streaming && lastInMessage })
+        const combined = runs?.[run]
+        if (combined && index !== combined.last) {return}
+        run++
+        const text = combined?.text ?? block.text
+        if (text.trim() === '') {return}
+        const live = interactive && (runs === undefined || runs?.length === 1) ? openUIEnvelope(text, streaming && lastInMessage) : null
+        const eligible = lastInMessage && (streaming || message.stopReason === 'stop')
+        turn.push({ kind: 'text', id: `${id}:${combined?.first ?? index}`, text: live?.answer ?? text, streaming: streaming && lastInMessage,
+          ...(live && { program: eligible ? live.program : null }) })
       } else if (block.type === 'thinking') {
         if (block.thinking.trim() === '') {return}
         turn.push({ kind: 'thinking', step: { id: `${id}:${index}`, text: block.thinking, streaming: streaming && lastInMessage } })
@@ -146,10 +159,13 @@ export function blocksOf(view: SessionView, t: Translate = translator('en'), bas
   view.messages.forEach((message: AgentMessage, index) => {
     const id = `m${base + index}`
     switch (message.role) {
-      case 'user':
+      case 'user': {
         flush()
-        blocks.push({ kind: 'user', id, text: textOf(message.content), images: imagesOf(message.content) })
+        const text = textOf(message.content)
+        interactive = wantsInteractiveReply(text)
+        blocks.push({ kind: 'user', id, text, images: imagesOf(message.content) })
         return
+      }
       case 'assistant':
         return assistant(message, id, false, index === newest && !view.streaming)
       case 'bashExecution':
