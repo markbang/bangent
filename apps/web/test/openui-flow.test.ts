@@ -36,9 +36,15 @@ test('Stop during a real SSE reply leaves only the readable answer in the transc
     const done = await follow(server, id, settled, { from })
     expect(done.view.messages.at(-1)).toMatchObject({ role: 'assistant', stopReason: 'aborted' })
     const answer = budgetReply.split('\n')[0]
-    for (const view of [done.view, (await client.sessions.get(id, { compact: true })).view]) {
+    const [chat, plain] = await Promise.all([
+      client.sessions.get(id, { compact: true, openUI: true }), client.sessions.get(id, { compact: true }),
+    ])
+    for (const view of [done.view, chat.view]) {
       expect(blocksOf(view).find(block => block.kind === 'text')).toMatchObject({ text: answer, program: null })
     }
+    const readable = blocksOf(plain.view).find(block => block.kind === 'text')
+    expect(readable?.text).toBe(answer)
+    expect(readable?.program ?? null).toBeNull()
     expect((await client.sessions.search(id, { query: 'openui-live' })).hits).toEqual([])
     const query = '初始预算'
     const found = await client.sessions.search(id, { query })
@@ -97,7 +103,9 @@ test('real Pi with synthetic responses: request-only guidance, progressive rows,
     const found = await client.sessions.search(id, { query })
     expect(found.hits).toHaveLength(1)
     const match = await locateHistoryHit(client.sessions, { sessionId: id, traceEpoch: found.traceEpoch, query }, found.hits[0], new AbortController().signal)
-    expect(blocksOf(match.view)[0]).toMatchObject({ kind: 'text', text: itineraryReply.split('\n')[0] })
+    const located = blocksOf(match.view)[0]
+    expect(located).toMatchObject({ kind: 'text', text: itineraryReply.split('\n')[0] })
+    expect(openUIRows(located.kind === 'text' ? located.program ?? '' : '', false)).toHaveLength(4)
     const code = await client.sessions.search(id, { query: 'Input($budget' })
     expect(code.hits).toHaveLength(2)
   } finally {

@@ -44,6 +44,7 @@ Pi 的工具定义保持不变，只有底层操作转到 sandbox 执行：`bash
 - `GET /api/sessions/:id` 返回会话视图和游标 `<epoch>:<seq>`。`GET /api/sessions/:id/events` 以 SSE 推送 `Last-Event-ID` 之后的记录。agent 为每个活跃会话保留最近 5,000 条记录；遇到无法续接的游标时发送 `bangent_reset`，客户端重新读取视图。
 - Pi 的记录按 `pi --mode rpc` 的格式发出，bangent 另加自己的 `bangent_*` 记录。扩展弹窗沿用 RPC 的 `extension_ui_request`。
 - 对话记录按页到达：快照只带最新的 32 KB，刷新页面时与登录检查同时读取（[0033](decisions/0033-the-first-screen-is-one-small-page.md)）；`GET /api/sessions/:id/history` 读游标之前（`?before=`）或从游标开始（`?after=`）的一页。两个客户端都只显示其中一个窗口，读者接近窗口任一端时自动读下一页（[0032](decisions/0032-the-transcript-is-one-window.md)、[0034](decisions/0034-android-pages-the-same-window.md)）。
+- `compact=1` 默认只返回交互回复的正文。支持控件的客户端在每次已鉴权的快照、双向历史和 SSE GET（含重连）上加 `openui=1`（SDK：`{ compact: true, openUI: true }`）。该标记不授予权限。`trace=summary` 优先，导出不带标记。明确索取的代码原样保留。
 - 会话列表按页读取，从新到旧，用行游标翻页。列表的推送流先发 `ready`，之后只发 `upsert` 和 `remove`（[0029](decisions/0029-session-list-pages.md)）。
 - 只读接口带 `ETag`，可以重新验证（[0023](decisions/0023-read-revalidation.md)）。
 - 附件按每块最多 1 MB 分块上传，中断后从服务端记录的偏移量继续（[0015](decisions/0015-resumable-attachments.md)）。
