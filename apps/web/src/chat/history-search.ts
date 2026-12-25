@@ -1,6 +1,6 @@
-import { ApiError, createSessionView, interactiveParts, parseCursor } from '@bangent/sdk'
+import { ApiError, createSessionView, parseCursor } from '@bangent/sdk'
 import type { AgentMessage, SessionHistory, SessionSearchHit, SessionView, ToolCall } from '@bangent/sdk'
-import { stepDiff, stepTarget } from './transcript'
+import { replyRuns, stepDiff, stepTarget } from './transcript'
 import type { HistoryHighlight } from './transcript-search-context'
 import type { api } from '../api'
 
@@ -120,7 +120,7 @@ export async function locateHistoryHit(client: HistorySearchClient, scope: Histo
   if (saved?.role === 'assistant') {
     const part = saved.content[contentIndex]
     if (part?.type === 'text' && field === 'text') {
-      const combined = saved.interactiveReply ? interactiveParts(saved.content)?.find(run => run.first <= contentIndex && contentIndex <= run.last) : undefined
+      const combined = replyRuns(saved)?.find(run => run.first <= contentIndex && contentIndex <= run.last)
       const prefix = combined ? textSlot(saved.content, contentIndex, 0, combined.first)?.prefix : 0
       return makeLocation([saved], messageIndex, 'markdown', range(part.text, prefix), { messageSlot: combined?.first ?? contentIndex, markdown: true })
     }

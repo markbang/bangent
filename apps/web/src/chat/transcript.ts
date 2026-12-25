@@ -53,6 +53,17 @@ export const textOf = (content: string | Array<TextContent | ImageContent>): str
 
 const imagesOf = (content: string | Array<TextContent | ImageContent>): Array<ImageContent> => (typeof content === 'string' ? [] : content.filter((block): block is ImageContent => block.type === 'image'))
 
+// A v2 marker may occupy its own (now empty) text slot. Keep the visible answer and split code contiguous.
+export function replyRuns(message: AssistantMessage, legacy = message.interactiveReply) {
+  if (legacy) {return interactiveParts(message.content)}
+  if ((!message.bangentView && message.interactiveReply !== false) || message.content.length < 2) {return undefined}
+  const parts = message.content.flatMap((part, index) => part.type === 'text' ? [{ index, text: part.text }] : [])
+  if (parts.length < 2 || message.content.some(part => part.type === 'toolCall')) {return undefined}
+  const text = parts.map(part => part.text).join('')
+  if (!message.bangentView && !/```|~~~/.test(text)) {return undefined}
+  return [{ first: parts[0].index, last: parts.at(-1)?.index ?? parts[0].index, text }]
+}
+
 const isArgsObject = (value: unknown): value is ToolCall['arguments'] => value !== null && typeof value === 'object'
 
 function parsedArgs(raw: string | undefined): ToolCall['arguments'] {
@@ -114,12 +125,11 @@ export function blocksOf(view: SessionView, t: Translate = translator('en'), bas
     const durationMs = turns.get(message.timestamp)
     if (durationMs !== undefined) {metrics = { ...metrics, durationMs: (metrics.durationMs ?? 0) + durationMs }}
     if (message.usage) {metrics = { ...metrics, tokens: (metrics.tokens ?? 0) + message.usage.totalTokens, cost: (metrics.cost ?? 0) + message.usage.cost.total }}
-    interactive ||= !!message.interactiveReply
-    const presentation = 'bangentView' in message ? message.bangentView : undefined
-    const viewProgram = !streaming && message.stopReason === 'stop' && presentation && typeof presentation === 'object' &&
-      'version' in presentation && presentation.version === 2 && 'program' in presentation && typeof presentation.program === 'string' && presentation.program.length <= 8192
+    const presentation = message.bangentView
+    interactive = presentation ? false : (message.interactiveReply ?? interactive)
+    const viewProgram = !streaming && message.stopReason === 'stop' && presentation?.version === 2 && typeof presentation.program === 'string'
       ? presentation.program : undefined
-    const runs = interactive ? interactiveParts(message.content) : undefined
+    const runs = replyRuns(message, interactive)
     let run = 0
     message.content.forEach((block, index) => {
       const lastInMessage = index === message.content.length - 1

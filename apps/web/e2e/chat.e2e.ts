@@ -2437,7 +2437,7 @@ test('finds an old repeated match without backfilling history or disturbing the 
   await page.getByTestId('transcript-search-prev').click()
   await expect.poll(() => match.evaluate((node) => node.nextSibling?.textContent?.slice(0, 6))).toBe(' first')
   expect(reads).toHaveLength(3)
-  expect(reads.every((url) => url.searchParams.get('traceEpoch') === snapshot.traceEpoch && url.searchParams.get('compact') === '1' && url.searchParams.get('openui') === '1')).toBe(true)
+  expect(reads.every((url) => url.searchParams.get('traceEpoch') === snapshot.traceEpoch && url.searchParams.get('compact') === '1' && url.searchParams.get('openui') === '2')).toBe(true)
   await page.getByTestId('transcript-search-return').click()
   await expect(location).toHaveCount(0)
   await expect(search).toBeFocused()

@@ -4,7 +4,7 @@ import type { StyleXStyles } from '@stylexjs/stylex'
 import { useId } from 'react';
 import type { ChangeEvent, FocusEvent, KeyboardEvent, Ref } from 'react';
 import { focusRing, surface } from './styles'
-import { space } from './tokens.stylex'
+import { color, space, type as typography } from './tokens.stylex'
 
 export interface TextInputProps {
   label: string
@@ -12,6 +12,7 @@ export interface TextInputProps {
   name?: string
   autoComplete?: string
   required?: boolean
+  error?: string
   placeholder?: string
   testId?: string
   hideLabel?: boolean
@@ -28,6 +29,7 @@ export interface TextInputProps {
 }
 
 const styles = create({
+  error: { color: color.bad, fontSize: typography.captionSize, lineHeight: typography.captionLineHeight },
   field: {
     display: 'flex',
     flexDirection: 'column',
@@ -42,6 +44,7 @@ export function TextInput({
   name,
   autoComplete,
   required,
+  error,
   placeholder,
   testId,
   hideLabel = false,
@@ -73,6 +76,8 @@ export function TextInput({
         required={required}
         ref={inputRef}
         aria-label={hideLabel ? label : undefined}
+        aria-invalid={error ? true : undefined}
+        aria-describedby={error ? `${id}-error` : undefined}
         placeholder={placeholder}
         data-testid={testId}
         value={value}
@@ -84,6 +89,7 @@ export function TextInput({
         maxLength={maxLength}
         {...stylexProps(surface.field, surface.input, focusRing.ring, style)}
       />
+      {error && <span id={`${id}-error`} role="status" {...stylexProps(styles.error)}>{error}</span>}
     </div>
   )
 }

@@ -1,4 +1,4 @@
-import { createSessionView, wantsInteractiveReply } from '@bangent/sdk'
+import { createSessionView, parseViewProgram, wantsInteractiveReply } from '@bangent/sdk'
 import { createStreamingParser } from '@openuidev/lang-core'
 import { expect, test } from 'bun:test'
 import { budgetPrompt, budgetReply, discussionPrompt, itineraryReply } from '../e2e/openui-fixtures'
@@ -98,14 +98,37 @@ test('rejects recovery, cycles, unknown capabilities and unbounded evaluation be
 
 test('v2 text fields require a complete, bounded program with one visible label for every value', () => {
   const date = 'root = Col([due, note])\n$date = "18 日"\ndue = Input($date, "付款日", "text")\nnote = Text("届时请确认。")'
-  expect(openUIRows(date, false, 2)?.[0]).toMatchObject({ kind: 'TextInput', label: '付款日', initial: '18 日' })
+  expect(parseViewProgram(date)?.fields[0]).toMatchObject({ kind: 'Input', type: 'text', label: '付款日', initial: '18 日' })
   expect(openUIRows(date, false)).toBeNull()
-  expect(openUIRows(date, true, 2)).toBeNull()
+  const message = { role: 'assistant', interactiveReply: false, timestamp: 1, content: [{ type: 'text', text: '付款日 18 日。' }],
+    bangentView: { version: 2, program: date } } as const
+  for (const stopReason of ['stop', 'aborted', 'error', 'length'] as const) {
+    const view = createSessionView({ messages: [{ ...message, content: [...message.content, { type: 'text', text: '' }], stopReason }] })
+    const block = blocksOf(view).find(block => block.kind === 'text')
+    expect(block?.text).toBe('付款日 18 日。')
+    expect(block?.viewProgram).toBe(stopReason === 'stop' ? date : undefined)
+  }
   for (const invalid of [date.replace('18 日', ''), date.replace('18 日', 'a'.repeat(161)), date.replace('付款日', ' '),
     date.replace('18 日', 'https://example.test'), date.replace('"text"', '"number"'), `${date}\n$hidden = "extra"`,
-    date.replace('Text("届时请确认。")', 'Input($date, "Another", "text")'), date.replace('Text("届时请确认。")', 'Text("x" + "y")'),
-    source(budgetReply), source(itineraryReply),
-  ]) {expect(openUIRows(invalid, false, 2)).toBeNull()}
+    date.replace('Text("届时请确认。")', 'Input($date, "Another", "text")'),
+  ]) {expect(parseViewProgram(invalid)).toBeNull()}
+  for (const supported of [date.replace('Text("届时请确认。")', 'Text("x" + "y")'), source(budgetReply), source(itineraryReply)]) {
+    expect(parseViewProgram(supported)).not.toBeNull()
+  }
+})
+
+test('explicit new Markdown wins over legacy user intent even during streaming and on a one-message page', () => {
+  const user = { role: 'user', content: budgetPrompt, timestamp: 1 } as const
+  const example = { role: 'assistant' as const, interactiveReply: false, stopReason: 'stop' as const,
+    content: [{ type: 'text' as const, text: budgetReply }], timestamp: 2 }
+  const split = { ...example, content: [budgetReply.slice(0, -10), budgetReply.slice(-10)].map(text => ({ type: 'text' as const, text })) }
+  for (const view of [createSessionView({ messages: [user, example] }), createSessionView({ messages: [example] }),
+    createSessionView({ messages: [user, split] }), { ...createSessionView({ messages: [user] }), streaming: example }]) {
+    const block = blocksOf(view).find(block => block.kind === 'text')
+    expect(block?.text).toBe(budgetReply)
+    expect(block?.program).toBeUndefined()
+    expect(block?.viewProgram).toBeUndefined()
+  }
 })
 
 test('local numbers follow OpenUI arithmetic; empty inputs, zero and overflow never produce invalid output', () => {

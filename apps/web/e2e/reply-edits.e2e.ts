@@ -1,24 +1,43 @@
 import { expect, test } from '@playwright/test'
 import type { SessionSnapshot } from '@bangent/sdk'
-import { ownerClient } from './owner-client'
+import type { Page } from '@playwright/test'
+import { loginOwner, ownerClient, signInAgain } from './owner-client'
 import { budgetPrompt, budgetReply, discussionPrompt } from './openui-fixtures'
 
 const question = '周六带爸妈逛杭州，少走路'
 const answer = '上午 09:30 在湖滨码头坐船游西湖。午餐 12:00 在码头旁吃杭帮菜，下午打车回酒店休息。'
-const program = `root = Col([heading, morning, cruise, lunch, rest])
+const program = `root = Col([heading, stops, rest])
 $start = "09:30"
 $meal = "12:00"
 heading = Title("周六 · 西湖轻松游")
+stops = Row([first, noon])
+first = Col([morning, cruise])
 morning = Input($start, "上午时间", "text")
 cruise = Text("到湖滨码头坐船游西湖，少走路。")
+noon = Col([lunch, food])
 lunch = Input($meal, "午餐时间", "text")
-rest = Text("在码头旁吃杭帮菜，下午打车回酒店休息。")`
+food = Text("在码头旁吃杭帮菜。")
+rest = Text("下午打车回酒店休息。")`
 
 const turn = (prompt: string, text: string, view?: string) => [
   { role: 'user', content: prompt, timestamp: 1 },
   { role: 'assistant', content: [{ type: 'text', text }], stopReason: 'stop', timestamp: 2,
-    ...(view && { bangentView: { version: 2, program: view } }) },
+    ...(view && { interactiveReply: false, bangentView: { version: 2, program: view } }) },
 ]
+
+async function withReply(page: Page, baseURL: string, prompt: string, text: string, view: string) {
+  const api = (await ownerClient(page.context(), baseURL)).sessions
+  const { id } = await api.create({ project: 'app' })
+  await page.route(`**/api/sessions/${id}?compact=1&openui=2`, async route => {
+    const response = await route.fetch()
+    const json = await response.json()
+    json.view.messages = turn(prompt, text, view)
+    await route.fulfill({ response, json })
+  })
+  await page.goto(`/s/${id}`)
+  await expect(page.getByTestId('composer-input')).toBeEnabled()
+  return id
+}
 
 test.use({ locale: 'zh-CN', viewport: { width: 1440, height: 900 } })
 
@@ -67,7 +86,7 @@ test('reply edits never enter draft sync; only an explicitly staged, sent diff r
     const json: SessionSnapshot = await response.json()
     const reply = json.view.messages.find(item => item.role === 'assistant')
     if (!reply || reply.stopReason !== 'stop') {throw new Error('Expected a completed fake reply')}
-    Object.assign(reply, { content: [{ type: 'text', text: answer }], bangentView: { version: 2, program } })
+    Object.assign(reply, { content: [{ type: 'text', text: answer }], interactiveReply: false, bangentView: { version: 2, program } })
     await route.fulfill({ response, json })
   })
   stage = 'edit'
@@ -75,6 +94,9 @@ test('reply edits never enter draft sync; only an explicitly staged, sent diff r
   await expect(start).toHaveValue('09:30')
   await expect(add).toBeDisabled()
   await expect(page.getByTestId('assistant-text')).not.toContainText(/09:30|root =/)
+  const noon = page.getByLabel('午餐时间')
+  expect((await start.boundingBox())?.y).toBe((await noon.boundingBox())?.y)
+  expect((await start.boundingBox())!.x).toBeLessThan((await noon.boundingBox())!.x)
   await capture('before')
   await start.fill(sentinel)
   await expect(send).toBeDisabled()
@@ -181,4 +203,138 @@ test('an invalid view falls back to prose; an explicit source example and v1 kee
   await expect(page.getByTestId('assistant-text').last()).toHaveText(answer)
   await expect(page.getByRole('button', { name: '将修改带入消息' })).toHaveCount(0)
   await page.screenshot({ path: test.info().outputPath('fallback.png') })
+})
+
+test('a typed payment date is reviewed once and a refused send can be retried with the same id', async ({ page, baseURL }) => {
+  const view = `root = Col([subject, opening, body, due, closing])
+$date = "15 日"
+subject = Title("关于上月服务款的提醒")
+opening = Text("您好，")
+body = Text("上月服务款尚未到账，烦请在以下日期前安排付款。")
+due = Input($date, "付款日期", "text")
+closing = Text("如已付款，请忽略此邮件。谢谢！")`
+  const id = await withReply(page, baseURL!, '帮我写封催款邮件', '您好，请于 15 日前安排支付上月服务款。如已付款，请忽略。', view)
+  const date = page.getByLabel('付款日期')
+  const add = page.getByRole('button', { name: '将修改带入消息' })
+  const send = page.getByTestId('send-button')
+  const attempts: Array<{ requestId: string; text: string }> = []
+  await page.route(`**/sessions/${id}/prompt`, async route => {
+    const { requestId, text } = route.request().postDataJSON()
+    attempts.push({ requestId, text })
+    if (attempts.length === 1) {
+      await route.fulfill({ status: 409, json: { error: { code: 'pi-refused', message: '请重试发送' } } })
+    } else {await route.continue()}
+  })
+  await date.fill('https://example.test')
+  await date.press('Tab')
+  await expect(date).toHaveAttribute('aria-invalid', 'true')
+  await expect(add).toBeDisabled()
+  await date.fill('18 日')
+  await expect(date).not.toHaveAttribute('aria-invalid', 'true')
+  await add.click()
+  const preview = '我的修改：\n付款日期：18 日'
+  await expect(page.getByTestId('composer').getByRole('status').filter({ hasText: '18 日' })).toHaveText(preview)
+  await expect(page.getByTestId('assistant-text')).not.toContainText('15 日')
+  expect(attempts).toEqual([])
+  await page.screenshot({ path: test.info().outputPath('date.png') })
+  await send.click()
+  const pending = page.getByTestId('pending-message')
+  await expect(pending).toContainText(preview)
+  await expect(pending).toContainText('请重试发送')
+  await page.screenshot({ path: test.info().outputPath('refused.png') })
+  await pending.getByRole('button', { name: '重试' }).click()
+  await expect(pending).toHaveCount(0)
+  await expect(page.getByTestId('user-message').last()).toHaveText(preview)
+  expect(attempts[0].requestId).toBeTruthy()
+  expect(attempts).toEqual([{ requestId: attempts[0].requestId, text: preview }, attempts[0]])
+  await test.info().attach('retry', { body: JSON.stringify(attempts), contentType: 'application/json' })
+})
+
+test.describe('narrow touch layout', () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, colorScheme: 'dark' })
+
+  test('short choices, quantities and checks update one result by touch or keyboard', async ({ page, baseURL }) => {
+    const view = `root = Col([title, inputs, quantity, dough, method])
+$count = 2
+$extra = false
+$mode = "手擀"
+title = Title("家常面条")
+inputs = Row([people, add])
+people = Input($count, "人数", "number")
+add = Checkbox($extra, "加量", false)
+quantity = Text("面粉 " + @Round($count * ($extra ? 125 : 100), 1) + " 克")
+dough = RadioGroup($mode, ["手擀", "压面机", "手工拉面"], "成型方式")
+method = Text($mode == "手擀" ? "擀薄后切条" : ($mode == "压面机" ? "从厚到薄压三遍" : "抹油醒面后拉开"))`
+    await withReply(page, baseURL!, '两个人在家做面条，需要多少面粉？', '两人用面粉 200 克，手擀切条。', view)
+    const widget = page.getByTestId('openui')
+    const people = widget.getByLabel('人数')
+    const extra = widget.getByRole('checkbox', { name: '加量' })
+    const radios = widget.getByRole('radiogroup', { name: '成型方式' })
+    const hand = radios.getByRole('radio', { name: '手擀' })
+    const machine = radios.getByRole('radio', { name: '压面机' })
+    const stage = widget.getByRole('button', { name: '将修改带入消息' })
+    const composer = page.getByTestId('composer')
+    await expect(widget.locator('p')).toHaveText(['面粉 200 克', '擀薄后切条'])
+    expect((await people.boundingBox())!.y).toBeLessThan((await extra.boundingBox())!.y)
+    for (const target of [people, extra, hand, machine, stage]) {
+      expect((await target.boundingBox())!.height).toBeGreaterThanOrEqual(44)
+      expect((await target.boundingBox())!.width).toBeGreaterThanOrEqual(44)
+    }
+    await people.fill('3')
+    await extra.tap()
+    await expect(widget).toContainText('面粉 375 克')
+    await people.fill('')
+    await expect(widget.locator('p').first()).toHaveText('—')
+    await expect(stage).toBeDisabled()
+    await people.fill('3')
+    await people.press('Tab')
+    await expect(extra).toBeFocused()
+    await extra.press('Space')
+    await expect(widget).toContainText('面粉 300 克')
+    await extra.press('Tab')
+    await expect(hand).toBeFocused()
+    await hand.press('ArrowRight')
+    await expect(machine).toBeChecked()
+    await expect(machine).toBeFocused()
+    await expect(machine).toHaveCSS('outline-style', 'solid')
+    await expect(widget.locator('p')).toHaveText(['面粉 300 克', '从厚到薄压三遍'])
+    await stage.tap()
+    await expect(composer).not.toContainText('加量')
+    await extra.tap()
+    await expect(composer).not.toContainText('我的修改')
+    await radios.getByRole('radio', { name: '手工拉面' }).tap()
+    await expect(widget.locator('p')).toHaveText(['面粉 375 克', '抹油醒面后拉开'])
+    await stage.tap()
+    await expect(composer.getByRole('status').filter({ hasText: '我的修改' })).toHaveText('我的修改：\n人数：3\n加量：已勾选\n成型方式：手工拉面')
+    expect(await widget.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+    await page.screenshot({ path: test.info().outputPath('linked-touch.png') })
+  })
+})
+
+test.describe('login boundary', () => {
+  test.use({ locale: 'en-US' })
+  test('a replacement login cannot inherit an unsent preview', async ({ page, context, baseURL }) => {
+    await context.clearCookies()
+    await loginOwner(context, baseURL!)
+    const sentinel = `未发送-${crypto.randomUUID()}`
+    const hits: Array<string> = []
+    context.on('request', request => {
+      const payload = [request.url(), request.postData(), JSON.stringify(request.headers())].join('\n')
+      if (payload.includes(sentinel) || payload.includes(encodeURIComponent(sentinel))) {hits.push(request.method())}
+    })
+    const id = await withReply(page, baseURL!, question, answer, program)
+    await page.getByLabel('上午时间').fill(sentinel)
+    await page.getByRole('button', { name: 'Add changes to message' }).click()
+    await expect(page.getByTestId('composer')).toContainText(sentinel)
+    await loginOwner(context, baseURL!)
+    await page.bringToFront()
+    await signInAgain(page)
+    await page.goto(`/s/${id}`)
+    await expect(page.getByLabel('上午时间')).toHaveValue('09:30')
+    await expect(page.getByTestId('composer-input')).toHaveValue('')
+    await expect(page.getByTestId('send-button')).toBeDisabled()
+    await expect(page.getByTestId('composer')).not.toContainText(sentinel)
+    expect(hits).toEqual([])
+  })
 })

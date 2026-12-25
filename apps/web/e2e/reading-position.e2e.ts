@@ -466,7 +466,7 @@ test('seeks a far compact page with bounded versioned history; newer navigation 
   await ui.same(saved, 'position on a page outside the newest compact snapshot')
   expect(requestAfter(ui.reads[0])).toBe(Number(saved.id?.slice(1)) - 1)
   expect(await ui.settled()).toBeLessThanOrEqual(2)
-  expect(ui.reads.every((url) => url.searchParams.get('traceEpoch') === snapshot.traceEpoch && url.searchParams.get('compact') === '1' && url.searchParams.get('openui') === '1')).toBe(true)
+  expect(ui.reads.every((url) => url.searchParams.get('traceEpoch') === snapshot.traceEpoch && url.searchParams.get('compact') === '1' && url.searchParams.get('openui') === '2')).toBe(true)
   await shot(page, 'old-page-after-reload')
 
   const started = Promise.withResolvers<void>()
@@ -696,7 +696,7 @@ test.describe('scrolling pages a restored compact history window both ways', () 
       const checkReads = (reads: ReadonlyArray<URL>) => {
         for (const url of reads) {
           expect(url.searchParams.get('compact')).toBe('1')
-          expect(url.searchParams.get('openui')).toBe('1')
+          expect(url.searchParams.get('openui')).toBe('2')
           expect(url.searchParams.get('traceEpoch')).toBe(snapshot.traceEpoch)
         }
       }
