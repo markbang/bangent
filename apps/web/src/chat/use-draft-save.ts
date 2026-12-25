@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo } from 'react'
 import { api } from '../api'
-import { currentLogin, hasLogin, loginEnded, sameDocumentLogin } from '../api-fetch'
+import { currentLogin, fingerprint, hasLogin, loginEnded, sameDocumentLogin } from '../api-fetch'
 import { warn } from '../warn'
 
 type Draft = {
@@ -8,7 +8,8 @@ type Draft = {
   restore: (remote: string) => string
   edit: (text: string, remote: string | undefined) => void
   flush: (keepalive?: boolean) => Promise<void>
-  take: () => Promise<void> | undefined
+  take: () => Promise<string | undefined>
+  clearRestored: (base: string) => Promise<boolean>
   discard: () => void
 }
 
@@ -24,22 +25,40 @@ function openDraft(id: string): Draft {
   const current = () => scope === pending && login()
   let latest: string | undefined
   let confirmed: string | undefined
-  let writing: { controller: AbortController; done: Promise<unknown>; taken?: boolean } | undefined
+  let restored = false
+  let writing: { text: string; controller: AbortController; done: Promise<unknown>; taken?: boolean } | undefined
   const draft: Draft = {
     current,
     restore: (remote) => current() ? latest ?? remote : remote,
     edit(text, remote) {
-      if (latest === undefined) {confirmed = remote}
+      if (latest === undefined) {
+        confirmed = remote
+        restored = text === remote
+      } else if (latest !== text) {restored = false}
       latest = text
     },
-    take() {
-      // The versioned prompt conditionally consumes the matching server draft. Never queue an empty PUT.
+    async take() {
+      // Freeze this submission's base before later edits or snapshots can change it. Never queue an empty PUT.
+      const request = writing
+      let base = confirmed
+      restored = false
       latest = confirmed = ''
-      if (!writing) {return}
-      writing.taken = true
-      return writing.done.then(() => {}, () => {})
+      if (request) {
+        request.taken = true
+        const saved = await request.done.then(() => !request.controller.signal.aborted, () => false)
+        if (saved) {base = request.text}
+      }
+      return base === undefined ? undefined : fingerprint(base).catch(() => undefined)
+    },
+    async clearRestored(base) {
+      if (!restored || !latest || await fingerprint(latest).catch(() => undefined) !== base) {return false}
+      if (!restored || !current()) {return false}
+      restored = false
+      latest = confirmed = ''
+      return true
     },
     discard() {
+      restored = false
       latest = undefined
       writing?.controller.abort()
       if (pending.get(id) === draft) {pending.delete(id)}
@@ -54,7 +73,7 @@ function openDraft(id: string): Draft {
       } else if (latest === confirmed) {return}
       const text = latest
       const controller = new AbortController()
-      const request = { controller, done: api.sessions.saveDraft(id, text, { keepalive, signal: controller.signal }), taken: false }
+      const request = { text, controller, done: api.sessions.saveDraft(id, text, { keepalive, signal: controller.signal }), taken: false }
       writing = request
       pending.set(id, draft)
       try {
@@ -99,6 +118,7 @@ export function useDraftSave(sessionId: string | undefined, text: string, loaded
     restore: (remote: string) => draft?.restore(remote) ?? remote,
     flush: () => {if (loaded) {void draft?.flush()}},
     take: () => draft?.take(),
+    clearRestored: (base: string) => draft?.clearRestored(base),
     discard: () => draft?.discard(),
   }
 }

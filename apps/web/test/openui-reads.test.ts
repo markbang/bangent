@@ -105,12 +105,16 @@ test('versioned edits fail closed on old servers and never ride a queued prompt'
   const edit = { requestId: 'send', text: 'ordinary', answerEdit }
   await expect(api.prompt('chat', edit)).rejects.toThrow('Unknown mode')
   expect(() => api.prompt('chat', { ...edit, behavior: 'followUp' })).toThrow()
+  const draftBase = 'a'.repeat(64)
+  await expect(api.prompt('chat', { ...edit, draftBase })).rejects.toThrow('Unknown mode')
+  expect(() => api.prompt('chat', { text: 'ordinary', draftBase })).toThrow()
   expect(() => api.prompt('chat', { text: 'no id', answerEdit })).toThrow()
   await api.prompt('chat', { text: 'ordinary' })
   await api.changeAnswer('chat', { ...base, action: 'accept', requestId: 'apply', proposalId: 'proposal' })
   await api.changeAnswer('chat', { ...base, action: 'undo', requestId: 'undo', undoId: 'previous' })
   expect(sent).toEqual([
     { url: `${path}/prompt`, body: { ...edit, behavior: 'answerEdit' } },
+    { url: `${path}/prompt`, body: { ...edit, draftBase, behavior: 'answerEdit' } },
     { url: `${path}/prompt`, body: { text: 'ordinary' } },
     { url: `${path}/answer`, body: { ...base, action: 'accept', requestId: 'apply', proposalId: 'proposal' } },
     { url: `${path}/answer`, body: { ...base, action: 'undo', requestId: 'undo', undoId: 'previous' } },

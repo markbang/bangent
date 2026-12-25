@@ -59,6 +59,7 @@ import { TranscriptSearchBar } from './transcript-search-bar'
 import { outputSpeed } from './usage'
 import { useSessionStats } from './use-session-stats'
 import { useFirstMemory, useSubmissions } from './use-submissions'
+import type { PendingSubmission } from './use-submissions'
 import { FirstMemory } from './first-memory-view'
 import { useLiveSessions } from './session-list-provider'
 import { styles } from './chat-page-styles'
@@ -914,8 +915,13 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
     reading.cancel()
     reading.record(true, true)
     scrollOnSend()
-    const edit = edits && { answerEdit: edits.answerEdit, preview: edits.text, draftWrite: draftSave.take() }
+    const edit = edits && { answerEdit: edits.answerEdit, preview: edits.text, draftBase: draftSave.take() }
     void submit({ id: crypto.randomUUID(), session: sessionId, text, files: attachments, behavior, edit })
+  }
+
+  const retrySubmission = async (item: PendingSubmission) => {
+    const accepted = await retry(item)
+    if (accepted && await draftSave.clearRestored(accepted) && isCurrent()) {setDraft('')}
   }
 
   const stop = () => {
@@ -1340,7 +1346,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
                       if (next) {composerInput.current?.focus()}
                     } }}>
                       <MessageList view={transcriptWindow.view ?? emptyTranscript} sessionId={sessionId} base={transcriptWindow.base}
-                        {...(!transcriptWindow.apart && { awaiting: awaitingResponse, retry, ...(pending.length > 0 && { pending }) })}
+                        {...(!transcriptWindow.apart && { awaiting: awaitingResponse, retry: item => void retrySubmission(item), ...(pending.length > 0 && { pending }) })}
                         restore={editorDisabled || !!edits || !!prompt || !!attachments.length ? undefined : item => {
                           if (!item.edit || !isCurrent()) {return}
                           replaceDraft(item.text)

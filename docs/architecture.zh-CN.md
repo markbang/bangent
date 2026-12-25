@@ -56,6 +56,8 @@ Pi 的工具定义保持不变，只有底层操作转到 sandbox 执行：`bash
 
 **发送手改。** 未发修改不进同步草稿。用户明确发送时，`POST /api/sessions/:id/prompt` 同时提交 `requestId`、`text`（只放普通输入，可为空）、可选的 `attachments`、`answerEdit: { id, revision, changes: [{ name, value }] }` 和 `behavior: 'answerEdit'`。SDK 的 `sessions.prompt` 自动设置此模式。不能带命令或排队。用 [`answerEditText`](../packages/protocol/src/current-answer.ts) 预览，结果为空则不提交。Pi 在输入后追加可读的修改内容，记入会话后返回 `{ disposition: 'started' }`。
 
+**清理草稿。** 仅 `answerEdit` 模式可带 `draftBase`：发送方上次恢复或成功同步的普通草稿，按原样 UTF-8 文本（含空白和可见文件引用）计算 SHA-256 小写十六进制摘要。不确定时省略。预览和附件不参与。重试沿用原值。首次接纳时只清除匹配的草稿；省略摘要时沿用原有的同句检查。摘要不进入 Pi 消息。
+
 **应用或撤销。** 用户确认后，`POST /api/sessions/:id/answer`（SDK：`sessions.changeAnswer`）提交 `id`、`revision`、`requestId`，另带 `action: 'accept'` 和 `proposalId`，或 `action: 'undo'` 和 `undoId`。只引用当前可用的操作，不回传替换值。两者都追加可读记录并返回 `{ currentAnswer }`，不请求模型。撤销只恢复该项原值；后来手改同一项并发送后，原撤销操作失效。
 
 两种写入都用当前稿的 `id` 和 `revision`，每次操作新建 `requestId`，仅原样重试时复用。请求被拒或服务端不支持时，保留未发修改，不可改成只发正文。遇到 `409`（如忙碌或版本过期），重读当前稿再核对。

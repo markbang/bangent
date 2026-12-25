@@ -14,7 +14,7 @@ import { shellCommand } from './composer-model'
 
 type Submission = {
   id: string; session: string; text: string; files: ReadonlyArray<File>; behavior?: 'followUp'
-  edit?: { answerEdit: AnswerEdit; preview: string; draftWrite?: Promise<void> }
+  edit?: { answerEdit: AnswerEdit; preview: string; draftBase?: Promise<string | undefined> }
 }
 export type PendingSubmission = Submission & { attachmentIds?: Array<string> } & (
   { status: 'sending' | 'unconfirmed' } | { status: 'failed'; error: string }
@@ -146,11 +146,11 @@ export function useSubmissions(session: string | undefined, receipts: ReadonlyAr
       fail(error)
       return
     }
-    if (edit?.draftWrite) {await edit.draftWrite}
+    const draftBase = edit && await edit.draftBase
     if (!current.current.includes(sending)) {return}
     const shell = files.length || edit ? undefined : shellCommand(text)
     const prompt = promptAttempt(api.sessions, item.session, {
-      requestId: id, text, attachments: attachmentIds, behavior, ...(edit && { answerEdit: edit.answerEdit }),
+      requestId: id, text, attachments: attachmentIds, behavior, ...(edit && { answerEdit: edit.answerEdit, draftBase }),
       timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     }, page)
     const attempt = shell
@@ -164,7 +164,7 @@ export function useSubmissions(session: string | undefined, receipts: ReadonlyAr
     if (delivery.status === 'delivered') {
       if (edit || received()) {replace()}
       refreshPage()
-      return
+      return draftBase
     }
     if (delivery.status === 'undelivered' && !files.length && !shell && !text.startsWith('/')) {
       replace({ ...sending, attachmentIds, status: 'unconfirmed' })
@@ -188,7 +188,7 @@ export function useSubmissions(session: string | undefined, receipts: ReadonlyAr
   const retry = useCallback((item: PendingSubmission) => {
     const feed = feedRef.current
     if (item.status === 'sending' || item.session !== feed.session || !current.current.includes(item) || (!item.edit && feed.hasReceipt(item.session, item.id))) {return}
-    void send(item)
+    return send(item)
   }, [current, feedRef, send])
 
   const discard = () => update(rows => rows.some(row => row.session === session) ? rows.filter(row => row.session !== session) : rows)

@@ -71,7 +71,10 @@ const jsonBody = (method: string, body: unknown, options?: CallOptions): Request
 
 // A server that predates edits ignores unknown properties, but rejects unknown prompt modes.
 function promptRequest(body: PromptBody) {
-  if (body.answerEdit === undefined) {return jsonBody('POST', body)}
+  if (body.answerEdit === undefined) {
+    if (body.draftBase !== undefined) {throw new Error('Only an answer edit can consume a saved draft.')}
+    return jsonBody('POST', body)
+  }
   if (body.behavior !== undefined || !body.requestId) {throw new Error('Submit changes separately with a request id.')}
   return jsonBody('POST', { ...body, behavior: 'answerEdit' })
 }

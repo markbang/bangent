@@ -494,6 +494,93 @@ test.describe('edits across updates', () => {
   }
 })
 
+test.describe('draft ownership', () => {
+  const original = '  九点出发  '
+  const updated = '十点半出发'
+  async function prepare(page: Page, baseURL: string) {
+    const id = await withReply(page, baseURL, question, tripAnswer, trip)
+    const input = page.getByTestId('composer-input')
+    const saves: Array<string> = []
+    page.on('request', request => {
+      if (request.url().endsWith(`/sessions/${id}/draft`)) {saves.push(request.postDataJSON().draft)}
+    })
+    await page.getByLabel('上午出发').fill('10:30')
+    await page.getByRole('button', { name: '将修改带入消息' }).click()
+    const saved = page.waitForResponse(`**/sessions/${id}/draft`)
+    await input.fill(original)
+    expect((await saved).ok()).toBe(true)
+    return { id, input, saves }
+  }
+
+  for (const [last, remote] of [[updated, ''], ['', ''], [updated, updated]]) {
+    test(`on send of "${last}" consume only the confirmed draft, leaving "${remote}"`, async ({ page, baseURL }) => {
+      const { id, input, saves } = await prepare(page, baseURL!)
+      const api = (await ownerClient(page.context(), baseURL!)).sessions
+      if (remote) {await api.saveDraft(id, remote)}
+      const sent = page.waitForResponse(`**/sessions/${id}/prompt`)
+      await input.fill(last)
+      await page.getByTestId('send-button').click()
+      const response = await sent
+      expect(response.ok()).toBe(true)
+      await page.reload()
+      await expect(input).toBeEnabled()
+      await expect(page.getByTestId('user-message').last()).toHaveText([last, '上午出发：10:30'].filter(Boolean).join('\n\n'))
+      await page.screenshot({ path: test.info().outputPath('reopened.png') })
+      await expect(input).toHaveValue(remote)
+      expect(saves).toEqual([original])
+      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(original))
+      expect(response.request().postDataJSON()).toMatchObject({ text: last, draftBase: Buffer.from(digest).toString('hex') })
+    })
+  }
+
+  for (const later of ['', '下一次再聊']) {
+    test(`retry after leaving and returning keeps only the later draft "${later}"`, async ({ page, baseURL }) => {
+      const api = (await ownerClient(page.context(), baseURL!)).sessions
+      const other = await api.create({ project: 'app' })
+      const title = `暂存行程 ${other.id.slice(0, 8)}`
+      await api.prompt(other.id, { text: title })
+      const { id, input, saves } = await prepare(page, baseURL!)
+      const pending = page.getByTestId('pending-message')
+      const attempts: Array<{ requestId: string }> = []
+      const release = Promise.withResolvers<void>()
+      await page.route(`**/sessions/${id}/prompt`, async route => {
+        attempts.push(route.request().postDataJSON())
+        if (attempts.length === 1) {
+          await route.fulfill({ status: 409, json: { error: { code: 'pi-refused', message: '请重试发送' } } })
+        } else {
+          await release.promise
+          await route.continue()
+        }
+      })
+      await page.getByTestId('send-button').click()
+      await expect(pending).toContainText('修改未被接受')
+      expect((await api.get(id)).draft).toBe(original)
+      await page.locator('aside').getByTestId('session-row').filter({ hasText: title }).click()
+      await expect(page).toHaveURL(`/s/${other.id}`)
+      await expect(input).toBeEnabled()
+      await page.goBack()
+      await expect(input).toHaveValue(original)
+      const retry = page.waitForRequest(`**/sessions/${id}/prompt`)
+      await pending.getByRole('button', { name: '重试' }).click()
+      await retry
+      if (later) {
+        await input.fill(later)
+        await page.getByTestId('attach-input').setInputFiles({ name: '下一趟.txt', mimeType: 'text/plain', buffer: Buffer.from('路线') })
+      }
+      release.resolve()
+      await expect(pending).toHaveCount(0)
+      await expect(page.getByTestId('user-message')).toHaveText([question, `${original.trim()}\n\n上午出发：10:30`])
+      expect(attempts[0].requestId).toBeTruthy()
+      expect(attempts).toEqual([attempts[0], attempts[0]])
+      await page.screenshot({ path: test.info().outputPath('retried.png') })
+      await expect(input).toHaveValue(later)
+      if (later) {await expect(page.getByTestId('attachment-name')).toHaveText('下一趟.txt')}
+      else {await expect(page.getByTestId('send-button')).toBeDisabled()}
+      expect(saves).not.toContain('')
+    })
+  }
+})
+
 test.describe('narrow touch layout', () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, colorScheme: 'dark' })
 
