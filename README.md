@@ -20,7 +20,9 @@ If the start time is editable, try 10:30. That's local: it doesn't call Pi or sy
 
 Asking about rain doesn't approve a change. If Pi suggests replacing the afternoon walk with a museum visit, check the item and its new value before choosing **Apply change**. While available, **Undo change** restores just that item, not the start time. Neither button calls the model.
 
-Bangent supports a subset of [Open Intelligent UI](https://github.com/thesysdev/open-intelligent-ui): short text and number inputs, checkboxes, single choices and local calculations. Controls can't run code, open links or fetch data. Older clients show new replies as text. If generation stops or the controls can't be displayed, you get the available text or a retry notice. Requested code stays code. Older controls without **Add changes to message** are local only.
+Only replies with **Add changes to message** let you send edits; once you’ve sent or applied a change, new tasks in the same chat offer only local adjustments or text, so you can start a new chat if you want to submit edits separately.
+
+Bangent supports a subset of [Open Intelligent UI](https://github.com/thesysdev/open-intelligent-ui): short text and number inputs, checkboxes, single choices and local calculations. Controls can't run code, open links or fetch data. Older clients show new replies as text. If generation stops or the controls can't be displayed, you get the available text or a retry notice. Requested code stays code.
 
 ## Ask for a follow-up in chat
 
