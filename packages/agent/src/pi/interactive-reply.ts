@@ -21,6 +21,7 @@ function pendingStart(text: string) {
 /** One boundary per Pi run, shared by the final message hook and the pre-replay stream filter. */
 export class InteractiveReply {
   #marker = ''
+  #editing = false
   #slot = -1
   #before: string | undefined = ''
   #pending: string | undefined = ''
@@ -56,6 +57,7 @@ export class InteractiveReply {
       }
     })
     pi.on('message_end', ({ message }, ctx) => {
+      if (message.role === 'user') {this.#editing = !!this.pendingEdit}
       if (message.role === 'user' && this.pendingEdit) {
         const { text, write } = this.pendingEdit
         this.pendingEdit = undefined
@@ -88,7 +90,8 @@ export class InteractiveReply {
         const bangentProposal = replacement(program, branchAnswer(ctx.sessionManager.getBranch()))
         return { message: { ...plain, content, ...(bangentProposal && { bangentProposal }) } }
       }
-      const fields = valid && parseViewProgram(program)?.fields
+      // A reply to an explicit edit may propose one further change, never replace the submitted draft.
+      const fields = valid && !this.#editing && parseViewProgram(program)?.fields
       const unique = fields && new Set(fields.map(field => field.label.trim())).size === fields.length
       return { message: { ...plain, content, ...(fields && { bangentView: { version: 2, program, ...(unique && { id: crypto.randomUUID() }) } }) } }
     })

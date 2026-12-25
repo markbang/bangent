@@ -58,7 +58,7 @@ export function savedWrite(entry: SessionEntry) {
 }
 
 export function isProposal(value: unknown): value is AnswerProposal {
-  return base(value) && typeof value.proposalId === 'string' && change(value.change)
+  return base(value) && Object.keys(value).length === 4 && typeof value.proposalId === 'string' && change(value.change)
 }
 
 export function fingerprint(...parts: Array<unknown>) {
@@ -116,7 +116,8 @@ export function branchAnswer(entries: Array<SessionEntry>): CurrentAnswer | unde
         current = update && apply(current, update)
         if (!current) {return}
       } else {delete current.proposal}
-    } else if (message.role === 'assistant' && message.stopReason === 'stop' && 'bangentProposal' in message) {
+    } else if (message.role === 'assistant' && message.stopReason === 'stop' && 'bangentProposal' in message &&
+      message.content.some(part => part.type === 'text' && part.text.trim()) && !message.content.some(part => part.type === 'toolCall')) {
       const proposal = message.bangentProposal
       if (isProposal(proposal) && proposal.id === current.id && proposal.revision === current.revision && answerEditText(current, [proposal.change])) {
         current.proposal = { proposalId: proposal.proposalId, change: proposal.change }
