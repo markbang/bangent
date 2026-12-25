@@ -1,6 +1,6 @@
 import { afterEach, expect, spyOn, test } from 'bun:test'
 import { answerEditText, answerReaderHeader, applyRecord, loginGenerationHeader, paths } from '@bangent/protocol'
-import type { CurrentAnswer, ForkPoints, SessionAnswer, SessionHistory, SessionSearchAnswer, SessionSnapshot } from '@bangent/protocol'
+import type { AttachmentAnswer, CurrentAnswer, ForkPoints, SessionAnswer, SessionHistory, SessionSearchAnswer, SessionSnapshot } from '@bangent/protocol'
 import { agentDirOf, boot, cleanup, follow, frames, parseTestBody, put, tempBase } from './helpers'
 import type { Booted, Frame } from './helpers'
 import { ownerEmail, ownerPassword } from './auth/helpers'
@@ -522,14 +522,115 @@ test('clone, fork and compaction use Pi history, not the latest live view or the
   } finally {await server.close()}
 }, 30_000)
 
+const synced = '  此前的未发输入 🌱\n@notes.txt  '
+const draftBase = new Bun.CryptoHasher('sha256').update(synced).digest('hex')
+
+for (const text of ['改过的输入', '']) {
+  test(`an edit with ${text ? 'changed' : 'deleted'} input consumes the last synchronized draft before the response, only once`, async () => {
+    const base = fixture([trip, '收到。'])
+    let server = await boot(base, { env })
+    try {
+      const id = await server.session()
+      await ask(server, id, task)
+      const initial = await current(server, id)
+      const edit = { requestId: 'manual', behavior: 'answerEdit', text, draftBase, answerEdit: { ...baseline(initial), changes: [{ name: 'time', value: '10:30' }] } }
+      const post = () => server.call('POST', paths.prompt(id), edit)
+      const save = () => server.call('PUT', paths.draft(id), { draft: synced })
+      expect((await save()).status).toBe(200)
+      expect((await post()).status).toBe(200)
+      await server.stopForRestart()
+      server = await boot(base, { env })
+      await server.resumed
+      const snapshot = await server.snapshot(id)
+      expect(snapshot.draft).toBe('')
+      expect(snapshot.view.promptReceipts.filter(item => item === edit.requestId)).toHaveLength(1)
+      expect(values(await current(server, id)).time).toBe('10:30')
+      expect((await save()).status).toBe(200)
+      expect((await post()).status).toBe(200)
+      expect((await server.call('POST', paths.prompt(id), { ...edit, requestId: 'late' })).status).toBe(409)
+      expect((await server.snapshot(id)).draft).toBe(synced)
+      const file = server.pi.hosts.get(id)?.sessionFile
+      if (!file) {throw new Error('Expected Pi file')}
+      const disk = await Bun.file(file).text()
+      expect(disk).toContain(JSON.stringify([text, '上午出发：10:30'].filter(Boolean).join('\n\n')))
+      expect(disk.match(/"bangentChange"/g)).toHaveLength(1)
+      for (const output of [disk, await Bun.file(`${base}/requests.json`).text()]) {
+        expect(output).not.toContain('此前的未发输入')
+        expect(output).not.toContain(draftBase)
+      }
+    } finally {await server.close()}
+  }, 20_000)
+}
+
+test('the draft baseline is edit-only, exact, and takes precedence even if another window saved the outgoing text', async () => {
+  const base = fixture([trip, '收到。'])
+  const server = await boot(base, { env })
+  try {
+    const id = await server.session()
+    await ask(server, id, task)
+    const initial = await current(server, id)
+    const text = '他窗最后写入。'
+    const edit = { requestId: 'manual', behavior: 'answerEdit', text, draftBase, answerEdit: { ...baseline(initial), changes: [{ name: 'time', value: '10:30' }] } }
+    const post = (body: unknown) => server.call('POST', paths.prompt(id), body)
+    await server.call('PUT', paths.draft(id), { draft: text })
+    for (const invalid of [draftBase.toUpperCase(), draftBase.slice(1), '', 1, null]) {
+      expect((await post({ ...edit, draftBase: invalid })).status).toBe(400)
+    }
+    expect((await post({ text, draftBase })).status).toBe(400)
+    const before = await server.snapshot(id)
+    expect((await post(edit)).status).toBe(200)
+    await events(server, id, before.cursor ?? '')
+    expect((await server.snapshot(id)).draft).toBe(text)
+    const requests = await Bun.file(`${base}/requests.json`).text()
+    expect(requests).not.toContain(draftBase)
+    expect(requests).toContain('上午出发：10:30')
+  } finally {await server.close()}
+}, 15_000)
+
+test('a Pi image prompt stores the edit on the same message before its reply is done', async () => {
+  const base = fixture([trip, proposal], true)
+  const server = await boot(base, { env })
+  try {
+    const id = await server.session()
+    await ask(server, id, task)
+    const initial = await current(server, id)
+    const form = new FormData()
+    const png = new Uint8Array(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64'))
+    form.append('file', new File([png], 'dot.png', { type: 'image/png' }))
+    const upload = await server.app.fetch(new Request(`http://localhost${paths.attachments(id)}`, { method: 'POST', body: form }))
+    expect(upload.status).toBe(201)
+    const attachments = [parseTestBody<AttachmentAnswer>(await upload.text()).attachment.id]
+    const edit = { requestId: 'with-image', behavior: 'answerEdit', text: '', attachments, answerEdit: { ...baseline(initial), changes: [{ name: 'time', value: '10:30' }] } }
+    const from = await server.snapshot(id)
+    expect((await server.call('POST', paths.prompt(id), edit)).status).toBe(200)
+    const file = server.pi.hosts.get(id)?.sessionFile
+    if (!file) {throw new Error('Expected Pi file')}
+    const last = (await Bun.file(file).text()).trim().split('\n').reverse().map(line => parseTestBody<{ type: string; message?: unknown }>(line)).find(entry => entry.type === 'message')
+    expect(last?.message).toMatchObject({ role: 'user', content: [{ text: '上午出发：10:30' }, { type: 'image' }], bangentChange: { requestId: edit.requestId } })
+    expect((await server.snapshot(id)).view.running).toBe(true)
+    const replay = await events(server, id, from.cursor ?? '')
+    for (const { record } of replay) {
+      if (record.type !== 'message_update') {continue}
+      expect(record).not.toHaveProperty('message')
+      expect(record.assistantMessageEvent).not.toHaveProperty('partial')
+    }
+    expect(values(await current(server, id)).time).toBe('10:30')
+  } finally {await server.close()}
+}, 20_000)
+
 test('intercepted input is not a receipt, and a concurrently synchronized draft survives an accepted prompt and Stop', async () => {
   const base = fixture([trip, proposal], true)
   put(`${agentDirOf(base)}/extensions/hold.ts`, `export default function (pi) {
     let count = 0
-    pi.on('input', async (_, ctx) => {
+    pi.on('input', async (event, ctx) => {
+      if (event.source !== 'rpc') return
       count++
       if (count === 2) return { action: 'handled' }
-      if (count === 3) await ctx.ui.confirm('Test', 'Continue?')
+      if (count === 3) return { action: 'transform', text: 'not the submitted change' }
+      if (count === 4) {
+        pi.sendUserMessage('extension delivery')
+        await ctx.ui.confirm('Test', 'Continue?')
+      }
     })
   }`)
   let server = await boot(base, { env })
@@ -538,22 +639,27 @@ test('intercepted input is not a receipt, and a concurrently synchronized draft 
     await ask(server, id, task)
     const initial = await current(server, id)
     const text = '只改下午。'
-    const edit = { requestId: 'held', behavior: 'answerEdit', text, answerEdit: { ...baseline(initial), changes: [{ name: 'time', value: '10:30' }] } }
-    await server.call('PUT', paths.draft(id), { draft: text })
+    const edit = { requestId: 'held', behavior: 'answerEdit', text, draftBase, answerEdit: { ...baseline(initial), changes: [{ name: 'time', value: '10:30' }] } }
+    await server.call('PUT', paths.draft(id), { draft: synced })
+    expect((await server.call('POST', paths.prompt(id), edit)).status).toBe(409)
     expect((await server.call('POST', paths.prompt(id), edit)).status).toBe(409)
     const from = await server.snapshot(id)
     expect(from.view.promptReceipts).not.toContain(edit.requestId)
-    expect(from.draft).toBe(text)
-    expect(JSON.stringify(from)).not.toContain('10:30')
+    expect(from.draft).toBe(synced)
+    expect(JSON.stringify(from)).not.toMatch(/10:30|not the submitted change/)
     expect(await current(server, id)).toEqual(initial)
     const pending = server.call('POST', paths.prompt(id), edit)
     const dialog = await follow(server, id, view => !!view.dialogs.length, { from })
     expect(dialog.view.promptReceipts).not.toContain(edit.requestId)
     expect((await server.call('POST', paths.prompt(id), { ...edit, requestId: 'race' })).status).toBe(409)
+    expect((await server.call('POST', paths.clone(id))).status).toBe(409)
+    const points = (await server.call<ForkPoints>('GET', paths.forkPoints(id))).body.messages
+    expect((await server.call('POST', paths.fork(id), { entryId: points[0].entryId })).status).toBe(409)
     await server.call('PUT', paths.draft(id), { draft: '来自另一窗口的新草稿' })
     expect((await server.call('POST', paths.ui(id, dialog.view.dialogs[0].id), { confirmed: true })).status).toBe(200)
     expect((await pending).status).toBe(200)
-    const replay = await events(server, id, dialog.last, capable, true)
+    const replay = await events(server, id, from.cursor ?? '', capable, true)
+    expect(JSON.stringify(replay)).toContain('Extension message not sent')
     expect(replay.filter(frame => frame.record.type === 'bangent_prompt_taken')).toHaveLength(1)
     expect(JSON.stringify(replay)).not.toMatch(/Replace\(|bangentChange|bangentProposal/)
     const retained = await current(server, id)
@@ -629,7 +735,7 @@ test('only readable exchanges reach the memory extractor, including confirmation
 }, 15_000)
 
 test('an entire redraw in reply to a field edit never overwrites the explicit change; invalid suggestions stay prose', async () => {
-  const base = fixture([trip, trip, proposal.replace('下午', '晚上').replace('"下午"', '"晚上"'), proposal.replace('"去茶室"', '123'), proposal.replace('⟪/view⟫', 'Replace("午餐", "吃饭")\n⟪/view⟫')])
+  const base = fixture([trip, trip, proposal.replace('下午', '晚上').replace('"下午"', '"晚上"'), proposal.replace('"去茶室"', '123'), proposal.replace('⟪/view⟫', 'Replace("午餐", "吃饭")\n⟪/view⟫'), proposal.slice(0, -9), proposal])
   const server = await boot(base, { env })
   try {
     const id = await server.session()
@@ -643,13 +749,115 @@ test('an entire redraw in reply to a field edit never overwrites the explicit ch
     expect(sent.id).toBe(initial.id)
     expect(values(sent).time).toBe('10:30')
     expect(await read(server, id)).not.toHaveProperty('bangentView')
-    for (const prompt of ['给个其他方案。', '再换一个。', '只动一处。']) {
+    for (const prompt of ['给个其他方案。', '再换一个。', '只动一处。', '还有其他选择吗？']) {
       await ask(server, id, prompt)
       expect(await current(server, id)).toEqual(sent)
       expect(JSON.stringify(await read(server, id))).not.toMatch(privateDraft)
     }
+    await ask(server, id, '只改下午。')
+    expect(await current(server, id)).toMatchObject({ ...sent, proposal: { change: { name: 'plan', value: '去茶室' } } })
   } finally {await server.close()}
 }, 15_000)
+
+test('a broken new view ends the previous task for facts and proposals, including after a restart and clone', async () => {
+  const invalid = `请于 18 日前完成支付。\n<marker>\nroot = Col([a])\n$date = "mailto:invalid"\na = Input($date, "日期", "text")\n⟪/view⟫`
+  const change = `建议 20 日。\n<marker>\nReplace("日期", "20 日")\n⟪/view⟫`
+  const base = fixture([trip.replace('上午出发', '日期'), invalid, change, change, recipe])
+  let server = await boot(base, { env })
+  try {
+    const id = await server.session()
+    await ask(server, id, task)
+    const original = await current(server, id)
+    await ask(server, id, '写一封催款邮件。')
+    expect(await read(server, id)).toMatchObject({ content: [{ text: '请于 18 日前完成支付。' }] })
+    expect(await read(server, id)).not.toHaveProperty('bangentView')
+    await server.close()
+    server = await boot(base, { env })
+    const copy = (await server.call<SessionAnswer>('POST', paths.clone(id))).body.session.id
+    for (const session of [id, copy]) {
+      await ask(server, session, '改成 20 日。')
+      expect(await read(server, session)).not.toHaveProperty('bangentProposal')
+      const snapshot = (await server.call<SessionSnapshot>('GET', `${paths.session(session)}?${capable}`)).body
+      expect(snapshot.view.currentAnswer).toBeUndefined()
+      expect(JSON.stringify(await server.snapshot(session))).not.toMatch(privateDraft)
+    }
+    const log = parseTestBody<Array<{ messages: Array<unknown> }>>(await Bun.file(`${base}/requests.json`).text())
+    expect(log).toHaveLength(4)
+    expect(JSON.stringify(log.slice(2).map(row => row.messages))).not.toMatch(/Current draft facts|bangentView|mailto:/)
+    await ask(server, id, '两人要多少面粉？')
+    expect((await current(server, id)).id).not.toBe(original.id)
+  } finally {await server.close()}
+}, 20_000)
+
+test('a confirmed field is not a target for a different task with a coincident label or a truncated view', async () => {
+  const next = `下午开会。\n<marker>\nroot = Col([a])\n$event = "开会"\na = Input($event, "下午", "text")\n⟪/view⟫`
+  const base = fixture([trip, '收到。', next, proposal, '收到。', next.split('⟪/')[0], proposal])
+  let server = await boot(base, { env })
+  try {
+    const id = await server.session()
+    await ask(server, id, task)
+    for (const value of ['10:30', '10:45']) {
+      const initial = await current(server, id)
+      const edit = { requestId: `manual${value.replace(':', '')}`, behavior: 'answerEdit', text: '', answerEdit: { ...baseline(initial), changes: [{ name: 'time', value }] } }
+      const from = await server.snapshot(id)
+      expect((await server.call('POST', paths.prompt(id), edit)).status).toBe(200)
+      await events(server, id, from.cursor ?? '')
+      const sent = await current(server, id)
+      expect(values(sent).time).toBe(value)
+      const { seen } = await ask(server, id, '再安排一天工作日会议。')
+      expect(JSON.stringify(seen)).not.toContain('detached')
+      expect(await read(server, id)).not.toHaveProperty('bangentView')
+      await server.close()
+      server = await boot(base, { env })
+      await ask(server, id, '换个场地？')
+      expect(await read(server, id)).not.toHaveProperty('bangentProposal')
+      expect(await current(server, id)).toEqual(sent)
+      const log = parseTestBody<Array<{ messages: Array<unknown> }>>(await Bun.file(`${base}/requests.json`).text())
+      expect(JSON.stringify(log.at(-1)?.messages)).not.toMatch(/Current draft facts|bangentView|detached/)
+      expect(JSON.stringify(log.at(-3)?.messages)).toContain(`Current draft facts:\\n上午出发：${value}`)
+    }
+  } finally {await server.close()}
+}, 20_000)
+
+test('later whole views cannot reset a confirmed draft, including its undo, after a restart', async () => {
+  const base = fixture([trip, proposal, trip, '按新时间出发。', recipe, proposal])
+  let server = await boot(base, { env })
+  try {
+    const id = await server.session()
+    await ask(server, id, task)
+    const initial = await current(server, id)
+    const edit = { requestId: 'adjust', behavior: 'answerEdit', text: '只改下午。', answerEdit: { ...baseline(initial), changes: [{ name: 'time', value: '10:30' }] } }
+    const from = await server.snapshot(id)
+    expect((await server.call('POST', paths.prompt(id), edit)).status).toBe(200)
+    await events(server, id, from.cursor ?? '')
+    const proposed = await current(server, id)
+    const action = { ...baseline(proposed), action: 'accept', requestId: 'go', proposalId: proposed.proposal?.proposalId }
+    expect((await server.call('POST', paths.answer(id), action)).status).toBe(200)
+    const accepted = await current(server, id)
+    await server.close()
+    server = await boot(base, { env })
+    await ask(server, id, '如果下午下雨呢？')
+    expect(await current(server, id)).toEqual(accepted)
+    expect(await read(server, id)).not.toHaveProperty('bangentView')
+    await ask(server, id, '现在几点出发？')
+    await ask(server, id, '两人要多少面粉？')
+    const local = await read(server, id)
+    expect(local).toMatchObject({ bangentView: { program: quantities } })
+    expect(local).not.toHaveProperty('bangentView.id')
+    expect(await current(server, id)).toEqual(accepted)
+    await server.close()
+    server = await boot(base, { env })
+    expect(await current(server, id)).toEqual(accepted)
+    await ask(server, id, '还可以怎么改？')
+    expect(await read(server, id)).not.toHaveProperty('bangentProposal')
+    const log = parseTestBody<Array<{ messages: Array<unknown> }>>(await Bun.file(`${base}/requests.json`).text())
+    expect(log[3].messages).toContainEqual(expect.objectContaining({ content: 'Current draft facts:\n上午出发：10:30\n午餐：吃面\n下午：去茶室' }))
+    expect(JSON.stringify(log[5].messages)).not.toMatch(/Current draft facts|bangentView|\$count/)
+    const undo = { ...baseline(accepted), action: 'undo', requestId: 'undo', undoId: accepted.undo?.undoId }
+    expect((await server.call('POST', paths.answer(id), undo)).status).toBe(200)
+    expect(values(await current(server, id))).toEqual({ time: '10:30', food: '吃面', plan: '游湖' })
+  } finally {await server.close()}
+}, 20_000)
 
 test('Stop in the view does not expose the fragment or publish a partial program', async () => {
   const server = await boot(fixture([view], true), { env })

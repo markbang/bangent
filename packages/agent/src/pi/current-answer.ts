@@ -13,7 +13,7 @@ export type AnswerWrite = AnswerEdit & {
 type Candidate = {
   id?: unknown; revision?: unknown; changes?: unknown; name?: unknown; value?: unknown; action?: unknown
   requestId?: unknown; proposalId?: unknown; undoId?: unknown; change?: unknown; fingerprint?: unknown
-  next?: unknown; version?: unknown; program?: unknown
+  next?: unknown; version?: unknown; program?: unknown; detached?: unknown
 }
 
 function object(value: unknown): value is Candidate {
@@ -92,13 +92,15 @@ function apply(current: CurrentAnswer, update: AnswerWrite): CurrentAnswer | und
 }
 
 /** Read the active branch, including entries hidden by compaction. A damaged latest draft must not revive an old one. */
-export function branchAnswer(entries: Array<SessionEntry>): CurrentAnswer | undefined {
+export function branchAnswer(entries: Array<SessionEntry>, audience: 'owner' | 'model' = 'owner'): CurrentAnswer | undefined {
   let start = entries.length
+  let detached = false
   let current: CurrentAnswer | undefined
   while (start > 0) {
     const entry = entries[--start]
     if (entry.type !== 'message' || entry.message.role !== 'assistant' || !('bangentView' in entry.message)) {continue}
     const view = entry.message.bangentView
+    if (object(view) && view.detached === true) {continue}
     if (entry.message.stopReason !== 'stop' || !object(view) || view.version !== 2 || typeof view.id !== 'string' || !view.id || typeof view.program !== 'string') {return}
     if (!entry.message.content.some(part => part.type === 'text' && part.text.trim()) || entry.message.content.some(part => part.type === 'toolCall')) {return}
     const fields = parseViewProgram(view.program)?.fields
@@ -115,8 +117,14 @@ export function branchAnswer(entries: Array<SessionEntry>): CurrentAnswer | unde
         const update = savedWrite(entry)
         current = update && apply(current, update)
         if (!current) {return}
+        detached = false
       } else {delete current.proposal}
-    } else if (message.role === 'assistant' && message.stopReason === 'stop' && 'bangentProposal' in message &&
+    } else if (message.role === 'assistant' && 'bangentView' in message) {
+      // An independent local view or broken new draft cannot inherit old facts or accept changes on their behalf.
+      if (current.revision === current.id) {return}
+      detached = true
+      delete current.proposal
+    } else if (!detached && message.role === 'assistant' && message.stopReason === 'stop' && 'bangentProposal' in message &&
       message.content.some(part => part.type === 'text' && part.text.trim()) && !message.content.some(part => part.type === 'toolCall')) {
       const proposal = message.bangentProposal
       if (isProposal(proposal) && proposal.id === current.id && proposal.revision === current.revision && answerEditText(current, [proposal.change])) {
@@ -124,7 +132,7 @@ export function branchAnswer(entries: Array<SessionEntry>): CurrentAnswer | unde
       }
     }
   }
-  return current
+  return detached && audience === 'model' ? undefined : current
 }
 
 export function answerFacts(answer: CurrentAnswer) {

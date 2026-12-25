@@ -46,7 +46,10 @@ export function commandRoutes(app: AgentRoutes, { pi, attachments, sessions }: R
     const owner = ownerSessions(c)
     const streaming = c.req.header('accept') === 'text/event-stream'
     const visibility = streaming ? pi.memory?.visibility(owner.userId, row.cwd) : undefined
-    const { text = '', attachments: ids = [], behavior, requestId, timeZone, answerEdit } = await readJson(c, '{ "text": string, "attachments"?: string[], "behavior"?: "steer" | "followUp" | "answerEdit" }')
+    const { text = '', attachments: ids = [], behavior, requestId, timeZone, answerEdit, draftBase } = await readJson(c, '{ "text": string, "attachments"?: string[], "behavior"?: "steer" | "followUp" | "answerEdit" }')
+    if (draftBase !== undefined && (behavior !== 'answerEdit' || typeof draftBase !== 'string' || !/^[a-f0-9]{64}$/.test(draftBase))) {
+      throw new ApiError(400, 'invalid-body', 'Only send a lowercase SHA-256 draft digest with an answer edit.')
+    }
     if (requestId !== undefined && (typeof requestId !== 'string' || !submissionIdPattern.test(requestId))) {throw new ApiError(400, 'invalid-body', 'Invalid prompt requestId.')}
     if (typeof text !== 'string' || text.length > maxPromptLength) {throw new ApiError(400, 'invalid-body', `"text" must be a string of at most ${maxPromptLength} characters.`)}
     if (!Array.isArray(ids) || ids.length > 20 || !ids.every((id) => typeof id === 'string')) {throw new ApiError(400, 'invalid-body', '"attachments" must be at most 20 attachment ids.')}
@@ -68,7 +71,9 @@ export function commandRoutes(app: AgentRoutes, { pi, attachments, sessions }: R
       if (!c.req.header(answerReaderHeader)) {throw new ApiError(403, 'not-owner', 'Submit changes from a signed-in page.')}
       const saved = await piCall(() => live.editAnswer(answerEdit, requestId, text, others, images, ids))
       if (saved) {
-        if (text.trim() && row.draft.trim() === text.trim()) {owner.clearSentDraft(row.id, row.draft)}
+        const matches = draftBase === undefined ? text.trim() && row.draft.trim() === text.trim()
+          : new Bun.CryptoHasher('sha256').update(row.draft).digest('hex') === draftBase
+        if (row.draft && matches) {owner.clearSentDraft(row.id, row.draft)}
         owner.prompted(row.id, text, deviceZone(timeZone))
         rail.changed(owner, row.id)
       }

@@ -29,8 +29,13 @@ export class InteractiveReply {
   pendingEdit: { text: string; write: AnswerWrite } | undefined
 
   readonly factory: ExtensionFactory = pi => {
-    pi.on('input', event => {
-      if (this.pendingEdit && event.text !== this.pendingEdit.text) {return { action: 'handled' }}
+    pi.on('input', (event, ctx) => {
+      if (!this.pendingEdit) {return}
+      if (event.source !== 'rpc') {
+        ctx.ui.notify('Extension message not sent. Retry after the edit is saved. · 扩展消息未发送，请在修改保存后重试。', 'error')
+        return { action: 'handled' }
+      }
+      if (event.text !== this.pendingEdit.text) {return { action: 'handled' }}
     })
     pi.on('before_agent_start', event => {
       this.#marker = ''
@@ -48,7 +53,7 @@ export class InteractiveReply {
           Reflect.deleteProperty(message, 'interactiveReply')
         }
       }
-      const answer = branchAnswer(ctx.sessionManager.getBranch())
+      const answer = branchAnswer(ctx.sessionManager.getBranch(), 'model')
       if (!answer) {return}
       let latest = messages.length - 1
       while (latest >= 0 && messages[latest].role !== 'user') {latest--}
@@ -87,13 +92,25 @@ export class InteractiveReply {
       const valid = at > 0 && text.startsWith(this.#marker, at) && text[at - 1] === '\n' && body.trim() && message.stopReason === 'stop' &&
         !content.some(part => part.type === 'toolCall') && suffix.startsWith('\n') && suffix.endsWith(`\n${close}`)
       if (valid && program.startsWith('Replace(')) {
-        const bangentProposal = replacement(program, branchAnswer(ctx.sessionManager.getBranch()))
+        const bangentProposal = replacement(program, branchAnswer(ctx.sessionManager.getBranch(), 'model'))
         return { message: { ...plain, content, ...(bangentProposal && { bangentProposal }) } }
       }
-      // A reply to an explicit edit may propose one further change, never replace the submitted draft.
-      const fields = valid && !this.#editing && parseViewProgram(program)?.fields
-      const unique = fields && new Set(fields.map(field => field.label.trim())).size === fields.length
-      return { message: { ...plain, content, ...(fields && { bangentView: { version: 2, program, ...(unique && { id: crypto.randomUUID() }) } }) } }
+      const whole = text.startsWith(this.#marker, at) && /^[ \t]*root\b/m.test(suffix)
+      if (this.#editing || !whole || (message.stopReason !== 'stop' && message.stopReason !== 'length')) {return { message: { ...plain, content } }}
+      const current = branchAnswer(ctx.sessionManager.getBranch())
+      const fields = valid && parseViewProgram(program)?.fields
+      if (!fields) {
+        return { message: { ...plain, content, ...(current && { bangentView: { detached: true } }) } }
+      }
+      if (current && current.id !== current.revision) {
+        // An exact replay adds nothing; a different task must not inherit this draft's labels or authority.
+        if (program === current.program) {return { message: { ...plain, content } }}
+        const labels = new Set(parseViewProgram(current.program)?.fields.map(field => field.label.trim()))
+        const local = !fields.some(field => labels.has(field.label.trim()))
+        return { message: { ...plain, content, bangentView: { detached: true, ...(local && { version: 2, program }) } } }
+      }
+      const unique = new Set(fields.map(field => field.label.trim())).size === fields.length
+      return { message: { ...plain, content, bangentView: { version: 2, program, ...(unique && { id: crypto.randomUUID() }) } } }
     })
   }
 

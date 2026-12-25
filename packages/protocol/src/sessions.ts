@@ -154,8 +154,9 @@ export function parseCursor(raw: string): Cursor | undefined {
 /**
  * `behavior` queues the prompt while Pi is answering: `steer` before its next model call, `followUp` once it is done.
  * `requestId` names one submission: a repeat of it is answered, not prompted again.
+ * `draftBase` on an answer edit identifies the last restored or saved draft (SHA-256 of the exact UTF-8 text, lowercase hex).
  */
-export type PromptBody = { requestId?: string; timeZone?: string; text: string; attachments?: Array<string>; behavior?: 'steer' | 'followUp'; answerEdit?: AnswerEdit }
+export type PromptBody = { requestId?: string; timeZone?: string; text: string; attachments?: Array<string>; behavior?: 'steer' | 'followUp'; answerEdit?: AnswerEdit; draftBase?: string }
 
 export type PromptAnswer = { disposition: 'started' | 'queued' | 'handled' }
 
