@@ -30,22 +30,28 @@ museum = Checkbox($second, "13:00 · Tate Modern", true)
 walk = Checkbox($third, "17:00 · Thames Path", true)
 \`\`\``
 
-// Only the isolated test Pi changes a fake provider request. The saved prompt and SSE stay real.
-export const openUIFixtureExtension = `export default function (pi) {
-  const replies = new Map(${JSON.stringify([
-    [budgetPrompt, budgetReply], [itineraryPrompt, itineraryReply],
-    [discussionPrompt, budgetReply], [ordinaryPrompt, budgetReply],
-  ])})
-  pi.on('before_provider_request', ({ payload }) => {
+// The serial browser suite and isolated Pi tests supply the next fake answer, never a prompt matcher.
+export function openUIFixtureExtension(path: string) {
+  return `export default function (pi) {
+  let legacy = false
+  for (const event of ['message_start', 'message_end']) {
+    pi.on(event, ({ message }) => {
+      if (legacy && message.role === 'assistant') message.interactiveReply = true
+    })
+  }
+  pi.on('before_provider_request', async ({ payload }) => {
     if (payload.model !== 'fake-1') return
+    legacy = false
     const last = payload.messages.at(-1)
-    if (last?.role !== 'user') return
-    const prompt = typeof last.content === 'string' ? last.content : last.content.map(x => x.text).join('')
-    const reply = replies.get(prompt)
-    if (!reply) return
-    const guided = payload.messages.some(m => ['system', 'developer'].includes(m.role) && JSON.stringify(m.content).includes('OpenUI Lang 1.0'))
-    const expected = prompt === ${JSON.stringify(budgetPrompt)} || prompt === ${JSON.stringify(itineraryPrompt)}
-    const content = expected !== guided ? 'Unexpected guide' : (expected ? '[[stream-echo]]' : '[[echo]]') + reply
+    const next = Bun.file(${JSON.stringify(path)})
+    if (last?.role !== 'user' || !(await next.exists())) return
+    const fixture = await next.json()
+    await next.delete()
+    legacy = !!fixture.legacy
+    const marker = JSON.stringify(payload.messages[0]).match(/⟪[0-9a-f-]+:view⟫/)?.[0]
+    const answer = fixture.program ? [fixture.text, marker, fixture.program, '⟪/view⟫'].join('\\n') : fixture.text
+    const content = fixture.program && !marker ? 'Missing answer view guide' : (legacy || fixture.stream ? '[[stream-echo]]' : '[[echo]]') + answer
     return { ...payload, messages: [...payload.messages.slice(0, -1), { ...last, content }] }
   })
 }`
+}

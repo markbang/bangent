@@ -1,4 +1,4 @@
-import { memoryPageHeader, memoryProjectHeader } from '@bangent/protocol'
+import { answerReaderHeader, memoryPageHeader, memoryProjectHeader } from '@bangent/protocol'
 import { ownerHeader } from '@bangent/internal/agent-link'
 import { parse } from 'hono/utils/cookie'
 
@@ -25,6 +25,10 @@ export function agentClient(origin: string, authorization: string, send: (reques
     const headers = new Headers({ authorization, ...(owner && { [ownerHeader]: owner }), 'accept-encoding': 'identity' })
     if (owner && request.method === 'GET' && /^\/api\/sessions\/[^/]+(?:\/(?:events|history))?$/.test(incoming.pathname)) {
       headers.set('accept-language', replyLanguage(request.headers))
+    }
+    // Only the authenticated browser can authorize answer changes. A tool may read or prompt without that right.
+    if (owner && !request.headers.has('authorization') && /^\/api\/sessions\/[^/]+(?:\/(?:events|history|prompt|answer))?$/.test(incoming.pathname)) {
+      headers.set(answerReaderHeader, replyLanguage(request.headers))
     }
     if (memoryPage) {
       headers.set(memoryPageHeader, memoryPage)

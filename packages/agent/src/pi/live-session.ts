@@ -1,4 +1,7 @@
-import { applyRecord, createSessionView, formatCursor, receiptSpan } from '@bangent/protocol';
+import { answerEditText, applyRecord, createSessionView, formatCursor, receiptSpan } from '@bangent/protocol';
+import type { AgentMessage, AnswerAction, AnswerBase, AnswerEdit, CurrentAnswer } from '@bangent/protocol'
+import { branchAnswer, fingerprint, isProposal, savedWrite, scoped } from './current-answer'
+import type { AnswerWrite } from './current-answer'
 import type { ImageContent, ModelRef, ModelsAnswer, PiCommandInfo, PiStateInfo, SessionRecord, SessionResult, SessionStats, SessionView, UiAnswer } from '@bangent/protocol';
 import { getSupportedThinkingLevels } from '@earendil-works/pi-ai/compat'
 import { createLocalBashOperations, initTheme } from '@earendil-works/pi-coding-agent';
@@ -15,6 +18,7 @@ import type { CommandEnvironment, Sandbox } from './sandbox-tools';
 import { SandboxOperationError } from '@bangent/sandbox'
 import type { FirstMemory } from './first-memory'
 import { PiUi } from './ui'
+import { InteractiveReply } from './interactive-reply'
 import { ReplyStream } from '../sessions/readable-reply'
 import type { ReplyProjection } from '../sessions/readable-reply'
 
@@ -118,6 +122,7 @@ export class LiveSession {
   #seq = 0
   #transcriptRevision = 0
   #buffer: Array<BufferedRecord> = []
+  readonly #views = new InteractiveReply()
   readonly #replies = new ReplyStream()
   readonly #listeners = new Set<Listener>()
   readonly #ui = new PiUi((record) => this.#push(record))
@@ -139,6 +144,9 @@ export class LiveSession {
    * session opens, so a repeat is still answered after an idle close or a restart.
    */
   readonly #answers = new Map<string, Promise<Disposition>>()
+  #editing: { write: AnswerWrite; done: ReturnType<typeof Promise.withResolvers<void>> } | undefined
+  #preparing = 0
+  #branching = false
   #closing = false
   #shutdownRequested = false
   #lastActive = Date.now()
@@ -164,7 +172,8 @@ export class LiveSession {
     }
     const live = new LiveSession(start)
     try {
-      live.#runtime = await openPiRuntime(start)
+      const extensions = [...start.extensions ?? [], { name: 'interactive-reply', factory: live.#views.factory }]
+      live.#runtime = await openPiRuntime({ ...start, extensions })
     } catch (error) {
       throw new Error(live.#redact(`Pi did not start in ${start.cwd}: ${message(error)}`), { cause: error })
     }
@@ -207,7 +216,7 @@ export class LiveSession {
 
   /** Pi is working or waiting on the user: answering, running a `!` command, compacting, or showing a dialog. */
   get busy(): boolean {
-    return this.#view.running || this.#bash || this.#view.compacting !== null || this.#view.dialogs.length > 0
+    return !!this.#editing || this.#view.running || this.#bash || this.#view.compacting !== null || this.#view.dialogs.length > 0
   }
 
   /** Milliseconds since anything happened or anyone watched, while nothing does. 0 while busy or watched. */
@@ -294,10 +303,12 @@ export class LiveSession {
    * records each one taken, so this holds across an idle close and a restart.
    */
   prompt(text: string, images: Array<ImageContent> = [], behavior?: 'steer' | 'followUp', requestId?: string, first?: FirstMemory): Promise<Disposition> {
+    if (this.#editing) {return Promise.reject(new LiveSessionError('busy', 'Wait until the draft change has been saved.'))}
     const answered = requestId === undefined ? undefined : this.#answers.get(requestId)
     if (answered) {return answered}
     if (this.#resuming) {return Promise.reject(resumingError())}
     const streamingBehavior = behavior ?? (this.#view.running ? 'steer' : undefined)
+    this.#preparing++
     const answer = new Promise<Disposition>((resolve, reject) => {
       let taken = false
       const accept = (disposition: Disposition) => {
@@ -322,7 +333,7 @@ export class LiveSession {
           if (!taken) {reject(new LiveSessionError('refused', message(error)))}
         })
         .finally(() => first?.finish())
-    })
+    }).finally(() => {this.#preparing--})
     if (requestId === undefined) {return answer}
     // A refused prompt is forgotten, so retrying it after the cause is fixed can work; a taken one stays answered.
     const remembered = answer.catch((error: unknown) => {
@@ -333,6 +344,83 @@ export class LiveSession {
     return remembered
   }
 
+  #baseline(base: AnswerBase) {
+    if (this.busy || this.#preparing || this.#branching || this.#delivery || this.#closing || this.#resuming || !this.#session.isIdle) {
+      throw new LiveSessionError('busy', 'Wait until Pi is idle, then check the current draft.')
+    }
+    const current = branchAnswer(this.#session.sessionManager.getBranch())
+    if (!current || current.id !== base.id || scoped(this.sessionId, current).revision !== base.revision) {
+      throw new LiveSessionError('refused', 'The draft changed. Review it before trying again.')
+    }
+    return current
+  }
+
+  #repeated(requestId: string, digest: string) {
+    const manager = this.#session.sessionManager
+    const existing = manager.getEntries().find(entry => savedWrite(entry)?.requestId === requestId)
+    if (existing && savedWrite(existing)?.fingerprint === digest && manager.getBranch().includes(existing)) {return true}
+    if (existing || this.#answers.has(requestId)) {throw new LiveSessionError('refused', 'That request already belongs to another submission.')}
+    return false
+  }
+
+  async editAnswer(edit: AnswerEdit, requestId: string, text: string, notes: Array<string>, images: Array<ImageContent>, attachments: Array<string>): Promise<boolean> {
+    const digest = fingerprint(this.sessionId, edit.id, edit.revision, edit.changes.map(({ name, value }) => [name, value]), text, attachments)
+    if (this.#editing?.write.requestId === requestId && this.#editing.write.fingerprint === digest) {
+      await this.#editing.done.promise
+      return false
+    }
+    if (this.#repeated(requestId, digest)) {return false}
+    const current = this.#baseline(edit)
+    const lines = answerEditText(current, edit.changes)
+    if (!lines) {throw new LiveSessionError('refused', 'Check the changed fields and values before sending.')}
+    const prompt = [text, lines, ...notes].filter(Boolean).join('\n\n')
+    const write: AnswerWrite = { ...edit, revision: current.revision, requestId, fingerprint: digest, action: 'edit', next: crypto.randomUUID() }
+    const done = Promise.withResolvers<void>()
+    this.#editing = { write, done }
+    this.#views.pendingEdit = { text: prompt, write }
+    // Pi emits message_end just before its synchronous append. Only that append may release this submission.
+    void this.#session.prompt(prompt, { source: 'rpc', images, expandPromptTemplates: false }).then(
+      () => done.reject(new LiveSessionError('refused', 'Pi did not save this draft change. Check the current draft and try again.')),
+      (error: unknown) => done.reject(new LiveSessionError('refused', message(error))),
+    )
+    try {
+      await done.promise
+      return true
+    } finally {
+      this.#views.pendingEdit = undefined
+      this.#editing = undefined
+    }
+  }
+
+  changeAnswer(action: AnswerAction, chinese: boolean): CurrentAnswer {
+    const accept = action.action === 'accept'
+    const token = accept ? action.proposalId : action.undoId
+    const digest = fingerprint(this.sessionId, action.id, action.revision, action.action, token)
+    if (this.#repeated(action.requestId, digest)) {
+      if (!this.#view.currentAnswer) {throw new LiveSessionError('refused', 'Reopen the current draft.')}
+      return this.#view.currentAnswer
+    }
+    const current = this.#baseline(action)
+    const change = accept ? current.proposal?.change : current.undo?.change
+    if (!change || token !== (accept ? current.proposal?.proposalId : current.undo?.undoId)) {
+      throw new LiveSessionError('refused', 'This change is no longer available. Review the current draft.')
+    }
+    const lines = answerEditText(current, [change])
+    if (!lines) {throw new LiveSessionError('refused', 'Review the current draft before applying this change.')}
+    const bangentChange: AnswerWrite = {
+      action: action.action, id: current.id, revision: current.revision, next: crypto.randomUUID(), changes: [change], requestId: action.requestId, fingerprint: digest,
+    }
+    const prefix = chinese ? (accept ? '已应用：' : '已撤销，恢复为：') : (accept ? 'Applied: ' : 'Undone. Restored: ')
+    const content = prefix + lines
+    const user = { role: 'user' as const, content, timestamp: Date.now(), bangentChange }
+    this.#session.sessionManager.appendMessage(user)
+    this.#session.refreshContext()
+    this.#push({ type: 'message_end', message: user })
+    const saved = this.#refreshAnswer()
+    if (!saved) {throw new LiveSessionError('refused', 'Reopen the current draft.')}
+    return saved
+  }
+
   /**
    * Starts a `!` command; its output streams as records and lands in the conversation when it ends. A request id that was
    * already taken is not run again, as with a prompt.
@@ -340,7 +428,7 @@ export class LiveSession {
   bash(command: string, excludeFromContext = false, requestId?: string): void {
     if (requestId !== undefined && this.#answers.has(requestId)) {return}
     if (this.#resuming) {throw resumingError()}
-    if (this.#bash) {throw new LiveSessionError('busy', 'A command is already running in this session; stop it or wait for it.')}
+    if (this.#editing || this.#bash) {throw new LiveSessionError('busy', 'Pi is busy in this session; wait for it or stop it first.')}
     this.#bash = true
     if (requestId !== undefined) {
       this.#answers.set(requestId, Promise.resolve('started'))
@@ -440,9 +528,10 @@ export class LiveSession {
       if (!leaf) {throw new LiveSessionError('refused', 'Cannot clone session: no current entry selected')}
       entryId = leaf
     } else {entryId = how.fork}
+    this.#branching = true
     const result = await this.#runtime.fork(entryId, how === 'clone' ? { position: 'at' } : undefined).catch((error: unknown) => {
       throw new LiveSessionError('refused', message(error))
-    })
+    }).finally(() => {this.#branching = false})
     if (result.cancelled) {return undefined}
     return { sessionFile: this.sessionFile, ...(result.selectedText !== undefined && { text: result.selectedText }) }
   }
@@ -544,7 +633,7 @@ export class LiveSession {
     this.sessionFile = session.sessionFile ?? this.sessionFile
     this.sessionId = session.sessionId
     this.#unsubscribe?.()
-    this.#unsubscribe = session.subscribe((event) => this.#receive(toRecord(event)))
+    this.#unsubscribe = session.subscribe((event) => this.#receive(this.#views.project(toRecord(event))))
     await session.bindExtensions({
       uiContext: this.#ui.context,
       mode: 'rpc',
@@ -592,7 +681,10 @@ export class LiveSession {
 
   /** Every submission the session file records as taken, oldest first. */
   #receipts(): Array<{ requestId: string; disposition: Disposition }> {
-    return this.#session.sessionManager.getEntries().flatMap((entry) => {
+    const branch = new Set(this.#session.sessionManager.getBranch())
+    return this.#session.sessionManager.getEntries().flatMap<{ requestId: string; disposition: Disposition }>((entry) => {
+      const saved = savedWrite(entry)
+      if (saved?.action === 'edit' && branch.has(entry)) {return [{ requestId: saved.requestId, disposition: 'started' }]}
       if (entry.type !== 'custom' || entry.customType !== receiptEntry) {return []}
       const data: unknown = entry.data
       if (!data || typeof data !== 'object' || !('requestId' in data) || typeof data.requestId !== 'string' || !('disposition' in data) || !isDisposition(data.disposition)) {return []}
@@ -615,11 +707,34 @@ export class LiveSession {
     })
     const receipts = this.#receipts().slice(-receiptSpan).map((receipt) => receipt.requestId)
     this.#push(parseWireRecord(JSON.stringify({ type: 'bangent_messages', messages: this.#session.messages, turns, receipts })))
+    this.#refreshAnswer()
+  }
+
+  #refreshAnswer() {
+    const entries = this.#session.sessionManager.getBranch()
+    const answer = branchAnswer(entries)
+    const currentAnswer = answer && scoped(this.sessionId, answer)
+    if (JSON.stringify(currentAnswer) !== JSON.stringify(this.#view.currentAnswer)) {
+      this.#push({ type: 'bangent_answer', currentAnswer: currentAnswer ?? null })
+    }
+    const pending = this.#editing
+    if (pending && answer?.revision === pending.write.next && entries.some(entry => savedWrite(entry)?.fingerprint === pending.write.fingerprint)) {
+      const { requestId } = pending.write
+      if (!this.#answers.has(requestId)) {
+        this.#answers.set(requestId, Promise.resolve('started'))
+        this.#push({ type: 'bangent_prompt_taken', requestId, started: true })
+      }
+      pending.done.resolve()
+    }
+    return currentAnswer
   }
 
   #receive(record: SessionRecord): void {
     if (record.type === 'turn_start') {this.#turnStartedAt = Date.now()}
     this.#push(record)
+    if (record.type === 'message_end' && (record.message.role === 'user' || record.message.role === 'assistant')) {
+      queueMicrotask(() => {this.#refreshAnswer()})
+    }
     if (record.type === 'turn_end' && this.#turnStartedAt !== undefined) {
       const turn = { timestamp: record.message.timestamp, durationMs: Date.now() - this.#turnStartedAt }
       this.#session.sessionManager.appendCustomEntry('bangent_turn', turn)
@@ -630,7 +745,23 @@ export class LiveSession {
     if (record.type === 'agent_settled') {this.#shutdownIfIdle()}
   }
 
+  #wire(message: AgentMessage): AgentMessage {
+    if (message.role === 'user' && 'bangentChange' in message) {
+      return { role: 'user', content: message.content, timestamp: message.timestamp }
+    }
+    if (message.role === 'assistant' && 'bangentProposal' in message) {
+      const { bangentProposal, ...plain } = message
+      return isProposal(bangentProposal) ? { ...plain, bangentProposal: scoped(this.sessionId, bangentProposal) } : plain
+    }
+    return message
+  }
+
   #push(record: SessionRecord): void {
+    if (record.type === 'bangent_messages' || record.type === 'agent_end') {
+      record = { ...record, messages: record.messages.map(item => this.#wire(item)) }
+    } else if (record.type === 'message_start' || record.type === 'message_end' || record.type === 'turn_end') {
+      record = { ...record, message: this.#wire(record.message) }
+    }
     if (record.type === 'agent_start' && !this.#view.running) {
       this.#outcome = undefined
       this.#onRun?.(true)

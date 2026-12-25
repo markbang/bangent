@@ -1,8 +1,12 @@
 import { Button, Disclosure, Spinner } from '@bangent/ui'
 import { border, breakpoint, color, radius, space, type } from '@bangent/ui/tokens.stylex'
-import type { SessionView } from '@bangent/sdk'
+import { answerEditText } from '@bangent/sdk'
+import type { AnswerAction, SessionView } from '@bangent/sdk'
 import { create, props } from '@stylexjs/stylex'
-import { memo, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { api } from '../api'
+import { actionSignal } from '../api-fetch'
+import { ReplyEditsContext, sameAnswer } from './reply-edits'
 import { useI18n } from '../i18n/locale'
 import type { PendingSubmission } from './use-submissions'
 import { ReplyText } from './reply-text'
@@ -80,7 +84,7 @@ const styles = create({
   },
   error: { color: color.bad },
   notice: { marginBlock: space.sm },
-  actions: { display: 'flex', flexWrap: 'wrap', gap: space.sm },
+  actions: { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: space.sm },
   metrics: {
     margin: 0,
     fontFamily: type.monoFont,
@@ -113,7 +117,7 @@ function AssistantBlock({ block, last, running, sessionId }: { block: Exclude<Bl
   const { t } = useI18n()
   switch (block.kind) {
     case 'text':
-      return <ReplyText key={sessionId} text={block.text} streaming={block.streaming} searchId={block.id} program={block.program} />
+      return <ReplyText key={sessionId} text={block.text} streaming={block.streaming} searchId={block.id} program={block.program} viewProgram={block.viewProgram} answerId={block.answerId} />
     case 'trace':
       return <>
         <ToolTrace items={block.items} blockId={block.id} pending={running && last} {...(sessionId !== undefined && { sessionId })} />
@@ -197,6 +201,60 @@ function UnconfirmedText({ text, retry }: { text: string; retry: () => void }) {
   </>
 }
 
+function AnswerActions({ session }: { session: string }) {
+  const edits = useContext(ReplyEditsContext)
+  const { t } = useI18n()
+  const [failed, setFailed] = useState<AnswerAction>()
+  const [sending, setSending] = useState(false)
+  const undoButton = useRef<HTMLButtonElement>(null)
+  const restoreFocus = useRef(false)
+  const current = edits?.current
+  useEffect(() => {
+    if (sending || edits?.busy || !restoreFocus.current) {return}
+    restoreFocus.current = false
+    if (document.activeElement === document.body) {undoButton.current?.focus({ preventScroll: true })}
+  }, [sending, edits?.busy, current])
+  if (!edits || !current) {return null}
+  const { proposal, undo, id, revision } = current
+  const apply = proposal && answerEditText(current, [proposal.change])
+  const restore = undo && answerEditText(current, [undo.change])
+  if (!apply && !restore && !failed) {return null}
+  const submit = async (action: 'accept' | 'undo') => {
+    const signal = actionSignal()
+    if (signal.aborted || sending || edits.busy || edits.preview) {return}
+    const repeated = failed && sameAnswer(failed, current) && (failed.action === 'accept'
+      ? action === 'accept' && failed.proposalId === proposal?.proposalId
+      : action === 'undo' && failed.undoId === undo?.undoId)
+    const requestId = repeated ? failed.requestId : crypto.randomUUID()
+    const request = action === 'accept' ? proposal && { id, revision, requestId, action, proposalId: proposal.proposalId }
+      : undo && { id, revision, requestId, action, undoId: undo.undoId }
+    if (!request) {return}
+    restoreFocus.current = action === 'accept' && !!document.activeElement?.matches(':focus-visible')
+    setSending(true)
+    setFailed(undefined)
+    try {
+      await api.sessions.changeAnswer(session, request, { signal })
+    } catch {
+      if (!signal.aborted) {setFailed(request)}
+    } finally {
+      setSending(false)
+      if (!signal.aborted) {edits.refresh()}
+    }
+  }
+  const disabled = sending || edits.busy || !!edits.preview
+  return <li {...props(styles.assistant)}>
+    {apply && <div {...props(styles.actions)}>
+      <span {...props(styles.text)}>{apply}</span>
+      <Button disabled={disabled} onClick={() => void submit('accept')}>{t('compose.acceptChange')}</Button>
+    </div>}
+    {restore && <div {...props(styles.actions)}>
+      <span {...props(styles.caption)}>{t('compose.restoreChange', { change: restore })}</span>
+      <Button ref={undoButton} disabled={disabled} onClick={() => void submit('undo')}>{t('compose.undoChange')}</Button>
+    </div>}
+    {failed && <p role="alert" {...props(styles.caption, styles.error)}>{t('compose.actionFailed')}</p>}
+  </li>
+}
+
 export const MessageList = memo(function MessageList({
   view,
   sessionId,
@@ -205,6 +263,7 @@ export const MessageList = memo(function MessageList({
   pending = [],
   awaiting = false,
   retry,
+  restore,
 }: {
   view: SessionView
   sessionId?: string | undefined
@@ -215,8 +274,10 @@ export const MessageList = memo(function MessageList({
   /** A run has started but Pi has not written anything yet: the reply's own row stands in. */
   awaiting?: boolean
   retry?: (item: PendingSubmission) => void
+  restore?: (item: PendingSubmission) => void
 }) {
   const { t } = useI18n()
+  const edits = useContext(ReplyEditsContext)
   const blocks = useMemo(() => blocksOf(view, t, base), [view, t, base])
   const conclusion = blocks.length - (blocks.at(-1)?.kind === 'metrics' ? 2 : 1)
   return (
@@ -247,16 +308,20 @@ export const MessageList = memo(function MessageList({
           </li>
         )
       })}
-      {pending.map((item) => (
-        <li key={`${item.session}:${item.id}`} aria-label={t('common.you')} data-testid="pending-message" data-turn={item.id} {...props(styles.user)}>
-          <p {...props(styles.text)}>{item.text}</p>
+      {sessionId && view.currentAnswer && !partial && <AnswerActions key={`${sessionId}:${view.currentAnswer.id}`} session={sessionId} />}
+      {pending.map((item) => {
+        const text = [item.text, item.edit?.preview].filter(Boolean).join('\n\n')
+        return <li key={`${item.session}:${item.id}`} aria-label={t('common.you')} data-testid="pending-message" data-turn={item.id} {...props(styles.user)}>
+          <p {...props(styles.text)}>{text}</p>
           {item.files.map((file, i) => <p key={i} {...props(styles.caption)}>{file.name}</p>)}
-          {item.status === 'unconfirmed' ? <UnconfirmedText text={item.text} retry={() => retry?.(item)} /> : item.status === 'failed' ? <>
+          {item.status === 'unconfirmed' ? <UnconfirmedText text={text} retry={() => retry?.(item)} /> : item.status === 'failed' ? <>
             <p role="alert" {...props(styles.caption, styles.error)}>{item.error}</p>
-            <Button variant="quiet" onClick={() => retry?.(item)}>{t('transcript.retry')}</Button>
-          </> : <p {...props(styles.caption)}>{t('transcript.sending')}</p>}
+            {item.edit && <Button variant="quiet" disabled={!restore || edits?.busy} onClick={() => restore?.(item)}>{t('compose.reviewEdits')}</Button>}
+            {(!item.edit || sameAnswer(item.edit.answerEdit, edits?.current)) &&
+              <Button variant="quiet" disabled={!!item.edit && edits?.busy} onClick={() => retry?.(item)}>{t('transcript.retry')}</Button>}
+          </> : item.status === 'sending' ? <p {...props(styles.caption)}>{t('transcript.sending')}</p> : null}
         </li>
-      ))}
+      })}
       {awaiting ? (
         <li aria-label={t('common.bangent')} data-testid="awaiting-response" {...props(styles.assistant)}>
           <span {...props(styles.awaiting)}>

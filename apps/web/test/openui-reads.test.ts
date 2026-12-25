@@ -36,7 +36,7 @@ test('the chat opts in again on reconnect, reset and reopen; concurrent export k
       if (streams === 2) {return new Response('data: {"type":"bangent_reset"}\n\n')}
       return new Response('')
     }
-    const interactive = new URL(url, 'https://example.test').searchParams.get('openui') === '1'
+    const interactive = new URL(url, 'https://example.test').searchParams.get('openui') === '2'
     return Response.json(snapshot(interactive, streams === 0 ? 'host:3' : 'host:8'))
   }
   const client = createClient({ fetch: send }).sessions
@@ -60,11 +60,64 @@ test('the chat opts in again on reconnect, reset and reopen; concurrent export k
   expect(file.markdown).toContain(budgetReply)
   expect(file.markdown.match(/Input\(\$budget/g)).toHaveLength(1)
   await visit()
-  const chat = `${path}?compact=1&openui=1`
-  const events = `${path}/events?compact=1&openui=1`
+  const chat = `${path}?compact=1&openui=2`
+  const events = `${path}/events?compact=1&openui=2`
   expect(reads).toEqual([
     chat, `${path}?compact=1`, `${events} from host:3`, `${events} from host:4`,
     chat, `${events} from host:8`, chat, `${events} from host:8`,
+  ])
+})
+
+test('the stream updates and clears the current version without changing the historical answer', async () => {
+  const original = snapshot(false, 'host:1')
+  const program = 'root = Col([when])\n$time = "09:00"\nwhen = Input($time, "Start", "text")'
+  const current = { id: 'first', revision: 'r1', program, values: [{ name: 'time', value: '10:30' }] }
+  original.view.messages = [{ ...assistant('Start at 09:00'), bangentView: { version: 2, id: 'first', program } }]
+  const client = createClient({ fetch: async url => {
+    if (!url.includes('/events')) {return Response.json(original)}
+    return new Response([current, null].map((currentAnswer, i) =>
+      `id: host:${i + 2}\ndata: ${JSON.stringify({ type: 'bangent_answer', currentAnswer })}\n\n`).join(''))
+  } }).sessions
+  const abort = new AbortController()
+  const seen: Array<string> = []
+  const sync = createSessionSync({ sessionId: 'chat', client, signal: abort.signal, onMoved: () => {},
+    onLoad: load => {
+      if (load.status !== 'ready') {return}
+      const { currentAnswer } = load.view
+      if (currentAnswer) {seen.push(String(currentAnswer.values[0].value))}
+      else if (seen.length) {abort.abort()}
+    }, wait: async () => {abort.abort(); return false} })
+  await sync.start()
+  expect(seen).toContain('10:30')
+  expect(sync.current().view.currentAnswer).toBeUndefined()
+  expect(blocksOf(sync.current().view)[0]).toMatchObject({ kind: 'text', text: 'Start at 09:00', answerId: 'first' })
+})
+
+test('versioned edits fail closed on old servers and never ride a queued prompt', async () => {
+  const sent: Array<{ url: string; body: unknown }> = []
+  const api = createClient({ fetch: async (url, init) => {
+    const body = JSON.parse(String(init.body))
+    sent.push({ url, body })
+    return body.behavior === 'answerEdit' ? Response.json({ error: { code: 'invalid-body', message: 'Unknown mode' } }, { status: 400 }) : Response.json({})
+  } }).sessions
+  const base = { id: 'draft', revision: 'v1' }
+  const answerEdit = { ...base, changes: [{ name: 'time', value: '10:30' }] }
+  const edit = { requestId: 'send', text: 'ordinary', answerEdit }
+  await expect(api.prompt('chat', edit)).rejects.toThrow('Unknown mode')
+  expect(() => api.prompt('chat', { ...edit, behavior: 'followUp' })).toThrow()
+  const draftBase = 'a'.repeat(64)
+  await expect(api.prompt('chat', { ...edit, draftBase })).rejects.toThrow('Unknown mode')
+  expect(() => api.prompt('chat', { text: 'ordinary', draftBase })).toThrow()
+  expect(() => api.prompt('chat', { text: 'no id', answerEdit })).toThrow()
+  await api.prompt('chat', { text: 'ordinary' })
+  await api.changeAnswer('chat', { ...base, action: 'accept', requestId: 'apply', proposalId: 'proposal' })
+  await api.changeAnswer('chat', { ...base, action: 'undo', requestId: 'undo', undoId: 'previous' })
+  expect(sent).toEqual([
+    { url: `${path}/prompt`, body: { ...edit, behavior: 'answerEdit' } },
+    { url: `${path}/prompt`, body: { ...edit, draftBase, behavior: 'answerEdit' } },
+    { url: `${path}/prompt`, body: { text: 'ordinary' } },
+    { url: `${path}/answer`, body: { ...base, action: 'accept', requestId: 'apply', proposalId: 'proposal' } },
+    { url: `${path}/answer`, body: { ...base, action: 'undo', requestId: 'undo', undoId: 'previous' } },
   ])
 })
 
@@ -78,6 +131,8 @@ test('the SDK never infers a capability from another read or adds it to full rea
   const compact = { compact: true }
   const full = { openUI: true }
   await Promise.all([sessions.get('chat', { ...compact, openUI: true }), sessions.get('chat', compact)])
+  await sessions.get('chat', { openUI: 2 })
+  await sessions.history('chat', 'h:2', { ...compact, openUI: 2 })
   await sessions.history('chat', 'h:2', compact)
   await sessions.historyAfter('chat', 'h:1', compact)
   await sessions.events('chat', 'h:1', compact).next()
@@ -90,6 +145,7 @@ test('the SDK never infers a capability from another read or adds it to full rea
   await client.shared.session('chat')
   expect(reads).toEqual([
     `GET ${path}?compact=1&openui=1`, `GET ${path}?compact=1`,
+    `GET ${path}`, `GET ${path}/history?before=h%3A2&compact=1&openui=2`,
     `GET ${path}/history?before=h%3A2&compact=1`, `GET ${path}/history?after=h%3A1&compact=1`, `GET ${path}/events?compact=1`,
     `GET ${path}`, `GET ${path}/history?before=h%3A2`, `GET ${path}/history?after=h%3A1`, `GET ${path}/events`,
     `POST ${path}/search`, `POST ${path}/prompt`, 'GET /api/shared/sessions/chat',

@@ -134,7 +134,7 @@ export function createSessionSync(options: {
     const early = first
     first = undefined
     try {
-      next = (early && await early) ?? await client.get(options.sessionId, { compact: true, openUI: true, signal: options.signal })
+      next = (early && await early) ?? await client.get(options.sessionId, { compact: true, openUI: 2, signal: options.signal })
     } catch (error) {
       if (error instanceof ApiError && (error.status === 404 || (!snapshot && error.status === 400))) {
         markMissing()
@@ -173,7 +173,7 @@ export function createSessionSync(options: {
     stream = controller
     const { signal, dispose } = combineAbortSignals(controller.signal, options.signal)
     try {
-      for await (const { cursor: next, record } of client.events(options.sessionId, cursor, { compact: true, openUI: true, signal })) {
+      for await (const { cursor: next, record } of client.events(options.sessionId, cursor, { compact: true, openUI: 2, signal })) {
         if (signal.aborted) {return 'dropped'}
         if (!connected || reconnecting || restarting) {
           reconnecting = false
@@ -244,7 +244,7 @@ export function createSessionSync(options: {
     const from = restored.base + restored.messages.length
     if (from >= base) {return}
     return readPage(revision, async (epoch) => {
-      const page = await client.historyAfter(options.sessionId, formatCursor({ epoch, seq: from }), { compact: true, openUI: true, traceEpoch: revision, signal: options.signal })
+      const page = await client.historyAfter(options.sessionId, formatCursor({ epoch, seq: from }), { compact: true, openUI: 2, traceEpoch: revision, signal: options.signal })
       return page.messages.length > 0 ? page : undefined
     }, (page) => ({ kind: 'restored', page: { base: restored.base, messages: [...restored.messages, ...page.messages] } }))
   }
@@ -255,9 +255,9 @@ export function createSessionSync(options: {
     let fresh = true
     while (live()) {
       try {
-        // A resumed idle stream can send only heartbeats. Revalidate a pending
-        // result against a fresh snapshot, keeping the joined reading window.
-        if (reconnecting && cursor !== null && view.resultId && !view.running) {
+        // An idle stream may resume with only heartbeats. Check unread results and
+        // editable answers against a fresh snapshot, keeping the joined window.
+        if (reconnecting && cursor !== null && (view.resultId || view.currentAnswer) && !view.running) {
           recovering = true
           cursor = null
         }

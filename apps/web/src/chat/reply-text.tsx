@@ -379,32 +379,32 @@ const OpenUIView = lazy(() => import('./openui-view').catch(() => ({
   default: ({ fallback }: { fallback: ReactNode }) => fallback,
 })))
 
-export const ReplyText = memo(function ReplyText({ text, streaming, searchId, program }: {
+export const ReplyText = memo(function ReplyText({ text, streaming, searchId, program, viewProgram, answerId }: {
   text: string
   streaming: boolean
   searchId?: string
   program?: string | null
+  viewProgram?: string
+  answerId?: string
 }) {
   const { t } = useI18n()
   const search = useTranscriptSearch()
   const range = search?.markdown && searchId === `${search.messageId}:${search.messageSlot}` ? search.range : undefined
   const prepared = useMemo(() => program === undefined ? analyzeStreamingMarkdown(text, streaming).text : '', [program, text, streaming])
   const selected = useMemo(() => program === undefined && range && selectedMarkdown(prepared, text, range), [prepared, text, range, program])
-  if (program !== undefined) {
-    const fallback = <p {...props(styles.paragraph)}>{text ? markRange(text, range) : !streaming && t('transcript.noAnswer')}</p>
-    return <div data-testid="assistant-text" {...props(styles.body)}>
-      {!program || range ? fallback : <CatchBoundary getResetKey={() => program} errorComponent={() => fallback}>
-        <Suspense fallback={fallback}>
-          <OpenUIView key={streaming ? '' : program} program={program} streaming={streaming} fallback={fallback} />
-        </Suspense>
-      </CatchBoundary>}
-    </div>
-  }
+  const prose = selected ? <Markdown options={selected.markedOptions}>{selected.probed}</Markdown>
+    : range ? <CodeBlock lang={undefined} code={text} range={range} source />
+    : <Markdown options={streaming ? liveOptions : options}>{prepared}</Markdown>
+  const source = program ?? viewProgram
+  const fallback = program === undefined ? prose
+    : <p {...props(styles.paragraph)}>{text ? markRange(text, range) : !streaming && t('transcript.noAnswer')}</p>
   return (
     <div data-testid="assistant-text" {...props(styles.body)}>
-      {selected ? <Markdown options={selected.markedOptions}>{selected.probed}</Markdown>
-        : range ? <CodeBlock lang={undefined} code={text} range={range} source />
-        : <Markdown options={streaming ? liveOptions : options}>{prepared}</Markdown>}
+      {!source || range ? fallback : <CatchBoundary getResetKey={() => source} errorComponent={() => fallback}>
+        <Suspense fallback={fallback}>
+          <OpenUIView key={streaming ? '' : answerId ?? source} version={viewProgram ? 2 : 1} program={source} answerId={answerId} streaming={streaming} fallback={fallback} />
+        </Suspense>
+      </CatchBoundary>}
     </div>
   )
 })

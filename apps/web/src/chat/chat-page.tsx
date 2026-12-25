@@ -39,6 +39,8 @@ import type { FileScope } from './use-file-search'
 import { ShareSessionDialog } from './share-session-dialog'
 import { LoadingSkeleton, LoadingStatus } from './loading-skeleton'
 import { MessageList } from './message-list'
+import { ReplyEditsContext, sameAnswer } from './reply-edits'
+import type { ReplyEdits } from './reply-edits'
 import { railStyles } from './rail-styles'
 import { ScrollRail } from './scroll-rail'
 import { ScrollThumb } from './scroll-thumb'
@@ -57,6 +59,7 @@ import { TranscriptSearchBar } from './transcript-search-bar'
 import { outputSpeed } from './usage'
 import { useSessionStats } from './use-session-stats'
 import { useFirstMemory, useSubmissions } from './use-submissions'
+import type { PendingSubmission } from './use-submissions'
 import { FirstMemory } from './first-memory-view'
 import { useLiveSessions } from './session-list-provider'
 import { styles } from './chat-page-styles'
@@ -241,6 +244,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   const [sheetRename, setSheetRename] = useState(false)
   const composerInput = useRef<HTMLTextAreaElement>(null)
   const [draft, setDraft] = useState('')
+  const [edits, setEdits] = useState<ReplyEdits>()
   const [references, setReferences] = useState<ReadonlyArray<string>>([])
   const addReference = (path: string) => setReferences((paths) => paths.includes(path) ? paths : [...paths, path])
   const replaceDraft = (text: string) => {
@@ -248,7 +252,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
     setDraft(text)
   }
   const commandDraft = /^[!/]/.test(draft.trimStart())
-  const referenceConflict = references.length > 0 && commandDraft
+  const referenceConflict = (references.length > 0 || !!edits) && commandDraft
   // A reopened draft is editable text, not chips. Never turn a command into an @-prefixed prompt on save.
   const prompt = references.length && !commandDraft ? `${references.map(fileMention).join(' ')} ${draft}` : draft
   const [movingTo, setMovingTo] = useState<string>()
@@ -260,7 +264,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   const [commandsOpen, setCommandsOpen] = useState(false)
   const deleted = trash.deleted
   const [attachments, setAttachments] = useState<ReadonlyArray<File>>([])
-  const conflictMessage = referenceConflict
+  const conflictMessage = edits && commandDraft ? t('compose.commandEdits') : referenceConflict
     ? t(attachments.length && draft.trimStart().startsWith('!') ? 'compose.shellReferences' : 'compose.commandReferences')
     : undefined
   const [composerError, setComposerError] = useState<string | undefined>(undefined)
@@ -289,6 +293,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
       if (id !== sessionId || id === deleted?.id) {return}
       draftSave.discard()
       discardSubmissions()
+      setEdits(undefined)
       replaceDraft('')
       setAttachments([])
     },
@@ -304,8 +309,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   const transcript = view ?? history?.view
   const transcriptLoading = sessionId !== undefined && !ready && load.status !== 'missing' && transcript === undefined
   const base = ready ? load.base : (history?.base ?? 0)
-  const { pending, submit, retry, discard: discardSubmissions } = useSubmissions(sessionId, view?.promptReceipts, hasPromptReceipt, snapshot?.cursor === null ? reload : undefined, t)
-  const sending = pending.some((item) => item.status === 'sending')
+  const { pending, sending, submit, retry, recover, discard: discardSubmissions } = useSubmissions(sessionId, load, hasPromptReceipt, reload, t)
   const fileIndex = useMemo(() => (sessionId ? new FileIndex((paths) => api.sessions.checkFiles(sessionId, paths)) : undefined), [sessionId])
   const cwd = snapshot?.session.cwd
   const previewContext = useMemo(
@@ -341,6 +345,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   if (previousRoute !== routeId) {
     setPreviousRoute(routeId)
     setDraftFor(undefined)
+    setEdits(undefined)
     setMovingTo(undefined)
     setLocalAsks([])
     if (typeof announcement !== 'string') {setAnnouncement('')}
@@ -634,6 +639,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
     setMovingTo(project)
     try {
       await api.sessions.setProject(sessionId, project)
+      setEdits(undefined)
       forget(`session:${sessionId}:`)
       setChoices(undefined)
       reload()
@@ -886,10 +892,13 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
     if (creation.current === attempt) {setStarting(false)}
   }
 
+  const answerBusy = editorDisabled || sending || running || compacting || !!view?.bash || !!view?.streaming || asks.length > 0 || agentRestarting || (ready && !!load.reconnecting)
+  const stale = edits && !sameAnswer(edits.answerEdit, view?.currentAnswer)
+  const blockedEdit = !!edits && (answerBusy || !!stale)
   const send = (behavior?: 'followUp') => {
     if (sessionId !== undefined && !isCurrent()) {return}
     const text = prompt.trim()
-    if (actionSignal().aborted || (!text && attachments.length === 0) || editorDisabled || referenceConflict) {return}
+    if (actionSignal().aborted || (!edits && !text && attachments.length === 0) || editorDisabled || referenceConflict || blockedEdit) {return}
     const oversize = attachments.map((file) => oversizeMessage(file, t)).find(Boolean)
     if (oversize) {return setComposerError(oversize)}
     setComposerError(undefined)
@@ -898,13 +907,20 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
       return
     }
     setHiddenNotices(new Set(view?.notices.map((notice) => notice.id)))
+    setEdits(undefined)
     replaceDraft('')
     setAttachments([])
     transcriptWindow.leave()
     reading.cancel()
     reading.record(true, true)
     scrollOnSend()
-    void submit({ id: crypto.randomUUID(), session: sessionId, text, files: attachments, behavior })
+    const edit = edits && { answerEdit: edits.answerEdit, preview: edits.text, draftBase: draftSave.take() }
+    void submit({ id: crypto.randomUUID(), session: sessionId, text, files: attachments, behavior, edit })
+  }
+
+  const retrySubmission = async (item: PendingSubmission) => {
+    const accepted = await retry(item)
+    if (accepted && await draftSave.clearRestored(accepted) && isCurrent()) {setDraft('')}
   }
 
   const stop = () => {
@@ -1323,8 +1339,22 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
                   {transcriptWindow.start ? <HistoryEdge side="start" root={scrollRef} {...transcriptWindow.start} onLoad={transcriptWindow.start.load} /> : null}
                   {snapshot && !archived && !activeSession?.shared ? <FirstMemory session={snapshot.session} /> : null}
                   <PreviewContext value={previewContext}>
-                    <MessageList view={transcriptWindow.view ?? emptyTranscript} sessionId={sessionId} base={transcriptWindow.base}
-                      {...(!transcriptWindow.apart && { awaiting: awaitingResponse, retry, ...(pending.length > 0 && { pending }) })} />
+                    <ReplyEditsContext value={{ current: view?.currentAnswer, busy: answerBusy, refresh: reload, preview: edits, stage: next => {
+                      if (!isCurrent()) {return}
+                      setEdits(next)
+                      if (next) {composerInput.current?.focus()}
+                    } }}>
+                      <MessageList view={transcriptWindow.view ?? emptyTranscript} sessionId={sessionId} base={transcriptWindow.base}
+                        {...(!transcriptWindow.apart && { awaiting: awaitingResponse, retry: item => void retrySubmission(item), ...(pending.length > 0 && { pending }) })}
+                        restore={editorDisabled || !!edits || !!prompt || !!attachments.length ? undefined : item => {
+                          if (!item.edit || !isCurrent()) {return}
+                          replaceDraft(item.text)
+                          setAttachments(item.files)
+                          setEdits({ text: item.edit.preview, answerEdit: item.edit.answerEdit })
+                          recover(item)
+                          composerInput.current?.focus()
+                        }} />
+                    </ReplyEditsContext>
                   </PreviewContext>
                   {transcriptWindow.end ? <HistoryEdge side="end" root={scrollRef} {...transcriptWindow.end} onLoad={transcriptWindow.end.load} /> : null}
                 </div>
@@ -1449,11 +1479,13 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
               references={references}
               onReference={hadContent ? undefined : addReference}
               onRemoveReference={(path) => setReferences((paths) => paths.filter((item) => item !== path))}
-              sendDisabled={editorDisabled || awaitingProject || sending || referenceConflict}
+              edits={edits?.text}
+              onRemoveEdits={() => setEdits(undefined)}
+              sendDisabled={editorDisabled || awaitingProject || sending || referenceConflict || blockedEdit}
               disabled={editorDisabled}
               focusRequest={focusRequest}
               attachments={attachments}
-              error={conflictMessage ?? composerError}
+              error={stale ? t('compose.staleEdits') : conflictMessage ?? composerError}
               stats={stats}
               speed={speed}
               onAttach={(files) => {

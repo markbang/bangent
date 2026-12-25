@@ -1,3 +1,4 @@
+import type { AnswerProposal, CurrentAnswer } from './current-answer'
 import type { JsonObject } from './json'
 
 /**
@@ -25,8 +26,11 @@ export type SystemMessage = { role: 'system'; content: string | Array<TextConten
 export type UserMessage = { role: 'user'; content: string | Array<TextContent | ImageContent>; timestamp: number }
 export type AssistantMessage = {
   role: 'assistant'
-  /** Derived from the preceding user prompt on compact replay, including single-message search hits. */
-  interactiveReply?: true
+  /** False for new replies: Markdown is always literal. Old compact pages can carry a v1 intent. */
+  interactiveReply?: boolean
+  /** Validated display data. Never part of the assistant's answer or next model context. */
+  bangentView?: { version: 2; program: string; id?: string }
+  bangentProposal?: AnswerProposal
   content: Array<TextContent | ThinkingContent | ToolCall>
   provider?: string
   model?: string
@@ -157,6 +161,7 @@ export type BangentRecord =
    * `receipts` are the request ids the session file records as taken, oldest first.
    */
   | { type: 'bangent_messages'; messages: Array<AgentMessage>; turns?: Array<{ timestamp: number; durationMs: number }>; receipts?: Array<string> }
+  | { type: 'bangent_answer'; currentAnswer: CurrentAnswer | null }
   | { type: 'bangent_state'; state: PiStateInfo }
   /** A dialog was answered, by this client or another, or ran out of time. */
   | { type: 'bangent_ui_closed'; id: string }

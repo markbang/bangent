@@ -14,7 +14,6 @@ import type { Sandbox } from './pi/sandbox-tools'
 import { checkPullRequest, checkRequired } from './follow-ups/checks'
 import { followUpExtension } from './follow-ups/extension'
 import { briefExtension } from './pi/project-brief'
-import { interactiveReply } from './pi/interactive-reply'
 import { ProjectMemory } from './pi/project-memory'
 import { SessionHosts } from './pi/hosts'
 import { DEFAULT_NPM_TIMEOUT_MS, installedExtensions, isPackageName, packageExtensionPaths, runNpm } from './pi/npm-extensions'
@@ -419,7 +418,7 @@ export async function startPiService({ env = process.env, cwd = process.cwd(), d
       const factory = createBangentExtension({ baseUrl, apiKey: platformAccess.ownerKey, context, fetch: platformFetch })
       const brief = spec.brief ? [{ name: 'project-brief', factory: briefExtension(spec.brief, projectId, redact, sessionId, memory) }] : []
       const followUps = spec.followUps ? [{ name: 'follow-ups', factory: followUpExtension(spec.followUps, sessionId, redact, !!sandbox) }] : []
-      return { ...host, agentDir: agent.path, redact, extensions: [...host.extensions, ...brief, ...followUps, { name: 'bangent', factory }, { name: 'upload', factory: upload }, { name: 'interactive-reply', factory: interactiveReply }], commandEnv, ...(sandbox && { sandbox: { ...sandbox, commandEnv } }) }
+      return { ...host, agentDir: agent.path, redact, extensions: [...host.extensions, ...brief, ...followUps, { name: 'bangent', factory }, { name: 'upload', factory: upload }], commandEnv, ...(sandbox && { sandbox: { ...sandbox, commandEnv } }) }
     },
     version: (sessionCwd) => [agentVersion(), ...agentStartFiles.map((name) => fileStamp(join(agent.path, name))), ...projectStartFiles.map((name) => fileStamp(join(sessionCwd, name)))].join('|'),
     idleMs: hostIdleMs,

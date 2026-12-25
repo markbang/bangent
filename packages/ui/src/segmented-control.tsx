@@ -14,6 +14,8 @@ export interface SegmentedControlProps {
   value: string | undefined
   onChange: (value: string) => void
   testId?: string
+  /** Let longer choices wrap onto additional lines on narrow screens. */
+  wrap?: boolean
   /** Page-level width for the control, applied after the group styles. */
   style?: StyleXStyles
 }
@@ -52,6 +54,14 @@ const styles = create({
     cursor: 'pointer',
     userSelect: 'none',
   },
+  wrap: { flexWrap: 'wrap' },
+  flexible: {
+    flexBasis: 'auto',
+    minWidth: size.touchTarget,
+    maxWidth: '100%',
+    whiteSpace: 'normal',
+    overflowWrap: 'anywhere',
+  },
   unselected: {
     ':enabled:hover': { backgroundColor: color.surface2 },
     ':enabled:active': { backgroundColor: color.surfacePressed },
@@ -63,7 +73,7 @@ const styles = create({
 })
 
 /** A segmented control for a short, fixed set of mutually exclusive options. */
-export function SegmentedControl({ labelledBy, options, value, onChange, testId, style }: SegmentedControlProps) {
+export function SegmentedControl({ labelledBy, options, value, onChange, testId, wrap, style }: SegmentedControlProps) {
   return (
     <RadioGroup
       aria-labelledby={labelledBy}
@@ -72,14 +82,14 @@ export function SegmentedControl({ labelledBy, options, value, onChange, testId,
         if (next !== null) {onChange(next)}
       }}
       data-testid={testId}
-      {...stylexProps(styles.group, style)}
+      {...stylexProps(styles.group, wrap && styles.wrap, style)}
     >
       {options.map((option) => (
         <Radio
           key={option.value}
           value={option.value}
           data-value={option.value}
-          {...stylexProps(styles.segment, option.value !== value && styles.unselected, option.value === value && styles.selected, focusRing.ring)}
+          {...stylexProps(styles.segment, wrap && styles.flexible, option.value !== value && styles.unselected, option.value === value && styles.selected, focusRing.ring)}
         >
           {option.label}
         </Radio>

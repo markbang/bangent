@@ -88,8 +88,12 @@ export function readableReply(message: AssistantMessage, notice?: string, stream
   return { ...message, content }
 }
 
+export function emptyAnswer(message: AssistantMessage) {
+  return message.interactiveReply === false && !message.content.some(part => part.type === 'text' && part.text.trim())
+}
+
 export function readableStreaming(view: SessionView) {
-  return view.streaming && interactiveTurn(view.messages, view.messages.length) ? readableReply(view.streaming, undefined, true) : view.streaming
+  return view.streaming && (interactiveIntent(view.streaming) ?? interactiveTurn(view.messages, view.messages.length)) ? readableReply(view.streaming, undefined, true) : view.streaming
 }
 
 export type ReplyProjection = { interactive?: boolean; readableText?: string }
@@ -123,6 +127,7 @@ export class ReplyStream {
         return { interactive: this.#firstReply ?? this.#interactive }
       case 'message_start':
         if (record.message.role !== 'assistant') {break}
+        this.#interactive = interactiveIntent(record.message) ?? this.#interactive
         this.#firstReply ??= this.#interactive
         if (!this.#interactive) {break}
         this.#current = initial

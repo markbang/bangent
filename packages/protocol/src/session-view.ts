@@ -10,6 +10,7 @@ import type {
   UiDialog,
   UiRequest,
 } from './pi'
+import type { CurrentAnswer } from './current-answer'
 import { isDialog } from './pi'
 
 /** One tool call Pi is executing or has executed since the run began. */
@@ -31,6 +32,7 @@ export type Notice = { id: string; message: string; kind: 'info' | 'warning' | '
  * connects mid-run gets the same view it would have built from the start; the client keeps folding the records after it.
  */
 export type SessionView = {
+  currentAnswer?: CurrentAnswer | undefined
   host: { status: HostStatus | 'stopped'; error?: string }
   messages: Array<AgentMessage>
   /** The assistant message streaming now, rebuilt from its deltas. */
@@ -231,6 +233,8 @@ export function applyRecord(view: SessionView, record: SessionRecord): SessionVi
       return { ...view, host: { status: record.status, ...(record.error !== undefined && { error: record.error }) }, ...(record.status === 'exited' && { running: false, awaitingResponse: false, streaming: null, dialogs: [], bash: null }) }
     case 'bangent_messages':
       return { ...view, messages: record.messages, turns: record.turns ?? view.turns, promptReceipts: record.receipts?.slice(-receiptSpan) ?? view.promptReceipts }
+    case 'bangent_answer':
+      return { ...view, currentAnswer: record.currentAnswer ?? undefined }
     case 'bangent_state':
       return { ...view, state: { ...view.state, ...record.state } }
     case 'bangent_ui_closed':

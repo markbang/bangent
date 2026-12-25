@@ -1,8 +1,14 @@
 import { expect, test } from '@playwright/test'
 import type { Page, Request } from '@playwright/test'
-import { budgetPrompt, budgetReply, discussionPrompt, itineraryPrompt } from './openui-fixtures'
+import { rm, writeFile } from 'node:fs/promises'
+import { e2eRoot } from './owner'
+import { budgetPrompt, budgetReply, discussionPrompt, itineraryPrompt, itineraryReply } from './openui-fixtures'
 
-async function send(page: Page, prompt: string) {
+const nextReply = `${e2eRoot}/next-reply.json`
+test.afterEach(async () => { await rm(nextReply, { force: true }) })
+
+async function send(page: Page, prompt: string, text: string, options: { legacy?: boolean; program?: string; stream?: boolean } = {}) {
+  await writeFile(nextReply, JSON.stringify({ text, ...options }))
   await expect(page.getByTestId('empty-state')).toBeVisible()
   await expect(page.locator('main')).toHaveAttribute('aria-busy', 'false')
   const input = page.getByTestId('composer-input')
@@ -14,8 +20,8 @@ async function send(page: Page, prompt: string) {
   await expect(page.getByTestId('user-message')).toHaveText(prompt)
 }
 
-async function answer(page: Page, prompt: string) {
-  await send(page, prompt)
+async function answer(page: Page, prompt: string, text: string) {
+  await send(page, prompt, text, { legacy: true })
   const widget = page.getByTestId('openui')
   await page.waitForFunction(() => document.querySelector('[data-testid="openui"][aria-busy="true"]') !== null)
   await expect(widget).toHaveAttribute('aria-busy', 'false')
@@ -56,13 +62,48 @@ async function localOnly(page: Page, action: () => Promise<void>) {
 test.describe('OpenUI on desktop', () => {
   test.use({ viewport: { width: 1440, height: 900 }, colorScheme: 'light', locale: 'zh-CN' })
 
+  test('a natural question streams a readable answer, then offers local edits on the completed Pi reply', async ({ page }) => {
+    const prompt = '周六带爸妈逛杭州，少走路'
+    const text = '上午 09:30 在湖滨码头坐船，午餐 12:00 在码头旁吃饭。'
+    const program = `root = Col([hours, route])
+$start = "09:30"
+$meal = "12:00"
+hours = Row([morning, lunch])
+morning = Input($start, "上午时间", "text")
+lunch = Input($meal, "午餐时间", "text")
+route = Text("在湖滨码头坐船，午餐在码头旁吃饭。")`
+    await page.goto('/')
+    await send(page, prompt, text, { program, stream: true })
+    const reply = page.getByTestId('assistant-text')
+    await expect(reply).toHaveText(text)
+    const start = reply.getByLabel('上午时间')
+    await expect(start).toHaveValue('09:30')
+    await expect(reply).not.toContainText(/09:30|12:00|root =|⟪/)
+    await page.reload()
+    await expect(start).toHaveValue('09:30')
+    await start.fill('10:30')
+    await expect(reply.getByLabel('午餐时间')).toHaveValue('12:00')
+    await expect(page.getByTestId('send-button')).toBeDisabled()
+    await reply.getByRole('button', { name: '将修改带入消息' }).click()
+    const change = '上午时间：10:30'
+    await expect(page.getByTestId('composer')).toContainText(change)
+    await page.getByTestId('send-button').click()
+    await expect(page.getByTestId('user-message')).toHaveText([prompt, change])
+    await expect(reply.last()).toHaveText(`ack: ${change}`)
+    await expect(start).toHaveValue('10:30')
+    await expect(page.getByRole('button', { name: '将修改带入消息' })).toBeDisabled()
+    await page.reload()
+    await expect(start).toHaveValue('10:30')
+    await expect(page.getByRole('button', { name: '将修改带入消息' })).toBeDisabled()
+  })
+
   test('a discussion stays code, a requested budget recalculates and does not travel between chats', async ({ page }) => {
     const chunks: Array<string> = []
     page.on('request', request => {
       if (/\/openui-view-[^/]+\.js$/.test(request.url())) {chunks.push(request.url())}
     })
     await page.goto('/')
-    await send(page, discussionPrompt)
+    await send(page, discussionPrompt, budgetReply)
     const example = budgetReply.split('```openui-live\n')[1].split('\n```')[0]
     const code = page.getByTestId('code-block').locator('code')
     await expect(code).toHaveText(example)
@@ -73,7 +114,7 @@ test.describe('OpenUI on desktop', () => {
     expect(chunks).toEqual([])
     const rail = page.locator('aside')
     await rail.getByTestId('new-chat').click()
-    const widget = await answer(page, budgetPrompt)
+    const widget = await answer(page, budgetPrompt, budgetReply)
     expect(chunks.length).toBeGreaterThan(0)
     const budget = widget.getByLabel('总预算（元）')
     const people = widget.getByLabel('人数')
@@ -117,7 +158,7 @@ test.describe('OpenUI on desktop', () => {
       watch.observe(document, { childList: true, characterData: true, subtree: true })
     })
     await page.goto('/')
-    await send(page, budgetPrompt)
+    await send(page, budgetPrompt, budgetReply, { legacy: true })
     await page.waitForFunction(() => document.querySelector('[data-testid="openui"][aria-busy="true"] input:disabled') !== null)
     await expect(page.getByTestId('openui').getByLabel('总预算（元）')).toBeDisabled()
     await page.getByTestId('stop-button').click()
@@ -143,7 +184,7 @@ test.describe('OpenUI on desktop', () => {
   test('an unavailable rendering chunk leaves only plain text', async ({ page }) => {
     await page.route('**/openui-view-*.js', route => route.abort())
     await page.goto('/')
-    await send(page, budgetPrompt)
+    await send(page, budgetPrompt, budgetReply, { legacy: true })
     await expect(page.getByTestId('turn-metrics')).toBeVisible()
     await expect(page.getByTestId('assistant-text')).toHaveText(budgetReply.split('\n')[0])
     await expect(page.getByTestId('openui')).toHaveCount(0)
@@ -155,7 +196,7 @@ test.describe('OpenUI on touch', () => {
 
   test('itinerary checks are local, tappable and keyboard accessible', async ({ page }) => {
     await page.goto('/')
-    const widget = await answer(page, itineraryPrompt)
+    const widget = await answer(page, itineraryPrompt, itineraryReply)
     const market = widget.getByRole('checkbox', { name: /Borough Market/ })
     const museum = widget.getByRole('checkbox', { name: /Tate Modern/ })
     await expect(market).not.toBeChecked()

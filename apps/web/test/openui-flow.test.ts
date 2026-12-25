@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from 'bun:test'
-import { createClient } from '@bangent/sdk'
+import { applyRecord, createClient } from '@bangent/sdk'
 import { locateHistoryHit } from '../src/chat/history-search'
 import { createTranscriptSearch } from '../../../packages/agent/src/sessions/transcript-search'
 import { agentDirOf, boot, cleanup, follow, put, settled, tempBase } from '../../../packages/server/test/helpers'
@@ -23,7 +23,8 @@ test('a fence spanning a search window does not hide prose, expose source or tru
 
 test('Stop during a real SSE reply leaves only the readable answer in the transcript, replay and search', async () => {
   const base = tempBase()
-  put(`${agentDirOf(base)}/extensions/openui.ts`, openUIFixtureExtension)
+  put(`${agentDirOf(base)}/extensions/openui.ts`, openUIFixtureExtension(`${base}/next.json`))
+  put(`${base}/next.json`, { text: budgetReply, legacy: true })
   const server = await boot(base, { env: { BANGENT_PROVIDER: 'fake' } })
   try {
     const id = await server.session()
@@ -56,9 +57,9 @@ test('Stop during a real SSE reply leaves only the readable answer in the transc
   }
 }, 20_000)
 
-test('real Pi with synthetic responses: request-only guidance, progressive rows, replay and inert examples', async () => {
+test('real Pi with synthetic v1 producer: progressive rows, replay and inert Markdown from the new producer', async () => {
   const base = tempBase()
-  put(`${agentDirOf(base)}/extensions/openui.ts`, openUIFixtureExtension)
+  put(`${agentDirOf(base)}/extensions/openui.ts`, openUIFixtureExtension(`${base}/next.json`))
   const server = await boot(base, { env: { BANGENT_PROVIDER: 'fake' } })
   try {
     const id = await server.session()
@@ -66,6 +67,7 @@ test('real Pi with synthetic responses: request-only guidance, progressive rows,
       [budgetPrompt, budgetReply, 6], [ordinaryPrompt, budgetReply, 0],
       [itineraryPrompt, itineraryReply, 4], [discussionPrompt, budgetReply, 0],
     ] as const) {
+      put(`${base}/next.json`, { text: reply, legacy: count !== 0 })
       const from = await server.snapshot(id)
       expect((await server.prompt(id, prompt)).status).toBe(200)
       const partial = new Set<number>()
@@ -111,4 +113,41 @@ test('real Pi with synthetic responses: request-only guidance, progressive rows,
   } finally {
     await server.close()
   }
+}, 30_000)
+
+test('the same natural request streams prose and can finish as either Markdown or a composed view', async () => {
+  const base = tempBase()
+  put(`${agentDirOf(base)}/extensions/openui.ts`, openUIFixtureExtension(`${base}/next.json`))
+  const server = await boot(base, { env: { BANGENT_PROVIDER: 'fake' } })
+  try {
+    const id = await server.session()
+    const client = createClient({ baseUrl: 'http://localhost', fetch: (input, init) => server.app.fetch(new Request(input, init)) })
+    const text = '两人需要 200 克面粉。'
+    const program = 'root = Col([qty, total])\n$count = 2\nqty = Input($count, "人数", "number")\ntotal = Text("面粉 " + $count * 100 + " 克")'
+    for (const viewProgram of [program, undefined]) {
+      put(`${base}/next.json`, { text, program: viewProgram, stream: true })
+      const from = await client.sessions.get(id, { compact: true, openUI: 2 })
+      expect((await server.prompt(id, '两个人做面条要多少面粉？')).status).toBe(200)
+      let view = from.view
+      let progressive = false
+      for await (const { record } of client.sessions.events(id, from.cursor ?? '', { compact: true, openUI: 2, signal: AbortSignal.timeout(10_000) })) {
+        view = applyRecord(view, record)
+        const block = blocksOf(view).at(-1)
+        if (block?.kind === 'text' && block.streaming) {
+          expect(text.startsWith(block.text.trimEnd())).toBe(true)
+          expect(block.viewProgram).toBeUndefined()
+          progressive = true
+        }
+        if (settled(view, record)) {break}
+      }
+      expect(progressive).toBe(true)
+      const snapshot = await client.sessions.get(id, { compact: true, openUI: 2 })
+      for (const state of [view, snapshot.view]) {
+        const block = blocksOf(state).reverse().find(item => item.kind === 'text')
+        expect(block?.text).toBe(text)
+        expect(block?.viewProgram).toBe(viewProgram)
+        expect(block?.program).toBeUndefined()
+      }
+    }
+  } finally {await server.close()}
 }, 30_000)

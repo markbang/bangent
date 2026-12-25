@@ -16,7 +16,7 @@ const write = (path: string, content: string) => {
 write(join(e2eWorkspace, 'app', 'README.md'), '# app\n')
 write(join(e2eWorkspace, 'app', 'package.json'), '{ "name": "app" }\n')
 write(join(e2eWorkspace, 'trusty', '.pi', 'settings.json'), '{}\n')
-write(join(e2eAgentDir, 'extensions', 'openui-fixtures.ts'), openUIFixtureExtension)
+write(join(e2eAgentDir, 'extensions', 'openui-fixtures.ts'), openUIFixtureExtension(join(e2eRoot, 'next-reply.json')))
 write(
   join(e2eAgentDir, 'extensions', 'ask.ts'),
   `export default function (pi) {

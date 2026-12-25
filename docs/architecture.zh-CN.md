@@ -44,10 +44,25 @@ Pi 的工具定义保持不变，只有底层操作转到 sandbox 执行：`bash
 - `GET /api/sessions/:id` 返回会话视图和游标 `<epoch>:<seq>`。`GET /api/sessions/:id/events` 以 SSE 推送 `Last-Event-ID` 之后的记录。agent 为每个活跃会话保留最近 5,000 条记录；遇到无法续接的游标时发送 `bangent_reset`，客户端重新读取视图。
 - Pi 的记录按 `pi --mode rpc` 的格式发出，bangent 另加自己的 `bangent_*` 记录。扩展弹窗沿用 RPC 的 `extension_ui_request`。
 - 对话记录按页到达：快照只带最新的 32 KB，刷新页面时与登录检查同时读取（[0033](decisions/0033-the-first-screen-is-one-small-page.md)）；`GET /api/sessions/:id/history` 读游标之前（`?before=`）或从游标开始（`?after=`）的一页。两个客户端都只显示其中一个窗口，读者接近窗口任一端时自动读下一页（[0032](decisions/0032-the-transcript-is-one-window.md)、[0034](decisions/0034-android-pages-the-same-window.md)）。
-- `compact=1` 默认只返回交互回复的正文。支持控件的客户端在每次已鉴权的快照、双向历史和 SSE GET（含重连）上加 `openui=1`（SDK：`{ compact: true, openUI: true }`）。该标记不授予权限。`trace=summary` 优先，导出不带标记。明确索取的代码原样保留。
 - 会话列表按页读取，从新到旧，用行游标翻页。列表的推送流先发 `ready`，之后只发 `upsert` 和 `remove`（[0029](decisions/0029-session-list-pages.md)）。
 - 只读接口带 `ETag`，可以重新验证（[0023](decisions/0023-read-revalidation.md)）。
 - 附件按每块最多 1 MB 分块上传，中断后从服务端记录的偏移量继续（[0015](decisions/0015-resumable-attachments.md)）。
+
+### 可修改的回答
+
+**读取。** 每次快照、双向历史翻页和 SSE GET（含重连）都带一组 `compact=1&openui=2`（SDK：`{ compact: true, openUI: 2 }`），表示支持 v2 和旧版 v1；`openui=1`（`openUI: true`）只支持 v1。精简读取默认只给正文。参数缺失、重复或值未知都不启用 v2。`trace=summary` 优先，导出不带标记。这些参数只声明显示能力，不授予权限。只有已登录拥有者的 Cookie 会话能读取 v2 数据或修改回答，分享链接和 Bearer 密钥都不行。写入须通过同源和 CSRF 检查。
+
+**当前稿。** 已完成的助手消息可能带 `bangentView: { version: 2, program, id? }` 或 `bangentProposal`。只渲染[校验通过的视图](../packages/protocol/src/view-program.ts)，否则保留正文。新回答中的代码块只作代码显示。旧版控件和没有 `id` 的视图只能本地试改。不要依据历史消息提交。以快照中 Pi 当前分支的 `view.currentAnswer` 为准；SSE `bangent_answer` 用 `currentAnswer` 替换当前稿，值为 `null` 时清除。稿中的 `values` 按字段 `name` 覆盖初值。`proposal` 只是提议，尚未生效。
+
+**防止串稿。** Pi 看回答是否明确给出整份视图，不判断话题是否改变。新视图可以替换未确认的稿。确认过修改后，另一份整稿只能本地试改；字段标签重叠或校验失败时只显示正文。此时旧稿脱离：拥有者保留已确认值和仍可用的撤销操作，待确认的提议失效。Pi 不再把旧值作为当前事实注入，也不再把提议绑定到旧稿，直到拥有者再次提交手改或执行撤销。纯文字回复和原样重放已确认的视图都不会让它脱离。
+
+**发送手改。** 未发修改不进同步草稿。用户明确发送时，`POST /api/sessions/:id/prompt` 同时提交 `requestId`、`text`（只放普通输入，可为空）、可选的 `attachments`、`answerEdit: { id, revision, changes: [{ name, value }] }` 和 `behavior: 'answerEdit'`。SDK 的 `sessions.prompt` 自动设置此模式。不能带命令或排队。用 [`answerEditText`](../packages/protocol/src/current-answer.ts) 预览，结果为空则不提交。Pi 在输入后追加可读的修改内容，记入会话后返回 `{ disposition: 'started' }`。
+
+**清理草稿。** 仅 `answerEdit` 模式可带 `draftBase`：发送方上次恢复或成功同步的普通草稿，按原样 UTF-8 文本（含空白和可见文件引用）计算 SHA-256 小写十六进制摘要。不确定时省略。预览和附件不参与。重试沿用原值。首次接纳时只清除匹配的草稿；省略摘要时沿用原有的同句检查。摘要不进入 Pi 消息。
+
+**应用或撤销。** 用户确认后，`POST /api/sessions/:id/answer`（SDK：`sessions.changeAnswer`）提交 `id`、`revision`、`requestId`，另带 `action: 'accept'` 和 `proposalId`，或 `action: 'undo'` 和 `undoId`。只引用当前可用的操作，不回传替换值。两者都追加可读记录并返回 `{ currentAnswer }`，不请求模型。撤销只恢复该项原值；后来手改同一项并发送后，原撤销操作失效。
+
+两种写入都用当前稿的 `id` 和 `revision`，每次操作新建 `requestId`，仅原样重试时复用。请求被拒或服务端不支持时，保留未发修改，不可改成只发正文。遇到 `409`（如忙碌或版本过期），重读当前稿再核对。
 
 ## 配置
 

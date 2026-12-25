@@ -1,21 +1,133 @@
-import { CheckItem, TextInput } from '@bangent/ui'
-import { space, type } from '@bangent/ui/tokens.stylex'
+import { answerEditText, parseViewProgram, validViewValue, viewText } from '@bangent/protocol'
+import type { AnswerChange, ViewField, ViewNode, ViewValue } from '@bangent/protocol'
+import { Button, CheckItem, SegmentedControl, TextInput } from '@bangent/ui'
+import { color, space, type } from '@bangent/ui/tokens.stylex'
 import { create, props } from '@stylexjs/stylex'
-import { useMemo, useState } from 'react'
+import { useContext, useId, useMemo, useState } from 'react'
 import type { ReactNode } from 'react'
+import { useI18n } from '../i18n/locale'
+import { ReplyEditsContext } from './reply-edits'
 import { displayValue, numberLimit, openUIRows } from './openui-program'
 
 const styles = create({
   column: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: space.sm },
   title: { margin: 0, fontSize: type.headingSize, lineHeight: type.headingLineHeight, fontWeight: type.headingWeight },
+  layout: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: space.md, minWidth: 0 },
+  row: { gridTemplateColumns: 'repeat(auto-fit, minmax(min(14rem, 100%), 1fr))', alignItems: 'center' },
+  field: { gap: space.xs },
+  label: { fontSize: type.captionSize, lineHeight: type.captionLineHeight, color: color.ink3 },
+  action: {
+    justifySelf: 'start',
+    WebkitTapHighlightColor: 'transparent',
+    borderColor: { default: color.hairline, ':enabled': color.fieldEdge },
+  },
   output: { margin: 0, fontVariantNumeric: 'tabular-nums' },
 })
 
-export default function OpenUIView({ program, streaming, fallback }: {
+export default function OpenUIView({ program, version, answerId, streaming, fallback }: {
+  version: 1 | 2
+  answerId?: string
   program: string
   streaming: boolean
   fallback: ReactNode
 }) {
+  if (version === 2) {return streaming ? fallback : <AnswerView program={program} answerId={answerId} fallback={fallback} />}
+  return <LegacyView program={program} streaming={streaming} fallback={fallback} />
+}
+
+function inputValue(field: ViewField, raw: string | boolean) {
+  return field.kind === 'Input' && field.type === 'number' ? (raw === '' ? null : Number(raw)) : raw
+}
+
+function AnswerView({ program, answerId, fallback }: { program: string; answerId?: string; fallback: ReactNode }) {
+  const view = useMemo(() => parseViewProgram(program), [program])
+  const source = useId()
+  const { t } = useI18n()
+  const edits = useContext(ReplyEditsContext)
+  const [inputs, setInputs] = useState(() => new Map<string, string | boolean>())
+  const [errors, setErrors] = useState(() => new Set<string>())
+  const current = answerId && edits?.current?.id === answerId ? edits.current : undefined
+  const saved = useMemo(() => new Map(current?.values.map(item => [item.name, item.value])), [current])
+  const [baseline, setBaseline] = useState(saved)
+  // A commit may arrive after the user has edited the same field again.
+  if (baseline !== saved) {
+    setBaseline(saved)
+    const retained = new Map(inputs)
+    for (const field of view?.fields ?? []) {
+      const raw = inputs.get(field.name)
+      const next = saved.get(field.name) ?? field.initial
+      if (raw !== undefined && next !== (baseline.get(field.name) ?? field.initial) && inputValue(field, raw) === next) {
+        retained.delete(field.name)
+      }
+    }
+    setInputs(retained)
+    setErrors(new Set([...errors].filter(name => retained.has(name))))
+  }
+  if (!view || !edits || (answerId !== undefined && (!current || current.program !== program))) {return fallback}
+  const values = new Map<string, ViewValue | null>(saved)
+  const changes: Array<AnswerChange> = []
+  let invalid = false
+  for (const field of view.fields) {
+    const raw = inputs.get(field.name)
+    if (raw === undefined) {continue}
+    const value = inputValue(field, raw)
+    if (value === (saved.get(field.name) ?? field.initial)) {continue}
+    if (value === null || !validViewValue(field, value)) {
+      invalid = true
+      values.set(field.name, null)
+      continue
+    }
+    values.set(field.name, value)
+    changes.push({ name: field.name, value })
+  }
+  const text = current && answerEditText(current, changes)
+  const change = (name: string, value: string | boolean) => {
+    if (edits.preview && edits.preview.answerEdit.id === current?.id) {edits.stage()}
+    if (errors.has(name)) {
+      const remaining = new Set(errors)
+      remaining.delete(name)
+      setErrors(remaining)
+    }
+    setInputs(new Map(inputs).set(name, value))
+  }
+  const render = (node: ViewNode): ReactNode => {
+    switch (node.kind) {
+      case 'Col':
+      case 'Row':
+        return <div key={node.id} {...props(styles.layout, node.kind === 'Row' && styles.row)}>{node.children.map(render)}</div>
+      case 'Title': return <h3 key={node.id} {...props(styles.title)}>{node.label}</h3>
+      case 'Text': return <p key={node.id} {...props(styles.output)}>{viewText(node, values)}</p>
+      case 'Input':
+        return <TextInput key={node.id} type={node.type} label={node.label} autoComplete="off" required
+          maxLength={node.type === 'text' ? 160 : undefined} value={String(inputs.get(node.name) ?? saved.get(node.name) ?? node.initial)}
+          error={errors.has(node.name) ? t(node.type === 'number' ? 'compose.invalidNumber' : 'compose.invalidText') : undefined}
+          onBlur={() => { if (values.get(node.name) === null) {setErrors(new Set(errors).add(node.name))} }}
+          onChange={event => change(node.name, event.currentTarget.value)} />
+      case 'Checkbox':
+        return <CheckItem key={node.id} label={node.label} lineThrough={node.lineThrough}
+          checked={Boolean(inputs.get(node.name) ?? saved.get(node.name) ?? node.initial)} onChange={value => change(node.name, value)} />
+      case 'RadioGroup': {
+        const labelId = `${source}-${node.id}`
+        return <div key={node.id} {...props(styles.layout, styles.field)}>
+          <span id={labelId} {...props(styles.label)}>{node.label}</span>
+          <SegmentedControl wrap labelledBy={labelId} options={node.options.map(value => ({ label: value, value }))}
+            value={String(inputs.get(node.name) ?? saved.get(node.name) ?? node.initial)} onChange={value => change(node.name, value)} />
+        </div>
+      }
+    }
+  }
+  return (
+    <div data-testid="openui" aria-busy={false} {...props(styles.layout)}>
+      {render(view.root)}
+      {current && <Button style={styles.action} disabled={edits.busy || invalid || !text || !!edits.preview}
+        onClick={() => {if (text) {edits.stage({ text, answerEdit: { id: current.id, revision: current.revision, changes } })}}}>
+        {t('compose.addEdits')}
+      </Button>}
+    </div>
+  )
+}
+
+function LegacyView({ program, streaming, fallback }: { program: string; streaming: boolean; fallback: ReactNode }) {
   const rows = useMemo(() => openUIRows(program, streaming), [program, streaming])
   const [inputs, setInputs] = useState(() => new Map<string, string>())
   const [checks, setChecks] = useState(() => new Map<string, boolean>())

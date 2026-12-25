@@ -307,6 +307,10 @@ export class OwnerSessions {
       .run(id, this.userId, resultId).changes > 0
   }
 
+  clearSentDraft(id: string, previous: string): void {
+    this.#db.query("UPDATE sessions SET draft = '' WHERE session_id = ? AND user_id = ? AND draft = ?").run(id, this.userId, previous)
+  }
+
   saveDraft(id: string, draft: string): boolean {
     return this.#db.query('UPDATE sessions SET draft = ? WHERE session_id = ? AND user_id = ?').run(draft, id, this.userId).changes > 0
   }

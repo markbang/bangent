@@ -1,5 +1,5 @@
 import { expiredProjectDefault, interactiveIntent, interactiveTurn } from '@bangent/protocol'
-import { readableReply, readableStreaming } from './readable-reply'
+import { emptyAnswer, readableReply, readableStreaming } from './readable-reply'
 import type { AgentMessage, AssistantMessage, JsonObject, SessionRecord, SessionView, TextContent, TraceDetails, TraceMessage, TraceSummaryContent } from '@bangent/protocol'
 
 /** JSON bytes of one page of Pi's messages read with a cursor: a few screens, quick to draw, not the whole transcript. */
@@ -44,7 +44,7 @@ export function compactPage(messages: ReadonlyArray<AgentMessage>, start: number
   return messages.slice(start, end).map(message => {
     interactive = interactiveIntent(message) ?? interactive
     const entry = compactMessage(message)
-    if (entry.role === 'assistant' && interactive) {return notice ? readableReply(entry, notice) : { ...entry, interactiveReply: true }}
+    if (entry.role === 'assistant' && !entry.bangentView && interactive) {return notice ? readableReply(entry, notice) : { ...entry, interactiveReply: true }}
     return entry
   })
 }
@@ -65,13 +65,15 @@ export function summarizeMessage(message: AgentMessage): TraceMessage {
     span.endIndex = contentIndex + 1
     if (block.type === 'toolCall') {span.calls.push(block.id)} else {span.thoughts++}
   })
-  return { ...message, content }
+  const { bangentView: _view, bangentProposal: _proposal, ...plain } = message
+  return { ...plain, content }
 }
 
 export function summaryView(view: SessionView): SessionView {
   const streaming = readableStreaming(view)
   return {
     ...view,
+    currentAnswer: undefined,
     streaming: streaming && lightStreaming(streaming),
     partialArgs: {},
     tools: Object.fromEntries(Object.entries(view.tools).map(([id, { toolName, running, isError, durationMs }]) =>
@@ -138,7 +140,7 @@ function readableSummaries(messages: ReadonlyArray<AgentMessage>, start: number,
   for (let i = 0; i < page.length; i++) {
     const message = messages[start + i]
     interactive = interactiveIntent(message) ?? interactive
-    if (interactive && message.role === 'assistant') {page[i] = summarizeMessage(readableReply(message, notice))}
+    if (message.role === 'assistant' && (interactive || emptyAnswer(message))) {page[i] = summarizeMessage(readableReply(message, notice))}
   }
   return page
 }

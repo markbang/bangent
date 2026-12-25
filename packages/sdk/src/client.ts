@@ -1,5 +1,5 @@
 import { encodeMemoryProject, memoryPageHeader, memoryProjectHeader, paths } from '@bangent/protocol';
-import type { FirstMemoryFrame } from '@bangent/protocol'
+import type { AnswerAction, CurrentAnswer, FirstMemoryFrame } from '@bangent/protocol'
 import { observeMemory, submissionAnswer } from './first-memory'
 import type { MemoryPage } from './first-memory'
 import type { ChangeProjectDefault, ProjectDefaults, ToolResult, TrustQuestion } from '@bangent/protocol'
@@ -31,8 +31,8 @@ export type CallOptions = Pick<RequestInit, 'signal' | 'keepalive'>
 
 type TranscriptOptions = CallOptions & {
   compact?: boolean
-  /** Include interactive replies for a capable renderer, on this compact read only. */
-  openUI?: boolean
+  /** On compact reads, true opts into v1 only; 2 accepts both v1 and v2. */
+  openUI?: boolean | 2
 }
 type HistoryOptions = TranscriptOptions & { traceEpoch?: string }
 
@@ -40,7 +40,7 @@ function transcriptQuery({ compact, openUI, traceEpoch }: HistoryOptions, page?:
   const query = new URLSearchParams(page)
   if (compact) {
     query.set('compact', '1')
-    if (openUI === true) {query.set('openui', '1')}
+    if (openUI === true || openUI === 2) {query.set('openui', openUI === true ? '1' : '2')}
   }
   if (traceEpoch !== undefined) {query.set('traceEpoch', traceEpoch)}
   return query.size === 0 ? '' : `?${query}`
@@ -68,6 +68,16 @@ const jsonBody = (method: string, body: unknown, options?: CallOptions): Request
   headers: { 'content-type': 'application/json' },
   body: JSON.stringify(body),
 })
+
+// A server that predates edits ignores unknown properties, but rejects unknown prompt modes.
+function promptRequest(body: PromptBody) {
+  if (body.answerEdit === undefined) {
+    if (body.draftBase !== undefined) {throw new Error('Only an answer edit can consume a saved draft.')}
+    return jsonBody('POST', body)
+  }
+  if (body.behavior !== undefined || !body.requestId) {throw new Error('Submit changes separately with a request id.')}
+  return jsonBody('POST', { ...body, behavior: 'answerEdit' })
+}
 
 // The endpoint contract supplies the response type; malformed JSON still rejects.
 const responseJson = <T>(response: Response): Promise<T> => response.json()
@@ -203,10 +213,12 @@ export function createClient({ baseUrl = '', fetch: send = (input, init) => glob
       async *events(sessionId: string, cursor: string, { compact, openUI, ...options }: TranscriptOptions = {}): AsyncGenerator<StreamedRecord> {
         yield* readRecords(await call(`${paths.events(sessionId)}${transcriptQuery({ compact, openUI })}`, { ...options, headers: { accept: 'text/event-stream', 'last-event-id': cursor } }))
       },
-      prompt: (sessionId: string, body: PromptBody) => read<PromptAnswer>(paths.prompt(sessionId), jsonBody('POST', body)),
+      changeAnswer: (sessionId: string, body: AnswerAction, options?: CallOptions) =>
+        read<{ currentAnswer: CurrentAnswer }>(paths.answer(sessionId), jsonBody('POST', body, options)),
+      prompt: (sessionId: string, body: PromptBody) => read<PromptAnswer>(paths.prompt(sessionId), promptRequest(body)),
       /** First attempt only. Retry through prompt with the same requestId; leaving the page never cancels submission. */
       async firstPrompt(sessionId: string, body: PromptBody & { requestId: string }, page: MemoryPage): Promise<PromptAnswer> {
-        const init = jsonBody('POST', body)
+        const init = promptRequest(body)
         const project = encodeMemoryProject(page.project)
         if (!project || page.signal.aborted) {
           page.update(undefined)
