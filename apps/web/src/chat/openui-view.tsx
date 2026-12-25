@@ -1,5 +1,5 @@
-import { parseViewProgram, validViewValue, viewText } from '@bangent/protocol'
-import type { ViewNode, ViewValue } from '@bangent/protocol'
+import { answerEditText, parseViewProgram, validViewValue, viewText } from '@bangent/protocol'
+import type { AnswerChange, ViewNode, ViewValue } from '@bangent/protocol'
 import { Button, CheckItem, SegmentedControl, TextInput } from '@bangent/ui'
 import { color, space, type } from '@bangent/ui/tokens.stylex'
 import { create, props } from '@stylexjs/stylex'
@@ -20,43 +20,57 @@ const styles = create({
   output: { margin: 0, fontVariantNumeric: 'tabular-nums' },
 })
 
-export default function OpenUIView({ program, version, streaming, fallback }: {
+export default function OpenUIView({ program, version, answerId, streaming, fallback }: {
   version: 1 | 2
+  answerId?: string
   program: string
   streaming: boolean
   fallback: ReactNode
 }) {
-  if (version === 2) {return streaming ? fallback : <AnswerView program={program} fallback={fallback} />}
+  if (version === 2) {return streaming ? fallback : <AnswerView program={program} answerId={answerId} fallback={fallback} />}
   return <LegacyView program={program} streaming={streaming} fallback={fallback} />
 }
 
-function AnswerView({ program, fallback }: { program: string; fallback: ReactNode }) {
+function AnswerView({ program, answerId, fallback }: { program: string; answerId?: string; fallback: ReactNode }) {
   const view = useMemo(() => parseViewProgram(program), [program])
   const source = useId()
   const { t } = useI18n()
   const edits = useContext(ReplyEditsContext)
   const [inputs, setInputs] = useState(() => new Map<string, string | boolean>())
   const [errors, setErrors] = useState(() => new Set<string>())
-  if (!view || !edits) {return fallback}
-  const values = new Map<string, ViewValue | null>()
-  const changes: Array<string> = []
+  const current = answerId && edits?.current?.id === answerId ? edits.current : undefined
+  const saved = useMemo(() => new Map(current?.values.map(item => [item.name, item.value])), [current])
+  const [baseline, setBaseline] = useState(saved)
+  // Retire only fields that actually committed or were replaced elsewhere. Keep unrelated trials.
+  if (baseline !== saved) {
+    setBaseline(saved)
+    const retained = new Map(inputs)
+    for (const field of view?.fields ?? []) {
+      if ((baseline.get(field.name) ?? field.initial) !== (saved.get(field.name) ?? field.initial)) {retained.delete(field.name)}
+    }
+    setInputs(retained)
+    setErrors(new Set([...errors].filter(name => retained.has(name))))
+  }
+  if (!view || !edits || (answerId !== undefined && (!current || current.program !== program))) {return fallback}
+  const values = new Map<string, ViewValue | null>(saved)
+  const changes: Array<AnswerChange> = []
   let invalid = false
   for (const field of view.fields) {
     const raw = inputs.get(field.name)
     if (raw === undefined) {continue}
     const value = field.kind === 'Input' && field.type === 'number' ? (raw === '' ? null : Number(raw)) : raw
-    if (value === field.initial) {continue}
+    if (value === (saved.get(field.name) ?? field.initial)) {continue}
     if (value === null || !validViewValue(field, value)) {
       invalid = true
       values.set(field.name, null)
       continue
     }
     values.set(field.name, value)
-    const display = typeof value === 'boolean' ? t(value ? 'compose.checked' : 'compose.unchecked') : value
-    changes.push(t('compose.editValue', { label: field.label, value: display }))
+    changes.push({ name: field.name, value })
   }
+  const text = current && answerEditText(current, changes)
   const change = (name: string, value: string | boolean) => {
-    if (edits.preview?.source === source) {edits.stage()}
+    if (edits.preview && edits.preview.answerEdit.id === current?.id) {edits.stage()}
     if (errors.has(name)) {
       const remaining = new Set(errors)
       remaining.delete(name)
@@ -73,19 +87,19 @@ function AnswerView({ program, fallback }: { program: string; fallback: ReactNod
       case 'Text': return <p key={node.id} {...props(styles.output)}>{viewText(node, values)}</p>
       case 'Input':
         return <TextInput key={node.id} type={node.type} label={node.label} autoComplete="off" required
-          maxLength={node.type === 'text' ? 160 : undefined} value={String(inputs.get(node.name) ?? node.initial)}
+          maxLength={node.type === 'text' ? 160 : undefined} value={String(inputs.get(node.name) ?? saved.get(node.name) ?? node.initial)}
           error={errors.has(node.name) ? t(node.type === 'number' ? 'compose.invalidNumber' : 'compose.invalidText') : undefined}
           onBlur={() => { if (values.get(node.name) === null) {setErrors(new Set(errors).add(node.name))} }}
           onChange={event => change(node.name, event.currentTarget.value)} />
       case 'Checkbox':
         return <CheckItem key={node.id} label={node.label} lineThrough={node.lineThrough}
-          checked={Boolean(inputs.get(node.name) ?? node.initial)} onChange={value => change(node.name, value)} />
+          checked={Boolean(inputs.get(node.name) ?? saved.get(node.name) ?? node.initial)} onChange={value => change(node.name, value)} />
       case 'RadioGroup': {
         const labelId = `${source}-${node.id}`
         return <div key={node.id} {...props(styles.layout, styles.field)}>
           <span id={labelId} {...props(styles.label)}>{node.label}</span>
           <SegmentedControl wrap labelledBy={labelId} options={node.options.map(value => ({ label: value, value }))}
-            value={String(inputs.get(node.name) ?? node.initial)} onChange={value => change(node.name, value)} />
+            value={String(inputs.get(node.name) ?? saved.get(node.name) ?? node.initial)} onChange={value => change(node.name, value)} />
         </div>
       }
     }
@@ -93,10 +107,10 @@ function AnswerView({ program, fallback }: { program: string; fallback: ReactNod
   return (
     <div data-testid="openui" aria-busy={false} {...props(styles.layout)}>
       {render(view.root)}
-      <Button style={styles.action} disabled={edits.disabled || invalid || !changes.length || !!edits.preview}
-        onClick={() => edits.stage({ source, text: [t('compose.edits'), ...changes].join('\n') })}>
+      {current && <Button style={styles.action} disabled={edits.busy || invalid || !text || !!edits.preview}
+        onClick={() => {if (text) {edits.stage({ text, answerEdit: { id: current.id, revision: current.revision, changes } })}}}>
         {t('compose.addEdits')}
-      </Button>
+      </Button>}
     </div>
   )
 }

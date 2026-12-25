@@ -379,12 +379,13 @@ const OpenUIView = lazy(() => import('./openui-view').catch(() => ({
   default: ({ fallback }: { fallback: ReactNode }) => fallback,
 })))
 
-export const ReplyText = memo(function ReplyText({ text, streaming, searchId, program, viewProgram }: {
+export const ReplyText = memo(function ReplyText({ text, streaming, searchId, program, viewProgram, answerId }: {
   text: string
   streaming: boolean
   searchId?: string
   program?: string | null
   viewProgram?: string
+  answerId?: string
 }) {
   const { t } = useI18n()
   const search = useTranscriptSearch()
@@ -401,7 +402,7 @@ export const ReplyText = memo(function ReplyText({ text, streaming, searchId, pr
     <div data-testid="assistant-text" {...props(styles.body)}>
       {!source || range ? fallback : <CatchBoundary getResetKey={() => source} errorComponent={() => fallback}>
         <Suspense fallback={fallback}>
-          <OpenUIView key={streaming ? '' : source} version={viewProgram ? 2 : 1} program={source} streaming={streaming} fallback={fallback} />
+          <OpenUIView key={streaming ? '' : answerId ?? source} version={viewProgram ? 2 : 1} program={source} answerId={answerId} streaming={streaming} fallback={fallback} />
         </Suspense>
       </CatchBoundary>}
     </div>

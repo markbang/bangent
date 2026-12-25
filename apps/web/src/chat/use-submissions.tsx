@@ -1,5 +1,5 @@
 import { deliver } from '@bangent/sdk'
-import type { MemoryPage, PromptAnswer, SessionSummary } from '@bangent/sdk'
+import type { AnswerEdit, MemoryPage, PromptAnswer, SessionSummary } from '@bangent/sdk'
 import { useRouter } from '@tanstack/react-router'
 import { createContext, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode, RefObject } from 'react'
@@ -12,7 +12,10 @@ import type { Translate } from '../i18n/translate'
 import { uploadAttachment } from './attachments-client'
 import { shellCommand } from './composer-model'
 
-type Submission = { id: string; session: string; text: string; files: ReadonlyArray<File>; behavior?: 'followUp' }
+type Submission = {
+  id: string; session: string; text: string; files: ReadonlyArray<File>; behavior?: 'followUp'
+  edit?: { answerEdit: AnswerEdit; preview: string; draftWrite?: Promise<void> }
+}
 export type PendingSubmission = Submission & { attachmentIds?: Array<string> } & (
   { status: 'sending' | 'unconfirmed' } | { status: 'failed'; error: string }
 )
@@ -105,13 +108,13 @@ function acknowledged(answer: PromptAnswer | undefined): void {
   if (disposition !== 'started' && disposition !== 'queued' && disposition !== 'handled') {throw new Error('Invalid prompt acknowledgement')}
 }
 
-export function useSubmissions(session: string | undefined, receipts: ReadonlyArray<string> | undefined, hasReceipt: ReceiptCheck, refresh: (() => void) | undefined, t: Translate = translator('en')) {
+export function useSubmissions(session: string | undefined, receipts: ReadonlyArray<string> | undefined, hasReceipt: ReceiptCheck, refresh: (() => void) | undefined, t: Translate = translator('en'), refreshAnswer?: () => void) {
   const { items, current, update, feedRef, start } = useStore()
   useLayoutEffect(() => {
     feedRef.current = { session, refresh, hasReceipt, t }
     if (receipts?.length) {
-      update((rows) => rows.some((row) => row.session === session && receipts.includes(row.id))
-        ? rows.filter((row) => row.session !== session || !receipts.includes(row.id)) : rows)
+      update((rows) => rows.some((row) => !row.edit && row.session === session && receipts.includes(row.id))
+        ? rows.filter((row) => row.edit || row.session !== session || !receipts.includes(row.id)) : rows)
     }
   }, [feedRef, session, refresh, hasReceipt, t, receipts, update])
 
@@ -122,13 +125,14 @@ export function useSubmissions(session: string | undefined, receipts: ReadonlyAr
   const send = useCallback(async (item: Submission | PendingSubmission, page?: MemoryPage) => {
     const signal = actionSignal()
     if (signal.aborted) {return}
-    const { id, text, files, behavior } = item
+    const { id, text, files, behavior, edit } = item
     let attachmentIds = 'status' in item ? item.attachmentIds : undefined
-    const sending: PendingSubmission = { id, session: item.session, text, files, behavior, attachmentIds, status: 'sending' }
+    const sending: PendingSubmission = { id, session: item.session, text, files, behavior, edit, attachmentIds, status: 'sending' }
     update((rows) => [...rows.filter((row) => row.id !== id || row.session !== item.session), sending])
-    const { refresh: reload } = feedRef.current
+    const reload = edit ? refreshAnswer : feedRef.current.refresh
     const refreshPage = () => { if (feedRef.current.session === item.session) {reload?.()} }
-    const received = () => feedRef.current.hasReceipt(item.session, id)
+    // A preflight receipt alone cannot prove a versioned change committed.
+    const received = () => !edit && feedRef.current.hasReceipt(item.session, id)
     const replace = (next?: PendingSubmission) => update((rows) => {
       if (!rows.includes(sending)) {return rows}
       return next ? rows.map((row) => row === sending ? next : row) : rows.filter((row) => row !== sending)
@@ -142,10 +146,11 @@ export function useSubmissions(session: string | undefined, receipts: ReadonlyAr
       fail(error)
       return
     }
+    if (edit?.draftWrite) {await edit.draftWrite}
     if (!current.current.includes(sending)) {return}
-    const shell = files.length ? undefined : shellCommand(text)
+    const shell = files.length || edit ? undefined : shellCommand(text)
     const prompt = promptAttempt(api.sessions, item.session, {
-      requestId: id, text, attachments: attachmentIds, behavior,
+      requestId: id, text, attachments: attachmentIds, behavior, ...(edit && { answerEdit: edit.answerEdit }),
       timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     }, page)
     const attempt = shell
@@ -157,7 +162,7 @@ export function useSubmissions(session: string | undefined, receipts: ReadonlyAr
     }, { received: () => !current.current.includes(sending) || received() })
     if (!current.current.includes(sending)) {return}
     if (delivery.status === 'delivered') {
-      if (received()) {replace()}
+      if (edit || received()) {replace()}
       refreshPage()
       return
     }
@@ -165,9 +170,13 @@ export function useSubmissions(session: string | undefined, receipts: ReadonlyAr
       replace({ ...sending, attachmentIds, status: 'unconfirmed' })
       return
     }
+    if (edit && delivery.status === 'refused' && [400, 409].includes(delivery.error.status)) {
+      refreshPage()
+      return fail(feedRef.current.t('compose.answerRefused'))
+    }
     if (delivery.status === 'refused' && delivery.error.code === 'trust-required') {refreshPage()}
     fail(delivery.error, !(delivery.status === 'refused' && delivery.error.code === 'attachment-not-found'))
-  }, [current, feedRef, update])
+  }, [current, feedRef, update, refreshAnswer])
 
   const submit = useCallback((item: Submission, created?: SessionSummary, page?: MemoryPage) => {
     if (current.current.some((row) => row.id === item.id && row.session === item.session)) {return}
@@ -178,10 +187,11 @@ export function useSubmissions(session: string | undefined, receipts: ReadonlyAr
   /** Sends a failed submission again, with the same request id: if an earlier attempt was taken after all, it is answered, not run. */
   const retry = useCallback((item: PendingSubmission) => {
     const feed = feedRef.current
-    if (item.status === 'sending' || item.session !== feed.session || !current.current.includes(item) || feed.hasReceipt(item.session, item.id)) {return}
+    if (item.status === 'sending' || item.session !== feed.session || !current.current.includes(item) || (!item.edit && feed.hasReceipt(item.session, item.id))) {return}
     void send(item)
   }, [current, feedRef, send])
 
   const discard = () => update(rows => rows.some(row => row.session === session) ? rows.filter(row => row.session !== session) : rows)
-  return { pending: items.filter((row) => row.session === session && !receipts?.includes(row.id)), submit, retry, discard }
+  const recover = (item: PendingSubmission) => update(rows => rows.filter(row => row !== item))
+  return { pending: items.filter((row) => row.session === session && (row.edit || !receipts?.includes(row.id))), submit, retry, recover, discard }
 }

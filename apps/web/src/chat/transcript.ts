@@ -41,7 +41,7 @@ export type TurnMetrics = {
 
 export type Block =
   | { kind: 'user'; id: string; text: string; images: Array<ImageContent> }
-  | { kind: 'text'; id: string; text: string; streaming: boolean; program?: string | null; viewProgram?: string }
+  | { kind: 'text'; id: string; text: string; streaming: boolean; program?: string | null; viewProgram?: string; answerId?: string }
   | { kind: 'trace'; id: string; items: Array<TraceItem>; notice?: string }
   | { kind: 'bash'; id: string; command: string; output: string; exitCode?: number; running: boolean; cancelled: boolean }
   | { kind: 'summary'; id: string; title: string; text: string }
@@ -143,7 +143,7 @@ export function blocksOf(view: SessionView, t: Translate = translator('en'), bas
         const eligible = lastInMessage && (streaming || message.stopReason === 'stop')
         turn.push({ kind: 'text', id: `${id}:${combined?.first ?? index}`, text: live?.answer ?? text, streaming: streaming && lastInMessage,
           ...(live && { program: eligible ? live.program : null }),
-          ...(!live && lastInMessage && viewProgram && !/```|~~~/.test(text) && { viewProgram }) })
+          ...(!live && lastInMessage && viewProgram && !/```|~~~/.test(text) && { viewProgram, answerId: presentation?.id }) })
       } else if (block.type === 'thinking') {
         if (block.thinking.trim() === '') {return}
         turn.push({ kind: 'thinking', step: { id: `${id}:${index}`, text: block.thinking, streaming: streaming && lastInMessage } })

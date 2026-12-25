@@ -8,6 +8,7 @@ type Draft = {
   restore: (remote: string) => string
   edit: (text: string, remote: string | undefined) => void
   flush: (keepalive?: boolean) => Promise<void>
+  take: () => Promise<void> | undefined
   discard: () => void
 }
 
@@ -23,7 +24,7 @@ function openDraft(id: string): Draft {
   const current = () => scope === pending && login()
   let latest: string | undefined
   let confirmed: string | undefined
-  let writing: AbortController | undefined
+  let writing: { controller: AbortController; done: Promise<unknown>; taken?: boolean } | undefined
   const draft: Draft = {
     current,
     restore: (remote) => current() ? latest ?? remote : remote,
@@ -31,9 +32,16 @@ function openDraft(id: string): Draft {
       if (latest === undefined) {confirmed = remote}
       latest = text
     },
+    take() {
+      // The versioned prompt conditionally consumes the matching server draft. Never queue an empty PUT.
+      latest = confirmed = ''
+      if (!writing) {return}
+      writing.taken = true
+      return writing.done.then(() => {}, () => {})
+    },
     discard() {
       latest = undefined
-      writing?.abort()
+      writing?.controller.abort()
       if (pending.get(id) === draft) {pending.delete(id)}
     },
     async flush(keepalive = false) {
@@ -41,26 +49,27 @@ function openDraft(id: string): Draft {
       if (latest === undefined || scope !== pending || !hasLogin || !sameDocumentLogin()) {return}
       if (writing) {
         // Only pagehide cannot wait for the queue. Replace even a write that the user has since undone.
-        if (!keepalive) {return}
-        writing.abort()
+        if (!keepalive || (writing.taken && latest === confirmed)) {return}
+        writing.controller.abort()
       } else if (latest === confirmed) {return}
       const text = latest
-      const request = new AbortController()
+      const controller = new AbortController()
+      const request = { controller, done: api.sessions.saveDraft(id, text, { keepalive, signal: controller.signal }), taken: false }
       writing = request
       pending.set(id, draft)
       try {
-        await api.sessions.saveDraft(id, text, { keepalive, signal: request.signal })
-        if (request.signal.aborted) {return}
-        confirmed = text
+        await request.done
+        if (controller.signal.aborted) {return}
+        if (!request.taken) {confirmed = text}
       } catch (error) {
-        if (request.signal.aborted) {return}
-        confirmed = undefined
+        if (controller.signal.aborted) {return}
+        if (!request.taken) {confirmed = undefined}
         warn('Saving the draft failed', error)
       }
       writing = undefined
       if (pending.get(id) !== draft) {return}
-      if (latest !== text) {void draft.flush()}
-      else if (confirmed === text) {pending.delete(id)}
+      if (latest === confirmed) {pending.delete(id)}
+      else if (latest !== text || request.taken) {void draft.flush()}
     },
   }
   return draft
@@ -89,6 +98,7 @@ export function useDraftSave(sessionId: string | undefined, text: string, loaded
   return {
     restore: (remote: string) => draft?.restore(remote) ?? remote,
     flush: () => {if (loaded) {void draft?.flush()}},
+    take: () => draft?.take(),
     discard: () => draft?.discard(),
   }
 }

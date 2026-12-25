@@ -85,11 +85,16 @@ route = Text("在湖滨码头坐船，午餐在码头旁吃饭。")`
     await expect(reply.getByLabel('午餐时间')).toHaveValue('12:00')
     await expect(page.getByTestId('send-button')).toBeDisabled()
     await reply.getByRole('button', { name: '将修改带入消息' }).click()
-    const change = '我的修改：\n上午时间：10:30'
+    const change = '上午时间：10:30'
     await expect(page.getByTestId('composer')).toContainText(change)
     await page.getByTestId('send-button').click()
     await expect(page.getByTestId('user-message')).toHaveText([prompt, change])
     await expect(reply.last()).toHaveText(`ack: ${change}`)
+    await expect(start).toHaveValue('10:30')
+    await expect(page.getByRole('button', { name: '将修改带入消息' })).toBeDisabled()
+    await page.reload()
+    await expect(start).toHaveValue('10:30')
+    await expect(page.getByRole('button', { name: '将修改带入消息' })).toBeDisabled()
   })
 
   test('a discussion stays code, a requested budget recalculates and does not travel between chats', async ({ page }) => {
