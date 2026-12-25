@@ -27,6 +27,8 @@ export type AssistantMessage = {
   role: 'assistant'
   /** Derived from the preceding user prompt on compact replay, including single-message search hits. */
   interactiveReply?: true
+  /** Validated display data. Never part of the assistant's answer or next model context. */
+  bangentView?: { version: 2; program: string }
   content: Array<TextContent | ThinkingContent | ToolCall>
   provider?: string
   model?: string

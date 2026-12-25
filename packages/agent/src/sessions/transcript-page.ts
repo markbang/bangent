@@ -44,7 +44,7 @@ export function compactPage(messages: ReadonlyArray<AgentMessage>, start: number
   return messages.slice(start, end).map(message => {
     interactive = interactiveIntent(message) ?? interactive
     const entry = compactMessage(message)
-    if (entry.role === 'assistant' && interactive) {return notice ? readableReply(entry, notice) : { ...entry, interactiveReply: true }}
+    if (entry.role === 'assistant' && !entry.bangentView && interactive) {return notice ? readableReply(entry, notice) : { ...entry, interactiveReply: true }}
     return entry
   })
 }
@@ -65,7 +65,8 @@ export function summarizeMessage(message: AgentMessage): TraceMessage {
     span.endIndex = contentIndex + 1
     if (block.type === 'toolCall') {span.calls.push(block.id)} else {span.thoughts++}
   })
-  return { ...message, content }
+  const { bangentView: _view, ...plain } = message
+  return { ...plain, content }
 }
 
 export function summaryView(view: SessionView): SessionView {

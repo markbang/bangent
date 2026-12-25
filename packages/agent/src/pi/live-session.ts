@@ -15,6 +15,7 @@ import type { CommandEnvironment, Sandbox } from './sandbox-tools';
 import { SandboxOperationError } from '@bangent/sandbox'
 import type { FirstMemory } from './first-memory'
 import { PiUi } from './ui'
+import { InteractiveReply } from './interactive-reply'
 import { ReplyStream } from '../sessions/readable-reply'
 import type { ReplyProjection } from '../sessions/readable-reply'
 
@@ -118,6 +119,7 @@ export class LiveSession {
   #seq = 0
   #transcriptRevision = 0
   #buffer: Array<BufferedRecord> = []
+  readonly #views = new InteractiveReply()
   readonly #replies = new ReplyStream()
   readonly #listeners = new Set<Listener>()
   readonly #ui = new PiUi((record) => this.#push(record))
@@ -164,7 +166,8 @@ export class LiveSession {
     }
     const live = new LiveSession(start)
     try {
-      live.#runtime = await openPiRuntime(start)
+      const extensions = [...start.extensions ?? [], { name: 'interactive-reply', factory: live.#views.factory }]
+      live.#runtime = await openPiRuntime({ ...start, extensions })
     } catch (error) {
       throw new Error(live.#redact(`Pi did not start in ${start.cwd}: ${message(error)}`), { cause: error })
     }
@@ -544,7 +547,7 @@ export class LiveSession {
     this.sessionFile = session.sessionFile ?? this.sessionFile
     this.sessionId = session.sessionId
     this.#unsubscribe?.()
-    this.#unsubscribe = session.subscribe((event) => this.#receive(toRecord(event)))
+    this.#unsubscribe = session.subscribe((event) => this.#receive(this.#views.project(toRecord(event))))
     await session.bindExtensions({
       uiContext: this.#ui.context,
       mode: 'rpc',
