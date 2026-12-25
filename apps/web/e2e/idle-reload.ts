@@ -210,12 +210,34 @@ export async function fields(page: Page, time = '09:00') {
   await preview(page, undefined, time !== '09:00')
 }
 
+// A committed transcript row can expose a missing request. Unlike the success
+// assertion, this observer can finish cleanly when the request wins instead.
+async function observeSubmission(sender: Page, ready: (delivered: boolean) => Promise<void>) {
+  await sender.evaluate(async notify => {
+    let reported: Promise<void> | undefined
+    const check = () => {
+      const next = document.querySelectorAll('[data-testid="user-message"]').item(1)
+      if (next?.textContent?.trim() && next.checkVisibility({ visibilityProperty: true })) {reported ??= notify(true)}
+    }
+    const observer = new MutationObserver(check)
+    observer.observe(document, { childList: true, subtree: true, characterData: true, attributes: true })
+    try {
+      check()
+      if (!reported) {await notify(false)}
+      if (reported) {await reported}
+    } finally {
+      observer.disconnect()
+    }
+  }, ready, { exposeFunctions: true })
+}
+
 export async function watchReload(page: Page, id: string, changed: boolean) {
   const endpoint = new URL(`/api/sessions/${id}`, page.url())
   const wire: Array<Wire> = []
   const requests: Array<NetworkRequest> = []
-  const posts: Array<Post> = []
-  const posted = Promise.withResolvers<NetworkRequest>()
+  const posts: Array<Post & { request: NetworkRequest }> = []
+  const observed = Promise.withResolvers<void>()
+  const accepted = Promise.withResolvers<boolean>()
   let sending: Page | undefined
   let leaked = false
   page.context().on('request', request => {
@@ -223,11 +245,17 @@ export async function watchReload(page: Page, id: string, changed: boolean) {
     if (url.pathname.endsWith('/prompt')) {
       posts.push({
         allowed: request.frame() === sending?.mainFrame(), target: request.url() === `${endpoint.href}/prompt`,
-        method: request.method(), body: request.postData(),
+        request, method: request.method(), body: request.postData(),
       })
-      posted.resolve(request)
+      observed.resolve()
     }
     if (changed && url.pathname.startsWith('/api/') && /11(:|%3A)00/i.test(`${url.pathname}${url.search} ${request.postData() ?? ''}`)) {leaked = true}
+  })
+  page.context().on('response', response => {
+    if (response.request() === posts[0]?.request) {accepted.resolve(response.ok())}
+  })
+  page.context().on('requestfailed', request => {
+    if (request === posts[0]?.request) {accepted.resolve(false)}
   })
   await page.getByLabel('上午出发').fill('11:00')
   await fields(page, '11:00')
@@ -296,11 +324,40 @@ export async function watchReload(page: Page, id: string, changed: boolean) {
         requireIdle(wire.length === (changed ? 2 : 4), 'visit.count')
         sending = sender
       },
-      async submitted(delivered: Promise<void>) {
-        const request = await Promise.race([posted.promise, delivered])
-        checkPost(posts, base, changed)
-        requireIdle(!!request && (await request.response())?.ok(), 'post.status')
-        await delivered
+      async submitted(confirm: (timeout: number) => Promise<void>) {
+        const deadline = performance.now() + 5000
+        let expired = false
+        const remaining = () => {
+          const ms = Math.floor(deadline - performance.now())
+          requireIdle(!expired && ms > 0, 'post.deadline')
+          return ms
+        }
+        const finish = () => {
+          expired = true
+          observed.resolve()
+          accepted.resolve(false)
+        }
+        const timer = setTimeout(finish, remaining())
+        try {
+          requireIdle(!!sending, 'post.window')
+          if (!posts.length) {
+            await observeSubmission(sending, delivered => {
+              if (delivered) {observed.resolve()}
+              return observed.promise
+            })
+          }
+          remaining()
+          checkPost(posts, base, changed)
+          const ok = await accepted.promise
+          remaining()
+          requireIdle(ok, 'post.status')
+          requireIdle(posts.length === 1, 'post.count')
+          await confirm(remaining())
+          remaining()
+        } finally {
+          clearTimeout(timer)
+          finish()
+        }
       },
       async done() {
         requireIdle(origin === await page.evaluate(() => performance.timeOrigin), 'visit.active')

@@ -581,7 +581,7 @@ test.describe('edits across updates', () => {
         await preview(other, '10:30')
         visit.beforeSend(other)
         await other.getByTestId('send-button').click()
-        await visit.submitted(expect(other.getByTestId('user-message').last()).toHaveText('上午出发：10:30'))
+        await visit.submitted(timeout => expect(other.getByTestId('user-message').last()).toHaveText('上午出发：10:30', { timeout }))
         await expect(other.getByTestId('stop-button')).toHaveCount(0)
         await other.close()
         await preview(page, '11:00')
@@ -607,7 +607,7 @@ test.describe('edits across updates', () => {
         await expect(send).toBeEnabled()
         visit.beforeSend(page)
         await send.click()
-        await visit.submitted(expect(page.getByTestId('user-message').last()).toHaveText('上午出发：11:00'))
+        await visit.submitted(timeout => expect(page.getByTestId('user-message').last()).toHaveText('上午出发：11:00', { timeout }))
         await expect(page.getByRole('button', { name: '将修改带入消息' })).toBeDisabled()
       }
       await visit.done()
