@@ -16,7 +16,11 @@ const styles = create({
   row: { gridTemplateColumns: 'repeat(auto-fit, minmax(min(14rem, 100%), 1fr))', alignItems: 'center' },
   field: { gap: space.xs },
   label: { fontSize: type.captionSize, lineHeight: type.captionLineHeight, color: color.ink3 },
-  action: { justifySelf: 'start' },
+  action: {
+    justifySelf: 'start',
+    WebkitTapHighlightColor: 'transparent',
+    borderColor: { default: color.hairline, ':enabled': color.fieldEdge },
+  },
   output: { margin: 0, fontVariantNumeric: 'tabular-nums' },
 })
 

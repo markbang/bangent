@@ -213,7 +213,9 @@ export function blocksOf(view: SessionView, t: Translate = translator('en'), bas
     }
   })
   if (view.streaming) {assistant(view.streaming, `m${base + view.messages.length}`, true)}
-  flush(true)
+  // Before the next prompt lands, the completed answer's metrics still belong to the previous turn.
+  const awaitingPrompt = view.currentAnswer && view.awaitingResponse && !view.streaming
+  flush(!awaitingPrompt)
   if (view.bash) {blocks.push({ kind: 'bash', id: `bash-${view.bash.id}`, command: view.bash.command, output: view.bash.output, running: true, cancelled: false })}
   return blocks
 }

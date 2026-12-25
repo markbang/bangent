@@ -309,8 +309,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   const transcript = view ?? history?.view
   const transcriptLoading = sessionId !== undefined && !ready && load.status !== 'missing' && transcript === undefined
   const base = ready ? load.base : (history?.base ?? 0)
-  const { pending, submit, retry, recover, discard: discardSubmissions } = useSubmissions(sessionId, view?.promptReceipts, hasPromptReceipt, snapshot?.cursor === null ? reload : undefined, t, reload)
-  const sending = pending.some((item) => item.status === 'sending')
+  const { pending, sending, submit, retry, recover, discard: discardSubmissions } = useSubmissions(sessionId, load, hasPromptReceipt, reload, t)
   const fileIndex = useMemo(() => (sessionId ? new FileIndex((paths) => api.sessions.checkFiles(sessionId, paths)) : undefined), [sessionId])
   const cwd = snapshot?.session.cwd
   const previewContext = useMemo(

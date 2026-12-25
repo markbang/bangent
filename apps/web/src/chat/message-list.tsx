@@ -319,7 +319,7 @@ export const MessageList = memo(function MessageList({
             {item.edit && <Button variant="quiet" disabled={!restore || edits?.busy} onClick={() => restore?.(item)}>{t('compose.reviewEdits')}</Button>}
             {(!item.edit || sameAnswer(item.edit.answerEdit, edits?.current)) &&
               <Button variant="quiet" disabled={!!item.edit && edits?.busy} onClick={() => retry?.(item)}>{t('transcript.retry')}</Button>}
-          </> : <p {...props(styles.caption)}>{t('transcript.sending')}</p>}
+          </> : item.status === 'sending' ? <p {...props(styles.caption)}>{t('transcript.sending')}</p> : null}
         </li>
       })}
       {awaiting ? (

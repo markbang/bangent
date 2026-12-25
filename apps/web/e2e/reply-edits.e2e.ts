@@ -270,6 +270,109 @@ lunch = Input($meal, "午餐", "text")
 last = Input($plan, "下午", "text")`
 const tripAnswer = '上午 09:00 出发，午餐吃面，下午游湖。'
 
+test.describe('touch editing', () => {
+  test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, colorScheme: 'dark' })
+
+  test('staging a change returns the button to its disabled appearance', async ({ page, baseURL }) => {
+    await withReply(page, baseURL!, question, tripAnswer, trip)
+    const add = page.getByRole('button', { name: '将修改带入消息' })
+    const paint = () => add.evaluate(button => {
+      const style = getComputedStyle(button)
+      return { edge: style.borderColor, background: style.backgroundColor, ink: style.color, tap: style.getPropertyValue('-webkit-tap-highlight-color') }
+    })
+    await expect(add).toBeDisabled()
+    const idle = await paint()
+    await page.getByLabel('上午出发').fill('10:30')
+    await expect(add).toBeEnabled()
+    const ready = await paint()
+    await add.tap()
+    await expect(page.getByTestId('composer-input')).toBeFocused()
+    await expect(add).toBeDisabled()
+    expect(await paint()).toEqual(idle)
+    expect(ready.edge).not.toBe(idle.edge)
+    expect(ready.tap).toBe('rgba(0, 0, 0, 0)')
+    await page.getByRole('button', { name: '移除修改', exact: true }).tap()
+    await expect(add).toBeEnabled()
+    expect(await paint()).toEqual(ready)
+  })
+})
+
+for (const edit of [true, false]) {
+  test(`a ${edit ? 'staged change' : 'follow-up'} stays visible between acceptance and transcript delivery`, async ({ page, baseURL }) => {
+    const id = await withReply(page, baseURL!, question, tripAnswer, trip)
+    const input = page.getByTestId('composer-input')
+    const expected = edit ? '上午出发：10:30' : '还有其他选择吗？'
+    const request = page.waitForRequest(`**/sessions/${id}/prompt`)
+    const events = `**/sessions/${id}/events?compact=1&openui=2`
+    const opened = page.waitForRequest(events)
+    const resume = Promise.withResolvers<void>()
+    await page.route(events, async route => {
+      const { requestId } = (await request).postDataJSON()
+      if (edit) {await resume.promise; return route.abort()}
+      const receipt = { type: 'bangent_prompt_taken', requestId, started: true }
+      const body = [receipt, { type: 'agent_start' }].map(record => `data: ${JSON.stringify(record)}\n\n`).join('')
+      await route.fulfill({ contentType: 'text/event-stream', body })
+    }, { times: 1 })
+    await page.reload()
+    await opened
+    await expect(page.getByLabel('上午出发')).toHaveValue('09:00')
+    const snapshot = `**/sessions/${id}?compact=1&openui=2`
+    const refresh = edit && page.waitForRequest(snapshot)
+    await page.route(snapshot, async route => { await resume.promise; await route.continue() }, { times: 1 })
+    if (edit) {
+      await page.getByLabel('上午出发').fill('10:30')
+      await page.getByRole('button', { name: '将修改带入消息' }).click()
+    } else {await input.fill(expected)}
+    const sent = page.waitForResponse(`**/sessions/${id}/prompt`)
+    await page.getByTestId('send-button').click()
+    expect((await sent).ok()).toBe(true)
+    if (edit) {await refresh}
+    else {await expect(page.getByTestId('awaiting-response')).toBeVisible()}
+    await input.fill('下一条草稿')
+    const bubbles = page.getByTestId('message-list').locator('[data-turn]').filter({ hasText: expected })
+    await page.screenshot({ path: test.info().outputPath('accepted.png') })
+    expect(await bubbles.allTextContents()).toEqual([expected])
+    await expect(page.getByTestId('turn-metrics')).toHaveCount(1)
+    resume.resolve()
+    await expect(page.getByTestId('user-message')).toHaveText([question, expected])
+    await expect(page.getByTestId('pending-message')).toHaveCount(0)
+    await expect(input).toHaveValue('下一条草稿')
+  })
+}
+
+test('a staged change recorded before the HTTP response stays single through Stop', async ({ page, baseURL }) => {
+  const id = await withReply(page, baseURL!, question, tripAnswer, trip)
+  const release = Promise.withResolvers<void>()
+  const requests: Array<string> = []
+  await page.route(`**/sessions/${id}/prompt`, async route => {
+    requests.push(route.request().postDataJSON().requestId)
+    const response = await route.fetch()
+    await release.promise
+    await route.fulfill({ response })
+  })
+  const input = page.getByTestId('composer-input')
+  const send = page.getByTestId('send-button')
+  const stop = page.getByTestId('stop-button')
+  const expected = '再想想 [[slow-start]]\n\n上午出发：10:30'
+  await page.getByLabel('上午出发').fill('10:30')
+  await page.getByRole('button', { name: '将修改带入消息' }).click()
+  await input.fill('再想想 [[slow-start]]')
+  await send.click()
+  await expect(page.getByTestId('user-message')).toHaveText([question, expected])
+  await expect(page.getByTestId('pending-message')).toHaveCount(0)
+  await input.fill('下一条草稿')
+  await expect(send).toBeDisabled()
+  await stop.click()
+  await expect(stop).toHaveCount(0)
+  await expect(send).toBeDisabled()
+  release.resolve()
+  await expect(send).toBeEnabled()
+  await expect(input).toHaveValue('下一条草稿')
+  await expect(page.getByLabel('上午出发')).toHaveValue('10:30')
+  await expect(page.getByTestId('user-message')).toHaveText([question, expected])
+  expect(requests).toHaveLength(1)
+})
+
 test('a sent change survives immediate reopen; a question gives options and only explicit acceptance replaces the afternoon', async ({ page, baseURL }) => {
   const id = await withReply(page, baseURL!, question, tripAnswer, trip)
   const input = page.getByTestId('composer-input')
