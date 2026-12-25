@@ -376,6 +376,124 @@ test('a pending draft write finishes before the versioned prompt; no empty PUT r
   expect(puts).toEqual(['已同步'])
 })
 
+test.describe('edits across updates', () => {
+  test('a second local change survives the first commit but is not sent with it', async ({ page, baseURL }) => {
+    const id = await withReply(page, baseURL!, question, tripAnswer, trip)
+    const morning = page.getByLabel('上午出发')
+    const add = page.getByRole('button', { name: '将修改带入消息' })
+    const release = Promise.withResolvers<void>()
+    const sent = page.waitForRequest(`**/sessions/${id}/prompt`)
+    await page.route(`**/sessions/${id}/prompt`, async route => {
+      await release.promise
+      await route.continue()
+    })
+    const hits: Array<string> = []
+    page.on('request', request => {
+      const raw = `${request.url()} ${request.postData()} ${JSON.stringify(request.headers())}`
+      if (/11(:|%3A)00/.test(raw)) {hits.push(request.method())}
+    })
+    await morning.fill('10:30')
+    await add.click()
+    await page.getByTestId('send-button').click()
+    expect((await sent).postDataJSON().answerEdit.changes).toEqual([{ name: 'time', value: '10:30' }])
+    await morning.fill('11:00')
+    await page.screenshot({ path: test.info().outputPath('in-flight.png') })
+    release.resolve()
+    await expect(page.getByTestId('user-message')).toHaveText([question, '上午出发：10:30'])
+    await expect(page.getByTestId('pending-message')).toHaveCount(0)
+    await expect(page.getByTestId('stop-button')).toHaveCount(0)
+    await page.screenshot({ path: test.info().outputPath('received.png') })
+    await expect(morning).toHaveValue('11:00')
+    await expect(add).toBeEnabled()
+    await add.click()
+    await expect(page.getByTestId('composer')).toContainText('上午出发：11:00')
+    expect(hits).toEqual([])
+  })
+
+  test('accepting and undoing a proposal keep later changes to that same field local', async ({ page, baseURL }) => {
+    const id = await withReply(page, baseURL!, question, tripAnswer, trip)
+    await reply('建议下午改去茶室。', 'Replace("下午", "去茶室")')
+    await page.getByTestId('composer-input').fill('下午下雨，别改上午')
+    await page.getByTestId('send-button').click()
+    const afternoon = page.getByLabel('下午', { exact: true })
+    const undo = page.getByRole('button', { name: '撤销修改' })
+    for (const [action, later] of [['应用修改', '看展'], ['撤销修改', '听戏']]) {
+      const release = Promise.withResolvers<void>()
+      const sent = page.waitForRequest(`**/sessions/${id}/answer`)
+      await page.route(`**/sessions/${id}/answer`, async route => {
+        await release.promise
+        await route.continue()
+      }, { times: 1 })
+      await page.getByRole('button', { name: action }).click()
+      await sent
+      await afternoon.fill(later)
+      release.resolve()
+      if (action === '应用修改') {await expect(undo).toBeEnabled()}
+      else {await expect(undo).toHaveCount(0)}
+      await expect(afternoon).toHaveValue(later)
+      await expect(page.getByRole('button', { name: '将修改带入消息' })).toBeEnabled()
+    }
+    await page.screenshot({ path: test.info().outputPath('after-undo.png') })
+    await page.reload()
+    await expect(afternoon).toHaveValue('游湖')
+  })
+
+  for (const changed of [false, true]) {
+    test(`an idle reconnect rechecks a ${changed ? 'superseded' : 'current'} preview without an unread result`, async ({ page, baseURL }) => {
+      const id = await withReply(page, baseURL!, question, tripAnswer, trip)
+      const api = (await ownerClient(page.context(), baseURL!)).sessions
+      const { view } = await api.get(id, { compact: true, openUI: 2 })
+      if (view.resultId) {await api.acknowledgeResult(id, view.resultId)}
+      const events = `**/sessions/${id}/events?compact=1&openui=2`
+      const closed = Promise.withResolvers<void>()
+      const first = page.waitForRequest(events)
+      await page.route(events, async route => {
+        await closed.promise
+        await route.fulfill({ contentType: 'text/event-stream', body: ': ping\n\n' })
+      }, { times: 1 })
+      const snapshots = `**/sessions/${id}?compact=1&openui=2`
+      const initial = page.waitForResponse(snapshots)
+      await page.reload()
+      await first
+      expect((await (await initial).json()).view.resultId).toBeUndefined()
+      const morning = page.getByLabel('上午出发')
+      const send = page.getByTestId('send-button')
+      await morning.fill('11:00')
+      await page.getByRole('button', { name: '将修改带入消息' }).click()
+      await expect(send).toBeEnabled()
+      if (changed) {
+        const other = await page.context().newPage()
+        await other.goto(`/s/${id}`)
+        await other.getByLabel('上午出发').fill('10:30')
+        await other.getByRole('button', { name: '将修改带入消息' }).click()
+        await other.getByTestId('send-button').click()
+        await expect(other.getByTestId('user-message').last()).toHaveText('上午出发：10:30')
+        await expect(other.getByTestId('stop-button')).toHaveCount(0)
+        await other.close()
+      }
+      const resumed = page.waitForRequest(events)
+      closed.resolve()
+      await expect(send).toBeDisabled()
+      await resumed
+      if (changed) {
+        await expect(page.getByText(/当前稿已更新/)).toBeVisible()
+        await expect(send).toBeDisabled()
+        await expect(morning).toHaveValue('11:00')
+        await page.screenshot({ path: test.info().outputPath('stale.png') })
+        await page.getByRole('button', { name: '移除修改', exact: true }).click()
+        await expect(page.getByRole('button', { name: '将修改带入消息' })).toBeEnabled()
+        await expect(page.getByTestId('user-message')).toHaveText([question, '上午出发：10:30'])
+      } else {
+        await page.screenshot({ path: test.info().outputPath('reconnected.png') })
+        await expect(send).toBeEnabled()
+        await send.click()
+        await expect(page.getByTestId('user-message').last()).toHaveText('上午出发：11:00')
+        await expect(page.getByRole('button', { name: '将修改带入消息' })).toBeDisabled()
+      }
+    })
+  }
+})
+
 test.describe('narrow touch layout', () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, colorScheme: 'dark' })
 

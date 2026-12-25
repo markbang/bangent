@@ -1,5 +1,5 @@
 import { answerEditText, parseViewProgram, validViewValue, viewText } from '@bangent/protocol'
-import type { AnswerChange, ViewNode, ViewValue } from '@bangent/protocol'
+import type { AnswerChange, ViewField, ViewNode, ViewValue } from '@bangent/protocol'
 import { Button, CheckItem, SegmentedControl, TextInput } from '@bangent/ui'
 import { color, space, type } from '@bangent/ui/tokens.stylex'
 import { create, props } from '@stylexjs/stylex'
@@ -31,6 +31,10 @@ export default function OpenUIView({ program, version, answerId, streaming, fall
   return <LegacyView program={program} streaming={streaming} fallback={fallback} />
 }
 
+function inputValue(field: ViewField, raw: string | boolean) {
+  return field.kind === 'Input' && field.type === 'number' ? (raw === '' ? null : Number(raw)) : raw
+}
+
 function AnswerView({ program, answerId, fallback }: { program: string; answerId?: string; fallback: ReactNode }) {
   const view = useMemo(() => parseViewProgram(program), [program])
   const source = useId()
@@ -41,12 +45,16 @@ function AnswerView({ program, answerId, fallback }: { program: string; answerId
   const current = answerId && edits?.current?.id === answerId ? edits.current : undefined
   const saved = useMemo(() => new Map(current?.values.map(item => [item.name, item.value])), [current])
   const [baseline, setBaseline] = useState(saved)
-  // Retire only fields that actually committed or were replaced elsewhere. Keep unrelated trials.
+  // A commit may arrive after the user has edited the same field again.
   if (baseline !== saved) {
     setBaseline(saved)
     const retained = new Map(inputs)
     for (const field of view?.fields ?? []) {
-      if ((baseline.get(field.name) ?? field.initial) !== (saved.get(field.name) ?? field.initial)) {retained.delete(field.name)}
+      const raw = inputs.get(field.name)
+      const next = saved.get(field.name) ?? field.initial
+      if (raw !== undefined && next !== (baseline.get(field.name) ?? field.initial) && inputValue(field, raw) === next) {
+        retained.delete(field.name)
+      }
     }
     setInputs(retained)
     setErrors(new Set([...errors].filter(name => retained.has(name))))
@@ -58,7 +66,7 @@ function AnswerView({ program, answerId, fallback }: { program: string; answerId
   for (const field of view.fields) {
     const raw = inputs.get(field.name)
     if (raw === undefined) {continue}
-    const value = field.kind === 'Input' && field.type === 'number' ? (raw === '' ? null : Number(raw)) : raw
+    const value = inputValue(field, raw)
     if (value === (saved.get(field.name) ?? field.initial)) {continue}
     if (value === null || !validViewValue(field, value)) {
       invalid = true

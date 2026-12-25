@@ -255,9 +255,9 @@ export function createSessionSync(options: {
     let fresh = true
     while (live()) {
       try {
-        // A resumed idle stream can send only heartbeats. Revalidate a pending
-        // result against a fresh snapshot, keeping the joined reading window.
-        if (reconnecting && cursor !== null && view.resultId && !view.running) {
+        // An idle stream may resume with only heartbeats. Check unread results and
+        // editable answers against a fresh snapshot, keeping the joined window.
+        if (reconnecting && cursor !== null && (view.resultId || view.currentAnswer) && !view.running) {
           recovering = true
           cursor = null
         }
