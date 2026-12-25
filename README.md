@@ -12,11 +12,15 @@ For optional lock-screen alerts, subscribe to an access-controlled private topic
 
 The agent only sends for the owner's private, unarchived chats still unread after 15 seconds. The service sees the time and outcome, never the project, title, transcript or chat link. Reading, sharing, archiving, deleting or starting another run cancels pending alerts. Transient failures retry once a minute for up to 10 minutes from completion. Delivery can be missed or duplicated; it never marks a result read.
 
-## Ask for an interactive reply on the web
+## Revise a reply on the web
 
-Try “Make an interactive travel budget with editable costs and group size” or “Give me a checkable itinerary for London”. Pi uses the current model, so the result depends on its response. The web view shows the current values once. If the controls fail or you stop generation, you keep the readable answer, not the underlying program. Edits and checks stay on this page, do not call the model and reset when you reopen the chat.
+Try “How could we spend Saturday by the lake? We haven't picked a start time yet.” Depending on the model's reply, you might get just text or a plan you can adjust.
 
-Bangent supports a subset of [Open Intelligent UI](https://github.com/thesysdev/open-intelligent-ui): one final `openui-live` fence with OpenUI Lang 1.0 `Col`, `Title`, `Text`, numeric `Input`, `Checkbox`, local variables, arithmetic and `@Round`. Text is literal. No HTML, actions, links or remote data. Incomplete or unsupported programs fall back to text. Ordinary code fences are not interactive.
+If the start time is editable, try 10:30. That's local: it doesn't call Pi or sync with your message draft. Choose **Add changes to message** to review or remove the changes, then send when ready. Only a successful send records those changes in the chat and updates the current plan. If the plan has changed, check it again before sending.
+
+Asking about rain doesn't approve a change. If Pi suggests replacing the afternoon walk with a museum visit, check the item and its new value before choosing **Apply change**. While available, **Undo change** restores just that item, not the start time. Neither button calls the model.
+
+Bangent supports a subset of [Open Intelligent UI](https://github.com/thesysdev/open-intelligent-ui): short text and number inputs, checkboxes, single choices and local calculations. Controls can't run code, open links or fetch data. Older clients show new replies as text. If generation stops or the controls can't be displayed, you get the available text or a retry notice. Requested code stays code. Older controls without **Add changes to message** are local only.
 
 ## Ask for a follow-up in chat
 

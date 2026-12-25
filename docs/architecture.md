@@ -44,10 +44,21 @@ Pi's tools keep their definitions; only their operations cross to the sandbox. `
 - `GET /api/sessions/:id` answers the view and a cursor `<epoch>:<seq>`. `GET /api/sessions/:id/events` streams the records after `Last-Event-ID` as SSE. The agent keeps the last 5,000 records of each live session; a cursor it cannot continue gets `bangent_reset`, and the client reads the view again.
 - Pi's records go out as `pi --mode rpc` writes them, beside bangent's own `bangent_*` records. Extension dialogs use RPC's `extension_ui_request`.
 - A transcript arrives a page at a time: the snapshot holds the newest 32 KB, read while a fresh page checks who is signed in ([0033](decisions/0033-the-first-screen-is-one-small-page.md)); `GET /api/sessions/:id/history` reads the page before a cursor (`?before=`) or from one (`?after=`). Both clients show one window of it and read the next page as the reader nears either end ([0032](decisions/0032-the-transcript-is-one-window.md), [0034](decisions/0034-android-pages-the-same-window.md)).
-- Compact reads (`compact=1`) return the text of interactive replies by default. A renderer opts in with `openui=1` (SDK: `{ compact: true, openUI: true }`) on each authenticated snapshot, history or SSE GET, including reconnects. This grants no access. `trace=summary` takes precedence; exports omit the flag. Explicitly requested code stays intact.
 - The session list is read a page at a time, newest first, with a row cursor. Its stream sends `ready`, then `upsert` and `remove` only ([0029](decisions/0029-session-list-pages.md)).
 - Read-only answers carry an `ETag` and revalidate ([0023](decisions/0023-read-revalidation.md)).
 - An attachment is uploaded in chunks of at most 1 MB and resumes from the server's offset ([0015](decisions/0015-resumable-attachments.md)).
+
+### Editable replies
+
+**Read.** Send `compact=1&openui=2` (SDK: `{ compact: true, openUI: 2 }`) once per snapshot, history page (either direction) and SSE GET, including reconnects. This accepts v2 and legacy v1; `openui=1` (`openUI: true`) accepts v1 only. Compact reads default to text. Missing, repeated or unknown flags don't enable v2. `trace=summary` takes precedence; exports omit the flag. These are display capabilities, not permissions. Only the signed-in owner's cookie session can read v2 data or change an answer, not shared links or bearer keys. Writes require same-origin and CSRF checks.
+
+**Current answer.** A completed assistant message may include `bangentView: { version: 2, program, id? }` or `bangentProposal`. Render only a [validated view](../packages/protocol/src/view-program.ts); otherwise keep the text. Code blocks in new replies are just code. Legacy controls and views without an `id` are local only. Never submit from history. Use the current Pi branch's `view.currentAnswer` in the snapshot; SSE `bangent_answer` replaces it with `currentAnswer` or clears it with `null`. Its `values` override the program defaults by field `name`. A `proposal` is not an applied value.
+
+**Send edits.** Keep changes out of the synced draft. On explicit send, `POST /api/sessions/:id/prompt` with `requestId`, `text` (ordinary input only, possibly empty), optional `attachments`, `answerEdit: { id, revision, changes: [{ name, value }] }` and `behavior: 'answerEdit'` together. The SDK's `sessions.prompt` sets this mode itself. No commands or queueing. Preview with [`answerEditText`](../packages/protocol/src/current-answer.ts); don't send an empty result. Pi appends the readable changes to the input and returns `{ disposition: 'started' }` once recorded.
+
+**Apply or undo.** After confirmation, `POST /api/sessions/:id/answer` (SDK: `sessions.changeAnswer`) with `id`, `revision`, `requestId` and either `action: 'accept'` with `proposalId` or `action: 'undo'` with `undoId`. Use the current reference, never a replacement value. Both append a readable entry and return `{ currentAnswer }` without a model run. Undo restores only the previous value of that field; a later manual change to it retires that undo.
+
+For both writes, use the current answer's `id` and `revision` and a fresh `requestId` per operation. Reuse it only for an identical retry. On rejection or an unsupported server, keep unsent changes; never retry as text alone. On `409` (e.g. busy or stale), reread the current answer and review again.
 
 ## Configuration
 
