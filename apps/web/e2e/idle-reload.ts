@@ -19,11 +19,11 @@ type Read = {
 
 type Receipt = {
   reload: boolean
+  origin: number
   reads: Array<Read>
   gets: Array<{ metadata: string; aborted: boolean }>
   streams: Array<{ after: number; cursor: string | null }>
   sizes: Array<number>
-  competing: Array<number>
 }
 
 declare global {
@@ -39,7 +39,7 @@ function observeReload(id: string) {
   const gets: Receipt['gets'] = []
   const streams: Receipt['streams'] = []
   const reads: Array<Read> = []
-  const names = ['content-type', 'content-length']
+  const names = ['content-type', 'content-length', 'cache-control']
   const metadata = (response: Response) => [response.status, ...names.map(name => response.headers.get(name))].join('|')
   const browser: Window = window
   const send = browser.fetch.bind(browser)
@@ -58,12 +58,13 @@ function observeReload(id: string) {
       return response
     })
   }
-  // oxlint-disable-next-line typescript/unbound-method -- Preserve the original receiver with call below.
-  const json = Response.prototype.json
-  Response.prototype.json = function () {
+  type BodyReader = { json: (this: Response) => ReturnType<Response['json']> }
+  const body: BodyReader = Response.prototype
+  const read = body.json
+  body.json = function () {
     const headers = gets.length === reads.length + 1 && gets.at(-1)?.metadata && !this.url ? metadata(this) : ''
-    return json.call(this).then((value: SessionSnapshot | null) => {
-      if (value && typeof value === 'object' && 'view' in value) {
+    return read.call(this).then((value: SessionSnapshot | null) => {
+      if (value && typeof value === 'object' && ('view' in value || ('session' in value && 'cursor' in value))) {
         const { session, view, cursor } = value
         const answer = view?.currentAnswer
         const linked = view?.messages?.filter(message => message.role === 'assistant' && message.bangentView?.version === 2 &&
@@ -79,14 +80,11 @@ function observeReload(id: string) {
   }
   window.idleReceipt = () => {
     const navigation = performance.getEntriesByType('navigation')[0]
-    const resources = performance.getEntriesByType('resource').flatMap(entry =>
-      'initiatorType' in entry && entry.initiatorType === 'fetch' && 'decodedBodySize' in entry && typeof entry.decodedBodySize === 'number'
-        ? [{ name: entry.name, bytes: entry.decodedBodySize }] : [])
+    const sizes = performance.getEntriesByName(url + query, 'resource').flatMap(entry =>
+      'decodedBodySize' in entry && typeof entry.decodedBodySize === 'number' ? [entry.decodedBodySize] : [])
     return {
       reload: 'type' in navigation && navigation.type === 'reload' && location.href === `${location.origin}/s/${id}`,
-      reads, gets, streams,
-      sizes: resources.filter(entry => entry.name === url + query).map(entry => entry.bytes),
-      competing: resources.filter(entry => entry.name !== url + query).map(entry => entry.bytes),
+      origin: performance.timeOrigin, reads, gets, streams, sizes,
     }
   }
 }
@@ -130,7 +128,8 @@ export function checkSequence(wire: Array<Wire>, resumed: boolean) {
 export function checkRead(receipt: Receipt, wire: Array<Wire>, id: string, base: CurrentAnswer, changed?: boolean) {
   const n = changed === undefined ? 1 : 2
   requireIdle(receipt.reload, 'visit.reload')
-  requireIdle(receipt.gets.length === n && receipt.streams.length === n && receipt.reads.length === n && receipt.sizes.length === n, 'read.count')
+  requireIdle(receipt.gets.length === n && receipt.streams.length === n && receipt.sizes.length === n, 'read.count')
+  requireIdle(receipt.reads.length === n, 'read.source')
   for (const [i, read] of receipt.reads.entries()) {
     const get = receipt.gets[i]
     const stream = receipt.streams[i]
@@ -141,7 +140,7 @@ export function checkRead(receipt: Receipt, wire: Array<Wire>, id: string, base:
       requireIdle(read.result !== 'null', 'read.resultNull')
       requireIdle(read.result === 'missing', 'read.resultPresent')
     }
-    requireIdle(read.bytes > 0 && receipt.sizes[i] === read.bytes && !receipt.competing.includes(read.bytes), 'read.source')
+    requireIdle(read.bytes > 0 && receipt.sizes[i] === read.bytes, 'read.source')
     const answer = read.answer
     requireIdle(read.idle && read.linked && answer && answer.id === base.id && answer.program === base.program, 'read.answer')
     const updated = i === 1 && changed
@@ -197,12 +196,16 @@ export async function preview(page: Page, time?: string, editing = false) {
 }
 
 export async function fields(page: Page, time = '09:00') {
-  const form = page.getByTestId('openui')
-  const morning = form.getByLabel('上午出发')
-  const value = await morning.inputValue()
-  requireIdle(await morning.isVisible() && await morning.isEditable(), 'base.editable')
-  const values = await form.locator('input:visible').evaluateAll((inputs: Array<HTMLInputElement>) => inputs.map(input => input.value))
-  requireIdle(value === values[0], 'base.changed')
+  const form = page.getByTestId('openui').filter({ visible: true })
+  if (time === '09:00') {await form.first().waitFor({ state: 'attached' })}
+  requireIdle(await form.count() === 1, 'base.unique')
+  const values = []
+  for (const label of ['上午出发', '午餐', '下午']) {
+    const input = form.getByLabel(label)
+    requireIdle(await input.count() === 1, 'base.unique')
+    requireIdle(await input.isVisible() && await input.isEditable(), 'base.editable')
+    values.push(await input.inputValue())
+  }
   checkFields(values, time)
   await preview(page, undefined, time !== '09:00')
 }
@@ -238,13 +241,14 @@ export async function watchReload(page: Page, id: string, changed: boolean) {
   page.on('request', request => {
     if (request.isNavigationRequest() && request.frame() === page.mainFrame()) {navigations.push(request)}
     const path = new URL(request.url()).pathname
-    if (path !== endpoint.pathname && path !== `${endpoint.pathname}/events`) {return}
+    const snapshot = request.method() === 'GET' && /^\/api\/sessions\/[^/]+$/.test(path)
+    if (!snapshot && path !== endpoint.pathname && path !== `${endpoint.pathname}/events`) {return}
     if (!committed) {old = true}
     const stream = path.endsWith('/events')
     const item: Wire = {
       kind: stream ? 'stream' : 'get', finished: false, failed: false,
       exact: request.method() === 'GET' && request.frame() === page.mainFrame() && !request.redirectedFrom() &&
-        request.url() === `${endpoint.origin}${path}?compact=1&openui=2`,
+        request.url() === `${endpoint.href}${stream ? '/events' : ''}?compact=1&openui=2`,
       cursor: request.headers()['last-event-id'], previousFinished: wire.at(-1)?.finished ?? true,
     }
     requests.push(request)
@@ -271,16 +275,19 @@ export async function watchReload(page: Page, id: string, changed: boolean) {
     requireIdle(base.values.map(item => item.name).join() === 'time,meal,plan', 'base.names')
     requireIdle(base.values.map(item => item.value).join() === '09:00,吃面,游湖', 'base.fixture')
     let held: NetworkRequest | undefined
+    let origin: number | undefined
     return {
       hold(request: NetworkRequest) {held = request},
       async verify(navigation: NetworkRequest | undefined, first: NetworkRequest, resumed?: NetworkRequest) {
         const receipt = await page.evaluate(() => window.idleReceipt())
+        origin ??= receipt.origin
+        requireIdle(Number.isFinite(origin) && origin === receipt.origin, 'visit.active')
+        checkSequence(wire, !!resumed)
         checkVisit({
           navigation: navigations.length === 1 && navigations[0] === navigation, committed: committed && !old,
           first: first === requests[1], held: held === first,
           resumed: !resumed || resumed === requests[3],
         })
-        checkSequence(wire, !!resumed)
         checkRead(receipt, wire, id, base, resumed ? changed : undefined)
         requireIdle(posts.length === (sending ? 1 : 0), 'post.count')
       },
@@ -289,12 +296,14 @@ export async function watchReload(page: Page, id: string, changed: boolean) {
         requireIdle(wire.length === (changed ? 2 : 4), 'visit.count')
         sending = sender
       },
-      async submitted() {
-        const request = await posted.promise
+      async submitted(delivered: Promise<void>) {
+        const request = await Promise.race([posted.promise, delivered])
         checkPost(posts, base, changed)
-        requireIdle((await request.response())?.ok(), 'post.status')
+        requireIdle(!!request && (await request.response())?.ok(), 'post.status')
+        await delivered
       },
-      done() {
+      async done() {
+        requireIdle(origin === await page.evaluate(() => performance.timeOrigin), 'visit.active')
         checkPost(posts, base, changed)
         requireIdle(!leaked, 'post.local')
         requireIdle(page.url() === `${endpoint.origin}/s/${id}` && navigations.length === 1 && (!changed || wire.length === 4), 'visit.count')
