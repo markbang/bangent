@@ -31,8 +31,8 @@ export type CallOptions = Pick<RequestInit, 'signal' | 'keepalive'>
 
 type TranscriptOptions = CallOptions & {
   compact?: boolean
-  /** Include interactive replies for a capable renderer, on this compact read only. */
-  openUI?: boolean
+  /** On compact reads, true opts into v1 only; 2 accepts both v1 and v2. */
+  openUI?: boolean | 2
 }
 type HistoryOptions = TranscriptOptions & { traceEpoch?: string }
 
@@ -40,7 +40,7 @@ function transcriptQuery({ compact, openUI, traceEpoch }: HistoryOptions, page?:
   const query = new URLSearchParams(page)
   if (compact) {
     query.set('compact', '1')
-    if (openUI === true) {query.set('openui', '1')}
+    if (openUI === true || openUI === 2) {query.set('openui', openUI === true ? '1' : '2')}
   }
   if (traceEpoch !== undefined) {query.set('traceEpoch', traceEpoch)}
   return query.size === 0 ? '' : `?${query}`

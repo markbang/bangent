@@ -96,6 +96,18 @@ test('rejects recovery, cycles, unknown capabilities and unbounded evaluation be
   ]) {expect(openUIRows(program, false)).toBeNull()}
 })
 
+test('v2 text fields require a complete, bounded program with one visible label for every value', () => {
+  const date = 'root = Col([due, note])\n$date = "18 日"\ndue = Input($date, "付款日", "text")\nnote = Text("届时请确认。")'
+  expect(openUIRows(date, false, 2)?.[0]).toMatchObject({ kind: 'TextInput', label: '付款日', initial: '18 日' })
+  expect(openUIRows(date, false)).toBeNull()
+  expect(openUIRows(date, true, 2)).toBeNull()
+  for (const invalid of [date.replace('18 日', ''), date.replace('18 日', 'a'.repeat(161)), date.replace('付款日', ' '),
+    date.replace('18 日', 'https://example.test'), date.replace('"text"', '"number"'), `${date}\n$hidden = "extra"`,
+    date.replace('Text("届时请确认。")', 'Input($date, "Another", "text")'), date.replace('Text("届时请确认。")', 'Text("x" + "y")'),
+    source(budgetReply), source(itineraryReply),
+  ]) {expect(openUIRows(invalid, false, 2)).toBeNull()}
+})
+
 test('local numbers follow OpenUI arithmetic; empty inputs, zero and overflow never produce invalid output', () => {
   const rows = openUIRows(source(budgetReply), false)
   const output = (budget: number | null, people: number | null) => {

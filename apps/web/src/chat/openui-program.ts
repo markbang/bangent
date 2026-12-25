@@ -7,6 +7,7 @@ type Row =
   | { kind: 'Title'; label: string }
   | { kind: 'Text'; value: ASTNode }
   | { kind: 'Input'; label: string; name: string; initial: number }
+  | { kind: 'TextInput'; label: string; name: string; initial: string }
   | { kind: 'Checkbox'; label: string; name: string; initial: boolean; lineThrough: boolean }
 
 function requireValid<T>(valid: T): asserts valid {
@@ -48,7 +49,7 @@ function label(node: ASTNode) {
   return node.v
 }
 
-type Defaults = Map<string, number | boolean>
+type Defaults = Map<string, number | boolean | string>
 
 function valueType(node: ASTNode, defaults: Defaults, depth = 0): 'text' | 'number' {
   requireValid(depth <= 12)
@@ -78,7 +79,7 @@ function valueType(node: ASTNode, defaults: Defaults, depth = 0): 'text' | 'numb
   }
 }
 
-function row(node: ASTNode, defaults: Defaults): Row {
+function row(node: ASTNode, defaults: Defaults, version: 1 | 2): Row {
   requireValid(node.k === 'Comp')
   const [first, second, type] = node.args
   if (node.name === 'Title') {
@@ -86,11 +87,16 @@ function row(node: ASTNode, defaults: Defaults): Row {
     return { kind: 'Title', label: label(first) }
   }
   if (node.name === 'Text' && node.args.length === 1) {
-    valueType(first, defaults)
+    if (version === 2) {label(first)}
+    else {valueType(first, defaults)}
     return { kind: 'Text', value: first }
   }
   requireValid(first?.k === 'StateRef')
   const initial = defaults.get(first.n)
+  if (version === 2) {
+    requireValid(node.name === 'Input' && node.args.length === 3 && type.k === 'Str' && type.v === 'text' && typeof initial === 'string')
+    return { kind: 'TextInput', label: label(second), name: first.n, initial }
+  }
   if (node.name === 'Input' && node.args.length === 3 && type.k === 'Str' && type.v === 'number' && typeof initial === 'number') {
     return { kind: 'Input', label: label(second), name: first.n, initial }
   }
@@ -99,9 +105,10 @@ function row(node: ASTNode, defaults: Defaults): Row {
   return { kind: 'Checkbox', label: label(second), name: first.n, initial, lineThrough: type?.k === 'Bool' && type.v }
 }
 
-export function openUIRows(source: string, partial: boolean) {
+export function openUIRows(source: string, partial: boolean, version: 1 | 2 = 1) {
   try {
     requireValid(source.length <= 8192)
+    if (version === 2) {requireValid(!partial && !/\\|:\/\/|[\p{Cf}\u2028\u2029]/u.test(source))}
     const lines = source.split('\n').filter(line => line.trim())
     requireValid(lines.length <= 49)
     const defaults: Defaults = new Map()
@@ -121,16 +128,25 @@ export function openUIRows(source: string, partial: boolean) {
         }
         requireValid(order.size > 0 && order.size <= 24)
       } else if (id.startsWith('$')) {
-        requireValid(!defaults.has(id) && defaults.size < 24 && (node.k === 'Bool' || (node.k === 'Num' && node.v <= numberLimit)))
-        defaults.set(id, node.v)
+        requireValid(!defaults.has(id) && defaults.size < 24)
+        if (version === 2) {
+          defaults.set(id, label(node))
+        } else {
+          requireValid(node.k === 'Bool' || (node.k === 'Num' && node.v <= numberLimit))
+          defaults.set(id, node.v)
+        }
       } else {
         requireValid(order.has(id) && !rows.has(id))
-        rows.set(id, row(node, defaults))
+        rows.set(id, row(node, defaults, version))
       }
     }
     if (!partial) {
       const fields = new Set([...rows.values()].flatMap(item => 'name' in item ? [item.name] : []))
       requireValid(order.size && fields.size === defaults.size && rows.size === order.size)
+      if (version === 2) {
+        const labels = [...rows.values()].flatMap(item => item.kind === 'TextInput' ? [item.label.trim()] : [])
+        requireValid(fields.size && labels.length === fields.size && new Set(labels).size === labels.length)
+      }
     }
     return [...order].flatMap(id => {
       const item = rows.get(id)

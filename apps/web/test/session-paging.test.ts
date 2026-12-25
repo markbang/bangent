@@ -82,7 +82,7 @@ test('restoring, paging both ways and locating a hit opt in per page, not on the
     await scanHistory(client, scope, signal, batch => hits.push(...batch))
     expect((await locateHistoryHit(client, scope, hits[0], signal)).base).toBe(3)
     const page = '/api/sessions/s1/history?'
-    const view = '&compact=1&openui=1&traceEpoch=r1'
+    const view = '&compact=1&openui=2&traceEpoch=r1'
     expect(requests).toEqual([
       `GET ${page}after=e1%3A2${view}`, `GET ${page}after=e1%3A4${view}`, `GET ${page}before=e1%3A2${view}`,
       'POST /api/sessions/s1/search', `GET ${page}before=e1%3A4${view}`,

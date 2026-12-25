@@ -23,6 +23,8 @@ export interface ComposerProps {
   inputRef: RefObject<HTMLTextAreaElement | null>
   fileScope: FileScope | undefined
   references: ReadonlyArray<string>
+  edits?: string
+  onRemoveEdits: () => void
   /** Before the first turn, keep selected paths separate so changing projects can drop them. */
   onReference?: (path: string) => void
   onRemoveReference: (path: string) => void
@@ -78,6 +80,22 @@ const styles = create({
     outlineColor: color.ink2,
     outlineWidth: focus.width,
     outlineStyle: { default: 'none', ':has(textarea:focus-visible)': 'solid' },
+  },
+  edits: {
+    display: 'flex',
+    alignItems: 'flex-start',
+    justifyContent: 'space-between',
+    paddingInlineStart: space.sm,
+    paddingBlockStart: space.xs,
+    gap: space.xs,
+  },
+  preview: {
+    whiteSpace: 'pre-wrap',
+    overflowWrap: 'anywhere',
+    maxHeight: '20dvh',
+    overflowY: 'auto',
+    fontSize: type.bodySize,
+    lineHeight: type.bodyLineHeight,
   },
   writing: {
     display: 'flex',
@@ -161,6 +179,8 @@ export function Composer({
   inputRef,
   fileScope,
   references,
+  edits,
+  onRemoveEdits,
   onReference,
   onRemoveReference,
   value,
@@ -309,7 +329,7 @@ export function Composer({
     focusInput()
   }
 
-  const blank = value.trim() === '' && attachments.length === 0 && references.length === 0
+  const blank = value.trim() === '' && attachments.length === 0 && references.length === 0 && !edits
   const messageLabel = t('compose.message')
   /** While Pi works, the field says what sending does now, and on a keyboard how to wait for the answer instead. */
   const placeholder = !running ? messageLabel
@@ -399,6 +419,13 @@ export function Composer({
           ))}
         </ul>
       ) : null}
+      {edits && <div {...props(styles.edits)}>
+        <span role="status" {...props(styles.preview)}>{edits}</span>
+        <Button type="button" variant="quiet" aria-label={t('compose.removeEdits')}
+          onClick={() => { onRemoveEdits(); focusInput() }}>
+          <Icon name="x" />
+        </Button>
+      </div>}
       <div {...props(styles.writing)}>
         <Textarea
           embedded

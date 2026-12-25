@@ -113,7 +113,7 @@ function AssistantBlock({ block, last, running, sessionId }: { block: Exclude<Bl
   const { t } = useI18n()
   switch (block.kind) {
     case 'text':
-      return <ReplyText key={sessionId} text={block.text} streaming={block.streaming} searchId={block.id} program={block.program} />
+      return <ReplyText key={sessionId} text={block.text} streaming={block.streaming} searchId={block.id} program={block.program} viewProgram={block.viewProgram} />
     case 'trace':
       return <>
         <ToolTrace items={block.items} blockId={block.id} pending={running && last} {...(sessionId !== undefined && { sessionId })} />

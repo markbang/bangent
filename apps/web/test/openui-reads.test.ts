@@ -36,7 +36,7 @@ test('the chat opts in again on reconnect, reset and reopen; concurrent export k
       if (streams === 2) {return new Response('data: {"type":"bangent_reset"}\n\n')}
       return new Response('')
     }
-    const interactive = new URL(url, 'https://example.test').searchParams.get('openui') === '1'
+    const interactive = new URL(url, 'https://example.test').searchParams.get('openui') === '2'
     return Response.json(snapshot(interactive, streams === 0 ? 'host:3' : 'host:8'))
   }
   const client = createClient({ fetch: send }).sessions
@@ -60,8 +60,8 @@ test('the chat opts in again on reconnect, reset and reopen; concurrent export k
   expect(file.markdown).toContain(budgetReply)
   expect(file.markdown.match(/Input\(\$budget/g)).toHaveLength(1)
   await visit()
-  const chat = `${path}?compact=1&openui=1`
-  const events = `${path}/events?compact=1&openui=1`
+  const chat = `${path}?compact=1&openui=2`
+  const events = `${path}/events?compact=1&openui=2`
   expect(reads).toEqual([
     chat, `${path}?compact=1`, `${events} from host:3`, `${events} from host:4`,
     chat, `${events} from host:8`, chat, `${events} from host:8`,
@@ -78,6 +78,8 @@ test('the SDK never infers a capability from another read or adds it to full rea
   const compact = { compact: true }
   const full = { openUI: true }
   await Promise.all([sessions.get('chat', { ...compact, openUI: true }), sessions.get('chat', compact)])
+  await sessions.get('chat', { openUI: 2 })
+  await sessions.history('chat', 'h:2', { ...compact, openUI: 2 })
   await sessions.history('chat', 'h:2', compact)
   await sessions.historyAfter('chat', 'h:1', compact)
   await sessions.events('chat', 'h:1', compact).next()
@@ -90,6 +92,7 @@ test('the SDK never infers a capability from another read or adds it to full rea
   await client.shared.session('chat')
   expect(reads).toEqual([
     `GET ${path}?compact=1&openui=1`, `GET ${path}?compact=1`,
+    `GET ${path}`, `GET ${path}/history?before=h%3A2&compact=1&openui=2`,
     `GET ${path}/history?before=h%3A2&compact=1`, `GET ${path}/history?after=h%3A1&compact=1`, `GET ${path}/events?compact=1`,
     `GET ${path}`, `GET ${path}/history?before=h%3A2`, `GET ${path}/history?after=h%3A1`, `GET ${path}/events`,
     `POST ${path}/search`, `POST ${path}/prompt`, 'GET /api/shared/sessions/chat',

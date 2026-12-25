@@ -39,6 +39,8 @@ import type { FileScope } from './use-file-search'
 import { ShareSessionDialog } from './share-session-dialog'
 import { LoadingSkeleton, LoadingStatus } from './loading-skeleton'
 import { MessageList } from './message-list'
+import { ReplyEditsContext } from './reply-edits'
+import type { ReplyEdits } from './reply-edits'
 import { railStyles } from './rail-styles'
 import { ScrollRail } from './scroll-rail'
 import { ScrollThumb } from './scroll-thumb'
@@ -241,6 +243,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   const [sheetRename, setSheetRename] = useState(false)
   const composerInput = useRef<HTMLTextAreaElement>(null)
   const [draft, setDraft] = useState('')
+  const [edits, setEdits] = useState<ReplyEdits>()
   const [references, setReferences] = useState<ReadonlyArray<string>>([])
   const addReference = (path: string) => setReferences((paths) => paths.includes(path) ? paths : [...paths, path])
   const replaceDraft = (text: string) => {
@@ -248,7 +251,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
     setDraft(text)
   }
   const commandDraft = /^[!/]/.test(draft.trimStart())
-  const referenceConflict = references.length > 0 && commandDraft
+  const referenceConflict = (references.length > 0 || !!edits) && commandDraft
   // A reopened draft is editable text, not chips. Never turn a command into an @-prefixed prompt on save.
   const prompt = references.length && !commandDraft ? `${references.map(fileMention).join(' ')} ${draft}` : draft
   const [movingTo, setMovingTo] = useState<string>()
@@ -260,7 +263,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   const [commandsOpen, setCommandsOpen] = useState(false)
   const deleted = trash.deleted
   const [attachments, setAttachments] = useState<ReadonlyArray<File>>([])
-  const conflictMessage = referenceConflict
+  const conflictMessage = edits && commandDraft ? t('compose.commandEdits') : referenceConflict
     ? t(attachments.length && draft.trimStart().startsWith('!') ? 'compose.shellReferences' : 'compose.commandReferences')
     : undefined
   const [composerError, setComposerError] = useState<string | undefined>(undefined)
@@ -289,6 +292,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
       if (id !== sessionId || id === deleted?.id) {return}
       draftSave.discard()
       discardSubmissions()
+      setEdits(undefined)
       replaceDraft('')
       setAttachments([])
     },
@@ -341,6 +345,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   if (previousRoute !== routeId) {
     setPreviousRoute(routeId)
     setDraftFor(undefined)
+    setEdits(undefined)
     setMovingTo(undefined)
     setLocalAsks([])
     if (typeof announcement !== 'string') {setAnnouncement('')}
@@ -634,6 +639,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
     setMovingTo(project)
     try {
       await api.sessions.setProject(sessionId, project)
+      setEdits(undefined)
       forget(`session:${sessionId}:`)
       setChoices(undefined)
       reload()
@@ -888,7 +894,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
 
   const send = (behavior?: 'followUp') => {
     if (sessionId !== undefined && !isCurrent()) {return}
-    const text = prompt.trim()
+    const text = [prompt.trim(), edits?.text].filter(Boolean).join('\n\n')
     if (actionSignal().aborted || (!text && attachments.length === 0) || editorDisabled || referenceConflict) {return}
     const oversize = attachments.map((file) => oversizeMessage(file, t)).find(Boolean)
     if (oversize) {return setComposerError(oversize)}
@@ -898,6 +904,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
       return
     }
     setHiddenNotices(new Set(view?.notices.map((notice) => notice.id)))
+    setEdits(undefined)
     replaceDraft('')
     setAttachments([])
     transcriptWindow.leave()
@@ -1323,8 +1330,14 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
                   {transcriptWindow.start ? <HistoryEdge side="start" root={scrollRef} {...transcriptWindow.start} onLoad={transcriptWindow.start.load} /> : null}
                   {snapshot && !archived && !activeSession?.shared ? <FirstMemory session={snapshot.session} /> : null}
                   <PreviewContext value={previewContext}>
-                    <MessageList view={transcriptWindow.view ?? emptyTranscript} sessionId={sessionId} base={transcriptWindow.base}
-                      {...(!transcriptWindow.apart && { awaiting: awaitingResponse, retry, ...(pending.length > 0 && { pending }) })} />
+                    <ReplyEditsContext value={{ preview: edits, disabled: editorDisabled, stage: next => {
+                      if (!isCurrent()) {return}
+                      setEdits(next)
+                      if (next) {composerInput.current?.focus()}
+                    } }}>
+                      <MessageList view={transcriptWindow.view ?? emptyTranscript} sessionId={sessionId} base={transcriptWindow.base}
+                        {...(!transcriptWindow.apart && { awaiting: awaitingResponse, retry, ...(pending.length > 0 && { pending }) })} />
+                    </ReplyEditsContext>
                   </PreviewContext>
                   {transcriptWindow.end ? <HistoryEdge side="end" root={scrollRef} {...transcriptWindow.end} onLoad={transcriptWindow.end.load} /> : null}
                 </div>
@@ -1449,6 +1462,8 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
               references={references}
               onReference={hadContent ? undefined : addReference}
               onRemoveReference={(path) => setReferences((paths) => paths.filter((item) => item !== path))}
+              edits={edits?.text}
+              onRemoveEdits={() => setEdits(undefined)}
               sendDisabled={editorDisabled || awaitingProject || sending || referenceConflict}
               disabled={editorDisabled}
               focusRequest={focusRequest}

@@ -93,7 +93,7 @@ export function scrollTopForPosition(node: HTMLElement, position: ReadingPositio
 export async function readCompactPage(
   client: Pick<typeof api.sessions, 'history'>, session: string, revision: string, boundary: Cursor, signal: AbortSignal,
 ): Promise<ReadingPage | undefined> {
-  const page = await client.history(session, formatCursor(boundary), { compact: true, openUI: true, traceEpoch: revision, signal })
+  const page = await client.history(session, formatCursor(boundary), { compact: true, openUI: 2, traceEpoch: revision, signal })
   signal.throwIfAborted()
   const base = boundary.seq - page.messages.length
   const before = page.before === null ? undefined : parseCursor(page.before)
@@ -115,7 +115,7 @@ export async function readReadingPage(
   const boundary = parseCursor(snapshotBefore)
   if (!boundary || index >= boundary.seq) {return undefined}
   const from = Math.max(0, index - 1)
-  const page = await client.historyAfter(session, formatCursor({ epoch: boundary.epoch, seq: from }), { compact: true, openUI: true, traceEpoch: revision, signal })
+  const page = await client.historyAfter(session, formatCursor({ epoch: boundary.epoch, seq: from }), { compact: true, openUI: 2, traceEpoch: revision, signal })
   signal.throwIfAborted()
   const restored = fromCall({ base: from, messages: page.messages })
   return restored.base <= index && index < restored.base + restored.messages.length ? restored : undefined

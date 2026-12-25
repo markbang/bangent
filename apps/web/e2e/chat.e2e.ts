@@ -1301,7 +1301,7 @@ test('an unconfirmed first message can be reopened from a fresh list after switc
 
 async function holdSnapshot(page: Page, id: string) {
   const snapshot = Promise.withResolvers<void>()
-  await page.route(`**/sessions/${id}?compact=1&openui=1`, async (route) => {
+  await page.route(`**/sessions/${id}?compact=1&openui=2`, async (route) => {
     await snapshot.promise
     await route.continue()
   }, { times: 1 })
@@ -1783,7 +1783,7 @@ for (const readLast of [false, true]) {
       await input.fill('入口：北门')
       await openChat(b)
       await expect(input).toHaveValue('海港')
-      await page.route(`**/sessions/${a.id}?compact=1&openui=1`, async (route) => {
+      await page.route(`**/sessions/${a.id}?compact=1&openui=2`, async (route) => {
         const response = await route.fetch()
         taken.resolve()
         await snapshot.promise
@@ -1870,7 +1870,7 @@ test('an open chat checks the new login before accepting edits and never retries
   expect((await rejected).status()).toBe(403)
 
   const release = Promise.withResolvers<void>()
-  const snapshot = `**/sessions/${id}?compact=1&openui=1`
+  const snapshot = `**/sessions/${id}?compact=1&openui=2`
   await page.route(snapshot, async (route) => { await release.promise; await route.continue() })
   try {
     const request = page.waitForRequest(snapshot)

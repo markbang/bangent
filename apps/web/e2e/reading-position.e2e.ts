@@ -97,7 +97,7 @@ function thread(page: Page) {
   /** A held response splits a visit in two: waiting must already show the right spot, not just settle there later. */
   const cachedReturn = async (id: string, title: string, saved: Awaited<ReturnType<typeof read>>) => {
     const release = Promise.withResolvers<void>()
-    await page.route(`**/sessions/${id}?compact=1&openui=1`, async (route) => {
+    await page.route(`**/sessions/${id}?compact=1&openui=2`, async (route) => {
       await release.promise
       await route.continue()
     }, { times: 1 })
@@ -553,7 +553,7 @@ test('keeps locked reading through an idless SSE reset, but tails a replaced tra
   const sendReset = Promise.withResolvers<void>()
   const snapshotHeld = Promise.withResolvers<void>()
   const release = Promise.withResolvers<void>()
-  const events = `**/api/sessions/${id}/events?compact=1&openui=1`
+  const events = `**/api/sessions/${id}/events?compact=1&openui=2`
   await page.route(events, async (route) => {
     await sendReset.promise
     const response = await route.fetch({ headers: { ...route.request().headers(), 'last-event-id': `${host}:2147483647` } })
@@ -568,7 +568,7 @@ test('keeps locked reading through an idless SSE reset, but tails a replaced tra
   await page.goto(`/s/${id}`)
   await ui.ready(id, 'Reset fixture 5')
   const saved = await ui.offTail()
-  await page.route(`**/api/sessions/${id}?compact=1&openui=1`, async (route) => {
+  await page.route(`**/api/sessions/${id}?compact=1&openui=2`, async (route) => {
     const response = await route.fetch()
     expect(response.status()).toBe(200)
     const snapshot = await createClient({ fetch: async () => new Response(await response.text()) }).sessions.get(id)
