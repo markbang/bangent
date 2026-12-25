@@ -1,5 +1,5 @@
 import { expiredProjectDefault, interactiveIntent, interactiveTurn } from '@bangent/protocol'
-import { readableReply, readableStreaming } from './readable-reply'
+import { emptyAnswer, readableReply, readableStreaming } from './readable-reply'
 import type { AgentMessage, AssistantMessage, JsonObject, SessionRecord, SessionView, TextContent, TraceDetails, TraceMessage, TraceSummaryContent } from '@bangent/protocol'
 
 /** JSON bytes of one page of Pi's messages read with a cursor: a few screens, quick to draw, not the whole transcript. */
@@ -139,7 +139,7 @@ function readableSummaries(messages: ReadonlyArray<AgentMessage>, start: number,
   for (let i = 0; i < page.length; i++) {
     const message = messages[start + i]
     interactive = interactiveIntent(message) ?? interactive
-    if (interactive && message.role === 'assistant') {page[i] = summarizeMessage(readableReply(message, notice))}
+    if (message.role === 'assistant' && (interactive || emptyAnswer(message))) {page[i] = summarizeMessage(readableReply(message, notice))}
   }
   return page
 }

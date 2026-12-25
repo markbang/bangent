@@ -21,23 +21,27 @@ const compact = 'compact=1'
 const capable = 'compact=1&openui=1'
 const summary = 'trace=summary&compact=1&openui=1'
 
-async function setup() {
+async function setup(output: string, stream = false) {
   const base = tempBase()
   put(`${agentDirOf(base)}/extensions/answer.ts`, `export default function (pi) {
-    const replies = ${JSON.stringify({
-      [prompt]: `[[stream-echo]]${reply}`, [only]: `[[echo]]${program}`, [code]: `[[echo]]${reply}`,
-      [burst]: `[[echo]]${reply}`, [markdown]: `[[echo]]${literal}`, [empty]: '[[echo]]',
-    })}
+    // The first response comes from a v1 producer; the second is literal Markdown.
+    let legacy = false
+    for (const event of ['message_start', 'message_end']) {
+      pi.on(event, ({ message }) => {
+        if (message.role === 'assistant') message.interactiveReply = legacy
+      })
+    }
     pi.on('before_provider_request', ({ payload }) => {
       if (payload.model !== 'fake-1') return
       const last = payload.messages.at(-1)
-      const question = typeof last.content === 'string' ? last.content : last.content.map(x => x.text).join('')
-      let content = replies[question]
-      if (question === ${JSON.stringify(code)}) {
-        const prior = payload.messages.filter(m => m.role === 'assistant').map(m => m.content).join('')
-        if (prior !== ${JSON.stringify(program)}) content = '[[echo]]Unexpected model history'
+      const prior = payload.messages.filter(m => m.role === 'assistant')
+      legacy = prior.length === 0
+      let content = ${JSON.stringify((stream ? '[[stream-echo]]' : '[[echo]]') + output)}
+      if (!legacy) {
+        content = prior.map(m => m.content).join('') === ${JSON.stringify(program)}
+          ? ${JSON.stringify('[[echo]]' + reply)} : '[[echo]]Unexpected model history'
       }
-      if (content) return { ...payload, messages: [...payload.messages.slice(0, -1), { ...last, content }] }
+      return { ...payload, messages: [...payload.messages.slice(0, -1), { ...last, content }] }
     })
   }`)
   return boot(base, { env: { BANGENT_PROVIDER: 'fake' } })
@@ -75,7 +79,7 @@ function expectPlain(seen: Array<Frame>) {
 
 for (const stop of [false, true]) {
   test(`one login, three live readers and a replay after the marker (${stop ? 'Stop' : 'complete'})`, async () => {
-    const server = await setup()
+    const server = await setup(reply, true)
     try {
       const id = await server.session()
       const path = `/api/sessions/${id}`
@@ -124,7 +128,7 @@ for (const stop of [false, true]) {
 }
 
 test('the first chunk can contain the whole reply, including its program', async () => {
-  const server = await setup()
+  const server = await setup(reply)
   try {
     const id = await server.session()
     const cursor = (await server.snapshot(id)).cursor ?? ''
@@ -140,7 +144,7 @@ test('the first chunk can contain the whole reply, including its program', async
 })
 
 test('a literal inside a code block does not make its closing fence disappear from the hit page', async () => {
-  const server = await setup()
+  const server = await setup(literal)
   try {
     const id = await server.session()
     const path = `/api/sessions/${id}`
@@ -163,7 +167,7 @@ test('a literal inside a code block does not make its closing fence disappear fr
 })
 
 test('a successful empty reply has one localized notice only for text readers', async () => {
-  const server = await setup()
+  const server = await setup('')
   try {
     const id = await server.session()
     const cursor = (await server.snapshot(id)).cursor ?? ''
@@ -180,7 +184,7 @@ test('a successful empty reply has one localized notice only for text readers', 
 })
 
 test('only the settled text projection gets one local notice, never search, a public share, Pi or a requested code example', async () => {
-  const server = await setup()
+  const server = await setup(program)
   try {
     const id = await server.session()
     const path = `/api/sessions/${id}`

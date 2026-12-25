@@ -1,6 +1,6 @@
 import type { AgentMessage, AssistantMessage } from './pi'
 
-/** Both the Pi prompt and replay require a request for controls, not a language tag alone. */
+/** Only for old messages with no explicit format, never used to select a new response. */
 export function wantsInteractiveReply(prompt: string) {
   if (prompt.length > 4096 || /```|~~~|openui-live|示例|代码|语法|围栏|解释|介绍|什么是|不要|无需|不需要|纯文本|命令行|组件|编程|实现|\b(?:code|syntax|fences?|examples?|explain|describe|what is|plain text|without|not|no|don't|cli|component|implement|settings form)\b/i.test(prompt)) {return false}
   return /可交互|交互式|(?:可以?|能)勾选|可编辑|实时重算|实时计算|自动重算|联动计算|(?:能|可以?)(?:调整|修改|改)(?:总?预算|人数)|\b(?:interactive|checkable|tickable|editable|recalculat(?:e|es|ing)\s+(?:live|instantly|automatically)|check off|tick off)\b/i.test(prompt)
@@ -8,7 +8,8 @@ export function wantsInteractiveReply(prompt: string) {
 
 /** Undefined means this record continues the same turn. */
 export function interactiveIntent(message: AgentMessage) {
-  if (message.role === 'assistant' || message.role === 'toolResult' || message.role === 'system' || (message.role === 'custom' && !message.display)) {return undefined}
+  if (message.role === 'assistant') {return message.bangentView ? false : message.interactiveReply}
+  if (message.role === 'toolResult' || message.role === 'system' || (message.role === 'custom' && !message.display)) {return undefined}
   if (message.role !== 'user') {return false}
   if (typeof message.content === 'string') {return wantsInteractiveReply(message.content)}
   if (message.content.length > 64) {return false}

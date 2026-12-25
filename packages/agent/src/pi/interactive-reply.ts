@@ -1,12 +1,19 @@
+import { parseViewProgram, viewLanguage } from '@bangent/protocol'
 import type { SessionRecord } from '@bangent/protocol'
 import type { ExtensionFactory } from '@earendil-works/pi-coding-agent'
-import { validViewProgram } from './view-program'
 
 const close = '⟪/view⟫'
 
-const guide = `Answer normally in the user's language. Use Markdown alone for facts, prose, translation, code or examples, or whenever a local edit would not help. If the reader would benefit from adjusting the result, optionally append ONE local view after your complete standalone answer. The view replaces the answer, so include the same facts and starting values once. Edits are local, not actions, instructions or permissions.
-Use this OpenUI Lang 1.0 subset only: root = Col([names]) listing distinct lowercase ASCII row names. Then literal $name = "value" defaults, then name = component rows in order, one assignment per line. Components: Title("label"), Text("text"), Input($name, "label", "text"). Bind each default once. Short nonempty double-quoted strings without escapes. No expressions, URLs, markup, actions or tools for rendering. Max 24 rows, 160 characters per string, 512 per line, 8192 total.
+const guide = `Answer in the user's language. Use Markdown alone for simple facts, brief answers, translation, code, examples and anything that does not benefit from local adjustments. Keep requested code complete. If the reader would benefit from exploring alternatives, recalculating, checking items or revising parts, append ONE local view after your complete standalone answer. The view replaces the answer: include the same facts and starting values once. Compose the layout to fit the content. Give each editable fact its own descriptive label. Only include controls that change the result or make a useful revision the user can send. Edits are local, not actions, instructions or permissions.
+${viewLanguage}
 Only for this view: put its program between these two exact lines without fences, at the end:`
+
+// Drop recognizable but stale or mistyped envelopes too; only the exact run marker authorizes a view.
+const envelope = /⟪(?:[^⟪⟫\r\n]{0,64}:view|[0-9a-f]{8}-[0-9a-f-]{12,}|\/view)/i
+function pendingStart(text: string) {
+  const tail = text.lastIndexOf('⟪')
+  return tail >= 0 && /^⟪[^⟪⟫\r\n]{0,69}$/.test(text.slice(tail)) ? tail : text.length
+}
 
 /** One boundary per Pi run, shared by the final message hook and the pre-replay stream filter. */
 export class InteractiveReply {
@@ -25,15 +32,22 @@ export class InteractiveReply {
     pi.on('context', ({ messages }) => {
       // Pi supplies a clone here; keep the original message in the session, not the provider context.
       for (const message of messages) {
-        if (message.role === 'assistant' && 'bangentView' in message) {Reflect.deleteProperty(message, 'bangentView')}
+        if (message.role === 'assistant') {
+          Reflect.deleteProperty(message, 'bangentView')
+          Reflect.deleteProperty(message, 'interactiveReply')
+        }
       }
     })
     pi.on('message_end', ({ message }) => {
       if (!this.#marker || message.role !== 'assistant') {return}
       const text = message.content.filter(part => part.type === 'text').map(part => part.text).join('')
-      const at = text.indexOf(this.#marker)
-      const cut = at < 0 ? this.#partial(text) : at
-      if (cut === text.length) {return}
+      const plain = { interactiveReply: false, ...message }
+      Reflect.deleteProperty(plain, 'bangentView')
+      const at = text.search(envelope)
+      const pending = pendingStart(text)
+      const cut = at >= 0 ? at : pending < text.length && this.#marker.startsWith(text.slice(pending)) &&
+        (text.length - pending > 1 || message.stopReason !== 'stop') ? pending : text.length
+      if (cut === text.length) {return { message: plain }}
       const body = text.slice(0, cut).trimEnd()
       let remaining = body.length
       const content = message.content.map(part => {
@@ -44,15 +58,10 @@ export class InteractiveReply {
       })
       const suffix = text.slice(at + this.#marker.length).trimEnd().replaceAll('\r\n', '\n')
       const program = suffix.slice(1, -close.length - 1)
-      const valid = at > 0 && text[at - 1] === '\n' && body.trim() && message.stopReason === 'stop' &&
-        suffix.startsWith('\n') && suffix.endsWith(`\n${close}`) && validViewProgram(program)
-      return { message: { ...message, content, ...(valid && { bangentView: { version: 2, program } }) } }
+      const valid = at > 0 && text.startsWith(this.#marker, at) && text[at - 1] === '\n' && body.trim() && message.stopReason === 'stop' &&
+        !content.some(part => part.type === 'toolCall') && suffix.startsWith('\n') && suffix.endsWith(`\n${close}`) && parseViewProgram(program)
+      return { message: { ...plain, content, ...(valid && { bangentView: { version: 2, program } }) } }
     })
-  }
-
-  #partial(text: string) {
-    const tail = text.lastIndexOf('⟪')
-    return tail >= 0 && this.#marker.startsWith(text.slice(tail)) ? tail : text.length
   }
 
   // Pi replaces the current text slot at text_end. Restart it with the previous slot's held prefix.
@@ -64,8 +73,8 @@ export class InteractiveReply {
     if (replace) {this.#pending = this.#before}
     if (this.#pending === undefined) {return ''}
     const text = this.#pending + chunk
-    const at = text.indexOf(this.#marker)
-    const cut = at < 0 ? this.#partial(text) : at
+    const at = text.search(envelope)
+    const cut = at < 0 ? pendingStart(text) : at
     this.#pending = at < 0 ? text.slice(cut) : undefined
     return text.slice(0, cut)
   }
@@ -76,7 +85,8 @@ export class InteractiveReply {
       this.#slot = -1
       this.#pending = ''
       const content = record.message.content.map((part, index) => part.type === 'text' ? { ...part, text: this.#visible(index, part.text, true) } : part)
-      return { ...record, message: { ...record.message, content } }
+      const { bangentView: _view, ...plain } = record.message
+      return { ...record, message: { interactiveReply: false, ...plain, content } }
     }
     if (record.type === 'message_update') {
       const event = record.assistantMessageEvent

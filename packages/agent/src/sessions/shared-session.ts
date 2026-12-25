@@ -179,8 +179,9 @@ export function sharedSession(
       interactive = wantsInteractiveReply(text)
       if (text.trim()) {collected.push({ role, text })}
     } else if (raw.trim()) {
-      const reply = interactive ? interactiveParts(message.content)?.map(run => run.text).join('\n') ?? raw : raw
-      collected.push({ role, text: interactive ? interactiveAnswer(reply) ?? reply : reply })
+      const legacy = 'interactiveReply' in message ? message.interactiveReply === true : !('bangentView' in message) && interactive
+      const reply = legacy ? interactiveParts(message.content)?.map(run => run.text).join('\n') ?? raw : raw
+      collected.push({ role, text: legacy ? interactiveAnswer(reply) ?? reply : reply })
     }
   }
   const messages: SharedSession['messages'] = []

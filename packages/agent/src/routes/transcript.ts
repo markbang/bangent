@@ -1,8 +1,8 @@
-import { createSessionView, formatCursor, parseCursor } from '@bangent/protocol';
+import { createSessionView, formatCursor, parseCursor, parseViewProgram } from '@bangent/protocol';
 import type { AgentMessage, SessionHistory, SessionHistoryAfter, SessionRecord, SessionSnapshot, TraceHistory, TraceHistoryAfter, TraceSnapshot } from '@bangent/protocol';
 import { streamSSE } from 'hono/streaming'
 import type { Context } from 'hono'
-import { readableRecord, readableStreaming } from '../sessions/readable-reply'
+import { emptyAnswer, readableRecord, readableReply, readableStreaming } from '../sessions/readable-reply'
 import { compactPage, lightRecord, pageBytes, pageEnd, pageStart, snapshotBytes, summaryPage, summaryPageAfter, summaryView, traceDetails } from '../sessions/transcript-page'
 import { createTranscriptSearch, parseSearch, searchBodyBytes } from '../sessions/transcript-search'
 import { ApiError, readJson } from '@bangent/internal/http'
@@ -14,20 +14,28 @@ const beforeCursor = (epoch: string, start: number) => (start > 0 ? formatCursor
 
 const staleTranscript = () => new ApiError(409, 'stale-cursor', 'The transcript changed; load its snapshot again.')
 
-function withoutView(message: AgentMessage): AgentMessage {
-  if (message.role !== 'assistant' || !message.bangentView) {return message}
-  const plain = { ...message }
-  delete plain.bangentView
-  return plain
+function projectView(message: AgentMessage, views: boolean, notice?: string): AgentMessage {
+  if (message.role !== 'assistant') {return message}
+  if (notice && emptyAnswer(message)) {
+    const { bangentView: _view, ...plain } = message
+    return readableReply(plain, notice)
+  }
+  if (!('bangentView' in message)) {return message}
+  const { bangentView: view, ...plain } = message
+  if (views && view?.version === 2 && message.stopReason === 'stop' &&
+    message.content.some(part => part.type === 'text' && part.text.trim()) && !message.content.some(part => part.type === 'toolCall') && parseViewProgram(view.program)) {
+    return { ...plain, interactiveReply: false, bangentView: { version: 2, program: view.program } }
+  }
+  return { ...plain, interactiveReply: false }
 }
 
-function textRecord(record: SessionRecord): SessionRecord {
+function projectRecord(record: SessionRecord, views: boolean, notice?: string): SessionRecord {
   switch (record.type) {
+    case 'message_end': return { ...record, message: projectView(record.message, views, notice) }
     case 'message_start':
-    case 'message_end':
-    case 'turn_end': return { ...record, message: withoutView(record.message) }
+    case 'turn_end': return { ...record, message: projectView(record.message, views) }
     case 'agent_end':
-    case 'bangent_messages': return { ...record, messages: record.messages.map(withoutView) }
+    case 'bangent_messages': return { ...record, messages: record.messages.map(message => projectView(message, views)) }
     default: return record
   }
 }
@@ -45,7 +53,7 @@ function presentation(c: Context) {
   const plain = summary || (compact && !capable)
   function readPage(messages: Array<AgentMessage>, start: number, end: number) {
     const page = compact ? compactPage(messages, start, end, plain ? notice : undefined) : messages.slice(start, end)
-    return views ? page : page.map(withoutView)
+    return page.map(message => projectView(message, views, compact ? notice : undefined))
   }
   return { summary, compact, notice, plain, views, readPage }
 }
@@ -232,7 +240,7 @@ export function transcriptRoutes(app: AgentRoutes, { pi, heartbeatMs, sseQueueLi
           if (entry.record.type === 'bangent_reset' || ((compact || summary) && entry.record.type === 'bangent_messages')) {await reset(); break}
           if (summary && (entry.record.type === 'turn_end' || entry.record.type === 'agent_end')) {continue}
           const projected = plain ? readableRecord(entry, notice) : entry.record
-          const visible = views ? projected : textRecord(projected)
+          const visible = projectRecord(projected, views, compact || summary ? notice : undefined)
           const record = summary ? lightRecord(visible) : visible
           if (record) {await sse.writeSSE({ id: formatCursor({ epoch: live.epoch, seq: entry.seq }), data: JSON.stringify(record) })}
           if (entry.record.type === 'bangent_moved') {break}

@@ -25,8 +25,8 @@ export type SystemMessage = { role: 'system'; content: string | Array<TextConten
 export type UserMessage = { role: 'user'; content: string | Array<TextContent | ImageContent>; timestamp: number }
 export type AssistantMessage = {
   role: 'assistant'
-  /** Derived from the preceding user prompt on compact replay, including single-message search hits. */
-  interactiveReply?: true
+  /** False for new replies: Markdown is always literal. Old compact pages can carry a v1 intent. */
+  interactiveReply?: boolean
   /** Validated display data. Never part of the assistant's answer or next model context. */
   bangentView?: { version: 2; program: string }
   content: Array<TextContent | ThinkingContent | ToolCall>
