@@ -31,6 +31,7 @@ export const paths = {
   history: (sessionId: string) => `/api/sessions/${segment(sessionId)}/history`,
   toolResult: (sessionId: string, callId: string) => `/api/sessions/${segment(sessionId)}/tool-result?call=${segment(callId)}`,
   prompt: (sessionId: string) => `/api/sessions/${segment(sessionId)}/prompt`,
+  answer: (sessionId: string) => `/api/sessions/${segment(sessionId)}/answer`,
   memoryCheck: (sessionId: string) => `/api/sessions/${segment(sessionId)}/memory-check`,
   bash: (sessionId: string) => `/api/sessions/${segment(sessionId)}/bash`,
   abort: (sessionId: string) => `/api/sessions/${segment(sessionId)}/abort`,

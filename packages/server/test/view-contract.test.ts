@@ -1,8 +1,9 @@
 import { afterEach, expect, test } from 'bun:test'
-import { applyRecord } from '@bangent/protocol'
-import type { SessionHistory, SessionSearchAnswer, SessionSnapshot } from '@bangent/protocol'
+import { answerEditText, answerReaderHeader, applyRecord, loginGenerationHeader, paths } from '@bangent/protocol'
+import type { CurrentAnswer, SessionHistory, SessionSearchAnswer, SessionSnapshot } from '@bangent/protocol'
 import { agentDirOf, boot, cleanup, frames, parseTestBody, put, tempBase } from './helpers'
 import type { Booted, Frame } from './helpers'
+import { ownerEmail, ownerPassword } from './auth/helpers'
 
 afterEach(cleanup)
 
@@ -75,7 +76,7 @@ test('one Pi reply survives disk and cold replay; the next provider request gets
   try {
     const id = await server.session()
     const { cursor, seen } = await ask(server, id, task)
-    const reply = { role: 'assistant', content: [{ type: 'text', text: answer }], stopReason: 'stop', bangentView: { version: 2, program } }
+    const reply = { role: 'assistant', content: [{ type: 'text', text: answer }], stopReason: 'stop', bangentView: expect.objectContaining({ version: 2, program, id: expect.any(String) }) }
     expect(seen.map(frame => frame.record)).toContainEqual(expect.objectContaining({ type: 'message_end', message: expect.objectContaining(reply) }))
     expect(await read(server, id)).toMatchObject(reply)
     for (const query of ['', 'openui=2', 'compact=1', 'compact=1&openui=1', `${capable}&openui=2`, `${capable}&compact=1`, 'compact=1&openui=02', `${capable}&trace=summary`]) {
@@ -250,6 +251,212 @@ test('a view with no answer is not promoted or persisted as source, and readers 
     const file = server.pi.hosts.get(id)?.sessionFile
     if (!file) {throw new Error('Expected the isolated Pi session file')}
     expect(await Bun.file(file).text()).not.toMatch(/⟪|⟫|\$place|bangentView|cannot be displayed/)
+  } finally {await server.close()}
+}, 20_000)
+
+const trip = `上午 09:00 出发，午餐吃面，下午游湖。
+<marker>
+root = Col([a, b, c])
+$time = "09:00"
+$food = "吃面"
+$plan = "游湖"
+a = Input($time, "上午出发", "text")
+b = Input($food, "午餐", "text")
+c = Input($plan, "下午", "text")
+⟪/view⟫`
+const proposal = `建议下午改去茶室。上午和午餐不变。
+<marker>
+Replace("下午", "去茶室")
+⟪/view⟫`
+
+async function current(server: Booted, id: string) {
+  const { body } = await server.call<SessionSnapshot>('GET', `${paths.session(id)}?${capable}`)
+  if (!body.view.currentAnswer) {throw new Error('No current answer')}
+  return body.view.currentAnswer
+}
+
+function baseline({ id, revision }: CurrentAnswer) {return { id, revision }}
+function values(answer: CurrentAnswer) {return Object.fromEntries(answer.values.map(item => [item.name, item.value]))}
+
+const privateDraft = /⟪|⟫|Replace\(|\$time|bangent(?:Change|View|Proposal|_answer)|currentAnswer|proposalId|undoId|fingerprint/
+
+test('Pi commits the readable edit, not the suggestion. One explicit replacement and its undo survive cold reads without inference', async () => {
+  const base = fixture([trip, '已收到。', '如果下雨，可以去茶室。', proposal, '仍然 10:30 出发。'])
+  let server = await boot(base, { env })
+  try {
+    const id = await server.session()
+    const path = paths.session(id)
+    await ask(server, id, task)
+    const initial = await current(server, id)
+    expect(await read(server, id)).toMatchObject({ bangentView: { id: initial.id } })
+    const changes = [{ name: 'time', value: '10:30' }]
+    const lines = answerEditText(initial, changes)
+    expect(lines).toBe('上午出发：10:30')
+    const text = '按这个时间。'
+    const submission = { requestId: 'manual', text, behavior: 'answerEdit', answerEdit: { ...baseline(initial), changes } }
+    const submit = () => server.call('POST', paths.prompt(id), submission)
+    expect((await server.call('PUT', paths.draft(id), { draft: ` ${text} ` })).status).toBe(200)
+    const from = (await server.call<SessionSnapshot>('GET', `${path}?${capable}`)).body
+    expect(await submit()).toEqual({ status: 200, body: { disposition: 'started' } })
+    const file = server.pi.hosts.get(id)?.sessionFile
+    if (!file) {throw new Error('Expected Pi file')}
+    const saved = await Bun.file(file).text()
+    expect(saved).toContain(JSON.stringify(`${text}\n\n${lines}`))
+    expect(saved).toContain('"bangentChange"')
+    expect((await server.snapshot(id)).draft).toBe('')
+    const replay = await events(server, id, from.cursor ?? '')
+    const afterEdit = await current(server, id)
+    expect(replay.reduce((state, frame) => applyRecord(state, frame.record), from.view).currentAnswer).toEqual(afterEdit)
+    expect(values(afterEdit)).toEqual({ time: '10:30', food: '吃面', plan: '游湖' })
+    expect(afterEdit.undo).toBeUndefined()
+    await server.close()
+    server = await boot(base, { env })
+    expect(await current(server, id)).toEqual(afterEdit)
+    expect((await server.snapshot(id)).draft).toBe('')
+    await server.call('PUT', paths.draft(id), { draft: text })
+    expect((await submit()).status).toBe(200)
+    expect((await server.snapshot(id)).draft).toBe(text)
+    expect((await server.call('POST', paths.prompt(id), { ...submission, requestId: 'stale' })).status).toBe(409)
+    await ask(server, id, '如果下午下雨呢？')
+    expect(await current(server, id)).toEqual(afterEdit)
+    const { cursor, seen } = await ask(server, id, '下午下雨，别改上午。')
+    const proposed = await current(server, id)
+    expect(proposed).toEqual({ ...afterEdit, proposal: { proposalId: expect.any(String), change: { name: 'plan', value: '去茶室' } } })
+    expect(await read(server, id)).toMatchObject({ bangentProposal: { ...baseline(proposed), ...proposed.proposal } })
+    expect(JSON.stringify(seen.filter(frame => frame.record.type === 'message_update'))).not.toMatch(privateDraft)
+    for (const mode of ['', 'compact=1', 'compact=1&openui=1', `${capable}&trace=summary`]) {
+      const snapshot = await (await server.request('GET', `${path}?${mode}`)).text()
+      const stream = await events(server, id, cursor, mode)
+      expect(snapshot).toContain(lines)
+      expect(JSON.stringify([snapshot, stream])).not.toMatch(privateDraft)
+    }
+    const accept = { ...baseline(proposed), action: 'accept', requestId: 'accept', proposalId: proposed.proposal?.proposalId }
+    const access = server.pi.platformAccess
+    if (!access) {throw new Error('Expected platform access')}
+    for (const key of [access.ownerKey, access.sessionKey(id)]) {
+      const headers = { authorization: `Bearer ${key}`, [answerReaderHeader]: 'zh' }
+      const restricted = await server.api.fetch(new Request(`http://localhost${path}?${capable}`, { headers }))
+      expect(restricted.status).toBe(200)
+      expect(await restricted.text()).not.toMatch(privateDraft)
+      const edit = { ...submission, requestId: 'tool', answerEdit: { ...baseline(proposed), changes: [{ name: 'food', value: '别的' }] } }
+      const send = (url: string, body: unknown) => server.api.fetch(new Request(`http://localhost${url}`, { method: 'POST', headers, body: JSON.stringify(body) }))
+      expect((await send(paths.prompt(id), edit)).status).toBe(403)
+      expect([401, 403]).toContain((await send(paths.answer(id), accept)).status)
+    }
+    const change = async (body: unknown) => {
+      const response = await server.request('POST', paths.answer(id), body, { 'accept-language': 'zh' })
+      return { status: response.status, body: parseTestBody<{ currentAnswer: CurrentAnswer }>(await response.text()) }
+    }
+    expect((await change({ ...accept, proposalId: 'other' })).status).toBe(409)
+    expect((await change({ ...accept, value: 'other' })).status).toBe(400)
+    const headers = { origin: 'http://localhost', 'content-type': 'application/json' }
+    const incoming = { method: 'POST', headers, body: JSON.stringify(accept) }
+    const url = `http://localhost${paths.answer(id)}`
+    expect((await server.api.fetch(new Request(url, incoming))).status).toBe(401)
+    const login = await server.api.fetch(new Request(`http://localhost${paths.login}`, { method: 'POST', headers, body: JSON.stringify({ email: ownerEmail, password: ownerPassword }) }))
+    const cookie = login.headers.getSetCookie().map(value => value.split(';')[0]).join('; ')
+    const me = await server.api.fetch(new Request(`http://localhost${paths.me}`, { headers: { cookie } }))
+    const generation = me.headers.get(loginGenerationHeader) ?? ''
+    const denied = await server.api.fetch(new Request(url, { ...incoming, headers: { ...headers, cookie, [loginGenerationHeader]: generation } }))
+    expect(denied.status).toBe(403)
+    expect(await denied.text()).toContain('"csrf"')
+    expect((await server.request('POST', paths.answer(id), accept, { origin: 'http://other.test' })).status).toBe(403)
+    const applied = await change(accept)
+    expect(applied.status).toBe(200)
+    expect(await change(accept)).toEqual(applied)
+    expect((await change({ ...accept, requestId: 'late' })).status).toBe(409)
+    const confirmed = applied.body.currentAnswer
+    expect(values(confirmed)).toEqual({ time: '10:30', food: '吃面', plan: '去茶室' })
+    expect(confirmed.proposal).toBeUndefined()
+    expect(confirmed.undo?.change).toEqual({ name: 'plan', value: '游湖' })
+    expect(await read(server, id, 'compact=1')).toMatchObject({ role: 'user', content: '已应用：下午：去茶室' })
+    await server.close()
+    server = await boot(base, { env })
+    expect(await current(server, id)).toEqual(confirmed)
+    expect(await change(accept)).toEqual(applied)
+    const undo = { ...baseline(confirmed), action: 'undo', requestId: 'undo', undoId: confirmed.undo?.undoId }
+    const reverted = await change(undo)
+    expect(reverted.status).toBe(200)
+    expect(await change(undo)).toEqual(reverted)
+    expect(values(reverted.body.currentAnswer)).toEqual(values(afterEdit))
+    expect(reverted.body.currentAnswer.undo).toBeUndefined()
+    expect(await read(server, id, 'trace=summary')).toMatchObject({ role: 'user', content: '已撤销，恢复为：下午：游湖' })
+    await server.close()
+    server = await boot(base, { env })
+    expect(await current(server, id)).toEqual(reverted.body.currentAnswer)
+    await ask(server, id, '现在几点出发？')
+    const requests = parseTestBody<Array<{ messages: Array<unknown> }>>(await Bun.file(`${base}/requests.json`).text())
+    expect(requests.length).toBe(5)
+    expect(JSON.stringify(requests.map(row => row.messages))).not.toMatch(privateDraft)
+    for (const request of requests.slice(1)) {
+      expect(request.messages).toContainEqual(expect.objectContaining({ role: 'user', content: 'Current draft facts:\n上午出发：10:30\n午餐：吃面\n下午：游湖' }))
+    }
+    const disk = await Bun.file(file).text()
+    expect(disk.match(/"bangentChange"/g)).toHaveLength(3)
+    expect(disk).not.toMatch(/⟪|⟫|Current draft facts|Replace\(/)
+    expect((await server.snapshot(id)).draft).toBe(text)
+    expect(JSON.stringify(await server.snapshot(id))).not.toMatch(privateDraft)
+  } finally {await server.close()}
+}, 30_000)
+
+test('only one change can win a mail baseline; a later manual change to the same field retires its undo', async () => {
+  const mail = `您好，烦请于 15 日前支付。\n<marker>
+root = Col([opening, body, when])
+$due = "15 日"
+$intro = "您好，"
+opening = Input($intro, "开头", "text")
+body = Text("烦请按期支付。")
+when = Input($due, "截止日期", "text")
+⟪/view⟫`
+  const suggest = `建议改为王经理，您好！\n<marker>\nReplace("开头", "王经理，您好！")\n⟪/view⟫`
+  const base = fixture([mail, suggest, '知道了。', suggest, '好的。'])
+  const server = await boot(base, { env })
+  try {
+    const id = await server.session()
+    await ask(server, id, '帮我写一封催款邮件。')
+    const initial = await current(server, id)
+    const text = '请只改开头。'
+    const changes = [{ name: 'due', value: '18 日' }]
+    const submit = { requestId: 'date', text, behavior: 'answerEdit', answerEdit: { ...baseline(initial), changes } }
+    const post = (body: unknown) => server.call('POST', paths.prompt(id), body)
+    await server.call('PUT', paths.draft(id), { draft: text })
+    for (const invalid of [{ requestId: undefined }, { behavior: undefined }, { behavior: 'followUp' }, { answerEdit: undefined }, { text: '/brief' }, { text: ' !cmd' }]) {
+      expect((await post({ ...submit, ...invalid })).status).toBe(400)
+    }
+    for (const invalid of [[...changes, ...changes], [{ name: 'intro', value: 1 }], [{ name: 'due', value: '<b>' }], [{ name: 'due', value: '15 日' }]]) {
+      expect((await post({ ...submit, answerEdit: { ...baseline(initial), changes: invalid } })).status).toBe(409)
+    }
+    expect((await server.snapshot(id)).draft).toBe(text)
+    const cursor = (await server.snapshot(id)).cursor ?? ''
+    const results = await Promise.all([post(submit), post(submit), post({ ...submit, requestId: 'other' })])
+    expect(results.map(result => result.status)).toEqual([200, 200, 409])
+    await events(server, id, cursor)
+    const proposed = await current(server, id)
+    expect(values(proposed)).toEqual({ due: '18 日', intro: '您好，' })
+    const action = (body: unknown) => server.call<{ currentAnswer: CurrentAnswer }>('POST', paths.answer(id), body)
+    const accept = { ...baseline(proposed), proposalId: proposed.proposal?.proposalId, action: 'accept', requestId: 'opening' }
+    const other = await server.session()
+    expect((await server.call('POST', paths.answer(other), accept)).status).toBe(409)
+    const applied = await action(accept)
+    expect(applied.status).toBe(200)
+    expect(values(applied.body.currentAnswer)).toEqual({ due: '18 日', intro: '王经理，您好！' })
+    const undo = { ...baseline(applied.body.currentAnswer), action: 'undo', requestId: 'restore', undoId: applied.body.currentAnswer.undo?.undoId }
+    expect(values((await action(undo)).body.currentAnswer)).toEqual({ due: '18 日', intro: '您好，' })
+    await ask(server, id, '先看看现在的日期。')
+    await ask(server, id, text)
+    const next = await current(server, id)
+    const accepted = await action({ ...baseline(next), proposalId: next.proposal?.proposalId, action: 'accept', requestId: 'again' })
+    const state = accepted.body.currentAnswer
+    const before = (await server.snapshot(id)).cursor ?? ''
+    expect((await post({ ...submit, text: '', requestId: 'new', answerEdit: { ...baseline(state), changes: [{ name: 'intro', value: '朋友你好，' }] } })).status).toBe(200)
+    await events(server, id, before)
+    const updated = await current(server, id)
+    expect(updated.undo).toBeUndefined()
+    expect((await action({ ...baseline(updated), action: 'undo', requestId: 'late', undoId: state.undo?.undoId })).status).toBe(409)
+    expect(values(updated)).toEqual({ due: '18 日', intro: '朋友你好，' })
+    const log = parseTestBody<Array<{ messages: Array<unknown> }>>(await Bun.file(`${base}/requests.json`).text())
+    expect(log.length).toBe(5)
+    expect(log[2].messages).toContainEqual(expect.objectContaining({ role: 'user', content: 'Current draft facts:\n开头：您好，\n截止日期：18 日' }))
   } finally {await server.close()}
 }, 20_000)
 

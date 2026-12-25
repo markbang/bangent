@@ -65,7 +65,7 @@ export function summarizeMessage(message: AgentMessage): TraceMessage {
     span.endIndex = contentIndex + 1
     if (block.type === 'toolCall') {span.calls.push(block.id)} else {span.thoughts++}
   })
-  const { bangentView: _view, ...plain } = message
+  const { bangentView: _view, bangentProposal: _proposal, ...plain } = message
   return { ...plain, content }
 }
 
@@ -73,6 +73,7 @@ export function summaryView(view: SessionView): SessionView {
   const streaming = readableStreaming(view)
   return {
     ...view,
+    currentAnswer: undefined,
     streaming: streaming && lightStreaming(streaming),
     partialArgs: {},
     tools: Object.fromEntries(Object.entries(view.tools).map(([id, { toolName, running, isError, durationMs }]) =>

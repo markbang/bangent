@@ -1,6 +1,7 @@
-import { encodeMemoryProject, memoryPageHeader, memoryProjectHeader } from '@bangent/protocol'
+import { answerReaderHeader, encodeMemoryProject, memoryPageHeader, memoryProjectHeader } from '@bangent/protocol'
 import type { ImageContent, UiAnswer } from '@bangent/protocol';
 import { contextStorage } from 'hono/context-storage'
+import { isAnswerAction, isAnswerEdit } from '../pi/current-answer'
 import { FirstMemory } from '../pi/first-memory'
 import { memoryResponses } from './memory-responses'
 import type { Context } from 'hono';
@@ -29,17 +30,28 @@ export function commandRoutes(app: AgentRoutes, { pi, attachments, sessions }: R
     return c.body(null, confirm !== undefined && !valid ? 409 : 204)
   })
 
+  app.post('/api/sessions/:id/answer', async c => {
+    c.header('cache-control', 'private, no-store')
+    const row = rowOf(c)
+    const language = c.req.header(answerReaderHeader)
+    if (!language) {throw new ApiError(403, 'not-owner', 'Confirm the change from a signed-in page.')}
+    const action = await readJson(c, 'Confirm one proposed change or undo it.')
+    if (!isAnswerAction(action) || !submissionIdPattern.test(action.requestId)) {throw new ApiError(400, 'invalid-body', 'Send one proposal or undo reference and a request id.')}
+    const live = await hostOf(c, row)
+    return c.json({ currentAnswer: await piCall(() => live.changeAnswer(action, language === 'zh')) })
+  })
+
   app.post('/api/sessions/:id/prompt', (c, next) => c.req.header('accept') === 'text/event-stream' ? scope(c, next) : next(), async (c) => {
     const row = rowOf(c)
     const owner = ownerSessions(c)
     const streaming = c.req.header('accept') === 'text/event-stream'
     const visibility = streaming ? pi.memory?.visibility(owner.userId, row.cwd) : undefined
-    const { text = '', attachments: ids = [], behavior, requestId, timeZone } = await readJson(c, '{ "text": string, "attachments"?: string[], "behavior"?: "steer" | "followUp" }')
+    const { text = '', attachments: ids = [], behavior, requestId, timeZone, answerEdit } = await readJson(c, '{ "text": string, "attachments"?: string[], "behavior"?: "steer" | "followUp" | "answerEdit" }')
     if (requestId !== undefined && (typeof requestId !== 'string' || !submissionIdPattern.test(requestId))) {throw new ApiError(400, 'invalid-body', 'Invalid prompt requestId.')}
     if (typeof text !== 'string' || text.length > maxPromptLength) {throw new ApiError(400, 'invalid-body', `"text" must be a string of at most ${maxPromptLength} characters.`)}
     if (!Array.isArray(ids) || ids.length > 20 || !ids.every((id) => typeof id === 'string')) {throw new ApiError(400, 'invalid-body', '"attachments" must be at most 20 attachment ids.')}
-    if (behavior !== undefined && behavior !== 'steer' && behavior !== 'followUp') {throw new ApiError(400, 'invalid-body', '"behavior" must be "steer" or "followUp".')}
-    if (text.trim() === '' && ids.length === 0) {throw new ApiError(400, 'invalid-body', 'Send some text or an attachment.')}
+    if (behavior !== undefined && behavior !== 'steer' && behavior !== 'followUp' && behavior !== 'answerEdit') {throw new ApiError(400, 'invalid-body', '"behavior" must be "steer", "followUp" or "answerEdit".')}
+    if (answerEdit === undefined && behavior !== 'answerEdit' && text.trim() === '' && ids.length === 0) {throw new ApiError(400, 'invalid-body', 'Send some text or an attachment.')}
     const files = (ids).map((id) => {
       const stored = attachments.get(row.id, id)
       if (!stored) {throw new ApiError(404, 'attachment-not-found', `No attachment ${id} in session ${row.id}.`)}
@@ -49,6 +61,19 @@ export function commandRoutes(app: AgentRoutes, { pi, attachments, sessions }: R
     const others = files.filter((file) => !imageTypes.has(file.mediaType)).map((file) => `[Attached file ${file.filename}: ${file.path} (${file.mediaType}, ${file.size} bytes)]`)
     const prompt = [text, ...others].filter((part) => part !== '').join('\n\n')
     const live = await hostOf(c, row)
+    if (answerEdit !== undefined || behavior === 'answerEdit') {
+      if (behavior !== 'answerEdit' || !isAnswerEdit(answerEdit) || !requestId || /^[!/]/.test(text.trimStart())) {
+        throw new ApiError(400, 'invalid-body', 'Send draft changes with an ordinary message, a request id and answerEdit mode. Commands cannot carry edits.')
+      }
+      if (!c.req.header(answerReaderHeader)) {throw new ApiError(403, 'not-owner', 'Submit changes from a signed-in page.')}
+      const saved = await piCall(() => live.editAnswer(answerEdit, requestId, text, others, images, ids))
+      if (saved) {
+        if (text.trim() && row.draft.trim() === text.trim()) {owner.clearSentDraft(row.id, row.draft)}
+        owner.prompted(row.id, text, deviceZone(timeZone))
+        rail.changed(owner, row.id)
+      }
+      return c.json({ disposition: 'started' })
+    }
     // A bare project editor doesn't start a conversation. Leave the empty session out of both history and recent replies.
     const briefOnly = text === '/brief' && !files.length && !row.hasMessages && !row.draft && !row.archived && !row.shared
       && !live.view.messages.length && live.hasProjectBriefCommand

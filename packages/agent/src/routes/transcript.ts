@@ -1,4 +1,4 @@
-import { createSessionView, formatCursor, parseCursor, parseViewProgram } from '@bangent/protocol';
+import { answerReaderHeader, createSessionView, formatCursor, parseCursor, parseViewProgram } from '@bangent/protocol';
 import type { AgentMessage, SessionHistory, SessionHistoryAfter, SessionRecord, SessionSnapshot, TraceHistory, TraceHistoryAfter, TraceSnapshot } from '@bangent/protocol';
 import { streamSSE } from 'hono/streaming'
 import type { Context } from 'hono'
@@ -16,15 +16,14 @@ const staleTranscript = () => new ApiError(409, 'stale-cursor', 'The transcript 
 
 function projectView(message: AgentMessage, views: boolean, notice?: string): AgentMessage {
   if (message.role !== 'assistant') {return message}
-  if (notice && emptyAnswer(message)) {
-    const { bangentView: _view, ...plain } = message
-    return readableReply(plain, notice)
-  }
-  if (!('bangentView' in message)) {return message}
-  const { bangentView: view, ...plain } = message
-  if (views && view?.version === 2 && message.stopReason === 'stop' &&
-    message.content.some(part => part.type === 'text' && part.text.trim()) && !message.content.some(part => part.type === 'toolCall') && parseViewProgram(view.program)) {
-    return { ...plain, interactiveReply: false, bangentView: { version: 2, program: view.program } }
+  const { bangentView: view, bangentProposal: proposal, ...plain } = message
+  if (notice && emptyAnswer(message)) {return readableReply(plain, notice)}
+  if (!view && !proposal) {return message}
+  if (views && message.stopReason === 'stop' && message.content.some(part => part.type === 'text' && part.text.trim()) && !message.content.some(part => part.type === 'toolCall')) {
+    if (view?.version === 2 && parseViewProgram(view.program)) {
+      return { ...plain, interactiveReply: false, bangentView: { version: 2, program: view.program, ...(typeof view.id === 'string' && { id: view.id }) } }
+    }
+    if (proposal) {return { ...plain, interactiveReply: false, bangentProposal: proposal }}
   }
   return { ...plain, interactiveReply: false }
 }
@@ -49,7 +48,7 @@ function presentation(c: Context) {
   const flags = params.getAll('openui')
   const capable = c.req.method === 'GET' && compact && modes.length === 1 && flags.length === 1 && (flags[0] === '1' || flags[0] === '2')
   const notice = c.req.header('accept-language') === 'zh' ? '这条交互回复无法显示，请重试。' : 'This interactive reply cannot be displayed. Please try again.'
-  const views = !summary && capable && flags[0] === '2'
+  const views = !summary && capable && flags[0] === '2' && !!c.req.header(answerReaderHeader)
   const plain = summary || (compact && !capable)
   function readPage(messages: Array<AgentMessage>, start: number, end: number) {
     const page = compact ? compactPage(messages, start, end, plain ? notice : undefined) : messages.slice(start, end)
@@ -64,7 +63,7 @@ export function transcriptRoutes(app: AgentRoutes, { pi, heartbeatMs, sseQueueLi
 
   app.get('/api/sessions/:id', async (c) => {
     const row = rowOf(c)
-    const { summary: light, compact, plain, notice, readPage } = presentation(c)
+    const { summary: light, compact, plain, notice, readPage, views } = presentation(c)
     const base = { session: { ...summary(row), cwd: row.cwd }, draft: row.draft }
     const empty = { ...base, view: createSessionView(), cursor: null, history: { before: null } }
     const question = hosts.get(row.id) ? undefined : await trust.question(row.cwd)
@@ -90,6 +89,7 @@ export function transcriptRoutes(app: AgentRoutes, { pi, heartbeatMs, sseQueueLi
         ...base,
         view: {
           ...live.view,
+          currentAnswer: views ? live.view.currentAnswer : undefined,
           streaming: plain ? readableStreaming(live.view) : live.view.streaming,
           resultId,
           messages: page,
@@ -238,6 +238,7 @@ export function transcriptRoutes(app: AgentRoutes, { pi, heartbeatMs, sseQueueLi
             continue
           }
           if (entry.record.type === 'bangent_reset' || ((compact || summary) && entry.record.type === 'bangent_messages')) {await reset(); break}
+          if (!views && entry.record.type === 'bangent_answer') {continue}
           if (summary && (entry.record.type === 'turn_end' || entry.record.type === 'agent_end')) {continue}
           const projected = plain ? readableRecord(entry, notice) : entry.record
           const visible = projectRecord(projected, views, compact || summary ? notice : undefined)
