@@ -191,7 +191,11 @@ export async function watchReadingEntry(page: Page, oldTitle?: string, sample = 
   cdp.on('Runtime.executionContextDestroyed', event => end(event.executionContextId))
   cdp.on('Runtime.executionContextsCleared', () => contexts.forEach((_, key) => end(key)))
   let intent: number | undefined
-  let renderer = false
+  let renderer: boolean | undefined
+  let pendingClearReload = false
+  const invalidSource = (doc: number) => dropped > 0 || events.some(event =>
+    (event.doc === doc && (event.kind === 'context-end' || event.kind === 'pagehide'))
+    || ['unavailable', 'failed', 'other-intent', 'redirect', 'detach', 'reload-error', 'proof-error'].includes(event.kind))
   let visit: string | undefined
   cdp.on('Runtime.bindingCalled', ({ name, payload, executionContextId }) => {
     if (name !== 'readingEntryEvent') {return}
@@ -224,15 +228,21 @@ export async function watchReadingEntry(page: Page, oldTitle?: string, sample = 
     if (frameId !== frame.id) {return}
     const currentTab = disposition === 'currentTab'
     record('renderer-intent', { loader: active, target: target(url), reason, currentTab })
-    renderer = currentTab && reason === 'scriptInitiated' && target(url) === 'login'
+    renderer = renderer === undefined && !!intent && currentTab && reason === 'scriptInitiated' && target(url) === 'login'
   })
   cdp.on('Page.frameStartedNavigating', ({ frameId, url, loaderId, navigationType }) => {
     if (frameId !== frame.id) {return}
+    const destination = target(url)
+    const fresh = !!loaderId && !ids.has(loaderId)
     // A matching renderer request AND a trusted replace event identify a candidate, not the cause of a cancellation.
-    const candidate = renderer && intent && target(url) === 'login' && navigationType === 'differentDocument' ? intent : 'unknown'
-    record('start', { loader: id(loaderId), target: target(url), navigationType, candidate })
-    intent = undefined
-    renderer = false
+    const candidate = renderer && intent && fresh && destination === 'login' && navigationType === 'differentDocument'
+      && !invalidSource(intent) ? intent : 'unknown'
+    record('start', { loader: id(loaderId), target: destination, navigationType, candidate })
+    // Only our pending reload can intervene. Duplicate replaces and competing renderer requests stay ambiguous.
+    if (!pendingClearReload || !fresh || destination !== 'session' || navigationType !== 'reload') {intent = undefined}
+    else if (renderer !== undefined) {intent = 0}
+    pendingClearReload = false
+    renderer = undefined
   })
   cdp.on('Page.navigatedWithinDocument', event => {
     if (event.frameId === frame.id && (event.navigationType !== 'historyApi' || event.url !== url)) {record('other-intent')}
@@ -286,7 +296,8 @@ export async function watchReadingEntry(page: Page, oldTitle?: string, sample = 
     if (next.id !== frame.id) {return}
     active = id(next.loaderId)
     intent = undefined
-    renderer = false
+    pendingClearReload = false
+    renderer = undefined
     url = next.url + (next.urlFragment ?? '')
     record('commit', { loader: active, target: next.unreachableUrl ? 'other' : target(url) })
   })
@@ -311,6 +322,9 @@ export async function watchReadingEntry(page: Page, oldTitle?: string, sample = 
     failureStages: () => stages && { observed: stages, truncated, unobserved: 'unknown' },
     async reload(loss: Loss) {
       if (loss === 'clear') {stages = []}
+      intent = undefined
+      renderer = undefined
+      pendingClearReload = loss === 'clear' && active === ids.get(frame.loaderId)
       record('reload-call')
       try {await cdp.send('Page.reload', { loaderId: frame.loaderId })}
       catch (error) {record('reload-error'); throw error}
