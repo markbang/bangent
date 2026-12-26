@@ -131,7 +131,49 @@ type ReloadStage =
   | { kind: 'init' | 'DOMContentLoaded' | 'firstPaint' | 'firstContentfulPaint'; loader: number | 'unknown' }
   | { kind: 'filtered-main-context' | 'unattributed-context' | 'unattributed-init' | 'unattributed-guest-read' }
 
-export async function watchReadingEntry(page: Page, oldTitle?: string, sample = false) {
+type EntryFrame = { id: string; loaderId: string; url: string; urlFragment?: string; unreachableUrl?: string }
+type EntryNetwork = { frameId?: string; requestId: string; loaderId: string; type?: string }
+
+// Both the live CDP session and the in-memory source must supply the fields the probe reads.
+export type EntryInputs = {
+  'Runtime.executionContextCreated': { context: { id: number; uniqueId: string; auxData?: Record<string, string | boolean> } }
+  'Runtime.executionContextDestroyed': { executionContextId: number }
+  'Runtime.executionContextsCleared': void
+  'Runtime.bindingCalled': { name: string; payload: string; executionContextId: number }
+  'Page.frameRequestedNavigation': { frameId: string; url: string; reason: string; disposition: string }
+  'Page.frameStartedNavigating': { frameId: string; url: string; loaderId: string; navigationType: string }
+  'Page.navigatedWithinDocument': { frameId: string; url: string; navigationType: string }
+  'Page.frameNavigated': { frame: EntryFrame }
+  'Page.frameDetached': { frameId: string; reason: string }
+  'Page.lifecycleEvent': { frameId: string; name: string; loaderId: string }
+  'Network.requestWillBeSent': EntryNetwork & {
+    request: { method: string; url: string; urlFragment?: string }; initiator: { type: string }; redirectResponse?: { status: number }
+  }
+  'Network.responseReceived': EntryNetwork & {
+    response: { url: string; status: number; fromDiskCache?: boolean; fromPrefetchCache?: boolean; fromServiceWorker?: boolean }
+  }
+  'Network.loadingFinished': { requestId: string }
+  'Network.loadingFailed': { requestId: string; canceled?: boolean; errorText: string; type: string }
+}
+
+type Acknowledgement = Promise<Record<string, never>>
+type EntrySession = {
+  on<K extends keyof EntryInputs>(name: K, listener: (event: EntryInputs[K]) => void): void
+  send(method: 'Page.getFrameTree'): Promise<{ frameTree: { frame: EntryFrame } }>
+  send(method: 'Page.enable' | 'Network.enable' | 'Runtime.enable'): Acknowledgement
+  send(method: 'Page.setLifecycleEventsEnabled', options: { enabled: boolean }): Acknowledgement
+  send(method: 'Runtime.addBinding', options: { name: string }): Acknowledgement
+  send(method: 'Page.reload', options: { loaderId: string }): Acknowledgement
+}
+
+type EntryPage<T> = {
+  context(): { newCDPSession(page: T): Promise<EntrySession> }
+  addInitScript(script: typeof observeDocument, title?: string): ReturnType<Page['addInitScript']> | Promise<void>
+  evaluate(script: typeof observeDocument, title: undefined): Promise<boolean | undefined>
+  evaluate(script: typeof sampleRetirement, title: string): Promise<void>
+}
+
+export async function watchReadingEntry<T extends EntryPage<T>>(page: T, oldTitle?: string, sample = false) {
   const cdp = await page.context().newCDPSession(page)
   await cdp.send('Page.enable')
   const { frameTree: { frame } } = await cdp.send('Page.getFrameTree')

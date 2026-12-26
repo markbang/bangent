@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import type { Page } from '@playwright/test'
+import type { EntryInputs } from '../e2e/reading-entry-probe'
 import { watchReadingEntry } from '../e2e/reading-entry-probe'
 import { reloadEvidence } from '../e2e/reading-entry-proof'
 
@@ -9,22 +9,29 @@ const frameId = 'main'
 
 // Supply only the CDP inputs. Document IDs, candidates and the reload result all come from the probe.
 function channel() {
-  const listeners = new Map<string, (event: object) => void>()
-  const emit = (name: string, event: object) => {
-    const listener = listeners.get(name)
+  type Listeners = { [K in keyof EntryInputs]: (event: EntryInputs[K]) => void }
+  const listeners: Partial<Listeners> = {}
+  const emit = <K extends keyof EntryInputs>(name: K, event: EntryInputs[K]) => {
+    const listener = listeners[name]
     if (!listener) {throw new Error(`Missing listener for ${name}`)}
     listener(event)
   }
   let frame = { id: frameId, url: session, loaderId: 'original' }
+  function send(name: 'Page.getFrameTree'): Promise<{ frameTree: { frame: typeof frame } }>
+  function send(name: string): Promise<Record<string, never>>
+  function send(name: string) {
+    if (name === 'Page.getFrameTree') {return Promise.resolve({ frameTree: { frame } })}
+    return Promise.resolve({})
+  }
   const cdp = {
-    on: (name: string, listener: (event: object) => void) => listeners.set(name, listener),
-    send: (name: string) => name === 'Page.getFrameTree' ? { frameTree: { frame } } : undefined,
+    on<K extends keyof EntryInputs>(name: K, listener: Listeners[K]) {listeners[name] = listener},
+    send,
   }
   const page = {
-    context: () => ({ newCDPSession: () => cdp }),
-    addInitScript: () => undefined,
-    evaluate: () => undefined,
-  } as unknown as Page
+    context: () => ({ newCDPSession: () => Promise.resolve(cdp) }),
+    addInitScript: () => Promise.resolve(),
+    evaluate: () => Promise.resolve(undefined),
+  }
   const commit = (url = session, loaderId = 'reload') => {
     frame = { id: frameId, url, loaderId }
     emit('Page.frameNavigated', { frame })
@@ -132,7 +139,7 @@ test('only a fresh same-tab script request for login matches', async () => {
 
 test('an ended context or a late old document cannot supply the candidate', async () => {
   await observe(({ replace, start, end, request }) => {replace(); start(); end(); request()})
-  await observe(({ replace, start, emit, request }) => {replace(); start(); emit('Runtime.executionContextsCleared', {}); request()})
+  await observe(({ replace, start, emit, request }) => {replace(); start(); emit('Runtime.executionContextsCleared', undefined); request()})
   await observe(({ replace, start, signal, request }) => {replace(); start(); signal('pagehide'); request()})
   await observe(({ replace, start, end, request }) => {start(); end(); replace(); request()})
   await observe(({ replace, start, commit, request }) => {start(); commit(); replace(); request()})
