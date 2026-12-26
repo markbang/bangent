@@ -2,6 +2,7 @@ import { loginOwner, ownerClient, ownerHeaders, signInAgain } from './owner-clie
 import { expect, test } from '@playwright/test'
 import type { BrowserContext, Page } from '@playwright/test'
 import { e2eOwner } from './owner'
+import { watchReadingEntry } from './reading-entry-probe'
 
 test.use({ storageState: { cookies: [], origins: [] } })
 
@@ -313,4 +314,57 @@ test('signing out abandons a private target without turning it into a guest deep
   await page.goto(`/s/${id}`)
   await expect(page.getByTestId('composer-input')).toBeEnabled()
   await expect(page).toHaveURL(`/s/${id}`)
+})
+
+test('signing back in on the same tab after cookie loss leaves a marked shared chat closed', async ({ page, context, baseURL }) => {
+  const sessions = await login(context, baseURL!)
+  const { id } = await sessions.create({ project: 'app' })
+  const title = `Shared itinerary ${id.slice(-8)}`
+  const message = `QuietAlpha departure ${id.slice(-8)}`
+  await sessions.rename(id, title)
+  expect((await sessions.setShared(id, true)).shared).toBe(true)
+  await sessions.prompt(id, { text: message })
+  const read = page.waitForResponse(`**/sessions/${id}/result/ack`)
+  await page.goto(`/s/${id}`)
+  await expect(page).toHaveURL(`/s/${id}`)
+  await expect(page.locator('aside [aria-current="page"]')).toContainText(title)
+  await expect(page.getByTestId('assistant-text').last()).toContainText(message)
+  expect((await read).status()).toBe(204)
+
+  const entry = await watchReadingEntry(page, title, true)
+  expect(entry.marked).toBe(true)
+  await context.clearCookies()
+  await page.keyboard.press('Tab')
+  await expect(page).toHaveURL('/login')
+  await expect(page.getByTestId('login-submit')).toBeEnabled()
+  await page.getByTestId('login-email').fill(e2eOwner.email)
+  await page.getByTestId('login-password').fill(e2eOwner.password)
+
+  // The login POST and the signed-in session list belong outside the loss window.
+  const { events, dropped } = await entry.report()
+  expect(dropped).toBe(0)
+  expect(events.filter(event => event.kind === 'commit').map(event => event.target)).toEqual(['login'])
+  const kinds = events.map(event => event.kind)
+  expect(kinds).toContain('unmarked')
+  expect(kinds).toContain('bangent:login-ended')
+  expect(kinds.filter(kind => ['guest-read', 'api-write', 'setItem', 'clear', 'private-content', 'sample-error', 'unavailable', 'detach', 'failed'].includes(kind))).toEqual([])
+  const samples = events.slice(kinds.indexOf('bangent:login-ended') + 1).filter(event => event.kind === 'sample')
+  expect(samples.length).toBeGreaterThan(0)
+  expect(samples.every(sample => sample.inert && sample.hidden && sample.neutralTitle)).toBe(true)
+
+  const submitted = page.waitForResponse(response => response.request().method() === 'POST' && new URL(response.url()).pathname === '/api/auth/login')
+  await page.getByTestId('login-submit').click()
+  expect((await submitted).ok()).toBe(true)
+  await neutral(page)
+  const signedIn = await ownerClient(context, baseURL!)
+  await expect(page.locator('aside').getByTestId('session-row').filter({ hasText: title })).toBeVisible()
+  await expect(page.getByTestId('composer-input')).toBeEditable()
+  await expect(page.getByTestId('composer-input')).toHaveValue('')
+  await expect(page.locator('main')).not.toContainText(message)
+  const browser = await context.newCDPSession(page)
+  const history = await browser.send('Page.getNavigationHistory')
+  expect(history.entries[history.currentIndex].url).toBe(`${baseURL}/`)
+  expect(history.entries.some(item => item.url.includes(id))).toBe(false)
+  expect(await page.evaluate(() => 'privateVisit' in (window.history.state ?? {}))).toBe(false)
+  await signedIn.sessions.delete(id)
 })
