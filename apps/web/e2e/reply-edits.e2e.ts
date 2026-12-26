@@ -4,6 +4,7 @@ import { e2eRoot } from './owner'
 import type { Page } from '@playwright/test'
 import { loginOwner, ownerClient, signInAgain } from './owner-client'
 import { budgetPrompt, budgetReply, discussionPrompt } from './openui-fixtures'
+import { checkCurrent, fields, preview, watchReload } from './idle-reload'
 
 const nextReply = `${e2eRoot}/next-reply.json`
 const reply = (text: string, program?: string) => writeFile(nextReply, JSON.stringify({ text, program }))
@@ -544,55 +545,72 @@ test.describe('edits across updates', () => {
   for (const changed of [false, true]) {
     test(`an idle reconnect rechecks a ${changed ? 'superseded' : 'current'} preview without an unread result`, async ({ page, baseURL }) => {
       const id = await withReply(page, baseURL!, question, tripAnswer, trip)
+      const baseline = await watchReload(page, id, changed)
       const api = (await ownerClient(page.context(), baseURL!)).sessions
-      const { view } = await api.get(id, { compact: true, openUI: 2 })
+      const { session, view } = await api.get(id, { compact: true, openUI: 2 })
+      expect(session.id).toBe(id)
+      const visit = baseline(view.currentAnswer)
       if (view.resultId) {await api.acknowledgeResult(id, view.resultId)}
       const events = `**/sessions/${id}/events?compact=1&openui=2`
       const closed = Promise.withResolvers<void>()
       const first = page.waitForRequest(events)
       await page.route(events, async route => {
+        visit.hold(route.request())
         await closed.promise
         await route.fulfill({ contentType: 'text/event-stream', body: ': ping\n\n' })
       }, { times: 1 })
-      const snapshots = `**/sessions/${id}?compact=1&openui=2`
-      const initial = page.waitForResponse(snapshots)
-      await page.reload()
-      await first
-      expect((await (await initial).json()).view.resultId).toBeUndefined()
+      const navigation = (await page.reload())?.request()
+      const stream = await first
+      await visit.verify(navigation, stream)
       const morning = page.getByLabel('上午出发')
       const send = page.getByTestId('send-button')
+      await fields(page)
       await morning.fill('11:00')
+      await fields(page, '11:00')
       await page.getByRole('button', { name: '将修改带入消息' }).click()
       await expect(send).toBeEnabled()
+      await preview(page, '11:00')
+      await visit.verify(navigation, stream)
       if (changed) {
         const other = await page.context().newPage()
         await other.goto(`/s/${id}`)
+        await fields(other)
         await other.getByLabel('上午出发').fill('10:30')
+        await fields(other, '10:30')
         await other.getByRole('button', { name: '将修改带入消息' }).click()
+        await preview(other, '10:30')
+        visit.beforeSend(other)
         await other.getByTestId('send-button').click()
-        await expect(other.getByTestId('user-message').last()).toHaveText('上午出发：10:30')
+        await visit.submitted(timeout => expect(other.getByTestId('user-message').last()).toHaveText('上午出发：10:30', { timeout }))
         await expect(other.getByTestId('stop-button')).toHaveCount(0)
         await other.close()
+        await preview(page, '11:00')
+        await visit.verify(navigation, stream)
       }
       const resumed = page.waitForRequest(events)
       closed.resolve()
       await expect(send).toBeDisabled()
-      await resumed
+      await visit.verify(navigation, stream, await resumed)
       if (changed) {
         await expect(page.getByText(/当前稿已更新/)).toBeVisible()
         await expect(send).toBeDisabled()
         await expect(morning).toHaveValue('11:00')
+        await preview(page, '11:00')
         await page.screenshot({ path: test.info().outputPath('stale.png') })
         await page.getByRole('button', { name: '移除修改', exact: true }).click()
         await expect(page.getByRole('button', { name: '将修改带入消息' })).toBeEnabled()
+        expect(await page.getByTestId('composer').getByRole('status').count()).toBe(0)
         await expect(page.getByTestId('user-message')).toHaveText([question, '上午出发：10:30'])
       } else {
         await page.screenshot({ path: test.info().outputPath('reconnected.png') })
+        await checkCurrent(page)
         await expect(send).toBeEnabled()
+        visit.beforeSend(page)
         await send.click()
-        await expect(page.getByTestId('user-message').last()).toHaveText('上午出发：11:00')
+        await visit.submitted(timeout => expect(page.getByTestId('user-message').last()).toHaveText('上午出发：11:00', { timeout }))
         await expect(page.getByRole('button', { name: '将修改带入消息' })).toBeDisabled()
       }
+      await visit.done()
     })
   }
 })
