@@ -19,7 +19,6 @@ type Read = {
 
 type Receipt = {
   reload: boolean
-  origin: number
   reads: Array<Read>
   gets: Array<{ metadata: string; aborted: boolean }>
   streams: Array<{ after: number; cursor: string | null }>
@@ -84,20 +83,115 @@ function observeReload(id: string) {
       'decodedBodySize' in entry && typeof entry.decodedBodySize === 'number' ? [entry.decodedBodySize] : [])
     return {
       reload: 'type' in navigation && navigation.type === 'reload' && location.href === `${location.origin}/s/${id}`,
-      origin: performance.timeOrigin, reads, gets, streams, sizes,
+      reads, gets, streams, sizes,
     }
   }
 }
 
-type Wire = {
+type Transfer = {
   kind: 'get' | 'stream'
   exact: boolean
   failed: boolean
   finished: boolean
-  previousFinished: boolean
   status?: number
   worker?: boolean
   cursor?: string
+}
+
+type Wire = Transfer & { previousFinished: boolean }
+
+function candidate(endpoint: URL, url: string, method: string): Transfer | undefined {
+  const path = new URL(url).pathname
+  const stream = /^\/api\/sessions\/[^/]+\/events$/.test(path)
+  if (!stream && path !== endpoint.pathname && !(method === 'GET' && /^\/api\/sessions\/[^/]+$/.test(path))) {return}
+  return {
+    kind: stream ? 'stream' : 'get', failed: false, finished: false,
+    exact: method === 'GET' && url === `${endpoint.href}${stream ? '/events' : ''}?compact=1&openui=2`,
+  }
+}
+
+// A reload reuses the frame and URL. Only Chromium's loader identifies the
+// committed document; request IDs join lifecycle events within this session.
+async function watchDocuments(page: Page, endpoint: URL, target: string) {
+  const cdp = await page.context().newCDPSession(page)
+  const root = async () => (await cdp.send('Page.getFrameTree')).frameTree.frame
+  await cdp.send('Page.enable')
+  const old = await root()
+  requireIdle(old.id && old.loaderId && old.url === target && !old.unreachableUrl, 'visit.previous')
+  const commits: Array<string> = []
+  const requests = new Map<string, Wire & { loaderId: string; url: string }>()
+  let navigation: { requestId: string; loaderId: string } | undefined
+  let conflict = false
+  cdp.on('Page.frameNavigated', ({ frame, type }) => {
+    if (frame.parentId) {return}
+    if (frame.id !== old.id || frame.url !== target || frame.unreachableUrl || type !== 'Navigation') {conflict = true}
+    commits.push(frame.loaderId)
+  })
+  cdp.on('Network.requestWillBeSent', ({ requestId, frameId, loaderId, type, request, redirectResponse }) => {
+    if (requests.has(requestId) || navigation?.requestId === requestId) {conflict = true; return}
+    const item = candidate(endpoint, request.url, request.method)
+    if (!item && type !== 'Document') {return}
+    if (!requestId || !loaderId || frameId !== old.id || redirectResponse || request.urlFragment) {conflict = true}
+    if (type === 'Document') {
+      if (navigation || request.url !== target || request.method !== 'GET') {conflict = true}
+      navigation = { requestId, loaderId }
+    } else if (item) {
+      const previous = [...requests.values()].filter(row => row.loaderId === loaderId).at(-1)
+      item.exact &&= type === 'Fetch'
+      const cursors = Object.entries(request.headers).filter(([name]) => name.toLowerCase() === 'last-event-id')
+      if (cursors.length === 1) {item.cursor = cursors[0][1]}
+      requests.set(requestId, { ...item, loaderId, url: request.url, previousFinished: previous?.finished ?? true })
+    }
+  })
+  cdp.on('Network.responseReceived', ({ requestId, frameId, loaderId, type, response }) => {
+    if (type === 'Document' || navigation?.requestId === requestId) {
+      if (type !== 'Document' || !navigation || navigation.requestId !== requestId || frameId !== old.id ||
+        navigation.loaderId !== loaderId || response.url !== target) {conflict = true}
+      return
+    }
+    const item = requests.get(requestId)
+    if (!item) {
+      if (candidate(endpoint, response.url, 'GET')) {conflict = true}
+      return
+    }
+    if (frameId !== old.id || loaderId !== item.loaderId || type !== 'Fetch' || response.url !== item.url ||
+      item.status !== undefined || item.finished || item.failed) {conflict = true}
+    item.status = response.status
+    item.worker = response.fromServiceWorker
+  })
+  const end = (id: string, state: 'finished' | 'failed') => {
+    if (id === navigation?.requestId && state === 'failed') {conflict = true}
+    const item = requests.get(id)
+    if (!item) {return}
+    if (item.finished || item.failed) {conflict = true}
+    item[state] = true
+  }
+  cdp.on('Network.loadingFinished', ({ requestId }) => end(requestId, 'finished'))
+  cdp.on('Network.loadingFailed', ({ requestId }) => end(requestId, 'failed'))
+  await cdp.send('Network.enable')
+  return {
+    async active() {
+      const frame = await root()
+      requireIdle(frame.id === old.id && frame.loaderId === commits[0] && frame.url === target, 'visit.active')
+    },
+    current() {
+      const [loader] = commits
+      requireIdle(!conflict && commits.length === 1 && loader && loader !== old.loaderId && navigation?.loaderId === loader, 'visit.commit')
+      const all = [...requests.values()]
+      for (const entry of all) {
+        requireIdle(entry.loaderId === loader || entry.loaderId === old.loaderId, 'visit.owner')
+        if (entry.loaderId === old.loaderId) {requireIdle(entry.kind === 'get' && entry.exact, 'visit.old')}
+      }
+      return { all, wire: all.filter(entry => entry.loaderId === loader) }
+    },
+  }
+}
+
+// Playwright has no public loader ID. Compare the complete bag of GET outcomes
+// for coverage, never pair Playwright requests to Chromium rows by position.
+function outcomes(entries: Array<Transfer>) {
+  return entries.flatMap(item => item.kind === 'get' ?
+    [`${item.status}:${item.worker}:${item.finished}:${item.failed}`] : []).sort().join(',')
 }
 
 export function checkVisit(visit: { navigation: boolean; committed: boolean; first: boolean; held: boolean; resumed?: boolean }) {
@@ -108,19 +202,32 @@ export function checkVisit(visit: { navigation: boolean; committed: boolean; fir
   requireIdle(visit.resumed !== false, 'reconnect.stream')
 }
 
+function checkSnapshot(request: Wire) {
+  requireIdle(!request.failed, 'get.failed')
+  requireIdle(request.status === 200, 'get.status')
+  requireIdle(request.worker === false, 'get.source')
+  requireIdle(request.finished, 'get.finished')
+}
+
+function checkStream(request: Transfer, first: boolean, resumed: boolean) {
+  if (!resumed) {
+    requireIdle(!request.finished && !request.failed && request.status === undefined, 'follow.held')
+  } else if (first) {
+    requireIdle(request.finished && !request.failed && request.status === 200, 'reconnect.firstEnd')
+  } else {
+    requireIdle(!request.failed && !request.finished && (request.status === undefined || request.status === 200), 'reconnect.stream')
+  }
+}
+
 export function checkSequence(wire: Array<Wire>, resumed: boolean) {
+  const first = wire[0]
+  if (first?.kind === 'get' && first.exact) {checkSnapshot(first)}
   const count = resumed ? 4 : 2
   requireIdle(wire.length === count, resumed ? 'reconnect.count' : 'visit.count')
   for (const [index, request] of wire.entries()) {
     requireIdle(request.kind === (index % 2 ? 'stream' : 'get') && request.exact, 'visit.order')
-    if (request.kind === 'get') {
-      requireIdle(!request.failed, 'get.failed')
-      requireIdle(request.status === 200, 'get.status')
-      requireIdle(request.worker === false, 'get.source')
-      requireIdle(request.finished, 'get.finished')
-    } else if (index === 1 && resumed) {
-      requireIdle(request.finished && !request.failed, 'reconnect.firstEnd')
-    }
+    if (request.kind === 'stream') {checkStream(request, index === 1, resumed)}
+    else if (index !== 0) {checkSnapshot(request)}
     requireIdle(request.previousFinished, index < 2 ? 'follow.order' : 'reconnect.order')
   }
 }
@@ -233,8 +340,8 @@ async function observeSubmission(sender: Page, ready: (delivered: boolean) => Pr
 
 export async function watchReload(page: Page, id: string, changed: boolean) {
   const endpoint = new URL(`/api/sessions/${id}`, page.url())
-  const wire: Array<Wire> = []
-  const requests: Array<NetworkRequest> = []
+  const target = `${endpoint.origin}/s/${id}`
+  const requests = new Map<NetworkRequest, Transfer>()
   const posts: Array<Post & { request: NetworkRequest }> = []
   const observed = Promise.withResolvers<void>()
   const accepted = Promise.withResolvers<boolean>()
@@ -260,41 +367,34 @@ export async function watchReload(page: Page, id: string, changed: boolean) {
   await page.getByLabel('上午出发').fill('11:00')
   await fields(page, '11:00')
   await page.addInitScript(observeReload, id)
+  const documents = await watchDocuments(page, endpoint, target)
   const navigations: Array<NetworkRequest> = []
   let committed = false
-  let old = false
   page.on('framenavigated', frame => {
-    if (frame === page.mainFrame() && navigations.length === 1 && frame.url() === `${endpoint.origin}/s/${id}`) {committed = true}
+    if (frame === page.mainFrame() && frame.url() === target) {committed = true}
   })
   page.on('request', request => {
     if (request.isNavigationRequest() && request.frame() === page.mainFrame()) {navigations.push(request)}
-    const path = new URL(request.url()).pathname
-    const snapshot = request.method() === 'GET' && /^\/api\/sessions\/[^/]+$/.test(path)
-    if (!snapshot && path !== endpoint.pathname && path !== `${endpoint.pathname}/events`) {return}
-    if (!committed) {old = true}
-    const stream = path.endsWith('/events')
-    const item: Wire = {
-      kind: stream ? 'stream' : 'get', finished: false, failed: false,
-      exact: request.method() === 'GET' && request.frame() === page.mainFrame() && !request.redirectedFrom() &&
-        request.url() === `${endpoint.href}${stream ? '/events' : ''}?compact=1&openui=2`,
-      cursor: request.headers()['last-event-id'], previousFinished: wire.at(-1)?.finished ?? true,
-    }
-    requests.push(request)
-    wire.push(item)
+    const item = candidate(endpoint, request.url(), request.method())
+    if (!item) {return}
+    item.exact &&= request.frame() === page.mainFrame() && !request.redirectedFrom() && !requests.has(request)
+    item.cursor = request.headers()['last-event-id']
+    requests.set(request, item)
   })
   page.on('response', response => {
-    const item = wire[requests.indexOf(response.request())]
+    const item = requests.get(response.request())
     if (item) {
+      item.exact &&= item.status === undefined && !item.finished && !item.failed
       item.status = response.status()
       item.worker = response.fromServiceWorker()
     }
   })
   page.on('requestfailed', request => {
-    const item = wire[requests.indexOf(request)]
+    const item = requests.get(request)
     if (item) {item.failed = true}
   })
   page.on('requestfinished', request => {
-    const item = wire[requests.indexOf(request)]
+    const item = requests.get(request)
     if (item) {item.finished = true}
   })
 
@@ -302,26 +402,41 @@ export async function watchReload(page: Page, id: string, changed: boolean) {
     requireIdle(base?.id && base.revision && base.program, 'base.answer')
     requireIdle(base.values.map(item => item.name).join() === 'time,meal,plan', 'base.names')
     requireIdle(base.values.map(item => item.value).join() === '09:00,吃面,游湖', 'base.fixture')
-    let held: NetworkRequest | undefined
-    let origin: number | undefined
+    const held: Array<NetworkRequest> = []
+    function observedWire() {
+      const { all, wire } = documents.current()
+      const attempts = [...requests.values()]
+      requireIdle(all.length === attempts.length && all.every(item => item.exact) && attempts.every(item => item.exact) &&
+        outcomes(all) === outcomes(attempts), 'visit.coverage')
+      return wire
+    }
+    function checkedWire(resumed: boolean) {
+      const wire = observedWire()
+      checkSequence(wire, resumed)
+      for (const [request, item] of requests) {
+        if (item.kind === 'stream') {checkStream(item, request === held[0], resumed)}
+      }
+      return wire
+    }
     return {
-      hold(request: NetworkRequest) {held = request},
+      hold(request: NetworkRequest) {held.push(request)},
       async verify(navigation: NetworkRequest | undefined, first: NetworkRequest, resumed?: NetworkRequest) {
         const receipt = await page.evaluate(() => window.idleReceipt())
-        origin ??= receipt.origin
-        requireIdle(Number.isFinite(origin) && origin === receipt.origin, 'visit.active')
-        checkSequence(wire, !!resumed)
+        await documents.active()
         checkVisit({
-          navigation: navigations.length === 1 && navigations[0] === navigation, committed: committed && !old,
-          first: first === requests[1], held: held === first,
-          resumed: !resumed || resumed === requests[3],
+          navigation: navigations.length === 1 && navigations[0] === navigation && navigation?.url() === target, committed,
+          first: requests.get(first)?.kind === 'stream', held: held.length === 1 && held[0] === first,
+          resumed: !resumed || (resumed !== first && requests.get(resumed)?.kind === 'stream'),
         })
+        const wire = checkedWire(!!resumed)
         checkRead(receipt, wire, id, base, resumed ? changed : undefined)
+        requireIdle(requests.get(first)?.cursor === receipt.reads[0].cursor, 'follow.wireCursor')
+        if (resumed) {requireIdle(requests.get(resumed)?.cursor === receipt.reads[1].cursor, 'follow.wireCursor')}
         requireIdle(posts.length === (sending ? 1 : 0), 'post.count')
       },
       beforeSend(sender: Page) {
-        requireIdle(!posts.length && (changed ? sender !== page : sender === page), 'post.window')
-        requireIdle(wire.length === (changed ? 2 : 4), 'visit.count')
+        requireIdle(navigations.length === 1 && !posts.length && (changed ? sender !== page : sender === page), 'post.window')
+        checkedWire(!changed)
         sending = sender
       },
       async submitted(confirm: (timeout: number) => Promise<void>) {
@@ -360,10 +475,12 @@ export async function watchReload(page: Page, id: string, changed: boolean) {
         }
       },
       async done() {
-        requireIdle(origin === await page.evaluate(() => performance.timeOrigin), 'visit.active')
+        await documents.active()
+        // Sending in this window can replace the resumed stream with a fresh snapshot.
+        if (changed) {checkedWire(true)} else {observedWire()}
         checkPost(posts, base, changed)
         requireIdle(!leaked, 'post.local')
-        requireIdle(page.url() === `${endpoint.origin}/s/${id}` && navigations.length === 1 && (!changed || wire.length === 4), 'visit.count')
+        requireIdle(page.url() === target && navigations.length === 1, 'visit.count')
       },
     }
   }
