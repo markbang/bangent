@@ -131,7 +131,49 @@ type ReloadStage =
   | { kind: 'init' | 'DOMContentLoaded' | 'firstPaint' | 'firstContentfulPaint'; loader: number | 'unknown' }
   | { kind: 'filtered-main-context' | 'unattributed-context' | 'unattributed-init' | 'unattributed-guest-read' }
 
-export async function watchReadingEntry(page: Page, oldTitle?: string, sample = false) {
+type EntryFrame = { id: string; loaderId: string; url: string; urlFragment?: string; unreachableUrl?: string }
+type EntryNetwork = { frameId?: string; requestId: string; loaderId: string; type?: string }
+
+// Both the live CDP session and the in-memory source must supply the fields the probe reads.
+export type EntryInputs = {
+  'Runtime.executionContextCreated': { context: { id: number; uniqueId: string; auxData?: Record<string, string | boolean> } }
+  'Runtime.executionContextDestroyed': { executionContextId: number }
+  'Runtime.executionContextsCleared': void
+  'Runtime.bindingCalled': { name: string; payload: string; executionContextId: number }
+  'Page.frameRequestedNavigation': { frameId: string; url: string; reason: string; disposition: string }
+  'Page.frameStartedNavigating': { frameId: string; url: string; loaderId: string; navigationType: string }
+  'Page.navigatedWithinDocument': { frameId: string; url: string; navigationType: string }
+  'Page.frameNavigated': { frame: EntryFrame }
+  'Page.frameDetached': { frameId: string; reason: string }
+  'Page.lifecycleEvent': { frameId: string; name: string; loaderId: string }
+  'Network.requestWillBeSent': EntryNetwork & {
+    request: { method: string; url: string; urlFragment?: string }; initiator: { type: string }; redirectResponse?: { status: number }
+  }
+  'Network.responseReceived': EntryNetwork & {
+    response: { url: string; status: number; fromDiskCache?: boolean; fromPrefetchCache?: boolean; fromServiceWorker?: boolean }
+  }
+  'Network.loadingFinished': { requestId: string }
+  'Network.loadingFailed': { requestId: string; canceled?: boolean; errorText: string; type: string }
+}
+
+type Acknowledgement = Promise<Record<string, never>>
+type EntrySession = {
+  on<K extends keyof EntryInputs>(name: K, listener: (event: EntryInputs[K]) => void): void
+  send(method: 'Page.getFrameTree'): Promise<{ frameTree: { frame: EntryFrame } }>
+  send(method: 'Page.enable' | 'Network.enable' | 'Runtime.enable'): Acknowledgement
+  send(method: 'Page.setLifecycleEventsEnabled', options: { enabled: boolean }): Acknowledgement
+  send(method: 'Runtime.addBinding', options: { name: string }): Acknowledgement
+  send(method: 'Page.reload', options: { loaderId: string }): Acknowledgement
+}
+
+type EntryPage<T> = {
+  context(): { newCDPSession(page: T): Promise<EntrySession> }
+  addInitScript(script: typeof observeDocument, title?: string): ReturnType<Page['addInitScript']> | Promise<void>
+  evaluate(script: typeof observeDocument, title: undefined): Promise<boolean | undefined>
+  evaluate(script: typeof sampleRetirement, title: string): Promise<void>
+}
+
+export async function watchReadingEntry<T extends EntryPage<T>>(page: T, oldTitle?: string, sample = false) {
   const cdp = await page.context().newCDPSession(page)
   await cdp.send('Page.enable')
   const { frameTree: { frame } } = await cdp.send('Page.getFrameTree')
@@ -191,7 +233,11 @@ export async function watchReadingEntry(page: Page, oldTitle?: string, sample = 
   cdp.on('Runtime.executionContextDestroyed', event => end(event.executionContextId))
   cdp.on('Runtime.executionContextsCleared', () => contexts.forEach((_, key) => end(key)))
   let intent: number | undefined
-  let renderer = false
+  let renderer: boolean | undefined
+  let pendingClearReload = false
+  const invalidSource = (doc: number) => dropped > 0 || events.some(event =>
+    (event.doc === doc && (event.kind === 'context-end' || event.kind === 'pagehide'))
+    || ['unavailable', 'failed', 'other-intent', 'redirect', 'detach', 'reload-error', 'proof-error'].includes(event.kind))
   let visit: string | undefined
   cdp.on('Runtime.bindingCalled', ({ name, payload, executionContextId }) => {
     if (name !== 'readingEntryEvent') {return}
@@ -224,15 +270,21 @@ export async function watchReadingEntry(page: Page, oldTitle?: string, sample = 
     if (frameId !== frame.id) {return}
     const currentTab = disposition === 'currentTab'
     record('renderer-intent', { loader: active, target: target(url), reason, currentTab })
-    renderer = currentTab && reason === 'scriptInitiated' && target(url) === 'login'
+    renderer = renderer === undefined && !!intent && currentTab && reason === 'scriptInitiated' && target(url) === 'login'
   })
   cdp.on('Page.frameStartedNavigating', ({ frameId, url, loaderId, navigationType }) => {
     if (frameId !== frame.id) {return}
+    const destination = target(url)
+    const fresh = !!loaderId && !ids.has(loaderId)
     // A matching renderer request AND a trusted replace event identify a candidate, not the cause of a cancellation.
-    const candidate = renderer && intent && target(url) === 'login' && navigationType === 'differentDocument' ? intent : 'unknown'
-    record('start', { loader: id(loaderId), target: target(url), navigationType, candidate })
-    intent = undefined
-    renderer = false
+    const candidate = renderer && intent && fresh && destination === 'login' && navigationType === 'differentDocument'
+      && !invalidSource(intent) ? intent : 'unknown'
+    record('start', { loader: id(loaderId), target: destination, navigationType, candidate })
+    // Only our pending reload can intervene. Duplicate replaces and competing renderer requests stay ambiguous.
+    if (!pendingClearReload || !fresh || destination !== 'session' || navigationType !== 'reload') {intent = undefined}
+    else if (renderer !== undefined) {intent = 0}
+    pendingClearReload = false
+    renderer = undefined
   })
   cdp.on('Page.navigatedWithinDocument', event => {
     if (event.frameId === frame.id && (event.navigationType !== 'historyApi' || event.url !== url)) {record('other-intent')}
@@ -286,7 +338,8 @@ export async function watchReadingEntry(page: Page, oldTitle?: string, sample = 
     if (next.id !== frame.id) {return}
     active = id(next.loaderId)
     intent = undefined
-    renderer = false
+    pendingClearReload = false
+    renderer = undefined
     url = next.url + (next.urlFragment ?? '')
     record('commit', { loader: active, target: next.unreachableUrl ? 'other' : target(url) })
   })
@@ -311,6 +364,9 @@ export async function watchReadingEntry(page: Page, oldTitle?: string, sample = 
     failureStages: () => stages && { observed: stages, truncated, unobserved: 'unknown' },
     async reload(loss: Loss) {
       if (loss === 'clear') {stages = []}
+      intent = undefined
+      renderer = undefined
+      pendingClearReload = loss === 'clear' && active === ids.get(frame.loaderId)
       record('reload-call')
       try {await cdp.send('Page.reload', { loaderId: frame.loaderId })}
       catch (error) {record('reload-error'); throw error}
