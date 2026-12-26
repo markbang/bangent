@@ -1,3 +1,4 @@
+import { writeSync } from 'node:fs'
 import { parseCursor } from '@bangent/protocol'
 import type { CurrentAnswer, SessionSnapshot } from '@bangent/protocol'
 import type { Page, Request as NetworkRequest } from '@playwright/test'
@@ -20,7 +21,7 @@ type Read = {
 type Receipt = {
   reload: boolean
   reads: Array<Read>
-  gets: Array<{ metadata: string; aborted: boolean }>
+  gets: Array<{ metadata: string; aborted: boolean; hasSignal: boolean }>
   streams: Array<{ after: number; cursor: string | null }>
   sizes: Array<number>
 }
@@ -50,7 +51,10 @@ function observeReload(id: string) {
     const sent = send(input, init)
     if (target !== url + query) {return sent}
     const signal = init?.signal
-    const get = { metadata: '', get aborted() {return signal?.aborted !== false} }
+    const get = {
+      metadata: '', hasSignal: signal !== undefined && signal !== null,
+      get aborted() {return signal?.aborted !== false},
+    }
     gets.push(get)
     return sent.then(response => {
       if (response.url === target && !response.redirected) {get.metadata = metadata(response)}
@@ -98,7 +102,26 @@ type Transfer = {
   cursor?: string
 }
 
-type Wire = Transfer & { previousFinished: boolean }
+function flag(value: unknown) {
+  return typeof value === 'boolean' ? value : 'unknown'
+}
+
+function failureCode(text: unknown) {
+  switch (text) {
+    case 'net::ERR_ABORTED': return 'aborted'
+    case 'net::ERR_CONNECTION_RESET': return 'reset'
+    case 'net::ERR_CONNECTION_CLOSED': return 'closed'
+    case 'net::ERR_CONNECTION_REFUSED': return 'refused'
+    case 'net::ERR_TIMED_OUT':
+    case 'net::ERR_CONNECTION_TIMED_OUT': return 'timedOut'
+    default: return 'other'
+  }
+}
+
+type Wire = Transfer & {
+  previousFinished: boolean
+  failure?: { canceled: ReturnType<typeof flag>; blocked: boolean; cors: boolean; error: ReturnType<typeof failureCode> }
+}
 
 function candidate(endpoint: URL, url: string, method: string): Transfer | undefined {
   const path = new URL(url).pathname
@@ -165,9 +188,21 @@ async function watchDocuments(page: Page, endpoint: URL, target: string) {
     if (!item) {return}
     if (item.finished || item.failed) {conflict = true}
     item[state] = true
+    return item
   }
   cdp.on('Network.loadingFinished', ({ requestId }) => end(requestId, 'finished'))
-  cdp.on('Network.loadingFailed', ({ requestId }) => end(requestId, 'failed'))
+  cdp.on('Network.loadingFailed', event => {
+    const item = end(event.requestId, 'failed')
+    if (item?.kind !== 'get' || !item.exact) {return}
+    try {
+      const { canceled, blockedReason, corsErrorStatus, errorText } = event
+      item.failure = {
+        canceled: flag(canceled), error: failureCode(errorText),
+        blocked: blockedReason !== undefined && blockedReason !== null,
+        cors: corsErrorStatus !== undefined && corsErrorStatus !== null,
+      }
+    } catch { /* Keep the original failure even if its details are unavailable. */ }
+  })
   await cdp.send('Network.enable')
   return {
     async active() {
@@ -219,9 +254,60 @@ function checkStream(request: Transfer, first: boolean, resumed: boolean) {
   }
 }
 
-export function checkSequence(wire: Array<Wire>, resumed: boolean) {
+function bounded(value: unknown, min = 0, max = 99) {
+  if (typeof value !== 'number' || !Number.isInteger(value)) {return 'unknown'}
+  return value < min || value > max ? 'overflow' : value
+}
+
+function reportFailure(wire: Array<Wire>, receipt: Receipt, changed: boolean) {
+  const { failure, status, worker } = wire[0]
+  if (!failure) {return}
+  let failed = 0, finished = 0, pending = 0
+  for (const item of wire) {
+    if (item.kind !== 'get') {continue}
+    if (item.failed) {failed++}
+    else if (item.finished) {finished++}
+    else {pending++}
+  }
+  const gets = failed + finished + pending
+  let withSignal = 0, withoutSignal = 0, abortedSignals = 0, activeSignals = 0
+  for (const get of receipt.gets) {
+    if (get.hasSignal === false) {withoutSignal++}
+    if (get.hasSignal !== true) {continue}
+    withSignal++
+    if (get.aborted === true) {abortedSignals++}
+    if (get.aborted === false) {activeSignals++}
+  }
+  // Only a unique candidate permits attribution. A later successful read can start the held stream.
+  const only = gets === 1 && receipt.gets.length === 1 ? receipt.gets[0] : undefined
+  const before = receipt.streams[0]?.after
+  const read = receipt.reads.length === 1 ? receipt.reads[0]?.cursor : undefined
+  const stream = receipt.streams.length === 1 ? receipt.streams[0]?.cursor : undefined
+  const cursorEqual = only && before === 1 && typeof read === 'string' && read && typeof stream === 'string' && stream
+    ? read === stream : 'unknown'
+  const line = `idle:get.failed ${JSON.stringify({
+    branch: changed ? 'superseded' : 'current', held: true,
+    status: status === undefined ? null : bounded(status, 100, 599), sw: flag(worker),
+    canceled: failure.canceled, blocked: failure.blocked, cors: failure.cors, error: failure.error,
+    gets: bounded(gets), failed: bounded(failed), finished: bounded(finished), pending: bounded(pending),
+    fetches: bounded(receipt.gets.length), reads: bounded(receipt.reads.length), streams: bounded(receipt.streams.length),
+    before: bounded(before), withSignal: bounded(withSignal), withoutSignal: bounded(withoutSignal),
+    abortedSignals: bounded(abortedSignals), activeSignals: bounded(activeSignals), hasSignal: flag(only?.hasSignal),
+    signalAborted: only?.hasSignal === true ? flag(only.aborted) : 'unknown', cursorEqual,
+  })}\n`
+  if (line.length <= 768) {writeSync(2, line)}
+}
+
+export function checkSequence(wire: Array<Wire>, resumed: boolean, onFailure?: () => void) {
   const first = wire[0]
-  if (first?.kind === 'get' && first.exact) {checkSnapshot(first)}
+  if (first?.kind === 'get' && first.exact) {
+    try {checkSnapshot(first)} catch (error) {
+      try {
+        if (error instanceof Error && error.message === 'idle:get.failed') {onFailure?.()}
+      } catch { /* Diagnostics must not replace the assertion. */ }
+      throw error
+    }
+  }
   const count = resumed ? 4 : 2
   requireIdle(wire.length === count, resumed ? 'reconnect.count' : 'visit.count')
   for (const [index, request] of wire.entries()) {
@@ -398,6 +484,7 @@ export async function watchReload(page: Page, id: string, changed: boolean) {
     if (item) {item.finished = true}
   })
 
+  let verified = false
   return (base?: CurrentAnswer) => {
     requireIdle(base?.id && base.revision && base.program, 'base.answer')
     requireIdle(base.values.map(item => item.name).join() === 'time,meal,plan', 'base.names')
@@ -410,9 +497,9 @@ export async function watchReload(page: Page, id: string, changed: boolean) {
         outcomes(all) === outcomes(attempts), 'visit.coverage')
       return wire
     }
-    function checkedWire(resumed: boolean) {
+    function checkedWire(resumed: boolean, initial?: Receipt) {
       const wire = observedWire()
-      checkSequence(wire, resumed)
+      checkSequence(wire, resumed, initial ? () => reportFailure(wire, initial, changed) : undefined)
       for (const [request, item] of requests) {
         if (item.kind === 'stream') {checkStream(item, request === held[0], resumed)}
       }
@@ -421,6 +508,8 @@ export async function watchReload(page: Page, id: string, changed: boolean) {
     return {
       hold(request: NetworkRequest) {held.push(request)},
       async verify(navigation: NetworkRequest | undefined, first: NetworkRequest, resumed?: NetworkRequest) {
+        const initial = !verified && !resumed
+        verified = true
         const receipt = await page.evaluate(() => window.idleReceipt())
         await documents.active()
         checkVisit({
@@ -428,7 +517,7 @@ export async function watchReload(page: Page, id: string, changed: boolean) {
           first: requests.get(first)?.kind === 'stream', held: held.length === 1 && held[0] === first,
           resumed: !resumed || (resumed !== first && requests.get(resumed)?.kind === 'stream'),
         })
-        const wire = checkedWire(!!resumed)
+        const wire = checkedWire(!!resumed, initial ? receipt : undefined)
         checkRead(receipt, wire, id, base, resumed ? changed : undefined)
         requireIdle(requests.get(first)?.cursor === receipt.reads[0].cursor, 'follow.wireCursor')
         if (resumed) {requireIdle(requests.get(resumed)?.cursor === receipt.reads[1].cursor, 'follow.wireCursor')}
