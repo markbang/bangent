@@ -1339,7 +1339,8 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
                   {transcriptWindow.start ? <HistoryEdge side="start" root={scrollRef} {...transcriptWindow.start} onLoad={transcriptWindow.start.load} /> : null}
                   {snapshot && !archived && !activeSession?.shared ? <FirstMemory session={snapshot.session} /> : null}
                   <PreviewContext value={previewContext}>
-                    <ReplyEditsContext value={{ current: view?.currentAnswer, busy: answerBusy, refresh: reload, preview: edits, stage: next => {
+                    <ReplyEditsContext value={{ current: view?.currentAnswer, resolving: !ready || running || !!load.reconnecting,
+                      busy: answerBusy, refresh: reload, preview: edits, stage: next => {
                       if (!isCurrent()) {return}
                       setEdits(next)
                       if (next) {composerInput.current?.focus()}

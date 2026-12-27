@@ -106,8 +106,9 @@ function AnswerView({ program, answerId, fallback, unavailable }: {
       case 'Text': return <p key={node.id} {...props(styles.output)}>{viewText(node, values)}</p>
       case 'Collection': {
         const items = inputs.get(node.name) ?? saved.get(node.name)
+        const reviewing = edits.preview?.answerEdit.id === current?.id && edits.preview?.answerEdit.changes.some(item => item.name === node.name)
         return <CollectionInput key={node.id} label={node.label} value={Array.isArray(items) ? items : node.initial}
-          onChange={next => change(node.name, next)} />
+          draft={inputs.has(node.name)} reviewing={!!reviewing} onChange={next => change(node.name, next)} />
       }
       case 'Input':
         return <TextInput key={node.id} type={node.type} label={node.label} autoComplete="off" required

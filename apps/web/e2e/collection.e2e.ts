@@ -3,6 +3,7 @@ import type { Page } from '@playwright/test'
 import { rm, writeFile } from 'node:fs/promises'
 import { e2eRoot } from './owner'
 import { ownerClient } from './owner-client'
+import { budgetPrompt, budgetReply } from './openui-fixtures'
 
 const next = `${e2eRoot}/next-reply.json`
 const program = 'root = Col([rows])\n$items = []\nrows = Collection($items, "材料")'
@@ -28,6 +29,130 @@ async function start(page: Page, view = program, body = text) {
   await expect(page.getByTestId('stop-button')).toHaveCount(0)
   return new URL(page.url()).pathname.split('/').at(-1)!
 }
+
+test('a superseded collection stays readable without an unavailable warning, including after reload', async ({ page }) => {
+  await start(page)
+  await expect(page.getByLabel('材料第 1 项')).toBeVisible()
+  await writeFile(next, JSON.stringify({ text: '也可以逐行回复乐器名称。', program: program.replace('材料', '乐器') }))
+  await page.getByTestId('composer-input').fill('换到音乐课，等我录入乐器再归类。')
+  await page.getByTestId('send-button').click()
+  const verify = async () => {
+    await expect(page.getByLabel('乐器第 1 项')).toBeEditable()
+    await expect(page.getByTestId('openui')).toHaveCount(1)
+    await expect(page.getByTestId('assistant-text').first()).toHaveText(text)
+  }
+  await verify()
+  await page.reload()
+  await verify()
+  await shot(page, 'superseded')
+})
+
+test('during split delivery only the readable answer appears until the actual edit target arrives', async ({ page, baseURL }) => {
+  const api = (await ownerClient(page.context(), baseURL!)).sessions
+  const { id } = await api.create({ project: 'app' })
+  const snapshots: Array<string> = []
+  page.on('request', request => {
+    if (new URL(request.url()).pathname === `/api/sessions/${id}`) {snapshots.push(request.method())}
+  })
+  await page.addInitScript(session => {
+    const browser: Window = window
+    const send = browser.fetch.bind(browser)
+    browser.fetch = async (input, init) => {
+      const response = await send(input, init)
+      if (!response.body || new URL(response.url).pathname !== `/api/sessions/${session}/events`) {return response}
+      const resume = new Promise<void>(resolve => {window.addEventListener('deliver-answer', () => resolve(), { once: true })})
+      let buffer = ''
+      const split = response.body.pipeThrough(new TextDecoderStream()).pipeThrough(new TransformStream<string, string>({
+        async transform(chunk, controller) {
+          buffer += chunk
+          for (let end = buffer.indexOf('\n\n'); end >= 0; end = buffer.indexOf('\n\n')) {
+            const frame = buffer.slice(0, end + 2)
+            buffer = buffer.slice(end + 2)
+            if (frame.includes('"type":"bangent_answer"')) {
+              document.documentElement.dataset.target = 'held'
+              await resume
+            }
+            controller.enqueue(frame)
+          }
+        },
+      })).pipeThrough(new TextEncoderStream())
+      return new Response(split, { status: response.status, headers: response.headers })
+    }
+    new MutationObserver(() => {
+      if (document.querySelector('[data-testid="message-list"]')?.textContent?.includes('填写区不可用')) {
+        document.documentElement.dataset.warned = 'yes'
+      }
+    }).observe(document, { childList: true, characterData: true, subtree: true })
+  }, id)
+  const stream = page.waitForRequest(`**/sessions/${id}/events?compact=1&openui=2&collections=1`)
+  await page.goto(`/s/${id}`)
+  await stream
+  // Warm the renderer without setting a v2 target, so lazy loading cannot mask the gap.
+  await writeFile(next, JSON.stringify({ text: budgetReply, legacy: true }))
+  await api.prompt(id, { text: budgetPrompt })
+  await expect(page.getByLabel('人数')).toBeEnabled()
+  await expect(page.getByTestId('stop-button')).toHaveCount(0)
+  await writeFile(next, JSON.stringify({ text, program }))
+  await api.prompt(id, { text: question })
+  await expect(page.locator('html')).toHaveAttribute('data-target', 'held')
+  const reply = page.getByTestId('assistant-text').last()
+  await expect(reply).toContainText(text)
+  await expect(reply.getByTestId('openui')).toHaveCount(0)
+  await shot(page, 'pending-target')
+  await expect(reply).toHaveText(text)
+  await page.evaluate(() => window.dispatchEvent(new Event('deliver-answer')))
+  await page.getByLabel('材料第 1 项').fill('丝带')
+  await expect(page.getByRole('button', { name: '将修改带入消息' })).toBeEnabled()
+  await shot(page, 'active-target')
+  await expect(page.locator('html')).not.toHaveAttribute('data-warned', 'yes')
+  expect(snapshots).toEqual(['GET'])
+})
+
+test('confirmed rows match the preview while a later, still composing blank row keeps focus', async ({ page }) => {
+  const id = await start(page)
+  const group = page.getByRole('group', { name: '材料' })
+  const fields = group.getByRole('textbox')
+  const checks = group.getByRole('checkbox')
+  const stage = page.getByRole('button', { name: '将修改带入消息' })
+  const add = group.getByRole('button', { name: '添加一项' })
+  const send = page.getByTestId('send-button')
+  for (const [i, value] of ['  布带  ', '布带', '   ', '羊毛'].entries()) {
+    if (i) {await add.click()}
+    await fields.last().fill(value)
+    if (i === 1 || i === 2) {await checks.last().click()}
+  }
+  await stage.click()
+  await send.click()
+  await expect(page.getByTestId('user-message').last()).toHaveText('材料：\n☐ 布带\n☑ 布带\n☐ 羊毛')
+  await expect(page.getByTestId('stop-button')).toHaveCount(0)
+  await shot(page, 'committed')
+  await expect(fields).toHaveCount(3)
+  await expect(fields.first()).toHaveValue('布带')
+  await expect(checks.nth(1)).toBeChecked()
+  await expect(fields.last()).toHaveValue('羊毛')
+  await expect(checks.last()).not.toBeChecked()
+  const resume = Promise.withResolvers<void>()
+  await page.route(`**/sessions/${id}/prompt`, async route => { await resume.promise; await route.continue() }, { times: 1 })
+  await fields.last().fill('棉线')
+  await stage.click()
+  const sent = page.waitForRequest(`**/sessions/${id}/prompt`)
+  await send.click()
+  await sent
+  await add.click()
+  await fields.last().fill('  ')
+  await fields.last().dispatchEvent('compositionstart')
+  resume.resolve()
+  await expect(page.getByTestId('user-message').last()).toContainText('☐ 棉线')
+  await expect(page.getByTestId('stop-button')).toHaveCount(0)
+  await expect(fields).toHaveCount(4)
+  await expect(fields.last()).toBeFocused()
+  await expect(fields.last()).toHaveValue('  ')
+  await fields.last().dispatchEvent('keydown', { key: 'Enter', isComposing: true })
+  await fields.last().dispatchEvent('compositionend')
+  await fields.last().fill('丝线')
+  await expect(stage).toBeEnabled()
+  await shot(page, 'continued')
+})
 
 test('blank collection keeps ordered duplicates, not blank or removed rows, across delivery and reopen', async ({ page }) => {
   const id = await start(page)
@@ -59,13 +184,17 @@ test('blank collection keeps ordered duplicates, not blank or removed rows, acro
   await fields.first().press('Enter')
   await expect(fields.nth(1)).toBeFocused()
   await fields.nth(1).fill('未发废料')
+  await expect(group.getByRole('checkbox', { name: '勾选第 2 项', exact: true })).toHaveAccessibleDescription('材料：未发废料')
   await fields.nth(1).press('Enter')
   await fields.nth(2).fill('白卡纸')
   await checks.nth(2).press('Space')
   await group.getByRole('button', { name: '删除第 2 项' }).click()
   await expect(fields.nth(1)).toBeFocused()
   await expect(checks.nth(1)).toBeChecked()
+  await expect(checks.nth(1)).toHaveAccessibleDescription('材料：白卡纸')
+  await expect(group.getByRole('status')).toContainText('已删除第 2 项，可撤销')
   await group.getByRole('button', { name: '撤销' }).click()
+  await expect(group.getByRole('status')).toContainText('已恢复第 2 项')
   await expect(fields.nth(1)).toHaveValue('未发废料')
   await group.getByRole('button', { name: '删除第 2 项' }).click()
   await group.getByRole('button', { name: '添加一项' }).click()
@@ -142,6 +271,7 @@ test.describe('touch', () => {
     await expect(fields).toHaveCount(24)
     await expect(fields.last()).toBeInViewport()
     await expect(add).toHaveCount(0)
+    await expect(group.getByRole('status')).toHaveText('Up to 24 items')
     await page.getByRole('button', { name: 'Add changes to message' }).tap()
     const preview = page.getByTestId('composer').getByRole('status')
     await expect(preview).toContainText(`24. ${'A'.repeat(96)}`)
@@ -180,6 +310,7 @@ test.describe('touch', () => {
     await expect(second).toHaveAttribute('aria-invalid', 'true')
     await expect(stage).toBeDisabled()
     await second.fill(' ')
+    await group.getByRole('checkbox').last().tap()
     await stage.tap()
     await expect(page.getByTestId('composer-input')).toBeFocused()
     await expect(page.getByTestId('composer').getByRole('status')).toHaveText('材料：\n☑ 棉线')
@@ -198,6 +329,8 @@ test.describe('touch', () => {
     await pending.getByRole('button', { name: 'Retry' }).tap()
     await expect(page.getByTestId('user-message').last()).toHaveText('材料：\n☑ 棉线')
     expect(attempts).toEqual([attempts[0], attempts[0]])
+    await expect(group.getByRole('textbox')).toHaveCount(1)
+    await shot(page, 'touch-committed')
     await page.reload()
     await expect(field).toHaveValue('棉线')
     await remove.tap()
@@ -207,6 +340,9 @@ test.describe('touch', () => {
     await expect(page.getByTestId('composer').getByRole('status')).toHaveText('材料（0）')
     await send.tap()
     await expect(page.getByTestId('user-message').last()).toHaveText('材料（0）')
+    await expect(check).not.toBeChecked()
+    await field.fill('棉花')
+    await expect(stage).toBeEnabled()
     await page.reload()
     await expect(field).toHaveValue('')
     await expect(stage).toBeDisabled()

@@ -11,6 +11,7 @@ export function sameAnswer(base: AnswerBase, current?: CurrentAnswer) {
 export const ReplyEditsContext = createContext<{
   preview?: ReplyEdits
   current?: CurrentAnswer
+  resolving: boolean
   busy: boolean
   refresh: () => void
   stage: (edits?: ReplyEdits) => void

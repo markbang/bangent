@@ -1,6 +1,6 @@
 import { collectionLimit, sameViewValue, validCollection } from '@bangent/protocol'
 import type { CollectionItem } from '@bangent/protocol'
-import { Button, CheckItem, Icon, IconButton, TextInput } from '@bangent/ui'
+import { Button, CheckItem, Icon, IconButton, TextInput, visuallyHidden } from '@bangent/ui'
 import { color, space, type } from '@bangent/ui/tokens.stylex'
 import { create, props } from '@stylexjs/stylex'
 import { useLayoutEffect, useRef, useState } from 'react'
@@ -17,7 +17,12 @@ const styles = create({
 })
 
 type Row = CollectionItem & { key: string; invalid?: boolean }
-type Editor = { rows: Array<Row>; removed?: { row: Row; index: number; last: boolean } }
+type Editor = {
+  rows: Array<Row>
+  reviewed?: boolean
+  removed?: { row: Row; index: number; last: boolean }
+  restored?: number
+}
 
 const row = (item: CollectionItem = { text: '', checked: false }): Row => ({ ...item, key: crypto.randomUUID() })
 const initial = (items: Array<CollectionItem>): Editor => ({ rows: items.length ? items.map(row) : [row()] })
@@ -26,30 +31,38 @@ const snapshot = (rows: Array<Row>) => rows.flatMap(({ text, checked }) => {
   return trimmed ? [{ text: trimmed, checked }] : []
 })
 
-export function CollectionInput({ label, value, onChange }: {
+export function CollectionInput({ label, value, draft, reviewing, onChange }: {
   label: string
   value: Array<CollectionItem>
+  draft: boolean
+  reviewing: boolean
   onChange: (items: Array<CollectionItem>) => void
 }) {
   const { t } = useI18n()
   const [editor, setEditor] = useState(() => initial(value))
-  const { rows, removed } = editor
+  const { rows, removed, restored } = editor
+  const full = rows.length >= collectionLimit
   const inputs = useRef(new Map<string, HTMLInputElement>())
   const focus = useRef<string | undefined>(undefined)
   useLayoutEffect(() => {
     if (focus.current) {inputs.current.get(focus.current)?.focus()}
     focus.current = undefined
   }, [rows])
-  // Keep local keys, IME text and intentionally blank rows across equivalent server snapshots.
   if (!sameViewValue(value, snapshot(rows))) {setEditor(initial(value))}
+  else if (draft && reviewing && !editor.reviewed) {setEditor({ ...editor, reviewed: true })}
+  else if (!draft && editor.reviewed) {
+    // Only the exact reviewed rows settle. A later edit, even a blank row, clears reviewed.
+    const confirmed = rows.flatMap(item => item.text.trim() ? [{ ...item, text: item.text.trim() }] : [])
+    setEditor({ rows: confirmed.length ? confirmed : [row()] })
+  }
 
-  const update = (next: Array<Row>, target?: Row, undo?: Editor['removed']) => {
+  const update = (next: Array<Row>, target?: Row, undo?: Editor['removed'], restored?: number) => {
     focus.current = target?.key
-    setEditor({ rows: next, removed: undo })
+    setEditor({ rows: next, removed: undo, restored })
     onChange(snapshot(next))
   }
   const add = () => {
-    if (rows.length >= collectionLimit) {return}
+    if (full) {return}
     const next = row()
     update([...rows, next], next)
   }
@@ -57,9 +70,9 @@ export function CollectionInput({ label, value, onChange }: {
     if (!removed) {return}
     const next = removed.last ? [] : [...rows]
     next.splice(removed.index, 0, removed.row)
-    update(next, removed.row)
+    update(next, removed.row, undefined, removed.index + 1)
   }
-  return <fieldset {...props(styles.group)}>
+  return <fieldset {...props(styles.group)} onCompositionStart={() => {if (editor.reviewed) {update(rows)}}}>
     <legend {...props(styles.label)}>{label}</legend>
     <div {...props(styles.rows)}>
       {rows.map((item, index) => {
@@ -71,7 +84,8 @@ export function CollectionInput({ label, value, onChange }: {
           if (invalid) {setEditor({ ...editor, rows: patch({ invalid: true }) })}
         }
         return <div key={item.key} {...props(styles.row, item.invalid && styles.withError)}>
-          <CheckItem hideLabel label={t('collection.check', { number })} lineThrough={false} checked={item.checked}
+          <span id={item.key} hidden>{text ? t('collection.description', { label, text }) : label}</span>
+          <CheckItem hideLabel label={t('collection.check', { number })} describedBy={item.key} lineThrough={false} checked={item.checked}
             onChange={checked => update(patch({ checked }))} />
           <TextInput label={t('collection.item', { label, number })} hideLabel autoComplete="off" value={item.text}
             inputRef={input => {
@@ -95,9 +109,12 @@ export function CollectionInput({ label, value, onChange }: {
         </div>
       })}
       <div {...props(styles.actions)}>
-        {rows.length < collectionLimit
-          ? <Button variant="quiet" onClick={add}><Icon name="plus" />{t('collection.add')}</Button>
-          : <span {...props(styles.limit)}>{t('collection.limit', { count: collectionLimit })}</span>}
+        {!full && <Button variant="quiet" onClick={add}><Icon name="plus" />{t('collection.add')}</Button>}
+        <span role="status" {...props(full ? styles.limit : visuallyHidden.root)}>
+          {full ? t('collection.limit', { count: collectionLimit })
+            : removed ? t('collection.removed', { number: removed.index + 1 })
+            : restored ? t('collection.restored', { number: restored }) : null}
+        </span>
         {removed && <Button variant="quiet" onClick={undo}>{t('common.undo')}</Button>}
       </div>
     </div>
