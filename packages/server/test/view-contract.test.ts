@@ -1044,6 +1044,51 @@ test('a confirmed collection cannot be rewritten by Pi or inherited by a detache
   } finally {await server.close()}
 }, 15_000)
 
+test('a plain empty answer is not an editor failure; only a recognized attempt gets the editor notice', async () => {
+  const base = fixture([' ', collectionReply.slice(instructions.length + 1)])
+  let server = await boot(base, { env })
+  try {
+    const id = await server.session()
+    const path = paths.session(id)
+    const notices = [
+      ['en', 'No readable answer. Please try again.', 'The editor is unavailable. You can reply in text.'],
+      ['zh', '未收到可读的回答，请重试。', '填写区不可用，可以直接回复文字。'],
+    ]
+    for (const [index, prompt] of ['把这句话简化。', collect].entries()) {
+      const { cursor } = await ask(server, id, prompt)
+      for (const [language, empty, editor] of notices) {
+        const expected = index === 0 ? empty : editor
+        const headers = { 'accept-language': language }
+        const snapshot = await server.request('GET', `${path}?${collections}`, undefined, headers)
+        const last = parseTestBody<SessionSnapshot>(await snapshot.text()).view.messages.at(-1)
+        expect(last).toMatchObject({ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: expected }] })
+        expect(last).not.toHaveProperty('interactiveUnavailable')
+        const stream = await server.request('GET', `${path}/events?${collections}`, undefined, { ...headers, 'last-event-id': cursor })
+        const seen: Array<Frame> = []
+        for await (const frame of frames(stream)) {
+          seen.push(frame)
+          if (frame.record.type === 'agent_settled') {break}
+        }
+        expect(seen.flatMap(frame => JSON.stringify(frame).includes(expected) ? [frame.record.type] : [])).toEqual(['message_end'])
+        expect(JSON.stringify(seen)).not.toContain(index === 0 ? editor : empty)
+        expect(JSON.stringify(seen)).not.toMatch(/interactiveUnavailable|bangentView|⟪|⟫/)
+      }
+    }
+    await server.close()
+    server = await boot(base, { env })
+    for (const [language, empty, editor] of notices) {
+      const snapshot = await server.request('GET', `${path}?${collections}`, undefined, { 'accept-language': language })
+      const replies = parseTestBody<SessionSnapshot>(await snapshot.text()).view.messages.filter(m => m.role === 'assistant')
+      expect(replies).toMatchObject([{ content: [{ text: empty }] }, { content: [{ text: editor }] }])
+      for (const query of [capable, 'compact=1', 'trace=summary']) {
+        const legacy = await server.request('GET', `${path}?${query}`, undefined, { 'accept-language': language })
+        const messages = parseTestBody<SessionSnapshot>(await legacy.text()).view.messages
+        expect(messages.find(message => message.role === 'assistant')).toMatchObject({ content: [{ text: empty }] })
+      }
+    }
+  } finally {await server.close()}
+}, 15_000)
+
 test('collection stop keeps the readable alternative; missing prose gets one localized fallback', async () => {
   const server = await boot(fixture([collectionReply, collectionReply.slice(instructions.length + 1)], true), { env })
   try {

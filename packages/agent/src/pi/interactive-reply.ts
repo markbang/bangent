@@ -103,7 +103,7 @@ export class InteractiveReply {
         return { message: { ...plain, content, ...(bangentProposal && { bangentProposal }) } }
       }
       const whole = text.startsWith(this.#marker, at) && /^[ \t]*root\b/m.test(suffix)
-      const unavailable = { ...plain, content, ...(body && !content.some(part => part.type === 'toolCall') && { interactiveUnavailable: true as const }) }
+      const unavailable = { ...plain, content, ...(!content.some(part => part.type === 'toolCall') && { interactiveUnavailable: true as const }) }
       if (!whole || (message.stopReason !== 'stop' && message.stopReason !== 'length')) {return { message: unavailable }}
       const current = branchAnswer(ctx.sessionManager.getBranch())
       const fields = valid && parseViewProgram(program)?.fields
