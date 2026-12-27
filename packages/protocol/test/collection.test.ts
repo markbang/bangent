@@ -39,6 +39,17 @@ test('only canonical bounded rows may be submitted, with no partial edit', () =>
   }
 })
 
+test('collection punctuation follows the label, not the entries or the scalar format', () => {
+  const english = { ...current, program: program.replace('器材', 'Print samples') }
+  const mixed = { ...current, program: program.replace('器材', 'USB 器材') }
+  expect(answerEditText(english, edit(rows))).toBe('Print samples:\n☐ 线缆\n☑ 线缆')
+  expect(answerEditText({ ...english, values: edit(rows) }, edit([]))).toBe('Print samples (0)')
+  expect(answerEditText(mixed, edit([{ text: 'Cable', checked: true }]))).toBe('USB 器材：\n☑ Cable')
+  expect(answerEditText({ ...mixed, values: edit(rows) }, edit([]))).toBe('USB 器材（0）')
+  const scalar = { ...current, program: 'root = Col([name])\n$title = "One"\nname = Input($title, "Title", "text")', values: [{ name: 'title', value: 'One' }] }
+  expect(answerEditText(scalar, [{ name: 'title', value: 'Two' }])).toBe('Title：Two')
+})
+
 test('preview distinguishes order and state, preserves duplicates and makes an explicit clear readable', () => {
   expect(answerEditText(current, edit([]))).toBe('')
   expect(answerEditText(current, edit(rows))).toBe('器材：\n☐ 线缆\n☑ 线缆')

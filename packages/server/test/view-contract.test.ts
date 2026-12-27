@@ -951,6 +951,31 @@ test('collection submission writes one ordered user message, retries by value, a
   } finally {await server.close()}
 }, 25_000)
 
+test('English collection headings match the preview, Pi message and later facts even on a Chinese client', async () => {
+  const reply = collectionReply.replace('器材', 'Print samples').replace(instructions, 'You can also reply with one entry per line.')
+  const base = fixture([reply, 'Saved.', 'One.', 'Cleared.', 'None.'])
+  const server = await boot(base, { env })
+  try {
+    const id = await server.session()
+    await ask(server, id, 'I will enter the titles here before you group them.')
+    const entries = [{ text: 'Ink study', checked: true }]
+    for (const [index, expected] of ['Print samples:\n☑ Ink study', 'Print samples (0)'].entries()) {
+      const answer = await current(server, id, collections)
+      const changes = [{ name: 'items', value: index === 0 ? entries : [] }]
+      expect(answerEditText(answer, changes)).toBe(expected)
+      const cursor = (await server.snapshot(id)).cursor ?? ''
+      const body = { text: '', requestId: `prints-${index}`, behavior: 'answerEdit', answerEdit: { ...baseline(answer), changes } }
+      expect((await server.request('POST', paths.prompt(id), body, { 'accept-language': 'zh' })).status).toBe(200)
+      const replay = await events(server, id, cursor, collections)
+      expect(JSON.stringify(replay)).toContain(JSON.stringify(expected))
+      await ask(server, id, 'How many?')
+      const log = parseTestBody<Array<{ messages: Array<{ content: unknown }> }>>(await Bun.file(`${base}/requests.json`).text())
+      expect(log.at(-2)?.messages.at(-1)).toMatchObject({ role: 'user', content: [{ type: 'text', text: expected }] })
+      expect(log.at(-1)?.messages.at(-2)?.content).toBe(`Current draft facts:\n${expected}`)
+    }
+  } finally {await server.close()}
+}, 15_000)
+
 test('collection metadata is opt-in across history, snapshots and SSE; v2 clears the previous draft', async () => {
   const server = await boot(fixture([view, collectionReply], true), { env })
   try {

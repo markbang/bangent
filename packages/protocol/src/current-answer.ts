@@ -20,8 +20,9 @@ export type AnswerAction = AnswerBase & { requestId: string } & (
 
 export function answerValueText(label: string, value: ViewValue): string {
   if (!Array.isArray(value)) {return `${label}：${value}`}
-  if (!value.length) {return `${label}（0）`}
-  return [`${label}：`, ...value.map(item => `${item.checked ? '☑' : '☐'} ${item.text}`)].join('\n')
+  const han = /\p{Script=Han}/u.test(label)
+  if (!value.length) {return `${label}${han ? '（0）' : ' (0)'}`}
+  return [`${label}${han ? '：' : ':'}`, ...value.map(item => `${item.checked ? '☑' : '☐'} ${item.text}`)].join('\n')
 }
 
 /** The same readable lines in the preview and the submitted Pi message. Never submit a partial edit. */
