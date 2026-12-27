@@ -54,6 +54,10 @@ Pi 的工具定义保持不变，只有底层操作转到 sandbox 执行：`bash
 
 **当前稿。** 已完成的助手消息可能带 `bangentView: { version: 2, program, id? }` 或 `bangentProposal`。只渲染[校验通过的视图](../packages/protocol/src/view-program.ts)，否则保留正文。新回答中的代码块只作代码显示。旧版控件和没有 `id` 的视图只能本地试改。不要依据历史消息提交。以快照中 Pi 当前分支的 `view.currentAnswer` 为准；SSE `bangent_answer` 用 `currentAnswer` 替换当前稿，值为 `null` 时清除。稿中的 `values` 按字段 `name` 覆盖初值。`proposal` 只是提议，尚未生效。
 
+**逐行填写。** 支持可勾选有序集合的客户端在每次 v2 读取时另带一个 `collections=1`（`createClient({ collections: true })`）。否则集合只读正文，SSE 清除原当前稿。若有 `interactiveUnavailable: true`，保留正文，并告知填写区不可用、可以直接回复文字。没有信号时不要猜测原本想展示什么。
+
+`$items = []` 绑定 `Collection($items, "标签")`，从空集合开始。每个视图最多一个这样的字段，须有匹配的当前稿才可用。按顺序整项提交 `[{ text, checked }]`，最多 24 行。去掉纯空行和本地行标识；每行文字去首尾空格后按单行文本输入校验（1–160 个 UTF-16 单元），保留重复和布尔勾态。非空无效行不得静默丢弃。已提交的集合可发送 `[]` 明确清空，初始空值不算修改。集合视图只接受手改，不接受替换提议。核对、Pi 用户消息和后续当前事实都用同一组 `☐` / `☑` 逐行文本或明确的零项计数。
+
 **防止串稿。** Pi 看回答是否明确给出整份视图，不判断话题是否改变。新视图可以替换未确认的稿。确认过修改后，另一份整稿只能本地试改；字段标签重叠或校验失败时只显示正文。此时旧稿脱离：拥有者保留已确认值和仍可用的撤销操作，待确认的提议失效。Pi 不再把旧值作为当前事实注入，也不再把提议绑定到旧稿，直到拥有者再次提交手改或执行撤销。纯文字回复和原样重放已确认的视图都不会让它脱离。
 
 **发送手改。** 未发修改不进同步草稿。用户明确发送时，`POST /api/sessions/:id/prompt` 同时提交 `requestId`、`text`（只放普通输入，可为空）、可选的 `attachments`、`answerEdit: { id, revision, changes: [{ name, value }] }` 和 `behavior: 'answerEdit'`。SDK 的 `sessions.prompt` 自动设置此模式。不能带命令或排队。用 [`answerEditText`](../packages/protocol/src/current-answer.ts) 预览，结果为空则不提交。Pi 在输入后追加可读的修改内容，记入会话后返回 `{ disposition: 'started' }`。

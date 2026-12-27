@@ -1,7 +1,7 @@
 import { answerReaderHeader, encodeMemoryProject, memoryPageHeader, memoryProjectHeader } from '@bangent/protocol'
 import type { ImageContent, UiAnswer } from '@bangent/protocol';
 import { contextStorage } from 'hono/context-storage'
-import { isAnswerAction, isAnswerEdit } from '../pi/current-answer'
+import { isAnswerAction, isAnswerEdit, maxPromptLength } from '../pi/current-answer'
 import { FirstMemory } from '../pi/first-memory'
 import { memoryResponses } from './memory-responses'
 import type { Context } from 'hono';
@@ -13,7 +13,6 @@ import type { AgentEnv, AgentRoutes, RouteDeps, SessionAccess } from './context'
 
 /** A client's id for one submission, a prompt or a `!` command. */
 const submissionIdPattern = /^[a-zA-Z0-9_-]{1,64}$/
-const maxPromptLength = 200_000
 const imageTypes = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp'])
 
 export function commandRoutes(app: AgentRoutes, { pi, attachments, sessions }: RouteDeps, { ownerSessions, summary, rail, rowOf, hostOf, liveOf }: SessionAccess) {

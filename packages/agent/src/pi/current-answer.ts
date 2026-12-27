@@ -1,6 +1,8 @@
-import { answerEditText, parseViewProgram } from '@bangent/protocol'
-import type { AnswerAction, AnswerBase, AnswerChange, AnswerEdit, AnswerProposal, CurrentAnswer, ViewValue } from '@bangent/protocol'
+import { answerEditText, answerValueText, parseViewProgram, validCollection } from '@bangent/protocol'
+import type { AnswerAction, AnswerBase, AnswerChange, AnswerEdit, AnswerProposal, CurrentAnswer } from '@bangent/protocol'
 import type { SessionEntry } from '@earendil-works/pi-coding-agent'
+
+export const maxPromptLength = 200_000
 
 /** Stored on the very same Pi user message as its readable text, never on preflight. */
 export type AnswerWrite = AnswerEdit & {
@@ -20,12 +22,12 @@ function object(value: unknown): value is Candidate {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-function scalar(value: unknown): value is ViewValue {
+function scalar(value: unknown): value is string | number | boolean {
   return typeof value === 'string' || typeof value === 'boolean' || typeof value === 'number'
 }
 
 function change(value: unknown): value is AnswerChange {
-  return object(value) && Object.keys(value).length === 2 && typeof value.name === 'string' && scalar(value.value)
+  return object(value) && Object.keys(value).length === 2 && typeof value.name === 'string' && (scalar(value.value) || validCollection(value.value))
 }
 
 function base(value: unknown): value is AnswerBase & Candidate {
@@ -58,7 +60,7 @@ export function savedWrite(entry: SessionEntry) {
 }
 
 export function isProposal(value: unknown): value is AnswerProposal {
-  return base(value) && Object.keys(value).length === 4 && typeof value.proposalId === 'string' && change(value.change)
+  return base(value) && Object.keys(value).length === 4 && typeof value.proposalId === 'string' && change(value.change) && scalar(value.change.value)
 }
 
 export function fingerprint(...parts: Array<unknown>) {
@@ -95,6 +97,7 @@ function apply(current: CurrentAnswer, update: AnswerWrite): CurrentAnswer | und
 export function branchAnswer(entries: Array<SessionEntry>, audience: 'owner' | 'model' = 'owner'): CurrentAnswer | undefined {
   let start = entries.length
   let detached = false
+  let collection: 'untouched' | 'sending' | 'saved' = 'untouched'
   let current: CurrentAnswer | undefined
   while (start > 0) {
     const entry = entries[--start]
@@ -113,8 +116,10 @@ export function branchAnswer(entries: Array<SessionEntry>, audience: 'owner' | '
     if (entry.type !== 'message') {continue}
     const { message } = entry
     if (message.role === 'user') {
+      if (collection === 'sending') {collection = 'saved'}
       if ('bangentChange' in message) {
         const update = savedWrite(entry)
+        if (update?.changes.some(item => Array.isArray(item.value))) {collection = 'sending'}
         current = update && apply(current, update)
         if (!current) {return}
         detached = false
@@ -132,12 +137,19 @@ export function branchAnswer(entries: Array<SessionEntry>, audience: 'owner' | '
       }
     }
   }
-  return detached && audience === 'model' ? undefined : current
+  if (audience === 'model') {
+    if (detached) {return}
+    // An untouched collection is not a fact; its full snapshot already appears in the submitting message.
+    if (collection !== 'saved') {current.values = current.values.filter(item => !Array.isArray(item.value))}
+  }
+  return current
 }
 
-export function answerFacts(answer: CurrentAnswer) {
+export function answerFacts(entries: Array<SessionEntry>) {
+  const answer = branchAnswer(entries, 'model')
+  if (!answer) {return ''}
   const labels = new Map(parseViewProgram(answer.program)?.fields.map(field => [field.name, field.label]))
-  return answer.values.map(item => `${labels.get(item.name)}：${item.value}`).join('\n')
+  return answer.values.map(({ name, value }) => answerValueText(labels.get(name) ?? name, value)).join('\n')
 }
 
 export function replacement(source: string, answer: CurrentAnswer | undefined): AnswerProposal | undefined {
@@ -147,8 +159,10 @@ export function replacement(source: string, answer: CurrentAnswer | undefined): 
   if (!Array.isArray(args) || args.length !== 2) {return}
   const label: unknown = args[0]
   const value: unknown = args[1]
-  const fields = parseViewProgram(answer.program)?.fields.filter(field => field.label === label)
-  if (!fields || fields.length !== 1 || !scalar(value)) {return}
+  const view = parseViewProgram(answer.program)
+  if (!view || view.fields.some(field => field.kind === 'Collection')) {return}
+  const fields = view.fields.filter(field => field.label === label)
+  if (fields.length !== 1 || !scalar(value)) {return}
   const item = { name: fields[0].name, value }
   if (!answerEditText(answer, [item])) {return}
   return { id: answer.id, revision: answer.revision, proposalId: crypto.randomUUID(), change: item }

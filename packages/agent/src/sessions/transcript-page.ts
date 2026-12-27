@@ -65,7 +65,7 @@ export function summarizeMessage(message: AgentMessage): TraceMessage {
     span.endIndex = contentIndex + 1
     if (block.type === 'toolCall') {span.calls.push(block.id)} else {span.thoughts++}
   })
-  const { bangentView: _view, bangentProposal: _proposal, ...plain } = message
+  const { bangentView: _view, bangentProposal: _proposal, interactiveUnavailable: _failed, ...plain } = message
   return { ...plain, content }
 }
 
