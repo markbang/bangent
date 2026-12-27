@@ -1,0 +1,105 @@
+import { collectionLimit, sameViewValue, validCollection } from '@bangent/protocol'
+import type { CollectionItem } from '@bangent/protocol'
+import { Button, CheckItem, Icon, IconButton, TextInput } from '@bangent/ui'
+import { color, space, type } from '@bangent/ui/tokens.stylex'
+import { create, props } from '@stylexjs/stylex'
+import { useLayoutEffect, useRef, useState } from 'react'
+import { useI18n } from '../i18n/locale'
+
+const styles = create({
+  group: { margin: 0, padding: 0, borderWidth: 0, minWidth: 0 },
+  label: { padding: 0, marginBottom: space.sm, fontSize: type.bodySize, fontWeight: type.headingWeight },
+  rows: { display: 'grid', gap: space.xs, gridTemplateColumns: 'minmax(0, 1fr)' },
+  row: { display: 'grid', gridTemplateColumns: 'auto minmax(0, 1fr) auto', alignItems: 'center', gap: space.xs },
+  withError: { alignItems: 'start' },
+  actions: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: space.sm },
+  limit: { color: color.ink3, fontSize: type.captionSize },
+})
+
+type Row = CollectionItem & { key: string; invalid?: boolean }
+type Editor = { rows: Array<Row>; removed?: { row: Row; index: number; last: boolean } }
+
+const row = (item: CollectionItem = { text: '', checked: false }): Row => ({ ...item, key: crypto.randomUUID() })
+const initial = (items: Array<CollectionItem>): Editor => ({ rows: items.length ? items.map(row) : [row()] })
+const snapshot = (rows: Array<Row>) => rows.flatMap(({ text, checked }) => {
+  const trimmed = text.trim()
+  return trimmed ? [{ text: trimmed, checked }] : []
+})
+
+export function CollectionInput({ label, value, onChange }: {
+  label: string
+  value: Array<CollectionItem>
+  onChange: (items: Array<CollectionItem>) => void
+}) {
+  const { t } = useI18n()
+  const [editor, setEditor] = useState(() => initial(value))
+  const { rows, removed } = editor
+  const inputs = useRef(new Map<string, HTMLInputElement>())
+  const focus = useRef<string | undefined>(undefined)
+  useLayoutEffect(() => {
+    if (focus.current) {inputs.current.get(focus.current)?.focus()}
+    focus.current = undefined
+  }, [rows])
+  // Keep local keys, IME text and intentionally blank rows across equivalent server snapshots.
+  if (!sameViewValue(value, snapshot(rows))) {setEditor(initial(value))}
+
+  const update = (next: Array<Row>, target?: Row, undo?: Editor['removed']) => {
+    focus.current = target?.key
+    setEditor({ rows: next, removed: undo })
+    onChange(snapshot(next))
+  }
+  const add = () => {
+    if (rows.length >= collectionLimit) {return}
+    const next = row()
+    update([...rows, next], next)
+  }
+  const undo = () => {
+    if (!removed) {return}
+    const next = removed.last ? [] : [...rows]
+    next.splice(removed.index, 0, removed.row)
+    update(next, removed.row)
+  }
+  return <fieldset {...props(styles.group)}>
+    <legend {...props(styles.label)}>{label}</legend>
+    <div {...props(styles.rows)}>
+      {rows.map((item, index) => {
+        const number = index + 1
+        const text = item.text.trim()
+        const invalid = !!text && !validCollection([{ text, checked: item.checked }])
+        const patch = (change: Partial<Row>) => rows.map(entry => entry === item ? { ...entry, ...change } : entry)
+        const validate = () => {
+          if (invalid) {setEditor({ ...editor, rows: patch({ invalid: true }) })}
+        }
+        return <div key={item.key} {...props(styles.row, item.invalid && styles.withError)}>
+          <CheckItem hideLabel label={t('collection.check', { number })} lineThrough={false} checked={item.checked}
+            onChange={checked => update(patch({ checked }))} />
+          <TextInput label={t('collection.item', { label, number })} hideLabel autoComplete="off" value={item.text}
+            inputRef={input => {
+              if (input) {inputs.current.set(item.key, input)}
+              else {inputs.current.delete(item.key)}
+            }}
+            error={item.invalid ? t(text.length > 160 ? 'collection.tooLong' : 'compose.invalidText') : undefined}
+            onChange={event => update(patch({ text: event.currentTarget.value, invalid: false }))} onBlur={validate}
+            onKeyDown={event => {
+              if (event.key !== 'Enter' || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) {return}
+              event.preventDefault()
+              if (invalid) {validate()}
+              else if (rows[number]) {inputs.current.get(rows[number].key)?.focus()}
+              else if (text) {add()}
+            }} />
+          <IconButton name="x" label={t('collection.remove', { number })} onClick={() => {
+            const last = rows.length === 1
+            const next = last ? [row()] : rows.filter(entry => entry !== item)
+            update(next, next[index] ?? next[index - 1], { row: item, index, last })
+          }} />
+        </div>
+      })}
+      <div {...props(styles.actions)}>
+        {rows.length < collectionLimit
+          ? <Button variant="quiet" onClick={add}><Icon name="plus" />{t('collection.add')}</Button>
+          : <span {...props(styles.limit)}>{t('collection.limit', { count: collectionLimit })}</span>}
+        {removed && <Button variant="quiet" onClick={undo}>{t('common.undo')}</Button>}
+      </div>
+    </div>
+  </fieldset>
+}

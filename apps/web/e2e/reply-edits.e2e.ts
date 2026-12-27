@@ -185,7 +185,7 @@ test('reply edits never enter draft sync; only an explicitly staged, sent diff r
 test('an invalid view falls back to prose; an explicit source example and v1 keep their meanings', async ({ page, baseURL }) => {
   const api = (await ownerClient(page.context(), baseURL!)).sessions
   const { id } = await api.create({ project: 'app' })
-  await page.route(`**/api/sessions/${id}?compact=1&openui=2`, async route => {
+  await page.route(`**/api/sessions/${id}?compact=1&openui=2&collections=1`, async route => {
     const response = await route.fetch()
     const json = await response.json()
     json.view.messages = [...turn(budgetPrompt, budgetReply), ...turn(discussionPrompt, budgetReply),
@@ -250,7 +250,7 @@ closing = Text("如已付款，请忽略此邮件。谢谢！")`
 test('an old v2 view is editable locally but cannot be submitted without a current version', async ({ page, baseURL }) => {
   const api = (await ownerClient(page.context(), baseURL!)).sessions
   const { id } = await api.create({ project: 'app' })
-  await page.route(`**/api/sessions/${id}?compact=1&openui=2`, async route => {
+  await page.route(`**/api/sessions/${id}?compact=1&openui=2&collections=1`, async route => {
     const response = await route.fetch()
     const json = await response.json()
     json.view.messages = turn(question, answer, program)
@@ -304,7 +304,7 @@ for (const edit of [true, false]) {
     const input = page.getByTestId('composer-input')
     const expected = edit ? '上午出发：10:30' : '还有其他选择吗？'
     const request = page.waitForRequest(`**/sessions/${id}/prompt`)
-    const events = `**/sessions/${id}/events?compact=1&openui=2`
+    const events = `**/sessions/${id}/events?compact=1&openui=2&collections=1`
     const opened = page.waitForRequest(events)
     const resume = Promise.withResolvers<void>()
     await page.route(events, async route => {
@@ -317,7 +317,7 @@ for (const edit of [true, false]) {
     await page.reload()
     await opened
     await expect(page.getByLabel('上午出发')).toHaveValue('09:00')
-    const snapshot = `**/sessions/${id}?compact=1&openui=2`
+    const snapshot = `**/sessions/${id}?compact=1&openui=2&collections=1`
     const refresh = edit && page.waitForRequest(snapshot)
     await page.route(snapshot, async route => { await resume.promise; await route.continue() }, { times: 1 })
     if (edit) {
@@ -551,7 +551,7 @@ test.describe('edits across updates', () => {
       expect(session.id).toBe(id)
       const visit = baseline(view.currentAnswer)
       if (view.resultId) {await api.acknowledgeResult(id, view.resultId)}
-      const events = `**/sessions/${id}/events?compact=1&openui=2`
+      const events = `**/sessions/${id}/events?compact=1&openui=2&collections=1`
       const closed = Promise.withResolvers<void>()
       const first = page.waitForRequest(events)
       await page.route(events, async route => {

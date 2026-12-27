@@ -125,8 +125,8 @@ export function blocksOf(view: SessionView, t: Translate = translator('en'), bas
     const durationMs = turns.get(message.timestamp)
     if (durationMs !== undefined) {metrics = { ...metrics, durationMs: (metrics.durationMs ?? 0) + durationMs }}
     if (message.usage) {metrics = { ...metrics, tokens: (metrics.tokens ?? 0) + message.usage.totalTokens, cost: (metrics.cost ?? 0) + message.usage.cost.total }}
-    const presentation = message.bangentView
-    interactive = presentation ? false : (message.interactiveReply ?? interactive)
+    const presentation = message.interactiveUnavailable ? undefined : message.bangentView
+    interactive = presentation || message.interactiveUnavailable ? false : (message.interactiveReply ?? interactive)
     const viewProgram = !streaming && message.stopReason === 'stop' && presentation?.version === 2 && typeof presentation.program === 'string'
       ? presentation.program : undefined
     const runs = replyRuns(message, interactive)
@@ -162,6 +162,11 @@ export function blocksOf(view: SessionView, t: Translate = translator('en'), bas
         })
       }
     })
+    if (!streaming && message.interactiveUnavailable) {
+      flush()
+      const readable = message.content.some(part => part.type === 'text' && part.text.trim())
+      blocks.push({ kind: 'note', id: `${id}:unavailable`, tone: 'muted', text: t(readable ? 'transcript.editorUnavailable' : 'transcript.noAnswer') })
+    }
     if (message.stopReason === 'error') {
       flush()
       blocks.push({ kind: 'note', id: `${id}:error`, text: message.errorMessage ?? t('transcript.error'), tone: 'error' })

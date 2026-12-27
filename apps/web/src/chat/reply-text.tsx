@@ -376,7 +376,7 @@ function selectedMarkdown(prepared: string, source: string, range: TextMatchOffs
 }
 
 const OpenUIView = lazy(() => import('./openui-view').catch(() => ({
-  default: ({ fallback }: { fallback: ReactNode }) => fallback,
+  default: ({ unavailable }: { unavailable: ReactNode }) => unavailable,
 })))
 
 export const ReplyText = memo(function ReplyText({ text, streaming, searchId, program, viewProgram, answerId }: {
@@ -398,11 +398,13 @@ export const ReplyText = memo(function ReplyText({ text, streaming, searchId, pr
   const source = program ?? viewProgram
   const fallback = program === undefined ? prose
     : <p {...props(styles.paragraph)}>{text ? markRange(text, range) : !streaming && t('transcript.noAnswer')}</p>
+  const unavailable = viewProgram ? <>{prose}<p {...props(styles.paragraph, styles.meta)}>{t('transcript.editorUnavailable')}</p></> : fallback
   return (
     <div data-testid="assistant-text" {...props(styles.body)}>
-      {!source || range ? fallback : <CatchBoundary getResetKey={() => source} errorComponent={() => fallback}>
+      {!source || range ? fallback : <CatchBoundary getResetKey={() => source} errorComponent={() => unavailable}>
         <Suspense fallback={fallback}>
-          <OpenUIView key={streaming ? '' : answerId ?? source} version={viewProgram ? 2 : 1} program={source} answerId={answerId} streaming={streaming} fallback={fallback} />
+          <OpenUIView key={streaming ? '' : answerId ?? source} version={viewProgram ? 2 : 1} program={source} answerId={answerId} streaming={streaming}
+            fallback={fallback} unavailable={unavailable} />
         </Suspense>
       </CatchBoundary>}
     </div>

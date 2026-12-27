@@ -24,6 +24,18 @@ function snapshot(interactive: boolean, cursor: string): SessionSnapshot {
   }
 }
 
+const read = (message: AssistantMessage) => blocksOf(createSessionView({ messages: [message], host: { status: 'running' } }))
+
+test('an interrupted editor explicitly falls back to the readable answer, without interpreting ordinary replies', () => {
+  const text = 'Materials can be grouped by colour.'
+  const reply = { ...assistant(text), interactiveReply: false, interactiveUnavailable: true as const }
+  expect(read({ ...reply, stopReason: 'aborted' }).map(block => 'text' in block && block.text)).toEqual([
+    text, 'The editor is unavailable. You can reply in text.', 'Stopped.',
+  ])
+  expect(read({ ...reply, content: [] })).toMatchObject([{ kind: 'note', text: 'No readable answer. Please try again.' }])
+  expect(read(assistant(text))).toMatchObject([{ kind: 'text', text }])
+})
+
 test('the chat opts in again on reconnect, reset and reopen; concurrent export keeps only the explicit code example', async () => {
   let streams = 0
   const reads: Array<string> = []
@@ -39,7 +51,7 @@ test('the chat opts in again on reconnect, reset and reopen; concurrent export k
     const interactive = new URL(url, 'https://example.test').searchParams.get('openui') === '2'
     return Response.json(snapshot(interactive, streams === 0 ? 'host:3' : 'host:8'))
   }
-  const client = createClient({ fetch: send }).sessions
+  const client = createClient({ fetch: send, collections: true }).sessions
   const visit = async () => {
     const abort = new AbortController()
     const sync = createSessionSync({
@@ -60,8 +72,8 @@ test('the chat opts in again on reconnect, reset and reopen; concurrent export k
   expect(file.markdown).toContain(budgetReply)
   expect(file.markdown.match(/Input\(\$budget/g)).toHaveLength(1)
   await visit()
-  const chat = `${path}?compact=1&openui=2`
-  const events = `${path}/events?compact=1&openui=2`
+  const chat = `${path}?compact=1&openui=2&collections=1`
+  const events = `${path}/events?compact=1&openui=2&collections=1`
   expect(reads).toEqual([
     chat, `${path}?compact=1`, `${events} from host:3`, `${events} from host:4`,
     chat, `${events} from host:8`, chat, `${events} from host:8`,
