@@ -2038,15 +2038,52 @@ test('Undo for a delete runs out ten seconds after it, held by focus for at most
   }
 })
 
+test('a new chat keeps focus in the composer through the first keystroke', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await open(page)
+  const handoff = await page.evaluateHandle(() => {
+    const events: Array<string> = []
+    document.addEventListener('click', (event) => {
+      if (!event.isTrusted || !event.composedPath().some((node) => node === document.querySelector('[data-testid="new-chat"]'))) {return}
+      const editor = document.querySelector('[data-testid="composer-input"]')
+      editor?.addEventListener('focus', () => events.push('focus'))
+      editor?.addEventListener('blur', () => events.push('blur'))
+      editor?.addEventListener('input', (e) => {if (e.isTrusted) {events.push('input')}})
+    }, true)
+    return events
+  })
+  await newChat(page)
+  const input = composerInput(page)
+  await expect(input).toBeFocused()
+  await page.keyboard.press('x')
+  await expect(input).toHaveValue('x')
+  await expect(input).toBeFocused()
+  expect(await handoff.jsonValue()).toEqual(['focus', 'input'])
+})
+
 test('keyboard reaches the composer with a visible focus ring; Shift+Enter keeps a newline; IME Enter does not send', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   await open(page)
-  await newChat(page)
-  const focusedTestId = () => page.evaluate(() => document.activeElement?.getAttribute('data-testid') ?? null)
-  for (let presses = 0; presses < 30 && (await focusedTestId()) !== 'composer-input'; presses++) {await page.keyboard.press('Tab')}
   const input = composerInput(page)
   await expect(input).toBeFocused()
-  expect(await page.getByRole('form', { name: 'Compose message' }).evaluate((node) => getComputedStyle(node).outlineStyle)).not.toBe('none')
+  const form = page.getByRole('form', { name: 'Compose message' })
+  await page.keyboard.press('Tab')
+  await expect(form.getByTestId('attach-button')).toBeFocused()
+  const route = await page.evaluateHandle(() => {
+    const keys: Array<string> = []
+    const record = (event: KeyboardEvent) => {
+      if (event.isTrusted && event.key === 'Tab' && event.shiftKey && event.target === document.activeElement) {
+        keys.push(`${event.type}:${document.activeElement?.getAttribute('data-testid') ?? 'other'}`)
+      }
+    }
+    document.addEventListener('keydown', record, true)
+    document.addEventListener('keyup', record, true)
+    return keys
+  })
+  await page.keyboard.press('Shift+Tab')
+  await expect(input).toBeFocused()
+  expect(await route.jsonValue()).toEqual(['keydown:attach-button', 'keyup:composer-input'])
+  expect(await form.evaluate((node) => getComputedStyle(node).outlineStyle)).not.toBe('none')
   await page.keyboard.type('first line')
   await page.keyboard.press('Shift+Enter')
   await page.keyboard.type('second line')
