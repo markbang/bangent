@@ -250,7 +250,7 @@ test.describe('touch targets, deduplication, and narrow-screen layout', () => {
         // W-01 /theme Back to chat >= 44px.
         await page.goto('/theme', { waitUntil: 'load' })
         expect(await page.getByRole('link', { name: 'Back to chat' }).evaluate((el) => el.getBoundingClientRect().height)).toBeGreaterThanOrEqual(43.5)
-        expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBe(0)
+        expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0)
 
         // W-02, W-05, W-06 on populated session at 390px.
         if (width === 390) {
@@ -898,7 +898,7 @@ test.describe('Round 6: diagnostics check and archived session restore workflow'
         await expect(page.getByTestId('settings-theme')).toBeVisible()
         await expect(page.getByTestId('settings-language')).toBeVisible()
 
-        expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBe(0)
+        expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0)
         expect(errors).toEqual([])
       } finally {
         await context.close()
