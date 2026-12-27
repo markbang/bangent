@@ -1,6 +1,6 @@
 import { collectionLimit, sameViewValue, validCollection } from '@bangent/protocol'
 import type { CollectionItem } from '@bangent/protocol'
-import { Button, CheckItem, Icon, IconButton, TextInput, visuallyHidden } from '@bangent/ui'
+import { Button, CheckItem, Icon, IconButton, Textarea, visuallyHidden } from '@bangent/ui'
 import { color, space, type } from '@bangent/ui/tokens.stylex'
 import { create, props } from '@stylexjs/stylex'
 import { useLayoutEffect, useRef, useState } from 'react'
@@ -11,6 +11,16 @@ const styles = create({
   label: { padding: 0, marginBottom: space.sm, fontSize: type.bodySize, fontWeight: type.headingWeight },
   rows: { display: 'grid', gap: space.xs, gridTemplateColumns: 'minmax(0, 1fr)' },
   row: { display: 'grid', gridTemplateColumns: 'auto minmax(0, 1fr) auto', alignItems: 'center', gap: space.xs },
+  field: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: space.xs },
+  error: { color: color.bad, fontSize: type.captionSize, lineHeight: type.captionLineHeight },
+  action: {
+    WebkitTapHighlightColor: 'transparent',
+    backgroundColor: {
+      default: 'transparent',
+      ':enabled:hover': { default: 'transparent', '@media (hover: hover)': color.surface2 },
+      ':enabled:active': color.surfacePressed,
+    },
+  },
   withError: { alignItems: 'start' },
   actions: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: space.sm },
   limit: { color: color.ink3, fontSize: type.captionSize },
@@ -42,7 +52,7 @@ export function CollectionInput({ label, value, draft, reviewing, onChange }: {
   const [editor, setEditor] = useState(() => initial(value))
   const { rows, removed, restored } = editor
   const full = rows.length >= collectionLimit
-  const inputs = useRef(new Map<string, HTMLInputElement>())
+  const inputs = useRef(new Map<string, HTMLTextAreaElement>())
   const focus = useRef<string | undefined>(undefined)
   useLayoutEffect(() => {
     if (focus.current) {inputs.current.get(focus.current)?.focus()}
@@ -86,22 +96,31 @@ export function CollectionInput({ label, value, draft, reviewing, onChange }: {
         return <div key={item.key} {...props(styles.row, item.invalid && styles.withError)}>
           <span id={item.key} hidden>{text ? t('collection.description', { label, text }) : label}</span>
           <CheckItem hideLabel label={t('collection.check', { number })} describedBy={item.key} lineThrough={false} checked={item.checked}
-            onChange={checked => update(patch({ checked }))} />
-          <TextInput label={t('collection.item', { label, number })} hideLabel autoComplete="off" value={item.text}
-            inputRef={input => {
-              if (input) {inputs.current.set(item.key, input)}
-              else {inputs.current.delete(item.key)}
-            }}
-            error={item.invalid ? t(text.length > 160 ? 'collection.tooLong' : 'compose.invalidText') : undefined}
-            onChange={event => update(patch({ text: event.currentTarget.value, invalid: false }))} onBlur={validate}
-            onKeyDown={event => {
-              if (event.key !== 'Enter' || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) {return}
-              event.preventDefault()
-              if (invalid) {validate()}
-              else if (rows[number]) {inputs.current.get(rows[number].key)?.focus()}
-              else if (text) {add()}
-            }} />
-          <IconButton name="x" label={t('collection.remove', { number })} onClick={() => {
+            disabled={!text} onChange={checked => update(patch({ checked }))} />
+          <div {...props(styles.field)}>
+            <Textarea fit aria-label={t('collection.item', { label, number })} autoComplete="off" value={item.text}
+              aria-invalid={item.invalid || undefined} aria-describedby={item.invalid ? `${item.key}-error` : undefined}
+              ref={input => {
+                if (input) {inputs.current.set(item.key, input)}
+                else {inputs.current.delete(item.key)}
+              }}
+              onChange={event => {
+                const next = event.currentTarget.value.replaceAll(/[\r\n]+/g, ' ')
+                update(patch({ text: next, checked: !!next.trim() && item.checked, invalid: false }))
+              }}
+              onBlur={validate} enterKeyHint="next"
+              onKeyDown={event => {
+                if (event.key !== 'Enter' || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) {return}
+                event.preventDefault()
+                if (invalid) {validate()}
+                else if (rows[number]) {inputs.current.get(rows[number].key)?.focus()}
+                else if (text) {add()}
+              }} />
+            {item.invalid && <span id={`${item.key}-error`} role="status" {...props(styles.error)}>
+              {t(text.length > 160 ? 'collection.tooLong' : 'compose.invalidText')}
+            </span>}
+          </div>
+          <IconButton name="x" style={styles.action} label={t('collection.remove', { number })} onClick={() => {
             const last = rows.length === 1
             const next = last ? [row()] : rows.filter(entry => entry !== item)
             update(next, next[index] ?? next[index - 1], { row: item, index, last })
@@ -109,13 +128,13 @@ export function CollectionInput({ label, value, draft, reviewing, onChange }: {
         </div>
       })}
       <div {...props(styles.actions)}>
-        {!full && <Button variant="quiet" onClick={add}><Icon name="plus" />{t('collection.add')}</Button>}
+        {!full && <Button variant="quiet" style={styles.action} onClick={add}><Icon name="plus" />{t('collection.add')}</Button>}
         <span role="status" {...props(full ? styles.limit : visuallyHidden.root)}>
           {full ? t('collection.limit', { count: collectionLimit })
             : removed ? t('collection.removed', { number: removed.index + 1 })
             : restored ? t('collection.restored', { number: restored }) : null}
         </span>
-        {removed && <Button variant="quiet" onClick={undo}>{t('common.undo')}</Button>}
+        {removed && <Button variant="quiet" style={styles.action} onClick={undo}>{t('common.undo')}</Button>}
       </div>
     </div>
   </fieldset>

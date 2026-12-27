@@ -119,7 +119,11 @@ test('confirmed rows match the preview while a later, still composing blank row 
   for (const [i, value] of ['  布带  ', '布带', '   ', '羊毛'].entries()) {
     if (i) {await add.click()}
     await fields.last().fill(value)
-    if (i === 1 || i === 2) {await checks.last().click()}
+    if (i === 1) {await checks.last().click()}
+    if (i === 2) {
+      await expect(checks.last()).toBeDisabled()
+      await expect(checks.last()).not.toBeChecked()
+    }
   }
   await stage.click()
   await send.click()
@@ -198,8 +202,12 @@ test('blank collection keeps ordered duplicates, not blank or removed rows, acro
   await expect(fields.nth(1)).toHaveValue('未发废料')
   await group.getByRole('button', { name: '删除第 2 项' }).click()
   await group.getByRole('button', { name: '添加一项' }).click()
-  await fields.last().fill('   ')
+  await fields.last().fill('待确认')
   await checks.last().click()
+  await expect(checks.last()).toBeChecked()
+  await fields.last().fill('   ')
+  await expect(checks.last()).not.toBeChecked()
+  await expect(checks.last()).toBeDisabled()
   await stage.click()
   await expect(input).toBeFocused()
   await expect(page.getByTestId('composer').getByRole('status')).toHaveText('材料：\n☐ 白卡纸\n☑ 白卡纸')
@@ -221,6 +229,9 @@ test('blank collection keeps ordered duplicates, not blank or removed rows, acro
   await stage.click()
   await fields.last().fill('尼龙绳')
   await expect(remove).toHaveCount(0)
+  await expect(checks.last()).not.toBeChecked()
+  await checks.last().click()
+  await expect(checks.last()).toBeChecked()
   await checks.last().click()
   await stage.click()
   const preview = '材料：\n☐ 白卡纸\n☑ 白卡纸\n☐ 尼龙绳'
@@ -256,6 +267,75 @@ test('blank collection keeps ordered duplicates, not blank or removed rows, acro
   expect(leaks).toEqual([`/api/sessions/${id}/prompt`])
   await test.info().attach('submission', { body: JSON.stringify({ prompts, leaks }), contentType: 'application/json' })
 })
+
+for (const touch of [false, true]) {
+  test.describe(`long entries on ${touch ? 'touch' : 'desktop'}`, () => {
+    test.use({ viewport: touch ? { width: 390, height: 844 } : { width: 1440, height: 900 }, hasTouch: touch, isMobile: touch, locale: 'en-US' })
+    test('one wrapping item remains readable on input, review, confirmation and reopen', async ({ page }) => {
+      await start(page, program.replace('材料', 'Print samples'))
+      const group = page.getByRole('group', { name: 'Print samples' })
+      const field = group.getByRole('textbox').first()
+      const check = group.getByRole('checkbox').first()
+      const add = group.getByRole('button', { name: 'Add item' })
+      const stage = page.getByRole('button', { name: 'Add changes to message' })
+      const item = 'Indigo proof B28, printed on handmade cotton paper, a second impression for the north gallery. Check against the first test strip.'
+      const preview = `Print samples:\n☑ ${item}`
+      const name = touch ? 'phone' : 'desktop'
+      await expect(field).toHaveValue('')
+      const compact = (await field.boundingBox())!.height
+      const readable = async () => {
+        await expect(field).toHaveValue(item)
+        expect((await field.boundingBox())!.height).toBeGreaterThan(compact)
+        expect(await field.evaluate(el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight + 1)).toBe(true)
+        expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+      }
+      await field.fill(item)
+      await readable()
+      await shot(page, `${name}-long-edit`)
+      if (touch) {
+        await check.tap()
+        await add.tap()
+        const second = group.getByRole('textbox').last()
+        await expect(second).toBeFocused()
+        await second.fill('temporary')
+        const transparent = 'rgba(0, 0, 0, 0)'
+        expect(await add.evaluate(el => getComputedStyle(el).backgroundColor)).toBe(transparent)
+        await expect(add).toHaveCSS('-webkit-tap-highlight-color', transparent)
+        await expect(check).toHaveCSS('-webkit-tap-highlight-color', transparent)
+        await shot(page, 'phone-after-add')
+        await second.fill('  ')
+      } else {
+        const idle = await add.evaluate(el => getComputedStyle(el).backgroundColor)
+        await add.hover()
+        expect(await add.evaluate(el => getComputedStyle(el).backgroundColor)).not.toBe(idle)
+        await field.press('Shift+Tab')
+        await expect(check).toBeFocused()
+        await expect(check).toHaveCSS('outline-style', 'solid')
+        await check.press('Space')
+      }
+      await expect(check).toBeChecked()
+      await stage.click()
+      await expect(page.getByTestId('composer').getByRole('status')).toHaveText(preview)
+      await readable()
+      await shot(page, `${name}-long-review`)
+      await page.getByTestId('send-button').click()
+      await expect(page.getByTestId('user-message').last()).toHaveText(preview)
+      await expect(group.getByRole('textbox')).toHaveCount(1)
+      await readable()
+      await shot(page, `${name}-long-sent`)
+      await page.reload()
+      await readable()
+      await expect(check).toBeChecked()
+      await shot(page, `${name}-long-reopened`)
+      await field.fill('Blue\nproof')
+      await expect(field).toHaveValue('Blue proof')
+      expect((await field.boundingBox())!.height).toBe(compact)
+      await field.press('Enter')
+      await expect(group.getByRole('textbox')).toHaveCount(2)
+      await expect(group.getByRole('textbox').last()).toBeFocused()
+    })
+  })
+}
 
 test.describe('touch', () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, colorScheme: 'dark', locale: 'en-US' })
@@ -310,7 +390,11 @@ test.describe('touch', () => {
     await expect(second).toHaveAttribute('aria-invalid', 'true')
     await expect(stage).toBeDisabled()
     await second.fill(' ')
-    await group.getByRole('checkbox').last().tap()
+    const empty = group.getByRole('checkbox').last()
+    await expect(empty).toBeDisabled()
+    const target = (await empty.boundingBox())!
+    await page.touchscreen.tap(target.x + target.width / 2, target.y + target.height / 2)
+    await expect(empty).not.toBeChecked()
     await stage.tap()
     await expect(page.getByTestId('composer-input')).toBeFocused()
     await expect(page.getByTestId('composer').getByRole('status')).toHaveText('材料：\n☑ 棉线')
