@@ -4,7 +4,7 @@ import { conflict, hasLogin, lockWorkspace, loginChanged, loginCheckForEntry, lo
 import { clearReadingPositions } from '../chat/reading-position'
 import { checkHandoff, identify, setupRequired } from './auth-client'
 import type { Viewer } from './auth-client'
-import { restoreSignOut, watchSignOut } from './sign-out'
+import { reachedLogin, restoreSignOut, watchSignOut } from './sign-out'
 
 let workspaceTitle = 'bangent'
 const markingVisit = new WeakMap<RouterHistory, string>()
@@ -117,7 +117,10 @@ export function protectWorkspace(history: RouterHistory, show: (viewer: Viewer |
     if (navigator.onLine) {retry = setTimeout(() => void verify('retry'), 3000)}
   }
   const verify = async (source?: 'visible' | 'focus' | 'retry') => {
-    if (ended || restoreSignOut() || !sameDocumentLogin() || viewer?.kind === 'guest') {return}
+    if (ended) {return}
+    const shared = isSessionPage(window.location.pathname)
+    const signOut = restoreSignOut(!viewer && shared && !('privateVisit' in history.location.state))
+    if (signOut === 'blocked' || !sameDocumentLogin() || viewer?.kind === 'guest') {return}
     // Only the other half of this foreground transition may join its live request.
     if (source && companion === source && !document.hidden && navigator.onLine) {
       companion = undefined
@@ -130,7 +133,6 @@ export function protectWorkspace(history: RouterHistory, show: (viewer: Viewer |
     check = request
     if (source === 'focus' || source === 'visible') {companion = source === 'visible' ? 'focus' : 'visible'}
     const current = () => !request.signal.aborted && sameDocumentLogin() && !document.hidden && navigator.onLine
-    const shared = isSessionPage(window.location.pathname)
     const deadline = setTimeout(() => {if (current()) {interrupted()}}, 10_000)
     try {
       if (import.meta.env.DEV && !viewer && !shared && await setupRequired()) {
@@ -144,6 +146,10 @@ export function protectWorkspace(history: RouterHistory, show: (viewer: Viewer |
         const matches = next.kind === 'owner' && state.__TSR_key && state.privateVisit === await loginCheckForEntry(state.__TSR_key)
         if (!current()) {return}
         if (!matches) {return next.kind === 'owner' ? conflict() : replace()}
+      }
+      if (signOut === 'guest-only') {
+        if (next.kind !== 'guest') {conflict()}
+        reachedLogin()
       }
       if (viewer?.kind === 'owner' && (next.kind !== 'owner' || viewer.readingScope !== next.readingScope)) {return replace()}
       // If /login just redirected a still-cookie-bearing browser home but /me disagrees,

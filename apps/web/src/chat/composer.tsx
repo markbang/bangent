@@ -210,14 +210,37 @@ export function Composer({
   const menuId = useId()
   const formRef = useRef<HTMLFormElement>(null)
   const served = useRef<number>(undefined)
-  useEffect(() => {
-    if (focusRequest === undefined || disabled || served.current === focusRequest) {return}
-    // A frame later, so a menu that opened this page hands focus over rather than taking it back.
-    const frame = requestAnimationFrame(() => {
+  useLayoutEffect(() => {
+    if (focusRequest === undefined || served.current === focusRequest) {return}
+    const events = new AbortController()
+    const { signal } = events
+    const finish = () => {
       served.current = focusRequest
-      inputRef.current?.focus()
+      events.abort()
+    }
+    if (document.hidden || !document.hasFocus()) {finish(); return}
+    // A menu can restore focus on its own. Yield only to a new interaction that moves focus, even while disabled.
+    let from: Element | null | undefined
+    const start = (event: Event) => {if (event.isTrusted) {from = document.activeElement}}
+    const end = () => {from = undefined}
+    const options = { capture: true, signal }
+    for (const name of ['keydown', 'pointerdown']) {window.addEventListener(name, start, options)}
+    for (const name of ['keyup', 'click', 'pointercancel']) {window.addEventListener(name, end, options)}
+    window.addEventListener('focusin', (event) => {
+      if (event.isTrusted && from !== undefined && event.target !== from) {finish()}
+    }, options)
+    window.addEventListener('blur', finish, { signal })
+    document.addEventListener('visibilitychange', finish, { signal })
+    if (disabled) {return () => events.abort()}
+    const frame = requestAnimationFrame(() => {
+      if (signal.aborted) {return}
+      finish()
+      if (!document.hidden && document.hasFocus()) {inputRef.current?.focus()}
     })
-    return () => cancelAnimationFrame(frame)
+    return () => {
+      events.abort()
+      cancelAnimationFrame(frame)
+    }
   }, [focusRequest, disabled, inputRef])
   const [guard] = useState(createSendGuard)
   // Browsers retarget repeats to the newly focused control, even across drafts.

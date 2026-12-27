@@ -1,6 +1,6 @@
 import { TextInput } from '@bangent/ui'
 import { createFileRoute } from '@tanstack/react-router'
-import { useState, useEffect, useLayoutEffect } from 'react'
+import { useState, useEffect, useLayoutEffect, useRef } from 'react'
 import { login, prepareLogin } from '../auth/auth-client'
 import { AuthPage } from '../auth/auth-page'
 import { finishSignOut, reachedLogin, requireFreshLogin } from '../auth/sign-out'
@@ -13,8 +13,8 @@ export const Route = createFileRoute('/login')({
 
 function LoginPage() {
   const { t } = useI18n()
-  const [email, setEmail] = useState('')
-  const [password, setPassword] = useState('')
+  const email = useRef<HTMLInputElement>(null)
+  const password = useRef<HTMLInputElement>(null)
   const [ready, setReady] = useState(false)
   useLayoutEffect(() => {
     reachedLogin()
@@ -41,14 +41,15 @@ function LoginPage() {
       testId="login"
       ready={ready}
       onSubmit={async signal => {
-        const result = await login(email, password, signal)
+        if (!email.current || !password.current) {throw new Error(t('auth.unverified'))}
+        const result = await login(email.current.value, password.current.value, signal)
         signal.throwIfAborted()
         if (typeof result !== 'string') {return requireFreshLogin(result.issue)}
         window.location.replace(finishSignOut() ? '/' : result)
       }}
     >
-      <TextInput label={t('common.email')} type="email" name="email" autoComplete="username" testId="login-email" required autoFocus value={email} onChange={(event) => setEmail(event.target.value)} />
-      <TextInput label={t('common.password')} type="password" name="password" autoComplete="current-password" testId="login-password" required value={password} onChange={(event) => setPassword(event.target.value)} />
+      <TextInput label={t('common.email')} type="email" name="email" autoComplete="username" testId="login-email" required autoFocus inputRef={email} />
+      <TextInput label={t('common.password')} type="password" name="password" autoComplete="current-password" testId="login-password" required inputRef={password} />
     </AuthPage>
   )
 }

@@ -2038,15 +2038,52 @@ test('Undo for a delete runs out ten seconds after it, held by focus for at most
   }
 })
 
+test('a new chat keeps focus in the composer through the first keystroke', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await open(page)
+  const handoff = await page.evaluateHandle(() => {
+    const events: Array<string> = []
+    document.addEventListener('click', (event) => {
+      if (!event.isTrusted || !event.composedPath().some((node) => node === document.querySelector('[data-testid="new-chat"]'))) {return}
+      const editor = document.querySelector('[data-testid="composer-input"]')
+      editor?.addEventListener('focus', () => events.push('focus'))
+      editor?.addEventListener('blur', () => events.push('blur'))
+      editor?.addEventListener('input', (e) => {if (e.isTrusted) {events.push('input')}})
+    }, true)
+    return events
+  })
+  await newChat(page)
+  const input = composerInput(page)
+  await expect(input).toBeFocused()
+  await page.keyboard.press('x')
+  await expect(input).toHaveValue('x')
+  await expect(input).toBeFocused()
+  expect(await handoff.jsonValue()).toEqual(['focus', 'input'])
+})
+
 test('keyboard reaches the composer with a visible focus ring; Shift+Enter keeps a newline; IME Enter does not send', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   await open(page)
-  await newChat(page)
-  const focusedTestId = () => page.evaluate(() => document.activeElement?.getAttribute('data-testid') ?? null)
-  for (let presses = 0; presses < 30 && (await focusedTestId()) !== 'composer-input'; presses++) {await page.keyboard.press('Tab')}
   const input = composerInput(page)
   await expect(input).toBeFocused()
-  expect(await page.getByRole('form', { name: 'Compose message' }).evaluate((node) => getComputedStyle(node).outlineStyle)).not.toBe('none')
+  const form = page.getByRole('form', { name: 'Compose message' })
+  await page.keyboard.press('Tab')
+  await expect(form.getByTestId('attach-button')).toBeFocused()
+  const route = await page.evaluateHandle(() => {
+    const keys: Array<string> = []
+    const record = (event: KeyboardEvent) => {
+      if (event.isTrusted && event.key === 'Tab' && event.shiftKey && event.target === document.activeElement) {
+        keys.push(`${event.type}:${document.activeElement?.getAttribute('data-testid') ?? 'other'}`)
+      }
+    }
+    document.addEventListener('keydown', record, true)
+    document.addEventListener('keyup', record, true)
+    return keys
+  })
+  await page.keyboard.press('Shift+Tab')
+  await expect(input).toBeFocused()
+  expect(await route.jsonValue()).toEqual(['keydown:attach-button', 'keyup:composer-input'])
+  expect(await form.evaluate((node) => getComputedStyle(node).outlineStyle)).not.toBe('none')
   await page.keyboard.type('first line')
   await page.keyboard.press('Shift+Enter')
   await page.keyboard.type('second line')
@@ -2114,6 +2151,130 @@ test('Ctrl/⌘ K finds a chat or an action by typing, shows its keys, and runs i
   await page.keyboard.press('Escape')
   await page.keyboard.press('Escape')
   await expect(palette).toHaveCount(0)
+})
+
+// Hold only the first frame after New chat. The no-takeover case must focus the editor inside that callback.
+function holdNewChatFrame(page: Page) {
+  return page.evaluateHandle(() => {
+    const request = window.requestAnimationFrame.bind(window)
+    const cancel = window.cancelAnimationFrame.bind(window)
+    let pending: FrameRequestCallback | undefined
+    let focused = false
+    document.addEventListener('click', (event) => {
+      const button = document.querySelector('[data-testid="new-chat"]')
+      if (!event.isTrusted || !button || !event.composedPath().includes(button)) {return}
+      document.querySelector('[data-testid="composer-input"]')?.addEventListener('focus', () => {focused = true})
+      window.requestAnimationFrame = (callback) => {
+        window.requestAnimationFrame = request
+        const id = request(() => {pending = callback})
+        window.cancelAnimationFrame = (frame) => {
+          if (frame === id) {pending = undefined}
+          cancel(frame)
+        }
+        return id
+      }
+    }, true)
+    return {
+      waiting: () => new Promise<boolean>((resolve) => {
+        request(() => resolve(!!pending && !focused))
+      }),
+      release: () => new Promise<boolean>((resolve, reject) => {
+        request((time) => {
+          window.cancelAnimationFrame = cancel
+          if (!pending || focused) {reject(new Error('New chat focus was not pending')); return}
+          pending(time)
+          resolve(focused)
+        })
+      }),
+    }
+  })
+}
+
+for (const choice of ['composer', 'Tab', 'click'] as const) {
+  test(`New chat respects the focus choice before its next frame: ${choice}`, async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await open(page)
+    const gate = await holdNewChatFrame(page)
+    await newChat(page)
+    const input = composerInput(page)
+    await expect(input).toBeEditable()
+    expect(await gate.evaluate(state => state.waiting())).toBe(true)
+    await expect(sidebar(page).getByTestId('new-chat')).toBeFocused()
+    const target = sidebar(page).getByTestId(choice === 'Tab' ? 'scope-trigger' : 'session-search')
+    if (choice === 'Tab') {await page.keyboard.press('Tab')}
+    if (choice === 'click') {await target.click()}
+    if (choice !== 'composer') {await expect(target).toBeFocused()}
+    const entered = await gate.evaluate(state => state.release())
+    await page.keyboard.press('x')
+    expect(entered).toBe(choice === 'composer')
+    await expect(choice === 'composer' ? input : target).toBeFocused()
+    await expect(input).toHaveValue(choice === 'composer' ? 'x' : '')
+    if (choice === 'click') {await expect(target).toHaveValue('x')}
+  })
+}
+
+const nativeWindow = async (tab: Page) => {
+  const session = await tab.context().newCDPSession(tab)
+  // Playwright normally reports every tab as focused, even in a background window.
+  await session.send('Emulation.setFocusEmulationEnabled', { enabled: false })
+  return (await session.send('Browser.getWindowForTarget')).windowId
+}
+
+test('New chat preserves the next key across a real window switch', async ({ page, browser, headless }) => {
+  test.skip(headless, 'Requires two native Chromium windows')
+  await page.setViewportSize({ width: 1440, height: 900 })
+  for (const choice of ['composer', 'Tab'] as const) {
+    await open(page)
+    const main = await nativeWindow(page)
+    const gate = await holdNewChatFrame(page)
+    await newChat(page)
+    const input = composerInput(page)
+    await expect(input).toBeEditable()
+    await expect(input).toHaveValue('')
+    expect(await gate.evaluate(state => state.waiting())).toBe(true)
+    await expect(sidebar(page).getByTestId('new-chat')).toBeFocused()
+    if (choice === 'Tab') {await page.keyboard.press('Tab')}
+    else {expect(await gate.evaluate(state => state.release())).toBe(true)}
+    const target = choice === 'Tab' ? sidebar(page).getByTestId('scope-trigger') : input
+    await expect(target).toBeFocused()
+    const original = await target.evaluateHandle(node => node)
+    const returned = await page.evaluateHandle(() => ({ trusted: new Promise<boolean>(resolve => {
+      window.addEventListener('blur', away => {
+        window.addEventListener('focus', back => resolve(away.isTrusted && back.isTrusted), { once: true })
+      }, { once: true })
+    }) }))
+    const other = await browser.newPage()
+    try {
+      expect(await nativeWindow(other)).not.toBe(main)
+      await other.bringToFront()
+      await open(other)
+      const search = sidebar(other).getByTestId('session-search')
+      await search.click()
+      expect(await other.evaluate(() => document.hasFocus())).toBe(true)
+      expect(await page.evaluate(() => !document.hasFocus() && document.body.inert)).toBe(true)
+      await other.keyboard.press('y')
+      await expect(search).toHaveValue('y')
+      const verified = page.waitForResponse('**/api/auth/me')
+      await page.bringToFront()
+      expect(await returned.evaluate(state => state.trusted)).toBe(true)
+      expect((await verified).ok()).toBe(true)
+      await expect(page.locator('body')).toHaveJSProperty('inert', false)
+      await expect(target).toBeFocused()
+      expect(await original.evaluate(node => document.hasFocus() && node === document.activeElement)).toBe(true)
+      if (choice === 'Tab') {
+        const entered = await gate.evaluate(state => state.release())
+        const retained = await original.evaluate(node => node === document.activeElement)
+        await page.keyboard.press('Space')
+        expect({ entered, retained, empty: await input.inputValue() === '' }).toEqual({ entered: false, retained: true, empty: true })
+        await expect(page.getByTestId('scope-picker')).toBeVisible()
+      } else {
+        await page.keyboard.press('x')
+        await expect(input).toHaveValue('x')
+      }
+    } finally {
+      await other.close()
+    }
+  }
 })
 
 test('no horizontal overflow at 1440, 768 and 375; the phone opens sessions from the title row', async ({ page }) => {

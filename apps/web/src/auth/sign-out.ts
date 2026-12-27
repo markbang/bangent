@@ -85,10 +85,12 @@ async function restoreBinding(saved: string, signal: AbortSignal) {
   needsCheck = false
 }
 
-export function restoreSignOut(): boolean {
-  if (state) {return true}
+export function restoreSignOut(freshSessionLink: boolean): 'blocked' | 'guest-only' | undefined {
+  if (state) {return 'blocked'}
   const saved = stored()
-  if (!saved) {return false}
+  if (!saved) {return}
+  // The login document may have been left before its script ran. Keep the fence until identity is known.
+  if (saved === 'confirmed' && freshSessionLink) {return 'guest-only'}
   retireWorkspace()
   marker = saved
   needsCheck = true
@@ -99,7 +101,7 @@ export function restoreSignOut(): boolean {
     clearTimeout(deadline)
     update('uncertain')
   })
-  return true
+  return 'blocked'
 }
 
 function signOutChannel() {
