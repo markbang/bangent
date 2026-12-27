@@ -1,4 +1,4 @@
-import { parseViewProgram, validViewValue } from './view-program'
+import { parseViewProgram, sameViewValue, validViewValue } from './view-program'
 import type { ViewValue } from './view-program'
 
 export const answerReaderHeader = 'x-bangent-answer-reader'
@@ -18,6 +18,12 @@ export type AnswerAction = AnswerBase & { requestId: string } & (
   | { action: 'undo'; undoId: string }
 )
 
+export function answerValueText(label: string, value: ViewValue): string {
+  if (!Array.isArray(value)) {return `${label}：${value}`}
+  if (!value.length) {return `${label}（0）`}
+  return [`${label}：`, ...value.map(item => `${item.checked ? '☑' : '☐'} ${item.text}`)].join('\n')
+}
+
 /** The same readable lines in the preview and the submitted Pi message. Never submit a partial edit. */
 export function answerEditText(current: CurrentAnswer, changes: Array<AnswerChange>): string {
   const fields = parseViewProgram(current.program)?.fields
@@ -29,8 +35,8 @@ export function answerEditText(current: CurrentAnswer, changes: Array<AnswerChan
     if (!field || seen.has(field.name) || !validViewValue(field, change.value)) {return ''}
     if (fields.some(item => item !== field && item.label.trim() === field.label.trim())) {return ''}
     const before = current.values.find(item => item.name === field.name)?.value ?? field.initial
-    if (before === change.value) {return ''}
-    lines.push(`${field.label}：${change.value}`)
+    if (sameViewValue(before, change.value)) {return ''}
+    lines.push(answerValueText(field.label, change.value))
     seen.add(field.name)
   }
   return lines.join('\n')

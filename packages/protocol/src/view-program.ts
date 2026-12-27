@@ -1,19 +1,23 @@
-export type ViewValue = string | number | boolean
+export type CollectionItem = { text: string; checked: boolean }
+export const collectionLimit = 24
+type Scalar = string | number | boolean
+export type ViewValue = Scalar | Array<CollectionItem>
 export type ViewField = { id: string; name: string; label: string } & (
   | { kind: 'Input'; type: 'text'; initial: string }
   | { kind: 'Input'; type: 'number'; initial: number }
   | { kind: 'Checkbox'; initial: boolean; lineThrough: boolean }
   | { kind: 'RadioGroup'; initial: string; options: Array<string> }
+  | { kind: 'Collection'; initial: Array<CollectionItem> }
 )
 type Values = ReadonlyMap<string, ViewValue | null>
-type ViewText = { id: string; kind: 'Text'; read: (values: Values) => ViewValue }
+type ViewText = { id: string; kind: 'Text'; read: (values: Values) => Scalar }
 export type ViewNode = ViewField | { id: string; kind: 'Title'; label: string } | ViewText | { id: string; kind: 'Col' | 'Row'; children: Array<ViewNode> }
 export type ViewProgram = { root: ViewNode; fields: Array<ViewField> }
 
 const components = {
   Col: '[childNames]', Row: '[childNames]', Title: '"heading"', Text: 'expression',
   Input: '$field, "label", "text" or "number"', Checkbox: '$field, "label"[, true to strike through]',
-  RadioGroup: '$field, ["option A", "option B", ...], "label"',
+  RadioGroup: '$field, ["option A", "option B", ...], "label"', Collection: '$field, "label"',
 } satisfies Record<ViewNode['kind'], string>
 const limit = 1_000_000_000
 const maxNodes = 24
@@ -24,9 +28,9 @@ const maxLayout = 4
 const maxOptions = 5
 const optionLength = 32
 
-export const viewLanguage = `OpenUI Lang 1.0 subset. One assignment per line. First root = Col([names]), then $field = literal defaults (string, number or boolean), then name = Component(...) definitions. Names start with a lowercase ASCII letter; use only letters, digits and underscores. Use each node once and bind each field to one control. Group related items with nested Col and short side-by-side items with Row. Only these components:
+export const viewLanguage = `OpenUI Lang 1.0 subset. One assignment per line. First root = Col([names]), then $field = literal defaults (string, number, boolean, or [] only for Collection), then name = Component(...) definitions. Names start with a lowercase ASCII letter; use only letters, digits and underscores. Use each node once and bind each field to one control. Group related items with nested Col and short side-by-side items with Row. Only these components:
 ${Object.entries(components).map(([kind, args]) => `${kind}(${args})`).join('\n')}
-RadioGroup: 2–${maxOptions} distinct options of at most ${optionLength} characters, default is one of them. Text expressions: literals, $fields, parentheses, numeric + - * /, string concatenation with +, == !=, condition ? yes : no, @Round(number[, digits 0–4]). Keep both alternatives the same type. No URLs, markup or actions. Use short nonempty double-quoted strings (≤${maxText} characters), numbers within ±${limit}, ≤${maxLayout} layout levels, ≤${maxNodes} nodes besides root, ≤${maxLine} characters per line, ≤${maxLength} total.`
+Collection: at most one per view, initially empty, for up to ${collectionLimit} editable lines with independent checkboxes. Never use it in expressions. RadioGroup: 2–${maxOptions} distinct options of at most ${optionLength} characters, default is one of them. Text expressions: literals, $fields, parentheses, numeric + - * /, string concatenation with +, == !=, condition ? yes : no, @Round(number[, digits 0–4]). Keep both alternatives the same type. No URLs, markup or actions. Use short nonempty double-quoted strings (≤${maxText} characters), numbers within ±${limit}, ≤${maxLayout} layout levels, ≤${maxNodes} nodes besides root, ≤${maxLine} characters per line, ≤${maxLength} total.`
 
 function check<T>(condition: T): asserts condition {
   if (!condition) {throw new Error('Invalid answer view')}
@@ -41,8 +45,23 @@ function validNumber<T>(value: T): value is T & number {
   return typeof value === 'number' && Math.abs(value) <= limit
 }
 
+export function validCollection(value: unknown): value is Array<CollectionItem> {
+  if (!Array.isArray(value) || value.length > collectionLimit) {return false}
+  for (const item of value as Array<unknown>) {
+    if (!item || typeof item !== 'object' || Array.isArray(item) || Object.keys(item).length !== 2 ||
+      !('text' in item) || !validText(item.text) || item.text !== item.text.trim() || !('checked' in item) || typeof item.checked !== 'boolean') {return false}
+  }
+  return true
+}
+
+export function sameViewValue(a: ViewValue, b: ViewValue): boolean {
+  return a === b || (Array.isArray(a) && Array.isArray(b) && a.length === b.length &&
+    a.every(({ text, checked }, i) => text === b[i].text && checked === b[i].checked))
+}
+
 export function validViewValue(field: ViewField, value: unknown): boolean {
   switch (field.kind) {
+    case 'Collection': return validCollection(value)
     case 'RadioGroup': return typeof value === 'string' && field.options.includes(value)
     case 'Checkbox': return typeof value === 'boolean'
     case 'Input': return field.type === 'number' ? validNumber(value) : validText(value)
@@ -88,7 +107,7 @@ function fieldName(token: string) {
   return nameOf(token.slice(1))
 }
 
-function literal(token: string): ViewValue {
+function literal(token: string): Scalar {
   if (token === 'true' || token === 'false') {return token === 'true'}
   if (token.startsWith('"')) {
     const text = token.slice(1, -1).replaceAll(/\\(["\\])/g, '$1')
@@ -176,10 +195,10 @@ class Line {
     if (token.startsWith('$')) {
       const name = fieldName(token)
       const field = fields.get(name)
-      check(field)
+      check(field && field.kind !== 'Collection')
       return { type: typeof field.initial === 'string' ? 'string' : typeof field.initial === 'number' ? 'number' : 'boolean', read: values => {
         const value = values.has(name) ? values.get(name) : field.initial
-        check(value !== undefined && value !== null && validViewValue(field, value))
+        check(value !== undefined && value !== null && !Array.isArray(value) && validViewValue(field, value))
         return value
       } }
     }
@@ -203,6 +222,10 @@ function control(id: string, kind: string, line: Line, defaults: Map<string, Vie
     return { id, name, kind, label, initial, options }
   }
   const label = line.label()
+  if (kind === 'Collection') {
+    check(Array.isArray(initial))
+    return { id, name, kind, label, initial }
+  }
   if (kind === 'Input') {
     line.need(',')
     const type = line.label()
@@ -241,7 +264,10 @@ export function parseViewProgram(program: string): ViewProgram | null {
         const name = fieldName(id)
         check(nodes.size === 1 && !defaults.has(name))
         const line = new Line(rhs)
-        defaults.set(name, literal((line.take('-') ? '-' : '') + line.next()))
+        if (line.take('[')) {
+          line.need(']')
+          defaults.set(name, [])
+        } else {defaults.set(name, literal((line.take('-') ? '-' : '') + line.next()))}
         line.end()
         continue
       }
@@ -283,6 +309,10 @@ export function parseViewProgram(program: string): ViewProgram | null {
     }
     const root = build('root', 0)
     check(!nodes.size && !defaults.size && fields.length)
+    const collections = fields.filter(field => field.kind === 'Collection')
+    if (collections.length) {
+      check(collections.length === 1 && new Set(fields.map(field => field.label.trim())).size === fields.length)
+    }
     return { root, fields }
   } catch {return null}
 }
