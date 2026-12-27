@@ -1,4 +1,4 @@
-import { answerEditText, parseViewProgram, validViewValue, viewText } from '@bangent/protocol'
+import { answerEditText, parseViewProgram, sameViewValue, validCollection, validViewValue, viewText } from '@bangent/protocol'
 import type { AnswerChange, ViewField, ViewNode, ViewValue } from '@bangent/protocol'
 import { Button, CheckItem, SegmentedControl, TextInput } from '@bangent/ui'
 import { color, space, type } from '@bangent/ui/tokens.stylex'
@@ -6,6 +6,7 @@ import { create, props } from '@stylexjs/stylex'
 import { useContext, useId, useMemo, useState } from 'react'
 import type { ReactNode } from 'react'
 import { useI18n } from '../i18n/locale'
+import { CollectionInput } from './collection-input'
 import { ReplyEditsContext } from './reply-edits'
 import { displayValue, numberLimit, openUIRows } from './openui-program'
 
@@ -24,27 +25,30 @@ const styles = create({
   output: { margin: 0, fontVariantNumeric: 'tabular-nums' },
 })
 
-export default function OpenUIView({ program, version, answerId, streaming, fallback }: {
+export default function OpenUIView({ program, version, answerId, streaming, fallback, unavailable }: {
   version: 1 | 2
   answerId?: string
   program: string
   streaming: boolean
   fallback: ReactNode
+  unavailable: ReactNode
 }) {
-  if (version === 2) {return streaming ? fallback : <AnswerView program={program} answerId={answerId} fallback={fallback} />}
+  if (version === 2) {return streaming ? fallback : <AnswerView program={program} answerId={answerId} fallback={fallback} unavailable={unavailable} />}
   return <LegacyView program={program} streaming={streaming} fallback={fallback} />
 }
 
-function inputValue(field: ViewField, raw: string | boolean) {
+function inputValue(field: ViewField, raw: ViewValue) {
   return field.kind === 'Input' && field.type === 'number' ? (raw === '' ? null : Number(raw)) : raw
 }
 
-function AnswerView({ program, answerId, fallback }: { program: string; answerId?: string; fallback: ReactNode }) {
+function AnswerView({ program, answerId, fallback, unavailable }: {
+  program: string; answerId?: string; fallback: ReactNode; unavailable: ReactNode
+}) {
   const view = useMemo(() => parseViewProgram(program), [program])
   const source = useId()
   const { t } = useI18n()
   const edits = useContext(ReplyEditsContext)
-  const [inputs, setInputs] = useState(() => new Map<string, string | boolean>())
+  const [inputs, setInputs] = useState(() => new Map<string, ViewValue>())
   const [errors, setErrors] = useState(() => new Set<string>())
   const current = answerId && edits?.current?.id === answerId ? edits.current : undefined
   const saved = useMemo(() => new Map(current?.values.map(item => [item.name, item.value])), [current])
@@ -56,13 +60,16 @@ function AnswerView({ program, answerId, fallback }: { program: string; answerId
     for (const field of view?.fields ?? []) {
       const raw = inputs.get(field.name)
       const next = saved.get(field.name) ?? field.initial
-      if (raw !== undefined && next !== (baseline.get(field.name) ?? field.initial) && inputValue(field, raw) === next) {
+      const value = raw === undefined ? null : inputValue(field, raw)
+      if (value !== null && !sameViewValue(next, baseline.get(field.name) ?? field.initial) && sameViewValue(value, next)) {
         retained.delete(field.name)
       }
     }
     setInputs(retained)
     setErrors(new Set([...errors].filter(name => retained.has(name))))
   }
+  const collection = view?.fields.find(field => field.kind === 'Collection')
+  if (collection && (!current?.revision || current.program !== program || !validCollection(saved.get(collection.name)))) {return unavailable}
   if (!view || !edits || (answerId !== undefined && (!current || current.program !== program))) {return fallback}
   const values = new Map<string, ViewValue | null>(saved)
   const changes: Array<AnswerChange> = []
@@ -71,7 +78,7 @@ function AnswerView({ program, answerId, fallback }: { program: string; answerId
     const raw = inputs.get(field.name)
     if (raw === undefined) {continue}
     const value = inputValue(field, raw)
-    if (value === (saved.get(field.name) ?? field.initial)) {continue}
+    if (value !== null && sameViewValue(value, saved.get(field.name) ?? field.initial)) {continue}
     if (value === null || !validViewValue(field, value)) {
       invalid = true
       values.set(field.name, null)
@@ -81,7 +88,7 @@ function AnswerView({ program, answerId, fallback }: { program: string; answerId
     changes.push({ name: field.name, value })
   }
   const text = current && answerEditText(current, changes)
-  const change = (name: string, value: string | boolean) => {
+  const change = (name: string, value: ViewValue) => {
     if (edits.preview && edits.preview.answerEdit.id === current?.id) {edits.stage()}
     if (errors.has(name)) {
       const remaining = new Set(errors)
@@ -97,6 +104,12 @@ function AnswerView({ program, answerId, fallback }: { program: string; answerId
         return <div key={node.id} {...props(styles.layout, node.kind === 'Row' && styles.row)}>{node.children.map(render)}</div>
       case 'Title': return <h3 key={node.id} {...props(styles.title)}>{node.label}</h3>
       case 'Text': return <p key={node.id} {...props(styles.output)}>{viewText(node, values)}</p>
+      case 'Collection': {
+        const items = inputs.get(node.name) ?? saved.get(node.name)
+        const reviewing = edits.preview?.answerEdit.id === current?.id && edits.preview?.answerEdit.changes.some(item => item.name === node.name)
+        return <CollectionInput key={node.id} label={node.label} value={Array.isArray(items) ? items : node.initial}
+          draft={inputs.has(node.name)} reviewing={!!reviewing} onChange={next => change(node.name, next)} />
+      }
       case 'Input':
         return <TextInput key={node.id} type={node.type} label={node.label} autoComplete="off" required
           maxLength={node.type === 'text' ? 160 : undefined} value={String(inputs.get(node.name) ?? saved.get(node.name) ?? node.initial)}

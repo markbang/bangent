@@ -1,5 +1,6 @@
 import { expiredProjectDefault, interactiveIntent, interactiveTurn } from '@bangent/protocol'
 import { emptyAnswer, readableReply, readableStreaming } from './readable-reply'
+import type { ReplyNotice } from './readable-reply'
 import type { AgentMessage, AssistantMessage, JsonObject, SessionRecord, SessionView, TextContent, TraceDetails, TraceMessage, TraceSummaryContent } from '@bangent/protocol'
 
 /** JSON bytes of one page of Pi's messages read with a cursor: a few screens, quick to draw, not the whole transcript. */
@@ -65,7 +66,7 @@ export function summarizeMessage(message: AgentMessage): TraceMessage {
     span.endIndex = contentIndex + 1
     if (block.type === 'toolCall') {span.calls.push(block.id)} else {span.thoughts++}
   })
-  const { bangentView: _view, bangentProposal: _proposal, ...plain } = message
+  const { bangentView: _view, bangentProposal: _proposal, interactiveUnavailable: _failed, ...plain } = message
   return { ...plain, content }
 }
 
@@ -135,18 +136,18 @@ export function lightRecord(record: SessionRecord) {
 }
 
 /** Charge the original summaries first. Clipping a reply must not move a cursor or renumber a trace slot. */
-function readableSummaries(messages: ReadonlyArray<AgentMessage>, start: number, page: Array<TraceMessage>, notice: string) {
+function readableSummaries(messages: ReadonlyArray<AgentMessage>, start: number, page: Array<TraceMessage>, notice: ReplyNotice) {
   let interactive = interactiveTurn(messages, start)
   for (let i = 0; i < page.length; i++) {
     const message = messages[start + i]
     interactive = interactiveIntent(message) ?? interactive
-    if (message.role === 'assistant' && (interactive || emptyAnswer(message))) {page[i] = summarizeMessage(readableReply(message, notice))}
+    if (message.role === 'assistant' && (interactive || emptyAnswer(message))) {page[i] = summarizeMessage(readableReply(message, notice(message)))}
   }
   return page
 }
 
 /** Keep work on the newest page bounded by message count even when most rows are small stubs. */
-export function summaryPage(messages: ReadonlyArray<AgentMessage>, end: number, notice: string) {
+export function summaryPage(messages: ReadonlyArray<AgentMessage>, end: number, notice: ReplyNotice) {
   const page: Array<TraceMessage> = []
   let start = end
   let bytes = 0
@@ -164,7 +165,7 @@ export function summaryPage(messages: ReadonlyArray<AgentMessage>, end: number, 
 }
 
 /** The summary page that starts at `start`, read forward under the same caps, never ending between a call and its results. */
-export function summaryPageAfter(messages: ReadonlyArray<AgentMessage>, start: number, notice: string) {
+export function summaryPageAfter(messages: ReadonlyArray<AgentMessage>, start: number, notice: ReplyNotice) {
   const page: Array<TraceMessage> = []
   let end = start
   let bytes = 0

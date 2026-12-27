@@ -20,6 +20,8 @@ export class ApiError extends Error {
 }
 
 export type ClientOptions = {
+  /** Request editable collections on compact v2 transcript reads only. */
+  collections?: boolean
   /** Origin of the server, e.g. `http://127.0.0.1:3000`. Empty for the page's own origin. */
   baseUrl?: string
   /** Sends every request; a browser passes one that adds the CSRF header, other clients their credentials. */
@@ -36,11 +38,12 @@ type TranscriptOptions = CallOptions & {
 }
 type HistoryOptions = TranscriptOptions & { traceEpoch?: string }
 
-function transcriptQuery({ compact, openUI, traceEpoch }: HistoryOptions, page?: { before: string } | { after: string }): string {
+function transcriptQuery({ compact, openUI, traceEpoch, collections }: HistoryOptions & Pick<ClientOptions, 'collections'>, page?: { before: string } | { after: string }): string {
   const query = new URLSearchParams(page)
   if (compact) {
     query.set('compact', '1')
     if (openUI === true || openUI === 2) {query.set('openui', openUI === true ? '1' : '2')}
+    if (openUI === 2 && collections) {query.set('collections', '1')}
   }
   if (traceEpoch !== undefined) {query.set('traceEpoch', traceEpoch)}
   return query.size === 0 ? '' : `?${query}`
@@ -121,7 +124,7 @@ async function* readFrames<T>(response: Response, signal?: AbortSignal): AsyncGe
 
 export const readRecords = (response: Response): AsyncGenerator<StreamedRecord> => readFrames<SessionRecord>(response)
 
-export function createClient({ baseUrl = '', fetch: send = (input, init) => globalThis.fetch(input, init) }: ClientOptions = {}) {
+export function createClient({ baseUrl = '', collections, fetch: send = (input, init) => globalThis.fetch(input, init) }: ClientOptions = {}) {
   const origin = baseUrl.replace(/\/+$/, '')
 
   async function call(path: string, init: RequestInit = {}): Promise<Response> {
@@ -199,19 +202,19 @@ export function createClient({ baseUrl = '', fetch: send = (input, init) => glob
       create: async (body: CreateSessionBody = {}): Promise<SessionSummary> => (await read<SessionAnswer>(paths.sessions, jsonBody('POST', body))).session,
       /** The session's view and the cursor to follow it from; starts its Pi unless the project's trust is undecided. */
       get: (sessionId: string, { compact, openUI, ...options }: TranscriptOptions = {}) =>
-        read<SessionSnapshot>(`${paths.session(sessionId)}${transcriptQuery({ compact, openUI })}`, options),
+        read<SessionSnapshot>(`${paths.session(sessionId)}${transcriptQuery({ compact, openUI, collections })}`, options),
       /** The page before `before`; `traceEpoch` pins it to the transcript revision of the originating read. */
       history: (sessionId: string, before: string, { compact, openUI, traceEpoch, ...options }: HistoryOptions = {}) =>
-        read<SessionHistory>(`${paths.history(sessionId)}${transcriptQuery({ compact, openUI, traceEpoch }, { before })}`, options),
+        read<SessionHistory>(`${paths.history(sessionId)}${transcriptQuery({ compact, openUI, traceEpoch, collections }, { before })}`, options),
       /** The page from `after` onwards: what a reader scrolling down from a restored position reads next. */
       historyAfter: (sessionId: string, after: string, { compact, openUI, traceEpoch, ...options }: HistoryOptions = {}) =>
-        read<SessionHistoryAfter>(`${paths.history(sessionId)}${transcriptQuery({ compact, openUI, traceEpoch }, { after })}`, options),
+        read<SessionHistoryAfter>(`${paths.history(sessionId)}${transcriptQuery({ compact, openUI, traceEpoch, collections }, { after })}`, options),
       search: (sessionId: string, body: SessionSearchBody, options?: CallOptions) =>
         read<SessionSearchAnswer>(paths.search(sessionId), jsonBody('POST', body, options)),
       toolResult: (sessionId: string, callId: string, options?: CallOptions) => read<ToolResult>(paths.toolResult(sessionId, callId), options),
       /** The session's records after `cursor`; ends with `bangent_reset` when the cursor cannot be continued. */
       async *events(sessionId: string, cursor: string, { compact, openUI, ...options }: TranscriptOptions = {}): AsyncGenerator<StreamedRecord> {
-        yield* readRecords(await call(`${paths.events(sessionId)}${transcriptQuery({ compact, openUI })}`, { ...options, headers: { accept: 'text/event-stream', 'last-event-id': cursor } }))
+        yield* readRecords(await call(`${paths.events(sessionId)}${transcriptQuery({ compact, openUI, collections })}`, { ...options, headers: { accept: 'text/event-stream', 'last-event-id': cursor } }))
       },
       changeAnswer: (sessionId: string, body: AnswerAction, options?: CallOptions) =>
         read<{ currentAnswer: CurrentAnswer }>(paths.answer(sessionId), jsonBody('POST', body, options)),

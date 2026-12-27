@@ -9,10 +9,14 @@ import type {
   Ref,
 } from 'react'
 import { focusRing, surface } from './styles'
-import { type } from './tokens.stylex'
+import { breakpoint, type } from './tokens.stylex'
 
 export type TextareaProps = ({ readOnly: true; onChange?: never } | { readOnly?: false; onChange: ChangeEventHandler<HTMLTextAreaElement> }) & {
   'aria-label': string
+  'aria-invalid'?: boolean
+  'aria-describedby'?: string
+  /** Grow to show a bounded text value without an internal scrollbar. */
+  fit?: boolean
   value: string
   autoComplete?: 'off'
   onKeyDown?: KeyboardEventHandler<HTMLTextAreaElement>
@@ -38,6 +42,13 @@ export type TextareaProps = ({ readOnly: true; onChange?: never } | { readOnly?:
 }
 
 const styles = create({
+  fit: {
+    maxHeight: 'none',
+    fontSize: { default: type.bodySize, [breakpoint.compact]: 'max(1rem, 1em)', [breakpoint.stack]: 'max(1rem, 1em)' },
+  },
+  stack: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)' },
+  layer: { gridColumn: '1', gridRow: '1' },
+  mirror: { visibility: 'hidden', whiteSpace: 'pre-wrap' },
   mono: {
     fontFamily: type.monoFont,
     fontSize: type.monoSize,
@@ -45,7 +56,7 @@ const styles = create({
   },
 })
 
-export function Textarea({ testId, rows = 1, popup, embedded = false, mono = false, ...props }: TextareaProps) {
+export function Textarea({ testId, rows = 1, popup, embedded = false, mono = false, fit = false, ...props }: TextareaProps) {
   const combobox = popup
     ? {
         role: 'combobox',
@@ -57,13 +68,19 @@ export function Textarea({ testId, rows = 1, popup, embedded = false, mono = fal
         'aria-activedescendant': popup.open ? popup.activeId : undefined,
       }
     : {}
-  return (
+  const mirror = fit && typeof CSS !== 'undefined' && !CSS.supports('field-sizing', 'content')
+  const field = (
     <textarea
       rows={rows}
       data-testid={testId}
       {...combobox}
       {...props}
-      {...stylexProps(surface.textarea, embedded ? [surface.embedded, surface.embeddedTextarea] : [surface.field, focusRing.ring], mono && styles.mono, popup?.open && surface.textareaRaised)}
+      {...stylexProps(surface.textarea, embedded ? [surface.embedded, surface.embeddedTextarea] : [surface.field, focusRing.ring], mono && styles.mono, popup?.open && surface.textareaRaised, fit && styles.fit, mirror && styles.layer)}
     />
   )
+  if (!mirror) {return field}
+  return <div {...stylexProps(styles.stack)}>
+    {field}
+    <span aria-hidden="true" {...stylexProps(surface.textarea, surface.field, styles.fit, styles.layer, styles.mirror)}>{props.value} </span>
+  </div>
 }

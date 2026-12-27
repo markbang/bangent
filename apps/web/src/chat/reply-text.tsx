@@ -11,6 +11,7 @@ import { warn } from '../warn'
 import { diffFoldLimits, diffLineStats, foldDiffLines, isDiffBlock } from './diff-preview'
 import { diffLineTone, useDiffLimit } from './diff-view'
 import { FileLink, PreviewContext } from './file-preview'
+import { ReplyEditsContext } from './reply-edits'
 import { analyzeStreamingMarkdown } from './markdown-stream'
 import type { TextMatchOffset } from './history-search'
 import { markRange, renderHighlightedLines, useAutoExpandForSearch, useTranscriptSearch } from './transcript-search-context'
@@ -375,8 +376,15 @@ function selectedMarkdown(prepared: string, source: string, range: TextMatchOffs
   return { probed, markedOptions }
 }
 
+function AnswerTarget({ id, fallback, children }: PropsWithChildren<{ id: string; fallback: ReactNode }>) {
+  const edits = useContext(ReplyEditsContext)
+  // A historical view or a message that precedes its live edit target is not a failed editor.
+  if (edits?.current ? edits.current.id !== id : edits?.resolving) {return fallback}
+  return children
+}
+
 const OpenUIView = lazy(() => import('./openui-view').catch(() => ({
-  default: ({ fallback }: { fallback: ReactNode }) => fallback,
+  default: ({ unavailable }: { unavailable: ReactNode }) => unavailable,
 })))
 
 export const ReplyText = memo(function ReplyText({ text, streaming, searchId, program, viewProgram, answerId }: {
@@ -398,13 +406,16 @@ export const ReplyText = memo(function ReplyText({ text, streaming, searchId, pr
   const source = program ?? viewProgram
   const fallback = program === undefined ? prose
     : <p {...props(styles.paragraph)}>{text ? markRange(text, range) : !streaming && t('transcript.noAnswer')}</p>
+  const unavailable = viewProgram ? <>{prose}<p {...props(styles.paragraph, styles.meta)}>{t('transcript.editorUnavailable')}</p></> : fallback
+  const content = !source || range ? fallback : <CatchBoundary getResetKey={() => source} errorComponent={() => unavailable}>
+    <Suspense fallback={fallback}>
+      <OpenUIView key={streaming ? '' : answerId ?? source} version={viewProgram ? 2 : 1} program={source} answerId={answerId} streaming={streaming}
+        fallback={fallback} unavailable={unavailable} />
+    </Suspense>
+  </CatchBoundary>
   return (
     <div data-testid="assistant-text" {...props(styles.body)}>
-      {!source || range ? fallback : <CatchBoundary getResetKey={() => source} errorComponent={() => fallback}>
-        <Suspense fallback={fallback}>
-          <OpenUIView key={streaming ? '' : answerId ?? source} version={viewProgram ? 2 : 1} program={source} answerId={answerId} streaming={streaming} fallback={fallback} />
-        </Suspense>
-      </CatchBoundary>}
+      {answerId ? <AnswerTarget id={answerId} fallback={fallback}>{content}</AnswerTarget> : content}
     </div>
   )
 })

@@ -1,6 +1,6 @@
 import { answerEditText, applyRecord, createSessionView, formatCursor, receiptSpan } from '@bangent/protocol';
 import type { AgentMessage, AnswerAction, AnswerBase, AnswerEdit, CurrentAnswer } from '@bangent/protocol'
-import { branchAnswer, fingerprint, isProposal, savedWrite, scoped } from './current-answer'
+import { branchAnswer, fingerprint, isProposal, maxPromptLength, savedWrite, scoped } from './current-answer'
 import type { AnswerWrite } from './current-answer'
 import type { ImageContent, ModelRef, ModelsAnswer, PiCommandInfo, PiStateInfo, SessionRecord, SessionResult, SessionStats, SessionView, UiAnswer } from '@bangent/protocol';
 import { getSupportedThinkingLevels } from '@earendil-works/pi-ai/compat'
@@ -364,7 +364,8 @@ export class LiveSession {
   }
 
   async editAnswer(edit: AnswerEdit, requestId: string, text: string, notes: Array<string>, images: Array<ImageContent>, attachments: Array<string>): Promise<boolean> {
-    const digest = fingerprint(this.sessionId, edit.id, edit.revision, edit.changes.map(({ name, value }) => [name, value]), text, attachments)
+    const changes = edit.changes.map(({ name, value }) => [name, Array.isArray(value) ? value.map(item => [item.text, item.checked]) : value])
+    const digest = fingerprint(this.sessionId, edit.id, edit.revision, changes, text, attachments)
     if (this.#editing?.write.requestId === requestId && this.#editing.write.fingerprint === digest) {
       await this.#editing.done.promise
       return false
@@ -374,6 +375,9 @@ export class LiveSession {
     const lines = answerEditText(current, edit.changes)
     if (!lines) {throw new LiveSessionError('refused', 'Check the changed fields and values before sending.')}
     const prompt = [text, lines, ...notes].filter(Boolean).join('\n\n')
+    if (prompt.length > maxPromptLength && edit.changes.some(item => Array.isArray(item.value))) {
+      throw new LiveSessionError('refused', 'Shorten the message or collection before sending.')
+    }
     const write: AnswerWrite = { ...edit, revision: current.revision, requestId, fingerprint: digest, action: 'edit', next: crypto.randomUUID() }
     const done = Promise.withResolvers<void>()
     this.#editing = { write, done }

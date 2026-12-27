@@ -88,6 +88,8 @@ export function readableReply(message: AssistantMessage, notice?: string, stream
   return { ...message, content }
 }
 
+export type ReplyNotice = (message?: AssistantMessage) => string
+
 export function emptyAnswer(message: AssistantMessage) {
   return message.interactiveReply === false && !message.content.some(part => part.type === 'text' && part.text.trim())
 }

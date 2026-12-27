@@ -42,7 +42,7 @@ function observeReload({ id, cookie, csrf, generation }: Visit) {
   if (top !== window || location.href !== `${location.origin}/s/${id}`) {return}
   const url = `${location.origin}/api/sessions/${id}`
   const me = `${location.origin}/api/auth/me`
-  const query = '?compact=1&openui=2'
+  const query = '?compact=1&openui=2&collections=1'
   const gets: Receipt['gets'] = []
   const streams: Receipt['streams'] = []
   const reads: Array<Read> = []
@@ -181,7 +181,7 @@ function candidate(endpoint: URL, url: string, method: string): Transfer | undef
   if (!stream && path !== endpoint.pathname && !(method === 'GET' && /^\/api\/sessions\/[^/]+$/.test(path))) {return}
   return {
     kind: stream ? 'stream' : 'get', failed: false, finished: false,
-    exact: method === 'GET' && url === `${endpoint.href}${stream ? '/events' : ''}?compact=1&openui=2`,
+    exact: method === 'GET' && url === `${endpoint.href}${stream ? '/events' : ''}?compact=1&openui=2&collections=1`,
   }
 }
 

@@ -30,7 +30,7 @@ function fixture(outputs: Array<string | null>, stream = false) {
       const marker = JSON.stringify(payload.messages[0]).match(/⟪[0-9a-f-]+:view⟫/)?.[0]
       const messages = payload.messages.filter(m => m.role !== 'system' && m.role !== 'developer')
       const output = outputs[log.length]?.replace('<marker>', marker)
-      log.push({ guided: !!marker, messages, output, composition: ['Row(', 'RadioGroup(', 'Checkbox(', '@Round('].every(s => JSON.stringify(payload.messages[0]).includes(s)) })
+      log.push({ guided: !!marker, messages, output, collections: JSON.stringify(payload.messages[0]).includes('Collection('), composition: ['Row(', 'RadioGroup(', 'Checkbox(', '@Round('].every(s => JSON.stringify(payload.messages[0]).includes(s)) })
       await Bun.write(requests, JSON.stringify(log))
       if (!output) return
       const last = payload.messages.at(-1)
@@ -269,8 +269,8 @@ const proposal = `建议下午改去茶室。上午和午餐不变。
 Replace("下午", "去茶室")
 ⟪/view⟫`
 
-async function current(server: Booted, id: string) {
-  const { body } = await server.call<SessionSnapshot>('GET', `${paths.session(id)}?${capable}`)
+async function current(server: Booted, id: string, query = capable) {
+  const { body } = await server.call<SessionSnapshot>('GET', `${paths.session(id)}?${query}`)
   if (!body.view.currentAnswer) {throw new Error('No current answer')}
   return body.view.currentAnswer
 }
@@ -749,6 +749,7 @@ test('an entire redraw in reply to a field edit never overwrites the explicit ch
     expect(sent.id).toBe(initial.id)
     expect(values(sent).time).toBe('10:30')
     expect(await read(server, id)).not.toHaveProperty('bangentView')
+    expect(await read(server, id, collections)).not.toHaveProperty('interactiveUnavailable')
     for (const prompt of ['给个其他方案。', '再换一个。', '只动一处。', '还有其他选择吗？']) {
       await ask(server, id, prompt)
       expect(await current(server, id)).toEqual(sent)
@@ -839,6 +840,7 @@ test('later whole views cannot reset a confirmed draft, including its undo, afte
     await ask(server, id, '如果下午下雨呢？')
     expect(await current(server, id)).toEqual(accepted)
     expect(await read(server, id)).not.toHaveProperty('bangentView')
+    expect(await read(server, id, collections)).not.toHaveProperty('interactiveUnavailable')
     await ask(server, id, '现在几点出发？')
     await ask(server, id, '两人要多少面粉？')
     const local = await read(server, id)
@@ -858,6 +860,275 @@ test('later whole views cannot reset a confirmed draft, including its undo, afte
     expect(values(await current(server, id))).toEqual({ time: '10:30', food: '吃面', plan: '游湖' })
   } finally {await server.close()}
 }, 20_000)
+
+const collections = `${capable}&collections=1`
+const collect = '我来逐件登记展厅的设备，之后帮我按用途归类。'
+const instructions = '逐行填写名称，勾选核对过的项。也可以直接发文字。'
+const emptyList = `root = Col([rows])
+$items = []
+rows = Collection($items, "器材")`
+const collectionReply = `${instructions}\n<marker>\n${emptyList}\n⟪/view⟫`
+const rows = [{ text: '线缆', checked: false }, { text: '线缆', checked: true }]
+const lines = '器材：\n☐ 线缆\n☑ 线缆'
+const collectionEdit = (answer: CurrentAnswer, requestId: string, value: unknown) => ({
+  requestId, behavior: 'answerEdit', text: '请按用途归类。', answerEdit: { ...baseline(answer), changes: [{ name: 'items', value }] },
+})
+
+test('collection submission writes one ordered user message, retries by value, and survives cold replay and clearing', async () => {
+  const redraw = collectionReply.replace(instructions, '两条均为连接用。')
+  const broken = collectionReply.replace('[]', '[1]')
+  const base = fixture([collectionReply, '请继续。', redraw, '第二条已核对。', broken, '没有剩余记录。'])
+  let server = await boot(base, { env })
+  try {
+    const id = await server.session()
+    const send = (body: unknown) => server.call('POST', paths.prompt(id), body)
+    await ask(server, id, collect)
+    const initial = await current(server, id, collections)
+    expect(initial.values).toEqual([{ name: 'items', value: [] }])
+    expect(await read(server, id, collections)).toMatchObject({ bangentView: { id: initial.id, version: 2, program: emptyList } })
+    await ask(server, id, '等我确认再处理。')
+    const submit = collectionEdit(initial, 'inventory', rows)
+    await server.call('PUT', paths.draft(id), { draft: submit.text })
+    for (const invalid of [[{ ...rows[0], id: 'x' }], [{ text: 'a' }], [{ text: '  ', checked: true }], [...rows, { text: 'a', checked: 'false' }], Array.from({ length: 25 }, () => rows[0])]) {
+      expect((await send(collectionEdit(initial, 'invalid', invalid))).status).toBe(400)
+    }
+    for (const unchanged of [[], 'a', true]) {
+      expect((await send(collectionEdit(initial, 'unchanged', unchanged))).status).toBe(409)
+    }
+    expect((await send({ ...submit, text: 'a'.repeat(200_000) })).status).toBe(409)
+    expect((await server.snapshot(id)).draft).toBe(submit.text)
+    const file = server.pi.hosts.get(id)?.sessionFile
+    if (!file) {throw new Error('Expected Pi session file')}
+    expect(await Bun.file(file).text()).not.toMatch(/线缆|bangentChange/)
+    const cursor = (await server.snapshot(id)).cursor ?? ''
+    expect((await send(submit)).status).toBe(200)
+    const replay = await events(server, id, cursor, collections)
+    expect(JSON.stringify(replay)).not.toMatch(/interactiveUnavailable|bangentView/)
+    expect(await read(server, id, collections)).toMatchObject({ content: [{ text: '两条均为连接用。' }] })
+    const saved = await current(server, id, collections)
+    expect(values(saved)).toEqual({ items: rows })
+    expect(saved.revision).not.toBe(initial.revision)
+    expect((await server.snapshot(id)).draft).toBe('')
+    const readable = `${submit.text}\n\n${lines}`
+    for (const query of ['', 'compact=1&openui=1', capable]) {
+      const snapshot = (await server.call<SessionSnapshot>('GET', `${paths.session(id)}?${query}`)).body
+      expect(snapshot.view.currentAnswer).toBeUndefined()
+      const wire = JSON.stringify([snapshot, await events(server, id, cursor, query)])
+      expect(wire).toContain(JSON.stringify(readable))
+      expect(wire).not.toMatch(/\$items|bangent(?:View|Proposal|Change)|"checked"/)
+    }
+    const disk = await Bun.file(file).text()
+    expect(disk).toContain(JSON.stringify(readable))
+    expect(disk).toContain(JSON.stringify(submit.answerEdit.changes))
+    expect(disk.match(/"bangentChange"/g)).toHaveLength(1)
+    await server.close()
+    server = await boot(base, { env })
+    expect(await current(server, id, collections)).toEqual(saved)
+    expect(await read(server, id, collections)).not.toHaveProperty('interactiveUnavailable')
+    expect((await send(collectionEdit(initial, 'inventory', rows.map(({ checked, text }) => ({ checked, text }))))).status).toBe(200)
+    expect((await send(collectionEdit(initial, 'inventory', [...rows].reverse()))).status).toBe(409)
+    expect((await send({ ...submit, requestId: 'late' })).status).toBe(409)
+    expect((await send(collectionEdit(saved, 'same', rows))).status).toBe(409)
+    const clone = (await server.call<SessionAnswer>('POST', paths.clone(id))).body.session.id
+    expect((await server.call('POST', paths.prompt(clone), collectionEdit(saved, 'wrong', []))).status).toBe(409)
+    await ask(server, id, '核对过哪一条？')
+    const before = (await server.snapshot(id)).cursor ?? ''
+    expect((await send(collectionEdit(saved, 'clear', []))).status).toBe(200)
+    await events(server, id, before, collections)
+    expect(await read(server, id, collections)).toMatchObject({ interactiveUnavailable: true, content: [{ text: instructions }] })
+    await ask(server, id, '还有多少？')
+    expect(values(await current(server, id, collections))).toEqual({ items: [] })
+    const log = parseTestBody<Array<{ collections: boolean; messages: Array<{ role: string; content: unknown }> }>>(await Bun.file(`${base}/requests.json`).text())
+    expect(log).toHaveLength(6)
+    expect(log.every(entry => entry.collections)).toBe(true)
+    expect(JSON.stringify(log.map(row => row.messages))).not.toMatch(/⟪|⟫|bangent(?:View|Change)|interactiveUnavailable|\[object Object\]|\$items/)
+    expect(JSON.stringify(log[1].messages)).not.toContain('Current draft facts')
+    expect(log[2].messages.at(-1)).toMatchObject({ role: 'user', content: [{ type: 'text', text: readable }] })
+    expect(log[2].messages.filter(item => JSON.stringify(item.content).includes('线缆'))).toHaveLength(1)
+    expect(log[3].messages.at(-2)?.content).toBe(`Current draft facts:\n${lines}`)
+    expect(log[4].messages.at(-1)?.content).toEqual([{ type: 'text', text: `${submit.text}\n\n器材（0）` }])
+    expect(log[5].messages.at(-2)?.content).toBe('Current draft facts:\n器材（0）')
+  } finally {await server.close()}
+}, 25_000)
+
+test('English collection headings match the preview, Pi message and later facts even on a Chinese client', async () => {
+  const reply = collectionReply.replace('器材', 'Print samples').replace(instructions, 'You can also reply with one entry per line.')
+  const base = fixture([reply, 'Saved.', 'One.', 'Cleared.', 'None.'])
+  const server = await boot(base, { env })
+  try {
+    const id = await server.session()
+    await ask(server, id, 'I will enter the titles here before you group them.')
+    const entries = [{ text: 'Ink study', checked: true }]
+    for (const [index, expected] of ['Print samples:\n☑ Ink study', 'Print samples (0)'].entries()) {
+      const answer = await current(server, id, collections)
+      const changes = [{ name: 'items', value: index === 0 ? entries : [] }]
+      expect(answerEditText(answer, changes)).toBe(expected)
+      const cursor = (await server.snapshot(id)).cursor ?? ''
+      const body = { text: '', requestId: `prints-${index}`, behavior: 'answerEdit', answerEdit: { ...baseline(answer), changes } }
+      expect((await server.request('POST', paths.prompt(id), body, { 'accept-language': 'zh' })).status).toBe(200)
+      const replay = await events(server, id, cursor, collections)
+      expect(JSON.stringify(replay)).toContain(JSON.stringify(expected))
+      await ask(server, id, 'How many?')
+      const log = parseTestBody<Array<{ messages: Array<{ content: unknown }> }>>(await Bun.file(`${base}/requests.json`).text())
+      expect(log.at(-2)?.messages.at(-1)).toMatchObject({ role: 'user', content: [{ type: 'text', text: expected }] })
+      expect(log.at(-1)?.messages.at(-2)?.content).toBe(`Current draft facts:\n${expected}`)
+    }
+  } finally {await server.close()}
+}, 15_000)
+
+test('collection metadata is opt-in across history, snapshots and SSE; v2 clears the previous draft', async () => {
+  const server = await boot(fixture([view, collectionReply], true), { env })
+  try {
+    const id = await server.session()
+    await ask(server, id, task)
+    const old = await current(server, id)
+    const { cursor, seen } = await ask(server, id, collect)
+    expect(seen.map(frame => frame.record)).toContainEqual({ type: 'bangent_answer', currentAnswer: null })
+    const active = await current(server, id, collections)
+    expect(active.id).not.toBe(old.id)
+    const resumed = await events(server, id, cursor, collections)
+    expect(resumed.map(frame => frame.record)).toContainEqual({ type: 'bangent_answer', currentAnswer: active })
+    expect(JSON.stringify(resumed.filter(frame => frame.record.type === 'message_update'))).not.toMatch(/⟪|⟫|Collection\(|\$items/)
+    const hit = (await server.call<SessionSearchAnswer>('POST', paths.search(id), { query: '逐行填写' })).body.hits[0]
+    for (const direction of [`before=${hit.before}`, `after=${hit.before.split(':')[0]}:${hit.messageIndex}`]) {
+      const history = `${paths.history(id)}?${direction}`
+      expect((await server.call<SessionHistory>('GET', `${history}&${collections}`)).body.messages.at(-1)).toMatchObject({ bangentView: { program: emptyList } })
+      expect(await (await server.request('GET', `${history}&${capable}`)).text()).not.toContain('$items')
+    }
+    for (const mode of ['', 'compact=1&openui=1&collections=1', capable, `${collections}&collections=1`, `${capable}&collections=01`, `${collections}&trace=summary`]) {
+      const snapshot = (await server.call<SessionSnapshot>('GET', `${paths.session(id)}?${mode}`)).body
+      expect(snapshot.view.currentAnswer).toBeUndefined()
+      const text = JSON.stringify([snapshot, await events(server, id, cursor, mode)])
+      expect(text).toContain(instructions)
+      expect(text).not.toMatch(/Collection\(|\$items|⟪|⟫/)
+    }
+    await server.call('PATCH', paths.session(id), { shared: true })
+    const shared = await (await server.api.fetch(new Request(`http://localhost/api/shared/sessions/${id}?${collections}`))).text()
+    expect(shared).toContain(instructions)
+    expect(shared).not.toMatch(privateDraft)
+  } finally {await server.close()}
+}, 20_000)
+
+test('collection failures explicitly fall back without inventing a display for prose or source', async () => {
+  const body = '填写区域已就绪。'
+  const bad = collectionReply.replace(instructions, body)
+  const code = '```html\n<label>登记<input></label>\n```'
+  const server = await boot(fixture([bad.replace('[]', '[1]'), bad.split('⟪/')[0], bad.replace('<marker>', '⟪stale:view⟫'), body, code, collectionReply.replace(instructions, code), collectionReply.replace('器材', '选题')]), { env })
+  try {
+    const id = await server.session()
+    for (let i = 0; i < 3; i++) {
+      const { cursor } = await ask(server, id, collect)
+      const failed = { interactiveUnavailable: true, content: [{ type: 'text', text: body }] }
+      expect(await read(server, id, collections)).toMatchObject(failed)
+      expect(await read(server, id, capable)).not.toHaveProperty('interactiveUnavailable')
+      const replay = await events(server, id, cursor, collections)
+      expect(replay.map(frame => frame.record)).toContainEqual(expect.objectContaining({ type: 'message_end', message: expect.objectContaining(failed) }))
+      expect(JSON.stringify(replay)).not.toMatch(/⟪|⟫|bangentView|\$items/)
+    }
+    for (const [prompt, text] of [[collect, body], ['给我完整 HTML 代码。', code]]) {
+      await ask(server, id, prompt)
+      const message = await read(server, id, collections)
+      expect(message).toMatchObject({ content: [{ text }] })
+      expect(message).not.toHaveProperty('interactiveUnavailable')
+      expect(message).not.toHaveProperty('bangentView')
+    }
+    await ask(server, id, '把登记页的 HTML 源码完整贴出来。')
+    const fenced = await read(server, id, collections)
+    expect(fenced).toMatchObject({ interactiveUnavailable: true, content: [{ text: code }] })
+    expect(fenced).not.toHaveProperty('bangentView')
+    await ask(server, id, '在聊天中给我一页让我逐条录入选题，稍后请按受众分组。')
+    expect((await current(server, id, collections)).program).toBe(emptyList.replace('器材', '选题'))
+  } finally {await server.close()}
+}, 20_000)
+
+test('a confirmed collection cannot be rewritten by Pi or inherited by a detached view', async () => {
+  const suggestion = `替换建议。\n<marker>\nReplace("器材", [{"text":"相机","checked":true}])\n⟪/view⟫`
+  const server = await boot(fixture([collectionReply, suggestion, collectionReply, collectionReply.replace('器材', '选题')]), { env })
+  try {
+    const id = await server.session()
+    await ask(server, id, collect)
+    const initial = await current(server, id, collections)
+    const before = (await server.snapshot(id)).cursor ?? ''
+    expect((await server.call('POST', paths.prompt(id), collectionEdit(initial, 'rows', rows))).status).toBe(200)
+    await events(server, id, before, collections)
+    const saved = await current(server, id, collections)
+    expect(saved.values).toEqual([{ name: 'items', value: rows }])
+    expect(saved.proposal).toBeUndefined()
+    expect(await read(server, id, collections)).not.toHaveProperty('bangentProposal')
+    await ask(server, id, '先核对。')
+    const repeated = await read(server, id, collections)
+    expect(repeated).toMatchObject({ content: [{ text: instructions }] })
+    expect(repeated).not.toHaveProperty('interactiveUnavailable')
+    expect(repeated).not.toHaveProperty('bangentView')
+    expect(await current(server, id, collections)).toEqual(saved)
+    await ask(server, id, '再登记备选题目。')
+    const detached = await read(server, id, collections)
+    expect(detached).toMatchObject({ interactiveUnavailable: true, content: [{ text: instructions }] })
+    expect(detached).not.toHaveProperty('bangentView')
+    expect(await current(server, id, collections)).toEqual(saved)
+  } finally {await server.close()}
+}, 15_000)
+
+test('a plain empty answer is not an editor failure; only a recognized attempt gets the editor notice', async () => {
+  const base = fixture([' ', collectionReply.slice(instructions.length + 1)])
+  let server = await boot(base, { env })
+  try {
+    const id = await server.session()
+    const path = paths.session(id)
+    const notices = [
+      ['en', 'No readable answer. Please try again.', 'The editor is unavailable. You can reply in text.'],
+      ['zh', '未收到可读的回答，请重试。', '填写区不可用，可以直接回复文字。'],
+    ]
+    for (const [index, prompt] of ['把这句话简化。', collect].entries()) {
+      const { cursor } = await ask(server, id, prompt)
+      for (const [language, empty, editor] of notices) {
+        const expected = index === 0 ? empty : editor
+        const headers = { 'accept-language': language }
+        const snapshot = await server.request('GET', `${path}?${collections}`, undefined, headers)
+        const last = parseTestBody<SessionSnapshot>(await snapshot.text()).view.messages.at(-1)
+        expect(last).toMatchObject({ role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: expected }] })
+        expect(last).not.toHaveProperty('interactiveUnavailable')
+        const stream = await server.request('GET', `${path}/events?${collections}`, undefined, { ...headers, 'last-event-id': cursor })
+        const seen: Array<Frame> = []
+        for await (const frame of frames(stream)) {
+          seen.push(frame)
+          if (frame.record.type === 'agent_settled') {break}
+        }
+        expect(seen.flatMap(frame => JSON.stringify(frame).includes(expected) ? [frame.record.type] : [])).toEqual(['message_end'])
+        expect(JSON.stringify(seen)).not.toContain(index === 0 ? editor : empty)
+        expect(JSON.stringify(seen)).not.toMatch(/interactiveUnavailable|bangentView|⟪|⟫/)
+      }
+    }
+    await server.close()
+    server = await boot(base, { env })
+    for (const [language, empty, editor] of notices) {
+      const snapshot = await server.request('GET', `${path}?${collections}`, undefined, { 'accept-language': language })
+      const replies = parseTestBody<SessionSnapshot>(await snapshot.text()).view.messages.filter(m => m.role === 'assistant')
+      expect(replies).toMatchObject([{ content: [{ text: empty }] }, { content: [{ text: editor }] }])
+      for (const query of [capable, 'compact=1', 'trace=summary']) {
+        const legacy = await server.request('GET', `${path}?${query}`, undefined, { 'accept-language': language })
+        const messages = parseTestBody<SessionSnapshot>(await legacy.text()).view.messages
+        expect(messages.find(message => message.role === 'assistant')).toMatchObject({ content: [{ text: empty }] })
+      }
+    }
+  } finally {await server.close()}
+}, 15_000)
+
+test('collection stop keeps the readable alternative; missing prose gets one localized fallback', async () => {
+  const server = await boot(fixture([collectionReply, collectionReply.slice(instructions.length + 1)], true), { env })
+  try {
+    const id = await server.session()
+    const stopped = await ask(server, id, collect, true)
+    expect(JSON.stringify(stopped.seen)).not.toMatch(/⟪|⟫|bangentView|\$items/)
+    expect(await read(server, id, collections)).toMatchObject({ stopReason: 'aborted', interactiveUnavailable: true, content: [{ text: instructions }] })
+    await ask(server, id, collect)
+    const fallback = await read(server, id, collections)
+    expect(fallback).toMatchObject({ content: [{ text: 'The editor is unavailable. You can reply in text.' }] })
+    expect(fallback).not.toHaveProperty('interactiveUnavailable')
+    const zh = await server.request('GET', `${paths.session(id)}?${collections}`, undefined, { 'accept-language': 'zh' })
+    expect(await zh.text()).toContain('填写区不可用，可以直接回复文字。')
+  } finally {await server.close()}
+}, 15_000)
 
 test('Stop in the view does not expose the fragment or publish a partial program', async () => {
   const server = await boot(fixture([view], true), { env })
