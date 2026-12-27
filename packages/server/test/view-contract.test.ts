@@ -749,6 +749,7 @@ test('an entire redraw in reply to a field edit never overwrites the explicit ch
     expect(sent.id).toBe(initial.id)
     expect(values(sent).time).toBe('10:30')
     expect(await read(server, id)).not.toHaveProperty('bangentView')
+    expect(await read(server, id, collections)).not.toHaveProperty('interactiveUnavailable')
     for (const prompt of ['给个其他方案。', '再换一个。', '只动一处。', '还有其他选择吗？']) {
       await ask(server, id, prompt)
       expect(await current(server, id)).toEqual(sent)
@@ -839,6 +840,7 @@ test('later whole views cannot reset a confirmed draft, including its undo, afte
     await ask(server, id, '如果下午下雨呢？')
     expect(await current(server, id)).toEqual(accepted)
     expect(await read(server, id)).not.toHaveProperty('bangentView')
+    expect(await read(server, id, collections)).not.toHaveProperty('interactiveUnavailable')
     await ask(server, id, '现在几点出发？')
     await ask(server, id, '两人要多少面粉？')
     const local = await read(server, id)
@@ -873,7 +875,9 @@ const collectionEdit = (answer: CurrentAnswer, requestId: string, value: unknown
 })
 
 test('collection submission writes one ordered user message, retries by value, and survives cold replay and clearing', async () => {
-  const base = fixture([collectionReply, '请继续。', '两条均为连接用。', '第二条已核对。', '收到。', '没有剩余记录。'])
+  const redraw = collectionReply.replace(instructions, '两条均为连接用。')
+  const broken = collectionReply.replace('[]', '[1]')
+  const base = fixture([collectionReply, '请继续。', redraw, '第二条已核对。', broken, '没有剩余记录。'])
   let server = await boot(base, { env })
   try {
     const id = await server.session()
@@ -898,7 +902,9 @@ test('collection submission writes one ordered user message, retries by value, a
     expect(await Bun.file(file).text()).not.toMatch(/线缆|bangentChange/)
     const cursor = (await server.snapshot(id)).cursor ?? ''
     expect((await send(submit)).status).toBe(200)
-    await events(server, id, cursor, collections)
+    const replay = await events(server, id, cursor, collections)
+    expect(JSON.stringify(replay)).not.toMatch(/interactiveUnavailable|bangentView/)
+    expect(await read(server, id, collections)).toMatchObject({ content: [{ text: '两条均为连接用。' }] })
     const saved = await current(server, id, collections)
     expect(values(saved)).toEqual({ items: rows })
     expect(saved.revision).not.toBe(initial.revision)
@@ -918,6 +924,7 @@ test('collection submission writes one ordered user message, retries by value, a
     await server.close()
     server = await boot(base, { env })
     expect(await current(server, id, collections)).toEqual(saved)
+    expect(await read(server, id, collections)).not.toHaveProperty('interactiveUnavailable')
     expect((await send(collectionEdit(initial, 'inventory', rows.map(({ checked, text }) => ({ checked, text }))))).status).toBe(200)
     expect((await send(collectionEdit(initial, 'inventory', [...rows].reverse()))).status).toBe(409)
     expect((await send({ ...submit, requestId: 'late' })).status).toBe(409)
@@ -928,6 +935,7 @@ test('collection submission writes one ordered user message, retries by value, a
     const before = (await server.snapshot(id)).cursor ?? ''
     expect((await send(collectionEdit(saved, 'clear', []))).status).toBe(200)
     await events(server, id, before, collections)
+    expect(await read(server, id, collections)).toMatchObject({ interactiveUnavailable: true, content: [{ text: instructions }] })
     await ask(server, id, '还有多少？')
     expect(values(await current(server, id, collections))).toEqual({ items: [] })
     const log = parseTestBody<Array<{ collections: boolean; messages: Array<{ role: string; content: unknown }> }>>(await Bun.file(`${base}/requests.json`).text())
@@ -980,7 +988,7 @@ test('collection failures explicitly fall back without inventing a display for p
   const body = '填写区域已就绪。'
   const bad = collectionReply.replace(instructions, body)
   const code = '```html\n<label>登记<input></label>\n```'
-  const server = await boot(fixture([bad.replace('[]', '[1]'), bad.split('⟪/')[0], bad.replace('<marker>', '⟪stale:view⟫'), body, code, collectionReply.replace('器材', '选题')]), { env })
+  const server = await boot(fixture([bad.replace('[]', '[1]'), bad.split('⟪/')[0], bad.replace('<marker>', '⟪stale:view⟫'), body, code, collectionReply.replace(instructions, code), collectionReply.replace('器材', '选题')]), { env })
   try {
     const id = await server.session()
     for (let i = 0; i < 3; i++) {
@@ -999,7 +1007,11 @@ test('collection failures explicitly fall back without inventing a display for p
       expect(message).not.toHaveProperty('interactiveUnavailable')
       expect(message).not.toHaveProperty('bangentView')
     }
-    await ask(server, id, '选题我自己一个个录，稍后请按受众分组。')
+    await ask(server, id, '把登记页的 HTML 源码完整贴出来。')
+    const fenced = await read(server, id, collections)
+    expect(fenced).toMatchObject({ interactiveUnavailable: true, content: [{ text: code }] })
+    expect(fenced).not.toHaveProperty('bangentView')
+    await ask(server, id, '在聊天中给我一页让我逐条录入选题，稍后请按受众分组。')
     expect((await current(server, id, collections)).program).toBe(emptyList.replace('器材', '选题'))
   } finally {await server.close()}
 }, 20_000)
@@ -1018,13 +1030,17 @@ test('a confirmed collection cannot be rewritten by Pi or inherited by a detache
     expect(saved.values).toEqual([{ name: 'items', value: rows }])
     expect(saved.proposal).toBeUndefined()
     expect(await read(server, id, collections)).not.toHaveProperty('bangentProposal')
-    for (const prompt of ['先核对。', '再登记备选题目。']) {
-      await ask(server, id, prompt)
-      const message = await read(server, id, collections)
-      expect(message).toMatchObject({ interactiveUnavailable: true, content: [{ text: instructions }] })
-      expect(message).not.toHaveProperty('bangentView')
-      expect(await current(server, id, collections)).toEqual(saved)
-    }
+    await ask(server, id, '先核对。')
+    const repeated = await read(server, id, collections)
+    expect(repeated).toMatchObject({ content: [{ text: instructions }] })
+    expect(repeated).not.toHaveProperty('interactiveUnavailable')
+    expect(repeated).not.toHaveProperty('bangentView')
+    expect(await current(server, id, collections)).toEqual(saved)
+    await ask(server, id, '再登记备选题目。')
+    const detached = await read(server, id, collections)
+    expect(detached).toMatchObject({ interactiveUnavailable: true, content: [{ text: instructions }] })
+    expect(detached).not.toHaveProperty('bangentView')
+    expect(await current(server, id, collections)).toEqual(saved)
   } finally {await server.close()}
 }, 15_000)
 
