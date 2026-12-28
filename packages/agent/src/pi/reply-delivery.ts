@@ -37,6 +37,7 @@ function decode(call: ToolCall): Delivery | undefined {
 }
 
 type DeclarationSlots = {
+  input?: unknown; type?: unknown; parameters?: unknown
   config?: unknown; toolConfig?: unknown; context?: unknown; messages?: unknown; role?: unknown; toolsAdded?: unknown
   tools?: unknown; functionDeclarations?: unknown; function?: unknown; toolSpec?: unknown; name?: unknown; description?: unknown
 }
@@ -46,24 +47,37 @@ function object(value: unknown): value is DeclarationSlots {
 }
 
 // Only inspect the adapters' declaration slots. Text, history and tool results cannot attest a request.
-function declared(payload: unknown) {
+function declared(payload: unknown): boolean | 'responses' {
   if (!object(payload)) {return false}
   const options = object(payload.config) ? payload.config : object(payload.toolConfig) ? payload.toolConfig : payload
   const head: unknown = object(payload.context) && Array.isArray(payload.context.messages) ? payload.context.messages[0] : undefined
   const tools = object(head) && head.role === 'system' ? head.toolsAdded : options.tools
-  if (!Array.isArray(tools)) {return false}
-  const names = tools.flatMap((tool: unknown): Array<unknown> => {
+  const names = (Array.isArray(tools) ? tools : []).flatMap((tool: unknown): Array<unknown> => {
     if (!object(tool)) {return []}
     return Array.isArray(tool.functionDeclarations) ? tool.functionDeclarations : [tool.function ?? tool.toolSpec ?? tool]
   }).filter(tool => object(tool) && tool.name === reply.name)
-  return names.length === 1 && object(names[0]) && names[0].description === reply.description
+  // Pi puts the initial Responses declarations first. Later batches can redefine tools, never authorize this reply.
+  let additional = false
+  if (Array.isArray(payload.input)) {
+    for (const [index, item] of payload.input.entries()) {
+      if (!object(item) || item.type !== 'additional_tools' || !Array.isArray(item.tools)) {continue}
+      for (const tool of item.tools) {
+        if (!object(tool) || tool.name !== reply.name) {continue}
+        if (index !== 0 || item.role !== 'developer' || tool.type !== 'function' || !Bun.deepEquals(tool.parameters, reply.parameters)) {return false}
+        names.push(tool)
+        additional = true
+      }
+    }
+  }
+  if (names.length !== 1 || !object(names[0]) || names[0].description !== reply.description) {return false}
+  return additional ? 'responses' : true
 }
 
 /** A declaration on Pi's cloned provider context, never an executable tool (including in codemode). */
 export class ReplyDelivery {
   #collision = false
   #run?: AbortSignal
-  #sent = false
+  #sent: boolean | 'responses' = false
   #completed?: ToolCall
 
   offer({ messages }: ContextWithSystemEvent, run: AbortSignal | undefined) {
@@ -73,7 +87,7 @@ export class ReplyDelivery {
     this.#collision = getCurrentTools(messages).some(tool => tool.name === reply.name)
     const first = messages[0]
     if (!run || first?.role !== 'system' || this.#collision) {return}
-    first.toolsAdded = [...first.toolsAdded ?? [], reply]
+    first.toolsAdded = [...first.toolsAdded ?? [], structuredClone(reply)]
     this.#run = run
   }
 
@@ -89,7 +103,8 @@ export class ReplyDelivery {
   // Pi awaits message_end and replaces the message in place before collecting calls for execution.
   take(message: AssistantMessage, run: AbortSignal | undefined) {
     const completed = this.#completed
-    const authorized = this.#sent && run && this.#run === run && !run.aborted
+    const responses = message.api === 'openai-responses' || message.api === 'openai-codex-responses' || message.api === 'azure-openai-responses'
+    const authorized = (this.#sent === true || (this.#sent === 'responses' && responses)) && run && this.#run === run && !run.aborted
     this.#completed = undefined
     this.#run = undefined
     this.#sent = false
