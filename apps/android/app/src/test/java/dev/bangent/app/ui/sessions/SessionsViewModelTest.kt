@@ -18,6 +18,7 @@ import kotlinx.coroutines.ExecutorCoroutineDispatcher
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.callbackFlow
@@ -287,6 +288,148 @@ class SessionsViewModelTest {
             vm.state.first { it.error != null }
         }
         assertEquals("res:error_load_chats", failed.error)
+    }
+
+    @Test
+    fun deleteProjectThenOpenArchiveHomeFirst() = checkArchiveAfterDelete(archiveFirst = false)
+
+    @Test
+    fun deleteProjectThenOpenArchiveArchiveFirst() = checkArchiveAfterDelete(archiveFirst = true)
+
+    private fun checkArchiveAfterDelete(archiveFirst: Boolean) = runBlocking {
+        val deleted = AtomicBoolean(false)
+        val requests = Channel<RecordedRequest>(Channel.UNLIMITED)
+        val releaseHome = CountDownLatch(1).also { latches += it }
+        val releaseArchive = CountDownLatch(1).also { latches += it }
+        val server = startServer { request ->
+            val path = request.url.encodedPath
+            when {
+                path == "/api/projects" && request.method == "GET" -> MockResponse.Builder()
+                    .body("""{"projects":[{"id":"alpha","name":"Alpha"},{"id":"beta","name":"Beta"}]}""").build()
+                path == "/api/projects/alpha" && request.method == "DELETE" -> {
+                    deleted.set(true)
+                    MockResponse.Builder().code(204).build()
+                }
+                path == "/api/sessions" && request.headers["Accept"] == "text/event-stream" -> sseResponse(": keepalive\n\n")
+                path == "/api/sessions" && !deleted.get() -> MockResponse.Builder().body(
+                    """{"sessions":[
+                        {"id":"s1","title":"Alpha chat","project":"alpha","updatedAt":100},
+                        {"id":"s2","title":"Beta chat","project":"beta","updatedAt":200}
+                    ],"archivedCount":1}""",
+                ).build()
+                path == "/api/sessions" -> {
+                    requests.trySend(request)
+                    val archived = request.url.queryParameter("archived") == "1"
+                    val gate = if (archived) releaseArchive else releaseHome
+                    val response = MockResponse.Builder()
+                    when {
+                        !gate.await(5, TimeUnit.SECONDS) -> response.code(504)
+                        archived -> response.body(
+                            """{"sessions":[
+                                {"id":"s2","title":"Beta duplicate","project":"beta","updatedAt":200},
+                                {"id":"s-arch","title":"Old chat","project":"beta","archived":true,"updatedAt":50}
+                            ],"archivedCount":1}""",
+                        )
+                        request.url.queryParameter("before") == "c2" -> response.body(
+                            """{"sessions":[{"id":"s-more","title":"Page 2","project":"beta","updatedAt":25}]}""",
+                        )
+                        else -> response.body(
+                            """{"sessions":[{"id":"s2","title":"Beta refreshed","project":"beta","updatedAt":200}],"nextCursor":"c2","archivedCount":1}""",
+                        )
+                    }.build()
+                }
+                else -> MockResponse.Builder().code(404).build()
+            }
+        }
+        val vm = withContext(mainDispatcher) { createViewModel(server) }
+        withTimeout(5_000) {
+            vm.state.first { !it.loading && it.projects.size == 2 && it.sessions.map { s -> s.id }.toSet() == setOf("s1", "s2") }
+        }
+        val scope = vm.viewModelScope.coroutineContext[Job]!!
+        val background = scope.children.toSet()
+
+        fun trace(step: String) {
+            val state = vm.state.value
+            val order = if (archiveFirst) "archive-first" else "home-first"
+            println("[$order] $step: show=${state.showArchived} loading=${state.archivedLoading} cursor=${state.nextCursor} " +
+                "active=${state.activeVisible.map { it.id }} archived=${state.archivedVisible.map { it.id }} error=${state.error}")
+        }
+
+        suspend fun expectPage(name: String, vararg params: Pair<String, String>) {
+            trace("waiting for $name request")
+            val request = requests.receive()
+            assertEquals("GET", request.method)
+            val query = request.url.queryParameterNames.associateWith { request.url.queryParameter(it) }
+            assertEquals(name, 1 + params.size, request.url.querySize)
+            assertEquals(name, mapOf("limit" to "100", *params), query)
+            trace("received $name GET /api/sessions $query")
+        }
+
+        suspend fun returnHome() {
+            trace("releasing home")
+            releaseHome.countDown()
+            val home = vm.state.first { it.nextCursor == "c2" }
+            assertEquals("Beta refreshed", home.activeVisible.single().title)
+            trace("home consumed")
+        }
+
+        suspend fun returnArchive() {
+            trace("releasing archive")
+            releaseArchive.countDown()
+            val expanded = vm.state.first { it.showArchived && it.sessions.any { s -> s.id == "s-arch" } }
+            assertEquals(listOf("s-arch"), expanded.archivedVisible.map { it.id })
+            trace("archive consumed")
+        }
+
+        val settled = withTimeout(5_000) {
+            withContext(mainDispatcher) {
+                vm.setProject("alpha")
+                assertEquals(listOf("s1"), vm.state.value.activeVisible.map { it.id })
+                vm.deleteProject("alpha")
+            }
+            expectPage("home")
+            withContext(mainDispatcher) {
+                val state = vm.state.value
+                assertNull(state.project)
+                assertEquals(listOf("beta"), state.projects.map { it.id })
+                assertEquals(listOf("s2"), state.sessions.map { it.id })
+                vm.setShowArchived(true)
+            }
+            expectPage("archive", "archived" to "1")
+            // Both responses are held. Join the new work, not the long-lived SSE listener.
+            val loads = scope.children.filterNot { it in background }.toList()
+            if (archiveFirst) {
+                returnArchive()
+                returnHome()
+            } else {
+                returnHome()
+                returnArchive()
+            }
+            loads.forEach { it.join() }
+            trace("both settled")
+            vm.state.value
+        }
+        assertNull(settled.error)
+        assertNull(settled.project)
+        assertFalse(settled.loading || settled.refreshing || settled.loadingMore)
+        assertTrue(settled.showArchived)
+        assertFalse(settled.archivedLoading)
+        assertEquals(listOf("s2"), settled.activeVisible.map { it.id })
+        assertEquals(settled.sessions.size, settled.sessions.map { it.id }.toSet().size)
+        assertEquals("c2", settled.nextCursor)
+        assertEquals("archive after both responses", listOf("s-arch"), settled.archivedVisible.map { it.id })
+
+        val more = withTimeout(5_000) {
+            withContext(mainDispatcher) { vm.loadMore() }
+            expectPage("next", "before" to "c2")
+            vm.state.first { !it.loadingMore && it.sessions.any { s -> s.id == "s-more" } }
+        }
+        trace("next consumed")
+        assertNull(more.nextCursor)
+        assertTrue(more.showArchived)
+        assertEquals(listOf("s2", "s-more"), more.activeVisible.map { it.id })
+        assertEquals(listOf("s-arch"), more.archivedVisible.map { it.id })
+        assertTrue(requests.tryReceive().isFailure)
     }
 
     @Test
