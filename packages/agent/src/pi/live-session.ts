@@ -19,6 +19,7 @@ import { SandboxOperationError } from '@bangent/sandbox'
 import type { FirstMemory } from './first-memory'
 import { PiUi } from './ui'
 import { InteractiveReply } from './interactive-reply'
+import { privateUpdate } from './reply-delivery'
 import { ReplyStream } from '../sessions/readable-reply'
 import type { ReplyProjection } from '../sessions/readable-reply'
 
@@ -637,7 +638,9 @@ export class LiveSession {
     this.sessionFile = session.sessionFile ?? this.sessionFile
     this.sessionId = session.sessionId
     this.#unsubscribe?.()
-    this.#unsubscribe = session.subscribe((event) => this.#receive(this.#views.project(toRecord(event))))
+    this.#unsubscribe = session.subscribe(event => {
+      if (!privateUpdate(event)) {this.#receive(this.#views.project(toRecord(event)))}
+    })
     await session.bindExtensions({
       uiContext: this.#ui.context,
       mode: 'rpc',

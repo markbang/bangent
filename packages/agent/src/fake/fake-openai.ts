@@ -43,6 +43,7 @@ const textOf = (content: unknown): string =>
  *   [[http:N]]             -> HTTP N error body
  *   [[slow]]               -> 60 text deltas, 100 ms apart
  *   [[slow-start]]         -> the same stream, with a 3 second wait for its first chunk
+ *   [[delivery]]           -> one native final reply from a JSON fixture
  *   [[echo]]               -> the prompt itself, without the marker, as the reply
  *   [[stream-echo]]        -> the same, one line at a time
  *   anything else          -> text "ack: <prompt>", stop
@@ -100,6 +101,15 @@ export class FakeProvider {
       return this.sse(reply, [JSON.stringify({ memory_summary: `v1\n## User Profile\n## User preferences\n## General Tips\n## What's in Memory\n${fact}` })])
     }
     if (text.startsWith('[[decision: ')) {return this.sse(reply, ['OK'])}
+    if (last.role === 'user' && text.startsWith('[[delivery]]')) {
+      const name = 'bangent_reply'
+      if (!body.tools?.some(tool => tool.function.name === name)) {return new Response('Missing final reply capability.', { status: 400 })}
+      const raw = text.slice('[[delivery]]'.length)
+      const fixture: unknown = Bun.JSONC.parse(raw)
+      if (!fixture || typeof fixture !== 'object' || !('delivery' in fixture)) {return new Response('Invalid delivery fixture.', { status: 400 })}
+      const slow = 'stream' in fixture && fixture.stream === true
+      return this.sse(reply, [], { name, arguments: JSON.stringify(fixture.delivery) }, slow ? 150 : 0)
+    }
     const http = /\[\[http:(\d{3})\]\]/.exec(text)
     if (last.role !== 'tool' && http) {
       const status = Number(http[1])
@@ -140,7 +150,12 @@ export class FakeProvider {
       return { ...base, choices: [{ index: 0, delta, finish_reason: null }] }
     })
     if (toolCall) {
-      chunks.push({ ...base, choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: `call_${reply}`, type: 'function', function: { name: toolCall.name, arguments: '' } }] }, finish_reason: null }] }, { ...base, choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: toolCall.arguments } }] }, finish_reason: null }] })
+      chunks.push({ ...base, choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: `call_${reply}`, type: 'function', function: { name: toolCall.name, arguments: '' } }] }, finish_reason: null }] })
+      const width = delayMs ? Math.ceil(toolCall.arguments.length / 12) : toolCall.arguments.length
+      for (let start = 0; start < toolCall.arguments.length; start += width) {
+        const delta = { tool_calls: [{ index: 0, function: { arguments: toolCall.arguments.slice(start, start + width) } }] }
+        chunks.push({ ...base, choices: [{ index: 0, delta, finish_reason: null }] })
+      }
     }
     chunks.push({ ...base, choices: [{ index: 0, delta: {}, finish_reason: toolCall ? 'tool_calls' : 'stop' }] }, { ...base, choices: [], usage: { prompt_tokens: 10, completion_tokens: deltas.length, total_tokens: 10 + deltas.length } })
     const encoder = new TextEncoder()

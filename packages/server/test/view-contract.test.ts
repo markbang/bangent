@@ -18,8 +18,10 @@ const view = `${answer}\n<marker>\n${program}\n⟪/view⟫`
 const capable = 'compact=1&openui=2'
 const env = { BANGENT_PROVIDER: 'fake', BANGENT_MEMORY_IDLE_MS: '0' }
 
+type NativeReply = { delivery: { kind: 'view' | 'replace' | 'source'; text: string; program?: string } }
+
 // Script only the fake transport, by call index. The second request after a cold start goes through unchanged.
-function fixture(outputs: Array<string | null>, stream = false) {
+function fixture(outputs: Array<string | NativeReply | null>, stream = false) {
   const base = tempBase()
   put(`${agentDirOf(base)}/extensions/views.ts`, `export default function (pi) {
     const outputs = ${JSON.stringify(outputs)}
@@ -29,12 +31,15 @@ function fixture(outputs: Array<string | null>, stream = false) {
       const log = await requests.exists() ? await requests.json() : []
       const marker = JSON.stringify(payload.messages[0]).match(/⟪[0-9a-f-]+:view⟫/)?.[0]
       const messages = payload.messages.filter(m => m.role !== 'system' && m.role !== 'developer')
-      const output = outputs[log.length]?.replace('<marker>', marker)
-      log.push({ guided: !!marker, messages, output, collections: JSON.stringify(payload.messages[0]).includes('Collection('), composition: ['Row(', 'RadioGroup(', 'Checkbox(', '@Round('].every(s => JSON.stringify(payload.messages[0]).includes(s)) })
+      const next = outputs[log.length]
+      const output = typeof next === 'string' ? next.replace('<marker>', marker) : next
+      const guide = payload.tools?.find(tool => tool.function.name === 'bangent_reply')?.function.description ?? ''
+      log.push({ guided: !!marker, messages, output, collections: guide.includes('Collection('), composition: ['Row(', 'RadioGroup(', 'Checkbox(', '@Round('].every(s => guide.includes(s)) })
       await Bun.write(requests, JSON.stringify(log))
       if (!output) return
       const last = payload.messages.at(-1)
-      return { ...payload, messages: [...payload.messages.slice(0, -1), { ...last, content: '${stream ? '[[stream-echo]]' : '[[echo]]'}' + output }] }
+      const content = typeof output === 'string' ? '${stream ? '[[stream-echo]]' : '[[echo]]'}' + output : '[[delivery]]' + JSON.stringify({ ...output, stream: ${stream} })
+      return { ...payload, messages: [...payload.messages.slice(0, -1), { ...last, content }] }
     })
   }`)
   return base
@@ -69,6 +74,38 @@ async function ask(server: Booted, id: string, prompt: string, stop = false) {
   expect(JSON.stringify(seen.filter(({ record }) => record.type === 'message_update' || record.type === 'message_start'))).not.toMatch(/⟪|⟫|\$place/)
   return { cursor, seen }
 }
+
+test('a native final reply produces one Pi answer without a tool round or argument stream', async () => {
+  const program = 'root = Col([catalog])\n$books = []\ncatalog = Collection($books, "馆藏核对")'
+  const text = '也可逐行回复，并注明是否已核对。'
+  const base = fixture([{ delivery: { kind: 'view', text, program } }, null], true)
+  let server = await boot(base, { env })
+  try {
+    const id = await server.session()
+    const { cursor, seen } = await ask(server, id, '先让我逐条输入馆藏，稍后请按年代整理。')
+    const reply = { role: 'assistant', content: [{ type: 'text', text }], stopReason: 'stop', bangentView: { version: 2, program, id: expect.any(String) } }
+    expect(await read(server, id, collections)).toMatchObject(reply)
+    expect(JSON.stringify(seen)).not.toMatch(/bangent_reply|toolcall_|tool_execution_|\$books|Collection\(/)
+    const replay = await events(server, id, cursor, collections)
+    expect(JSON.stringify(replay.filter(({ record }) => record.type === 'message_update' || record.type === 'message_start'))).not.toMatch(/\$books|bangent_reply|Collection\(/)
+    expect(replay.filter(({ record }) => record.type === 'message_end' && record.message.role === 'assistant')).toMatchObject([{ record: { message: reply } }])
+    expect(await read(server, id, 'compact=1')).toMatchObject({ content: [{ text }] })
+    const file = server.pi.hosts.get(id)?.sessionFile
+    if (!file) {throw new Error('Missing Pi file')}
+    await server.close()
+    const disk = await Bun.file(file).text()
+    expect(disk).not.toMatch(/bangent_reply|toolCall|toolResult|⟪|⟫/)
+    expect(disk.trim().split('\n').map(line => parseTestBody(line))).toContainEqual(expect.objectContaining({ type: 'message', message: expect.objectContaining(reply) }))
+    server = await boot(base, { env })
+    expect(await read(server, id, collections)).toMatchObject(reply)
+    await ask(server, id, '先不要整理。')
+    const log = parseTestBody<Array<{ messages: Array<unknown>; collections: boolean }>>(await Bun.file(`${base}/requests.json`).text())
+    expect(log).toHaveLength(2)
+    expect(log[0].collections).toBe(true)
+    expect(log[1].messages).toContainEqual(expect.objectContaining({ role: 'assistant', content: text }))
+    expect(JSON.stringify(log[1].messages)).not.toMatch(/bangent_reply|bangentView|\$books|Collection\(/)
+  } finally {await server.close()}
+}, 20_000)
 
 test('one Pi reply survives disk and cold replay; the next provider request gets the answer alone', async () => {
   const base = fixture([view, null])
