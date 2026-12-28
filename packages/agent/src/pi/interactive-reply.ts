@@ -3,7 +3,7 @@ import type { SessionRecord } from '@bangent/protocol'
 import type { AssistantMessage } from '@earendil-works/pi-ai'
 import type { ExtensionFactory, SessionEntry } from '@earendil-works/pi-coding-agent'
 import { ReplyDelivery } from './reply-delivery'
-import { containsCollection, lineStart, listNotice, pendingProgram, programPrefix, programStart } from './printed-program'
+import { candidateStart, lineStart, listNotice, pendingProgram, programPrefix, standaloneCollection } from './printed-program'
 import { answerFacts, branchAnswer, replacement } from './current-answer'
 import type { AnswerWrite } from './current-answer'
 
@@ -125,7 +125,7 @@ export class InteractiveReply {
       const markerCut = at >= 0 ? at : pending < text.length && this.#marker.startsWith(text.slice(pending)) &&
         (text.length - pending > 1 || message.stopReason !== 'stop') ? pending : text.length
       const printed = text.slice(0, markerCut)
-      if (!this.#legacy && !message.content.some(part => part.type === 'toolCall') && containsCollection(printed)) {
+      if (!this.#legacy && !message.content.some(part => part.type === 'toolCall') && standaloneCollection(printed)) {
         if (message.stopReason === 'length') {
           return { message: { ...plain, content: [], stopReason: 'error' as const, rawStopReason: 'length',
             errorMessage: 'Incomplete interactive reply. You can reply in text. · 交互回复不完整，可以直接回复文字。' } }
@@ -139,7 +139,7 @@ export class InteractiveReply {
       }
       let cut = markerCut
       if (interrupted) {
-        const programAt = printed.search(programStart)
+        const programAt = candidateStart(printed)
         // A recognized envelope already disambiguates its preceding standalone answer.
         if (markerCut === text.length || programAt >= 0) {
           const limit = programAt < 0 ? pendingProgram(printed) : programAt
@@ -203,9 +203,10 @@ export class InteractiveReply {
     const prefix = this.#pending.leading ? '' : '_'
     const text = prefix + this.#pending.held + chunk
     const marker = this.#marker ? text.search(envelope) : -1
-    const program = this.#legacy ? -1 : text.search(programStart)
+    const candidate = !this.#legacy && this.#pending.first
+    const program = candidate ? candidateStart(text) : -1
     const envelopeLimit = marker >= 0 ? marker : this.#marker ? pendingStart(text) : text.length
-    const programLimit = program >= 0 ? program : this.#legacy ? text.length : pendingProgram(text)
+    const programLimit = program >= 0 ? program : candidate ? pendingProgram(text) : text.length
     const limit = Math.min(envelopeLimit, programLimit)
     // A confirmed last text slot can release a short plain answer, never a program or pending opening.
     const state = finalText && limit === text.length ? { ...this.#pending, first: false } : this.#pending

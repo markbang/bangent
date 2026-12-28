@@ -309,15 +309,22 @@ test('a complete unbound collection has a private, exact original, unlike identi
     const payload = { originalReplyId }
     expect((await server.request('POST', url, payload)).headers.get('cache-control')).toContain('no-store')
     expect(await original(server, id, message)).toEqual({ text })
-    expect((await server.request('POST', url, { originalReplyId: crypto.randomUUID() })).status).toBe(404)
-    expect((await server.request('POST', paths.originalReply(await server.session()), payload)).status).toBe(404)
-    expect((await server.request('POST', url, payload, { origin: 'http://other.test' })).status).toBe(403)
+    const missing = await server.request('POST', url, { originalReplyId: crypto.randomUUID() })
+    expect(missing.status).toBe(404)
+    expect(missing.headers.get('cache-control')).toContain('no-store')
+    const other = await server.request('POST', paths.originalReply(await server.session()), payload)
+    expect(other.status).toBe(404)
+    expect(await other.text()).toBe(await missing.text())
+    const crossOrigin = await server.request('POST', url, payload, { origin: 'http://other.test' })
+    expect(crossOrigin.status).toBe(403)
+    expect(crossOrigin.headers.get('cache-control')).toContain('no-store')
     const access = server.pi.platformAccess
     if (!access) {throw new Error('Missing platform access')}
     for (const key of ['', access.ownerKey, access.sessionKey(id)]) {
       const headers = { authorization: `Bearer ${key}`, [answerReaderHeader]: 'zh', 'content-type': 'application/json' }
       const response = await server.api.fetch(new Request(`http://localhost${url}`, { method: 'POST', headers, body: JSON.stringify(payload) }))
       expect([401, 403]).toContain(response.status)
+      expect(response.headers.get('cache-control')).toContain('no-store')
       expect(await response.text()).not.toMatch(privateText)
     }
     const file = server.pi.hosts.get(id)?.sessionFile
@@ -327,8 +334,8 @@ test('a complete unbound collection has a private, exact original, unlike identi
     expect(JSON.stringify(entries.filter(entry => entry.type !== 'custom'))).not.toMatch(privateText)
     server = await boot(base, { env })
     await shared()
-    expect(await read(server, id, collections)).toEqual(message)
     expect(await original(server, id, message)).toEqual({ text })
+    expect(await read(server, id, collections)).toEqual(message)
     await ask(server, id, '稍后再整理。')
     const log = parseTestBody<Array<{ messages: Array<unknown> }>>(await Bun.file(`${base}/requests.json`).text())
     expect(log).toHaveLength(2)
@@ -343,6 +350,56 @@ test('a complete unbound collection has a private, exact original, unlike identi
     expect((await server.snapshot(sourceId)).view.currentAnswer).toBeUndefined()
   } finally {await server.close()}
 }, 20_000)
+
+test('a collection inside a tutorial, multiple fences or a program string stays ordinary code', async () => {
+  const block = ['```text', emptyList, '```'].join('\n')
+  const examples = [
+    ['逐行解释和常见错误。'.repeat(90), block, ...Array.from({ length: 5 }, (_, i) => `步骤 ${i + 1}`)].join('\n'),
+    `${block}\n\nThen compile the example.`, `Intro\n\nNext paragraph\n${block}`,
+    ['```html', '<b>Example</b>', '```', block].join('\n'),
+    ['```js', 'const sample = `', emptyList, '`;', '```'].join('\n'),
+    ['start = """', emptyList, '"""'].join('\n'),
+    ['```shell', 'root = Col([books])', '$ ls -la', '```'].join('\n'),
+    ['```text', emptyList, '~~~'].join('\n'),
+  ]
+  const server = await boot(fixture(examples), { env })
+  try {
+    for (const text of examples) {
+      const id = await server.session()
+      const { seen } = await ask(server, id, collect)
+      const reply = await read(server, id, collections)
+      expect(reply).toMatchObject({ content: [{ text }], interactiveReply: false })
+      expect(JSON.stringify([seen, reply])).not.toMatch(/originalReplyId|bangentView|interactiveUnavailable/)
+      if (text.includes('$ ls') || text.length > 800) {
+        const streamed = seen.flatMap(({ record }) => record.type === 'message_update' && record.assistantMessageEvent.type === 'text_delta' ? [record.assistantMessageEvent.delta] : []).join('')
+        expect(streamed).toBe(text)
+      }
+    }
+  } finally {await server.close()}
+}, 20_000)
+
+test('a queued non-RPC reply has no authority to print or activate a standalone collection', async () => {
+  const text = `Ready:\n\n\`\`\`text\n${emptyList}\n\`\`\``
+  const base = fixture(['Noted.', text], true)
+  put(`${agentDirOf(base)}/extensions/next.ts`, `export default function (pi) {
+    let queued = false
+    pi.on('message_start', ({ message }) => {
+      if (queued || message.role !== 'assistant') return
+      queued = true
+      pi.sendUserMessage('Extension follow-up', { deliverAs: 'followUp' })
+    })
+  }`)
+  const server = await boot(base, { env })
+  try {
+    const id = await server.session()
+    const { seen } = await ask(server, id, task)
+    expect(JSON.stringify(seen)).not.toMatch(/Ready:|```|\$items|Collection\(|bangentView|originalReplyId/)
+    const reply = await read(server, id, collections)
+    expect(await original(server, id, reply)).toEqual({ text })
+    const calls = parseTestBody<Array<{ collections: boolean }>>(await Bun.file(`${base}/requests.json`).text())
+    expect(calls.map(item => item.collections)).toEqual([true, false])
+  } finally {await server.close()}
+}, 15_000)
 
 test('Stop at an opening or inside an unbound collection keeps the empty frame out of a cold session', async () => {
   const reply = ['填写表已就绪。', '', '~~~text', emptyList, '~~~'].join('\n')

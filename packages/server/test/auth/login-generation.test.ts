@@ -57,6 +57,36 @@ async function conflict(response: Response) {
   expect(await response.json()).toEqual({ error: { code: 'login-changed', message: expect.stringMatching(/update.*sign in/i) } })
 }
 
+test('the original reply cannot outlive its login, even when the agent has already responded', async () => {
+  const auth = new AuthService({ path: ':memory:' })
+  services.push(auth)
+  const started = Promise.withResolvers<void>()
+  const finish = Promise.withResolvers<void>()
+  const app = createChatApp({ auth, access: new PlatformAccess(), agent: async () => new Response(new ReadableStream({
+    async start(controller) {
+      started.resolve()
+      await finish.promise
+      controller.enqueue(new TextEncoder().encode('{"text":"Private answer"}'))
+      controller.close()
+    },
+  })) })
+  const post = (path: string, headers: Record<string, string>, body = '{}') =>
+    app.fetch(new Request(origin + path, { method: 'POST', headers: { origin, ...headers }, body }))
+  const login = binding(await post(paths.setup, {}, credentials))
+  const path = paths.originalReply('retained')
+  const missing = await post(path, { cookie: login.cookie, [loginGenerationHeader]: login[loginGenerationHeader] })
+  expect(missing.status).toBe(403)
+  expect(missing.headers.get('cache-control')).toContain('no-store')
+  const read = post(path, login)
+  await started.promise
+  expect((await post(paths.revokeLogin, login)).status).toBe(200)
+  finish.resolve()
+  await conflict(await read)
+  const denied = await post(path, login)
+  expect(denied.status).toBe(401)
+  expect(denied.headers.get('cache-control')).toContain('no-store')
+})
+
 test('all Cookie writes check the initiating login before reading the body, forwarding, renewing or revoking', async () => {
   let now = 100_000
   const path = join(tempBase(), 'auth.sqlite')
@@ -67,7 +97,7 @@ test('all Cookie writes check the initiating login before reading the body, forw
   const id = 'session-a'
   const writes = {
     POST: [paths.login, paths.setup, paths.logout, paths.revokeLogin, paths.sessions, paths.projects, paths.extensions,
-      paths.acknowledgeResult(id), paths.restore(id), paths.search(id), paths.prompt(id), paths.memoryCheck(id),
+      paths.acknowledgeResult(id), paths.restore(id), paths.search(id), paths.originalReply(id), paths.prompt(id), paths.memoryCheck(id),
       paths.bash(id), paths.abort(id), paths.model(id), paths.thinking(id), paths.compact(id), paths.fork(id),
       paths.clone(id), paths.ui(id, 'choice'), paths.trust(id), paths.attachments(id), paths.attachmentUploads(id), paths.fileCheck(id)],
     PUT: [paths.settingsProvider('provider'), paths.settingsModel, paths.settingsModelOverrides, paths.draft(id)],

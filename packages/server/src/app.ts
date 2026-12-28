@@ -246,6 +246,10 @@ export function createChatApp({ auth, access, agent, diagnosticsTimeoutMs = DEFA
   // A transcript snapshot leaves here compressed; the session stream carries `no-transform` and passes through untouched.
   app.use(compress())
   app.get('/api/shared/sessions/:id', (c) => agent(c.req.raw))
+  app.use('/api/sessions/:id/original-reply', async (c, next) => {
+    await next()
+    if (!c.res.headers.get('cache-control')?.includes('no-store')) {c.header('cache-control', 'private, no-store')}
+  })
   app.use('*', requireOwner(auth, access))
   app.get(paths.health, (c) => c.json({ ok: true }))
 
@@ -304,6 +308,18 @@ export function createChatApp({ auth, access, agent, diagnosticsTimeoutMs = DEFA
       return c.json(degradedDiagnostics(startedAt, agentLatencyMs, result.timedOut))
     }
     return c.json(sanitizeAgentDiagnostics(result.body, startedAt, agentLatencyMs))
+  })
+
+  app.post('/api/sessions/:id/original-reply', async c => {
+    const login = currentSession(c)
+    if (!login) {return c.body(null, 403)}
+    const owner = c.get('user').id
+    const response = await agent(c.req.raw, owner)
+    if (!response.ok) {return response}
+    // A slow read must not outlive the login that requested it.
+    const body = await response.arrayBuffer()
+    if (auth.authenticate(login)?.user.id !== owner || auth.ownerId() !== owner) {return loginChanged(c)}
+    return new Response(body, { headers: response.headers })
   })
 
   app.post('/api/sessions/:id/memory-check', async c => {
