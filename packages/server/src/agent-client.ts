@@ -26,8 +26,8 @@ export function agentClient(origin: string, authorization: string, send: (reques
     if (owner && request.method === 'GET' && /^\/api\/sessions\/[^/]+(?:\/(?:events|history))?$/.test(incoming.pathname)) {
       headers.set('accept-language', replyLanguage(request.headers))
     }
-    // Only the authenticated browser can authorize answer changes. A tool may read or prompt without that right.
-    if (owner && !request.headers.has('authorization') && /^\/api\/sessions\/[^/]+(?:\/(?:events|history|prompt|answer))?$/.test(incoming.pathname)) {
+    // Only the authenticated browser can authorize answer changes or open a withheld reply.
+    if (owner && !request.headers.has('authorization') && /^\/api\/sessions\/[^/]+(?:\/(?:events|history|prompt|answer|original-reply))?$/.test(incoming.pathname)) {
       headers.set(answerReaderHeader, replyLanguage(request.headers))
     }
     if (memoryPage) {

@@ -1,4 +1,5 @@
 import { afterEach, expect, spyOn, test } from 'bun:test'
+import { createClient } from '@bangent/sdk'
 import { answerEditText, answerReaderHeader, applyRecord, loginGenerationHeader, paths } from '@bangent/protocol'
 import type { AttachmentAnswer, CurrentAnswer, ForkPoints, SessionAnswer, SessionHistory, SessionSearchAnswer, SessionSnapshot } from '@bangent/protocol'
 import { agentDirOf, boot, cleanup, follow, frames, parseTestBody, put, tempBase } from './helpers'
@@ -177,13 +178,16 @@ test('a program printed before native delivery is withheld across deltas, snapsh
         const deltas = updates.flatMap(record => record.type === 'message_update' && record.assistantMessageEvent.type === 'text_delta' ? [record.assistantMessageEvent.delta] : [])
         const streamed = deltas.join('')
         if (scenario === 'ordinary') {expect(streamed).toBe(ordinary)}
-        else if (scenario === 'markdown') {expect(streamed).toBe(opening)}
-        else {expect(opening.startsWith(streamed)).toBe(true)}
-        expect(JSON.stringify(updates)).not.toMatch(/root = Col\(|\$items|Collection\(|bangent_reply/)
+        else {expect(streamed).toBe('')}
+        expect(JSON.stringify(updates)).not.toMatch(/核对展品|```text|root = Col\(|\$items|Collection\(|bangent_reply/)
       }
       const last = await read(server, id, collections)
       if (scenario === 'view') {
         expect(last).toMatchObject({ content: [{ text: instructions }], bangentView: { program: emptyList } })
+      } else if (scenario === 'markdown') {
+        expect(last).toMatchObject({ content: [{ text: listNotice }], originalReplyId: expect.any(String) })
+        expect(last).not.toHaveProperty('bangentView')
+        expect(await original(server, id, last)).toEqual({ text: preamble })
       } else {
         const text = scenario === 'failure' ? 'The editor is unavailable. You can reply in text.' : scenario === 'ordinary' ? ordinary : preamble
         expect(last).toMatchObject({ content: [{ text }] })
@@ -204,13 +208,13 @@ test('Stop inside a printed program cannot release the withheld source before a 
     let deltas = 0
     const mid = await follow(server, id, (_, record) => record.type === 'message_update' && record.assistantMessageEvent.type === 'text_delta' && ++deltas === preamble.indexOf('$items') + 5, { from })
     const live = await server.snapshot(id)
-    expect(live.view.streaming).toMatchObject({ role: 'assistant', content: [{ text: '```text\n' }] })
+    expect(live.view.streaming).toMatchObject({ role: 'assistant', content: [{ text: '' }] })
     expect((await server.call('POST', `/api/sessions/${id}/abort`, {})).status).toBe(200)
     const replay = await events(server, id, from.cursor ?? '', collections)
     expect(await read(server, id, collections)).toMatchObject({ stopReason: 'aborted' })
     const file = server.pi.hosts.get(id)?.sessionFile
     if (!file) {throw new Error('Missing Pi file')}
-    expect(JSON.stringify([mid.records, live, replay, await server.snapshot(id), await Bun.file(file).text()])).not.toMatch(/root = Col|\$item|bangentView|bangent_reply/)
+    expect(JSON.stringify([mid.records, live, replay, await server.snapshot(id), await Bun.file(file).text()])).not.toMatch(/```|root = Col|\$item|bangentView|bangent_reply|originalReplyId/)
   } finally {await server.close()}
 }, 20_000)
 
@@ -250,22 +254,151 @@ test('failed native replies disclose neither claims nor arguments and do not exe
   } finally {await server.close()}
 }, 20_000)
 
-test('source and the same unbound Markdown are complete code, never a display attempt', async () => {
-  const text = ['请逐条核对。', '', '```text', emptyList, '```'].join('\n')
-  const base = fixture([text, { preamble: '源码如下：', delivery: { kind: 'source', text } }])
-  const server = await boot(base, { env })
+const listNotice = 'The list wasn’t displayed. You can enter one item per line.'
+
+function original(server: Booted, id: string, message: Awaited<ReturnType<typeof read>>) {
+  if (message?.role !== 'assistant' || !message.originalReplyId) {throw new Error('Missing original reply reference')}
+  const client = createClient({ fetch: (url, init) => server.app.fetch(new Request(`http://localhost${url}`, init)) })
+  return client.sessions.originalReply(id, message.originalReplyId)
+}
+
+test('a complete unbound collection has a private, exact original, unlike identical explicit source', async () => {
+  const text = ['录入区已就绪。', '', '```text', emptyList, '```'].join('\n')
+  const base = fixture([text, null, { preamble: '源码如下：', delivery: { kind: 'source', text } }], true)
+  let server = await boot(base, { env })
   try {
-    for (const prompt of [collect, '请直接给出同一段程序的完整源码，保留围栏。']) {
+    const id = await server.session()
+    const { cursor, seen } = await ask(server, id, collect)
+    const message = await read(server, id, collections)
+    expect(message).toMatchObject({ interactiveReply: false, content: [{ type: 'text', text: listNotice }], stopReason: 'stop', originalReplyId: expect.any(String) })
+    if (message?.role !== 'assistant' || !message.originalReplyId) {throw new Error('Missing original reply reference')}
+    const { originalReplyId } = message
+    const path = paths.session(id)
+    const replay = await events(server, id, cursor, collections)
+    expect(replay.map(frame => frame.record)).toContainEqual(expect.objectContaining({ type: 'message_end', message }))
+    const privateText = /录入区已就绪|```|root =|\$items|Collection\(|bangentView|interactiveUnavailable|bangent_reply|toolcall_/
+    expect(JSON.stringify([message, seen, replay, server.logs])).not.toMatch(privateText)
+    const zh = await server.request('GET', `${path}?${collections}`, undefined, { 'accept-language': 'zh-CN' })
+    expect(await zh.text()).toContain('清单未显示，可直接逐行输入。')
+    const hit = (await server.call<SessionSearchAnswer>('POST', paths.search(id), { query: 'displayed' })).body.hits[0]
+    for (const direction of [`before=${hit.before}`, `after=${hit.before.split(':')[0]}:${hit.messageIndex}`]) {
+      const page = await server.call<SessionHistory>('GET', `${paths.history(id)}?${direction}&${collections}`)
+      expect(page.body.messages.at(-1)).toEqual(message)
+    }
+    for (const query of ['已就绪', '$items']) {
+      expect((await server.call<SessionSearchAnswer>('POST', paths.search(id), { query })).body.hits).toEqual([])
+    }
+    for (const mode of ['', 'compact=1', 'compact=1&openui=1', capable, `${collections}&trace=summary`, `${collections}&collections=1`]) {
+      const snapshot = (await server.call<SessionSnapshot>('GET', `${path}?${mode}`)).body
+      expect(snapshot.view.currentAnswer).toBeUndefined()
+      const visible = JSON.stringify([snapshot, await events(server, id, cursor, mode)])
+      expect(visible).toContain(listNotice)
+      expect(visible).not.toMatch(privateText)
+      expect(visible).not.toContain(originalReplyId)
+    }
+    expect((await server.call('PATCH', path, { shared: true })).status).toBe(200)
+    const shared = async () => {
+      const result = await server.api.fetch(new Request(`http://localhost${paths.sharedSession(id)}?${collections}`))
+      const contents = await result.text()
+      expect(contents).toContain(listNotice)
+      expect(contents).not.toMatch(privateText)
+      expect(contents).not.toContain(originalReplyId)
+    }
+    await shared()
+    const url = paths.originalReply(id)
+    const payload = { originalReplyId }
+    expect((await server.request('POST', url, payload)).headers.get('cache-control')).toContain('no-store')
+    expect(await original(server, id, message)).toEqual({ text })
+    expect((await server.request('POST', url, { originalReplyId: crypto.randomUUID() })).status).toBe(404)
+    expect((await server.request('POST', paths.originalReply(await server.session()), payload)).status).toBe(404)
+    expect((await server.request('POST', url, payload, { origin: 'http://other.test' })).status).toBe(403)
+    const access = server.pi.platformAccess
+    if (!access) {throw new Error('Missing platform access')}
+    for (const key of ['', access.ownerKey, access.sessionKey(id)]) {
+      const headers = { authorization: `Bearer ${key}`, [answerReaderHeader]: 'zh', 'content-type': 'application/json' }
+      const response = await server.api.fetch(new Request(`http://localhost${url}`, { method: 'POST', headers, body: JSON.stringify(payload) }))
+      expect([401, 403]).toContain(response.status)
+      expect(await response.text()).not.toMatch(privateText)
+    }
+    const file = server.pi.hosts.get(id)?.sessionFile
+    if (!file) {throw new Error('Missing Pi file')}
+    await server.close()
+    const entries = (await Bun.file(file).text()).trim().split('\n').map(line => parseTestBody<{ type: string }>(line))
+    expect(JSON.stringify(entries.filter(entry => entry.type !== 'custom'))).not.toMatch(privateText)
+    server = await boot(base, { env })
+    await shared()
+    expect(await read(server, id, collections)).toEqual(message)
+    expect(await original(server, id, message)).toEqual({ text })
+    await ask(server, id, '稍后再整理。')
+    const log = parseTestBody<Array<{ messages: Array<unknown> }>>(await Bun.file(`${base}/requests.json`).text())
+    expect(log).toHaveLength(2)
+    expect(JSON.stringify(log[1].messages)).not.toMatch(privateText)
+    expect(JSON.stringify(log[1].messages)).not.toContain(originalReplyId)
+    const sourceId = await server.session()
+    const source = await ask(server, sourceId, '请直接给出同一段程序的完整源码，保留围栏。')
+    const literal = await read(server, sourceId, collections)
+    expect(literal).toMatchObject({ interactiveReply: false, content: [{ text }], stopReason: 'stop' })
+    expect(JSON.stringify([literal, source.seen])).not.toMatch(/bangentView|interactiveUnavailable|bangent_reply|toolcall_|originalReplyId/)
+    expect(await read(server, sourceId, 'compact=1')).toMatchObject({ content: [{ text }] })
+    expect((await server.snapshot(sourceId)).view.currentAnswer).toBeUndefined()
+  } finally {await server.close()}
+}, 20_000)
+
+test('Stop at an opening or inside an unbound collection keeps the empty frame out of a cold session', async () => {
+  const reply = ['填写表已就绪。', '', '~~~text', emptyList, '~~~'].join('\n')
+  const base = fixture([reply, reply], true)
+  let server = await boot(base, { env })
+  try {
+    for (const stopAt of [3, 5]) {
       const id = await server.session()
-      const { seen } = await ask(server, id, prompt)
-      const message = await read(server, id, collections)
-      expect(message).toMatchObject({ interactiveReply: false, content: [{ text }], stopReason: 'stop' })
-      expect(JSON.stringify([message, seen])).not.toMatch(/bangentView|interactiveUnavailable|bangent_reply|toolcall_/)
-      expect(await read(server, id, 'compact=1')).toMatchObject({ content: [{ text }] })
-      expect((await server.call<SessionSnapshot>('GET', `${paths.session(id)}?${collections}`)).body.view.currentAnswer).toBeUndefined()
+      const from = await server.snapshot(id)
+      await server.prompt(id, collect)
+      let deltas = 0
+      const mid = await follow(server, id, (_, record) => record.type === 'message_update' && record.assistantMessageEvent.type === 'text_delta' && ++deltas === stopAt, { from })
+      const live = await server.snapshot(id)
+      expect((await server.call('POST', paths.abort(id), {})).status).toBe(200)
+      const replay = await events(server, id, from.cursor ?? '', collections)
+      const final = await read(server, id, collections)
+      expect(final).toMatchObject({ stopReason: 'aborted' })
+      expect(JSON.stringify([mid.records, live, replay, final])).not.toMatch(/已就绪|~|root =|\$items|originalReplyId|bangentView/)
+      await server.close()
+      server = await boot(base, { env })
+      expect(await read(server, id, collections)).toEqual(final)
     }
   } finally {await server.close()}
-}, 15_000)
+}, 20_000)
+
+test('without an offered capability only a parsed collection is withheld; rewinding retires its reference', async () => {
+  const code = ['```text', emptyList.replace('[]', '[1]'), '```'].join('\n')
+  const text = emptyList.replaceAll('\n', '\r\n')
+  const base = fixture([code, text])
+  put(`${agentDirOf(base)}/extensions/collision.ts`, `export default function (pi) {
+    pi.registerTool({ name: 'bangent_reply', label: 'Test', description: 'A user extension',
+      parameters: { type: 'object', properties: {} }, async execute() { throw Error('Not called') } })
+    pi.registerCommand('rewind', { handler: async (_, ctx) => {
+      const last = ctx.sessionManager.getBranch().findLast(e => e.type === 'message' && e.message.role === 'user')
+      await ctx.navigateTree(last.id)
+    } })
+    pi.on('message_end', ({ message }) => {
+      if (message.role === 'assistant' && message.content[0]?.text?.startsWith('root')) message.content[0].text += '  \\r\\n'
+    })
+  }`)
+  const server = await boot(base, { env })
+  try {
+    const id = await server.session()
+    await ask(server, id, collect)
+    expect(await read(server, id, collections)).toMatchObject({ content: [{ text: code }] })
+    const { seen } = await ask(server, id, '直接给完整代码。')
+    expect(JSON.stringify(seen)).not.toMatch(/Collection\(|\$items|bangentView/)
+    const message = await read(server, id, collections)
+    expect(await original(server, id, message)).toEqual({ text: `${text}  \r\n` })
+    const log = parseTestBody<Array<{ guided: boolean }>>(await Bun.file(`${base}/requests.json`).text())
+    expect(log.map(request => request.guided)).toEqual([false, false])
+    expect((await server.prompt(id, '/rewind')).status).toBe(200)
+    expect(await read(server, id, collections)).toMatchObject({ content: [{ text: code }] })
+    await expect(original(server, id, message)).rejects.toMatchObject({ status: 404 })
+  } finally {await server.close()}
+}, 20_000)
 
 test('Stop during native delivery cannot publish a program or authorize the following answer', async () => {
   const base = fixture([{ delivery: { kind: 'view', text: '假称成功', program: emptyList } }, 'Plain.'], true)
@@ -1027,7 +1160,7 @@ test('rewind keeps abandoned answer writes out of the new branch and its provide
 }, 15_000)
 
 test('only readable exchanges reach the memory extractor, including confirmation but not the view or a local draft', async () => {
-  const base = fixture([trip, proposal, '好的。'])
+  const base = fixture([trip, proposal, '好的。', `备用录入表。\n${emptyList}`])
   const server = await boot(base, { env: { ...env, BANGENT_MEMORY_IDLE_MS: '5' } })
   try {
     const memory = server.pi.memory
@@ -1035,7 +1168,7 @@ test('only readable exchanges reach the memory extractor, including confirmation
     const ready = Promise.withResolvers<string>()
     const capture = spyOn(memory.engine, 'remember').mockImplementation(async (_scope, _ctx, _id, conversation) => {
       const transcript = conversation()
-      if (transcript.includes('Applied:')) {ready.resolve(transcript)}
+      if (transcript.includes('Applied:') && transcript.includes(listNotice)) {ready.resolve(transcript)}
     })
     server.pi.projects.create('Garden')
     const id = await server.session('Garden')
@@ -1047,12 +1180,13 @@ test('only readable exchanges reach the memory extractor, including confirmation
     const accept = { ...baseline(proposed), action: 'accept', proposalId: proposed.proposal?.proposalId, requestId: 'ok' }
     expect((await server.call('POST', paths.answer(id), accept)).status).toBe(200)
     await ask(server, id, '收到。')
+    await ask(server, id, '我还要增加几行。')
     const transcript = await ready.promise
     capture.mockRestore()
     expect(transcript).toContain('assistant: 建议下午改去茶室')
     expect(transcript).toContain('user: Applied: 下午：去茶室')
     expect(transcript).not.toMatch(privateDraft)
-    expect(transcript).not.toMatch(/尚未发出|Current draft facts/)
+    expect(transcript).not.toMatch(/尚未发出|Current draft facts|备用录入表|originalReplyId|\$items|Collection\(/)
   } finally {await server.close()}
 }, 15_000)
 

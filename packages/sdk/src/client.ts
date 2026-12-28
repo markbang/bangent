@@ -211,6 +211,9 @@ export function createClient({ baseUrl = '', collections, fetch: send = (input, 
         read<SessionHistoryAfter>(`${paths.history(sessionId)}${transcriptQuery({ compact, openUI, traceEpoch, collections }, { after })}`, options),
       search: (sessionId: string, body: SessionSearchBody, options?: CallOptions) =>
         read<SessionSearchAnswer>(paths.search(sessionId), jsonBody('POST', body, options)),
+      /** Only on explicit request. Display as inert text, never as part of the conversation. */
+      originalReply: (sessionId: string, originalReplyId: string, options?: CallOptions) =>
+        read<{ text: string }>(paths.originalReply(sessionId), jsonBody('POST', { originalReplyId }, options)),
       toolResult: (sessionId: string, callId: string, options?: CallOptions) => read<ToolResult>(paths.toolResult(sessionId, callId), options),
       /** The session's records after `cursor`; ends with `bangent_reset` when the cursor cannot be continued. */
       async *events(sessionId: string, cursor: string, { compact, openUI, ...options }: TranscriptOptions = {}): AsyncGenerator<StreamedRecord> {

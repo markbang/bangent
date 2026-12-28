@@ -30,6 +30,8 @@ export type AssistantMessage = {
   interactiveReply?: boolean
   /** A recognized display attempt failed; keep the prose and offer a plain-text reply. */
   interactiveUnavailable?: true
+  /** Owner-only handle to a withheld reply, never display data or source. */
+  originalReplyId?: string
   /** Validated display data. Never part of the assistant's answer or next model context. */
   bangentView?: { version: 2; program: string; id?: string }
   bangentProposal?: AnswerProposal

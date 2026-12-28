@@ -3,9 +3,11 @@ import type { SessionRecord } from '@bangent/protocol'
 import type { AssistantMessage } from '@earendil-works/pi-ai'
 import type { ExtensionFactory, SessionEntry } from '@earendil-works/pi-coding-agent'
 import { ReplyDelivery } from './reply-delivery'
+import { containsCollection, lineStart, listNotice, pendingProgram, programPrefix, programStart } from './printed-program'
 import { answerFacts, branchAnswer, replacement } from './current-answer'
 import type { AnswerWrite } from './current-answer'
 
+export const originalEntry = 'bangent_original_reply'
 const close = '⟪/view⟫'
 
 const guide = `Answer in the user's language. Use Markdown alone for simple facts, brief answers, translation, code, examples and anything that does not benefit from local adjustments. Keep requested code complete. For requested local view source itself use bangent_reply with kind source. For a separate web page or file, create or edit it with the appropriate tools.
@@ -17,22 +19,6 @@ Reserved compatibility delimiters; do not emit:`
 
 // Drop recognizable but stale or mistyped envelopes too; only the exact run marker authorizes a view.
 const envelope = /⟪(?:[^⟪⟫\r\n]{0,64}:view|[0-9a-f]{8}-[0-9a-f-]{12,}|\/view)/i
-// A v2 program starts with a Col root followed by a field default. This is a stream hold, not authorization.
-const programStart = /^[ \t]*root[ \t]*=[ \t]*Col[ \t]*\([ \t]*\[[^\r\n]{1,512}\][ \t]*\)[ \t]*\r?\n[ \t]*\$/m
-const lineStart = { held: '', leading: true }
-function pendingProgram(text: string, interrupted = false) {
-  const tail = /(?:^|[\r\n])[ \t]*(r[^\r\n]{0,511})(?:\r?\n[ \t]{0,512})?\r?$/.exec(text)
-  if (!tail) {return text.length}
-  const line = tail[1].replaceAll(/[ \t]/g, '')
-  const start = 'root=Col(['
-  return line.startsWith(start) || (!interrupted && start.startsWith(line)) ? tail.index + tail[0].indexOf('r') : text.length
-}
-
-function boundary(text: string, guard: boolean) {
-  const marker = text.search(envelope)
-  const program = guard ? text.search(programStart) : -1
-  return marker < 0 ? program : program < 0 ? marker : Math.min(marker, program)
-}
 
 function pendingStart(text: string) {
   const tail = text.lastIndexOf('⟪')
@@ -78,6 +64,7 @@ export class InteractiveReply {
           Reflect.deleteProperty(message, 'bangentProposal')
           Reflect.deleteProperty(message, 'interactiveReply')
           Reflect.deleteProperty(message, 'interactiveUnavailable')
+          Reflect.deleteProperty(message, 'originalReplyId')
         }
       }
       const facts = answerFacts(ctx.sessionManager.getBranch())
@@ -109,6 +96,7 @@ export class InteractiveReply {
       Reflect.deleteProperty(plain, 'bangentView')
       Reflect.deleteProperty(plain, 'bangentProposal')
       Reflect.deleteProperty(plain, 'interactiveUnavailable')
+      Reflect.deleteProperty(plain, 'originalReplyId')
       if (delivery !== undefined) {
         const { rawStopReason: _reason, errorMessage: _error, diagnostics: _diagnostics, ...safe } = plain
         const clean = { ...safe, interactiveReply: false, content: [] }
@@ -130,15 +118,31 @@ export class InteractiveReply {
         }
         return this.#view(answer, branch, delivery.program, failed.message)
       }
-      if (!this.#marker) {return { message: plain }}
       const text = message.content.filter(part => part.type === 'text').map(part => part.text).join('')
       const interrupted = !this.#legacy && (message.stopReason === 'aborted' || message.stopReason === 'error')
-      const at = text.search(envelope)
+      const at = this.#marker ? text.search(envelope) : -1
       const pending = pendingStart(text)
       const markerCut = at >= 0 ? at : pending < text.length && this.#marker.startsWith(text.slice(pending)) &&
         (text.length - pending > 1 || message.stopReason !== 'stop') ? pending : text.length
-      const programAt = interrupted ? text.search(programStart) : -1
-      const cut = interrupted ? Math.min(markerCut, programAt < 0 ? pendingProgram(text, true) : programAt) : markerCut
+      const printed = text.slice(0, markerCut)
+      if (!this.#legacy && !message.content.some(part => part.type === 'toolCall') && containsCollection(printed)) {
+        if (message.stopReason === 'length') {
+          return { message: { ...plain, content: [], stopReason: 'error' as const, rawStopReason: 'length',
+            errorMessage: 'Incomplete interactive reply. You can reply in text. · 交互回复不完整，可以直接回复文字。' } }
+        }
+        if (message.stopReason === 'stop') {
+          const originalReplyId = crypto.randomUUID()
+          pi.appendEntry(originalEntry, { id: originalReplyId, text: printed })
+          const content = [{ type: 'text' as const, text: listNotice }]
+          return { message: { ...plain, interactiveReply: false, originalReplyId, content } }
+        }
+      }
+      let cut = markerCut
+      if (interrupted) {
+        const programAt = printed.search(programStart)
+        const limit = programAt < 0 ? pendingProgram(printed) : programAt
+        cut = programPrefix(printed.slice(0, limit), lineStart, limit === printed.length).cut
+      }
       if (cut === text.length) {return { message: plain }}
       const body = text.slice(0, cut).trimEnd()
       let remaining = body.length
@@ -185,7 +189,7 @@ export class InteractiveReply {
   }
 
   // Pi replaces the current text slot at text_end. Restart it with the previous slot's held prefix.
-  #visible(index: number, chunk: string, replace: boolean) {
+  #visible(index: number, chunk: string, replace: boolean, finalText = false) {
     if (this.#slot !== index) {
       this.#slot = index
       this.#before = this.#pending
@@ -195,31 +199,39 @@ export class InteractiveReply {
     // A chunk can begin mid-line. Keep the anchor context without retaining the preceding answer.
     const prefix = this.#pending.leading ? '' : '_'
     const text = prefix + this.#pending.held + chunk
-    const at = boundary(text, !this.#legacy)
-    const cut = at < 0 ? Math.min(pendingStart(text), this.#legacy ? text.length : pendingProgram(text)) : at
+    const marker = this.#marker ? text.search(envelope) : -1
+    const program = this.#legacy ? -1 : text.search(programStart)
+    const envelopeLimit = marker >= 0 ? marker : this.#marker ? pendingStart(text) : text.length
+    const programLimit = program >= 0 ? program : this.#legacy ? text.length : pendingProgram(text)
+    const limit = Math.min(envelopeLimit, programLimit)
+    // A confirmed last text slot can release a short plain answer, never a program or pending opening.
+    const state = finalText && limit === text.length ? { ...this.#pending, first: false } : this.#pending
+    const { cut, fence } = this.#legacy || envelopeLimit < programLimit
+      ? { cut: limit, fence: state.fence } : programPrefix(text.slice(0, limit), state)
     const visible = text.slice(0, cut)
-    this.#pending = at < 0 ? { held: text.slice(cut), leading: /(?:^|[\r\n])[ \t]*$/.test(visible) } : undefined
+    this.#pending = marker < 0 && program < 0 ? {
+      held: text.slice(cut), leading: /(?:^|[\r\n])[ \t]*$/.test(visible), first: this.#pending.first && cut === 0, fence,
+    } : undefined
     return visible.slice(prefix.length)
   }
 
-  project(record: SessionRecord): SessionRecord {
+  project(record: SessionRecord, finalText = false): SessionRecord {
     if (record.type === 'message_start' && record.message.role === 'assistant' && record.message.content.some(part => part.type === 'toolCall' && this.delivery.privateCall(part.name))) {
       return { ...record, message: { ...record.message, content: [], interactiveReply: false } }
     }
-    if (!this.#marker) {return record}
     if (record.type === 'message_start' && record.message.role === 'assistant') {
       this.#legacy = record.message.interactiveReply === true
       this.#slot = -1
       this.#pending = lineStart
       const content = record.message.content.map((part, index) => part.type === 'text' ? { ...part, text: this.#visible(index, part.text, true) } : part)
-      const { bangentView: _view, bangentProposal: _proposal, interactiveUnavailable: _failed, ...plain } = record.message
+      const { bangentView: _view, bangentProposal: _proposal, interactiveUnavailable: _failed, originalReplyId: _original, ...plain } = record.message
       return { ...record, message: { interactiveReply: false, ...plain, content } }
     }
     if (record.type === 'message_update') {
       const event = record.assistantMessageEvent
       if (event.type === 'text_start') {this.#visible(event.contentIndex, '', true)}
       if (event.type === 'text_delta') {return { ...record, assistantMessageEvent: { ...event, delta: this.#visible(event.contentIndex, event.delta, false) } }}
-      if (event.type === 'text_end') {return { ...record, assistantMessageEvent: { ...event, content: this.#visible(event.contentIndex, event.content, true) } }}
+      if (event.type === 'text_end') {return { ...record, assistantMessageEvent: { ...event, content: this.#visible(event.contentIndex, event.content, true, finalText) } }}
     }
     return record
   }
