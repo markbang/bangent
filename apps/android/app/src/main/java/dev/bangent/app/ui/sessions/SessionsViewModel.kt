@@ -183,6 +183,7 @@ class SessionsViewModel internal constructor(
 
     private var listenJob: Job? = null
     private var pageJob: Job? = null
+    private var moreJob: Job? = null
     private var archivedJob: Job? = null
     private var queryJob: Job? = null
     private val optimisticArchive = ConcurrentHashMap<String, Boolean>()
@@ -270,21 +271,29 @@ class SessionsViewModel internal constructor(
         return nextSessions to nextCount
     }
 
-    private fun loadFirstPage(client: ApiClient) {
+    private fun cancelPageLoads() {
         pageJob?.cancel()
+        moreJob?.cancel()
         archivedJob?.cancel()
+        archivedJob = null
+    }
+
+    private fun loadFirstPage(client: ApiClient) {
+        cancelPageLoads()
         pageJob = viewModelScope.launch {
             try {
-                val current = _state.value
-                val page = client.sessions(query = current.query, limit = PageSize)
-                val archivedPage = if (current.showArchived) {
-                    client.sessions(archived = true, query = current.query, limit = PageSize)
+                val query = _state.value.query
+                val page = client.sessions(query = query, limit = PageSize)
+                // An explicit expansion since this refresh owns the archive, even after its job finishes.
+                fun needsArchive() = _state.value.showArchived && archivedJob == null
+                val archivedPage = if (needsArchive()) {
+                    client.sessions(archived = true, query = query, limit = PageSize).takeIf { needsArchive() }
                 } else {
                     null
                 }
-                val archived = archivedPage?.sessions.orEmpty()
-                val merged = (page.sessions + archived).distinctBy { it.id }
-                val baseArchivedCount = archivedPage?.let { maxOf(it.archivedCount, it.sessions.size) } ?: page.archivedCount
+                val merged = (page.sessions + archivedPage?.sessions.orEmpty()).distinctBy { it.id }
+                val baseArchivedCount = archivedPage?.let { maxOf(it.archivedCount, merged.count { row -> row.archived }) }
+                    ?: page.archivedCount
                 _state.update { state ->
                     val (nextSessions, nextArchivedCount) = mergeWithInFlight(
                         serverSessions = merged,
@@ -292,21 +301,26 @@ class SessionsViewModel internal constructor(
                         currentState = state,
                         includedArchivedPage = archivedPage != null,
                     )
-                    merged.forEach { session ->
+                    val separateArchive = state.showArchived && archivedJob != null
+                    val keepArchive = separateArchive && !state.archivedLoading
+                    val rows = if (keepArchive) {
+                        (state.sessions.filter { it.archived } + nextSessions).distinctBy { it.id }
+                    } else nextSessions
+                    rows.forEach { session ->
                         if (session.id !in state.archivingIds) {
                             if (session.archived) knownArchivedIds.add(session.id) else knownArchivedIds.remove(session.id)
                         }
                     }
                     optimisticArchive.keys.retainAll(state.archivingIds)
                     state.copy(
-                        sessions = nextSessions,
+                        sessions = rows,
                         nextCursor = page.nextCursor,
-                        archivedCount = nextArchivedCount,
+                        archivedCount = if (keepArchive) state.archivedCount else nextArchivedCount,
                         loading = false,
                         refreshing = false,
-                        archivedLoading = false,
-                        loadingMore = false,
-                        error = null,
+                        archivedLoading = separateArchive && state.archivedLoading,
+                        loadingMore = moreJob?.isActive == true && page.nextCursor != null,
+                        error = if (keepArchive) state.error else null,
                     )
                 }
             } catch (failure: Throwable) {
@@ -315,7 +329,7 @@ class SessionsViewModel internal constructor(
                     it.copy(
                         loading = false,
                         refreshing = false,
-                        archivedLoading = false,
+                        archivedLoading = archivedJob != null && it.archivedLoading,
                         loadingMore = false,
                         error = errorMessage(failure, R.string.error_load_chats),
                     )
@@ -330,17 +344,16 @@ class SessionsViewModel internal constructor(
             try {
                 val current = _state.value
                 val archivedPage = client.sessions(archived = true, query = current.query, limit = PageSize)
+                val archived = archivedPage.sessions.filter { it.archived }.distinctBy { it.id }
                 _state.update { state ->
-                    archivedPage.sessions.forEach { session ->
-                        if (session.id !in state.archivingIds) knownArchivedIds.add(session.id)
-                    }
                     val preserved = state.sessions.filter { !it.archived || it.id in state.archivingIds }
-                    val incomingArchived = archivedPage.sessions.filterNot { it.id in state.archivingIds }
+                    val incomingArchived = archived.filterNot { it.id in state.archivingIds }
+                    incomingArchived.forEach { knownArchivedIds.add(it.id) }
                     val merged = (preserved + incomingArchived).distinctBy { it.id }.sortedByDescending { it.updatedAt }
-                    val baseArchivedCount = maxOf(archivedPage.archivedCount, archivedPage.sessions.size)
+                    val baseArchivedCount = maxOf(archivedPage.archivedCount, archived.size)
                     val inFlightDelta = state.archivingIds.sumOf { id ->
                         val target = inFlightArchive[id] ?: return@sumOf 0
-                        val inServerArchived = archivedPage.sessions.any { it.id == id }
+                        val inServerArchived = archived.any { it.id == id }
                         when {
                             !target && inServerArchived -> -1
                             target && !inServerArchived -> 1
@@ -511,11 +524,13 @@ class SessionsViewModel internal constructor(
     }
 
     override fun loadMore() {
-        val current = _state.value
-        val cursor = current.nextCursor ?: return
-        if (current.loadingMore) return
+        if (_state.value.nextCursor == null || moreJob?.isActive == true) return
         _state.update { it.copy(loadingMore = true) }
-        viewModelScope.launch {
+        moreJob = viewModelScope.launch {
+            pageJob?.join()
+            val current = _state.value
+            val cursor = current.nextCursor ?: return@launch
+            if (!current.loadingMore) return@launch
             try {
                 val page = api.sessions(before = cursor, query = current.query, limit = PageSize)
                 _state.update { state ->
@@ -540,7 +555,8 @@ class SessionsViewModel internal constructor(
     override fun setProject(project: String?) = _state.update { it.copy(project = project) }
 
     override fun setQuery(query: String) {
-        _state.update { it.copy(query = query) }
+        cancelPageLoads()
+        _state.update { it.copy(query = query, nextCursor = null, loadingMore = false) }
         queryJob?.cancel()
         queryJob = viewModelScope.launch {
             delay(350)
@@ -596,6 +612,7 @@ class SessionsViewModel internal constructor(
                         projects = state.projects.filterNot { it.id == id },
                         project = state.project.takeIf { it != id },
                         sessions = state.sessions.filterNot { it.project == id },
+                        loadingMore = false,
                     )
                 }
                 loadFirstPage(api)
