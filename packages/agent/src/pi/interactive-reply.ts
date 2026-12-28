@@ -75,9 +75,7 @@ export class InteractiveReply {
       this.delivery.offer(event, active ? ctx.signal : undefined)
     })
     pi.on('before_provider_request', ({ payload }) => this.delivery.sent(payload))
-    pi.on('message_update', ({ assistantMessageEvent: event }) => {
-      if (event.type === 'toolcall_end') {this.delivery.complete(event.toolCall)}
-    })
+    pi.on('message_update', ({ assistantMessageEvent }) => this.delivery.observe(assistantMessageEvent))
     pi.on('message_end', ({ message }, ctx) => {
       if (message.role === 'custom' || (message.role === 'user' && !this.#rpc)) {this.#marker = ''}
       if (message.role === 'user') {this.#editing = !!this.pendingEdit}

@@ -109,7 +109,9 @@ export class FakeProvider {
       if (!fixture || typeof fixture !== 'object' || !('delivery' in fixture)) {return new Response('Invalid delivery fixture.', { status: 400 })}
       const slow = 'stream' in fixture && fixture.stream === true
       const fault = 'fault' in fixture && typeof fixture.fault === 'string' ? fixture.fault : undefined
-      return this.sse(reply, [], { name, arguments: JSON.stringify(fixture.delivery), fault }, slow ? 150 : 0)
+      const preamble = 'preamble' in fixture && typeof fixture.preamble === 'string' ? Array.from(fixture.preamble) : []
+      const postscript = 'postscript' in fixture && typeof fixture.postscript === 'string' ? fixture.postscript : undefined
+      return this.sse(reply, preamble, { name, arguments: JSON.stringify(fixture.delivery), fault, postscript }, slow ? 150 : 0)
     }
     const http = /\[\[http:(\d{3})\]\]/.exec(text)
     if (last.role !== 'tool' && http) {
@@ -142,7 +144,7 @@ export class FakeProvider {
     return this.sse(reply, ['ack: ', text.slice(0, 60)])
   }
 
-  private sse(reply: number, deltas: Array<string>, toolCall?: { name: string; arguments: string; fault?: string }, delayMs = 0, firstDelayMs = delayMs) {
+  private sse(reply: number, deltas: Array<string>, toolCall?: { name: string; arguments: string; fault?: string; postscript?: string }, delayMs = 0, firstDelayMs = delayMs) {
     const id = `fake-reply-${reply}`
     const base = { id, object: 'chat.completion.chunk', created: 0, model: 'fake-1' }
     const chunks: Array<JsonObject> = deltas.map((content, i) => {
@@ -157,6 +159,9 @@ export class FakeProvider {
       for (let start = 0; start < args.length; start += width) {
         const delta = { tool_calls: [{ index: 0, function: { arguments: args.slice(start, start + width) } }] }
         chunks.push({ ...base, choices: [{ index: 0, delta, finish_reason: null }] })
+      }
+      for (const content of toolCall.postscript ?? '') {
+        chunks.push({ ...base, choices: [{ index: 0, delta: { content }, finish_reason: null }] })
       }
       if (toolCall.fault === 'mixed' || toolCall.fault === 'duplicate') {
         const extra = toolCall.fault === 'mixed' ? { name: 'read', arguments: '{"path":"unrequested"}' } : { name: toolCall.name, arguments: args }

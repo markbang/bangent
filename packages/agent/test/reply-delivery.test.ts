@@ -28,7 +28,7 @@ function request(api: typeof responses[number] = 'openai-responses') {
     input, requestTools, tool: { type: 'function', ...getCurrentTools(context.messages)[0] },
     receive(payload: unknown, run = signal, responseApi = message.api) {
       delivery.sent(payload)
-      delivery.complete(call)
+      delivery.observe({ type: 'toolcall_end', contentIndex: 0, toolCall: call, partial: message })
       return delivery.take({ ...message, api: responseApi }, run)
     },
   }

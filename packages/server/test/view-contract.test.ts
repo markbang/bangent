@@ -20,6 +20,8 @@ const env = { BANGENT_PROVIDER: 'fake', BANGENT_MEMORY_IDLE_MS: '0' }
 
 type NativeReply = {
   delivery: { kind: 'view' | 'replace' | 'source'; text: string; program?: string }
+  preamble?: string
+  postscript?: string
   fault?: 'duplicate' | 'mixed' | 'malformed' | 'error' | 'length'
 }
 
@@ -115,6 +117,46 @@ test('a native final reply produces one Pi answer without a tool round or argume
   } finally {await server.close()}
 }, 20_000)
 
+test('a native reply replaces streamed introductory prose; later text invalidates it even in the same text slot', async () => {
+  const preamble = '下面是录入区。'
+  const postscript = '尾注泄漏'
+  const delivery = { kind: 'view' as const, text: instructions, program: emptyList }
+  const base = fixture([
+    { preamble, delivery }, { postscript, delivery }, { preamble, postscript, delivery },
+    { preamble, delivery: { ...delivery, program: 'broken' } },
+  ])
+  let server = await boot(base, { env })
+  try {
+    for (let index = 0; index < 4; index++) {
+      const id = await server.session()
+      const { cursor, seen } = await ask(server, id, collect)
+      const replay = await events(server, id, cursor, collections)
+      const deltas = replay.flatMap(({ record }) => record.type === 'message_update' && record.assistantMessageEvent.type === 'text_delta' ? [record.assistantMessageEvent.delta] : [])
+      // Pi's shared partial can already contain the call when a queued preamble delta reaches the filter.
+      expect((index === 1 ? '' : preamble).startsWith(deltas.join(''))).toBe(true)
+      const settled = replay.filter(({ record }) => record.type !== 'message_update' && record.type !== 'message_start')
+      expect(JSON.stringify(settled)).not.toContain(preamble)
+      expect(JSON.stringify(seen)).not.toMatch(/尾注泄漏|bangent_reply|\$items|toolcall_|tool_execution_/)
+      const final = await read(server, id, collections)
+      if (index === 0) {
+        expect(final).toMatchObject({ content: [{ text: instructions }], bangentView: { program: emptyList, version: 2 } })
+        expect(await read(server, id, 'compact=1')).toMatchObject({ content: [{ text: instructions }] })
+      } else {
+        expect(final).toMatchObject({ content: [{ text: 'The editor is unavailable. You can reply in text.' }] })
+        expect(JSON.stringify(replay)).not.toMatch(/尾注泄漏|bangentView|\$items/)
+      }
+      const file = server.pi.hosts.get(id)?.sessionFile
+      if (!file) {throw new Error('Missing Pi file')}
+      await server.close()
+      expect(await Bun.file(file).text()).not.toMatch(/下面是录入区|尾注泄漏|bangent_reply|toolCall/)
+      server = await boot(base, { env })
+      expect(await read(server, id, collections)).toEqual(final)
+    }
+    const requests = parseTestBody<Array<unknown>>(await Bun.file(`${base}/requests.json`).text())
+    expect(requests).toHaveLength(4)
+  } finally {await server.close()}
+}, 20_000)
+
 test('failed native replies disclose neither claims nor arguments and do not execute, retry or continue', async () => {
   const delivery = { kind: 'view' as const, text: '假称成功', program: emptyList }
   const attempts: Array<NativeReply> = [
@@ -153,7 +195,7 @@ test('failed native replies disclose neither claims nor arguments and do not exe
 
 test('source and the same unbound Markdown are complete code, never a display attempt', async () => {
   const text = ['请逐条核对。', '', '```text', emptyList, '```'].join('\n')
-  const base = fixture([text, { delivery: { kind: 'source', text } }])
+  const base = fixture([text, { preamble: '源码如下：', delivery: { kind: 'source', text } }])
   const server = await boot(base, { env })
   try {
     for (const prompt of [collect, '请直接给出同一段程序的完整源码，保留围栏。']) {

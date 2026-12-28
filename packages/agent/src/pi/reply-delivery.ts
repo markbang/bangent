@@ -1,5 +1,5 @@
 import { getCurrentTools } from '@earendil-works/pi-ai'
-import type { AssistantMessage, Tool, ToolCall } from '@earendil-works/pi-ai'
+import type { AssistantMessage, AssistantMessageEvent, Tool, ToolCall } from '@earendil-works/pi-ai'
 import type { AgentSessionEvent, ContextWithSystemEvent } from '@earendil-works/pi-coding-agent'
 import { viewLanguage } from '@bangent/protocol'
 
@@ -78,11 +78,13 @@ export class ReplyDelivery {
   #collision = false
   #run?: AbortSignal
   #sent: boolean | 'responses' = false
+  #started = false
   #completed?: ToolCall
 
   offer({ messages }: ContextWithSystemEvent, run: AbortSignal | undefined) {
     this.#run = undefined
     this.#sent = false
+    this.#started = false
     this.#completed = undefined
     this.#collision = getCurrentTools(messages).some(tool => tool.name === reply.name)
     const first = messages[0]
@@ -95,9 +97,13 @@ export class ReplyDelivery {
     this.#sent = !!this.#run && declared(payload)
   }
 
-  complete(call: ToolCall) {
+  observe(event: AssistantMessageEvent) {
+    // Completions can append later prose to the *same* text block as the preamble.
+    if (event.type === 'toolcall_start') {this.#started = true}
+    if (event.type === 'text_delta' && this.#started && event.delta.trim()) {this.#sent = false}
+    if (event.type !== 'toolcall_end') {return}
     if (this.#completed) {this.#sent = false}
-    this.#completed = call
+    this.#completed = event.toolCall
   }
 
   // Pi awaits message_end and replaces the message in place before collecting calls for execution.
@@ -110,8 +116,10 @@ export class ReplyDelivery {
     this.#sent = false
     const calls = message.content.filter(part => part.type === 'toolCall')
     if (this.#collision || (!calls.some(call => call.name === reply.name) && completed?.name !== reply.name)) {return}
-    if (authorized && calls.length === 1 && calls[0] === completed && message.stopReason === 'toolUse' &&
-      !message.content.some(part => part.type === 'text' && part.text.trim())) {return decode(completed) ?? null}
+    if (authorized && calls.length === 1 && calls[0] === completed && message.stopReason === 'toolUse') {
+      const after = message.content.slice(message.content.indexOf(completed) + 1)
+      if (!after.some(part => part.type === 'text' && part.text.trim())) {return decode(completed) ?? null}
+    }
     return null
   }
 
