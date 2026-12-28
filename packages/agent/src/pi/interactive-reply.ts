@@ -17,6 +17,23 @@ Reserved compatibility delimiters; do not emit:`
 
 // Drop recognizable but stale or mistyped envelopes too; only the exact run marker authorizes a view.
 const envelope = /⟪(?:[^⟪⟫\r\n]{0,64}:view|[0-9a-f]{8}-[0-9a-f-]{12,}|\/view)/i
+// A v2 program starts with a Col root followed by a field default. This is a stream hold, not authorization.
+const programStart = /^[ \t]*root[ \t]*=[ \t]*Col[ \t]*\([ \t]*\[[^\r\n]{1,512}\][ \t]*\)[ \t]*\r?\n[ \t]*\$/m
+const lineStart = { held: '', leading: true }
+function pendingProgram(text: string, interrupted = false) {
+  const tail = /(?:^|[\r\n])[ \t]*(r[^\r\n]{0,511})(?:\r?\n[ \t]{0,512})?\r?$/.exec(text)
+  if (!tail) {return text.length}
+  const line = tail[1].replaceAll(/[ \t]/g, '')
+  const start = 'root=Col(['
+  return line.startsWith(start) || (!interrupted && start.startsWith(line)) ? tail.index + tail[0].indexOf('r') : text.length
+}
+
+function boundary(text: string, guard: boolean) {
+  const marker = text.search(envelope)
+  const program = guard ? text.search(programStart) : -1
+  return marker < 0 ? program : program < 0 ? marker : Math.min(marker, program)
+}
+
 function pendingStart(text: string) {
   const tail = text.lastIndexOf('⟪')
   return tail >= 0 && /^⟪[^⟪⟫\r\n]{0,69}$/.test(text.slice(tail)) ? tail : text.length
@@ -28,9 +45,10 @@ export class InteractiveReply {
   #rpc = false
   #marker = ''
   #editing = false
+  #legacy = false
   #slot = -1
-  #before: string | undefined = ''
-  #pending: string | undefined = ''
+  #before: typeof lineStart | undefined = lineStart
+  #pending: typeof lineStart | undefined = lineStart
 
   pendingEdit: { text: string; write: AnswerWrite } | undefined
 
@@ -114,10 +132,13 @@ export class InteractiveReply {
       }
       if (!this.#marker) {return { message: plain }}
       const text = message.content.filter(part => part.type === 'text').map(part => part.text).join('')
+      const interrupted = !this.#legacy && (message.stopReason === 'aborted' || message.stopReason === 'error')
       const at = text.search(envelope)
       const pending = pendingStart(text)
-      const cut = at >= 0 ? at : pending < text.length && this.#marker.startsWith(text.slice(pending)) &&
+      const markerCut = at >= 0 ? at : pending < text.length && this.#marker.startsWith(text.slice(pending)) &&
         (text.length - pending > 1 || message.stopReason !== 'stop') ? pending : text.length
+      const programAt = interrupted ? text.search(programStart) : -1
+      const cut = interrupted ? Math.min(markerCut, programAt < 0 ? pendingProgram(text, true) : programAt) : markerCut
       if (cut === text.length) {return { message: plain }}
       const body = text.slice(0, cut).trimEnd()
       let remaining = body.length
@@ -127,6 +148,7 @@ export class InteractiveReply {
         remaining -= visible.length
         return { ...part, text: visible }
       })
+      if (cut < markerCut) {return { message: { ...plain, content } }}
       const suffix = text.slice(at + this.#marker.length).trimEnd().replaceAll('\r\n', '\n')
       const program = suffix.slice(1, -close.length - 1)
       const valid = at > 0 && text.startsWith(this.#marker, at) && text[at - 1] === '\n' && body.trim() && message.stopReason === 'stop' &&
@@ -170,11 +192,14 @@ export class InteractiveReply {
     }
     if (replace) {this.#pending = this.#before}
     if (this.#pending === undefined) {return ''}
-    const text = this.#pending + chunk
-    const at = text.search(envelope)
-    const cut = at < 0 ? pendingStart(text) : at
-    this.#pending = at < 0 ? text.slice(cut) : undefined
-    return text.slice(0, cut)
+    // A chunk can begin mid-line. Keep the anchor context without retaining the preceding answer.
+    const prefix = this.#pending.leading ? '' : '_'
+    const text = prefix + this.#pending.held + chunk
+    const at = boundary(text, !this.#legacy)
+    const cut = at < 0 ? Math.min(pendingStart(text), this.#legacy ? text.length : pendingProgram(text)) : at
+    const visible = text.slice(0, cut)
+    this.#pending = at < 0 ? { held: text.slice(cut), leading: /(?:^|[\r\n])[ \t]*$/.test(visible) } : undefined
+    return visible.slice(prefix.length)
   }
 
   project(record: SessionRecord): SessionRecord {
@@ -183,8 +208,9 @@ export class InteractiveReply {
     }
     if (!this.#marker) {return record}
     if (record.type === 'message_start' && record.message.role === 'assistant') {
+      this.#legacy = record.message.interactiveReply === true
       this.#slot = -1
-      this.#pending = ''
+      this.#pending = lineStart
       const content = record.message.content.map((part, index) => part.type === 'text' ? { ...part, text: this.#visible(index, part.text, true) } : part)
       const { bangentView: _view, bangentProposal: _proposal, interactiveUnavailable: _failed, ...plain } = record.message
       return { ...record, message: { interactiveReply: false, ...plain, content } }

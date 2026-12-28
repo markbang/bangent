@@ -157,6 +157,63 @@ test('a native reply replaces streamed introductory prose; later text invalidate
   } finally {await server.close()}
 }, 20_000)
 
+test('a program printed before native delivery is withheld across deltas, snapshots and replay; ordinary code streams', async () => {
+  const opening = '核对展品：\n```text\n'
+  const preamble = [opening + emptyList, '```'].join('\n')
+  const delivery = { kind: 'view' as const, text: instructions, program: emptyList }
+  const ordinary = '```js\nroot = Column([input])\nrender(root)\n```'
+  const base = fixture([
+    { preamble, delivery }, { preamble, delivery: { ...delivery, program: 'broken' } },
+    { preamble, delivery: { kind: 'source', text: preamble } }, preamble, ordinary,
+  ])
+  const server = await boot(base, { env })
+  try {
+    for (const scenario of ['view', 'failure', 'source', 'markdown', 'ordinary']) {
+      const id = await server.session()
+      const { cursor, seen } = await ask(server, id, collect)
+      const replay = await events(server, id, cursor, collections)
+      for (const frames of [seen, replay]) {
+        const updates = frames.map(frame => frame.record).filter(record => record.type === 'message_update' || record.type === 'message_start')
+        const deltas = updates.flatMap(record => record.type === 'message_update' && record.assistantMessageEvent.type === 'text_delta' ? [record.assistantMessageEvent.delta] : [])
+        const streamed = deltas.join('')
+        if (scenario === 'ordinary') {expect(streamed).toBe(ordinary)}
+        else if (scenario === 'markdown') {expect(streamed).toBe(opening)}
+        else {expect(opening.startsWith(streamed)).toBe(true)}
+        expect(JSON.stringify(updates)).not.toMatch(/root = Col\(|\$items|Collection\(|bangent_reply/)
+      }
+      const last = await read(server, id, collections)
+      if (scenario === 'view') {
+        expect(last).toMatchObject({ content: [{ text: instructions }], bangentView: { program: emptyList } })
+      } else {
+        const text = scenario === 'failure' ? 'The editor is unavailable. You can reply in text.' : scenario === 'ordinary' ? ordinary : preamble
+        expect(last).toMatchObject({ content: [{ text }] })
+        expect(last).not.toHaveProperty('bangentView')
+      }
+    }
+  } finally {await server.close()}
+}, 15_000)
+
+test('Stop inside a printed program cannot release the withheld source before a native call', async () => {
+  const preamble = '```text\n' + emptyList + '\n```'
+  const base = fixture([{ preamble, delivery: { kind: 'view', text: instructions, program: emptyList } }], true)
+  const server = await boot(base, { env })
+  try {
+    const id = await server.session()
+    const from = await server.snapshot(id)
+    await server.prompt(id, collect)
+    let deltas = 0
+    const mid = await follow(server, id, (_, record) => record.type === 'message_update' && record.assistantMessageEvent.type === 'text_delta' && ++deltas === preamble.indexOf('$items') + 5, { from })
+    const live = await server.snapshot(id)
+    expect(live.view.streaming).toMatchObject({ role: 'assistant', content: [{ text: '```text\n' }] })
+    expect((await server.call('POST', `/api/sessions/${id}/abort`, {})).status).toBe(200)
+    const replay = await events(server, id, from.cursor ?? '', collections)
+    expect(await read(server, id, collections)).toMatchObject({ stopReason: 'aborted' })
+    const file = server.pi.hosts.get(id)?.sessionFile
+    if (!file) {throw new Error('Missing Pi file')}
+    expect(JSON.stringify([mid.records, live, replay, await server.snapshot(id), await Bun.file(file).text()])).not.toMatch(/root = Col|\$item|bangentView|bangent_reply/)
+  } finally {await server.close()}
+}, 20_000)
+
 test('failed native replies disclose neither claims nor arguments and do not execute, retry or continue', async () => {
   const delivery = { kind: 'view' as const, text: '假称成功', program: emptyList }
   const attempts: Array<NativeReply> = [
