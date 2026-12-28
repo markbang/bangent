@@ -45,6 +45,7 @@ export function pendingProgram(text: string) {
 }
 
 export const listNotice = 'The list wasn’t displayed. You can enter one item per line.'
+export const listNoticeFor = (chinese = false) => chinese ? '清单未显示，可直接逐行输入。' : listNotice
 export const lineStart = { held: '', leading: true, first: true, fence: '' }
 
 /** Keep a possible opening with the first code line. Ordinary code releases it as soon as that line diverges. */

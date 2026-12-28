@@ -23,7 +23,8 @@ export function agentClient(origin: string, authorization: string, send: (reques
     url.pathname = incoming.pathname
     url.search = incoming.search
     const headers = new Headers({ authorization, ...(owner && { [ownerHeader]: owner }), 'accept-encoding': 'identity' })
-    if (owner && request.method === 'GET' && /^\/api\/sessions\/[^/]+(?:\/(?:events|history))?$/.test(incoming.pathname)) {
+    const shared = /^\/api\/shared\/sessions\/[^/]+$/.test(incoming.pathname)
+    if (request.method === 'GET' && (shared || (owner && /^\/api\/sessions\/[^/]+(?:\/(?:events|history))?$/.test(incoming.pathname)))) {
       headers.set('accept-language', replyLanguage(request.headers))
     }
     // Only the authenticated browser can authorize answer changes or open a withheld reply.

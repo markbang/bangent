@@ -60,6 +60,8 @@ Pi 的工具定义保持不变，只有底层操作转到 sandbox 执行：`bash
 
 只有已登录拥有者的清单客户端能读到 `originalReplyId`。用户主动查看时才调用 `sessions.originalReply(sessionId, originalReplyId)`（`POST /api/sessions/:id/original-reply`，正文 `{ originalReplyId }`，同源且须通过 CSRF 检查，不缓存）。把返回的 `{ text }` 当纯文本逐字展示、复制，保留引导、围栏和空白；不要渲染 Markdown，也不作为新答复。Pi 用独立的私有非消息条目存放原文，仅限当前分支仍可见的对应回答取回；会话正文、分享、搜索、导出和后续模型输入均不带原文。
 
+保留了对应回答和私有条目的主人私有克隆是独立副本，删除源会话不会撤销副本。分享访客只看到按自己 Web 语言显示的提示，拿不到标识或原文。普通回答不翻译。
+
 **当前稿。** 已完成的助手消息可能带 `bangentView: { version: 2, program, id? }` 或 `bangentProposal`。只渲染[校验通过的视图](../packages/protocol/src/view-program.ts)，否则保留正文。旧版控件和没有 `id` 的视图只能本地试改。不要依据历史消息提交。以快照中 Pi 当前分支的 `view.currentAnswer` 为准；SSE `bangent_answer` 用 `currentAnswer` 替换当前稿，值为 `null` 时清除。稿中的 `values` 按字段 `name` 覆盖初值。`proposal` 只是提议，尚未生效。
 
 **逐行填写。** 支持可勾选有序集合的客户端在每次 v2 读取时另带一个 `collections=1`（`createClient({ collections: true })`）。否则集合只读正文，SSE 清除原当前稿。若有 `interactiveUnavailable: true`，保留正文，并告知填写区不可用、可以直接回复文字。没有信号时不要猜测原本想展示什么。

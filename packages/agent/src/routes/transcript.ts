@@ -7,7 +7,7 @@ import type { ReplyNotice } from '../sessions/readable-reply'
 import { compactPage, lightRecord, pageBytes, pageEnd, pageStart, snapshotBytes, summaryPage, summaryPageAfter, summaryView, traceDetails } from '../sessions/transcript-page'
 import { createTranscriptSearch, parseSearch, searchBodyBytes } from '../sessions/transcript-search'
 import { ApiError, readJson } from '@bangent/internal/http'
-import { listNotice } from '../pi/printed-program'
+import { listNoticeFor } from '../pi/printed-program'
 import { message } from './context'
 import type { AgentRoutes, RouteDeps, SessionAccess } from './context'
 
@@ -70,7 +70,7 @@ function presentation(c: Context) {
     (collections.length === 1 && collections[0] === '1' ? 'collections' : 'scalar')
   const chinese = c.req.header('accept-language') === 'zh'
   const notice: ReplyNotice = message => {
-    if (message?.originalReplyId) {return chinese ? '清单未显示，可直接逐行输入。' : listNotice}
+    if (message?.originalReplyId) {return listNoticeFor(chinese)}
     if (message?.interactiveReply === false && !message.interactiveUnavailable && !message.bangentView) {
       return chinese ? '未收到可读的回答，请重试。' : 'No readable answer. Please try again.'
     }

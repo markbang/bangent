@@ -4,6 +4,7 @@ import { answerEditText, answerReaderHeader, applyRecord, loginGenerationHeader,
 import type { AttachmentAnswer, CurrentAnswer, ForkPoints, SessionAnswer, SessionHistory, SessionSearchAnswer, SessionSnapshot } from '@bangent/protocol'
 import { agentDirOf, boot, cleanup, follow, frames, parseTestBody, put, tempBase } from './helpers'
 import type { Booted, Frame } from './helpers'
+import { agentClient } from '../src/agent-client'
 import { ownerEmail, ownerPassword } from './auth/helpers'
 
 afterEach(cleanup)
@@ -350,6 +351,73 @@ test('a complete unbound collection has a private, exact original, unlike identi
     expect((await server.snapshot(sourceId)).view.currentAnswer).toBeUndefined()
   } finally {await server.close()}
 }, 20_000)
+
+test('shared reads pass only the resolved language, not credentials, reader capabilities or language preferences', async () => {
+  const send = agentClient('http://agent', 'Bearer service', async request => Response.json(Object.fromEntries(request.headers)))
+  const url = `http://localhost${paths.sharedSession('example')}?${collections}`
+  for (const [preference, expected] of [['en', 'en'], ['zh', 'zh'], ['system', 'zh']]) {
+    const response = await send(new Request(url, { headers: {
+      cookie: `private=hidden; bangent_locale=${preference}`, authorization: 'Bearer browser', [answerReaderHeader]: 'zh',
+      'accept-language': 'de-DE,zh-Hant;q=0.4,fr-FR;q=0.1', 'user-agent': 'guest-browser', 'x-bangent-owner': 'owner',
+    } }))
+    expect(await response.json()).toEqual({ authorization: 'Bearer service', 'accept-encoding': 'identity', 'accept-language': expected })
+  }
+})
+
+test('only the withheld collection notice follows the reader language across sharing, restart and revalidation', async () => {
+  const chinese = '清单未显示，可直接逐行输入。'
+  const base = fixture([emptyList, listNotice, chinese])
+  let server = await boot(base, { env })
+  try {
+    const id = await server.session()
+    const path = paths.session(id)
+    const guest = `http://localhost${paths.sharedSession(id)}?${collections}`
+    await ask(server, id, collect)
+    const hidden = await read(server, id, collections)
+    if (hidden?.role !== 'assistant' || !hidden.originalReplyId) {throw new Error('Missing original reply reference')}
+    await ask(server, id, 'Quote the English sentence.')
+    await ask(server, id, '再原样引用中文句子。')
+    expect((await server.call('PATCH', path, { shared: true })).status).toBe(200)
+    for (const cold of [false, true]) {
+      if (cold) {
+        await server.close()
+        server = await boot(base, { env })
+      }
+      const choices = [
+        ['zh-CN', '', chinese], ['zh-Hans', 'bangent_locale=en', listNotice],
+        ['en', 'bangent_locale=zh', chinese], ['en,zh;q=0', '', listNotice],
+      ]
+      for (const [language, cookie, expected] of choices) {
+        const headers = { 'accept-language': language, cookie, 'if-none-match': '*', 'if-modified-since': 'Wed, 21 Oct 2037 07:28:00 GMT' }
+        const response = await server.api.fetch(new Request(guest, { headers }))
+        expect(response.status).toBe(200)
+        expect(response.headers.get('cache-control')).toBe('no-store')
+        const body = await response.text()
+        expect(body).not.toContain(hidden.originalReplyId)
+        expect(body).not.toMatch(/originalReplyId|\$items|Collection\(|bangentView|interactiveReply/)
+        const { messages } = parseTestBody<{ messages: Array<{ role: string; text: string }> }>(body)
+        expect(messages.filter(message => message.role === 'assistant')).toEqual([expected, listNotice, chinese].map(text => ({ role: 'assistant', text })))
+      }
+      if (cold) {expect(server.pi.hosts.get(id)).toBeUndefined()}
+      for (const [language, cookie, expected] of choices) {
+        for (const mode of [collections, 'compact=1', 'trace=summary']) {
+          const response = await server.request('GET', `${path}?${mode}`, undefined, { 'accept-language': language, cookie, 'if-none-match': '*' })
+          expect(response.status).toBe(200)
+          const { view } = parseTestBody<SessionSnapshot>(await response.text())
+          const replies = view.messages.filter(message => message.role === 'assistant')
+          expect(replies).toMatchObject([expected, listNotice, chinese].map(text => ({ content: [{ text }] })))
+          expect(replies[0].originalReplyId).toBe(mode === collections ? hidden.originalReplyId : undefined)
+        }
+      }
+    }
+    expect((await server.call('PATCH', path, { shared: false })).status).toBe(200)
+    for (const language of ['en', 'zh']) {
+      const revoked = await server.api.fetch(new Request(guest, { headers: { 'accept-language': language, 'if-none-match': '*' } }))
+      expect(revoked.status).toBe(404)
+      expect(revoked.headers.get('cache-control')).toBe('no-store')
+    }
+  } finally {await server.close()}
+}, 15_000)
 
 test('a collection inside a tutorial, multiple fences or a program string stays ordinary code', async () => {
   const block = ['```text', emptyList, '```'].join('\n')

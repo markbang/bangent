@@ -2,6 +2,7 @@ import { interactiveAnswer, interactiveParts, wantsInteractiveReply } from '@ban
 import type { SessionView, SharedSession } from '@bangent/protocol'
 import { makeSessionTitle } from '@bangent/internal/title'
 import { buildSessionContext, migrateSessionEntries, parseSessionEntries } from '@earendil-works/pi-coding-agent'
+import { listNoticeFor } from '../pi/printed-program'
 import { existsSync, readFileSync } from 'node:fs'
 
 const attachmentNotePrefix = '[Attached file '
@@ -23,6 +24,7 @@ type StrippedAttachmentNote = {
 }
 
 export type SharedSessionOptions = {
+  chinese?: boolean
   /** Server root directory where session attachments are stored (`<attachmentsRoot>/<sessionId>/<attachmentId>`). */
   attachmentsRoot?: string
   /** Checks whether `(sessionId, attachmentId)` is a real stored attachment record (handles migrated roots). */
@@ -178,6 +180,8 @@ export function sharedSession(
       strippedNotes.push(...stripped)
       interactive = wantsInteractiveReply(text)
       if (text.trim()) {collected.push({ role, text })}
+    } else if ('originalReplyId' in message && message.originalReplyId) {
+      collected.push({ role, text: listNoticeFor(options?.chinese) })
     } else if (raw.trim()) {
       const legacy = 'interactiveReply' in message ? message.interactiveReply === true : !('bangentView' in message) && interactive
       const reply = legacy ? interactiveParts(message.content)?.map(run => run.text).join('\n') ?? raw : raw
