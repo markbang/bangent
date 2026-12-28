@@ -140,8 +140,11 @@ export class InteractiveReply {
       let cut = markerCut
       if (interrupted) {
         const programAt = printed.search(programStart)
-        const limit = programAt < 0 ? pendingProgram(printed) : programAt
-        cut = programPrefix(printed.slice(0, limit), lineStart, limit === printed.length).cut
+        // A recognized envelope already disambiguates its preceding standalone answer.
+        if (markerCut === text.length || programAt >= 0) {
+          const limit = programAt < 0 ? pendingProgram(printed) : programAt
+          cut = programPrefix(printed.slice(0, limit), lineStart, limit === printed.length).cut
+        }
       }
       if (cut === text.length) {return { message: plain }}
       const body = text.slice(0, cut).trimEnd()
