@@ -23,24 +23,10 @@ ${viewLanguage}`,
   },
 }
 
-export function privateCall(name: string) {
-  return !name || name === reply.name
-}
-
-/** The SDK's partial is mutable. Classify each argument fragment before serializing or buffering it. */
-export function privateUpdate(event: AgentSessionEvent) {
-  if (event.type !== 'message_update') {return false}
-  const update = event.assistantMessageEvent
-  if (update.type === 'toolcall_end') {return privateCall(update.toolCall.name)}
-  if (update.type !== 'toolcall_start' && update.type !== 'toolcall_delta') {return false}
-  const call = update.partial.content[update.contentIndex]
-  return call?.type !== 'toolCall' || privateCall(call.name)
-}
-
 type Delivery = { kind: 'source'; text: string } | { kind: 'view' | 'replace'; text: string; program: string }
 
 function decode(call: ToolCall): Delivery | undefined {
-  if (!call.id || call.namespace || call.argumentsError) {return}
+  if (!call.id || call.namespace || call.argumentsError || !call.arguments) {return}
   const { kind, text, program } = call.arguments
   const count = Object.keys(call.arguments).length
   if (typeof text !== 'string' || !text.trim()) {return}
@@ -50,35 +36,82 @@ function decode(call: ToolCall): Delivery | undefined {
   }
 }
 
+type DeclarationSlots = {
+  config?: unknown; toolConfig?: unknown; context?: unknown; messages?: unknown; role?: unknown; toolsAdded?: unknown
+  tools?: unknown; functionDeclarations?: unknown; function?: unknown; toolSpec?: unknown; name?: unknown; description?: unknown
+}
+
+function object(value: unknown): value is DeclarationSlots {
+  return typeof value === 'object' && value !== null
+}
+
+// Only inspect the adapters' declaration slots. Text, history and tool results cannot attest a request.
+function declared(payload: unknown) {
+  if (!object(payload)) {return false}
+  const options = object(payload.config) ? payload.config : object(payload.toolConfig) ? payload.toolConfig : payload
+  const head: unknown = object(payload.context) && Array.isArray(payload.context.messages) ? payload.context.messages[0] : undefined
+  const tools = object(head) && head.role === 'system' ? head.toolsAdded : options.tools
+  if (!Array.isArray(tools)) {return false}
+  const names = tools.flatMap((tool: unknown): Array<unknown> => {
+    if (!object(tool)) {return []}
+    return Array.isArray(tool.functionDeclarations) ? tool.functionDeclarations : [tool.function ?? tool.toolSpec ?? tool]
+  }).filter(tool => object(tool) && tool.name === reply.name)
+  return names.length === 1 && object(names[0]) && names[0].description === reply.description
+}
+
 /** A declaration on Pi's cloned provider context, never an executable tool (including in codemode). */
 export class ReplyDelivery {
-  #offered = false
+  #collision = false
+  #run?: AbortSignal
+  #sent = false
   #completed?: ToolCall
 
-  offer({ messages }: ContextWithSystemEvent, allowed: boolean) {
-    this.#offered = false
+  offer({ messages }: ContextWithSystemEvent, run: AbortSignal | undefined) {
+    this.#run = undefined
+    this.#sent = false
     this.#completed = undefined
+    this.#collision = getCurrentTools(messages).some(tool => tool.name === reply.name)
     const first = messages[0]
-    if (!allowed || first?.role !== 'system' || getCurrentTools(messages).some(tool => tool.name === reply.name)) {return}
+    if (!run || first?.role !== 'system' || this.#collision) {return}
     first.toolsAdded = [...first.toolsAdded ?? [], reply]
-    this.#offered = true
+    this.#run = run
+  }
+
+  sent(payload: unknown) {
+    this.#sent = !!this.#run && declared(payload)
   }
 
   complete(call: ToolCall) {
-    if (this.#completed) {this.#offered = false}
+    if (this.#completed) {this.#sent = false}
     this.#completed = call
   }
 
   // Pi awaits message_end and replaces the message in place before collecting calls for execution.
-  take(message: AssistantMessage) {
+  take(message: AssistantMessage, run: AbortSignal | undefined) {
     const completed = this.#completed
-    const offered = this.#offered
+    const authorized = this.#sent && run && this.#run === run && !run.aborted
     this.#completed = undefined
-    this.#offered = false
+    this.#run = undefined
+    this.#sent = false
     const calls = message.content.filter(part => part.type === 'toolCall')
-    if (!calls.some(call => call.name === reply.name) && completed?.name !== reply.name) {return}
-    if (offered && calls.length === 1 && calls[0] === completed && message.stopReason === 'toolUse' &&
+    if (this.#collision || (!calls.some(call => call.name === reply.name) && completed?.name !== reply.name)) {return}
+    if (authorized && calls.length === 1 && calls[0] === completed && message.stopReason === 'toolUse' &&
       !message.content.some(part => part.type === 'text' && part.text.trim())) {return decode(completed) ?? null}
     return null
+  }
+
+  privateCall(name: string) {
+    return !name || (!this.#collision && name === reply.name)
+  }
+
+  // The SDK's partial is mutable. Classify each fragment before serializing or buffering it.
+  privateUpdate(event: AgentSessionEvent) {
+    if (event.type !== 'message_update') {return false}
+    const update = event.assistantMessageEvent
+    if ('partial' in update && update.partial.content.some(part => part.type === 'toolCall' && this.privateCall(part.name))) {return true}
+    if (update.type === 'toolcall_end') {return this.privateCall(update.toolCall.name)}
+    if (update.type !== 'toolcall_start' && update.type !== 'toolcall_delta') {return false}
+    const call = update.partial.content[update.contentIndex]
+    return call?.type !== 'toolCall' || this.privateCall(call.name)
   }
 }

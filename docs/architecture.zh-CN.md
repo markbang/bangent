@@ -52,7 +52,11 @@ Pi 的工具定义保持不变，只有底层操作转到 sandbox 执行：`bash
 
 **读取。** 每次快照、双向历史翻页和 SSE GET（含重连）都带一组 `compact=1&openui=2`（SDK：`{ compact: true, openUI: 2 }`），表示支持 v2 和旧版 v1；`openui=1`（`openUI: true`）只支持 v1。精简读取默认只给正文。参数缺失、重复或值未知都不启用 v2。`trace=summary` 优先，导出不带标记。这些参数只声明显示能力，不授予权限。只有已登录拥有者的 Cookie 会话能读取 v2 数据或修改回答，分享链接和 Bearer 密钥都不行。写入须通过同源和 CSRF 检查。
 
-**当前稿。** 已完成的助手消息可能带 `bangentView: { version: 2, program, id? }` 或 `bangentProposal`。只渲染[校验通过的视图](../packages/protocol/src/view-program.ts)，否则保留正文。新回答中的代码块只作代码显示。旧版控件和没有 `id` 的视图只能本地试改。不要依据历史消息提交。以快照中 Pi 当前分支的 `view.currentAnswer` 为准；SSE `bangent_answer` 用 `currentAnswer` 替换当前稿，值为 `null` 时清除。稿中的 `values` 按字段 `name` 覆盖初值。`proposal` 只是提议，尚未生效。
+**最终回答。** agent 只在当前 RPC 请求发给模型的上下文副本中声明 `bangent_reply`。它不是 Pi 或沙箱可执行的工具。模型可用一次原生调用结束回答，不另附正文或其他调用：`{kind: "view", text, program}` 提供本地视图和独立可读的文字备选，`{kind: "replace", text, program}` 提议修改，`{kind: "source", text}` 完整展示用户索要的源码。agent 核对实际发出的声明和本次回答中已完成的调用，不转发参数流。在 Pi 消息结束时，先把调用换成回答，再进入工具调度、持久化和重放。结构错误或混合调用不能激活视图，也不会触发补救推理。停止仍是中止；提供方报错或交付截断按错误结束，不记作成功回答。
+
+仍兼容精确匹配本轮边界的旧交付。没有授权的 Markdown 程序即使能解析也只作文字显示，因为它也可能是用户明确索要的示例。不要猜测、自动执行或改写历史。
+
+**当前稿。** 已完成的助手消息可能带 `bangentView: { version: 2, program, id? }` 或 `bangentProposal`。只渲染[校验通过的视图](../packages/protocol/src/view-program.ts)，否则保留正文。旧版控件和没有 `id` 的视图只能本地试改。不要依据历史消息提交。以快照中 Pi 当前分支的 `view.currentAnswer` 为准；SSE `bangent_answer` 用 `currentAnswer` 替换当前稿，值为 `null` 时清除。稿中的 `values` 按字段 `name` 覆盖初值。`proposal` 只是提议，尚未生效。
 
 **逐行填写。** 支持可勾选有序集合的客户端在每次 v2 读取时另带一个 `collections=1`（`createClient({ collections: true })`）。否则集合只读正文，SSE 清除原当前稿。若有 `interactiveUnavailable: true`，保留正文，并告知填写区不可用、可以直接回复文字。没有信号时不要猜测原本想展示什么。
 

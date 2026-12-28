@@ -1,9 +1,8 @@
 import { parseViewProgram } from '@bangent/protocol'
-import type { AssistantMessage } from '@earendil-works/pi-ai'
-import type { SessionEntry } from '@earendil-works/pi-coding-agent'
-import { privateCall, ReplyDelivery } from './reply-delivery'
 import type { SessionRecord } from '@bangent/protocol'
-import type { ExtensionFactory } from '@earendil-works/pi-coding-agent'
+import type { AssistantMessage } from '@earendil-works/pi-ai'
+import type { ExtensionFactory, SessionEntry } from '@earendil-works/pi-coding-agent'
+import { ReplyDelivery } from './reply-delivery'
 import { answerFacts, branchAnswer, replacement } from './current-answer'
 import type { AnswerWrite } from './current-answer'
 
@@ -25,7 +24,7 @@ function pendingStart(text: string) {
 
 /** One boundary per Pi run, shared by the final message hook and the pre-replay stream filter. */
 export class InteractiveReply {
-  readonly #delivery = new ReplyDelivery()
+  readonly delivery = new ReplyDelivery()
   #rpc = false
   #marker = ''
   #editing = false
@@ -37,7 +36,8 @@ export class InteractiveReply {
 
   readonly factory: ExtensionFactory = pi => {
     pi.on('input', (event, ctx) => {
-      this.#rpc = event.source === 'rpc'
+      // Queued RPC prompts share Pi's run. An extension cannot borrow it, or re-arm it with a later queued RPC.
+      if (!event.streamingBehavior || event.source !== 'rpc') {this.#rpc = event.source === 'rpc'}
       if (!this.pendingEdit) {return}
       if (event.source !== 'rpc') {
         ctx.ui.notify('Extension message not sent. Retry after the edit is saved. · 扩展消息未发送，请在修改保存后重试。', 'error')
@@ -47,7 +47,7 @@ export class InteractiveReply {
     })
     pi.on('before_agent_start', event => {
       this.#marker = ''
-      if (event.messageType !== 'user' || !this.#rpc) {return}
+      if (event.messageType !== 'user' || !this.#rpc || pi.getAllTools().some(tool => tool.name === 'bangent_reply')) {return}
       this.#marker = `⟪${crypto.randomUUID()}:view⟫`
       return { systemPrompt: `${event.systemPrompt}\n\n${guide}\n${this.#marker}\n${close}` }
     })
@@ -71,12 +71,15 @@ export class InteractiveReply {
       }
     })
     pi.on('context_with_system', (event, ctx) => {
-      this.#delivery.offer(event, !!this.#marker && this.#rpc && ctx.getSystemPrompt().includes(this.#marker))
+      const active = this.#marker && this.#rpc && ctx.getSystemPrompt().includes(this.#marker)
+      this.delivery.offer(event, active ? ctx.signal : undefined)
     })
+    pi.on('before_provider_request', ({ payload }) => this.delivery.sent(payload))
     pi.on('message_update', ({ assistantMessageEvent: event }) => {
-      if (event.type === 'toolcall_end') {this.#delivery.complete(event.toolCall)}
+      if (event.type === 'toolcall_end') {this.delivery.complete(event.toolCall)}
     })
     pi.on('message_end', ({ message }, ctx) => {
+      if (message.role === 'custom' || (message.role === 'user' && !this.#rpc)) {this.#marker = ''}
       if (message.role === 'user') {this.#editing = !!this.pendingEdit}
       if (message.role === 'user' && this.pendingEdit) {
         const { text, write } = this.pendingEdit
@@ -85,13 +88,23 @@ export class InteractiveReply {
         if (first === text || first?.startsWith(`${text}\n\n`)) {return { message: { ...message, bangentChange: write } }}
       }
       if (message.role !== 'assistant') {return}
-      const delivery = this.#delivery.take(message)
+      const delivery = this.delivery.take(message, ctx.signal)
+      const plain = { interactiveReply: false, ...message }
+      Reflect.deleteProperty(plain, 'bangentView')
+      Reflect.deleteProperty(plain, 'bangentProposal')
+      Reflect.deleteProperty(plain, 'interactiveUnavailable')
       if (delivery !== undefined) {
-        const { rawStopReason: _reason, errorMessage: _error, diagnostics: _diagnostics, ...safe } = message
-        const clean = { ...safe, interactiveReply: false, content: [], stopReason: message.stopReason === 'aborted' ? 'aborted' as const : 'stop' as const }
-        const failed = { message: { ...clean, interactiveUnavailable: true as const } }
+        const { rawStopReason: _reason, errorMessage: _error, diagnostics: _diagnostics, ...safe } = plain
+        const clean = { ...safe, interactiveReply: false, content: [] }
+        if (message.stopReason === 'aborted' || ctx.signal?.aborted) {return { message: { ...clean, stopReason: 'aborted' as const } }}
+        // Pi automatically retries short length stops. An incomplete terminal reply is a non-retryable delivery error.
+        if (message.stopReason !== 'toolUse' && message.stopReason !== 'stop') {
+          return { message: { ...clean, stopReason: 'error' as const, rawStopReason: message.stopReason,
+            errorMessage: 'Incomplete interactive reply. You can reply in text. · 交互回复不完整，可以直接回复文字。' } }
+        }
+        const failed = { message: { ...clean, stopReason: 'stop' as const, interactiveUnavailable: true as const } }
         if (!delivery || !this.#marker) {return failed}
-        const answer = { ...clean, content: [{ type: 'text' as const, text: delivery.text }] }
+        const answer = { ...clean, stopReason: 'stop' as const, content: [{ type: 'text' as const, text: delivery.text }] }
         if (delivery.kind === 'source') {return { message: answer }}
         if (envelope.test(delivery.text) || /```|~~~|^\s*root\s*=/m.test(delivery.text)) {return failed}
         const branch = ctx.sessionManager.getBranch()
@@ -101,12 +114,8 @@ export class InteractiveReply {
         }
         return this.#view(answer, branch, delivery.program, failed.message)
       }
-      if (!this.#marker) {return}
+      if (!this.#marker) {return { message: plain }}
       const text = message.content.filter(part => part.type === 'text').map(part => part.text).join('')
-      const plain = { interactiveReply: false, ...message }
-      Reflect.deleteProperty(plain, 'bangentView')
-      Reflect.deleteProperty(plain, 'bangentProposal')
-      Reflect.deleteProperty(plain, 'interactiveUnavailable')
       const at = text.search(envelope)
       const pending = pendingStart(text)
       const cut = at >= 0 ? at : pending < text.length && this.#marker.startsWith(text.slice(pending)) &&
@@ -171,7 +180,7 @@ export class InteractiveReply {
   }
 
   project(record: SessionRecord): SessionRecord {
-    if (record.type === 'message_start' && record.message.role === 'assistant' && record.message.content.some(part => part.type === 'toolCall' && privateCall(part.name))) {
+    if (record.type === 'message_start' && record.message.role === 'assistant' && record.message.content.some(part => part.type === 'toolCall' && this.delivery.privateCall(part.name))) {
       return { ...record, message: { ...record.message, content: [], interactiveReply: false } }
     }
     if (!this.#marker) {return record}
