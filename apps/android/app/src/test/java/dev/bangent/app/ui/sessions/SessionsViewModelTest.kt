@@ -18,6 +18,7 @@ import kotlinx.coroutines.ExecutorCoroutineDispatcher
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.callbackFlow
@@ -287,6 +288,245 @@ class SessionsViewModelTest {
             vm.state.first { it.error != null }
         }
         assertEquals("res:error_load_chats", failed.error)
+    }
+
+    @Test
+    fun deleteProjectThenOpenArchiveHomeFirst() = archiveRace {
+        deleteAndExpand()
+        returnHome()
+        assertArchivePending()
+        returnArchive()
+        checkExpandedAndPaginate()
+    }
+
+    @Test
+    fun deleteProjectThenOpenArchiveArchiveFirst() = archiveRace {
+        deleteAndExpand()
+        returnArchive()
+        returnHome()
+        checkExpandedAndPaginate()
+    }
+
+    @Test
+    fun loadMoreImmediatelyAfterExpansionUsesTheRefreshedCursor() = archiveRace {
+        deleteAndExpand()
+        returnArchive()
+        withContext(mainDispatcher) {
+            assertEquals("c1", vm.state.value.nextCursor)
+            vm.loadMore()
+            assertTrue(vm.state.value.loadingMore)
+        }
+        releaseHome.countDown()
+        checkNextPage()
+    }
+
+    @Test
+    fun closingArchiveBeforeEitherResponseKeepsItClosed() = archiveRace {
+        deleteAndExpand()
+        withContext(mainDispatcher) { vm.setShowArchived(false) }
+        returnHome()
+        releaseArchive.countDown()
+        val closed = settled()
+        assertFalse(closed.showArchived)
+        assertTrue(closed.archivedVisible.isEmpty())
+        assertEquals(listOf("s2"), closed.visible.map { it.id })
+        assertEquals(2, closed.effectiveArchivedCount)
+    }
+
+    @Test
+    fun projectSwitchBeforeLateHomeKeepsTheNewScope() = archiveRace {
+        deleteAndExpand()
+        returnArchive()
+        withContext(mainDispatcher) { vm.setProject("gamma") }
+        returnHome()
+        val scoped = settled()
+        assertEquals("gamma", scoped.project)
+        assertTrue(scoped.showArchived)
+        assertTrue(scoped.activeVisible.isEmpty() && scoped.archivedVisible.isEmpty())
+        withContext(mainDispatcher) { vm.setProject("beta") }
+        assertEquals(listOf("s2", "s-arch"), vm.state.value.visible.map { it.id })
+    }
+
+    @Test
+    fun newSearchExcludesBothLatePages() = archiveRace {
+        deleteAndExpand()
+        withContext(mainDispatcher) { vm.setQuery("needle") }
+        expectPage("search", "q" to "needle")
+        expectPage("archive search", "archived" to "1", "q" to "needle")
+        vm.state.first { it.archivedVisible.singleOrNull()?.id == "match" }
+        releaseHome.countDown()
+        releaseArchive.countDown()
+        val searched = settled()
+        assertTrue(searched.showArchived)
+        assertEquals("needle", searched.query)
+        assertEquals(listOf("match"), searched.sessions.map { it.id })
+        assertNull(searched.nextCursor)
+    }
+
+    @Test
+    fun paginationStartedBeforeDeletionCannotBringTheProjectBack() = archiveRace {
+        withContext(mainDispatcher) { vm.loadMore() }
+        expectPage("previous", "before" to "c1")
+        deleteAndExpand()
+        returnArchive()
+        returnHome()
+        releasePrevious.countDown()
+        checkExpandedAndPaginate()
+    }
+
+    private fun archiveRace(check: suspend ArchiveRace.() -> Unit) = runBlocking {
+        val race = withContext(mainDispatcher) { ArchiveRace() }
+        withTimeout(5_000) {
+            race.vm.state.first { !it.loading && it.projects.size == 3 && it.sessions.map { s -> s.id }.toSet() == setOf("s1", "s2") }
+        }
+        withTimeout(5_000) { race.check() }
+        assertTrue(race.requests.tryReceive().isFailure)
+    }
+
+    private inner class ArchiveRace {
+        private val deleted = AtomicBoolean(false)
+        val requests = Channel<RecordedRequest>(Channel.UNLIMITED)
+        val releaseHome = CountDownLatch(1).also { latches += it }
+        val releaseArchive = CountDownLatch(1).also { latches += it }
+        val releasePrevious = CountDownLatch(1).also { latches += it }
+        private val server = startServer { request ->
+            val path = request.url.encodedPath
+            when {
+                path == "/api/projects" && request.method == "GET" -> MockResponse.Builder()
+                    .body("""{"projects":[{"id":"alpha","name":"Alpha"},{"id":"beta","name":"Beta"},{"id":"gamma","name":"Gamma"}]}""").build()
+                path == "/api/projects/alpha" && request.method == "DELETE" -> {
+                    deleted.set(true)
+                    MockResponse.Builder().code(204).build()
+                }
+                path == "/api/sessions" && request.headers["Accept"] == "text/event-stream" -> sseResponse(": keepalive\n\n")
+                path == "/api/sessions" && !deleted.get() && request.url.queryParameter("before") == null -> MockResponse.Builder().body(
+                    """{"sessions":[
+                        {"id":"s1","title":"Alpha chat","project":"alpha","updatedAt":100},
+                        {"id":"s2","title":"Beta chat","project":"beta","updatedAt":200}
+                    ],"nextCursor":"c1","archivedCount":2}""",
+                ).build()
+                path == "/api/sessions" -> {
+                    requests.trySend(request)
+                    val archived = request.url.queryParameter("archived") == "1"
+                    val before = request.url.queryParameter("before")
+                    val gate = when {
+                        before == "c1" -> releasePrevious
+                        archived -> releaseArchive
+                        else -> releaseHome
+                    }
+                    val response = MockResponse.Builder()
+                    when {
+                        request.url.queryParameter("q") == "needle" -> response.body(
+                            if (archived) """{"sessions":[{"id":"match","title":"needle","project":"beta","archived":true}],"archivedCount":1}"""
+                            else """{"sessions":[],"archivedCount":1}""",
+                        )
+                        !gate.await(5, TimeUnit.SECONDS) -> response.code(504)
+                        before == "c1" -> response.body("""{"sessions":[{"id":"old","project":"alpha"}]}""")
+                        archived -> response.body(
+                            """{"sessions":[
+                                {"id":"s2","title":"Beta duplicate","project":"beta","updatedAt":200},
+                                {"id":"s-arch","title":"Old chat","project":"beta","archived":true,"updatedAt":50},
+                                {"id":"s-arch","title":"Duplicate","project":"beta","archived":true,"updatedAt":50}
+                            ],"archivedCount":1}""",
+                        )
+                        before == "c2" -> response.body(
+                            """{"sessions":[{"id":"s-more","title":"Page 2","project":"beta","updatedAt":25}]}""",
+                        )
+                        else -> response.body(
+                            """{"sessions":[{"id":"s2","title":"Beta refreshed","project":"beta","updatedAt":200}],"nextCursor":"c2","archivedCount":2}""",
+                        )
+                    }.build()
+                }
+                else -> MockResponse.Builder().code(404).build()
+            }
+        }
+        val vm = createViewModel(server)
+        private val scope = vm.viewModelScope.coroutineContext[Job]!!
+        private val background = scope.children.toSet()
+
+        suspend fun expectPage(name: String, vararg params: Pair<String, String>) {
+            val request = requests.receive()
+            assertEquals("GET", request.method)
+            val query = request.url.queryParameterNames.associateWith { request.url.queryParameter(it) }
+            assertEquals(name, 1 + params.size, request.url.querySize)
+            assertEquals(name, mapOf("limit" to "100", *params), query)
+        }
+
+        suspend fun deleteAndExpand() {
+            withContext(mainDispatcher) {
+                vm.setProject("alpha")
+                assertEquals(listOf("s1"), vm.state.value.activeVisible.map { it.id })
+                vm.deleteProject("alpha")
+            }
+            expectPage("home")
+            withContext(mainDispatcher) {
+                val state = vm.state.value
+                assertNull(state.project)
+                assertEquals(listOf("beta", "gamma"), state.projects.map { it.id })
+                assertEquals(listOf("s2"), state.sessions.map { it.id })
+                vm.setShowArchived(true)
+            }
+            expectPage("archive", "archived" to "1")
+            assertArchivePending()
+        }
+
+        fun assertArchivePending() {
+            val state = vm.state.value
+            assertTrue(state.showArchived && state.archivedLoading)
+            assertTrue(state.archivedVisible.isEmpty())
+            assertEquals(2, state.effectiveArchivedCount)
+        }
+
+        suspend fun returnHome() {
+            releaseHome.countDown()
+            val home = vm.state.first { it.nextCursor == "c2" }
+            assertEquals("Beta refreshed", home.sessions.single { it.id == "s2" }.title)
+            if (home.project == null) assertEquals(listOf("s2"), home.activeVisible.map { it.id })
+        }
+
+        suspend fun returnArchive() {
+            releaseArchive.countDown()
+            val expanded = vm.state.first { it.showArchived && it.sessions.any { s -> s.id == "s-arch" } }
+            assertEquals(listOf("s-arch"), expanded.archivedVisible.map { it.id })
+            assertFalse(expanded.archivedLoading)
+            assertEquals(1, expanded.effectiveArchivedCount)
+        }
+
+        suspend fun settled(): SessionsUiState {
+            // Wait for all page work, excluding the long-lived SSE listener.
+            scope.children.filterNot { it in background }.toList().forEach { it.join() }
+            val state = vm.state.value
+            assertNull(state.error)
+            assertFalse(state.loading || state.refreshing || state.loadingMore || state.archivedLoading)
+            assertTrue(state.sessions.none { it.project == "alpha" })
+            return state
+        }
+
+        suspend fun checkExpandedAndPaginate() {
+            val state = settled()
+            assertNull(state.project)
+            assertTrue(state.showArchived)
+            assertEquals(listOf("s2"), state.activeVisible.map { it.id })
+            assertEquals("Beta refreshed", state.activeVisible.single().title)
+            assertEquals(state.sessions.size, state.sessions.map { it.id }.toSet().size)
+            assertEquals("c2", state.nextCursor)
+            assertEquals("archive after both responses", listOf("s-arch"), state.archivedVisible.map { it.id })
+            assertEquals(1, state.effectiveArchivedCount)
+
+            withContext(mainDispatcher) { vm.loadMore() }
+            checkNextPage()
+        }
+
+        suspend fun checkNextPage() {
+            expectPage("next", "before" to "c2")
+            val more = settled()
+            assertNull(more.nextCursor)
+            assertTrue(more.showArchived)
+            assertEquals(listOf("s2", "s-more"), more.activeVisible.map { it.id })
+            assertEquals("Beta refreshed", more.activeVisible.first().title)
+            assertEquals(listOf("s-arch"), more.archivedVisible.map { it.id })
+            assertEquals(1, more.effectiveArchivedCount)
+        }
     }
 
     @Test
