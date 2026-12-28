@@ -1,6 +1,6 @@
 import { createClient } from '@bangent/sdk'
 import { expect, test } from '@playwright/test'
-import type { BrowserContext, Page } from '@playwright/test'
+import type { BrowserContext, Page, Route } from '@playwright/test'
 import { loginOwner, ownerClient, signInAgain } from './owner-client'
 
 test.use({ storageState: { cookies: [], origins: [] } })
@@ -223,6 +223,10 @@ test('returning to the same tab keeps the frame, checks once and restores the or
   expect(writes).toEqual([])
 })
 
+async function setOnlineHint(page: Page, value: boolean) {
+  await page.evaluate(hint => {Object.defineProperty(navigator, 'onLine', { configurable: true, value: hint })}, value)
+}
+
 async function retryAtReadingPosition(page: Page, via: 'keyboard' | 'automatic') {
   await page.clock.install()
   await page.goto('/?project=app')
@@ -245,6 +249,8 @@ async function retryAtReadingPosition(page: Page, via: 'keyboard' | 'automatic')
     await release.promise
     await route.continue()
   })
+  // Loopback-only browsers may report offline. Only the timer case needs an online hint for this failure.
+  if (via === 'automatic') {await setOnlineHint(page, true)}
   await page.evaluate(() => {window.dispatchEvent(new Event('blur')); window.dispatchEvent(new Event('focus'))})
   const retry = page.getByRole('button', { name: 'Retry', exact: true })
   await expect(retry).toBeFocused()
@@ -284,6 +290,99 @@ test('a failed check can be retried from the keyboard without losing the reading
 test('automatic retry restores the selection and reading position when closing the focused dialog', async ({ page }) => {
   await retryAtReadingPosition(page, 'automatic')
 })
+
+test('a reachable workspace opens, returns and retries by click and keyboard with a persistent offline hint', async ({ page }) => {
+  await page.addInitScript(() => {Object.defineProperty(navigator, 'onLine', { value: false })})
+  const initial = page.waitForResponse('**/api/auth/me')
+  await page.goto('/')
+  expect((await initial).status()).toBe(200)
+  await expect(page.locator('main')).toHaveAttribute('aria-busy', 'false')
+  await editor(page).fill('Private draft')
+  await restorePage(page)
+  const retry = page.getByRole('button', { name: 'Retry', exact: true })
+  for (const via of ['click', 'keyboard']) {
+    expect(await page.evaluate(() => {
+      window.dispatchEvent(new Event('offline'))
+      return document.body.inert
+    })).toBe(true)
+    await expect(editor(page)).toBeHidden()
+    await expect(retry).toBeFocused()
+    const confirmed = page.waitForResponse('**/api/auth/me')
+    if (via === 'click') {await retry.click()}
+    else {await page.keyboard.press('Enter')}
+    expect((await confirmed).status()).toBe(200)
+    await expect(editor(page)).toBeFocused()
+    await expect(editor(page)).toHaveValue('Private draft')
+    expect(await page.evaluate(() => navigator.onLine)).toBe(false)
+  }
+})
+
+async function pauseWithDraft(page: Page) {
+  await page.clock.install()
+  await page.goto('/')
+  await expect(page.locator('main')).toHaveAttribute('aria-busy', 'false')
+  await editor(page).fill('Private draft')
+  await page.clock.pauseAt(Date.now() + test.info().timeout)
+  let checks = 0
+  page.on('request', request => {if (request.url().endsWith('/api/auth/me')) {checks++}})
+  return { checks: () => checks, retry: page.getByRole('button', { name: 'Retry', exact: true }) }
+}
+
+test('an offline hint suppresses an already queued automatic retry even before the offline event', async ({ page }) => {
+  const { checks, retry } = await pauseWithDraft(page)
+  await setOnlineHint(page, true)
+  await page.route('**/api/auth/me', route => route.fulfill({ status: 503 }), { times: 1 })
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await expect(retry).toBeFocused()
+  await setOnlineHint(page, false)
+  await page.clock.runFor(3000)
+  await expect(retry).toBeFocused()
+  await expect(editor(page)).toBeHidden()
+  expect(checks()).toBe(1)
+})
+
+test('a disconnected browser attempts one manual check and stays locked without polling', async ({ page, context }) => {
+  const { checks, retry } = await pauseWithDraft(page)
+  await context.setOffline(true)
+  expect(await page.evaluate(() => navigator.onLine)).toBe(false)
+  // A browser already reporting offline need not emit another transition.
+  await page.evaluate(() => window.dispatchEvent(new Event('offline')))
+  await expect(retry).toBeFocused()
+  await page.clock.runFor(3000)
+  expect(checks()).toBe(0)
+  const failed = page.waitForEvent('requestfailed', request => request.url().endsWith('/api/auth/me'))
+  await retry.click()
+  expect((await failed).failure()?.errorText).toContain('ERR_INTERNET_DISCONNECTED')
+  await expect(retry).toBeFocused()
+  await page.clock.runFor(6000)
+  await expect(retry).toBeFocused()
+  await expect(editor(page)).toBeHidden()
+  expect(checks()).toBe(1)
+})
+
+for (const interruption of ['offline', 'timeout']) {
+  test(`a check interrupted by ${interruption} under an offline hint cannot unlock with a late success`, async ({ page }) => {
+    const { checks, retry } = await pauseWithDraft(page)
+    await setOnlineHint(page, false)
+    const pending = Promise.withResolvers<Route>()
+    await page.route('**/api/auth/me', route => pending.resolve(route), { times: 1 })
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    const check = await pending.promise
+    const response = await check.fetch()
+    expect(response.status()).toBe(200)
+    await expect(editor(page)).toBeHidden()
+    const aborted = page.waitForEvent('requestfailed', request => request === check.request())
+    if (interruption === 'offline') {await page.evaluate(() => window.dispatchEvent(new Event('offline')))}
+    else {await page.clock.runFor(10_000)}
+    await expect(retry).toBeFocused()
+    await check.fulfill({ response })
+    await aborted
+    await page.clock.runFor(3000)
+    await expect(retry).toBeFocused()
+    await expect(editor(page)).toBeHidden()
+    expect(checks()).toBe(1)
+  })
+}
 
 test('a narrow offline tab offers a localized retry and verifies on reconnect', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 })

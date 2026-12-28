@@ -114,25 +114,25 @@ export function protectWorkspace(history: RouterHistory, show: (viewer: Viewer |
     check?.abort()
     document.title = `${reconnecting} · bangent`
     if (recovery?.isConnected && !recovery.open) {recovery.showModal()}
-    if (navigator.onLine) {retry = setTimeout(() => void verify('retry'), 3000)}
+    if (navigator.onLine) {retry = setTimeout(() => void verify('timer'), 3000)}
   }
-  const verify = async (source?: 'visible' | 'focus' | 'retry') => {
-    if (ended) {return}
+  const verify = async (source?: 'visible' | 'focus' | 'timer') => {
+    // Even a queued timer needs an online hint. Foreground checks can reach a local server without it.
+    if (ended || (source === 'timer' && !navigator.onLine)) {return}
     const shared = isSessionPage(window.location.pathname)
     const signOut = restoreSignOut(!viewer && shared && !('privateVisit' in history.location.state))
     if (signOut === 'blocked' || !sameDocumentLogin() || viewer?.kind === 'guest') {return}
     // Only the other half of this foreground transition may join its live request.
-    if (source && companion === source && !document.hidden && navigator.onLine) {
+    if (source && companion === source && !document.hidden) {
       companion = undefined
       return
     }
-    lock(source === 'retry')
+    lock(source === 'timer')
     if (away || document.visibilityState === 'hidden') {return}
-    if (!navigator.onLine) {interrupted(); return}
     const request = new AbortController()
     check = request
     if (source === 'focus' || source === 'visible') {companion = source === 'visible' ? 'focus' : 'visible'}
-    const current = () => !request.signal.aborted && sameDocumentLogin() && !document.hidden && navigator.onLine
+    const current = () => !request.signal.aborted && sameDocumentLogin() && !document.hidden
     const deadline = setTimeout(() => {if (current()) {interrupted()}}, 10_000)
     try {
       if (import.meta.env.DEV && !viewer && !shared && await setupRequired()) {
