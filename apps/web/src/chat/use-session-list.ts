@@ -1,6 +1,7 @@
 import type { SessionListEntry, SessionListEvent, SessionSummary } from '@bangent/sdk'
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
 import { api } from '../api'
+import { readAborted } from '../api-fetch'
 import { warn } from '../warn'
 import {
   anyChannelRestarting,
@@ -204,7 +205,7 @@ export function useSessionList(enabled: boolean) {
         },
       },
     ).then((result) => {
-      if (generation.current !== mine) {return}
+      if (generation.current !== mine || readAborted(abort.signal)) {return}
       if (result.ok) {
         const page = result.value
         memory.listed(page.sessions)
@@ -235,7 +236,7 @@ export function useSessionList(enabled: boolean) {
         },
       },
     ).then((result) => {
-      if (archiveGeneration.current !== mine) {return}
+      if (archiveGeneration.current !== mine || readAborted(abort.signal)) {return}
       if (result.ok) {
         const page = result.value
         memory.listed(page.sessions)
@@ -254,38 +255,40 @@ export function useSessionList(enabled: boolean) {
   const loadMore = useCallback(async () => {
     const current = viewRef.current
     const page = liveRef.current
-    if (more.current || current === undefined || page.cursor === null) {return}
+    if (more.current || current === undefined || page.cursor === null || readAborted()) {return}
     more.current = true
     setLoadingMore(true)
     const mine = generation.current
     try {
       const next = await api.sessions.list({ scope: current.scope, q: current.q, before: page.cursor, limit: pageSize })
+      if (readAborted()) {return}
       memory.listed(next.sessions)
       if (generation.current === mine) {setLive((now) => ({ rows: merge(now.rows, next.sessions), cursor: next.nextCursor }))}
     } catch (error) {
-      if (!isAgentRestarting(error)) {warn('Reading the next page of sessions failed', error)}
+      if (!readAborted() && !isAgentRestarting(error)) {warn('Reading the next page of sessions failed', error)}
     } finally {
       more.current = false
-      setLoadingMore(false)
+      if (!readAborted()) {setLoadingMore(false)}
     }
   }, [memory])
 
   const loadMoreArchived = useCallback(async () => {
     const current = viewRef.current
     const page = archivedRef.current
-    if (moreArchived.current || current === undefined || page.cursor === null) {return}
+    if (moreArchived.current || current === undefined || page.cursor === null || readAborted()) {return}
     moreArchived.current = true
     setArchivedLoadingMore(true)
     const mine = archiveGeneration.current
     try {
       const next = await api.sessions.list({ q: current.q, archived: true, before: page.cursor, limit: pageSize })
+      if (readAborted()) {return}
       memory.listed(next.sessions)
       if (archiveGeneration.current === mine) {setArchived((now) => ({ rows: merge(now.rows, next.sessions), cursor: next.nextCursor }))}
     } catch (error) {
-      if (!isAgentRestarting(error)) {warn('Reading the next page of archived sessions failed', error)}
+      if (!readAborted() && !isAgentRestarting(error)) {warn('Reading the next page of archived sessions failed', error)}
     } finally {
       moreArchived.current = false
-      setArchivedLoadingMore(false)
+      if (!readAborted()) {setArchivedLoadingMore(false)}
     }
   }, [memory])
 
@@ -293,15 +296,17 @@ export function useSessionList(enabled: boolean) {
   const refreshCounts = useCallback((delayMs = 400) => {
     clearTimeout(countsTimer.current)
     const run = () => {
+      if (readAborted()) {return}
       void api.sessions
         .list({ limit: 1 })
         .then((page) => {
+          if (readAborted()) {return}
           memory.listed(page.sessions)
           setCounts(page.counts)
           updateArchivedCount(page.archivedCount)
         })
         .catch((error: unknown) => {
-          if (!isAgentRestarting(error)) {warn('Reading the session counts failed', error)}
+          if (!readAborted() && !isAgentRestarting(error)) {warn('Reading the session counts failed', error)}
         })
     }
     if (delayMs === 0) {
@@ -332,7 +337,7 @@ export function useSessionList(enabled: boolean) {
         },
       },
     ).then((result) => {
-      if (generation.current !== mine) {return}
+      if (generation.current !== mine || readAborted(abort.signal)) {return}
       if (result.ok) {
         const page = result.value
         memory.listed(page.sessions)
@@ -398,7 +403,7 @@ export function useSessionList(enabled: boolean) {
         try {yield* api.sessions.watchList({ signal })}
         finally {
           removals.clear()
-          if (!signal.aborted) {memory.leave()}
+          if (!readAborted(signal)) {memory.leave()}
         }
       },
       signal: abort.signal,
