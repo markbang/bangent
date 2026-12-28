@@ -7,6 +7,20 @@ function visit(steps: string) {
   return result.stdout.toString().trim()
 }
 
+for (const [stream, start, effects] of [
+  ['session', 'session stopped', 'move:new running'],
+  ['list', 'list', 'remove:old'],
+]) {
+  test(`a live ${stream} still delivers after the same login is confirmed again`, () => {
+    expect(visit(`${stream} buffered`)).toBe(`${start} buffered ${effects}`)
+    expect(visit(`${stream} blur focus pending release buffered`)).toBe(`${start} blur focus pending 1 checks release buffered ${effects}`)
+  })
+
+  test(`a retired workspace ignores buffered ${stream} effects before component cleanup`, () => {
+    expect(visit(`${stream} buffered loss`)).toBe(`${start} buffered loss clear retire /login`)
+  })
+}
+
 test('marking the new chat keeps first memory live, but another visit to the same path aborts it', () => {
   expect(visit('first')).toBe('first marked live aborted')
 })

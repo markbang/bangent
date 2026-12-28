@@ -1,4 +1,4 @@
-import { csrfCookie, paths } from '@bangent/protocol'
+import { createSessionView, csrfCookie, paths } from '@bangent/protocol'
 import { createBrowserHistory, createMemoryHistory, createRootRoute, createRoute, createRouter } from '@tanstack/react-router'
 import { createFirstMemory } from '../src/chat/first-memory'
 
@@ -9,7 +9,7 @@ const reload = new AbortController()
 let state: unknown
 const page = Object.assign(new EventTarget(), {
   navigation: steps.includes('unsupported') ? undefined : navigation,
-  location: Object.assign(new URL('https://fixture.invalid/'), { replace: (path: string) => calls.push(path) }),
+  location: Object.assign(new URL(steps.includes('session') ? '/s/old' : '/', 'https://fixture.invalid/'), { replace: (path: string) => calls.push(path) }),
   history: { get state() {return state}, replaceState: write, pushState: write },
   localStorage: { removeItem: () => calls.push('clear') },
 })
@@ -23,9 +23,20 @@ const doc = Object.assign(new EventTarget(), {
 let checks = 0
 const responses: Array<() => void> = []
 const confirmed = Promise.withResolvers<void>()
+const opened = Promise.withResolvers<void>()
+const buffered = Promise.withResolvers<void>()
 Object.assign(globalThis, {
   window: page, document: doc, navigator: { onLine: true }, history: page.history, sessionStorage: { getItem: () => null },
   fetch: async (url: string, init: RequestInit) => {
+    if (url === paths.sessions || url.split('?')[0] === paths.events('old')) {
+      opened.resolve()
+      if (steps.includes('pending')) {await confirmed.promise}
+      // A single chunk puts the next notification behind a record already delivered to the app.
+      return new Response(url === paths.sessions
+        ? 'data: {"type":"ready"}\n\ndata: {"type":"remove","id":"old"}\n\n'
+        : 'id: host:2\ndata: {"type":"bangent_host","status":"running"}\n\nid: host:3\ndata: {"type":"bangent_moved","sessionId":"new"}\n\n',
+      { headers: { 'content-type': 'text/event-stream' } })
+    }
     if (url !== paths.me) {throw new Error(`Unexpected request: ${url}`)}
     if (checks++ && steps.includes('pending')) {
       const canceled = () => calls.push('canceled')
@@ -42,7 +53,7 @@ Object.assign(globalThis, {
 const { protectWorkspace, watchWorkspaceVisits } = await import('../src/auth/workspace')
 const { actionSignal, loginChanged, sameDocumentLogin } = await import('../src/api-fetch')
 const ready = Promise.withResolvers<void>()
-const history = steps.includes('first') ? createBrowserHistory({ window: page }) : createMemoryHistory({ initialEntries: ['/'] })
+const history = steps.includes('first') ? createBrowserHistory({ window: page }) : createMemoryHistory({ initialEntries: [page.location.pathname] })
 const dispose = protectWorkspace(history, viewer => {
   if (viewer?.kind === 'owner') {
     if (checks > 1) {confirmed.resolve()}
@@ -52,9 +63,45 @@ const dispose = protectWorkspace(history, viewer => {
 await ready.promise
 const action = actionSignal()
 if (action.aborted || doc.body.inert) {throw new Error('Workspace not active')}
+const effect = new AbortController()
+let finished: Promise<void> | undefined
+let frame: (() => void) | undefined
 for (const step of steps) {
   calls.push(step)
   switch (step) {
+    case 'session': {
+      const { createSessionSync } = await import('../src/chat/use-session')
+      finished = createSessionSync({
+        sessionId: 'old', signal: effect.signal,
+        first: Promise.resolve({
+          session: { id: 'old', project: '.', cwd: '/workspace', title: 'Old' },
+          view: createSessionView(), draft: '', cursor: 'host:1', history: { before: null },
+        }),
+        onMoved: id => {calls.push(`move:${id}`)},
+        onLoad: load => {if (load.status === 'ready') {calls.push(load.view.host.status)}},
+        onDisconnect: () => {calls.push('disconnect')},
+        schedule: publish => {frame = publish; buffered.resolve()},
+        wait: async () => {throw new Error('Unexpected session retry')},
+      }).start()
+      await opened.promise
+      break
+    }
+    case 'list': {
+      const { api } = await import('../src/api')
+      const { watchSessionListLoop } = await import('../src/chat/agent-restart')
+      finished = watchSessionListLoop({
+        signal: effect.signal, watch: signal => api.sessions.watchList({ signal }),
+        onReady: () => buffered.resolve(),
+        onEvent: event => {calls.push(event.type === 'remove' ? `remove:${event.id}` : event.type)},
+        onRestarting: restarting => {if (restarting) {calls.push('restarting')}},
+        onError: error => {throw error}, wait: async () => false,
+      })
+      await opened.promise
+      break
+    }
+    case 'buffered':
+      await buffered.promise
+      continue
     case 'first': {
       const root = createRootRoute()
       const chat = createRoute({ getParentRoute: () => root, path: '/s/$sessionId' })
@@ -107,6 +154,12 @@ for (const step of steps) {
     default: page.dispatchEvent(Object.assign(new Event(step), { persisted: true }))
   }
   await Promise.resolve()
+}
+if (finished) {
+  await finished
+  frame?.()
+  effect.signal.throwIfAborted()
+  effect.abort()
 }
 dispose()
 process.stdout.write(calls.join(' '))
