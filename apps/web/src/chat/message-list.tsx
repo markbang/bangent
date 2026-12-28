@@ -3,7 +3,8 @@ import { border, breakpoint, color, radius, space, type } from '@bangent/ui/toke
 import { answerEditText } from '@bangent/sdk'
 import type { AnswerAction, SessionView } from '@bangent/sdk'
 import { create, props } from '@stylexjs/stylex'
-import { memo, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import type { ReactNode } from 'react'
 import { api } from '../api'
 import { actionSignal } from '../api-fetch'
 import { ReplyEditsContext, sameAnswer } from './reply-edits'
@@ -113,11 +114,66 @@ function Collapsed({ label, text, testId, blockId }: { label: string; text: stri
   )
 }
 
+function OriginalReply({ session, id, children }: { session: string; id: string; children: ReactNode }) {
+  const { t } = useI18n()
+  const [reply, setReply] = useState<'loading' | 'failed' | { text: string }>()
+  const active = useRef<AbortController | undefined>(undefined)
+  useLayoutEffect(() => () => active.current?.abort(), [])
+
+  const close = () => {
+    active.current?.abort()
+    active.current = undefined
+    setReply(undefined)
+  }
+  const toggle = async () => {
+    if (active.current) {close(); return}
+    const permission = actionSignal()
+    if (permission.aborted) {return}
+    const controller = new AbortController()
+    active.current = controller
+    const { signal } = controller
+    permission.addEventListener('abort', close, { signal })
+    setReply('loading')
+    try {
+      const { text } = await api.sessions.originalReply(session, id, { signal })
+      if (signal.aborted) {return}
+      if (typeof text !== 'string' || !text) {throw new Error('Missing original reply')}
+      setReply({ text })
+    } catch {
+      if (signal.aborted) {return}
+      controller.abort()
+      active.current = undefined
+      setReply('failed')
+    }
+  }
+
+  const open = typeof reply === 'object'
+  return <>
+    <div {...props(styles.actions)}>
+      {children}
+      <Button variant="quiet" aria-expanded={open} onClick={() => void toggle()}>
+        {t(open ? 'transcript.hideOriginal' : reply === 'loading' ? 'common.cancel' : 'transcript.showOriginal')}
+      </Button>
+      <span role="status" {...props(styles.caption, reply === 'failed' && styles.error)}>
+        {reply === 'loading' ? t('common.loading') : reply === 'failed' && t('transcript.originalFailed')}
+      </span>
+    </div>
+    {open && <>
+      <pre {...props(styles.mono)}>{reply.text}</pre>
+      <CopyText text={reply.text} />
+    </>}
+  </>
+}
+
 function AssistantBlock({ block, last, running, sessionId }: { block: Exclude<Block, { kind: 'user' }>; last: boolean; running: boolean; sessionId: string | undefined }) {
   const { t } = useI18n()
   switch (block.kind) {
-    case 'text':
-      return <ReplyText key={sessionId} text={block.text} streaming={block.streaming} searchId={block.id} program={block.program} viewProgram={block.viewProgram} answerId={block.answerId} />
+    case 'text': {
+      const answer = <ReplyText key={sessionId} text={block.text} streaming={block.streaming} searchId={block.id} program={block.program} viewProgram={block.viewProgram} answerId={block.answerId} />
+      return sessionId && block.originalReplyId
+        ? <OriginalReply key={`${sessionId}:${block.originalReplyId}`} session={sessionId} id={block.originalReplyId}>{answer}</OriginalReply>
+        : answer
+    }
     case 'trace':
       return <>
         <ToolTrace items={block.items} blockId={block.id} pending={running && last} {...(sessionId !== undefined && { sessionId })} />
@@ -168,7 +224,7 @@ export function SharedTranscript({ messages, userLabel }: { messages: ReadonlyAr
   </ol>
 }
 
-function UnconfirmedText({ text, retry }: { text: string; retry: () => void }) {
+function CopyText({ text, retry }: { text: string; retry?: () => void }) {
   const { t } = useI18n()
   const [feedback, setFeedback] = useState<'copied' | 'failed'>()
   const attempt = useRef(0)
@@ -190,10 +246,9 @@ function UnconfirmedText({ text, retry }: { text: string; retry: () => void }) {
   }
 
   return <>
-    <p role="alert" {...props(styles.caption, styles.notice)}>{t('transcript.unconfirmed')}</p>
     <div {...props(styles.actions)}>
-      <Button onClick={() => void copy()}>{t('transcript.copyText')}</Button>
-      <Button variant="quiet" onClick={retry}>{t('transcript.retry')}</Button>
+      <Button variant={retry ? 'line' : 'quiet'} onClick={() => void copy()}>{t('transcript.copyText')}</Button>
+      {retry && <Button variant="quiet" onClick={retry}>{t('transcript.retry')}</Button>}
     </div>
     <p role="status" {...props(styles.caption, feedback === 'failed' && styles.error)}>
       {feedback && t(feedback === 'copied' ? 'files.copied' : 'transcript.copyFailed')}
@@ -314,7 +369,10 @@ export const MessageList = memo(function MessageList({
         return <li key={`${item.session}:${item.id}`} aria-label={t('common.you')} data-testid="pending-message" data-turn={item.id} {...props(styles.user)}>
           <p {...props(styles.text)}>{text}</p>
           {item.files.map((file, i) => <p key={i} {...props(styles.caption)}>{file.name}</p>)}
-          {item.status === 'unconfirmed' ? <UnconfirmedText text={text} retry={() => retry?.(item)} /> : item.status === 'failed' ? <>
+          {item.status === 'unconfirmed' ? <>
+            <p role="alert" {...props(styles.caption, styles.notice)}>{t('transcript.unconfirmed')}</p>
+            <CopyText text={text} retry={() => retry?.(item)} />
+          </> : item.status === 'failed' ? <>
             <p role="alert" {...props(styles.caption, styles.error)}>{item.error}</p>
             {item.edit && <Button variant="quiet" disabled={!restore || edits?.busy} onClick={() => restore?.(item)}>{t('compose.reviewEdits')}</Button>}
             {(!item.edit || sameAnswer(item.edit.answerEdit, edits?.current)) &&

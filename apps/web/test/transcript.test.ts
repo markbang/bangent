@@ -1,10 +1,11 @@
 import { describe, expect, test } from 'bun:test'
 import { applyRecord, createSessionView } from '@bangent/sdk';
-import type { SessionRecord, SessionView } from '@bangent/sdk';
+import type { AssistantMessage, SessionRecord, SessionView } from '@bangent/sdk';
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { blocksOf, editReviewPath, editReviews, formatToolSummary, formatTraceSummary, stepDiff, stepDiffStats, thinkingPreview, toolGroupStats, traceStats } from '../src/chat/transcript';
 import { translator } from '../src/i18n/translate'
+import { formatSessionMarkdown } from '../src/chat/export-markdown'
 import type { ToolStep } from '../src/chat/transcript';
 
 const capture = (file: string): Array<SessionRecord> =>
@@ -39,6 +40,22 @@ describe('a captured Pi run folds intermediate replies and tool calls before the
     const trace = blocks[1]
     expect(trace.kind === 'trace' && trace.items[1]?.kind === 'tool' && trace.items[1].step.status).toBe('running')
   })
+})
+
+test('only a completed private fallback offers its original; exports contain just the readable answer', () => {
+  const text = 'The list wasn’t displayed. You can enter one item per line.'
+  const originalReplyId = crypto.randomUUID()
+  const reply: AssistantMessage = { role: 'assistant', timestamp: 1, interactiveReply: false, stopReason: 'stop', originalReplyId,
+    content: [{ type: 'text', text }] }
+  const view = createSessionView({ messages: [reply] })
+  expect(blocksOf(view)).toEqual([{ kind: 'text', id: 'm0:0', text, streaming: false, originalReplyId }])
+  const exported = formatSessionMarkdown({ view })
+  expect(exported).toContain(text)
+  expect(exported).not.toContain(originalReplyId)
+  expect(blocksOf({ ...createSessionView(), streaming: reply })[0]).not.toHaveProperty('originalReplyId')
+  for (const stopReason of ['aborted', 'error', 'length'] as const) {
+    expect(blocksOf(createSessionView({ messages: [{ ...reply, stopReason }] }))[0]).not.toHaveProperty('originalReplyId')
+  }
 })
 
 test('an expired default has a localized notice outside the collapsed trace without an assistant reply', () => {
