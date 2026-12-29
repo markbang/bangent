@@ -290,9 +290,11 @@ for (const touch of [false, true]) {
         // Following the reply can scroll the thread between separate locator calls.
         const boxes = await field.or(check).or(remove).evaluateAll(nodes => nodes.map(node => {
           const { y, height } = node.getBoundingClientRect()
-          return { y, height, editor: node instanceof HTMLTextAreaElement }
+          return { y, height, editor: node.matches('textarea') }
         }))
-        const box = boxes.find(entry => entry.editor)!
+        const editors = boxes.filter(entry => entry.editor)
+        expect(editors).toHaveLength(1)
+        const [box] = editors
         expect(box.height).toBeGreaterThan(compact)
         const controls = boxes.filter(entry => !entry.editor)
         expect(controls).toHaveLength(2)
