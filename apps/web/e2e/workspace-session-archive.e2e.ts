@@ -2,6 +2,7 @@ import { writeFileSync } from 'node:fs'
 import type { Client, SessionListPage } from '@bangent/sdk'
 import { expect, test } from '@playwright/test'
 import type { Locator, Page, Request } from '@playwright/test'
+import { z } from 'zod'
 import { ownerClient } from './owner-client'
 
 const title = '西码头交接 · Confirm the morning ferry'
@@ -36,7 +37,7 @@ async function livePages(page: Page, project: string, archivedCount: number, gat
     if (index > 0) {await gates[index - 1]}
     const start = index * 30
     const sessions = titles.slice(start, start + 30).map((label, i) => ({
-      id: `pier-${start + i}`, project, title: label, hasMessages: true, running: false, updatedAt: now - (start + i + 1) * 60000,
+      id: `pier-${start + i}`, project, title: label, hasMessages: true, running: false, updatedAt: now - (start + i + 1) * 60_000,
     }))
     const json: SessionListPage = { sessions, nextCursor: cursors[index + 1] ?? null, counts: { [project]: titles.length }, archivedCount }
     await route.fulfill({ json })
@@ -100,7 +101,9 @@ async function reachEnd(list: Locator, asked: Array<string | null>, index: numbe
       const result = { wheel: false, scroll: false }
       node.addEventListener('wheel', event => {result.wheel = event.isTrusted}, { passive: true, once: true })
       document.addEventListener('scroll', event => {
-        result.scroll = event.isTrusted && event.target instanceof Element && event.target.contains(node) && event.target.scrollTop > 0
+        let scroller: Element | null = node
+        while (scroller && scroller !== event.target) {scroller = scroller.parentElement}
+        result.scroll = event.isTrusted && scroller !== null && scroller.contains(node) && scroller.scrollTop > 0
       }, { capture: true, once: true })
       return result
     })
@@ -133,11 +136,14 @@ async function watchPress(toggle: Locator) {
     const watch = () => {measure(); frame = requestAnimationFrame(watch)}
     const types = ['pointerdown', 'pointerup', 'pointercancel', 'contextmenu', 'click'] as const
     const rows = () => Array.from(rail.querySelectorAll('[data-testid="session-list"] [data-testid="session-row"]'))
+    type PointerSample = Event & Pick<PointerEvent, 'pointerId' | 'pointerType'>
+    const hasPointerIdentity = (event: Event): event is PointerSample =>
+      'pointerId' in event && typeof event.pointerId === 'number' && 'pointerType' in event && typeof event.pointerType === 'string'
     const record = (phase: typeof types[number] | 'appended', event?: Event) => {
       measure()
       const live = rows()
       const expanded = button.getAttribute('aria-expanded')
-      const pointer = event instanceof PointerEvent ? event.pointerType : undefined
+      const pointer = event && hasPointerIdentity(event) ? event.pointerType : undefined
       return { phase, ms: performance.now(), eventMs: event?.timeStamp, trusted: event?.isTrusted,
         count: live.length, ordered: live.every((row, i) => row.textContent?.startsWith(labels[i])), drift, misses,
         expanded: expanded === 'true' || expanded === 'false' ? expanded : 'unknown',
@@ -153,20 +159,20 @@ async function watchPress(toggle: Locator) {
       events.push(record('appended'))
       appended.resolve()
     })
-    let down: PointerEvent | undefined
+    let down: PointerSample | undefined
     let heldMs: number | undefined
     const stop = new AbortController()
     for (const type of types) {
       window.addEventListener(type, event => {
         events.push(record(type, event))
         if (type === 'pointerdown') {
-          if (event.isTrusted && event instanceof PointerEvent) {down = event}
+          if (event.isTrusted && hasPointerIdentity(event)) {down = event}
           observer.observe(rail, { childList: true, subtree: true })
           watch()
           pressed.resolve()
         } else if (type === 'pointerup' || type === 'pointercancel') {
           cancelAnimationFrame(frame)
-          if (down && event.isTrusted && event instanceof PointerEvent && event.pointerId === down.pointerId && event.pointerType === down.pointerType) {
+          if (down && event.isTrusted && hasPointerIdentity(event) && event.pointerId === down.pointerId && event.pointerType === down.pointerType) {
             if (type === 'pointerup' && event.timeStamp >= down.timeStamp) {heldMs = event.timeStamp - down.timeStamp}
             down = undefined
           }
@@ -305,7 +311,16 @@ for (const mobile of [false, true]) {
         const response = await reads[0].response()
         if (!response) {throw new Error('No response to archive read')}
         expect(response.status()).toBe(200)
-        const result = await response.json() as SessionListPage
+        const payload: unknown = await response.json()
+        const result: SessionListPage = z.object({
+          sessions: z.array(z.object({
+            id: z.string().min(1), title: z.string(), project: z.string().min(1), archived: z.literal(true),
+            hasMessages: z.boolean(), running: z.boolean(), updatedAt: z.number(),
+            shared: z.literal(true).optional(), waiting: z.literal(true).optional(),
+            result: z.object({ id: z.string().min(1), outcome: z.enum(['reply', 'error']) }).optional(),
+          })).min(1),
+          nextCursor: z.string().nullable(), counts: z.record(z.string(), z.number()), archivedCount: z.number(),
+        }).parse(payload)
         expect(result.sessions[0]).toMatchObject({ id, title, archived: true, project: project.id })
         const open = await target(toggle)
         const archivedRow = await target(row)
