@@ -1,6 +1,7 @@
 import { Radio, RadioGroup } from '@ui-sdk/react/radio'
 import { create, props as stylexProps } from '@stylexjs/stylex'
 import type { StyleXStyles } from '@stylexjs/stylex'
+import { Icon } from './icons'
 import { focusRing } from './styles'
 import { border, breakpoint, color, pointer, radius, size, space, type } from './tokens.stylex'
 
@@ -33,15 +34,17 @@ const styles = create({
     backgroundColor: color.surface,
   },
   segment: {
+    WebkitTapHighlightColor: 'transparent',
     appearance: 'none',
     display: 'inline-flex',
+    gap: space.xs,
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    minWidth: 0,
-    minHeight: { default: size.control, [breakpoint.compact]: size.touchTarget, [pointer.coarse]: size.touchTarget },
+    minWidth: size.touchTarget,
+    minHeight: { default: size.control, [breakpoint.stack]: size.touchTarget, [pointer.coarse]: size.touchTarget },
     margin: 0,
-    paddingInline: space.md,
+    paddingInline: space.xs,
     borderWidth: 0,
     borderRadius: radius.sm,
     backgroundColor: 'transparent',
@@ -57,17 +60,24 @@ const styles = create({
   wrap: { flexWrap: 'wrap' },
   flexible: {
     flexBasis: 'auto',
-    minWidth: size.touchTarget,
+    paddingInline: space.md,
     maxWidth: '100%',
     whiteSpace: 'normal',
     overflowWrap: 'anywhere',
   },
   unselected: {
-    ':enabled:hover': { backgroundColor: color.surface2 },
-    ':enabled:active': { backgroundColor: color.surfacePressed },
+    backgroundColor: {
+      default: 'transparent',
+      ':enabled:hover:not(:active)': { default: 'transparent', '@media (hover: hover)': color.surface2 },
+      ':enabled:active': color.surfacePressed,
+    },
   },
   selected: {
-    backgroundColor: color.ink,
+    backgroundColor: { default: color.surface2, ':enabled:active': color.surfacePressed },
+    color: color.ink,
+  },
+  selectedWrapped: {
+    backgroundColor: { default: color.ink, ':enabled:active': color.inkHover },
     color: color.surface,
   },
 })
@@ -89,8 +99,9 @@ export function SegmentedControl({ labelledBy, options, value, onChange, testId,
           key={option.value}
           value={option.value}
           data-value={option.value}
-          {...stylexProps(styles.segment, wrap && styles.flexible, option.value !== value && styles.unselected, option.value === value && styles.selected, focusRing.ring)}
+          {...stylexProps(styles.segment, wrap && styles.flexible, option.value !== value ? styles.unselected : wrap ? styles.selectedWrapped : styles.selected, focusRing.ring)}
         >
+          {!wrap && option.value === value && <Icon name="check" tone="inherit" />}
           {option.label}
         </Radio>
       ))}

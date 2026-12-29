@@ -45,6 +45,8 @@ export const surface = create({
     outline: 'none',
   },
   item: {
+    WebkitTapHighlightColor: 'transparent',
+    ':active': { backgroundColor: color.surfacePressed },
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'space-between',
@@ -89,6 +91,7 @@ export const surface = create({
     backgroundColor: color.surface,
   },
   input: {
+    WebkitTapHighlightColor: 'transparent',
     width: '100%',
     minWidth: 0,
     minHeight: { default: size.control, [breakpoint.compact]: size.touchTarget, [breakpoint.stack]: size.touchTarget, [pointer.coarse]: size.touchTarget },
@@ -142,9 +145,12 @@ export const surface = create({
   label: {
     fontSize: type.captionSize,
     lineHeight: type.captionLineHeight,
-    color: color.ink3,
+    fontWeight: type.controlWeight,
+    color: color.ink,
+    WebkitTapHighlightColor: 'transparent',
   },
   iconButton: {
+    WebkitTapHighlightColor: 'transparent',
     appearance: 'none',
     display: 'inline-flex',
     alignItems: 'center',
@@ -156,7 +162,11 @@ export const surface = create({
     margin: 0,
     borderWidth: 0,
     borderRadius: radius.sm,
-    backgroundColor: { default: 'transparent', ':not(:disabled):hover': color.surface2, ':not(:disabled):active': color.surfacePressed },
+    backgroundColor: {
+      default: 'transparent',
+      ':not(:disabled):hover:not(:active)': { default: 'transparent', '@media (hover: hover)': color.surface2 },
+      ':not(:disabled):active': color.surfacePressed,
+    },
     color: { default: color.ink3, ':hover': color.ink, ':focus-visible': color.ink },
     fontFamily: type.font,
     fontSize: type.controlSize,
