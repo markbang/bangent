@@ -42,7 +42,7 @@ const textOf = (content: unknown): string =>
  *   [[write: PATH|TEXT]]   -> text then one `write` tool call
  *   [[http:N]]             -> HTTP N error body
  *   [[slow]]               -> 60 text deltas, 100 ms apart
- *   [[slow-start]]         -> the same stream, with a 3 second wait for its first chunk
+ *   [[slow-start]]         -> 3 s before the first delta, then a second line and the same 100 ms cadence
  *   [[delivery]]           -> one native final reply from a JSON fixture
  *   [[echo]]               -> the prompt itself, without the marker, as the reply
  *   [[stream-echo]]        -> the same, one line at a time
@@ -140,7 +140,12 @@ export class FakeProvider {
     }
     if (text.includes('[[echo]]')) {return this.sse(reply, [text.replace('[[echo]]', '').trim()])}
     const slowStart = text.includes('[[slow-start]]')
-    if (slowStart || text.includes('[[slow]]')) {return this.sse(reply, Array.from({ length: 60 }, (_, i) => `w${i} `), undefined, 100, slowStart ? 3000 : 100)}
+    if (slowStart || text.includes('[[slow]]')) {
+      const deltas = Array.from({ length: 60 }, (_, i) => `w${i} `)
+      // A short first line stays private until the next line rules out a program introduction.
+      if (slowStart) {deltas[0] = 'w0\n'}
+      return this.sse(reply, deltas, undefined, 100, slowStart ? 3000 : 100)
+    }
     return this.sse(reply, ['ack: ', text.slice(0, 60)])
   }
 
