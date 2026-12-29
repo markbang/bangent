@@ -15,17 +15,30 @@ const planSchema = Type.Union([
 ])
 export type Plan = Static<typeof planSchema>
 
-type Row = { id: string; due: number; ready: number; delivery: string; plan: string; session_id: string }
-export type Job = Omit<Row, 'plan'> & { plan: Plan }
+type Row = { id: string; due: number; ready: number; delivery: string; plan: string; session_id: string; version: string; paused: number; prepared: number }
+export type Job = Omit<Row, 'plan' | 'paused'> & { plan: Plan; paused: boolean }
+type Delivered = (delivery: string) => boolean
+export type Change = 'pause' | 'resume' | 'cancel'
+
+export function continuous(plan: Plan) {
+  return plan.kind === 'digest' || plan.kind === 'ci_until_green'
+}
+
+function afterFailure(plan: Extract<Plan, { kind: 'ci_until_green' }>, delivered: boolean) {
+  const { reporting, notified, ...rest } = plan
+  return { ...rest, notified: reporting && delivered ? [...notified, reporting] : notified }
+}
 
 function decode(row: Row): Job {
   const plan: unknown = JSON.parse(row.plan)
   if (!Value.Check(planSchema, plan)) {throw new Error('Invalid follow-up schedule.')}
-  return { ...row, plan }
+  return { ...row, plan, paused: !!row.paused }
 }
 const eligible = 'deleted_at IS NULL AND archived = 0 AND shared = 0 AND prompted = 1 AND user_id IS NOT NULL'
 
 export class FollowUps {
+  readonly #reading = new Map<string, AbortController>()
+
   constructor(private readonly db: Database) {}
 
   context(session: string) {
@@ -38,6 +51,41 @@ export class FollowUps {
     return this.db.query<Row, [string]>('SELECT * FROM follow_ups WHERE session_id = ? ORDER BY due').all(session).map(decode)
   }
 
+  visible(session: string, delivered: Delivered) {
+    // The worker still owns the unread receipt, but a terminal note is already final in Pi.
+    return this.list(session).filter(job => !(job.prepared && job.plan.kind === 'ci_until_green' && !job.plan.reporting && delivered(job.delivery)))
+  }
+
+  change(session: string, id: string, version: string, action: Change, delivered: Delivered) {
+    const changed = this.db.transaction(() => {
+      const context = this.context(session)
+      if (!context) {return false}
+      const job = this.visible(session, delivered).find(item => item.id === id && item.version === version)
+      if (!job || ('repo' in job.plan && !context.admin)) {return false}
+      if (action === 'cancel') {return this.cancel(session, id)}
+      const pause = action === 'pause'
+      if (!continuous(job.plan) || pause === job.paused) {return false}
+      const now = Date.now()
+      const plan = job.plan.kind === 'ci_until_green' ? afterFailure(job.plan, !!job.plan.reporting && delivered(job.delivery)) : job.plan
+      const due = pause ? job.due : plan.kind === 'digest' ? nextDaily(now, plan.daily, plan.timeZone) : now
+      // Invalidate the lease even if a pause/resume pair lands within the same millisecond.
+      return this.db.query(`UPDATE follow_ups SET paused = ?, version = ?, delivery = ?, prepared = 0, plan = ?, due = ?, ready = ?
+        WHERE session_id = ? AND id = ? AND version = ?`)
+        .run(Number(pause), crypto.randomUUID(), crypto.randomUUID(), JSON.stringify(plan), due, due, session, id, version).changes === 1
+    }).immediate()
+    if (changed) {this.#reading.get(id)?.abort()}
+    return changed
+  }
+
+  async read<T>(job: Job, run: (signal: AbortSignal) => Promise<T>) {
+    this.#reading.get(job.id)?.abort()
+    const controller = new AbortController()
+    this.#reading.set(job.id, controller)
+    try {return await run(controller.signal)} finally {
+      if (this.#reading.get(job.id) === controller) {this.#reading.delete(job.id)}
+    }
+  }
+
   add(session: string, plan: Plan, due: number) {
     const context = this.context(session)
     if (!context || ('repo' in plan && !context.admin)) {throw new Error('Follow-up not allowed in this chat.')}
@@ -47,18 +95,18 @@ export class FollowUps {
       throw new Error('Already scheduled in this chat. List follow-ups to see the existing schedule.')
     }
     const id = crypto.randomUUID()
-    this.db.query('INSERT INTO follow_ups (id, session_id, plan, due, delivery, ready) VALUES (?, ?, ?, ?, ?, ?)')
-      .run(id, session, JSON.stringify(plan), due, crypto.randomUUID(), due)
+    this.db.query('INSERT INTO follow_ups (id, session_id, plan, due, delivery, ready, version) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run(id, session, JSON.stringify(plan), due, crypto.randomUUID(), due, crypto.randomUUID())
     return id
   }
 
-  cancel(session: string, id: string) {
+  private cancel(session: string, id: string) {
     return this.db.query('DELETE FROM follow_ups WHERE session_id = ? AND id = ?').run(session, id).changes === 1
   }
 
   claim(now: number) {
     const row = this.db.query<Row, [number, number]>(`UPDATE follow_ups SET ready = ? WHERE id = (
-      SELECT id FROM follow_ups JOIN sessions USING (session_id) WHERE ready <= ? AND ${eligible}
+      SELECT id FROM follow_ups JOIN sessions USING (session_id) WHERE paused = 0 AND ready <= ? AND ${eligible}
         AND run_started_at IS NULL AND pi_session_file IS NOT NULL ORDER BY ready LIMIT 1
     ) RETURNING *`).get(now + 60_000, now)
     return row ? decode(row) : null
@@ -66,19 +114,19 @@ export class FollowUps {
 
   current(job: Job) {
     return !!this.db.query(`SELECT 1 FROM follow_ups JOIN sessions USING (session_id)
-      WHERE id = ? AND delivery = ? AND ready = ? AND ${eligible} AND run_started_at IS NULL`).get(job.id, job.delivery, job.ready)
+      WHERE id = ? AND paused = 0 AND delivery = ? AND ready = ? AND ${eligible} AND run_started_at IS NULL`).get(job.id, job.delivery, job.ready)
   }
 
   retry(job: Job, at: number) {
-    this.db.query('UPDATE follow_ups SET ready = ? WHERE id = ? AND delivery = ? AND ready = ?').run(at, job.id, job.delivery, job.ready)
+    this.db.query('UPDATE follow_ups SET ready = ?, prepared = 0 WHERE id = ? AND delivery = ? AND ready = ?').run(at, job.id, job.delivery, job.ready)
   }
 
   // Remember whether this delivery continues the watch before Pi appends it. Never store the note itself.
   prepare(job: Job, reporting?: string) {
-    if (job.plan.kind !== 'ci_until_green' || job.plan.reporting === reporting) {return}
+    if (job.plan.kind !== 'ci_until_green') {return}
     if (reporting) {job.plan.reporting = reporting}
     else {delete job.plan.reporting}
-    this.db.query('UPDATE follow_ups SET plan = ? WHERE id = ? AND delivery = ? AND ready = ?')
+    this.db.query('UPDATE follow_ups SET plan = ?, prepared = 1 WHERE id = ? AND delivery = ? AND ready = ?')
       .run(JSON.stringify(job.plan), job.id, job.delivery, job.ready)
   }
 
@@ -86,10 +134,9 @@ export class FollowUps {
     this.db.transaction(() => {
       if (!this.current(job)) {return}
       if (job.plan.kind === 'ci_until_green' && job.plan.reporting) {
-        const { reporting, notified, ...plan } = job.plan
-        const next = { ...plan, notified: [...notified, reporting] }
-        this.db.query('UPDATE follow_ups SET plan = ?, ready = ?, delivery = ? WHERE id = ?')
-          .run(JSON.stringify(next), Math.min(now + 120_000, plan.expires), crypto.randomUUID(), job.id)
+        const next = afterFailure(job.plan, true)
+        this.db.query('UPDATE follow_ups SET plan = ?, prepared = 0, ready = ?, delivery = ? WHERE id = ?')
+          .run(JSON.stringify(next), Math.min(now + 120_000, next.expires), crypto.randomUUID(), job.id)
       } else if (job.plan.kind === 'digest') {
         const due = nextDaily(now, job.plan.daily, job.plan.timeZone)
         this.db.query('UPDATE follow_ups SET due = ?, ready = ?, delivery = ? WHERE id = ?').run(due, due, crypto.randomUUID(), job.id)

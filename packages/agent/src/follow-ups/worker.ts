@@ -4,8 +4,8 @@ import type { PiService } from '../service'
 import type { SessionStore } from '../sessions/session-store'
 import type { Job, Plan } from './store'
 
-async function digest(brief: ProjectBrief, id: string, now: number, redact: (text: string) => string, zh: boolean) {
-  const replies = await recentProjectReplies(brief, id, redact)
+async function digest(brief: ProjectBrief, id: string, now: number, redact: (text: string) => string, zh: boolean, signal: AbortSignal) {
+  const replies = await recentProjectReplies(brief, id, redact, signal)
   const excerpts = replies.flatMap(([reply]) => {
     if (!reply || reply.at < now - 86_400_000) {return []}
     const text = reply.text.replaceAll(/\s+/g, ' ')
@@ -28,9 +28,15 @@ async function watch(plan: Extract<Plan, { kind: 'ci_until_green' }>, cwd: strin
   if (result === 'unavailable') {return `${label} · ${zh ? '无法核实必跑检查，已停止跟踪。请检查沙箱的 gh 登录、仓库权限和检查规则。' : 'Could not verify required checks. Watch stopped. Check sandbox gh authentication, repository access and check rules.'}`}
   const prefix = `${label} · ${result.head.slice(0, 12)} · `
   switch (result.state) {
-    case 'failed':
+    case 'failed': {
       if (plan.notified.includes(result.head)) {return undefined}
-      return { reporting: result.head, text: prefix + (zh ? '有必跑检查未通过，继续跟踪。' : 'A required check did not pass. Still watching.') }
+      const heading = prefix + (zh ? '有必跑检查未通过，继续跟踪。' : 'A required check did not pass. Still watching.')
+      const lines = result.failures.flatMap(({ name, link }) => {
+        const label = `• ${pi.redact(name)}`
+        return link && pi.redact(link) === link ? [label, link] : [label]
+      })
+      return { reporting: result.head, text: [heading, ...lines].join('\n') }
+    }
     case 'passed': return prefix + (zh ? '必跑检查全部通过。未执行合并。' : 'All required checks passed. No merge performed.')
     case 'closed': return prefix + (zh ? 'PR 已关闭，未确认必跑检查全部通过。已停止跟踪。' : 'PR closed before all required checks could be verified. Watch stopped.')
     case 'merged': return prefix + (zh ? 'PR 已合并，未确认必跑检查全部通过。已停止跟踪。' : 'PR merged before all required checks could be verified. Watch stopped.')
@@ -42,7 +48,7 @@ async function content(job: Job, brief: ProjectBrief, pi: PiService, now: number
   const { plan } = job
   const zh = plan.language === 'zh'
   if (plan.kind === 'reminder') {return `${zh ? '提醒' : 'Reminder'} · ${plan.text}`}
-  if (plan.kind === 'digest') {return digest(brief, job.session_id, now, pi.redact, zh)}
+  if (plan.kind === 'digest') {return digest(brief, job.session_id, now, pi.redact, zh, signal)}
   if (plan.kind === 'ci_until_green') {return watch(plan, brief.cwd, pi, now, signal)}
   const label = `CI · ${plan.repo}#${plan.pr}`
   if (now >= plan.expires) {return `${label} · ${zh ? '已停止跟踪，24 小时内未确认结果。' : 'Watch expired without a confirmed result after 24 hours.'}`}
@@ -72,7 +78,7 @@ export async function deliverNext(store: SessionStore, pi: PiService, now: numbe
   // A crash may have persisted the note but not its receipt. Don't repeat a GitHub check in that case.
   const recovering = live.hasFollowUp(job.delivery)
   if (!recovering) {
-    const note = await content(job, brief, pi, now, signal)
+    const note = await queue.read(job, changed => content(job, brief, pi, now, AbortSignal.any([signal, changed])))
     if (!current()) {return true}
     if (!note) {
       const next = now + 120_000

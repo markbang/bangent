@@ -1,5 +1,7 @@
 import type { JsonObject } from '@bangent/protocol'
+import { Database } from 'bun:sqlite'
 import { afterEach, expect, test } from 'bun:test'
+import { nextDaily } from '../../agent/src/follow-ups/time'
 import { deliverNext } from '../../agent/src/follow-ups/worker'
 import { agentDirOf, assistantText, boot, cleanup, follow, put, settled, tempBase } from './helpers'
 import type { Booted } from './helpers'
@@ -83,6 +85,155 @@ test('daily digest delivers only private project excerpts to a live chat, then c
   await chat(id, { action: 'cancel', id: job.id }, true)
   expect(await tick(next.due)).toBe(false)
 }, 30_000)
+
+type Item = { id: string; version: string; paused: boolean }
+const controls = (id: string) => `/api/sessions/${id}/follow-ups`
+const update = (session: string, { id, version }: Item, action: string) =>
+  server.call<{ items: Array<Item> }>('POST', controls(session), { id, version, action })
+
+test('an overdue project digest stays silent across pause and restart, then resumes on its next local date only', async () => {
+  const base = tempBase()
+  server = await boot(base)
+  const id = await server.session()
+  await chat(id, 'daily summary')
+  const answer = (await server.snapshot(id)).view.resultId
+  await server.call('POST', `/api/sessions/${id}/result/ack`, { resultId: answer })
+  const plan = { kind: 'digest', language: 'en', daily: '08:30', timeZone: 'Asia/Kathmandu' } as const
+  const old = nextDaily(Date.now() - 3 * 86_400_000, plan.daily, plan.timeZone)
+  server.store.followUps.add(id, plan, old)
+  const [job] = server.store.followUps.list(id)
+  const paused = await update(id, job, 'pause')
+  expect(paused.status).toBe(200)
+  const [item] = paused.body.items
+  expect(item).toEqual({ id: job.id, version: expect.any(String), paused: true, kind: 'digest', daily: plan.daily, timeZone: plan.timeZone })
+  expect(item.version).not.toBe(job.delivery)
+  expect((await update(id, job, 'resume')).status).toBe(409)
+  expect((await update(id, item, 'pause')).status).toBe(409)
+  await server.close()
+  server = await boot(base)
+  expect((await server.call('GET', controls(id))).body).toEqual(paused.body)
+  expect(await tick(old)).toBe(false)
+  expect(await tick(old + 86_400_000)).toBe(false)
+  expect(await tick(Date.now())).toBe(false)
+  expect(server.pi.hosts.get(id)).toBeUndefined()
+  const before = Date.now()
+  const resumed = await update(id, item, 'resume')
+  expect(resumed.status).toBe(200)
+  expect(resumed.body.items[0].paused).toBe(false)
+  const [next] = server.store.followUps.list(id)
+  expect(next.due).toBeGreaterThan(before)
+  expect([before, Date.now()].map(now => nextDaily(now, plan.daily, plan.timeZone))).toContain(next.due)
+  expect(await tick(next.due - 1)).toBe(false)
+  const from = await server.snapshot(id)
+  expect(from.view.resultId).toBeUndefined()
+  expect(await notes(id)).toEqual([])
+  expect(await tick(next.due)).toBe(true)
+  const { records } = await follow(server, id, view => view.resultId === next.delivery, { from })
+  expect(records.some(record => record.type === 'agent_start')).toBe(false)
+  expect(await notes(id)).toEqual(['Project digest · No new replies in other recent chats in the last 24 hours.'])
+  const cancelled = await update(id, resumed.body.items[0], 'cancel')
+  expect(cancelled).toEqual({ status: 200, body: { items: [] } })
+  expect(await tick(next.due + 86_400_000)).toBe(false)
+  expect((await update(id, item, 'resume')).status).toBe(409)
+}, 20_000)
+
+test('a pending Pi confirmation cannot override a newer pause and resume in the same chat', async () => {
+  server = await boot(tempBase())
+  const id = await server.session()
+  await chat(id, { action: 'digest', daily: '09:00', language: 'zh' }, true)
+  const [job] = server.store.followUps.list(id)
+  const from = await server.snapshot(id)
+  await server.prompt(id, `[[follow_up: ${JSON.stringify({ action: 'cancel', id: job.id })}]]`)
+  const wait = await follow(server, id, view => !!view.dialogs.length, { from })
+  const dialog = wait.view.dialogs[0]
+  expect(dialog.method).toBe('confirm')
+  const paused = await update(id, job, 'pause')
+  const resumed = await update(id, paused.body.items[0], 'resume')
+  expect(resumed.status).toBe(200)
+  expect(resumed.body.items[0].version).not.toBe(job.version)
+  expect((await server.call('POST', `/api/sessions/${id}/ui/${dialog.id}`, { confirmed: true })).status).toBe(200)
+  const after = await follow(server, id, settled, { from })
+  expect(assistantText(after.view)).toContain('Follow-up changed or ended')
+  expect((await server.call('GET', controls(id))).body).toEqual(resumed.body)
+}, 20_000)
+
+test('private controls deny unauthenticated, cross-origin, wrong-chat and stale writes and never include one-shot schedules', async () => {
+  server = await boot(tempBase())
+  const id = await server.session()
+  const other = await server.session()
+  await chat(id, reminder, true)
+  await chat(other, 'another private chat')
+  const [one] = server.store.followUps.list(id)
+  expect((await server.call('GET', controls(id))).body).toEqual({ items: [] })
+  expect((await update(id, one, 'cancel')).status).toBe(409)
+  expect(assistantText(await chat(id, { action: 'pause', id: one.id }))).toContain('cannot be changed')
+  await chat(id, { action: 'digest', daily: '12:30' }, true)
+  const read = await server.request('GET', controls(id))
+  expect(read.status).toBe(200)
+  expect(read.headers.get('cache-control')).toBe('private, no-store')
+  const { items } = (await server.call<{ items: Array<Item> }>('GET', controls(id))).body
+  expect(items).toHaveLength(1)
+  const item = items[0]
+  const action = { id: item.id, version: item.version, action: 'pause' }
+  const publicRead = await server.api.fetch(new Request(`http://localhost${controls(id)}`))
+  expect(publicRead.status).toBe(401)
+  expect(publicRead.headers.get('cache-control')).toBe('private, no-store')
+  expect((await server.request('POST', controls(id), action, { origin: 'https://other.example' })).status).toBe(403)
+  expect((await server.call('POST', controls(id), { ...action, confirmed: false })).status).toBe(400)
+  expect((await server.call('POST', controls(id), { ...action, action: 'delete' })).status).toBe(400)
+  expect((await update(other, item, 'cancel')).status).toBe(409)
+  const attempts = await Promise.all([update(id, item, 'pause'), update(id, item, 'pause')])
+  expect(attempts.map(response => response.status).sort((a, b) => a - b)).toEqual([200, 409])
+  expect(server.store.followUps.list(id)).toHaveLength(2)
+  await server.call('PATCH', `/api/sessions/${id}`, { shared: true })
+  expect((await server.call('GET', controls(id))).status).toBe(404)
+  expect((await update(id, item, 'resume')).status).toBe(404)
+  const shared = await server.api.fetch(new Request(`http://localhost/api/shared/sessions/${id}`))
+  expect(await shared.text()).not.toContain(item.version)
+  await server.call('PATCH', `/api/sessions/${id}`, { shared: false, archived: true })
+  expect((await server.call('GET', controls(id))).status).toBe(404)
+  await server.call('PATCH', `/api/sessions/${id}`, { archived: false })
+  expect((await server.call('GET', controls(id))).body).toEqual({ items: [] })
+  await server.call('DELETE', `/api/sessions/${id}`)
+  expect((await update(id, item, 'resume')).status).toBe(404)
+}, 20_000)
+
+test('v20 schedules keep the watch deadline, notified head and in-flight lease on upgrade', async () => {
+  const base = tempBase()
+  server = await boot(base)
+  const id = await server.session()
+  await chat(id, 'watch this')
+  const head = 'a'.repeat(40)
+  const now = Date.now()
+  const expires = now + 86_400_000
+  const queue = server.store.followUps
+  queue.add(id, { kind: 'ci_until_green', repo: 'demo/app', pr: 2, expires, notified: [head], language: 'en' }, now)
+  queue.add(id, { kind: 'digest', daily: '09:00', timeZone: 'UTC', language: 'en' }, expires + 1)
+  const [leased, daily] = queue.list(id)
+  expect(queue.claim(now)?.id).toBe(leased.id)
+  await server.close()
+  const db = new Database(`${base}/data/bangent.sqlite`)
+  try {
+    db.exec(`ALTER TABLE follow_ups DROP COLUMN prepared;
+      ALTER TABLE follow_ups DROP COLUMN paused;
+      ALTER TABLE follow_ups DROP COLUMN version;
+      PRAGMA user_version = 20;`)
+  } finally {db.close()}
+  server = await boot(base)
+  const { items } = (await server.call<{ items: Array<Item> }>('GET', controls(id))).body
+  expect(items).toEqual([
+    { id: leased.id, version: expect.any(String), paused: false, kind: 'ci_until_green', repo: 'demo/app', pr: 2, expires },
+    { id: daily.id, version: expect.any(String), paused: false, kind: 'digest', daily: '09:00', timeZone: 'UTC' },
+  ])
+  expect(items[0].version).not.toBe(items[1].version)
+  expect(items[0].version).not.toBe(leased.delivery)
+  expect(await tick(now + 59_999)).toBe(false)
+  server.pi.followUp.required = async () => ({ head, state: 'failed', failures: [{ name: 'unit' }] })
+  expect(await tick(now + 60_000)).toBe(true)
+  expect(await notes(id)).toEqual([])
+  expect((await update(id, items[0], 'pause')).status).toBe(200)
+  expect(await tick(expires)).toBe(false)
+}, 20_000)
 
 test('an open question defers delivery and CI results never start a model turn', async () => {
   server = await boot(tempBase())

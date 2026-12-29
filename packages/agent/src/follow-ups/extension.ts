@@ -2,12 +2,14 @@ import type { ContextEvent, ExtensionFactory } from '@earendil-works/pi-coding-a
 import { Type } from 'typebox'
 import type { Static } from 'typebox'
 import { isPullRequest } from './checks'
-import type { FollowUps, Plan } from './store'
+import { hasReceipt } from './receipts'
+import { continuous } from './store'
+import type { Change, FollowUps, Job, Plan } from './store'
 import { firstDue, formatDue } from './time'
 
 const parameters = Type.Object({
-  action: Type.Enum(['list', 'cancel', 'reminder', 'digest', 'ci', 'ci_until_green'] as const),
-  id: Type.Optional(Type.String({ description: 'Exact follow-up id to cancel, from list.' })),
+  action: Type.Enum(['list', 'pause', 'resume', 'cancel', 'reminder', 'digest', 'ci', 'ci_until_green'] as const),
+  id: Type.Optional(Type.String({ description: 'Exact follow-up id from list, for pause, resume or cancel.' })),
   language: Type.Optional(Type.Enum(['zh', 'en'] as const)),
   text: Type.Optional(Type.String({ maxLength: 500, description: 'One-time reminder text, in the user’s language. No secrets.' })),
   delayMinutes: Type.Optional(Type.Integer({ minimum: 1 })),
@@ -60,6 +62,24 @@ function describe(plan: Plan, due: number) {
   }
 }
 
+function confirmation(action: Change, { plan, due }: Job, now: number) {
+  const zh = plan.language === 'zh'
+  const title = {
+    pause: zh ? '暂停跟进？' : 'Pause follow-up?',
+    resume: zh ? '恢复跟进？' : 'Resume follow-up?',
+    cancel: zh ? '取消这项安排？' : 'Cancel follow-up?',
+  }[action]
+  let message = describe(plan, due)
+  if (action !== 'cancel' && plan.kind === 'ci_until_green') {
+    message = `${plan.repo}#${plan.pr} · ` + (plan.expires <= now
+      ? (zh ? '已到 24 小时上限。恢复后只发送到期通知。' : 'The 24-hour watch expired. Resuming only sends the expiry notice.')
+      : (zh ? '暂停不延长 24 小时上限。恢复后只读检查最新提交，不合并。' : 'Pausing does not extend the 24-hour limit. Resume checks only the latest commit. No merge.'))
+  } else if (action !== 'cancel' && plan.kind === 'digest') {
+    message += zh ? '。恢复后从下一个发送时间继续，不补发。' : '. Resume at the next scheduled time without backfilling.'
+  }
+  return { title, message }
+}
+
 const forModel = (message: ContextEvent['messages'][number]) => message.role !== 'custom' || message.customType !== 'bangent-follow-up'
 
 export function followUpExtension(store: FollowUps, sessionId: () => string, redact: (text: string) => string, remote: boolean): ExtensionFactory {
@@ -83,30 +103,41 @@ export function followUpExtension(store: FollowUps, sessionId: () => string, red
     pi.registerTool({
       name: 'follow_up', label: 'Follow-up', parameters,
       description: 'Manage reminders, daily project chat digests and read-only GitHub PR watches in this private chat. Use ci for a one-time result when CI finishes. Use ci_until_green only when explicitly asked to keep watching until required checks pass. Never merges or reruns checks. List also returns the current device time and zone.',
-      promptSnippet: 'Schedule, list or cancel reminders, daily project digests and GitHub PR CI watches.',
+      promptSnippet: 'Schedule, list or cancel follow-ups. Pause or resume a daily project digest or continuing CI watch.',
       promptGuidelines: [
         'Ask which PR if unclear. For “CI 跑完告诉我” use ci once. For “盯到必跑检查全绿” use ci_until_green. Never silently change or replace an existing watch.',
-        'Only schedule or cancel on explicit user request. Use follow_up list before calendar scheduling to get local time. Set language to match the user. Never claim success without a confirmed tool result.',
+        'Only make changes on explicit user request. List first to get exact ids, current state and local time. Pause/resume only digest or ci_until_green. Pausing preserves the original 24-hour watch limit. Cancel removes the schedule. Set language to match the user. Never claim success without a confirmed tool result.',
       ],
       async execute(_call, input, signal, _update, ctx) {
         const session = sessionId()
         const context = store.context(session)
         if (!context) {throw new Error('Use an unarchived private chat for follow-ups.')}
         const now = Date.now()
-        if (input.action === 'list') {
-          const items = store.list(session).map(({ id, due, plan }) => ({ id, description: describe(plan, due) }))
+        const delivered = (delivery: string) => hasReceipt(ctx.sessionManager.getEntries(), delivery)
+        const { action } = input
+        if (action === 'list') {
+          const items = store.visible(session, delivered).map(({ id, due, plan, paused }) => ({
+            id, description: describe(plan, due), kind: plan.kind, ...(continuous(plan) && { paused }),
+            ...(plan.kind === 'ci_until_green' && { expires: formatDue(plan.expires, context.zone ?? 'UTC') }),
+          }))
           return reply(JSON.stringify({ now: formatDue(now, context.zone ?? 'UTC'), deviceZone: context.zone, items }))
         }
-        const cancel = input.action === 'cancel'
-        const item = cancel ? store.list(session).find(job => job.id === input.id) : schedule(input, context.zone, !!context.admin && remote, now)
-        if (!item) {throw new Error('No such follow-up in this chat. List active follow-ups first.')}
-        const { plan, due } = item
+        const confirm = async (title: string, message: string) => await ctx.ui.confirm(title, message, { signal }) && !signal?.aborted && sessionId() === session
+        if (action === 'pause' || action === 'resume' || action === 'cancel') {
+          const item = store.visible(session, delivered).find(job => job.id === input.id)
+          if (!item) {throw new Error('No such follow-up in this chat. List active follow-ups first.')}
+          if (action !== 'cancel' && (!continuous(item.plan) || item.paused === (action === 'pause'))) {
+            throw new Error('This follow-up cannot be changed that way. List follow-ups to check the current state.')
+          }
+          const { title, message } = confirmation(action, item, now)
+          if (!await confirm(title, message)) {return reply('Not confirmed. No changes made.')}
+          if (!store.change(session, item.id, item.version, action, delivered)) {throw new Error('Follow-up changed or ended. No changes made. List follow-ups again.')}
+          return reply({ pause: 'Paused.', resume: 'Resumed.', cancel: 'Cancelled.' }[action])
+        }
+        const { plan, due } = schedule(input, context.zone, !!context.admin && remote, now)
         if (plan.kind === 'reminder') {plan.text = redact(plan.text)}
-        const zh = plan.language === 'zh'
-        const title = cancel ? (zh ? '取消这项安排？' : 'Cancel follow-up?') : (zh ? '在此对话提醒？' : 'Schedule in this chat?')
         const description = describe(plan, due)
-        if (!await ctx.ui.confirm(title, description, { signal }) || signal?.aborted || sessionId() !== session) {return reply('Not confirmed. No changes made.')}
-        if (cancel) {return reply(store.cancel(session, input.id ?? '') ? 'Cancelled.' : 'Already inactive.')}
+        if (!await confirm(plan.language === 'zh' ? '在此对话提醒？' : 'Schedule in this chat?', description)) {return reply('Not confirmed. No changes made.')}
         const id = store.add(session, plan, due)
         return reply(`Scheduled ${id}: ${description}`)
       },

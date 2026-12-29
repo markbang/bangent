@@ -6,6 +6,7 @@ import type { ImageContent, ModelRef, ModelsAnswer, PiCommandInfo, PiStateInfo, 
 import { getSupportedThinkingLevels } from '@earendil-works/pi-ai/compat'
 import { createLocalBashOperations, initTheme } from '@earendil-works/pi-coding-agent';
 import type { AgentSession, AgentSessionEvent, AgentSessionRuntime, BashOperations } from '@earendil-works/pi-coding-agent';
+import { hasReceipt } from '../follow-ups/receipts'
 import { catalogModel } from './catalog'
 import { usageOf } from '../usage/entries'
 import type { UsageRecord } from '../usage/entries'
@@ -260,7 +261,7 @@ export class LiveSession {
   }
 
   hasFollowUp(id: string): boolean {
-    return this.#session.sessionManager.getEntries().some(entry => entry.type === 'custom_message' && entry.customType === 'bangent-follow-up' && entry.details === id)
+    return hasReceipt(this.#session.sessionManager.getEntries(), id)
   }
 
   /** Only the latest result on the open branch can become unread, even after a newer reply was acknowledged. */

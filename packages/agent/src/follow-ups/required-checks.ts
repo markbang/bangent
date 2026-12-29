@@ -2,7 +2,9 @@ import { Type } from 'typebox'
 import type { Static, TSchema } from 'typebox'
 import { Value } from 'typebox/value'
 
-export type RequiredResult = 'unavailable' | 'pending' | { head: string; state: 'failed' | 'passed' | 'closed' | 'merged' | 'none' }
+type FailedCheck = { name: string; link?: string }
+export type RequiredResult = 'unavailable' | 'pending' | { head: string; state: 'passed' | 'closed' | 'merged' | 'none' }
+  | { head: string; state: 'failed'; failures: Array<FailedCheck> }
 
 const query = `query($owner:String!, $name:String!, $number:Int!) {
   repository(owner:$owner, name:$name) {
@@ -18,8 +20,8 @@ const query = `query($owner:String!, $name:String!, $number:Int!) {
       commits(last:1) { nodes { commit { oid statusCheckRollup { contexts(first:100) {
         totalCount pageInfo { hasNextPage } nodes {
           __typename
-          ... on CheckRun { name status conclusion isRequired(pullRequestNumber:$number) checkSuite { app { databaseId } } }
-          ... on StatusContext { context state isRequired(pullRequestNumber:$number) }
+          ... on CheckRun { name status conclusion detailsUrl url isRequired(pullRequestNumber:$number) checkSuite { app { databaseId } } }
+          ... on StatusContext { context state targetUrl isRequired(pullRequestNumber:$number) }
         }
       } } } } }
     }
@@ -34,8 +36,9 @@ const app = nullable(Type.Object({ databaseId: appId }))
 const page = { totalCount: Type.Integer({ minimum: 0, maximum: 100 }), pageInfo: Type.Object({ hasNextPage: Type.Literal(false) }) }
 const contexts = Type.Object({ ...page, nodes: Type.Array(Type.Union([
   Type.Object({ __typename: Type.Literal('CheckRun'), name, isRequired: Type.Boolean(), checkSuite: nullable(Type.Object({ app })),
+    detailsUrl: Type.Optional(Type.Unknown()), url: Type.Optional(Type.Unknown()),
     status: Type.Enum(['REQUESTED', 'QUEUED', 'IN_PROGRESS', 'COMPLETED', 'WAITING', 'PENDING'] as const), conclusion: nullable(name) }),
-  Type.Object({ __typename: Type.Literal('StatusContext'), context: name, isRequired: Type.Boolean(), state: Type.Enum(['EXPECTED', 'PENDING', 'ERROR', 'FAILURE', 'SUCCESS'] as const) }),
+  Type.Object({ __typename: Type.Literal('StatusContext'), context: name, targetUrl: Type.Optional(Type.Unknown()), isRequired: Type.Boolean(), state: Type.Enum(['EXPECTED', 'PENDING', 'ERROR', 'FAILURE', 'SUCCESS'] as const) }),
 ])) })
 const base = Type.Object({
   refUpdateRule: nullable(Type.Object({ requiredStatusCheckContexts: Type.Array(name) })),
@@ -94,6 +97,23 @@ async function requirements(ref: Static<typeof base>, repo: string, branch: stri
   return checks
 }
 
+// Detail URLs are supplied by third parties. Never follow them, or forward credentials or signed queries.
+function detail(value: unknown): string | undefined {
+  if (typeof value !== 'string' || value.length > 2048 || !/^https:\/\/[a-z\d.-]+\/[\w./~:@+-]+(?:\?check_suite_focus=true)?$/.test(value)) {return}
+  const url = URL.parse(value)
+  if (!url || url.href !== value || !/^(?:[a-z\d](?:[a-z\d-]*[a-z\d])?\.)+[a-z]{2,}$/.test(url.hostname) ||
+      /\.(?:local|localhost|internal|lan|home|arpa)$/.test(url.hostname) || /(?:gh[pousr]_|github_pat_)/i.test(value)) {return}
+  return value
+}
+
+function failure(node: Static<typeof contexts>['nodes'][number]): FailedCheck {
+  const link = node.__typename === 'CheckRun' ? detail(node.detailsUrl) ?? detail(node.url) : detail(node.targetUrl)
+  const raw = node.__typename === 'CheckRun' ? node.name : node.context
+  const label = raw.replaceAll(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, ' ')
+    .replaceAll(/(?:[a-z][\w+.-]{0,15}:\/\/|gh[pousr]_|github_pat_|(?:token|password|secret|api[_-]?key)\s*[:=]\s*|bearer\s+)\S+/gi, '[redacted]').trim()
+  return { name: label || '—', ...(link && { link }) }
+}
+
 const notSuccessful = new Set(['ACTION_REQUIRED', 'TIMED_OUT', 'CANCELLED', 'FAILURE', 'NEUTRAL', 'SKIPPED', 'STARTUP_FAILURE', 'STALE'])
 function verdict(head: string, required: Array<Requirement>, rollup: Static<typeof contexts> | undefined): RequiredResult {
   const nodes = rollup?.nodes ?? []
@@ -103,7 +123,7 @@ function verdict(head: string, required: Array<Requirement>, rollup: Static<type
   if (reports.some(r => r.node.isRequired && !required.some(c => c.context === r.context && (c.source === null || c.source === r.source)))) {return 'unavailable'}
   if (!required.length) {return { head, state: 'none' }}
   let pending = false
-  let failed = false
+  const failed = new Set<(typeof nodes)[number]>()
   for (const check of required) {
     const matches = reports.filter(r => r.context === check.context && (check.source === null || r.source === check.source))
     if (!matches.length) {pending = true; continue}
@@ -116,14 +136,14 @@ function verdict(head: string, required: Array<Requirement>, rollup: Static<type
     }
     if (node.__typename === 'StatusContext') {
       if (node.state === 'EXPECTED' || node.state === 'PENDING') {pending = true}
-      else if (node.state !== 'SUCCESS') {failed = true}
+      else if (node.state !== 'SUCCESS') {failed.add(node)}
     } else if (node.status !== 'COMPLETED') {pending = true}
     else if (node.conclusion !== 'SUCCESS') {
       if (!node.conclusion || !notSuccessful.has(node.conclusion)) {return 'unavailable'}
-      failed = true
+      failed.add(node)
     }
   }
-  if (failed) {return { head, state: 'failed' }}
+  if (failed.size) {return { head, state: 'failed', failures: Array.from(failed, failure) }}
   return pending ? 'pending' : { head, state: 'passed' }
 }
 

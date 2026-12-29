@@ -11,16 +11,20 @@ const target = { repo: 'demo/project', pr: 42, language: 'zh' }
 const watch = { ...target, action: 'ci_until_green' }
 const once = { ...target, action: 'ci' }
 const required = ['linux', 'android']
+const detailsUrl = 'https://github.com/demo/project/actions/runs/24/job/8'
+const checkUrl = 'https://github.com/demo/project/runs/32'
 const env = { BANGENT_PROVIDER: 'fake', BANGENT_SANDBOX_URL: 'http://sandbox.invalid', BANGENT_SANDBOX_TOKEN: crypto.randomUUID() }
 let server: Booted
 let id: string
 let due: number
 let reads: number
+let stops: number
 let during: (() => Promise<void>) | undefined
 let wire: Response
 
 function report(head: string, results: Array<string>, oid = head, state = 'OPEN', names = required) {
   const nodes = results.map((conclusion, i) => ({ __typename: 'CheckRun', name: required[i], checkSuite: { app: { databaseId: 73 } },
+    detailsUrl: i === 0 ? detailsUrl : 'https://ci.example.test/report?token=secret', url: i === 0 ? null : checkUrl,
     isRequired: names.includes(required[i]), status: conclusion ? 'COMPLETED' : 'IN_PROGRESS', conclusion: conclusion || null }))
   const pageInfo = { hasNextPage: false }
   const rules = names.length ? [{ type: 'REQUIRED_STATUS_CHECKS', parameters: { requiredStatusChecks: names.map(context => ({ context, integrationId: 73 })) } }] : []
@@ -34,6 +38,7 @@ function frame(data: JsonValue, exit = 0) {
   return new Response(`${JSON.stringify({ out })}\n${JSON.stringify({ exit })}\n`)
 }
 async function sandboxFetch(request: Request) {
+  if (new URL(request.url).pathname === '/exec/kill') {stops++; return Response.json({ value: true })}
   const result = wire
   reads++
   const callback = during
@@ -68,6 +73,7 @@ async function ack(resultId = '') {
 }
 async function start(action = watch) {
   reads = 0
+  stops = 0
   server = await boot(tempBase(), { env, sandboxFetch })
   id = await server.session()
   await chat(action, false)
@@ -108,7 +114,7 @@ test('a private watch survives failure and ack; stale or incomplete results cann
   expect(failure).toBeString()
   const { records } = await follow(server, id, v => v.resultId === failure, { from })
   expect(records.some(r => r.type === 'agent_start')).toBe(false)
-  expect(await notes()).toEqual(['CI · demo/project#42 · aaaaaaaaaaaa · 有必跑检查未通过，继续跟踪。'])
+  expect(await notes()).toEqual([`CI · demo/project#42 · aaaaaaaaaaaa · 有必跑检查未通过，继续跟踪。\n• linux\n${detailsUrl}\n• android\n${checkUrl}`])
   await ack()
   await restart()
   await tick(240_000, report(a, ['CANCELLED', 'FAILURE']))
@@ -188,6 +194,7 @@ test('closed, no requirements, unreadable, and expired watches stop once without
   await start()
   for (const [response, reason, time] of [
     [report(a, ['SUCCESS'], a, 'CLOSED'), '已关闭', 0],
+    [report(a, ['SUCCESS'], a, 'MERGED'), '已合并', 0],
     [report(a, ['SUCCESS'], a, 'OPEN', []), '未设置必跑检查', 0],
     [frame({ error: 'sensitive-external-text' }, 4), '无法核实', 0],
     [green(), '24 小时', 86_400_000],
@@ -200,7 +207,166 @@ test('closed, no requirements, unreadable, and expired watches stop once without
     expect(text).not.toContain('sensitive-external-text')
     expect(jobs()).toHaveLength(0)
   }
-  expect(reads).toBe(3)
+  expect(reads).toBe(4)
+}, 20_000)
+
+type Control = { id: string; version: string; paused: boolean; expires: number }
+const path = () => `/api/sessions/${id}/follow-ups`
+async function controls() {
+  const answer = await server.call<{ items: Array<Control> }>('GET', path())
+  expect(answer.status).toBe(200)
+  return answer.body.items
+}
+const change = (item: Control, action: string) => server.call<{ items: Array<Control> }>('POST', path(), { id: item.id, version: item.version, action })
+
+test('Pi and the private controls share confirmed state and retain the full set of failed heads across pauses', async () => {
+  await start()
+  const [active] = await controls()
+  const pause = { action: 'pause', id: active.id }
+  await chat(pause, false)
+  expect(await controls()).toEqual([active])
+  await ack()
+  await tick(0, report(a, ['FAILURE', 'CANCELLED']))
+  expect(await controls()).toEqual([active])
+  await chat(pause, true)
+  const [paused] = await controls()
+  expect(paused).toEqual({ ...active, paused: true, version: expect.any(String) })
+  expect(paused.version).not.toBe(active.version)
+  expect(await chat({ action: 'list' })).toContain('"paused":true')
+  await chat({ action: 'resume', id: paused.id }, false)
+  expect(await controls()).toEqual([paused])
+  await ack()
+  await restart()
+  expect(await tick(120_000, green())).toBe(false)
+  expect(await controls()).toEqual([paused])
+  expect(server.pi.hosts.get(id)).toBeUndefined()
+  expect(reads).toBe(1)
+  expect((await view()).resultId).toBeUndefined()
+  expect(await notes()).toHaveLength(1)
+  const resumed = await change(paused, 'resume')
+  expect(resumed.status).toBe(200)
+  const [current] = resumed.body.items
+  expect(current).toEqual({ ...active, version: expect.any(String) })
+  expect(current.version).not.toBe(active.version)
+  expect((await change(active, 'cancel')).status).toBe(409)
+  await tick(240_000, report(a, ['FAILURE', 'FAILURE']))
+  expect((await view()).resultId).toBeUndefined()
+  const samePrefix = a.slice(0, 12) + 'c'.repeat(28)
+  await tick(360_000, report(samePrefix, ['FAILURE', 'SUCCESS']))
+  expect(await notes()).toHaveLength(2)
+  expect((await notes())[1]).toEndWith(`• linux\n${detailsUrl}`)
+  await ack()
+  await tick(480_000, report(a, ['FAILURE', 'FAILURE']))
+  expect((await view()).resultId).toBeUndefined()
+  const from = await server.snapshot(id)
+  await tick(600_000, green())
+  const { records } = await follow(server, id, v => !!v.resultId, { from })
+  expect(records.some(record => record.type === 'agent_start')).toBe(false)
+  expect(await notes()).toHaveLength(3)
+  expect((await notes())[2]).toContain('必跑检查全部通过。未执行合并。')
+  expect(await controls()).toEqual([])
+  expect((await change(current, 'pause')).status).toBe(409)
+  expect(await tick(720_000, report(a, ['FAILURE']))).toBe(false)
+  expect(reads).toBe(5)
+}, 20_000)
+
+test('pause and immediate resume invalidate even a late green with the same lease deadline', async () => {
+  await start()
+  const [active] = await controls()
+  const task = jobs()[0]
+  const statuses: Array<number> = []
+  during = async () => {
+    const paused = await change(active, 'pause')
+    const resumed = await change(paused.body.items[0], 'resume')
+    statuses.push(paused.status, resumed.status)
+    await tick(120_000, report(b, ['FAILURE', 'SUCCESS']))
+  }
+  await tick(120_000, green(a))
+  expect(statuses).toEqual([200, 200])
+  expect(reads).toBe(2)
+  expect(stops).toBe(1)
+  expect(jobs()[0].version).not.toBe(task.version)
+  expect(await notes()).toEqual([`CI · demo/project#42 · bbbbbbbbbbbb · 有必跑检查未通过，继续跟踪。\n• linux\n${detailsUrl}`])
+  await tick(240_000, green())
+  expect(await controls()).toEqual([])
+}, 20_000)
+
+test('a reader ignoring cancellation cannot publish a late failure after a newer lease finishes', async () => {
+  await start()
+  const [active] = await controls()
+  const entered = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  server.pi.followUp.required = async () => {
+    entered.resolve()
+    await release.promise
+    return { head: a, state: 'failed', failures: [{ name: 'late failure' }] }
+  }
+  const late = deliverNext(server.store, server.pi, due)
+  await entered.promise
+  const paused = await change(active, 'pause')
+  const resumed = await change(paused.body.items[0], 'resume')
+  expect(resumed.status).toBe(200)
+  server.pi.followUp.required = async () => ({ head: b, state: 'passed' })
+  expect(await deliverNext(server.store, server.pi, due + 60_000)).toBe(true)
+  expect(await controls()).toEqual([])
+  await ack()
+  release.resolve()
+  expect(await late).toBe(true)
+  expect(await notes()).toEqual(['CI · demo/project#42 · bbbbbbbbbbbb · 必跑检查全部通过。未执行合并。'])
+  expect((await view()).resultId).toBeUndefined()
+  expect(jobs()).toEqual([])
+}, 20_000)
+
+test.each(['passed', 'closed', 'merged', 'expired', 'failed'])('a delayed receipt for %s is checked in Pi before the first management action after restart', async state => {
+  await start()
+  const [active] = await controls()
+  const db = new Database(`${server.base}/data/bangent.sqlite`)
+  try {
+    db.exec("CREATE TRIGGER crash BEFORE UPDATE OF result_id ON sessions BEGIN SELECT RAISE(ABORT, 'receipt interrupted'); END")
+    const response = state === 'failed' ? report(a, ['FAILURE']) : report(a, ['SUCCESS', 'SUCCESS'], a, state === 'closed' || state === 'merged' ? state.toUpperCase() : 'OPEN')
+    await expect(tick(state === 'expired' ? 86_400_000 : 0, response)).rejects.toThrow('receipt interrupted')
+    db.exec('DROP TRIGGER crash')
+  } finally {db.close()}
+  await restart()
+  const pause = await change(active, 'pause')
+  expect(server.pi.hosts.get(id)).toBeUndefined()
+  if (state === 'failed') {
+    expect(pause.status).toBe(200)
+    expect(await tick(60_000, green())).toBe(false)
+    expect((await change(pause.body.items[0], 'resume')).status).toBe(200)
+    await tick(120_000, report(a, ['FAILURE']))
+    expect((await view()).resultId).toBeUndefined()
+    expect(await notes()).toHaveLength(1)
+    await tick(240_000, green(b))
+    expect(reads).toBe(3)
+    expect(await notes()).toHaveLength(2)
+  } else {
+    expect(pause.status).toBe(409)
+    expect(await controls()).toEqual([])
+    expect((await change(active, 'cancel')).status).toBe(409)
+    expect(await tick(86_460_000, report(b, ['FAILURE']))).toBe(true)
+    expect(await notes()).toHaveLength(1)
+    expect((await view()).resultId).toBeString()
+    expect(reads).toBe(state === 'expired' ? 0 : 1)
+  }
+  expect(jobs()).toEqual([])
+  expect(await tick(86_600_000, green())).toBe(false)
+}, 20_000)
+
+test('resuming after the original deadline delivers only one expiry notice without a read', async () => {
+  await start()
+  const [active] = await controls()
+  const paused = await change(active, 'pause')
+  expect(active.expires).toBe(due + 86_400_000)
+  expect(await tick(86_400_000, green())).toBe(false)
+  expect(await notes()).toEqual([])
+  await chat({ action: 'resume', id: active.id }, true)
+  expect((await controls())[0].expires).toBe(paused.body.items[0].expires)
+  expect(await tick(86_400_001, green())).toBe(true)
+  expect(await tick(86_520_000, green())).toBe(false)
+  expect(await notes()).toEqual(['CI · demo/project#42 · 已到 24 小时上限，未确认必跑检查全部通过。'])
+  expect(reads).toBe(0)
+  expect(await controls()).toEqual([])
 }, 20_000)
 
 test('ordinary CI remains one-shot through restart, including when a duplicate continuing watch is requested', async () => {
