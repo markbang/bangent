@@ -199,6 +199,7 @@ test('blank collection keeps ordered duplicates, not blank or removed rows, acro
   await expect(group.getByRole('status')).toContainText('已删除第 2 项，可撤销')
   await group.getByRole('button', { name: '撤销' }).click()
   await expect(group.getByRole('status')).toContainText('已恢复第 2 项')
+  await expect(fields.nth(1)).toBeFocused()
   await expect(fields.nth(1)).toHaveValue('未发废料')
   await group.getByRole('button', { name: '删除第 2 项' }).click()
   await group.getByRole('button', { name: '添加一项' }).click()
@@ -283,9 +284,24 @@ for (const touch of [false, true]) {
       const name = touch ? 'phone' : 'desktop'
       await expect(field).toHaveValue('')
       const compact = (await field.boundingBox())!.height
+      const remove = group.getByRole('button', { name: 'Remove item 1' })
       const readable = async () => {
         await expect(field).toHaveValue(item)
-        expect((await field.boundingBox())!.height).toBeGreaterThan(compact)
+        // Following the reply can scroll the thread between separate locator calls.
+        const boxes = await field.or(check).or(remove).evaluateAll(nodes => nodes.map(node => {
+          const { y, height } = node.getBoundingClientRect()
+          return { y, height, editor: node.matches('textarea') }
+        }))
+        const editors = boxes.filter(entry => entry.editor)
+        expect(editors).toHaveLength(1)
+        const [box] = editors
+        expect(box.height).toBeGreaterThan(compact)
+        const controls = boxes.filter(entry => !entry.editor)
+        expect(controls).toHaveLength(2)
+        for (const target of controls) {
+          expect(target.height).toBeGreaterThan(0)
+          expect(Math.abs(target.y + target.height / 2 - (box.y + compact / 2))).toBeLessThan(1)
+        }
         expect(await field.evaluate(el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight + 1)).toBe(true)
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
       }

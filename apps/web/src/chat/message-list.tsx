@@ -22,9 +22,9 @@ import { readingIndex } from './reading-position'
 const styles = create({
   list: {
     display: 'grid',
-    // Changing max-width on the prompt itself suppresses native scroll anchoring.
+    // Changing max-width or padding on the prompt itself suppresses native scroll anchoring.
     gridTemplateColumns: { default: 'minmax(0, 1fr) min(85%, 64ch)', [breakpoint.compact]: 'minmax(0, 1fr) 92%' },
-    rowGap: space.sm,
+    rowGap: space.md,
     margin: 0,
     padding: 0,
     listStyle: 'none',
@@ -35,11 +35,11 @@ const styles = create({
     justifySelf: 'end',
     maxWidth: '100%',
     minWidth: 0,
-    marginBlockStart: { default: space.xl, ':first-child': 0 },
-    marginBlockEnd: space.sm,
-    paddingBlock: space.md,
-    paddingInline: space.lg,
-    borderRadius: radius.lg,
+    marginBlockStart: { default: `calc(${space.x2l} - ${space.md})`, ':first-child': 0 },
+    marginBlockEnd: space.md,
+    paddingBlock: space.sm,
+    paddingInline: space.md,
+    borderRadius: radius.xl,
     borderEndEndRadius: radius.sm,
     backgroundColor: color.surface2,
     textAlign: 'start',
@@ -66,6 +66,9 @@ const styles = create({
   image: { display: 'block', width: '12rem', maxWidth: '100%', height: 'auto', aspectRatio: '3 / 2', borderRadius: radius.sm, objectFit: 'contain' },
   mono: {
     margin: 0,
+    padding: space.md,
+    backgroundColor: color.surface2,
+    borderRadius: radius.md,
     minWidth: 0,
     maxHeight: '40dvh',
     overflow: 'auto',
@@ -90,6 +93,8 @@ const styles = create({
   actions: { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: space.sm },
   metrics: {
     margin: 0,
+    paddingBlockStart: space.xs,
+    overflowWrap: 'anywhere',
     fontFamily: type.monoFont,
     fontSize: type.monoSize,
     lineHeight: type.monoLineHeight,

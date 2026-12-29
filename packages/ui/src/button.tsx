@@ -45,7 +45,12 @@ export const buttonStyles = create({
     color: color.surface,
   },
   line: {
-    backgroundColor: { default: color.surface, ':enabled:hover': color.surface2, ':enabled:active': color.surfacePressed },
+    WebkitTapHighlightColor: 'transparent',
+    backgroundColor: {
+      default: color.surface,
+      ':enabled:hover:not(:active)': { default: color.surface, '@media (hover: hover)': color.surface2 },
+      ':enabled:active': color.surfacePressed,
+    },
     borderColor: color.hairline,
     color: color.ink,
   },

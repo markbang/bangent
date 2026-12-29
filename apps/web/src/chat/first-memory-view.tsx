@@ -8,11 +8,12 @@ import { flushSync } from 'react-dom'
 import { useI18n } from '../i18n/locale'
 import { page } from '../page-styles'
 import { styles } from './chat-page-styles'
+import { decision } from './decision-styles'
 import { useFirstMemory } from './use-submissions'
 
 const layout = create({
   action: { alignSelf: 'flex-end' },
-  body: { display: 'grid', gap: space.lg, padding: space.xs, overflowWrap: 'anywhere' },
+  body: { gap: space.xl },
   list: { display: 'grid', gap: space.md, margin: 0, padding: 0, listStyle: 'none' },
   text: { margin: 0, marginBlockStart: space.xs, whiteSpace: 'pre-wrap' },
 })
@@ -25,7 +26,7 @@ function Excerpts({ title, rows }: { title: string; rows: ReadonlyArray<MemoryEx
     <h3 {...props(page.heading)}>{title}</h3>
     <ul {...props(layout.list)}>
       {rows.map(({ excerpt, source, at }) => <li key={`${source}:${at}`}>
-        <p dir="auto" {...props(layout.text)}>{excerpt}</p>
+        <p dir="auto" {...props(decision.context, layout.text)}>{excerpt}</p>
         {isSessionPage(source) ? <a href={source} onClick={memory.leave} {...props(page.link)}>{t('memory.source')}</a> : null}
       </li>)}
     </ul>
@@ -52,11 +53,11 @@ export function FirstMemory({ session }: { session: SessionSummary }) {
     <Button ref={trigger} variant="quiet" style={[styles.projectPicker, layout.action]} aria-haspopup="dialog" onClick={() => void memory.show()}>
       {t('memory.title')}<Icon name="chevron-down" tone="inherit" />
     </Button>
-    {dialog ? <Dialog wide open title={t('memory.title')} closeLabel={t('common.close')} onOpenChange={open => {
+    {dialog ? <Dialog panel open title={t('memory.title')} closeLabel={t('common.close')} onOpenChange={open => {
       if (!open) {memory.hide(); trigger.current?.focus()}
     }}>
-      {dialog.status === 'available' ? <div {...props(layout.body)}>
-        <p {...props(styles.notice)}>{t('memory.scope')}</p>
+      {dialog.status === 'available' ? <div {...props(decision.body, layout.body)}>
+        <p {...props(decision.scope)}>{t('memory.scope')}</p>
         {dialog.memory.summary ? <section>
           <h3 {...props(page.heading)}>{t('memory.summary')}</h3>
           <p dir="auto" {...props(layout.text)}>{dialog.memory.summary}</p>

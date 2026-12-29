@@ -11,7 +11,7 @@ import { create, defaultMarker, props as stylexProps } from '@stylexjs/stylex'
 import type { ReactNode } from 'react'
 import { buttonStyles } from './button'
 import { cx, focusRing } from './styles'
-import { border, color, radius, shadow, size, space, type } from './tokens.stylex'
+import { border, breakpoint, color, radius, shadow, size, space, type } from './tokens.stylex'
 
 export interface DialogProps {
   triggerLabel?: string
@@ -27,6 +27,8 @@ export interface DialogProps {
   actions?: ReactNode
   children?: ReactNode
   testIds?: { trigger?: string; popup?: string; close?: string }
+  /** Management and review: a bounded reading measure with a scrolling body. */
+  panel?: boolean
   /** Wide plain panel for long content: paper, top and bottom hairlines, the body scrolls inside it. */
   wide?: boolean
   fullScreen?: boolean
@@ -60,6 +62,23 @@ const styles = create({
     boxShadow: shadow.dialog,
     outline: 'none',
   },
+  panel: {
+    width: `min(${size.readingMax}, calc(100% - 2 * ${space.lg}))`,
+    maxWidth: '40rem',
+    padding: { default: space.xl, [breakpoint.compact]: space.lg },
+    overflowWrap: 'anywhere',
+    fontSize: type.bodySize,
+    lineHeight: type.bodyLineHeight,
+    overflowY: 'auto',
+    overscrollBehavior: 'contain',
+  },
+  panelBody: {
+    margin: `calc(-1 * ${space.xs})`,
+    padding: space.xs,
+    flexShrink: { default: 1, '@media (max-height: 22rem)': 0 },
+  },
+  panelButton: { borderColor: color.fieldEdge, whiteSpace: 'normal', paddingInline: space.md },
+  panelActions: { gap: space.sm, flexWrap: 'wrap' },
   wide: {
     width: `min(90vw, calc(100% - 2 * ${space.lg}))`,
     maxWidth: size.pageMax,
@@ -110,6 +129,7 @@ const styles = create({
 })
 
 const triggerClass = cx(buttonStyles.base, buttonStyles.line, focusRing.ring, defaultMarker())
+const panelButtonClass = cx(buttonStyles.base, buttonStyles.line, styles.panelButton, focusRing.ring, defaultMarker())
 const textTriggerClass = cx(buttonStyles.base, styles.textTrigger, focusRing.ring, defaultMarker())
 
 export function Dialog({
@@ -123,32 +143,34 @@ export function Dialog({
   actions,
   children,
   testIds = {},
+  panel = false,
   wide = false,
   fullScreen = false,
   triggerVariant = 'button',
 }: DialogProps) {
+  const buttonClass = panel ? panelButtonClass : triggerClass
   return (
     <SdkDialog open={open} onOpenChange={onOpenChange ? (next) => onOpenChange(next) : undefined}>
       {trigger !== undefined || triggerLabel !== undefined ? (
         <DialogTrigger
           data-testid={testIds.trigger}
           aria-label={trigger === undefined ? undefined : triggerLabel}
-          className={triggerVariant === 'text' ? textTriggerClass : triggerClass}
+          className={triggerVariant === 'text' ? textTriggerClass : buttonClass}
         >
           {trigger ?? triggerLabel}
         </DialogTrigger>
       ) : null}
       <DialogBackdrop {...stylexProps(styles.backdrop)} />
-      <DialogContent data-testid={testIds.popup} {...stylexProps(styles.popup, wide && styles.wide, fullScreen && styles.fullScreen)}>
+      <DialogContent data-testid={testIds.popup} {...stylexProps(styles.popup, panel && styles.panel, wide && styles.wide, fullScreen && styles.fullScreen)}>
         <DialogTitle {...stylexProps(styles.title)}>{title}</DialogTitle>
         {description ? (
           <DialogDescription {...stylexProps(styles.description)}>{description}</DialogDescription>
         ) : null}
-        {wide || fullScreen ? <div {...stylexProps(styles.body, fullScreen && styles.fullBody)}>{children}</div> : children}
+        {panel || wide || fullScreen ? <div {...stylexProps(styles.body, panel && styles.panelBody, fullScreen && styles.fullBody)}>{children}</div> : children}
         {closeLabel !== undefined || actions !== undefined ? (
-          <div {...stylexProps(styles.actions)}>
+          <div {...stylexProps(styles.actions, panel && styles.panelActions)}>
             {closeLabel !== undefined ? (
-              <DialogClose data-testid={testIds.close} className={triggerClass}>
+              <DialogClose data-testid={testIds.close} className={buttonClass}>
                 {closeLabel}
               </DialogClose>
             ) : null}

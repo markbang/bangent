@@ -28,7 +28,12 @@ const styles = create({
     paddingInline: space.xs,
     borderWidth: 0,
     borderRadius: radius.sm,
-    backgroundColor: { default: 'transparent', ':hover': color.surface2, ':active': color.surfacePressed },
+    WebkitTapHighlightColor: 'transparent',
+    backgroundColor: {
+      default: 'transparent',
+      ':hover:not(:active)': { default: 'transparent', '@media (hover: hover)': color.surface2 },
+      ':active': color.surfacePressed,
+    },
     whiteSpace: 'normal',
   },
   inlineTrigger: {

@@ -15,6 +15,18 @@ export const builtinCommands: ReadonlyArray<BuiltinCommand> = ['model', 'thinkin
 
 export const maxMentionFiles = 50
 
+/** Pi's status keys are opaque. Only move stand-alone startup acknowledgements into session details. */
+export function composerStatuses(statuses: Readonly<Record<string, string>>) {
+  const visible: Array<[string, string]> = []
+  const extensions: Array<[string, string]> = []
+  for (const entry of Object.entries(statuses)) {
+    const startup = /^(?!(?:no|not) )(?:[\w@./-]+ )?(?:extension loaded[.!]?|扩展已加载[。！]?)$/i.test(entry[1].trim())
+    if (startup) {extensions.push(entry)}
+    else {visible.push(entry)}
+  }
+  return { visible, extensions }
+}
+
 const mentionPattern = /(^|\s)@([\p{L}\p{N}\p{M}_./-]*)$/u
 const commandPattern = /^\/([\w:.-]*)$/
 

@@ -60,12 +60,11 @@ export const styles = create({
   },
   railBrand: { paddingInlineStart: size.railInset },
   headerProjectPicker: {
-    flexGrow: 1,
-    justifyContent: 'flex-start',
+    maxWidth: '100%',
     gap: space.sm,
-    minWidth: 0,
-    minHeight: { default: 0, [breakpoint.compact]: size.touchTarget, [breakpoint.stack]: size.touchTarget, [pointer.coarse]: size.touchTarget },
-    paddingInline: 0,
+    paddingInline: space.sm,
+    fontWeight: type.headingWeight,
+    backgroundColor: { default: 'transparent', ':enabled:hover': color.surface2, ':enabled:active': color.surfacePressed, ':is([aria-expanded="true"])': color.surface2 },
     color: color.ink,
   },
   headerProjectName: {
@@ -94,10 +93,10 @@ export const styles = create({
   },
   headerNewProject: {
     flexShrink: 0,
-    minHeight: { default: 0, [breakpoint.compact]: size.touchTarget, [breakpoint.stack]: size.touchTarget, [pointer.coarse]: size.touchTarget },
     paddingInline: space.sm,
-    color: color.ink2,
+    color: color.ink,
   },
+  filesOpen: { color: color.iris, backgroundColor: color.irisWash },
   dialogForm: {
     display: 'flex',
     flexDirection: 'column',
@@ -105,6 +104,7 @@ export const styles = create({
   },
   dialogActions: {
     display: 'flex',
+    flexWrap: 'wrap',
     justifyContent: 'flex-end',
     gap: space.sm,
     paddingTop: space.xs,
@@ -264,17 +264,7 @@ export const styles = create({
     color: color.ink2,
   },
   emptyScroll: { display: 'none' },
-  recentViewport: {
-    flexGrow: 1,
-    display: 'flex',
-    flexDirection: 'column',
-    justifyContent: 'safe center',
-    minWidth: 0,
-    minHeight: 0,
-    overflowY: 'auto',
-    overscrollBehavior: 'contain',
-    paddingBlock: space.lg,
-  },
+  entryViewport: { flexGrow: 0 },
   messagePlaceholder: {
     paddingBlock: { default: space.xl, [breakpoint.compact]: space.lg },
   },
@@ -297,8 +287,11 @@ export const styles = create({
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'space-between',
+    minHeight: { default: size.control, [breakpoint.stack]: size.touchTarget, [pointer.coarse]: size.touchTarget },
+    flexShrink: 0,
+    flexWrap: 'wrap',
     gap: space.sm,
-    marginBlockEnd: space.xl,
+    marginBlockEnd: space.md,
   },
   entryTitle: {
     display: 'flex',
@@ -318,8 +311,21 @@ export const styles = create({
     whiteSpace: 'nowrap',
   },
   entryFooter: {
-    marginBlockStart: 'auto',
-    marginBlockEnd: { default: 'auto', [breakpoint.stack]: 0 },
+    display: 'flex',
+    flexDirection: 'column',
+    flexGrow: 1,
+    flexShrink: 1,
+    minHeight: 0,
+    paddingBlockStart: space.lg,
+    overflowY: 'auto',
+    overscrollBehavior: 'contain',
+    // Balance the editor between two flexible spaces. Showing recent work must not move the caret.
+    '::before': { content: '""', flexGrow: { default: 2, [breakpoint.stack]: 3 } },
+  },
+  recentSlot: {
+    flexBasis: 0,
+    flexGrow: { default: 3, [breakpoint.stack]: 2 },
+    minHeight: 0,
   },
   footer: {
     flexShrink: 0,
@@ -331,11 +337,10 @@ export const styles = create({
   projectBar: {
     display: 'flex',
     alignItems: 'center',
-    justifyContent: 'space-between',
     flexWrap: 'wrap',
-    minHeight: size.projectBar,
-    boxSizing: 'border-box',
-    paddingBottom: space.xs,
+    gap: space.sm,
+    minHeight: { default: size.control, [breakpoint.stack]: size.touchTarget, [pointer.coarse]: size.touchTarget },
+    marginBlockEnd: space.lg,
   },
   projectPicker: {
     maxWidth: '100%',

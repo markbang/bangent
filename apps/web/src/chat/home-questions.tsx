@@ -5,14 +5,24 @@ import { create, props } from '@stylexjs/stylex'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useI18n } from '../i18n/locale'
 import { answerDialog, AskStack } from './asks'
+import { decision } from './decision-styles'
 import { textOf } from './transcript'
 import { createSessionSync } from './use-session'
 
 const styles = create({
-  trigger: { color: color.iris, flexShrink: 0 },
-  receipt: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: space.sm, padding: space.xs },
-  body: { display: 'grid', gap: space.md, padding: space.xs, overflowWrap: 'anywhere' },
-  prompt: { margin: 0, maxHeight: '20dvh', overflowY: 'auto', whiteSpace: 'pre-wrap', color: color.ink2, fontSize: type.bodySize, lineHeight: type.bodyLineHeight },
+  trigger: {
+    fontVariantNumeric: 'tabular-nums',
+    borderColor: color.iris,
+    color: { default: color.iris, ':enabled:active': color.irisPressed },
+    backgroundColor: {
+      default: color.irisWash,
+      ':enabled:hover:not(:active)': { default: color.irisWash, '@media (hover: hover)': color.surface },
+      ':enabled:active': color.surfacePressed,
+    },
+  },
+  receipt: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: space.md },
+  prompt: { maxHeight: '24dvh', overflowY: 'auto' },
+  pending: { color: color.ink2, fontSize: type.captionSize, lineHeight: type.captionLineHeight },
 })
 
 type Question = { dialog: UiDialog; prompt: string } | 'ask.closed' | 'ask.unavailable'
@@ -67,8 +77,8 @@ function Review({ id, project, listed, onVisit }: { id: string; project: string;
       <span role="status">{t(feedback)}</span>
       <Button
         ref={receiptAction}
-        variant="quiet"
-        style={styles.trigger}
+        variant="fill"
+        style={decision.primary}
         onKeyDown={(event) => {
           if (event.key === 'Enter' && event.repeat) {event.preventDefault(); event.stopPropagation()}
         }}
@@ -82,8 +92,8 @@ function Review({ id, project, listed, onVisit }: { id: string; project: string;
   if (!question || typeof question === 'string') {return <p role="status">{t(feedback ?? question ?? 'common.loading')}</p>}
   const { dialog, prompt } = question
   const sending = feedback === 'common.loading'
-  return <div {...props(styles.body)}>
-    <p {...props(styles.prompt)}>{prompt}</p>
+  return <div {...props(decision.body)}>
+    <blockquote {...props(decision.context, styles.prompt)}>{prompt}</blockquote>
     <div inert={sending}>
       <AskStack inDialog asks={[{ kind: 'dialog', dialog }]} onAnswer={(_, reply) => {
         if (sending || reply.kind !== 'dialog') {return}
@@ -91,7 +101,7 @@ function Review({ id, project, listed, onVisit }: { id: string; project: string;
         void answerDialog(id, dialog.id, reply.answer).then(setFeedback)
       }} />
     </div>
-    {feedback ? <span role={sending ? 'status' : 'alert'}>{t(feedback)}</span> : null}
+    {feedback ? <span role={sending ? 'status' : 'alert'} {...props(sending ? styles.pending : decision.error)}>{t(feedback)}</span> : null}
   </div>
 }
 
@@ -114,12 +124,12 @@ export function HomeQuestions({ project, sessions, disabled, open, onOpenChange,
   const next = sessions[index + 1] ?? first
   const position = index >= 0 && sessions.length > 1 ? t('ask.position', { index: index + 1, total: sessions.length }) : ''
   return <>
-    {first ? <Button ref={trigger} variant="quiet" style={styles.trigger} aria-haspopup="dialog" disabled={disabled}
+    {first ? <Button ref={trigger} style={[decision.button, !disabled && styles.trigger]} aria-haspopup="dialog" aria-expanded={open} disabled={disabled}
       onClick={() => {setId(first.id); onOpenChange(true)}}>
       {t('nav.waiting')} {sessions.length}<Icon name="arrow-up-right" tone="inherit" />
     </Button> : null}
-    {open && id ? <Dialog wide open title={`${t('nav.waiting')} ${position}`.trim()} closeLabel={t('common.close')}
-      actions={next && next.id !== id ? <Button variant="quiet" onClick={() => setId(next.id)}>{t('ask.nextChat')}</Button> : null}
+    {open && id ? <Dialog panel open title={`${t('nav.waiting')} ${position}`.trim()} closeLabel={t('common.close')}
+      actions={next && next.id !== id ? <Button style={decision.button} onClick={() => setId(next.id)}>{t('ask.nextChat')}</Button> : null}
       onOpenChange={show => {
         if (show) {return}
         onOpenChange(false)
