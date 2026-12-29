@@ -21,6 +21,33 @@ test('the rail opens usage: a year of days in one tab stop that arrows move thro
   await expect(page.getByTestId('usage-day')).toHaveText(await page.locator(':focus').getAttribute('aria-label') ?? '')
 })
 
+test.describe('touch usage', () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
+
+  test('adjacent days have separate full targets and a tap selects the keyboard starting date', async ({ page }) => {
+    await page.goto('/usage')
+    const heatmap = page.getByTestId('usage-heatmap')
+    const days = heatmap.getByRole('button')
+    await expect(days.last()).toBeInViewport({ ratio: 1 })
+    const targets = await days.evaluateAll(nodes => {
+      const boxes = nodes.map(node => node.getBoundingClientRect())
+      return boxes.every((box, i) => box.width >= 44 && box.height >= 44 &&
+        (!boxes[i + 1] || box.right <= boxes[i + 1].left || box.bottom <= boxes[i + 1].top) &&
+        (!boxes[i + 7] || box.right <= boxes[i + 7].left))
+    })
+    expect(targets).toBe(true)
+    const previousWeek = days.nth(-8)
+    await expect(previousWeek).toHaveCSS('-webkit-tap-highlight-color', 'rgba(0, 0, 0, 0)')
+    await previousWeek.tap()
+    await expect(previousWeek).toBeFocused()
+    await expect(page.getByTestId('usage-day')).toHaveText(await previousWeek.getAttribute('aria-label') ?? '')
+    await page.keyboard.press('ArrowRight')
+    await expect(days.last()).toBeFocused()
+    await expect(heatmap.locator('button[tabindex="0"]')).toHaveCount(1)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0)
+  })
+})
+
 test('a month starting in the final week fits the desktop heatmap', async ({ page }) => {
   const report: UsageReport = {
     timeZone: 'UTC', from: '2025-12-07', to: '2026-12-06',

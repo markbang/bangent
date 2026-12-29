@@ -3121,6 +3121,9 @@ for (const [width, height] of [[1440, 900], [768, 1024], [390, 844]] as const) {
       const report = '本周进展：联调完成。\n下周计划：验收。'
       const draft = '请接着写交付/周报.md，补充验收时间。'
       mkdirSync(dir, { recursive: true })
+      const longName = `冬季潮间带调查_${'transect_'.repeat(9)}v03.txt`
+      const longLine = 'NW-001\t0.34m\t55%\t'.repeat(16)
+      writeFileSync(join(dir, longName), longLine)
       writeFileSync(join(dir, '周报.md'), report)
       writeFileSync(join(dir, 'index.html'), '<link rel="stylesheet" href="report.css"><h1>Weekly report</h1>')
       writeFileSync(join(dir, 'report.css'), 'h1 { color: rgb(30, 80, 120) }')
@@ -3147,6 +3150,23 @@ for (const [width, height] of [[1440, 900], [768, 1024], [390, 844]] as const) {
       await panel.getByRole('button', { name: '交付', exact: true }).click()
       await expect(panel.getByRole('button', { name: '周报.md' })).toBeVisible()
       await shot(page, `${viewport}-tree`)
+      const file = panel.getByRole('button', { name: longName, exact: true })
+      const tree = panel.getByRole('list', { name: 'Project files' })
+      await expect(file).toBeVisible()
+      expect(await tree.evaluate(node => node.scrollWidth - node.clientWidth)).toBe(0)
+      if (width < 900) {
+        await expect(file).toHaveCSS('-webkit-tap-highlight-color', 'rgba(0, 0, 0, 0)')
+        expect((await file.boundingBox())!.height).toBeGreaterThanOrEqual(44)
+        await file.tap()
+      } else {await file.click()}
+      const path = `交付/${longName}`
+      await expect(panel.getByRole('heading')).toHaveText(path)
+      await expect(panel.getByRole('heading')).toBeFocused()
+      const preview = panel.getByRole('group', { name: path })
+      await expect(preview).toHaveText(longLine)
+      expect(await preview.evaluate(node => { node.scrollLeft = node.scrollWidth; return node.scrollLeft })).toBeGreaterThan(0)
+      await expectNoHorizontalOverflow(page)
+      await panel.getByRole('button', { name: 'All files' }).click()
       await panel.getByRole('button', { name: '周报.md' }).click()
       await expect(panel.getByRole('group', { name: '交付/周报.md' })).toHaveText(report)
       await expectNoHorizontalOverflow(page)

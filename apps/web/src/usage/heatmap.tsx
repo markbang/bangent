@@ -1,8 +1,8 @@
 import { focusRing } from '@bangent/ui'
-import { border, color, size, space, type } from '@bangent/ui/tokens.stylex'
+import { border, color, focus, pointer, radius, size, space, type } from '@bangent/ui/tokens.stylex'
 import type { UsageDay, UsageReport } from '@bangent/protocol'
 import { create, props } from '@stylexjs/stylex'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent } from 'react'
 import { formatTokens } from '../chat/usage'
 import { costText } from './cost'
@@ -13,24 +13,26 @@ import type { Level } from './calendar'
 const styles = create({
   frame: {
     position: 'relative',
+    display: 'flex',
     width: '100%',
-    maxWidth: '100%',
   },
   scroller: {
-    maxWidth: '100%',
+    minWidth: 0,
+    flexGrow: 1,
     overflowX: 'auto',
     overscrollBehaviorX: 'contain',
-    scrollPaddingInlineStart: space.x3l,
-    paddingBlock: space.xs,
+    scrollPaddingInline: space.md,
   },
   grid: {
     display: 'grid',
-    gridTemplateColumns: 'max-content',
-    gridTemplateRows: space.lg,
-    gridAutoColumns: size.heatCell,
-    gridAutoRows: size.heatCell,
-    gap: size.heatGap,
+    gridTemplateRows: {
+      default: `${space.lg} repeat(7, ${size.heatCell})`,
+      [pointer.coarse]: `${space.lg} repeat(7, ${size.touchTarget})`,
+    },
+    gridAutoColumns: { default: size.heatCell, [pointer.coarse]: size.touchTarget },
+    gap: { default: size.heatGap, [pointer.coarse]: 0 },
     width: 'max-content',
+    paddingBlock: space.xs,
   },
   axis: {
     color: color.ink2,
@@ -38,16 +40,14 @@ const styles = create({
     lineHeight: space.lg,
     whiteSpace: 'nowrap',
   },
-  monthEnd: { justifySelf: 'end' },
-  /** Covers the sticky weekday column full-height and anchors the left-edge fade when older weeks lie off-screen. */
+  month: { justifySelf: { default: 'start', [pointer.coarse]: 'center' } },
+  monthEnd: { justifySelf: { default: 'end', [pointer.coarse]: 'start' } },
   weekdayRail: {
-    position: 'sticky',
-    insetInlineStart: 0,
-    gridColumn: 1,
-    gridRow: '1 / -1',
-    zIndex: 1,
-    pointerEvents: 'none',
-    backgroundColor: color.paper,
+    position: 'relative',
+    gridTemplateColumns: 'max-content',
+    minWidth: space.x2l,
+    flexShrink: 0,
+    paddingInlineEnd: space.xs,
   },
   fadeStart: {
     position: 'absolute',
@@ -66,27 +66,31 @@ const styles = create({
     pointerEvents: 'none',
     backgroundImage: `linear-gradient(to left, ${color.paper}, color-mix(in srgb, ${color.paper} 0%, transparent))`,
   },
-  /** Stays in view while a narrow screen scrolls the weeks. */
-  weekday: {
-    position: 'sticky',
-    insetInlineStart: 0,
-    gridColumn: 1,
-    zIndex: 2,
-    alignSelf: 'center',
-    paddingInlineEnd: size.heatGap,
-    lineHeight: size.heatCell,
-  },
+  weekday: { alignSelf: 'center', gridColumn: 1 },
+  touchOnly: { display: { default: 'none', [pointer.coarse]: 'block' } },
+  swatch: { width: size.heatCell, height: size.heatCell, borderRadius: border.rule },
   cell: {
-    display: 'block',
-    width: size.heatCell,
-    height: size.heatCell,
+    appearance: 'none',
+    WebkitTapHighlightColor: 'transparent',
+    boxSizing: 'border-box',
+    width: '100%',
+    height: '100%',
     padding: 0,
-    borderWidth: 0,
-    borderRadius: border.rule,
-    cursor: 'default',
+    borderWidth: { default: 0, [pointer.coarse]: space.xs },
+    borderStyle: 'solid',
+    borderColor: 'transparent',
+    borderRadius: { default: border.rule, [pointer.coarse]: radius.lg },
+    backgroundClip: 'padding-box',
+    fontFamily: type.monoFont,
+    fontSize: type.monoSize,
+    fontVariantNumeric: 'tabular-nums',
+    cursor: 'pointer',
+    outlineOffset: { default: 0, [pointer.coarse]: `calc(-1 * ${focus.width})` },
+    ':active': { boxShadow: `inset 0 0 0 ${border.rule} currentColor` },
   },
   selected: {
-    boxShadow: `inset 0 0 0 ${border.hairline} ${color.ink}`,
+    boxShadow: `inset 0 0 0 ${border.hairline} currentColor`,
+    fontWeight: type.headingWeight,
   },
   footer: {
     display: 'flex',
@@ -101,25 +105,24 @@ const styles = create({
     fontSize: type.captionSize,
     lineHeight: type.captionLineHeight,
   },
-  readout: { fontFamily: type.monoFont, fontVariantNumeric: 'tabular-nums' },
-  legend: { display: 'flex', alignItems: 'center', gap: size.heatGap },
+  readout: { fontFamily: type.monoFont, fontVariantNumeric: 'tabular-nums', color: color.ink, textWrap: 'balance', overflowWrap: 'anywhere' },
+  legend: { display: 'flex', alignItems: 'center', gap: size.heatGap, marginInlineStart: 'auto' },
   legendWord: { paddingInline: space.xs },
 })
 
 const fills = create({
-  0: { backgroundColor: color.surface2 },
-  1: { backgroundColor: color.heat1 },
-  2: { backgroundColor: color.heat2 },
-  3: { backgroundColor: color.heat3 },
-  4: { backgroundColor: color.heat4 },
+  0: { backgroundColor: color.surface2, color: color.ink2 },
+  1: { backgroundColor: color.heat1, color: color.ink },
+  2: { backgroundColor: color.heat2, color: color.ink },
+  3: { backgroundColor: color.heat3, color: color.surface },
+  4: { backgroundColor: color.heat4, color: color.surface },
 })
 
 const levels: Array<Level> = [0, 1, 2, 3, 4]
 /** Columns are weeks and rows weekdays, so left and right move a week, up and down a day. */
 const arrowSteps = new Map([['ArrowLeft', -7], ['ArrowRight', 7], ['ArrowUp', -1], ['ArrowDown', 1]])
 
-/** Monday, Wednesday and Friday of a week that starts on Sunday, 4 January 2026. */
-const labelledWeekdays = [1, 3, 5]
+const weekdays = [0, 1, 2, 3, 4, 5, 6]
 
 function describe(date: string, day: UsageDay | undefined, t: Translate, locale: string): string {
   const when = dayLabel(date, locale)
@@ -134,13 +137,22 @@ function describe(date: string, day: UsageDay | undefined, t: Translate, locale:
 export function Heatmap({ report, t, locale }: { report: UsageReport | undefined; t: Translate; locale: string }) {
   const scroller = useRef<HTMLDivElement>(null)
   const weeks = useMemo(() => (report ? weeksOf(report.from, report.to) : undefined), [report])
-  const byDate = useMemo(() => new Map(report?.days.map((day) => [day.date, day])), [report])
+  const labels = useMemo(() => {
+    const byDate = new Map(report?.days.map((day) => [day.date, day]))
+    const result = new Map<string, string>()
+    for (const date of weeks?.flat() ?? []) {
+      if (date) {result.set(date, describe(date, byDate.get(date), t, locale))}
+    }
+    return result
+  }, [report, weeks, t, locale])
   const level = useMemo(() => levelsOf(report?.days ?? []), [report])
   const months = useMemo(() => (weeks ? monthLabels(weeks, locale) : []), [weeks, locale])
   const weekdayFormat = useMemo(() => new Intl.DateTimeFormat(locale, { weekday: 'short', timeZone: 'UTC' }), [locale])
   const [selected, setSelected] = useState<string>()
+  const [hovered, setHovered] = useState<string>()
   const [scrollEdge, setScrollEdge] = useState({ start: false, end: false })
   const current = selected ?? report?.to
+  const shown = hovered ?? current
 
   const syncScroll = useCallback(() => {
     const element = scroller.current
@@ -150,7 +162,7 @@ export function Heatmap({ report, t, locale }: { report: UsageReport | undefined
     setScrollEdge((prev) => (prev.start === start && prev.end === end ? prev : { start, end }))
   }, [])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const element = scroller.current
     if (!element) {return}
     if (report) {element.scrollLeft = element.scrollWidth}
@@ -162,19 +174,28 @@ export function Heatmap({ report, t, locale }: { report: UsageReport | undefined
   }, [report, syncScroll])
 
   function move(event: KeyboardEvent<HTMLDivElement>) {
-    if (!report || !current) {return}
+    if (!report || !current || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {return}
     const step = arrowSteps.get(event.key)
     const target = event.key === 'Home' ? report.from : event.key === 'End' ? report.to : step === undefined ? undefined : shiftDay(current, step)
-    if (target === undefined) {return}
+    if (target === undefined || target < report.from || target > report.to) {return}
     event.preventDefault()
-    if (target < report.from || target > report.to) {return}
-    setSelected(target)
-    scroller.current?.querySelector<HTMLButtonElement>(`[data-date="${target}"]`)?.focus()
+    setHovered(undefined)
+    const button = scroller.current?.querySelector<HTMLButtonElement>(`[data-date="${target}"]`)
+    button?.focus({ preventScroll: true })
+    button?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
   }
 
   return (
     <>
       <div {...props(styles.frame)}>
+        <div aria-hidden {...props(styles.grid, styles.weekdayRail)}>
+          {weekdays.map((weekday) => (
+            <span key={weekday} {...props(styles.axis, styles.weekday, weekday % 2 === 0 && styles.touchOnly)} style={{ gridRow: weekday + 2 }}>
+              {weekdayFormat.format(Date.UTC(2026, 0, 4 + weekday))}
+            </span>
+          ))}
+          {scrollEdge.start ? <span data-testid="usage-heatmap-fade-start" {...props(styles.fadeStart)} /> : null}
+        </div>
         <div
           ref={scroller}
           role="group"
@@ -183,27 +204,19 @@ export function Heatmap({ report, t, locale }: { report: UsageReport | undefined
           data-scroll-start={scrollEdge.start ? 'true' : undefined}
           data-scroll-end={scrollEdge.end ? 'true' : undefined}
           onScroll={syncScroll}
+          onPointerLeave={() => setHovered(undefined)}
           onKeyDown={move}
           {...props(styles.scroller)}
         >
           <div {...props(styles.grid)}>
-            <span aria-hidden="true" {...props(styles.weekdayRail)}>
-              {scrollEdge.start ? <span data-testid="usage-heatmap-fade-start" {...props(styles.fadeStart)} /> : null}
-            </span>
             {months.map(({ week, label }) => {
-              // A month starting in the last two weeks can be wider than the tracks left for its label.
               const atEnd = week >= weekCount - 2
               return (
-                <span key={week} aria-hidden {...props(styles.axis, atEnd && styles.monthEnd)} style={{ gridRow: 1, gridColumn: atEnd ? weekCount + 1 : week + 2 }}>
+                <span key={week} aria-hidden {...props(styles.axis, atEnd ? styles.monthEnd : styles.month)} style={{ gridRow: 1, gridColumn: atEnd ? `${week + 1} / ${weekCount + 1}` : week + 1 }}>
                   {label}
                 </span>
               )
             })}
-            {labelledWeekdays.map((weekday) => (
-              <span key={weekday} aria-hidden {...props(styles.axis, styles.weekday)} style={{ gridRow: weekday + 2 }}>
-                {weekdayFormat.format(Date.UTC(2026, 0, 4 + weekday))}
-              </span>
-            ))}
             {weeks
               ? weeks.flatMap((days, week) =>
                   days.flatMap((date, weekday) => {
@@ -214,27 +227,30 @@ export function Heatmap({ report, t, locale }: { report: UsageReport | undefined
                         type="button"
                         data-date={date}
                         tabIndex={date === current ? 0 : -1}
-                        aria-label={describe(date, byDate.get(date), t, locale)}
-                        onPointerEnter={() => setSelected(date)}
-                        onFocus={() => setSelected(date)}
-                        {...props(styles.cell, fills[level.get(date) ?? 0], date === selected && styles.selected, focusRing.ring)}
-                        style={{ gridRow: weekday + 2, gridColumn: week + 2 }}
-                      />,
+                        aria-label={labels.get(date)}
+                        onPointerMove={(event) => { if (event.pointerType === 'mouse') {setHovered(date)} }}
+                        onFocus={() => { setHovered(undefined); setSelected(date) }}
+                        onClick={(event) => event.currentTarget.focus()}
+                        {...props(focusRing.ring, styles.cell, fills[level.get(date) ?? 0], date === shown && styles.selected)}
+                        style={{ gridRow: weekday + 2, gridColumn: week + 1 }}
+                      >
+                        <span aria-hidden {...props(styles.touchOnly)}>{Number(date.slice(-2))}</span>
+                      </button>,
                     ]
                   }),
                 )
               : Array.from({ length: weekCount * 7 }, (_, index) => (
-                  <span key={index} aria-hidden {...props(styles.cell, fills[0])} style={{ gridRow: (index % 7) + 2, gridColumn: Math.floor(index / 7) + 2 }} />
+                  <span key={index} aria-hidden {...props(styles.cell, fills[0])} style={{ gridRow: (index % 7) + 2, gridColumn: Math.floor(index / 7) + 1 }} />
                 ))}
           </div>
         </div>
         {scrollEdge.end ? <span aria-hidden="true" data-testid="usage-heatmap-fade-end" {...props(styles.fadeEnd)} /> : null}
       </div>
       <div {...props(styles.footer)}>
-        <span data-testid="usage-day" {...props(styles.readout)}>{report && current ? describe(current, byDate.get(current), t, locale) : ' '}</span>
+        <span data-testid="usage-day" {...props(styles.readout)}>{shown ? labels.get(shown) : ' '}</span>
         <span aria-hidden {...props(styles.legend)}>
           <span {...props(styles.legendWord)}>{t('usageReport.less')}</span>
-          {levels.map((step) => <span key={step} {...props(styles.cell, fills[step])} />)}
+          {levels.map((step) => <span key={step} {...props(styles.swatch, fills[step])} />)}
           <span {...props(styles.legendWord)}>{t('usageReport.more')}</span>
         </span>
       </div>

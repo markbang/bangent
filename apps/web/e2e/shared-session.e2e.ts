@@ -10,6 +10,34 @@ async function openVisible(page: Page, url: string) {
   await page.goto(url, { waitUntil: 'load' })
 }
 
+test('a guest can read long shared paths and scroll code without owner controls or private links', async ({ browser }) => {
+  const guest = await browser.newContext({ ...guestContextOptions, viewport: { width: 390, height: 844 }, hasTouch: true, colorScheme: 'dark' })
+  try {
+    const page = await guest.newPage()
+    const path = `交付/${'intertidal_'.repeat(12)}v03.txt`
+    const code = `const report = '${path}'`
+    await page.route('**/api/shared/sessions/shared-field-notes', route => route.fulfill({ json: {
+      title: path,
+      messages: [
+        { role: 'user', text: `核对 ${path}` },
+        { role: 'assistant', text: `[来源](/s/abcdef12-3456-4567-89ab-123456789abc) · ${path}\n\n\`\`\`ts\n${code}\n\`\`\`` },
+      ],
+    } }))
+    await openVisible(page, '/s/shared-field-notes')
+    await expect(page.getByRole('heading', { name: path })).toBeVisible()
+    await expect(page.getByText('Shared chat · Read-only')).toBeVisible()
+    const transcript = page.getByRole('main')
+    await expect(transcript).toContainText('来源')
+    const block = transcript.getByTestId('code-block').locator('pre')
+    await expect(block).toHaveText(code)
+    expect(await block.evaluate(node => { node.scrollLeft = node.scrollWidth; return node.scrollLeft })).toBeGreaterThan(0)
+    await expect(transcript.locator('a, textarea, input, [contenteditable=true], [role=button]')).toHaveCount(0)
+    await expect(transcript.getByRole('button')).toHaveCount(1)
+    await expect(transcript.getByTestId('code-copy')).toBeVisible()
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0)
+  } finally {await guest.close()}
+})
+
 test('shared session preserves loaded content across 5xx, network failure and timeout, recovers on online, and clears on 403/404', async ({ browser }) => {
   test.setTimeout(60_000)
   const guest = await browser.newContext(guestContextOptions)

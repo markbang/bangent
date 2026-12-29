@@ -1,5 +1,5 @@
 import { Spinner, focusRing } from '@bangent/ui'
-import { border, color, space, type } from '@bangent/ui/tokens.stylex'
+import { border, breakpoint, color, space, type } from '@bangent/ui/tokens.stylex'
 import type { UsageReport, UsageTotals } from '@bangent/protocol'
 import { create, props } from '@stylexjs/stylex'
 import { Link } from '@tanstack/react-router'
@@ -13,9 +13,16 @@ import { page } from '../page-styles'
 import { Heatmap } from './heatmap'
 
 const styles = create({
+  header: { paddingBottom: 0 },
+  section: {
+    display: 'grid',
+    gridTemplateColumns: 'minmax(0, 1fr)',
+    gap: space.md,
+    marginBlockStart: { default: space.x2l, [breakpoint.compact]: space.xl },
+  },
   figures: {
     display: 'grid',
-    gridTemplateColumns: 'repeat(auto-fit, minmax(7.5rem, 1fr))',
+    gridTemplateColumns: { default: 'repeat(4, minmax(0, 1fr))', [breakpoint.compact]: 'repeat(2, minmax(0, 1fr))' },
     gap: space.lg,
     width: '100%',
     margin: 0,
@@ -28,6 +35,7 @@ const styles = create({
     fontSize: type.titleSize,
     lineHeight: type.titleLineHeight,
     fontVariantNumeric: 'tabular-nums',
+    overflowWrap: 'anywhere',
     color: color.ink,
   },
   tableScroll: { width: '100%', overflowX: 'auto' },
@@ -45,8 +53,19 @@ const styles = create({
     borderBottomColor: color.hairline,
   },
   name: { textAlign: 'start', paddingInlineStart: 0, whiteSpace: 'normal', overflowWrap: 'anywhere' },
-  cell: { paddingBlock: space.xs, paddingInline: space.sm, textAlign: 'end', whiteSpace: 'nowrap', fontFamily: type.monoFont, fontSize: type.monoSize, fontVariantNumeric: 'tabular-nums' },
-  detail: { color: color.ink2, fontSize: type.captionSize },
+  rowName: { fontWeight: type.controlWeight, minWidth: '9ch' },
+  cell: {
+    paddingBlock: space.sm,
+    paddingInline: space.sm,
+    textAlign: 'end',
+    verticalAlign: 'top',
+    whiteSpace: 'nowrap',
+    fontFamily: type.monoFont,
+    fontSize: type.monoSize,
+    lineHeight: type.monoLineHeight,
+    fontVariantNumeric: 'tabular-nums',
+  },
+  detail: { color: color.ink2, fontWeight: 'normal', fontSize: type.captionSize },
   empty: { margin: 0, color: color.ink2 },
   error: { margin: 0, color: color.bad, fontSize: type.captionSize },
 })
@@ -57,7 +76,7 @@ function UsageTable({ id, title, column, rows }: { id: string; title: string; co
   const { t, locale } = useI18n()
   const count = new Intl.NumberFormat(locale === 'zh' ? 'zh-CN' : 'en-US')
   return (
-    <section aria-labelledby={id} {...props(page.section)}>
+    <section aria-labelledby={id} {...props(styles.section)}>
       <h2 id={id} {...props(page.heading)}>{title}</h2>
       <div role="region" aria-labelledby={id} tabIndex={0} {...props(styles.tableScroll, focusRing.ring)}>
         <table aria-labelledby={id} {...props(styles.table)}>
@@ -72,7 +91,7 @@ function UsageTable({ id, title, column, rows }: { id: string; title: string; co
           <tbody>
             {rows.map((row) => (
               <tr key={row.key}>
-                <th scope="row" {...props(styles.cell, styles.name)}>{row.name}</th>
+                <th scope="row" {...props(styles.cell, styles.name, styles.rowName)}>{row.name}</th>
                 <td {...props(styles.cell)}>{formatTokens(row.totals.tokens.total)}</td>
                 <td {...props(styles.cell)}>{costText(row.totals.cost)}</td>
                 <td {...props(styles.cell)}>{count.format(row.totals.calls)}</td>
@@ -120,14 +139,14 @@ export function UsagePage() {
 
   return (
     <main data-testid="usage-page" aria-busy={!report && !error} {...props(page.column, page.document)}>
-      <header {...props(page.header)}>
+      <header {...props(page.header, styles.header)}>
         <h1 {...props(page.title)}>{t('common.usage')}</h1>
         <Link to="/" {...props(page.link, focusRing.ring)}>
           {t('common.backToChat')}
         </Link>
       </header>
 
-      <section aria-labelledby="usage-year" {...props(page.section)}>
+      <section aria-labelledby="usage-year" {...props(styles.section)}>
         <h2 id="usage-year" {...props(page.heading)}>{t('usageReport.lastYear')}</h2>
         {!report && !error ? (
           <p data-testid="usage-loading" {...props(page.loading)}>

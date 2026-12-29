@@ -421,6 +421,7 @@ const en = {
   'search.return': 'Back to conversation',
   'search.markdownSource': 'Markdown source',
 
+  'shared.readOnly': 'Shared chat · Read-only',
   'shared.notShared': 'Session not shared',
   'shared.reconnecting': 'Reconnecting…',
   'shared.loading': 'Loading…',
@@ -885,6 +886,7 @@ const zh: Record<MessageKey, string> = {
   'search.return': '返回对话',
   'search.markdownSource': 'Markdown 源文',
 
+  'shared.readOnly': '分享对话 · 只读',
   'shared.notShared': '对话未分享',
   'shared.reconnecting': '正在重新连接…',
   'shared.loading': '加载中…',
