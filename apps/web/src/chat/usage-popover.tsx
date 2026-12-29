@@ -1,6 +1,6 @@
 import { Button, Popover } from '@bangent/ui'
 import { create, props } from '@stylexjs/stylex'
-import { breakpoint, color, pointer, space, type } from '@bangent/ui/tokens.stylex'
+import { border, breakpoint, color, pointer, space, type } from '@bangent/ui/tokens.stylex'
 import type { SessionStats } from '@bangent/protocol'
 import { useI18n } from '../i18n/locale'
 import { cacheHitRate, contextText, formatCost, formatTokens } from './usage'
@@ -44,6 +44,23 @@ const styles = create({
     gap: space.lg,
     paddingInline: space.sm,
   },
+  extensions: {
+    display: 'grid',
+    gap: space.xs,
+    marginInline: space.sm,
+    marginBlockStart: space.xs,
+    paddingBlockStart: space.sm,
+    borderBlockStartWidth: border.hairline,
+    borderBlockStartStyle: 'solid',
+    borderBlockStartColor: color.hairline,
+  },
+  loads: {
+    display: 'grid',
+    gap: space.xs,
+    maxHeight: '20dvh',
+    overflowY: 'auto',
+    overflowWrap: 'anywhere',
+  },
   term: {
     margin: 0,
     fontSize: type.captionSize,
@@ -63,7 +80,11 @@ const styles = create({
 const empty = '—'
 
 /** Session tokens, speed, cost and cache share, behind the context count so the composer stays quiet. */
-export function UsagePopover({ stats, speed }: { stats?: SessionStats; speed?: number }) {
+export function UsagePopover({ stats, speed, extensions }: {
+  stats?: SessionStats
+  speed?: number
+  extensions?: ReadonlyArray<[string, string]>
+}) {
   const { t, locale } = useI18n()
   if (!stats) {return <span aria-hidden="true" {...props(styles.trigger)} />}
   const context = stats.contextUsage
@@ -97,6 +118,12 @@ export function UsagePopover({ stats, speed }: { stats?: SessionStats; speed?: n
             <dd {...props(styles.value)}>{value}</dd>
           </div>
         ))}
+        {extensions?.length ? <div {...props(styles.extensions)}>
+          <dt {...props(styles.term)}>{t('usage.extensions')}</dt>
+          <dd data-testid="statuses" {...props(styles.value, styles.loads)}>
+            {extensions.map(([key, text]) => <span key={key}>{text}</span>)}
+          </dd>
+        </div> : null}
       </dl>
     </Popover>
   )

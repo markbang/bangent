@@ -181,6 +181,7 @@ const en = {
   'compose.message': 'Message',
   'compose.addEdits': 'Add changes to message',
   'collection.item': '{label} {number}',
+  'collection.empty': 'Item {number}',
   'collection.check': 'Check item {number}',
   'collection.description': '{label}: {text}',
   'collection.removed': 'Item {number} removed. Undo available.',
@@ -224,6 +225,7 @@ const en = {
   'compose.tokens': '{tokens} tokens',
 
   'usage.title': 'Session usage',
+  'usage.extensions': 'Extensions',
   'usage.cacheHit': 'Cache hit',
   'usage.cacheRead': 'Cache read',
   'usage.cacheWrite': 'Cache write',
@@ -640,6 +642,7 @@ const zh: Record<MessageKey, string> = {
   'compose.message': '消息',
   'compose.addEdits': '将修改带入消息',
   'collection.item': '{label}第 {number} 项',
+  'collection.empty': '第 {number} 项',
   'collection.check': '勾选第 {number} 项',
   'collection.description': '{label}：{text}',
   'collection.removed': '已删除第 {number} 项，可撤销。',
@@ -683,6 +686,7 @@ const zh: Record<MessageKey, string> = {
   'compose.tokens': '{tokens} tokens',
 
   'usage.title': '会话用量',
+  'usage.extensions': '扩展',
   'usage.cacheHit': '缓存命中',
   'usage.cacheRead': '缓存读取',
   'usage.cacheWrite': '缓存写入',

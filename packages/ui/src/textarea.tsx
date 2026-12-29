@@ -9,7 +9,7 @@ import type {
   Ref,
 } from 'react'
 import { focusRing, surface } from './styles'
-import { breakpoint, type } from './tokens.stylex'
+import { breakpoint, size, type } from './tokens.stylex'
 
 export type TextareaProps = ({ readOnly: true; onChange?: never } | { readOnly?: false; onChange: ChangeEventHandler<HTMLTextAreaElement> }) & {
   'aria-label': string
@@ -46,6 +46,11 @@ const styles = create({
     maxHeight: 'none',
     fontSize: { default: type.bodySize, [breakpoint.compact]: 'max(1rem, 1em)', [breakpoint.stack]: 'max(1rem, 1em)' },
   },
+  inline: {
+    minHeight: size.touchTarget,
+    paddingInline: 0,
+    paddingBlock: `max(0em, (${size.touchTarget} - 1lh) / 2)`,
+  },
   stack: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)' },
   layer: { gridColumn: '1', gridRow: '1' },
   mirror: { visibility: 'hidden', whiteSpace: 'pre-wrap' },
@@ -75,12 +80,12 @@ export function Textarea({ testId, rows = 1, popup, embedded = false, mono = fal
       data-testid={testId}
       {...combobox}
       {...props}
-      {...stylexProps(surface.textarea, embedded ? [surface.embedded, surface.embeddedTextarea] : [surface.field, focusRing.ring], mono && styles.mono, popup?.open && surface.textareaRaised, fit && styles.fit, mirror && styles.layer)}
+      {...stylexProps(surface.textarea, embedded ? [surface.embedded, fit ? styles.inline : surface.embeddedTextarea] : [surface.field, focusRing.ring], mono && styles.mono, popup?.open && surface.textareaRaised, fit && styles.fit, mirror && styles.layer)}
     />
   )
   if (!mirror) {return field}
   return <div {...stylexProps(styles.stack)}>
     {field}
-    <span aria-hidden="true" {...stylexProps(surface.textarea, surface.field, styles.fit, styles.layer, styles.mirror)}>{props.value} </span>
+    <span aria-hidden="true" {...stylexProps(surface.textarea, embedded ? [surface.embedded, styles.inline] : surface.field, styles.fit, styles.layer, styles.mirror)}>{props.value} </span>
   </div>
 }

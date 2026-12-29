@@ -23,6 +23,7 @@ const styles = create({
   },
   box: { display: 'grid', placeItems: 'center', width: '1.125rem', height: '1.125rem', flexShrink: 0, color: color.iris },
   boxOnly: { justifyContent: 'center', minWidth: size.touchTarget, WebkitTapHighlightColor: 'transparent', cursor: { default: 'pointer', ':disabled': 'default' } },
+  selected: { backgroundColor: color.iris, borderColor: color.iris, color: color.onIris },
   inactive: { borderColor: color.hairline },
   done: { color: color.ink2, textDecorationLine: 'line-through' },
 })
@@ -39,7 +40,7 @@ export function CheckItem({ label, checked, lineThrough, hideLabel, describedBy,
   return (
     <Checkbox checked={checked} disabled={disabled} aria-label={hideLabel ? label : undefined} aria-describedby={describedBy}
       onCheckedChange={value => onChange(value === true)} {...props(styles.row, hideLabel && styles.boxOnly, focusRing.ring)}>
-      <span {...props(surface.field, styles.box, hideLabel && disabled && styles.inactive)}><CheckboxIndicator><Icon name="check" tone="inherit" /></CheckboxIndicator></span>
+      <span {...props(surface.field, styles.box, hideLabel && checked && styles.selected, hideLabel && disabled && styles.inactive)}><CheckboxIndicator><Icon name="check" tone="inherit" /></CheckboxIndicator></span>
       {!hideLabel && <span {...props(checked && lineThrough && styles.done)}>{label}</span>}
     </Checkbox>
   )

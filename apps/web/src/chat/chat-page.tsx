@@ -22,7 +22,7 @@ import { HomeQuestions } from './home-questions'
 import { oversizeMessage } from './attachments-client'
 import { Composer } from './composer';
 import type { PiChoices } from './composer';
-import { fileMention, shellCommand } from './composer-model'
+import { composerStatuses, fileMention, shellCommand } from './composer-model'
 import type { BuiltinCommand } from './composer-model';
 import { useUnsent } from './unsent'
 import { ProjectBrief } from './project-brief'
@@ -1135,7 +1135,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   const notices = (view?.notices ?? []).filter((notice) => !hiddenNotices.has(notice.id))
   const hostError = view?.host.status === 'exited' ? view.host.error : undefined
   const widgets = Object.entries(view?.widgets ?? {})
-  const statuses = Object.entries(view?.statuses ?? {})
+  const { visible: statuses, extensions } = composerStatuses(view?.statuses ?? {})
   const awaitingResponse = view?.awaitingResponse === true
     && asks.length === 0 && !view.retry && !compacting && !view.bash && view.host.status !== 'exited'
   // The entry page hides the transcript, so its own progress stands under the composer instead.
@@ -1504,6 +1504,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
               attachments={attachments}
               error={stale ? t('compose.staleEdits') : conflictMessage ?? composerError}
               stats={stats}
+              extensions={extensions}
               speed={speed}
               onAttach={(files) => {
                 if (sessionId !== undefined && !isCurrent()) {return}

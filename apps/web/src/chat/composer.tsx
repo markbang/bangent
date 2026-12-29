@@ -55,6 +55,7 @@ export interface ComposerProps {
   onRemoveAttachment: (index: number) => void
   /** Pi's usage for this session; omitted until it reports it. */
   stats?: SessionStats
+  extensions?: ReadonlyArray<[string, string]>
   /** Output tokens per second of the newest finished turn; omitted until there is one. */
   speed?: number
   /** Why the last send did not go out; shown above the input until the next attach or send. */
@@ -66,18 +67,18 @@ const styles = create({
     containerType: 'inline-size',
     display: 'flex',
     flexDirection: 'column',
-    gap: 0,
+    gap: space.xs,
     minWidth: 0,
     margin: 0,
-    padding: space.xs,
+    padding: { default: space.sm, [breakpoint.compact]: space.xs },
     backgroundColor: color.surface,
     borderWidth: border.hairline,
     borderStyle: 'solid',
     borderColor: color.fieldEdge,
-    borderRadius: radius.lg,
+    borderRadius: radius.xl,
     WebkitTapHighlightColor: 'transparent',
     outlineOffset: `calc(-1 * ${focus.width})`,
-    outlineColor: color.ink2,
+    outlineColor: color.iris,
     outlineWidth: focus.width,
     outlineStyle: { default: 'none', ':has(textarea:focus-visible)': 'solid' },
   },
@@ -85,11 +86,14 @@ const styles = create({
     display: 'flex',
     alignItems: 'flex-start',
     justifyContent: 'space-between',
-    paddingInlineStart: space.sm,
-    paddingBlockStart: space.xs,
+    paddingInlineStart: space.md,
+    backgroundColor: color.surface2,
+    borderRadius: radius.md,
     gap: space.xs,
   },
   preview: {
+    minWidth: 0,
+    paddingBlock: space.sm,
     whiteSpace: 'pre-wrap',
     overflowWrap: 'anywhere',
     maxHeight: '20dvh',
@@ -101,8 +105,8 @@ const styles = create({
     display: 'flex',
     alignItems: 'center',
     minWidth: 0,
-    paddingInline: space.sm,
-    paddingBlockStart: { default: space.sm, [breakpoint.compact]: 0 },
+    paddingInline: { default: space.xs, [breakpoint.compact]: space.sm },
+    paddingBlockStart: { default: space.xs, [breakpoint.compact]: 0 },
   },
   tools: {
     display: 'flex',
@@ -114,6 +118,7 @@ const styles = create({
     alignItems: 'center',
     minWidth: 0,
     marginInlineEnd: 'auto',
+    gap: { default: space.xs, '@container (max-width: 24em)': 0 },
   },
   stopSlot: {
     flexShrink: 0,
@@ -123,11 +128,11 @@ const styles = create({
     justifyContent: 'flex-start',
     boxSizing: 'border-box',
     maxInlineSize: { default: '10rem', [breakpoint.compact]: '8rem', [breakpoint.stack]: '8rem', [pointer.coarse]: '8rem' },
-    minWidth: 0,
+    minWidth: { default: 0, [breakpoint.stack]: size.touchTarget, [pointer.coarse]: size.touchTarget },
     overflow: 'hidden',
-    paddingInline: space.xs,
-    color: color.ink2,
-    backgroundColor: { default: 'transparent', ':enabled:hover': { default: 'transparent', '@media (hover: hover)': color.surface2 }, ':enabled:active': color.surfacePressed },
+    paddingInline: { default: space.sm, '@container (max-width: 24em)': space.xs },
+    color: color.ink,
+    backgroundColor: { default: color.surface2, ':enabled:hover': { default: color.surface2, '@media (hover: hover)': color.surfacePressed }, ':enabled:active': color.surfacePressed },
   },
   caret: { display: 'inline-flex' },
   caretOpen: { transform: 'rotate(180deg)' },
@@ -138,13 +143,12 @@ const styles = create({
   attachments: {
     display: 'flex',
     flexWrap: 'wrap',
-    columnGap: space.lg,
+    gap: space.sm,
     minWidth: 0,
     maxHeight: '20dvh',
     overflowY: 'auto',
     margin: 0,
-    paddingBlockStart: space.sm,
-    paddingInline: space.md,
+    padding: space.xs,
     listStyle: 'none',
   },
   chip: {
@@ -153,6 +157,9 @@ const styles = create({
     gap: space.xs,
     minWidth: 0,
     maxWidth: '100%',
+    paddingInlineStart: space.sm,
+    backgroundColor: color.surface2,
+    borderRadius: radius.md,
   },
   reference: {
     minWidth: 0,
@@ -203,6 +210,7 @@ export function Composer({
   onAttach,
   onRemoveAttachment,
   stats,
+  extensions,
   speed,
   error,
 }: ComposerProps) {
@@ -532,7 +540,7 @@ export function Composer({
             </Button>
           ) : null}
         </div>
-        <UsagePopover stats={stats} speed={speed} />
+        <UsagePopover stats={stats} speed={speed} extensions={extensions} />
         <div {...props(styles.stopSlot)}>
           {running ? <SendButton mode="stop" label={t('compose.stop')} data-testid="stop-button" onClick={onStop} /> : null}
         </div>

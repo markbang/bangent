@@ -1,6 +1,6 @@
 import { Button, Disclosure, Icon, Spinner, visuallyHidden } from '@bangent/ui'
 import type { ToolResult } from '@bangent/sdk'
-import { border, color, motion, radius, size, space, type } from '@bangent/ui/tokens.stylex'
+import { border, breakpoint, color, motion, radius, size, space, type } from '@bangent/ui/tokens.stylex'
 import { create, keyframes, props } from '@stylexjs/stylex'
 import { useEffect, useRef, useState } from 'react'
 import { api } from '../api'
@@ -24,8 +24,8 @@ const styles = create({
   root: { minWidth: 0 },
   row: {
     display: 'flex',
-    alignItems: 'baseline',
-    gap: size.iconGap,
+    alignItems: 'center',
+    gap: space.sm,
     flexGrow: 1,
     minWidth: 0,
     fontFamily: type.monoFont,
@@ -35,13 +35,13 @@ const styles = create({
     color: color.ink,
   },
   summary: {
-    alignItems: 'center',
     justifyContent: 'flex-start',
     flexWrap: 'nowrap',
-    color: color.ink3,
+    color: color.ink2,
     fontFamily: type.font,
-    fontSize: type.captionSize,
-    lineHeight: type.captionLineHeight,
+    fontSize: type.controlSize,
+    fontWeight: type.controlWeight,
+    lineHeight: type.controlLineHeight,
     fontVariantNumeric: 'tabular-nums',
   },
   summaryText: {
@@ -50,9 +50,7 @@ const styles = create({
     overflowWrap: 'anywhere',
   },
   reviewPath: { fontFamily: type.monoFont, color: color.ink },
-  summaryLive: {
-    color: color.ink2,
-  },
+  expanded: { color: color.ink },
   shimmerText: {
     color: {
       default: 'transparent',
@@ -133,7 +131,7 @@ const styles = create({
     whiteSpace: 'nowrap',
   },
   selectedText: { whiteSpace: 'normal', overflowWrap: 'anywhere' },
-  action: { color: color.ink },
+  action: { color: color.ink, fontWeight: type.controlWeight },
   target: { color: color.ink2 },
   proseLabel: {
     flexShrink: 0,
@@ -165,7 +163,7 @@ const styles = create({
     minWidth: 0,
     marginBlock: space.xs,
     marginInlineStart: space.sm,
-    paddingInlineStart: space.md,
+    paddingInlineStart: { default: space.md, [breakpoint.compact]: space.xs },
     borderInlineStartWidth: border.hairline,
     borderInlineStartStyle: 'solid',
     borderInlineStartColor: color.hairline,
@@ -179,8 +177,8 @@ const styles = create({
   step: { minWidth: 0 },
   stepPanel: {
     minWidth: 0,
-    paddingInlineStart: space.xl,
-    paddingBottom: space.sm,
+    paddingInlineStart: { default: `calc(${size.icon} + ${space.sm} + ${space.xs})`, [breakpoint.compact]: space.xs },
+    paddingBlockEnd: space.md,
   },
   deferredOutput: {
     fontSize: type.monoSize,
@@ -262,7 +260,7 @@ function StatusIcon({ status }: { status: ShownStatus }) {
 
 const missingResult = (step: ToolStep) => step.status === 'failed' && !step.output && !step.outputDeferred
 
-function StepLine({ step, blockId }: { step: ToolStep; blockId?: string }) {
+function StepLine({ step, blockId, open }: { step: ToolStep; blockId?: string; open?: boolean }) {
   const target = stepTarget(step)
   const diffStats = stepDiffStats(step)
   const search = useTranscriptSearch()
@@ -289,6 +287,9 @@ function StepLine({ step, blockId }: { step: ToolStep; blockId?: string }) {
         </span>
       ) : null}
       {step.durationMs !== undefined ? <span {...props(styles.duration)}>{formatDuration(step.durationMs)}</span> : null}
+      <span aria-hidden {...props(styles.cell, styles.chevron, open && styles.chevronOpen)}>
+        {open !== undefined && <Icon name="chevron-down" tone="inherit" />}
+      </span>
     </span>
   )
 }
@@ -331,7 +332,7 @@ function ToolStepRow({ step, sessionId, blockId, reviewPath, reviewOrder }: { st
                 <Icon name="chevron-down" tone="inherit" />
               </span>
             </span>
-          ) : <StepLine step={output ? { ...step, output } : step} {...(blockId !== undefined && { blockId })} />}
+          ) : <StepLine open={open} step={output ? { ...step, output } : step} {...(blockId !== undefined && { blockId })} />}
         >
           {open ? <div {...props(!reviewPath && styles.stepPanel)}>
             <div aria-busy={needsOutput} {...props(deferred && styles.deferredOutput)}>
@@ -463,10 +464,14 @@ export function ToolTrace({ items, sessionId, blockId, pending = false }: ToolTr
         triggerTestId="tool-summary"
         panelTestId="tool-panel"
         trigger={
-          <span {...props(styles.row, styles.summary, live && styles.summaryLive)}>
+          <span {...props(styles.row, styles.summary, open && styles.expanded)}>
             {live ? (
               <span {...props(styles.cell, styles.cellLive)}>
                 <Spinner pattern={stats.currentTool ? 'orbit' : 'breathe'} label={stats.currentTool ? t('trace.running') : t('trace.thinking')} />
+              </span>
+            ) : stats.toolCount > 0 && (failures > 0 || stats.failures === 0) ? (
+              <span aria-hidden {...props(styles.cell, failures > 0 && styles.failed)}>
+                <Icon name={failures > 0 ? 'x' : 'check'} tone="inherit" />
               </span>
             ) : null}
             <span {...props(styles.summaryText)}>

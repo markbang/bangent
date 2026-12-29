@@ -1,5 +1,5 @@
 import { IconButton } from '@bangent/ui'
-import { color, space, type } from '@bangent/ui/tokens.stylex'
+import { color, radius, space, type } from '@bangent/ui/tokens.stylex'
 import { create, props } from '@stylexjs/stylex'
 import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
@@ -21,16 +21,20 @@ const styles = create({
   },
   text: {
     margin: 0,
+    paddingBlock: space.sm,
+    paddingInline: space.md,
+    backgroundColor: color.surface2,
+    borderRadius: radius.sm,
     whiteSpace: 'pre-wrap',
     overflowWrap: 'anywhere',
     fontFamily: type.monoFont,
     fontSize: type.monoSize,
     lineHeight: type.monoLineHeight,
-    color: color.ink2,
+    color: color.ink,
   },
   scrollable: { maxHeight: '60dvh', overflow: 'auto', whiteSpace: 'pre', overflowWrap: 'normal' },
-  error: { color: color.bad },
-  stack: { display: 'grid', gap: space.sm, minWidth: 0 },
+  error: { color: color.bad, backgroundColor: color.surface },
+  stack: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: space.sm, minWidth: 0 },
 })
 
 function Copyable({ text, children }: { text: string; children: ReactNode }) {

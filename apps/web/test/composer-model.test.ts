@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import {
   choiceItems,
   commandItems,
+  composerStatuses,
   createSendGuard,
   detectTrigger,
   insertReference,
@@ -17,6 +18,22 @@ import {
 const files = ['AGENTS.md', 'apps/web/e2e/chat.e2e.ts', 'apps/web/src/chat/chat-page.tsx', 'docs/design/tokens.json']
 
 const labels = (items: Array<{ label: string }>) => items.map((item) => item.label)
+
+test('only bare extension startup messages move out of the composer, not work, warnings or subsequent updates', () => {
+  const work = {
+    ask: '2 approvals pending',
+    review: 'review extension loaded · 3 files to check',
+    build: 'Build failed\nask extension loaded',
+    notice: 'No extension loaded',
+    order: '订单扩展已加载 6 项',
+    file: 'Report loaded',
+  }
+  expect(composerStatuses({ ...work, boot: 'ask extension loaded', notes: 'notes-v2 extension loaded.', media: '扩展已加载' })).toEqual({
+    visible: Object.entries(work),
+    extensions: [['boot', 'ask extension loaded'], ['notes', 'notes-v2 extension loaded.'], ['media', '扩展已加载']],
+  })
+  expect(composerStatuses({ boot: 'Waiting for approval' }).visible).toEqual([['boot', 'Waiting for approval']])
+})
 
 describe('@ references', () => {
   test('list the project files that match, case-insensitively, in mono', () => {

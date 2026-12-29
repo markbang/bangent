@@ -9,12 +9,12 @@ import type { PropsWithChildren, ReactNode } from 'react'
 import { useI18n } from '../i18n/locale'
 import { warn } from '../warn'
 import { diffFoldLimits, diffLineStats, foldDiffLines, isDiffBlock } from './diff-preview'
-import { diffLineTone, useDiffLimit } from './diff-view'
+import { DiffRows, useDiffLimit } from './diff-view'
 import { FileLink, PreviewContext } from './file-preview'
 import { ReplyEditsContext } from './reply-edits'
 import { analyzeStreamingMarkdown } from './markdown-stream'
 import type { TextMatchOffset } from './history-search'
-import { markRange, renderHighlightedLines, useAutoExpandForSearch, useTranscriptSearch } from './transcript-search-context'
+import { markRange, useAutoExpandForSearch, useTranscriptSearch } from './transcript-search-context'
 
 const reducedMotion = '@media (prefers-reduced-motion: reduce)'
 
@@ -31,9 +31,24 @@ const styles = create({
     overflowWrap: 'anywhere',
   },
   paragraph: { margin: 0, maxWidth: '72ch', whiteSpace: 'pre-wrap' },
-  heading: { margin: 0, fontSize: type.headingSize, lineHeight: type.headingLineHeight, fontWeight: type.headingWeight },
+  heading: {
+    margin: 0,
+    paddingBlockStart: { default: space.sm, ':first-child': 0 },
+    fontSize: type.headingSize,
+    lineHeight: type.headingLineHeight,
+    fontWeight: type.headingWeight,
+    letterSpacing: type.headingTracking,
+    textWrap: 'balance',
+  },
   subheading: { margin: 0, fontSize: type.bodySize, fontWeight: type.headingWeight },
-  list: { margin: 0, paddingInlineStart: '2ch', minWidth: 0 },
+  list: {
+    display: 'grid',
+    gridTemplateColumns: 'minmax(0, 1fr)',
+    gap: space.xs,
+    margin: 0,
+    paddingInlineStart: '2ch',
+    minWidth: 0,
+  },
   code: {
     paddingInline: space.xs,
     borderRadius: space.xs,
@@ -51,8 +66,8 @@ const styles = create({
     borderWidth: border.hairline,
     borderStyle: 'solid',
     borderColor: color.hairline,
-    borderRadius: radius.sm,
-    backgroundColor: color.paper,
+    borderRadius: radius.lg,
+    backgroundColor: color.surface,
     overflow: 'hidden',
   },
   codeHeader: {
@@ -62,11 +77,9 @@ const styles = create({
     gap: space.sm,
     minWidth: 0,
     paddingBlock: space.xs,
-    paddingInlineStart: space.md,
+    paddingInlineStart: space.lg,
     paddingInlineEnd: space.xs,
-    borderBottomWidth: border.hairline,
-    borderBottomStyle: 'solid',
-    borderBottomColor: color.hairline,
+    backgroundColor: color.surface2,
   },
   codeMeta: {
     display: 'inline-flex',
@@ -87,6 +100,9 @@ const styles = create({
   diffStats: {
     display: 'inline-flex',
     alignItems: 'baseline',
+    backgroundColor: color.surface,
+    borderRadius: radius.sm,
+    paddingInline: space.xs,
     gap: space.xs,
     flexShrink: 0,
     fontVariantNumeric: 'tabular-nums',
@@ -102,8 +118,7 @@ const styles = create({
     paddingInline: space.lg,
     overflowX: 'auto',
     whiteSpace: 'pre',
-    backgroundColor: color.paper,
-    color: color.ink2,
+    color: color.ink,
     fontFamily: type.monoFont,
     fontSize: type.monoSize,
     lineHeight: type.terminalLineHeight,
@@ -111,9 +126,7 @@ const styles = create({
   blockCode: {
     fontFamily: 'inherit',
   },
-  diffLine: {
-    display: 'block',
-  },
+  diffBlock: { paddingInline: 0 },
   added: { color: color.ok },
   removed: { color: color.bad },
   meta: { color: color.ink3 },
@@ -137,7 +150,14 @@ const styles = create({
   chevronOpen: {
     transform: 'rotate(180deg)',
   },
-  quote: { margin: 0, paddingInlineStart: space.lg, color: color.ink2 },
+  quote: {
+    margin: 0,
+    paddingInlineStart: space.lg,
+    borderInlineStartWidth: border.rule,
+    borderInlineStartStyle: 'solid',
+    borderInlineStartColor: color.hairline,
+    color: color.ink2,
+  },
   link: { color: color.iris, textUnderlineOffset: '0.16em' },
   tableScroll: { minWidth: 0, maxWidth: '100%', overflowX: 'auto' },
   cell: { paddingInlineEnd: space.lg, paddingBlock: space.xs, textAlign: 'start', verticalAlign: 'top' },
@@ -164,14 +184,6 @@ function useCopyText(text: string) {
   return { copied, copy }
 }
 
-function diffLineStyle(line: string) {
-  const tone = diffLineTone(line)
-  if (tone === 'meta') {return styles.meta}
-  if (tone === 'added') {return styles.added}
-  if (tone === 'removed') {return styles.removed}
-  return null
-}
-
 function CodeBlock({ lang, code, range, source = false }: {
   lang: string | undefined
   code: string
@@ -194,7 +206,6 @@ function CodeBlock({ lang, code, range, source = false }: {
 
   if (diffData) {
     const folded = diffData.fold.foldable && !expanded
-    const renderedLines = renderHighlightedLines(diffData.fold.lines, range)
     return (
       <div
         data-testid="diff-block"
@@ -220,14 +231,8 @@ function CodeBlock({ lang, code, range, source = false }: {
             onClick={copy}
           />
         </div>
-        <pre data-testid="diff-block-content" {...props(styles.block)}>
-          <code {...props(styles.blockCode)}>
-            {diffData.fold.lines.map((line, index) => (
-              <span key={index} {...props(styles.diffLine, diffLineStyle(line))}>
-                {renderedLines[index]}
-              </span>
-            ))}
-          </code>
+        <pre data-testid="diff-block-content" {...props(styles.block, styles.diffBlock)}>
+          <code {...props(styles.blockCode)}><DiffRows lines={diffData.fold.lines} range={range} /></code>
         </pre>
         {diffData.fold.foldable ? (
           <div {...props(styles.foldBar)}>

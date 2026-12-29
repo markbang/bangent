@@ -199,6 +199,7 @@ test('blank collection keeps ordered duplicates, not blank or removed rows, acro
   await expect(group.getByRole('status')).toContainText('已删除第 2 项，可撤销')
   await group.getByRole('button', { name: '撤销' }).click()
   await expect(group.getByRole('status')).toContainText('已恢复第 2 项')
+  await expect(fields.nth(1)).toBeFocused()
   await expect(fields.nth(1)).toHaveValue('未发废料')
   await group.getByRole('button', { name: '删除第 2 项' }).click()
   await group.getByRole('button', { name: '添加一项' }).click()
@@ -283,9 +284,15 @@ for (const touch of [false, true]) {
       const name = touch ? 'phone' : 'desktop'
       await expect(field).toHaveValue('')
       const compact = (await field.boundingBox())!.height
+      const remove = group.getByRole('button', { name: 'Remove item 1' })
       const readable = async () => {
         await expect(field).toHaveValue(item)
-        expect((await field.boundingBox())!.height).toBeGreaterThan(compact)
+        const box = (await field.boundingBox())!
+        expect(box.height).toBeGreaterThan(compact)
+        for (const control of [check, remove]) {
+          const target = (await control.boundingBox())!
+          expect(Math.abs(target.y + target.height / 2 - (box.y + compact / 2))).toBeLessThan(1)
+        }
         expect(await field.evaluate(el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight + 1)).toBe(true)
         expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
       }

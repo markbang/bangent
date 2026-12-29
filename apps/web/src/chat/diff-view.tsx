@@ -1,5 +1,5 @@
 import { Button, Dialog, Icon } from '@bangent/ui'
-import { breakpoint, color, motion, space, type } from '@bangent/ui/tokens.stylex'
+import { border, breakpoint, color, motion, radius, space, type } from '@bangent/ui/tokens.stylex'
 import { create, props } from '@stylexjs/stylex'
 import { useState, useSyncExternalStore } from 'react'
 import { useI18n } from '../i18n/locale'
@@ -45,6 +45,9 @@ const styles = create({
     maxWidth: '100%',
     minWidth: 0,
     margin: 0,
+    paddingBlock: space.sm,
+    backgroundColor: color.surface,
+    borderRadius: radius.sm,
     overflowX: 'auto',
     whiteSpace: 'pre',
     fontFamily: type.monoFont,
@@ -54,9 +57,14 @@ const styles = create({
   },
   line: {
     display: 'block',
+    minHeight: '1lh',
+    paddingInline: space.sm,
+    borderInlineStartStyle: 'solid',
+    borderInlineStartWidth: border.rule,
+    borderInlineStartColor: 'transparent',
   },
-  added: { color: color.ok },
-  removed: { color: color.bad },
+  added: { color: color.ok, borderInlineStartColor: color.ok },
+  removed: { color: color.bad, borderInlineStartColor: color.bad },
   meta: { color: color.ink3 },
   actions: {
     display: 'flex',
@@ -98,18 +106,18 @@ function lineStyle(line: string, inHunk: boolean) {
   return null
 }
 
-function DiffLines({ lines, testId, range }: { lines: ReadonlyArray<string>; testId?: string; range?: TextMatchOffset }) {
+export function DiffRows({ lines, range }: { lines: ReadonlyArray<string>; range?: TextMatchOffset }) {
   const renderedLines = renderHighlightedLines(lines, range)
   const firstHunk = lines.findIndex((line) => line.startsWith('@@'))
-  return (
-    <pre data-testid={testId} {...props(styles.pre)}>
-      {lines.map((line, index) => (
-        <span key={index} {...props(styles.line, lineStyle(line, firstHunk !== -1 && index > firstHunk))}>
-          {renderedLines[index]}
-        </span>
-      ))}
-    </pre>
-  )
+  return lines.map((line, index) => (
+    <span key={index} {...props(styles.line, lineStyle(line, firstHunk !== -1 && index > firstHunk))}>
+      {renderedLines[index]}
+    </span>
+  ))
+}
+
+function DiffLines({ lines, testId, range }: { lines: ReadonlyArray<string>; testId?: string; range?: TextMatchOffset }) {
+  return <pre data-testid={testId} {...props(styles.pre)}><DiffRows lines={lines} range={range} /></pre>
 }
 
 export function DiffView({ diff, title, searchTarget }: DiffViewProps) {
