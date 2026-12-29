@@ -22,7 +22,7 @@ import { readingIndex } from './reading-position'
 const styles = create({
   list: {
     display: 'grid',
-    // Changing max-width on the prompt itself suppresses native scroll anchoring.
+    // Changing max-width or padding on the prompt itself suppresses native scroll anchoring.
     gridTemplateColumns: { default: 'minmax(0, 1fr) min(85%, 64ch)', [breakpoint.compact]: 'minmax(0, 1fr) 92%' },
     rowGap: space.md,
     margin: 0,
@@ -38,7 +38,7 @@ const styles = create({
     marginBlockStart: { default: `calc(${space.x2l} - ${space.md})`, ':first-child': 0 },
     marginBlockEnd: space.md,
     paddingBlock: space.sm,
-    paddingInline: { default: space.lg, [breakpoint.compact]: space.md },
+    paddingInline: space.md,
     borderRadius: radius.xl,
     borderEndEndRadius: radius.sm,
     backgroundColor: color.surface2,
