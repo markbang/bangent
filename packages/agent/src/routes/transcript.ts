@@ -7,6 +7,7 @@ import type { ReplyNotice } from '../sessions/readable-reply'
 import { compactPage, lightRecord, pageBytes, pageEnd, pageStart, snapshotBytes, summaryPage, summaryPageAfter, summaryView, traceDetails } from '../sessions/transcript-page'
 import { createTranscriptSearch, parseSearch, searchBodyBytes } from '../sessions/transcript-search'
 import { ApiError, readJson } from '@bangent/internal/http'
+import { listNoticeFor } from '../pi/printed-program'
 import { message } from './context'
 import type { AgentRoutes, RouteDeps, SessionAccess } from './context'
 
@@ -22,10 +23,13 @@ function projectAnswer(answer: CurrentAnswer | undefined | null, views: Views) {
   return answer
 }
 
-function projectView(message: AgentMessage, views: Views, notice?: ReplyNotice): AgentMessage {
+function projectView(message: AgentMessage, views: Views, notice: ReplyNotice, ensureText = false): AgentMessage {
   if (message.role !== 'assistant') {return message}
-  const { bangentView: view, bangentProposal: proposal, interactiveUnavailable, ...plain } = message
-  if (emptyAnswer(message)) {return notice ? readableReply(plain, notice(message)) : plain}
+  const { bangentView: view, bangentProposal: proposal, interactiveUnavailable, originalReplyId, ...plain } = message
+  if (originalReplyId) {
+    return { ...plain, content: [{ type: 'text', text: notice(message) }], ...(views === 'collections' && { originalReplyId }) }
+  }
+  if (emptyAnswer(message)) {return ensureText ? readableReply(plain, notice(message)) : plain}
   if (!view && !proposal && !interactiveUnavailable) {return message}
   if (views && message.stopReason === 'stop' && message.content.some(part => part.type === 'text' && part.text.trim()) && !message.content.some(part => part.type === 'toolCall')) {
     if (view?.version === 2) {
@@ -41,14 +45,14 @@ function projectView(message: AgentMessage, views: Views, notice?: ReplyNotice):
   return { ...plain, interactiveReply: false, ...(failed && { interactiveUnavailable: true }) }
 }
 
-function projectRecord(record: SessionRecord, views: Views, notice?: ReplyNotice): SessionRecord {
+function projectRecord(record: SessionRecord, views: Views, notice: ReplyNotice, ensureText: boolean): SessionRecord {
   switch (record.type) {
     case 'bangent_answer': return { type: record.type, currentAnswer: projectAnswer(record.currentAnswer, views) ?? null }
-    case 'message_end': return { ...record, message: projectView(record.message, views, notice) }
+    case 'message_end': return { ...record, message: projectView(record.message, views, notice, ensureText) }
     case 'message_start':
-    case 'turn_end': return { ...record, message: projectView(record.message, views) }
+    case 'turn_end': return { ...record, message: projectView(record.message, views, notice) }
     case 'agent_end':
-    case 'bangent_messages': return { ...record, messages: record.messages.map(message => projectView(message, views)) }
+    case 'bangent_messages': return { ...record, messages: record.messages.map(message => projectView(message, views, notice)) }
     default: return record
   }
 }
@@ -66,6 +70,7 @@ function presentation(c: Context) {
     (collections.length === 1 && collections[0] === '1' ? 'collections' : 'scalar')
   const chinese = c.req.header('accept-language') === 'zh'
   const notice: ReplyNotice = message => {
+    if (message?.originalReplyId) {return listNoticeFor(chinese)}
     if (message?.interactiveReply === false && !message.interactiveUnavailable && !message.bangentView) {
       return chinese ? '未收到可读的回答，请重试。' : 'No readable answer. Please try again.'
     }
@@ -76,7 +81,7 @@ function presentation(c: Context) {
   const plain = summary || (compact && !capable)
   function readPage(messages: Array<AgentMessage>, start: number, end: number) {
     const page = compact ? compactPage(messages, start, end, plain ? notice() : undefined) : messages.slice(start, end)
-    return page.map(message => projectView(message, views, compact ? notice : undefined))
+    return page.map(message => projectView(message, views, notice, compact))
   }
   return { summary, compact, notice, plain, views, readPage } as const
 }
@@ -129,6 +134,16 @@ export function transcriptRoutes(app: AgentRoutes, { pi, heartbeatMs, sseQueueLi
     } catch (error) {
       return c.json({ ...empty, view: createSessionView({ host: { status: 'exited', error: message(error) } }) } satisfies SessionSnapshot)
     }
+  })
+
+  app.post('/api/sessions/:id/original-reply', async c => {
+    c.header('cache-control', 'private, no-store')
+    if (!c.req.header(answerReaderHeader)) {throw new ApiError(403, 'not-owner', 'Open the original from a signed-in page.')}
+    const { originalReplyId } = await readJson(c, '{ "originalReplyId": string }')
+    if (typeof originalReplyId !== 'string' || !/^[a-f0-9-]{36}$/.test(originalReplyId)) {throw new ApiError(400, 'invalid-body', 'Send an original reply id.')}
+    const text = (await hostOf(c, rowOf(c))).originalReply(originalReplyId)
+    if (text === undefined) {throw new ApiError(404, 'not-found', 'No original for this reply in the current session.')}
+    return c.json({ text })
   })
 
   app.post('/api/sessions/:id/search', async (c) => {
@@ -265,7 +280,7 @@ export function transcriptRoutes(app: AgentRoutes, { pi, heartbeatMs, sseQueueLi
           if (!views && entry.record.type === 'bangent_answer') {continue}
           if (summary && (entry.record.type === 'turn_end' || entry.record.type === 'agent_end')) {continue}
           const projected = plain ? readableRecord(entry, notice()) : entry.record
-          const visible = projectRecord(projected, views, compact || summary ? notice : undefined)
+          const visible = projectRecord(projected, views, notice, compact || summary)
           const record = summary ? lightRecord(visible) : visible
           if (record) {await sse.writeSSE({ id: formatCursor({ epoch: live.epoch, seq: entry.seq }), data: JSON.stringify(record) })}
           if (entry.record.type === 'bangent_moved') {break}

@@ -52,7 +52,17 @@ Pi 的工具定义保持不变，只有底层操作转到 sandbox 执行：`bash
 
 **读取。** 每次快照、双向历史翻页和 SSE GET（含重连）都带一组 `compact=1&openui=2`（SDK：`{ compact: true, openUI: 2 }`），表示支持 v2 和旧版 v1；`openui=1`（`openUI: true`）只支持 v1。精简读取默认只给正文。参数缺失、重复或值未知都不启用 v2。`trace=summary` 优先，导出不带标记。这些参数只声明显示能力，不授予权限。只有已登录拥有者的 Cookie 会话能读取 v2 数据或修改回答，分享链接和 Bearer 密钥都不行。写入须通过同源和 CSRF 检查。
 
-**当前稿。** 已完成的助手消息可能带 `bangentView: { version: 2, program, id? }` 或 `bangentProposal`。只渲染[校验通过的视图](../packages/protocol/src/view-program.ts)，否则保留正文。新回答中的代码块只作代码显示。旧版控件和没有 `id` 的视图只能本地试改。不要依据历史消息提交。以快照中 Pi 当前分支的 `view.currentAnswer` 为准；SSE `bangent_answer` 用 `currentAnswer` 替换当前稿，值为 `null` 时清除。稿中的 `values` 按字段 `name` 覆盖初值。`proposal` 只是提议，尚未生效。
+**最终回答。** agent 只在当前 RPC 请求发给模型的上下文副本中声明 `bangent_reply`。它不是 Pi 或沙箱可执行的工具。模型可用一次原生调用结束回答：`{kind: "view", text, program}` 提供本地视图和独立可读的文字备选，`{kind: "replace", text, program}` 提议修改，`{kind: "source", text}` 完整展示用户索要的源码。agent 核对实际发出的声明和本次回答中已完成的调用，不转发参数流。调用前的文字可能已按普通正文流出；它不授予任何权限，终态只保留最终回答。调用开始后再附正文、混入其他调用或结构错误，均不能激活视图，也不触发补救推理。Pi 在工具调度和持久化之前把调用换成回答。停止仍是中止；提供方报错或交付截断按错误结束，不记作成功回答。
+
+仍兼容精确匹配本轮边界的旧交付。新回答流中，agent 把可能的开围栏和代码首行一起暂扣，也短暂保留可能是引导的首行（最多 64 个 UTF-16 单元）。单行短答可能到完结才显示，较长的回答则可能在识别到程序前已开始显示。遇到程序开头时，余下内容等到终态再判；停止时不放出暂扣的开围栏或程序。这些判断都不授予显示权限。
+
+**按需查看原文。** 无授权的新文字回答若是独立且能完整解析的内联 `Collection` 程序，即使问题要求源码，也不能猜测意图。只认裸程序或单个完整围栏，允许前面有一行在上述 64 单元范围内的短引导。不从教程、字符串或多个代码块中摘取片段。正文只留「清单未显示，可直接逐行输入。」这不算成功交付清单。明确用 `source` 交付的源码和普通示例仍完整展示，不重新判定已有历史。
+
+只有已登录拥有者的清单客户端能读到 `originalReplyId`。用户主动查看时才调用 `sessions.originalReply(sessionId, originalReplyId)`（`POST /api/sessions/:id/original-reply`，正文 `{ originalReplyId }`，同源且须通过 CSRF 检查，不缓存）。把返回的 `{ text }` 当纯文本逐字展示、复制，保留引导、围栏和空白；不要渲染 Markdown，也不作为新答复。Pi 用独立的私有非消息条目存放原文，仅限当前分支仍可见的对应回答取回；会话正文、分享、搜索、导出和后续模型输入均不带原文。
+
+保留了对应回答和私有条目的主人私有克隆是独立副本，删除源会话不会撤销副本。分享访客只看到按自己 Web 语言显示的提示，拿不到标识或原文。普通回答不翻译。
+
+**当前稿。** 已完成的助手消息可能带 `bangentView: { version: 2, program, id? }` 或 `bangentProposal`。只渲染[校验通过的视图](../packages/protocol/src/view-program.ts)，否则保留正文。旧版控件和没有 `id` 的视图只能本地试改。不要依据历史消息提交。以快照中 Pi 当前分支的 `view.currentAnswer` 为准；SSE `bangent_answer` 用 `currentAnswer` 替换当前稿，值为 `null` 时清除。稿中的 `values` 按字段 `name` 覆盖初值。`proposal` 只是提议，尚未生效。
 
 **逐行填写。** 支持可勾选有序集合的客户端在每次 v2 读取时另带一个 `collections=1`（`createClient({ collections: true })`）。否则集合只读正文，SSE 清除原当前稿。若有 `interactiveUnavailable: true`，保留正文，并告知填写区不可用、可以直接回复文字。没有信号时不要猜测原本想展示什么。
 

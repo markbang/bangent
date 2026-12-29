@@ -43,6 +43,7 @@ const textOf = (content: unknown): string =>
  *   [[http:N]]             -> HTTP N error body
  *   [[slow]]               -> 60 text deltas, 100 ms apart
  *   [[slow-start]]         -> the same stream, with a 3 second wait for its first chunk
+ *   [[delivery]]           -> one native final reply from a JSON fixture
  *   [[echo]]               -> the prompt itself, without the marker, as the reply
  *   [[stream-echo]]        -> the same, one line at a time
  *   anything else          -> text "ack: <prompt>", stop
@@ -100,6 +101,18 @@ export class FakeProvider {
       return this.sse(reply, [JSON.stringify({ memory_summary: `v1\n## User Profile\n## User preferences\n## General Tips\n## What's in Memory\n${fact}` })])
     }
     if (text.startsWith('[[decision: ')) {return this.sse(reply, ['OK'])}
+    if (last.role === 'user' && text.startsWith('[[delivery]]')) {
+      const name = 'bangent_reply'
+      if (!body.tools?.some(tool => tool.function.name === name)) {return new Response('Missing final reply capability.', { status: 400 })}
+      let fixture: unknown
+      try {fixture = JSON.parse(text.slice('[[delivery]]'.length))} catch {return new Response('Invalid delivery JSON.', { status: 400 })}
+      if (!fixture || typeof fixture !== 'object' || !('delivery' in fixture)) {return new Response('Invalid delivery fixture.', { status: 400 })}
+      const slow = 'stream' in fixture && fixture.stream === true
+      const fault = 'fault' in fixture && typeof fixture.fault === 'string' ? fixture.fault : undefined
+      const preamble = 'preamble' in fixture && typeof fixture.preamble === 'string' ? Array.from(fixture.preamble) : []
+      const postscript = 'postscript' in fixture && typeof fixture.postscript === 'string' ? fixture.postscript : undefined
+      return this.sse(reply, preamble, { name, arguments: JSON.stringify(fixture.delivery), fault, postscript }, slow ? 150 : 0)
+    }
     const http = /\[\[http:(\d{3})\]\]/.exec(text)
     if (last.role !== 'tool' && http) {
       const status = Number(http[1])
@@ -131,7 +144,7 @@ export class FakeProvider {
     return this.sse(reply, ['ack: ', text.slice(0, 60)])
   }
 
-  private sse(reply: number, deltas: Array<string>, toolCall?: { name: string; arguments: string }, delayMs = 0, firstDelayMs = delayMs) {
+  private sse(reply: number, deltas: Array<string>, toolCall?: { name: string; arguments: string; fault?: string; postscript?: string }, delayMs = 0, firstDelayMs = delayMs) {
     const id = `fake-reply-${reply}`
     const base = { id, object: 'chat.completion.chunk', created: 0, model: 'fake-1' }
     const chunks: Array<JsonObject> = deltas.map((content, i) => {
@@ -140,9 +153,24 @@ export class FakeProvider {
       return { ...base, choices: [{ index: 0, delta, finish_reason: null }] }
     })
     if (toolCall) {
-      chunks.push({ ...base, choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: `call_${reply}`, type: 'function', function: { name: toolCall.name, arguments: '' } }] }, finish_reason: null }] }, { ...base, choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: toolCall.arguments } }] }, finish_reason: null }] })
+      chunks.push({ ...base, choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: `call_${reply}`, type: 'function', function: { name: toolCall.name, arguments: '' } }] }, finish_reason: null }] })
+      const args = toolCall.fault === 'malformed' ? toolCall.arguments.slice(0, -1) : toolCall.arguments
+      const width = delayMs ? Math.ceil(args.length / 12) : args.length
+      for (let start = 0; start < args.length; start += width) {
+        const delta = { tool_calls: [{ index: 0, function: { arguments: args.slice(start, start + width) } }] }
+        chunks.push({ ...base, choices: [{ index: 0, delta, finish_reason: null }] })
+      }
+      for (const content of toolCall.postscript ?? '') {
+        chunks.push({ ...base, choices: [{ index: 0, delta: { content }, finish_reason: null }] })
+      }
+      if (toolCall.fault === 'mixed' || toolCall.fault === 'duplicate') {
+        const extra = toolCall.fault === 'mixed' ? { name: 'read', arguments: '{"path":"unrequested"}' } : { name: toolCall.name, arguments: args }
+        const delta = { tool_calls: [{ index: 1, id: `extra_${reply}`, type: 'function', function: extra }] }
+        chunks.push({ ...base, choices: [{ index: 0, delta, finish_reason: null }] })
+      }
     }
-    chunks.push({ ...base, choices: [{ index: 0, delta: {}, finish_reason: toolCall ? 'tool_calls' : 'stop' }] }, { ...base, choices: [], usage: { prompt_tokens: 10, completion_tokens: deltas.length, total_tokens: 10 + deltas.length } })
+    const finish = toolCall?.fault === 'error' ? 'content_filter' : toolCall?.fault === 'length' ? 'length' : toolCall ? 'tool_calls' : 'stop'
+    chunks.push({ ...base, choices: [{ index: 0, delta: {}, finish_reason: finish }] }, { ...base, choices: [], usage: { prompt_tokens: 10, completion_tokens: deltas.length, total_tokens: 10 + deltas.length } })
     const encoder = new TextEncoder()
     let index = 0
     let timer: ReturnType<typeof setTimeout> | undefined

@@ -58,6 +58,7 @@ export function createAgentApp({
     if (!row) {throw new ApiError(404, 'session-not-found', 'Shared session not found.')}
     const host = hosts.get(id)
     return c.json(sharedSession(row, host?.sessionFile === row.pi_session_file ? host?.view : undefined, {
+      chinese: c.req.header('accept-language') === 'zh',
       attachmentsRoot: attachments.root,
       hasAttachment: (sessionId, attachmentId) => attachments.has(sessionId, attachmentId),
     }))

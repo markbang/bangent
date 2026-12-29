@@ -3,7 +3,7 @@ import type { SessionSnapshot, SessionView } from '@bangent/sdk';
 import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
 import { flushSync } from 'react-dom'
 import { api } from '../api'
-import { currentLogin, loginEnded } from '../api-fetch'
+import { currentLogin, loginEnded, readAborted } from '../api-fetch'
 import { warn } from '../warn'
 import { useFirstMemory } from './use-submissions'
 import { agentRetryMs, createRetryWaiter, isAgentRestarting } from './agent-restart'
@@ -77,7 +77,7 @@ export function createSessionSync(options: {
   const retryMs = options.retryMs ?? agentRetryMs
   const idleMs = options.idleMs ?? idleRetryMs
   let missing = false
-  const live = () => !missing && !options.signal.aborted && (options.isLive ? options.isLive() : true)
+  const live = () => !missing && !readAborted(options.signal) && (options.isLive ? options.isLive() : true)
   const waiter = createRetryWaiter(options.signal)
   const wait = options.wait ?? waiter.wait
   const wake = options.wake ?? waiter.wake
@@ -174,7 +174,7 @@ export function createSessionSync(options: {
     const { signal, dispose } = combineAbortSignals(controller.signal, options.signal)
     try {
       for await (const { cursor: next, record } of client.events(options.sessionId, cursor, { compact: true, openUI: 2, signal })) {
-        if (signal.aborted) {return 'dropped'}
+        if (readAborted(signal)) {return 'dropped'}
         if (!connected || reconnecting || restarting) {
           reconnecting = false
           connected = true
@@ -191,7 +191,7 @@ export function createSessionSync(options: {
         if (next !== undefined) {cursor = next}
         schedule()
       }
-      if (!signal.aborted) {options.onDisconnect?.()}
+      if (!readAborted(signal)) {options.onDisconnect?.()}
     } catch (error) {
       if (!controller.signal.aborted) {throw error}
     } finally {
@@ -262,11 +262,11 @@ export function createSessionSync(options: {
           cursor = null
         }
         if (fresh || cursor === null) {
-          if (!(await fetchSnapshot())) {return}
+          if (!(await fetchSnapshot()) || !live()) {return}
           fresh = false
         }
         const ended = await follow()
-        if (ended === 'moved') {return}
+        if (ended === 'moved' || !live()) {return}
         connected = false
         reconnecting = snapshot?.cursor !== null
         if (ended === 'reset') {

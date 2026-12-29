@@ -28,6 +28,7 @@ export const paths = {
   restore: (sessionId: string) => `/api/sessions/${segment(sessionId)}/restore`,
   events: (sessionId: string) => `/api/sessions/${segment(sessionId)}/events`,
   search: (sessionId: string) => `/api/sessions/${segment(sessionId)}/search`,
+  originalReply: (sessionId: string) => `/api/sessions/${segment(sessionId)}/original-reply`,
   history: (sessionId: string) => `/api/sessions/${segment(sessionId)}/history`,
   toolResult: (sessionId: string, callId: string) => `/api/sessions/${segment(sessionId)}/tool-result?call=${segment(callId)}`,
   prompt: (sessionId: string) => `/api/sessions/${segment(sessionId)}/prompt`,

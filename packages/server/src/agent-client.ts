@@ -23,11 +23,12 @@ export function agentClient(origin: string, authorization: string, send: (reques
     url.pathname = incoming.pathname
     url.search = incoming.search
     const headers = new Headers({ authorization, ...(owner && { [ownerHeader]: owner }), 'accept-encoding': 'identity' })
-    if (owner && request.method === 'GET' && /^\/api\/sessions\/[^/]+(?:\/(?:events|history))?$/.test(incoming.pathname)) {
+    const shared = /^\/api\/shared\/sessions\/[^/]+$/.test(incoming.pathname)
+    if (request.method === 'GET' && (shared || (owner && /^\/api\/sessions\/[^/]+(?:\/(?:events|history))?$/.test(incoming.pathname)))) {
       headers.set('accept-language', replyLanguage(request.headers))
     }
-    // Only the authenticated browser can authorize answer changes. A tool may read or prompt without that right.
-    if (owner && !request.headers.has('authorization') && /^\/api\/sessions\/[^/]+(?:\/(?:events|history|prompt|answer))?$/.test(incoming.pathname)) {
+    // Only the authenticated browser can authorize answer changes or open a withheld reply.
+    if (owner && !request.headers.has('authorization') && /^\/api\/sessions\/[^/]+(?:\/(?:events|history|prompt|answer|original-reply))?$/.test(incoming.pathname)) {
       headers.set(answerReaderHeader, replyLanguage(request.headers))
     }
     if (memoryPage) {

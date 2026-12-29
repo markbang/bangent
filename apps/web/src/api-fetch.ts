@@ -28,6 +28,11 @@ let permission: AbortController | undefined
 export const loginChanged = 'bangent:login-changed'
 export const loginRequired = 'bangent:login-required'
 
+/** Buffered reads can outlive a temporary lock, but not their component or the document's login. */
+export function readAborted(signal?: AbortSignal): boolean {
+  return lifetime.signal.aborted || signal?.aborted === true
+}
+
 /** A different, non-reusable check per history entry. Never put a cookie or owner identifier in history. */
 export async function loginCheckForEntry(key: string): Promise<string> {
   if (!generation) {throw new Error('Unverified login')}

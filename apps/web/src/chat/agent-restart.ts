@@ -1,5 +1,6 @@
 import { ApiError } from '@bangent/sdk'
 import type { SessionListEvent } from '@bangent/sdk'
+import { readAborted } from '../api-fetch'
 
 export const agentRetryMs = 1000
 
@@ -99,18 +100,18 @@ export async function retryWhileAgentRestarting<T>(
 ): Promise<RetryResult<T>> {
   const retryMs = options.retryMs ?? agentRetryMs
   const wait = options.wait ?? createRetryWaiter(options.signal).wait
-  while (!options.signal.aborted) {
+  while (!readAborted(options.signal)) {
     try {
       const value = await load()
-      if (options.signal.aborted) {return { ok: false, aborted: true }}
+      if (readAborted(options.signal)) {return { ok: false, aborted: true }}
       options.onRestarting(false)
       return { ok: true, value }
     } catch (error) {
-      if (options.signal.aborted) {return { ok: false, aborted: true }}
+      if (readAborted(options.signal)) {return { ok: false, aborted: true }}
       if (isAgentRestarting(error)) {
         options.onRestarting(true)
         const continued = await wait(retryMs)
-        if (!continued || options.signal.aborted) {return { ok: false, aborted: true }}
+        if (!continued || readAborted(options.signal)) {return { ok: false, aborted: true }}
         continue
       }
       options.onRestarting(false)
@@ -133,10 +134,10 @@ export async function watchSessionListLoop(options: {
 }): Promise<void> {
   const retryMs = options.retryMs ?? agentRetryMs
   const wait = options.wait ?? createRetryWaiter(options.signal).wait
-  while (!options.signal.aborted) {
+  while (!readAborted(options.signal)) {
     try {
       for await (const event of options.watch(options.signal)) {
-        if (options.signal.aborted) {return}
+        if (readAborted(options.signal)) {return}
         if (event.type === 'ready') {
           options.onRestarting(false)
           options.onReady()
@@ -145,7 +146,7 @@ export async function watchSessionListLoop(options: {
         }
       }
     } catch (error) {
-      if (options.signal.aborted) {return}
+      if (readAborted(options.signal)) {return}
       if (isAgentRestarting(error)) {
         options.onRestarting(true)
       } else {
@@ -153,7 +154,7 @@ export async function watchSessionListLoop(options: {
         options.onError(error)
       }
     }
-    if (options.signal.aborted) {return}
+    if (readAborted(options.signal)) {return}
     const continued = await wait(retryMs)
     if (!continued) {return}
   }

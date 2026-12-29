@@ -18,7 +18,7 @@ import type { CommandEnvironment, Sandbox } from './sandbox-tools';
 import { SandboxOperationError } from '@bangent/sandbox'
 import type { FirstMemory } from './first-memory'
 import { PiUi } from './ui'
-import { InteractiveReply } from './interactive-reply'
+import { InteractiveReply, originalEntry } from './interactive-reply'
 import { ReplyStream } from '../sessions/readable-reply'
 import type { ReplyProjection } from '../sessions/readable-reply'
 
@@ -248,6 +248,15 @@ export class LiveSession {
   /** A name collision or a missing extension must not hide a real prompt. */
   get hasProjectBriefCommand(): boolean {
     return this.#session.extensionRunner.getCommand('brief')?.sourceInfo.path === '<inline:project-brief>'
+  }
+
+  originalReply(id: string) {
+    if (!this.#view.messages.some(message => message.role === 'assistant' && message.originalReplyId === id)) {return}
+    for (const entry of this.#session.sessionManager.getBranch()) {
+      if (entry.type !== 'custom' || entry.customType !== originalEntry) {continue}
+      const { data } = entry
+      if (data && typeof data === 'object' && 'id' in data && data.id === id && 'text' in data && typeof data.text === 'string') {return data.text}
+    }
   }
 
   hasFollowUp(id: string): boolean {
@@ -637,7 +646,14 @@ export class LiveSession {
     this.sessionFile = session.sessionFile ?? this.sessionFile
     this.sessionId = session.sessionId
     this.#unsubscribe?.()
-    this.#unsubscribe = session.subscribe((event) => this.#receive(this.#views.project(toRecord(event))))
+    this.#unsubscribe = session.subscribe(event => {
+      // pi.appendEntry also broadcasts the private entry. Never put it in the replay ring.
+      if (event.type === 'entry_appended' && event.entry.type === 'custom' && event.entry.customType === originalEntry) {return}
+      if (this.#views.delivery.privateUpdate(event)) {return}
+      const update = event.type === 'message_update' && event.assistantMessageEvent
+      const finalText = update && update.type === 'text_end' && update.partial.stopReason === 'stop' && update.contentIndex === update.partial.content.length - 1
+      this.#receive(this.#views.project(toRecord(event), finalText))
+    })
     await session.bindExtensions({
       uiContext: this.#ui.context,
       mode: 'rpc',

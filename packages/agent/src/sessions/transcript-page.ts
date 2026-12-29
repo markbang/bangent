@@ -66,7 +66,7 @@ export function summarizeMessage(message: AgentMessage): TraceMessage {
     span.endIndex = contentIndex + 1
     if (block.type === 'toolCall') {span.calls.push(block.id)} else {span.thoughts++}
   })
-  const { bangentView: _view, bangentProposal: _proposal, interactiveUnavailable: _failed, ...plain } = message
+  const { bangentView: _view, bangentProposal: _proposal, interactiveUnavailable: _failed, originalReplyId: _original, ...plain } = message
   return { ...plain, content }
 }
 
@@ -141,7 +141,9 @@ function readableSummaries(messages: ReadonlyArray<AgentMessage>, start: number,
   for (let i = 0; i < page.length; i++) {
     const message = messages[start + i]
     interactive = interactiveIntent(message) ?? interactive
-    if (message.role === 'assistant' && (interactive || emptyAnswer(message))) {page[i] = summarizeMessage(readableReply(message, notice(message)))}
+    if (message.role !== 'assistant') {continue}
+    if (message.originalReplyId) {page[i] = summarizeMessage({ ...message, content: [{ type: 'text', text: notice(message) }] })}
+    else if (interactive || emptyAnswer(message)) {page[i] = summarizeMessage(readableReply(message, notice(message)))}
   }
   return page
 }

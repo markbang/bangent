@@ -47,6 +47,10 @@ export function openUIFixtureExtension(path: string) {
     if (last?.role !== 'user' || !(await next.exists())) return
     const fixture = await next.json()
     await next.delete()
+    if (fixture.delivery) {
+      const content = '[[delivery]]' + JSON.stringify({ delivery: fixture.delivery, stream: !!fixture.stream })
+      return { ...payload, messages: [...payload.messages.slice(0, -1), { ...last, content }] }
+    }
     legacy = !!fixture.legacy
     const marker = JSON.stringify(payload.messages[0]).match(/⟪[0-9a-f-]+:view⟫/)?.[0]
     const answer = fixture.program ? [fixture.text, marker, fixture.program, '⟪/view⟫'].join('\\n') : fixture.text

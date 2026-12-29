@@ -3,8 +3,9 @@ import { expect, test } from '@playwright/test'
 import type { JSHandle, Page } from '@playwright/test'
 import { createClient, parseCursor } from '@bangent/sdk'
 
+import { e2eOwner } from './owner'
 import { loginOwner, ownerClient, ownerHeaders } from './owner-client'
-import { checkLogin, watchReadingEntry } from './reading-entry-probe'
+import { checkHome, checkLogin, watchReadingEntry } from './reading-entry-probe'
 import { reloadEvidence } from './reading-entry-proof'
 import type { Loss } from './reading-entry-proof'
 
@@ -282,21 +283,33 @@ test.describe('reading a shared session across the login boundary', () => {
     } finally {await guest.close()}
   })
 
-  async function markedEntry(page: Page, origin: string, title: string, reload: boolean) {
+  const controlScope = 'f'.repeat(64)
+  const control = [`bangent:reading-position:v2:${controlScope}`, JSON.stringify([[`${controlScope}:independent:revision`, { id: 'm1', offset: -20 }]])]
+  async function markedEntry(page: Page, origin: string, title: string, loss?: Loss) {
     const { api, id, ui, saved } = await savedReading(page, origin, title)
-    if (reload) {
+    if (loss === 'revoke') {
       await ui.jump.click()
       await ui.tail()
       await page.reload()
       await ui.ready(id, 'QuietAlpha-14')
       await ui.tail()
     }
-    await api.setShared(id, true)
-    if (reload) {
+    expect((await api.setShared(id, true)).shared).toBe(true)
+    if (loss === 'revoke') {
       await page.evaluate(entries => {for (const [key, value] of entries) {localStorage.setItem(key, value)}}, saved)
     }
+    if (loss === 'clear') {
+      await expect(page.getByTestId('composer-input')).toBeEditable()
+      await expect(ui.jump).toBeVisible()
+      expect((await ui.read()).gap).toBeGreaterThan(500)
+      expect(JSON.stringify(await entries(page)) === JSON.stringify(saved)).toBe(true)
+      await page.evaluate(([key, value]) => {
+        if (localStorage.getItem(key) !== null) {throw new Error('reading entry: control already exists')}
+        localStorage.setItem(key, value)
+      }, control)
+    }
     await expect(page).toHaveURL(`/s/${id}`)
-    probe = await watchReadingEntry(page, title, !reload)
+    probe = await watchReadingEntry(page, title, loss !== 'revoke')
     expect(probe.marked).toBe(true)
     return { entry: probe, saved }
   }
@@ -315,11 +328,12 @@ test.describe('reading a shared session across the login boundary', () => {
     expect(log.dropped).toBe(0)
     const kinds = log.events.map(event => event.kind)
     expect(kinds).toContain('marked')
-    expect(kinds.filter(kind => ['guest-read', 'api-write', 'setItem', 'clear', 'unavailable', 'detach', 'private-content', 'failed'].includes(kind))).toEqual([])
+    expect(kinds.filter(kind => ['guest-read', 'thread-read', 'api-write', 'setItem', 'clear', 'unavailable', 'detach', 'private-content', 'failed', 'exception'].includes(kind))).toEqual([])
     if (loss) {
       const proof = reloadEvidence(log, loss)
       expect(proof).toBeDefined()
-      if (proof?.path === 'session') {return remaining}
+      if (loss === 'clear') {expect(JSON.stringify(remaining) === JSON.stringify([control])).toBe(true)}
+      return remaining
     } else {
       expect(log.events.filter(event => event.kind === 'commit').map(event => event.target)).toEqual(['login'])
       expect(kinds).toContain('locked')
@@ -329,10 +343,35 @@ test.describe('reading a shared session across the login boundary', () => {
     return remaining
   }
 
+  async function signInAtHome(page: Page, title: string, entry: NonNullable<typeof probe>) {
+    await page.getByTestId('login-email').fill(e2eOwner.email)
+    await page.getByTestId('login-password').fill(e2eOwner.password)
+    await page.getByTestId('login-submit').click()
+    await expect(page).toHaveURL('/')
+    await page.waitForLoadState('load')
+    await expect(page.getByTestId('empty-state')).toBeVisible()
+    await expect(page.locator('aside [aria-current="page"]')).toHaveCount(0)
+    await expect(page.locator('aside').getByTestId('session-row').filter({ hasText: title })).toBeVisible()
+    const input = page.getByTestId('composer-input')
+    await expect(input).toBeEditable()
+    await expect(input).toHaveValue('')
+    await input.fill('New conversation')
+    await expect(input).toHaveValue('New conversation')
+    await input.clear()
+    await expect(input).toHaveValue('')
+    await checkHome(page)
+    expect(JSON.stringify(await entries(page)) === JSON.stringify([control])).toBe(true)
+    const log = await entry.report()
+    expect(reloadEvidence(log, 'clear', 'home')).toBeDefined()
+    const body = JSON.stringify({ ...log, stages: entry.failureStages() })
+    process.stdout.write(`reading-entry-order ${body}\n`)
+    await test.info().attach('reading-entry-order', { contentType: 'application/json', body })
+  }
+
   for (const reload of [false, true]) {
     test(reload ? 'immediate reload races cookie loss on the marked entry' : 'losing login locks the marked entry before leaving for neutral sign-in', async ({ page, baseURL }) => {
       const title = reload ? 'Reading during reload' : 'Reading during login loss'
-      const { entry } = await markedEntry(page, baseURL!, title, reload)
+      const { entry } = await markedEntry(page, baseURL!, title, reload ? 'clear' : undefined)
       const release = Promise.withResolvers<void>()
       if (!reload) {
         await page.route('/login', async route => {
@@ -362,6 +401,7 @@ test.describe('reading a shared session across the login boundary', () => {
         release.resolve()
       }
       await neutralLogin(page, title, entry, reload ? 'clear' : undefined)
+      if (reload) {await signInAtHome(page, title, entry)}
     })
   }
 
@@ -372,7 +412,7 @@ test.describe('reading a shared session across the login boundary', () => {
       await loginOwner(context, baseURL!)
       const headers = await ownerHeaders(context, baseURL!)
       const title = 'Reading after revocation'
-      const { entry, saved } = await markedEntry(page, baseURL!, title, true)
+      const { entry, saved } = await markedEntry(page, baseURL!, title, 'revoke')
       // Keep the real first identity answer behind the marked document's load, not a timer or a mock.
       const release = Promise.withResolvers<void>()
       await page.route('/api/auth/me', async route => {await release.promise; await route.continue()}, { times: 1 })

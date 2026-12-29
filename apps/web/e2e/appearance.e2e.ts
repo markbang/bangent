@@ -83,14 +83,49 @@ test('the app loads Geist Sans and Geist Mono from its own origin', async ({ pag
   page.on('response', (r) => {
     if (r.request().resourceType() === 'font') {fonts.push({ origin: new URL(r.url()).origin, status: r.status() })}
   })
+  const finished = new Set<string>()
+  page.on('requestfinished', request => {
+    if (request.resourceType() !== 'font') {return}
+    const response = request.existingResponse()
+    if (response?.status() === 200 && !response.fromServiceWorker()) {finished.add(response.url())}
+  })
   await page.goto('/theme')
+  const heading = page.getByRole('heading', { name: 'Appearance' })
+  const command = page.getByText('bun run build', { exact: true }).first()
+  const specimens = [
+    [heading, '[data-testid="theme-page"] > header > h1', 'Geist'],
+    [command, '[data-testid="theme-light-type"] > div > div:last-child > span:first-child', 'Geist Mono'],
+  ] as const
+  await expect(page.locator('body:not([inert]) [data-testid="theme-page"]:not([inert])')).toBeVisible()
+  for (const [locator, selector] of specimens) {
+    await expect(locator.and(page.locator(selector))).toBeVisible()
+  }
   await page.evaluate(() => document.fonts.ready.then(() => {}))
   const loaded = await page.evaluate(() => [...document.fonts].flatMap((f) => f.status === 'loaded' ? [f.family.replaceAll('"', '')] : []))
   expect(loaded).toEqual(expect.arrayContaining(['Geist', 'Geist Mono']))
   expect(fonts.length).toBeGreaterThanOrEqual(2)
   expect(fonts.every((f) => f.origin === new URL(baseURL!).origin && f.status === 200)).toBe(true)
-  await expect(page.getByRole('heading', { name: 'Appearance' })).toHaveCSS('font-family', /^Geist,/)
-  await expect(page.getByText('bun run build', { exact: true }).first()).toHaveCSS('font-family', /^"Geist Mono",/)
+  await expect.poll(() => [...finished]).toEqual(expect.arrayContaining([
+    new URL('/assets/geist-1.9.2/Geist.woff2', baseURL).href,
+    new URL('/assets/geist-1.9.2/GeistMono.woff2', baseURL).href,
+  ]))
+  await expect(heading).toHaveCSS('font-family', /^Geist,/)
+  await expect(command).toHaveCSS('font-family', /^"Geist Mono",/)
+
+  // An optional face can load without replacing the fallback used for these glyphs.
+  const cdp = await page.context().newCDPSession(page)
+  await cdp.send('DOM.enable')
+  await cdp.send('CSS.enable')
+  const { root } = await cdp.send('DOM.getDocument', { depth: 0 })
+  for (const [, selector, familyName] of specimens) {
+    const { nodeId } = await cdp.send('DOM.querySelector', { nodeId: root.nodeId, selector })
+    const { fonts: rendered } = await cdp.send('CSS.getPlatformFontsForNode', { nodeId })
+    const used = rendered.filter(font => font.glyphCount > 0)
+    expect(used.length).toBeGreaterThan(0)
+    for (const font of used) {
+      expect(font).toMatchObject({ familyName, isCustomFont: true })
+    }
+  }
 })
 
 test('blocked fonts do not prevent picking a file or reading Chinese on a narrow screen', async ({ page }) => {
