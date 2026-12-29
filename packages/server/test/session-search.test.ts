@@ -221,6 +221,52 @@ test('tool and thought positions can be unfolded in the same version without exp
   expect(output.toolCallId).toBeTruthy()
 }, 30_000)
 
+test('compact search skips hidden follow-up traces but locates the visible check name and URL', async () => {
+  const server = await start()
+  const client = clientFor(server)
+  const id = await server.session()
+  const check = '安卓构建'
+  const link = 'https://github.com/demo/project/actions/runs/123/job/456'
+  const note = `CI · demo/project#42 · aaaaaaaaaaaa · 有必跑检查未通过，继续跟踪。\n• ${check}\n${link}`
+  const messages: Array<AgentMessage> = [
+    { role: 'user', timestamp: 1, content: '请继续跟进' },
+    { role: 'assistant', timestamp: 2, stopReason: 'toolUse', content: [
+      { type: 'toolCall', id: 'watch', name: 'follow_up', arguments: { path: 'hidden-target' } },
+      { type: 'toolCall', id: 'other', name: 'visible-tool', arguments: { path: 'visible-file' } },
+    ] },
+    { role: 'toolResult', timestamp: 3, toolCallId: 'watch', toolName: 'follow_up', isError: false, content: [text(`Scheduled private-id: ${check}`)] },
+    { role: 'toolResult', timestamp: 4, toolCallId: 'other', toolName: 'visible-tool', isError: false, content: [text('visible-output')] },
+    { role: 'assistant', timestamp: 5, stopReason: 'stop', content: [text('已安排。')] },
+  ]
+  const file = join(server.base, 'follow-up.jsonl')
+  put(file, [{ type: 'session', version: 3, id, cwd: projectsOf(server.base) },
+    ...messages.map((message, index) => ({ type: 'message', id: `entry${index}`, parentId: index === 0 ? null : `entry${index - 1}`, message })),
+    { type: 'custom_message', id: 'notice', parentId: 'entry4', timestamp: new Date().toISOString(), customType: 'bangent-follow-up', display: true, content: note },
+  ].map(entry => JSON.stringify(entry)).join('\n'))
+  server.store.setPiSessionFile(id, file)
+  const snapshot = await client.sessions.get(id, { compact: true, openUI: 2 })
+  const traceEpoch = required(snapshot.traceEpoch, 'compact revision')
+  for (const [query, field] of [['follow_up', 'tool-name'], ['hidden-target', 'tool-target'], ['Scheduled', 'tool-output']] as const) {
+    expect(await remaining(client, id, query, 'compact')).toEqual([])
+    const summary = await remaining(client, id, query, 'summary')
+    expect(summary.map(hit => [hit.field, hit.toolCallId])).toEqual([[field, 'watch']])
+  }
+  for (const view of views) {
+    const hits = await remaining(client, id, 'visible-', view)
+    expect(hits.map(hit => hit.field)).toEqual(['tool-name', 'tool-target', 'tool-output'])
+  }
+  for (const query of [check, link]) {
+    const hits = await remaining(client, id, query, 'compact')
+    expect(hits).toHaveLength(1)
+    const [hit] = hits
+    expect(hit).toMatchObject({ field: 'note', messageIndex: 5, contentIndex: 0, offset: note.indexOf(query), length: query.length })
+    const page = await client.sessions.history(id, hit.before, { compact: true, openUI: 2, traceEpoch })
+    const saved = page.messages.at(-1)
+    expect(saved).toMatchObject({ role: 'custom', display: true, content: note })
+    expect(saved?.role === 'custom' && saved.content.slice(hit.offset, hit.offset + hit.length)).toBe(query)
+  }
+})
+
 test('an in-place Pi branch change invalidates anchors and drops the abandoned branch from search', async () => {
   const base = tempBase()
   put(join(agentDirOf(base), 'extensions', 'rewind.ts'), `export default function (pi) {

@@ -62,6 +62,8 @@ function searchable(message: AgentMessage, view: SessionSearchView): SearchableM
       return { count: message.content.length * 2, source: (slot) => {
         const contentIndex = Math.floor(slot / 2)
         const block = message.content[contentIndex]
+        // Web replaces the whole follow-up step with a localized label, not a searchable trace.
+        if (view === 'compact' && block.type === 'toolCall' && block.name === 'follow_up') {return}
         if (slot % 2 === 0) {
           if (block.type === 'text') {return { text: block.text, contentIndex, field: 'text' }}
           if (block.type === 'thinking' && !block.redacted) {return { text: block.thinking, contentIndex, field: 'thinking' }}
@@ -75,6 +77,7 @@ function searchable(message: AgentMessage, view: SessionSearchView): SearchableM
         }
       } }
     case 'toolResult': {
+      if (view === 'compact' && message.toolName === 'follow_up') {break}
       const call = callLocation(message.toolCallId)
       const diff = toolDiff(message, view)
       if (diff !== undefined) {return { count: 1, source: () => ({ text: diff, field: 'tool-diff', contentIndex: 0, ...call }) }}
