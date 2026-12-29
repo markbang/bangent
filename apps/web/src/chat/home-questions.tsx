@@ -13,8 +13,12 @@ const styles = create({
   trigger: {
     fontVariantNumeric: 'tabular-nums',
     borderColor: color.iris,
-    color: color.iris,
-    backgroundColor: { default: color.irisWash, ':enabled:hover': color.surface, ':enabled:active': color.irisWash },
+    color: { default: color.iris, ':enabled:active': color.irisPressed },
+    backgroundColor: {
+      default: color.irisWash,
+      ':enabled:hover:not(:active)': { default: color.irisWash, '@media (hover: hover)': color.surface },
+      ':enabled:active': color.surfacePressed,
+    },
   },
   receipt: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: space.md },
   prompt: { maxHeight: '24dvh', overflowY: 'auto' },

@@ -2801,6 +2801,8 @@ test('the project brief can be corrected before sending a draft with its attachm
   await expect(lastAssistantText(page)).toContainText('Next: write the notice.')
   await brief(other).click()
   await other.getByRole('button', { name: 'Clear brief' }).click()
+  await expect(other.getByTestId('ask-question')).toHaveText('Clear project brief?')
+  await expect(other.getByTestId('ask-no')).toBeFocused()
   await other.getByTestId('ask-yes').click()
   await expect(brief(other)).toBeFocused()
   await brief(other).click()

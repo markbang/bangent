@@ -2,7 +2,7 @@ import type { AgentMessage, FollowUp, SessionSnapshot } from '@bangent/sdk'
 import { Button, Dialog, Icon, visuallyHidden } from '@bangent/ui'
 import { color, size, space, type } from '@bangent/ui/tokens.stylex'
 import { create, props } from '@stylexjs/stylex'
-import { useId, useLayoutEffect, useRef, useState } from 'react'
+import { Fragment, useId, useLayoutEffect, useRef, useState } from 'react'
 import { api } from '../api'
 import { actionSignal, currentLogin } from '../api-fetch'
 import { useI18n } from '../i18n/locale'
@@ -85,11 +85,11 @@ export function FollowUpsDialog({ snapshot, activity, close }: {
   const error = state.status === 'conflict' || state.status === 'unconfirmed' || state.status === 'unavailable' ? state.status : undefined
   const review = state.status === 'review' ? state : undefined
   const cancelling = review?.action === 'cancel'
-  const actions = review ? <>
+  const actions = review ? <Fragment key={review.action}>
     <Button style={decision.button} ref={back} aria-describedby={description} onClick={() => list.current?.back()}>{t('follow.back')}</Button>
     <Button variant={cancelling ? 'line' : 'fill'} style={cancelling ? decision.danger : decision.primary}
       aria-describedby={description} onClick={() => void list.current?.confirm()}>{t(confirmLabel[review.action])}</Button>
-  </> : <>
+  </Fragment> : <>
     <Button style={decision.button} ref={refresh} aria-disabled={busy} onClick={() => {if (!busy) {void list.current?.refresh()}}}>
       <Icon name="rotate-ccw" />{t('follow.refresh')}
     </Button>

@@ -15,7 +15,10 @@ const styles = create({
     padding: { default: space.lg, [breakpoint.compact]: space.md },
     borderWidth: border.hairline,
     borderStyle: 'solid',
-    borderColor: color.hairline,
+    borderColor: {
+      default: color.hairline,
+      '@supports (color: light-dark(currentColor, currentColor))': `light-dark(color-mix(in srgb, ${color.hairline} 75%, ${color.fieldEdge}), ${color.hairline})`,
+    },
     borderRadius: radius.lg,
     backgroundColor: color.surface,
     overflowWrap: 'anywhere',

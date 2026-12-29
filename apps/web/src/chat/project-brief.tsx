@@ -94,7 +94,7 @@ export function ProjectBrief({ project, disabled, open, onOpenChange }: BriefPro
     setError(reason instanceof Error && reason.name === 'AbortError' ? t('brief.unavailable') : reason instanceof Error ? reason.message : String(reason))
     setBusy(false)
   }
-  const advance = async (command: Command, snapshot: SessionSnapshot) => {
+  const advance = async (command: Command, snapshot: SessionSnapshot, clearing = false) => {
     const view = await nextStep(command, snapshot)
     if (command.signal.aborted) {
       // The user dismissed the panel after the command was sent but before Pi opened the editor.
@@ -104,7 +104,8 @@ export function ProjectBrief({ project, disabled, open, onOpenChange }: BriefPro
     if (!view) {throw new Error(t('brief.unavailable'))}
     setNotice(view.noticeCount > command.notices ? view.notices.at(-1)?.message : undefined)
     if (view.promptReceipts.includes(command.id)) {return close()}
-    setStep({ command, kind: 'dialog', dialog: view.dialogs[0] })
+    const dialog = view.dialogs[0]
+    setStep({ command, kind: 'dialog', dialog: clearing && dialog.method === 'confirm' ? { ...dialog, title: t('brief.confirmClear') } : dialog })
     setBusy(false)
   }
   const start = async (signal: AbortSignal, permission: AbortSignal) => {
@@ -144,6 +145,7 @@ export function ProjectBrief({ project, disabled, open, onOpenChange }: BriefPro
     if (step?.kind !== 'dialog' || busy) {return}
     if ('cancelled' in reply && error) {return close()}
     const { command, dialog } = step
+    const clearing = dialog.method === 'editor' && 'value' in reply && !reply.value.trim()
     setBusy(true)
     setError(undefined)
     const permission = actionSignal()
@@ -152,7 +154,7 @@ export function ProjectBrief({ project, disabled, open, onOpenChange }: BriefPro
         permission.throwIfAborted()
         return api.sessions.get(command.session, { signal: command.signal })
       })
-      .then(snapshot => advance(command, snapshot))
+      .then(snapshot => advance(command, snapshot, clearing))
       .catch((error_: unknown) => failed(command.signal, error_))
   }
   const dismiss = () => {
