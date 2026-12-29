@@ -287,10 +287,17 @@ for (const touch of [false, true]) {
       const remove = group.getByRole('button', { name: 'Remove item 1' })
       const readable = async () => {
         await expect(field).toHaveValue(item)
-        const box = (await field.boundingBox())!
+        // Following the reply can scroll the thread between separate locator calls.
+        const boxes = await field.or(check).or(remove).evaluateAll(nodes => nodes.map(node => {
+          const { y, height } = node.getBoundingClientRect()
+          return { y, height, editor: node instanceof HTMLTextAreaElement }
+        }))
+        const box = boxes.find(entry => entry.editor)!
         expect(box.height).toBeGreaterThan(compact)
-        for (const control of [check, remove]) {
-          const target = (await control.boundingBox())!
+        const controls = boxes.filter(entry => !entry.editor)
+        expect(controls).toHaveLength(2)
+        for (const target of controls) {
+          expect(target.height).toBeGreaterThan(0)
           expect(Math.abs(target.y + target.height / 2 - (box.y + compact / 2))).toBeLessThan(1)
         }
         expect(await field.evaluate(el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight + 1)).toBe(true)
