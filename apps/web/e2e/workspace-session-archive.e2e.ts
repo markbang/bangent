@@ -136,14 +136,10 @@ async function watchPress(toggle: Locator) {
     const watch = () => {measure(); frame = requestAnimationFrame(watch)}
     const types = ['pointerdown', 'pointerup', 'pointercancel', 'contextmenu', 'click'] as const
     const rows = () => Array.from(rail.querySelectorAll('[data-testid="session-list"] [data-testid="session-row"]'))
-    type PointerSample = Event & Pick<PointerEvent, 'pointerId' | 'pointerType'>
-    const hasPointerIdentity = (event: Event): event is PointerSample =>
-      'pointerId' in event && typeof event.pointerId === 'number' && 'pointerType' in event && typeof event.pointerType === 'string'
-    const record = (phase: typeof types[number] | 'appended', event?: Event) => {
+    const record = (phase: typeof types[number] | 'appended', event?: Event, pointer?: string) => {
       measure()
       const live = rows()
       const expanded = button.getAttribute('aria-expanded')
-      const pointer = event && hasPointerIdentity(event) ? event.pointerType : undefined
       return { phase, ms: performance.now(), eventMs: event?.timeStamp, trusted: event?.isTrusted,
         count: live.length, ordered: live.every((row, i) => row.textContent?.startsWith(labels[i])), drift, misses,
         expanded: expanded === 'true' || expanded === 'false' ? expanded : 'unknown',
@@ -159,20 +155,23 @@ async function watchPress(toggle: Locator) {
       events.push(record('appended'))
       appended.resolve()
     })
-    let down: PointerSample | undefined
+    let down: Pick<PointerEvent, 'pointerId' | 'pointerType' | 'timeStamp'> | undefined
     let heldMs: number | undefined
     const stop = new AbortController()
     for (const type of types) {
-      window.addEventListener(type, event => {
-        events.push(record(type, event))
+      window.addEventListener(type, (event: Event) => {
+        const identity = 'pointerId' in event && typeof event.pointerId === 'number' &&
+          'pointerType' in event && typeof event.pointerType === 'string'
+          ? { pointerId: event.pointerId, pointerType: event.pointerType, timeStamp: event.timeStamp } : undefined
+        events.push(record(type, event, identity?.pointerType))
         if (type === 'pointerdown') {
-          if (event.isTrusted && hasPointerIdentity(event)) {down = event}
+          if (event.isTrusted && identity) {down = identity}
           observer.observe(rail, { childList: true, subtree: true })
           watch()
           pressed.resolve()
         } else if (type === 'pointerup' || type === 'pointercancel') {
           cancelAnimationFrame(frame)
-          if (down && event.isTrusted && hasPointerIdentity(event) && event.pointerId === down.pointerId && event.pointerType === down.pointerType) {
+          if (down && event.isTrusted && identity && identity.pointerId === down.pointerId && identity.pointerType === down.pointerType) {
             if (type === 'pointerup' && event.timeStamp >= down.timeStamp) {heldMs = event.timeStamp - down.timeStamp}
             down = undefined
           }
