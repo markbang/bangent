@@ -24,6 +24,53 @@ test('the rail opens usage: a year of days in one tab stop that arrows move thro
 test.describe('touch usage', () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
 
+  test('the visible months follow scrolling and each first carries its own month, including New Year', async ({ page }) => {
+    const report: UsageReport = {
+      timeZone: 'UTC', from: '2025-12-28', to: '2026-12-29',
+      total: { tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }, cost: 0, calls: 0 },
+      days: [], models: [], projects: [],
+    }
+    await page.route((url) => url.pathname === '/api/usage', (route) => route.fulfill({ json: report }))
+    await page.goto('/usage')
+    const heatmap = page.getByTestId('usage-heatmap')
+    const range = page.getByTestId('usage-months')
+    const day = (date: string) => heatmap.locator(`[data-date="${date}"]`)
+    const newest = day(report.to)
+    await expect(newest).toBeInViewport({ ratio: 1 })
+    await expect(range).toBeVisible()
+    await expect(range).toHaveText(/Nov.*Dec.*2026/)
+    await expect(day('2026-11-30')).toHaveText('30')
+    const first = day('2026-12-01')
+    await expect(first.getByText('Dec', { exact: true })).toBeInViewport({ ratio: 1 })
+    await first.tap()
+    await expect(first).toBeFocused()
+    await expect(page.getByTestId('usage-day')).toContainText('Dec 1, 2026')
+    await page.keyboard.press('ArrowUp')
+    await expect(day('2026-11-30')).toBeFocused()
+    await page.keyboard.press('Home')
+    await expect(day(report.from)).toBeFocused()
+    await expect(range).toHaveText(/Dec 2025.*Feb 2026/)
+    await expect(day('2026-01-01').getByText('Jan', { exact: true })).toBeInViewport({ ratio: 1 })
+    await heatmap.evaluate(node => { node.scrollLeft = node.scrollWidth * 20 / 53 })
+    await expect(range).toHaveText(/May.*Jul.*2026/)
+    await expect(day('2026-06-01').getByText('Jun', { exact: true })).toBeInViewport({ ratio: 1 })
+    await page.keyboard.press('End')
+    await expect(newest).toBeFocused()
+    await page.setViewportSize({ width: 768, height: 1024 })
+    await expect(range).toHaveText(/Sep.*Dec.*2026/)
+    await expect(newest).toBeInViewport({ ratio: 1 })
+    for (const [date, month] of [['2026-10-01', 'Oct'], ['2026-11-01', 'Nov'], ['2026-12-01', 'Dec']]) {
+      const cell = day(date)
+      await expect(cell.getByText(month, { exact: true })).toBeInViewport({ ratio: 1 })
+      expect(await cell.evaluate(node => node.scrollHeight <= node.clientHeight && node.scrollWidth <= node.clientWidth)).toBe(true)
+    }
+    await page.setViewportSize({ width: 390, height: 844 })
+    await expect(range).toHaveText(/Nov.*Dec.*2026/)
+    await expect(newest).toBeInViewport({ ratio: 1 })
+    await expect(heatmap.locator('button[tabindex="0"]')).toHaveCount(1)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0)
+  })
+
   test('adjacent days have separate full targets and a tap selects the keyboard starting date', async ({ page }) => {
     await page.goto('/usage')
     const heatmap = page.getByTestId('usage-heatmap')

@@ -7,7 +7,7 @@ import type { KeyboardEvent } from 'react'
 import { formatTokens } from '../chat/usage'
 import { costText } from './cost'
 import type { Translate } from '../i18n/translate'
-import { dayLabel, levelsOf, monthLabels, shiftDay, weekCount, weeksOf } from './calendar'
+import { dayLabel, levelsOf, monthLabels, shiftDay, visibleMonths, weekCount, weeksOf } from './calendar'
 import type { Level } from './calendar'
 
 const styles = create({
@@ -40,8 +40,10 @@ const styles = create({
     lineHeight: space.lg,
     whiteSpace: 'nowrap',
   },
-  month: { justifySelf: { default: 'start', [pointer.coarse]: 'center' } },
-  monthEnd: { justifySelf: { default: 'end', [pointer.coarse]: 'start' } },
+  month: { display: { default: 'block', [pointer.coarse]: 'none' }, justifySelf: 'start' },
+  monthEnd: { justifySelf: 'end' },
+  range: { position: 'absolute', insetBlockStart: space.xs, insetInlineStart: 0 },
+  first: { display: 'block', fontFamily: type.font, fontWeight: type.headingWeight },
   weekdayRail: {
     position: 'relative',
     gridTemplateColumns: 'max-content',
@@ -53,7 +55,7 @@ const styles = create({
     position: 'absolute',
     insetBlock: 0,
     insetInlineStart: '100%',
-    width: space.xl,
+    width: { default: space.xl, [pointer.coarse]: space.sm },
     pointerEvents: 'none',
     backgroundImage: `linear-gradient(to right, ${color.paper}, color-mix(in srgb, ${color.paper} 0%, transparent))`,
   },
@@ -61,7 +63,7 @@ const styles = create({
     position: 'absolute',
     insetBlock: 0,
     insetInlineEnd: 0,
-    width: space.xl,
+    width: { default: space.xl, [pointer.coarse]: space.sm },
     zIndex: 2,
     pointerEvents: 'none',
     backgroundImage: `linear-gradient(to left, ${color.paper}, color-mix(in srgb, ${color.paper} 0%, transparent))`,
@@ -83,6 +85,7 @@ const styles = create({
     backgroundClip: 'padding-box',
     fontFamily: type.monoFont,
     fontSize: type.monoSize,
+    lineHeight: 1.15,
     fontVariantNumeric: 'tabular-nums',
     cursor: 'pointer',
     outlineOffset: { default: 0, [pointer.coarse]: `calc(-1 * ${focus.width})` },
@@ -147,20 +150,29 @@ export function Heatmap({ report, t, locale }: { report: UsageReport | undefined
   }, [report, weeks, t, locale])
   const level = useMemo(() => levelsOf(report?.days ?? []), [report])
   const months = useMemo(() => (weeks ? monthLabels(weeks, locale) : []), [weeks, locale])
+  const monthFormat = useMemo(() => new Intl.DateTimeFormat(locale, { month: 'short', timeZone: 'UTC' }), [locale])
+  const rangeFormat = useMemo(() => new Intl.DateTimeFormat(locale, { year: 'numeric', month: locale === 'zh-CN' ? 'long' : 'short', timeZone: 'UTC' }), [locale])
   const weekdayFormat = useMemo(() => new Intl.DateTimeFormat(locale, { weekday: 'short', timeZone: 'UTC' }), [locale])
   const [selected, setSelected] = useState<string>()
   const [hovered, setHovered] = useState<string>()
-  const [scrollEdge, setScrollEdge] = useState({ start: false, end: false })
+  const [scrollEdge, setScrollEdge] = useState({ start: false, end: false, range: '' })
+  const atLatest = useRef(true)
   const current = selected ?? report?.to
   const shown = hovered ?? current
 
   const syncScroll = useCallback(() => {
     const element = scroller.current
     if (!element) {return}
-    const start = element.scrollLeft > 1
-    const end = element.scrollWidth - element.clientWidth - element.scrollLeft > 1
-    setScrollEdge((prev) => (prev.start === start && prev.end === end ? prev : { start, end }))
-  }, [])
+    const { scrollLeft, scrollWidth, clientWidth } = element
+    const start = scrollLeft > 1
+    const end = scrollWidth - clientWidth - scrollLeft > 1
+    atLatest.current = !end
+    const column = scrollWidth / weekCount
+    const range = weeks && column && clientWidth
+      ? visibleMonths(weeks, scrollLeft / column, (scrollLeft + clientWidth) / column, rangeFormat)
+      : ''
+    setScrollEdge((prev) => (prev.start === start && prev.end === end && prev.range === range ? prev : { start, end, range }))
+  }, [weeks, rangeFormat])
 
   useLayoutEffect(() => {
     const element = scroller.current
@@ -168,7 +180,10 @@ export function Heatmap({ report, t, locale }: { report: UsageReport | undefined
     if (report) {element.scrollLeft = element.scrollWidth}
     syncScroll()
     if (typeof ResizeObserver === 'undefined') {return}
-    const observer = new ResizeObserver(syncScroll)
+    const observer = new ResizeObserver(() => {
+      if (atLatest.current) {element.scrollLeft = element.scrollWidth}
+      syncScroll()
+    })
     observer.observe(element)
     return () => observer.disconnect()
   }, [report, syncScroll])
@@ -212,7 +227,7 @@ export function Heatmap({ report, t, locale }: { report: UsageReport | undefined
             {months.map(({ week, label }) => {
               const atEnd = week >= weekCount - 2
               return (
-                <span key={week} aria-hidden {...props(styles.axis, atEnd ? styles.monthEnd : styles.month)} style={{ gridRow: 1, gridColumn: atEnd ? `${week + 1} / ${weekCount + 1}` : week + 1 }}>
+                <span key={week} aria-hidden {...props(styles.axis, styles.month, atEnd && styles.monthEnd)} style={{ gridRow: 1, gridColumn: atEnd ? `${week + 1} / ${weekCount + 1}` : week + 1 }}>
                   {label}
                 </span>
               )
@@ -234,7 +249,10 @@ export function Heatmap({ report, t, locale }: { report: UsageReport | undefined
                         {...props(focusRing.ring, styles.cell, fills[level.get(date) ?? 0], date === shown && styles.selected)}
                         style={{ gridRow: weekday + 2, gridColumn: week + 1 }}
                       >
-                        <span aria-hidden {...props(styles.touchOnly)}>{Number(date.slice(-2))}</span>
+                        <span aria-hidden {...props(styles.touchOnly)}>
+                          {date.endsWith('-01') && <span {...props(styles.first)}>{monthFormat.format(Date.parse(date))}</span>}
+                          {Number(date.slice(-2))}
+                        </span>
                       </button>,
                     ]
                   }),
@@ -245,6 +263,7 @@ export function Heatmap({ report, t, locale }: { report: UsageReport | undefined
           </div>
         </div>
         {scrollEdge.end ? <span aria-hidden="true" data-testid="usage-heatmap-fade-end" {...props(styles.fadeEnd)} /> : null}
+        <span aria-hidden data-testid="usage-months" {...props(styles.axis, styles.touchOnly, styles.range)}>{scrollEdge.range}</span>
       </div>
       <div {...props(styles.footer)}>
         <span data-testid="usage-day" {...props(styles.readout)}>{shown ? labels.get(shown) : ' '}</span>

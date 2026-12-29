@@ -81,6 +81,7 @@ const choicesOf = ({ models, commands }: ChoicesAnswer): PiChoices => ({
 
 const emptyTranscript = createSessionView()
 const noProjects: ReadonlyArray<Project> = []
+const chatWithFilesMin = `${Number.parseFloat(size.chatPaneMin) + Number.parseFloat(size.splitHandle) + Number.parseFloat(size.filesPaneMin)}px` as const
 
 function isHtmlElement(element: Element | null): element is HTMLElement {
   return element?.namespaceURI === 'http://www.w3.org/1999/xhtml'
@@ -236,6 +237,8 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
     requestAnimationFrame(() => trigger.current?.focus({ preventScroll: true }))
   }
   const [collapsed, setCollapsed] = useState(false)
+  const [railSize, setRailSize] = useState<number | `${number}px`>(size.sessionRail)
+  const [fileSize, setFileSize] = useState(32)
   const [query, setQuery] = useState('')
   const [scope, setScope] = useState(() => routeProject ?? rail.scopePreference ?? allProjects)
   const [sheetQuery, setSheetQuery] = useState('')
@@ -1146,8 +1149,8 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
 
   return (
     <div data-testid="chat-page" {...props(styles.shell)}>
-      <PaneGroup orientation="horizontal" className={props(styles.group).className}>
-      {!collapsed && stacked === false && <Pane id="sessions-pane" defaultSize={size.sessionRail} minSize={size.paneMinHeight} maxSize="40%" className={props(styles.railOnly).className}>
+      <PaneGroup orientation="horizontal" className={props(styles.group).className} onLayoutCommit={([rail]) => setRailSize(rail)}>
+      {!collapsed && stacked === false && <Pane id="sessions-pane" defaultSize={railSize} minSize={size.paneMinHeight} maxSize="40%" className={props(styles.railOnly).className}>
         <aside {...props(styles.sidebar)}>
           <div {...props(styles.sidebarHeader)}>
             <p {...props(styles.brand, styles.railBrand)}>
@@ -1177,6 +1180,9 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
         </aside>
       </Pane>}
       {!collapsed && stacked === false && <PaneDivider label={t('nav.resizeSessions')} style={styles.railOnly} />}
+      {/* Files split the reading area, never the session rail. */}
+      <Pane id="workspace-pane" minSize={filePanel && !stacked ? chatWithFilesMin : size.chatPaneMin}>
+      <PaneGroup orientation="horizontal" className={props(styles.group).className} onLayoutCommit={([, files]) => setFileSize(files)}>
       <Pane id="chat-pane" minSize={size.chatPaneMin} className={props(styles.pane, styles.readingSurface).className}>
       <main aria-busy={sessionId !== undefined && !ready} {...props(styles.main)}>
         <header {...props(page.column, styles.header)}>
@@ -1560,10 +1566,12 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
       </Pane>
       {filePanel && !stacked && <>
         <PaneDivider label={t('nav.resizeFiles')} />
-        <Pane id="files-pane" defaultSize={32} minSize={size.filesPaneMin} className={props(styles.pane).className}>
+        <Pane id="files-pane" defaultSize={fileSize} minSize={size.filesPaneMin} className={props(styles.pane).className}>
           {filePanel}
         </Pane>
       </>}
+      </PaneGroup>
+      </Pane>
       </PaneGroup>
 
       {follow && snapshot ? <FollowUpsDialog key={activeId} snapshot={snapshot} activity={activity} close={closeFollowUps} /> : null}
