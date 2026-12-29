@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, test } from '@playwright/test';
 import type { Locator, Page } from '@playwright/test';
@@ -6,7 +6,7 @@ import { iconNames } from '../../../packages/ui/src/icon-names'
 import { parseCursor, previewTextLimit } from '@bangent/sdk'
 import type { PromptBody, SessionHistory } from '@bangent/sdk'
 import { loginOwner, ownerClient, signInAgain } from './owner-client'
-import { e2eWorkspace } from './owner'
+import { e2eRoot, e2eWorkspace } from './owner'
 
 const screenshotDir = process.env.CHAT_UI_SCREENSHOT_DIR ?? join(process.cwd(), 'docs/spikes/artifacts/chat-ui')
 
@@ -551,9 +551,13 @@ test("the model's error ends the reply in place", async ({ page }) => {
 
 test('review only the requested question from the draft, without opening or reading a chat', async ({ page, context }) => {
   const other = await context.newPage()
-  const task = async (gate: string) => {
+  const next = join(e2eRoot, 'next-reply.json')
+  const prompts = { East: '以后集合通知统一写「Meet at East」。', West: 'Please use “Meet at West” on future notices.' }
+  const task = async (gate: keyof typeof prompts) => {
     await other.goto('/?project=app')
-    await send(other, `[[project_default: {"action":"add","text":"Meet at ${gate}"}]]`)
+    const projectDefault = { action: 'add', text: `Meet at ${gate}`, language: gate === 'East' ? 'zh' : 'en' }
+    writeFileSync(next, JSON.stringify({ projectDefault }))
+    await send(other, prompts[gate])
     await expect(other.getByTestId('ask-yes')).toBeVisible()
     return sessionReady(other)
   }
@@ -584,10 +588,17 @@ test('review only the requested question from the draft, without opening or read
     await review.press('Enter')
     const dialog = page.getByRole('dialog')
     const detail = dialog.getByTestId('ask-detail')
-    await expect(detail).toContainText('Meet at East')
+    const quote = dialog.locator('blockquote')
+    const question = dialog.getByTestId('ask-question')
+    await expect(quote).toHaveText(prompts.East)
+    await expect(question).toHaveText('今后在这个项目里沿用？')
+    await expect(detail).toHaveText('app · 仅限私有对话\n\nMeet at East')
+    await expect(dialog.getByTestId('ask-yes')).toHaveText('Yes')
     expect(reads).toEqual([`/api/sessions/${east}`])
     await dialog.getByRole('button', { name: 'Next chat' }).click()
-    await expect(detail).toContainText('Meet at West')
+    await expect(quote).toHaveText(prompts.West)
+    await expect(question).toHaveText('Use by default in this project?')
+    await expect(detail).toHaveText('app · Private chats only\n\nMeet at West')
     expect(reads).toEqual([`/api/sessions/${east}`, `/api/sessions/${west}`])
     await dialog.getByTestId('ask-no').press('Enter')
     await expect(dialog).toContainText('Response received.')
@@ -618,6 +629,7 @@ test('review only the requested question from the draft, without opening or read
     await expect(page.getByRole('button', { name: 'Remove reference to README.md' })).toBeVisible()
     expect(posts).toEqual([expect.stringContaining(`/api/sessions/${west}/ui/`)])
   } finally {
+    rmSync(next, { force: true })
     await other.close()
   }
 })

@@ -89,8 +89,23 @@ const styles = create({
     overflowWrap: 'anywhere',
   },
   check: { maxWidth: '100%', paddingInline: 0, verticalAlign: 'middle', color: color.iris },
-  digest: { display: 'flex', flexDirection: 'column', gap: space.md, margin: 0, padding: 0, listStyle: 'none' },
-  source: { minWidth: size.touchTarget, fontWeight: type.controlWeight },
+  digest: { display: 'flex', flexDirection: 'column', gap: space.lg, margin: 0, padding: 0, listStyle: 'none' },
+  source: {
+    boxSizing: 'border-box',
+    minWidth: size.touchTarget,
+    maxWidth: '100%',
+    verticalAlign: 'middle',
+    alignItems: 'flex-end',
+    marginInlineStart: `calc(${space.xs} * -1)`,
+    paddingBlock: space.xs,
+    borderRadius: radius.sm,
+    fontWeight: type.controlWeight,
+    color: { default: color.iris, ':active': color.ink },
+    backgroundColor: { default: 'transparent', ':active': color.surfacePressed },
+    textDecorationThickness: { default: border.hairline, ':hover': border.rule, ':active': border.rule },
+    WebkitTapHighlightColor: 'transparent',
+  },
+  sourcePressed: { backgroundColor: color.surfacePressed, color: color.ink },
   error: { color: color.bad },
   notice: { marginBlock: space.sm },
   actions: { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: space.sm },
@@ -176,6 +191,7 @@ function OriginalReply({ session, id, children }: { session: string; id: string;
 }
 
 function DigestNotice({ block }: { block: Extract<Block, { kind: 'note' }> }) {
+  const [pressed, setPressed] = useState<string>()
   const search = useTranscriptSearch()
   const range = search?.messageId === block.id && search.slot === 'note' ? search.range : undefined
   const lines = block.text.split('\n')
@@ -184,7 +200,15 @@ function DigestNotice({ block }: { block: Extract<Block, { kind: 'note' }> }) {
     <p lang={lines[0] === '项目日报' ? 'zh' : 'en'} {...props(styles.caption)}>{marked[0]}</p>
     <ul role="list" {...props(styles.digest)}>
       {block.digest?.map((sessionId, index) => <li key={sessionId}>
-        <Link to="/s/$sessionId" params={{ sessionId }} {...props(page.link, styles.check, styles.text, styles.source, focusRing.ring)}>
+        <Link to="/s/$sessionId" params={{ sessionId }}
+          {...props(page.link, styles.text, styles.source, pressed === sessionId && styles.sourcePressed, focusRing.ring)}
+          onPointerDown={event => {
+            if (event.isPrimary && event.pointerType === 'touch') {setPressed(sessionId)}
+          }}
+          onPointerCancel={() => setPressed(undefined)}
+          onPointerLeave={() => setPressed(undefined)}
+          onPointerUp={() => setPressed(undefined)}
+        >
           <bdi>{marked[2 * index + 1]}</bdi>
         </Link>
         <p dir="auto" {...props(styles.text)}>{marked[2 * index + 2]}</p>

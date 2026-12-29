@@ -48,8 +48,18 @@ test('a project digest opens its source chat on touch and leaves a quiet project
 
   await expect(note).toContainText(reply)
   await expect(link).toHaveAttribute('href', `/s/${source.id}`)
+  await expect(link).toHaveCSS('-webkit-tap-highlight-color', 'rgba(0, 0, 0, 0)')
+  await link.scrollIntoViewIfNeeded()
   const box = (await link.boundingBox())!
   expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44)
+  const finger = await page.context().newCDPSession(page)
+  const center = { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+  await finger.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [center] })
+  await expect(link).toHaveCSS('background-color', /^rgb\((\d+), \1, \1\)$/)
+  await finger.send('Input.dispatchTouchEvent', { type: 'touchCancel', touchPoints: [] })
+  await finger.detach()
+  await expect(link).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
+  await expect(page).toHaveURL(`/s/${target}`)
   const overflow = () => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
   expect(await overflow()).toBe(0)
   await link.tap()

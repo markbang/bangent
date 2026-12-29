@@ -47,6 +47,10 @@ export function openUIFixtureExtension(path: string) {
     if (last?.role !== 'user' || !(await next.exists())) return
     const fixture = await next.json()
     await next.delete()
+    if (fixture.projectDefault) {
+      const content = '[[project_default: ' + JSON.stringify(fixture.projectDefault) + ']]'
+      return { ...payload, messages: [...payload.messages.slice(0, -1), { ...last, content }] }
+    }
     if (fixture.delivery) {
       const content = '[[delivery]]' + JSON.stringify({ delivery: fixture.delivery, stream: !!fixture.stream })
       return { ...payload, messages: [...payload.messages.slice(0, -1), { ...last, content }] }
