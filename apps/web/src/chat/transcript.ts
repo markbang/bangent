@@ -1,5 +1,5 @@
 import { expiredProjectDefault, interactiveParts, wantsInteractiveReply } from '@bangent/sdk'
-import type { AgentMessage, AssistantMessage, ImageContent, SessionView, TextContent, ToolCall, ToolResult, ToolResultMessage } from '@bangent/sdk'
+import type { AgentMessage, AssistantMessage, CustomMessage, ImageContent, SessionView, TextContent, ToolCall, ToolResult, ToolResultMessage } from '@bangent/sdk'
 import { translator } from '../i18n/translate'
 import { openUIEnvelope } from './openui-envelope'
 import { checkLines } from './check-lines'
@@ -46,7 +46,7 @@ export type Block =
   | { kind: 'trace'; id: string; items: Array<TraceItem>; notice?: string }
   | { kind: 'bash'; id: string; command: string; output: string; exitCode?: number; running: boolean; cancelled: boolean }
   | { kind: 'summary'; id: string; title: string; text: string }
-  | { kind: 'note'; id: string; text: string; tone: 'muted' | 'error'; checks?: ReturnType<typeof checkLines> }
+  | { kind: 'note'; id: string; text: string; tone: 'muted' | 'error'; checks?: ReturnType<typeof checkLines>; digest?: Array<string> }
   | { kind: 'metrics'; id: string; metrics: TurnMetrics }
 
 export const textOf = (content: string | Array<TextContent | ImageContent>): string =>
@@ -63,6 +63,20 @@ export function replyRuns(message: AssistantMessage, legacy = message.interactiv
   const text = parts.map(part => part.text).join('')
   if (!message.bangentView && !/```|~~~/.test(text)) {return undefined}
   return [{ first: parts[0].index, last: parts.at(-1)?.index ?? parts[0].index, text }]
+}
+
+const uuid = (id: unknown): id is string => typeof id === 'string' && /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/i.test(id)
+
+// Only Pi's structured follow-up metadata can supply a destination. Never parse links from copied text.
+function digestSources({ customType, content, details }: CustomMessage) {
+  if (customType !== 'bangent-follow-up' || typeof content !== 'string' || !details || typeof details !== 'object' ||
+      !('delivery' in details) || !uuid(details.delivery) || !('digest' in details) || !Array.isArray(details.digest)) {return}
+  const ids: Array<unknown> = details.digest
+  if (!ids.length || ids.length > 3 || !ids.every(uuid) || new Set(ids).size !== ids.length) {return}
+  const [header, ...lines] = content.split('\n')
+  if (header !== '项目日报' && header !== 'Project digest') {return}
+  if (lines.length !== ids.length * 2 || lines.some(line => !line.trim() || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(line))) {return}
+  return ids
 }
 
 const isArgsObject = (value: unknown): value is ToolCall['arguments'] => value !== null && typeof value === 'object'
@@ -212,7 +226,8 @@ export function blocksOf(view: SessionView, t: Translate = translator('en'), bas
         if (!message.display) {return}
         flush()
         const checks = checkLines(message)
-        blocks.push({ kind: 'note', id, text: textOf(message.content), tone: 'muted', ...(checks && { checks }) })
+        const digest = digestSources(message)
+        blocks.push({ kind: 'note', id, text: textOf(message.content), tone: 'muted', ...(checks && { checks }), ...(digest && { digest }) })
         return
       }
       case 'compactionSummary':

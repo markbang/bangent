@@ -7,9 +7,14 @@ import { nextDaily } from './time'
 const language = Type.Enum(['zh', 'en'] as const)
 const ci = { language, repo: Type.String(), pr: Type.Integer(), expires: Type.Integer() }
 const head = Type.String({ pattern: '^[a-f0-9]{40}$' })
+const watermark = Type.Object({ session: Type.String(), at: Type.Number(), entries: Type.Array(Type.String()) })
+export type Watermark = Static<typeof watermark>
 const planSchema = Type.Union([
   Type.Object({ kind: Type.Literal('reminder'), language, text: Type.String(), timeZone: Type.String() }),
-  Type.Object({ kind: Type.Literal('digest'), language, daily: Type.String(), timeZone: Type.String() }),
+  Type.Object({
+    kind: Type.Literal('digest'), language, daily: Type.String(), timeZone: Type.String(),
+    checked: Type.Optional(Type.Number()), cursor: Type.Optional(Type.Array(watermark)), pending: Type.Optional(Type.Array(watermark)),
+  }),
   Type.Object({ kind: Type.Literal('ci'), ...ci }),
   Type.Object({ kind: Type.Literal('ci_until_green'), ...ci, notified: Type.Array(head), reporting: Type.Optional(head) }),
 ])
@@ -27,6 +32,17 @@ export function continuous(plan: Plan) {
 function afterFailure(plan: Extract<Plan, { kind: 'ci_until_green' }>, delivered: boolean) {
   const { reporting, notified, ...rest } = plan
   return { ...rest, notified: reporting && delivered ? [...notified, reporting] : notified }
+}
+
+type Digest = Extract<Plan, { kind: 'digest' }>
+type Reschedule = Pick<Digest, 'daily' | 'timeZone' | 'language'>
+
+function afterDigest(plan: Digest, delivered: boolean): Digest {
+  const { pending, ...rest } = plan
+  if (!pending || !delivered) {return rest}
+  const cursor = new Map(plan.cursor?.map(mark => [mark.session, mark]))
+  for (const mark of pending) {cursor.set(mark.session, mark)}
+  return { ...rest, cursor: [...cursor.values()] }
 }
 
 function decode(row: Row): Job {
@@ -56,17 +72,24 @@ export class FollowUps {
     return this.list(session).filter(job => !(job.prepared && job.plan.kind === 'ci_until_green' && !job.plan.reporting && delivered(job.delivery)))
   }
 
-  change(session: string, id: string, version: string, action: Change, delivered: Delivered) {
+  change(session: string, id: string, version: string, action: Change | Reschedule, delivered: Delivered) {
     const changed = this.db.transaction(() => {
       const context = this.context(session)
       if (!context) {return false}
       const job = this.visible(session, delivered).find(item => item.id === id && item.version === version)
       if (!job || ('repo' in job.plan && !context.admin)) {return false}
       if (action === 'cancel') {return this.cancel(session, id)}
-      const pause = action === 'pause'
-      if (!continuous(job.plan) || pause === job.paused) {return false}
+      const edit = typeof action === 'object'
+      const pause = edit ? job.paused : action === 'pause'
+      if (edit ? job.plan.kind !== 'digest' : !continuous(job.plan) || pause === job.paused) {return false}
       const now = Date.now()
-      const plan = job.plan.kind === 'ci_until_green' ? afterFailure(job.plan, !!job.plan.reporting && delivered(job.delivery)) : job.plan
+      let plan = job.plan
+      if (plan.kind === 'ci_until_green') {plan = afterFailure(plan, !!plan.reporting && delivered(job.delivery))}
+      if (plan.kind === 'digest') {
+        plan = afterDigest(plan, !!plan.pending && delivered(job.delivery))
+        if (edit) {plan = { ...plan, daily: action.daily, timeZone: action.timeZone, language: action.language }}
+        if (action === 'resume') {delete plan.checked}
+      }
       const due = pause ? job.due : plan.kind === 'digest' ? nextDaily(now, plan.daily, plan.timeZone) : now
       // Invalidate the lease even if a pause/resume pair lands within the same millisecond.
       return this.db.query(`UPDATE follow_ups SET paused = ?, version = ?, delivery = ?, prepared = 0, plan = ?, due = ?, ready = ?
@@ -121,16 +144,18 @@ export class FollowUps {
     this.db.query('UPDATE follow_ups SET ready = ?, prepared = 0 WHERE id = ? AND delivery = ? AND ready = ?').run(at, job.id, job.delivery, job.ready)
   }
 
-  // Remember whether this delivery continues the watch before Pi appends it. Never store the note itself.
-  prepare(job: Job, reporting?: string) {
-    if (job.plan.kind !== 'ci_until_green') {return}
-    if (reporting) {job.plan.reporting = reporting}
-    else {delete job.plan.reporting}
+  // Persist only the proposed progress. Commit it iff Pi has the corresponding delivery.
+  prepare(job: Job, reporting?: string | Array<Watermark>) {
+    if (job.plan.kind === 'digest' && Array.isArray(reporting)) {job.plan.pending = reporting}
+    else if (job.plan.kind === 'ci_until_green') {
+      if (typeof reporting === 'string') {job.plan.reporting = reporting}
+      else {delete job.plan.reporting}
+    } else {return}
     this.db.query('UPDATE follow_ups SET plan = ?, prepared = 1 WHERE id = ? AND delivery = ? AND ready = ?')
       .run(JSON.stringify(job.plan), job.id, job.delivery, job.ready)
   }
 
-  complete(job: Job, now: number, publish: () => void) {
+  complete(job: Job, now: number, publish?: () => void) {
     this.db.transaction(() => {
       if (!this.current(job)) {return}
       if (job.plan.kind === 'ci_until_green' && job.plan.reporting) {
@@ -139,11 +164,14 @@ export class FollowUps {
           .run(JSON.stringify(next), Math.min(now + 120_000, next.expires), crypto.randomUUID(), job.id)
       } else if (job.plan.kind === 'digest') {
         const due = nextDaily(now, job.plan.daily, job.plan.timeZone)
-        this.db.query('UPDATE follow_ups SET due = ?, ready = ?, delivery = ? WHERE id = ?').run(due, due, crypto.randomUUID(), job.id)
+        const next = afterDigest(job.plan, !!publish)
+        next.checked = job.due
+        this.db.query('UPDATE follow_ups SET plan = ?, prepared = 0, due = ?, ready = ?, delivery = ? WHERE id = ?')
+          .run(JSON.stringify(next), due, due, crypto.randomUUID(), job.id)
       } else {
         this.cancel(job.session_id, job.id)
       }
-      publish()
+      publish?.()
     })()
   }
 }

@@ -168,6 +168,33 @@ test('only check details following a failed check in a genuine CI notice become 
   expect(blocksOf(other).some(block => 'checks' in block)).toBe(false)
 })
 
+function digestTargets(message: CustomMessage) {
+  const block = blocksOf(createSessionView({ messages: [message] }))[0]
+  return block?.kind === 'note' ? block.digest : undefined
+}
+
+test('only structured private digest notices link their titles; pasted paths and headings stay inert', () => {
+  const source = '12345678-9abc-4def-8012-3456789abcde'
+  const delivery = '87654321-9abc-4def-8012-3456789abcde'
+  const title = '[Not markdown](//other.test) <img src=x>'
+  const excerpt = `• Other /s/${delivery}`
+  const content = `Project digest\n${title}\n${excerpt}`
+  const digest = { ...notice(content), details: { delivery, digest: [source] } }
+  expect(digestTargets(digest)).toEqual([source])
+  expect(digestTargets({ ...digest, content: `项目日报\n${title}\n${excerpt}` })).toEqual([source])
+  expect(digestTargets(notice(content))).toBeUndefined()
+  expect(digestTargets({ ...digest, display: false })).toBeUndefined()
+  expect(digestTargets({ ...digest, customType: 'unrelated' })).toBeUndefined()
+  expect(digestTargets({ ...digest, content: `Reminder · ${content}` })).toBeUndefined()
+  expect(digestTargets({ ...digest, content: `${content}\nInjected\n/s/${delivery}` })).toBeUndefined()
+  for (const invalid of [`${source}?a=b`, `../${source}`, `//example.test`, 'javascript:alert(1)', '/s/a', `${source}\n`, 42, null]) {
+    expect(digestTargets({ ...digest, details: { delivery, digest: [invalid] } })).toBeUndefined()
+  }
+  const exported = formatSessionMarkdown({ view: createSessionView({ messages: [digest] }) })
+  expect(exported).toContain('> ```text')
+  expect(exported).not.toContain(source)
+})
+
 test('Chinese check names and full URLs keep their original search offsets and export safely as text', async () => {
   const text = `${prefix}有必跑检查未通过，继续跟踪。\n• 构建\n${link}\n• ![name](https://other.test/image)`
   const message = notice(text)

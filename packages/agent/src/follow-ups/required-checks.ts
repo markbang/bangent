@@ -1,6 +1,7 @@
 import { Type } from 'typebox'
 import type { Static, TSchema } from 'typebox'
 import { Value } from 'typebox/value'
+import { noticeLine } from './notice'
 
 type FailedCheck = { name: string; link?: string }
 export type RequiredResult = 'unavailable' | 'pending' | { head: string; state: 'passed' | 'closed' | 'merged' | 'none' }
@@ -109,8 +110,7 @@ function detail(value: unknown): string | undefined {
 function failure(node: Static<typeof contexts>['nodes'][number]): FailedCheck {
   const link = node.__typename === 'CheckRun' ? detail(node.detailsUrl) ?? detail(node.url) : detail(node.targetUrl)
   const raw = node.__typename === 'CheckRun' ? node.name : node.context
-  const label = raw.replaceAll(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, ' ')
-    .replaceAll(/(?:[a-z][\w+.-]{0,15}:\/\/|gh[pousr]_|github_pat_|(?:token|password|secret|api[_-]?key)\s*[:=]\s*|bearer\s+)\S+/gi, '[redacted]').trim()
+  const label = noticeLine(raw)
   return { name: label || '—', ...(link && { link }) }
 }
 

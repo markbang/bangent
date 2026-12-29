@@ -1,18 +1,34 @@
-import { recentProjectReplies } from '../pi/recent-reply'
+import { recentProjectSources } from '../pi/recent-reply'
 import type { ProjectBrief } from '../projects/project-brief'
 import type { PiService } from '../service'
 import type { SessionStore } from '../sessions/session-store'
-import type { Job, Plan } from './store'
+import { noticeLine } from './notice'
+import type { Job, Plan, Watermark } from './store'
 
-async function digest(brief: ProjectBrief, id: string, now: number, redact: (text: string) => string, zh: boolean, signal: AbortSignal) {
-  const replies = await recentProjectReplies(brief, id, redact, signal)
-  const excerpts = replies.flatMap(([reply]) => {
-    if (!reply || reply.at < now - 86_400_000) {return []}
-    const text = reply.text.replaceAll(/\s+/g, ' ')
-    return [`• ${text.length > 240 ? `${text.slice(0, 239)}…` : text}`]
-  })
-  if (!excerpts.length) {return zh ? '项目日报 · 过去 24 小时没有其他近期对话的新回复。' : 'Project digest · No new replies in other recent chats in the last 24 hours.'}
-  return [zh ? '项目日报 · 最近 24 小时的回复摘录' : 'Project digest · Reply excerpts from the last 24 hours', ...excerpts].join('\n')
+function line(text: string, limit: number) {
+  const chars = Array.from(text.replaceAll(/\s+/g, ' '))
+  return chars.length > limit ? `${chars.slice(0, limit - 1).join('')}…` : chars.join('')
+}
+
+async function digest(brief: ProjectBrief, id: string, plan: Extract<Plan, { kind: 'digest' }>, now: number, redact: (text: string) => string, signal: AbortSignal) {
+  const safe = (text: string) => noticeLine(redact(text)).replaceAll(/\bsk-[\w-]{12,}|(?:token|password|secret|api[_-]?key)["']\s*:\s*["']?\S+/gi, '[redacted]')
+  const sources = await recentProjectSources(brief, id, safe, signal)
+  const zh = plan.language === 'zh'
+  const lines = [zh ? '项目日报' : 'Project digest']
+  const reporting: Array<Watermark> = []
+  // A later local hour or a DST fold can leave more than 24 hours between checks.
+  const since = Math.min(now - 86_400_000, plan.checked ?? now)
+  for (const { id: session, title, replies: [reply] } of sources) {
+    if (!reply || reply.at < since || reply.at > now) {continue}
+    const previous = plan.cursor?.find(mark => mark.session === session)
+    if (previous && reply.at < previous.at) {continue}
+    const entries = previous?.at === reply.at ? previous.entries : []
+    const excerpt = line(reply.text, 240)
+    if (!excerpt || entries.includes(reply.entry)) {continue}
+    lines.push(line(safe(title), 100) || (zh ? '未命名对话' : 'Untitled chat'), excerpt)
+    reporting.push({ session, at: reply.at, entries: [...entries, reply.entry] })
+  }
+  return reporting.length ? { text: lines.join('\n'), reporting } : undefined
 }
 
 async function watch(plan: Extract<Plan, { kind: 'ci_until_green' }>, cwd: string, pi: PiService, now: number, signal: AbortSignal) {
@@ -48,7 +64,7 @@ async function content(job: Job, brief: ProjectBrief, pi: PiService, now: number
   const { plan } = job
   const zh = plan.language === 'zh'
   if (plan.kind === 'reminder') {return `${zh ? '提醒' : 'Reminder'} · ${plan.text}`}
-  if (plan.kind === 'digest') {return digest(brief, job.session_id, now, pi.redact, zh, signal)}
+  if (plan.kind === 'digest') {return digest(brief, job.session_id, plan, now, pi.redact, signal)}
   if (plan.kind === 'ci_until_green') {return watch(plan, brief.cwd, pi, now, signal)}
   const label = `CI · ${plan.repo}#${plan.pr}`
   if (now >= plan.expires) {return `${label} · ${zh ? '已停止跟踪，24 小时内未确认结果。' : 'Watch expired without a confirmed result after 24 hours.'}`}
@@ -81,12 +97,18 @@ export async function deliverNext(store: SessionStore, pi: PiService, now: numbe
     const note = await queue.read(job, changed => content(job, brief, pi, now, AbortSignal.any([signal, changed])))
     if (!current()) {return true}
     if (!note) {
+      if (job.plan.kind === 'digest') {
+        queue.complete(job, now)
+        return true
+      }
       const next = now + 120_000
       queue.retry(job, job.plan.kind === 'ci_until_green' ? Math.min(next, job.plan.expires) : next)
       return true
     }
-    queue.prepare(job, typeof note === 'string' ? undefined : note.reporting)
-    if (!await live.deliverFollowUp(job.delivery, typeof note === 'string' ? note : note.text)) {return true}
+    const reporting = typeof note === 'string' ? undefined : note.reporting
+    queue.prepare(job, reporting)
+    const sources = Array.isArray(reporting) ? reporting.map(mark => mark.session) : undefined
+    if (!await live.deliverFollowUp(job.delivery, typeof note === 'string' ? note : note.text, sources)) {return true}
   }
   let published = false
   queue.complete(job, now, () => {

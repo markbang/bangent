@@ -1,9 +1,9 @@
-import { buildSessionContext, parseSessionEntries } from '@earendil-works/pi-coding-agent'
+import { buildSessionProjection, parseSessionEntries } from '@earendil-works/pi-coding-agent'
 
 const tailBytes = 128 * 1024
 
 /** Bounded, active-branch input for derived views. A missing or malformed chat must not block its peers. */
-export async function recentMessages(path: string) {
+export async function recentEntries(path: string) {
   if (!path.endsWith('.jsonl')) {return []}
   try {
     const file = Bun.file(path)
@@ -20,8 +20,12 @@ export async function recentMessages(path: string) {
       ids.add(entry.id)
       if (entry.parentId && ids.has(entry.parentId)) {return []}
     }
-    return buildSessionContext(entries).messages
+    return buildSessionProjection(entries).entries
   } catch {
     return []
   }
+}
+
+export async function recentMessages(path: string) {
+  return (await recentEntries(path)).flatMap(entry => entry.messages)
 }

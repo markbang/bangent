@@ -65,7 +65,7 @@ export type BashExecutionMessage = {
   excludeFromContext?: boolean
   timestamp: number
 }
-export type CustomMessage = { role: 'custom'; customType: string; content: string | Array<TextContent | ImageContent>; display: boolean; timestamp: number }
+export type CustomMessage = { role: 'custom'; customType: string; content: string | Array<TextContent | ImageContent>; display: boolean; details?: unknown; timestamp: number }
 export type BranchSummaryMessage = { role: 'branchSummary'; summary: string; timestamp: number }
 export type CompactionSummaryMessage = { role: 'compactionSummary'; summary: string; tokensBefore: number; timestamp: number }
 
