@@ -118,18 +118,6 @@ export const styles = create({
     minHeight: 0,
   },
   search: { flexShrink: 0 },
-  sessionsWrap: { position: 'relative', display: 'flex', flexDirection: 'column', flexGrow: 1, minWidth: 0, minHeight: 0 },
-  sessions: {
-    display: 'flex',
-    flexDirection: 'column',
-    flexGrow: 1,
-    gap: space.sm,
-    minWidth: 0,
-    minHeight: 0,
-    overflowY: 'auto',
-    overscrollBehavior: 'contain',
-    scrollbarWidth: 'none',
-  },
   globalActions: {
     display: 'flex',
     alignItems: 'center',

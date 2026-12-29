@@ -3,19 +3,21 @@ import { border, breakpoint, color, motion, pointer, size, space, type } from '@
 import type { Project, SessionListEntry as Session } from '@bangent/sdk'
 import { create, props, when } from '@stylexjs/stylex'
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
-import type { KeyboardEvent } from 'react'
+import type { KeyboardEvent, ReactNode } from 'react'
 import { useI18n } from '../i18n/locale'
 import { translator } from '../i18n/translate'
 import type { Translate } from '../i18n/translate'
 import { LoadingSkeleton, LoadingStatus } from './loading-skeleton'
 import { sessionStatus } from './session-attention'
 import { railStyles } from './rail-styles'
+import { ScrollThumb } from './scroll-thumb'
 import { sessionTimePresentation, useSessionNow } from './session-time'
 
 /** The scope that shows every project's sessions. */
 export const allProjects = 'all'
 
 export interface ConversationListProps {
+  sheet: boolean
   projects: ReadonlyArray<Project>
   /** The page of live sessions the rail shows: the server has already matched the scope and the search. */
   sessions: ReadonlyArray<Session>
@@ -74,14 +76,22 @@ export function orderProjects(projects: ReadonlyArray<Project>): Array<Project> 
 }
 
 const styles = create({
-  root: {
+  column: {
     display: 'flex',
     flexDirection: 'column',
-    alignItems: 'stretch',
-    flexGrow: 1,
     gap: space.md,
     minWidth: 0,
   },
+  root: { flexGrow: 1, flexBasis: 0, minHeight: 0 },
+  scrollWrap: { position: 'relative', display: 'flex', flexDirection: 'column', flexGrow: 1, minWidth: 0, minHeight: 0 },
+  scroll: {
+    flexGrow: 1,
+    minWidth: 0,
+    minHeight: 0,
+    overflowY: 'auto',
+    overscrollBehavior: 'contain',
+  },
+  railScroll: { scrollbarWidth: 'none' },
   scopeRow: {
     display: 'flex',
     alignItems: 'center',
@@ -248,6 +258,10 @@ const styles = create({
   archiveSection: {
     display: 'flex',
     flexDirection: 'column',
+    flexShrink: 0,
+    boxSizing: 'border-box',
+    maxHeight: '50%',
+    minHeight: 0,
     gap: space.xs,
     paddingTop: space.sm,
     borderTopWidth: border.hairline,
@@ -284,6 +298,21 @@ const styles = create({
     minWidth: 0,
   },
 })
+
+function SessionScroll({ sheet, archived = false, children }: { sheet: boolean; archived?: boolean; children: ReactNode }) {
+  const { t } = useI18n()
+  const container = useRef<HTMLDivElement>(null)
+  if (sheet) {return <div {...props(styles.scroll)}>{children}</div>}
+  const Container = archived ? 'div' : 'nav'
+  return (
+    <div {...props(styles.scrollWrap)}>
+      <Container ref={container} aria-label={archived ? undefined : t('nav.sessions')} {...props(styles.scroll, styles.railScroll)}>
+        {children}
+      </Container>
+      <ScrollThumb container={container} testId={archived ? 'archived-session-scroll-thumb' : 'session-scroll-thumb'} />
+    </div>
+  )
+}
 
 /** The end of a page: the next one is asked for as it comes into view, so the rail fills as the reader scrolls. */
 function LoadMore({ onVisible, loading }: { onVisible: () => void; loading: boolean }) {
@@ -377,6 +406,7 @@ function ScopePicker({ projects, counts, scope, onSelect, onNewProject }: ScopeP
 }
 
 export function ConversationList({
+  sheet,
   projects,
   sessions: allSessions,
   unconfirmed,
@@ -565,8 +595,8 @@ export function ConversationList({
     )
   }
 
-  return (
-    <div data-testid="conversation-list" {...props(styles.root)}>
+  const live = (
+    <div {...props(styles.column)}>
       <Button block variant="quiet" data-testid="new-chat" style={railStyles.item} onClick={() => onNewSession(activeScope === allProjects ? undefined : activeScope)}>
         <Icon name="plus" />
         {t('nav.newChat')}
@@ -621,6 +651,12 @@ export function ConversationList({
           {needle ? t('nav.noMatchingSessions') : t('nav.noSessions')}
         </p>
       )}
+    </div>
+  )
+
+  return (
+    <div data-testid="conversation-list" {...props(styles.column, styles.root)}>
+      <SessionScroll sheet={sheet}>{live}</SessionScroll>
       {archivedCount > 0 ? (
         <section data-testid="archived-section" {...props(styles.archiveSection)}>
           <Button
@@ -638,14 +674,16 @@ export function ConversationList({
             </span>
           </Button>
           {archiveOpen ? (
-            archivedLoading && archived.length === 0 ? <LoadingSkeleton kind="sessions" /> : archived.length > 0 ? (
-              <ul data-testid="archived-session-list" {...props(styles.list)}>
-                {archived.map((session) => renderSessionRow(session, true))}
-                {archivedHasMore ? <LoadMore onVisible={onLoadArchivedMore} loading={archivedLoadingMore} /> : null}
-              </ul>
-            ) : (
-              <p {...props(styles.empty, styles.listEmpty)}>{t('nav.noMatchingSessions')}</p>
-            )
+            <SessionScroll sheet={sheet} archived>
+              {archivedLoading && archived.length === 0 ? <LoadingSkeleton kind="sessions" /> : archived.length > 0 ? (
+                <ul data-testid="archived-session-list" {...props(styles.list)}>
+                  {archived.map((session) => renderSessionRow(session, true))}
+                  {archivedHasMore ? <LoadMore onVisible={onLoadArchivedMore} loading={archivedLoadingMore} /> : null}
+                </ul>
+              ) : (
+                <p {...props(styles.empty, styles.listEmpty)}>{t('nav.noMatchingSessions')}</p>
+              )}
+            </SessionScroll>
           ) : null}
         </section>
       ) : null}

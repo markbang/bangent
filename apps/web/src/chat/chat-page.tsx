@@ -45,7 +45,6 @@ import { ReplyEditsContext, sameAnswer } from './reply-edits'
 import type { ReplyEdits } from './reply-edits'
 import { railStyles } from './rail-styles'
 import { ScrollRail } from './scroll-rail'
-import { ScrollThumb } from './scroll-thumb'
 import { ThemeToggle, themeActionLabel, useTheme } from './theme-toggle'
 import { CommandMenu } from './commands'
 import type { ChatCommand } from './commands'
@@ -422,7 +421,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
       rememberWindow(load.snapshot, load.traceEpoch, transcriptWindow.view, transcriptWindow.base, prompt)
     }
   }, [ready, load, transcriptWindow.view, transcriptWindow.base, reading.waiting, rememberWindow, prompt])
-  const sessionsRef = useRef<HTMLElement>(null)
+  const sessionsRef = useRef<HTMLDivElement>(null)
   const onThreadScroll = () => {
     const pinned = onScroll()
     if (pinned !== undefined && !reading.waiting) {
@@ -1081,8 +1080,9 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
     </div>
   )
 
-  const list = (filter: string, renameOnMount = false) => (
+  const list = (sheet: boolean) => (
     <ConversationList
+      sheet={sheet}
       projects={projects}
       sessions={visibleSessions}
       unconfirmed={rail.unconfirmed}
@@ -1099,9 +1099,9 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
       archiveOpen={rail.archiveOpen}
       onArchiveOpenChange={rail.setArchiveOpen}
       counts={rail.counts}
-      query={filter}
+      query={sheet ? sheetQuery : query}
       renameSignal={renameSignal}
-      renameOnMount={renameOnMount}
+      renameOnMount={sheet && sheetRename}
       activeId={activeId}
       scope={activeScope}
       onSelectScope={selectScope}
@@ -1155,7 +1155,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
             </p>
             <IconButton label={t('nav.collapseSidebar')} name="panel-left" onClick={() => setCollapsed(true)} />
           </div>
-          <div {...props(styles.sidebarBody)}>
+          <div ref={sessionsRef} {...props(styles.sidebarBody)}>
             <div {...props(styles.search)}>
               <TextInput
                 label={t('nav.searchSessions')}
@@ -1170,12 +1170,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
                 }}
               />
             </div>
-            <div {...props(styles.sessionsWrap)}>
-              <nav aria-label={t('nav.sessions')} ref={sessionsRef} {...props(styles.sessions)}>
-                {list(query)}
-              </nav>
-              <ScrollThumb container={sessionsRef} testId="session-scroll-thumb" />
-            </div>
+            {list(false)}
           </div>
           {globalActions('open-settings')}
         </aside>
@@ -1199,7 +1194,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
               footer={globalActions('open-settings-sheet')}
             >
               <TextInput label={t('nav.searchSessions')} hideLabel placeholder={t('nav.searchSessions')} value={sheetQuery} onChange={(event) => setSheetQuery(event.target.value)} />
-              {list(sheetQuery, sheetRename)}
+              {list(true)}
             </Sheet>
           </div>
           {collapsed ? (
