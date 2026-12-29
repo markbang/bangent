@@ -54,7 +54,7 @@ function channel() {
 
 type Sequence = (input: ReturnType<typeof channel>) => void
 
-async function observe(sequence: Sequence, outcome: 'unknown' | 'inverted' | 'ready' = 'unknown', beforeCall?: Sequence) {
+async function observe(sequence: Sequence, outcome: 'unknown' | 'ready' = 'unknown', beforeCall?: Sequence) {
   const input = channel()
   const { page, emit, commit, open, end, signal, load, start } = input
   const probe = await watchReadingEntry(page)
@@ -62,15 +62,20 @@ async function observe(sequence: Sequence, outcome: 'unknown' | 'inverted' | 're
   open(1)
   signal(`visit:${'a'.repeat(64)}`)
   signal('unlocked')
+  signal('control-present')
   signal('watching-storage')
+  signal('sample-start')
+  signal('sample:000000')
   probe.record('clear-start')
   probe.record('clear-done')
   beforeCall?.(input)
   const reload = probe.reload('clear')
+  signal('bangent:login-changed')
   signal('locked')
   signal('removeItem')
   signal('reading-cleared')
   signal('bangent:login-ended')
+  signal('sample:111111')
   sequence(input)
   start(login, 'login', 'differentDocument')
   const network = { frameId, requestId: 'request', loaderId: 'login', type: 'Document' }
@@ -80,13 +85,15 @@ async function observe(sequence: Sequence, outcome: 'unknown' | 'inverted' | 're
   commit(login, 'login')
   open(2)
   signal('unmarked', 2)
+  signal('control-present', 2)
   signal('watching-storage', 2)
+  emit('Network.loadingFinished', network)
   load()
   if (outcome === 'ready') {
     await reload
     signal('login-ready', 2)
   } else {
-    await expect(reload).rejects.toThrow(outcome === 'inverted' ? 'ambiguous login navigation' : 'reading entry:')
+    await expect(reload).rejects.toThrow('reading entry:')
   }
   const log = await probe.report()
   expect(log.dropped).toBe(0)
@@ -100,8 +107,9 @@ async function observe(sequence: Sequence, outcome: 'unknown' | 'inverted' | 're
   expect(starts.at(-1)?.candidate).toBe(outcome === 'unknown' ? 'unknown' : owner)
 }
 
-test('replace before reload start retains the owner candidate but still fails the ordering proof', async () => {
-  await observe(({ replace, start, request }) => {replace(); start(); request()}, 'inverted')
+test('the owner can retire and initiate replacement before the browser reports starting the reload', async () => {
+  await observe(({ replace, start, request }) => {replace(); start(); request()}, 'ready')
+  await observe(({ replace, start, request }) => {replace(); request(); start()}, 'ready')
 })
 
 test('reload start before replace still proves a complete login-first navigation', async () => {
@@ -130,7 +138,6 @@ test('only a fresh same-tab script request for login matches', async () => {
   await observe(({ replace, start, request }) => {replace(); start(); request(login, 'newTab')})
   await observe(({ replace, start, request }) => {replace(); start(); request(login, 'currentTab', 'anchorClick')})
   await observe(({ replace, start, request }) => {replace(); start(); request(session)})
-  await observe(({ replace, start, request }) => {replace(); request(); start()})
   await observe(({ replace, start, request }) => {request(); start(); replace()})
   await observe(({ replace, start, request }) => {replace(); request(); start(); request()})
   await observe(({ replace, start, request }) => {replace(); start(); request(); request()})

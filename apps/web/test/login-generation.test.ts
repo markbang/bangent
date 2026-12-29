@@ -1,11 +1,14 @@
 import { expect, test } from 'bun:test'
 import { csrfCookie, csrfHeader, paths } from '@bangent/protocol'
-import type { actionSignal, apiFetch, bindLogin, lockWorkspace, loginConflict, retireWorkspace, revokeLogin, unlockWorkspace } from '../src/api-fetch'
+import type { actionSignal, apiFetch, bindLogin, currentLogin, lockWorkspace, loginChanged, loginConflict, retireWorkspace, revokeLogin, sameDocumentLogin, unlockWorkspace } from '../src/api-fetch'
 
 type DocumentApi = {
   apiFetch: typeof apiFetch
   actionSignal: typeof actionSignal
   bindLogin: typeof bindLogin
+  currentLogin: typeof currentLogin
+  loginChanged: typeof loginChanged
+  sameDocumentLogin: typeof sameDocumentLogin
   lockWorkspace: typeof lockWorkspace
   loginConflict: typeof loginConflict
   retireWorkspace: typeof retireWorkspace
@@ -86,6 +89,29 @@ test('a dedicated 409 retires late responses and cannot replay even after anothe
   await expect(page.apiFetch('/api/sessions')).rejects.toThrow()
   await expect(page.apiFetch('/api/sessions/example/draft', { method: 'PUT' })).rejects.toThrow()
   expect(requests).toBe(2)
+}))
+
+test('a late owner read and a queued draft cannot revive after cookie loss, even if the original cookie returns', () => inDocument(async page => {
+  page.bindLogin(original)
+  page.unlockWorkspace()
+  const bound = page.currentLogin()
+  const action = page.actionSignal()
+  const response = Promise.withResolvers<Response>()
+  let calls = 0
+  globalThis.fetch = Object.assign(() => {calls++; return response.promise}, { preconnect: fetch.preconnect })
+  window.addEventListener(page.loginChanged, page.retireWorkspace)
+  const late = page.apiFetch('/api/sessions/example')
+  document.cookie = ''
+  expect(page.sameDocumentLogin()).toBe(false)
+  expect(action.aborted).toBe(true)
+  document.cookie = `${csrfCookie}=first`
+  page.unlockWorkspace()
+  expect(bound()).toBe(false)
+  expect(page.actionSignal().aborted).toBe(true)
+  response.resolve(Response.json({ ok: true }))
+  await expect(late).rejects.toThrow()
+  await expect(page.apiFetch('/api/sessions/example/draft', { method: 'PUT', keepalive: true })).rejects.toThrow()
+  expect(calls).toBe(1)
 }))
 
 test('an uncertain revoke needs the original login and a positive acknowledgement', () => inDocument(async page => {

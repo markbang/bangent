@@ -53,12 +53,28 @@ const ordered = (...chain: Array<EntryEvent>) => chain.every((event, i) => event
 
 const documentSignals = new Set(['context', 'context-end', 'marked', 'unmarked', 'watching-storage', 'focus', 'pagehide', 'pageshow',
   'locked', 'unlocked', 'cookie-change', 'bangent:login-ended', 'bangent:login-changed', 'getItem', 'removeItem', 'reading-cleared',
-  'reload', 'replace-login', 'login-ready'])
-const navigationSignals = new Set(['current', 'clear-start', 'clear-done', 'revoke-start', 'revoke-done', 'reload-call', 'reload-return',
-  'renderer-intent', 'start', 'request', 'response', 'commit', 'load', 'identity-request', 'identity'])
+  'reload', 'replace-login', 'login-ready', 'sample-start', 'sample', 'control-present', 'login-submit', 'replace-home', 'home-ready'])
+const navigationSignals = new Set(['current', 'clear-start', 'clear-done', 'revoke-start', 'revoke-done', 'reload-call', 'reload-ack', 'reload-return',
+  'renderer-intent', 'start', 'request', 'response', 'finished', 'document-failed', 'commit', 'load', 'identity-request', 'identity', 'sign-in-request', 'sign-in'])
 
-// The first load releases the control's identity check. Only the final, whole-stream check can pass the test.
-export function reloadEvidence(log: EntryLog, loss: Loss, checkpoint: 'load' | 'ready' = 'ready') {
+function ownerLoss(events: Array<EntryEvent>, owner: EntryEvent, clear: EntryEvent, lock: EntryEvent, ended: EntryEvent) {
+  const samples = events.filter(event => event.kind === 'sample')
+  const before = samples[0]
+  const armed = events.filter(event => event.kind === 'sample-start')
+  requireEvidence(armed.length === 1 && belongs(armed[0], owner) && ordered(armed[0], before, clear)
+    && before.inert === false && before.hidden === false && before.noText === false && before.noChat === false
+    && samples.every(event => belongs(event, owner)), 'unobserved private chat')
+  const changed = events.filter(event => event.kind === 'bangent:login-changed')
+  requireEvidence(changed.length === 1 && belongs(changed[0], owner) && clear.seq < changed[0].seq, 'unconfirmed cookie loss')
+  const after = samples.filter(event => event.seq > lock.seq)
+  const cleared = after.find(event => event.noChat === true)
+  requireEvidence(!!cleared && after.some(event => event.seq > ended.seq) && after.every(event => event.inert === true
+    && event.hidden === true && event.neutralTitle === true && event.noText === true && event.noTitle === true
+    && (event.seq < cleared.seq || event.noChat === true)), 'exposed or revived owner workspace')
+}
+
+// A load is an intermediate checkpoint. Only the complete stream, including sign-in for cookie loss, can pass.
+export function reloadEvidence(log: EntryLog, loss: Loss, checkpoint: 'load' | 'ready' | 'home' = 'ready') {
   const { owner, clear, cleared } = original(log, loss)
   const { events } = log
   const all = (kind: string) => events.filter(event => event.kind === kind)
@@ -69,17 +85,20 @@ export function reloadEvidence(log: EntryLog, loss: Loss, checkpoint: 'load' | '
   }
   const failure = events.find(event => !documentSignals.has(event.kind) && !navigationSignals.has(event.kind))
   requireEvidence(!failure, `unexpected or failed event at ${failure?.seq}`)
-  const call = one('reload-call')
-  const [reload, login] = all('start')
-  requireEvidence(cleared.seq < call.seq && all('start').length <= 2, 'ambiguous reload command')
+  const call = one('reload-call'), ack = one('reload-ack')
+  const starts = all('start')
+  requireEvidence(ordered(cleared, call, ack) && call.loader === owner.loader && cleared.seq + 1 === call.seq, 'ambiguous reload command')
   const requests = all('request')
   const responses = all('response')
   const commits = all('commit')
   const [initial, ...loads] = all('load')
   requireEvidence(initial?.loader === owner.loader && initial.seq < clear.seq, 'missing original load')
   if (checkpoint === 'load' && !loads.length) {return}
-  requireEvidence(ordered(call, reload) && reload.target === 'session' && reload.navigationType === 'reload'
-    && validId(reload.loader) && reload.loader !== owner.loader && reload.candidate === 'unknown', 'missing browser reload')
+  const reloads = starts.filter(event => event.target === 'session')
+  const [reload] = reloads
+  requireEvidence(reloads.length === 1 && ordered(call, reload, commits[0]) && reload.navigationType === 'reload'
+    && reload.candidate === 'unknown' && starts.every(event => validId(event.loader) && event.loader !== owner.loader)
+    && new Set(starts.map(event => event.loader)).size === starts.length, 'missing or ambiguous browser reload')
 
   const contexts = all('context')
   const ends = all('context-end')
@@ -88,30 +107,40 @@ export function reloadEvidence(log: EntryLog, loss: Loss, checkpoint: 'load' | '
   requireEvidence(validId(owner.doc) && validId(owner.loader) && marks[0] === owner && belongs(owner, contexts[0])
     && ordered(one('current'), contexts[0], owner, watching[0], clear) && belongs(watching[0], owner)
     && all('unlocked').some(event => belongs(event, owner) && ordered(owner, event, watching[0])), 'unobserved owner')
-  const document = (index: number, start: EntryEvent, target: 'login' | 'session') => {
-    const request = requests[index], response = responses[index], commit = commits[index], load = loads[index]
+  const finished = all('finished')
+  const document = (index: number, target: 'login' | 'session' | 'home') => {
+    const commit = commits[index], load = loads[index]
+    const start = starts.find(event => event.loader === commit?.loader)
+    const request = requests.find(event => event.loader === commit?.loader)
+    const response = responses.find(event => event.loader === commit?.loader)
+    const done = finished.find(event => event.request === request?.request)
     const context = contexts[index + 1], mark = marks[index + 1], watch = watching[index + 1]
-    requireEvidence(ordered(start, request, response, commit, context, mark, watch, load)
-      && [start, request, response, commit].every(event => event.target === target)
-      && [request, response, commit, context, load].every(event => event.loader === start.loader)
+    requireEvidence(!!start && !!request && !!response && !!done && ordered(start, request, response, commit, context, mark, watch, load)
+      && ordered(response, done, load) && [start, request, response, commit].every(event => event.target === target)
+      && [context, load].every(event => event.loader === start.loader)
       && validId(request.request) && request.request === response.request && response.status === 200
-      && request.initiator === (target === 'login' ? 'script' : 'other'), `incomplete ${target} navigation`)
+      && request.initiator === (target === 'session' ? 'other' : 'script'), `incomplete ${target} navigation`)
     requireEvidence(ordered(response, ends[index], commit) && belongs(ends[index], contexts[index])
       && validId(context.doc) && belongs(mark, context) && belongs(watch, context)
-      && mark.kind === (target === 'login' ? 'unmarked' : 'marked'), `wrong ${target} document`)
+      && mark.kind === (target === 'session' ? 'marked' : 'unmarked'), `wrong ${target} document`)
     return { loader: start.loader, request: request.request, doc: context.doc }
   }
-  const loginFirst = requests[0]?.target === 'login'
+  // Receipt order across the browser and renderer is flaky. Follow the actual commits, not the first intent or request.
+  const loginFirst = commits[0]?.target === 'login'
   requireEvidence(!loginFirst || loss === 'clear', 'control requires the original session reload')
-  const first = loginFirst ? document(0, login, 'login') : document(0, reload, 'session')
+  const first = document(0, loginFirst ? 'login' : 'session')
   const proof = { ...first, path: loginFirst ? 'login-first' : 'session' }
   if (!loginFirst && checkpoint === 'load') {return proof}
 
-  const count = loginFirst ? 1 : 2
-  requireEvidence([requests, responses, commits, loads, ends].every(group => group.length === count)
+  const home = checkpoint === 'home'
+  const loginIndex = loginFirst ? 1 : 2
+  const count = loginIndex + Number(home)
+  const failures = all('document-failed')
+  requireEvidence([responses, commits, loads, ends, finished].every(group => group.length === count)
     && [contexts, marks, watching].every(group => group.length === count + 1)
     && new Set(contexts.map(event => event.doc)).size === contexts.length
-    && new Set(requests.map(event => event.request)).size === count, 'extra or missing navigation evidence')
+    && new Set(commits.map(event => event.loader)).size === count
+    && requests.length === count + failures.length, 'extra or missing navigation evidence')
   for (const event of events) {
     if (event.kind === 'reload-return') {continue}
     if (!documentSignals.has(event.kind)) {
@@ -122,35 +151,70 @@ export function reloadEvidence(log: EntryLog, loss: Loss, checkpoint: 'load' | '
     requireEvidence(index >= 0 && event.seq >= contexts[index].seq && (!ends[index] || event.seq <= ends[index].seq),
       `missing or stale document at ${event.seq}`)
   }
-  const source = contexts[count - 1]
-  const replace = one('replace-login'), intent = one('renderer-intent')
-  requireEvidence(ordered(reload, replace, intent, login) && belongs(replace, source)
-    && intent.loader === source.loader && intent.target === 'login' && intent.reason === 'scriptInitiated' && intent.currentTab === true
-    && login.navigationType === 'differentDocument' && login.candidate === source.doc
-    && validId(login.loader) && login.loader !== owner.loader && login.loader !== reload.loader, 'ambiguous login navigation')
+  const source = contexts[loginIndex - 1], login = contexts[loginIndex]
+  const replaces = events.filter(event => event.kind === 'replace-login' || event.kind === 'replace-home')
+  const intents = all('renderer-intent')
+  const scripts = starts.filter(event => event !== reload)
+  const ownerReplace = replaces.find(event => belongs(event, owner))
+  const overlap = !loginFirst && !!ownerReplace
+  const sources = [source]
+  if (overlap) {sources.unshift(contexts[0])}
+  if (home) {sources.push(login)}
+  requireEvidence((!overlap || loss === 'clear') && [replaces, intents, scripts].every(group => group.length === sources.length),
+    'ambiguous script navigation count')
+  for (const [index, start] of scripts.entries()) {
+    const replace = replaces[index], intent = intents[index], from = sources[index]
+    const target = from === login ? 'home' : 'login'
+    requireEvidence(ordered(clear, replace, intent, start, ends[contexts.indexOf(from)])
+      && belongs(replace, from) && replace.kind === `replace-${target}` && intent.loader === from.loader
+      && intent.target === target && intent.reason === 'scriptInitiated' && intent.currentTab === true
+      && start.target === target && start.navigationType === 'differentDocument' && start.candidate === from.doc
+      && (overlap && index === 0 ? start.loader !== login.loader : start.loader === (target === 'home' ? contexts[count] : login).loader),
+    'ambiguous script navigation')
+  }
+  // A superseded start may not reach the network. If it did, account for exactly that uncommitted request,
+  // bracketed by the real competition and a successful replacement. CDP does not identify the cancelling party.
+  const competing = loginFirst ? reload : overlap ? scripts[0] : undefined
+  const pending = requests.filter(event => !commits.some(commit => commit.loader === event.loader))
+  requireEvidence(ordered(call, reload, ends[0]) && failures.length === pending.length && failures.length <= 1, 'unmatched navigation failure')
+  if (pending.length) {
+    const [request] = pending, [failure] = failures
+    requireEvidence(loss === 'clear' && !!competing && !!ownerReplace && ownerReplace.seq < failure.seq
+      && ordered(competing, request, failure, ends[0]) && call.seq < failure.seq
+      && competing.loader === request.loader && request.target === competing.target && validId(request.request)
+      && request.initiator === (loginFirst ? 'other' : 'script') && failure.request === request.request && failure.canceled === true
+      && failure.blocked === false && failure.aborted === true && failure.error === 'net::ERR_ABORTED', 'unaccounted competing document request')
+  }
   const signals = all('reload')
-  requireEvidence(signals.length <= 1 && signals.every(event => !loginFirst && belongs(event, owner) && ordered(call, event, ends[0])), 'unexpected reload signal')
-  requireEvidence(!events.some(event => ['getItem', 'removeItem', 'reading-cleared'].includes(event.kind) && !belongs(event, owner)), 'unexpected storage access')
+  requireEvidence(signals.length <= 1 && signals.every(event => belongs(event, owner) && ordered(call, event, ends[0])), 'unexpected reload signal')
   const endings = all('bangent:login-ended')
   const retirement = (context: EntryEvent, after: EntryEvent) => {
     const ended = endings.filter(event => belongs(event, context))
     const lock = all('locked').find(event => belongs(event, context))
-    requireEvidence(!!lock && ended.length === 1 && ordered(after, lock, ended[0], replace), 'missing lock or out-of-order retirement')
+    const replace = replaces.find(event => belongs(event, context))
+    requireEvidence(!!lock && ended.length === 1 && ordered(after, lock, ended[0]) && (!replace || ordered(ended[0], replace)),
+      'missing lock or out-of-order retirement')
     requireEvidence(!all('unlocked').some(event => belongs(event, context) && event.seq > lock.seq), 'retiring document unlocked again')
     return { lock, ended: ended[0] }
   }
-  // Cookie loss drives the owner's lock, not Page.frameStartedNavigating. Both chains must join at replace.
-  const ownerEnded = endings.some(event => belongs(event, owner))
-  if (loginFirst || ownerEnded) {
-    const { lock, ended } = retirement(owner, call)
-    requireEvidence(loss === 'clear' && ordered(lock, one('removeItem'), one('reading-cleared'), ended), 'unverified owner position removal')
-    requireEvidence(loginFirst || ordered(signals[0], ended), 'owner did not defer to a pending reload')
+  const controls = all('control-present')
+  requireEvidence(!all('getItem').length && endings.length === Number(loss === 'clear') + Number(!loginFirst) + Number(home),
+    'unexpected storage read or retirement')
+  if (loss === 'clear') {
+    const { lock, ended } = retirement(owner, clear)
+    const remove = one('removeItem'), removed = one('reading-cleared')
+    requireEvidence(ordered(lock, remove, removed, ended) && belongs(remove, owner) && belongs(removed, owner)
+      && controls.length === contexts.length && contexts.every((context, i) => belongs(controls[i], context) && ordered(marks[i], controls[i], watching[i])),
+    'unverified owner position removal or missing independent position')
+    ownerLoss(events, owner, clear, lock, ended)
+    requireEvidence(!!ownerReplace || ordered(signals[0], ended) || all('pagehide').some(event => belongs(event, owner) && ordered(call, event, ended)),
+      'owner did not defer to the reload')
   } else {
-    requireEvidence(!all('removeItem').length && !all('reading-cleared').length, 'position removed without retirement')
+    requireEvidence(!home && !ownerReplace && !controls.length && !all('removeItem').length && !all('reading-cleared').length,
+      'unexpected position removal after revocation')
   }
-  requireEvidence(endings.length === Number(ownerEnded) + Number(!loginFirst), 'extra or missing retirement')
   if (!loginFirst) {
-    document(1, login, 'login')
+    document(1, 'login')
     const { ended } = retirement(source, watching[1])
     requireEvidence(ordered(loads[0], ends[1], commits[1]), 'session did not reach load before leaving')
     if (loss === 'revoke') {
@@ -159,19 +223,34 @@ export function reloadEvidence(log: EntryLog, loss: Loss, checkpoint: 'load' | '
     }
   }
   const queries = all('identity-request'), answers = all('identity')
+  const exchanges = [...requests, ...queries, ...all('sign-in-request')]
   requireEvidence(queries.length === answers.length && new Set(queries.map(event => event.loader)).size === queries.length
-    && new Set([...requests, ...queries].map(event => event.request)).size === count + queries.length, 'ambiguous identity exchange')
+    && new Set(exchanges.map(event => event.request)).size === exchanges.length, 'ambiguous identity exchange')
   for (const query of queries) {
     const index = contexts.findIndex(context => context.loader === query.loader)
     const answer = answers.find(event => event.request === query.request)
-    requireEvidence(loss === 'revoke' && index > 0 && validId(query.request) && !!answer && answer.loader === query.loader && answer.status === 401
-      && ordered(watching[index], query, answer, ends[index] ?? one('login-ready')), 'missing matching identity 401')
+    requireEvidence(index > 0 && validId(query.request) && !!answer && answer.loader === query.loader
+      && (loss === 'revoke' ? answer.status === 401 : home && index >= loginIndex && answer.status === 200)
+      && ordered(watching[index], query, answer, ends[index] ?? one(home ? 'home-ready' : 'login-ready')), 'missing matching identity response')
   }
+  requireEvidence(['sign-in-request', 'sign-in', 'login-submit', 'home-ready'].every(kind => all(kind).length === Number(home)), 'unexpected sign-in')
   if (checkpoint === 'load') {return proof}
   const returned = one('reload-return'), ready = one('login-ready')
-  requireEvidence(ordered(loads[0], returned, ready) && returned.path === proof.path && returned.loader === proof.loader
-    && returned.doc === proof.doc && returned.request === proof.request && belongs(ready, contexts[count])
-    && ordered(loads[count - 1], ready) && !events.some(event => belongs(event, contexts[count])
-      && ['pagehide', 'bangent:login-ended', 'bangent:login-changed', 'locked'].includes(event.kind)), 'unverified login readiness')
+  requireEvidence(ordered(loads[0], returned, ready) && ack.seq < returned.seq && returned.path === proof.path && returned.loader === proof.loader
+    && returned.doc === proof.doc && returned.request === proof.request && belongs(ready, login)
+    && ordered(loads[loginIndex - 1], ready) && !events.some(event => belongs(event, login)
+      && (event.kind === 'bangent:login-changed' || event.kind === 'locked'
+        || ((!home || event.seq <= ready.seq) && ['pagehide', 'bangent:login-ended'].includes(event.kind)))), 'unverified login readiness')
+  if (home) {
+    document(loginIndex, 'home')
+    const submit = one('login-submit'), post = one('sign-in-request'), result = one('sign-in')
+    const end = endings.find(event => belongs(event, login)), used = one('home-ready')
+    requireEvidence(!!end && belongs(submit, login) && [post, result].every(event => event.loader === login.loader)
+      && validId(post.request) && result.request === post.request && result.status === 200 && queries.length === 2
+      && ordered(ready, submit, post, result, queries[0], answers[0], end, one('replace-home'))
+      && belongs(used, contexts[count]) && ordered(loads[loginIndex], used) && answers[1].seq < used.seq
+      && !events.some(event => belongs(event, contexts[count]) && ['pagehide', 'bangent:login-changed'].includes(event.kind)),
+    'unverified sign-in or home')
+  }
   return proof
 }

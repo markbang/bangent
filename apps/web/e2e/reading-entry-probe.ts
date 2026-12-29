@@ -15,12 +15,17 @@ function observeDocument(oldTitle?: string) {
   else if (typeof visit === 'string' && /^[0-9a-f]{64}$/.test(visit)) {emit(`visit:${visit}`)}
   else {emit('unavailable')}
   if (oldTitle) {
+    const home = location.href === `${location.origin}/`
     const check = () => {
       const text = document.body?.textContent ?? ''
-      if (document.title.includes(oldTitle) || document.title.includes('QuietAlpha') || text.includes(oldTitle) || text.includes('QuietAlpha')
-        || document.querySelector('[data-testid="chat-page"]')) {emit('private-content')}
+      // The same owner can see the session in the new login's list, never an open conversation.
+      const privateView = home
+        ? document.querySelector('aside [aria-current="page"], [data-testid="user-message"], [data-testid="assistant-message"]')
+        : text.includes(oldTitle) || document.querySelector('[data-testid="chat-page"]')
+      if (document.title.includes(oldTitle) || document.title.includes('QuietAlpha') || text.includes('QuietAlpha') || privateView
+        || (!marked && 'privateVisit' in (history.state ?? {}))) {emit('private-content')}
     }
-    new MutationObserver(check).observe(document, { subtree: true, childList: true, characterData: true })
+    new MutationObserver(check).observe(document, { subtree: true, childList: true, characterData: true, attributes: true })
     check()
   }
   const lock = () => emit(document.body?.inert ? 'locked' : 'unlocked')
@@ -40,8 +45,12 @@ function observeDocument(oldTitle?: string) {
       if (kind === 'bangent:login-ended') {checkVisit(); lock()}
       emit(kind)
       lock()
-    }, true)
+    }, kind !== 'bangent:login-ended')
   }
+  window.addEventListener('submit', event => {
+    if (event.isTrusted && location.href === `${location.origin}/login`) {emit('login-submit')}
+    else {emit('other-intent')}
+  }, true)
   window.cookieStore?.addEventListener('change', () => emit('cookie-change'), true)
   if (!window.navigation) {emit('unavailable')}
   window.navigation?.addEventListener('navigateerror', () => emit('failed'))
@@ -52,20 +61,24 @@ function observeDocument(oldTitle?: string) {
     checkVisit()
     const cross = event.destination.sameDocument === false
     const login = cross && event.destination.url === `${location.origin}/login` && event.navigationType === 'replace'
+    const home = cross && event.destination.url === `${location.origin}/` && event.navigationType === 'replace'
     const reload = cross && event.destination.url === location.href && event.navigationType === 'reload'
     if (event.defaultPrevented || event.signal.aborted) {emit('failed')}
     event.signal.addEventListener('abort', () => emit('failed'), { once: true })
-    emit(login ? 'replace-login' : reload ? 'reload' : 'other-intent')
+    emit(login ? 'replace-login' : home ? 'replace-home' : reload ? 'reload' : 'other-intent')
     lock()
   })
   const savedKeys = new Set(Object.keys(localStorage))
-  const positions = [...savedKeys].filter(key => key.startsWith('bangent:reading-position:v2:'))
+  const prefix = 'bangent:reading-position:v2:'
+  const control = prefix + 'f'.repeat(64)
+  const positions = [...savedKeys].filter(key => key.startsWith(prefix) && key !== control)
+  if (savedKeys.has(control)) {emit('control-present')}
   for (const method of ['getItem', 'setItem', 'removeItem', 'clear'] as const) {
     Object.defineProperty(Storage.prototype, method, { value: new Proxy(Storage.prototype[method], {
       apply(original: (...values: Array<string>) => string | null | void, storage: Storage, args: Array<string>) {
         if (storage === localStorage && (method === 'clear' || savedKeys.has(args[0]) || String(args[0]).startsWith('bangent:reading-position:'))) {
           lock()
-          emit(method)
+          emit(args[0] === control ? 'control-access' : method)
         }
         const removing = storage === localStorage && method === 'removeItem' && positions.length === 1
           && positions[0] === args[0] && Object.keys(storage).includes(args[0])
@@ -104,6 +117,16 @@ export async function checkLogin(page: Page, oldTitle: string) {
   }, oldTitle)
 }
 
+export async function checkHome(page: Page) {
+  await page.evaluate(() => {
+    if (location.href !== `${location.origin}/` || 'privateVisit' in (history.state ?? {}) || document.body.inert
+      || document.querySelector('aside [aria-current="page"]') || document.body.innerText.includes('QuietAlpha')) {
+      throw new Error('reading entry: non-neutral home')
+    }
+    readingEntryEvent('home-ready')
+  })
+}
+
 // Arm only in the original document. Don't depend on a new evaluation round-trip during navigation.
 function sampleRetirement(old: string) {
   const emit = readingEntryEvent
@@ -117,12 +140,20 @@ function sampleRetirement(old: string) {
   }
   const paint = () => {sample(); requestAnimationFrame(paint)}
   new MutationObserver(sample).observe(document, { subtree: true, childList: true, characterData: true, attributes: true })
+  window.addEventListener('bangent:login-changed', () => {
+    // Registered after the workspace: even a synchronous return without locking is a failure.
+    if (!document.body.inert || getComputedStyle(document.body).visibility !== 'hidden' || document.title !== 'bangent') {emit('private-content')}
+    sample()
+  })
+  window.addEventListener('bangent:login-ended', sample)
+  window.addEventListener('pagehide', sample)
   emit('sample-start')
   paint()
 }
 
 const signals = new Set(['sample-start', 'sample-error', 'unmarked', 'locked', 'unlocked', 'focus', 'pagehide', 'pageshow', 'cookie-change',
-  'private-content', 'reading-cleared', 'unavailable', 'failed', 'login-ready',
+  'private-content', 'reading-cleared', 'unavailable', 'failed', 'login-ready', 'login-submit', 'replace-home', 'home-ready',
+  'control-present', 'control-access',
   'bangent:login-changed', 'bangent:login-ended', 'bangent:login-conflict', 'replace-login', 'reload', 'other-intent',
   'watching-storage', 'getItem', 'setItem', 'removeItem', 'clear'])
 
@@ -139,6 +170,7 @@ export type EntryInputs = {
   'Runtime.executionContextCreated': { context: { id: number; uniqueId: string; auxData?: Record<string, string | boolean> } }
   'Runtime.executionContextDestroyed': { executionContextId: number }
   'Runtime.executionContextsCleared': void
+  'Runtime.exceptionThrown': { timestamp: number }
   'Runtime.bindingCalled': { name: string; payload: string; executionContextId: number }
   'Page.frameRequestedNavigation': { frameId: string; url: string; reason: string; disposition: string }
   'Page.frameStartedNavigating': { frameId: string; url: string; loaderId: string; navigationType: string }
@@ -153,7 +185,7 @@ export type EntryInputs = {
     response: { url: string; status: number; fromDiskCache?: boolean; fromPrefetchCache?: boolean; fromServiceWorker?: boolean }
   }
   'Network.loadingFinished': { requestId: string }
-  'Network.loadingFailed': { requestId: string; canceled?: boolean; errorText: string; type: string }
+  'Network.loadingFailed': { requestId: string; canceled?: boolean; errorText: string; type: string; blockedReason?: string; corsErrorStatus?: object }
 }
 
 type Acknowledgement = Promise<Record<string, never>>
@@ -181,25 +213,20 @@ export async function watchReadingEntry<T extends EntryPage<T>>(page: T, oldTitl
   const login = `${origin}/login`
   const target = (url: string) => {
     if (url === login) {return 'login'}
+    if (url === `${origin}/`) {return 'home'}
     return (url === frame.url || frame.url === 'about:blank') && new URL(url).pathname.startsWith('/s/') ? 'session' : 'other'
   }
   const events: Array<EntryEvent> = []
-  let dropped = 0
+  const dropped = 0
   let change = Promise.withResolvers<void>()
   const record = (kind: string, data: Record<string, string | number | boolean> = {}) => {
-    if (events.length < 96) {events.push({ seq: events.length + 1, kind, ...data })}
-    else {dropped++}
+    events.push({ seq: events.length + 1, kind, ...data })
     change.resolve()
     change = Promise.withResolvers<void>()
   }
   // Receipt order only. Never allocate proof IDs, attribute a context to the active loader, or wake the waiter.
   let stages: Array<ReloadStage & { after: number }> | undefined
-  let truncated = false
-  const note = (stage: ReloadStage) => {
-    if (!stages) {return}
-    if (stages.length < 16) {stages.push({ after: events.length, ...stage })}
-    else {truncated = true}
-  }
+  const note = (stage: ReloadStage) => {stages?.push({ after: events.length, ...stage })}
   const ids = new Map<string, number>()
   const id = (key: string) => {
     if (!key) {record('unavailable')}
@@ -212,7 +239,9 @@ export async function watchReadingEntry<T extends EntryPage<T>>(page: T, oldTitl
   record('current', { loader: active, target: target(url) })
   const requests = new Map<string, number>()
   const identity = `${origin}/api/auth/me`
-  const queries = new Map<string, number>()
+  const queries = new Map<string, { request: number; kind: 'identity' | 'sign-in' }>()
+  const signIn = `${origin}/api/auth/login`
+  const thread = `/api/sessions/${new URL(frame.url).pathname.slice(3)}`
   let requestNo = 0
   const contexts = new Map<number, { doc: number; loader: number }>()
   cdp.on('Runtime.executionContextCreated', ({ context }) => {
@@ -232,10 +261,11 @@ export async function watchReadingEntry<T extends EntryPage<T>>(page: T, oldTitl
   }
   cdp.on('Runtime.executionContextDestroyed', event => end(event.executionContextId))
   cdp.on('Runtime.executionContextsCleared', () => contexts.forEach((_, key) => end(key)))
+  cdp.on('Runtime.exceptionThrown', () => record('exception'))
   let intent: number | undefined
-  let renderer: boolean | undefined
+  let renderer: string | false | undefined
   let pendingClearReload = false
-  const invalidSource = (doc: number) => dropped > 0 || events.some(event =>
+  const invalidSource = (doc: number) => events.some(event =>
     (event.doc === doc && (event.kind === 'context-end' || event.kind === 'pagehide'))
     || ['unavailable', 'failed', 'other-intent', 'redirect', 'detach', 'reload-error', 'proof-error'].includes(event.kind))
   let visit: string | undefined
@@ -251,10 +281,7 @@ export async function watchReadingEntry<T extends EntryPage<T>>(page: T, oldTitl
     const { doc, loader } = context
     if (/^sample:[01]{6}$/.test(payload)) {
       const [inert, hidden, neutralTitle, noTitle, noText, noChat] = payload.slice(7).split('').map(bit => bit === '1')
-      const last = events.at(-1)
-      const data = { doc, loader, inert, hidden, neutralTitle, noTitle, noText, noChat }
-      if (last?.kind === 'sample' && Object.entries(data).every(([key, value]) => last[key] === value)) {return}
-      record('sample', data)
+      record('sample', { doc, loader, inert, hidden, neutralTitle, noTitle, noText, noChat })
       return
     }
     if (/^visit:[0-9a-f]{64}$/.test(payload)) {
@@ -264,48 +291,52 @@ export async function watchReadingEntry<T extends EntryPage<T>>(page: T, oldTitl
     }
     if (!signals.has(payload)) {record('unavailable'); return}
     record(payload, { doc, loader })
-    if (payload === 'replace-login' && loader === active) {intent = intent === undefined ? doc : 0}
+    if ((payload === 'replace-login' || payload === 'replace-home') && loader === active) {
+      intent = intent === undefined && events.some(event => event.kind === 'bangent:login-ended' && event.doc === doc) ? doc : 0
+    }
   })
   cdp.on('Page.frameRequestedNavigation', ({ frameId, url, reason, disposition }) => {
     if (frameId !== frame.id) {return}
     const currentTab = disposition === 'currentTab'
     record('renderer-intent', { loader: active, target: target(url), reason, currentTab })
-    renderer = renderer === undefined && !!intent && currentTab && reason === 'scriptInitiated' && target(url) === 'login'
+    renderer = renderer === undefined && !!intent && currentTab && reason === 'scriptInitiated' && target(url)
   })
   cdp.on('Page.frameStartedNavigating', ({ frameId, url, loaderId, navigationType }) => {
     if (frameId !== frame.id) {return}
     const destination = target(url)
     const fresh = !!loaderId && !ids.has(loaderId)
     // A matching renderer request AND a trusted replace event identify a candidate, not the cause of a cancellation.
-    const candidate = renderer && intent && fresh && destination === 'login' && navigationType === 'differentDocument'
+    const candidate = renderer === destination && intent && fresh && (destination === 'login' || destination === 'home') && navigationType === 'differentDocument'
       && !invalidSource(intent) ? intent : 'unknown'
     record('start', { loader: id(loaderId), target: destination, navigationType, candidate })
     // Only our pending reload can intervene. Duplicate replaces and competing renderer requests stay ambiguous.
-    if (!pendingClearReload || !fresh || destination !== 'session' || navigationType !== 'reload') {intent = undefined}
-    else if (renderer !== undefined) {intent = 0}
+    if (!pendingClearReload || !fresh || destination !== 'session' || navigationType !== 'reload') {
+      intent = undefined
+      renderer = undefined
+    }
     pendingClearReload = false
-    renderer = undefined
   })
   cdp.on('Page.navigatedWithinDocument', event => {
     if (event.frameId === frame.id && (event.navigationType !== 'historyApi' || event.url !== url)) {record('other-intent')}
   })
   cdp.on('Network.requestWillBeSent', ({ frameId, requestId, loaderId, type, request, initiator, redirectResponse }) => {
-    if (!frameId && type === 'Document') {record('unavailable')}
-    if (stages && !frameId && request.method === 'GET' && URL.parse(request.url)?.pathname.startsWith('/api/shared/')) {
-      note({ kind: 'unattributed-guest-read' })
-    }
-    if (frameId !== frame.id) {return}
     const path = new URL(request.url).pathname
+    if (!frameId && (type === 'Document' || path.startsWith('/api/'))) {record('unavailable')}
+    if (!frameId && path.startsWith('/api/shared/')) {note({ kind: 'unattributed-guest-read' })}
+    if (frameId !== frame.id) {return}
     if (path.startsWith('/api/shared/')) {record('guest-read')}
-    if (path.startsWith('/api/') && !['GET', 'HEAD', 'OPTIONS'].includes(request.method)) {record('api-write')}
-    if (type !== 'Document' && request.url !== identity) {return}
-    if (!loaderId || !requestId || request.method !== 'GET' || request.urlFragment || queries.has(requestId)) {record('unavailable')}
+    if (path === thread || path.startsWith(`${thread}/`)) {record('thread-read')}
+    const post = request.url === signIn && request.method === 'POST' && events.some(event => event.kind === 'login-submit')
+    if (!post && path.startsWith('/api/') && !['GET', 'HEAD', 'OPTIONS'].includes(request.method)) {record('api-write')}
+    if (type !== 'Document' && request.url !== identity && !post) {return}
+    if (!loaderId || !requestId || (!post && request.method !== 'GET') || request.urlFragment || queries.has(requestId)) {record('unavailable')}
     if (redirectResponse) {record('redirect', { request: requests.get(requestId) ?? 'unknown', status: redirectResponse.status })}
     else if (requests.has(requestId)) {record('unavailable')}
-    if (request.url === identity) {
+    if (request.url === identity || post) {
       if (type !== 'Fetch') {record('unavailable')}
-      queries.set(requestId, ++requestNo)
-      record('identity-request', { loader: id(loaderId), request: requestNo })
+      const kind = post ? 'sign-in' : 'identity'
+      queries.set(requestId, { request: ++requestNo, kind })
+      record(`${kind}-request`, { loader: id(loaderId), request: requestNo })
       return
     }
     requests.set(requestId, ++requestNo)
@@ -314,10 +345,10 @@ export async function watchReadingEntry<T extends EntryPage<T>>(page: T, oldTitl
   cdp.on('Network.responseReceived', ({ requestId, response, loaderId, frameId, type }) => {
     const request = requests.get(requestId)
     const query = queries.get(requestId)
-    if (query || (frameId === frame.id && response.url === identity)) {
-      if (!query || frameId !== frame.id || type !== 'Fetch' || response.url !== identity
+    if (query || (frameId === frame.id && (response.url === identity || response.url === signIn))) {
+      if (!query || frameId !== frame.id || type !== 'Fetch' || response.url !== (query.kind === 'identity' ? identity : signIn)
         || response.fromDiskCache || response.fromPrefetchCache || response.fromServiceWorker) {record('unavailable'); return}
-      record('identity', { loader: id(loaderId), request: query, status: response.status })
+      record(query.kind, { loader: id(loaderId), request: query.request, status: response.status })
     }
     if (request || (type === 'Document' && (!frameId || frameId === frame.id))) {
       if (!request || frameId !== frame.id || type !== 'Document') {record('unavailable'); return}
@@ -326,13 +357,14 @@ export async function watchReadingEntry<T extends EntryPage<T>>(page: T, oldTitl
   })
   cdp.on('Network.loadingFinished', ({ requestId }) => {
     const request = requests.get(requestId)
-    if (request) {note({ kind: 'document-finished', request })}
+    if (request) {note({ kind: 'document-finished', request }); record('finished', { request })}
   })
-  cdp.on('Network.loadingFailed', ({ requestId, canceled, errorText, type }) => {
-    const request = requests.get(requestId) ?? queries.get(requestId)
+  cdp.on('Network.loadingFailed', ({ requestId, canceled, errorText, type, blockedReason, corsErrorStatus }) => {
+    const request = requests.get(requestId) ?? queries.get(requestId)?.request
     if (!request && type !== 'Document') {return}
     const error = /^net::ERR_[A-Z0-9_]{1,48}$/.test(errorText) ? errorText : 'loadingFailed'
-    record('failed', { request: request ?? 'unknown', canceled: !!canceled, aborted: error === 'net::ERR_ABORTED', error })
+    const kind = type === 'Document' && requests.has(requestId) && events.some(event => event.kind === 'reload-call') ? 'document-failed' : 'failed'
+    record(kind, { request: request ?? 'unknown', canceled: !!canceled, blocked: !!blockedReason || !!corsErrorStatus, aborted: error === 'net::ERR_ABORTED', error })
   })
   cdp.on('Page.frameNavigated', ({ frame: next }) => {
     if (next.id !== frame.id) {return}
@@ -359,16 +391,16 @@ export async function watchReadingEntry<T extends EntryPage<T>>(page: T, oldTitl
   if (sample && oldTitle) {await page.evaluate(sampleRetirement, oldTitle)}
   return {
     marked,
-    record: (kind: 'clear-start' | 'clear-done' | 'revoke-start' | 'revoke-done' | 'gate-enter' | 'sample-check' | 'gate-release') => record(kind),
+    record: (kind: 'clear-start' | 'clear-done' | 'revoke-start' | 'revoke-done' | 'gate-enter' | 'sample-check' | 'gate-release') => {
+      if (kind === 'clear-start') {stages = []}
+      record(kind)
+    },
     retired: () => retired({ events, dropped }),
-    failureStages: () => stages && { observed: stages, truncated, unobserved: 'unknown' },
+    failureStages: () => stages && { observed: stages, truncated: false, unobserved: 'unknown' },
     async reload(loss: Loss) {
-      if (loss === 'clear') {stages = []}
-      intent = undefined
-      renderer = undefined
       pendingClearReload = loss === 'clear' && active === ids.get(frame.loaderId)
-      record('reload-call')
-      try {await cdp.send('Page.reload', { loaderId: frame.loaderId })}
+      record('reload-call', { loader: id(frame.loaderId) })
+      try {await cdp.send('Page.reload', { loaderId: frame.loaderId }); record('reload-ack')}
       catch (error) {record('reload-error'); throw error}
       try {
         let proof = reloadEvidence({ events, dropped }, loss, 'load')
@@ -386,7 +418,7 @@ export async function watchReadingEntry<T extends EntryPage<T>>(page: T, oldTitl
           record('unavailable')
         }
       } catch {record('unavailable')}
-      return { events, dropped, cancellationCause: 'unknown' }
+      return { events: events.slice(), dropped, cancellationCause: 'unknown' }
     },
   }
 }
