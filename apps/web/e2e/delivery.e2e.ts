@@ -20,6 +20,14 @@ type Fixture = { delivery: typeof view | { kind: 'source'; text: string } } | { 
 const shot = (page: Page, name: string) => page.screenshot({ path: test.info().outputPath(`${name}.png`) })
 const clean = (page: Page) => expect(page.locator('html')).not.toHaveAttribute('data-exposed', 'yes')
 
+async function resume(page: Page) {
+  const confirmed = page.waitForResponse('**/api/auth/me')
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  expect((await confirmed).status()).toBe(200)
+  await expect(page.getByTestId('workspace-frame')).toBeHidden()
+  await expect(page.getByTestId('composer-input')).toBeEditable()
+}
+
 test.afterEach(async () => { await rm(next, { force: true }) })
 
 for (const touch of [false, true]) {
@@ -172,14 +180,6 @@ for (const touch of [false, true]) {
       await hidden()
       expect(reads).toHaveLength(2)
     })
-
-    async function resume(page: Page) {
-      const confirmed = page.waitForResponse('**/api/auth/me')
-      await page.evaluate(() => window.dispatchEvent(new Event('focus')))
-      expect((await confirmed).status()).toBe(200)
-      await expect(page.getByTestId('workspace-frame')).toBeHidden()
-      await expect(page.getByTestId('composer-input')).toBeEditable()
-    }
 
     test('an expanded original and its copy action retire on lock and stay closed through sign-in', async ({ page, context }) => {
       await context.grantPermissions(['clipboard-read', 'clipboard-write'])
