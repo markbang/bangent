@@ -1,5 +1,5 @@
 import { Button, Textarea, TextInput } from '@bangent/ui'
-import { border, color, space, type } from '@bangent/ui/tokens.stylex'
+import { border, breakpoint, color, radius, space, type } from '@bangent/ui/tokens.stylex'
 import { ApiError } from '@bangent/sdk'
 import type { TrustChoice, TrustQuestion, UiAnswer, UiDialog } from '@bangent/sdk'
 import { api } from '../api'
@@ -7,6 +7,7 @@ import { warn } from '../warn'
 import { useI18n } from '../i18n/locale'
 import type { Translate } from '../i18n/translate'
 import { create, props } from '@stylexjs/stylex'
+import { decision } from './decision-styles'
 import { useState } from 'react';
 import type { KeyboardEvent } from 'react';
 
@@ -35,45 +36,48 @@ function cancelOf(ask: Ask): AskAnswer {
 }
 
 const styles = create({
-  stack: {
-    display: 'flex',
-    flexDirection: 'column',
-    gap: space.sm,
-    minWidth: 0,
-    paddingBlock: space.md,
-    borderTopWidth: border.hairline,
-    borderTopStyle: 'solid',
-    borderTopColor: color.hairline,
-    borderBottomWidth: border.hairline,
-    borderBottomStyle: 'solid',
-    borderBottomColor: color.hairline,
+  inline: {
+    maxHeight: '42dvh',
+    overflowY: 'auto',
+    overscrollBehavior: 'contain',
+    marginBlockEnd: space.md,
+    padding: { default: space.lg, [breakpoint.compact]: space.md },
+    backgroundColor: color.paper,
+    borderWidth: border.hairline,
+    borderStyle: 'solid',
+    borderColor: color.hairline,
+    borderRadius: radius.lg,
   },
   head: { display: 'flex', alignItems: 'baseline', gap: space.md, minWidth: 0 },
-  question: { flexGrow: 1, minWidth: 0, margin: 0, fontSize: type.bodySize, lineHeight: type.bodyLineHeight, color: color.ink, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' },
+  question: {
+    flexGrow: 1,
+    minWidth: 0,
+    margin: 0,
+    fontSize: type.headingSize,
+    lineHeight: type.headingLineHeight,
+    fontWeight: type.headingWeight,
+    letterSpacing: type.headingTracking,
+    color: color.ink,
+    whiteSpace: 'pre-wrap',
+    overflowWrap: 'anywhere',
+  },
   position: { flexShrink: 0, fontFamily: type.monoFont, fontSize: type.monoSize, lineHeight: type.monoLineHeight, color: color.ink3 },
   detail: {
     margin: 0,
     minWidth: 0,
-    maxHeight: '40dvh',
-    overflowY: 'auto',
+    paddingInlineStart: space.md,
+    borderInlineStartWidth: border.rule,
+    borderInlineStartStyle: 'solid',
+    borderInlineStartColor: color.fieldEdge,
     whiteSpace: 'pre-wrap',
     overflowWrap: 'anywhere',
-    fontFamily: type.monoFont,
-    fontSize: type.monoSize,
-    lineHeight: type.monoLineHeight,
+    fontSize: type.bodySize,
+    lineHeight: type.bodyLineHeight,
     color: color.ink,
   },
-  actions: { display: 'flex', flexWrap: 'wrap', gap: space.sm },
-  options: { display: 'flex', flexDirection: 'column', minWidth: 0 },
-  editor: {
-    minWidth: 0,
-    paddingBlock: space.sm,
-    paddingInline: space.md,
-    borderWidth: border.hairline,
-    borderStyle: 'solid',
-    borderColor: color.fieldEdge,
-    borderRadius: space.xs,
-  },
+  path: { fontFamily: type.monoFont, fontSize: type.monoSize, lineHeight: type.monoLineHeight },
+  options: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: space.sm },
+  option: { whiteSpace: 'pre-wrap', paddingBlock: space.sm, fontSize: type.bodySize, lineHeight: type.bodyLineHeight },
 })
 
 export async function answerDialog(session: string, id: string, answer: UiAnswer) {
@@ -89,7 +93,7 @@ export async function answerDialog(session: string, id: string, answer: UiAnswer
   }
 }
 
-function DialogBody({ dialog, autoFocus, onAnswer }: { dialog: UiDialog; autoFocus: boolean; onAnswer: (answer: UiAnswer) => void }) {
+function DialogBody({ dialog, autoFocus, destructive, onAnswer }: { dialog: UiDialog; autoFocus: boolean; destructive: boolean; onAnswer: (answer: UiAnswer) => void }) {
   const { t } = useI18n()
   const [text, setText] = useState(dialog.method === 'editor' ? (dialog.prefill ?? '') : '')
   const cancel = () => onAnswer({ cancelled: true })
@@ -100,12 +104,13 @@ function DialogBody({ dialog, autoFocus, onAnswer }: { dialog: UiDialog; autoFoc
       return (
         <>
           {dialog.message ? <p data-testid="ask-detail" {...props(styles.detail)}>{dialog.message}</p> : null}
-          <div {...props(styles.actions)}>
-            <Button variant="quiet" data-testid="ask-yes" autoFocus={autoFocus} onClick={() => onAnswer({ confirmed: true })}>
-              {t('ask.yes')}
-            </Button>
-            <Button variant="quiet" data-testid="ask-no" onClick={() => onAnswer({ confirmed: false })}>
+          <div {...props(decision.actions)}>
+            <Button style={[decision.button, decision.primary]} data-testid="ask-no" autoFocus={autoFocus && destructive} onClick={() => onAnswer({ confirmed: false })}>
               {t('ask.no')}
+            </Button>
+            <Button variant={destructive ? 'line' : 'fill'} style={[decision.primary, destructive && decision.danger]}
+              data-testid="ask-yes" autoFocus={autoFocus && !destructive} onClick={() => onAnswer({ confirmed: true })}>
+              {t('ask.yes')}
             </Button>
           </div>
         </>
@@ -128,16 +133,14 @@ function DialogBody({ dialog, autoFocus, onAnswer }: { dialog: UiDialog; autoFoc
               }}
             />
           ) : (
-            <div {...props(styles.editor)}>
-              <Textarea embedded aria-label={dialog.title} testId="ask-editor" rows={6} value={text} onChange={(event) => setText(event.target.value)} />
-            </div>
+            <Textarea aria-label={dialog.title} testId="ask-editor" rows={6} value={text} onChange={(event) => setText(event.target.value)} />
           )}
-          <div {...props(styles.actions)}>
-            <Button variant="quiet" data-testid="ask-submit" onClick={() => onAnswer({ value: text })}>
-              {t('ask.submit')}
-            </Button>
-            <Button variant="quiet" data-testid="ask-cancel" onClick={cancel}>
+          <div {...props(decision.actions)}>
+            <Button style={decision.button} data-testid="ask-cancel" onClick={cancel}>
               {t('common.cancel')}
+            </Button>
+            <Button variant="fill" style={decision.primary} data-testid="ask-submit" onClick={() => onAnswer({ value: text })}>
+              {t('ask.submit')}
             </Button>
           </div>
         </>
@@ -157,13 +160,13 @@ function Options({ label, options, onPick, onCancel, autoFocus = true }: { label
     <>
       <div role="group" aria-label={label} {...props(styles.options)}>
         {options.map((option, index) => (
-          <Button key={`${index}-${option.value}`} block variant="quiet" data-testid="ask-option" autoFocus={autoFocus && index === 0} onClick={() => onPick(option.value)}>
+          <Button key={`${index}-${option.value}`} block style={[decision.button, styles.option]} data-testid="ask-option" autoFocus={autoFocus && index === 0} onClick={() => onPick(option.value)}>
             {option.label}
           </Button>
         ))}
       </div>
-      <div {...props(styles.actions)}>
-        <Button variant="quiet" data-testid="ask-cancel" onClick={onCancel}>
+      <div {...props(decision.actions)}>
+        <Button style={decision.button} data-testid="ask-cancel" onClick={onCancel}>
           {t('common.cancel')}
         </Button>
       </div>
@@ -172,7 +175,13 @@ function Options({ label, options, onPick, onCancel, autoFocus = true }: { label
 }
 
 /** Escape cancels an inline ask. In a dialog it only dismisses the preview. */
-export function AskStack({ asks, onAnswer, inDialog = false, autoFocus = !inDialog }: { asks: ReadonlyArray<Ask>; onAnswer: (ask: Ask, answer: AskAnswer) => void; inDialog?: boolean; autoFocus?: boolean }) {
+export function AskStack({ asks, onAnswer, inDialog = false, autoFocus = !inDialog, destructive = false }: {
+  asks: ReadonlyArray<Ask>
+  onAnswer: (ask: Ask, answer: AskAnswer) => void
+  inDialog?: boolean
+  autoFocus?: boolean
+  destructive?: boolean
+}) {
   const { t } = useI18n()
   const ask = asks[0]
   if (!ask) {return null}
@@ -182,7 +191,7 @@ export function AskStack({ asks, onAnswer, inDialog = false, autoFocus = !inDial
     onAnswer(ask, cancelOf(ask))
   }
   return (
-    <div data-testid="ask" data-kind={ask.kind} aria-live="polite" onKeyDown={onKeyDown} {...props(styles.stack)}>
+    <div data-testid="ask" data-kind={ask.kind} aria-live="polite" onKeyDown={onKeyDown} {...props(decision.body, !inDialog && styles.inline)}>
       <div {...props(styles.head)}>
         <p data-testid="ask-question" {...props(styles.question)}>
           {questionOf(ask, t)}
@@ -194,23 +203,23 @@ export function AskStack({ asks, onAnswer, inDialog = false, autoFocus = !inDial
         ) : null}
       </div>
       {ask.kind === 'dialog' ? (
-        <DialogBody key={ask.dialog.id} autoFocus={autoFocus} dialog={ask.dialog} onAnswer={(answer) => onAnswer(ask, { kind: 'dialog', answer })} />
+        <DialogBody key={ask.dialog.id} autoFocus={autoFocus} destructive={destructive} dialog={ask.dialog} onAnswer={(answer) => onAnswer(ask, { kind: 'dialog', answer })} />
       ) : ask.kind === 'pick' ? (
         <Options autoFocus={autoFocus} label={ask.question} options={ask.options} onPick={(value) => onAnswer(ask, { kind: 'pick', value })} onCancel={() => onAnswer(ask, cancelOf(ask))} />
       ) : (
         <>
-          <p data-testid="ask-detail" {...props(styles.detail)}>{ask.question.cwd}</p>
-          <div {...props(styles.actions)}>
-            <Button variant="quiet" data-testid="trust-folder" autoFocus={autoFocus} onClick={() => onAnswer(ask, { kind: 'trust', choice: 'trust' })}>
-              {t('ask.trust')}
+          <p data-testid="ask-detail" {...props(styles.detail, styles.path)}>{ask.question.cwd}</p>
+          <div {...props(decision.actions)}>
+            <Button style={decision.button} data-testid="trust-no" onClick={() => onAnswer(ask, { kind: 'trust', choice: 'distrust' })}>
+              {t('ask.doNotTrust')}
             </Button>
             {ask.question.parent ? (
-              <Button variant="quiet" data-testid="trust-parent" title={ask.question.parent} onClick={() => onAnswer(ask, { kind: 'trust', choice: 'trust-parent' })}>
+              <Button style={decision.button} data-testid="trust-parent" title={ask.question.parent} onClick={() => onAnswer(ask, { kind: 'trust', choice: 'trust-parent' })}>
                 {t('ask.trustParent')}
               </Button>
             ) : null}
-            <Button variant="quiet" data-testid="trust-no" onClick={() => onAnswer(ask, { kind: 'trust', choice: 'distrust' })}>
-              {t('ask.doNotTrust')}
+            <Button variant="fill" style={decision.primary} data-testid="trust-folder" autoFocus={autoFocus} onClick={() => onAnswer(ask, { kind: 'trust', choice: 'trust' })}>
+              {t('ask.trust')}
             </Button>
           </div>
         </>

@@ -64,6 +64,7 @@ import type { PendingSubmission } from './use-submissions'
 import { FirstMemory } from './first-memory-view'
 import { useLiveSessions } from './session-list-provider'
 import { styles } from './chat-page-styles'
+import { decision } from './decision-styles'
 import { DeleteProjectDialog } from './delete-project-dialog'
 import { DeletedNotice } from './deleted-notice'
 import { useDeletedSession } from './deleted-session'
@@ -1217,7 +1218,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
                   </Button>
                 }
                 items={[
-                  ...orderedProjects.map((project) => project.name),
+                  ...orderedProjects.map((project) => project.id === currentProject ? { label: project.name, icon: 'check' as const } : project.name),
                   ...(orderedProjects.length > 0 ? [{ separator: true as const }] : []),
                   { label: newProjectAction, icon: 'plus' as const },
                 ]}
@@ -1231,7 +1232,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
               <div {...props(styles.headerProjectEmpty)}>
                 <span {...props(styles.headerProjectLabel)}>bangent</span>
                 {projectList !== undefined && orderedProjects.length === 0 ? (
-                  <Button variant="quiet" data-testid="empty-new-project" style={styles.headerNewProject} onClick={openNewProject}>
+                  <Button data-testid="empty-new-project" style={styles.headerNewProject} onClick={openNewProject}>
                     <Icon name="plus" tone="inherit" />
                     {t('nav.newProject')}
                   </Button>
@@ -1257,7 +1258,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
               />
             ) : null}
             {fileScope?.kind === 'project' ? (
-              <Button variant="quiet" aria-label={filesCommand.label} aria-expanded={preview !== null} onClick={filesCommand.run}>
+              <Button variant="quiet" style={preview !== null && styles.filesOpen} aria-label={filesCommand.label} aria-expanded={preview !== null} onClick={filesCommand.run}>
                 <Icon name="panel-right" tone="inherit" />{t('nav.files')}
               </Button>
             ) : sessionId !== undefined ? (
@@ -1340,14 +1341,9 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
           />
         ) : null}
 
-        <div {...props(styles.viewport)} onPointerDownCapture={reading.waiting ? undefined : reading.cancel} onWheelCapture={reading.cancel} onTouchMoveCapture={reading.cancel}>
+        <div {...props(styles.viewport, firstPrompt && styles.entryViewport)} onPointerDownCapture={reading.waiting ? undefined : reading.cancel} onWheelCapture={reading.cancel} onTouchMoveCapture={reading.cancel}>
           <MarkdownExportStatus {...markdownExport} />
           <LoadingStatus loading={transcriptLoading} label={t('transcript.loading')} />
-          {firstPrompt && sessionId === undefined && !prompt.trim() && attachments.length === 0 && asks.length === 0 && listQuery.trim() === '' && projectList !== undefined && (currentProject === '.' || activeProject !== undefined) ? (
-            <div {...props(page.column, styles.recentViewport)}>
-              <RecentSessions project={currentProject} sessions={visibleSessions} onSelect={session => selectSession(session.id, true)} />
-            </div>
-          ) : null}
           <div ref={scrollRef} onScroll={onThreadScroll} inert={location !== undefined} data-testid="transcript-scroll" aria-busy={transcriptLoading || reading.waiting} {...props(styles.scroll, showJump && styles.readingHistory, firstPrompt && styles.emptyScroll)}>
             {transcriptLoading && pending.length === 0 ? <div {...props(page.column, styles.messagePlaceholder)}><LoadingSkeleton kind="transcript" /></div> : null}
             {reading.waiting ? (
@@ -1553,6 +1549,11 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
               {statuses.map(([key, text]) => <span key={key}>{text}</span>)}
             </div>
           </div>
+          {firstPrompt ? <div {...props(styles.recentSlot)}>
+            {sessionId === undefined && !prompt.trim() && attachments.length === 0 && asks.length === 0 && listQuery.trim() === '' && projectList !== undefined && (currentProject === '.' || activeProject !== undefined) ? (
+              <RecentSessions project={currentProject} sessions={visibleSessions} onSelect={session => selectSession(session.id, true)} />
+            ) : null}
+          </div> : null}
         </footer>
       </main>
       </Pane>
@@ -1600,6 +1601,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
         }
       }} /> : null}
       <Dialog
+        panel
         open={newProjectOpen}
         onOpenChange={setNewProjectOpen}
         title={t('session.newProjectTitle')}
@@ -1624,10 +1626,10 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
             </p>
           ) : null}
           <div {...props(styles.dialogActions)}>
-            <Button type="button" data-testid="new-project-cancel" onClick={() => setNewProjectOpen(false)}>
+            <Button type="button" style={decision.button} data-testid="new-project-cancel" onClick={() => setNewProjectOpen(false)}>
               {t('common.cancel')}
             </Button>
-            <Button type="submit" variant="fill" data-testid="new-project-submit" disabled={creatingProject}>
+            <Button type="submit" variant="fill" style={decision.primary} data-testid="new-project-submit" disabled={creatingProject}>
               {t('common.create')}
             </Button>
           </div>

@@ -1,7 +1,7 @@
 import { applyRecord } from '@bangent/sdk'
 import type { SessionSnapshot, TrustQuestion, UiAnswer, UiDialog } from '@bangent/sdk'
 import { Button, Dialog, Icon, Textarea } from '@bangent/ui'
-import { space } from '@bangent/ui/tokens.stylex'
+import { space, type } from '@bangent/ui/tokens.stylex'
 import { create, props } from '@stylexjs/stylex'
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
 import { api } from '../api'
@@ -9,11 +9,12 @@ import { actionSignal } from '../api-fetch'
 import { useI18n } from '../i18n/locale'
 import { warn } from '../warn'
 import { AskStack } from './asks'
-import { styles } from './chat-page-styles'
+import { decision } from './decision-styles'
 
 const layout = create({
-  body: { display: 'grid', gap: space.md, padding: space.xs, overflowWrap: 'anywhere' },
-  actions: { display: 'flex', alignItems: 'center', justifyContent: 'flex-end', flexWrap: 'wrap', gap: space.sm },
+  project: { display: 'flex', alignItems: 'center', gap: space.sm, fontWeight: type.controlWeight, marginBlockEnd: space.xs },
+  actions: { marginInlineStart: 0 },
+  clear: { marginInlineEnd: 'auto' },
   status: { flexBasis: '100%' },
 })
 
@@ -27,14 +28,15 @@ function Editor({ dialog, busy, answer }: EditorProps) {
   useLayoutEffect(() => {
     if (window.matchMedia('(pointer: fine)').matches) {field.current?.focus()}
   }, [])
+  const clearing = !!saved && !text.trim()
   return <>
     <Textarea ref={field} aria-label={t('brief.title')} rows={6} value={text} disabled={busy} autoComplete="off"
       placeholder={saved ? '' : t('brief.empty')} onChange={(event) => setText(event.target.value)} />
-    <div {...props(layout.actions)}>
-      {saved && text.trim() ? <Button variant="quiet" disabled={busy} onClick={() => answer({ value: '' })}>{t('brief.clear')}</Button> : null}
-      <Button disabled={busy} onClick={() => answer({ cancelled: true })}>{t('common.cancel')}</Button>
-      <Button variant="fill" disabled={busy || text.trim() === saved} onClick={() => answer({ value: text })}>
-        {saved && !text.trim() ? t('brief.clear') : t('common.save')}
+    <div {...props(decision.actions, layout.actions)}>
+      {saved && text.trim() ? <Button style={[decision.button, decision.remove, layout.clear]} disabled={busy} onClick={() => answer({ value: '' })}>{t('brief.clear')}</Button> : null}
+      <Button style={decision.button} disabled={busy} onClick={() => answer({ cancelled: true })}>{t('common.cancel')}</Button>
+      <Button variant={clearing ? 'line' : 'fill'} style={clearing ? decision.danger : decision.primary} disabled={busy || text.trim() === saved} onClick={() => answer({ value: text })}>
+        {clearing ? t('brief.clear') : t('common.save')}
       </Button>
     </div>
   </>
@@ -161,19 +163,21 @@ export function ProjectBrief({ project, disabled, open, onOpenChange }: BriefPro
     }
   }
   return <>
-    <Button ref={trigger} variant="quiet" style={styles.projectPicker} aria-haspopup="dialog" disabled={disabled} onClick={show}>
+    <Button ref={trigger} style={decision.button} aria-haspopup="dialog" aria-expanded={open} disabled={disabled} onClick={show}>
       <Icon name="pencil" tone="inherit" />{t('brief.title')}
     </Button>
-    {!open && notice ? <p role="status" {...props(styles.notice, layout.status)}>{notice}</p> : null}
-    {open ? <Dialog wide open title={t('brief.title')} onOpenChange={(next) => {if (!next) {dismiss()}}}>
-      <div {...props(layout.body)}>
-        {error || notice ? <div role="alert" {...props(styles.error)}>{error ?? notice}</div> : null}
+    {!open && notice ? <p role="status" {...props(decision.scope, layout.status)}>{notice}</p> : null}
+    {open ? <Dialog panel open title={t('brief.title')} onOpenChange={(next) => {if (!next) {dismiss()}}}>
+      <div {...props(decision.body)}>
+        {error || notice ? <div role="alert" {...props(decision.error)}>{error ?? notice}</div> : null}
         {step?.kind === 'dialog' && step.dialog.method === 'editor' ? <>
-          <div>{project}</div>
-          <p {...props(styles.notice)}>{t('brief.scope')}</p>
+          <div>
+            <div {...props(layout.project)}><Icon name="folder" /><bdi>{project}</bdi></div>
+            <p {...props(decision.scope)}>{t('brief.scope')}</p>
+          </div>
           <Editor key={step.dialog.id} dialog={step.dialog} busy={busy} answer={answer} />
         </> : <>
-          {step ? <AskStack asks={[step]} onAnswer={(_, reply) => {
+          {step ? <AskStack inDialog autoFocus destructive asks={[step]} onAnswer={(_, reply) => {
             if (reply.kind === 'dialog') {answer(reply.answer)}
             const signal = active.current?.signal
             if (reply.kind === 'trust' && session.current && signal) {
@@ -182,9 +186,9 @@ export function ProjectBrief({ project, disabled, open, onOpenChange }: BriefPro
               void api.sessions.trust(session.current, reply.choice).then(() => start(signal, permission)).catch((error_: unknown) => failed(signal, error_))
             }
           }} /> : null}
-          {step?.kind !== 'dialog' ? <div {...props(layout.actions)}>
+          {step?.kind !== 'dialog' ? <div {...props(decision.actions)}>
             {!step && !error ? <span role="status">{t('common.loading')}</span> : null}
-            <Button onClick={dismiss}>{t('common.cancel')}</Button>
+            <Button style={decision.button} onClick={dismiss}>{t('common.cancel')}</Button>
           </div> : null}
         </>}
       </div>

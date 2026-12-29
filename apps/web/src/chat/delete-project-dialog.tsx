@@ -6,6 +6,7 @@ import type { FormEvent, Ref } from 'react';
 import { api } from '../api'
 import { useI18n } from '../i18n/locale'
 import { styles } from './chat-page-styles'
+import { decision } from './decision-styles'
 import { useFirstMemory } from './use-submissions'
 
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error))
@@ -32,7 +33,7 @@ export function DeleteProjectDialog({ project, cancelRef, close, removed }: { pr
     removed()
   }
   return (
-    <Dialog open onOpenChange={(open) => { if (!open && !busy) {close()} }}
+    <Dialog panel open onOpenChange={(open) => { if (!open && !busy) {close()} }}
       title={t('session.deleteProjectTitle', { name: project.name })}
       description={t('session.deleteProjectBody')}>
       <form onSubmit={(event) => void submit(event)} {...props(styles.dialogForm)}>
@@ -40,8 +41,8 @@ export function DeleteProjectDialog({ project, cancelRef, close, removed }: { pr
           disabled={busy} onChange={(event) => setName(event.target.value)} />
         {error ? <p role="alert" {...props(styles.error)}>{error}</p> : null}
         <div {...props(styles.dialogActions)}>
-          <Button ref={cancelRef} type="button" disabled={busy} onClick={close}>{t('common.cancel')}</Button>
-          <Button type="submit" variant="fill" disabled={busy || name !== project.name}>{t('session.deletePermanently')}</Button>
+          <Button style={decision.button} ref={cancelRef} type="button" disabled={busy} onClick={close}>{t('common.cancel')}</Button>
+          <Button type="submit" style={busy || name !== project.name ? decision.button : decision.danger} disabled={busy || name !== project.name}>{t('session.deletePermanently')}</Button>
         </div>
       </form>
     </Dialog>

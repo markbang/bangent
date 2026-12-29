@@ -8,14 +8,10 @@ import { api } from '../api'
 import { actionSignal } from '../api-fetch'
 import { useI18n } from '../i18n/locale'
 import { AskStack } from './asks'
-import { styles } from './chat-page-styles'
+import { decision } from './decision-styles'
 
 const layout = create({
-  body: { display: 'grid', gap: space.md, padding: space.xs, overflowWrap: 'anywhere' },
-  list: { display: 'grid', gap: space.lg, margin: 0, padding: 0, listStyle: 'none' },
-  row: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: space.sm },
-  value: { flexGrow: 1, whiteSpace: 'pre-wrap' },
-  actions: { display: 'flex', gap: space.sm, marginInlineStart: 'auto', flexWrap: 'wrap' },
+  field: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: space.sm },
 })
 
 type Props = { project: string; disabled: boolean; open: boolean; onOpenChange: (open: boolean) => void }
@@ -102,48 +98,53 @@ export function PrivateDefaults({ project, disabled, open, onOpenChange }: Props
     trigger.current?.focus()
   }
   return <>
-    <Button ref={trigger} variant="quiet" style={styles.projectPicker} aria-haspopup="dialog" disabled={disabled}
+    <Button ref={trigger} style={decision.button} aria-haspopup="dialog" aria-expanded={open} disabled={disabled}
       onClick={() => {onOpenChange(true); void load()}}>
       <Icon name="sliders" tone="inherit" />{t('defaults.title')}
     </Button>
-    {open ? <Dialog wide open title={t('defaults.title')} onOpenChange={next => {if (!next) {close()}}}>
-      <div {...props(layout.body)}>
-        <p {...props(styles.notice)}>{t('defaults.scope', { project })}</p>
+    {open ? <Dialog panel open title={t('defaults.title')} onOpenChange={next => {if (!next) {close()}}}
+      actions={!edit ? <Button style={decision.button} autoFocus={notice === 'defaults.removed'} onClick={close}>{t('common.close')}</Button> : undefined}>
+      <div {...props(decision.body)}>
+        <p {...props(decision.scope)}>{t('defaults.scope', { project })}</p>
         {!view ? <span role="status">{t('common.loading')}</span>
-          : 'trust' in view ? <AskStack asks={[{ kind: 'trust', question: view.trust }]} onAnswer={(_, answer) => {
+          : 'trust' in view ? <AskStack inDialog autoFocus asks={[{ kind: 'trust', question: view.trust }]} onAnswer={(_, answer) => {
             if (answer.kind === 'trust') {void load(answer.choice)}
           }} />
           : 'error' in view ? <>
-            <div role="alert" {...props(styles.error)}>{t(view.error)}</div>
-            <div><Button autoFocus onClick={() => void load()}>{t('defaults.reload')}</Button></div>
+            <div role="alert" {...props(decision.error)}>{t(view.error)}</div>
+            <div><Button style={decision.button} autoFocus onClick={() => void load()}>{t('defaults.reload')}</Button></div>
           </> : edit ? <>
-            <div {...props(layout.value)}>{edit.item.text}</div>
+            <blockquote {...props(decision.context)}>{edit.item.text}</blockquote>
             {edit.action === 'remove' ? <div>{t('defaults.remove')}</div> : <>
-              <label>{t('defaults.value')}
-                <Textarea ref={field} aria-label={t('defaults.value')} autoComplete="off" value={text} disabled={saving}
+              <label {...props(layout.field)}>{t('defaults.value')}
+                <Textarea ref={field} aria-label={t('defaults.value')} aria-invalid={invalid} autoComplete="off" value={text} disabled={saving}
                   onChange={event => {setText(event.target.value); setInvalid(false)}} />
               </label>
-              {invalid ? <div role="alert" {...props(styles.error)}>{t('defaults.invalid')}</div> : null}
+              {invalid ? <div role="alert" {...props(decision.error)}>{t('defaults.invalid')}</div> : null}
             </>}
-            <div {...props(layout.actions)}>
-              <Button autoFocus={edit.action === 'remove'} disabled={saving} onClick={() => {setReturnTo(edit); setEdit(undefined); setText('')}}>{t('common.cancel')}</Button>
-              <Button variant="fill" disabled={saving || (edit.action === 'replace' && (invalid || !text.trim() || text.trim() === edit.item.text))} onClick={() => void save()}>
+            <div {...props(decision.actions)}>
+              <Button style={decision.button} autoFocus={edit.action === 'remove'} disabled={saving} onClick={() => {setReturnTo(edit); setEdit(undefined); setText('')}}>{t('common.cancel')}</Button>
+              <Button variant={edit.action === 'remove' ? 'line' : 'fill'} style={edit.action === 'remove' ? decision.danger : decision.primary}
+                disabled={saving || (edit.action === 'replace' && (invalid || !text.trim() || text.trim() === edit.item.text))} onClick={() => void save()}>
                 {t(edit.action === 'remove' ? 'defaults.confirm' : 'common.save')}
               </Button>
             </div>
           </> : <>
             {notice ? <span role="status">{t(notice)}</span> : null}
-            {!view.defaults.length ? <div>{t('defaults.empty')}</div> : <ul {...props(layout.list)}>
-              {view.defaults.map(item => <li key={item.id} {...props(layout.row)}>
-                <span {...props(layout.value)}>{item.text}</span>
-                <div {...props(layout.actions)}>
-                  <Button variant="quiet" aria-label={`${t('common.edit')} ${item.text}`} autoFocus={returnTo?.item.id === item.id && returnTo.action === 'replace'} onClick={() => select(item, 'replace')}>{t('common.edit')}</Button>
-                  <Button variant="quiet" aria-label={`${t('common.remove')} ${item.text}`} autoFocus={returnTo?.item.id === item.id && returnTo.action === 'remove'} onClick={() => select(item, 'remove')}>{t('common.remove')}</Button>
+            {!view.defaults.length ? <div>{t('defaults.empty')}</div> : <ul role="list" {...props(decision.list)}>
+              {view.defaults.map(item => <li key={item.id} {...props(decision.row)}>
+                <span {...props(decision.value)}>{item.text}</span>
+                <div {...props(decision.actions)}>
+                  <Button style={decision.button} aria-label={`${t('common.edit')} ${item.text}`} autoFocus={returnTo?.item.id === item.id && returnTo.action === 'replace'} onClick={() => select(item, 'replace')}>
+                    <Icon name="pencil" />{t('common.edit')}
+                  </Button>
+                  <Button style={[decision.button, decision.remove]} aria-label={`${t('common.remove')} ${item.text}`} autoFocus={returnTo?.item.id === item.id && returnTo.action === 'remove'} onClick={() => select(item, 'remove')}>
+                    {t('common.remove')}
+                  </Button>
                 </div>
               </li>)}
             </ul>}
           </>}
-        {!edit ? <div {...props(layout.actions)}><Button autoFocus={notice === 'defaults.removed'} onClick={close}>{t('common.close')}</Button></div> : null}
       </div>
     </Dialog> : null}
   </>
