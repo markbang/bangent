@@ -242,7 +242,8 @@ export function formatSessionMarkdown({ title, view, t = translator('en') }: For
       case 'note': {
         const body = sanitizeMarkdownText(block.text).trim()
         if (body === '') {break}
-        sections.push(body.split('\n').map((line) => (line === '' ? '>' : `> ${line}`)).join('\n'))
+        const note = block.checks ? fenceCode(body, 'text') : body
+        sections.push(note.split('\n').map((line) => (line === '' ? '>' : `> ${line}`)).join('\n'))
         break
       }
       case 'metrics':

@@ -1,5 +1,5 @@
 import { encodeMemoryProject, memoryPageHeader, memoryProjectHeader, paths } from '@bangent/protocol';
-import type { AnswerAction, CurrentAnswer, FirstMemoryFrame } from '@bangent/protocol'
+import type { AnswerAction, CurrentAnswer, FirstMemoryFrame, FollowUpAction, FollowUpsAnswer } from '@bangent/protocol'
 import { observeMemory, submissionAnswer } from './first-memory'
 import type { MemoryPage } from './first-memory'
 import type { ChangeProjectDefault, ProjectDefaults, ToolResult, TrustQuestion } from '@bangent/protocol'
@@ -219,6 +219,9 @@ export function createClient({ baseUrl = '', collections, fetch: send = (input, 
       async *events(sessionId: string, cursor: string, { compact, openUI, ...options }: TranscriptOptions = {}): AsyncGenerator<StreamedRecord> {
         yield* readRecords(await call(`${paths.events(sessionId)}${transcriptQuery({ compact, openUI, collections })}`, { ...options, headers: { accept: 'text/event-stream', 'last-event-id': cursor } }))
       },
+      followUps: (sessionId: string, options?: CallOptions) => read<FollowUpsAnswer>(paths.followUps(sessionId), { ...options }),
+      changeFollowUp: (sessionId: string, body: FollowUpAction, options?: CallOptions) =>
+        read<FollowUpsAnswer>(paths.followUps(sessionId), jsonBody('POST', body, options)),
       changeAnswer: (sessionId: string, body: AnswerAction, options?: CallOptions) =>
         read<{ currentAnswer: CurrentAnswer }>(paths.answer(sessionId), jsonBody('POST', body, options)),
       prompt: (sessionId: string, body: PromptBody) => read<PromptAnswer>(paths.prompt(sessionId), promptRequest(body)),

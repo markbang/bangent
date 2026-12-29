@@ -2,6 +2,7 @@ import { expiredProjectDefault, interactiveParts, wantsInteractiveReply } from '
 import type { AgentMessage, AssistantMessage, ImageContent, SessionView, TextContent, ToolCall, ToolResult, ToolResultMessage } from '@bangent/sdk'
 import { translator } from '../i18n/translate'
 import { openUIEnvelope } from './openui-envelope'
+import { checkLines } from './check-lines'
 import type { Translate } from '../i18n/translate'
 
 export type StepStatus = 'streaming' | 'running' | 'done' | 'failed'
@@ -45,7 +46,7 @@ export type Block =
   | { kind: 'trace'; id: string; items: Array<TraceItem>; notice?: string }
   | { kind: 'bash'; id: string; command: string; output: string; exitCode?: number; running: boolean; cancelled: boolean }
   | { kind: 'summary'; id: string; title: string; text: string }
-  | { kind: 'note'; id: string; text: string; tone: 'muted' | 'error' }
+  | { kind: 'note'; id: string; text: string; tone: 'muted' | 'error'; checks?: ReturnType<typeof checkLines> }
   | { kind: 'metrics'; id: string; metrics: TurnMetrics }
 
 export const textOf = (content: string | Array<TextContent | ImageContent>): string =>
@@ -160,9 +161,12 @@ export function blocksOf(view: SessionView, t: Translate = translator('en'), bas
         if (block.name === 'project_default' && status === 'failed' && (result ?? run?.result)?.details === expiredProjectDefault) {
           notice = t('transcript.defaultExpired')
         }
+        const detail = block.name === 'follow_up' ? { name: t('follow.trace'), args: {} } : {
+          name: block.name, args, ...(output && { output }), ...(result?.outputDeferred && { outputDeferred: true as const }),
+        }
         turn.push({
           kind: 'tool',
-          step: { id: block.id, name: block.name, args, status, ...(output && { output }), ...(result?.outputDeferred && { outputDeferred: true }), ...(run?.durationMs !== undefined && { durationMs: run.durationMs }) },
+          step: { id: block.id, ...detail, status, ...(run?.durationMs !== undefined && { durationMs: run.durationMs }) },
         })
       }
     })
@@ -204,11 +208,13 @@ export function blocksOf(view: SessionView, t: Translate = translator('en'), bas
           cancelled: message.cancelled,
         })
         return
-      case 'custom':
+      case 'custom': {
         if (!message.display) {return}
         flush()
-        blocks.push({ kind: 'note', id, text: textOf(message.content), tone: 'muted' })
+        const checks = checkLines(message)
+        blocks.push({ kind: 'note', id, text: textOf(message.content), tone: 'muted', ...(checks && { checks }) })
         return
+      }
       case 'compactionSummary':
         flush()
         blocks.push({ kind: 'summary', id, title: t('transcript.compacted'), text: message.summary })

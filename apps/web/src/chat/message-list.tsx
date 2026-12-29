@@ -3,7 +3,7 @@ import { border, breakpoint, color, radius, space, type } from '@bangent/ui/toke
 import { answerEditText } from '@bangent/sdk'
 import type { AnswerAction, SessionView } from '@bangent/sdk'
 import { create, props } from '@stylexjs/stylex'
-import { memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { api } from '../api'
 import { actionSignal } from '../api-fetch'
@@ -14,7 +14,8 @@ import { ReplyText } from './reply-text'
 import { ToolTrace } from './tool-trace'
 import { blocksOf, formatDuration } from './transcript';
 import type { Block } from './transcript';
-import { HighlightedText, useAutoExpandForSearch, useTranscriptSearch } from './transcript-search-context'
+import { page } from '../page-styles'
+import { HighlightedText, renderHighlightedLines, useAutoExpandForSearch, useTranscriptSearch } from './transcript-search-context'
 import { formatCost, formatTokens } from './usage'
 import { readingIndex } from './reading-position'
 
@@ -83,6 +84,7 @@ const styles = create({
     color: color.ink3,
     overflowWrap: 'anywhere',
   },
+  check: { maxWidth: '100%', paddingInline: 0, verticalAlign: 'middle', color: color.iris },
   error: { color: color.bad },
   notice: { marginBlock: space.sm },
   actions: { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: space.sm },
@@ -165,6 +167,20 @@ function OriginalReply({ session, id, children }: { session: string; id: string;
   </>
 }
 
+function CheckNotice({ block }: { block: Extract<Block, { kind: 'note' }> }) {
+  const search = useTranscriptSearch()
+  const lines = block.checks ?? []
+  const range = search?.messageId === block.id && search.slot === 'note' ? search.range : undefined
+  const marked = renderHighlightedLines(lines.map(line => line.text), range)
+  return <p data-testid="reply-note" {...props(styles.text)}>
+    {lines.map((line, index) => <Fragment key={index}>
+      {index > 0 && '\n'}{line.link ? <a href={line.text} target="_blank" rel="noopener noreferrer" {...props(page.link, styles.check)}>
+        <span>{marked[index]}</span>
+      </a> : marked[index]}
+    </Fragment>)}
+  </p>
+}
+
 function AssistantBlock({ block, last, running, sessionId }: { block: Exclude<Block, { kind: 'user' }>; last: boolean; running: boolean; sessionId: string | undefined }) {
   const { t } = useI18n()
   switch (block.kind) {
@@ -199,6 +215,7 @@ function AssistantBlock({ block, last, running, sessionId }: { block: Exclude<Bl
     case 'summary':
       return <Collapsed testId="summary" label={block.title} text={block.text} blockId={block.id} />
     case 'note':
+      if (block.checks) {return <CheckNotice block={block} />}
       return (
         <p data-testid={block.tone === 'error' ? 'reply-error' : 'reply-note'} {...props(styles.caption, block.tone === 'error' && styles.error)}>
           <HighlightedText text={block.text} scopeId={block.id} slot="note" />

@@ -109,6 +109,12 @@ export function useSessionList(enabled: boolean) {
   const memory = useFirstMemory()
   const { unconfirmed: firstPrompts, sessionChanged } = useFirstPrompts()
   const [removals] = useState(createRemovalTracker)
+  // A share or deletion must retire open private controls even when a rail filter excludes the chat.
+  const guard = useRef<{ session: string; close: () => void }>(undefined)
+  const guardPrivateChat = useCallback((session: string, close: () => void) => {
+    guard.current = { session, close }
+    return () => {guard.current = undefined}
+  }, [])
   const [view, setViewState] = useState<SessionView>()
   const [live, setLive] = useState<Page>(empty)
   const [archived, setArchived] = useState<Page>(empty)
@@ -355,6 +361,9 @@ export function useSessionList(enabled: boolean) {
 
   const apply = useEffectEvent((event: Exclude<SessionListEvent, { type: 'ready' }>) => {
     removals.record(event)
+    const watching = guard.current
+    if (watching && (event.type === 'remove' ? watching.session === event.id :
+      watching.session === event.session.id && (event.session.shared || event.session.archived))) {watching.close()}
     if (event.type === 'remove') {
       sessionChanged(event.id, null)
       const wasArchived = archivedStateRef.current[event.id] ?? archivedRef.current.rows.some((row) => row.id === event.id)
@@ -517,6 +526,7 @@ export function useSessionList(enabled: boolean) {
     scopePreference,
     setScopePreference,
     trackCreation: removals.begin,
+    guardPrivateChat,
     unconfirmed,
     sessionChanged,
     loading,
