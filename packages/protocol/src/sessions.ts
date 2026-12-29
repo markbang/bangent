@@ -55,6 +55,15 @@ export type CreateSessionBody = { project?: string }
 
 export type SessionAnswer = { session: SessionSummary }
 
+/** Ongoing schedules in one private chat. Pausing does not extend the original UTC deadline (milliseconds). */
+export type FollowUp = { id: string; version: string; paused: boolean } & (
+  | { kind: 'ci_until_green'; repo: string; pr: number; expires: number }
+  | { kind: 'digest'; daily: string; timeZone: string }
+)
+export type FollowUpsAnswer = { items: Array<FollowUp> }
+/** Only after confirmation, with the opaque version of the schedule the user reviewed. */
+export type FollowUpAction = { id: string; version: string; action: 'pause' | 'resume' | 'cancel' }
+
 /**
  * `GET /api/sessions/:id`: the session's view as the server has folded it, and the cursor to follow it from. `trust` asks the
  * user whether Pi may load the project's own settings, extensions and skills before it starts there.

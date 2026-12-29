@@ -37,13 +37,14 @@ import { FilePanel, PreviewContext } from './file-preview';
 import type { PreviewTarget } from './file-preview';
 import type { FileScope } from './use-file-search'
 import { ShareSessionDialog } from './share-session-dialog'
+import { lastFollowUpActivity } from './follow-ups'
+import { FollowUpsDialog } from './follow-ups-dialog'
 import { LoadingSkeleton, LoadingStatus } from './loading-skeleton'
 import { MessageList } from './message-list'
 import { ReplyEditsContext, sameAnswer } from './reply-edits'
 import type { ReplyEdits } from './reply-edits'
 import { railStyles } from './rail-styles'
 import { ScrollRail } from './scroll-rail'
-import { ScrollThumb } from './scroll-thumb'
 import { ThemeToggle, themeActionLabel, useTheme } from './theme-toggle'
 import { CommandMenu } from './commands'
 import type { ChatCommand } from './commands'
@@ -238,6 +239,8 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   const [scope, setScope] = useState(() => routeProject ?? rail.scopePreference ?? allProjects)
   const [sheetQuery, setSheetQuery] = useState('')
   const [sharingId, setSharingId] = useState<string>()
+  const [followingId, setFollowingId] = useState<string>()
+  const actionsTrigger = useRef<HTMLButtonElement>(null)
   const transcriptSearchInputRef = useRef<HTMLInputElement>(null)
   const transcriptSearchTriggerRef = useRef<HTMLButtonElement>(null)
   const [renameSignal, setRenameSignal] = useState(0)
@@ -353,6 +356,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
     setChoices(undefined)
     setChosenThinking(undefined)
     setSharingId(undefined)
+    setFollowingId(undefined)
     setAttachments([])
     setReferences([])
     setPreview(null)
@@ -417,7 +421,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
       rememberWindow(load.snapshot, load.traceEpoch, transcriptWindow.view, transcriptWindow.base, prompt)
     }
   }, [ready, load, transcriptWindow.view, transcriptWindow.base, reading.waiting, rememberWindow, prompt])
-  const sessionsRef = useRef<HTMLElement>(null)
+  const sessionsRef = useRef<HTMLDivElement>(null)
   const onThreadScroll = () => {
     const pinned = onScroll()
     if (pinned !== undefined && !reading.waiting) {
@@ -473,7 +477,24 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   else if (opening && (ready || opening.id !== activeId)) {setOpening(undefined)}
   const heading = activeSession ?? (opening?.id === activeId && !ready ? opening : undefined)
   const activeLabel = sessionId === undefined ? t('nav.newSession') : heading ? sessionLabel(heading.title, heading.hasMessages, t) : snapshot ? sessionLabel(snapshot.session.title, hasMessages, t) : ''
-  const hasModal = sheetOpen || newProjectOpen || deleteTarget !== null || sharingId !== undefined || commandsOpen
+  const activity = useMemo(() => lastFollowUpActivity(view?.messages), [view?.messages])
+  // The start of a schedule can be outside the snapshot or in a compacted turn. Read its status only on demand.
+  const canFollow = ready && !archived && deleted?.id !== activeId && !(activeSession ?? snapshot?.session)?.shared &&
+    !!(activity || load.snapshot.history.before || load.snapshot.view.messages.some(message => message.role === 'compactionSummary'))
+  const follow = canFollow && followingId === activeId
+  if (followingId && !follow) {setFollowingId(undefined)}
+  const guardPrivateChat = rail.guardPrivateChat
+  useLayoutEffect(() => {
+    if (follow) {return guardPrivateChat(activeId, () => setFollowingId(undefined))}
+  }, [follow, activeId, guardPrivateChat])
+  const followAction = t('follow.title')
+  const openFollowUps = () => setFollowingId(activeId)
+  const closeFollowUps = () => {
+    const trigger = actionsTrigger.current
+    setFollowingId(undefined)
+    requestAnimationFrame(() => {if (isCurrent()) {trigger?.focus({ preventScroll: true })}})
+  }
+  const hasModal = sheetOpen || newProjectOpen || deleteTarget !== null || sharingId !== undefined || commandsOpen || follow
   const covered = hasModal || (stacked && preview !== null) || searchOpen || location !== undefined
   const focusAsk = asks.length > 0 && desk() && !covered && !draft &&
     (document.activeElement === document.body || !!document.activeElement?.closest('footer form'))
@@ -970,7 +991,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
 
   const searchRef = useRef<HTMLInputElement>(null)
   const onShortcut = useEffectEvent((event: KeyboardEvent) => {
-    if (panel || memory.snapshot()?.dialog || event.isComposing || event.defaultPrevented) {return}
+    if (follow || panel || memory.snapshot()?.dialog || event.isComposing || event.defaultPrevented) {return}
     if (event.key === 'PageUp' && event.isTrusted && !covered && !reading.waiting && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
       notePageUp(event.target)
     }
@@ -1019,6 +1040,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   const chatCommands: ReadonlyArray<ChatCommand> = ready && sessionId !== undefined ? [
     ...(canSearch ? [{ value: 'search', label: t('search.open'), icon: 'search' as const, shortcut: '/', run: openTranscriptSearch }] : []),
     filesCommand,
+    ...(canFollow ? [{ value: 'follow-ups', label: followAction, icon: 'rotate-ccw' as const, run: openFollowUps }] : []),
     { value: 'share', label: shareAction, icon: 'share' as const, run: () => setSharingId(activeId) },
     { value: 'download', label: downloadMarkdownAction, icon: 'download' as const, run: () => markdownExport.start('download') },
     { value: 'copy', label: copyMarkdownAction, icon: 'copy' as const, run: () => markdownExport.start('copy') },
@@ -1058,8 +1080,9 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
     </div>
   )
 
-  const list = (filter: string, renameOnMount = false) => (
+  const list = (sheet: boolean) => (
     <ConversationList
+      sheet={sheet}
       projects={projects}
       sessions={visibleSessions}
       unconfirmed={rail.unconfirmed}
@@ -1076,9 +1099,9 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
       archiveOpen={rail.archiveOpen}
       onArchiveOpenChange={rail.setArchiveOpen}
       counts={rail.counts}
-      query={filter}
+      query={sheet ? sheetQuery : query}
       renameSignal={renameSignal}
-      renameOnMount={renameOnMount}
+      renameOnMount={sheet && sheetRename}
       activeId={activeId}
       scope={activeScope}
       onSelectScope={selectScope}
@@ -1132,7 +1155,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
             </p>
             <IconButton label={t('nav.collapseSidebar')} name="panel-left" onClick={() => setCollapsed(true)} />
           </div>
-          <div {...props(styles.sidebarBody)}>
+          <div ref={sessionsRef} {...props(styles.sidebarBody)}>
             <div {...props(styles.search)}>
               <TextInput
                 label={t('nav.searchSessions')}
@@ -1147,12 +1170,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
                 }}
               />
             </div>
-            <div {...props(styles.sessionsWrap)}>
-              <nav aria-label={t('nav.sessions')} ref={sessionsRef} {...props(styles.sessions)}>
-                {list(query)}
-              </nav>
-              <ScrollThumb container={sessionsRef} testId="session-scroll-thumb" />
-            </div>
+            {list(false)}
           </div>
           {globalActions('open-settings')}
         </aside>
@@ -1176,7 +1194,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
               footer={globalActions('open-settings-sheet')}
             >
               <TextInput label={t('nav.searchSessions')} hideLabel placeholder={t('nav.searchSessions')} value={sheetQuery} onChange={(event) => setSheetQuery(event.target.value)} />
-              {list(sheetQuery, sheetRename)}
+              {list(true)}
             </Sheet>
           </div>
           {collapsed ? (
@@ -1248,8 +1266,9 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
             {ready ? <Menu
               align="end"
               triggerTestId="session-actions"
-              trigger={<IconButton label={t('nav.sessionActions')} name="more-horizontal" />}
+              trigger={<IconButton ref={actionsTrigger} label={t('nav.sessionActions')} name="more-horizontal" />}
               items={[
+                ...(canFollow ? [{ label: followAction, icon: 'rotate-ccw' as const }] : []),
                 { label: shareAction, icon: 'share' as const },
                 { label: downloadMarkdownAction, icon: 'download' as const },
                 { label: copyMarkdownAction, icon: 'copy' as const },
@@ -1259,7 +1278,8 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
                 { label: deleteAction, tone: 'danger' as const, icon: 'trash' as const },
               ]}
               onSelect={(item) => {
-                if (item === shareAction) {setSharingId(activeId)}
+                if (item === followAction) {openFollowUps()}
+                else if (item === shareAction) {setSharingId(activeId)}
                 else if (item === downloadMarkdownAction) {markdownExport.start('download')}
                 else if (item === copyMarkdownAction) {markdownExport.start('copy')}
                 else if (item === renameAction) {startRename()}
@@ -1544,6 +1564,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
       </>}
       </PaneGroup>
 
+      {follow && snapshot ? <FollowUpsDialog key={activeId} snapshot={snapshot} activity={activity} close={closeFollowUps} /> : null}
       {sharingId === activeId && sharingId ? <ShareSessionDialog id={sharingId} shared={!!(activeSession ?? snapshot?.session)?.shared} close={() => setSharingId(undefined)} /> : null}
       {filePanel && stacked ? (
         <Dialog fullScreen open title={t('nav.files')} closeLabel={preview?.target ? undefined : t('nav.closeFiles')} onOpenChange={(open) => { if (!open) {closePreview()} }}>

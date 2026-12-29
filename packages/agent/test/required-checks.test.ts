@@ -30,6 +30,8 @@ async function check(pullRequest: JsonObject, summary?: JsonObject, extra: JsonO
   const result = await checkRequired({ client }, '/work', 'demo/project', 42, new AbortController().signal)
   expect(commands[0]).toStartWith("gh api graphql -f query='query(")
   expect(commands[0]).not.toContain('mutation')
+  expect(commands[0]).toContain('detailsUrl url')
+  expect(commands[0]).toContain('targetUrl')
   expect(commands[0]).toEndWith("' -f owner=demo -f name=project -F number=42")
   if (summary) {expect(commands.slice(1)).toEqual(['gh api --method GET repos/demo/project/branches/release%2Flatest'])}
   else {expect(commands).toHaveLength(1)}
@@ -64,7 +66,7 @@ test('waits for a unique run from the same app without guessing from order or ou
   for (const attempts of [[failure, running], [running, failure], [success, failure], [success, success], [failure, failure]]) {
     expect(await check(sample([legacy, ...attempts]))).toBe('pending')
   }
-  expect(await check(sample([{ ...legacy, state: 'FAILURE' }, success, success]))).toEqual({ head, state: 'failed' })
+  expect(await check(sample([{ ...legacy, state: 'FAILURE' }, success, success]))).toEqual({ head, state: 'failed', failures: [{ name: 'unit' }] })
   expect(await check(sample([legacy, success, run('build', 'SUCCESS', 78)]))).toBe('unavailable')
   expect(await check(sample([run('unit'), run('unit', 'SUCCESS', 78), success]))).toBe('unavailable')
   expect(await check(sample([legacy, legacy, success]))).toBe('unavailable')
@@ -72,7 +74,7 @@ test('waits for a unique run from the same app without guessing from order or ou
 
 test('only current unambiguous explicit success counts', async () => {
   for (const conclusion of ['CANCELLED', 'FAILURE', 'SKIPPED', 'NEUTRAL', 'TIMED_OUT']) {
-    expect(await check(sample([legacy, run('build', conclusion)]))).toEqual({ head, state: 'failed' })
+    expect(await check(sample([legacy, run('build', conclusion)]))).toEqual({ head, state: 'failed', failures: [{ name: 'build' }] })
   }
   expect(await check(sample([legacy, { ...run('build'), status: 'IN_PROGRESS', conclusion: null }]))).toBe('pending')
   expect(await check(sample([{ ...legacy, state: 'EXPECTED' }, run('build')]))).toBe('pending')
@@ -82,6 +84,36 @@ test('only current unambiguous explicit success counts', async () => {
   expect(await check({ ...sample(), state: 'MERGED' })).toEqual({ head, state: 'merged' })
   expect(await check({ ...sample(), state: 'CLOSED' })).toEqual({ head, state: 'closed' })
   expect(await check(sample([{ ...legacy, isRequired: false }], { ...rulesOnly, rules: page([]) }))).toEqual({ head, state: 'none' })
+})
+
+test('reports each failed required result once, never a pending, ambiguous or optional detail', async () => {
+  const url = 'https://github.com/demo/project/actions/runs/32/job/9'
+  const targetUrl = 'https://ci.example.test/summary/42'
+  const build = { ...run('build', 'FAILURE'), detailsUrl: 'javascript:ignored', url }
+  const unit = { ...legacy, state: 'ERROR', targetUrl }
+  const optional = { ...run('optional', 'FAILURE'), isRequired: false, detailsUrl: 'https://ci.example.test/other' }
+  expect(await check(sample([optional, build, unit], { ...base, rules: page([rule, rule]) }))).toEqual({
+    head, state: 'failed', failures: [{ name: 'unit', link: targetUrl }, { name: 'build', link: url }],
+  })
+  expect(await check(sample([unit, build, build]))).toEqual({ head, state: 'failed', failures: [{ name: 'unit', link: targetUrl }] })
+  expect(await check(sample([{ ...legacy, state: 'PENDING' }, { ...build, detailsUrl: targetUrl }]))).toEqual({
+    head, state: 'failed', failures: [{ name: 'build', link: targetUrl }],
+  })
+  expect(await check(sample([unit, build, { ...run('build', 'FAILURE', 78), isRequired: false }]))).toEqual({
+    head, state: 'failed', failures: [{ name: 'unit', link: targetUrl }, { name: 'build', link: url }],
+  })
+})
+
+test('unusable metadata cannot hide a failure or turn its name into a link line', async () => {
+  const context = 'build\nhttps://forged.test/page\u202e'
+  const ref = { ...rulesOnly, rules: page([{ ...rule, parameters: { requiredStatusChecks: [{ context, integrationId: 77 }] } }]) }
+  for (const detailsUrl of [null, 3, '', 'javascript:void(0)', 'http://ci.example.test/job', 'https://user:password@ci.example.test/job',
+    'https://ci.example.test/job?token=secret', 'https://ci.example.test/path#secret', 'https://ci.example.test/ghp_token',
+    'https://ci.example.test/job\nhttps://forged.test', 'https://ci.example.test/%0a', 'https://localhost/path', 'https://127.0.0.1/job']) {
+    expect(await check(sample([{ ...run(context, 'FAILURE'), detailsUrl }], ref))).toEqual({
+      head, state: 'failed', failures: [{ name: 'build [redacted]' }],
+    })
+  }
 })
 
 test('partial reads, malformed rules, permission errors and oversized responses never turn green', async () => {

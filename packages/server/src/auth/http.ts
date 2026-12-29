@@ -81,9 +81,9 @@ export function requireOwner(auth: AuthService, access?: PlatformAccess): Middle
       if (!validCsrf) {
         return deny(c, 403, 'csrf', 'The request is missing its CSRF token; reload the page and try again.')
       }
-    } else if (c.req.method === 'GET' && c.req.path === paths.me) {
+    } else if (c.req.method === 'GET' && (c.req.path === paths.me || /^\/api\/sessions\/[^/]+\/follow-ups$/.test(c.req.path))) {
       if ((header !== undefined && !validCsrf) || (generation !== undefined && generation !== signedIn.generation)) {return loginChanged(c)}
-      c.header(loginGenerationHeader, signedIn.generation)
+      if (c.req.path === paths.me) {c.header(loginGenerationHeader, signedIn.generation)}
     }
     if (!signingIn) {signedIn.touch()}
     c.set('user', signedIn.user)

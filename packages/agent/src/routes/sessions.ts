@@ -2,6 +2,8 @@ import { paths } from '@bangent/protocol';
 import type { SessionListPage } from '@bangent/protocol';
 import type { Context } from 'hono';
 import { rmSync } from 'node:fs'
+import { receipts } from '../follow-ups/receipts'
+import { continuous } from '../follow-ups/store'
 import { validDefaultText } from '../pi/project-defaults'
 import { ProjectError } from '../projects/projects'
 import type { SessionQuery } from '../sessions/session-store'
@@ -86,6 +88,33 @@ export function sessionRoutes(app: AgentRoutes, { pi, sessions, deleted }: Route
     const row = owner.create({ cwd: path })
     rail.changed(owner, row.id)
     return c.json({ session: summary(row) }, 201)
+  })
+
+  app.on(['GET', 'POST'], '/api/sessions/:id/follow-ups', async c => {
+    c.header('cache-control', 'private, no-store')
+    assertNoQuery(c)
+    const change = c.req.method === 'POST' ? await readJson(c, '{ "id": string, "version": string, "action": "pause" | "resume" | "cancel" }') : undefined
+    const row = rowOf(c)
+    const queue = sessions.followUps
+    if (!queue.context(row.id)?.admin) {throw new ApiError(404, 'session-not-found', 'Private chat not found.')}
+    const delivered = receipts(row.piSessionFile, hosts.get(row.id))
+    if (change) {
+      const { id, version, action } = change
+      if (Object.keys(change).length !== 3 || typeof id !== 'string' || !id || typeof version !== 'string' || !version ||
+          (action !== 'pause' && action !== 'resume' && action !== 'cancel')) {
+        throw new ApiError(400, 'invalid-body', 'Confirm one follow-up action with its current id and version.')
+      }
+      const watch = queue.list(row.id).find(job => job.id === id)
+      if (!watch || !continuous(watch.plan) || !queue.change(row.id, id, version, action, delivered)) {
+        throw new ApiError(409, 'pi-refused', 'Follow-up changed or ended. Refresh to see the latest state.')
+      }
+    }
+    const items = []
+    for (const { id, version, paused, plan } of queue.visible(row.id, delivered)) {
+      if (plan.kind === 'digest') {items.push({ id, version, paused, kind: plan.kind, daily: plan.daily, timeZone: plan.timeZone })}
+      if (plan.kind === 'ci_until_green') {items.push({ id, version, paused, kind: plan.kind, repo: plan.repo, pr: plan.pr, expires: plan.expires })}
+    }
+    return c.json({ items })
   })
 
   app.post('/api/sessions/:id/result/ack', async (c) => {

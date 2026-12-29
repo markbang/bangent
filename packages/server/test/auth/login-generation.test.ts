@@ -87,6 +87,51 @@ test('the original reply cannot outlive its login, even when the agent has alrea
   expect(denied.headers.get('cache-control')).toContain('no-store')
 })
 
+test('follow-up management requires the original browser login through a slow request and response', async () => {
+  const s = server()
+  const old = binding(await s.signIn(paths.setup))
+  const current = binding(await s.signIn(paths.login))
+  const path = '/api/sessions/session-a/follow-ups'
+  const stale = { ...current, [loginGenerationHeader]: old[loginGenerationHeader] }
+  for (const method of ['GET', 'POST']) {
+    const denied = await s.send(method, path, stale)
+    expect(denied.status).toBe(409)
+    expect(denied.headers.get(loginConflictHeader)).toBe('1')
+    expect((await s.send(method, path, { authorization: `Bearer ${s.access.ownerKey}` })).status).toBe(403)
+  }
+  expect((await s.send('POST', path, { ...current, [csrfHeader]: 'wrong' })).status).toBe(403)
+  const finish = Promise.withResolvers<void>()
+  const body = new ReadableStream<Uint8Array>({ async start(controller) {
+    await finish.promise
+    controller.enqueue(new TextEncoder().encode('{"id":"digest","version":"1","action":"cancel"}'))
+    controller.close()
+  } })
+  const write = s.send('POST', path, current, body)
+  expect((await s.send('POST', paths.revokeLogin, current)).status).toBe(200)
+  finish.resolve()
+  expect((await write).status).toBe(409)
+  expect(s.received).toEqual([])
+  const started = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const app = createChatApp({ auth: s.auth, access: s.access, agent: async () => new Response(new ReadableStream({
+    async start(controller) {
+      started.resolve()
+      await release.promise
+      controller.enqueue(new TextEncoder().encode('{"items":["private schedule"]}'))
+      controller.close()
+    },
+  })) })
+  const read = app.fetch(new Request(origin + path, { headers: old }))
+  await started.promise
+  expect((await s.send('POST', paths.revokeLogin, old)).status).toBe(200)
+  release.resolve()
+  const response = await read
+  expect(response.status).toBe(409)
+  expect(response.headers.get(loginConflictHeader)).toBe('1')
+  expect(response.headers.get('cache-control')).toBe('private, no-store')
+  expect(await response.text()).not.toContain('private schedule')
+})
+
 test('all Cookie writes check the initiating login before reading the body, forwarding, renewing or revoking', async () => {
   let now = 100_000
   const path = join(tempBase(), 'auth.sqlite')

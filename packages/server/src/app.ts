@@ -250,6 +250,10 @@ export function createChatApp({ auth, access, agent, diagnosticsTimeoutMs = DEFA
     await next()
     if (!c.res.headers.get('cache-control')?.includes('no-store')) {c.header('cache-control', 'private, no-store')}
   })
+  app.use('/api/sessions/:id/follow-ups', async (c, next) => {
+    await next()
+    c.header('cache-control', 'private, no-store')
+  })
   app.use('*', requireOwner(auth, access))
   app.get(paths.health, (c) => c.json({ ok: true }))
 
@@ -308,6 +312,24 @@ export function createChatApp({ auth, access, agent, diagnosticsTimeoutMs = DEFA
       return c.json(degradedDiagnostics(startedAt, agentLatencyMs, result.timedOut))
     }
     return c.json(sanitizeAgentDiagnostics(result.body, startedAt, agentLatencyMs))
+  })
+
+  app.on(['GET', 'POST'], '/api/sessions/:id/follow-ups', async c => {
+    const login = currentSession(c)
+    if (!login) {return c.body(null, 403)}
+    const owner = c.get('user').id
+    const current = () => auth.authenticate(login)?.user.id === owner && auth.ownerId() === owner
+    let request = c.req.raw
+    if (request.method === 'POST') {
+      const change = await readJson(c, 'Confirm a follow-up action with its current id and version.')
+      if (!current()) {return loginChanged(c)}
+      request = new Request(request.url, { method: 'POST', body: JSON.stringify(change), signal: request.signal, headers: { 'content-type': 'application/json' } })
+    }
+    const response = await agent(request, owner)
+    if (!response.ok) {return response}
+    const body = await response.arrayBuffer()
+    if (!current()) {return loginChanged(c)}
+    return new Response(body, { headers: response.headers })
   })
 
   app.post('/api/sessions/:id/original-reply', async c => {
