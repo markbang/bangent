@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test'
-import { reloadEvidence } from '../e2e/reading-entry-proof'
+import { reloadEvidence, retired } from '../e2e/reading-entry-proof'
 import type { EntryEvent, Loss } from '../e2e/reading-entry-proof'
 
 const owner = { doc: 9, loader: 2 }
@@ -116,7 +116,53 @@ test('a trusted replacement can start during cookie removal, before the immediat
   expect(reloadEvidence(sequence(events, request, 0, ...command, start), 'clear')?.path).toBe('login-first')
 })
 
+test('a live owner behind the login gate must unmount the chat and keep it unmounted', () => {
+  const { events } = scenario('login-first')
+  const sample = events.findIndex(event => event.kind === 'sample' && event.inert === true)
+  const prefix = events.slice(0, sample).filter(event => !event.kind.startsWith('reload-'))
+  const unmounted = events[sample]
+  const masked = { ...unmounted, noChat: false }
+  const gated = (...samples: Array<EntryEvent>) => retired(sequence([
+    ...prefix, { seq: 0, kind: 'replace-login', ...owner }, { seq: 0, kind: 'gate-enter' }, { seq: 0, kind: 'sample-check' }, ...samples,
+  ]))
+  expect(gated(masked, masked)).toBe(false)
+  expect(gated(masked, unmounted, unmounted)).toBe(true)
+  expect(gated(unmounted, masked, unmounted)).toBe(false)
+})
+
 for (const path of ['session', 'login-first'] as const) {
+  test(`${path}: the owner context can end before unmount, but masking and retirement must be observed`, () => {
+    const { events } = scenario(path, 'clear', true)
+    const lock = events.findIndex(event => event.kind === 'locked')
+    const sample = events.findIndex(event => event.kind === 'sample' && event.inert === true)
+    const exit = events.findIndex(event => event.kind === 'context-end')
+    const returned = events.findIndex(event => event.kind === 'reload-return')
+    const unmounted = events[sample]
+    const masked = { ...unmounted, noChat: false }
+    events[sample] = masked
+    expect(reloadEvidence(sequence(events.slice(0, returned)), 'clear', 'load')?.path).toBe(path)
+    expect(reloadEvidence(sequence(events, exit, 0, masked, masked), 'clear', 'home')?.path).toBe(path)
+    expect(reloadEvidence(sequence(events, exit, 0, unmounted, unmounted), 'clear', 'home')?.path).toBe(path)
+
+    const reject = (at: number, remove: number, ...insert: Array<EntryEvent>) => {
+      expect(() => reloadEvidence(sequence(events, at, remove, ...insert), 'clear', 'home')).toThrow()
+    }
+    reject(events.findIndex(event => event.kind === 'sample'), 1)
+    reject(sample, 1)
+    const early = sequence(events, sample, 1)
+    expect(() => reloadEvidence(sequence(early.events, lock + 1, 0, masked), 'clear', 'home')).toThrow()
+    reject(exit, 1)
+    reject(exit, 1, { ...events[exit], ...login })
+    reject(exit + 1, 0, masked)
+    reject(lock + 1, 0, unmounted)
+    reject(exit, 0, unmounted, masked, unmounted)
+    for (const field of ['inert', 'hidden', 'neutralTitle', 'noTitle', 'noText']) {
+      const exposed = { ...masked, [field]: false }
+      reject(lock + 1, 0, exposed)
+      reject(exit, 0, exposed, masked)
+    }
+  })
+
   test(`${path}: account for the losing request only in a complete competing navigation`, () => {
     const { events } = scenario(path, 'clear', true)
     const reload = events.splice(events.findIndex(event => event.kind === 'start'), 1)[0]

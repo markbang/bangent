@@ -67,10 +67,11 @@ function ownerLoss(events: Array<EntryEvent>, owner: EntryEvent, clear: EntryEve
   const changed = events.filter(event => event.kind === 'bangent:login-changed')
   requireEvidence(changed.length === 1 && belongs(changed[0], owner) && clear.seq < changed[0].seq, 'unconfirmed cookie loss')
   const after = samples.filter(event => event.seq > lock.seq)
-  const cleared = after.find(event => event.noChat === true)
-  requireEvidence(!!cleared && after.some(event => event.seq > ended.seq) && after.every(event => event.inert === true
-    && event.hidden === true && event.neutralTitle === true && event.noText === true && event.noTitle === true
-    && (event.seq < cleared.seq || event.noChat === true)), 'exposed or revived owner workspace')
+  requireEvidence(after.some(event => event.seq > ended.seq) && after.every(event => event.inert === true
+    && event.hidden === true && event.neutralTitle === true && event.noText === true && event.noTitle === true), 'unverified owner masking')
+  // document(0) and the lifetime checks bound these samples at the owner's context-end, which can precede React's unmount.
+  const unmounted = samples.findIndex(event => event.noChat === true)
+  requireEvidence(samples.every((event, i) => event.noChat === (unmounted !== -1 && i >= unmounted)), 'revived owner workspace')
 }
 
 // A load is an intermediate checkpoint. Only the complete stream, including sign-in for cookie loss, can pass.
