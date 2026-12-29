@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { ApiError, createClient, createSessionView } from '@bangent/sdk'
-import type { CustomMessage, FollowUp, FollowUpAction, FollowUpsAnswer } from '@bangent/sdk'
+import type { CustomMessage, FollowUp, FollowUpAction, FollowUpsAnswer, ToolResultMessage } from '@bangent/sdk'
 import { checkLines } from '../src/chat/check-lines'
 import { formatSessionMarkdown } from '../src/chat/export-markdown'
 import { followUpList, lastFollowUpActivity } from '../src/chat/follow-ups'
@@ -78,7 +78,7 @@ test('stale or locked confirmation, lost receipt and contradictory success never
   await list.confirm()
   expect(states.at(-1)).toEqual({ status: 'conflict' })
   expect(writes).toHaveLength(0)
-  for (const status of ['conflict', 'unconfirmed', 'unconfirmed']) {
+  for (const status of ['conflict', 'unconfirmed', 'unconfirmed'] as const) {
     await list.refresh()
     list.review(watch, 'pause', permission())
     await list.confirm()
@@ -192,7 +192,7 @@ test('the visible trace and export use a localized label, not the follow-up payl
     { role: 'assistant', content: [{ type: 'toolCall', id: 'call', name: 'follow_up', arguments: { id: 'private-id' } }], stopReason: 'toolUse', timestamp: 1 },
     { role: 'toolResult', toolCallId: 'call', toolName: 'follow_up', content: [{ type: 'text', text: 'private-id' }], timestamp: 2, isError: false },
   ] })
-  expect(lastFollowUpActivity(view.messages)).toBe(view.messages[1])
+  expect(lastFollowUpActivity(view.messages)).toBe(view.messages[1] as ToolResultMessage)
   expect(JSON.stringify(blocksOf(view))).not.toContain('private-id')
   expect(formatSessionMarkdown({ view, t: translator('zh') })).toContain('跟进安排')
   expect(formatSessionMarkdown({ view })).not.toContain('follow_up')

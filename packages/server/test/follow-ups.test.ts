@@ -1,4 +1,4 @@
-import type { JsonObject } from '@bangent/protocol'
+import type { FollowUpsAnswer, JsonObject } from '@bangent/protocol'
 import { Database } from 'bun:sqlite'
 import { afterEach, expect, test } from 'bun:test'
 import { nextDaily } from '../../agent/src/follow-ups/time'
@@ -89,7 +89,7 @@ test('daily digest delivers only private project excerpts to a live chat, then c
 type Item = { id: string; version: string; paused: boolean }
 const controls = (id: string) => `/api/sessions/${id}/follow-ups`
 const update = (session: string, { id, version }: Item, action: string) =>
-  server.call<{ items: Array<Item> }>('POST', controls(session), { id, version, action })
+  server.call<FollowUpsAnswer>('POST', controls(session), { id, version, action })
 
 test('an overdue project digest stays silent across pause and restart, then resumes on its next local date only', async () => {
   const base = tempBase()
@@ -220,7 +220,7 @@ test('v20 schedules keep the watch deadline, notified head and in-flight lease o
       PRAGMA user_version = 20;`)
   } finally {db.close()}
   server = await boot(base)
-  const { items } = (await server.call<{ items: Array<Item> }>('GET', controls(id))).body
+  const { items } = (await server.call<FollowUpsAnswer>('GET', controls(id))).body
   expect(items).toEqual([
     { id: leased.id, version: expect.any(String), paused: false, kind: 'ci_until_green', repo: 'demo/app', pr: 2, expires },
     { id: daily.id, version: expect.any(String), paused: false, kind: 'digest', daily: '09:00', timeZone: 'UTC' },
