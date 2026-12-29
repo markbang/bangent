@@ -6,7 +6,7 @@ import type { ImageContent, ModelRef, ModelsAnswer, PiCommandInfo, PiStateInfo, 
 import { getSupportedThinkingLevels } from '@earendil-works/pi-ai/compat'
 import { createLocalBashOperations, initTheme } from '@earendil-works/pi-coding-agent';
 import type { AgentSession, AgentSessionEvent, AgentSessionRuntime, BashOperations } from '@earendil-works/pi-coding-agent';
-import { hasReceipt } from '../follow-ups/receipts'
+import { hasReceipt, matchesDelivery } from '../follow-ups/receipts'
 import { catalogModel } from './catalog'
 import { usageOf } from '../usage/entries'
 import type { UsageRecord } from '../usage/entries'
@@ -270,7 +270,7 @@ export class LiveSession {
     for (let i = messages.length - 1; i >= 0; i--) {
       const message = messages[i]
       if (message.role === 'user' || message.role === 'assistant') {return false}
-      if (message.role === 'custom' && message.customType === 'bangent-follow-up') {return message.display && message.details === id}
+      if (message.role === 'custom' && message.customType === 'bangent-follow-up') {return message.display && matchesDelivery(message.details, id)}
     }
     return false
   }
@@ -281,14 +281,15 @@ export class LiveSession {
   }
 
   /** Pi appends synchronously only while idle. */
-  async deliverFollowUp(id: string, content: string): Promise<boolean> {
+  async deliverFollowUp(id: string, content: string, digest?: Array<string>): Promise<boolean> {
     if (this.#closing || this.#resuming || this.#delivery || this.busy || !this.#session.isIdle) {return false}
     const entries = this.#session.sessionManager.getEntries()
     if (!entries.some(entry => entry.type === 'message' && entry.message.role === 'user')) {return false}
     if (this.hasFollowUp(id)) {return true}
     this.#delivery = id
     try {
-      await this.#session.sendCustomMessage({ customType: 'bangent-follow-up', content, display: true, details: id }, { triggerTurn: false })
+      const details = digest ? { delivery: id, digest } : id
+      await this.#session.sendCustomMessage({ customType: 'bangent-follow-up', content, display: true, details }, { triggerTurn: false })
       return true
     } finally {
       this.#delivery = undefined

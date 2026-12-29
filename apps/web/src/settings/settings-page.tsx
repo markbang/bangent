@@ -14,26 +14,21 @@ import { isLocalePreference, useI18n } from '../i18n/locale'
 import { page } from '../page-styles'
 import { useTheme } from '../theme/use-theme'
 import { diagnosticsRows, formatCheckedAt } from './diagnostics'
-import type { DiagnosticsTone } from './diagnostics'
 
 const styles = create({
+  header: { paddingBottom: 0 },
   section: {
-    display: 'flex',
-    flexDirection: 'column',
+    display: 'grid',
+    gridTemplateColumns: 'minmax(0, 1fr)',
+    gap: space.md,
+    marginBlockStart: { default: space.x2l, [breakpoint.compact]: space.xl },
+  },
+  preference: {
+    gridTemplateColumns: { default: `minmax(0, 1fr) ${size.modelPicker}`, [breakpoint.compact]: 'minmax(0, 1fr)' },
+    alignItems: 'center',
     gap: space.sm,
-    paddingBlock: space.xl,
-    borderTopWidth: border.hairline,
-    borderTopStyle: 'solid',
-    borderTopColor: color.hairline,
   },
-  heading: {
-    margin: 0,
-    paddingBottom: space.sm,
-    fontSize: type.headingSize,
-    lineHeight: type.headingLineHeight,
-    fontWeight: type.headingWeight,
-    color: color.ink,
-  },
+  secondary: { borderColor: color.fieldEdge, paddingInline: space.md, flexShrink: 0 },
   /** A three-way choice reads as one control, not as a row that spans the page. */
   control: {
     maxWidth: size.modelPicker,
@@ -42,59 +37,47 @@ const styles = create({
     display: 'grid',
     gridTemplateColumns: { default: 'minmax(0, 1fr) max-content', [breakpoint.compact]: 'minmax(0, 1fr)' },
     alignItems: 'end',
-    gap: space.sm,
-    maxWidth: '42rem',
+    gap: space.md,
   },
-  install: { justifySelf: 'start' },
-  field: { display: 'flex', flexDirection: 'column', gap: space.xs, maxWidth: size.modelPicker },
-  list: { display: 'flex', flexDirection: 'column', gap: space.xs, maxWidth: '42rem', listStyle: 'none', margin: 0, padding: 0 },
-  extension: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: space.md, minHeight: size.control },
-  name: { color: color.ink, fontSize: type.bodySize, overflowWrap: 'anywhere' },
-  detail: { color: color.ink2, fontSize: type.captionSize },
+  install: { paddingBlock: space.sm },
+  field: { display: 'flex', flexDirection: 'column', gap: space.sm, maxWidth: size.modelPicker },
+  loading: { minHeight: size.touchTarget },
+  list: { listStyle: 'none', margin: 0, padding: 0 },
+  listRow: {
+    paddingBlock: space.sm,
+    borderBottomWidth: { default: border.hairline, ':last-child': 0 },
+    borderBottomStyle: 'solid',
+    borderBottomColor: color.hairline,
+  },
+  extension: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: space.md },
+  package: { display: 'flex', alignItems: 'baseline', flexWrap: 'wrap', columnGap: space.sm, overflowWrap: 'anywhere', minWidth: 0 },
+  version: { color: color.ink2 },
   help: { color: color.ink2, fontSize: type.captionSize, lineHeight: type.captionLineHeight, margin: 0 },
-  error: { color: color.bad, fontSize: type.captionSize, lineHeight: type.captionLineHeight, margin: 0 },
+  error: { color: color.bad, fontSize: type.captionSize, lineHeight: type.captionLineHeight, margin: 0, overflowWrap: 'anywhere' },
   diagnosticsActions: {
     display: 'flex',
     alignItems: 'center',
     flexWrap: 'wrap',
-    gap: space.md,
+    justifyContent: 'space-between',
+    gap: space.sm,
   },
   checkedAt: {
-    fontFamily: type.monoFont,
-    fontSize: type.monoSize,
-    lineHeight: type.monoLineHeight,
     fontVariantNumeric: 'tabular-nums',
     color: color.ink2,
   },
-  diagnosticsList: {
-    display: 'flex',
-    flexDirection: 'column',
-    margin: 0,
-    padding: 0,
-    maxWidth: '42rem',
-  },
   diagnosticsRow: {
-    display: 'flex',
+    display: 'grid',
+    gridTemplateColumns: 'minmax(7rem, 1fr) minmax(0, 3fr)',
     alignItems: 'baseline',
-    justifyContent: 'space-between',
-    flexWrap: 'wrap',
     gap: space.sm,
-    paddingBlock: space.sm,
-    borderBottomWidth: border.hairline,
-    borderBottomStyle: 'solid',
-    borderBottomColor: color.hairline,
-  },
-  diagnosticsLabel: {
-    color: color.ink,
-    fontSize: type.bodySize,
-    lineHeight: type.bodyLineHeight,
   },
   diagnosticsValue: {
     display: 'flex',
     alignItems: 'baseline',
     flexWrap: 'wrap',
-    justifyContent: 'flex-end',
-    gap: space.sm,
+    justifyContent: 'space-between',
+    columnGap: space.sm,
+    rowGap: space.xs,
     margin: 0,
     minWidth: 0,
   },
@@ -113,35 +96,23 @@ const styles = create({
     flexShrink: 0,
   },
   diagnosticsDetail: {
-    fontFamily: type.monoFont,
-    fontSize: type.monoSize,
-    lineHeight: type.monoLineHeight,
     fontVariantNumeric: 'tabular-nums',
     color: color.ink2,
     overflowWrap: 'anywhere',
   },
-  toneOk: { color: color.ok },
-  toneWarn: { color: color.ember },
-  toneBad: { color: color.bad },
-  toneMuted: { color: color.ink2 },
-  dotOk: { backgroundColor: color.ok },
-  dotWarn: { backgroundColor: color.ember },
-  dotBad: { backgroundColor: color.bad },
-  dotMuted: { backgroundColor: color.ink3 },
+  ok: { backgroundColor: color.ok },
+  warn: { backgroundColor: color.ember },
+  bad: { backgroundColor: color.bad },
+  muted: { backgroundColor: color.ink2 },
 })
 
-const toneTextStyle = (tone: DiagnosticsTone) =>
-  tone === 'ok' ? styles.toneOk : tone === 'warn' ? styles.toneWarn : tone === 'bad' ? styles.toneBad : styles.toneMuted
-
-const toneDotStyle = (tone: DiagnosticsTone) =>
-  tone === 'ok' ? styles.dotOk : tone === 'warn' ? styles.dotWarn : tone === 'bad' ? styles.dotBad : styles.dotMuted
-
-function Section({ id, title, children }: { id: string; title: string; children: ReactNode }) {
+function Section({ id, title, hint, preference, children }: { id: string; title: string; hint?: string; preference?: boolean; children: ReactNode }) {
   return (
-    <section aria-labelledby={id} {...props(styles.section)}>
-      <h2 id={id} {...props(styles.heading)}>
-        {title}
-      </h2>
+    <section aria-labelledby={id} {...props(styles.section, preference && styles.preference)}>
+      <div>
+        <h2 id={id} {...props(page.heading)}>{title}</h2>
+        {hint && <p {...props(styles.help)}>{hint}</p>}
+      </div>
       {children}
     </section>
   )
@@ -227,17 +198,17 @@ export function SettingsPage() {
 
   return (
     <main data-testid="settings-page" inert={!ready} {...props(page.column, page.document)}>
-      <header {...props(page.header)}>
+      <header {...props(page.header, styles.header)}>
         <h1 {...props(page.title)}>{t('common.settings')}</h1>
         <Link to="/" {...props(page.link, focusRing.ring)}>
           {t('common.backToChat')}
         </Link>
-        <Button variant="quiet" data-testid="sign-out" disabled={!signOut} onClick={signOut}>
+        <Button style={styles.secondary} data-testid="sign-out" disabled={!signOut} onClick={signOut}>
           {t('common.signOut')}
         </Button>
       </header>
 
-      <Section id="settings-appearance" title={t('appearance.title')}>
+      <Section preference id="settings-appearance" title={t('appearance.title')}>
         <SegmentedControl
           labelledBy="settings-appearance"
           options={themeOptions}
@@ -250,7 +221,7 @@ export function SettingsPage() {
         />
       </Section>
 
-      <Section id="settings-language" title={t('common.language')}>
+      <Section preference id="settings-language" title={t('common.language')}>
         <SegmentedControl
           labelledBy="settings-language"
           options={languageOptions}
@@ -261,12 +232,14 @@ export function SettingsPage() {
         />
       </Section>
 
-      <Section id="settings-default-model" title={t('settings.defaultModel')}>
+      <Section preference id="settings-default-model" title={t('settings.defaultModel')} hint={t('settings.defaultModelHint')}>
         <div aria-busy={!settings && !loadError} {...props(styles.field)}>
           {settings || loadError ? (
             <Combobox
               label={t('settings.defaultModel')}
               hideLabel
+              clearLabel={t('settings.clearModel')}
+              showOptionsLabel={t('settings.showModels')}
               placeholder={t('settings.defaultModel')}
               emptyText={t('settings.noModels')}
               options={modelOptions}
@@ -281,24 +254,31 @@ export function SettingsPage() {
               }}
             />
           ) : (
-            <p data-testid="settings-loading" {...props(page.loading)}>
+            <p data-testid="settings-loading" {...props(page.loading, styles.loading)}>
               <span aria-hidden="true"><Spinner pattern="pulse" /></span>
               {t('model.loading')}
             </p>
           )}
-          <p {...props(styles.help)}>{t('settings.defaultModelHint')}</p>
           {(loadError ?? modelError) && <p role="alert" {...props(styles.error)}>{loadError ?? modelError}</p>}
         </div>
       </Section>
 
-      <Section id="settings-diagnostics" title={t('diagnostics.title')}>
+      <section aria-labelledby="settings-diagnostics" {...props(styles.section)}>
         <div {...props(styles.diagnosticsActions)}>
+          <div>
+            <h2 id="settings-diagnostics" {...props(page.heading)}>{t('diagnostics.title')}</h2>
+            {diagnostics ? (
+              <span role="status" data-testid="diagnostics-checked-at" {...props(page.mono, styles.checkedAt)}>
+                {t('diagnostics.checkedAt', { time: formatCheckedAt(diagnostics.checkedAt, resolvedLocale) })}
+              </span>
+            ) : null}
+          </div>
           <Button
-            variant="line"
+            style={styles.secondary}
             data-testid="diagnostics-run"
             aria-busy={diagnosticsBusy}
-            disabled={diagnosticsBusy}
-            onClick={() => void runDiagnostics()}
+            aria-disabled={diagnosticsBusy}
+            onClick={() => { if (!diagnosticsBusy) {void runDiagnostics()} }}
           >
             {diagnosticsBusy ? (
               <>
@@ -307,11 +287,6 @@ export function SettingsPage() {
               </>
             ) : diagnostics ? t('diagnostics.rerun') : t('diagnostics.run')}
           </Button>
-          {diagnostics ? (
-            <span data-testid="diagnostics-checked-at" {...props(styles.checkedAt)}>
-              {t('diagnostics.checkedAt', { time: formatCheckedAt(diagnostics.checkedAt, resolvedLocale) })}
-            </span>
-          ) : null}
         </div>
         {diagnosticsFailed ? (
           <p role="alert" data-testid="diagnostics-error" {...props(styles.error)}>
@@ -319,21 +294,21 @@ export function SettingsPage() {
           </p>
         ) : null}
         {diagnostics ? (
-          <dl data-testid="diagnostics-list" {...props(styles.diagnosticsList)}>
+          <dl data-testid="diagnostics-list" {...props(styles.list)}>
             {diagnosticsRows(diagnostics, t).map((row) => (
               <div
                 key={row.id}
                 data-testid={`diagnostics-item-${row.id}`}
                 data-status={row.rawStatus}
-                {...props(styles.diagnosticsRow)}
+                {...props(styles.listRow, styles.diagnosticsRow)}
               >
-                <dt {...props(styles.diagnosticsLabel)}>{row.label}</dt>
+                <dt>{row.label}</dt>
                 <dd {...props(styles.diagnosticsValue)}>
-                  <span data-testid={`diagnostics-status-${row.id}`} {...props(styles.diagnosticsStatus, toneTextStyle(row.tone))}>
-                    <span aria-hidden="true" {...props(styles.diagnosticsDot, toneDotStyle(row.tone))} />
+                  <span data-testid={`diagnostics-status-${row.id}`} {...props(styles.diagnosticsStatus)}>
+                    <span aria-hidden="true" {...props(styles.diagnosticsDot, styles[row.tone])} />
                     {row.status}
                   </span>
-                  <span data-testid={`diagnostics-detail-${row.id}`} {...props(styles.diagnosticsDetail)}>
+                  <span data-testid={`diagnostics-detail-${row.id}`} {...props(page.mono, styles.diagnosticsDetail)}>
                     {row.detail}
                   </span>
                 </dd>
@@ -341,11 +316,11 @@ export function SettingsPage() {
             ))}
           </dl>
         ) : null}
-      </Section>
+      </section>
 
       <Section id="settings-extensions" title={t('settings.extensions')}>
-        <p {...props(styles.help)}>{t('settings.extensionsHint')}</p>
-        <form onSubmit={(event) => void addExtension(event)} aria-busy={busy !== undefined} {...props(styles.row)}>
+        <p id="extensions-hint" {...props(styles.help)}>{t('settings.extensionsHint')}</p>
+        <form aria-labelledby="settings-extensions" aria-describedby="extensions-hint" onSubmit={(event) => void addExtension(event)} aria-busy={busy !== undefined} {...props(styles.row)}>
           <TextInput label={t('settings.extensionPackage')} value={packageName} onChange={(event) => setPackageName(event.target.value)} placeholder="@scope/pi-extension" />
           <Button type="submit" variant="fill" style={styles.install} disabled={busy !== undefined || !settings || packageName.trim() === ''}>{t('settings.addExtension')}</Button>
         </form>
@@ -357,9 +332,12 @@ export function SettingsPage() {
         ) : null}
         {extensionError && <p role="alert" {...props(styles.error)}>{extensionError}</p>}
         {extensions.length > 0 && <ul {...props(styles.list)}>
-          {extensions.map((extension) => <li key={extension.name} {...props(styles.extension)}>
-            <span><span {...props(styles.name)}>{extension.name}</span> <span {...props(styles.detail)}>{extension.version}</span></span>
-            <Button variant="quiet" disabled={busy !== undefined} onClick={() => void removeExtension(extension)}>{t('common.remove')}</Button>
+          {extensions.map((extension) => <li key={extension.name} {...props(styles.listRow, styles.extension)}>
+            <span {...props(styles.package)}>
+              <span>{extension.name}</span>
+              <span {...props(page.mono, styles.version)}>{extension.version}</span>
+            </span>
+            <Button style={styles.secondary} aria-label={`${t('common.remove')} ${extension.name}`} disabled={busy !== undefined} onClick={() => void removeExtension(extension)}>{t('common.remove')}</Button>
           </li>)}
         </ul>}
       </Section>

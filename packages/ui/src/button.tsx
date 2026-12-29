@@ -18,6 +18,7 @@ export interface ButtonProps extends Omit<ButtonHTMLAttributes<HTMLButtonElement
 
 export const buttonStyles = create({
   base: {
+    WebkitTapHighlightColor: 'transparent',
     appearance: 'none',
     display: 'inline-flex',
     alignItems: 'center',
@@ -41,11 +42,16 @@ export const buttonStyles = create({
     cursor: 'pointer',
   },
   fill: {
-    backgroundColor: { default: color.ink, ':enabled:hover': color.inkHover, ':enabled:active': color.ink },
+    WebkitTapHighlightColor: 'transparent',
+    backgroundColor: {
+      default: color.ink,
+      ':enabled:hover:not(:active)': { default: color.ink, '@media (hover: hover)': color.inkHover },
+      ':enabled:active': color.inkHover,
+      ':enabled:hover:active': { default: color.inkHover, '@media (hover: hover)': color.ink },
+    },
     color: color.surface,
   },
   line: {
-    WebkitTapHighlightColor: 'transparent',
     backgroundColor: {
       default: color.surface,
       ':enabled:hover:not(:active)': { default: color.surface, '@media (hover: hover)': color.surface2 },
@@ -56,7 +62,11 @@ export const buttonStyles = create({
   },
   quiet: {
     paddingInline: space.sm,
-    backgroundColor: { default: 'transparent', ':enabled:hover': color.surface2, ':enabled:active': color.surfacePressed },
+    backgroundColor: {
+      default: 'transparent',
+      ':enabled:hover:not(:active)': { default: 'transparent', '@media (hover: hover)': color.surface2 },
+      ':enabled:active': color.surfacePressed,
+    },
     color: color.ink2,
   },
   iris: {

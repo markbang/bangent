@@ -51,6 +51,13 @@ export function monthLabels(weeks: ReadonlyArray<ReadonlyArray<string | null>>, 
   return starts.filter((start, index) => (starts[index + 1]?.week ?? Infinity) - start.week >= 3)
 }
 
+/** The months in view, counting a week once its day numbers (the column centres) are visible. */
+export function visibleMonths(weeks: ReadonlyArray<ReadonlyArray<string | null>>, left: number, right: number, format: Intl.DateTimeFormat): string {
+  const first = weeks[Math.max(0, Math.round(left))]?.[0]
+  const last = weeks[Math.min(weeks.length, Math.round(right)) - 1]?.filter(Boolean).at(-1)
+  return first && last && first <= last ? format.formatRange(at(first), at(last)) : ''
+}
+
 /** A day as the reader's language writes it, such as `Dec 2, 2026` or `2026年12月2日`. */
 export function dayLabel(date: string, locale: string): string {
   return new Intl.DateTimeFormat(locale, { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'UTC' }).format(at(date))

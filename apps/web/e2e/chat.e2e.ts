@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { expect, test } from '@playwright/test';
 import type { Locator, Page } from '@playwright/test';
@@ -6,7 +6,7 @@ import { iconNames } from '../../../packages/ui/src/icon-names'
 import { parseCursor, previewTextLimit } from '@bangent/sdk'
 import type { PromptBody, SessionHistory } from '@bangent/sdk'
 import { loginOwner, ownerClient, signInAgain } from './owner-client'
-import { e2eWorkspace } from './owner'
+import { e2eRoot, e2eWorkspace } from './owner'
 
 const screenshotDir = process.env.CHAT_UI_SCREENSHOT_DIR ?? join(process.cwd(), 'docs/spikes/artifacts/chat-ui')
 
@@ -399,9 +399,18 @@ test('browse the project in the file panel and read a text file', async ({ page 
   mkdirSync(join(project, 'src'), { recursive: true })
   writeFileSync(join(project, 'src/answer.ts'), 'export const answer = 42\n')
   await send(page, 'hello files')
+  await expect(lastAssistantText(page)).toHaveText('ack: hello files')
+  const input = composerInput(page)
+  await input.fill('keep my draft')
   const toggle = page.getByRole('button', { name: 'Open files' })
+  const paneWidth = (id: string) => page.locator(`#${id}-pane`).evaluate(node => node.getBoundingClientRect().width)
+  await expect.poll(() => paneWidth('sessions')).toBeCloseTo(256, 0)
   await toggle.click()
   const panel = page.getByRole('region', { name: 'Files' })
+  await expect(panel).toBeVisible()
+  await expect.poll(() => paneWidth('sessions')).toBeCloseTo(256, 0)
+  await expect(page.getByTestId('sidebar-footer').getByRole('button', { name: 'Usage' })).toBeInViewport({ ratio: 1 })
+  expect((await page.locator('main header').first().boundingBox())!.width).toBeLessThanOrEqual(768)
   for (const [label, pane, delta] of [['Resize sessions pane', '#sessions-pane', 60], ['Resize files pane', '#files-pane', -60]] as const) {
     const handle = page.getByRole('separator', { name: label })
     const bounds = (await handle.boundingBox())!
@@ -423,9 +432,26 @@ test('browse the project in the file panel and read a text file', async ({ page 
   await shot(page, 'file-panel-desktop')
   await panel.getByRole('button', { name: 'All files' }).click()
   await expect(panel.getByRole('textbox', { name: 'Search files' })).toHaveValue('')
-  await panel.getByRole('button', { name: 'Close files' }).click()
+  const railWidth = await paneWidth('sessions')
+  const filesWidth = await paneWidth('files')
+  const close = panel.getByRole('button', { name: 'Close files' })
+  await close.click()
   await expect(panel).toHaveCount(0)
   await expect(toggle).toBeFocused()
+  await expect.poll(() => paneWidth('sessions')).toBeCloseTo(railWidth, 0)
+  await toggle.click()
+  await expect.poll(() => paneWidth('sessions')).toBeCloseTo(railWidth, 0)
+  await expect.poll(() => paneWidth('files')).toBeCloseTo(filesWidth, 0)
+  await page.setViewportSize({ width: 900, height: 800 })
+  await expect.poll(() => paneWidth('chat')).toBeGreaterThanOrEqual(319.9)
+  await expect.poll(() => paneWidth('files')).toBeGreaterThanOrEqual(219.9)
+  for (const action of [page.getByTestId('session-search'), input, close]) {
+    await expect(action).toBeInViewport({ ratio: 1 })
+  }
+  await expectNoHorizontalOverflow(page)
+  await close.click()
+  await expect(toggle).toBeFocused()
+  await expect(input).toHaveValue('keep my draft')
 })
 
 test("an edit shows Pi's diff with its signs", async ({ page }) => {
@@ -551,9 +577,13 @@ test("the model's error ends the reply in place", async ({ page }) => {
 
 test('review only the requested question from the draft, without opening or reading a chat', async ({ page, context }) => {
   const other = await context.newPage()
-  const task = async (gate: string) => {
+  const next = join(e2eRoot, 'next-reply.json')
+  const prompts = { East: '以后集合通知统一写「Meet at East」。', West: 'Please use “Meet at West” on future notices.' }
+  const task = async (gate: keyof typeof prompts) => {
     await other.goto('/?project=app')
-    await send(other, `[[project_default: {"action":"add","text":"Meet at ${gate}"}]]`)
+    const projectDefault = { action: 'add', text: `Meet at ${gate}`, language: gate === 'East' ? 'zh' : 'en' }
+    writeFileSync(next, JSON.stringify({ projectDefault }))
+    await send(other, prompts[gate])
     await expect(other.getByTestId('ask-yes')).toBeVisible()
     return sessionReady(other)
   }
@@ -569,6 +599,8 @@ test('review only the requested question from the draft, without opening or read
     await page.goto('/?project=app')
     const review = page.getByRole('button', { name: /^Needs input \d+$/ })
     await expect(review).toHaveText('Needs input 1')
+    await expect(review).toHaveCSS('outline-style', 'none')
+    const rest = await review.evaluate(button => getComputedStyle(button).color)
     const input = composerInput(page)
     await input.fill('@READ')
     await page.getByRole('option', { name: 'README.md', exact: true }).click()
@@ -582,10 +614,17 @@ test('review only the requested question from the draft, without opening or read
     await review.press('Enter')
     const dialog = page.getByRole('dialog')
     const detail = dialog.getByTestId('ask-detail')
-    await expect(detail).toContainText('Meet at East')
+    const quote = dialog.locator('blockquote')
+    const question = dialog.getByTestId('ask-question')
+    await expect(quote).toHaveText(prompts.East)
+    await expect(question).toHaveText('今后在这个项目里沿用？')
+    await expect(detail).toHaveText('app · 仅限私有对话\n\nMeet at East')
+    await expect(dialog.getByTestId('ask-yes')).toHaveText('Yes')
     expect(reads).toEqual([`/api/sessions/${east}`])
     await dialog.getByRole('button', { name: 'Next chat' }).click()
-    await expect(detail).toContainText('Meet at West')
+    await expect(quote).toHaveText(prompts.West)
+    await expect(question).toHaveText('Use by default in this project?')
+    await expect(detail).toHaveText('app · Private chats only\n\nMeet at West')
     expect(reads).toEqual([`/api/sessions/${east}`, `/api/sessions/${west}`])
     await dialog.getByTestId('ask-no').press('Enter')
     await expect(dialog).toContainText('Response received.')
@@ -597,6 +636,9 @@ test('review only the requested question from the draft, without opening or read
     await expect(detail).toContainText('Meet at East')
     await dialog.getByTestId('ask-no').press('Escape')
     await expect(review).toBeFocused()
+    await expect(review).toHaveCSS('outline-style', 'solid')
+    await expect(review).not.toHaveCSS('outline-color', rest)
+    await expect(review).toHaveCSS('color', rest)
     await review.press('Enter')
     await expect(detail).toContainText('Meet at East')
     await other.bringToFront()
@@ -613,6 +655,7 @@ test('review only the requested question from the draft, without opening or read
     await expect(page.getByRole('button', { name: 'Remove reference to README.md' })).toBeVisible()
     expect(posts).toEqual([expect.stringContaining(`/api/sessions/${west}/ui/`)])
   } finally {
+    rmSync(next, { force: true })
     await other.close()
   }
 })
@@ -3116,6 +3159,9 @@ for (const [width, height] of [[1440, 900], [768, 1024], [390, 844]] as const) {
       const report = '本周进展：联调完成。\n下周计划：验收。'
       const draft = '请接着写交付/周报.md，补充验收时间。'
       mkdirSync(dir, { recursive: true })
+      const longName = `冬季潮间带调查_${'transect_'.repeat(9)}v03.txt`
+      const longLine = 'NW-001\t0.34m\t55%\t'.repeat(16)
+      writeFileSync(join(dir, longName), longLine)
       writeFileSync(join(dir, '周报.md'), report)
       writeFileSync(join(dir, 'index.html'), '<link rel="stylesheet" href="report.css"><h1>Weekly report</h1>')
       writeFileSync(join(dir, 'report.css'), 'h1 { color: rgb(30, 80, 120) }')
@@ -3142,6 +3188,23 @@ for (const [width, height] of [[1440, 900], [768, 1024], [390, 844]] as const) {
       await panel.getByRole('button', { name: '交付', exact: true }).click()
       await expect(panel.getByRole('button', { name: '周报.md' })).toBeVisible()
       await shot(page, `${viewport}-tree`)
+      const file = panel.getByRole('button', { name: longName, exact: true })
+      const tree = panel.getByRole('list', { name: 'Project files' })
+      await expect(file).toBeVisible()
+      expect(await tree.evaluate(node => node.scrollWidth - node.clientWidth)).toBe(0)
+      if (width < 900) {
+        await expect(file).toHaveCSS('-webkit-tap-highlight-color', 'rgba(0, 0, 0, 0)')
+        expect((await file.boundingBox())!.height).toBeGreaterThanOrEqual(44)
+        await file.tap()
+      } else {await file.click()}
+      const path = `交付/${longName}`
+      await expect(panel.getByRole('heading')).toHaveText(path)
+      await expect(panel.getByRole('heading')).toBeFocused()
+      const preview = panel.getByRole('group', { name: path })
+      await expect(preview).toHaveText(longLine)
+      expect(await preview.evaluate(node => { node.scrollLeft = node.scrollWidth; return node.scrollLeft })).toBeGreaterThan(0)
+      await expectNoHorizontalOverflow(page)
+      await panel.getByRole('button', { name: 'All files' }).click()
       await panel.getByRole('button', { name: '周报.md' }).click()
       await expect(panel.getByRole('group', { name: '交付/周报.md' })).toHaveText(report)
       await expectNoHorizontalOverflow(page)

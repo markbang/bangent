@@ -12,13 +12,14 @@ import type { SignOutState } from './sign-out'
 const styles = create({
   main: {
     maxWidth: size.dialogWidth,
-    paddingBlockStart: { default: `calc(${space.x4l} + env(safe-area-inset-top))`, [breakpoint.compact]: `calc(${space.x2l} + env(safe-area-inset-top))` },
+    paddingBlockStart: `calc(clamp(${space.x2l}, 10svh, ${space.x4l} * 2) + env(safe-area-inset-top))`,
     paddingBlockEnd: { default: `calc(${space.x4l} + env(safe-area-inset-bottom))`, [breakpoint.compact]: `calc(${space.x2l} + env(safe-area-inset-bottom))` },
   },
   title: {
     margin: 0,
-    paddingTop: space.xl,
-    paddingBottom: space.x2l,
+    paddingTop: space.lg,
+    paddingBottom: space.xl,
+    textWrap: 'balance',
   },
   form: {
     display: 'flex',
@@ -26,10 +27,15 @@ const styles = create({
     gap: space.lg,
   },
   actions: {
-    paddingTop: space.md,
+    display: 'flex',
+    flexDirection: 'column',
+    gap: space.md,
   },
+  secondary: { borderColor: color.fieldEdge },
+  submit: { marginTop: space.sm, paddingBlock: space.sm },
   error: {
     margin: 0,
+    overflowWrap: 'anywhere',
     fontSize: type.captionSize,
     lineHeight: type.captionLineHeight,
     color: color.bad,
@@ -51,9 +57,14 @@ export function SignOutPage({ state }: { state: SignOutState }) {
     <main {...props(page.column, styles.main)}>
       <BrandMark />
       <h1 aria-live="polite" {...props(page.title, styles.title)}>{title}</h1>
-      {state === 'uncertain' ? <Button autoFocus variant="fill" onClick={retrySignOut}>{t('auth.retrySignOut')}</Button> : null}
       {state !== 'pending' ? (
-        <Button autoFocus={state !== 'uncertain'} variant={state === 'uncertain' ? 'quiet' : 'fill'} onClick={() => window.location.replace('/login?reauth=1')}>{t('auth.signInAgain')}</Button>
+        <div {...props(styles.actions)}>
+          {state === 'uncertain' ? <Button autoFocus variant="fill" onClick={retrySignOut}>{t('auth.retrySignOut')}</Button> : null}
+          <Button autoFocus={state !== 'uncertain'} variant={state === 'uncertain' ? 'line' : 'fill'} style={state === 'uncertain' && styles.secondary}
+            onClick={() => window.location.replace('/login?reauth=1')}>
+            {t('auth.signInAgain')}
+          </Button>
+        </div>
       ) : null}
     </main>
   )
@@ -93,11 +104,9 @@ export function AuthPage({ title, action, testId, onSubmit, ready = true, childr
       <h1 {...props(page.title, styles.title)}>{title}</h1>
       <form method="post" onSubmit={submit} {...props(styles.form)}>
         {children}
-        <div {...props(styles.actions)}>
-          <Button type="submit" variant="fill" data-testid={`${testId}-submit`} disabled={!ready || busy}>
-            {action}
-          </Button>
-        </div>
+        <Button type="submit" variant="fill" style={styles.submit} data-testid={`${testId}-submit`} disabled={!ready || busy} aria-busy={busy}>
+          {action}
+        </Button>
         {error === undefined ? null : (
           <p role="alert" data-testid={`${testId}-error`} {...props(styles.error)}>
             {error}

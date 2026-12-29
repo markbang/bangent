@@ -1,5 +1,6 @@
-import { Button, Disclosure, Spinner } from '@bangent/ui'
-import { border, breakpoint, color, radius, space, type } from '@bangent/ui/tokens.stylex'
+import { Button, Disclosure, focusRing, Spinner } from '@bangent/ui'
+import { border, breakpoint, color, radius, size, space, type } from '@bangent/ui/tokens.stylex'
+import { Link } from '@tanstack/react-router'
 import { answerEditText } from '@bangent/sdk'
 import type { AnswerAction, SessionView } from '@bangent/sdk'
 import { create, props } from '@stylexjs/stylex'
@@ -88,6 +89,23 @@ const styles = create({
     overflowWrap: 'anywhere',
   },
   check: { maxWidth: '100%', paddingInline: 0, verticalAlign: 'middle', color: color.iris },
+  digest: { display: 'flex', flexDirection: 'column', gap: space.lg, margin: 0, padding: 0, listStyle: 'none' },
+  source: {
+    boxSizing: 'border-box',
+    minWidth: size.touchTarget,
+    maxWidth: '100%',
+    verticalAlign: 'middle',
+    alignItems: 'flex-end',
+    marginInlineStart: `calc(${space.xs} * -1)`,
+    paddingBlock: space.xs,
+    borderRadius: radius.sm,
+    fontWeight: type.controlWeight,
+    color: { default: color.iris, ':active': color.ink },
+    backgroundColor: { default: 'transparent', ':active': color.surfacePressed },
+    textDecorationThickness: { default: border.hairline, ':hover': border.rule, ':active': border.rule },
+    WebkitTapHighlightColor: 'transparent',
+  },
+  sourcePressed: { backgroundColor: color.surfacePressed, color: color.ink },
   error: { color: color.bad },
   notice: { marginBlock: space.sm },
   actions: { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: space.sm },
@@ -172,6 +190,33 @@ function OriginalReply({ session, id, children }: { session: string; id: string;
   </>
 }
 
+function DigestNotice({ block }: { block: Extract<Block, { kind: 'note' }> }) {
+  const [pressed, setPressed] = useState<string>()
+  const search = useTranscriptSearch()
+  const range = search?.messageId === block.id && search.slot === 'note' ? search.range : undefined
+  const lines = block.text.split('\n')
+  const marked = renderHighlightedLines(lines, range)
+  return <div data-testid="reply-note" {...props(styles.text)}>
+    <p lang={lines[0] === '项目日报' ? 'zh' : 'en'} {...props(styles.caption)}>{marked[0]}</p>
+    <ul role="list" {...props(styles.digest)}>
+      {block.digest?.map((sessionId, index) => <li key={sessionId}>
+        <Link to="/s/$sessionId" params={{ sessionId }}
+          {...props(page.link, styles.text, styles.source, pressed === sessionId && styles.sourcePressed, focusRing.ring)}
+          onPointerDown={event => {
+            if (event.isPrimary && event.pointerType === 'touch') {setPressed(sessionId)}
+          }}
+          onPointerCancel={() => setPressed(undefined)}
+          onPointerLeave={() => setPressed(undefined)}
+          onPointerUp={() => setPressed(undefined)}
+        >
+          <bdi>{marked[2 * index + 1]}</bdi>
+        </Link>
+        <p dir="auto" {...props(styles.text)}>{marked[2 * index + 2]}</p>
+      </li>)}
+    </ul>
+  </div>
+}
+
 function CheckNotice({ block }: { block: Extract<Block, { kind: 'note' }> }) {
   const search = useTranscriptSearch()
   const lines = block.checks ?? []
@@ -220,6 +265,7 @@ function AssistantBlock({ block, last, running, sessionId }: { block: Exclude<Bl
     case 'summary':
       return <Collapsed testId="summary" label={block.title} text={block.text} blockId={block.id} />
     case 'note':
+      if (block.digest && sessionId) {return <DigestNotice block={block} />}
       if (block.checks) {return <CheckNotice block={block} />}
       return (
         <p data-testid={block.tone === 'error' ? 'reply-error' : 'reply-note'} {...props(styles.caption, block.tone === 'error' && styles.error)}>

@@ -9,7 +9,7 @@ import { firstDue, formatDue } from './time'
 
 const parameters = Type.Object({
   action: Type.Enum(['list', 'pause', 'resume', 'cancel', 'reminder', 'digest', 'ci', 'ci_until_green'] as const),
-  id: Type.Optional(Type.String({ description: 'Exact follow-up id from list, for pause, resume or cancel.' })),
+  id: Type.Optional(Type.String({ description: 'Exact follow-up id from list, for pause, resume, cancel or changing the time of an existing digest.' })),
   language: Type.Optional(Type.Enum(['zh', 'en'] as const)),
   text: Type.Optional(Type.String({ maxLength: 500, description: 'One-time reminder text, in the user’s language. No secrets.' })),
   delayMinutes: Type.Optional(Type.Integer({ minimum: 1 })),
@@ -54,7 +54,7 @@ function describe(plan: Plan, due: number) {
   switch (plan.kind) {
     case 'ci': return `${plan.repo}#${plan.pr} · ${zh ? '每两分钟检查 CI，最长 24 小时' : 'Check CI every two minutes for up to 24 hours'}`
     case 'ci_until_green': return `${plan.repo}#${plan.pr} · ${zh ? '每两分钟只读检查，最长 24 小时。失败后继续跟踪，直到当前提交的必跑检查全部通过。不合并。' : 'Read-only every two minutes for up to 24 hours. Keep watching after failures until all required checks pass on the current commit. Never merge.'}`
-    case 'digest': return `${zh ? '每天将其他私有对话中的近期回复摘录保存到此对话' : 'Save daily excerpts of recent replies from other private project chats here'} · ${plan.daily} ${plan.timeZone}`
+    case 'digest': return `${zh ? '有新回复时，将同项目其他私聊的标题和摘录保存到此对话' : 'Save titles and excerpts here when other private project chats have new replies'} · ${plan.daily} ${plan.timeZone}`
     case 'reminder': {
       const date = new Intl.DateTimeFormat(zh ? 'zh-CN' : 'en-GB', { timeZone: plan.timeZone, dateStyle: 'medium', timeStyle: 'medium', hour12: false })
       return `${date.format(due)} · ${plan.timeZone}\n${plan.text}`
@@ -106,6 +106,7 @@ export function followUpExtension(store: FollowUps, sessionId: () => string, red
       promptSnippet: 'Schedule, list or cancel follow-ups. Pause or resume a daily project digest or continuing CI watch.',
       promptGuidelines: [
         'Ask which PR if unclear. For “CI 跑完告诉我” use ci once. For “盯到必跑检查全绿” use ci_until_green. Never silently change or replace an existing watch.',
+        'To change a digest time, use digest with its existing id and the new daily time. Do not cancel and recreate it.',
         'Only make changes on explicit user request. List first to get exact ids, current state and local time. Pause/resume only digest or ci_until_green. Pausing preserves the original 24-hour watch limit. Cancel removes the schedule. Set language to match the user. Never claim success without a confirmed tool result.',
       ],
       async execute(_call, input, signal, _update, ctx) {
@@ -133,6 +134,16 @@ export function followUpExtension(store: FollowUps, sessionId: () => string, red
           if (!await confirm(title, message)) {return reply('Not confirmed. No changes made.')}
           if (!store.change(session, item.id, item.version, action, delivered)) {throw new Error('Follow-up changed or ended. No changes made. List follow-ups again.')}
           return reply({ pause: 'Paused.', resume: 'Resumed.', cancel: 'Cancelled.' }[action])
+        }
+        if (action === 'digest' && input.id !== undefined) {
+          const item = store.list(session).find(job => job.id === input.id)
+          if (item?.plan.kind !== 'digest') {throw new Error('No such digest in this chat. List follow-ups first.')}
+          const { plan, due } = schedule({ ...input, language: input.language ?? item.plan.language }, item.plan.timeZone, false, now)
+          if (plan.kind !== 'digest') {throw new Error('Expected a digest.')}
+          const title = plan.language === 'zh' ? '更改日报时间？' : 'Change digest time?'
+          if (!await confirm(title, describe(plan, due))) {return reply('Not confirmed. No changes made.')}
+          if (!store.change(session, item.id, item.version, plan, delivered)) {throw new Error('Follow-up changed or ended. List follow-ups again.')}
+          return reply(`Updated ${item.id}: ${describe(plan, due)}`)
         }
         const { plan, due } = schedule(input, context.zone, !!context.admin && remote, now)
         if (plan.kind === 'reminder') {plan.text = redact(plan.text)}

@@ -41,6 +41,64 @@ test('system appearance follows the device; an override survives reload and rese
   await expect(body).toHaveCSS('background-color', light)
 })
 
+test.describe('touch settings', () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
+
+  test('refresh keeps keyboard focus and a failed check leaves the last result readable', async ({ page }) => {
+    await page.goto('/settings')
+    await expect(page.getByTestId('settings-model')).toBeVisible()
+    const run = page.getByTestId('diagnostics-run')
+    await run.focus()
+    const idle = await run.evaluate(button => getComputedStyle(button).backgroundColor)
+    await page.keyboard.down('Space')
+    await expect(run).not.toHaveCSS('background-color', idle)
+    await page.keyboard.up('Space')
+    const result = page.getByTestId('diagnostics-list')
+    await expect(result).toBeVisible({ timeout: 10_000 })
+    await expect(run).toBeFocused()
+    const report = await result.innerText()
+    await page.route('**/api/settings/diagnostics', route => route.fulfill({ status: 503 }), { times: 1 })
+    await page.keyboard.press('Enter')
+    await expect(page.getByTestId('diagnostics-error')).toBeVisible()
+    await expect(result).toHaveText(report, { useInnerText: true })
+    await expect(run).toBeFocused()
+  })
+
+  test('switch languages, install a long package and remove only that row', async ({ page }) => {
+    const name = `@example/pi-${'long'.repeat(16)}`
+    const other = { name: 'pi-local', version: '1.0.0' }
+    const writes: Array<{ method: string; name: string }> = []
+    await page.route('**/api/settings/extensions', route => {
+      const request = route.request()
+      const method = request.method()
+      if (method !== 'GET') {writes.push({ method, name: request.postDataJSON().name })}
+      return route.fulfill({ json: { extensions: method === 'POST' ? [other, { name, version: '2.0.0' }] : [other] } })
+    })
+    await page.goto('/settings')
+    await expect(page.getByTestId('settings-model')).toBeVisible()
+    const chinese = page.getByRole('radio', { name: '中文' })
+    await chinese.tap()
+    await expect(chinese).toBeChecked()
+    await expect(page.getByRole('button', { name: '显示模型列表' })).toBeVisible()
+    const field = page.getByLabel('npm 包名')
+    await field.fill(name)
+    const install = page.getByRole('button', { name: '安装扩展' })
+    await install.tap()
+    await expect(field).toHaveValue('')
+    const remove = page.getByRole('button', { name: `移除 ${name}`, exact: true })
+    for (const target of [chinese, field, install, remove, page.getByTestId('sign-out')]) {
+      await expect(target).toHaveCSS('-webkit-tap-highlight-color', 'rgba(0, 0, 0, 0)')
+      const { width, height } = await target.evaluate(element => element.getBoundingClientRect())
+      expect(Math.min(width, height)).toBeGreaterThanOrEqual(44)
+    }
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0)
+    await remove.tap()
+    await expect(remove).toHaveCount(0)
+    await expect(page.getByRole('button', { name: '移除 pi-local' })).toBeEnabled()
+    expect(writes).toEqual([{ method: 'POST', name }, { method: 'DELETE', name }])
+  })
+})
+
 test('a scoped preview keeps its palette in lists, menus and dialogs; sample changes stay in that pane', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.emulateMedia({ colorScheme: 'light' })

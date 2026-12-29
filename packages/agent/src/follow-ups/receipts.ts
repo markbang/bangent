@@ -2,8 +2,12 @@ import { parseSessionEntries } from '@earendil-works/pi-coding-agent'
 import { readFileSync } from 'node:fs'
 import type { LiveSession } from '../pi/live-session'
 
+export function matchesDelivery(details: unknown, delivery: string) {
+  return details === delivery || (!!details && typeof details === 'object' && 'delivery' in details && details.delivery === delivery)
+}
+
 export function hasReceipt(entries: ReadonlyArray<{ type: string; customType?: string; details?: unknown }>, delivery: string) {
-  return entries.some(entry => entry.type === 'custom_message' && entry.customType === 'bangent-follow-up' && entry.details === delivery)
+  return entries.some(entry => entry.type === 'custom_message' && entry.customType === 'bangent-follow-up' && matchesDelivery(entry.details, delivery))
 }
 
 // Only consult a cold transcript for a possible interrupted append. Listing schedules never starts Pi.

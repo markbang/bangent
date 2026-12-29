@@ -81,6 +81,25 @@ describe('a session is the CLI in a project directory', () => {
       return next.view.running ? undefined : next
     })
     expect(assistantText(done.view)).toContain('w59')
+    expect(assistantText(done.view)).not.toContain('\n')
+  }, 30_000)
+
+  test('a slow start keeps the first delta private and becomes readable on the second, before Stop', async () => {
+    const server = await start()
+    const id = await server.session()
+    const from = await server.snapshot(id)
+    await server.prompt(id, 'Hello [[slow-start]]')
+    const updates: Array<{ waiting: boolean; delta: string }> = []
+    const first = await follow(server, id, (view, record) => {
+      if (record.type !== 'message_update' || record.assistantMessageEvent.type !== 'text_delta') {return false}
+      updates.push({ waiting: view.awaitingResponse, delta: record.assistantMessageEvent.delta })
+      return updates.length === 2
+    }, { from })
+    expect(updates).toEqual([{ waiting: true, delta: '' }, { waiting: false, delta: 'w0\nw1 ' }])
+    expect(first.view).toMatchObject({ running: true, streaming: { content: [{ text: 'w0\nw1 ' }] } })
+    expect((await server.call('POST', `/api/sessions/${id}/abort`, {})).body).toEqual({ ok: true })
+    const stopped = await follow(server, id, settled, { from: { ...from, view: first.view, cursor: first.last } })
+    expect(stopped.view.messages.at(-1)).toMatchObject({ role: 'assistant', stopReason: 'aborted' })
   }, 30_000)
 
   test('a client that comes back with its last event id continues where it was, without a gap or a repeat', async () => {

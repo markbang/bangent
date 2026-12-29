@@ -1,6 +1,6 @@
 import type { FollowUpsAnswer, JsonObject } from '@bangent/protocol'
 import { Database } from 'bun:sqlite'
-import { afterEach, expect, test } from 'bun:test'
+import { afterEach, expect, setSystemTime, test } from 'bun:test'
 import { nextDaily } from '../../agent/src/follow-ups/time'
 import { deliverNext } from '../../agent/src/follow-ups/worker'
 import { agentDirOf, assistantText, boot, cleanup, follow, put, settled, tempBase } from './helpers'
@@ -8,6 +8,7 @@ import type { Booted } from './helpers'
 
 let server: Booted
 afterEach(async () => {
+  setSystemTime()
   await server?.close()
   cleanup()
 })
@@ -66,6 +67,7 @@ test('daily digest delivers only private project excerpts to a live chat, then c
   const other = await server.session('Atlas')
   const shared = await server.session('Atlas')
   await chat(other, '[[echo]] 选址杭州')
+  await server.call('PATCH', `/api/sessions/${other}`, { title: '会场选择' })
   await chat(await server.session('Other'), '[[echo]] 跨项目')
   await chat(shared, '[[echo]] 公开的对话')
   await server.call('PATCH', `/api/sessions/${shared}`, { shared: true })
@@ -76,7 +78,8 @@ test('daily digest delivers only private project excerpts to a live chat, then c
   const { view, records } = await follow(server, id, view => view.resultId === job.delivery, { from })
   expect(records.some(record => record.type === 'agent_start')).toBe(false)
   expect(view.running).toBe(false)
-  expect(await notes(id)).toEqual(['项目日报 · 最近 24 小时的回复摘录\n• 选址杭州'])
+  expect(await notes(id)).toEqual(['项目日报\n会场选择\n选址杭州'])
+  expect(view.messages.at(-1)).toMatchObject({ role: 'custom', details: { delivery: job.delivery, digest: [other] } })
   const [next] = server.store.followUps.list(id)
   expect(next.due).toBe(job.due + 86_400_000)
   expect(next.delivery).not.toBe(job.delivery)
@@ -128,14 +131,152 @@ test('an overdue project digest stays silent across pause and restart, then resu
   expect(from.view.resultId).toBeUndefined()
   expect(await notes(id)).toEqual([])
   expect(await tick(next.due)).toBe(true)
-  const { records } = await follow(server, id, view => view.resultId === next.delivery, { from })
-  expect(records.some(record => record.type === 'agent_start')).toBe(false)
-  expect(await notes(id)).toEqual(['Project digest · No new replies in other recent chats in the last 24 hours.'])
+  expect(await server.snapshot(id)).toEqual(from)
+  expect(await notes(id)).toEqual([])
+  const [advanced] = server.store.followUps.list(id)
+  expect(advanced.due).toBe(nextDaily(next.due, plan.daily, plan.timeZone))
+  expect(await tick(next.due + 120_000)).toBe(false)
   const cancelled = await update(id, resumed.body.items[0], 'cancel')
   expect(cancelled).toEqual({ status: 200, body: { items: [] } })
   expect(await tick(next.due + 86_400_000)).toBe(false)
   expect((await update(id, item, 'resume')).status).toBe(409)
 }, 20_000)
+
+const daily = { kind: 'digest', daily: '07:00', language: 'en', timeZone: 'UTC' } as const
+
+test('a retimed digest remembers Pi entries, not just chat, text or millisecond, across pauses and restarts', async () => {
+  const base = tempBase()
+  server = await boot(base)
+  const id = await server.session()
+  const source = await server.session()
+  await chat(id, 'daily updates')
+  const at = Date.now() + 60_000
+  setSystemTime(at)
+  await chat(source, '[[echo]] open')
+  await server.call('PATCH', `/api/sessions/${source}`, { title: 'Release' })
+  const digest = server.store.followUps.add(id, daily, at)
+  await tick(at)
+  const note = 'Project digest\nRelease\nopen'
+  expect(await notes(id)).toEqual([note])
+  await chat(id, { action: 'digest', id: digest, daily: '08:30' }, true)
+  const [changed] = server.store.followUps.list(id)
+  expect(changed.id).toBe(digest)
+  expect(changed.due).toBe(nextDaily(at, '08:30', 'UTC'))
+  const paused = await update(id, changed, 'pause')
+  await server.close()
+  server = await boot(base)
+  expect(await tick(changed.due)).toBe(false)
+  expect((await update(id, paused.body.items[0], 'resume')).status).toBe(200)
+  const before = await server.snapshot(id)
+  expect(await tick(changed.due)).toBe(true)
+  expect(await server.snapshot(id)).toEqual(before)
+  // A second Pi entry with identical text and time is a new reply, not a replay.
+  await chat(source, '[[echo]] open')
+  await chat(id, { action: 'digest', id: digest, daily: '09:30' }, true)
+  expect(await tick(nextDaily(at, '09:30', 'UTC'))).toBe(true)
+  expect(await notes(id)).toEqual([note, note])
+}, 30_000)
+
+test.each(['unchanged', 'updated', 'paused'])('an interrupted digest receipt recovers once with the source or schedule %s', async state => {
+  const base = tempBase()
+  server = await boot(base)
+  const id = await server.session()
+  const source = await server.session()
+  await chat(id, 'project news')
+  await chat(source, '[[echo]] planning')
+  await server.call('PATCH', `/api/sessions/${source}`, { title: 'Workshop' })
+  const due = Date.now()
+  server.store.followUps.add(id, daily, due)
+  const [job] = server.store.followUps.list(id)
+  const db = new Database(`${base}/data/bangent.sqlite`)
+  try {
+    db.exec(`CREATE TRIGGER interrupt_receipt BEFORE UPDATE OF delivery ON follow_ups BEGIN SELECT RAISE(ABORT, 'receipt interrupted'); END`)
+    await expect(tick(due)).rejects.toThrow('receipt interrupted')
+    db.exec('DROP TRIGGER interrupt_receipt')
+  } finally {db.close()}
+  await server.close()
+  server = await boot(base)
+  if (state === 'updated') {await chat(source, '[[echo]] confirmed')}
+  if (state === 'paused') {
+    const paused = await update(id, job, 'pause')
+    expect(await tick(due + 60_000)).toBe(false)
+    expect((await update(id, paused.body.items[0], 'resume')).status).toBe(200)
+  } else {
+    expect(await tick(due + 60_000)).toBe(true)
+    expect((await server.snapshot(id)).view.resultId).toBe(job.delivery)
+  }
+  const first = 'Project digest\nWorkshop\nplanning'
+  expect(await notes(id)).toEqual([first])
+  const [next] = server.store.followUps.list(id)
+  expect(await tick(next.due)).toBe(true)
+  expect(await notes(id)).toEqual(state === 'updated' ? [first, 'Project digest\nWorkshop\nconfirmed'] : [first])
+}, 30_000)
+
+test('two digest schedules in one project each receive their own copy and never quote a digest', async () => {
+  server = await boot(tempBase())
+  const first = await server.session()
+  const second = await server.session()
+  const source = await server.session()
+  await chat(first, '[[echo]] one')
+  await chat(second, '[[echo]] two')
+  await chat(source, '[[echo]] fresh progress')
+  const due = Date.now()
+  server.store.followUps.add(first, daily, due)
+  server.store.followUps.add(second, daily, due)
+  expect(await tick(due)).toBe(true)
+  expect(await tick(due)).toBe(true)
+  for (const id of [first, second]) {
+    const message = (await server.snapshot(id)).view.messages.at(-1)
+    expect(message).toMatchObject({ role: 'custom', details: { digest: expect.arrayContaining([source]) } })
+    expect(await notes(id)).toEqual([expect.stringContaining('fresh progress')])
+    expect(JSON.stringify(message).match(/Project digest/g)).toHaveLength(1)
+  }
+}, 20_000)
+
+test('a long local day includes a reply just after yesterday’s check, even after a silent day', async () => {
+  server = await boot(tempBase())
+  const id = await server.session()
+  const source = await server.session()
+  await chat(id, 'daily updates')
+  const due = Date.now() + 60_000
+  server.store.followUps.add(id, daily, due)
+  await tick(due)
+  setSystemTime(due + 1)
+  await chat(source, '[[echo]] latest')
+  await tick(due + 25 * 3_600_000)
+  expect(await notes(id)).toEqual([expect.stringContaining('latest')])
+}, 20_000)
+
+test('digest lines redact private values, never carry injected line breaks and stay out of public and model views', async () => {
+  const base = tempBase()
+  const marker = 'synthetic-provider-marker'
+  put(`${agentDirOf(base)}/models.json`, { providers: { openai: { apiKey: marker } } })
+  server = await boot(base)
+  const id = await server.session()
+  const source = await server.session()
+  await chat(id, 'updates')
+  await chat(source, `[[echo]] north\n${marker} token=example`)
+  await server.call('PATCH', `/api/sessions/${source}`, { title: `Venue\n${marker}\u202e <a>` })
+  const due = Date.now()
+  server.store.followUps.add(id, daily, due)
+  await tick(due)
+  expect(await notes(id)).toEqual(['Project digest\nVenue [redacted] <a>\nnorth [redacted] [redacted]'])
+  await server.call('PATCH', `/api/sessions/${source}`, { archived: true })
+  expect(assistantText(await chat(id, '[[recall]]'))).not.toMatch(/Project digest|Venue|north/)
+  await server.call('PATCH', `/api/sessions/${id}`, { shared: true })
+  const shared = async () => {
+    const answer = await server.api.fetch(new Request(`http://localhost/api/shared/sessions/${id}`))
+    expect(answer.status).toBe(200)
+    const body = await answer.text()
+    expect(body).toContain('updates')
+    expect(body).not.toMatch(/Project digest|Venue|north/)
+    expect(body).not.toContain(source)
+  }
+  await shared()
+  await server.close()
+  server = await boot(base)
+  await shared()
+}, 30_000)
 
 test('a pending Pi confirmation cannot override a newer pause and resume in the same chat', async () => {
   server = await boot(tempBase())

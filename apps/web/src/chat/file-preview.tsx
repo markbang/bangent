@@ -9,6 +9,7 @@ import { reader, useFileSearch } from './use-file-search'
 import type { FileScope } from './use-file-search'
 import { useI18n } from '../i18n/locale'
 import type { Translate } from '../i18n/translate'
+import { page } from '../page-styles'
 import { changedPreview, mentionedPath } from './file-index';
 import type { FileIndex, PreviewSession } from './file-index';
 import { recentRows } from './recent-edits'
@@ -18,6 +19,7 @@ export type PreviewTarget = { path: string } | { image: ImageContent; label: str
 export const PreviewContext = createContext<{ cwd: string; files: FileIndex; open: (target: PreviewTarget) => void } | null>(null)
 const styles = create({
   link: {
+    WebkitTapHighlightColor: 'transparent',
     display: 'inline',
     paddingBlock: { default: 0, [breakpoint.compact]: space.lg, [breakpoint.stack]: space.lg, [pointer.coarse]: space.lg },
     paddingInline: space.xs,
@@ -38,25 +40,54 @@ const styles = create({
   thumbImage: { display: 'block', width: '18rem', maxWidth: '100%', height: 'auto', aspectRatio: '3 / 2', objectFit: 'contain' },
   panel: { minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column', flexGrow: 1, gap: space.sm, overflow: 'hidden' },
   edge: { padding: space.lg },
-  toolbar: { display: 'flex', gap: space.sm, alignItems: 'center' },
-  error: { color: color.bad },
-  actions: { display: 'flex', justifyContent: 'flex-end', gap: space.sm, flexWrap: 'wrap', marginBlockStart: 'auto' },
-  path: { flexGrow: 1, margin: 0, maxHeight: '20dvh', overflow: 'auto', overflowWrap: 'anywhere', whiteSpace: 'pre-wrap', fontFamily: type.monoFont, fontSize: type.monoSize },
+  toolbar: { display: 'flex', flexWrap: 'wrap', gap: space.xs, alignItems: 'center' },
+  leading: { marginInlineEnd: 'auto' },
+  error: { color: color.bad, overflowWrap: 'anywhere' },
+  actions: { display: 'flex', justifyContent: 'flex-end', gap: space.sm, flexWrap: 'wrap', marginBlockStart: 'auto', paddingBlockStart: space.xs },
+  close: { borderColor: color.fieldEdge },
+  path: {
+    margin: 0,
+    flexShrink: 0,
+    maxHeight: '20dvh',
+    overflow: 'auto',
+    overflowWrap: 'anywhere',
+    whiteSpace: 'pre-wrap',
+    paddingBlockEnd: space.md,
+    borderBlockEndWidth: border.hairline,
+    borderBlockEndStyle: 'solid',
+    borderBlockEndColor: color.hairline,
+    fontWeight: type.headingWeight,
+  },
+  parent: { color: color.ink2, fontWeight: 'normal' },
   frame: { flexGrow: 1, minHeight: 0, width: '100%', borderWidth: 0, backgroundColor: color.surface },
-  scroll: { flexGrow: 1, minHeight: 0, overflow: 'auto' },
+  scroll: { flexGrow: 1, minHeight: 0, overflow: 'auto', overscrollBehavior: 'contain' },
   fit: { display: 'block', maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' },
   natural: { maxWidth: 'none', maxHeight: 'none' },
   text: { margin: 0, fontFamily: type.monoFont, fontSize: type.monoSize, lineHeight: type.monoLineHeight, whiteSpace: 'pre', tabSize: 2 },
-  list: { margin: 0, padding: 0, listStyle: 'none', display: 'grid' },
-  branch: { marginInlineStart: space.md, borderInlineStartWidth: border.hairline, borderInlineStartColor: color.hairline, borderInlineStartStyle: 'solid' },
-  file: { minHeight: { default: size.iconButton, [pointer.coarse]: size.touchTarget }, paddingBlock: 0, fontSize: type.controlSize },
+  list: { margin: 0, padding: 0, listStyle: 'none', display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)' },
+  branch: {
+    marginInlineStart: `clamp(0%, 100% - 10rem, ${space.md})`,
+    borderInlineStartWidth: border.hairline,
+    borderInlineStartColor: color.hairline,
+    borderInlineStartStyle: 'solid',
+  },
+  file: {
+    minHeight: { default: size.control, [breakpoint.stack]: size.touchTarget, [pointer.coarse]: size.touchTarget },
+    fontFamily: type.monoFont,
+    fontSize: type.monoSize,
+    lineHeight: type.monoLineHeight,
+    fontWeight: 'normal',
+    color: color.ink,
+    outlineOffset: `calc(-1 * ${border.rule})`,
+  },
+  folder: { fontWeight: type.controlWeight },
   recent: { marginBlockEnd: space.sm, paddingBlockEnd: space.sm, borderBlockEndWidth: border.hairline, borderBlockEndColor: color.hairline, borderBlockEndStyle: 'solid' },
   recentHeading: { margin: 0, paddingInline: space.sm, paddingBlock: space.xs, color: color.ink2, fontSize: type.captionSize, lineHeight: type.captionLineHeight, fontWeight: type.controlWeight },
   recentRow: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) auto', alignItems: 'center', minWidth: 0 },
-  parent: { color: color.ink3, fontSize: type.captionSize, maxWidth: '45%' },
-  leaf: { paddingInlineStart: space.xl },
-  name: { overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis' },
-  caret: { display: 'inline-flex', transform: 'rotate(-90deg)' },
+  recentPath: { flexDirection: 'column', alignItems: 'flex-start', justifyContent: 'center', gap: 0 },
+  leaf: { paddingInlineStart: space.x2l },
+  name: { minWidth: 0, maxWidth: '100%', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' },
+  caret: { display: 'inline-flex', flexShrink: 0, transform: 'rotate(-90deg)' },
   expanded: { transform: 'none' },
 })
 
@@ -127,9 +158,9 @@ function Directory({ path, ...tree }: TreeProps & { path: string }) {
       <h3 {...props(styles.recentHeading)}>{t('files.recent')}</h3>
       <ul {...props(styles.list)}>
         {recent.map(({ path: file, name, parent, source }) => <li key={file} {...props(styles.recentRow)}>
-          <Button block variant="quiet" title={file} aria-label={file} style={styles.file} onClick={() => tree.open({ path: file })}>
+          <Button block variant="quiet" title={file} aria-label={file} style={[styles.file, styles.recentPath]} onClick={() => tree.open({ path: file })}>
             <span {...props(styles.name)}>{name}</span>
-            {parent && <span dir="rtl" {...props(styles.name, styles.parent)}><bdi dir="ltr">{parent}</bdi></span>}
+            {parent && <span {...props(styles.name, styles.parent)}>{parent}</span>}
           </Button>
           {source && <IconButton name="arrow-up-right" label={t('files.source', { title: source.title })} onClick={() => tree.selectSession(source.sessionId)} />}
         </li>)}
@@ -140,7 +171,7 @@ function Directory({ path, ...tree }: TreeProps & { path: string }) {
       const folder = kind === 'folder'
       const expanded = tree.expanded.has(child)
       return <li key={child}>
-        <Button block variant="quiet" title={child} aria-expanded={folder ? expanded : undefined} style={[styles.file, !folder && styles.leaf]} onClick={() => folder ? tree.toggle(child) : tree.open({ path: child })}>
+        <Button block variant="quiet" title={child} aria-expanded={folder ? expanded : undefined} style={[styles.file, folder ? styles.folder : styles.leaf]} onClick={() => folder ? tree.toggle(child) : tree.open({ path: child })}>
           {folder && <><span {...props(styles.caret, expanded && styles.expanded)}><Icon name="chevron-down" /></span><Icon name="folder" /></>}
           <span {...props(styles.name)}>{name}</span>
         </Button>
@@ -160,7 +191,7 @@ function FileList(tree: TreeProps) {
     <div {...props(styles.scroll)}>
       {!query.trim() ? <Directory path="" {...tree} /> : files === null ? <p role="status">{t('common.loading')}</p> : 'error' in files ? <p role="alert">{files.error}</p> : files.length === 0 ? <p role="status">{t('files.none')}</p> : (
         <ul aria-label={t('files.project')} {...props(styles.list)}>
-          {files.map((file) => <li key={file}><Button block variant="quiet" title={file} style={styles.file} onClick={() => open({ path: file })}><span {...props(styles.path)}>{file}</span></Button></li>)}
+          {files.map((file) => <li key={file}><Button block variant="quiet" title={file} style={styles.file} onClick={() => open({ path: file })}><span {...props(styles.name)}>{file}</span></Button></li>)}
         </ul>
       )}
     </div>
@@ -204,7 +235,7 @@ export function FilePanel({ scope, session, selectSession, target, open, back, c
     {target ? <FileView scope={scope} session={session} target={target} back={back} close={close} mobile={mobile} heading={heading} reference={reference} /> : <>
       {!mobile ? (
         <div {...props(styles.toolbar)}>
-          <h2 {...props(styles.path)}>{t('nav.files')}</h2>
+          <h2 {...props(page.heading, styles.leading)}>{t('nav.files')}</h2>
           <IconButton name="x" label={t('nav.closeFiles')} onClick={close} />
         </div>
       ) : null}
@@ -227,6 +258,7 @@ function FileView({ scope, session, target, back, close, mobile, heading, refere
   const [read, setRead] = useState<PreviewRead>()
   const [natural, setNatural] = useState(false)
   const label = 'path' in target ? target.path : target.label
+  const nameStart = 'path' in target ? label.lastIndexOf('/') + 1 : 0
   const end = session ? session.base + session.messages.length : 0
   const [{ target: previous, end: from, revision }, setRequest] = useState({ target, end, revision: 0 })
   if (previous !== target) {
@@ -261,16 +293,18 @@ function FileView({ scope, session, target, back, close, mobile, heading, refere
   const content = read?.content
   const pending = read?.revision !== revision
   const cite = 'path' in target && content ? (
-    <Button disabled={!reference} onClick={() => reference?.(target.path)}>{t('files.reference')}</Button>
+    <Button variant="fill" disabled={!reference} onClick={() => reference?.(target.path)}>{t('files.reference')}</Button>
   ) : null
   return <>
     <div {...props(styles.toolbar)}>
-      <IconButton name="arrow-left" label={t('files.all')} onClick={back} />
-      <h2 ref={heading} tabIndex={-1} title={label} {...props(styles.path)}>{label}</h2>
+      <Button variant="quiet" style={styles.leading} onClick={back}><Icon name="arrow-left" />{t('files.all')}</Button>
       {content && 'src' in content ? <Button variant="quiet" aria-pressed={natural} onClick={() => setNatural(!natural)}>1:1</Button> : null}
       {'path' in target ? <IconButton name="rotate-ccw" label={t('files.refresh')} onClick={refresh} /> : null}
       {!mobile ? <IconButton name="x" label={t('nav.closeFiles')} onClick={close} /> : null}
     </div>
+    <h2 ref={heading} tabIndex={-1} title={label} {...props(page.mono, styles.path)}>
+      {nameStart > 0 && <span {...props(styles.parent)}>{label.slice(0, nameStart)}</span>}{label.slice(nameStart)}
+    </h2>
     {!pending && read.error && (
       <div {...props(styles.toolbar)}>
         <span role="alert" {...props(styles.error)}>{read.error}</span>
@@ -279,11 +313,11 @@ function FileView({ scope, session, target, back, close, mobile, heading, refere
     )}
     {!content ? null : 'html' in content ?
       <iframe title={label} sandbox="" referrerPolicy="no-referrer" srcDoc={content.html} {...props(styles.frame)} /> :
-      'text' in content ? <div tabIndex={0} role="group" aria-label={label} {...props(styles.scroll)}><pre {...props(styles.text)}>{content.text}</pre></div> :
+      'text' in content ? <div tabIndex={0} role="group" aria-label={label} {...props(styles.scroll, focusRing.ring)}><pre {...props(styles.text)}>{content.text}</pre></div> :
       <div {...props(styles.scroll)}><img alt={label} src={content.src} onError={() => setRead({ revision, error: t('files.unavailable') })} {...props(styles.fit, natural && styles.natural)} /></div>}
     {pending && <span role="status">{t(content ? 'files.refreshing' : 'common.loading')}</span>}
     {mobile || cite ? <div {...props(styles.actions)}>
-      {mobile && <Button onClick={close}>{t('nav.closeFiles')}</Button>}
+      {mobile && <Button style={styles.close} onClick={close}>{t('nav.closeFiles')}</Button>}
       {cite}
     </div> : null}
   </>

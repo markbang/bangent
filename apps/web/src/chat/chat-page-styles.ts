@@ -19,7 +19,7 @@ export const styles = create({
     paddingInlineEnd: 'env(safe-area-inset-right)',
     overflow: 'hidden',
   },
-  group: { width: '100%', minWidth: 0 },
+  group: { width: '100%', height: '100%', minWidth: 0 },
   pane: { display: 'flex', flexDirection: 'column', minWidth: 0, minHeight: 0, overflow: 'hidden' },
   /** The rail belongs to the desktop layout; a phone reaches sessions from the sheet instead. */
   railOnly: {

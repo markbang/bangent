@@ -34,6 +34,8 @@ const en = {
   'settings.defaultModel': 'Default model',
   'settings.defaultModelHint': 'Used when you start a new chat.',
   'settings.noModels': 'No models available',
+  'settings.clearModel': 'Clear selection',
+  'settings.showModels': 'Show models',
   'settings.extensions': 'Pi extensions',
   'settings.extensionsHint': 'Extensions run with Pi’s full permissions, including access to prompts and credentials. Install only packages you trust. New chats load them.',
   'settings.extensionPackage': 'npm package',
@@ -419,6 +421,7 @@ const en = {
   'search.return': 'Back to conversation',
   'search.markdownSource': 'Markdown source',
 
+  'shared.readOnly': 'Shared chat · Read-only',
   'shared.notShared': 'Session not shared',
   'shared.reconnecting': 'Reconnecting…',
   'shared.loading': 'Loading…',
@@ -496,6 +499,8 @@ const zh: Record<MessageKey, string> = {
   'settings.defaultModel': '默认模型',
   'settings.defaultModelHint': '创建新对话时使用。',
   'settings.noModels': '没有可用模型',
+  'settings.clearModel': '清除选择',
+  'settings.showModels': '显示模型列表',
   'settings.extensions': 'Pi 扩展',
   'settings.extensionsHint': '扩展运行时拥有 Pi 的全部权限，包括读取提示词和凭据。仅安装可信的包，新对话会加载它们。',
   'settings.extensionPackage': 'npm 包名',
@@ -881,6 +886,7 @@ const zh: Record<MessageKey, string> = {
   'search.return': '返回对话',
   'search.markdownSource': 'Markdown 源文',
 
+  'shared.readOnly': '分享对话 · 只读',
   'shared.notShared': '对话未分享',
   'shared.reconnecting': '正在重新连接…',
   'shared.loading': '加载中…',
