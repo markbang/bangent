@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { ApiError, createClient, createSessionView } from '@bangent/sdk'
-import type { CustomMessage, FollowUp, FollowUpAction, FollowUpsAnswer, ToolResultMessage } from '@bangent/sdk'
+import type { CustomMessage, FollowUp, FollowUpAction, FollowUpsAnswer } from '@bangent/sdk'
 import { checkLines } from '../src/chat/check-lines'
 import { formatSessionMarkdown } from '../src/chat/export-markdown'
 import { followUpList, lastFollowUpActivity } from '../src/chat/follow-ups'
@@ -192,7 +192,9 @@ test('the visible trace and export use a localized label, not the follow-up payl
     { role: 'assistant', content: [{ type: 'toolCall', id: 'call', name: 'follow_up', arguments: { id: 'private-id' } }], stopReason: 'toolUse', timestamp: 1 },
     { role: 'toolResult', toolCallId: 'call', toolName: 'follow_up', content: [{ type: 'text', text: 'private-id' }], timestamp: 2, isError: false },
   ] })
-  expect(lastFollowUpActivity(view.messages)).toBe(view.messages[1] as ToolResultMessage)
+  const toolResult = view.messages[1]
+  if (toolResult.role !== 'toolResult') {throw new Error('Expected the second message to be a tool result')}
+  expect(lastFollowUpActivity(view.messages)).toBe(toolResult)
   expect(JSON.stringify(blocksOf(view))).not.toContain('private-id')
   expect(formatSessionMarkdown({ view, t: translator('zh') })).toContain('跟进安排')
   expect(formatSessionMarkdown({ view })).not.toContain('follow_up')
