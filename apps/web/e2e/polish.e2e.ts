@@ -233,19 +233,36 @@ test.describe('touch targets, deduplication, and narrow-screen layout', () => {
         expect(npmRect.height).toBeGreaterThanOrEqual(43.5)
         expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBe(0)
 
-        // W-01 + W-04 /usage Back to chat >= 44px; at 390px heatmap exposes left-edge fade and toggles right-edge fade when scrolled.
+        // W-01 + W-04: only the heatmap scrolls horizontally on either touch viewport.
+        const expectUsageWidth = async (stage: string) => {
+          const metrics = await page.evaluate(() => {
+            const viewportWidth = window.innerWidth
+            const { clientWidth, scrollWidth, clientHeight, scrollHeight } = document.documentElement
+            return { viewportWidth, clientWidth, scrollWidth, clientHeight, scrollHeight, scrollbarWidth: viewportWidth - clientWidth }
+          })
+          writeFileSync(test.info().outputPath(`usage-${width}-${stage}.json`), JSON.stringify(metrics))
+          expect(metrics.scrollWidth, `/usage ${stage}: ${JSON.stringify(metrics)}`).toBe(metrics.clientWidth)
+        }
         await page.goto('/usage', { waitUntil: 'load' })
         expect(await page.getByRole('link', { name: 'Back to chat' }).evaluate((el) => el.getBoundingClientRect().height)).toBeGreaterThanOrEqual(43.5)
-        if (width === 390) {
-          const heatmap = page.getByTestId('usage-heatmap')
-          await expect(heatmap.getByRole('button').first()).toBeAttached()
-          await expect(page.getByTestId('usage-heatmap-fade-start')).toBeVisible()
-          await expect(page.getByTestId('usage-heatmap-fade-end')).toHaveCount(0)
-          await heatmap.evaluate((el) => { el.scrollLeft = 0 })
-          await expect(page.getByTestId('usage-heatmap-fade-start')).toHaveCount(0)
-          await expect(page.getByTestId('usage-heatmap-fade-end')).toBeVisible()
-        }
-        expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBe(0)
+        await expectUsageWidth('entry')
+        const heatmap = page.getByTestId('usage-heatmap')
+        const days = heatmap.getByRole('button')
+        await expect(days.first()).toBeAttached()
+        await expectUsageWidth('loaded')
+        expect(await days.evaluateAll((nodes) => nodes.every((node) => {
+          const box = node.getBoundingClientRect()
+          return box.width >= 44 && box.height >= 44
+        }))).toBe(true)
+        expect(await heatmap.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true)
+        await expect(days.last()).toBeInViewport({ ratio: 1 })
+        await expect(page.getByTestId('usage-heatmap-fade-start')).toBeVisible()
+        await expect(page.getByTestId('usage-heatmap-fade-end')).toHaveCount(0)
+        await heatmap.evaluate((el) => { el.scrollLeft = 0 })
+        await expect(days.first()).toBeInViewport({ ratio: 1 })
+        await expect(page.getByTestId('usage-heatmap-fade-start')).toHaveCount(0)
+        await expect(page.getByTestId('usage-heatmap-fade-end')).toBeVisible()
+        await expectUsageWidth('oldest')
 
         // W-01 /theme Back to chat >= 44px.
         await page.goto('/theme', { waitUntil: 'load' })
