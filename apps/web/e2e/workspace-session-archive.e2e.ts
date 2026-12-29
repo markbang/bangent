@@ -118,9 +118,7 @@ async function reachEnd(list: Locator, asked: Array<string | null>, index: numbe
   return { before, partial, end, bottom: await room(list, 4) }
 }
 
-async function openDuringAppend(toggle: Locator, live: Locator, touch: boolean, release: () => void, reads: Array<Request>) {
-  const page = toggle.page()
-  const finger = touch ? await page.context().newCDPSession(page) : null
+async function watchPress(toggle: Locator) {
   const probe = await toggle.evaluateHandle((button, labels) => {
     const rail = button.closest('aside, [data-testid="sessions-sheet"]')!
     const start = button.getBoundingClientRect()
@@ -133,38 +131,99 @@ async function openDuringAppend(toggle: Locator, live: Locator, touch: boolean, 
       if (!button.contains(document.elementFromPoint(x, y))) {misses++}
     }
     const watch = () => {measure(); frame = requestAnimationFrame(watch)}
-    const record = (phase: string, event?: Event) => {
+    const types = ['pointerdown', 'pointerup', 'pointercancel', 'contextmenu', 'click'] as const
+    const rows = () => Array.from(rail.querySelectorAll('[data-testid="session-list"] [data-testid="session-row"]'))
+    const record = (phase: typeof types[number] | 'appended', event?: Event) => {
       measure()
-      const rows = Array.from(rail.querySelectorAll('[data-testid="session-list"] [data-testid="session-row"]'))
-      return { phase, ms: performance.now(), count: rows.length, ordered: rows.every((row, i) => row.textContent?.startsWith(labels[i])),
-        expanded: button.getAttribute('aria-expanded'), drift, misses, hit: event ? event.isTrusted && event.composedPath().includes(button) : undefined,
-        pointer: event instanceof PointerEvent ? event.pointerType : undefined }
+      const live = rows()
+      const expanded = button.getAttribute('aria-expanded')
+      const pointer = event instanceof PointerEvent ? event.pointerType : undefined
+      return { phase, ms: performance.now(), eventMs: event?.timeStamp, trusted: event?.isTrusted,
+        count: live.length, ordered: live.every((row, i) => row.textContent?.startsWith(labels[i])), drift, misses,
+        expanded: expanded === 'true' || expanded === 'false' ? expanded : 'unknown',
+        hit: event ? event.isTrusted && event.composedPath().includes(button) : undefined,
+        pointer: pointer === 'mouse' || pointer === 'touch' || pointer === 'pen' ? pointer : undefined }
     }
     const events: Array<ReturnType<typeof record>> = []
+    const pressed = Promise.withResolvers<void>()
+    const appended = Promise.withResolvers<void>()
+    const observer = new MutationObserver(() => {
+      if (rows().length !== 60) {return}
+      observer.disconnect()
+      events.push(record('appended'))
+      appended.resolve()
+    })
+    let down: PointerEvent | undefined
+    let heldMs: number | undefined
     const stop = new AbortController()
-    for (const type of ['pointerdown', 'pointerup', 'pointercancel', 'click']) {
+    for (const type of types) {
       window.addEventListener(type, event => {
         events.push(record(type, event))
-        if (type === 'pointerdown') {watch()} else {cancelAnimationFrame(frame)}
+        if (type === 'pointerdown') {
+          if (event.isTrusted && event instanceof PointerEvent) {down = event}
+          observer.observe(rail, { childList: true, subtree: true })
+          watch()
+          pressed.resolve()
+        } else if (type === 'pointerup' || type === 'pointercancel') {
+          cancelAnimationFrame(frame)
+          if (down && event.isTrusted && event instanceof PointerEvent && event.pointerId === down.pointerId && event.pointerType === down.pointerType) {
+            if (type === 'pointerup' && event.timeStamp >= down.timeStamp) {heldMs = event.timeStamp - down.timeStamp}
+            down = undefined
+          }
+        }
       }, { capture: true, signal: stop.signal })
     }
-    return { x, y, events, appended: () => events.push(record('appended')), finish: () => {stop.abort(); return events} }
+    return {
+      x, y, pressed: pressed.promise, appended: appended.promise,
+      snapshot: () => ({ events, heldMs, durationAvailable: heldMs !== undefined }),
+      finish: () => {stop.abort(); observer.disconnect(); cancelAnimationFrame(frame)},
+    }
   }, titles)
   const point = await probe.evaluate(({ x, y }) => ({ x, y }))
+  const read = (phase: 'pressed' | 'appended' | 'finish') => probe.evaluate(async (p, stage) => {
+    if (stage === 'finish') {p.finish()} else {await (stage === 'pressed' ? p.pressed : p.appended)}
+    return p.snapshot()
+  }, phase)
+  let latest: Awaited<ReturnType<typeof read>> | undefined
+  let complete = false
+  return {
+    point,
+    async wait(phase: 'pressed' | 'appended') {
+      // One event-backed read; keep the native assertion deadline without polling the DOM between inputs.
+      const observed = read(phase)
+      await expect.poll(() => observed).toBeDefined()
+      latest = await observed
+      return latest.events
+    },
+    async finish() {
+      if (!complete || !latest) {latest = await read('finish'); complete = true}
+      return { point, ...latest }
+    },
+    report: () => ({ point, complete, ...(latest ?? { durationAvailable: false }) }),
+  }
+}
+
+async function openDuringAppend(toggle: Locator, live: Locator, touch: boolean, release: () => void, reads: Array<Request>,
+  probe: Awaited<ReturnType<typeof watchPress>>) {
+  const page = toggle.page()
+  const finger = touch ? await page.context().newCDPSession(page) : null
+  const { point } = probe
   if (finger) {await finger.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] })}
   else {await page.mouse.move(point.x, point.y); await page.mouse.down()}
   const pointer = touch ? 'touch' : 'mouse'
-  await expect.poll(() => probe.evaluate(p => p.events)).toMatchObject([
+  expect(await probe.wait('pressed')).toMatchObject([
     { phase: 'pointerdown', pointer, hit: true, count: 30, expanded: 'false' },
   ])
   release()
-  await expect(live.getByTestId('session-row')).toHaveCount(60)
-  await probe.evaluate(p => p.appended())
+  const appended = await probe.wait('appended')
+  expect(appended.find(event => event.phase === 'appended')).toMatchObject({ count: 60, ordered: true, expanded: 'false' })
   expect(reads).toHaveLength(0)
   if (finger) {await finger.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] })}
   else {await page.mouse.up()}
+  await expect(live.getByTestId('session-row')).toHaveCount(60)
   await expect(toggle).toHaveAttribute('aria-expanded', 'true')
-  const events = await probe.evaluate(p => p.finish())
+  const click = await probe.finish()
+  const { events } = click
   expect(events).toMatchObject([
     { phase: 'pointerdown', count: 30 }, { phase: 'appended', count: 60, expanded: 'false' },
     { phase: 'pointerup', count: 60, pointer, hit: true }, { phase: 'click', count: 60, hit: true },
@@ -174,7 +233,7 @@ async function openDuringAppend(toggle: Locator, live: Locator, touch: boolean, 
     expect(event.misses).toBe(0)
     expect(event.drift).toBeLessThan(1)
   }
-  return { point, events }
+  return click
 }
 
 for (const mobile of [false, true]) {
@@ -182,9 +241,24 @@ for (const mobile of [false, true]) {
     const viewport = mobile ? { width: 390, height: 844 } : { width: 1440, height: 900 }
     test.use({ viewport, isMobile: mobile, hasTouch: true, locale: mobile ? 'zh-CN' : 'en-US', colorScheme: mobile ? 'dark' : 'light' })
 
+    let observation: Awaited<ReturnType<typeof watchPress>> | undefined
+    let close: (() => Promise<void>) | undefined
+    let remove: (() => Promise<void>) | undefined
+
+    // Independent teardown steps keep the first failure, even if the renderer or cleanup also fails.
+    test.afterEach(async () => {await observation?.finish()})
+    test.afterEach(async () => {
+      const path = test.info().outputPath('archive-press-events.json')
+      writeFileSync(path, JSON.stringify(observation?.report() ?? { complete: false, durationAvailable: false }))
+      await test.info().attach('archive-press-events', { path, contentType: 'application/json' })
+    })
+    test.afterEach(async () => {await close?.()})
+    test.afterEach(async () => {await remove?.()})
+
     test('one archive press spans a live page append and opens a chat for banner restore', async ({ page, context, baseURL }) => {
       const api = await ownerClient(context, baseURL!)
       const project = await api.createProject({ name: `Ferry-${crypto.randomUUID().slice(0, 8)}` })
+      remove = () => api.deleteProject(project.id)
       const reads: Array<Request> = []
       page.on('request', request => {
         const url = new URL(request.url())
@@ -201,7 +275,11 @@ for (const mobile of [false, true]) {
       const action = banner.getByTestId('restore-active-session')
       const trigger = page.getByTestId('sessions-trigger')
       const gates = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
-      try {
+      close = async () => {
+        for (const gate of gates) {gate.resolve()}
+        await page.close()
+      }
+      await test.step('Open the archive during live pagination and restore the chat', async () => {
         const id = await seedArchive(api, project.id)
         const { archivedCount } = await api.sessions.list({ limit: 1 })
         const asked = await livePages(page, project.id, archivedCount, gates.map(gate => gate.promise))
@@ -220,7 +298,8 @@ for (const mobile of [false, true]) {
         await expect(toggle).toBeInViewport({ ratio: 0.99 })
         const closed = await target(toggle)
         await capture(rail, '02-waiting-at-bottom')
-        const click = await openDuringAppend(toggle, live, mobile, gates[0].resolve, reads)
+        observation = await watchPress(toggle)
+        const click = await openDuringAppend(toggle, live, mobile, gates[0].resolve, reads, observation)
         await expect(row).toBeInViewport({ ratio: 0.99 })
         expect(reads).toHaveLength(1)
         const response = await reads[0].response()
@@ -278,10 +357,7 @@ for (const mobile of [false, true]) {
         writeFileSync(path, JSON.stringify({ viewport, first, closed, click, open, archivedRow, rowRestore, expanded, second, third, bannerRestore,
           livePages: asked.length, archiveStatus: response.status(), restoredStatus: patch.status() }))
         await test.info().attach('archive-press', { path, contentType: 'application/json' })
-      } finally {
-        for (const gate of gates) {gate.resolve()}
-        try {await page.close()} finally {await api.deleteProject(project.id)}
-      }
+      })
     })
   })
 }
