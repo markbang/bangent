@@ -120,6 +120,12 @@ export class FakeProvider {
       const fact = /Decision: ([^\\"]+)/.exec(text)?.[1] ?? ''
       return this.sse(reply, [JSON.stringify({ memory_summary: `v1\n## User Profile\n## User preferences\n## General Tips\n## What's in Memory\n${fact}` })])
     }
+    if (last.role === 'user' && 'fakeToolCall' in body) {
+      const call = body.fakeToolCall
+      if (!call || typeof call !== 'object' || !('name' in call) || !('arguments' in call) ||
+        (call.name !== 'project_default' && call.name !== 'follow_up')) {return new Response('Invalid confirmation fixture.', { status: 400 })}
+      return this.sse(reply, [], { name: call.name, arguments: JSON.stringify(call.arguments) })
+    }
     if (text.startsWith('[[decision: ')) {return this.sse(reply, ['OK'])}
     const notice = last.role === 'user' && checkInNotice(body.messages, text)
     if (notice) {return this.sse(reply, [notice])}

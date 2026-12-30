@@ -1,6 +1,7 @@
 import { expiredProjectDefault, projectDefaultLength, projectDefaultLimit, validProjectDefault } from '@bangent/protocol'
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
 import { Type } from 'typebox'
+import { toolLanguage } from './tool-language'
 import type { ProjectBrief } from '../projects/project-brief'
 
 export function validDefaultText(raw: string, redact: (text: string) => string) {
@@ -39,7 +40,7 @@ export function registerProjectDefaults(pi: ExtensionAPI, store: ProjectBrief, p
       }
       if (defaults.some(item => item.text === text)) {return reply('Already saved. No changes made.')}
       if (adding && defaults.length >= projectDefaultLimit) {throw new Error('This project has 10 defaults. Replace or remove one first.')}
-      const zh = input.language === 'zh'
+      const zh = toolLanguage(ctx, input.language) === 'zh'
       const title = removing ? (zh ? '移除项目偏好？' : 'Remove project default?') : (zh ? '今后在这个项目里沿用？' : 'Use by default in this project?')
       const scope = zh ? `${project} · 仅限私有对话` : `${project} · Private chats only`
       const change = previous && text ? `${previous.text}\n→ ${text}` : previous?.text ?? text
