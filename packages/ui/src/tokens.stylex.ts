@@ -16,8 +16,17 @@ export const color = defineConsts({
   irisPressed: 'var(--bangent-color-iris-pressed)',
   irisWash: 'var(--bangent-color-iris-wash)',
   ember: 'var(--bangent-color-ember)',
+  emberWash: 'var(--bangent-color-ember-wash)',
   ok: 'var(--bangent-color-ok)',
+  okWash: 'var(--bangent-color-ok-wash)',
   bad: 'var(--bangent-color-bad)',
+  badWash: 'var(--bangent-color-bad-wash)',
+  chart1: 'var(--bangent-color-chart-1)',
+  chart2: 'var(--bangent-color-chart-2)',
+  chart3: 'var(--bangent-color-chart-3)',
+  chart4: 'var(--bangent-color-chart-4)',
+  chart5: 'var(--bangent-color-chart-5)',
+  chart6: 'var(--bangent-color-chart-6)',
   onIris: 'var(--bangent-color-on-iris)',
   scrim: 'var(--bangent-color-scrim)',
   termBg: 'var(--bangent-color-term-bg)',
@@ -46,6 +55,9 @@ export const radius = defineVars({
   md: '8px',
   lg: '12px',
   xl: '16px',
+  x2l: '20px',
+  x3l: '24px',
+  x4l: '32px',
   pill: '999px',
 })
 
@@ -77,9 +89,10 @@ export const type = defineVars({
   controlWeight: '500',
 })
 
-export const shadow = defineVars({
-  menu: 'none',
-  dialog: 'none',
+export const shadow = defineConsts({
+  lift: 'var(--bangent-shadow-lift)',
+  menu: 'var(--bangent-shadow-menu)',
+  dialog: 'var(--bangent-shadow-dialog)',
 })
 
 export const motion = defineVars({

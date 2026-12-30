@@ -31,7 +31,6 @@ const styles = create({
     flexDirection: 'column',
     gap: space.md,
   },
-  secondary: { borderColor: color.fieldEdge },
   submit: { marginTop: space.sm, paddingBlock: space.sm },
   error: {
     margin: 0,
@@ -60,7 +59,7 @@ export function SignOutPage({ state }: { state: SignOutState }) {
       {state !== 'pending' ? (
         <div {...props(styles.actions)}>
           {state === 'uncertain' ? <Button autoFocus variant="fill" onClick={retrySignOut}>{t('auth.retrySignOut')}</Button> : null}
-          <Button autoFocus={state !== 'uncertain'} variant={state === 'uncertain' ? 'line' : 'fill'} style={state === 'uncertain' && styles.secondary}
+          <Button autoFocus={state !== 'uncertain'} variant={state === 'uncertain' ? 'line' : 'fill'}
             onClick={() => window.location.replace('/login?reauth=1')}>
             {t('auth.signInAgain')}
           </Button>

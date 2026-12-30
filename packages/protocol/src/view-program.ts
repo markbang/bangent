@@ -1,224 +1,72 @@
-export type CollectionItem = { text: string; checked: boolean }
-export const collectionLimit = 24
-type Scalar = string | number | boolean
-export type ViewValue = Scalar | Array<CollectionItem>
-export type ViewField = { id: string; name: string; label: string } & (
-  | { kind: 'Input'; type: 'text'; initial: string }
-  | { kind: 'Input'; type: 'number'; initial: number }
-  | { kind: 'Checkbox'; initial: boolean; lineThrough: boolean }
-  | { kind: 'RadioGroup'; initial: string; options: Array<string> }
-  | { kind: 'Collection'; initial: Array<CollectionItem> }
-)
-type Values = ReadonlyMap<string, ViewValue | null>
-type ViewText = { id: string; kind: 'Text'; read: (values: Values) => Scalar }
-export type ViewNode = ViewField | { id: string; kind: 'Title'; label: string } | ViewText | { id: string; kind: 'Col' | 'Row'; children: Array<ViewNode> }
-export type ViewProgram = { root: ViewNode; fields: Array<ViewField> }
+import { fieldName, Line, nameOf } from './view-expressions'
+import type { Environment } from './view-expressions'
+import { output } from './view-nodes'
+import type { ViewNode } from './view-nodes'
+import { check, collectionLimit, validViewValue } from './view-values'
+import type { ViewField, ViewValue } from './view-values'
 
-const components = {
-  Col: '[childNames]', Row: '[childNames]', Title: '"heading"', Text: 'expression',
+export { collectionLimit, sameViewValue, validCollection, validViewValue } from './view-values'
+export type { CollectionItem, ViewField, ViewScalar, ViewValue, ViewValues } from './view-values'
+export type { ViewRows } from './view-expressions'
+export { viewText } from './view-nodes'
+export type { ViewEffect, ViewNode, ViewShape } from './view-nodes'
+
+export type ViewCapability = 'scalar' | 'collections' | 'rich'
+export type ViewProgram = { root: ViewNode; fields: Array<ViewField>; capability: ViewCapability }
+
+const basic = {
+  Col: '[children]', Row: '[children]', Title: 'expr', Text: 'expr',
   Input: '$field, "label", "text" or "number"', Checkbox: '$field, "label"[, true to strike through]',
-  RadioGroup: '$field, ["option A", "option B", ...], "label"', Collection: '$field, "label"',
+  RadioGroup: '$field, ["A", "B"], "label"', Collection: '$field, "label"',
+}
+const components = {
+  ...basic,
+  Card: '[children]', Grid: '[children], columns 1–4', Tabs: '[TabItem names]', TabItem: '"label", [children]',
+  Accordion: '"label", [children]', Divider: '', Badge: 'expr', Callout: 'expr', Quote: 'expr',
+  List: '"plain" or "steps" or "timeline", [ListItem names]', ListItem: '"label", [children]',
+  Markdown: '"text"', Code: '"text"', Table: '["header", ...], rows',
+  Chart: '"bar" or "line" or "area" or "pie" or "donut", "label", rows of [category, number]',
+  Svg: '"description", width, height, [Rect(x,y,w,h), Circle(cx,cy,r), Line(x1,y1,x2,y2), SvgText(x,y,expr)]',
+  TextArea: '$field, "label"', DatePicker: '$field, "label"', Slider: '$field, "label", min, max, step[, "unit"]',
+  SegmentedControl: '$field, ["A", "B"], "label"', Select: '$field, ["A", "B"], "label"',
+  Button: '"label", action', IconButton: '"label", action', Pressable: '"label", action',
 } satisfies Record<ViewNode['kind'], string>
-const limit = 1_000_000_000
-const maxNodes = 24
-const maxText = 160
-const maxLine = 512
-const maxLength = 8192
-const maxLayout = 4
-const maxOptions = 5
-const optionLength = 32
 
-export const viewLanguage = `OpenUI Lang 1.0 subset. One assignment per line. First root = Col([names]), then $field = literal defaults (string, number, boolean, or [] only for Collection), then name = Component(...) definitions. Names start with a lowercase ASCII letter; use only letters, digits and underscores. Use each node once and bind each field to one control. Group related items with nested Col and short side-by-side items with Row. Only these components:
-${Object.entries(components).map(([kind, args]) => `${kind}(${args})`).join('\n')}
-Collection: at most one per view, initially empty, for up to ${collectionLimit} editable lines with independent checkboxes. Never use it in expressions. RadioGroup: 2–${maxOptions} distinct options of at most ${optionLength} characters, default is one of them. Text expressions: literals, $fields, parentheses, numeric + - * /, string concatenation with +, == !=, condition ? yes : no, @Round(number[, digits 0–4]). Keep both alternatives the same type. No URLs, markup or actions. Use short nonempty double-quoted strings (≤${maxText} characters), numbers within ±${limit}, ≤${maxLayout} layout levels, ≤${maxNodes} nodes besides root, ≤${maxLine} characters per line, ≤${maxLength} total.`
-
-function check<T>(condition: T): asserts condition {
-  if (!condition) {throw new Error('Invalid answer view')}
+function signatures(definitions: Record<string, string>) {
+  return Object.entries(definitions).map(([kind, args]) => `${kind}(${args})`).join('\n')
 }
 
-function validText<T>(value: T): value is T & string {
-  return typeof value === 'string' && value.length <= maxText && !!value.trim() &&
-    !/[<>⟪⟫\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]|\/\/|\b(?:javascript|data|mailto):|[a-z][\w+.-]*:\//iu.test(value)
-}
+const round = '@Round(n[,digits])'
+export const viewBasics = `${signatures(basic)}\nNumeric rounding: ${round}`
 
-function validNumber<T>(value: T): value is T & number {
-  return typeof value === 'number' && Math.abs(value) <= limit
-}
-
-export function validCollection(value: unknown): value is Array<CollectionItem> {
-  if (!Array.isArray(value) || value.length > collectionLimit) {return false}
-  for (const item of value as Array<unknown>) {
-    if (!item || typeof item !== 'object' || Array.isArray(item) || Object.keys(item).length !== 2 ||
-      !('text' in item) || !validText(item.text) || item.text !== item.text.trim() || !('checked' in item) || typeof item.checked !== 'boolean') {return false}
-  }
-  return true
-}
-
-export function sameViewValue(a: ViewValue, b: ViewValue): boolean {
-  return a === b || (Array.isArray(a) && Array.isArray(b) && a.length === b.length &&
-    a.every(({ text, checked }, i) => text === b[i].text && checked === b[i].checked))
-}
-
-export function validViewValue(field: ViewField, value: unknown): boolean {
-  switch (field.kind) {
-    case 'Collection': return validCollection(value)
-    case 'RadioGroup': return typeof value === 'string' && field.options.includes(value)
-    case 'Checkbox': return typeof value === 'boolean'
-    case 'Input': return field.type === 'number' ? validNumber(value) : validText(value)
-  }
-}
-
-export function viewText(node: ViewText, values: Values): string {
-  try {return String(node.read(values))} catch {return '—'}
-}
-
-function number(value: ViewValue) {
-  check(validNumber(value))
-  return value
-}
-
-type Expression = { type: 'string' | 'number' | 'boolean'; read: ViewText['read'] }
-const precedence = new Map([['==', 1], ['!=', 1], ['+', 2], ['-', 2], ['*', 3], ['/', 3]])
-
-function combine(left: Expression, op: string, right: Expression): Expression {
-  if (op === '==' || op === '!=') {
-    check(left.type === right.type)
-    return { type: 'boolean', read: values => (left.read(values) === right.read(values)) === (op === '==') }
-  }
-  if (op === '+' && (left.type === 'string' || right.type === 'string')) {
-    return { type: 'string', read: values => String(left.read(values)) + String(right.read(values)) }
-  }
-  check(left.type === 'number' && right.type === 'number')
-  return { type: 'number', read: values => {
-    const a = number(left.read(values))
-    const b = number(right.read(values))
-    return number(op === '+' ? a + b : op === '-' ? a - b : op === '*' ? a * b : a / b)
-  } }
-}
-
-const identifier = /^[a-z]\w{0,31}$/
-function nameOf(token: string) {
-  check(identifier.test(token) && !['true', 'false', 'null', 'constructor'].includes(token))
-  return token
-}
-
-function fieldName(token: string) {
-  check(token.startsWith('$'))
-  return nameOf(token.slice(1))
-}
-
-function literal(token: string): Scalar {
-  if (token === 'true' || token === 'false') {return token === 'true'}
-  if (token.startsWith('"')) {
-    const text = token.slice(1, -1).replaceAll(/\\(["\\])/g, '$1')
-    check(validText(text))
-    return text
-  }
-  check(/^-?(?:0|[1-9]\d*)(?:\.\d+)?$/.test(token))
-  return number(Number(token))
-}
-
-/** Only complete statements. Compile a small typed tree of pure reads; never resolve expressions by node name. */
-class Line {
-  readonly tokens: Array<string> = []
-  #index = 0
-
-  constructor(source: string) {
-    const token = / *("(?:[^"\\]|\\["\\])*"|\$?[a-zA-Z]\w*|\d+(?:\.\d+)?|@Round|==|!=|[()[\],+*/?:-])/gy
-    while (token.lastIndex < source.length) {
-      const match = token.exec(source)
-      check(match && this.tokens.length < 80)
-      this.tokens.push(match[1])
-    }
-  }
-
-  next() {
-    check(this.#index < this.tokens.length)
-    return this.tokens[this.#index++]
-  }
-
-  take(expected: string) {
-    if (this.tokens[this.#index] !== expected) {return false}
-    this.#index++
-    return true
-  }
-
-  need(expected: string) {check(this.take(expected))}
-  end() {check(this.#index === this.tokens.length)}
-
-  label() {
-    const value = literal(this.next())
-    check(typeof value === 'string')
-    return value
-  }
-
-  list<T>(item: () => T) {
-    this.need('[')
-    const items = [item()]
-    while (this.take(',')) {items.push(item())}
-    this.need(']')
-    return items
-  }
-
-  expression(fields: Map<string, ViewField>, minimum = 0, depth = 0): Expression {
-    check(depth < 12)
-    let result = this.#atom(fields, depth)
-    for (;;) {
-      const op = this.tokens[this.#index]
-      const priority = precedence.get(op)
-      if (!priority || priority < minimum) {break}
-      this.next()
-      result = combine(result, op, this.expression(fields, priority + 1, depth + 1))
-    }
-    if (minimum || !this.take('?')) {return result}
-    check(result.type === 'boolean')
-    const yes = this.expression(fields, 0, depth + 1)
-    this.need(':')
-    const no = this.expression(fields, 0, depth + 1)
-    check(yes.type === no.type)
-    return { type: yes.type, read: values => result.read(values) ? yes.read(values) : no.read(values) }
-  }
-
-  #atom(fields: Map<string, ViewField>, depth: number): Expression {
-    const token = this.next()
-    if (token === '(' || token === '@Round') {
-      if (token === '@Round') {this.need('(')}
-      const arg = this.expression(fields, 0, depth + 1)
-      if (token === '(') {this.need(')'); return arg}
-      check(arg.type === 'number')
-      const digits = this.take(',') ? this.next() : '0'
-      check(/^[0-4]$/.test(digits))
-      this.need(')')
-      const scale = 10 ** Number(digits)
-      return { type: 'number', read: values => Math.round(number(arg.read(values)) * scale) / scale }
-    }
-    if (token.startsWith('$')) {
-      const name = fieldName(token)
-      const field = fields.get(name)
-      check(field && field.kind !== 'Collection')
-      return { type: typeof field.initial === 'string' ? 'string' : typeof field.initial === 'number' ? 'number' : 'boolean', read: values => {
-        const value = values.has(name) ? values.get(name) : field.initial
-        check(value !== undefined && value !== null && !Array.isArray(value) && validViewValue(field, value))
-        return value
-      } }
-    }
-    const value = /^" +"$/.test(token) && token.length <= maxText + 2 ? token.slice(1, -1) : literal(token === '-' ? '-' + this.next() : token)
-    return { type: typeof value === 'string' ? 'string' : typeof value === 'number' ? 'number' : 'boolean', read: () => value }
-  }
-}
+export const viewLanguage = `OpenUI Lang (local). One assignment per line; no blank lines or comments. Order: root = Col([names]), then $field = literal defaults, optional name = Data(rows), then name = Component(...). No other assignments. Reuse Data; no unused definitions. Use each node once; children are bare names, not calls. Names: [a-z][A-Za-z0-9_]{0,31}. Bind each $field to one control with a unique label. Example:
+root = Col([gain, peak, plot, sheet])
+$gain = 2
+samples = Data([["Left", 7 * $gain], ["Right", 9 * $gain]])
+gain = Slider($gain, "Gain", 1, 5, 1, "×")
+peak = Title("Peak: " + @Format(@Max(samples, 2), 1))
+plot = Chart("bar", "Signal", samples)
+sheet = Table(["Channel", "Signal"], samples)
+Only these components:
+${signatures(components)}
+Use Title for a short heading (one line, ≤160 characters), Text for a subtitle, Badge for a status. Each accepts a literal or a calculated expr. Keep labels, options and headers literal.
+At least one control. Defaults: double-quoted text ("" for blank), number, true/false, "YYYY-MM-DD", exact choice (2–5 options; Select up to 32), [] for one Collection of up to ${collectionLimit} checkable lines. Slider default and max must land on steps from min. Actions only @Set($field, expr), @Toggle($checkbox), @Reset($field), @CopyToClipboard(expr); never send.
+Scalar expr: literals, $fields, parentheses, + - * /, + joins text, == != < <= > >=, condition ? yes : no (same type). Numbers: ${round}, @Clamp(n,min,max). Text: @Format(n[,digits]), @Percent(part,total[,digits]), @Plural(n,"one","many"). Use literal digits 0–4. Boolean: @Includes(text,part), @Includes(rows,col,value), @Toggle(bool).
+Rows: rectangular [[expr,...],...] with consistent column types, earlier Data name, $collection as [text,checked] rows, @Filter(rows,condition), @Each(rows,[expr,...]), @Sort(rows,col,"asc" or "desc"), @GroupBy(rows,col) → [key,count] rows. Columns start at 1; @Cell(col) only inside Filter/Each. Chart: exactly [category,number], no formatted values. Aggregates: @Count(rows), @Sum/@Avg/@Min/@Max(rows,col), @Join(rows,col,"separator"). Empty Sum/Count = 0. Guard empty text or aggregates with @Default(expr,sameTypeFallback); guard zero divisors with a condition.
+No URLs, HTML, links, scripts or angle brackets in strings. Use \\n for line breaks. ≤160 characters per label/input, 2048 per block, numbers within ±1e9. ≤64 rows × 12 columns, 16 Data, 24 fields, 8 layout levels, 128 nodes besides root, 4096 characters per line, 32768 total.`
 
 function control(id: string, kind: string, line: Line, defaults: Map<string, ViewValue>): ViewField {
   const name = fieldName(line.next())
   const initial = defaults.get(name)
   check(defaults.delete(name))
   line.need(',')
-  if (kind === 'RadioGroup') {
-    const options = line.list(() => line.label())
+  if (kind === 'RadioGroup' || kind === 'SegmentedControl' || kind === 'Select') {
+    const options = line.list(() => line.label(line.env.rich ? 80 : 32))
     line.need(',')
     const label = line.label()
-    check(options.length >= 2 && options.length <= maxOptions && new Set(options).size === options.length && options.every(option => option.length <= optionLength))
+    check(options.length >= 2 && options.length <= (kind === 'Select' ? 32 : 5) && new Set(options).size === options.length)
     check(typeof initial === 'string' && options.includes(initial))
-    if (line.take(',')) {line.need('"pills"')}
+    if (kind === 'RadioGroup' && line.take(',')) {line.need('"pills"')}
     return { id, name, kind, label, initial, options }
   }
   const label = line.label()
@@ -233,86 +81,131 @@ function control(id: string, kind: string, line: Line, defaults: Map<string, Vie
     check(type === 'text' && typeof initial === 'string')
     return { id, name, kind, label, type, initial }
   }
+  if (kind === 'Slider') {
+    check(typeof initial === 'number')
+    line.need(',')
+    const min = line.numeric()
+    line.need(',')
+    const max = line.numeric()
+    line.need(',')
+    const step = line.numeric()
+    const unit = line.take(',') ? line.label(32) : undefined
+    const ticks = Math.round((max - min) / step)
+    check(min < max && step > 0 && ticks >= 1 && ticks <= 10_000)
+    const slider = { id, name, kind, label, initial, min, max, step, unit } as const
+    check(validViewValue(slider, max))
+    return slider
+  }
+  if (kind === 'TextArea' || kind === 'DatePicker') {
+    check(typeof initial === 'string')
+    return { id, name, kind, label, initial }
+  }
   check(kind === 'Checkbox' && typeof initial === 'boolean')
-  const lineThrough = line.take(',') ? literal(line.next()) : false
+  const lineThrough = line.take(',') ? line.initial() : false
   check(typeof lineThrough === 'boolean')
   return { id, name, kind, label, initial, lineThrough }
 }
 
-export function parseViewProgram(program: string): ViewProgram | null {
+type Build = (id: string, depth: number, parent: string) => ViewNode
+function component(id: string, kind: string, line: Line, depth: number, build: Build): ViewNode {
+  const children = () => {
+    check(depth < (line.env.rich ? 8 : 4))
+    return line.list(() => build(nameOf(line.next()), depth + 1, kind))
+  }
+  switch (kind) {
+    case 'Col': case 'Row': case 'Card': case 'Tabs': return { id, kind, children: children() }
+    case 'Grid': {
+      const items = children()
+      line.need(',')
+      const columns = line.numeric()
+      check(Number.isInteger(columns) && columns >= 1 && columns <= 4)
+      return { id, kind, columns, children: items }
+    }
+    case 'TabItem': case 'ListItem': case 'Accordion': {
+      const label = line.label()
+      line.need(',')
+      return { id, kind, label, children: children() }
+    }
+    case 'List': {
+      const type = line.label()
+      check(type === 'plain' || type === 'timeline' || type === 'steps')
+      line.need(',')
+      return { id, kind, type, children: children() }
+    }
+    default: return output(id, kind, line)
+  }
+}
+
+function compile(program: string, rich: boolean): ViewProgram | null {
   try {
-    check(typeof program === 'string' && program.length <= maxLength)
+    check(typeof program === 'string' && program.length <= (rich ? 32_768 : 8192))
     const lines = program.split('\n')
-    check(lines.length <= 2 * maxNodes + 1)
+    check(lines.length <= (rich ? 169 : 49))
     const defaults = new Map<string, ViewValue>()
-    const bindings = new Map<string, ViewField>()
-    const nodes = new Map<string, (depth: number) => ViewNode>()
+    const env: Environment = { rich, remainingCells: 4096, fields: new Map(), data: new Map(), used: new Set() }
+    const nodes = new Map<string, { kind: string; line: Line; field?: ViewField }>()
+    const data = new Map<string, Line>()
     const fields: Array<ViewField> = []
-    function build(id: string, depth: number): ViewNode {
-      const factory = nodes.get(id)
-      check(factory && nodes.delete(id))
-      const node = factory(depth)
-      if ('name' in node) {fields.push(node)}
+    function build(id: string, depth: number, parent: string): ViewNode {
+      const entry = nodes.get(id)
+      check(entry && nodes.delete(id))
+      const { kind, line, field } = entry
+      check((parent === 'Tabs') === (kind === 'TabItem') && (parent === 'List') === (kind === 'ListItem'))
+      if (field) {fields.push(field); return field}
+      const node = component(id, kind, line, depth, build)
+      line.need(')')
+      line.end()
       return node
     }
     for (const source of lines) {
-      check(source.length <= maxLine && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(source))
+      check(source.length <= (rich ? 4096 : 512) && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(source))
       const match = /^(\$?[a-z]\w{0,31}) *= *(.+)$/.exec(source.trim())
       check(match)
       const [, id, rhs] = match
+      const line = new Line(rhs, env)
       if (id.startsWith('$')) {
         const name = fieldName(id)
-        check(nodes.size === 1 && !defaults.has(name))
-        const line = new Line(rhs)
-        if (line.take('[')) {
-          line.need(']')
-          defaults.set(name, [])
-        } else {defaults.set(name, literal((line.take('-') ? '-' : '') + line.next()))}
+        check(nodes.size === 1 && !data.size && !defaults.has(name) && defaults.size < 24)
+        defaults.set(name, line.initial())
         line.end()
         continue
       }
       nameOf(id)
-      check(!nodes.has(id) && nodes.size <= maxNodes && (nodes.size || id === 'root'))
-      const line = new Line(rhs)
+      check(!nodes.has(id) && !data.has(id) && (nodes.size || id === 'root'))
       const kind = line.next()
-      check(Object.hasOwn(components, kind) && (id !== 'root' || kind === 'Col'))
       line.need('(')
-      if (kind === 'Col' || kind === 'Row') {
-        const children = line.list(() => nameOf(line.next()))
-        line.need(')')
-        line.end()
-        nodes.set(id, depth => {
-          check(depth < maxLayout)
-          return { id, kind, children: children.map(child => build(child, depth + 1)) }
-        })
-      } else if (kind === 'Text') {
-        nodes.set(id, () => {
-          const expression = line.expression(bindings)
-          line.need(')')
-          line.end()
-          check(String(expression.read(new Map())).trim())
-          return { id, kind, read: expression.read }
-        })
-      } else {
-        if (kind === 'Title') {
-          const label = line.label()
-          if (line.take(',')) {check(/^(?:sm|md|lg|xl|2xl|3xl)$/.test(line.label()))}
-          nodes.set(id, () => ({ id, kind, label }))
-        } else {
-          const field = control(id, kind, line, defaults)
-          bindings.set(field.name, field)
-          nodes.set(id, () => field)
-        }
-        line.need(')')
-        line.end()
+      if (rich && kind === 'Data') {
+        check(nodes.size === 1 && data.size < 16)
+        data.set(id, line)
+        continue
       }
+      check(nodes.size <= (rich ? 128 : 24) && Object.hasOwn(rich ? components : basic, kind) && (id !== 'root' || kind === 'Col'))
+      if (['Input', 'Checkbox', 'Collection', 'RadioGroup', 'Select', 'SegmentedControl', 'Slider', 'TextArea', 'DatePicker'].includes(kind)) {
+        const field = control(id, kind, line, defaults)
+        line.need(')')
+        line.end()
+        check(validViewValue(field, field.initial))
+        env.fields.set(field.name, field)
+        nodes.set(id, { kind, line, field })
+      } else {nodes.set(id, { kind, line })}
     }
-    const root = build('root', 0)
-    check(!nodes.size && !defaults.size && fields.length)
+    for (const [id, line] of data) {
+      env.data.set(id, line.rows())
+      line.need(')')
+      line.end()
+    }
+    const root = build('root', 0, '')
+    check(!nodes.size && !defaults.size && fields.length && env.used.size === data.size)
     const collections = fields.filter(field => field.kind === 'Collection')
-    if (collections.length) {
-      check(collections.length === 1 && new Set(fields.map(field => field.label.trim())).size === fields.length)
-    }
-    return { root, fields }
+    check(collections.length <= 1)
+    if (rich || collections.length) {check(new Set(fields.map(field => field.label.trim())).size === fields.length)}
+    return { root, fields, capability: rich ? 'rich' : collections.length ? 'collections' : 'scalar' }
   } catch {return null}
+}
+
+/** Classify by the grammar accepted, not by a field heuristic. Existing readers must explicitly opt into richer programs. */
+export function parseViewProgram(program: string, capability: ViewCapability = 'collections'): ViewProgram | null {
+  const legacy = compile(program, false)
+  if (legacy) {return capability === 'scalar' && legacy.capability === 'collections' ? null : legacy}
+  return capability === 'rich' ? compile(program, true) : null
 }

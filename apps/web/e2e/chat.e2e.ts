@@ -2519,6 +2519,66 @@ test('a long conversation offers a map of its turns and a way back to the latest
   expect(errors).toEqual([])
 })
 
+test('a stationary pointer keeps the same conversation turn when a reply arrives', async ({ page }) => {
+  const errors = trackErrors(page)
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await open(page)
+  for (const tag of ['one', 'two', 'three']) {
+    await send(page, long(tag))
+    await expect(lastAssistantText(page)).toContainText(`ack: ${tag}`)
+  }
+  const rail = page.getByRole('navigation', { name: 'Conversation map' })
+  const ticks = rail.getByRole('button')
+  const second = ticks.nth(1)
+  const preview = rail.getByText('two the quick brown fox')
+  await expect(ticks).toHaveCount(3)
+  await expect(ticks.nth(2).locator('span')).toHaveCSS('width', '18px')
+  await expect(second.locator('span')).toHaveCSS('width', '10px')
+  await second.hover()
+  await expect(second.locator('span')).toHaveCSS('width', '18px')
+  await expect(preview).toBeVisible()
+
+  const api = await ownerApi(page)
+  await api.sessions.prompt(await sessionReady(page), { text: long('four') })
+  await expect(lastAssistantText(page)).toContainText('ack: four')
+  await expect(ticks).toHaveCount(4)
+  await expect(ticks.nth(2).locator('span')).toHaveCSS('width', '10px')
+  await expect(ticks.last().locator('span')).toHaveCSS('width', '18px')
+  await expect(second.locator('span')).toHaveCSS('width', '18px')
+  await expect(preview).toBeVisible()
+  expect(await second.evaluate(button => button.matches(':hover'))).toBe(true)
+
+  // Click where the pointer stayed, without aiming at a potentially moved button again.
+  await page.mouse.down()
+  await page.mouse.up()
+  await expect(second).toBeFocused()
+  const thread = page.getByTestId('transcript-scroll')
+  const offset = (index: number) => thread.evaluate((node, at) =>
+    node.querySelectorAll('[data-testid="user-message"]')[at].getBoundingClientRect().top - node.getBoundingClientRect().top, index)
+  await expect.poll(() => offset(1)).toBeCloseTo(8, 0)
+
+  await page.keyboard.press('Shift+Tab')
+  await expectFocusRing(ticks.nth(0))
+  await page.mouse.move(0, 0)
+  await expect(rail.getByText('one the quick brown fox')).toBeVisible()
+  await page.keyboard.press('Enter')
+  await expect.poll(() => offset(0)).toBeCloseTo(8, 0)
+  await expect(second.locator('span')).toHaveCSS('width', '10px')
+  await page.keyboard.press('Tab')
+  await expectFocusRing(second)
+  await expect(preview).toBeVisible()
+  await expect(second.locator('span')).toHaveCSS('width', '18px')
+
+  const jump = page.getByTestId('jump-to-latest')
+  await jump.click()
+  await expect(jump).toBeHidden()
+  await expect(preview).toBeHidden()
+  await expect(second.locator('span')).toHaveCSS('width', '10px')
+  await expect(ticks.last().locator('span')).toHaveCSS('width', '18px')
+  await expect(lastAssistantText(page)).toBeInViewport()
+  expect(errors).toEqual([])
+})
+
 test('a session reopens at its newest message, wherever the reader left the last one', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 })
   await open(page)
@@ -2804,6 +2864,8 @@ test('the session list reads the next page when the reader reaches the end', asy
   expect(asked).toEqual([null, 'next-page'])
 })
 
+const entry = (tab: Page) => tab.getByRole('button', { name: 'Memory & preferences', exact: true })
+
 test('the project brief can be corrected before sending a draft with its attachment, even with an older editor open', async ({ page }) => {
   const other = await page.context().newPage()
   const name = 'Project brief'
@@ -2822,6 +2884,8 @@ test('the project brief can be corrected before sending a draft with its attachm
   await expect(page.getByTestId('project-picker')).toHaveText('app')
   await composerInput(page).fill(draft)
   await page.getByTestId('attach-input').setInputFiles({ name: 'tickets.txt', mimeType: 'text/plain', buffer: Buffer.from('ticket') })
+  await entry(page).click()
+  await entry(other).click()
   await brief(page).click()
   await expect(page.getByRole('dialog')).toContainText('including shared chats')
   await save(page, original)
@@ -2837,6 +2901,8 @@ test('the project brief can be corrected before sending a draft with its attachm
   await expect(editor(page)).toHaveValue(updated)
   await page.keyboard.press('Escape')
   await expect(brief(page)).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(entry(page)).toBeFocused()
   await expect(composerInput(page)).toHaveValue(draft)
   await expect(page.getByTestId('attachment-name')).toHaveText('tickets.txt')
   await page.getByTestId('send-button').click()
@@ -2873,6 +2939,7 @@ test('private defaults before the first prompt: cancel, edit, stale removal and 
     await page.goto('/?project=app')
   }
   await other.goto('/?project=app')
+  await entry(other).click()
   await trigger(other).click()
   await expect(dialog(other)).toBeVisible()
   await expect(dialog(other).getByText('Only private chats in app use these preferences. The project brief also applies to shared chats.', { exact: true })).toBeVisible()
@@ -2881,6 +2948,10 @@ test('private defaults before the first prompt: cancel, edit, stale removal and 
   await expect(button(other, 'Cancel')).toBeFocused()
   await composerInput(page).fill(draft)
   await page.keyboard.press('Shift+Tab')
+  await expect(entry(page)).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(trigger(page)).toBeFocused()
+  await page.keyboard.press('Tab')
   await expect(button(page, 'Project brief')).toBeFocused()
   await page.keyboard.press('Shift+Tab')
   await expect(trigger(page)).toBeFocused()
@@ -2903,6 +2974,8 @@ test('private defaults before the first prompt: cancel, edit, stale removal and 
   await expect(dialog(page)).toContainText(revised)
   await page.keyboard.press('Escape')
   await expect(trigger(page)).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(entry(page)).toBeFocused()
   await expect(composerInput(page)).toHaveValue(draft)
   await button(other, 'Confirm removal').click()
   await expect(dialog(other)).toContainText('changed or was removed elsewhere')

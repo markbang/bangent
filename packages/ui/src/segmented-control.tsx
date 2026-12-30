@@ -3,7 +3,7 @@ import { create, props as stylexProps } from '@stylexjs/stylex'
 import type { StyleXStyles } from '@stylexjs/stylex'
 import { Icon } from './icons'
 import { focusRing } from './styles'
-import { border, breakpoint, color, pointer, radius, size, space, type } from './tokens.stylex'
+import { border, breakpoint, color, pointer, radius, shadow, size, space, type } from './tokens.stylex'
 
 export type SegmentedControlOption = { value: string; label: string }
 
@@ -29,9 +29,9 @@ const styles = create({
     padding: space.xs,
     borderWidth: border.hairline,
     borderStyle: 'solid',
-    borderColor: color.fieldEdge,
-    borderRadius: radius.md,
-    backgroundColor: color.surface,
+    borderColor: { default: color.hairline, '@media (prefers-contrast: more)': color.fieldEdge },
+    borderRadius: radius.lg,
+    backgroundColor: color.surface2,
   },
   segment: {
     WebkitTapHighlightColor: 'transparent',
@@ -46,7 +46,7 @@ const styles = create({
     margin: 0,
     paddingInline: space.xs,
     borderWidth: 0,
-    borderRadius: radius.sm,
+    borderRadius: radius.md,
     backgroundColor: 'transparent',
     fontFamily: type.font,
     fontSize: type.controlSize,
@@ -68,17 +68,18 @@ const styles = create({
   unselected: {
     backgroundColor: {
       default: 'transparent',
-      ':enabled:hover:not(:active)': { default: 'transparent', '@media (hover: hover)': color.surface2 },
+      ':enabled:hover:not(:active)': { default: 'transparent', '@media (hover: hover)': color.surfacePressed },
       ':enabled:active': color.surfacePressed,
     },
   },
   selected: {
-    backgroundColor: { default: color.surface2, ':enabled:active': color.surfacePressed },
+    backgroundColor: { default: color.surface, ':enabled:active': color.surfacePressed },
+    boxShadow: shadow.lift,
     color: color.ink,
   },
   selectedWrapped: {
-    backgroundColor: { default: color.ink, ':enabled:active': color.inkHover },
-    color: color.surface,
+    textDecorationLine: 'underline',
+    textUnderlineOffset: space.xs,
   },
 })
 
@@ -99,7 +100,7 @@ export function SegmentedControl({ labelledBy, options, value, onChange, testId,
           key={option.value}
           value={option.value}
           data-value={option.value}
-          {...stylexProps(styles.segment, wrap && styles.flexible, option.value !== value ? styles.unselected : wrap ? styles.selectedWrapped : styles.selected, focusRing.ring)}
+          {...stylexProps(styles.segment, wrap && styles.flexible, option.value === value ? [styles.selected, wrap && styles.selectedWrapped] : styles.unselected, focusRing.ring)}
         >
           {!wrap && option.value === value && <Icon name="check" tone="inherit" />}
           {option.label}

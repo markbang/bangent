@@ -1,4 +1,4 @@
-import type { AgentMessage, AssistantMessage, ModelRef, PiCommandInfo, TextContent, ThinkingContent, ToolCall, UiAnswer } from './pi'
+import type { AgentMessage, AssistantMessage, ModelRef, PiCommandInfo, TextContent, ThinkingContent, ToolCall, UiAnswer, UiDialog } from './pi'
 import type { AnswerEdit } from './current-answer'
 import type { SessionView } from './session-view'
 import type { CatalogModel } from './settings'
@@ -77,6 +77,12 @@ export type FollowUp = { id: string; version: string; paused: boolean } & (
 export type FollowUpsAnswer = { items: Array<FollowUp> }
 /** Only after confirmation, with the opaque version of the schedule the user reviewed. */
 export type FollowUpAction = { id: string; version: string; action: 'pause' | 'resume' | 'cancel' }
+
+/** Private summaries only. Resolve questions in the original chat and confirm controls against their current version. */
+type WorkbenchChat = { sessionId: string; title: string; project: string }
+export type WorkbenchQuestion = WorkbenchChat & { method: UiDialog['method']; question: string }
+export type WorkbenchFollowUp = WorkbenchChat & FollowUp & { actions: Array<FollowUpAction['action']> }
+export type Workbench = { waiting: Array<WorkbenchQuestion>; followUps: Array<WorkbenchFollowUp> }
 
 /**
  * `GET /api/sessions/:id`: the session's view as the server has folded it, and the cursor to follow it from. `trust` asks the
@@ -194,6 +200,15 @@ export function encodeMemoryProject(project: string) {
 export type MemoryExcerpt = { source: string; at: number; excerpt: string; title?: string }
 export type AutomaticMemory = { summary: string; pending: Array<MemoryExcerpt>; matches: Array<MemoryExcerpt>; canForget?: true }
 export type MemoryChange = { action: 'forget'; source: string } | { action: 'clear' }
+
+/** Current project records, independent of a first prompt's one-page capture. */
+export type ProjectMemorySource = MemoryExcerpt & { integrated: boolean }
+export type ProjectMemoryResult =
+  | { status: 'untrusted' }
+  | { status: 'empty' }
+  | { status: 'available'; revision: string; memory: { summary: string; sources: Array<ProjectMemorySource> } }
+export type ChangeProjectMemory = MemoryChange & { revision: string; confirmed: true }
+export type ProjectDefaultCount = { status: 'available'; count: number } | { status: 'untrusted' }
 export type MemoryCheck = { check: string; change?: MemoryChange } | { confirm: string; commit?: string }
 export type FirstMemoryResult = { status: 'available'; memory: AutomaticMemory } | { status: 'empty'; canClear?: true } | { status: 'unavailable' }
 /** Exclusive to the initiating POST. Checks and heartbeats never carry the memory again. */

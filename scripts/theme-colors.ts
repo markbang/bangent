@@ -9,6 +9,7 @@ function block(theme: 'light' | 'dark'): string {
       const name = key.replaceAll(/([A-Z]|\d+)/g, '-$1').toLowerCase()
       return `  --bangent-color-${name}: ${value};`
     }),
+    ...Object.entries(tokens.elevation[theme]).map(([name, value]) => `  --bangent-shadow-${name}: ${value};`),
   ].join('\n')
 }
 

@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from 'bun:test'
-import { createClient, memoryPageHeader, memoryProjectHeader } from '@bangent/sdk'
+import { createClient, memoryPageHeader, memoryProjectHeader, paths } from '@bangent/sdk'
 import type { FirstMemoryFrame, MemoryView } from '@bangent/sdk'
 import { agentDirOf, assistantText, boot, cleanup, follow, frames, put, settled, tempBase } from './helpers'
 import type { Booted } from './helpers'
@@ -41,9 +41,11 @@ async function setup() {
   return base
 }
 
-function client() {
-  return createClient({ baseUrl: 'http://localhost', fetch: (url, init) => server.app.fetch(new Request(url, init)) }).sessions
+function browser() {
+  return createClient({ baseUrl: 'http://localhost', fetch: (url, init) => server.app.fetch(new Request(url, init)) })
 }
+
+function client() {return browser().sessions}
 
 async function submit(id: string, text: string) {
   const from = await server.snapshot(id)
@@ -101,6 +103,187 @@ async function confirmPreferences() {
   expect((await server.call('POST', `/api/sessions/${id}/ui/${dialog.id}`, { value: '现场请携带蓝色胸牌。' })).status).toBe(200)
   expect((await sent).body).toEqual({ disposition: 'handled' })
 }
+
+async function inventory(project = 'Atlas') {
+  const view = await browser().projectMemory(project)
+  if (view.status !== 'available') {throw new Error(`Expected project memory, got ${view.status}`)}
+  return view
+}
+
+const clear = (revision: string) => ({ action: 'clear', revision, confirmed: true } as const)
+
+test('before a first prompt the owner sees real sources and preference count without creating a chat; forgetting changes the very next model request', async () => {
+  const base = await setup()
+  const api = browser()
+  const rows = () => server.store.forOwner(server.ownerId).list()
+  const facts = () => Bun.file(`${base}/facts.json`).json()
+  expect(await api.projectMemory('Atlas')).toEqual({ status: 'empty' })
+  expect(await api.projectDefaultCount('Atlas')).toEqual({ status: 'available', count: 0 })
+  expect(rows()).toEqual([])
+  const a = await server.session('Atlas')
+  const b = await server.session('Atlas')
+  await remember(a, site, true)
+  await remember(b, time)
+  await client().rename(a, '场地踏勘 token=privateValue123 sk-syntheticExample')
+  await client().rename(b, '早班排班确认')
+  await confirmPreferences()
+  const original = async (id: string) => (await server.snapshot(id)).view.messages
+  const before = await Promise.all([original(a), original(b)])
+  const chats = rows()
+  const view = await inventory()
+  expect(await api.projectDefaultCount('Atlas')).toEqual({ status: 'available', count: 1 })
+  expect(await api.projectDefaultCount('Other')).toEqual({ status: 'available', count: 0 })
+  expect(view.memory).toEqual({ summary: expect.stringContaining(site), sources: [
+    { source: `/s/${b}`, title: '早班排班确认', at: expect.any(Number), excerpt: `Decision: ${time}`, integrated: false },
+    { source: `/s/${a}`, title: expect.stringContaining('场地踏勘'), at: expect.any(Number), excerpt: `Decision: ${site}`, integrated: true },
+  ] })
+  for (const hidden of ['privateValue123', 'syntheticExample', base, '早班简报', '蓝色胸牌']) {expect(JSON.stringify(view)).not.toContain(hidden)}
+  expect(rows()).toEqual(chats)
+  const reduced = await api.changeProjectMemory('Atlas', { action: 'forget', source: `/s/${a}`, revision: view.revision, confirmed: true })
+  if (reduced.status !== 'available') {throw new Error('Expected surviving sources')}
+  expect(reduced.memory).toEqual({ summary: '', sources: [view.memory.sources[0]] })
+  expect(rows()).toEqual(chats)
+  const first = await ask()
+  expect(first.answer).toBe('早班简报｜签到地点：待定，时间：08:35。现场请携带蓝色胸牌。')
+  expect(await facts()).toEqual([false, true, true, true])
+  expect(await api.changeProjectMemory('Atlas', clear(reduced.revision))).toEqual({ status: 'empty' })
+  await first.revoked
+  expect(await first.control.open()).toEqual(unavailable)
+  expect(await api.projectMemory('Atlas')).toEqual({ status: 'empty' })
+  const second = await ask()
+  expect(second.answer).toBe('早班简报｜签到地点：待定，时间：待定。现场请携带蓝色胸牌。')
+  expect(await facts()).toEqual([false, false, true, true])
+  expect(await Promise.all([original(a), original(b)])).toEqual(before)
+  expect(await api.projectDefaultCount('Atlas')).toEqual({ status: 'available', count: 1 })
+  second.page.abort()
+}, 30_000)
+
+test('a review belongs to one project, login and version; titles, new records and the original first-prompt page can invalidate it', async () => {
+  const base = await setup()
+  const path = paths.projectMemory('Atlas')
+  const a = await server.session('Atlas')
+  const other = await server.session('Other')
+  await remember(a, site, true)
+  await remember(other, '书展签到地点：南苑', true)
+  const first = clear((await inventory()).revision)
+  const post = (body: unknown) => server.call('PATCH', path, body)
+  const conflict = { status: 409, body: { error: { code: 'project-memory-changed' } } }
+  for (const invalid of [{ ...first, confirmed: false }, { ...first, confirmed: undefined }, { ...first, revision: undefined },
+    { ...first, source: `/s/${a}` }, { ...first, action: 'forget' }, { ...first, action: 'forget', source: `https://invalid.test/s/${a}` }]) {
+    expect((await post(invalid)).status).toBe(400)
+  }
+  expect(await post({ ...first, action: 'forget', source: `/s/${other}` })).toMatchObject(conflict)
+  expect(await server.call('PATCH', paths.projectMemory('Other'), first)).toMatchObject(conflict)
+  await client().rename(a, '新标题')
+  expect(await post(first)).toMatchObject(conflict)
+  const renamed = clear((await inventory()).revision)
+  await server.close()
+  server = await boot(base, enabled)
+  expect(await post(renamed)).toMatchObject(conflict)
+  const current = clear((await inventory()).revision)
+  const b = await server.session('Atlas')
+  await remember(b, time)
+  expect(await post(current)).toMatchObject(conflict)
+  const live = await ask()
+  const fresh = clear((await inventory()).revision)
+  expect(await live.control.change?.({ action: 'forget', source: `/s/${a}` })).toMatchObject({ status: 'available' })
+  expect(await post(fresh)).toMatchObject(conflict)
+  const final = clear((await inventory()).revision)
+  const race = await Promise.all([post(final), post(final)])
+  expect(race.map(response => response.status).sort((x, y) => x - y)).toEqual([200, 409])
+  await live.revoked
+  expect((await inventory('Other')).memory.summary).toContain('南苑')
+}, 30_000)
+
+test('a project read never grants trust, opens a session or exposes a foreign scope; refusal and missing login fail closed', async () => {
+  const base = await setup()
+  const api = browser()
+  const path = paths.projectMemory('Atlas')
+  const a = await server.session('Atlas')
+  await remember(a, site, true)
+  const change = clear((await inventory()).revision)
+  put(`${server.pi.projects.resolve('Atlas').path}/.pi/settings.json`, {})
+  for (const choice of ['undecided', 'distrust'] as const) {
+    if (choice === 'distrust') {await client().trust(a, choice, 'Atlas')}
+    expect(await api.projectMemory('Atlas')).toEqual({ status: 'untrusted' })
+    expect(await api.projectDefaultCount('Atlas')).toEqual({ status: 'untrusted' })
+    expect(await server.call('PATCH', path, change)).toMatchObject({ status: 409, body: { error: { code: 'trust-required' } } })
+    if (choice === 'undecided') {expect(await Bun.file(`${agentDirOf(base)}/trust.json`).exists()).toBe(false)}
+  }
+  await client().trust(a, 'trust', 'Atlas')
+  expect((await inventory()).memory.summary).toContain(site)
+  expect((await server.request('GET', path)).headers.get('cache-control')).toContain('no-store')
+  expect((await server.api.request(path)).status).toBe(401)
+  expect((await server.api.request(path, { method: 'PATCH', body: JSON.stringify(change) })).status).toBe(403)
+  expect((await server.call('GET', `${path}?session=${a}`)).status).toBe(400)
+  expect((await server.call('GET', paths.projectMemory('all'))).status).toBe(400)
+  expect((await server.call('GET', paths.projectMemory('Missing'))).status).toBe(404)
+  const trustPath = `${agentDirOf(base)}/trust.json`
+  const trust = await Bun.file(trustPath).text()
+  put(trustPath, 'not a valid setting')
+  expect(await server.call('GET', path)).toMatchObject({ status: 503, body: { error: { code: 'unavailable' } } })
+  put(trustPath, trust)
+  expect((await inventory()).memory.summary).toContain(site)
+  const project = server.pi.projects.create('书展 %2B + #, 🦉')
+  expect(await api.projectMemory(project.id)).toEqual({ status: 'empty' })
+  server.store.forOwner('another').create({ cwd: project.path })
+  for (const endpoint of [paths.projectMemory(project.id), paths.projectDefaultCount(project.id)]) {
+    expect((await server.call('GET', endpoint)).status).toBe(403)
+  }
+}, 30_000)
+
+test('management still verifies and redacts stored facts with recall off; only the reviewed past is forgotten across restarts', async () => {
+  const base = await setup()
+  const source = await server.session('Atlas')
+  const marker = 'synthetic-demo-value'
+  await remember(source, `${site} ${marker}`, true)
+  await client().rename(source, `场地 ${marker}`)
+  await server.close()
+  server = await boot(base, { env: { BANGENT_PROVIDER: 'fake', BANGENT_MEMORY_IDLE_MS: '0' } })
+  put(`${agentDirOf(base)}/models.json`, { providers: { demo: { apiKey: marker } } })
+  const view = await inventory()
+  expect(view.memory.summary).toContain(site)
+  expect(view.memory.sources[0].title).toContain('场地')
+  expect(JSON.stringify(view)).not.toContain(marker)
+  expect(server.logs.join('\n')).not.toContain(marker)
+  expect(await browser().changeProjectMemory('Atlas', clear(view.revision))).toEqual({ status: 'empty' })
+  await server.close()
+  put(`${agentDirOf(base)}/models.json`, { providers: {} })
+  server = await boot(base, enabled)
+  await remember(source, '书展签到地点：白鹭楼')
+  const current = await inventory()
+  expect(current.memory.sources[0].excerpt).toContain('白鹭楼')
+  expect(JSON.stringify(current)).not.toContain('榆叶北廊')
+}, 30_000)
+
+test('the inventory includes all extractions beyond the prompt budget, removes a whole source and drops revoked private contributions', async () => {
+  await setup()
+  const api = browser()
+  const a = await server.session('Atlas')
+  const b = await server.session('Atlas')
+  const c = await server.session('Atlas')
+  const d = await server.session('Atlas')
+  await remember(a, site, true)
+  await remember(a, '书展备选地点：南门')
+  await remember(b, time)
+  await remember(c, '书展物料：名牌')
+  await remember(d, '书展人数：三人')
+  const all = await inventory()
+  expect(all.memory.sources).toHaveLength(5)
+  expect(all.memory.sources.filter(item => item.source === `/s/${a}`)).toHaveLength(2)
+  const changed = await api.changeProjectMemory('Atlas', { revision: all.revision, confirmed: true, action: 'forget', source: `/s/${a}` })
+  if (changed.status !== 'available') {throw new Error('Missing remaining records')}
+  expect(changed.memory.sources.map(item => item.source)).toEqual([`/s/${d}`, `/s/${c}`, `/s/${b}`])
+  await client().setShared(b, true)
+  await client().setShared(b, false)
+  expect((await server.call('PATCH', paths.projectMemory('Atlas'), clear(changed.revision))).status).toBe(409)
+  await client().setArchived(c, true)
+  await client().setArchived(c, false)
+  expect((await inventory()).memory.sources.map(item => item.source)).toEqual([`/s/${d}`])
+  await client().delete(d)
+  await client().restore(d)
+  expect(await api.projectMemory('Atlas')).toEqual({ status: 'empty' })
+}, 30_000)
 
 test('one live page can forget a real source, then clear only this project; new natural questions lose the facts, not preferences, handoff or transcripts', async () => {
   const base = await setup()

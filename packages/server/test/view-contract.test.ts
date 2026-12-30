@@ -446,6 +446,43 @@ test('a collection inside a tutorial, multiple fences or a program string stays 
   } finally {await server.close()}
 }, 20_000)
 
+test('the same short fenced program needs explicit source delivery or tutorial context, not prompt keywords', async () => {
+  const request = '我想改底片帧数就能看到总面积。请只贴一份能复制的源码，解释一下表格怎么算。'
+  const ordinary = '我有九帧方形底片，每帧 25 平方厘米，能让我调整追加帧数看总面积吗？'
+  const intro = '调整追加的底片帧数，表格会重新计算面积。'
+  const film = `root = Col([frames, area])
+$frames = 0
+frames = Slider($frames, "追加底片", 0, 4, 1, "帧")
+area = Table(["规格", "总面积 cm²"], [["方形", 25 * (9 + $frames)]])`
+  const unmarked = [intro, '', '```', film, '```'].join('\n')
+  const explicit = [intro, '', '```openui', film, '```'].join('\n')
+  const tutorial = [intro, '', '```', film, '```', '', '每帧占 25 平方厘米。把追加帧数从 0 改成 1，总面积就从 225 变成 250 平方厘米。'].join('\n')
+  const cases = [
+    { prompt: request, output: unmarked, expected: intro },
+    { prompt: ordinary, output: unmarked, expected: intro },
+    { prompt: ordinary, output: `${intro}\n${film}`, expected: intro },
+    { prompt: request, output: explicit, expected: explicit },
+    { prompt: request, output: tutorial, expected: tutorial },
+    { prompt: request, output: { delivery: { kind: 'source' as const, text: unmarked } }, expected: unmarked },
+  ]
+  const server = await boot(fixture(cases.map(c => c.output)), { env })
+  try {
+    for (const { prompt, expected } of cases) {
+      const id = await server.session()
+      const { cursor, seen } = await ask(server, id, prompt)
+      const reply = await read(server, id, collections)
+      const replay = await events(server, id, cursor, collections)
+      expect(reply).toMatchObject({ content: [{ text: expected }], interactiveReply: false })
+      expect(replay.map(frame => frame.record)).toContainEqual(expect.objectContaining({ type: 'message_end', message: reply }))
+      expect(JSON.stringify([seen, replay, reply])).not.toMatch(/originalReplyId|bangentView|bangent_reply/)
+      if (expected === intro) {
+        expect(reply).toHaveProperty('interactiveUnavailable', true)
+        expect(JSON.stringify([seen, replay])).not.toMatch(/```|root =|\$frames|Slider\(/)
+      } else {expect(reply).not.toHaveProperty('interactiveUnavailable')}
+    }
+  } finally {await server.close()}
+}, 20_000)
+
 test('a queued non-RPC reply has no authority to print or activate a standalone collection', async () => {
   const text = `Ready:\n\n\`\`\`text\n${emptyList}\n\`\`\``
   const base = fixture(['Noted.', text], true)
@@ -1454,6 +1491,45 @@ const lines = '器材：\n☐ 线缆\n☑ 线缆'
 const collectionEdit = (answer: CurrentAnswer, requestId: string, value: unknown) => ({
   requestId, behavior: 'answerEdit', text: '请按用途归类。', answerEdit: { ...baseline(answer), changes: [{ name: 'items', value }] },
 })
+
+test('both Pi delivery paths offer open entry by default, then only the remaining checked row is current', async () => {
+  const base = fixture([collectionReply, null, null, null, null])
+  put(`${agentDirOf(base)}/extensions/entry.ts`, `export default function (pi) {
+    pi.on('before_provider_request', async ({ payload }) => {
+      if (payload.model !== 'fake-1') return
+      const file = Bun.file('${base}/entry.json')
+      if (await file.exists()) return
+      const native = payload.tools?.find(tool => tool.function.name === 'bangent_reply')?.function.description
+      await Bun.write(file, JSON.stringify([payload.messages[0].content, native]))
+    })
+  }`)
+  const server = await boot(base, { env })
+  try {
+    const id = await server.session()
+    await ask(server, id, '素材我自己填，多少还没定。')
+    const [system, native] = parseTestBody<[string, string]>(await Bun.file(`${base}/entry.json`).text())
+    const rule = system.split('\n').find(line => line.includes('empty Collection'))
+    if (!rule) {throw new Error('Missing open entry guidance')}
+    expect(rule).toMatch(/User entry only.*task-specific forms.*fields.*TextArea/)
+    expect(rule).toMatch(/without a purpose or count.*one empty Collection \(\[\]\).*first reply/)
+    expect(rule).toContain('no extra fields or buttons')
+    expect(rule).toContain('one entry and check state per line')
+    expect(native).toContain(rule)
+
+    const before = [{ text: '灯架', checked: false }, rows[0]]
+    for (const [requestId, value] of [['add', before], ['revise', [rows[1]]]] as const) {
+      const answer = await current(server, id, collections)
+      const cursor = (await server.snapshot(id)).cursor ?? ''
+      expect((await server.call('POST', paths.prompt(id), collectionEdit(answer, requestId, value))).status).toBe(200)
+      await events(server, id, cursor, collections)
+      await ask(server, id, '还剩哪些？')
+    }
+    const log = parseTestBody<Array<{ messages: Array<{ content: unknown }> }>>(await Bun.file(`${base}/requests.json`).text())
+    expect(log).toHaveLength(5)
+    expect(log[2].messages.at(-2)?.content).toBe('Current draft facts:\n器材：\n☐ 灯架\n☐ 线缆')
+    expect(log[4].messages.at(-2)?.content).toBe('Current draft facts:\n器材：\n☑ 线缆')
+  } finally {await server.close()}
+}, 15_000)
 
 test('collection submission writes one ordered user message, retries by value, and survives cold replay and clearing', async () => {
   const redraw = collectionReply.replace(instructions, '两条均为连接用。')

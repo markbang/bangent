@@ -3,6 +3,7 @@ import type { AgentMessage, ClientOptions, ToolRun } from '@bangent/sdk'
 import { apiFetch } from '../api-fetch'
 import type { Translate } from '../i18n/translate'
 import { combineAbortSignals } from './combine-abort-signals'
+import { readablePrompt } from './memory-text'
 import { exportMarkdownFilename, formatSessionMarkdown } from './export-markdown'
 
 const maxPages = 64
@@ -88,9 +89,10 @@ export async function readMarkdownExport(
       }
     }
     savedView.tools = Object.fromEntries(timings)
-    const markdown = formatSessionMarkdown({ title: session.title, view: savedView, t })
+    const title = readablePrompt(session.title) || t('memory.untitled')
+    const markdown = formatSessionMarkdown({ title, view: savedView, t })
     if (new Blob([markdown]).size > maxBytes) {throw limit}
-    const filename = exportMarkdownFilename(session.title)
+    const filename = exportMarkdownFilename(title)
     await yieldToBrowser()
     check()
     return { markdown, filename }

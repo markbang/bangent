@@ -4,6 +4,7 @@ import { e2eRoot } from './owner'
 import type { Page } from '@playwright/test'
 import { loginOwner, ownerClient, signInAgain } from './owner-client'
 import { budgetPrompt, budgetReply, discussionPrompt } from './openui-fixtures'
+import { capture } from './capture'
 import { checkCurrent, fields, preview, watchReload } from './idle-reload'
 
 const nextReply = `${e2eRoot}/next-reply.json`
@@ -25,10 +26,10 @@ lunch = Input($meal, "午餐时间", "text")
 food = Text("在码头旁吃杭帮菜。")
 rest = Text("下午打车回酒店休息。")`
 
-const turn = (prompt: string, text: string, view?: string) => [
+const turn = (prompt: string, text: string, view?: string, id?: string) => [
   { role: 'user', content: prompt, timestamp: 1 },
   { role: 'assistant', content: [{ type: 'text', text }], stopReason: 'stop', timestamp: 2,
-    ...(view && { interactiveReply: false, bangentView: { version: 2, program: view } }) },
+    ...(view && { interactiveReply: false, bangentView: { version: 2, program: view, id } }) },
 ]
 
 async function withReply(page: Page, baseURL: string, prompt: string, text: string, view: string) {
@@ -261,6 +262,93 @@ test('an old v2 view is editable locally but cannot be submitted without a curre
   await expect(page.getByRole('button', { name: '将修改带入消息' })).toHaveCount(0)
   await expect(page.getByTestId('send-button')).toBeDisabled()
 })
+
+for (const touch of [false, true]) {
+  test.describe(touch ? 'touch copy' : 'keyboard copy', () => {
+    const viewport = touch ? { width: 390, height: 844 } : { width: 1440, height: 900 }
+    test.use({ viewport, hasTouch: touch, isMobile: touch, locale: touch ? 'en-US' : 'zh-CN' })
+
+    test('empty shelf codes wait quietly for an explicit copy and keep real errors recoverable', async ({ page, context, baseURL }) => {
+      const code = `root = Col([aisle, shelf, bin, copy])
+$aisle = ""
+$shelf = ""
+$bin = ""
+aisle = Input($aisle, "区", "text")
+shelf = Input($shelf, "架", "text")
+bin = Input($bin, "格", "text")
+copy = Button("复制库位", @CopyToClipboard($aisle + $shelf + $bin))`
+      const { id } = await (await ownerClient(context, baseURL!)).sessions.create({ project: 'app' })
+      await page.route(`**/api/sessions/${id}?compact=1&openui=2&collections=1`, async route => {
+        const response = await route.fetch()
+        const json = await response.json()
+        json.view.messages = turn('帮我拼一条库位码', '依次填入区、架、格，再复制库位码。', code, 'location')
+        const values = ['aisle', 'shelf', 'bin'].map(name => ({ name, value: '' }))
+        json.view.currentAnswer = { id: 'location', revision: 'r1', program: code, values }
+        await route.fulfill({ response, json })
+      })
+      const sent: Array<string> = []
+      page.on('request', request => {
+        if (/\/(?:answer|prompt)$/.test(request.url())) {sent.push(request.method())}
+      })
+      await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+      await page.goto(`/s/${id}`)
+      const sheet = page.getByTestId('openui')
+      const [aisle, shelf, bin] = ['区', '架', '格'].map(name => sheet.getByRole('textbox', { name }))
+      const copy = sheet.getByRole('button', { name: '复制库位' })
+      const stage = sheet.getByRole('button', { name: touch ? 'Add changes to message' : '将修改带入消息' })
+      const warning = touch ? 'Check the input values.' : '请检查输入值。'
+      const shot = (step: string) => capture(page, `shelf-${viewport.width}-${step}`)
+      const read = () => page.evaluate(() => navigator.clipboard.readText())
+      const press = () => touch ? copy.tap() : copy.press('Enter')
+      await expect(copy).toBeDisabled()
+      await expect(stage).toBeDisabled()
+      await shot('empty')
+      await expect(sheet).not.toContainText(warning)
+      await page.evaluate(() => navigator.clipboard.writeText('unchanged'))
+      await aisle.fill('data')
+      await shelf.fill(':17')
+      await bin.fill('B')
+      await expect(copy).toBeDisabled()
+      await expect(sheet).toContainText(warning)
+      await shot('invalid')
+      await aisle.fill('P')
+      await expect(aisle).toBeFocused()
+      await expect(copy).toBeEnabled()
+      await expect(sheet).not.toContainText(warning)
+      expect(await read()).toBe('unchanged')
+      if (touch) {
+        const box = await copy.boundingBox()
+        expect(box?.height).toBeGreaterThanOrEqual(44)
+        expect(box?.width).toBeGreaterThanOrEqual(44)
+      } else {
+        await bin.press('Tab')
+        await expect(copy).toBeFocused()
+      }
+      await context.clearPermissions()
+      await context.grantPermissions([])
+      await press()
+      const status = sheet.getByRole('status')
+      await expect(status).toContainText('P:17B')
+      await expect(status).toContainText(touch ? 'Copy failed.' : '复制失败')
+      await shot('denied')
+      await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+      expect(await read()).toBe('unchanged')
+      await press()
+      await expect(status).toHaveText(touch ? 'Copied' : '已复制')
+      expect(await read()).toBe('P:17B')
+      await shot('copied')
+      for (const input of [aisle, shelf, bin]) {await input.clear()}
+      await expect(bin).toBeFocused()
+      await expect(copy).toBeDisabled()
+      await expect(stage).toBeDisabled()
+      await expect(status).toHaveCount(0)
+      await expect(sheet).not.toContainText(warning)
+      await shot('cleared')
+      expect(await read()).toBe('P:17B')
+      expect(sent).toEqual([])
+    })
+  })
+}
 
 const trip = `root = Col([first, lunch, last])
 $time = "09:00"

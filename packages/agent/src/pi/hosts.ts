@@ -109,6 +109,10 @@ export class SessionHosts {
     await Promise.all(idle.map(([id]) => this.stop(id)))
   }
 
+  get waiting(): Array<string> {
+    return [...this.#hosts].flatMap(([id, { live }]) => !live.exited && live.view.dialogs.length ? [id] : [])
+  }
+
   get running(): Array<string> {
     return [...this.#hosts].flatMap(([id, host]) => host.live.view.running ? [id] : [])
   }

@@ -28,7 +28,7 @@ const styles = create({
     alignItems: 'center',
     gap: space.sm,
   },
-  secondary: { borderColor: color.fieldEdge, paddingInline: space.md, flexShrink: 0 },
+  secondary: { paddingInline: space.md, flexShrink: 0 },
   /** A three-way choice reads as one control, not as a row that spans the page. */
   control: {
     maxWidth: size.modelPicker,

@@ -75,9 +75,13 @@ export class SessionStore {
     return new OwnerSessions(this.#db, userId, this.#clock)
   }
 
+  ownerProject(owner: string, cwd: string) {
+    return new ProjectBrief(this.#db, owner, cwd, this.#defaultChanges)
+  }
+
   projectBrief(id: string, cwd: string) {
     const row = this.#db.query<{ user_id: string | null }, [string, string]>('SELECT user_id FROM sessions WHERE session_id = ? AND cwd = ? AND deleted_at IS NULL').get(id, cwd)
-    return row?.user_id ? new ProjectBrief(this.#db, row.user_id, cwd, this.#defaultChanges) : undefined
+    return row?.user_id ? this.ownerProject(row.user_id, cwd) : undefined
   }
 
   forgetProject(cwd: string) {
@@ -191,6 +195,16 @@ export class OwnerSessions {
     this.#db = db
     this.userId = userId
     this.#clock = clock
+  }
+
+  waitingChats(ids: Array<string>, cwd?: string) {
+    if (!ids.length) {return []}
+    return this.#db.query<{ sessionId: string; title: string; cwd: string }, [string, string, string | null]>(`
+      SELECT session_id AS sessionId, title, cwd FROM sessions
+      WHERE session_id IN (SELECT value FROM json_each(?1)) AND user_id = ?2 AND (?3 IS NULL OR cwd = ?3)
+        AND ${live} AND prompted = 1 AND archived = 0 AND shared = 0
+      ORDER BY updated_at DESC, session_id
+    `).all(JSON.stringify(ids), this.userId, cwd ?? null)
   }
 
   recentPrivateChats(cwd: string) {

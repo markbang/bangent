@@ -1,5 +1,5 @@
 import { Button } from '@bangent/ui'
-import { border, breakpoint, color, radius, space, type } from '@bangent/ui/tokens.stylex'
+import { border, breakpoint, color, radius, shadow, space, type } from '@bangent/ui/tokens.stylex'
 import { create, props } from '@stylexjs/stylex'
 import { useEffect, useRef, useState } from 'react'
 import type { RefObject } from 'react'
@@ -58,8 +58,9 @@ const styles = create({
     borderWidth: border.hairline,
     borderStyle: 'solid',
     borderColor: color.hairline,
-    borderRadius: radius.md,
-    backgroundColor: color.surface2,
+    borderRadius: radius.lg,
+    backgroundColor: color.surface,
+    boxShadow: shadow.menu,
     pointerEvents: 'none',
   },
   cardText: {
@@ -78,6 +79,7 @@ const styles = create({
 })
 
 type Turn = { key: string; top: number }
+type Preview = { key: string; text: string }
 
 type Layout = { turns: Array<Turn>; scrollTop: number; height: number; clientHeight: number }
 
@@ -144,11 +146,19 @@ function same(a: Layout, b: Layout): boolean {
 export function ScrollRail({ container, onJump }: { container: RefObject<HTMLDivElement | null>; onJump: (top: number) => void }) {
   const { t } = useI18n()
   const { layout, elements } = useTurns(container)
-  const [hovered, setHovered] = useState<{ index: number; text: string } | null>(null)
+  const [hovered, setHovered] = useState<(Preview & { position: number }) | null>(null)
+  const [focused, setFocused] = useState<Preview | null>(null)
   const { turns, scrollTop, height, clientHeight } = layout
   if (turns.length < 2 || height <= clientHeight + 1) {return null}
 
-  const percent = (top: number) => Math.min(100, Math.max(0, (top / height) * 100))
+  // Keep the pointer on its target as replies grow. Scale each side separately so turns stay in order.
+  const held = hovered && turns.find(turn => turn.key === hovered.key)
+  const percent = (top: number) => {
+    if (!held || !hovered) {return Math.min(100, Math.max(0, (top / height) * 100))}
+    if (top === held.top) {return hovered.position}
+    if (top < held.top) {return hovered.position * top / held.top}
+    return hovered.position + (100 - hovered.position) * (top - held.top) / (height - held.top)
+  }
   let current = -1
   turns.forEach((turn, index) => {
     if (turn.top <= scrollTop + 32) {current = index}
@@ -156,14 +166,17 @@ export function ScrollRail({ container, onJump }: { container: RefObject<HTMLDiv
   // At the end of the conversation the interesting turn is the last one, even when its prompt sits above the fold.
   if (scrollTop + clientHeight >= height - 4) {current = turns.length - 1}
   else if (current < 0) {current = 0}
-  const jump = (index: number) => {
+  const elementFor = (turn: Turn) => elements.current.find(element => element.dataset.turn === turn.key)
+  const jump = (turn: Turn) => {
     const node = container.current
-    const target = elements.current[index]
+    const target = elementFor(turn)
     if (!node || !target) {return}
     onJump(node.scrollTop + target.getBoundingClientRect().top - node.getBoundingClientRect().top - 8)
   }
-  const previewTurn = (index: number) => setHovered({ index, text: (elements.current[index]?.innerText ?? '').replaceAll(/\n{2,}/g, '\n').trim().slice(0, 240) })
-  const preview = hovered ? percent(turns[hovered.index].top) : 0
+  const describe = (turn: Turn) => ({ key: turn.key, text: (elementFor(turn)?.innerText ?? '').replaceAll(/\n{2,}/g, '\n').trim().slice(0, 240) })
+  const active = held ? hovered : focused
+  const previewIndex = active ? turns.findIndex(turn => turn.key === active.key) : -1
+  const preview = previewIndex < 0 ? 0 : percent(turns[previewIndex].top)
   const anchor = preview < 15 ? 'translateY(0)' : preview > 55 ? 'translateY(-100%)' : 'translateY(-50%)'
   return (
     <nav aria-label={t('transcript.map')} {...props(styles.rail)}>
@@ -173,19 +186,23 @@ export function ScrollRail({ container, onJump }: { container: RefObject<HTMLDiv
             variant="quiet"
             style={styles.hit}
             aria-label={t('transcript.gotoTurn', { index: index + 1 })}
-            onMouseEnter={() => previewTurn(index)}
+            onMouseEnter={() => setHovered({ ...describe(turn), position: percent(turn.top) })}
             onMouseLeave={() => setHovered(null)}
-            onFocus={() => previewTurn(index)}
-            onBlur={() => setHovered(null)}
-            onClick={() => jump(index)}
+            onFocus={event => {
+              if (!event.currentTarget.matches(':focus-visible')) {return}
+              setHovered(null)
+              setFocused(describe(turn))
+            }}
+            onBlur={() => setFocused(null)}
+            onClick={() => jump(turn)}
           >
-            <span aria-hidden="true" {...props(styles.dash, (index === current || index === hovered?.index) && styles.dashActive)} />
+            <span aria-hidden="true" {...props(styles.dash, (index === current || index === previewIndex) && styles.dashActive)} />
           </Button>
         </span>
       ))}
-      {hovered ? (
+      {active && previewIndex >= 0 ? (
         <div aria-hidden="true" {...props(styles.card)} style={{ top: `${preview}%`, transform: anchor }}>
-          <p {...props(styles.cardText)}>{hovered.text || t('transcript.gotoTurn', { index: hovered.index + 1 })}</p>
+          <p {...props(styles.cardText)}>{active.text || t('transcript.gotoTurn', { index: previewIndex + 1 })}</p>
         </div>
       ) : null}
     </nav>

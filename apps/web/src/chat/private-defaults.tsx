@@ -10,6 +10,7 @@ import { useI18n } from '../i18n/locale'
 import { AskStack } from './asks'
 import { CommitButton } from './commit-button'
 import { decision } from './decision-styles'
+import { readablePrompt } from './memory-text'
 
 const layout = create({
   field: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: space.sm },
@@ -27,7 +28,6 @@ const layout = create({
   feedback: { alignSelf: 'center', minWidth: 0, flexGrow: 1, flexBasis: { default: 0, [breakpoint.compact]: '100%' } },
 })
 
-type Props = { project: string; disabled: boolean; open: boolean; onOpenChange: (open: boolean) => void }
 type View = ProjectDefaults | { trust: TrustQuestion } | { error: 'defaults.changed' | 'defaults.stale' | 'defaults.access' | 'defaults.unknown' | 'defaults.unavailable' }
 type Edit = { action: 'add' } | { item: ProjectDefault; action: 'replace' | 'remove' }
 
@@ -54,9 +54,8 @@ function receipt(before: Array<ProjectDefault>, after: Array<ProjectDefault>, ed
   return after[index] ?? after.at(-1)
 }
 
-export function PrivateDefaults({ project, disabled, open, onOpenChange }: Props) {
+export function usePrivateDefaults(project: string, open: boolean, onClose: () => void) {
   const { t } = useI18n()
-  const trigger = useRef<HTMLButtonElement>(null)
   const field = useRef<HTMLTextAreaElement>(null)
   const fieldId = useId()
   const originalId = useId()
@@ -112,7 +111,7 @@ export function PrivateDefaults({ project, disabled, open, onOpenChange }: Props
   }
   const select = (next: Edit) => {
     setEdit(next)
-    setText(next.action === 'add' ? '' : next.item.text)
+    setText(next.action === 'add' ? '' : readablePrompt(next.item.text))
     setInvalid(undefined)
     setNotice(undefined)
   }
@@ -126,6 +125,7 @@ export function PrivateDefaults({ project, disabled, open, onOpenChange }: Props
     const signal = active.current?.signal
     if (!session.current || !edit || !entries || invalid || pending.current || !signal || signal.aborted) {return}
     const value = text.trim()
+    if (edit.action === 'replace' && value === readablePrompt(edit.item.text)) {return}
     if (edit.action !== 'remove') {
       if (!validProjectDefault(text)) {return setInvalid('defaults.invalid')}
       if (entries.some(item => item.text === value)) {return setInvalid('defaults.duplicate')}
@@ -168,15 +168,9 @@ export function PrivateDefaults({ project, disabled, open, onOpenChange }: Props
     setEdit(undefined)
     setReturnTo(undefined)
     setText('')
-    onOpenChange(false)
-    trigger.current?.focus()
+    onClose()
   }
-  return <>
-    <Button ref={trigger} style={decision.button} aria-haspopup="dialog" aria-expanded={open} disabled={disabled}
-      onClick={() => {onOpenChange(true); void load()}}>
-      <Icon name="sliders" tone="inherit" />{t('defaults.title')}
-    </Button>
-    {open ? <Dialog panel open title={t('defaults.title')} onOpenChange={next => {if (!next) {close()}}}
+  const dialog = open ? <Dialog panel open title={t('defaults.title')} onOpenChange={next => {if (!next) {close()}}}
       panelBodyStyle={full && !edit ? layout.bounds : undefined}
       actions={!edit ? <>
         {notice || full ? <div role="status" {...props(layout.feedback)}>
@@ -198,7 +192,7 @@ export function PrivateDefaults({ project, disabled, open, onOpenChange }: Props
             <div role="alert" {...props(decision.error)}>{t(view.error)}</div>
             <div><Button style={decision.button} autoFocus onClick={() => void load()}>{t('defaults.reload')}</Button></div>
           </> : edit ? <form method="post" {...props(decision.body)} aria-busy={saving} onSubmit={event => {event.preventDefault(); void save()}}>
-            {edit.action !== 'add' ? <blockquote id={originalId} {...props(decision.context)}>{edit.item.text}</blockquote> : null}
+            {edit.action !== 'add' ? <blockquote id={originalId} {...props(decision.context)}>{readablePrompt(edit.item.text) || t('defaults.trace')}</blockquote> : null}
             {edit.action === 'remove' ? <div id={questionId}>{t('defaults.remove')}</div> : <div {...props(layout.field)}>
               <label htmlFor={fieldId}>{fieldName}</label>
               <span id={`${fieldId}-help`} role={invalid ? 'alert' : undefined} {...props(invalid ? decision.error : decision.scope)}>
@@ -220,29 +214,32 @@ export function PrivateDefaults({ project, disabled, open, onOpenChange }: Props
               <Button type="button" style={[decision.button, edit.action === 'remove' && layout.confirm]} autoFocus={edit.action === 'remove'}
                 aria-describedby={removal} disabled={saving} onClick={cancel}>{t('common.cancel')}</Button>
               {edit.action !== 'remove' ? <CommitButton type="submit" variant="fill" style={decision.primary}
-                disabled={saving || !!invalid || (edit.action === 'replace' && text.trim() === edit.item.text)}>
+                disabled={saving || !!invalid || (edit.action === 'replace' && text.trim() === readablePrompt(edit.item.text))}>
                 {t('common.save')}
               </CommitButton> : null}
             </div>
           </form> : <>
             {!view.defaults.length ? <div>{t('defaults.empty')}</div> : <ul role="list" {...props(decision.list)}>
-              {view.defaults.map((item, index) => <li key={item.id} {...props(decision.row, full && layout.fullRow)}>
-                <span {...props(decision.value)}>{item.text}</span>
-                <div {...props(decision.actions)}>
-                  <Button style={decision.button} aria-label={`${t('common.edit')} ${item.text}`}
-                    autoFocus={returnTo ? returnTo.action === 'replace' && returnTo.item.id === item.id : full && index === 0}
-                    onClick={() => select({ item, action: 'replace' })}>
-                    <Icon name="pencil" />{t('common.edit')}
-                  </Button>
-                  <Button style={[decision.button, decision.remove]} aria-label={`${t('common.remove')} ${item.text}`}
-                    autoFocus={returnTo?.action === 'remove' && returnTo.item.id === item.id} onClick={() => select({ item, action: 'remove' })}>
-                    {t('common.remove')}
-                  </Button>
-                </div>
-              </li>)}
+              {view.defaults.map((item, index) => {
+                const label = readablePrompt(item.text) || t('defaults.trace')
+                return <li key={item.id} {...props(decision.row, full && layout.fullRow)}>
+                  <span {...props(decision.value)}>{label}</span>
+                  <div {...props(decision.actions)}>
+                    <Button style={decision.button} aria-label={`${t('common.edit')} ${label}`}
+                      autoFocus={returnTo ? returnTo.action === 'replace' && returnTo.item.id === item.id : full && index === 0}
+                      onClick={() => select({ item, action: 'replace' })}>
+                      <Icon name="pencil" />{t('common.edit')}
+                    </Button>
+                    <Button style={[decision.button, decision.remove]} aria-label={`${t('common.remove')} ${label}`}
+                      autoFocus={returnTo?.action === 'remove' && returnTo.item.id === item.id} onClick={() => select({ item, action: 'remove' })}>
+                      {t('common.remove')}
+                    </Button>
+                  </div>
+                </li>
+              })}
             </ul>}
           </>}
       </div>
-    </Dialog> : null}
-  </>
+    </Dialog> : null
+  return { show: () => void load(), dialog }
 }

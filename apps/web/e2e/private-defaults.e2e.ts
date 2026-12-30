@@ -168,10 +168,9 @@ for (const { locale, touch } of profiles) {
         if (r.method() === 'PATCH' && new URL(r.url()).pathname.endsWith('/project-defaults')) {writes++}
       })
       await composer.fill(draft)
-      if (!touch) {
-        await page.keyboard.press('Shift+Tab')
-        await page.keyboard.press('Shift+Tab')
-      }
+      const entry = page.getByRole('button', { name: zh ? '记忆与偏好' : 'Memory & preferences', exact: true })
+      if (!touch) {await page.keyboard.press('Shift+Tab')}
+      await activate(entry)
       await activate(trigger)
       await expect(dialog).toContainText(studio.id)
       await expect(dialog).toContainText(zh ? '还没有已确认的偏好。' : 'No confirmed preferences yet.')
@@ -278,8 +277,11 @@ for (const { locale, touch } of profiles) {
       await fits(page, 'D4-refilled')
       if (touch) {await activate(button(zh ? '关闭' : 'Close'))} else {await page.keyboard.press('Escape')}
       await expect(trigger).toBeFocused()
+      if (touch) {await activate(page.getByRole('button', { name: '关闭', exact: true }))} else {await page.keyboard.press('Escape')}
+      await expect(entry).toBeFocused()
       await expect(composer).toHaveValue(draft)
       await fits(page, 'D4-draft')
+      await activate(entry)
       await activate(trigger)
       await expect(edit(first)).toBeFocused()
       await expect(edit(revised)).toBeVisible()

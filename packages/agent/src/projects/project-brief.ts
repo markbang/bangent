@@ -20,6 +20,12 @@ export class ProjectBrief {
     return this.privateChatCreatedAt(sessionId) !== undefined
   }
 
+  defaultCount() {
+    return this.db.query<{ count: number }, [string, string]>(
+      'SELECT count(*) AS count FROM project_defaults WHERE user_id = ? AND cwd = ?',
+    ).get(this.owner, this.cwd)?.count ?? 0
+  }
+
   defaults(sessionId: string) {
     return this.privateChat(sessionId) ? this.entries() : []
   }

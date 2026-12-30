@@ -57,6 +57,43 @@ async function conflict(response: Response) {
   expect(await response.json()).toEqual({ error: { code: 'login-changed', message: expect.stringMatching(/update.*sign in/i) } })
 }
 
+test('memory and preference count stay with the initiating browser login through delayed reads and confirmations', async () => {
+  const s = server()
+  const old = binding(await s.signIn(paths.setup))
+  const current = binding(await s.signIn(paths.login))
+  const path = paths.projectMemory('Atlas')
+  for (const url of [path, paths.projectDefaultCount('Atlas')]) {
+    await conflict(await s.send('GET', url, { ...current, [loginGenerationHeader]: old[loginGenerationHeader] }))
+    expect((await s.send('GET', url, { authorization: `Bearer ${s.access.ownerKey}` })).status).toBe(403)
+  }
+  expect((await s.send('PATCH', path, { ...current, [csrfHeader]: 'wrong' })).status).toBe(403)
+  const finish = Promise.withResolvers<void>()
+  const write = s.send('PATCH', path, current, new ReadableStream<Uint8Array>({ async start(controller) {
+    await finish.promise
+    controller.enqueue(new TextEncoder().encode('{"action":"clear","revision":"old","confirmed":true}'))
+    controller.close()
+  } }))
+  expect((await s.send('POST', paths.revokeLogin, current)).status).toBe(200)
+  finish.resolve()
+  await conflict(await write)
+  expect(s.received).toEqual([])
+  const started = Promise.withResolvers<void>()
+  const release = Promise.withResolvers<void>()
+  const app = createChatApp({ auth: s.auth, access: s.access, agent: async () => new Response(new ReadableStream({
+    async start(controller) {
+      started.resolve()
+      await release.promise
+      controller.enqueue(new TextEncoder().encode('{"status":"available","memory":{"summary":"sensitive"}}'))
+      controller.close()
+    },
+  })) })
+  const read = app.fetch(new Request(origin + path, { headers: old }))
+  await started.promise
+  expect((await s.send('POST', paths.revokeLogin, old)).status).toBe(200)
+  release.resolve()
+  await conflict(await read)
+})
+
 test('the original reply cannot outlive its login, even when the agent has already responded', async () => {
   const auth = new AuthService({ path: ':memory:' })
   services.push(auth)
@@ -130,6 +167,27 @@ test('follow-up management requires the original browser login through a slow re
   expect(response.headers.get(loginConflictHeader)).toBe('1')
   expect(response.headers.get('cache-control')).toBe('private, no-store')
   expect(await response.text()).not.toContain('private schedule')
+})
+
+test('the workbench refuses bearer access, mismatched credentials and a read outliving its login', async () => {
+  const s = server()
+  const login = binding(await s.signIn(paths.setup))
+  const path = `${paths.workbench}?project=app`
+  for (const key of [loginGenerationHeader, csrfHeader]) {
+    const denied = await s.send('GET', path, { ...login, [key]: 'stale' })
+    expect(denied.status).toBe(409)
+    expect(denied.headers.get(loginConflictHeader)).toBe('1')
+  }
+  expect((await s.send('GET', path, { authorization: `Bearer ${s.access.ownerKey}` })).status).toBe(403)
+  expect(s.received).toEqual([])
+  const app = createChatApp({ auth: s.auth, access: s.access, agent: async () => {
+    expect((await s.send('POST', paths.revokeLogin, login)).status).toBe(200)
+    return Response.json({ waiting: [{ question: 'Private question' }] })
+  } })
+  const response = await app.fetch(new Request(origin + path, { headers: login }))
+  expect(response.status).toBe(409)
+  expect(response.headers.get('cache-control')).toBe('private, no-store')
+  expect(await response.text()).not.toContain('Private question')
 })
 
 test('all Cookie writes check the initiating login before reading the body, forwarding, renewing or revoking', async () => {

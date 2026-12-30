@@ -10,6 +10,7 @@ import type {
   DiagnosticsSandboxStatus,
 } from '@bangent/protocol'
 import { Hono } from 'hono'
+import type { Handler, MiddlewareHandler } from 'hono'
 import { compress } from 'hono/compress'
 import { ApiError, assertNoQuery, finishRoutes, readJson } from '@bangent/internal/http'
 import type { PlatformAccess } from '@bangent/internal/platform-access'
@@ -241,6 +242,11 @@ function memoryPage(request: Request, login?: string) {
   return new Bun.CryptoHasher('sha256', login).update(`memory-page:${page}`).digest('base64url')
 }
 
+const privateControls: MiddlewareHandler<AuthEnv> = async (c, next) => {
+  await next()
+  c.header('cache-control', 'private, no-store')
+}
+
 export function createChatApp({ auth, access, agent, diagnosticsTimeoutMs = DEFAULT_DIAGNOSTICS_TIMEOUT_MS }: ChatAppOptions) {
   const app = new Hono<AuthEnv>()
   // A transcript snapshot leaves here compressed; the session stream carries `no-transform` and passes through untouched.
@@ -250,10 +256,8 @@ export function createChatApp({ auth, access, agent, diagnosticsTimeoutMs = DEFA
     await next()
     if (!c.res.headers.get('cache-control')?.includes('no-store')) {c.header('cache-control', 'private, no-store')}
   })
-  app.use('/api/sessions/:id/follow-ups', async (c, next) => {
-    await next()
-    c.header('cache-control', 'private, no-store')
-  })
+  app.use(paths.workbench, privateControls)
+  app.use('/api/sessions/:id/follow-ups', privateControls)
   app.use('*', requireOwner(auth, access))
   app.get(paths.health, (c) => c.json({ ok: true }))
 
@@ -314,7 +318,7 @@ export function createChatApp({ auth, access, agent, diagnosticsTimeoutMs = DEFA
     return c.json(sanitizeAgentDiagnostics(result.body, startedAt, agentLatencyMs))
   })
 
-  app.on(['GET', 'POST'], '/api/sessions/:id/follow-ups', async c => {
+  const controls: Handler<AuthEnv> = async c => {
     const login = currentSession(c)
     if (!login) {return c.body(null, 403)}
     const owner = c.get('user').id
@@ -330,7 +334,9 @@ export function createChatApp({ auth, access, agent, diagnosticsTimeoutMs = DEFA
     const body = await response.arrayBuffer()
     if (!current()) {return loginChanged(c)}
     return new Response(body, { headers: response.headers })
-  })
+  }
+  app.get(paths.workbench, controls)
+  app.on(['GET', 'POST'], '/api/sessions/:id/follow-ups', controls)
 
   app.post('/api/sessions/:id/original-reply', async c => {
     const login = currentSession(c)
@@ -342,6 +348,26 @@ export function createChatApp({ auth, access, agent, diagnosticsTimeoutMs = DEFA
     const body = await response.arrayBuffer()
     if (auth.authenticate(login)?.user.id !== owner || auth.ownerId() !== owner) {return loginChanged(c)}
     return new Response(body, { headers: response.headers })
+  })
+
+  app.on(['GET', 'PATCH'], ['/api/projects/:projectId/memory', '/api/projects/:projectId/default-count'], async c => {
+    c.header('cache-control', 'private, no-store')
+    const login = currentSession(c)
+    if (!login) {throw new ApiError(403, 'not-owner', 'Open project memory from a signed-in page.')}
+    const owner = c.get('user').id
+    const current = () => auth.authenticate(login)?.user.id === owner && auth.ownerId() === owner
+    const body = c.req.method === 'PATCH' ? await readJson(c, 'Confirm a project memory change.') : undefined
+    if (!current()) {return loginChanged(c)}
+    if (c.req.raw.signal.aborted) {throw new ApiError(409, 'invalid-project', 'Reopen the selected project.')}
+    // Bind revisions to this login without sending a credential, browser header or first-prompt proof.
+    const binding = new Bun.CryptoHasher('sha256', login).update('project-memory').digest('base64url')
+    const response = await agent(new Request(c.req.url, {
+      method: c.req.method, signal: c.req.raw.signal,
+      ...(body && { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }),
+    }), owner, binding)
+    const bytes = await response.arrayBuffer()
+    if (!current()) {return loginChanged(c)}
+    return new Response(bytes, { headers: response.headers, status: response.status })
   })
 
   app.post('/api/sessions/:id/memory-check', async c => {

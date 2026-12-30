@@ -8,7 +8,7 @@ import { color, space, type as typography } from './tokens.stylex'
 
 export interface TextInputProps {
   label: string
-  type?: 'text' | 'password' | 'email' | 'number'
+  type?: 'text' | 'password' | 'email' | 'number' | 'date'
   name?: string
   autoComplete?: string
   required?: boolean

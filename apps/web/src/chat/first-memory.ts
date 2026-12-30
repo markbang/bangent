@@ -1,7 +1,8 @@
 import { isSessionPage } from '@bangent/sdk'
 import type { Client, FirstMemoryResult, MemoryChange, MemoryExcerpt, MemoryPage, MemoryView, PromptBody, SessionSummary } from '@bangent/sdk'
+import { readablePrompt } from './memory-text'
+import type { Choice } from './project-memory'
 
-type Choice = MemoryExcerpt | 'clear'
 export type MemoryInterruption = 'unknown' | 'unavailable'
 export type MemoryEntry = {
   id: string
@@ -16,7 +17,7 @@ export type MemoryEntry = {
 
 export function sourceLink(item: MemoryExcerpt, untitled: string) {
   if (!isSessionPage(item.source)) {return}
-  const title = item.title?.trim()
+  const title = readablePrompt(item.title ?? '')
   return { href: item.source, title: title && title !== 'Untitled' ? title : untitled }
 }
 

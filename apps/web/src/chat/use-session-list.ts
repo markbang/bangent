@@ -115,6 +115,11 @@ export function useSessionList(enabled: boolean) {
     guard.current = { session, close }
     return () => {guard.current = undefined}
   }, [])
+  const memoryGuard = useRef<(id?: string, session?: SessionSummary) => void>(undefined)
+  const guardProjectMemory = useCallback((check: (id?: string, session?: SessionSummary) => void) => {
+    memoryGuard.current = check
+    return () => {memoryGuard.current = undefined}
+  }, [])
   const [view, setViewState] = useState<SessionView>()
   const [live, setLive] = useState<Page>(empty)
   const [archived, setArchived] = useState<Page>(empty)
@@ -124,6 +129,8 @@ export function useSessionList(enabled: boolean) {
   const [archivedState, setArchivedState] = useState<Record<string, boolean>>({})
   const [archivingIds, setArchivingIds] = useState<ReadonlySet<string>>(() => new Set())
   const [ready, setReady] = useState(false)
+  // The first page can exclude a changed private chat. Keep the stream's invalidations independent of the rail filter.
+  const [workRevision, setWorkRevision] = useState(0)
   const [loading, setLoading] = useState(true)
   const [loadingMore, setLoadingMore] = useState(false)
   const [archivedLoading, setArchivedLoading] = useState(false)
@@ -360,7 +367,10 @@ export function useSessionList(enabled: boolean) {
   })
 
   const apply = useEffectEvent((event: Exclude<SessionListEvent, { type: 'ready' }>) => {
+    setWorkRevision(n => n + 1)
     removals.record(event)
+    if (event.type === 'remove') {memoryGuard.current?.(event.id)}
+    else {memoryGuard.current?.(event.session.id, event.session)}
     const watching = guard.current
     if (watching && (event.type === 'remove' ? watching.session === event.id :
       watching.session === event.session.id && (event.session.shared || event.session.archived))) {watching.close()}
@@ -412,7 +422,10 @@ export function useSessionList(enabled: boolean) {
         try {yield* api.sessions.watchList({ signal })}
         finally {
           removals.clear()
-          if (!readAborted(signal)) {memory.interrupted()}
+          if (!readAborted(signal)) {
+            memory.interrupted()
+            memoryGuard.current?.()
+          }
         }
       },
       signal: abort.signal,
@@ -420,6 +433,7 @@ export function useSessionList(enabled: boolean) {
         if (listening.current) {resync()}
         listening.current = true
         setReady(true)
+        setWorkRevision(n => n + 1)
       },
       onEvent: apply,
       onRestarting: (value) => markRestarting('watch', value),
@@ -527,6 +541,8 @@ export function useSessionList(enabled: boolean) {
     setScopePreference,
     trackCreation: removals.begin,
     guardPrivateChat,
+    guardProjectMemory,
+    workRevision,
     unconfirmed,
     sessionChanged,
     loading,

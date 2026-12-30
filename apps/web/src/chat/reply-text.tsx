@@ -4,7 +4,7 @@ import { create, props } from '@stylexjs/stylex'
 import { CatchBoundary, Link } from '@tanstack/react-router'
 import Markdown, { RuleType, parser } from 'markdown-to-jsx/react'
 import type { MarkdownToJSX } from 'markdown-to-jsx/react'
-import { Fragment, lazy, memo, Suspense, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, isValidElement, lazy, memo, Suspense, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import type { PropsWithChildren, ReactNode } from 'react'
 import { useI18n } from '../i18n/locale'
 import { warn } from '../warn'
@@ -160,8 +160,20 @@ const styles = create({
   },
   link: { color: color.iris, textUnderlineOffset: '0.16em' },
   tableScroll: { minWidth: 0, maxWidth: '100%', overflowX: 'auto' },
-  cell: { paddingInlineEnd: space.lg, paddingBlock: space.xs, textAlign: 'start', verticalAlign: 'top' },
+  cell: { paddingInlineEnd: space.lg, paddingBlock: space.xs, textAlign: 'start', verticalAlign: 'top', fontVariantNumeric: 'tabular-nums' },
+  shortCell: { whiteSpace: 'nowrap' },
 })
+
+function cellLength(content: unknown): number {
+  if (typeof content === 'string') {return content.length}
+  if (Array.isArray(content)) {return content.reduce<number>((sum, part) => sum + cellLength(part), 0)}
+  if (isValidElement<PropsWithChildren>(content)) {return cellLength(content.props.children)}
+  return Infinity
+}
+
+function cellProps(children: ReactNode) {
+  return props(styles.cell, cellLength(children) <= 12 && styles.shortCell)
+}
 
 function useCopyText(text: string) {
   const [copied, setCopied] = useState(false)
@@ -323,8 +335,8 @@ const options: MarkdownToJSX.Options = {
     // Opening saved replies must not make requests on the user's behalf.
     img: ({ alt, src }: { alt?: string; src?: string }) => <FileLink path={src ?? ''}>{alt || src}</FileLink>,
     table: ({ children }: PropsWithChildren) => <div {...props(styles.tableScroll)}><table>{children}</table></div>,
-    th: ({ children }: PropsWithChildren) => <th {...props(styles.cell)}>{children}</th>,
-    td: ({ children }: PropsWithChildren) => <td {...props(styles.cell)}>{children}</td>,
+    th: ({ children }: PropsWithChildren) => <th {...cellProps(children)}>{children}</th>,
+    td: ({ children }: PropsWithChildren) => <td {...cellProps(children)}>{children}</td>,
   },
 }
 

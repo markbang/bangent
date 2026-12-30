@@ -32,7 +32,7 @@ export const buttonStyles = create({
     borderWidth: border.hairline,
     borderStyle: 'solid',
     borderColor: 'transparent',
-    borderRadius: radius.sm,
+    borderRadius: radius.md,
     backgroundColor: 'transparent',
     fontFamily: type.font,
     fontSize: type.controlSize,
@@ -57,7 +57,7 @@ export const buttonStyles = create({
       ':enabled:hover:not(:active)': { default: color.surface, '@media (hover: hover)': color.surface2 },
       ':enabled:active': color.surfacePressed,
     },
-    borderColor: color.hairline,
+    borderColor: { default: color.hairline, '@media (prefers-contrast: more)': color.fieldEdge },
     color: color.ink,
   },
   quiet: {

@@ -6,6 +6,7 @@ import { create, props } from '@stylexjs/stylex'
 import { useEffect, useState } from 'react'
 import { useI18n } from '../i18n/locale'
 import { page } from '../page-styles'
+import { readablePrompt } from './memory-text'
 import { SharedTranscript } from './message-list'
 
 const { shared } = createClient()
@@ -122,7 +123,7 @@ export function SharedSessionPage({ sessionId }: { sessionId: string }) {
   }, [sessionId])
   const current = state.sessionId === sessionId ? state : { sessionId, session: undefined, status: 'loading' as const }
   const { session, status } = current
-  const title = session?.title ?? (status === 'unavailable' ? t('shared.notShared') : status === 'retry' ? t('shared.reconnecting') : t('shared.loading'))
+  const title = session ? readablePrompt(session.title) || t('memory.untitled') : (status === 'unavailable' ? t('shared.notShared') : status === 'retry' ? t('shared.reconnecting') : t('shared.loading'))
   useEffect(() => { document.title = `${title} · bangent` }, [title])
   return <main lang={locale === 'zh' ? 'zh-CN' : 'en'} {...props(page.column, page.document, styles.document)}>
     <header {...props(styles.header)}>

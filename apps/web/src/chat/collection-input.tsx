@@ -44,7 +44,7 @@ const styles = create({
   limit: { color: color.ink3, fontSize: type.captionSize },
 })
 
-type Row = CollectionItem & { key: string; invalid?: boolean }
+type Row = CollectionItem & { key: string }
 type Editor = {
   rows: Array<Row>
   reviewed?: boolean
@@ -108,9 +108,6 @@ export function CollectionInput({ label, value, draft, reviewing, onChange }: {
         const text = item.text.trim()
         const invalid = !!text && !validCollection([{ text, checked: item.checked }])
         const patch = (change: Partial<Row>) => rows.map(entry => entry === item ? { ...entry, ...change } : entry)
-        const validate = () => {
-          if (invalid) {setEditor({ ...editor, rows: patch({ invalid: true }) })}
-        }
         return <div key={item.key} {...props(styles.row, focusRing.field)}>
           <span id={item.key} hidden>{text ? t('collection.description', { label, text }) : label}</span>
           <CheckItem hideLabel label={t('collection.check', { number })} describedBy={item.key} lineThrough={false} checked={item.checked}
@@ -118,24 +115,24 @@ export function CollectionInput({ label, value, draft, reviewing, onChange }: {
           <div {...props(styles.field)}>
             <Textarea fit embedded aria-label={t('collection.item', { label, number })} autoComplete="off" value={item.text}
               placeholder={t('collection.empty', { number })}
-              aria-invalid={item.invalid || undefined} aria-describedby={item.invalid ? `${item.key}-error` : undefined}
+              aria-invalid={invalid || undefined} aria-describedby={invalid ? `${item.key}-error` : undefined}
               ref={input => {
                 if (input) {inputs.current.set(item.key, input)}
                 else {inputs.current.delete(item.key)}
               }}
               onChange={event => {
                 const next = event.currentTarget.value.replaceAll(/[\r\n]+/g, ' ')
-                update(patch({ text: next, checked: !!next.trim() && item.checked, invalid: false }))
+                update(patch({ text: next, checked: !!next.trim() && item.checked }))
               }}
-              onBlur={validate} enterKeyHint="next"
+              enterKeyHint="next"
               onKeyDown={event => {
                 if (event.key !== 'Enter' || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) {return}
                 event.preventDefault()
-                if (invalid) {validate()}
-                else if (rows[number]) {inputs.current.get(rows[number].key)?.focus()}
+                if (invalid) {return}
+                if (rows[number]) {inputs.current.get(rows[number].key)?.focus()}
                 else if (text) {add()}
               }} />
-            {item.invalid && <span id={`${item.key}-error`} role="status" {...props(styles.error)}>
+            {invalid && <span id={`${item.key}-error`} role="status" {...props(styles.error)}>
               {t(text.length > 160 ? 'collection.tooLong' : 'compose.invalidText')}
             </span>}
           </div>

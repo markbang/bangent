@@ -1,4 +1,4 @@
-import type { JsonObject, JsonValue } from '@bangent/protocol'
+import type { JsonObject, JsonValue, Workbench } from '@bangent/protocol'
 import { Database } from 'bun:sqlite'
 import { afterEach, expect, test } from 'bun:test'
 import { deliverNext } from '../../agent/src/follow-ups/worker'
@@ -328,6 +328,9 @@ test.each(['passed', 'closed', 'merged', 'expired', 'failed'])('a delayed receip
     db.exec('DROP TRIGGER crash')
   } finally {db.close()}
   await restart()
+  const board = await server.call<Workbench>('GET', '/api/workbench')
+  expect(board.body.followUps.map(item => item.id)).toEqual(state === 'failed' ? [active.id] : [])
+  expect(server.pi.hosts.get(id)).toBeUndefined()
   const pause = await change(active, 'pause')
   expect(server.pi.hosts.get(id)).toBeUndefined()
   if (state === 'failed') {

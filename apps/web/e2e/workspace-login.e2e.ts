@@ -161,6 +161,7 @@ test('an interrupted private defaults action does not continue after login confi
     await route.fulfill({ response })
   })
   try {
+    await page.getByRole('button', { name: 'Memory & preferences' }).click()
     await page.getByRole('button', { name: 'Private defaults' }).click()
     await waiting.promise
     await restorePage(page)

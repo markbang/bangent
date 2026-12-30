@@ -44,7 +44,6 @@ const styles = create({
   leading: { marginInlineEnd: 'auto' },
   error: { color: color.bad, overflowWrap: 'anywhere' },
   actions: { display: 'flex', justifyContent: 'flex-end', gap: space.sm, flexWrap: 'wrap', marginBlockStart: 'auto', paddingBlockStart: space.xs },
-  close: { borderColor: color.fieldEdge },
   path: {
     margin: 0,
     flexShrink: 0,
@@ -317,7 +316,7 @@ function FileView({ scope, session, target, back, close, mobile, heading, refere
       <div {...props(styles.scroll)}><img alt={label} src={content.src} onError={() => setRead({ revision, error: t('files.unavailable') })} {...props(styles.fit, natural && styles.natural)} /></div>}
     {pending && <span role="status">{t(content ? 'files.refreshing' : 'common.loading')}</span>}
     {mobile || cite ? <div {...props(styles.actions)}>
-      {mobile && <Button style={styles.close} onClick={close}>{t('nav.closeFiles')}</Button>}
+      {mobile && <Button onClick={close}>{t('nav.closeFiles')}</Button>}
       {cite}
     </div> : null}
   </>

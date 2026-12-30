@@ -1,5 +1,5 @@
 import { Button, Combobox, CommandPalette, Dialog, focusRing, Icon, iconNames, Menu, Spinner, ThemeScope } from '@bangent/ui'
-import { border, breakpoint, color, size, space, type } from '@bangent/ui/tokens.stylex'
+import { border, breakpoint, color, radius, shadow, size, space, type } from '@bangent/ui/tokens.stylex'
 import { create, props } from '@stylexjs/stylex'
 import type { StyleXStyles } from '@stylexjs/stylex'
 import { createFileRoute, Link } from '@tanstack/react-router'
@@ -10,6 +10,7 @@ import { ViewerContext } from '../auth/auth-client'
 import { BrandMark } from '../brand-mark'
 import { DiffView } from '../chat/diff-view'
 import { MessageList } from '../chat/message-list'
+import { PrintRun } from '../theme/print-run'
 import { specimenCopy, specimenDiff, specimenFiles, specimenView } from '../theme/specimen';
 import type { SpecimenCopy, SpecimenFile } from '../theme/specimen';
 import { page } from '../page-styles'
@@ -19,7 +20,9 @@ export const Route = createFileRoute('/theme')({
   component: ThemePage,
 })
 
-const swatches = ['ink', 'paper', 'iris', 'ember'] as const
+const surfaces = ['paper', 'surface', 'surface2', 'surfacePressed'] as const
+const inks = ['ink', 'ink2', 'ink3'] as const
+const signals = ['iris', 'ember', 'ok', 'bad'] as const
 
 const styles = create({
   main: {
@@ -36,7 +39,7 @@ const styles = create({
   },
   panes: {
     display: 'grid',
-    gridTemplateColumns: { default: '1fr 1fr', [breakpoint.stack]: '1fr' },
+    gridTemplateColumns: { default: 'repeat(2, minmax(0, 1fr))', [breakpoint.stack]: 'minmax(0, 1fr)' },
     borderTopWidth: border.hairline,
     borderTopStyle: 'solid',
     borderTopColor: color.hairline,
@@ -48,6 +51,7 @@ const styles = create({
     paddingInline: { default: space.x3l, [breakpoint.stack]: space.lg },
     paddingTop: space.x2l,
     paddingBottom: space.x4l,
+    overflowWrap: 'anywhere',
   },
   paneTitle: {
     margin: 0,
@@ -75,21 +79,40 @@ const styles = create({
     lineHeight: type.captionLineHeight,
     color: color.ink3,
   },
+  palette: {
+    display: 'grid',
+    gap: space.md,
+  },
   swatches: {
     display: 'grid',
     gridTemplateColumns: 'repeat(4, minmax(0, 1fr))',
-    gap: space.sm,
-  },
-  swatch: {
-    display: 'block',
-    height: space.lg,
     borderWidth: border.hairline,
     borderStyle: 'solid',
     borderColor: color.hairline,
+    borderRadius: radius.lg,
+    overflow: 'hidden',
   },
-  swatchName: {
-    display: 'block',
-    paddingTop: space.sm,
+  swatch: {
+    display: 'grid',
+    placeItems: 'center',
+    minHeight: size.swatch,
+    paddingInline: space.xs,
+    color: color.ink2,
+  },
+  signal: { borderRadius: radius.sm, paddingInline: space.sm, paddingBlock: space.xs },
+  heat: { display: 'inline-flex', gap: size.heatGap },
+  day: { width: size.heatCell, height: size.heatCell },
+  work: {
+    display: 'grid',
+    gridTemplateColumns: 'minmax(0, 1fr)',
+    gap: space.md,
+    padding: space.lg,
+    borderWidth: border.hairline,
+    borderStyle: 'solid',
+    borderColor: color.hairline,
+    borderRadius: radius.x3l,
+    backgroundColor: color.surface,
+    boxShadow: shadow.lift,
   },
   typeRow: {
     display: 'grid',
@@ -197,10 +220,21 @@ const styles = create({
 })
 
 const fill = create({
-  ink: { backgroundColor: color.ink },
+  ink: { color: color.ink },
+  ink2: { color: color.ink2 },
+  ink3: { color: color.ink3 },
   paper: { backgroundColor: color.paper },
-  iris: { backgroundColor: color.iris },
-  ember: { backgroundColor: color.ember },
+  surface: { backgroundColor: color.surface },
+  surface2: { backgroundColor: color.surface2 },
+  surfacePressed: { backgroundColor: color.surfacePressed },
+  iris: { color: color.iris, backgroundColor: color.irisWash },
+  ember: { color: color.ember, backgroundColor: color.emberWash },
+  ok: { color: color.ok, backgroundColor: color.okWash },
+  bad: { color: color.bad, backgroundColor: color.badWash },
+  heat1: { backgroundColor: color.heat1 },
+  heat2: { backgroundColor: color.heat2 },
+  heat3: { backgroundColor: color.heat3 },
+  heat4: { backgroundColor: color.heat4 },
 })
 
 function Section({ title, testId, children }: { title: string; testId: string; children: ReactNode }) {
@@ -232,38 +266,50 @@ function Pane({ theme, copy }: { theme: Theme; copy: SpecimenCopy }) {
   return (
     <section aria-label={name} data-testid={`theme-${theme}`} {...props(styles.pane)}>
       <h2 {...props(styles.paneTitle)}>{name}</h2>
-      <div {...props(styles.swatches)}>
-        {swatches.map((token) => (
-          <div key={token}>
-            <span {...props(styles.swatch, fill[token])} />
-            <span {...props(styles.swatchName, styles.caption)}>{copy[token]}</span>
-          </div>
-        ))}
+      <div {...props(styles.palette)}>
+        <div {...props(styles.swatches)}>
+          {surfaces.map(token => <span key={token} {...props(styles.caption, styles.swatch, fill[token])}>{copy[token]}</span>)}
+        </div>
+        <div {...props(styles.row, styles.body)}>
+          {inks.map(token => <span key={token} {...props(fill[token])}>{copy[token]}</span>)}
+        </div>
+        <div {...props(styles.row)}>
+          {signals.map(token => <span key={token} {...props(styles.caption, styles.signal, fill[token])}>{copy[token]}</span>)}
+        </div>
+        <div {...props(styles.row, styles.caption)}>
+          <span>{copy.heat}</span><span>{copy.low}</span>
+          <span aria-hidden="true" {...props(styles.heat)}>
+            {(['surface2', 'heat1', 'heat2', 'heat3', 'heat4'] as const).map(token => <span key={token} {...props(styles.day, fill[token])} />)}
+          </span>
+          <span>{copy.high}</span>
+        </div>
       </div>
 
       <Section title={copy.controls} testId={`theme-${theme}-controls`}>
-        <Combobox
-          label={copy.file} placeholder={copy.fileHint} emptyText={copy.noFiles} clearLabel={copy.clear} showOptionsLabel={copy.show}
-          options={specimenFiles} defaultValue={specimenFiles[0]}
-          onValueChange={(picked) => {
-            setFile(specimenFiles.find((entry) => entry.value === picked?.value))
-            setApplied(false)
-          }}
-        />
-        <div {...props(styles.row)}>
-          <div {...props(styles.applySlot)}>
-            <Button variant="fill" style={[styles.apply, applied && styles.hidden]} disabled={!file || applied} onClick={() => setApplied(true)}>{copy.apply}</Button>
-            <Button variant="fill" style={[styles.apply, !applied && styles.hidden]} disabled>
-              <Icon name="check" tone="inherit" />{copy.applied}
-            </Button>
+        <div {...props(styles.work)}>
+          <Combobox
+            label={copy.file} placeholder={copy.fileHint} emptyText={copy.noFiles} clearLabel={copy.clear} showOptionsLabel={copy.show}
+            options={specimenFiles} defaultValue={specimenFiles[0]}
+            onValueChange={(picked) => {
+              setFile(specimenFiles.find((entry) => entry.value === picked?.value))
+              setApplied(false)
+            }}
+          />
+          <div {...props(styles.row)}>
+            <div {...props(styles.applySlot)}>
+              <Button variant="fill" style={[styles.apply, applied && styles.hidden]} disabled={!file || applied} onClick={() => setApplied(true)}>{copy.apply}</Button>
+              <Button variant="fill" style={[styles.apply, !applied && styles.hidden]} disabled>
+                <Icon name="check" tone="inherit" />{copy.applied}
+              </Button>
+            </div>
+            {file ? (
+              <Dialog triggerLabel={copy.review} title={file.value} closeLabel={copy.close}>
+                <DiffView title={file.value} diff={specimenDiff(file)} />
+              </Dialog>
+            ) : <Button disabled>{copy.review}</Button>}
+            <Button variant="quiet" onClick={() => setCommands(true)}><Icon name="command" tone="inherit" />{copy.commands}</Button>
+            <Button variant="quiet" style={!applied ? styles.hidden : undefined} disabled={!applied} onClick={() => setApplied(false)}>{copy.undo}</Button>
           </div>
-          {file ? (
-            <Dialog triggerLabel={copy.review} title={file.value} closeLabel={copy.close}>
-              <DiffView title={file.value} diff={specimenDiff(file)} />
-            </Dialog>
-          ) : <Button disabled>{copy.review}</Button>}
-          <Button variant="quiet" style={!applied ? styles.hidden : undefined} disabled={!applied} onClick={() => setApplied(false)}>{copy.undo}</Button>
-          <Button variant="quiet" onClick={() => setCommands(true)}><Icon name="command" tone="inherit" />{copy.commands}</Button>
         </div>
         <CommandPalette
           open={commands} onOpenChange={setCommands} title={copy.commands} placeholder={copy.commandHint} emptyText={copy.noFiles}
@@ -305,6 +351,10 @@ function Pane({ theme, copy }: { theme: Theme; copy: SpecimenCopy }) {
           </div>
         </section>
       )}
+
+      <Section title={copy.worksheet} testId={`theme-${theme}-worksheet`}>
+        <div {...props(styles.work)}><PrintRun copy={copy} /></div>
+      </Section>
 
       <Section title={copy.type} testId={`theme-${theme}-type`}>
         <div>

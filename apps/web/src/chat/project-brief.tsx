@@ -15,7 +15,6 @@ const layout = create({
   project: { display: 'flex', alignItems: 'center', gap: space.sm, fontWeight: type.controlWeight, marginBlockEnd: space.xs },
   actions: { marginInlineStart: 0 },
   clear: { marginInlineEnd: 'auto' },
-  status: { flexBasis: '100%' },
 })
 
 type EditorProps = { dialog: Extract<UiDialog, { method: 'editor' }>; busy: boolean; answer: (reply: UiAnswer) => void }
@@ -42,8 +41,6 @@ function Editor({ dialog, busy, answer }: EditorProps) {
   </>
 }
 
-type BriefProps = { project: string; disabled: boolean; open: boolean; onOpenChange: (open: boolean) => void }
-
 type Command = { session: string; id: string; notices: number; signal: AbortSignal }
 type Step = { kind: 'trust'; question: TrustQuestion } | { kind: 'dialog'; dialog: UiDialog; command: Command }
 
@@ -67,9 +64,8 @@ function cancelDialog(command: Command, dialog: UiDialog) {
 }
 
 /** Run Pi's editor in its own private command session. The new-chat composer and its first submission stay untouched. */
-export function ProjectBrief({ project, disabled, open, onOpenChange }: BriefProps) {
+export function useProjectBrief(project: string, open: boolean, onClose: () => void) {
   const { t } = useI18n()
-  const trigger = useRef<HTMLButtonElement>(null)
   const session = useRef<string | undefined>(undefined)
   const active = useRef<AbortController | undefined>(undefined)
   const [step, setStep] = useState<Step>()
@@ -85,8 +81,7 @@ export function ProjectBrief({ project, disabled, open, onOpenChange }: BriefPro
   const close = () => {
     active.current?.abort()
     setStep(undefined)
-    onOpenChange(false)
-    trigger.current?.focus()
+    onClose()
   }
   const failed = (signal: AbortSignal, reason: unknown) => {
     if (signal.aborted) {return}
@@ -136,7 +131,6 @@ export function ProjectBrief({ project, disabled, open, onOpenChange }: BriefPro
     setNotice(undefined)
     setStep(undefined)
     setBusy(false)
-    onOpenChange(true)
     active.current = new AbortController()
     const { signal } = active.current
     void start(signal, actionSignal()).catch((error_: unknown) => failed(signal, error_))
@@ -164,12 +158,7 @@ export function ProjectBrief({ project, disabled, open, onOpenChange }: BriefPro
       close()
     }
   }
-  return <>
-    <Button ref={trigger} style={decision.button} aria-haspopup="dialog" aria-expanded={open} disabled={disabled} onClick={show}>
-      <Icon name="pencil" tone="inherit" />{t('brief.title')}
-    </Button>
-    {!open && notice ? <p role="status" {...props(decision.scope, layout.status)}>{notice}</p> : null}
-    {open ? <Dialog panel open title={t('brief.title')} onOpenChange={(next) => {if (!next) {dismiss()}}}>
+  const dialog = open ? <Dialog panel open title={t('brief.title')} onOpenChange={(next) => {if (!next) {dismiss()}}}>
       <div {...props(decision.body)}>
         {error || notice ? <div role="alert" {...props(decision.error)}>{error ?? notice}</div> : null}
         {step?.kind === 'dialog' && step.dialog.method === 'editor' ? <>
@@ -194,6 +183,6 @@ export function ProjectBrief({ project, disabled, open, onOpenChange }: BriefPro
           </div> : null}
         </>}
       </div>
-    </Dialog> : null}
-  </>
+    </Dialog> : null
+  return { show, notice, dialog }
 }

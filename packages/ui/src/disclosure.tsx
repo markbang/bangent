@@ -9,6 +9,7 @@ export interface DisclosureProps {
   trigger: ReactNode
   children: ReactNode
   defaultOpen?: boolean
+  keepMounted?: boolean
   open?: boolean
   onOpenChange?: (open: boolean) => void
   /** Compact fit-content trigger instead of a full-width row. */
@@ -53,6 +54,7 @@ export function Disclosure({
   trigger,
   children,
   defaultOpen = false,
+  keepMounted,
   open,
   onOpenChange,
   inline = false,
@@ -72,7 +74,7 @@ export function Disclosure({
       >
         {trigger}
       </CollapsibleTrigger>
-      <CollapsiblePanel data-testid={panelTestId} {...stylexProps(styles.panel)}>
+      <CollapsiblePanel keepMounted={keepMounted} data-testid={panelTestId} {...stylexProps(styles.panel)}>
         {children}
       </CollapsiblePanel>
     </Collapsible>

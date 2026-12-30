@@ -88,6 +88,35 @@ test('stale or locked confirmation, lost receipt and contradictory success never
   expect(writes).toHaveLength(3)
 })
 
+test('a home review stays put on the same version and never silently accepts a newer one', async () => {
+  const states: Array<FollowUpState> = []
+  const writes: Array<FollowUpAction> = []
+  let latest = watch
+  const list = followUpList({
+    followUps: async () => ({ items: [latest] }),
+    async changeFollowUp(_session, action) {
+      writes.push(action)
+      throw new ApiError(409, 'pi-refused', 'changed')
+    },
+  }, 'original', () => true, state => states.push(state))
+  await list.refresh()
+  list.review(watch, 'pause', permission())
+  list.changed(watch.id, watch.version)
+  expect(states.at(-1)).toMatchObject({ status: 'review' })
+  latest = { ...watch, paused: true, version: 'paused' }
+  list.changed(watch.id, latest.version)
+  expect(states.at(-1)).toEqual({ status: 'conflict' })
+  await list.confirm()
+  expect(writes).toEqual([])
+  await list.refresh()
+  list.review(current(states)[0], 'cancel', permission())
+  await list.confirm()
+  list.changed(watch.id, 'resumed')
+  expect(states.at(-1)).toEqual({ status: 'conflict' })
+  await list.confirm()
+  expect(writes).toEqual([{ id: watch.id, version: 'paused', action: 'cancel' }])
+})
+
 test('completion while resuming wins over late reads, stale reviews and a late POST response', async () => {
   const states: Array<FollowUpState> = []
   const earlier = Promise.withResolvers<FollowUpsAnswer>()

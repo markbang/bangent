@@ -88,5 +88,15 @@ export function followUpList(sessions: Sessions, session: string, current: () =>
       if (live()) {publish({ status: error instanceof ApiError && error.status === 409 ? 'conflict' : 'unconfirmed' })}
     } finally {dispose()}
   }
-  return { refresh, review, back, confirm, close() {closed = true; request?.abort()} }
+  // A list event can race a review, the response to our own write, or a rejected confirmation.
+  function changed(id: string, version: string) {
+    if (!live() || state.status === 'conflict' || state.status === 'unconfirmed') {return}
+    if (state.status === 'review') {
+      if (state.item.id === id && state.item.version !== version) {publish({ status: 'conflict' })}
+      return
+    }
+    if (state.status === 'ready' && state.items.some(item => item.id === id && item.version === version)) {return}
+    void refresh()
+  }
+  return { refresh, changed, review, back, confirm, close() {closed = true; request?.abort()} }
 }

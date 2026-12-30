@@ -1,5 +1,5 @@
 import { Button, Icon, IconButton, Menu, Popover, Spinner, TextInput } from '@bangent/ui'
-import { border, breakpoint, color, motion, pointer, size, space, type } from '@bangent/ui/tokens.stylex'
+import { border, breakpoint, color, focus, motion, pointer, radius, size, space, type } from '@bangent/ui/tokens.stylex'
 import type { Project, SessionListEntry as Session } from '@bangent/sdk'
 import { create, props, when } from '@stylexjs/stylex'
 import { useEffect, useEffectEvent, useRef, useState } from 'react'
@@ -8,6 +8,7 @@ import { useI18n } from '../i18n/locale'
 import { translator } from '../i18n/translate'
 import type { Translate } from '../i18n/translate'
 import { LoadingSkeleton, LoadingStatus } from './loading-skeleton'
+import { readablePrompt } from './memory-text'
 import { sessionStatus } from './session-attention'
 import { railStyles } from './rail-styles'
 import { ScrollThumb } from './scroll-thumb'
@@ -64,7 +65,7 @@ export const untitled = 'Untitled'
 export const newSessionLabel = 'New session'
 
 export const sessionLabel = (title: string, hasMessages: boolean, t: Translate = translator('en')) =>
-  title === untitled && !hasMessages ? t('nav.newSession') : title
+  title === untitled && !hasMessages ? t('nav.newSession') : readablePrompt(title) || t('memory.untitled')
 
 /** Regular projects sorted alphabetically, with the `platform` config project kept at the bottom. */
 export function orderProjects(projects: ReadonlyArray<Project>): Array<Project> {
@@ -136,11 +137,13 @@ const styles = create({
     flexGrow: 1,
     justifyContent: 'flex-start',
     minWidth: 0,
+    outlineOffset: `calc(-1 * ${focus.width})`,
     color: color.ink2,
   },
   optionCurrent: {
     backgroundColor: color.surface2,
     color: color.ink,
+    fontWeight: type.headingWeight,
   },
   optionName: {
     flexGrow: 1,
@@ -166,8 +169,13 @@ const styles = create({
   row: {
     boxSizing: 'border-box',
     minWidth: 0,
-    borderRadius: 0,
+    borderRadius: radius.lg,
   },
+  currentTitle: {
+    fontWeight: type.headingWeight,
+    textDecorationLine: { default: 'none', '@media (forced-colors: active)': 'underline' },
+  },
+  currentInSheet: { backgroundColor: color.surface2 },
   editing: {
     display: 'flex',
     alignItems: 'center',
@@ -180,6 +188,7 @@ const styles = create({
     paddingInline: 0,
     backgroundColor: 'transparent',
     borderWidth: 0,
+    outlineOffset: `calc(-1 * ${focus.width})`,
   },
   title: {
     flexGrow: 1,
@@ -220,6 +229,7 @@ const styles = create({
     flexShrink: 0,
     gap: space.sm,
     minWidth: 0,
+    fontWeight: 'normal',
     fontSize: type.captionSize,
     minHeight: `${type.captionLineHeight}em`,
   },
@@ -456,7 +466,7 @@ export function ConversationList({
   }, [editingId])
 
   const startEditing = (session: Session) => {
-    const initial = session.title === untitled && !session.hasMessages ? '' : session.title
+    const initial = session.title === untitled && !session.hasMessages ? '' : readablePrompt(session.title)
     setEditing({ id: session.id, value: initial, initial })
   }
 
@@ -504,7 +514,7 @@ export function ConversationList({
   const scopeProject = ordered.find((project) => project.id === scope)
   const activeScope = scopeProject?.id ?? allProjects
   const needle = query.trim().toLowerCase()
-  const projectName = (id: string) => projects.find((project) => project.id === id)?.name ?? id
+  const projectName = (id: string) => id === '.' ? t('home.workspace') : projects.find((project) => project.id === id)?.name ?? id
 
   const shown = allSessions.filter((session) => !session.archived)
   const labelled = activeScope === allProjects || needle !== ''
@@ -513,8 +523,9 @@ export function ConversationList({
   const renderSessionRow = (session: Session, isArchivedRow = false) => {
     const pending = unconfirmed.get(session.id)
     const status = sessionStatus(session)
-    const label = pending && session.title === untitled && !session.hasMessages ? pending : sessionLabel(session.title, session.hasMessages, t)
+    const label = sessionLabel(pending && session.title === untitled && !session.hasMessages ? pending : session.title, session.hasMessages, t)
     const current = session.id === activeId
+    const selection = current && [railStyles.current, sheet && styles.currentInSheet]
     const project = labelled ? projectName(session.project) : undefined
     const time = !pending && session.hasMessages ? sessionTimePresentation(session.updatedAt, now, t, locale) : undefined
     const rowButton = (
@@ -526,7 +537,7 @@ export function ConversationList({
         data-archived={isArchivedRow ? 'true' : undefined}
         title={project ? `${label} — ${project}` : label}
         aria-current={current ? 'page' : undefined}
-        style={[railStyles.item, styles.row, styles.session, isArchivedRow && onRestore !== undefined && styles.archivedRowButton, current && railStyles.current, pressed === session.id && styles.pressed]}
+        style={[railStyles.item, styles.row, styles.session, isArchivedRow && onRestore !== undefined && styles.archivedRowButton, selection, pressed === session.id && styles.pressed]}
         onPointerDown={(event) => {
           if (event.isPrimary && event.pointerType === 'touch') {setPressed(session.id)}
         }}
@@ -541,7 +552,7 @@ export function ConversationList({
         onDoubleClick={() => startEditing(session)}
         onKeyDown={(event) => onRowKeyDown(event, session)}
       >
-        <span {...props(styles.title, !pending && !session.hasMessages && styles.placeholder)}>{label}</span>
+        <span {...props(styles.title, current && styles.currentTitle, !pending && !session.hasMessages && styles.placeholder)}>{label}</span>
         {status || pending || project || time ? (
           <span {...props(styles.meta)}>
             {project ? <span data-testid="session-project" {...props(styles.project)}>{project}</span> : null}
@@ -563,7 +574,7 @@ export function ConversationList({
     return (
       <li key={session.id}>
         {editing?.id === session.id ? (
-          <div data-testid="session-row-editing" {...props(railStyles.item, styles.row, styles.editing, current && railStyles.current)}>
+          <div data-testid="session-row-editing" {...props(railStyles.item, styles.row, styles.editing, selection)}>
             <TextInput
               label={t('nav.sessionTitle')}
               hideLabel

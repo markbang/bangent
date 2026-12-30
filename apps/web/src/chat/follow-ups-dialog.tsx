@@ -1,4 +1,4 @@
-import type { AgentMessage, FollowUp, SessionSnapshot } from '@bangent/sdk'
+import type { AgentMessage, FollowUp, SessionSnapshot, WorkbenchFollowUp } from '@bangent/sdk'
 import { Button, Dialog, Icon, visuallyHidden } from '@bangent/ui'
 import { color, size, space, type } from '@bangent/ui/tokens.stylex'
 import { create, props } from '@stylexjs/stylex'
@@ -48,11 +48,18 @@ function reason({ action, item }: Extract<FollowUpState, { status: 'review' }>) 
   return action === 'pause' ? 'follow.pauseCI' : 'follow.resumeCI'
 }
 
-export function FollowUpsDialog({ snapshot, activity, close }: {
-  snapshot: SessionSnapshot
-  activity?: AgentMessage
-  close: () => void
-}) {
+type Props = { close: () => void } & (
+  | { snapshot: SessionSnapshot; activity?: AgentMessage }
+  | { source: { item: WorkbenchFollowUp; title: string; onVisit: (id: string) => void } }
+)
+
+export function FollowUpsDialog(options: Props) {
+  const { close } = options
+  const source = 'source' in options ? options.source : undefined
+  const snapshot = 'snapshot' in options ? options.snapshot : undefined
+  const sourceId = source?.item.id
+  const version = source?.item.version
+  const activity = 'activity' in options ? options.activity : undefined
   const { t } = useI18n()
   const [state, setState] = useState<FollowUpState>({ status: 'loading' })
   const [target, setTarget] = useState<{ id: string; cancel: boolean }>()
@@ -62,7 +69,7 @@ export function FollowUpsDialog({ snapshot, activity, close }: {
   const refresh = useRef<HTMLButtonElement>(null)
   const returned = useRef<HTMLButtonElement>(null)
   const description = useId()
-  const session = snapshot.session.id
+  const session = 'snapshot' in options ? options.snapshot.session.id : options.source.item.sessionId
   useLayoutEffect(() => {
     const controller = followUpList(api.sessions, session, currentLogin(), setState)
     list.current = controller
@@ -73,7 +80,10 @@ export function FollowUpsDialog({ snapshot, activity, close }: {
       window.removeEventListener('focus', recheck)
     }
   }, [session])
-  useLayoutEffect(() => {void list.current?.refresh()}, [session, snapshot, activity])
+  useLayoutEffect(() => {
+    if (sourceId && version) {list.current?.changed(sourceId, version)}
+    else {void list.current?.refresh()}
+  }, [session, snapshot, activity, sourceId, version])
   useLayoutEffect(() => {
     const before = previous.current
     previous.current = state.status
@@ -81,6 +91,7 @@ export function FollowUpsDialog({ snapshot, activity, close }: {
     else if (before === 'review' || before === 'saving') {(returned.current ?? refresh.current)?.focus()}
   }, [state.status])
 
+  const items = state.status === 'ready' ? state.items.filter(item => !source || item.id === source.item.id) : []
   const busy = state.status === 'loading' || state.status === 'saving'
   const error = state.status === 'conflict' || state.status === 'unconfirmed' || state.status === 'unavailable' ? state.status : undefined
   const review = state.status === 'review' ? state : undefined
@@ -96,12 +107,15 @@ export function FollowUpsDialog({ snapshot, activity, close }: {
     <Button style={decision.button} onClick={close}>{t('common.close')}</Button>
   </>
   return <Dialog panel open title={t('follow.title')} actions={actions} onOpenChange={open => {if (!open) {close()}}}>
+      {source && <Button block variant="quiet" style={decision.value} onClick={() => source.onVisit(session)} disabled={busy}>
+        {t('home.source')} · {source.title}<Icon name="arrow-up-right" tone="inherit" />
+      </Button>}
       <div role="status" aria-live="polite" aria-atomic="true">
         {busy && t(state.status === 'saving' ? 'follow.saving' : 'common.loading')}
         {state.status === 'ready' && <>
-          {state.cancelled && state.items.length > 0 && <div>{t('follow.cancelled')}</div>}
-          {!state.items.length ? t('follow.empty') : <span {...props(visuallyHidden.root)}>
-            {state.items.map(item => `${name(item, t)}: ${t(item.paused ? 'follow.paused' : 'follow.running')}`).join(' · ')}
+          {state.cancelled && items.length > 0 && <div>{t('follow.cancelled')}</div>}
+          {!items.length ? t(source ? 'home.ended' : 'follow.empty') : <span {...props(visuallyHidden.root)}>
+            {items.map(item => `${name(item, t)}: ${t(item.paused ? 'follow.paused' : 'follow.running')}`).join(' · ')}
           </span>}
         </>}
       </div>
@@ -110,8 +124,8 @@ export function FollowUpsDialog({ snapshot, activity, close }: {
         <div {...props(decision.context)}><Schedule item={review.item} /></div>
         <p {...props(styles.reason)}>{t(reason(review))}</p>
       </div>}
-      {state.status === 'ready' && state.items.length > 0 && <ul role="list" {...props(decision.list)}>
-        {state.items.map(item => {
+      {items.length > 0 && <ul role="list" {...props(decision.list)}>
+        {items.map(item => {
           const toggle = item.paused ? 'resume' : 'pause'
           const label = t(`follow.${toggle}`)
           return <li key={item.id} {...props(decision.row)}>

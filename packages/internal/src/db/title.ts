@@ -1,4 +1,6 @@
 const maxWords = 8
+const maxCjkLength = 40
+const graphemes = new Intl.Segmenter('zh', { granularity: 'grapheme' })
 const fallbackLength = 40
 const lastResortTitle = 'Message'
 const untitledTitle = 'Untitled'
@@ -7,27 +9,27 @@ const cjk = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hang
 const cjkPunctuation = /[　-〿！-／：-＠［-｀｛-･…“”‘’]/u
 
 /**
- * The first eight words of `text`, with `…` when more follow. A word is one CJK character or a run
- * of other non-space characters; CJK punctuation separates words. Blank text has no title.
+ * Keep up to eight non-CJK words. CJK characters don't use a word each; instead bound
+ * titles containing them to 40 graphemes, including spaces and punctuation.
  */
 export function makeSessionTitle(text: string): string | null {
   const normalized = normalizeTitleText(text)
   if (normalized === '') {return null}
+  const limit = cjk.test(normalized) ? maxCjkLength : Infinity
+  let length = 0
   let words = 0
   let inRun = false
-  let index = 0
   let wordEnd = 0
-  for (const char of normalized) {
-    const separator = char === ' ' || cjkPunctuation.test(char)
-    const single = !separator && cjk.test(char)
-    const starts = single || (!separator && !inRun)
-    if (starts) {
-      if (words === maxWords) {return `${normalized.slice(0, wordEnd).trimEnd()}…`}
-      words += 1
+  for (const { segment, index } of graphemes.segment(normalized)) {
+    const separator = segment === ' ' || cjkPunctuation.test(segment)
+    const run = !separator && !cjk.test(segment)
+    if (length === limit || (run && !inRun && words === maxWords)) {
+      return `${normalized.slice(0, wordEnd || index)}…`
     }
-    inRun = !separator && !single
-    index += char.length
-    if (!separator) {wordEnd = index}
+    if (run && !inRun) {words += 1}
+    inRun = run
+    length += 1
+    if (!separator) {wordEnd = index + segment.length}
   }
   return normalized
 }

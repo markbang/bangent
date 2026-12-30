@@ -110,7 +110,13 @@ export class FakeProvider {
 
     const last = body.messages.at(-1)
     if (!last) { return new Response('Expected at least one message.', { status: 400 }) }
-    const text = textOf(last.content)
+    const scripted = 'fakeReply' in body && body.fakeReply && typeof body.fakeReply === 'object' ? body.fakeReply : undefined
+    if (scripted && 'text' in scripted && typeof scripted.text === 'string') {
+      const error = 'error' in scripted && scripted.error === true
+      const thinking = 'thinking' in scripted && typeof scripted.thinking === 'string' ? scripted.thinking : ''
+      return this.sse(reply, Array.from(scripted.text), undefined, 0, 0, { error, thinking })
+    }
+    const text = scripted && 'delivery' in scripted ? `[[delivery]]${JSON.stringify(scripted)}` : textOf(last.content)
     const system = textOf(body.messages[0]?.content)
     if (system.includes('rollout_summary') && text.includes('"rendered_conversation":')) {
       const decision = /\[\[decision: (.+?)\]\]/.exec(text)?.[1] ?? ''
@@ -129,7 +135,7 @@ export class FakeProvider {
     if (text.startsWith('[[decision: ')) {return this.sse(reply, ['OK'])}
     const notice = last.role === 'user' && checkInNotice(body.messages, text)
     if (notice) {return this.sse(reply, [notice])}
-    if (last.role === 'user' && text.startsWith('[[delivery]]')) {
+    if ((last.role === 'user' || scripted) && text.startsWith('[[delivery]]')) {
       const name = 'bangent_reply'
       if (!body.tools?.some(tool => tool.function.name === name)) {return new Response('Missing final reply capability.', { status: 400 })}
       let fixture: unknown
@@ -183,14 +189,17 @@ export class FakeProvider {
     return this.sse(reply, ['ack: ', text.slice(0, 60)])
   }
 
-  private sse(reply: number, deltas: Array<string>, toolCall?: { name: string; arguments: string; fault?: string; postscript?: string }, delayMs = 0, firstDelayMs = delayMs) {
+  private sse(reply: number, deltas: Array<string>, toolCall?: { name: string; arguments: string; fault?: string; postscript?: string }, delayMs = 0, firstDelayMs = delayMs, script?: { error: boolean; thinking: string }) {
     const id = `fake-reply-${reply}`
     const base = { id, object: 'chat.completion.chunk', created: 0, model: 'fake-1' }
-    const chunks: Array<JsonObject> = deltas.map((content, i) => {
+    const chunks: Array<JsonObject> = Array.from(script?.thinking ?? '', reasoning_content => ({
+      ...base, choices: [{ index: 0, delta: { reasoning_content }, finish_reason: null }],
+    }))
+    for (const [i, content] of deltas.entries()) {
       const delta: JsonObject = { content }
       if (i === 0) { delta.role = 'assistant' }
-      return { ...base, choices: [{ index: 0, delta, finish_reason: null }] }
-    })
+      chunks.push({ ...base, choices: [{ index: 0, delta, finish_reason: null }] })
+    }
     if (toolCall) {
       chunks.push({ ...base, choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: `call_${reply}`, type: 'function', function: { name: toolCall.name, arguments: '' } }] }, finish_reason: null }] })
       const args = toolCall.fault === 'malformed' ? toolCall.arguments.slice(0, -1) : toolCall.arguments
@@ -208,7 +217,7 @@ export class FakeProvider {
         chunks.push({ ...base, choices: [{ index: 0, delta, finish_reason: null }] })
       }
     }
-    const finish = toolCall?.fault === 'error' ? 'content_filter' : toolCall?.fault === 'length' ? 'length' : toolCall ? 'tool_calls' : 'stop'
+    const finish = script?.error || toolCall?.fault === 'error' ? 'content_filter' : toolCall?.fault === 'length' ? 'length' : toolCall ? 'tool_calls' : 'stop'
     chunks.push({ ...base, choices: [{ index: 0, delta: {}, finish_reason: finish }] }, { ...base, choices: [], usage: { prompt_tokens: 10, completion_tokens: deltas.length, total_tokens: 10 + deltas.length } })
     const encoder = new TextEncoder()
     let index = 0

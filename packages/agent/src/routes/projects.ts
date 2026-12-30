@@ -1,4 +1,5 @@
-import { paths } from '@bangent/protocol';
+import { memoryPageHeader, paths } from '@bangent/protocol'
+import { projectMemoryResult } from './project-memory'
 import { realpathSync, rmSync } from 'node:fs'
 import { projectTranscripts } from '../pi/runtime'
 import { ProjectError, ProjectExistsError } from '../projects/projects'
@@ -32,6 +33,34 @@ export function projectRoutes(app: AgentRoutes, { pi, sessions, attachments }: R
       throw error
     }
   }
+
+  app.on(['GET', 'PATCH'], ['/api/projects/:projectId/memory', '/api/projects/:projectId/default-count'], async c => {
+    c.header('cache-control', 'private, no-store')
+    assertNoQuery(c)
+    const binding = c.req.header(memoryPageHeader)
+    if (!binding) {throw new ApiError(403, 'not-owner', 'Open project memory from a signed-in page.')}
+    const count = c.req.path.endsWith('/default-count')
+    if (count && c.req.method !== 'GET') {return c.notFound()}
+    const change = c.req.method === 'PATCH' ? await readJson(c, 'Confirm a project memory change.') : undefined
+    const id = c.req.param('projectId')
+    if (!id || id === '.' || id === 'all') {throw new ApiError(400, 'invalid-project', 'Select one project.')}
+    const owner = ownerSessions(c).userId
+    const cwd = fileRoot(id, owner)
+    activity.use(c.req.raw, cwd)
+    try {
+      const trusted = await trust.allowsMemory(cwd).catch(() => {
+        throw new ApiError(503, 'unavailable', 'Cannot check project trust. Check the trust store and try again.')
+      })
+      if (!trusted) {
+        if (change) {throw new ApiError(409, 'trust-required', 'Check project trust before changing memory.')}
+        return c.json({ status: 'untrusted' })
+      }
+      if (c.req.raw.signal.aborted || fileRoot(id, owner) !== cwd) {throw new ApiError(409, 'invalid-project', 'Reopen the selected project.')}
+      const project = sessions.ownerProject(owner, cwd)
+      if (count) {return c.json({ status: 'available', count: project.defaultCount() })}
+      return c.json(projectMemoryResult(pi.memory, project, pi.redact, binding, change))
+    } finally {activity.done(c.req.raw)}
+  })
 
   app.get('/api/projects/:projectId/preview', async c => {
     const root = fileRoot(c.req.param('projectId'), ownerSessions(c).userId)

@@ -11,7 +11,7 @@ export const focusRing = create({
   },
   field: {
     outlineWidth: focus.width,
-    outlineStyle: { default: 'none', ':has(:is(input, textarea):focus-visible)': 'solid' },
+    outlineStyle: { default: 'none', ':has(:is(input, textarea, select):focus-visible)': 'solid' },
     outlineColor: color.iris,
     outlineOffset: focus.offset,
   },
@@ -58,7 +58,7 @@ export const surface = create({
     fontSize: type.controlSize,
     lineHeight: type.controlLineHeight,
     color: color.ink,
-    borderRadius: radius.sm,
+    borderRadius: radius.md,
     cursor: 'default',
     userSelect: 'none',
   },
@@ -86,9 +86,13 @@ export const surface = create({
   field: {
     borderWidth: border.hairline,
     borderStyle: 'solid',
-    borderColor: color.fieldEdge,
-    borderRadius: radius.sm,
-    backgroundColor: color.surface,
+    borderColor: { default: color.hairline, '@media (prefers-contrast: more)': color.fieldEdge },
+    borderRadius: radius.md,
+    backgroundColor: {
+      default: color.surface2,
+      ':not(:disabled):hover': { default: color.surface2, '@media (hover: hover)': color.surface },
+      ':focus-within': color.surface,
+    },
   },
   input: {
     WebkitTapHighlightColor: 'transparent',
@@ -101,7 +105,7 @@ export const surface = create({
     fontFamily: type.font,
     fontSize: { default: type.controlSize, [breakpoint.compact]: 'max(1rem, 1em)', [breakpoint.stack]: 'max(1rem, 1em)' },
     lineHeight: type.controlLineHeight,
-    '::placeholder': { color: color.ink3 },
+    '::placeholder': { color: color.ink3, opacity: 1 },
   },
   textarea: {
     display: 'block',
@@ -122,7 +126,7 @@ export const surface = create({
     fontFamily: type.font,
     fontSize: type.bodySize,
     lineHeight: type.bodyLineHeight,
-    '::placeholder': { color: color.ink3 },
+    '::placeholder': { color: color.ink3, opacity: 1 },
   },
   embedded: {
     borderWidth: 0,
@@ -146,7 +150,7 @@ export const surface = create({
     fontSize: type.captionSize,
     lineHeight: type.captionLineHeight,
     fontWeight: type.controlWeight,
-    color: color.ink,
+    color: color.ink2,
     WebkitTapHighlightColor: 'transparent',
   },
   iconButton: {
@@ -161,7 +165,7 @@ export const surface = create({
     padding: 0,
     margin: 0,
     borderWidth: 0,
-    borderRadius: radius.sm,
+    borderRadius: radius.md,
     backgroundColor: {
       default: 'transparent',
       ':not(:disabled):hover:not(:active)': { default: 'transparent', '@media (hover: hover)': color.surface2 },

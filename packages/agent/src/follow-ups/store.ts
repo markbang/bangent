@@ -1,3 +1,4 @@
+import type { FollowUp } from '@bangent/protocol'
 import type { Database } from 'bun:sqlite'
 import { Type } from 'typebox'
 import type { Static } from 'typebox'
@@ -28,6 +29,16 @@ export type Change = 'pause' | 'resume' | 'cancel'
 
 export function continuous(plan: Plan) {
   return plan.kind === 'digest' || plan.kind === 'ci_until_green'
+}
+
+export function control({ id, version, paused, plan }: Job): FollowUp | undefined {
+  if (plan.kind === 'digest') {return { id, version, paused, kind: plan.kind, daily: plan.daily, timeZone: plan.timeZone }}
+  if (plan.kind === 'ci_until_green') {return { id, version, paused, kind: plan.kind, repo: plan.repo, pr: plan.pr, expires: plan.expires }}
+}
+
+// The worker still owns the unread receipt, but a terminal note is already final in Pi.
+export function visible(job: Job, delivered: Delivered) {
+  return !(job.prepared && job.plan.kind === 'ci_until_green' && !job.plan.reporting && delivered(job.delivery))
 }
 
 function afterFailure(plan: Extract<Plan, { kind: 'ci_until_green' }>, delivered: boolean) {
@@ -70,8 +81,18 @@ export class FollowUps {
   }
 
   visible(session: string, delivered: Delivered) {
-    // The worker still owns the unread receipt, but a terminal note is already final in Pi.
-    return this.list(session).filter(job => !(job.prepared && job.plan.kind === 'ci_until_green' && !job.plan.reporting && delivered(job.delivery)))
+    return this.list(session).filter(job => visible(job, delivered))
+  }
+
+  ongoing(owner: string, cwd?: string) {
+    type Schedule = Row & { title: string; cwd: string; file: string | null }
+    return this.db.query<Schedule, [string, string | null]>(`
+      SELECT follow_ups.*, title, cwd, pi_session_file AS file FROM follow_ups JOIN sessions USING (session_id)
+      WHERE user_id = ?1 AND user_id = (SELECT user_id FROM users ORDER BY created_at, rowid LIMIT 1)
+        AND cwd IS NOT NULL AND (?2 IS NULL OR cwd = ?2) AND ${eligible}
+        AND json_extract(plan, '$.kind') IN ('ci_until_green', 'digest')
+      ORDER BY updated_at DESC, session_id, due, id
+    `).all(owner, cwd ?? null).map(({ title, cwd, file, ...row }) => ({ title, cwd, file, job: decode(row) }))
   }
 
   change(session: string, id: string, version: string, action: Change | Reschedule, delivered: Delivered) {
