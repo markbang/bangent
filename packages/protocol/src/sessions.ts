@@ -12,10 +12,24 @@ export type CreateProjectBody = { name: string }
 
 export type ProjectAnswer = { project: Project }
 
-/** Private chat preferences. Replacing a default gives it a new id; only the observed revision can change. */
+export const projectDefaultLimit = 10
+export const projectDefaultLength = 200
+
+/** Check the raw line before trimming: pasted line breaks and invisible controls must not disappear. */
+export function validProjectDefault(raw: string) {
+  const text = raw.trim()
+  return !!text && Array.from(text).length <= projectDefaultLength && !/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(raw) &&
+    !/(?:gh[pousr]_|github_pat_|\bsk-[\w-]{12,}|(?:token|password|secret|api[ _-]?key|密码|密钥|令牌)["']?\s*[:：=]\s*\S|\bbearer\s+\S|authorization:\s*basic\s+\S|:\/\/[^/\s@]+:[^/\s@]+@)/i.test(text)
+}
+
+/** Replacing a preference gives it a new id. The ordered ids are a snapshot without the private text. */
 export type ProjectDefault = { id: string; text: string }
 export type ProjectDefaults = { defaults: Array<ProjectDefault> }
-export type ChangeProjectDefault = { id: string; confirmed: true } & ({ action: 'replace'; text: string } | { action: 'remove' })
+export type ChangeProjectDefault = { confirmed: true } & (
+  | { action: 'add'; text: string; expectedIds: ReadonlyArray<string> }
+  | { action: 'replace'; id: string; text: string; expectedIds?: ReadonlyArray<string> }
+  | { action: 'remove'; id: string; expectedIds?: ReadonlyArray<string> }
+)
 
 export type SessionSummary = { id: string; title: string; project: string; archived?: true; shared?: true }
 
@@ -177,11 +191,13 @@ export function encodeMemoryProject(project: string) {
   if (!project) {return}
   try {return encodeURIComponent(project)} catch {return}
 }
-export type MemoryExcerpt = { source: string; at: number; excerpt: string }
-export type AutomaticMemory = { summary: string; pending: Array<MemoryExcerpt>; matches: Array<MemoryExcerpt> }
-export type FirstMemoryResult = { status: 'available'; memory: AutomaticMemory } | { status: 'empty' } | { status: 'unavailable' }
+export type MemoryExcerpt = { source: string; at: number; excerpt: string; title?: string }
+export type AutomaticMemory = { summary: string; pending: Array<MemoryExcerpt>; matches: Array<MemoryExcerpt>; canForget?: true }
+export type MemoryChange = { action: 'forget'; source: string } | { action: 'clear' }
+export type MemoryCheck = { check: string; change?: MemoryChange } | { confirm: string; commit?: string }
+export type FirstMemoryResult = { status: 'available'; memory: AutomaticMemory } | { status: 'empty'; canClear?: true } | { status: 'unavailable' }
 /** Exclusive to the initiating POST. Checks and heartbeats never carry the memory again. */
-export type FirstMemoryFrame = PromptAnswer | FirstMemoryResult | { check: string } | { heartbeat: true }
+export type FirstMemoryFrame = PromptAnswer | FirstMemoryResult | { check: string; commit?: string; remaining?: boolean } | { heartbeat: true }
 
 /**
  * A `!` command: runs in the session's directory and, unless excluded, reaches the model with the next prompt. `requestId`

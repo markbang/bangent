@@ -1,6 +1,7 @@
 import type { ContextEvent, ExtensionFactory } from '@earendil-works/pi-coding-agent'
 import { Type } from 'typebox'
 import type { Static } from 'typebox'
+import { toolLanguage } from '../pi/tool-language'
 import { isPullRequest } from './checks'
 import { hasReceipt } from './receipts'
 import { continuous } from './store'
@@ -31,8 +32,8 @@ export function deviceZone(value: unknown) {
 type Schedule = { plan: Plan; due: number }
 const reply = (text: string) => ({ content: [{ type: 'text' as const, text }], details: {} })
 
-function schedule(input: Static<typeof parameters>, zone: string | null, canCheck: boolean, now: number): Schedule {
-  const { text, daily, repo, pr, delayMinutes, at, language = 'en' } = input
+function schedule(input: Static<typeof parameters> & { language: Plan['language'] }, zone: string | null, canCheck: boolean, now: number): Schedule {
+  const { text, daily, repo, pr, delayMinutes, at, language } = input
   const timeZone = input.timeZone ?? zone ?? 'UTC'
   if (input.action === 'ci' || input.action === 'ci_until_green') {
     if (!canCheck) {throw new Error('CI watches require the owner account and a remote sandbox with GitHub CLI.')}
@@ -49,8 +50,8 @@ function schedule(input: Static<typeof parameters>, zone: string | null, canChec
   return { plan: { kind: 'reminder', text: text.trim(), language, timeZone }, due: firstDue(now, { ...input, timeZone }) }
 }
 
-function describe(plan: Plan, due: number) {
-  const zh = plan.language === 'zh'
+function describe(plan: Plan, due: number, language = plan.language) {
+  const zh = language === 'zh'
   switch (plan.kind) {
     case 'ci': return `${plan.repo}#${plan.pr} · ${zh ? '每两分钟检查 CI，最长 24 小时' : 'Check CI every two minutes for up to 24 hours'}`
     case 'ci_until_green': return `${plan.repo}#${plan.pr} · ${zh ? '每两分钟只读检查，最长 24 小时。失败后继续跟踪，直到当前提交的必跑检查全部通过。不合并。' : 'Read-only every two minutes for up to 24 hours. Keep watching after failures until all required checks pass on the current commit. Never merge.'}`
@@ -62,14 +63,14 @@ function describe(plan: Plan, due: number) {
   }
 }
 
-function confirmation(action: Change, { plan, due }: Job, now: number) {
-  const zh = plan.language === 'zh'
+function confirmation(action: Change, { plan, due }: Job, now: number, language: Plan['language']) {
+  const zh = language === 'zh'
   const title = {
     pause: zh ? '暂停跟进？' : 'Pause follow-up?',
     resume: zh ? '恢复跟进？' : 'Resume follow-up?',
     cancel: zh ? '取消这项安排？' : 'Cancel follow-up?',
   }[action]
-  let message = describe(plan, due)
+  let message = describe(plan, due, language)
   if (action !== 'cancel' && plan.kind === 'ci_until_green') {
     message = `${plan.repo}#${plan.pr} · ` + (plan.expires <= now
       ? (zh ? '已到 24 小时上限。恢复后只发送到期通知。' : 'The 24-hour watch expired. Resuming only sends the expiry notice.')
@@ -118,11 +119,12 @@ export function followUpExtension(store: FollowUps, sessionId: () => string, red
         const { action } = input
         if (action === 'list') {
           const items = store.visible(session, delivered).map(({ id, due, plan, paused }) => ({
-            id, description: describe(plan, due), kind: plan.kind, ...(continuous(plan) && { paused }),
+            id, description: describe(plan, due, input.language), kind: plan.kind, ...(continuous(plan) && { paused }),
             ...(plan.kind === 'ci_until_green' && { expires: formatDue(plan.expires, context.zone ?? 'UTC') }),
           }))
           return reply(JSON.stringify({ now: formatDue(now, context.zone ?? 'UTC'), deviceZone: context.zone, items }))
         }
+        const language = toolLanguage(ctx, input.language)
         const confirm = async (title: string, message: string) => await ctx.ui.confirm(title, message, { signal }) && !signal?.aborted && sessionId() === session
         if (action === 'pause' || action === 'resume' || action === 'cancel') {
           const item = store.visible(session, delivered).find(job => job.id === input.id)
@@ -130,7 +132,7 @@ export function followUpExtension(store: FollowUps, sessionId: () => string, red
           if (action !== 'cancel' && (!continuous(item.plan) || item.paused === (action === 'pause'))) {
             throw new Error('This follow-up cannot be changed that way. List follow-ups to check the current state.')
           }
-          const { title, message } = confirmation(action, item, now)
+          const { title, message } = confirmation(action, item, now, language)
           if (!await confirm(title, message)) {return reply('Not confirmed. No changes made.')}
           if (!store.change(session, item.id, item.version, action, delivered)) {throw new Error('Follow-up changed or ended. No changes made. List follow-ups again.')}
           return reply({ pause: 'Paused.', resume: 'Resumed.', cancel: 'Cancelled.' }[action])
@@ -140,12 +142,13 @@ export function followUpExtension(store: FollowUps, sessionId: () => string, red
           if (item?.plan.kind !== 'digest') {throw new Error('No such digest in this chat. List follow-ups first.')}
           const { plan, due } = schedule({ ...input, language: input.language ?? item.plan.language }, item.plan.timeZone, false, now)
           if (plan.kind !== 'digest') {throw new Error('Expected a digest.')}
-          const title = plan.language === 'zh' ? '更改日报时间？' : 'Change digest time?'
-          if (!await confirm(title, describe(plan, due))) {return reply('Not confirmed. No changes made.')}
+          const title = language === 'zh' ? '更改日报时间？' : 'Change digest time?'
+          const description = describe(plan, due, language)
+          if (!await confirm(title, description)) {return reply('Not confirmed. No changes made.')}
           if (!store.change(session, item.id, item.version, plan, delivered)) {throw new Error('Follow-up changed or ended. List follow-ups again.')}
-          return reply(`Updated ${item.id}: ${describe(plan, due)}`)
+          return reply(`Updated ${item.id}: ${description}`)
         }
-        const { plan, due } = schedule(input, context.zone, !!context.admin && remote, now)
+        const { plan, due } = schedule({ ...input, language }, context.zone, !!context.admin && remote, now)
         if (plan.kind === 'reminder') {plan.text = redact(plan.text)}
         const description = describe(plan, due)
         if (!await confirm(plan.language === 'zh' ? '在此对话提醒？' : 'Schedule in this chat?', description)) {return reply('Not confirmed. No changes made.')}

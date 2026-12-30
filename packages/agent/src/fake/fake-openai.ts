@@ -33,6 +33,26 @@ const textOf = (content: unknown): string =>
       ? content.map((part: unknown) => (part && typeof part === 'object' && 'text' in part ? String(part.text) : '')).join('')
       : ''
 
+/** A bilingual fake task. All four details must come from this request, not the question or a previous fixture. */
+function checkInNotice(messages: Array<Message>, question: string) {
+  const zh = question === '书展签到地点和时间是什么？按惯例写一条通知，附上携带物品；不清楚的写待定。'
+  if (!zh && question !== 'What are the book fair check-in venue and time? Write our usual notice with what to bring. Mark unknowns TBD.') {return}
+  const lines = messages.filter(message => message.role === 'user').flatMap(message => textOf(message.content).split('\n'))
+  const automatic = lines.find(line => line.startsWith('Automatic project memory (')) ?? ''
+  const defaults = lines.find(line => line.startsWith('Confirmed project defaults: ')) ?? ''
+  const brief = lines.find(line => line.startsWith('Reviewed project brief: '))?.slice('Reviewed project brief: '.length) ?? ''
+  if (zh) {
+    const title = /通知请以“([^”]+)”开头/.exec(defaults)?.[1]
+    const venue = /书展签到地点：([^"。\\]+)/.exec(automatic)?.[1] ?? '待定'
+    const time = /书展签到时间：(\d\d:\d\d)/.exec(automatic)?.[1] ?? '待定'
+    return `${title ? `${title}｜` : ''}签到地点：${venue}，时间：${time}。${brief}`
+  }
+  const title = /Start notices with “([^”]+)”/.exec(defaults)?.[1]
+  const venue = /Book fair check-in venue: ([^".\\]+)/.exec(automatic)?.[1] ?? 'TBD'
+  const time = /Book fair check-in time: (\d\d:\d\d)/.exec(automatic)?.[1] ?? 'TBD'
+  return `${title ? `${title} — ` : ''}Check-in: ${venue}, ${time}. ${brief}`.trim()
+}
+
 /**
  * Replies are chosen from the newest message:
  *   tool result            -> text "Tool said: <result>", stop
@@ -100,7 +120,15 @@ export class FakeProvider {
       const fact = /Decision: ([^\\"]+)/.exec(text)?.[1] ?? ''
       return this.sse(reply, [JSON.stringify({ memory_summary: `v1\n## User Profile\n## User preferences\n## General Tips\n## What's in Memory\n${fact}` })])
     }
+    if (last.role === 'user' && 'fakeToolCall' in body) {
+      const call = body.fakeToolCall
+      if (!call || typeof call !== 'object' || !('name' in call) || !('arguments' in call) ||
+        (call.name !== 'project_default' && call.name !== 'follow_up')) {return new Response('Invalid confirmation fixture.', { status: 400 })}
+      return this.sse(reply, [], { name: call.name, arguments: JSON.stringify(call.arguments) })
+    }
     if (text.startsWith('[[decision: ')) {return this.sse(reply, ['OK'])}
+    const notice = last.role === 'user' && checkInNotice(body.messages, text)
+    if (notice) {return this.sse(reply, [notice])}
     if (last.role === 'user' && text.startsWith('[[delivery]]')) {
       const name = 'bangent_reply'
       if (!body.tools?.some(tool => tool.function.name === name)) {return new Response('Missing final reply capability.', { status: 400 })}
@@ -133,6 +161,12 @@ export class FakeProvider {
     if (read) {return this.sse(reply, ['Reading ', 'the file.'], { name: 'read', arguments: JSON.stringify({ path: read[1] }) })}
     if (bash) {return this.sse(reply, ['Running ', 'the command.'], { name: 'bash', arguments: JSON.stringify({ command: bash[1] }) })}
     if (write) {return this.sse(reply, ['Writing ', 'the file.'], { name: 'write', arguments: JSON.stringify({ path: write[1], content: write[2] }) })}
+    const weekly = /^\[\[weekly\]\]\s*(进度：.+)\n(风险：.+)$/.exec(text)
+    if (weekly) {
+      const context = body.messages.find(message => message.role === 'user' && textOf(message.content).startsWith('Project background ('))
+      const riskFirst = /^Confirmed project defaults: .*"text":"周报先写风险"/m.test(textOf(context?.content))
+      return this.sse(reply, [riskFirst ? `${weekly[2]}\n${weekly[1]}` : `${weekly[1]}\n${weekly[2]}`])
+    }
     if (text.startsWith('[[recall]]')) {return this.sse(reply, [body.messages.filter(message => message.role === 'user').map(message => textOf(message.content)).join('\n')])}
     if (text.startsWith('[[stream-echo]]')) {
       const lines = text.slice('[[stream-echo]]'.length).trim().split(/(?<=\n)/, 100)

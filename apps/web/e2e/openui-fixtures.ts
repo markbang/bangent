@@ -39,13 +39,20 @@ export function openUIFixtureExtension(path: string) {
       if (legacy && message.role === 'assistant') message.interactiveReply = true
     })
   }
-  pi.on('before_provider_request', async ({ payload }) => {
+  pi.on('before_provider_request', async ({ payload }, ctx) => {
     if (payload.model !== 'fake-1') return
     legacy = false
     const last = payload.messages.at(-1)
     const next = Bun.file(${JSON.stringify(path)})
     if (last?.role !== 'user' || !(await next.exists())) return
     const fixture = await next.json()
+    if (fixture.toolCall) {
+      if (ctx.cwd !== fixture.cwd || !payload.tools?.some(t => t.function.name === fixture.toolCall.name)) return
+      const text = typeof last.content === 'string' ? last.content : last.content.map(part => part.text).join('')
+      if (text !== fixture.prompt) return
+      await next.delete()
+      return { ...payload, fakeToolCall: fixture.toolCall }
+    }
     await next.delete()
     if (fixture.projectDefault) {
       const content = '[[project_default: ' + JSON.stringify(fixture.projectDefault) + ']]'

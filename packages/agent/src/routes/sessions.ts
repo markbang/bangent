@@ -1,4 +1,4 @@
-import { paths } from '@bangent/protocol';
+import { paths, projectDefaultLimit } from '@bangent/protocol';
 import type { SessionListPage } from '@bangent/protocol';
 import type { Context } from 'hono';
 import { rmSync } from 'node:fs'
@@ -11,6 +11,10 @@ import { formatPageCursor, parsePageCursor } from '../sessions/session-store'
 import { ApiError, assertNoQuery, jsonCached, readJson } from '@bangent/internal/http'
 import { maxDraftLength, sessionIdOf } from './context'
 import type { AgentEnv, AgentRoutes, RouteDeps, SessionAccess } from './context'
+
+function validSnapshot(value: unknown): value is Array<string> {
+  return Array.isArray(value) && value.length <= projectDefaultLimit && value.every(id => typeof id === 'string' && id.length > 0)
+}
 
 const maxTitleLength = 200
 /** Sessions in one page of the rail; a client asks for more with the page's cursor. */
@@ -148,7 +152,7 @@ export function sessionRoutes(app: AgentRoutes, { pi, sessions, deleted }: Route
 
   app.on(['GET', 'PATCH'], '/api/sessions/:id/project-defaults', async (c) => {
     c.header('cache-control', 'no-store')
-    const change = c.req.method === 'PATCH' ? await readJson(c, 'Confirm one replacement or removal.') : undefined
+    const change = c.req.method === 'PATCH' ? await readJson(c, 'Confirm one addition, replacement or removal.') : undefined
     const project = c.req.query('project')
     const { cwd, id } = privateProject(c, project)
     const question = await trust.question(cwd)
@@ -160,17 +164,20 @@ export function sessionRoutes(app: AgentRoutes, { pi, sessions, deleted }: Route
       return c.json({ trust: question })
     }
     if (change) {
-      const previous = change.id
-      const text = typeof change.text === 'string' ? change.text.trim() : undefined
-      const valid = change.action === 'remove' ? change.text === undefined : change.action === 'replace' && text && validDefaultText(text, pi.redact)
-      if (change.confirmed !== true || typeof previous !== 'string' || !previous || !valid) {
-        throw new ApiError(400, 'invalid-body', 'Confirm one removal or a single line of up to 200 characters without secrets.')
+      const { action, id: previous, text, expectedIds } = change
+      const adding = action === 'add'
+      const validText = action === 'remove' ? text === undefined :
+        (adding || action === 'replace') && typeof text === 'string' && validDefaultText(text, pi.redact)
+      if (change.confirmed !== true || !validText ||
+          (adding ? previous !== undefined : typeof previous !== 'string' || !previous) ||
+          (adding && expectedIds === undefined) || (expectedIds !== undefined && !validSnapshot(expectedIds))) {
+        throw new ApiError(400, 'invalid-body', 'Confirm one removal or a single line of up to 200 characters without secrets. Include the current preference ids when adding.')
       }
-      const defaults = store.defaults(id)
-      if (defaults.some(item => item.id === previous) && defaults.some(item => item.text === text)) {
-        throw new ApiError(400, 'invalid-body', 'This preference already exists.')
-      }
-      if (!store.changeDefault(id, previous, text)) {throw new ApiError(409, 'project-default-changed', 'This default changed or was removed.')}
+      const outcome = store.changeDefault(id, typeof previous === 'string' ? previous : undefined,
+        typeof text === 'string' ? text.trim() : undefined, expectedIds)
+      if (outcome === 'duplicate') {throw new ApiError(400, 'invalid-body', 'This preference already exists.')}
+      if (outcome === 'full') {throw new ApiError(409, 'project-default-changed', 'This project has 10 defaults. Replace or remove one first.')}
+      if (outcome === 'changed') {throw new ApiError(409, 'project-default-changed', 'Project defaults changed. Check the current preferences.')}
     }
     return c.json({ defaults: store.defaults(id).map(item => ({ id: item.id, text: pi.redact(item.text) })) })
   })

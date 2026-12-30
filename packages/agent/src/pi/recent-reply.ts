@@ -3,9 +3,13 @@ import { recentEntries } from './recent-messages'
 
 const replyLimit = 1000
 
-export async function recentProjectReplies(store: ProjectBrief, id: string, redact: (text: string) => string, signal?: AbortSignal) {
+export async function recentProjectReplies(store: ProjectBrief, id: string, redact: (text: string) => string, signal?: AbortSignal, cutoff?: (id: string) => number) {
   const sources = await recentProjectSources(store, id, redact, signal)
-  return sources.map(chat => chat.replies.map(({ at, text }) => ({ source: `/s/${encodeURIComponent(chat.id)}`, at, text })))
+  return sources.map(chat => {
+    const after = cutoff?.(chat.id) ?? 0
+    return (chat.replies ?? []).filter(reply => !after || reply.started > after)
+      .map(({ at, text }) => ({ source: `/s/${encodeURIComponent(chat.id)}`, at, text }))
+  })
 }
 
 export async function recentProjectSources(store: ProjectBrief, id: string, redact: (text: string) => string, signal?: AbortSignal) {
@@ -24,9 +28,10 @@ export async function recentProjectSources(store: ProjectBrief, id: string, reda
 
 /** Read only the active Pi branch. Never forward prompts, thinking, tool results or partial answers. */
 async function recentReplies(path: string, createdAt: number, redact: (text: string) => string) {
-  const replies: Array<{ at: number; entry: string; text: string }> = []
+  const replies: Array<{ at: number; entry: string; text: string; started: number }> = []
   try {
     const entries = await recentEntries(path)
+    if (!entries) {return}
     let remaining = replyLimit
     for (const { sourceEntry, messages } of entries.reverse()) {
       const message = messages[0]
@@ -34,13 +39,16 @@ async function recentReplies(path: string, createdAt: number, redact: (text: str
       const body = redact(message.content.filter(part => part.type === 'text').map(part => part.text).join('\n').trim())
       if (!body || !Number.isFinite(message.timestamp)) {continue}
       const half = Math.floor(remaining / 2)
-      replies.push({ entry: sourceEntry.id, at: message.timestamp, text: body.length <= remaining ? body : `${body.slice(0, half)} … ${body.slice(-half)}` })
+      replies.push({ entry: sourceEntry.id, at: message.timestamp, started: 0, text: body.length <= remaining ? body : `${body.slice(0, half)} … ${body.slice(-half)}` })
       remaining -= body.length
       if (remaining < 100 || replies.length === 3) {break}
     }
+    // A truncated tail without its user turn cannot prove a post-forget reply.
+    for (const reply of replies) {
+      reply.started = entries.find(entry => entry.messages[0]?.role === 'user' && entry.messages[0].timestamp <= reply.at)?.messages[0].timestamp ?? 0
+    }
     return replies
   } catch {
-    // Another chat can disappear or have an unreadable transcript. Never block this request on it.
-    return []
+    return undefined
   }
 }

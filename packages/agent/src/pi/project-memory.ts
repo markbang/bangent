@@ -36,7 +36,17 @@ export class ProjectMemory {
     }
   }
 
-  schedule(project: ProjectBrief, id: string, ctx: ExtensionContext, conversation: (since: string | undefined, createdAt: number) => string, redact: (text: string) => string) {
+  cutoff(project: ProjectBrief, id: string) {
+    if (this.#closed || !existsSync(this.root)) {return 0}
+    try {
+      return this.engine.cutoff(memoryScope(project.owner, project.cwd), id)
+    } catch {
+      this.log('Could not verify project memory cutoffs; omitting automatic history.')
+      return Infinity
+    }
+  }
+
+  schedule(project: ProjectBrief, id: string, ctx: ExtensionContext, conversation: (since: string | undefined, createdAt: number, cutoff: number) => string, redact: (text: string) => string) {
     if (!this.idleMs || this.#closed) {return}
     const createdAt = project.privateChatCreatedAt(id)
     if (createdAt === undefined) {return}
@@ -48,7 +58,7 @@ export class ProjectMemory {
     const valid = () => !signal.aborted && project.privateChat(id) && ctx.isIdle()
     const timer = setTimeout(() => {
       this.#queue = this.#queue.then(async () => {
-        if (valid()) {await this.engine.remember(scope, ctx, id, since => conversation(since, createdAt), signal, valid, redact)}
+        if (valid()) {await this.engine.remember(scope, ctx, id, since => conversation(since, createdAt, this.engine.cutoff(scope, id)), signal, valid, redact)}
       }).catch(() => {
         if (!signal.aborted) {this.log('Project memory update failed; check model availability, quota and storage.')}
       }).finally(() => {
@@ -63,15 +73,17 @@ export class ProjectMemory {
     this.#jobs.delete(id)
   }
 
-  forget(owner: string, cwd: string, sessionId?: string) {
+  forget(owner: string, cwd: string, sessionId?: string, reviewed?: { revision: number; reader: string; started: number }) {
     const scope = memoryScope(owner, cwd)
+    // Deletion still applies while generation and recall are switched off.
+    const revision = existsSync(this.root) ? this.engine.forget(scope, sessionId, reviewed) : undefined
+    if (reviewed && revision === undefined) {return}
     this.#visibility.get(scope)?.abort()
     this.#visibility.delete(scope)
     for (const [id, job] of this.#jobs) {
-      if (job.scope === scope && (!sessionId || sessionId === id)) {this.cancel(id)}
+      if (job.scope === scope && (!sessionId || sessionId === id || reviewed?.reader === id)) {this.cancel(id)}
     }
-    // Deletion still applies while generation and recall are switched off.
-    if (existsSync(this.root)) {this.engine.forget(scope, sessionId)}
+    return revision
   }
 
   async close() {

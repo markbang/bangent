@@ -1,18 +1,18 @@
-import { expiredProjectDefault } from '@bangent/protocol'
+import { expiredProjectDefault, projectDefaultLength, projectDefaultLimit, validProjectDefault } from '@bangent/protocol'
 import type { ExtensionAPI } from '@earendil-works/pi-coding-agent'
 import { Type } from 'typebox'
+import { toolLanguage } from './tool-language'
 import type { ProjectBrief } from '../projects/project-brief'
 
-const limit = 200
-
-export function validDefaultText(text: string, redact: (text: string) => string) {
-  return !!text && Array.from(text).length <= limit && !/[\p{Cc}\p{Cf}]/u.test(text) && redact(text) === text
+export function validDefaultText(raw: string, redact: (text: string) => string) {
+  const text = raw.trim()
+  return validProjectDefault(raw) && redact(text) === text
 }
 
 const parameters = Type.Object({
   action: Type.Enum(['add', 'replace', 'remove'] as const),
   id: Type.Optional(Type.String({ description: 'For replace or remove: id from Confirmed project defaults.' })),
-  text: Type.Optional(Type.String({ maxLength: limit, description: 'For add or replace: one concise preference in the user’s language. No secrets or permissions.' })),
+  text: Type.Optional(Type.String({ maxLength: projectDefaultLength, description: 'For add or replace: one concise preference in the user’s language. No secrets or permissions.' })),
   language: Type.Optional(Type.Enum(['zh', 'en'] as const)),
 }, { additionalProperties: false })
 
@@ -35,12 +35,12 @@ export function registerProjectDefaults(pi: ExtensionAPI, store: ProjectBrief, p
       const removing = input.action === 'remove'
       if (adding ? !!input.id : !previous) {throw new Error('Only replace/remove take an id. Use a current project default id.')}
       const text = input.text?.trim() || undefined
-      if (removing ? !!input.text : !text || !validDefaultText(text, redact)) {
+      if (removing ? !!input.text : !input.text || !validDefaultText(input.text, redact)) {
         throw new Error('Add or replace requires one line without secrets. Remove takes no text.')
       }
       if (defaults.some(item => item.text === text)) {return reply('Already saved. No changes made.')}
-      if (adding && defaults.length >= 10) {throw new Error('This project has 10 defaults. Replace or remove one first.')}
-      const zh = input.language === 'zh'
+      if (adding && defaults.length >= projectDefaultLimit) {throw new Error('This project has 10 defaults. Replace or remove one first.')}
+      const zh = toolLanguage(ctx, input.language) === 'zh'
       const title = removing ? (zh ? '移除项目偏好？' : 'Remove project default?') : (zh ? '今后在这个项目里沿用？' : 'Use by default in this project?')
       const scope = zh ? `${project} · 仅限私有对话` : `${project} · Private chats only`
       const change = previous && text ? `${previous.text}\n→ ${text}` : previous?.text ?? text
@@ -61,7 +61,7 @@ export function registerProjectDefaults(pi: ExtensionAPI, store: ProjectBrief, p
         return { ...reply(reason), isError: true, details: expiredProjectDefault }
       }
       if (!confirmed || signal?.aborted || sessionId() !== session) {return reply('Not confirmed. No changes made.')}
-      if (!store.changeDefault(session, previous?.id, text)) {throw new Error('Chat or defaults changed. Check current project defaults before retrying.')}
+      if (store.changeDefault(session, previous?.id, text) !== 'saved') {throw new Error('Chat or defaults changed. Check current project defaults before retrying.')}
       return reply(removing ? 'Removed project default.' : 'Saved project default.')
     },
   })

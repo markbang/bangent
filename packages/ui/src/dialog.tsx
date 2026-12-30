@@ -8,6 +8,7 @@ import {
   DialogTrigger,
 } from '@ui-sdk/react/dialog'
 import { create, defaultMarker, props as stylexProps } from '@stylexjs/stylex'
+import type { StyleXStyles } from '@stylexjs/stylex'
 import type { ReactNode } from 'react'
 import { buttonStyles } from './button'
 import { cx, focusRing } from './styles'
@@ -29,6 +30,8 @@ export interface DialogProps {
   testIds?: { trigger?: string; popup?: string; close?: string }
   /** Management and review: a bounded reading measure with a scrolling body. */
   panel?: boolean
+  /** Layout of the scrollable area between a panel's title and actions. */
+  panelBodyStyle?: StyleXStyles
   /** Wide plain panel for long content: paper, top and bottom hairlines, the body scrolls inside it. */
   wide?: boolean
   fullScreen?: boolean
@@ -144,6 +147,7 @@ export function Dialog({
   children,
   testIds = {},
   panel = false,
+  panelBodyStyle,
   wide = false,
   fullScreen = false,
   triggerVariant = 'button',
@@ -166,7 +170,7 @@ export function Dialog({
         {description ? (
           <DialogDescription {...stylexProps(styles.description)}>{description}</DialogDescription>
         ) : null}
-        {panel || wide || fullScreen ? <div {...stylexProps(styles.body, panel && styles.panelBody, fullScreen && styles.fullBody)}>{children}</div> : children}
+        {panel || wide || fullScreen ? <div {...stylexProps(styles.body, panel && styles.panelBody, panel && panelBodyStyle, fullScreen && styles.fullBody)}>{children}</div> : children}
         {closeLabel !== undefined || actions !== undefined ? (
           <div {...stylexProps(styles.actions, panel && styles.panelActions)}>
             {closeLabel !== undefined ? (

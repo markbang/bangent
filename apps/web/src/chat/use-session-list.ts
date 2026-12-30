@@ -412,7 +412,7 @@ export function useSessionList(enabled: boolean) {
         try {yield* api.sessions.watchList({ signal })}
         finally {
           removals.clear()
-          if (!readAborted(signal)) {memory.leave()}
+          if (!readAborted(signal)) {memory.interrupted()}
         }
       },
       signal: abort.signal,

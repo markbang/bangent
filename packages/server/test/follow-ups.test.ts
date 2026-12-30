@@ -177,6 +177,150 @@ test('a retimed digest remembers Pi entries, not just chat, text or millisecond,
   expect(await notes(id)).toEqual([note, note])
 }, 30_000)
 
+async function interruptTranscript(id: string, fault: 'missing' | 'malformed' | 'encoding') {
+  const path = server.store.forOwner(server.ownerId).get(id)?.piSessionFile
+  if (!path) {throw new Error('Expected a saved Pi transcript')}
+  const saved = await Bun.file(path).text()
+  if (fault === 'missing') {await Bun.file(path).delete()}
+  else if (fault === 'encoding') {
+    const broken = Buffer.from(saved)
+    const at = broken.lastIndexOf('venue confirmed')
+    expect(at).toBeGreaterThan(0)
+    broken[at] = 0xff
+    await Bun.write(path, broken)
+  } else {
+    const broken = saved.split('\n').map(line => line.includes('"role":"assistant"') ? line.slice(0, -1) : line).join('\n')
+    expect(broken).not.toBe(saved)
+    await Bun.write(path, broken)
+  }
+  return () => Bun.write(path, saved)
+}
+
+const day = 86_400_000
+const morning = Date.UTC(2026, 11, 30, 7)
+
+test.each(['missing', 'malformed', 'encoding'] as const)('a transcript fault (%s) keeps the original digest window through a retry and restart', async fault => {
+  setSystemTime(morning)
+  const base = tempBase()
+  server = await boot(base)
+  const id = await server.session()
+  const source = await server.session()
+  const peer = fault === 'malformed' ? await server.session() : undefined
+  setSystemTime(morning + 1000)
+  await chat(id, { action: 'digest', daily: '07:00', timeZone: 'UTC' }, true)
+  if (peer) {
+    await chat(peer, '[[echo]] already sent')
+    expect(await tick(morning + day)).toBe(true)
+    expect(await notes(id)).toEqual([expect.stringContaining('already sent')])
+    setSystemTime(morning + day + 1000)
+  }
+  const answer = await chat(source, '[[echo]] venue confirmed')
+  const at = answer.messages.find(message => message.role === 'assistant')?.timestamp
+  expect(at).toBeGreaterThanOrEqual(server.store.forOwner(server.ownerId).get(source)!.createdAt)
+  await server.call('PATCH', `/api/sessions/${source}`, { title: 'Venue' })
+  const restore = await interruptTranscript(source, fault)
+  const [job] = server.store.followUps.list(id)
+  const before = await server.snapshot(id)
+  const previous = await notes(id)
+  expect(await tick(job.due)).toBe(true)
+  expect(await server.snapshot(id)).toEqual(before)
+  const [retry] = server.store.followUps.list(id)
+  expect(retry.due).toBe(job.due)
+  expect(retry.delivery).toBe(job.delivery)
+  expect(retry.plan).toMatchObject(job.plan)
+  if (!peer) {expect(retry.plan).not.toHaveProperty('checked')}
+  expect(retry.ready).toBeGreaterThan(job.due + 1000)
+  expect(retry.ready).toBeLessThan(job.due + day)
+  expect(await tick(retry.ready - 1)).toBe(false)
+  await server.close()
+  await restore()
+  server = await boot(base)
+  expect(await tick(retry.ready)).toBe(true)
+  expect((await server.snapshot(id)).view.resultId).toBe(job.delivery)
+  const expected = [...previous, 'Project digest\nVenue\nvenue confirmed']
+  expect(await notes(id)).toEqual(expected)
+  const [next] = server.store.followUps.list(id)
+  expect(next.plan).toMatchObject({ checked: job.due })
+  expect(next.due).toBe(job.due + day)
+  expect(await tick(next.due)).toBe(true)
+  expect(await notes(id)).toEqual(expected)
+}, 30_000)
+
+async function interruptReceipt(base: string, due: number) {
+  const db = new Database(`${base}/data/bangent.sqlite`)
+  try {
+    db.exec(`CREATE TRIGGER interrupt_receipt BEFORE UPDATE OF delivery ON follow_ups BEGIN SELECT RAISE(ABORT, 'receipt interrupted'); END`)
+    await expect(tick(due)).rejects.toThrow('receipt interrupted')
+    db.exec('DROP TRIGGER interrupt_receipt')
+  } finally {db.close()}
+}
+
+test.each(['normal', 'interrupted'])('a partial digest delivers each source once across restart (%s receipt)', async receipt => {
+  setSystemTime(morning)
+  const base = tempBase()
+  server = await boot(base)
+  const id = await server.session()
+  const first = await server.session()
+  const delayed = await server.session()
+  setSystemTime(morning + 1000)
+  await chat(id, { action: 'digest', daily: '07:00', timeZone: 'UTC' }, true)
+  await chat(first, '[[echo]] schedule ready')
+  await chat(delayed, '[[echo]] venue ready')
+  await server.call('PATCH', `/api/sessions/${first}`, { title: 'Schedule' })
+  await server.call('PATCH', `/api/sessions/${delayed}`, { title: 'Venue' })
+  const restore = await interruptTranscript(delayed, 'malformed')
+  const [job] = server.store.followUps.list(id)
+  if (receipt === 'interrupted') {await interruptReceipt(base, job.due)}
+  else {expect(await tick(job.due)).toBe(true)}
+  const firstNote = 'Project digest\nSchedule\nschedule ready'
+  expect(await notes(id)).toEqual([firstNote])
+  await server.close()
+  await restore()
+  server = await boot(base)
+  if (receipt === 'interrupted') {expect(await tick(job.due + 60_000)).toBe(true)}
+  const [next] = server.store.followUps.list(id)
+  expect(next.plan).toMatchObject({ checked: job.due, cursor: [{ session: first }] })
+  expect(next.due).toBe(job.due + day)
+  expect((await server.snapshot(id)).view.resultId).toBe(job.delivery)
+  expect(await tick(next.due)).toBe(true)
+  const expected = [firstNote, 'Project digest\nVenue\nvenue ready']
+  expect(await notes(id)).toEqual(expected)
+  expect((await server.snapshot(id)).view.messages.at(-1)).toMatchObject({ details: { delivery: next.delivery, digest: [delayed] } })
+  expect(await tick(next.due + day)).toBe(true)
+  expect(await notes(id)).toEqual(expected)
+}, 30_000)
+
+test('unreadable sources outside the private idle set, including one archived mid-read, do not defer an empty day', async () => {
+  setSystemTime(morning)
+  server = await boot(tempBase())
+  const id = await server.session()
+  const peer = await server.session()
+  const moving = await server.session()
+  const shared = await server.session()
+  setSystemTime(morning + 1000)
+  await chat(id, 'daily updates')
+  await chat(peer, '[[echo]] yesterday')
+  await chat(moving, '[[echo]] private')
+  await chat(shared, '[[echo]] public')
+  expect((await server.call('PATCH', `/api/sessions/${shared}`, { shared: true })).status).toBe(200)
+  await interruptTranscript(shared, 'missing')
+  await interruptTranscript(moving, 'missing')
+  const redact = server.pi.redact
+  const owner = server.store.forOwner(server.ownerId)
+  server.pi.redact = text => {
+    if (text === 'yesterday') {owner.setArchived(moving, true)}
+    return redact(text)
+  }
+  const due = morning + 2 * day
+  server.store.followUps.add(id, daily, due)
+  const before = await server.snapshot(id)
+  expect(await tick(due)).toBe(true)
+  expect(owner.get(moving)?.archived).toBe(true)
+  expect(await server.snapshot(id)).toEqual(before)
+  expect(server.store.followUps.list(id)).toMatchObject([{ due: due + day, ready: due + day, plan: { checked: due } }])
+  expect(await tick(due + 120_000)).toBe(false)
+}, 20_000)
+
 test.each(['unchanged', 'updated', 'paused'])('an interrupted digest receipt recovers once with the source or schedule %s', async state => {
   const base = tempBase()
   server = await boot(base)
@@ -188,12 +332,7 @@ test.each(['unchanged', 'updated', 'paused'])('an interrupted digest receipt rec
   const due = Date.now()
   server.store.followUps.add(id, daily, due)
   const [job] = server.store.followUps.list(id)
-  const db = new Database(`${base}/data/bangent.sqlite`)
-  try {
-    db.exec(`CREATE TRIGGER interrupt_receipt BEFORE UPDATE OF delivery ON follow_ups BEGIN SELECT RAISE(ABORT, 'receipt interrupted'); END`)
-    await expect(tick(due)).rejects.toThrow('receipt interrupted')
-    db.exec('DROP TRIGGER interrupt_receipt')
-  } finally {db.close()}
+  await interruptReceipt(base, due)
   await server.close()
   server = await boot(base)
   if (state === 'updated') {await chat(source, '[[echo]] confirmed')}
