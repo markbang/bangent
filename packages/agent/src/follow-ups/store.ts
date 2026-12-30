@@ -14,6 +14,7 @@ const planSchema = Type.Union([
   Type.Object({
     kind: Type.Literal('digest'), language, daily: Type.String(), timeZone: Type.String(),
     checked: Type.Optional(Type.Number()), cursor: Type.Optional(Type.Array(watermark)), pending: Type.Optional(Type.Array(watermark)),
+    open: Type.Optional(Type.Array(Type.Object({ session: Type.String(), since: Type.Number() }))),
   }),
   Type.Object({ kind: Type.Literal('ci'), ...ci }),
   Type.Object({ kind: Type.Literal('ci_until_green'), ...ci, notified: Type.Array(head), reporting: Type.Optional(head) }),
@@ -42,7 +43,8 @@ function afterDigest(plan: Digest, delivered: boolean): Digest {
   if (!pending || !delivered) {return rest}
   const cursor = new Map(plan.cursor?.map(mark => [mark.session, mark]))
   for (const mark of pending) {cursor.set(mark.session, mark)}
-  return { ...rest, cursor: [...cursor.values()] }
+  const open = rest.open?.filter(window => !pending.some(mark => mark.session === window.session))
+  return { ...rest, cursor: [...cursor.values()], open: open?.length ? open : undefined }
 }
 
 function decode(row: Row): Job {
@@ -88,7 +90,10 @@ export class FollowUps {
       if (plan.kind === 'digest') {
         plan = afterDigest(plan, !!plan.pending && delivered(job.delivery))
         if (edit) {plan = { ...plan, daily: action.daily, timeZone: action.timeZone, language: action.language }}
-        if (action === 'resume') {delete plan.checked}
+        if (action === 'resume') {
+          delete plan.checked
+          delete plan.open
+        }
       }
       const due = pause ? job.due : plan.kind === 'digest' ? nextDaily(now, plan.daily, plan.timeZone) : now
       // Invalidate the lease even if a pause/resume pair lands within the same millisecond.
@@ -141,7 +146,8 @@ export class FollowUps {
   }
 
   retry(job: Job, at: number) {
-    this.db.query('UPDATE follow_ups SET ready = ?, prepared = 0 WHERE id = ? AND delivery = ? AND ready = ?').run(at, job.id, job.delivery, job.ready)
+    this.db.query('UPDATE follow_ups SET ready = ?, prepared = 0, plan = ? WHERE id = ? AND delivery = ? AND ready = ?')
+      .run(at, JSON.stringify(job.plan), job.id, job.delivery, job.ready)
   }
 
   // Persist only the proposed progress. Commit it iff Pi has the corresponding delivery.

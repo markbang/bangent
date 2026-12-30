@@ -17,8 +17,15 @@ async function digest(brief: ProjectBrief, id: string, plan: Extract<Plan, { kin
   const lines = [zh ? '项目日报' : 'Project digest']
   const reporting: Array<Watermark> = []
   // A later local hour or a DST fold can leave more than 24 hours between checks.
-  const since = Math.min(now - 86_400_000, plan.checked ?? now)
-  for (const { id: session, title, replies: [reply] } of sources) {
+  const start = Math.min(now - 86_400_000, plan.checked ?? now)
+  const open = []
+  for (const { id: session, title, replies } of sources) {
+    const since = plan.open?.find(window => window.session === session)?.since ?? start
+    if (!replies) {
+      open.push({ session, since })
+      continue
+    }
+    const [reply] = replies
     if (!reply || reply.at < since || reply.at > now) {continue}
     const previous = plan.cursor?.find(mark => mark.session === session)
     if (previous && reply.at < previous.at) {continue}
@@ -27,7 +34,10 @@ async function digest(brief: ProjectBrief, id: string, plan: Extract<Plan, { kin
     if (!excerpt || entries.includes(reply.entry)) {continue}
     lines.push(line(safe(title), 100) || (zh ? '未命名对话' : 'Untitled chat'), excerpt)
     reporting.push({ session, at: reply.at, entries: [...entries, reply.entry] })
+    // Keep the window until the corresponding note is known to be in Pi, even across a restart.
+    open.push({ session, since })
   }
+  plan.open = open.length ? open : undefined
   return reporting.length ? { text: lines.join('\n'), reporting } : undefined
 }
 
@@ -97,7 +107,7 @@ export async function deliverNext(store: SessionStore, pi: PiService, now: numbe
     const note = await queue.read(job, changed => content(job, brief, pi, now, AbortSignal.any([signal, changed])))
     if (!current()) {return true}
     if (!note) {
-      if (job.plan.kind === 'digest') {
+      if (job.plan.kind === 'digest' && !job.plan.open?.length) {
         queue.complete(job, now)
         return true
       }

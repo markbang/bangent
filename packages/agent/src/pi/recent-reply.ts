@@ -7,7 +7,7 @@ export async function recentProjectReplies(store: ProjectBrief, id: string, reda
   const sources = await recentProjectSources(store, id, redact, signal)
   return sources.map(chat => {
     const after = cutoff?.(chat.id) ?? 0
-    return chat.replies.filter(reply => !after || reply.started > after)
+    return (chat.replies ?? []).filter(reply => !after || reply.started > after)
       .map(({ at, text }) => ({ source: `/s/${encodeURIComponent(chat.id)}`, at, text }))
   })
 }
@@ -31,6 +31,7 @@ async function recentReplies(path: string, createdAt: number, redact: (text: str
   const replies: Array<{ at: number; entry: string; text: string; started: number }> = []
   try {
     const entries = await recentEntries(path)
+    if (!entries) {return}
     let remaining = replyLimit
     for (const { sourceEntry, messages } of entries.reverse()) {
       const message = messages[0]
@@ -48,7 +49,6 @@ async function recentReplies(path: string, createdAt: number, redact: (text: str
     }
     return replies
   } catch {
-    // Another chat can disappear or have an unreadable transcript. Never block this request on it.
-    return []
+    return undefined
   }
 }
