@@ -1,7 +1,7 @@
 import { ApiError, projectDefaultLimit, validProjectDefault } from '@bangent/sdk'
 import type { ChangeProjectDefault, ProjectDefault, ProjectDefaults, TrustChoice, TrustQuestion } from '@bangent/sdk'
 import { Button, Dialog, Icon, Textarea } from '@bangent/ui'
-import { breakpoint, space } from '@bangent/ui/tokens.stylex'
+import { border, breakpoint, color, size, space } from '@bangent/ui/tokens.stylex'
 import { create, props } from '@stylexjs/stylex'
 import { useId, useLayoutEffect, useRef, useState } from 'react'
 import { api } from '../api'
@@ -13,6 +13,17 @@ import { decision } from './decision-styles'
 
 const layout = create({
   field: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: space.sm },
+  removeActions: { marginInlineStart: 0 },
+  leading: { marginInlineEnd: 'auto' },
+  confirm: { minHeight: size.touchTarget },
+  bounds: {
+    borderBlockWidth: border.hairline,
+    borderBlockStyle: 'solid',
+    borderBlockColor: color.hairline,
+    paddingBlock: space.sm,
+    scrollPaddingBlock: space.sm,
+  },
+  fullRow: { paddingBlock: { default: space.md, [breakpoint.stack]: space.sm } },
   feedback: { alignSelf: 'center', minWidth: 0, flexGrow: 1, flexBasis: { default: 0, [breakpoint.compact]: '100%' } },
 })
 
@@ -48,6 +59,8 @@ export function PrivateDefaults({ project, disabled, open, onOpenChange }: Props
   const trigger = useRef<HTMLButtonElement>(null)
   const field = useRef<HTMLTextAreaElement>(null)
   const fieldId = useId()
+  const originalId = useId()
+  const questionId = useId()
   const pending = useRef(false)
   const progress = useRef<HTMLSpanElement>(null)
   const session = useRef<string | undefined>(undefined)
@@ -61,6 +74,8 @@ export function PrivateDefaults({ project, disabled, open, onOpenChange }: Props
   const [returnTo, setReturnTo] = useState<Edit>()
   const entries = view && 'defaults' in view ? view.defaults : undefined
   const full = entries && entries.length >= projectDefaultLimit
+  const fieldName = t(edit?.action === 'replace' ? 'defaults.edit' : 'defaults.value')
+  const removal = edit?.action === 'remove' ? `${originalId} ${questionId}` : undefined
   useLayoutEffect(() => {
     if (saving) {progress.current?.focus()}
     else if (edit) {field.current?.focus()}
@@ -162,6 +177,7 @@ export function PrivateDefaults({ project, disabled, open, onOpenChange }: Props
       <Icon name="sliders" tone="inherit" />{t('defaults.title')}
     </Button>
     {open ? <Dialog panel open title={t('defaults.title')} onOpenChange={next => {if (!next) {close()}}}
+      panelBodyStyle={full && !edit ? layout.bounds : undefined}
       actions={!edit ? <>
         {notice || full ? <div role="status" {...props(layout.feedback)}>
           {notice ? <div>{t(notice)}</div> : null}
@@ -182,16 +198,14 @@ export function PrivateDefaults({ project, disabled, open, onOpenChange }: Props
             <div role="alert" {...props(decision.error)}>{t(view.error)}</div>
             <div><Button style={decision.button} autoFocus onClick={() => void load()}>{t('defaults.reload')}</Button></div>
           </> : edit ? <form method="post" {...props(decision.body)} aria-busy={saving} onSubmit={event => {event.preventDefault(); void save()}}>
-            {edit.action === 'remove' ? <>
-              <blockquote {...props(decision.context)}>{edit.item.text}</blockquote>
-              <div>{t('defaults.remove')}</div>
-            </> : <div {...props(layout.field)}>
-              <label htmlFor={fieldId}>{t('defaults.value')}</label>
+            {edit.action !== 'add' ? <blockquote id={originalId} {...props(decision.context)}>{edit.item.text}</blockquote> : null}
+            {edit.action === 'remove' ? <div id={questionId}>{t('defaults.remove')}</div> : <div {...props(layout.field)}>
+              <label htmlFor={fieldId}>{fieldName}</label>
               <span id={`${fieldId}-help`} role={invalid ? 'alert' : undefined} {...props(invalid ? decision.error : decision.scope)}>
                 {t(invalid ?? 'defaults.hint')}
               </span>
-              <Textarea id={fieldId} name="preference" required ref={field} aria-label={t('defaults.value')} aria-invalid={!!invalid}
-                aria-describedby={`${fieldId}-help`} autoComplete="off" value={text} disabled={saving}
+              <Textarea id={fieldId} name="preference" required ref={field} aria-label={fieldName} aria-invalid={!!invalid}
+                aria-describedby={edit.action === 'replace' ? `${originalId} ${fieldId}-help` : `${fieldId}-help`} autoComplete="off" value={text} disabled={saving}
                 onKeyDown={event => {
                   if (event.key !== 'Enter' || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) {return}
                   event.preventDefault()
@@ -199,19 +213,20 @@ export function PrivateDefaults({ project, disabled, open, onOpenChange }: Props
                 }}
                 onChange={event => {setText(event.target.value); setInvalid(undefined)}} />
             </div>}
-            <div {...props(decision.actions)}>
+            <div {...props(decision.actions, edit.action === 'remove' && layout.removeActions)}>
               {saving ? <span role="status" tabIndex={-1} ref={progress}>{t('defaults.saving')}</span> : null}
-              <Button type="button" style={decision.button} autoFocus={edit.action === 'remove'} disabled={saving} onClick={cancel}>{t('common.cancel')}</Button>
-              {edit.action === 'remove' ? <Button type="submit" style={decision.danger} disabled={saving || !!invalid}>
-                {t('defaults.confirm')}
-              </Button> : <CommitButton type="submit" variant="fill" style={decision.primary}
+              {edit.action === 'remove' ? <Button type="submit" style={[decision.button, decision.danger, layout.confirm, layout.leading]}
+                aria-describedby={removal} disabled={saving || !!invalid}>{t('defaults.confirm')}</Button> : null}
+              <Button type="button" style={[decision.button, edit.action === 'remove' && layout.confirm]} autoFocus={edit.action === 'remove'}
+                aria-describedby={removal} disabled={saving} onClick={cancel}>{t('common.cancel')}</Button>
+              {edit.action !== 'remove' ? <CommitButton type="submit" variant="fill" style={decision.primary}
                 disabled={saving || !!invalid || (edit.action === 'replace' && text.trim() === edit.item.text)}>
                 {t('common.save')}
-              </CommitButton>}
+              </CommitButton> : null}
             </div>
           </form> : <>
             {!view.defaults.length ? <div>{t('defaults.empty')}</div> : <ul role="list" {...props(decision.list)}>
-              {view.defaults.map((item, index) => <li key={item.id} {...props(decision.row)}>
+              {view.defaults.map((item, index) => <li key={item.id} {...props(decision.row, full && layout.fullRow)}>
                 <span {...props(decision.value)}>{item.text}</span>
                 <div {...props(decision.actions)}>
                   <Button style={decision.button} aria-label={`${t('common.edit')} ${item.text}`}

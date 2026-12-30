@@ -3,6 +3,7 @@ import { applyRecord, createSessionView } from '@bangent/sdk';
 import type { AssistantMessage, SessionRecord, SessionView } from '@bangent/sdk';
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { createTranscriptSearch } from '../../../packages/agent/src/sessions/transcript-search'
 import { blocksOf, editReviewPath, editReviews, formatToolSummary, formatTraceSummary, stepDiff, stepDiffStats, thinkingPreview, toolGroupStats, traceStats } from '../src/chat/transcript';
 import { translator } from '../src/i18n/translate'
 import { formatSessionMarkdown } from '../src/chat/export-markdown'
@@ -58,6 +59,37 @@ test('only a completed private fallback offers its original; exports contain jus
   }
 })
 
+test('only the default tool name is localized, not prose, results or other tools', () => {
+  const prompt = 'Explain `project_default` and `follow_up` in the example.'
+  const args = { action: 'add', text: 'Use the west entrance.' }
+  const view = createSessionView({ messages: [
+    { role: 'user', timestamp: 1, content: prompt },
+    { role: 'assistant', timestamp: 2, stopReason: 'toolUse', content: [{ type: 'toolCall', id: 'pref', name: 'project_default', arguments: args }] },
+    { role: 'toolResult', timestamp: 3, toolCallId: 'pref', toolName: 'project_default', isError: false, content: [{ type: 'text', text: 'Saved project default.' }] },
+    { role: 'assistant', timestamp: 4, stopReason: 'toolUse', content: [{ type: 'toolCall', id: 'other', name: 'project_default_example', arguments: { path: 'notes' } }] },
+  ] })
+  for (const [locale, name] of [['en', 'Private default'], ['zh', '私聊偏好']] as const) {
+    const t = translator(locale)
+    const [user, trace] = blocksOf(view, t)
+    expect(user).toMatchObject({ kind: 'user', text: prompt })
+    expect(trace).toMatchObject({ kind: 'trace', items: [
+      { kind: 'tool', step: { name, status: 'done', args, output: { content: [{ type: 'text', text: 'Saved project default.' }] } } },
+      { kind: 'tool', step: { name: 'project_default_example', args: { path: 'notes' } } },
+    ] })
+    const exported = formatSessionMarkdown({ view, t })
+    expect(exported).toContain(prompt)
+    expect(exported).toContain(`- \`${name}\``)
+    expect(exported).not.toContain('- `project_default`')
+  }
+  const search = createTranscriptSearch()
+  const fields = (query: string, mode: 'compact' | 'summary') => search({
+    sessionId: 'test', epoch: 'test', traceEpoch: 'test', messages: view.messages,
+  }, { view: mode, query }).hits.map(hit => [hit.field, hit.messageIndex])
+  expect(fields('project_default', 'compact')).toEqual([['text', 0], ['tool-name', 3]])
+  expect(fields('project_default', 'summary')).toEqual([['text', 0], ['tool-name', 1], ['tool-name', 3]])
+  expect(fields('Saved project default.', 'compact')).toEqual([['tool-output', 2]])
+})
+
 test('an expired default has a localized notice outside the collapsed trace without an assistant reply', () => {
   const call = { toolName: 'project_default', toolCallId: 'a' }
   const view = createSessionView({ messages: [
@@ -67,7 +99,8 @@ test('an expired default has a localized notice outside the collapsed trace with
   const live = applyRecord(view, { type: 'tool_execution_end', ...call, isError: true, result: { content: [], details } })
   expect(blocksOf(live)[0]).toMatchObject({ kind: 'trace', notice: expect.stringContaining('made no changes') })
   const replay = applyRecord(view, { type: 'message_end', message: { role: 'toolResult', ...call, timestamp: 2, isError: true, content: [], outputDeferred: true, details } })
-  expect(blocksOf(replay, translator('zh'))[0]).toMatchObject({ kind: 'trace', notice: expect.stringContaining('本次未修改') })
+  expect(blocksOf(replay, translator('zh'))[0]).toMatchObject({ kind: 'trace', notice: expect.stringContaining('本次未修改'),
+    items: [{ kind: 'tool', step: { name: '私聊偏好', status: 'failed', outputDeferred: true } }] })
   const otherError = applyRecord(view, { type: 'tool_execution_end', ...call, isError: true, result: { content: [{ type: 'text', text: details }] } })
   expect(blocksOf(otherError)[0]).not.toHaveProperty('notice')
 })

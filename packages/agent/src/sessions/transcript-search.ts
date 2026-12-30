@@ -67,7 +67,10 @@ function searchable(message: AgentMessage, view: SessionSearchView): SearchableM
         if (slot % 2 === 0) {
           if (block.type === 'text') {return { text: block.text, contentIndex, field: 'text' }}
           if (block.type === 'thinking' && !block.redacted) {return { text: block.thinking, contentIndex, field: 'thinking' }}
-          if (block.type === 'toolCall') {return { text: block.name, contentIndex, field: 'tool-name', ...callLocation(block.id) }}
+          if (block.type === 'toolCall') {
+            if (view === 'compact' && block.name === 'project_default') {return}
+            return { text: block.name, contentIndex, field: 'tool-name', ...callLocation(block.id) }
+          }
         } else if (block.type === 'toolCall') {
           const target = toolTarget(block.arguments)
           if (target) {

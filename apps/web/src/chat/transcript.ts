@@ -176,7 +176,8 @@ export function blocksOf(view: SessionView, t: Translate = translator('en'), bas
           notice = t('transcript.defaultExpired')
         }
         const detail = block.name === 'follow_up' ? { name: t('follow.trace'), args: {} } : {
-          name: block.name, args, ...(output && { output }), ...(result?.outputDeferred && { outputDeferred: true as const }),
+          name: block.name === 'project_default' ? t('defaults.trace') : block.name,
+          args, ...(output && { output }), ...(result?.outputDeferred && { outputDeferred: true as const }),
         }
         turn.push({
           kind: 'tool',
