@@ -50,7 +50,7 @@ const styles = create({
     gap: space.sm,
     boxSizing: 'border-box',
     minHeight: { default: size.control, [breakpoint.compact]: size.touchTarget, [pointer.coarse]: size.touchTarget },
-    borderRadius: radius.sm,
+    borderRadius: radius.md,
     minWidth: 0,
     paddingBlock: 0,
     paddingInline: space.sm,

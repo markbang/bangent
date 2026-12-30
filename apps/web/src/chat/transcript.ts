@@ -2,6 +2,7 @@ import { expiredProjectDefault, interactiveParts, wantsInteractiveReply } from '
 import type { AgentMessage, AssistantMessage, CustomMessage, ImageContent, SessionView, TextContent, ToolCall, ToolResult, ToolResultMessage } from '@bangent/sdk'
 import { translator } from '../i18n/translate'
 import { openUIEnvelope } from './openui-envelope'
+import { readablePrompt } from './memory-text'
 import { checkLines } from './check-lines'
 import type { Translate } from '../i18n/translate'
 
@@ -228,7 +229,9 @@ export function blocksOf(view: SessionView, t: Translate = translator('en'), bas
         flush()
         const checks = checkLines(message)
         const digest = digestSources(message)
-        blocks.push({ kind: 'note', id, text: textOf(message.content), tone: 'muted', ...(checks && { checks }), ...(digest && { digest }) })
+        const content = textOf(message.content)
+        const text = digest ? content.split('\n').map((line, index) => index % 2 === 1 ? readablePrompt(line) || t('memory.untitled') : line).join('\n') : content
+        blocks.push({ kind: 'note', id, text, tone: 'muted', ...(checks && { checks }), ...(digest && { digest }) })
         return
       }
       case 'compactionSummary':

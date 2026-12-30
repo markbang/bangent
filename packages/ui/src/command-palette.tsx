@@ -14,7 +14,7 @@ import { Dialog as SdkDialog, DialogBackdrop, DialogContent, DialogTitle } from 
 import { create, props as stylexProps } from '@stylexjs/stylex'
 import { Icon } from './icons'
 import type { IconName } from './icons'
-import { cx, surface, visuallyHidden } from './styles'
+import { cx, focusRing, surface, visuallyHidden } from './styles'
 import { border, color, radius, shadow, space, type } from './tokens.stylex'
 
 export type PaletteCommand = {
@@ -56,7 +56,7 @@ const styles = create({
     borderRadius: radius.lg,
     backgroundColor: color.surface,
     color: color.ink,
-    boxShadow: shadow.menu,
+    boxShadow: shadow.dialog,
     outline: 'none',
     overflow: 'hidden',
   },
@@ -68,6 +68,7 @@ const styles = create({
     borderBottomWidth: border.hairline,
     borderBottomStyle: 'solid',
     borderBottomColor: color.hairline,
+    outlineOffset: `calc(-1 * ${border.rule})`,
   },
   list: { minHeight: 0, maxHeight: 'min(60dvh, 26rem)', overflowY: 'auto', padding: space.xs },
   groupLabel: {
@@ -106,7 +107,7 @@ export function CommandPalette({ open, onOpenChange, title, placeholder, emptyTe
             onRun(value)
           }}
         >
-          <div {...stylexProps(styles.field)}>
+          <div {...stylexProps(focusRing.field, styles.field)}>
             <Icon name="search" tone="muted" />
             <CommandInput aria-label={title} placeholder={placeholder} data-testid="command-input" {...stylexProps(surface.input, surface.embedded)} />
           </div>

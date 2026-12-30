@@ -18,18 +18,18 @@ import { warn } from '../warn'
 import { isAgentRestarting, isChatAgentRestarting } from './agent-restart'
 import { answerDialog, askId, AskStack } from './asks';
 import type { Ask, AskAnswer } from './asks';
-import { HomeQuestions } from './home-questions'
+import { HomeWork } from './home-work'
 import { oversizeMessage } from './attachments-client'
 import { Composer } from './composer';
 import type { PiChoices } from './composer';
 import { composerStatuses, fileMention, shellCommand } from './composer-model'
 import type { BuiltinCommand } from './composer-model';
 import { useUnsent } from './unsent'
-import { ProjectBrief } from './project-brief'
-import { PrivateDefaults } from './private-defaults'
+import { ProjectMemory } from './project-memory-view'
 import { UnsentDialog } from './unsent-dialog'
 import { ConversationList, allProjects, orderProjects, sessionLabel } from './conversation-list'
 import { RecentSessions } from './recent-sessions'
+import { recentSessionsForProject } from './recent-sessions-model'
 import { MarkdownExportStatus } from './markdown-export-status'
 import { useMarkdownExport } from './use-markdown-export'
 import { FileIndex } from './file-index'
@@ -250,6 +250,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
   const [renameSignal, setRenameSignal] = useState(0)
   const [sheetRename, setSheetRename] = useState(false)
   const composerInput = useRef<HTMLTextAreaElement>(null)
+  const entryTitle = useRef<HTMLHeadingElement>(null)
   const [draft, setDraft] = useState('')
   const [edits, setEdits] = useState<ReplyEdits>()
   const [references, setReferences] = useState<ReadonlyArray<string>>([])
@@ -527,8 +528,10 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
     document.addEventListener('visibilitychange', update)
     return () => document.removeEventListener('visibilitychange', update)
   }, [activeLabel, needsAttention])
-  const [projectPanel, setProjectPanel] = useState<{ project: string; kind: 'brief' | 'defaults' | 'questions' }>()
-  const panel = sessionId === undefined && projectPanel?.project === currentProject ? projectPanel.kind : undefined
+  // An unscoped home lists work across projects even though the composer has a default destination.
+  const [projectPanel, setProjectPanel] = useState<{ project: string; kind: 'memory' | 'work' }>()
+  const panelProject = projectPanel?.kind === 'work' ? routeProject ?? '' : currentProject
+  const panel = sessionId === undefined && projectPanel?.project === panelProject ? projectPanel.kind : undefined
   if (projectPanel && !panel) {setProjectPanel(undefined)}
   const plainFirst = sessionId === undefined && created === undefined && !attachments.length && !shellCommand(prompt) && !prompt.trimStart().startsWith('/')
   // Only an actual empty project list means the workspace root is the default.
@@ -570,7 +573,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
     if (sessionId !== undefined) {return ready && !movingProject ? { kind: 'session', id: sessionId } : undefined}
     return activeProject ? { kind: 'project', id: activeProject.id } : undefined
   }, [sessionId, ready, activeProject, movingProject])
-  // Only a receipt visit parks the new-chat editor. Never hydrate a session or a different project from it.
+  // Only a home source visit parks the new-chat editor. Never hydrate a session or a different project from it.
   const [parked, setParked] = useState(() => sessionId === undefined ? unsent.parked : undefined)
   const [resumed, setResumed] = useState<string | null>()
   const [previewProject, setPreviewProject] = useState(currentProject)
@@ -625,6 +628,11 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
       void goTo(id)
     }
     setSheetOpen(false)
+  }
+
+  const visitSource = (id: string) => {
+    parkDraft({ session: id, project: currentProject, text: draft, attachments, references })
+    selectSession(id, true)
   }
 
   const newSession = (project?: string) => {
@@ -1135,6 +1143,10 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
       open={(target) => setPreview({ target })} back={() => setPreview({ target: null })} close={closePreview} />
   ) : null
 
+  const recent = sessionId === undefined && !sessionsLoading && !prompt.trim() && attachments.length === 0 && asks.length === 0 &&
+    listQuery.trim() === '' && projectList !== undefined && (currentProject === '.' || activeProject !== undefined)
+    ? recentSessionsForProject(visibleSessions, currentProject) : []
+  const recentWork = recent.length > 0 ? <RecentSessions sessions={recent} onSelect={session => selectSession(session.id, true)} /> : null
   const notices = (view?.notices ?? []).filter((notice) => !hiddenNotices.has(notice.id))
   const hostError = view?.host.status === 'exited' ? view.host.error : undefined
   const widgets = Object.entries(view?.widgets ?? {})
@@ -1185,7 +1197,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
       <PaneGroup orientation="horizontal" className={props(styles.group).className} onLayoutCommit={([, files]) => setFileSize(files)}>
       <Pane id="chat-pane" minSize={size.chatPaneMin} className={props(styles.pane, styles.readingSurface).className}>
       <main aria-busy={sessionId !== undefined && !ready} {...props(styles.main)}>
-        <header {...props(page.column, styles.header)}>
+        <header {...props(page.column, styles.header, firstPrompt && styles.headerPadding)}>
           <div data-chat-navigation="" {...props(styles.mobileOnly)}>
             <Sheet
               navigation
@@ -1217,8 +1229,8 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
                 trigger={
                   <Button variant="quiet" style={styles.headerProjectPicker}>
                     <Icon name="folder" tone="muted" />
-                    <span title={activeProject?.path ?? currentProject} {...props(styles.headerProjectName)}>
-                      {activeProject?.name ?? currentProject}
+                    <span title={activeProject?.path ?? (currentProject === '.' ? t('home.workspace') : currentProject)} {...props(styles.headerProjectName)}>
+                      {currentProject === '.' ? t('home.workspace') : activeProject?.name ?? currentProject}
                     </span>
                     <Icon name="chevron-down" tone="muted" />
                   </Button>
@@ -1235,7 +1247,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
                 }}
               />
             ) : (
-              <div {...props(styles.headerProjectEmpty)}>
+              <div {...props(styles.headerProjectEmpty, sessionId === undefined && styles.homeProjectSlot)}>
                 <span {...props(styles.headerProjectLabel)}>bangent</span>
                 {projectList !== undefined && orderedProjects.length === 0 ? (
                   <Button data-testid="empty-new-project" style={styles.headerNewProject} onClick={openNewProject}>
@@ -1250,7 +1262,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
               {activeLabel}
             </h1>
           )}
-          <div {...props(styles.actions)}>
+          <div {...props(styles.actions, !firstPrompt && styles.headerPadding)}>
             {canSearch || (sessionId !== undefined && !ready && heading?.hasMessages !== false) ? (
               <IconButton
                 disabled={!canSearch}
@@ -1359,7 +1371,7 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
                 <div {...props(styles.messages)}>
                   {history && base > 0 ? <HistoryEdgeSpace /> : null}
                   {transcriptWindow.start ? <HistoryEdge side="start" root={scrollRef} {...transcriptWindow.start} onLoad={transcriptWindow.start.load} /> : null}
-                  {snapshot && !archived && !activeSession?.shared ? <FirstMemory session={snapshot.session} /> : null}
+                  {snapshot && !archived && !activeSession?.shared ? <FirstMemory session={snapshot.session} onVisit={id => selectSession(id, true)} /> : null}
                   <PreviewContext value={previewContext}>
                     <ReplyEditsContext value={{ current: view?.currentAnswer, resolving: !ready || running || !!load.reconnecting,
                       busy: answerBusy, refresh: reload, preview: edits, stage: next => {
@@ -1414,32 +1426,20 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
         <footer {...props(page.column, styles.footer, firstPrompt && styles.entryFooter)}>
           {firstPrompt ? (
             <div aria-live="polite" {...props(styles.entryHeading)}>
-              <h1 data-testid="empty-state" {...props(styles.entryTitle)}>
+              <h1 ref={entryTitle} tabIndex={-1} data-testid="empty-state" {...props(styles.entryTitle)}>
                 <span title={activeLabel} {...props(styles.entryLabel)}>
                   {activeLabel}
                 </span>
               </h1>
-              {sessionId === undefined && (routeProject !== undefined || projectList !== undefined) ? (
-                <HomeQuestions key={currentProject} project={currentProject} disabled={starting} open={panel === 'questions'}
-                  sessions={visibleSessions.filter(row => row.waiting && !row.archived && row.project === currentProject)}
-                  onOpenChange={open => setProjectPanel(open ? { project: currentProject, kind: 'questions' } : undefined)}
-                  onVisit={id => {
-                    parkDraft({ session: id, project: currentProject, text: draft, attachments, references })
-                    selectSession(id, true)
-                  }}
-                  onReturn={() => {if (desk()) {setFocusRequest(count => (count ?? 0) + 1)}}} />
-              ) : null}
             </div>
           ) : null}
           <div {...props(styles.writingArea)}>
             {firstPrompt ? (
               <div {...props(styles.projectBar)}>
-                {sessionId === undefined && (routeProject !== undefined || projectList !== undefined) ? <>
-                  <PrivateDefaults key={`defaults:${currentProject}`} project={currentProject} disabled={starting} open={panel === 'defaults'}
-                    onOpenChange={(open) => setProjectPanel(open ? { project: currentProject, kind: 'defaults' } : undefined)} />
-                  <ProjectBrief key={`brief:${currentProject}`} project={currentProject} disabled={starting} open={panel === 'brief'}
-                    onOpenChange={(open) => setProjectPanel(open ? { project: currentProject, kind: 'brief' } : undefined)} />
-                </> : null}
+                {sessionId === undefined && (activeProject || (projectList?.length === 0 && currentProject === '.')) ? (
+                  <ProjectMemory key={`memory:${currentProject}`} project={currentProject} disabled={starting} open={panel === 'memory'} onVisit={visitSource}
+                    onOpenChange={open => setProjectPanel(open ? { project: currentProject, kind: 'memory' } : undefined)} />
+                ) : null}
                 {sessionId === undefined && unsent.rows.length > 0 ? (
                   <UnsentDialog key={currentProject} rows={unsent.rows} discard={(id) => leaveNotice(unsent.rows.length === 1, () => unsent.discard(id))} />
                 ) : null}
@@ -1556,10 +1556,16 @@ export function ChatPage({ sessionId: routeId, project: routeProject, readingOwn
               {statuses.map(([key, text]) => <span key={key}>{text}</span>)}
             </div>
           </div>
-          {firstPrompt ? <div {...props(styles.recentSlot)}>
-            {sessionId === undefined && !prompt.trim() && attachments.length === 0 && asks.length === 0 && listQuery.trim() === '' && projectList !== undefined && (currentProject === '.' || activeProject !== undefined) ? (
-              <RecentSessions project={currentProject} sessions={visibleSessions} onSelect={session => selectSession(session.id, true)} />
-            ) : null}
+          {firstPrompt ? <div {...props(styles.recentSlot, sessionId === undefined && styles.homeSlot)}>
+            {sessionId === undefined && projectList !== undefined && (routeProject === undefined || activeProject || (routeProject === '.' && projectList.length === 0)) ? (
+              <HomeWork key={routeProject ?? ''} project={routeProject} recent={recentWork} disabled={starting} open={panel === 'work'}
+                onOpenChange={open => setProjectPanel(open ? { project: routeProject ?? '', kind: 'work' } : undefined)}
+                onVisit={visitSource}
+                onReturn={() => {
+                  if (desk()) {setFocusRequest(count => (count ?? 0) + 1)}
+                  else {entryTitle.current?.focus()}
+                }} />
+            ) : recentWork}
           </div> : null}
         </footer>
       </main>

@@ -13,6 +13,7 @@ export type ApiErrorCode =
   | 'project-exists'
   | 'project-busy'
   | 'project-default-changed'
+  | 'project-memory-changed'
   | 'invalid-query'
   | 'invalid-title'
   | 'invalid-draft'

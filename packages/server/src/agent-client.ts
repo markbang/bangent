@@ -1,4 +1,4 @@
-import { answerReaderHeader, memoryPageHeader, memoryProjectHeader } from '@bangent/protocol'
+import { answerReaderHeader, memoryPageHeader, memoryProjectHeader, richViewsHeader } from '@bangent/protocol'
 import { ownerHeader } from '@bangent/internal/agent-link'
 import { parse } from 'hono/utils/cookie'
 
@@ -30,6 +30,7 @@ export function agentClient(origin: string, authorization: string, send: (reques
     // Only the authenticated browser can authorize answer changes or open a withheld reply.
     if (owner && !request.headers.has('authorization') && /^\/api\/sessions\/[^/]+(?:\/(?:events|history|prompt|answer|original-reply))?$/.test(incoming.pathname)) {
       headers.set(answerReaderHeader, replyLanguage(request.headers))
+      if (request.headers.get(richViewsHeader) === '1') {headers.set(richViewsHeader, '1')}
     }
     if (memoryPage) {
       headers.set(memoryPageHeader, memoryPage)

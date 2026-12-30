@@ -106,7 +106,7 @@ export function branchAnswer(entries: Array<SessionEntry>, audience: 'owner' | '
     if (object(view) && view.detached === true) {continue}
     if (entry.message.stopReason !== 'stop' || !object(view) || view.version !== 2 || typeof view.id !== 'string' || !view.id || typeof view.program !== 'string') {return}
     if (!entry.message.content.some(part => part.type === 'text' && part.text.trim()) || entry.message.content.some(part => part.type === 'toolCall')) {return}
-    const fields = parseViewProgram(view.program)?.fields
+    const fields = parseViewProgram(view.program, 'rich')?.fields
     if (!fields || new Set(fields.map(field => field.label.trim())).size !== fields.length) {return}
     current = { id: view.id, revision: view.id, program: view.program, values: fields.map(({ name, initial: value }) => ({ name, value })) }
     break
@@ -148,19 +148,19 @@ export function branchAnswer(entries: Array<SessionEntry>, audience: 'owner' | '
 export function answerFacts(entries: Array<SessionEntry>) {
   const answer = branchAnswer(entries, 'model')
   if (!answer) {return ''}
-  const labels = new Map(parseViewProgram(answer.program)?.fields.map(field => [field.name, field.label]))
+  const labels = new Map(parseViewProgram(answer.program, 'rich')?.fields.map(field => [field.name, field.label]))
   return answer.values.map(({ name, value }) => answerValueText(labels.get(name) ?? name, value)).join('\n')
 }
 
 export function replacement(source: string, answer: CurrentAnswer | undefined): AnswerProposal | undefined {
-  if (!answer || source.length > 512 || !/^Replace\(.*\)$/.test(source)) {return}
+  if (!answer || source.length > 4096 || !/^Replace\(.*\)$/.test(source)) {return}
   let args: unknown
   try {args = JSON.parse(`[${source.slice(8, -1)}]`)} catch {return}
   if (!Array.isArray(args) || args.length !== 2) {return}
   const label: unknown = args[0]
   const value: unknown = args[1]
-  const view = parseViewProgram(answer.program)
-  if (!view || view.fields.some(field => field.kind === 'Collection')) {return}
+  const view = parseViewProgram(answer.program, 'rich')
+  if (!view || view.capability === 'collections' || (view.capability === 'scalar' && source.length > 512)) {return}
   const fields = view.fields.filter(field => field.label === label)
   if (fields.length !== 1 || !scalar(value)) {return}
   const item = { name: fields[0].name, value }

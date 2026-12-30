@@ -20,6 +20,7 @@ if (!Number.isSafeInteger(port) || port <= 0 || port > 65_535) {throw new Error(
 const api = startApiServer()
 
 const server = Bun.serve({
+  ...(process.env.BANGENT_WEB_LOOPBACK === '1' && { hostname: '127.0.0.1' }),
   port,
   // Seconds. Long enough for SSE heartbeats and slow non-streaming requests such as extension installs.
   idleTimeout: 180,

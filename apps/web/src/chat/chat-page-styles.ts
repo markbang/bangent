@@ -1,4 +1,4 @@
-import { breakpoint, border, color, motion, pointer, radius, size, space, type } from '@bangent/ui/tokens.stylex'
+import { breakpoint, border, color, motion, pointer, radius, shadow, size, space, type } from '@bangent/ui/tokens.stylex'
 import { create, keyframes } from '@stylexjs/stylex'
 
 const reducedMotion = '@media (prefers-reduced-motion: reduce)'
@@ -30,6 +30,7 @@ export const styles = create({
     overflow: 'hidden',
   },
   sidebar: {
+    backgroundColor: color.paper,
     display: { default: 'flex', [breakpoint.stack]: 'none' },
     flexDirection: 'column',
     gap: space.xl,
@@ -81,6 +82,7 @@ export const styles = create({
     minWidth: 0,
     minHeight: { default: 0, [breakpoint.compact]: size.touchTarget, [breakpoint.stack]: size.touchTarget, [pointer.coarse]: size.touchTarget },
   },
+  homeProjectSlot: { minHeight: { default: size.control, [breakpoint.stack]: size.touchTarget, [pointer.coarse]: size.touchTarget } },
   headerProjectLabel: {
     flexGrow: 1,
     minWidth: 0,
@@ -148,7 +150,6 @@ export const styles = create({
     alignItems: 'center',
     flexShrink: 0,
     gap: space.sm,
-    paddingBlock: { default: space.lg, [breakpoint.compact]: 0 },
     minBlockSize: {
       default: `calc(${space.lg} * 2 + ${size.iconButton})`,
       [breakpoint.compact]: size.touchTarget,
@@ -156,13 +157,17 @@ export const styles = create({
       [pointer.coarse]: size.touchTarget,
     },
   },
+  // In a conversation the actions set the header height, leaving room for a two-line title.
+  headerPadding: { paddingBlock: { default: space.lg, [breakpoint.compact]: 0 } },
   title: {
     flexGrow: 1,
     minWidth: 0,
     margin: 0,
+    display: '-webkit-box',
+    WebkitBoxOrient: 'vertical',
+    WebkitLineClamp: { default: 2, [breakpoint.stack]: 1 },
+    overflowWrap: 'anywhere',
     overflow: 'hidden',
-    textOverflow: 'ellipsis',
-    whiteSpace: 'nowrap',
     fontSize: type.headingSize,
     lineHeight: type.headingLineHeight,
     /** A label that arrives late must not change the header's height. */
@@ -247,7 +252,8 @@ export const styles = create({
     gap: space.sm,
     borderWidth: border.hairline,
     borderStyle: 'solid',
-    borderColor: color.fieldEdge,
+    borderColor: color.hairline,
+    boxShadow: shadow.menu,
     borderRadius: radius.pill,
     backgroundColor: { default: color.surface, ':enabled:hover': color.surface2, ':enabled:active': color.surfacePressed },
     color: color.ink,
@@ -319,7 +325,6 @@ export const styles = create({
     paddingBlockStart: space.lg,
     overflowY: 'auto',
     overscrollBehavior: 'contain',
-    // Balance the editor between two flexible spaces. Showing recent work must not move the caret.
     '::before': { content: '""', flexGrow: { default: 2, [breakpoint.stack]: 3 } },
   },
   recentSlot: {
@@ -327,6 +332,8 @@ export const styles = create({
     flexGrow: { default: 3, [breakpoint.stack]: 2 },
     minHeight: 0,
   },
+  // Keep 1/5 of the slack above the home editor (1/4 when stacked), even before either list arrives.
+  homeSlot: { flexGrow: { default: 8, [breakpoint.stack]: 9 } },
   footer: {
     flexShrink: 0,
     paddingBottom: { default: `max(${space.lg}, env(safe-area-inset-bottom))`, [breakpoint.compact]: `max(${space.sm}, env(safe-area-inset-bottom))` },

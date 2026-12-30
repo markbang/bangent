@@ -6,7 +6,6 @@ import { useI18n } from '../i18n/locale'
 import { sessionStatus } from './session-attention'
 import { sessionTimePresentation, useSessionNow } from './session-time'
 import { sessionLabel } from './conversation-list'
-import { recentSessionsForProject } from './recent-sessions-model'
 
 const styles = create({
   root: {
@@ -68,28 +67,25 @@ const styles = create({
     lineHeight: type.captionLineHeight,
     fontWeight: type.controlWeight,
   },
-  time: { fontFamily: type.monoFont, fontWeight: 'normal' },
+  time: { color: color.ink3, fontFamily: type.monoFont, fontWeight: 'normal' },
   dot: { flexShrink: 0, backgroundColor: color.iris, width: size.dot, height: size.dot, borderRadius: '50%' },
   waiting: { backgroundColor: color.ember },
   failure: { color: color.bad },
 })
 
 type Props = {
-  project: string
   sessions: ReadonlyArray<Session>
   onSelect: (session: Session) => void
 }
 
-export function RecentSessions({ project, sessions, onSelect }: Props) {
+export function RecentSessions({ sessions, onSelect }: Props) {
   const { t, locale } = useI18n()
   const now = useSessionNow()
-  const recent = recentSessionsForProject(sessions, project)
-  if (recent.length === 0) {return null}
   return (
     <section data-testid="recent-sessions" aria-label={t('nav.recentWork')} {...props(styles.root)}>
       <h2 {...props(styles.heading)}>{t('nav.recentWork')}</h2>
       <ul role="list" {...props(styles.list)}>
-        {recent.map((session) => {
+        {sessions.map((session) => {
           const status = sessionStatus(session)
           const title = sessionLabel(session.title, session.hasMessages, t)
           const statusText = status ? t(`nav.${status}`) : undefined

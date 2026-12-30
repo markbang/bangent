@@ -3,7 +3,7 @@ import type { SessionListPage } from '@bangent/protocol';
 import type { Context } from 'hono';
 import { rmSync } from 'node:fs'
 import { receipts } from '../follow-ups/receipts'
-import { continuous } from '../follow-ups/store'
+import { continuous, control } from '../follow-ups/store'
 import { validDefaultText } from '../pi/project-defaults'
 import { ProjectError } from '../projects/projects'
 import type { SessionQuery } from '../sessions/session-store'
@@ -11,6 +11,7 @@ import { formatPageCursor, parsePageCursor } from '../sessions/session-store'
 import { ApiError, assertNoQuery, jsonCached, readJson } from '@bangent/internal/http'
 import { maxDraftLength, sessionIdOf } from './context'
 import type { AgentEnv, AgentRoutes, RouteDeps, SessionAccess } from './context'
+import { workbench } from './workbench'
 
 function validSnapshot(value: unknown): value is Array<string> {
   return Array.isArray(value) && value.length <= projectDefaultLimit && value.every(id => typeof id === 'string' && id.length > 0)
@@ -21,8 +22,15 @@ const maxTitleLength = 200
 const pageSize = 30
 const maxPageSize = 100
 
-export function sessionRoutes(app: AgentRoutes, { pi, sessions, deleted }: RouteDeps, { activity, ownerSessions, summary, listEntry, rail, rowOf }: SessionAccess) {
+export function sessionRoutes(app: AgentRoutes, deps: RouteDeps, access: SessionAccess) {
+  const { pi, sessions, deleted } = deps
+  const { activity, ownerSessions, summary, listEntry, rail, rowOf } = access
   const { hosts, projects, trust } = pi
+
+  app.get(paths.workbench, c => {
+    c.header('cache-control', 'private, no-store')
+    return c.json(workbench(new URL(c.req.url).searchParams, ownerSessions(c), deps, access))
+  })
 
   /** The rail's page request: `scope` is a project id or `all`, `archived=1` the archive, `q` the search text. */
   function pageQuery(c: Context<AgentEnv>): SessionQuery {
@@ -112,12 +120,9 @@ export function sessionRoutes(app: AgentRoutes, { pi, sessions, deleted }: Route
       if (!watch || !continuous(watch.plan) || !queue.change(row.id, id, version, action, delivered)) {
         throw new ApiError(409, 'pi-refused', 'Follow-up changed or ended. Refresh to see the latest state.')
       }
+      rail.changed(ownerSessions(c), row.id)
     }
-    const items = []
-    for (const { id, version, paused, plan } of queue.visible(row.id, delivered)) {
-      if (plan.kind === 'digest') {items.push({ id, version, paused, kind: plan.kind, daily: plan.daily, timeZone: plan.timeZone })}
-      if (plan.kind === 'ci_until_green') {items.push({ id, version, paused, kind: plan.kind, repo: plan.repo, pr: plan.pr, expires: plan.expires })}
-    }
+    const items = queue.visible(row.id, delivered).flatMap(job => control(job) ?? [])
     return c.json({ items })
   })
 

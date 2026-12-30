@@ -75,6 +75,44 @@ describe('theme tokens', () => {
     }
   })
 
+  test('ink hierarchy and surface steps remain distinct in both themes', () => {
+    for (const mode of ['light', 'dark'] as const) {
+      const c = themes[mode]
+      const layers = mode === 'light'
+        ? [c.surface, c.paper, c['surface-2'], c['surface-pressed']]
+        : [c.paper, c.surface, c['surface-2'], c['surface-pressed']]
+      for (const [i, layer] of layers.entries()) {
+        if (i) {
+          expect(contrast(layer, layers[i - 1])).toBeGreaterThan(1.05)
+          expect(contrast(layer, c.ink)).toBeLessThan(contrast(layers[i - 1], c.ink))
+        }
+        const primary = contrast(c.ink, layer)
+        const secondary = contrast(c['ink-2'], layer)
+        const muted = contrast(c['ink-3'], layer)
+        expect(primary / secondary).toBeGreaterThan(1.35)
+        expect(secondary / muted).toBeGreaterThan(1.35)
+        expect(muted).toBeGreaterThanOrEqual(4.5)
+        expect(contrast(c.hairline, layer)).toBeLessThan(contrast(c['field-edge'], layer))
+      }
+    }
+  })
+
+  test('each elevation resolves in its own theme, including nested scopes', () => {
+    const aliases = tokenGroup('shadow')
+    for (const mode of ['light', 'dark'] as const) {
+      const elevations = tokensJson.elevation[mode]
+      const scope = themesCss.split(`[data-theme="${mode}"] {`)[1]?.split('}')[0]
+      expect(Object.keys(elevations).sort()).toEqual(Object.keys(aliases).sort())
+      expect(new Set(Object.values(elevations)).size).toBe(3)
+      for (const name of ['lift', 'menu', 'dialog'] as const) {
+        expect(aliases[name]).toBe(`var(--bangent-shadow-${name})`)
+        expect(elevations[name]).not.toBe('none')
+        expect(elevations[name]).not.toBe(tokensJson.elevation[mode === 'light' ? 'dark' : 'light'][name])
+        expect(scope).toContain(`--bangent-shadow-${name}: ${elevations[name]};`)
+      }
+    }
+  })
+
   test('tokens.json colours match the generated CSS variables', () => {
     for (const theme of ['light', 'dark'] as const) {
       const css = themes[theme]

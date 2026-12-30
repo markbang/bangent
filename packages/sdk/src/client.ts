@@ -1,8 +1,8 @@
-import { encodeMemoryProject, memoryPageHeader, memoryProjectHeader, paths } from '@bangent/protocol';
-import type { AnswerAction, CurrentAnswer, FirstMemoryFrame, FollowUpAction, FollowUpsAnswer } from '@bangent/protocol'
+import { encodeMemoryProject, memoryPageHeader, memoryProjectHeader, paths, richViewsHeader } from '@bangent/protocol';
+import type { AnswerAction, CurrentAnswer, FirstMemoryFrame, FollowUpAction, FollowUpsAnswer, Workbench } from '@bangent/protocol'
 import { observeMemory, submissionAnswer } from './first-memory'
 import type { MemoryPage } from './first-memory'
-import type { ChangeProjectDefault, ProjectDefaults, ToolResult, TrustQuestion } from '@bangent/protocol'
+import type { ChangeProjectDefault, ChangeProjectMemory, ProjectDefaultCount, ProjectDefaults, ProjectMemoryResult, ToolResult, TrustQuestion } from '@bangent/protocol'
 import type { ApiErrorBody, AttachmentAnswer, AttachmentChunkAnswer, AttachmentReference, AttachmentUpload, AttachmentUploadAnswer, AuthState, BashBody, BeginUploadBody, ChoicesAnswer, CommandsAnswer, CreateProjectBody, CreateSessionBody, Credentials, DiagnosticsReport, DirectoryList, FileList, ForkPoints, HealthStatus, ModelRef, ModelsAnswer, Ok, PiStateInfo, Project, ProjectAnswer, ProjectList, PromptAnswer, PromptBody, ServerConfig, SessionAnswer, SessionListPage, SessionListEvent, SessionRecord, SessionHistory, SessionHistoryAfter, SessionSearchAnswer, SessionSearchBody, SessionSnapshot, SessionStats, SessionSummary, SharedSession, ProviderBody, SettingsView, PiExtensionList, SignedIn, TrustChoice, UiAnswer, UsageReport } from '@bangent/protocol';
 
 /** A non-2xx answer: its status, the server's error code (`unknown` when the body has none) and the server's message. */
@@ -22,6 +22,8 @@ export class ApiError extends Error {
 export type ClientOptions = {
   /** Request editable collections on compact v2 transcript reads only. */
   collections?: boolean
+  /** Accept rich programs (including collections) on compact v2 reads and submit versioned edits. */
+  richViews?: boolean
   /** Origin of the server, e.g. `http://127.0.0.1:3000`. Empty for the page's own origin. */
   baseUrl?: string
   /** Sends every request; a browser passes one that adds the CSRF header, other clients their credentials. */
@@ -124,8 +126,18 @@ async function* readFrames<T>(response: Response, signal?: AbortSignal): AsyncGe
 
 export const readRecords = (response: Response): AsyncGenerator<StreamedRecord> => readFrames<SessionRecord>(response)
 
-export function createClient({ baseUrl = '', collections, fetch: send = (input, init) => globalThis.fetch(input, init) }: ClientOptions = {}) {
+export function createClient({ baseUrl = '', collections: lists, richViews, fetch: send = (input, init) => globalThis.fetch(input, init) }: ClientOptions = {}) {
   const origin = baseUrl.replace(/\/+$/, '')
+  const collections = richViews || lists
+
+  function declareViews(init: RequestInit, enabled: boolean): RequestInit {
+    if (!richViews || !enabled) {return init}
+    const headers = new Headers(init.headers)
+    headers.set(richViewsHeader, '1')
+    return { ...init, headers }
+  }
+
+  const submission = (body: PromptBody) => declareViews(promptRequest(body), body.answerEdit !== undefined)
 
   async function call(path: string, init: RequestInit = {}): Promise<Response> {
     const response = await send(`${origin}${path}`, init)
@@ -182,6 +194,11 @@ export function createClient({ baseUrl = '', collections, fetch: send = (input, 
     deleteProject: async (projectId: string): Promise<void> => void (await call(paths.project(projectId), { method: 'DELETE' })),
     projects: (options?: CallOptions) => read<ProjectList>(paths.projects, { ...options }),
     projectFiles: fileReader(paths.projectFiles, paths.projectPreview),
+    projectDefaultCount: (project: string, options?: CallOptions) => read<ProjectDefaultCount>(paths.projectDefaultCount(project), options),
+    projectMemory: (project: string, options?: CallOptions) => read<ProjectMemoryResult>(paths.projectMemory(project), options),
+    /** Confirm against the version just shown in this project and login. Never replay a conflict. */
+    changeProjectMemory: (project: string, change: ChangeProjectMemory, options?: CallOptions) =>
+      read<ProjectMemoryResult>(paths.projectMemory(project), jsonBody('PATCH', change, options)),
     /** Every model call of the account's sessions over the last 53 weeks, by day in `timeZone` (an IANA name), model and project. */
     usage: (timeZone: string, options?: CallOptions) => read<UsageReport>(paths.usage(timeZone), { ...options }),
     createProject: async (body: CreateProjectBody): Promise<Project> => (await read<ProjectAnswer>(paths.projects, jsonBody('POST', body))).project,
@@ -202,13 +219,13 @@ export function createClient({ baseUrl = '', collections, fetch: send = (input, 
       create: async (body: CreateSessionBody = {}): Promise<SessionSummary> => (await read<SessionAnswer>(paths.sessions, jsonBody('POST', body))).session,
       /** The session's view and the cursor to follow it from; starts its Pi unless the project's trust is undecided. */
       get: (sessionId: string, { compact, openUI, ...options }: TranscriptOptions = {}) =>
-        read<SessionSnapshot>(`${paths.session(sessionId)}${transcriptQuery({ compact, openUI, collections })}`, options),
+        read<SessionSnapshot>(`${paths.session(sessionId)}${transcriptQuery({ compact, openUI, collections })}`, declareViews(options, !!compact && openUI === 2)),
       /** The page before `before`; `traceEpoch` pins it to the transcript revision of the originating read. */
       history: (sessionId: string, before: string, { compact, openUI, traceEpoch, ...options }: HistoryOptions = {}) =>
-        read<SessionHistory>(`${paths.history(sessionId)}${transcriptQuery({ compact, openUI, traceEpoch, collections }, { before })}`, options),
+        read<SessionHistory>(`${paths.history(sessionId)}${transcriptQuery({ compact, openUI, traceEpoch, collections }, { before })}`, declareViews(options, !!compact && openUI === 2)),
       /** The page from `after` onwards: what a reader scrolling down from a restored position reads next. */
       historyAfter: (sessionId: string, after: string, { compact, openUI, traceEpoch, ...options }: HistoryOptions = {}) =>
-        read<SessionHistoryAfter>(`${paths.history(sessionId)}${transcriptQuery({ compact, openUI, traceEpoch, collections }, { after })}`, options),
+        read<SessionHistoryAfter>(`${paths.history(sessionId)}${transcriptQuery({ compact, openUI, traceEpoch, collections }, { after })}`, declareViews(options, !!compact && openUI === 2)),
       search: (sessionId: string, body: SessionSearchBody, options?: CallOptions) =>
         read<SessionSearchAnswer>(paths.search(sessionId), jsonBody('POST', body, options)),
       /** Only on explicit request. Display as inert text, never as part of the conversation. */
@@ -217,17 +234,21 @@ export function createClient({ baseUrl = '', collections, fetch: send = (input, 
       toolResult: (sessionId: string, callId: string, options?: CallOptions) => read<ToolResult>(paths.toolResult(sessionId, callId), options),
       /** The session's records after `cursor`; ends with `bangent_reset` when the cursor cannot be continued. */
       async *events(sessionId: string, cursor: string, { compact, openUI, ...options }: TranscriptOptions = {}): AsyncGenerator<StreamedRecord> {
-        yield* readRecords(await call(`${paths.events(sessionId)}${transcriptQuery({ compact, openUI, collections })}`, { ...options, headers: { accept: 'text/event-stream', 'last-event-id': cursor } }))
+        const init = declareViews({ ...options, headers: { accept: 'text/event-stream', 'last-event-id': cursor } }, !!compact && openUI === 2)
+        yield* readRecords(await call(`${paths.events(sessionId)}${transcriptQuery({ compact, openUI, collections })}`, init))
       },
+      /** An exact project id, or omit for the workspace. Independent of the rail page and search. */
+      workbench: (project?: string, options?: CallOptions) =>
+        read<Workbench>(project === undefined ? paths.workbench : `${paths.workbench}?project=${encodeURIComponent(project)}`, options),
       followUps: (sessionId: string, options?: CallOptions) => read<FollowUpsAnswer>(paths.followUps(sessionId), { ...options }),
       changeFollowUp: (sessionId: string, body: FollowUpAction, options?: CallOptions) =>
         read<FollowUpsAnswer>(paths.followUps(sessionId), jsonBody('POST', body, options)),
       changeAnswer: (sessionId: string, body: AnswerAction, options?: CallOptions) =>
-        read<{ currentAnswer: CurrentAnswer }>(paths.answer(sessionId), jsonBody('POST', body, options)),
-      prompt: (sessionId: string, body: PromptBody) => read<PromptAnswer>(paths.prompt(sessionId), promptRequest(body)),
+        read<{ currentAnswer: CurrentAnswer }>(paths.answer(sessionId), declareViews(jsonBody('POST', body, options), true)),
+      prompt: (sessionId: string, body: PromptBody) => read<PromptAnswer>(paths.prompt(sessionId), submission(body)),
       /** First attempt only. Retry through prompt with the same requestId; leaving the page never cancels submission. */
       async firstPrompt(sessionId: string, body: PromptBody & { requestId: string }, page: MemoryPage): Promise<PromptAnswer> {
-        const init = promptRequest(body)
+        const init = submission(body)
         const project = encodeMemoryProject(page.project)
         if (!project || page.signal.aborted) {
           page.update(undefined)

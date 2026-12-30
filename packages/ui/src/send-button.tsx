@@ -28,7 +28,7 @@ const styles = create({
     borderStyle: 'solid',
     borderColor: 'transparent',
     borderWidth: { default: border.rule, [breakpoint.compact]: space.sm },
-    borderRadius: { default: `calc(${radius.sm} + ${border.rule})`, [breakpoint.compact]: `calc(${radius.sm} + ${space.sm})` },
+    borderRadius: { default: `calc(${radius.md} + ${border.rule})`, [breakpoint.compact]: `calc(${radius.md} + ${space.sm})` },
     boxShadow: 'none',
     lineHeight: 1,
     cursor: { default: 'pointer', ':disabled': 'default' },

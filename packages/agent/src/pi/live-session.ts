@@ -1,4 +1,4 @@
-import { answerEditText, applyRecord, createSessionView, formatCursor, receiptSpan } from '@bangent/protocol';
+import { answerEditText, applyRecord, createSessionView, formatCursor, parseViewProgram, receiptSpan } from '@bangent/protocol';
 import type { AgentMessage, AnswerAction, AnswerBase, AnswerEdit, CurrentAnswer } from '@bangent/protocol'
 import { branchAnswer, fingerprint, isProposal, maxPromptLength, savedWrite, scoped } from './current-answer'
 import type { AnswerWrite } from './current-answer'
@@ -104,6 +104,13 @@ export class LiveSessionError extends Error {
   ) {
     super(text)
   }
+}
+
+function requireReadableDraft(answer: CurrentAnswer, richViews: boolean) {
+  if (!richViews && !parseViewProgram(answer.program)) {
+    throw new LiveSessionError('refused', 'Open the draft in a compatible editor before submitting changes.')
+  }
+  return answer
 }
 
 let themed = false
@@ -355,7 +362,7 @@ export class LiveSession {
     return remembered
   }
 
-  #baseline(base: AnswerBase) {
+  #baseline(base: AnswerBase, richViews: boolean) {
     if (this.busy || this.#preparing || this.#branching || this.#delivery || this.#closing || this.#resuming || !this.#session.isIdle) {
       throw new LiveSessionError('busy', 'Wait until Pi is idle, then check the current draft.')
     }
@@ -363,7 +370,7 @@ export class LiveSession {
     if (!current || current.id !== base.id || scoped(this.sessionId, current).revision !== base.revision) {
       throw new LiveSessionError('refused', 'The draft changed. Review it before trying again.')
     }
-    return current
+    return requireReadableDraft(current, richViews)
   }
 
   #repeated(requestId: string, digest: string) {
@@ -374,7 +381,7 @@ export class LiveSession {
     return false
   }
 
-  async editAnswer(edit: AnswerEdit, requestId: string, text: string, notes: Array<string>, images: Array<ImageContent>, attachments: Array<string>): Promise<boolean> {
+  async editAnswer(edit: AnswerEdit, requestId: string, text: string, notes: Array<string>, images: Array<ImageContent>, attachments: Array<string>, richViews = false): Promise<boolean> {
     const changes = edit.changes.map(({ name, value }) => [name, Array.isArray(value) ? value.map(item => [item.text, item.checked]) : value])
     const digest = fingerprint(this.sessionId, edit.id, edit.revision, changes, text, attachments)
     if (this.#editing?.write.requestId === requestId && this.#editing.write.fingerprint === digest) {
@@ -382,7 +389,7 @@ export class LiveSession {
       return false
     }
     if (this.#repeated(requestId, digest)) {return false}
-    const current = this.#baseline(edit)
+    const current = this.#baseline(edit, richViews)
     const lines = answerEditText(current, edit.changes)
     if (!lines) {throw new LiveSessionError('refused', 'Check the changed fields and values before sending.')}
     const prompt = [text, lines, ...notes].filter(Boolean).join('\n\n')
@@ -392,7 +399,8 @@ export class LiveSession {
     const write: AnswerWrite = { ...edit, revision: current.revision, requestId, fingerprint: digest, action: 'edit', next: crypto.randomUUID() }
     const done = Promise.withResolvers<void>()
     this.#editing = { write, done }
-    this.#views.pendingEdit = { text: prompt, write }
+    const firstLine = text ? text.split('\n').length + 2 : 1
+    this.#views.pendingEdit = { text: prompt, write, firstLine, lastLine: firstLine + lines.split('\n').length - 1 }
     // Pi emits message_end just before its synchronous append. Only that append may release this submission.
     void this.#session.prompt(prompt, { source: 'rpc', images, expandPromptTemplates: false }).then(
       () => done.reject(new LiveSessionError('refused', 'Pi did not save this draft change. Check the current draft and try again.')),
@@ -407,15 +415,15 @@ export class LiveSession {
     }
   }
 
-  changeAnswer(action: AnswerAction, chinese: boolean): CurrentAnswer {
+  changeAnswer(action: AnswerAction, chinese: boolean, richViews = false): CurrentAnswer {
     const accept = action.action === 'accept'
     const token = accept ? action.proposalId : action.undoId
     const digest = fingerprint(this.sessionId, action.id, action.revision, action.action, token)
     if (this.#repeated(action.requestId, digest)) {
       if (!this.#view.currentAnswer) {throw new LiveSessionError('refused', 'Reopen the current draft.')}
-      return this.#view.currentAnswer
+      return requireReadableDraft(this.#view.currentAnswer, richViews)
     }
-    const current = this.#baseline(action)
+    const current = this.#baseline(action, richViews)
     const change = accept ? current.proposal?.change : current.undo?.change
     if (!change || token !== (accept ? current.proposal?.proposalId : current.undo?.undoId)) {
       throw new LiveSessionError('refused', 'This change is no longer available. Review the current draft.')
@@ -803,9 +811,9 @@ export class LiveSession {
     const entry = { seq: ++this.#seq, record, ...this.#replies.capture(record) }
     if (record.type === 'bangent_messages') {this.#transcriptRevision = entry.seq}
     const wasActive = this.active
-    const wasWaiting = this.#view.dialogs.length > 0
+    const firstDialog = this.#view.dialogs[0]
     this.#view = applyRecord(this.#view, record)
-    if (this.active !== wasActive || (this.#view.dialogs.length > 0) !== wasWaiting) {this.onActivityChange?.()}
+    if (this.active !== wasActive || this.#view.dialogs[0] !== firstDialog) {this.onActivityChange?.()}
     this.#buffer.push(entry)
     if (this.#buffer.length > bufferLimit) {this.#buffer = this.#buffer.slice(-bufferLimit)}
     this.#lastActive = Date.now()

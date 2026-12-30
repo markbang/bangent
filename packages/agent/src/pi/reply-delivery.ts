@@ -1,38 +1,45 @@
 import { getCurrentTools } from '@earendil-works/pi-ai'
 import type { AssistantMessage, AssistantMessageEvent, Tool, ToolCall } from '@earendil-works/pi-ai'
 import type { AgentSessionEvent, ContextWithSystemEvent } from '@earendil-works/pi-coding-agent'
-import { viewLanguage } from '@bangent/protocol'
+import { viewBasics } from '@bangent/protocol'
+
+export const entryGuide = 'User entry only: honor task-specific forms, specified fields or a requested single passage (TextArea). Otherwise, even without a purpose or count, give one empty Collection ([]) inline in the first reply. Add/edit/delete/check and explicit send are built in; no extra fields or buttons. Offer plain text: one entry and check state per line.'
+export const planDraft = 'Plan drafts: prefill a separate text field per revisable part with its proposed action, not just preferences. Give each field a unique, stable, neutral label identifying only its time slot or phase. Keep locations, actions and other changeable details in the value, never the label. For detail use TextArea($field, "label").'
+export const replacementSyntax = 'Replace("exact label", value) with a different JSON scalar of the same type; quote only strings.'
 
 const reply: Tool = {
   name: 'bangent_reply',
-  description: `Deliver the entire final reply in this call alone. Do not write accompanying text or call another tool. Never claim a control is visible, submitted or saved.
-view: text is a standalone answer for readers without controls. Put the local view program ONLY in program, never in text. For multiple entries start with an empty Collection, for example:
-root = Col([editor])
-$entries = []
-editor = Collection($entries, "Entries")
-replace: text explains the suggestion. program is only Replace("exact field label", "new value").
-source: only when asked for the program as code. Put the complete literal answer in text and omit program.
-${viewLanguage}`,
+  description: `Final call alone instead of the text envelope: no accompanying prose, other tools or markers. Never claim controls are visible, submitted or saved.
+view/replace: standalone=true; text is the independent Markdown answer without fences or program.
+view: complete program per system grammar.
+${entryGuide}
+${planDraft}
+Basic forms:
+${viewBasics}
+replace: explain the suggestion in text. program is only ${replacementSyntax}
+source: only for requested code. Put the complete literal answer in text; omit program and standalone.`,
   parameters: {
     type: 'object', additionalProperties: false, required: ['kind', 'text'],
     properties: {
       kind: { type: 'string', enum: ['view', 'replace', 'source'] },
       text: { type: 'string' },
+      standalone: { type: 'boolean', description: 'Set true for view and replace when text is an independent answer to publish even if the program fails.' },
       program: { type: 'string', description: 'Required for view and replace. No fences or delimiters.' },
     },
   },
 }
 
-type Delivery = { kind: 'source'; text: string } | { kind: 'view' | 'replace'; text: string; program: string }
+type Delivery = { kind: 'source'; text: string } | { kind: 'view' | 'replace'; text: string; program: string; standalone: boolean }
 
 function decode(call: ToolCall): Delivery | undefined {
   if (!call.id || call.namespace || call.argumentsError || !call.arguments) {return}
-  const { kind, text, program } = call.arguments
+  const { kind, text, program, standalone } = call.arguments
   const count = Object.keys(call.arguments).length
   if (typeof text !== 'string' || !text.trim()) {return}
   if (kind === 'source' && count === 2) {return { kind, text }}
-  if ((kind === 'view' || kind === 'replace') && count === 3 && typeof program === 'string') {
-    return { kind, text, program }
+  const valid = standalone === undefined ? count === 3 : typeof standalone === 'boolean' && count === 4
+  if ((kind === 'view' || kind === 'replace') && valid && typeof program === 'string') {
+    return { kind, text, program, standalone: standalone === true }
   }
 }
 

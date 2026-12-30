@@ -6,35 +6,24 @@ type Group = { name: string; threshold: number; gated: boolean; pairs: Array<Pai
 
 const themesPath = join(import.meta.dir, '..', 'packages', 'ui', 'src', 'palette.css')
 
+const surfaces = ['paper', 'surface', 'surface-2', 'surface-pressed', 'iris-wash', 'ember-wash', 'ok-wash', 'bad-wash']
+const charts = ['chart-1', 'chart-2', 'chart-3', 'chart-4', 'chart-5', 'chart-6']
+function across(foregrounds: Array<string>, backgrounds = surfaces): Array<Pair> {
+  return foregrounds.flatMap(fg => backgrounds.map((bg): Pair => [fg, bg]))
+}
+
 const groups: Array<Group> = [
   {
     name: 'normal text',
     threshold: 4.5,
     gated: true,
     pairs: [
-      ['ink', 'paper'],
-      ['ink-2', 'paper'],
-      ['ink', 'surface'],
-      ['ink-2', 'surface'],
+      ...across(['ink', 'ink-2', 'iris', 'ember', 'ok', 'bad']),
       ['paper', 'ink'],
       ['surface', 'ink'],
       ['surface', 'ink-hover'],
-      ['ink', 'surface-pressed'],
-      ['ink-2', 'surface-pressed'],
-      ['bad', 'surface-2'],
       ['on-iris', 'iris'],
       ['on-iris', 'iris-pressed'],
-      ['iris', 'paper'],
-      ['iris', 'surface'],
-      ['iris', 'iris-wash'],
-      ['ink', 'iris-wash'],
-      ['ink-3', 'iris-wash'],
-      ['bad', 'iris-wash'],
-      ['bad', 'paper'],
-      ['bad', 'surface'],
-      ['ok', 'paper'],
-      ['ok', 'surface'],
-      ['ink-2', 'surface-2'],
       ['ink', 'heat-1'],
       ['ink', 'heat-2'],
       ['surface', 'heat-3'],
@@ -52,18 +41,11 @@ const groups: Array<Group> = [
       ['paper', 'ink'],
     ],
   },
-  { name: 'focus ring', threshold: 3, gated: true, pairs: [['iris', 'paper'], ['iris', 'surface'], ['iris', 'surface-2']] },
-  { name: 'field boundary', threshold: 3, gated: true, pairs: [['field-edge', 'paper'], ['field-edge', 'surface'], ['field-edge', 'surface-2']] },
-  {
-    name: 'label text (13px)',
-    threshold: 4.5,
-    gated: true,
-    pairs: [
-      ['ink-3', 'paper'],
-      ['ink-3', 'surface'],
-      ['ink-3', 'surface-2'],
-    ],
-  },
+  { name: 'focus ring', threshold: 3, gated: true, pairs: across(['iris']) },
+  { name: 'field boundary', threshold: 3, gated: true, pairs: across(['field-edge']) },
+  { name: 'label text (13px)', threshold: 4.5, gated: true, pairs: across(['ink-3']) },
+  { name: 'chart marks', threshold: 3, gated: true, pairs: across(charts) },
+  { name: 'chart keys and sector numbers', threshold: 4.5, gated: true, pairs: across(['surface'], charts) },
 ]
 
 export function parseThemes(css: string): Record<Theme, Record<string, string>> {

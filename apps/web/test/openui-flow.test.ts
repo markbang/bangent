@@ -1,10 +1,12 @@
 import { afterEach, expect, test } from 'bun:test'
-import { applyRecord, createClient } from '@bangent/sdk'
+import { applyRecord, createClient, parseViewProgram, paths } from '@bangent/sdk'
 import { locateHistoryHit } from '../src/chat/history-search'
 import { createTranscriptSearch } from '../../../packages/agent/src/sessions/transcript-search'
 import { agentDirOf, boot, cleanup, follow, put, settled, tempBase } from '../../../packages/server/test/helpers'
 import { budgetPrompt, budgetReply, discussionPrompt, itineraryPrompt, itineraryReply, openUIFixtureExtension, ordinaryPrompt } from '../e2e/openui-fixtures'
+import { readMarkdownExport } from '../src/chat/read-markdown-export'
 import { blocksOf } from '../src/chat/transcript'
+import { translator } from '../src/i18n/translate'
 import { displayValue, openUIRows } from '../src/chat/openui-program'
 
 afterEach(cleanup)
@@ -114,6 +116,42 @@ test('real Pi with synthetic v1 producer: progressive rows, replay and inert Mar
     await server.close()
   }
 }, 30_000)
+
+test('a calculated film duration reaches the rich reader alone; sharing and Markdown export retain the answer', async () => {
+  const program = `root = Col([frames, clip])
+$frames = 180
+frames = Input($frames, "帧数", "number")
+clip = Card([duration, rate])
+duration = Title("片长 · " + @Format($frames / 24, 2) + " 秒")
+rate = Text("每秒 24 帧")`
+  const text = '每秒放映 24 帧，180 帧的片长为 7.50 秒。'
+  expect(parseViewProgram(program.replace('Title(', 'Text('), 'rich')?.capability).toBe('rich')
+  const base = tempBase()
+  put(`${agentDirOf(base)}/extensions/openui.ts`, openUIFixtureExtension(`${base}/next.json`))
+  put(`${base}/next.json`, { text, program })
+  const server = await boot(base, { env: { BANGENT_PROVIDER: 'fake', BANGENT_MEMORY_IDLE_MS: '0' } })
+  try {
+    const id = await server.session()
+    const fetch = (path: string, init: RequestInit) => server.app.fetch(new Request(`http://localhost${path}`, init))
+    const client = createClient({ fetch, richViews: true })
+    const from = await server.snapshot(id)
+    await client.sessions.prompt(id, { text: '按 24 帧每秒估算这段 180 帧的胶片有多长？' })
+    await follow(server, id, settled, { from })
+    const { view } = await client.sessions.get(id, { compact: true, openUI: 2 })
+    expect(view.messages.at(-1)).toMatchObject({ content: [{ text }], bangentView: { version: 2, program } })
+    expect(view.currentAnswer?.values).toEqual([{ name: 'frames', value: 180 }])
+    await client.sessions.setShared(id, true)
+    const { markdown } = await readMarkdownExport(id, translator('zh'), new AbortController().signal, fetch)
+    for (const output of [
+      markdown, JSON.stringify(await client.shared.session(id)),
+      ...await Promise.all(['trace=summary&compact=1', 'compact=1&openui=1', 'compact=1&openui=2', 'compact=1&openui=2&collections=1']
+        .map(async query => (await server.request('GET', `${paths.session(id)}?${query}`)).text())),
+    ]) {
+      expect(output).toContain(text)
+      expect(output).not.toMatch(/⟪|⟫|bangentView|currentAnswer|interactiveUnavailable|\$frames|Title\(|@Format/)
+    }
+  } finally {await server.close()}
+}, 20_000)
 
 test('the same natural request streams prose and can finish as either Markdown or a composed view', async () => {
   const base = tempBase()

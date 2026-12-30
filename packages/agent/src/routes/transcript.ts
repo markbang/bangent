@@ -1,5 +1,5 @@
-import { answerReaderHeader, createSessionView, formatCursor, parseCursor, parseViewProgram } from '@bangent/protocol';
-import type { AgentMessage, CurrentAnswer, SessionHistory, SessionHistoryAfter, SessionRecord, SessionSnapshot, TraceHistory, TraceHistoryAfter, TraceSnapshot } from '@bangent/protocol';
+import { answerReaderHeader, createSessionView, formatCursor, parseCursor, parseViewProgram, richViewsHeader } from '@bangent/protocol';
+import type { AgentMessage, CurrentAnswer, SessionHistory, SessionHistoryAfter, SessionRecord, SessionSnapshot, SessionView, TraceHistory, TraceHistoryAfter, TraceSnapshot, ViewCapability } from '@bangent/protocol';
 import { streamSSE } from 'hono/streaming'
 import type { Context } from 'hono'
 import { emptyAnswer, readableRecord, readableReply, readableStreaming } from '../sessions/readable-reply'
@@ -16,43 +16,51 @@ const beforeCursor = (epoch: string, start: number) => (start > 0 ? formatCursor
 
 const staleTranscript = () => new ApiError(409, 'stale-cursor', 'The transcript changed; load its snapshot again.')
 
-type Views = false | 'scalar' | 'collections'
+type Views = false | ViewCapability
 
 function projectAnswer(answer: CurrentAnswer | undefined | null, views: Views) {
-  if (!views || !answer || (views === 'scalar' && answer.values.some(item => Array.isArray(item.value)))) {return}
-  return answer
+  if (views && answer && parseViewProgram(answer.program, views)) {return answer}
 }
 
-function projectView(message: AgentMessage, views: Views, notice: ReplyNotice, ensureText = false): AgentMessage {
+// A scalar proposal can belong to a rich program, even when the original is on another page.
+function supportsProposal(session: SessionView, id: string, views: ViewCapability) {
+  if (session.currentAnswer?.id === id) {return !!projectAnswer(session.currentAnswer, views)}
+  const origin = session.messages.find(item => item.role === 'assistant' && item.bangentView?.id === id)
+  return origin?.role === 'assistant' && origin.bangentView?.version === 2 && !!parseViewProgram(origin.bangentView.program, views)
+}
+
+function projectView(message: AgentMessage, session: SessionView, views: Views, notice: ReplyNotice, ensureText = false): AgentMessage {
   if (message.role !== 'assistant') {return message}
+  const enhanced = views === 'collections' || views === 'rich'
   const { bangentView: view, bangentProposal: proposal, interactiveUnavailable, originalReplyId, ...plain } = message
   if (originalReplyId) {
-    return { ...plain, content: [{ type: 'text', text: notice(message) }], ...(views === 'collections' && { originalReplyId }) }
+    return { ...plain, content: [{ type: 'text', text: notice(message) }], ...(enhanced && { originalReplyId }) }
   }
   if (emptyAnswer(message)) {return ensureText ? readableReply(plain, notice(message)) : plain}
   if (!view && !proposal && !interactiveUnavailable) {return message}
   if (views && message.stopReason === 'stop' && message.content.some(part => part.type === 'text' && part.text.trim()) && !message.content.some(part => part.type === 'toolCall')) {
     if (view?.version === 2) {
-      const parsed = parseViewProgram(view.program)
+      const parsed = parseViewProgram(view.program, 'rich')
+      if (parsed?.capability === 'rich' && views !== 'rich') {return { ...plain, interactiveReply: false }}
       const collection = parsed?.fields.some(field => field.kind === 'Collection')
-      if (parsed && (!collection || (views === 'collections' && typeof view.id === 'string' && view.id))) {
+      if (parsed && (!collection || (enhanced && typeof view.id === 'string' && view.id))) {
         return { ...plain, interactiveReply: false, bangentView: { version: 2, program: view.program, ...(typeof view.id === 'string' && { id: view.id }) } }
       }
     }
-    if (proposal) {return { ...plain, interactiveReply: false, bangentProposal: proposal }}
+    if (proposal && supportsProposal(session, proposal.id, views)) {return { ...plain, interactiveReply: false, bangentProposal: proposal }}
   }
-  const failed = views === 'collections' && (interactiveUnavailable || view?.version === 2)
+  const failed = enhanced && (interactiveUnavailable || view?.version === 2)
   return { ...plain, interactiveReply: false, ...(failed && { interactiveUnavailable: true }) }
 }
 
-function projectRecord(record: SessionRecord, views: Views, notice: ReplyNotice, ensureText: boolean): SessionRecord {
+function projectRecord(record: SessionRecord, session: SessionView, views: Views, notice: ReplyNotice, ensureText: boolean): SessionRecord {
   switch (record.type) {
     case 'bangent_answer': return { type: record.type, currentAnswer: projectAnswer(record.currentAnswer, views) ?? null }
-    case 'message_end': return { ...record, message: projectView(record.message, views, notice, ensureText) }
+    case 'message_end': return { ...record, message: projectView(record.message, session, views, notice, ensureText) }
     case 'message_start':
-    case 'turn_end': return { ...record, message: projectView(record.message, views, notice) }
+    case 'turn_end': return { ...record, message: projectView(record.message, session, views, notice) }
     case 'agent_end':
-    case 'bangent_messages': return { ...record, messages: record.messages.map(message => projectView(message, views, notice)) }
+    case 'bangent_messages': return { ...record, messages: record.messages.map(message => projectView(message, session, views, notice)) }
     default: return record
   }
 }
@@ -66,22 +74,24 @@ function presentation(c: Context) {
   const flags = params.getAll('openui')
   const capable = c.req.method === 'GET' && compact && modes.length === 1 && flags.length === 1 && (flags[0] === '1' || flags[0] === '2')
   const collections = params.getAll('collections')
+  const enhanced = c.req.header(richViewsHeader) === '1' ? 'rich' : 'collections'
   const views: Views = !summary && capable && flags[0] === '2' && !!c.req.header(answerReaderHeader) &&
-    (collections.length === 1 && collections[0] === '1' ? 'collections' : 'scalar')
+    (collections.length === 1 && collections[0] === '1' ? enhanced : 'scalar')
   const chinese = c.req.header('accept-language') === 'zh'
   const notice: ReplyNotice = message => {
     if (message?.originalReplyId) {return listNoticeFor(chinese)}
     if (message?.interactiveReply === false && !message.interactiveUnavailable && !message.bangentView) {
       return chinese ? '未收到可读的回答，请重试。' : 'No readable answer. Please try again.'
     }
-    return views === 'collections'
+    return views === 'collections' || views === 'rich'
       ? (chinese ? '填写区不可用，可以直接回复文字。' : 'The editor is unavailable. You can reply in text.')
       : (chinese ? '这条交互回复无法显示，请重试。' : 'This interactive reply cannot be displayed. Please try again.')
   }
   const plain = summary || (compact && !capable)
-  function readPage(messages: Array<AgentMessage>, start: number, end: number) {
+  function readPage(session: SessionView, start: number, end: number) {
+    const { messages } = session
     const page = compact ? compactPage(messages, start, end, plain ? notice() : undefined) : messages.slice(start, end)
-    return page.map(message => projectView(message, views, notice, compact))
+    return page.map(message => projectView(message, session, views, notice, compact))
   }
   return { summary, compact, notice, plain, views, readPage } as const
 }
@@ -112,7 +122,7 @@ export function transcriptRoutes(app: AgentRoutes, { pi, heartbeatMs, sseQueueLi
         } satisfies TraceSnapshot)
       }
       const start = pageStart(messages, messages.length, snapshotBytes, compact)
-      const page = readPage(messages, start, messages.length)
+      const page = readPage(live.view, start, messages.length)
       const saved = compact ? new Set(page.flatMap((entry) => entry.role === 'toolResult' ? [entry.toolCallId] : [])) : undefined
       return c.json({
         ...base,
@@ -179,7 +189,7 @@ export function transcriptRoutes(app: AgentRoutes, { pi, heartbeatMs, sseQueueLi
       }
       if (cursor.epoch !== live.epoch || cursor.seq > messages.length) {throw staleTranscript()}
       const end = pageEnd(messages, cursor.seq, pageBytes, compact)
-      const page = readPage(messages, cursor.seq, end)
+      const page = readPage(live.view, cursor.seq, end)
       return c.json({ messages: page, after: end < messages.length ? formatCursor({ epoch: live.epoch, seq: end }) : null } satisfies SessionHistoryAfter)
     }
     const epoch = summary ? live.transcriptEpoch : live.epoch
@@ -189,7 +199,7 @@ export function transcriptRoutes(app: AgentRoutes, { pi, heartbeatMs, sseQueueLi
       return c.json({ messages: page.messages, before: beforeCursor(epoch, page.start) } satisfies TraceHistory)
     }
     const start = pageStart(messages, cursor.seq, pageBytes, compact)
-    const page = readPage(messages, start, cursor.seq)
+    const page = readPage(live.view, start, cursor.seq)
     return c.json({ messages: page, before: beforeCursor(live.epoch, start) } satisfies SessionHistory)
   })
 
@@ -280,7 +290,7 @@ export function transcriptRoutes(app: AgentRoutes, { pi, heartbeatMs, sseQueueLi
           if (!views && entry.record.type === 'bangent_answer') {continue}
           if (summary && (entry.record.type === 'turn_end' || entry.record.type === 'agent_end')) {continue}
           const projected = plain ? readableRecord(entry, notice()) : entry.record
-          const visible = projectRecord(projected, views, notice, compact || summary)
+          const visible = projectRecord(projected, live.view, views, notice, compact || summary)
           const record = summary ? lightRecord(visible) : visible
           if (record) {await sse.writeSSE({ id: formatCursor({ epoch: live.epoch, seq: entry.seq }), data: JSON.stringify(record) })}
           if (entry.record.type === 'bangent_moved') {break}

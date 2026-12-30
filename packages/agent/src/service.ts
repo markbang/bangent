@@ -188,6 +188,8 @@ export interface PiService {
   platformAccess?: PlatformAccess
   memory?: ProjectMemory
   redact: (text: string) => string
+  /** One synchronous batch of summaries shares a single read of the current provider settings. */
+  redactor: () => (text: string) => string
   followUp: {
     check: (cwd: string, repo: string, pr: number, signal: AbortSignal) => ReturnType<typeof checkPullRequest>
     required: (cwd: string, repo: string, pr: number, signal: AbortSignal) => ReturnType<typeof checkRequired>
@@ -336,7 +338,11 @@ export async function startPiService({ env = process.env, cwd = process.cwd(), d
 
   const agentVersion = () => [agent.version(), fileStamp(join(npmDir, 'package.json')), fileStamp(join(npmDir, 'package-lock.json')), ...packageExtensionPaths(agent.path)].join('|')
   const noModel = () => `no model is available: add a provider and its key in Settings or in ${agent.modelsPath}`
-  const redact = (text: string) => agent.secrets().reduce((out, secret) => out.split(secret).join('[redacted]'), text)
+  const redactor = () => {
+    const secrets = agent.secrets()
+    return (text: string) => secrets.reduce((out, secret) => out.split(secret).join('[redacted]'), text)
+  }
+  const redact = (text: string) => redactor()(text)
 
   function publish(): void {
     delete config.model
@@ -572,6 +578,7 @@ export async function startPiService({ env = process.env, cwd = process.cwd(), d
     protectedPaths: [dataDir, databasePath],
     memory,
     redact,
+    redactor,
     followUp: {
       check: (cwd, repo, pr, signal) => checkPullRequest(sandbox, cwd, repo, pr, signal),
       required: (cwd, repo, pr, signal) => checkRequired(sandbox, cwd, repo, pr, signal),

@@ -1,5 +1,5 @@
 import { Button, ComposerMenu, composerOptionId, FilePicker, Icon, SearchPicker, SendButton, Textarea } from '@bangent/ui'
-import { border, breakpoint, color, focus, pointer, radius, size, space, type } from '@bangent/ui/tokens.stylex'
+import { border, breakpoint, color, focus, pointer, radius, shadow, size, space, type } from '@bangent/ui/tokens.stylex'
 import { create, props } from '@stylexjs/stylex'
 import { useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { FormEvent, KeyboardEvent, RefObject } from 'react';
@@ -74,8 +74,12 @@ const styles = create({
     backgroundColor: color.surface,
     borderWidth: border.hairline,
     borderStyle: 'solid',
-    borderColor: color.fieldEdge,
-    borderRadius: radius.xl,
+    borderColor: {
+      default: color.hairline,
+      ':hover:not(:focus-within)': { default: color.hairline, '@media (hover: hover)': color.fieldEdge },
+    },
+    borderRadius: { default: radius.xl, [breakpoint.compact]: radius.lg },
+    boxShadow: shadow.lift,
     WebkitTapHighlightColor: 'transparent',
     outlineOffset: `calc(-1 * ${focus.width})`,
     outlineColor: color.iris,
@@ -111,11 +115,14 @@ const styles = create({
   tools: {
     display: 'flex',
     alignItems: 'center',
+    justifyContent: 'flex-end',
+    flexWrap: { default: 'nowrap', '@container (max-width: 20em)': 'wrap' },
     minWidth: 0,
   },
   context: {
     display: 'flex',
     alignItems: 'center',
+    flexBasis: { default: 'auto', '@container (max-width: 20em)': '100%' },
     minWidth: 0,
     marginInlineEnd: 'auto',
     gap: { default: space.xs, '@container (max-width: 24em)': 0 },
@@ -127,18 +134,23 @@ const styles = create({
   model: {
     justifyContent: 'flex-start',
     boxSizing: 'border-box',
-    maxInlineSize: { default: '10rem', [breakpoint.compact]: '8rem', [breakpoint.stack]: '8rem', [pointer.coarse]: '8rem' },
-    minWidth: { default: 0, [breakpoint.stack]: size.touchTarget, [pointer.coarse]: size.touchTarget },
-    overflow: 'hidden',
+    minWidth: size.touchTarget,
     paddingInline: { default: space.sm, '@container (max-width: 24em)': space.xs },
     color: color.ink,
     backgroundColor: { default: color.surface2, ':enabled:hover': { default: color.surface2, '@media (hover: hover)': color.surfacePressed }, ':enabled:active': color.surfacePressed },
   },
-  caret: { display: 'inline-flex' },
+  homeModel: { minWidth: `clamp(${size.touchTarget}, 8em, 40cqi)` },
+  homeModelPending: { width: `clamp(${size.touchTarget}, 8em, 40cqi)` },
+  caret: { display: 'inline-flex', flexShrink: 0 },
   caretOpen: { transform: 'rotate(180deg)' },
   modelLabel: {
+    minWidth: 0,
     overflow: 'hidden',
     textOverflow: 'ellipsis',
+  },
+  thinking: {
+    flexShrink: 0,
+    paddingInline: { default: space.sm, '@container (max-width: 24em)': space.xs },
   },
   attachments: {
     display: 'flex',
@@ -519,7 +531,8 @@ export function Composer({
               if (chosen) {onModelChange(chosen)}
             }}
             trigger={
-              <Button variant="quiet" style={styles.model} data-testid="model-button" aria-label={`${catalog.copy.choose}: ${catalog.label}`} title={catalog.label}>
+              <Button variant="quiet" style={[styles.model, sessionId === undefined && styles.homeModel, sessionId === undefined && !model && styles.homeModelPending]}
+                data-testid="model-button" aria-label={`${catalog.copy.choose}: ${catalog.label}`} title={catalog.label}>
                 <span {...props(styles.modelLabel)}>{catalog.label}</span>
                 <span {...props(styles.caret, modelOpen && styles.caretOpen)}><Icon name="chevron-down" /></span>
               </Button>
@@ -529,6 +542,7 @@ export function Composer({
             <Button
               variant="quiet"
               data-testid="thinking-button"
+              style={styles.thinking}
               aria-label={thinkingLabel}
               title={thinkingLabel}
               aria-haspopup="listbox"
@@ -540,7 +554,7 @@ export function Composer({
             </Button>
           ) : null}
         </div>
-        <UsagePopover stats={stats} speed={speed} extensions={extensions} />
+        {sessionId !== undefined || stats ? <UsagePopover stats={stats} speed={speed} extensions={extensions} /> : null}
         <div {...props(styles.stopSlot)}>
           {running ? <SendButton mode="stop" label={t('compose.stop')} data-testid="stop-button" onClick={onStop} /> : null}
         </div>

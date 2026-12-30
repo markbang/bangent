@@ -1,11 +1,13 @@
-import { answerEditText, parseViewProgram, sameViewValue, validCollection, validViewValue, viewText } from '@bangent/protocol'
-import type { AnswerChange, ViewField, ViewNode, ViewValue } from '@bangent/protocol'
-import { Button, CheckItem, Icon, SegmentedControl, TextInput } from '@bangent/ui'
-import { border, breakpoint, color, radius, space, type } from '@bangent/ui/tokens.stylex'
+import { parseViewProgram, validCollection, validViewValue, viewText } from '@bangent/protocol'
+import type { ViewField, ViewNode, ViewValue } from '@bangent/protocol'
+import { Button, CheckItem, ChoiceSelect, Icon, RangeInput, SegmentedControl, Textarea, TextInput } from '@bangent/ui'
+import { border, breakpoint, color, radius, shadow, space, type } from '@bangent/ui/tokens.stylex'
 import { create, props } from '@stylexjs/stylex'
 import { useContext, useId, useMemo, useState } from 'react'
 import type { ReactNode } from 'react'
 import { useI18n } from '../i18n/locale'
+import { answerDraft, retainInputs } from './answer-draft'
+import { RichAnswer } from './rich-answer'
 import { CollectionInput } from './collection-input'
 import { ReplyEditsContext } from './reply-edits'
 import { displayValue, numberLimit, openUIRows } from './openui-program'
@@ -15,12 +17,10 @@ const styles = create({
     padding: { default: space.lg, [breakpoint.compact]: space.md },
     borderWidth: border.hairline,
     borderStyle: 'solid',
-    borderColor: {
-      default: color.hairline,
-      '@supports (color: light-dark(currentColor, currentColor))': `light-dark(color-mix(in srgb, ${color.hairline} 75%, ${color.fieldEdge}), ${color.hairline})`,
-    },
-    borderRadius: radius.lg,
+    borderColor: color.hairline,
+    borderRadius: { default: radius.x3l, [breakpoint.compact]: radius.x2l },
     backgroundColor: color.surface,
+    boxShadow: shadow.lift,
     overflowWrap: 'anywhere',
   },
   title: {
@@ -34,19 +34,21 @@ const styles = create({
   layout: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: space.lg, minWidth: 0 },
   row: { gridTemplateColumns: 'repeat(auto-fit, minmax(min(14rem, 100%), 1fr))', alignItems: 'start', gap: space.md },
   field: { gap: space.xs },
+  error: { color: color.bad, fontSize: type.captionSize, lineHeight: type.captionLineHeight },
   number: { fontFamily: type.monoFont, fontVariantNumeric: 'tabular-nums' },
-  label: { fontSize: type.captionSize, lineHeight: type.captionLineHeight, color: color.ink3 },
+  label: { fontSize: type.captionSize, lineHeight: type.captionLineHeight, fontWeight: type.controlWeight, color: color.ink2 },
   action: {
     justifySelf: { default: 'end', [breakpoint.compact]: 'stretch' },
     whiteSpace: 'normal',
     WebkitTapHighlightColor: 'transparent',
-    borderColor: { default: color.hairline, ':enabled': color.fieldEdge },
+    borderColor: { default: 'transparent', ':enabled': color.hairline },
+    transitionProperty: 'none',
   },
   results: {
     paddingBlock: space.sm,
     paddingInline: space.md,
     backgroundColor: color.surface2,
-    borderRadius: radius.sm,
+    borderRadius: radius.md,
     gap: space.xs,
   },
   checks: { gap: 0 },
@@ -87,67 +89,75 @@ export default function OpenUIView({ program, version, answerId, streaming, fall
   return <LegacyView program={program} streaming={streaming} fallback={fallback} />
 }
 
-function inputValue(field: ViewField, raw: ViewValue) {
-  return field.kind === 'Input' && field.type === 'number' ? (raw === '' ? null : Number(raw)) : raw
-}
-
 function AnswerView({ program, answerId, fallback, unavailable }: {
   program: string; answerId?: string; fallback: ReactNode; unavailable: ReactNode
 }) {
-  const view = useMemo(() => parseViewProgram(program), [program])
+  const view = useMemo(() => parseViewProgram(program, 'rich'), [program])
   const source = useId()
   const { t } = useI18n()
   const edits = useContext(ReplyEditsContext)
   const [inputs, setInputs] = useState(() => new Map<string, ViewValue>())
-  const [errors, setErrors] = useState(() => new Set<string>())
+  const [reset, setReset] = useState(0)
   const current = answerId && edits?.current?.id === answerId ? edits.current : undefined
   const saved = useMemo(() => new Map(current?.values.map(item => [item.name, item.value])), [current])
   const [baseline, setBaseline] = useState(saved)
-  // A commit may arrive after the user has edited the same field again.
   if (baseline !== saved) {
     setBaseline(saved)
-    const retained = new Map(inputs)
-    for (const field of view?.fields ?? []) {
-      const raw = inputs.get(field.name)
-      const next = saved.get(field.name) ?? field.initial
-      const value = raw === undefined ? null : inputValue(field, raw)
-      if (value !== null && !sameViewValue(next, baseline.get(field.name) ?? field.initial) && sameViewValue(value, next)) {
-        retained.delete(field.name)
-      }
-    }
-    setInputs(retained)
-    setErrors(new Set([...errors].filter(name => retained.has(name))))
+    setInputs(retainInputs(view?.fields ?? [], inputs, baseline, saved))
   }
   const collection = view?.fields.find(field => field.kind === 'Collection')
   if (collection && (!current?.revision || current.program !== program || !validCollection(saved.get(collection.name)))) {return unavailable}
   if (!view || !edits || (answerId !== undefined && (!current || current.program !== program))) {return fallback}
-  const values = new Map<string, ViewValue | null>(saved)
-  const changes: Array<AnswerChange> = []
-  let invalid = false
-  for (const field of view.fields) {
-    const raw = inputs.get(field.name)
-    if (raw === undefined) {continue}
-    const value = inputValue(field, raw)
-    if (value !== null && sameViewValue(value, saved.get(field.name) ?? field.initial)) {continue}
-    if (value === null || !validViewValue(field, value)) {
-      invalid = true
-      values.set(field.name, null)
-      continue
-    }
-    values.set(field.name, value)
-    changes.push({ name: field.name, value })
-  }
-  const text = current && answerEditText(current, changes)
+  const rich = view.capability === 'rich'
+  if (rich && (!current?.revision || current.values.length !== view.fields.length ||
+    view.fields.some(field => !validViewValue(field, saved.get(field.name))))) {return fallback}
+  const { values, ready, preview } = answerDraft(view.fields, inputs, saved)
   const change = (name: string, value: ViewValue) => {
     if (edits.preview && edits.preview.answerEdit.id === current?.id) {edits.stage()}
-    if (errors.has(name)) {
-      const remaining = new Set(errors)
-      remaining.delete(name)
-      setErrors(remaining)
-    }
     setInputs(new Map(inputs).set(name, value))
   }
+  const field = (node: ViewField): ReactNode => {
+    const { name, label, id } = node
+    const raw = inputs.get(name) ?? saved.get(name) ?? node.initial
+    const invalid = values.get(name) === null
+    const update = (next: ViewValue) => change(name, next)
+    const labelId = `${source}-${id}`
+    switch (node.kind) {
+      case 'Collection': {
+        const reviewing = edits.preview?.answerEdit.id === current?.id && edits.preview?.answerEdit.changes.some(item => item.name === name)
+        return <CollectionInput key={`${id}:${reset}`} label={label} value={Array.isArray(raw) ? raw : node.initial}
+          draft={inputs.has(name)} reviewing={!!reviewing} onChange={update} />
+      }
+      case 'Input':
+        return <TextInput key={id} type={node.type} label={label} autoComplete="off" required={node.initial !== ''} style={node.type === 'number' && styles.number}
+          maxLength={node.type === 'text' ? 160 : undefined} value={String(raw)}
+          error={invalid ? t(node.type === 'number' ? 'compose.invalidNumber' : 'compose.invalidText') : undefined}
+          onChange={event => update(event.currentTarget.value)} />
+      case 'Checkbox':
+        return <CheckItem key={id} label={label} lineThrough={node.lineThrough} checked={Boolean(raw)} onChange={update} />
+      case 'RadioGroup': case 'SegmentedControl':
+        return <div key={id} {...props(styles.layout, styles.field)}>
+          <span id={labelId} {...props(styles.label)}>{label}</span>
+          <SegmentedControl wrap labelledBy={labelId} options={node.options.map(value => ({ label: value, value }))}
+            value={String(raw)} onChange={update} />
+        </div>
+      case 'Select': return <ChoiceSelect key={id} label={label} options={node.options} value={String(raw)} onChange={update} />
+      case 'Slider': return <RangeInput key={id} label={label} min={node.min} max={node.max} step={node.step} unit={node.unit}
+        stepLabel={t('answer.step', { step: node.step })} value={Number(raw)} onChange={update} />
+      case 'DatePicker': return <TextInput key={id} label={label} type="date" autoComplete="off" required value={String(raw)}
+        error={invalid ? t('answer.date') : undefined} onChange={event => update(event.currentTarget.value)} />
+      case 'TextArea': return <div key={id} {...props(styles.layout, styles.field)}>
+        <label htmlFor={labelId} {...props(styles.label)}>{label}</label>
+        <Textarea id={labelId} aria-label={label} fit rows={2} value={String(raw)} autoComplete="off" aria-invalid={invalid || undefined}
+          aria-describedby={invalid ? `${labelId}-error` : undefined} onChange={event => update(event.currentTarget.value)} />
+        {invalid && <span id={`${labelId}-error`} role="status" {...props(styles.error)}>
+          {t(String(raw).length > 2048 ? 'answer.tooLong' : 'compose.invalidText')}
+        </span>}
+      </div>
+    }
+  }
   const render = (node: ViewNode): ReactNode => {
+    if ('name' in node) {return field(node)}
     switch (node.kind) {
       case 'Col': return <div key={node.id} {...props(styles.layout)}>{column(node.children, node === view.root ? 'root' : 'nested', render)}</div>
       case 'Row': return <div key={node.id} {...props(styles.layout, styles.row, node.children.every(child => child.kind === 'Text') && styles.results)}>
@@ -155,36 +165,20 @@ function AnswerView({ program, answerId, fallback, unavailable }: {
       </div>
       case 'Title': return <h3 key={node.id} {...props(styles.title)}>{node.label}</h3>
       case 'Text': return <p key={node.id} {...props(styles.output)}>{viewText(node, values)}</p>
-      case 'Collection': {
-        const items = inputs.get(node.name) ?? saved.get(node.name)
-        const reviewing = edits.preview?.answerEdit.id === current?.id && edits.preview?.answerEdit.changes.some(item => item.name === node.name)
-        return <CollectionInput key={node.id} label={node.label} value={Array.isArray(items) ? items : node.initial}
-          draft={inputs.has(node.name)} reviewing={!!reviewing} onChange={next => change(node.name, next)} />
-      }
-      case 'Input':
-        return <TextInput key={node.id} type={node.type} label={node.label} autoComplete="off" required style={node.type === 'number' && styles.number}
-          maxLength={node.type === 'text' ? 160 : undefined} value={String(inputs.get(node.name) ?? saved.get(node.name) ?? node.initial)}
-          error={errors.has(node.name) ? t(node.type === 'number' ? 'compose.invalidNumber' : 'compose.invalidText') : undefined}
-          onBlur={() => { if (values.get(node.name) === null) {setErrors(new Set(errors).add(node.name))} }}
-          onChange={event => change(node.name, event.currentTarget.value)} />
-      case 'Checkbox':
-        return <CheckItem key={node.id} label={node.label} lineThrough={node.lineThrough}
-          checked={Boolean(inputs.get(node.name) ?? saved.get(node.name) ?? node.initial)} onChange={value => change(node.name, value)} />
-      case 'RadioGroup': {
-        const labelId = `${source}-${node.id}`
-        return <div key={node.id} {...props(styles.layout, styles.field)}>
-          <span id={labelId} {...props(styles.label)}>{node.label}</span>
-          <SegmentedControl wrap labelledBy={labelId} options={node.options.map(value => ({ label: value, value }))}
-            value={String(inputs.get(node.name) ?? saved.get(node.name) ?? node.initial)} onChange={value => change(node.name, value)} />
-        </div>
-      }
+      default: return null
     }
   }
   return (
     <div data-testid="openui" aria-busy={false} {...props(styles.layout, styles.sheet)}>
-      {render(view.root)}
-      {current && <Button style={styles.action} disabled={edits.busy || invalid || !text || !!edits.preview}
-        onClick={() => {if (text) {edits.stage({ text, answerEdit: { id: current.id, revision: current.revision, changes } })}}}>
+      {rich ? <RichAnswer root={view.root} values={values} field={field} change={(name, value) => {
+        if (Array.isArray(value)) {setReset(reset + 1)}
+        change(name, value)
+      }} /> : render(view.root)}
+      {current && <Button style={styles.action} disabled={edits.busy || !ready || !!edits.preview}
+        onClick={() => {
+          const next = preview(current)
+          if (next) {edits.stage(next)}
+        }}>
         <Icon name="arrow-down" tone="inherit" />{t('compose.addEdits')}
       </Button>}
     </div>

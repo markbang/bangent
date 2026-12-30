@@ -1,4 +1,4 @@
-import { answerReaderHeader, encodeMemoryProject, memoryPageHeader, memoryProjectHeader } from '@bangent/protocol'
+import { answerReaderHeader, encodeMemoryProject, memoryPageHeader, memoryProjectHeader, richViewsHeader } from '@bangent/protocol'
 import type { ImageContent, MemoryChange, UiAnswer } from '@bangent/protocol';
 import { contextStorage } from 'hono/context-storage'
 import { isAnswerAction, isAnswerEdit, maxPromptLength } from '../pi/current-answer'
@@ -48,7 +48,7 @@ export function commandRoutes(app: AgentRoutes, { pi, attachments, sessions }: R
     const action = await readJson(c, 'Confirm one proposed change or undo it.')
     if (!isAnswerAction(action) || !submissionIdPattern.test(action.requestId)) {throw new ApiError(400, 'invalid-body', 'Send one proposal or undo reference and a request id.')}
     const live = await hostOf(c, row)
-    return c.json({ currentAnswer: await piCall(() => live.changeAnswer(action, language === 'zh')) })
+    return c.json({ currentAnswer: await piCall(() => live.changeAnswer(action, language === 'zh', c.req.header(richViewsHeader) === '1')) })
   })
 
   app.post('/api/sessions/:id/prompt', (c, next) => c.req.header('accept') === 'text/event-stream' ? scope(c, next) : next(), async (c) => {
@@ -79,7 +79,7 @@ export function commandRoutes(app: AgentRoutes, { pi, attachments, sessions }: R
         throw new ApiError(400, 'invalid-body', 'Send draft changes with an ordinary message, a request id and answerEdit mode. Commands cannot carry edits.')
       }
       if (!c.req.header(answerReaderHeader)) {throw new ApiError(403, 'not-owner', 'Submit changes from a signed-in page.')}
-      const saved = await piCall(() => live.editAnswer(answerEdit, requestId, text, others, images, ids))
+      const saved = await piCall(() => live.editAnswer(answerEdit, requestId, text, others, images, ids, c.req.header(richViewsHeader) === '1'))
       if (saved) {
         const matches = draftBase === undefined ? text.trim() && row.draft.trim() === text.trim()
           : new Bun.CryptoHasher('sha256').update(row.draft).digest('hex') === draftBase

@@ -1,6 +1,6 @@
 import { Button, Popover } from '@bangent/ui'
 import { create, props } from '@stylexjs/stylex'
-import { border, breakpoint, color, pointer, space, type } from '@bangent/ui/tokens.stylex'
+import { border, color, space, type } from '@bangent/ui/tokens.stylex'
 import type { SessionStats } from '@bangent/protocol'
 import { useI18n } from '../i18n/locale'
 import { cacheHitRate, contextText, formatCost, formatTokens } from './usage'
@@ -16,7 +16,7 @@ const styles = create({
     fontVariantNumeric: 'tabular-nums',
     boxSizing: 'border-box',
     flexShrink: 0,
-    inlineSize: { default: 'calc(13ch + 2 * 0.25rem)', [breakpoint.compact]: 'calc(5ch + 2 * 0.25rem)', [breakpoint.stack]: 'calc(5ch + 2 * 0.25rem)', [pointer.coarse]: 'calc(5ch + 2 * 0.25rem)' },
+    inlineSize: { default: 'calc(13ch + 2 * 0.25rem)', '@container (max-width: 24em)': 'calc(5ch + 2 * 0.25rem)' },
     justifyContent: 'flex-end',
   },
   full: {

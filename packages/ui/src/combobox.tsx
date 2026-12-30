@@ -82,7 +82,7 @@ const styles = create({
     paddingInline: space.sm,
     borderBlockEndWidth: focus.width,
     borderBlockEndStyle: 'solid',
-    borderBlockEndColor: { default: 'transparent', ':has(input:focus-visible)': color.ink3 },
+    borderBlockEndColor: { default: 'transparent', ':has(input:focus-visible)': color.iris },
   },
   searchInput: { flex: 1, paddingInline: 0 },
   caption: { flexShrink: 0, maxWidth: '45%', overflow: 'hidden', textOverflow: 'ellipsis', fontSize: type.captionSize, color: color.ink3, whiteSpace: 'nowrap' },
@@ -91,7 +91,7 @@ const styles = create({
     justifyContent: 'flex-start',
     gap: space.sm,
     paddingInlineEnd: space.md,
-    borderRadius: radius.sm,
+    borderRadius: radius.md,
   },
   cursor: {
     backgroundColor: color.surface2,

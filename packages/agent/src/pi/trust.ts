@@ -29,6 +29,15 @@ export class ProjectTrust {
     return { cwd, ...(parent !== resolve(cwd) && { parent }) }
   }
 
+  /** A saved refusal is not a pending question, but it still bars project memory. */
+  async allowsMemory(cwd: string): Promise<boolean> {
+    const { hasTrustRequiringProjectResources, ProjectTrustStore } = await pi()
+    const decision = new ProjectTrustStore(this.agentDir).get(cwd)
+    if (decision !== null) {return decision}
+    const setting = this.defaultTrust()
+    return setting === 'always' || (setting !== 'never' && !hasTrustRequiringProjectResources(cwd))
+  }
+
   async forget(cwd: string): Promise<void> {
     const { ProjectTrustStore } = await pi()
     new ProjectTrustStore(this.agentDir).set(cwd, null)

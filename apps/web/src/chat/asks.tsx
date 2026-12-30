@@ -46,7 +46,7 @@ const styles = create({
     borderWidth: border.hairline,
     borderStyle: 'solid',
     borderColor: color.hairline,
-    borderRadius: radius.lg,
+    borderRadius: { default: radius.x3l, [breakpoint.compact]: radius.x2l },
   },
   head: { display: 'flex', alignItems: 'baseline', gap: space.md, minWidth: 0 },
   question: {
@@ -68,7 +68,7 @@ const styles = create({
     paddingInlineStart: space.md,
     borderInlineStartWidth: border.rule,
     borderInlineStartStyle: 'solid',
-    borderInlineStartColor: color.fieldEdge,
+    borderInlineStartColor: color.hairline,
     whiteSpace: 'pre-wrap',
     overflowWrap: 'anywhere',
     fontSize: type.bodySize,

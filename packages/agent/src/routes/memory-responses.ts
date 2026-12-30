@@ -1,6 +1,5 @@
 import type { FirstMemoryFrame, MemoryCheck, PromptAnswer } from '@bangent/protocol'
-import { noticeLine } from '../follow-ups/notice'
-import { maskMemory } from '../pi/codex-memory'
+import { memoryTitle } from './project-memory'
 import type { FirstMemory } from '../pi/first-memory'
 import type { ProjectMemory } from '../pi/project-memory'
 import type { ProjectBrief } from '../projects/project-brief'
@@ -70,8 +69,8 @@ export function memoryResponses(memory: ProjectMemory | undefined, redact: (text
                 const title = source && project.privateChatTitle(source)
                 if (!source || title === undefined) {close(); return}
                 offered.set(item.source, source)
-                const safe = noticeLine(maskMemory(redact(title))).replaceAll(/\bsk-[\w-]{12,}/gi, '[redacted]')
-                if (safe && safe !== 'Untitled') {item.title = safe}
+                const safe = memoryTitle(title, redact)
+                if (safe) {item.title = safe}
               }
               value.canForget = true
             }

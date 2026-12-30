@@ -77,6 +77,10 @@ function terms(text: string) {
   return [...words].sort((a, b) => b.length - a.length).slice(0, 8)
 }
 
+export type MemoryReview =
+  | { revision: number; reader: string; started: number }
+  | { current: (snapshot: ReturnType<CodexMemory['inspect']>) => boolean; reader?: never }
+
 export class CodexMemory {
   readonly #store: Store
 
@@ -94,11 +98,29 @@ export class CodexMemory {
       WHERE scope = ? AND session IN ('', ?)`).get(scope, id).cutoff ?? 0
   }
 
-  forget(scope: string, sessionId?: string, reviewed?: { revision: number; reader: string; started: number }) {
+  /** Everything still eligible for recall, including summary inputs and records outside the prompt budget. */
+  inspect(scope: string) {
+    const { records } = this.#store
+    const current = records.list(scope)
+    if (!current.length) {return}
+    const { revision, summary, inputs } = records.state(scope)
+    const paths = new Set(current.map(record => record.path))
+    const dependencies = Object.keys(inputs)
+    if (summary && (!dependencies.length || !dependencies.every(path => paths.has(path)))) {
+      throw new Error('Cannot verify the project summary.')
+    }
+    const sources = current.map(record => ({
+      id: record.source.sessionId, at: record.generatedAtMs, excerpt: record.body,
+      integrated: !!summary && Object.hasOwn(inputs, record.path),
+    })).sort((a, b) => b.at - a.at)
+    return { revision, summary, sources }
+  }
+
+  forget(scope: string, sessionId?: string, reviewed?: MemoryReview) {
     const { database, records, scopes } = this.#store
     if (!reviewed && !sessionId) {records.reset(scope); return}
     return database.transaction(() => {
-      if (reviewed && records.state(scope).revision !== reviewed.revision) {return}
+      if (reviewed && ('current' in reviewed ? !reviewed.current(this.inspect(scope)) : records.state(scope).revision !== reviewed.revision)) {return}
       const affected = records.list(scope, 0).filter(record => !sessionId || record.source.sessionId === sessionId)
       if (!affected.length) {return}
       const now = Date.now()
@@ -108,7 +130,7 @@ export class CodexMemory {
           ON CONFLICT(scope, session) DO UPDATE SET cutoff = MAX(cutoff, excluded.cutoff)`)
         fence.run(scope, sessionId ?? '', now)
         // The answer to this very first prompt can repeat the forgotten fact, even after the click.
-        if (sessionId) {fence.run(scope, reviewed.reader, reviewed.started)}
+        if (sessionId && reviewed.reader) {fence.run(scope, reviewed.reader, reviewed.started)}
       }
       for (const record of affected) {records.remove(scope, record.id)}
       records.changed(scope, true)

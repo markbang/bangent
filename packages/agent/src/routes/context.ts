@@ -26,7 +26,7 @@ export type RouteDeps = {
   deleted: DeletedSessions
 }
 
-const sessionIdPattern = /^[A-Za-z0-9_-]{1,80}$/
+export const sessionIdPattern = /^[A-Za-z0-9_-]{1,80}$/
 
 /** The `:id` of a session route, checked before it reaches a query. */
 export function sessionIdOf(c: Context<AgentEnv>): string {

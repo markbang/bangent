@@ -3,7 +3,14 @@ import type { SessionView } from '@bangent/sdk';
 
 export const specimenCopy = {
   en: {
-    theme: 'Appearance', back: 'Back to chat', light: 'Light', dark: 'Dark', ink: 'Text', paper: 'Canvas', iris: 'Focus', ember: 'Attention',
+    theme: 'Appearance', back: 'Back to chat', light: 'Light', dark: 'Dark',
+    paper: 'Canvas', surface: 'Work', surface2: 'Inset', surfacePressed: 'Pressed',
+    ink: 'Text', ink2: 'Label', ink3: 'Metadata', iris: 'Focus', ember: 'Attention', ok: 'Success', bad: 'Error',
+    heat: 'Activity', low: 'Less', high: 'More',
+    worksheet: 'Print run', chart: 'Chart', notes: 'Notes', editions: 'Editions', step: 'Step of 1', proofs: 'Include a proof of each print',
+    design: 'Design', format: 'Chart type', sheets: 'Sheets by design', titleLabel: 'Chart title', noteHint: 'Paper, ink, drying time…',
+    prints: ['Heron', 'Moss', 'Iris', 'Cloud', 'Dune', 'Fern'],
+    chartTypes: { bar: 'Bar', line: 'Line', area: 'Area', pie: 'Pie', donut: 'Ring' },
     controls: 'Controls', file: 'File', noFiles: 'No files', show: 'Show options', clear: 'Clear', fileHint: 'Find a file',
     review: 'Review diff', close: 'Close', apply: 'Apply', applied: 'Applied', undo: 'Undo', diff: 'Diff', terminal: 'Terminal',
     commands: 'Commands', commandHint: 'Type a command or a file…',
@@ -12,7 +19,14 @@ export const specimenCopy = {
     typeRoles: { title: 'Page title', heading: 'Heading', body: 'Body', label: 'Label' },
   },
   zh: {
-    theme: '外观', back: '返回对话', light: '浅色', dark: '深色', ink: '文字', paper: '画布', iris: '焦点', ember: '提醒',
+    theme: '外观', back: '返回对话', light: '浅色', dark: '深色',
+    paper: '画布', surface: '工作面', surface2: '内嵌', surfacePressed: '按压',
+    ink: '正文', ink2: '标签', ink3: '辅助信息', iris: '焦点', ember: '提醒', ok: '成功', bad: '错误',
+    heat: '活跃度', low: '少', high: '多',
+    worksheet: '版画印制单', chart: '图表', notes: '备注', editions: '印次', step: '每次 1', proofs: '每款多印一张留样',
+    design: '图版', format: '图表类型', sheets: '印张分布', titleLabel: '图表标题', noteHint: '纸张、油墨、晾干时间…',
+    prints: ['飞鸟', '苔藓', '鸢尾', '流云', '沙丘', '山蕨'],
+    chartTypes: { bar: '柱状', line: '折线', area: '面积', pie: '饼图', donut: '环形' },
     controls: '控件', file: '文件', noFiles: '没有匹配的文件', show: '显示选项', clear: '清除', fileHint: '查找文件',
     review: '查看差异', close: '关闭', apply: '应用', applied: '已应用', undo: '撤销', diff: '差异', terminal: '终端',
     commands: '命令', commandHint: '输入命令或文件名…',

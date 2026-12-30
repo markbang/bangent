@@ -1,8 +1,8 @@
 import { create, props } from '@stylexjs/stylex'
 import { Checkbox, CheckboxIndicator } from '@ui-sdk/react/checkbox'
 import { Icon } from './icons'
-import { focusRing, surface } from './styles'
-import { color, size, space } from './tokens.stylex'
+import { focusRing } from './styles'
+import { border, color, radius, size, space } from './tokens.stylex'
 
 const styles = create({
   row: {
@@ -21,7 +21,11 @@ const styles = create({
     cursor: 'pointer',
     overflowWrap: 'anywhere',
   },
-  box: { display: 'grid', placeItems: 'center', width: '1.125rem', height: '1.125rem', flexShrink: 0, color: color.iris },
+  box: {
+    display: 'grid', placeItems: 'center', width: '1.125rem', height: '1.125rem', flexShrink: 0,
+    borderWidth: border.hairline, borderStyle: 'solid', borderColor: color.fieldEdge, borderRadius: radius.sm,
+    backgroundColor: color.surface, color: color.iris,
+  },
   boxOnly: { justifyContent: 'center', minWidth: size.touchTarget, WebkitTapHighlightColor: 'transparent', cursor: { default: 'pointer', ':disabled': 'default' } },
   selected: { backgroundColor: color.iris, borderColor: color.iris, color: color.onIris },
   inactive: { borderColor: color.hairline },
@@ -40,7 +44,7 @@ export function CheckItem({ label, checked, lineThrough, hideLabel, describedBy,
   return (
     <Checkbox checked={checked} disabled={disabled} aria-label={hideLabel ? label : undefined} aria-describedby={describedBy}
       onCheckedChange={value => onChange(value === true)} {...props(styles.row, hideLabel && styles.boxOnly, focusRing.ring)}>
-      <span {...props(surface.field, styles.box, hideLabel && checked && styles.selected, hideLabel && disabled && styles.inactive)}><CheckboxIndicator><Icon name="check" tone="inherit" /></CheckboxIndicator></span>
+      <span {...props(styles.box, hideLabel && checked && styles.selected, hideLabel && disabled && styles.inactive)}><CheckboxIndicator><Icon name="check" tone="inherit" /></CheckboxIndicator></span>
       {!hideLabel && <span {...props(checked && lineThrough && styles.done)}>{label}</span>}
     </Checkbox>
   )

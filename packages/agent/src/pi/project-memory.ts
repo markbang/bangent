@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs'
 import type { ExtensionContext } from '@earendil-works/pi-coding-agent'
 import { CodexMemory, memoryScope } from './codex-memory'
+import type { MemoryReview } from './codex-memory'
 import type { ProjectBrief } from '../projects/project-brief'
 
 type Job = { scope: string; controller: AbortController }
@@ -73,7 +74,13 @@ export class ProjectMemory {
     this.#jobs.delete(id)
   }
 
-  forget(owner: string, cwd: string, sessionId?: string, reviewed?: { revision: number; reader: string; started: number }) {
+  inspect(project: ProjectBrief) {
+    if (this.#closed) {throw new Error('Project memory closed.')}
+    if (!existsSync(this.root)) {return}
+    return this.engine.inspect(memoryScope(project.owner, project.cwd))
+  }
+
+  forget(owner: string, cwd: string, sessionId?: string, reviewed?: MemoryReview) {
     const scope = memoryScope(owner, cwd)
     // Deletion still applies while generation and recall are switched off.
     const revision = existsSync(this.root) ? this.engine.forget(scope, sessionId, reviewed) : undefined

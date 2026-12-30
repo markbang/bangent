@@ -2,6 +2,7 @@ import { parseViewProgram, sameViewValue, validViewValue } from './view-program'
 import type { ViewValue } from './view-program'
 
 export const answerReaderHeader = 'x-bangent-answer-reader'
+export const richViewsHeader = 'x-bangent-rich-views'
 
 export type AnswerBase = { id: string; revision: string }
 export type AnswerChange = { name: string; value: ViewValue }
@@ -27,7 +28,7 @@ export function answerValueText(label: string, value: ViewValue): string {
 
 /** The same readable lines in the preview and the submitted Pi message. Never submit a partial edit. */
 export function answerEditText(current: CurrentAnswer, changes: Array<AnswerChange>): string {
-  const fields = parseViewProgram(current.program)?.fields
+  const fields = parseViewProgram(current.program, 'rich')?.fields
   if (!fields || !Array.isArray(changes) || changes.length > fields.length) {return ''}
   const seen = new Set<string>()
   const lines = []
