@@ -1,7 +1,7 @@
-import type { SessionListEntry, SessionListEvent, SessionSummary } from '@bangent/sdk'
+import type { SessionListEntry, SessionListEvent, SessionListPage, SessionSummary } from '@bangent/sdk'
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
 import { api } from '../api'
-import { readAborted } from '../api-fetch'
+import { actionSignal, readAborted } from '../api-fetch'
 import { warn } from '../warn'
 import {
   anyChannelRestarting,
@@ -39,6 +39,56 @@ export function createRemovalTracker() {
     },
     clear: () => removed.clear(),
   }
+}
+
+/** Show the latest choice immediately, but send opposite writes for one session in order. */
+export function createArchiveWrites(save: typeof api.sessions.setArchived) {
+  const pending = new Map<string, { target: boolean; landed: Promise<boolean> }>()
+  const echoes = new Map<string, boolean>()
+  let revision = 0
+  return {
+    revision: () => pending.size ? undefined : revision,
+    clear: () => echoes.clear(),
+    remove: (id: string) => echoes.delete(id),
+    observe(id: string, archived: boolean) {
+      // The ordered stream can trail both replies, or coalesce the two changes into one.
+      if (echoes.get(id) === archived) {echoes.delete(id)}
+      return pending.get(id)?.target ?? echoes.get(id) ?? archived
+    },
+    async set(id: string, target: boolean, current: boolean, permission: AbortSignal, show: (value: boolean, ids: ReadonlySet<string>) => void) {
+      const previous = pending.get(id)
+      if (previous?.target === target) {return undefined}
+      const send = async () => {
+        if (previous) {await previous.landed}
+        permission.throwIfAborted()
+        echoes.set(id, target)
+        return save(id, target)
+      }
+      const result = send()
+      // Pass the last confirmed state to the next write for rollback. Each caller still gets its own error.
+      const landed = result.then(saved => saved.archived === true, () => {
+        echoes.delete(id)
+        return previous?.landed ?? current
+      })
+      pending.set(id, { target, landed })
+      show(target, new Set(pending.keys()))
+      const confirmed = await landed
+      if (pending.get(id)?.landed === landed) {
+        pending.delete(id)
+        revision++
+        show(confirmed, new Set(pending.keys()))
+      }
+      return result
+    },
+  }
+}
+
+function withArchive(entry: SessionListEntry, archived: boolean): SessionListEntry {
+  if ((entry.archived === true) === archived) {return entry}
+  const updated = { ...entry }
+  if (archived) {updated.archived = true}
+  else {delete updated.archived}
+  return updated
 }
 
 /** What the rail shows: one project (none: all of them) and the search text. */
@@ -143,8 +193,7 @@ export function useSessionList(enabled: boolean) {
   const archivedRef = useRef(archived)
   const archivedCountRef = useRef(archivedCount)
   const archivedStateRef = useRef(archivedState)
-  const archivingRef = useRef(new Set<string>())
-  const optimisticArchive = useRef(new Map<string, boolean>())
+  const [archives] = useState(() => createArchiveWrites(api.sessions.setArchived))
   const viewRef = useRef(view)
   const more = useRef(false)
   const moreArchived = useRef(false)
@@ -168,6 +217,12 @@ export function useSessionList(enabled: boolean) {
       markRestarting('archived', false)
     }
   }, [markRestarting])
+
+  const applyCounts = useCallback((page: SessionListPage, revision: number | undefined) => {
+    if (revision === undefined || revision !== archives.revision()) {return}
+    setCounts(page.counts)
+    updateArchivedCount(page.archivedCount)
+  }, [archives, updateArchivedCount])
 
   const recordArchivedState = useCallback((id: string, value: boolean | undefined) => {
     if (value === undefined) {
@@ -209,6 +264,7 @@ export function useSessionList(enabled: boolean) {
     resyncAbort.current?.abort()
     const abort = new AbortController()
     const mine = ++generation.current
+    const revision = archives.revision()
     void retryWhileAgentRestarting(
       () => api.sessions.list({ scope: view.scope, q: view.q, limit: pageSize }, { signal: abort.signal }),
       {
@@ -223,8 +279,7 @@ export function useSessionList(enabled: boolean) {
         const page = result.value
         memory.listed(page.sessions)
         setLive((now) => ({ rows: merged(now.rows, page.sessions), cursor: page.nextCursor }))
-        setCounts(page.counts)
-        updateArchivedCount(page.archivedCount)
+        applyCounts(page, revision)
         setLoading(false)
         return
       }
@@ -234,7 +289,7 @@ export function useSessionList(enabled: boolean) {
       }
     })
     return () => abort.abort()
-  }, [enabled, ready, view, markRestarting, updateArchivedCount, memory])
+  }, [enabled, ready, view, markRestarting, archives, applyCounts, memory])
 
   useEffect(() => {
     if (!enabled || !ready || view === undefined || !archiveOpen) {return}
@@ -309,14 +364,14 @@ export function useSessionList(enabled: boolean) {
   const refreshCounts = useCallback((delayMs = 400) => {
     clearTimeout(countsTimer.current)
     const run = () => {
-      if (readAborted()) {return}
+      const revision = archives.revision()
+      if (readAborted() || revision === undefined) {return}
       void api.sessions
         .list({ limit: 1 })
         .then((page) => {
           if (readAborted()) {return}
           memory.listed(page.sessions)
-          setCounts(page.counts)
-          updateArchivedCount(page.archivedCount)
+          applyCounts(page, revision)
         })
         .catch((error: unknown) => {
           if (!readAborted() && !isAgentRestarting(error)) {warn('Reading the session counts failed', error)}
@@ -327,7 +382,7 @@ export function useSessionList(enabled: boolean) {
       return
     }
     countsTimer.current = setTimeout(run, delayMs)
-  }, [updateArchivedCount, memory])
+  }, [archives, applyCounts, memory])
   useEffect(() => () => {
     clearTimeout(countsTimer.current)
     resyncAbort.current?.abort()
@@ -341,6 +396,7 @@ export function useSessionList(enabled: boolean) {
     const abort = new AbortController()
     resyncAbort.current = abort
     const mine = generation.current
+    const revision = archives.revision()
     void retryWhileAgentRestarting(
       () => api.sessions.list({ scope: current.scope, q: current.q, limit: pageSize }, { signal: abort.signal }),
       {
@@ -354,8 +410,7 @@ export function useSessionList(enabled: boolean) {
       if (result.ok) {
         const page = result.value
         memory.listed(page.sessions)
-        setCounts(page.counts)
-        updateArchivedCount(page.archivedCount)
+        applyCounts(page, revision)
         setLive((now) => (now.cursor === null
           ? { rows: page.sessions, cursor: page.nextCursor }
           : { rows: resynced(now.rows, page.sessions), cursor: now.cursor }))
@@ -378,7 +433,7 @@ export function useSessionList(enabled: boolean) {
       sessionChanged(event.id, null)
       const wasArchived = archivedStateRef.current[event.id] ?? archivedRef.current.rows.some((row) => row.id === event.id)
       recordArchivedState(event.id, undefined)
-      optimisticArchive.current.delete(event.id)
+      archives.remove(event.id)
       setLive((page) => (page.rows.some((row) => row.id === event.id) ? { ...page, rows: page.rows.filter((row) => row.id !== event.id) } : page))
       setArchived((page) => (page.rows.some((row) => row.id === event.id) ? { ...page, rows: page.rows.filter((row) => row.id !== event.id) } : page))
       if (wasArchived) {updateArchivedCount(archivedCountRef.current - 1)}
@@ -387,9 +442,9 @@ export function useSessionList(enabled: boolean) {
     }
     const current = viewRef.current
     if (current === undefined) {return}
-    const { session } = event
-    sessionChanged(session.id, session)
-    const isArchived = session.archived === true
+    sessionChanged(event.session.id, event.session)
+    const isArchived = archives.observe(event.session.id, event.session.archived === true)
+    const session = withArchive(event.session, isArchived)
     const prevArchived = archivedStateRef.current[session.id] ?? (
       archivedRef.current.rows.some((row) => row.id === session.id)
         ? true
@@ -400,9 +455,7 @@ export function useSessionList(enabled: boolean) {
     recordArchivedState(session.id, isArchived)
     setLive((page) => placeIn(page, session, inLive(session, current)))
     setArchived((page) => placeIn(page, session, inArchive(session, current)))
-    if (optimisticArchive.current.get(session.id) === isArchived) {
-      optimisticArchive.current.delete(session.id)
-    } else if (prevArchived !== undefined && prevArchived !== isArchived) {
+    if (prevArchived !== undefined && prevArchived !== isArchived) {
       updateArchivedCount(archivedCountRef.current + (isArchived ? 1 : -1))
     }
     refreshCounts()
@@ -430,6 +483,7 @@ export function useSessionList(enabled: boolean) {
       },
       signal: abort.signal,
       onReady: () => {
+        archives.clear()
         if (listening.current) {resync()}
         listening.current = true
         setReady(true)
@@ -446,7 +500,7 @@ export function useSessionList(enabled: boolean) {
       document.removeEventListener('visibilitychange', onVisible)
       window.removeEventListener('online', onVisible)
     }
-  }, [enabled, markRestarting, removals, memory])
+  }, [enabled, markRestarting, removals, archives, memory])
 
   const rename = async (id: string, title: string) => {
     const token = Symbol()
@@ -464,61 +518,33 @@ export function useSessionList(enabled: boolean) {
     }
   }
 
-  const setArchivedSession = useCallback(async (id: string, nextArchived: boolean): Promise<SessionSummary | undefined> => {
-    if (archivingRef.current.has(id)) {return undefined}
-    archivingRef.current.add(id)
-    setArchivingIds(new Set(archivingRef.current))
-
-    const prevLive = liveRef.current
-    const prevArchived = archivedRef.current
-    const prevArchivedCount = archivedCountRef.current
-    const prevKnown = archivedStateRef.current[id]
-    const existing = prevLive.rows.find((row) => row.id === id) ?? prevArchived.rows.find((row) => row.id === id)
-    const wasArchived = prevKnown ?? (existing ? existing.archived === true : !nextArchived)
-    const changed = wasArchived !== nextArchived
-
-    if (changed) {
-      optimisticArchive.current.set(id, nextArchived)
-      recordArchivedState(id, nextArchived)
-      updateArchivedCount(prevArchivedCount + (nextArchived ? 1 : -1))
-      if (existing) {
-        const updated = { ...existing }
-        if (nextArchived) {updated.archived = true}
-        else {delete updated.archived}
-        const currentView = viewRef.current
-        if (currentView !== undefined) {
-          setLive((page) => placeIn(page, updated, inLive(updated, currentView)))
-          setArchived((page) => placeIn(page, updated, inArchive(updated, currentView)))
+  const setArchivedSession = useCallback((id: string, nextArchived: boolean) => {
+    const row = () => liveRef.current.rows.find((entry) => entry.id === id) ?? archivedRef.current.rows.find((entry) => entry.id === id)
+    const initial = row()
+    const wasArchived = archivedStateRef.current[id] ?? (initial ? initial.archived === true : !nextArchived)
+    return archives.set(id, nextArchived, wasArchived, actionSignal(), (value, ids) => {
+      setArchivingIds(ids)
+      const previous = ids.has(id) ? wasArchived : archivedStateRef.current[id]
+      if (previous !== undefined && previous !== value) {
+        recordArchivedState(id, value)
+        updateArchivedCount(archivedCountRef.current + (value ? 1 : -1))
+        const existing = row() ?? initial
+        const current = viewRef.current
+        if (existing && current) {
+          const updated = withArchive(existing, value)
+          setLive((page) => placeIn(page, updated, inLive(updated, current)))
+          setArchived((page) => placeIn(page, updated, inArchive(updated, current)))
         }
-        if (existing.hasMessages) {
-          setCounts((current) => ({
-            ...current,
-            [existing.project]: Math.max(0, (current[existing.project] ?? 0) + (nextArchived ? -1 : 1)),
+        if (existing?.hasMessages) {
+          setCounts((counts) => ({
+            ...counts,
+            [existing.project]: Math.max(0, (counts[existing.project] ?? 0) + (value ? -1 : 1)),
           }))
         }
       }
-    }
-
-    try {
-      const saved = await api.sessions.setArchived(id, nextArchived)
-      recordArchivedState(id, saved.archived === true)
-      refreshCounts(0)
-      return saved
-    } catch (error) {
-      if (changed) {
-        optimisticArchive.current.delete(id)
-        recordArchivedState(id, prevKnown)
-        setLive(prevLive)
-        setArchived(prevArchived)
-        updateArchivedCount(prevArchivedCount)
-        refreshCounts(0)
-      }
-      throw error
-    } finally {
-      archivingRef.current.delete(id)
-      setArchivingIds(new Set(archivingRef.current))
-    }
-  }, [recordArchivedState, refreshCounts, updateArchivedCount])
+      if (!ids.size) {refreshCounts(0)}
+    })
+  }, [archives, recordArchivedState, refreshCounts, updateArchivedCount])
 
   // Empty sessions are absent on a fresh page. Supply only known first prompts, never extra search results.
   const unconfirmed = new Map<string, string>()
