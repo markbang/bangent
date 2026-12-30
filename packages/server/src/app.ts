@@ -350,8 +350,13 @@ export function createChatApp({ auth, access, agent, diagnosticsTimeoutMs = DEFA
     const page = memoryPage(c.req.raw, login)
     c.header('cache-control', 'private, no-store')
     if (!page) {return c.body(null, 409)}
-    const response = await agent(c.req.raw, owner, page)
-    if (auth.authenticate(login)?.user.id !== owner || auth.ownerId() !== owner) {return c.body(null, 409)}
+    const proof = await readJson(c, 'Send a memory check or confirmation.')
+    const current = () => auth.authenticate(login)?.user.id === owner && auth.ownerId() === owner
+    if (!current()) {return c.body(null, 409)}
+    const response = await agent(new Request(c.req.url, {
+      method: 'POST', body: JSON.stringify(proof), headers: { 'content-type': 'application/json' }, signal: c.req.raw.signal,
+    }), owner, page)
+    if (!current()) {return c.body(null, 409)}
     return response
   })
 

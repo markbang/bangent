@@ -191,11 +191,13 @@ export function encodeMemoryProject(project: string) {
   if (!project) {return}
   try {return encodeURIComponent(project)} catch {return}
 }
-export type MemoryExcerpt = { source: string; at: number; excerpt: string }
-export type AutomaticMemory = { summary: string; pending: Array<MemoryExcerpt>; matches: Array<MemoryExcerpt> }
-export type FirstMemoryResult = { status: 'available'; memory: AutomaticMemory } | { status: 'empty' } | { status: 'unavailable' }
+export type MemoryExcerpt = { source: string; at: number; excerpt: string; title?: string }
+export type AutomaticMemory = { summary: string; pending: Array<MemoryExcerpt>; matches: Array<MemoryExcerpt>; canForget?: true }
+export type MemoryChange = { action: 'forget'; source: string } | { action: 'clear' }
+export type MemoryCheck = { check: string; change?: MemoryChange } | { confirm: string; commit?: string }
+export type FirstMemoryResult = { status: 'available'; memory: AutomaticMemory } | { status: 'empty'; canClear?: true } | { status: 'unavailable' }
 /** Exclusive to the initiating POST. Checks and heartbeats never carry the memory again. */
-export type FirstMemoryFrame = PromptAnswer | FirstMemoryResult | { check: string } | { heartbeat: true }
+export type FirstMemoryFrame = PromptAnswer | FirstMemoryResult | { check: string; commit?: string; remaining?: boolean } | { heartbeat: true }
 
 /**
  * A `!` command: runs in the session's directory and, unless excluded, reaches the model with the next prompt. `requestId`

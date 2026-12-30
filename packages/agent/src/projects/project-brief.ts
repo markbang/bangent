@@ -11,6 +11,11 @@ export class ProjectBrief {
       AND shared = 0 AND archived = 0 AND deleted_at IS NULL`).get(this.owner, this.cwd, sessionId)?.created_at
   }
 
+  privateChatTitle(sessionId: string) {
+    return this.db.query<{ title: string }, [string, string, string]>(`SELECT title FROM sessions WHERE user_id = ? AND cwd = ? AND session_id = ?
+      AND shared = 0 AND archived = 0 AND deleted_at IS NULL`).get(this.owner, this.cwd, sessionId)?.title
+  }
+
   privateChat(sessionId: string) {
     return this.privateChatCreatedAt(sessionId) !== undefined
   }

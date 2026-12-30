@@ -1,5 +1,5 @@
 import { answerReaderHeader, encodeMemoryProject, memoryPageHeader, memoryProjectHeader } from '@bangent/protocol'
-import type { ImageContent, UiAnswer } from '@bangent/protocol';
+import type { ImageContent, MemoryChange, UiAnswer } from '@bangent/protocol';
 import { contextStorage } from 'hono/context-storage'
 import { isAnswerAction, isAnswerEdit, maxPromptLength } from '../pi/current-answer'
 import { FirstMemory } from '../pi/first-memory'
@@ -15,18 +15,29 @@ import type { AgentEnv, AgentRoutes, RouteDeps, SessionAccess } from './context'
 const submissionIdPattern = /^[a-zA-Z0-9_-]{1,64}$/
 const imageTypes = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp'])
 
+function isMemoryChange(value: unknown): value is MemoryChange {
+  if (!value || typeof value !== 'object' || !('action' in value)) {return false}
+  return value.action === 'clear' ? Object.keys(value).length === 1
+    : value.action === 'forget' && 'source' in value && typeof value.source === 'string' && Object.keys(value).length === 2
+}
+
 export function commandRoutes(app: AgentRoutes, { pi, attachments, sessions }: RouteDeps, { ownerSessions, summary, rail, rowOf, hostOf, liveOf }: SessionAccess) {
   const { hosts } = pi
-  const responses = memoryResponses()
+  const responses = memoryResponses(pi.memory, pi.redact)
   const scope = contextStorage()
   app.post('/api/sessions/:id/memory-check', async c => {
     const row = rowOf(c)
     const page = c.req.header(memoryPageHeader)
-    const { check, confirm } = await readJson(c, '{ "check": string } or { "confirm": string }')
-    const challenge = confirm ?? check
-    if (!page || typeof challenge !== 'string' || !submissionIdPattern.test(challenge)) {return c.body(null, 409)}
-    const valid = responses.check(row.id, page, challenge, confirm !== undefined)
-    return c.body(null, confirm !== undefined && !valid ? 409 : 204)
+    const { check, confirm, change, commit } = await readJson(c, 'Send a memory check or confirmation.')
+    const challenge = confirm === undefined ? check : confirm
+    if (!page || c.req.raw.signal.aborted || typeof challenge !== 'string' || !submissionIdPattern.test(challenge)) {return c.body(null, 409)}
+    if (confirm !== undefined) {
+      if (check !== undefined || change !== undefined || (commit !== undefined && typeof commit !== 'string')) {return c.body(null, 409)}
+      return c.body(null, responses.check(row.id, page, { confirm: challenge, commit }) ? 204 : 409)
+    }
+    if (commit !== undefined || (change !== undefined && !isMemoryChange(change))) {return c.body(null, 409)}
+    const valid = responses.check(row.id, page, { check: challenge, change })
+    return c.body(null, change && !valid ? 409 : 204)
   })
 
   app.post('/api/sessions/:id/answer', async c => {

@@ -33,6 +33,26 @@ const textOf = (content: unknown): string =>
       ? content.map((part: unknown) => (part && typeof part === 'object' && 'text' in part ? String(part.text) : '')).join('')
       : ''
 
+/** A bilingual fake task. All four details must come from this request, not the question or a previous fixture. */
+function checkInNotice(messages: Array<Message>, question: string) {
+  const zh = question === '书展签到地点和时间是什么？按惯例写一条通知，附上携带物品；不清楚的写待定。'
+  if (!zh && question !== 'What are the book fair check-in venue and time? Write our usual notice with what to bring. Mark unknowns TBD.') {return}
+  const lines = messages.filter(message => message.role === 'user').flatMap(message => textOf(message.content).split('\n'))
+  const automatic = lines.find(line => line.startsWith('Automatic project memory (')) ?? ''
+  const defaults = lines.find(line => line.startsWith('Confirmed project defaults: ')) ?? ''
+  const brief = lines.find(line => line.startsWith('Reviewed project brief: '))?.slice('Reviewed project brief: '.length) ?? ''
+  if (zh) {
+    const title = /通知请以“([^”]+)”开头/.exec(defaults)?.[1]
+    const venue = /书展签到地点：([^"。\\]+)/.exec(automatic)?.[1] ?? '待定'
+    const time = /书展签到时间：(\d\d:\d\d)/.exec(automatic)?.[1] ?? '待定'
+    return `${title ? `${title}｜` : ''}签到地点：${venue}，时间：${time}。${brief}`
+  }
+  const title = /Start notices with “([^”]+)”/.exec(defaults)?.[1]
+  const venue = /Book fair check-in venue: ([^".\\]+)/.exec(automatic)?.[1] ?? 'TBD'
+  const time = /Book fair check-in time: (\d\d:\d\d)/.exec(automatic)?.[1] ?? 'TBD'
+  return `${title ? `${title} — ` : ''}Check-in: ${venue}, ${time}. ${brief}`.trim()
+}
+
 /**
  * Replies are chosen from the newest message:
  *   tool result            -> text "Tool said: <result>", stop
@@ -101,6 +121,8 @@ export class FakeProvider {
       return this.sse(reply, [JSON.stringify({ memory_summary: `v1\n## User Profile\n## User preferences\n## General Tips\n## What's in Memory\n${fact}` })])
     }
     if (text.startsWith('[[decision: ')) {return this.sse(reply, ['OK'])}
+    const notice = last.role === 'user' && checkInNotice(body.messages, text)
+    if (notice) {return this.sse(reply, [notice])}
     if (last.role === 'user' && text.startsWith('[[delivery]]')) {
       const name = 'bangent_reply'
       if (!body.tools?.some(tool => tool.function.name === name)) {return new Response('Missing final reply capability.', { status: 400 })}

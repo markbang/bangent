@@ -5,7 +5,7 @@ import type { ProjectBrief } from '../projects/project-brief'
 import type { ProjectMemory } from './project-memory'
 
 export const automaticPrefix = 'Automatic project memory (may be outdated; prefer the reviewed brief and newer evidence): '
-type Capture = { result: FirstMemoryResult; sources: Array<string>; expires: number }
+type Capture = { result: FirstMemoryResult; sources: Array<string>; expires: number; revision?: number }
 const unavailable: Capture = { result: { status: 'unavailable' }, sources: [], expires: 0 }
 
 /** The POST's async call chain, not the last prompt seen by this Pi. */
@@ -64,7 +64,7 @@ export class FirstMemory {
           return
         }
         const memory = { summary: raw.summary, pending: raw.pending, matches: raw.matches }
-        this.#capture?.resolve({ result: { status: 'available', memory }, sources, expires })
+        this.#capture?.resolve({ result: { status: 'available', memory }, sources, expires, revision: recall.revision })
       } catch {
         this.finish()
       }

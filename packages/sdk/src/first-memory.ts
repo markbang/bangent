@@ -1,7 +1,11 @@
-import type { FirstMemoryFrame, FirstMemoryResult, PromptAnswer } from '@bangent/protocol'
+import type { FirstMemoryFrame, FirstMemoryResult, MemoryChange, MemoryCheck, PromptAnswer } from '@bangent/protocol'
 
 /** Keep only on the starting page. Each open requires proof on the still-live submission stream. */
-export type MemoryView = { open(): Promise<FirstMemoryResult> }
+export type MemoryView = {
+  open(): Promise<FirstMemoryResult>
+  /** Only after confirmation. Returns the surviving part of this page's original capture, never a new lookup. */
+  change?(change: MemoryChange): Promise<FirstMemoryResult>
+}
 export type MemoryPage = { project: string; signal: AbortSignal; update(view: MemoryView | undefined): void }
 
 type Frames = AsyncGenerator<{ record: FirstMemoryFrame }>
@@ -27,11 +31,11 @@ export async function submissionAnswer(frames: Frames, page: MemoryPage, reader:
 
 export async function observeMemory(
   frames: Frames, page: MemoryPage, reader: AbortController,
-  check: (body: { check: string } | { confirm: string }) => Promise<void>,
+  check: (body: MemoryCheck) => Promise<void>,
 ) {
   const unavailable = { status: 'unavailable' } as const
   let result: FirstMemoryResult | undefined
-  let pending: { challenge: string; sent: Promise<void>; finish: (value: FirstMemoryResult) => void } | undefined
+  let pending: { challenge: string; change?: MemoryChange; sent: Promise<void>; finish: (value: FirstMemoryResult) => void } | undefined
   let timeout: ReturnType<typeof setTimeout> | undefined
   let silence: ReturnType<typeof setTimeout> | undefined
   const close = () => {
@@ -50,28 +54,38 @@ export async function observeMemory(
     silence = setTimeout(close, silenceMs)
   }
   // An in-flight echo proves only past visibility. Revalidate after receipt while still reading EOF and revocations.
-  const confirm = async (challenge: string) => {
+  const confirm = async ({ check: challenge, commit, remaining }: Extract<FirstMemoryFrame, { check: string }>) => {
     if (!pending || challenge !== pending.challenge) {return}
-    await pending.sent
+    const { change, sent } = pending
+    await sent
     if (pending?.challenge !== challenge) {return}
-    await check({ confirm: challenge })
+    if (!!change !== !!commit) {close(); return}
+    await check({ confirm: challenge, commit })
     if (pending?.challenge !== challenge || !result || reader.signal.aborted) {return}
+    if (change) {
+      if (change.action === 'forget' && result.status === 'available') {
+        const matches = result.memory.matches.filter(item => item.source !== change.source)
+        const retained = result.memory.pending.filter(item => item.source !== change.source)
+        result = matches.length || retained.length
+          ? { status: 'available', memory: { summary: '', matches, pending: retained, canForget: true } }
+          : remaining ? { status: 'empty', canClear: true } : { status: 'empty' }
+      } else {result = { status: 'empty' }}
+    }
     clearTimeout(timeout)
     pending.finish(result)
     pending = undefined
   }
-  const view: MemoryView = {
-    open() {
-      if (!result || reader.signal.aborted) {return Promise.resolve(unavailable)}
-      pending?.finish(unavailable)
-      clearTimeout(timeout)
-      const challenge = crypto.randomUUID()
-      return new Promise(resolve => {
-        pending = { challenge, sent: check({ check: challenge }).catch(close), finish: resolve }
-        timeout = setTimeout(close, silenceMs)
-      })
-    },
+  const prove = (change?: MemoryChange): Promise<FirstMemoryResult> => {
+    if (!result || reader.signal.aborted || pending?.change || (change && pending)) {return Promise.resolve(unavailable)}
+    pending?.finish(unavailable)
+    clearTimeout(timeout)
+    const challenge = crypto.randomUUID()
+    return new Promise(resolve => {
+      pending = { challenge, change, sent: check({ check: challenge, change }).catch(close), finish: resolve }
+      timeout = setTimeout(close, silenceMs)
+    })
   }
+  const view: MemoryView = { open: () => prove() }
   if (page.signal.aborted) {close(); return}
   page.signal.addEventListener('abort', close, { once: true })
   listen()
@@ -82,9 +96,10 @@ export async function observeMemory(
       if ('status' in record) {
         if (result || record.status === 'unavailable') {return}
         result = record
+        if (record.status === 'available' && record.memory.canForget) {view.change = change => prove({ ...change })}
         page.update(view)
       } else if ('check' in record && result) {
-        void confirm(record.check).catch(close)
+        void confirm(record).catch(close)
       } else if (!('heartbeat' in record) || record.heartbeat !== true) {return}
     }
   } finally {

@@ -17,15 +17,21 @@ type Source = { id: string; sessionId: string; file: string; cwd: string; leafId
 type Memory = { id: string; source: Source; path: string; body: string; generatedAtMs: number; expiresAtMs: number | null }
 type Store = {
   close(): void
-  database: { transaction(run: () => void): void }
+  database: {
+    transaction<T>(run: () => T): T
+    prepare(sql: string): {
+      run(...args: Array<string | number>): void
+      get(...args: Array<string | number>): { cutoff: number | null }
+    }
+  }
   scopes: {
     bumpEpoch(scope: string, now: number, heartbeat: boolean): void
     getSettings(scope: string): Settings
     saveSettings(scope: string, value: Settings): Settings
   }
   records: {
-    list(scope: string): Array<Memory>
-    state(scope: string): { summary: string; inputs: Record<string, string> }
+    list(scope: string, now?: number): Array<Memory>
+    state(scope: string): { revision: number; summary: string; inputs: Record<string, string> }
     remove(scope: string, id: string): void
     changed(scope: string, invalidate: boolean): void
     publish(scope: string, now: number): void
@@ -48,6 +54,8 @@ type Reader = {
 const MemoryStore = await load<new (root: string) => Store>('store/memory-store.js', 'MemoryStore')
 const MemoryReader = await load<new (store: Store, scope: string) => Reader>('retrieval/reader.js', 'MemoryReader')
 const runPipeline = await load<Pipeline>('pipeline/stages.js', 'runPipeline')
+const createMemoryMasker = await load<() => (text: string) => string>('safety.js', 'createMemoryMasker')
+export const maskMemory = createMemoryMasker()
 
 const hash = (value: string) => new Bun.CryptoHasher('sha256').update(value).digest('hex')
 export const memoryScope = (owner: string, cwd: string) => `workspace-${hash(JSON.stringify([owner, cwd])).slice(0, 24)}`
@@ -74,22 +82,39 @@ export class CodexMemory {
 
   constructor(root: string) {
     this.#store = new MemoryStore(root)
+    // A Bangent-owned table in the same transaction as the upstream records. No transcript data.
+    this.#store.database.prepare(`CREATE TABLE IF NOT EXISTS bangent_memory_cutoffs (
+      scope TEXT NOT NULL, session TEXT NOT NULL, cutoff INTEGER NOT NULL, PRIMARY KEY(scope, session))`).run()
   }
 
   close() {this.#store.close()}
 
-  forget(scope: string, sessionId?: string) {
-    const { records, scopes } = this.#store
-    if (!sessionId) {records.reset(scope); return}
-    const affected = records.list(scope).filter(record => record.source.sessionId === sessionId)
-    if (!affected.length) {return}
-    // Invalidate the summary and outstanding leases atomically. Unlike revise(null),
-    // this allows a restored chat to contribute new turns later.
-    this.#store.database.transaction(() => {
+  cutoff(scope: string, id: string) {
+    return this.#store.database.prepare(`SELECT MAX(cutoff) AS cutoff FROM bangent_memory_cutoffs
+      WHERE scope = ? AND session IN ('', ?)`).get(scope, id).cutoff ?? 0
+  }
+
+  forget(scope: string, sessionId?: string, reviewed?: { revision: number; reader: string; started: number }) {
+    const { database, records, scopes } = this.#store
+    if (!reviewed && !sessionId) {records.reset(scope); return}
+    return database.transaction(() => {
+      if (reviewed && records.state(scope).revision !== reviewed.revision) {return}
+      const affected = records.list(scope, 0).filter(record => !sessionId || record.source.sessionId === sessionId)
+      if (!affected.length) {return}
+      const now = Date.now()
+      if (reviewed) {
+        // reset() tombstones whole sessions, including future turns. Fence only the old turns instead.
+        const fence = database.prepare(`INSERT INTO bangent_memory_cutoffs VALUES (?, ?, ?)
+          ON CONFLICT(scope, session) DO UPDATE SET cutoff = MAX(cutoff, excluded.cutoff)`)
+        fence.run(scope, sessionId ?? '', now)
+        // The answer to this very first prompt can repeat the forgotten fact, even after the click.
+        if (sessionId) {fence.run(scope, reviewed.reader, reviewed.started)}
+      }
       for (const record of affected) {records.remove(scope, record.id)}
       records.changed(scope, true)
-      scopes.bumpEpoch(scope, Date.now(), false)
-      records.publish(scope, Date.now())
+      scopes.bumpEpoch(scope, now, false)
+      records.publish(scope, now)
+      return records.state(scope).revision
     })
   }
 
@@ -111,7 +136,7 @@ export class CodexMemory {
     }).sort((a, b) => b.hit.matched_queries.length - a.hit.matched_queries.length || b.record.generatedAtMs - a.record.generatedAtMs)
       .slice(0, 4)
     if (matches.length) {records.markUsed(scope, matches.map(({ record }) => record.path))}
-    const { summary, inputs } = records.state(scope)
+    const { summary, inputs, revision } = records.state(scope)
     const pending = current.filter(record => !summary || !Object.hasOwn(inputs, record.path))
       .sort((a, b) => b.generatedAtMs - a.generatedAtMs).slice(0, 3)
       .map(record => excerpt(record, record.body.slice(0, 600)))
@@ -121,7 +146,7 @@ export class CodexMemory {
     const known = (!summary || (dependencies.length > 0 && dependencies.every(path => byPath.has(path)))) &&
       current.every(record => typeof record.source?.sessionId === 'string')
     return {
-      history,
+      history, revision,
       sources: known ? [...new Set(current.map(record => record.source.sessionId))] : undefined,
       expires: current.reduce((at, record) => Math.min(at, record.expiresAtMs ?? Infinity), Infinity),
     }
