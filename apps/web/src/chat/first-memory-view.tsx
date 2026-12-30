@@ -6,6 +6,7 @@ import { useCallback, useId, useLayoutEffect, useRef, useState, useSyncExternalS
 import { flushSync } from 'react-dom'
 import { useI18n } from '../i18n/locale'
 import { page } from '../page-styles'
+import { CommitButton } from './commit-button'
 import { decision } from './decision-styles'
 import { sourceLink } from './first-memory'
 import type { MemoryEntry, MemoryInterruption } from './first-memory'
@@ -117,10 +118,10 @@ export function FirstMemory({ session }: { session: SessionSummary }) {
     </Button>
     {dialog ? <Dialog panel open title={t('memory.title')} onOpenChange={open => {if (!open) {close()}}}
       actions={review ? <>
-        <Button key="confirm" style={[decision.button, decision.danger, layout.confirm, layout.leading]} disabled={saving}
+        <CommitButton key="confirm" variant="line" style={[decision.button, decision.danger, layout.confirm, layout.leading]} disabled={saving}
           aria-describedby={question} onClick={() => void memory.confirm(entry)}>
           {t(review === 'clear' ? 'memory.confirmClear' : 'memory.confirmForget')}
-        </Button>
+        </CommitButton>
         <Button key="cancel" style={[decision.button, layout.confirm]} disabled={saving} autoFocus aria-describedby={question} onClick={close}>
           {t('common.cancel')}
         </Button>

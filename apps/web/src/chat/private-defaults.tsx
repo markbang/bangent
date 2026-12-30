@@ -8,6 +8,7 @@ import { api } from '../api'
 import { actionSignal } from '../api-fetch'
 import { useI18n } from '../i18n/locale'
 import { AskStack } from './asks'
+import { CommitButton } from './commit-button'
 import { decision } from './decision-styles'
 
 const layout = create({
@@ -201,10 +202,12 @@ export function PrivateDefaults({ project, disabled, open, onOpenChange }: Props
             <div {...props(decision.actions)}>
               {saving ? <span role="status" tabIndex={-1} ref={progress}>{t('defaults.saving')}</span> : null}
               <Button type="button" style={decision.button} autoFocus={edit.action === 'remove'} disabled={saving} onClick={cancel}>{t('common.cancel')}</Button>
-              <Button type="submit" variant={edit.action === 'remove' ? 'line' : 'fill'} style={edit.action === 'remove' ? decision.danger : decision.primary}
+              {edit.action === 'remove' ? <Button type="submit" style={decision.danger} disabled={saving || !!invalid}>
+                {t('defaults.confirm')}
+              </Button> : <CommitButton type="submit" variant="fill" style={decision.primary}
                 disabled={saving || !!invalid || (edit.action === 'replace' && text.trim() === edit.item.text)}>
-                {t(edit.action === 'remove' ? 'defaults.confirm' : 'common.save')}
-              </Button>
+                {t('common.save')}
+              </CommitButton>}
             </div>
           </form> : <>
             {!view.defaults.length ? <div>{t('defaults.empty')}</div> : <ul role="list" {...props(decision.list)}>

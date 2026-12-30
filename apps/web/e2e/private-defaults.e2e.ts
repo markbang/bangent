@@ -158,8 +158,48 @@ for (const { locale, touch } of profiles) {
       await expect(field).toBeFocused()
       await expect(field).toHaveValue(second)
       await field.fill(revised)
+      await expect(field).toHaveValue(revised)
+      await expect(save).toBeEnabled()
       await fits(page, 'D2-edit')
+      if (touch) {
+        const box = await touchBox(save)
+        const center = { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+        const resting = await save.evaluate(button => getComputedStyle(button).backgroundColor)
+        const finger = await page.context().newCDPSession(page)
+        const contact = await save.evaluateHandle(button => {
+          const events: Array<string> = []
+          for (const type of ['pointerdown', 'pointercancel', 'pointerup', 'click'] as const) {
+            button.addEventListener(type, event => {
+              if (!event.isTrusted) {return}
+              events.push('pointerType' in event ? `${event.pointerType}:${event.type}` : event.type)
+            }, { passive: true })
+          }
+          const ink = getComputedStyle(button).getPropertyValue('--bangent-color-ink-hover').trim().slice(1)
+          const channels = ink.length === 3 ? ink.split('').map(digit => digit + digit) : ink.match(/../g)!
+          const pressed = `rgb(${channels.map(hex => Number.parseInt(hex, 16)).join(', ')})`
+          return { button, events, pressed }
+        })
+        const read = () => save.evaluate((node, { button, events }) => ({ same: node === button, events }), contact)
+        await finger.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [center] })
+        await expect(save).not.toHaveCSS('background-color', resting)
+        await expect(save).toHaveCSS('background-color', await contact.evaluate(state => state.pressed))
+        expect(await read()).toEqual({ same: true, events: ['touch:pointerdown'] })
+        await expect(field).toBeFocused()
+        expect(writes).toBe(2)
+        await finger.send('Input.dispatchTouchEvent', { type: 'touchCancel', touchPoints: [] })
+        await finger.detach()
+        await expect(save).toHaveCSS('background-color', resting)
+        expect(await read()).toEqual({ same: true, events: ['touch:pointerdown', 'touch:pointercancel'] })
+        await contact.dispose()
+        await expect(field).toHaveValue(revised)
+        await expect(field).toBeEditable()
+        await expect(field).toBeFocused()
+        await expect(save).toBeEnabled()
+      }
+      expect(writes).toBe(2)
       await submit()
+      await expect(rows.last()).toContainText(revised)
+      expect(writes).toBe(3)
       await expect(status).toContainText(zh ? '偏好已更新。' : 'Preference updated.')
       await expect(edit(revised)).toBeFocused()
       await expect(edit(second)).toHaveCount(0)
