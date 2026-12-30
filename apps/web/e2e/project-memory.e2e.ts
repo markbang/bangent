@@ -22,10 +22,15 @@ async function prepare(api: Client, zh: boolean, touch: boolean) {
     const before = await original()
     expect(before.session).toMatchObject({ id, title, project })
     expect(before.session.archived || before.session.shared).toBeFalsy()
-    return { id, title, text, fact, href: `/s/${id}`, original, before }
+    const label = title === 'Untitled' ? (zh ? '未命名对话' : 'Untitled chat') : title
+    return { id, label, text, fact, href: `/s/${id}`, original, before }
   }
-  const venue = await source(zh ? '书展志愿者 · 场地踏勘' : 'Volunteer site visit', zh ? '书展签到地点：榆叶北廊' : 'Book fair check-in venue: Alder Arcade')
-  const time = await source(zh ? '书展志愿者 · 早班排班确认' : 'Morning shift rota', zh ? '书展签到时间：08:35' : 'Book fair check-in time: 09:20')
+  // The server omits the reserved title from memory; renaming to an empty string would restore the auto-title.
+  const visit = touch ? 'Untitled' : zh ? '书展志愿者 · 场地踏勘' : 'Volunteer site visit'
+  const rota = touch ? (zh ? '书展志愿者 · 早班排班确认：周六开馆前志愿者签到、服务台交接和各入口引导人员到岗安排'
+    : 'BookFairVolunteerMorningShiftRotaAndWelcomeDeskHandoverSchedule') : zh ? '书展志愿者 · 早班排班确认' : 'Morning shift rota'
+  const venue = await source(visit, zh ? '书展签到地点：榆叶北廊' : 'Book fair check-in venue: Alder Arcade')
+  const time = await source(rota, zh ? '书展签到时间：08:35' : 'Book fair check-in time: 09:20')
 
   // Keep the normal idle timer. The agent processes settled chats in order, one extraction at a time.
   await expect.poll(() => {
@@ -94,18 +99,43 @@ async function review(page: Page, api: Client, { project, zh, touch, venue, time
   const summary = section(zh ? '摘要' : 'Summary')
   const pending = section(zh ? '待整合' : 'Awaiting consolidation')
   const matches = section(zh ? '匹配摘录' : 'Matching excerpts')
-  const forget = (title: string) => button(zh ? `遗忘来源「${title}」` : `Forget source: ${title}`, dialog)
+  const row = (group: Locator, source: typeof venue) => group.getByRole('listitem').filter({ hasText: source.fact })
+  const forget = (group: Locator, source: typeof venue) => button(zh ? `遗忘来源「${source.label}」` : `Forget source: ${source.label}`, row(group, source))
   const clear = button(zh ? '清空记忆' : 'Clear memory', dialog)
+  const cancel = button(zh ? '取消' : 'Cancel', dialog)
+  const confirmForget = zh ? '确认遗忘' : 'Forget this source'
   async function excerpt(group: Locator, source: typeof venue) {
-    const row = group.getByRole('listitem').filter({ hasText: source.fact })
-    await expect(row.getByRole('link', { name: source.title, exact: true })).toHaveAttribute('href', source.href)
+    const item = row(group, source)
+    const link = item.getByRole('link', { name: source.label, exact: true })
+    const action = forget(group, source)
+    await expect(link).toHaveAttribute('href', source.href)
+    await expect(link).toHaveText(source.label)
+    await expect(item.getByRole('button')).toHaveCount(1)
+    await expect(action).toBeEnabled()
+    await expect(action).toHaveText(zh ? '遗忘来源' : 'Forget source')
+    const heading = await group.getByRole('heading').innerText()
+    await expect(action).toHaveAccessibleDescription(`${heading} Decision: ${source.fact}`)
+    const title = (await link.boundingBox())!
+    const target = (await action.boundingBox())!
+    const all = (await clear.boundingBox())!
+    expect(all.x + all.width).toBeLessThan(target.x)
+    expect(title.x + title.width).toBeLessThan(target.x)
+    if (touch) {
+      expect(Math.min(title.width, title.height, target.width, target.height)).toBeGreaterThanOrEqual(44)
+      const lines = await action.evaluate(node => {
+        const text = document.createRange()
+        text.selectNodeContents(node)
+        return text.getClientRects().length
+      })
+      expect(lines).toBe(1)
+    }
   }
   async function retained() {
     await excerpt(pending, time)
     await excerpt(matches, time)
-    await expect(forget(time.title)).toHaveCount(1)
+    await expect(dialog.getByRole('button')).toHaveCount(4)
     await expect(dialog.getByRole('link')).toHaveCount(2)
-    await expect(dialog).not.toContainText(venue.title)
+    await expect(dialog).not.toContainText(venue.label)
     await expect(dialog).not.toContainText(venue.fact)
     await expect(summary).toHaveCount(0)
     await fit()
@@ -117,15 +147,26 @@ async function review(page: Page, api: Client, { project, zh, touch, venue, time
     if (change) {writes.push(change)}
     if (commit) {writes.push('commit')}
   })
+  async function checkReview(label: string, target: string) {
+    await expect(cancel).toBeFocused()
+    await expect(dialog.getByRole('button')).toHaveCount(2)
+    await expect(dialog).toContainText(target)
+    await expect(dialog).toContainText(zh ? '此操作无法撤销。' : 'This can’t be undone.')
+    if (label === confirmForget) {
+      await expect(dialog).toContainText(zh ? '遗忘这段对话贡献的全部自动记忆？' : 'Forget all automatic memory from this chat?')
+    } else {
+      await expect(dialog).toContainText(zh ? `清空「${project}」的全部自动记忆，包括这里未展示的记忆？`
+        : `Clear all automatic memory in ${project}, including memory not shown here?`)
+    }
+    const danger = (await button(label, dialog).boundingBox())!
+    expect(danger.x + danger.width).toBeLessThan((await cancel.boundingBox())!.x)
+    await fit()
+  }
   async function confirm(action: Locator, label: string, target: string, result: string) {
-    const cancel = button(zh ? '取消' : 'Cancel', dialog)
     const submit = button(label, dialog)
     const count = writes.length
     await activate(action)
-    await expect(cancel).toBeFocused()
-    await expect(dialog).toContainText(target)
-    await expect(dialog).toContainText(zh ? '此操作无法撤销。' : 'This can’t be undone.')
-    await fit()
+    await checkReview(label, target)
     if (touch) {
       await submit.scrollIntoViewIfNeeded()
       const box = (await submit.boundingBox())!
@@ -147,36 +188,62 @@ async function review(page: Page, api: Client, { project, zh, touch, venue, time
       await page.keyboard.press('Escape')
     }
     await expect(action).toBeFocused()
+    await expect(action).toBeInViewport()
     expect(writes).toHaveLength(count)
     await activate(action)
-    await expect(cancel).toBeFocused()
+    await checkReview(label, target)
+    expect(writes).toHaveLength(count)
     await activate(submit)
     await expect(dialog.getByRole('status')).toHaveText(result)
     await expect(close).toBeFocused()
     await fit()
   }
+  async function follow(source: typeof venue) {
+    await activate(matches.getByRole('link', { name: source.label, exact: true }))
+    await expect(page).toHaveURL(source.href)
+    await expect(page.getByTestId('user-message')).toHaveText([source.text])
+    await expect(page.getByTestId('assistant-text')).toHaveText(['OK'])
+    await expect(page.getByTestId('composer-input')).toBeEditable()
+  }
   async function dismiss() {
+    const panel = (await dialog.boundingBox())!
+    expect((await close.boundingBox())!.x).toBeGreaterThan(panel.x + panel.width / 2)
     await activate(close)
     await expect(trigger).toBeFocused()
   }
 
-  await ask(zh ? '早班简报｜签到地点：榆叶北廊，时间：08:35。现场请携带蓝色胸牌。' : 'Morning notes — Check-in: Alder Arcade, 09:20. Bring the amber badge.')
+  const before = zh ? '早班简报｜签到地点：榆叶北廊，时间：08:35。现场请携带蓝色胸牌。' : 'Morning notes — Check-in: Alder Arcade, 09:20. Bring the amber badge.'
+  if (touch) {
+    await ask(before)
+    await excerpt(matches, venue)
+    await follow(venue)
+  }
+  await ask(before)
   await expect(summary).toContainText(venue.fact)
   await excerpt(matches, venue)
   await excerpt(pending, time)
   await excerpt(matches, time)
-  await expect(forget(time.title)).toHaveCount(1)
+  await expect(dialog.getByRole('link')).toHaveCount(3)
+  await expect(dialog.getByRole('button')).toHaveCount(5)
   await fit()
-  await confirm(forget(venue.title), zh ? '确认遗忘' : 'Forget this source', venue.title, zh ? '已遗忘该来源的自动记忆。' : 'Memory from this source removed.')
+  for (const group of [pending, matches]) {
+    const action = forget(group, time)
+    await activate(action)
+    await checkReview(confirmForget, time.label)
+    await expect(dialog).toContainText(time.fact)
+    await expect(dialog).not.toContainText(venue.fact)
+    if (touch) {await activate(cancel)} else {await page.keyboard.press('Escape')}
+    await expect(action).toBeFocused()
+    await expect(action).toBeInViewport()
+    expect(writes).toEqual([])
+  }
+  await confirm(forget(matches, venue), confirmForget, venue.label, zh ? '已遗忘该来源的自动记忆。' : 'Memory from this source removed.')
+  expect(writes).toEqual([{ action: 'forget', source: venue.href }, 'commit'])
   await retained()
   await dismiss()
   await activate(trigger)
   await retained()
-  await activate(matches.getByRole('link', { name: time.title, exact: true }))
-  await expect(page).toHaveURL(time.href)
-  await expect(page.getByTestId('user-message')).toHaveText([time.text])
-  await expect(page.getByTestId('assistant-text')).toHaveText(['OK'])
-  await expect(page.getByTestId('composer-input')).toBeEditable()
+  await follow(time)
 
   await ask(zh ? '早班简报｜签到地点：待定，时间：08:35。现场请携带蓝色胸牌。' : 'Morning notes — Check-in: TBD, 09:20. Bring the amber badge.')
   await retained()

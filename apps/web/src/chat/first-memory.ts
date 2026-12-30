@@ -7,7 +7,7 @@ export type MemoryEntry = {
   id: string
   project: string
   dialog?: FirstMemoryResult | { status: 'checking' }
-  sources?: ReadonlyMap<string, MemoryExcerpt>
+  sources?: ReadonlyMap<string, ReadonlyArray<MemoryExcerpt>>
   review?: Choice
   saving?: boolean
   restore?: Choice
@@ -20,13 +20,13 @@ export function sourceLink(item: MemoryExcerpt, untitled: string) {
   return { href: item.source, title: title && title !== 'Untitled' ? title : untitled }
 }
 
-// Only one action per disclosed source, even if several of its lines matched the prompt.
+// Each disclosed row can open a review. Only its source path is ever submitted.
 function controls(result: FirstMemoryResult) {
-  if (result.status === 'empty' && result.canClear) {return new Map<string, MemoryExcerpt>()}
+  const sources = new Map<string, Array<MemoryExcerpt>>()
+  if (result.status === 'empty' && result.canClear) {return sources}
   if (result.status !== 'available' || !result.memory.canForget) {return}
-  const sources = new Map<string, MemoryExcerpt>()
   for (const item of [...result.memory.pending, ...result.memory.matches]) {
-    if (isSessionPage(item.source) && !sources.has(item.source)) {sources.set(item.source, item)}
+    if (isSessionPage(item.source)) {sources.set(item.source, [...sources.get(item.source) ?? [], item])}
   }
   return sources
 }
@@ -98,7 +98,7 @@ export function createFirstMemory() {
   }
   const review = (choice: Choice) => {
     checkLogin()
-    if (!entry?.sources || entry.review || (choice !== 'clear' && entry.sources.get(choice.source) !== choice)) {return}
+    if (!entry?.sources || entry.review || (choice !== 'clear' && !entry.sources.get(choice.source)?.includes(choice))) {return}
     publish({ ...entry, review: choice, notice: undefined, restore: undefined })
   }
   const confirm = async (reviewed: MemoryEntry) => {

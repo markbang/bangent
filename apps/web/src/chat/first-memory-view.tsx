@@ -1,6 +1,6 @@
 import type { MemoryExcerpt, SessionSummary } from '@bangent/sdk'
 import { Button, Dialog, focusRing, Icon } from '@bangent/ui'
-import { size, space } from '@bangent/ui/tokens.stylex'
+import { border, color, size, space } from '@bangent/ui/tokens.stylex'
 import { create, props } from '@stylexjs/stylex'
 import { useCallback, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { flushSync } from 'react-dom'
@@ -15,10 +15,25 @@ import { useFirstMemory } from './use-submissions'
 const layout = create({
   action: { alignSelf: 'flex-end' },
   body: { gap: space.xl },
-  list: { marginBlockStart: space.sm },
-  text: { margin: 0, marginBlockStart: space.xs, whiteSpace: 'pre-wrap' },
-  credit: { display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) auto', gap: space.sm, alignItems: 'center', marginBlockStart: space.xs },
-  link: { minWidth: size.touchTarget, maxWidth: '100%', justifySelf: 'start', gap: space.xs, paddingInline: 0 },
+  list: { marginBlockStart: space.sm, gap: space.md },
+  row: {
+    paddingBlockEnd: { default: space.md, ':last-child': 0 },
+    borderBottomWidth: { default: border.hairline, ':last-child': 0 },
+    borderBottomStyle: 'solid',
+    borderBottomColor: color.hairline,
+  },
+  text: { margin: 0, whiteSpace: 'pre-wrap' },
+  detail: { marginBlockStart: space.xs },
+  credit: { display: 'grid', gridTemplateColumns: `minmax(${size.touchTarget}, 1fr) auto`, gap: space.md, alignItems: 'center' },
+  link: { minWidth: size.touchTarget, maxWidth: '100%', justifySelf: 'start', gap: space.xs, paddingInline: 0, paddingBlock: space.xs },
+  title: { minWidth: 0, overflowWrap: 'anywhere' },
+  footer: {
+    width: '100%',
+    paddingBlockStart: space.lg,
+    borderTopWidth: border.hairline,
+    borderTopStyle: 'solid',
+    borderTopColor: color.hairline,
+  },
   leading: { marginInlineEnd: 'auto' },
   confirm: { minHeight: size.touchTarget },
 })
@@ -26,20 +41,23 @@ const layout = create({
 function Excerpts({ title, rows, entry }: { title: string; rows: ReadonlyArray<MemoryExcerpt>; entry: MemoryEntry }) {
   const { t } = useI18n()
   const memory = useFirstMemory()
+  const heading = useId()
   if (!rows.length) {return null}
   return <section>
-    <h3 {...props(page.heading)}>{title}</h3>
+    <h3 id={heading} {...props(page.heading)}>{title}</h3>
     <ul role="list" {...props(decision.list, decision.body, layout.list)}>
       {rows.map((item, index) => {
         const link = sourceLink(item, t('memory.untitled'))
-        return <li key={`${item.source}:${item.at}:${index}`}>
-          <p dir="auto" {...props(layout.text)}>{item.excerpt}</p>
+        const excerpt = `${heading}-${index}`
+        return <li key={`${item.source}:${item.at}:${index}`} {...props(layout.row)}>
+          <p id={excerpt} dir="auto" {...props(layout.text)}>{item.excerpt}</p>
           {link ? <div {...props(layout.credit)}>
             <a href={link.href} onClick={memory.leave} {...props(page.link, layout.link, focusRing.ring)}>
-              <bdi>{link.title}</bdi><Icon name="arrow-up-right" tone="inherit" />
+              <bdi {...props(layout.title)}>{link.title}</bdi><Icon name="arrow-up-right" tone="inherit" />
             </a>
-            {entry.sources?.get(link.href) === item ? <Button style={[decision.button, decision.remove]}
-              autoFocus={entry.restore === item} aria-label={t('memory.forgetNamed', { title: link.title })} onClick={() => memory.review(item)}>
+            {entry.sources?.get(link.href)?.includes(item) ? <Button style={decision.button}
+              autoFocus={entry.restore === item} aria-label={t('memory.forgetNamed', { title: link.title })}
+              aria-describedby={`${heading} ${excerpt}`} onClick={() => memory.review(item)}>
               {t('memory.forget')}
             </Button> : null}
           </div> : null}
@@ -63,7 +81,7 @@ function Contents({ entry, project }: { entry: MemoryEntry; project: string }) {
       <p {...props(decision.scope)}>{t('memory.scope', { project })}</p>
       {dialog.memory.summary ? <section>
         <h3 {...props(page.heading)}>{t('memory.summary')}</h3>
-        <p dir="auto" {...props(layout.text)}>{dialog.memory.summary}</p>
+        <p dir="auto" {...props(layout.text, layout.detail)}>{dialog.memory.summary}</p>
       </section> : null}
       <Excerpts title={t('memory.pending')} rows={dialog.memory.pending} entry={entry} />
       <Excerpts title={t('memory.matches')} rows={dialog.memory.matches} entry={entry} />
@@ -125,19 +143,19 @@ export function FirstMemory({ session }: { session: SessionSummary }) {
         <Button key="cancel" style={[decision.button, layout.confirm]} disabled={saving} autoFocus aria-describedby={question} onClick={close}>
           {t('common.cancel')}
         </Button>
-      </> : <>
-        <Button key={dialog.status} style={[decision.button, layout.leading]} autoFocus={!entry.restore} onClick={close}>{t('common.close')}</Button>
-        {entry.sources ? <Button key="clear" style={[decision.button, decision.remove]} autoFocus={entry.restore === 'clear'} onClick={() => memory.review('clear')}>
+      </> : <div {...props(decision.actions, !!entry.sources && layout.footer)}>
+        {entry.sources ? <Button key="clear" style={[decision.button, decision.remove, layout.leading]} autoFocus={entry.restore === 'clear'} onClick={() => memory.review('clear')}>
           {t('memory.clear')}
         </Button> : null}
-      </>}>
+        <Button key={dialog.status} style={decision.button} autoFocus={!entry.restore} onClick={close}>{t('common.close')}</Button>
+      </div>}>
       <div ref={top} {...props(decision.body)}>
         {review ? <div id={question} aria-busy={saving} {...props(decision.body)}>
           {review === 'clear' ? <div>{t('memory.askClear', { project })}</div> : <>
             <div>{t('memory.askForget')}</div>
             <blockquote {...props(decision.context)}>
               <strong><bdi>{sourceLink(review, t('memory.untitled'))?.title}</bdi></strong>
-              <p dir="auto" {...props(layout.text)}>{review.excerpt}</p>
+              <p dir="auto" {...props(layout.text, layout.detail)}>{review.excerpt}</p>
             </blockquote>
           </>}
           <p {...props(decision.scope)}>{t('memory.impact')}</p>

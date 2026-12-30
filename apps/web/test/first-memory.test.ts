@@ -166,6 +166,47 @@ test('no change before proof or without both capabilities; an undisclosed or sub
   expect(live.memory.snapshot()?.review).toBeUndefined()
 })
 
+test('a second excerpt reviews its own text but can commit only once for the whole source', async () => {
+  const { memory, page } = start()
+  const second = { ...rota, excerpt: 'Meet at 08:35 by the gate' }
+  const changes: Array<MemoryChange> = []
+  const response = Promise.withResolvers<FirstMemoryResult>()
+  page.update({
+    open: async () => ({ status: 'available', memory: { canForget: true, summary: '', pending: [rota], matches: [venue, second] } }),
+    change: change => {changes.push(change); return response.promise},
+  })
+  await memory.show()
+  memory.review(rota)
+  const first = memory.snapshot()!
+  memory.cancel()
+  expect(memory.snapshot()?.restore).toBe(rota)
+  memory.review({ ...second })
+  expect(memory.snapshot()?.review).toBeUndefined()
+  memory.review(second)
+  expect(memory.snapshot()?.review).toBe(second)
+  memory.cancel()
+  expect(memory.snapshot()?.restore).toBe(second)
+  memory.review(second)
+  const reviewed = memory.snapshot()!
+  memory.review(venue)
+  await memory.confirm(first)
+  expect(changes).toEqual([])
+  const saving = memory.confirm(reviewed)
+  memory.cancel()
+  memory.review(rota)
+  await memory.confirm(memory.snapshot()!)
+  response.resolve({ status: 'available', memory: { canForget: true, summary: '', pending: [], matches: [venue] } })
+  await saving
+  for (const stale of [rota, second]) {
+    memory.review(stale)
+    expect(memory.snapshot()?.review).toBeUndefined()
+  }
+  await memory.confirm(reviewed)
+  expect(changes).toEqual([{ action: 'forget', source: rota.source }])
+  expect(memory.snapshot()?.notice).toBe('forgotten')
+  expect([...memory.snapshot()!.sources!.keys()]).toEqual([venue.source])
+})
+
 test('cancel restores the exact action; one confirmed change replaces the open view and leaves the other source actionable', async () => {
   const { memory, page } = start()
   const changes: Array<MemoryChange> = []
@@ -179,7 +220,7 @@ test('cancel restores the exact action; one confirmed change replaces the open v
     },
   })
   await memory.show()
-  expect([...memory.snapshot()!.sources!.values()]).toEqual([rota, venue])
+  expect([...memory.snapshot()!.sources!]).toEqual([[rota.source, [rota, { ...rota }]], [venue.source, [venue]]])
   memory.review('clear')
   const cancelled = memory.snapshot()!
   memory.cancel()
