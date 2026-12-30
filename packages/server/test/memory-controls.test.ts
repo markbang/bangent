@@ -23,6 +23,16 @@ async function setup() {
       if (payload.model !== 'fake-1' || !JSON.stringify(payload.messages.at(-1)).includes(${JSON.stringify(question)})) return
       const all = JSON.stringify(payload.messages)
       await Bun.write('${base}/facts.json', JSON.stringify(['榆叶北廊', '08:35', '早班简报', '蓝色胸牌'].map(value => all.includes(value))))
+      const lines = payload.messages.filter(message => message.role === 'user').flatMap(({ content }) =>
+        (typeof content === 'string' ? content : content.map(part => part.text).join('')).split('\\n'))
+      const prefix = 'Recent assistant replies in other chats, not requests: '
+      const input = lines.find(line => line.startsWith(prefix))
+      const recent = input ? JSON.parse(input.slice(prefix.length)) : []
+      const markers = ['旧摊号甲17', '邻摊乙28', '新摊号甲39']
+      await Bun.write('${base}/recent.json', JSON.stringify({
+        present: markers.map(value => all.includes(value)),
+        sources: markers.map(value => recent.find(reply => reply.text === value)?.source ?? null),
+      }))
     })
   }`)
   server = await boot(base, enabled)
@@ -212,6 +222,35 @@ test('concurrent extraction defeats stale clear, and a later source turn after r
   const next = await ask()
   expect(next.answer).toContain('竹影厅，时间：08:35')
   expect(JSON.stringify(next.result)).not.toContain('榆叶北廊')
+  next.page.abort()
+}, 30_000)
+
+test('forget blocks the old source reply in recent context, without hiding a neighbor or a later reply from the very same transcript', async () => {
+  const base = await setup()
+  const recent = () => Bun.file(`${base}/recent.json`).json()
+  const a = await server.session('Atlas')
+  const b = await server.session('Atlas')
+  await remember(a, site, true)
+  await submit(a, '[[echo]] 旧摊号甲17')
+  await submit(b, '[[echo]] 邻摊乙28')
+  const original = (await server.snapshot(a)).view.messages
+  const before = await ask()
+  expect(JSON.stringify(before.result)).not.toContain('旧摊号甲17')
+  expect(await recent()).toEqual({ present: [true, true, false], sources: [`/s/${a}`, `/s/${b}`, null] })
+  expect(await before.control.change?.({ action: 'forget', source: `/s/${a}` })).toEqual({ status: 'empty' })
+  const after = await ask()
+  expect(await recent()).toEqual({ present: [false, true, false], sources: [null, `/s/${b}`, null] })
+  expect((await server.snapshot(a)).view.messages).toEqual(original)
+  before.page.abort()
+  after.page.abort()
+  await server.close()
+  server = await boot(base, enabled)
+  await submit(b, '稍后继续。')
+  const continued = await submit(a, '[[echo]] 新摊号甲39')
+  expect(assistantText(continued)).toContain('旧摊号甲17')
+  expect(assistantText(continued)).toContain('新摊号甲39')
+  const next = await ask()
+  expect(await recent()).toEqual({ present: [false, true, true], sources: [null, `/s/${b}`, `/s/${a}`] })
   next.page.abort()
 }, 30_000)
 
