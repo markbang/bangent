@@ -13,6 +13,9 @@ import { breakpoint, size, type } from './tokens.stylex'
 
 export type TextareaProps = ({ readOnly: true; onChange?: never } | { readOnly?: false; onChange: ChangeEventHandler<HTMLTextAreaElement> }) & {
   'aria-label': string
+  id?: string
+  name?: string
+  required?: boolean
   'aria-invalid'?: boolean
   'aria-describedby'?: string
   /** Grow to show a bounded text value without an internal scrollbar. */

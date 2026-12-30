@@ -133,6 +133,12 @@ export class FakeProvider {
     if (read) {return this.sse(reply, ['Reading ', 'the file.'], { name: 'read', arguments: JSON.stringify({ path: read[1] }) })}
     if (bash) {return this.sse(reply, ['Running ', 'the command.'], { name: 'bash', arguments: JSON.stringify({ command: bash[1] }) })}
     if (write) {return this.sse(reply, ['Writing ', 'the file.'], { name: 'write', arguments: JSON.stringify({ path: write[1], content: write[2] }) })}
+    const weekly = /^\[\[weekly\]\]\s*(进度：.+)\n(风险：.+)$/.exec(text)
+    if (weekly) {
+      const context = body.messages.find(message => message.role === 'user' && textOf(message.content).startsWith('Project background ('))
+      const riskFirst = /^Confirmed project defaults: .*"text":"周报先写风险"/m.test(textOf(context?.content))
+      return this.sse(reply, [riskFirst ? `${weekly[2]}\n${weekly[1]}` : `${weekly[1]}\n${weekly[2]}`])
+    }
     if (text.startsWith('[[recall]]')) {return this.sse(reply, [body.messages.filter(message => message.role === 'user').map(message => textOf(message.content)).join('\n')])}
     if (text.startsWith('[[stream-echo]]')) {
       const lines = text.slice('[[stream-echo]]'.length).trim().split(/(?<=\n)/, 100)

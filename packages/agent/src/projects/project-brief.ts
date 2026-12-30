@@ -1,3 +1,4 @@
+import { projectDefaultLimit } from '@bangent/protocol'
 import type { Database } from 'bun:sqlite'
 
 type Brief = { revision: string; updated_at: number; body: string }
@@ -15,7 +16,10 @@ export class ProjectBrief {
   }
 
   defaults(sessionId: string) {
-    if (!this.privateChat(sessionId)) {return []}
+    return this.privateChat(sessionId) ? this.entries() : []
+  }
+
+  private entries() {
     return this.db.query<{ id: string; text: string }, [string, string]>(`
       SELECT id, body AS text FROM project_defaults WHERE user_id = ? AND cwd = ? ORDER BY rowid
     `).all(this.owner, this.cwd)
@@ -32,22 +36,28 @@ export class ProjectBrief {
   }
 
   // Every edit gets a new id, so another chat's outstanding confirmation cannot overwrite it.
-  changeDefault(sessionId: string, previous: string | undefined, text: string | undefined) {
-    if (!this.privateChat(sessionId)) {return false}
-    if (previous) {
-      const result = text
-        ? this.db.query('UPDATE OR IGNORE project_defaults SET id = ?, body = ? WHERE user_id = ? AND cwd = ? AND id = ?')
+  changeDefault(sessionId: string, previous: string | undefined, text: string | undefined, expectedIds?: ReadonlyArray<string>) {
+    const outcome = this.db.transaction(() => {
+      if (!this.privateChat(sessionId)) {return 'changed'}
+      const entries = this.entries()
+      if (expectedIds && (expectedIds.length !== entries.length || entries.some((item, i) => item.id !== expectedIds[i]))) {return 'changed'}
+      if (previous && !entries.some(item => item.id === previous)) {return 'changed'}
+      if (entries.some(item => item.text === text)) {return 'duplicate'}
+      if (!previous) {
+        if (!text || entries.length >= projectDefaultLimit) {return 'full'}
+        this.db.query('INSERT INTO project_defaults (id, user_id, cwd, body) VALUES (?, ?, ?, ?)')
+          .run(crypto.randomUUID(), this.owner, this.cwd, text)
+      } else if (text) {
+        this.db.query('UPDATE project_defaults SET id = ?, body = ? WHERE user_id = ? AND cwd = ? AND id = ?')
           .run(crypto.randomUUID(), text, this.owner, this.cwd, previous)
-        : this.db.query('DELETE FROM project_defaults WHERE user_id = ? AND cwd = ? AND id = ?')
+      } else {
+        this.db.query('DELETE FROM project_defaults WHERE user_id = ? AND cwd = ? AND id = ?')
           .run(this.owner, this.cwd, previous)
-      if (result.changes !== 1) {return false}
-      this.changes.dispatchEvent(new Event(this.defaultKey(previous)))
-      return true
-    }
-    if (!text) {return false}
-    return this.db.query(`INSERT OR IGNORE INTO project_defaults (id, user_id, cwd, body)
-      SELECT ?1, ?2, ?3, ?4 WHERE (SELECT COUNT(*) FROM project_defaults WHERE user_id = ?2 AND cwd = ?3) < 10`)
-      .run(crypto.randomUUID(), this.owner, this.cwd, text).changes === 1
+      }
+      return 'saved'
+    }).immediate()
+    if (outcome === 'saved' && previous) {this.changes.dispatchEvent(new Event(this.defaultKey(previous)))}
+    return outcome
   }
 
   recentChats(sessionId: string) {

@@ -12,10 +12,24 @@ export type CreateProjectBody = { name: string }
 
 export type ProjectAnswer = { project: Project }
 
-/** Private chat preferences. Replacing a default gives it a new id; only the observed revision can change. */
+export const projectDefaultLimit = 10
+export const projectDefaultLength = 200
+
+/** Check the raw line before trimming: pasted line breaks and invisible controls must not disappear. */
+export function validProjectDefault(raw: string) {
+  const text = raw.trim()
+  return !!text && Array.from(text).length <= projectDefaultLength && !/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(raw) &&
+    !/(?:gh[pousr]_|github_pat_|\bsk-[\w-]{12,}|(?:token|password|secret|api[ _-]?key|密码|密钥|令牌)["']?\s*[:：=]\s*\S|\bbearer\s+\S|authorization:\s*basic\s+\S|:\/\/[^/\s@]+:[^/\s@]+@)/i.test(text)
+}
+
+/** Replacing a preference gives it a new id. The ordered ids are a snapshot without the private text. */
 export type ProjectDefault = { id: string; text: string }
 export type ProjectDefaults = { defaults: Array<ProjectDefault> }
-export type ChangeProjectDefault = { id: string; confirmed: true } & ({ action: 'replace'; text: string } | { action: 'remove' })
+export type ChangeProjectDefault = { confirmed: true } & (
+  | { action: 'add'; text: string; expectedIds: ReadonlyArray<string> }
+  | { action: 'replace'; id: string; text: string; expectedIds?: ReadonlyArray<string> }
+  | { action: 'remove'; id: string; expectedIds?: ReadonlyArray<string> }
+)
 
 export type SessionSummary = { id: string; title: string; project: string; archived?: true; shared?: true }
 
