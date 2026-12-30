@@ -1,41 +1,114 @@
-import type { Client, FirstMemoryResult, MemoryPage, MemoryView, PromptBody, SessionSummary } from '@bangent/sdk'
+import { isSessionPage } from '@bangent/sdk'
+import type { Client, FirstMemoryResult, MemoryChange, MemoryExcerpt, MemoryPage, MemoryView, PromptBody, SessionSummary } from '@bangent/sdk'
 
-type Entry = { id: string; project: string; dialog?: FirstMemoryResult | { status: 'checking' } }
+type Choice = MemoryExcerpt | 'clear'
+export type MemoryInterruption = 'unknown' | 'unavailable'
+export type MemoryEntry = {
+  id: string
+  project: string
+  dialog?: FirstMemoryResult | { status: 'checking' }
+  sources?: ReadonlyMap<string, MemoryExcerpt>
+  review?: Choice
+  saving?: boolean
+  restore?: Choice
+  notice?: 'forgotten' | 'cleared' | 'unknown'
+}
+
+export function sourceLink(item: MemoryExcerpt, untitled: string) {
+  if (!isSessionPage(item.source)) {return}
+  const title = item.title?.trim()
+  return { href: item.source, title: title && title !== 'Untitled' ? title : untitled }
+}
+
+// Only one action per disclosed source, even if several of its lines matched the prompt.
+function controls(result: FirstMemoryResult) {
+  if (result.status === 'empty' && result.canClear) {return new Map<string, MemoryExcerpt>()}
+  if (result.status !== 'available' || !result.memory.canForget) {return}
+  const sources = new Map<string, MemoryExcerpt>()
+  for (const item of [...result.memory.pending, ...result.memory.matches]) {
+    if (isSessionPage(item.source) && !sources.has(item.source)) {sources.set(item.source, item)}
+  }
+  return sources
+}
+
+function stillPresent(answer: FirstMemoryResult, change: MemoryChange) {
+  if (answer.status !== 'available') {return change.action === 'clear' && answer.status === 'empty' && answer.canClear}
+  const { summary, pending, matches } = answer.memory
+  return change.action === 'clear' || !!summary || [...pending, ...matches].some(item => item.source === change.source)
+}
 
 /** One visit, not a map of sessions. Only the transition from creation to its own chat can carry the stream. */
 export function createFirstMemory() {
   let active: AbortController | undefined
   let login: (() => boolean) | undefined
   let destination: string | undefined
-  let entry: Entry | undefined
+  let entry: MemoryEntry | undefined
   let view: MemoryView | 'waiting' | undefined
-  const listeners = new Set<() => void>()
-  const publish = (next: Entry | undefined) => {
+  const listeners = new Set<(lost?: MemoryInterruption) => void>()
+  const publish = (next: MemoryEntry | undefined, lost?: MemoryInterruption) => {
     entry = next
-    for (const listener of listeners) {listener()}
+    for (const listener of listeners) {listener(lost)}
   }
-  const leave = () => {
+  const retire = (lost?: MemoryInterruption) => {
     const previous = active
     active = undefined
     destination = undefined
     login = undefined
     view = undefined
-    if (entry) {publish(undefined)}
+    if (entry) {publish(undefined, lost)}
     previous?.abort()
+  }
+  const leave = () => retire()
+  const interrupted = () => {
+    const uncertain = entry?.saving || entry?.notice === 'unknown'
+    retire(entry?.dialog ? uncertain ? 'unknown' : 'unavailable' : undefined)
   }
   const checkLogin = () => {
     if (login && !login()) {leave()}
   }
+  const revoke = () => {
+    const reading = view !== 'waiting' && active
+    view = undefined
+    if (entry?.dialog) {
+      publish({ id: entry.id, project: entry.project, dialog: { status: 'unavailable' }, notice: entry.saving ? 'unknown' : undefined })
+    }
+    if (reading) {reading.abort()}
+  }
+  const prove = async (request: MemoryEntry, current: MemoryView, change?: MemoryChange) => {
+    if (entry !== request || view !== current) {return}
+    let answer: FirstMemoryResult | undefined
+    try {answer = change ? await current.change?.(change) : await current.open()}
+    catch {answer = undefined}
+    checkLogin()
+    if (entry !== request || view !== current) {return}
+    if (!answer || answer.status === 'unavailable' || (change && stillPresent(answer, change))) {return revoke()}
+    publish({
+      id: request.id, project: request.project, dialog: answer,
+      sources: current.change && controls(answer),
+      notice: change ? change.action === 'clear' ? 'cleared' : 'forgotten' : undefined,
+    })
+  }
   const show = async () => {
     checkLogin()
-    if (!entry || destination) {return}
-    const opening: Entry = { ...entry, dialog: { status: view ? 'checking' : 'unavailable' } }
-    publish(opening)
-    if (!view || view === 'waiting') {return}
+    if (!entry || destination || entry.dialog) {return}
+    const opening: MemoryEntry = { ...entry, dialog: { status: view ? 'checking' : 'unavailable' } }
     const current = view
-    const answer = await current.open().catch(() => ({ status: 'unavailable' }) as const)
+    publish(opening)
+    if (current && current !== 'waiting') {await prove(opening, current)}
+  }
+  const review = (choice: Choice) => {
     checkLogin()
-    if (entry === opening && current === view) {publish({ ...opening, dialog: answer })}
+    if (!entry?.sources || entry.review || (choice !== 'clear' && entry.sources.get(choice.source) !== choice)) {return}
+    publish({ ...entry, review: choice, notice: undefined, restore: undefined })
+  }
+  const confirm = async (reviewed: MemoryEntry) => {
+    checkLogin()
+    if (entry !== reviewed || !entry.review || entry.saving || !view || view === 'waiting') {return}
+    const change: MemoryChange = entry.review === 'clear' ? { action: 'clear' } : { action: 'forget', source: entry.review.source }
+    const current = view
+    const saving = { ...entry, saving: true }
+    publish(saving)
+    await prove(saving, current, change)
   }
   const begin = (project: string, sameLogin: () => boolean) => {
     leave()
@@ -52,9 +125,11 @@ export function createFirstMemory() {
       return {
         project, signal: controller.signal,
         update(next) {
-          if (active !== controller || !entry || !view) {return}
+          checkLogin()
+          if (active !== controller || !entry || !view || next === view) {return}
+          if (!next || view !== 'waiting') {return revoke()}
           view = next
-          if (entry.dialog) {void show()}
+          if (entry.dialog?.status === 'checking') {void prove(entry, next)}
         },
       }
     }
@@ -70,11 +145,18 @@ export function createFirstMemory() {
     if (!entry) {return}
     // A summary's dependencies aren't disclosed to the browser. A removal may affect the whole view.
     if (!session || (session.project !== entry.project && relevant(id)) ||
-      (session.project === entry.project && (session.archived || session.shared))) {leave()}
+      (session.project === entry.project && (session.archived || session.shared))) {
+      if (id === entry.id) {leave()} else {interrupted()}
+    }
   }
   return {
-    begin, leave, checkLogin, show, changed,
+    begin, leave, interrupted, checkLogin, show, changed, review, confirm,
+    cancel() {
+      checkLogin()
+      if (entry?.review && !entry.saving) {publish({ ...entry, restore: entry.review, review: undefined })}
+    },
     hide() {
+      if (entry?.saving) {return leave()}
       if (entry) {publish({ id: entry.id, project: entry.project })}
     },
     navigate(path: string) {
@@ -88,7 +170,7 @@ export function createFirstMemory() {
       }
     },
     snapshot: () => entry,
-    subscribe(listener: () => void) {
+    subscribe(listener: (lost?: MemoryInterruption) => void) {
       listeners.add(listener)
       return () => {listeners.delete(listener)}
     },

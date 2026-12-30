@@ -358,7 +358,7 @@ export function useSession(sessionId: string | undefined, { owner, onMoved, onDe
         if (load.status === 'ready') {memory.changed(sessionId, load.snapshot.session)}
         setResult({ visit, load })
       },
-      onDisconnect: memory.leave,
+      onDisconnect: memory.interrupted,
       onMoved: notifyMoved,
       schedule: (publish) => {
         if (frame !== 0) {return}
