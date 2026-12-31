@@ -1,0 +1,506 @@
+import { DurableObject } from 'cloudflare:workers'
+import { BACKGROUND_CONTEXT as context } from '@earendil-works/chord/context'
+import { Harness, createRegistry } from '@earendil-works/pi-durable'
+import type { Conversation, Wake } from '@earendil-works/pi-durable';
+import { openDurableObjectSqliteStorage } from '@earendil-works/pi-durable/storage/sqlite/cloudflare'
+import type {
+  AnswerAction, BashBody, BashExecutionMessage, FollowUpAction, ModelRef, PromptBody, SessionResult, SharedSession, UiAnswer,
+} from '@bangent/protocol'
+import { answerReaderHeader } from '@bangent/protocol'
+import { answerFacts } from '../src/pi/current-answer'
+import { ClientError, sha256 } from './contracts';
+import type { Env, SessionContext } from './contracts';
+import { catalog, providers } from './models'
+import { prepare, replay, submissionId, withAttachments } from './input'
+import { Projection } from './projection'
+import { page, search } from './protocol'
+import { changeSchedule, continuous, fire, notify } from './schedules';
+import type { Schedules } from './schedules';
+import { Answer, commandFor, extension, finished, unavailable } from './tools'
+import { Chat, initial, terminalEntry, tokens, textOf } from './transcript';
+import type { Saved, Terminal } from './transcript';
+import { archive, importArchive, points } from './archive'
+import { commands, projectEditor } from './commands'
+
+export { catalog }
+
+const ok = (status = 200) => Response.json({ ok: true }, { status })
+const busy = () => new ClientError('busy', 409)
+const invalid = () => new ClientError('invalid-body')
+
+async function bodyOf<T extends object>(request: Request) {
+  const body = await request.json<T>()
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {throw invalid()}
+  return body
+}
+
+export class RuntimeDO extends DurableObject<Env> {
+  private harness!: Harness
+  private root!: Conversation
+  private info!: SessionContext
+  private projection = new Projection()
+  private sessionId = ''
+  private line = Promise.resolve()
+  private open = false
+  private pending?: string
+  private due = Infinity
+  private polling = Infinity
+  private readonly models = catalog(this.env)
+
+  private get computer() {return this.env.COMPUTER.getByName('owner')}
+  private get relay() {return this.env.RELAY.getByName('owner')}
+  private get history() {return this.projection.history}
+  private get events() {return this.projection.events}
+  private get live() {return this.projection.live}
+  private get suspended() {return this.info.session.archived || this.info.session.shared}
+
+  private serialized<T>(fn: () => Promise<T>): Promise<T> {
+    const result = this.line.then(fn)
+    this.line = result.then(() => {}, () => {})
+    return result
+  }
+  private saved(): Promise<Readonly<Saved>> {
+    return this.harness.snapshot(Chat, this.root.id, context).then(value => value ?? initial())
+  }
+  private update<T>(edit: (saved: Saved) => T) {
+    return this.root.commit(async tx => edit(await tx.doc(Chat, this.root.id)), context)
+  }
+  private async arm(wake: Wake) {
+    const due = Math.min(wake.active || this.pending ? Date.now() + 60_000 : Infinity, wake.at ?? Infinity, this.due, this.polling)
+    if (Number.isFinite(due)) {await this.ctx.storage.setAlarm(due)}
+    else {await this.ctx.storage.deleteAlarm()}
+  }
+  private async start() {
+    if (!this.sessionId) {
+      const stored = await this.ctx.storage.get<string>('session')
+      this.sessionId = stored ?? this.ctx.id.name ?? ''
+      if (!this.sessionId) {throw new Error('Runtime must be addressed by session name')}
+      if (!stored) {await this.ctx.storage.put('session', this.sessionId)}
+    }
+    const info = await this.computer.context(this.sessionId)
+    if (info.session.id !== this.sessionId) {throw new Error('Runtime session mismatch')}
+    const wasSuspended = this.open && this.suspended
+    this.info = info
+    if (this.open) {
+      if (!!this.suspended !== !!wasSuspended) {await this.resume()}
+      return
+    }
+    const storage = await openDurableObjectSqliteStorage(this.ctx.storage)
+    const registry = createRegistry()
+    registry.install(extension(this.env, {
+      info: () => this.info, answer: () => this.history.answer, facts: () => answerFacts(this.history.branch),
+      schedules: { read: async () => (await this.saved()).schedules, change: input => this.change(input) },
+    }))
+    this.harness = await Harness.open(storage, {
+      registry, models: providers(this.env), onWake: wake => {void this.arm(wake).catch(() => this.ctx.abort('Alarm write failed'))},
+    }, context)
+    const { model, thinking } = this.info
+    const thinkingLevel = this.levels(model).find(item => item === thinking)
+    this.root = await this.harness.root(context, { agent: {
+      model: { provider: model.provider, modelId: model.id }, maxTurns: 64,
+      ...(thinkingLevel && { thinkingLevel }),
+    } })
+    await this.history.load(this.root)
+    const observer = await this.harness.observeConversation(this.root.id, {
+      advance: call => {
+        if (call.kind === 'value' && this.projection.advance(call.value, this.pending)) {this.report()}
+      }, end: () => {},
+    }, context)
+    this.projection.advance(observer.value)
+    this.open = true
+    await this.resume()
+  }
+  private async resume() {
+    const saved = await this.saved()
+    this.pending = saved.pending
+    this.polling = saved.terminal ? Date.now() : Infinity
+    this.nextSchedule(saved)
+    await this.arm(this.harness.wake())
+    if (this.suspended) {await this.stop(saved)}
+    else {this.harness.resume()}
+    if (this.pending) {this.report()}
+  }
+  async refresh() {return this.serialized(() => this.start())}
+
+  private report() {
+    this.ctx.waitUntil(this.serialized(async () => {
+      if (!this.open || !this.pending) {return}
+      const saved = await this.saved()
+      const pending = saved.pending
+      if (!pending) {return}
+      const running = !!this.live.run || !!saved.terminal
+      const last = this.history.messages.at(-1)
+      const aborted = this.suspended || this.live.runFailure?.reason === 'aborted' && last?.role !== 'bashExecution'
+      const failed = last?.role === 'bashExecution' ? last.exitCode !== 0 : !!this.live.runFailure
+      const result: SessionResult | undefined = running || aborted || last?.role === 'bashExecution' && last.cancelled ? undefined
+        : { id: pending, outcome: failed ? 'error' : 'reply' }
+      if (!running) {await this.usage()}
+      await this.computer.updateSession(this.sessionId, {
+        running, hasMessages: true, waiting: !!this.projection.dialog, scheduled: continuous(saved.schedules).length > 0,
+        ...(result && { result }), ...(result?.outcome === 'reply' && last?.role === 'assistant' && { excerpt: textOf(last) }),
+      })
+      if (!running) {
+        await this.update(chat => {delete chat.pending; if (result) {chat.resultId = result.id}})
+        this.pending = undefined
+        if (result) {this.ctx.waitUntil(notify(this.env, this.sessionId, result.outcome, result.id))}
+        await this.arm(this.harness.wake())
+      }
+    }).catch(() => this.arm({ active: true })))
+  }
+  private async usage() {
+    const recorded = await this.ctx.storage.get<number>('recorded') ?? -1
+    for (const entry of this.history.entries) {
+      if (entry.id <= recorded) {continue}
+      const message = entry.model?.[0]
+      if (message?.role !== 'assistant' || !message.usage) {continue}
+      await this.computer.recordUsage(this.sessionId, {
+        id: `${this.sessionId}:${entry.id}`, model: message.model, provider: message.provider, tokens: tokens(message.usage), cost: message.usage.cost.total,
+      })
+      await this.ctx.storage.put('recorded', entry.id)
+    }
+  }
+  override alarm() {
+    return this.serialized(async () => {
+      // An alarm can already be queued when purge deletes the session.
+      if (!await this.ctx.storage.get('session')) {return}
+      await this.arm({ active: true })
+      await this.start()
+      if (!this.suspended) {
+        this.harness.resume()
+        const saved = await this.saved()
+        if (saved.terminal) {await this.poll(saved.terminal)}
+        if (this.due <= Date.now()) {await this.deliver()}
+      }
+      if (this.pending) {this.report()}
+      await this.arm(this.harness.wake())
+    })
+  }
+
+  private async prompt(request: Request, body: PromptBody | AnswerAction, action: boolean, saved: Saved) {
+    const { data, receipt, previous, whenBusy } = await prepare(request.headers, body, action, saved.receipts, this.history.answer)
+    const capture = !previous && !action && !data.bangentChange && !this.history.messages.length ? this.info.capture : undefined
+    if (!previous) {
+      if (saved.editor || saved.terminal || this.live.run && whenBusy === 'reject') {throw busy()}
+      const editor = !data.bangentChange && !data.attachments && projectEditor(this.info, this.history, data.text.trim())
+      if (editor) {
+        if (this.live.run) {throw busy()}
+        await this.update(chat => {
+          chat.editor = editor
+          chat.draft = ''
+          chat.receipts.push({ ...receipt, disposition: 'handled' })
+        })
+        this.events.send({ type: 'bangent_prompt_taken', requestId: receipt.id })
+        this.events.send(editor.dialog)
+        await this.computer.updateSession(this.sessionId, { waiting: true })
+        return Response.json({ disposition: 'handled' })
+      }
+      const content = await withAttachments(data, this.computer, this.sessionId)
+      if ('draftBase' in body && body.draftBase && body.draftBase !== await sha256(saved.draft)) {throw new ClientError('stale-draft', 409)}
+      if (data.bangentChange && this.history.answer?.revision !== data.bangentChange.revision) {throw new ClientError('stale-answer', 409)}
+      await this.arm({ active: true })
+      const pending = crypto.randomUUID()
+      await this.root.commit(async tx => {
+        const chat = await tx.doc(Chat, this.root.id)
+        const entry = { kind: 'bangent.input', data }
+        if (action) {await this.root.admit(tx, { type: 'write', entry: { ...entry, model: [{ role: 'user', content, timestamp: Date.now() }] } })}
+        else {
+          receipt.disposition = this.live.run ? 'queued' : 'started'
+          await this.root.admit(tx, { type: 'input', content, entry, requestId: receipt.id, whenBusy })
+          chat.pending = pending
+          delete chat.resultId
+          if ('timeZone' in body && typeof body.timeZone === 'string' && body.timeZone.length < 128) {chat.zone = body.timeZone}
+          if (!data.bangentChange || 'draftBase' in body && body.draftBase) {chat.draft = ''}
+        }
+        chat.receipts.push(receipt)
+      }, context)
+      this.events.send({ type: 'bangent_prompt_taken', requestId: receipt.id, ...(receipt.disposition === 'started' && { started: true }) })
+      if (!action) {
+        this.pending = pending
+        await this.arm(this.harness.wake())
+        this.harness.resume()
+        const title = this.info.session.title ? undefined : data.text.trim().split('\n')[0].slice(0, 80)
+        await this.computer.updateSession(this.sessionId, { running: true, hasMessages: true, ...(title && { title }) })
+        this.report()
+      }
+    }
+    const headers = capture && receipt.disposition === 'started' ? { 'x-bangent-first-context': capture } : undefined
+    return Response.json(action ? { currentAnswer: this.history.answer } : { disposition: (previous ?? receipt).disposition }, { headers })
+  }
+  private async bash({ requestId = crypto.randomUUID(), command, excludeFromContext = false }: BashBody, saved: Saved) {
+    if (typeof command !== 'string' || !command.trim() || command.length > 200_000 || typeof excludeFromContext !== 'boolean') {throw invalid()}
+    if (replay(saved.receipts, submissionId(requestId), 'bash')) {return ok(202)}
+    if (this.live.run || saved.terminal || saved.editor) {throw busy()}
+    const terminal = { ...commandFor(this.info, command), requestId, excludeFromContext, started: false }
+    this.polling = Date.now()
+    await this.arm({ active: true })
+    await this.update(chat => {
+      chat.terminal = terminal
+      chat.pending = terminal.jobId
+      chat.receipts.push({ id: requestId, kind: 'bash', disposition: 'started' })
+      chat.draft = ''
+    })
+    this.pending = terminal.jobId
+    this.events.send({ type: 'bangent_prompt_taken', requestId })
+    this.events.send({ type: 'bangent_bash', id: requestId, command, done: false })
+    this.report()
+    return ok(202)
+  }
+  private async poll(terminal: Terminal) {
+    const { command, requestId, started, excludeFromContext, stopping, ...input } = terminal
+    this.polling = Date.now() + 5000
+    await this.arm(this.harness.wake())
+    let missing = false
+    if (!started && !stopping) {
+      try {await this.relay.start({ ...input, command })} catch {missing = true}
+      if (!missing) {await this.update(chat => {if (chat.terminal) {chat.terminal.started = true}})}
+    }
+    if (stopping && started) {await this.relay.stop(input.jobId)}
+    const job = missing || !started && stopping ? null : await this.relay.status(input.jobId)
+    const output = job?.output ?? (stopping ? '' : unavailable)
+    if (output !== this.projection.output) {
+      this.events.send({ type: 'bash_execution_update', id: requestId, delta: output.slice(this.projection.output.length) })
+      this.projection.output = output
+    }
+    if (job && !finished(job.state)) {this.polling = Date.now() + 1000; return}
+    const message: BashExecutionMessage = {
+      role: 'bashExecution', command, output, ...(typeof job?.exitCode === 'number' && { exitCode: job.exitCode }), cancelled: !!stopping || job?.state === 'stopped',
+      truncated: false, timestamp: Date.now(), excludeFromContext,
+    }
+    await this.root.commit(async tx => {
+      const chat = await tx.doc(Chat, this.root.id)
+      await tx.appendEntry(this.root.id, terminalEntry(message))
+      delete chat.terminal
+    }, context)
+    this.polling = Infinity
+    this.projection.output = ''
+    this.events.send({ type: 'bangent_bash', id: requestId, command, done: true })
+    this.report()
+  }
+  private async closeEditor(id: string) {
+    await this.update(chat => {delete chat.editor})
+    this.events.send({ type: 'bangent_ui_closed', id })
+    await this.computer.updateSession(this.sessionId, { waiting: false })
+  }
+  private async stop(saved: Saved) {
+    if (saved.editor) {await this.closeEditor(saved.editor.dialog.id)}
+    await this.arm({ active: true })
+    if (saved.terminal) {
+      await this.update(chat => {if (chat.terminal) {chat.terminal.stopping = true}})
+      await this.poll({ ...saved.terminal, stopping: true })
+    }
+    await this.root.abort(context)
+    await this.arm(this.harness.wake())
+  }
+  private async reply(id: string, body: UiAnswer, saved: Saved) {
+    if (saved.editor?.dialog.id === id) {
+      if ('value' in body && typeof body.value === 'string' && body.value.length <= 4000) {
+        await this.computer.saveBrief(this.sessionId, saved.editor.revision, body.value).catch(() => {throw new ClientError('stale-brief', 409)})
+      } else if (!('cancelled' in body && body.cancelled === true)) {throw invalid()}
+      await this.closeEditor(id)
+      return ok()
+    }
+    const open = this.projection.dialog
+    if (!open || open.dialog.id !== id) {throw new ClientError('dialog-closed', 409)}
+    const { dialog } = open
+    const valid = 'cancelled' in body && body.cancelled === true || (dialog.method === 'confirm'
+      ? 'confirmed' in body && typeof body.confirmed === 'boolean'
+      : 'value' in body && typeof body.value === 'string' && body.value.length <= 200_000 && (dialog.method !== 'select' || dialog.options.includes(body.value)))
+    if (!valid || Object.keys(body).length !== 1) {throw invalid()}
+    await this.arm({ active: true })
+    const result = await this.harness.signal(open.taskId, Answer, 'ui', body, context)
+    if (result !== 'delivered' && result !== 'duplicate') {throw new ClientError('dialog-closed', 409)}
+    return ok()
+  }
+
+  private nextSchedule(chat: Readonly<Saved>) {
+    this.due = this.suspended ? Infinity : Math.min(...chat.schedules.filter(item => !item.paused).map(item => item.due))
+  }
+  private async change(input: Parameters<Schedules['change']>[0] | FollowUpAction) {
+    if (this.suspended) {throw new ClientError('not-private', 403)}
+    await this.arm({ active: true })
+    const changed = await this.update(chat => changeSchedule(chat.schedules, input, this.env, chat.zone ?? 'UTC'))
+    const saved = await this.saved()
+    this.nextSchedule(saved)
+    await this.arm(this.harness.wake())
+    await this.computer.updateSession(this.sessionId, { scheduled: continuous(saved.schedules).length > 0 })
+    return changed
+  }
+  private async deliver() {
+    if (this.pending) {this.due = Date.now() + 5000; return}
+    const saved = await this.saved()
+    const now = Date.now()
+    const item = saved.schedules.find(job => !job.paused && job.due <= now)
+    if (!item) {this.nextSchedule(saved); return}
+    const { message, next } = await fire(this.env, item, this.info, now)
+    const id = crypto.randomUUID()
+    await this.root.commit(async tx => {
+      const chat = await tx.doc(Chat, this.root.id)
+      const index = chat.schedules.findIndex(job => job.version === item.version)
+      if (index < 0) {return}
+      chat.schedules.splice(index, 1, ...next ? [next] : [])
+      if (message) {
+        await tx.appendEntry(this.root.id, { kind: 'bangent.notice', data: { text: message, timestamp: now } })
+        chat.resultId = id
+      }
+    }, context)
+    const chat = await this.saved()
+    this.nextSchedule(chat)
+    if (message) {
+      this.events.send({ type: 'agent_settled', resultId: id, aborted: false })
+      this.ctx.waitUntil(notify(this.env, this.sessionId, item.kind, id))
+    }
+    await this.computer.updateSession(this.sessionId, {
+      ...(message && { result: { id, outcome: 'reply' as const } }), scheduled: continuous(chat.schedules).length > 0,
+    })
+  }
+  async workbench() {
+    return this.serialized(async () => {
+      await this.start()
+      if (this.suspended) {return { followUps: [] }}
+      const saved = await this.saved()
+      return { dialog: saved.editor?.dialog ?? this.projection.dialog?.dialog, followUps: continuous(saved.schedules) }
+    })
+  }
+  private levels(ref: ModelRef) {
+    return this.models.find(model => model.provider === ref.provider && model.id === ref.id)?.thinkingLevels ?? []
+  }
+  private async state() {
+    const agent = await this.root.agent(context)
+    const model = agent.model ? { provider: agent.model.provider, id: agent.model.modelId } : this.info.model
+    return { model, thinkingLevel: agent.thinkingLevel, thinkingLevels: this.levels(model), sessionName: this.info.session.title }
+  }
+  private async configure(ref: ModelRef, level?: string) {
+    const { provider, id } = ref
+    const thinkingLevel = this.levels(ref).find(item => item === level)
+    if (!this.models.some(m => m.id === id && m.provider === provider) || level !== undefined && !thinkingLevel) {throw invalid()}
+    await this.root.configure({ model: { provider, modelId: id }, thinkingLevel: thinkingLevel ?? null }, context)
+    const state = await this.state()
+    this.events.send({ type: 'bangent_state', state })
+    return Response.json({ state })
+  }
+  private async route(request: Request) {
+    const [, , , id, op = '', key] = new URL(request.url).pathname.split('/')
+    if (decodeURIComponent(id) !== this.sessionId || key && op !== 'ui') {throw new ClientError('not-found', 404)}
+    if (request.method === 'GET' && op === 'events') {return this.events.stream(request)}
+    const saved = await this.saved()
+    if (request.method === 'GET') {
+      switch (op) {
+        case '': case 'history': case 'tool-result': case 'trace': {
+          const state = await this.state()
+          const output = page(request, this.projection.view(saved, state), this.events.epoch, op)
+          return Response.json(op ? output : { ...output, draft: saved.draft, cursor: this.events.cursor, session: this.info.session })
+        }
+        case 'models': return Response.json({ models: this.models, thinkingLevels: (await this.state()).thinkingLevels })
+        case 'choices': return Response.json({ models: this.models, commands })
+        case 'commands': return Response.json({ commands })
+        case 'stats': return Response.json(this.history.stats)
+        case 'fork-points': return Response.json({ messages: points(this.history) })
+        case 'follow-ups': return Response.json({ items: this.suspended ? [] : continuous(saved.schedules) })
+      }
+    }
+    if (request.method === 'POST' && op === 'search') {return Response.json(await search(this.history.messages, this.events.epoch, await request.json()))}
+    if (request.method === 'POST' && op === 'abort') {await this.stop(saved); return ok()}
+    if (this.suspended) {throw new ClientError('not-private', 403)}
+    if (request.method === 'PUT' && op === 'draft') {
+      const { draft } = await bodyOf<{ draft: string }>(request)
+      if (typeof draft !== 'string' || draft.length > 100_000) {throw invalid()}
+      await this.update(chat => {chat.draft = draft})
+      return ok()
+    }
+    if (request.method === 'POST') {
+      switch (op) {
+        case 'answer': case 'prompt': return this.prompt(request, await bodyOf<PromptBody | AnswerAction>(request), op === 'answer', saved)
+        case 'bash': return this.bash(await bodyOf<BashBody>(request), saved)
+        case 'ui': return this.reply(decodeURIComponent(key), await bodyOf<UiAnswer>(request), saved)
+        case 'model': {
+          const body = await bodyOf<ModelRef & { thinking?: string }>(request)
+          return this.configure(body, body.thinking)
+        }
+        case 'thinking': {
+          const { level } = await bodyOf<{ level: string }>(request)
+          if (typeof level !== 'string') {throw invalid()}
+          return this.configure((await this.state()).model, level)
+        }
+        case 'original-reply': {
+          if (!request.headers.get(answerReaderHeader)) {throw new ClientError('not-owner', 403)}
+          const { originalReplyId } = await bodyOf<{ originalReplyId: string }>(request)
+          if (typeof originalReplyId !== 'string' || !/^[a-f0-9-]{36}$/.test(originalReplyId)) {throw invalid()}
+          const text = this.history.originalReply(originalReplyId)
+          if (text === undefined) {throw new ClientError('not-found', 404)}
+          return Response.json({ text }, { headers: { 'Cache-Control': 'private, no-store' } })
+        }
+        case 'compact': {
+          const { instructions } = await bodyOf<{ instructions?: string }>(request)
+          if (instructions !== undefined && typeof instructions !== 'string') {throw invalid()}
+          await this.arm({ active: true })
+          await this.root.compact(instructions, context)
+          return ok(202)
+        }
+        case 'follow-ups': {
+          const body = await bodyOf<FollowUpAction>(request)
+          if (!body.id || !body.version || !['pause', 'resume', 'cancel'].includes(body.action)) {throw invalid()}
+          await this.change(body)
+          return Response.json({ items: continuous((await this.saved()).schedules) })
+        }
+      }
+    }
+    throw new ClientError('not-found', 404)
+  }
+  override fetch(request: Request) {
+    return this.serialized(async () => {
+      try {
+        await this.start()
+        return await this.route(request)
+      } catch (error) {
+        if (error instanceof Error && error.name === 'ConversationBusy') {return Response.json({ error: 'busy' }, { status: 409 })}
+        if (error instanceof SyntaxError || error instanceof URIError) {return Response.json({ error: 'invalid-body' }, { status: 400 })}
+        if (error instanceof ClientError) {return Response.json({ error: error.message }, { status: error.status })}
+        throw error
+      }
+    })
+  }
+  async shared(): Promise<SharedSession> {
+    return this.serialized(async () => {await this.start(); return this.history.shared(this.info.session.title)})
+  }
+  private async copy(branch: boolean, entryId?: string) {
+    await this.start()
+    const saved = await this.saved()
+    if (this.live.run || saved.terminal || this.live.compactions?.length) {throw busy()}
+    return archive(this.history, saved, await this.state(), branch, entryId)
+  }
+  async backup() {return this.serialized(() => this.copy(false))}
+  async branch(entryId?: string) {return this.serialized(() => this.copy(true, entryId))}
+  async restore(data: unknown): Promise<void> {
+    await this.serialized(async () => {
+      await this.start()
+      if (this.history.entries.length || this.pending) {throw new Error('Restore requires a new session')}
+      const state = await importArchive(this.root, data)
+      if (state?.model && this.models.some(m => m.provider === state.model.provider && m.id === state.model.id)) {
+        await this.configure(state.model, state.thinkingLevel)
+      }
+      await this.history.load(this.root)
+      await this.ctx.storage.put('recorded', this.history.entries.at(-1)?.id ?? -1)
+      await this.resume()
+      await this.computer.updateSession(this.sessionId, { hasMessages: !!this.history.messages.length, scheduled: continuous((await this.saved()).schedules).length > 0 })
+      this.events.send({ type: 'bangent_reset' })
+    })
+  }
+  async purge(): Promise<void> {
+    await this.serialized(async () => {
+      if (this.open) {
+        const saved = await this.saved()
+        if (saved.terminal) {await this.relay.stop(saved.terminal.jobId)}
+        await this.root.abort(context)
+        await this.harness.close(context)
+        this.open = false
+      }
+      await this.ctx.storage.deleteAlarm()
+      await this.ctx.storage.deleteAll()
+      this.events.send({ type: 'bangent_reset' })
+      this.projection = new Projection()
+      this.pending = undefined
+      this.sessionId = ''
+      this.polling = this.due = Infinity
+    })
+  }
+}

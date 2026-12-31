@@ -1,0 +1,147 @@
+import { build } from 'esbuild'
+import { Miniflare, convertV4MiniflareOptions } from 'miniflare'
+
+const bundle = await build({
+  entryPoints: ['cloud/test/worker.ts'], bundle: true, platform: 'neutral', mainFields: ['module', 'main'],
+  external: ['node:*', 'cloudflare:*'], format: 'esm', write: false, target: 'es2024',
+})
+const options = {
+  modules: true, script: bundle.outputFiles[0].text, compatibilityDate: '2026-12-01', compatibilityFlags: ['nodejs_compat'],
+  bindings: { BANGENT_PROVIDER: 'fake' }, durableObjects: {
+    RUNTIMES: { className: 'RuntimeDO', useSQLite: true }, COMPUTER: { className: 'ComputerDO', useSQLite: true },
+    WORKSPACES: { className: 'ComputerDO', useSQLite: true }, RELAY: { className: 'ComputerDO', useSQLite: true },
+  },
+}
+const mf = new Miniflare(convertV4MiniflareOptions(options))
+const owner = { 'x-bangent-answer-reader': 'en', 'x-bangent-rich-views': '1' }
+const send = (path, body, method = 'POST') => mf.dispatchFetch(`https://test.invalid${path}`, body === undefined ? { headers: owner } : {
+  method, body: JSON.stringify(body), headers: { ...owner, 'Content-Type': 'application/json' },
+})
+function check(ok, message) {if (!ok) {throw new Error(message)}}
+async function json(path, body) {
+  const res = await send(path, body)
+  if (!res.ok) {throw new Error(`${path} ${res.status}: ${(await res.text()).slice(0, 1024)}`)}
+  return res.json()
+}
+async function until(fn, condition) {
+  let value
+  for (let i = 0; i < 200; i++) {
+    value = await fn()
+    if (condition(value)) {return value}
+    await new Promise(resolve => {setTimeout(resolve, 50)})
+  }
+  throw new Error(`Timed out waiting for ${condition}: ${JSON.stringify(value).slice(-2400)}`)
+}
+const path = '/api/sessions/chat'
+const snapshot = () => json(`${path}?compact=1&openui=2&collections=1`)
+const settled = () => until(snapshot, page => !page.view.running && !page.view.bash)
+const tool = (name, args) => json(`${path}/prompt`, { text: `tool:${name} ${JSON.stringify(args)}` })
+const answer = page => page.view.messages.at(-1)?.content?.[0]?.text
+async function run(name, args, text) {
+  await tool(name, args)
+  const page = await settled()
+  check(answer(page)?.includes(text), `${name}: ${JSON.stringify(page.view.messages.slice(-4))}`)
+  return page
+}
+async function restart() {
+  const before = (await snapshot()).cursor.split(':')[0]
+  await mf.setOptions(convertV4MiniflareOptions({ ...options, bindings: { ...options.bindings, NEW_ISOLATE: before } }))
+  check((await snapshot()).cursor.split(':')[0] !== before, 'expected a new isolate')
+}
+try {
+  check((await json('/catalog'))[0].id === 'fake', 'fake model catalog')
+  check((await snapshot()).view.messages.length === 0, 'empty session')
+  const first = await send(`${path}/prompt`, { text: 'hello', requestId: 'one' })
+  check(first.headers.get('x-bangent-first-context') === 'test-context-chat' && (await first.json()).disposition === 'started', 'first memory handoff')
+  const reply = await until(snapshot, page => !page.view.running)
+  check(reply.view.messages.at(-1)?.content[0].text === 'Fake: hello', `unexpected answer ${JSON.stringify(reply.view.messages)}`)
+  const res = await send(`${path}/events?cursor=${reply.cursor.split(':')[0]}:0`)
+  const reader = res.body.getReader()
+  let stream = ''
+  while (!stream.includes('agent_settled')) {stream += new TextDecoder().decode((await reader.read()).value)}
+  await reader.cancel()
+  check(stream.includes('Fake: hello'), 'SSE replay')
+  const rail = await until(() => json('/rail'), rail => rail.chat?.result)
+  check(rail.chat.excerpt === 'Fake: hello' && Object.values(rail).some(item => item.provider === 'fake'), 'memory and usage')
+  const replay = await send(`${path}/prompt`, { text: 'hello', requestId: 'one' })
+  check(!replay.headers.has('x-bangent-first-context') && (await replay.json()).disposition === 'started', 'idempotent receipt')
+  check((await snapshot()).view.messages.length === 2, 'no duplicate')
+  check((await json(`${path}/search`, { query: 'hello' })).hits.length === 2, 'search')
+  check((await send(`${path}/draft`, { draft: 'draft' }, 'PUT')).ok, 'draft')
+  await restart()
+  check((await snapshot()).draft === 'draft', 'durable draft')
+  const second = await send(`${path}/prompt`, { text: 'read', attachments: ['chat'] })
+  check(!second.headers.has('x-bangent-first-context') && second.ok, 'no repeat capture')
+  check(answer(await settled()).includes('attachment content'), 'attached data')
+  check((await json(`${path}/choices`)).commands.some(command => command.name === 'brief'), 'brief command')
+  check((await json(`${path}/prompt`, { text: '/brief' })).disposition === 'handled', 'editor command')
+  const brief = (await json(`${path}/workbench`)).dialog
+  check(brief.prefill === 'project brief', 'editor prefill')
+  await json(`${path}/ui/${brief.id}`, { value: 'updated' })
+  check((await json('/rail'))['brief:chat'].body === 'updated', 'brief save')
+  process.stdout.write('workerd: conversation, cursor, metadata and attachment OK\n')
+  await run('write', { path: 'test.txt', content: 'Hi' }, 'Written.')
+  await run('edit', { path: 'test.txt', edits: [{ oldText: 'Hi', newText: 'Checked' }] }, 'Edited.')
+  await run('read', { path: 'test.txt' }, 'Checked')
+  await tool('ask', { question: 'Choice?', options: ['red', 'blue'] })
+  const open = await until(snapshot, page => page.view.dialogs.length)
+  const dialog = open.view.dialogs[0].id
+  check((await send(`${path}/prompt`, { text: 'wait' })).status === 409, 'busy')
+  await restart()
+  check((await json(`${path}/workbench`)).dialog.id === dialog, 'durable UI')
+  await json(`${path}/ui/${dialog}`, { value: 'blue' })
+  check(answer(await settled()).includes('blue'), 'signal resumed')
+  process.stdout.write('workerd: workspace and parked UI OK\n')
+  await json(`${path}/bash`, { command: 'pwd', requestId: 'term' })
+  const term = await settled()
+  check(term.view.messages.at(-1)?.output === 'Ran pwd', 'terminal: ' + JSON.stringify(term.view.messages.at(-1)))
+  await json(`${path}/bash`, { command: 'pwd', requestId: 'term' })
+  check((await snapshot()).view.messages.length === term.view.messages.length, 'bash replay')
+  await tool('bash', { command: 'delayed' })
+  await until(snapshot, page => Object.values(page.view.tools).some(tool => tool.partialResult))
+  await restart()
+  check(answer(await settled()).includes('Ran delayed'), 'resumed relay')
+  await tool('bash', { command: 'hang' })
+  await until(snapshot, page => Object.values(page.view.tools).some(tool => tool.partialResult))
+  await json(`${path}/abort`, {})
+  await settled()
+  check(Object.values(await json('/rail')).some(job => job.state === 'stopped'), 'cancelled relay')
+  process.stdout.write('workerd: terminal, relay recovery and stop OK\n')
+  const program = 'root = Col([number])\n$n = 2\nnumber = Input($n, "Count", "number")'
+  const view = await run('bangent_reply', { kind: 'view', text: 'Adjust', program, standalone: true }, 'Adjust')
+  const current = view.view.currentAnswer
+  check(current?.program === program, 'view: ' + JSON.stringify(view.view.messages.slice(-4)))
+  check(!(await json(path)).view.currentAnswer, 'private view only')
+  check(!(await json(`${path}/shared`)).messages.some(message => message.text === program), 'not shared')
+  const edit = { requestId: 'update', text: '', behavior: 'answerEdit', answerEdit: { id: current.id, revision: current.revision, changes: [{ name: current.values[0].name, value: 4 }] } }
+  await json(`${path}/prompt`, edit)
+  check((await settled()).view.currentAnswer.values[0].value === 4, 'edit')
+  check((await send(`${path}/prompt`, { ...edit, requestId: 'old' })).status === 409, 'stale edit')
+  check((await json(`${path}/prompt`, edit)).disposition === 'started', 'edit replay')
+  await run('follow_up', { action: 'digest', daily: '00:00', timeZone: 'UTC' }, 'daily')
+  const [item] = (await json(`${path}/follow-ups`)).items
+  check((await json(`${path}/follow-ups`, { action: 'pause', id: item.id, version: item.version })).items[0].paused, 'pause digest')
+  process.stdout.write('workerd: OpenUI and schedules OK\n')
+  const copy = await json(`${path}/backup`)
+  const target = '/api/sessions/copy'
+  await json(`${target}/restore`, copy)
+  check((await json(target)).view.messages.length === (await snapshot()).view.messages.length, 'backup')
+  await json(`${target}/purge`, {})
+  check(!(await json(target)).view.messages.length, 'purge')
+  await json(`${target}/restore`, { jsonl: '', draft: 'empty' })
+  check((await json(target)).draft === 'empty', 'draft migration')
+  await json('/api/sessions/old/restore', { jsonl: JSON.stringify({ type: 'message', id: 'old', parentId: null, message: { role: 'user', content: 'legacy', timestamp: 123 } }) })
+  check((await json('/api/sessions/old')).view.messages[0].content === 'legacy', 'legacy import')
+  const originalReplyId = '3dfa6b0d-4942-4215-925b-3209b956c751'
+  const legacy = '/api/sessions/legacy'
+  const jsonl = [
+    { type: 'custom', id: 'a', parentId: null, customType: 'bangent_original_reply', data: { id: originalReplyId, text: 'withheld source' } },
+    { type: 'message', id: 'b', parentId: 'a', message: { role: 'assistant', content: [{ type: 'text', text: 'Notice' }], stopReason: 'stop', timestamp: 124, originalReplyId } },
+  ].map(row => JSON.stringify(row)).join('\n')
+  await json(`${legacy}/restore`, { jsonl })
+  check((await json(`${legacy}?compact=1&openui=2&collections=1`)).view.messages[0].originalReplyId === originalReplyId, 'owner handle')
+  check(!(await json(legacy)).view.messages[0].originalReplyId, 'legacy handle not projected by default')
+  check((await json(`${legacy}/original-reply`, { originalReplyId })).text === 'withheld source', 'recover original')
+  check((await mf.dispatchFetch(`https://test.invalid${legacy}/original-reply`, { method: 'POST', body: JSON.stringify({ originalReplyId }) })).status === 403, 'owner only')
+  process.stdout.write('workerd: backup, purge and legacy migration OK\n')
+} finally {await mf.dispose()}
