@@ -1,5 +1,6 @@
 import type { Client } from '@bangent/sdk'
 import { expect, test as base } from '@playwright/test'
+import type { BrowserContext } from '@playwright/test'
 import { e2eWorkspace } from './owner'
 import { ownerClient } from './owner-client'
 
@@ -29,16 +30,42 @@ async function reset(api: Client) {
   }
 }
 
+const progress = new WeakMap<BrowserContext, Array<string>>()
+export type HomeRead = 'workbench' | 'sessions' | 'projects' | 'settings'
+export type ReadStep = 'held' | 'continue' | 'upstream-ok' | 'fulfill' | 'aborted' | 'finished' | 'failed' | 'network-error' | 'reject' | 'release' | 'painted'
+type Step = `${HomeRead}.${number}.${ReadStep}` | 'await-feed' | 'feed-present' | 'feed-absent'
+
+export function homeStep(context: BrowserContext, step: Step) {
+  const events = progress.get(context)
+  if (!events) {return}
+  if (events.length === 32) {events.shift()}
+  events.push(`${Math.round(performance.now())}:${step}`)
+}
+
 export const test = base.extend<{ bookFair: { api: Client; project: string } }>({
-  bookFair: async ({ context, baseURL }, run) => {
+  bookFair: async ({ context, baseURL }, run, info) => {
     if (!baseURL) {throw new Error('Missing E2E server URL')}
     const api = await ownerClient(context, baseURL)
     await expect.poll(async () => (await api.settings.diagnostics()).model.provider).toBe('fake')
     await reset(api)
+    const events: Array<string> = []
+    progress.set(context, events)
     try {
       const { id: project } = await api.createProject({ name: fair })
       await run({ api, project })
     } finally {
+      // Reset can publish new list events while an interrupted test is still unwinding.
+      progress.delete(context)
+      if (events.length && info.status !== info.expectedStatus) {
+        const reset = Math.round(performance.now())
+        const page = context.pages()[0]
+        const state = await page?.evaluate(() => ({
+          feed: !!document.querySelector('[data-testid="home-feed"]'),
+          retry: document.querySelector('main footer')?.textContent?.includes('重试') ?? false,
+          workResources: performance.getEntriesByType('resource').filter(row => new URL(row.name).pathname === '/api/workbench').length,
+        })).catch(() => null)
+        process.stderr.write(`home before reset (ms) ${events.join(' ')} reset:${reset} page:${JSON.stringify(state ?? null)}\n`)
+      }
       await reset(api)
     }
   },

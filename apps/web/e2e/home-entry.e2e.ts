@@ -4,7 +4,7 @@ import type { Page } from '@playwright/test'
 import { writeFile } from 'node:fs/promises'
 import { capture, expectPresented } from './capture'
 import { afterDismiss, aimAtEditor, expectStableEntry, frames, hold, observeHome, pressAt, pressOriginal, stage, witnessLayer } from './home-entry'
-import { exhibition, test } from './home-project'
+import { exhibition, homeStep, test } from './home-project'
 
 const draft = '核对周六上午的排班'
 const title = '开馆前的集合安排'
@@ -153,6 +153,7 @@ const scenarios = [
   { name: 'recent-failed', seed: 'question', first: 'workbench' },
   { name: 'draft', seed: 'question', first: 'workbench' },
   { name: 'controls', seed: 'full', first: 'workbench' },
+  { name: 'empty-redelivery', seed: 'empty', first: 'sessions' },
 ] as const
 
 for (const touch of [true, false]) {
@@ -168,11 +169,14 @@ for (const touch of [true, false]) {
         const scope = blank ? undefined : project
         const home = new URL(scope ? `/?project=${encodeURIComponent(scope)}` : '/', baseURL).href
         // An event in another project refreshes this workbench without adding anything to it.
-        const interrupt = name === 'empty-refresh' ? async () => {
+        const interrupt = async () => {
           const other = await api.createProject({ name: exhibition })
           await api.sessions.create({ project: other.id })
-        } : undefined
-        const reads = { workbench: await hold(page, 'workbench', scope, interrupt), sessions: await hold(page, 'sessions', scope) }
+        }
+        const reads = {
+          workbench: await hold(page, 'workbench', scope, name === 'empty-refresh' ? interrupt : undefined),
+          sessions: await hold(page, 'sessions', scope),
+        }
         const settings = name === 'controls' ? await hold(page, 'settings') : undefined
         const input = page.getByTestId('composer-input')
         const writing = name === 'draft' || name === 'controls'
@@ -220,8 +224,10 @@ for (const touch of [true, false]) {
             await tryControls(page, '核对周六')
             if (await page.getByTestId('home-feed').isVisible()) {await reviewWork(page)}
           }
-          const delivered = await reads[first === 'sessions' ? 'workbench' : 'sessions'].release(name.endsWith('-failed'))
-          if (name === 'empty-refresh') {
+          const second = reads[first === 'sessions' ? 'workbench' : 'sessions']
+          const delivered = await second.release(name.endsWith('-failed'), name === 'empty-redelivery' ? interrupt : undefined)
+          if (name === 'empty-refresh' || name === 'empty-redelivery') {
+            expect(delivered === initialWork).toBe(false)
             // A fulfilled copy has no browser connection to the server.
             const origin = new URL(home)
             expect(await delivered.existingResponse()?.serverAddr()).toEqual({ ipAddress: origin.hostname, port: Number(origin.port) })
@@ -230,9 +236,14 @@ for (const touch of [true, false]) {
           const recent = page.getByTestId('recent-sessions')
           const work = !!question && name !== 'work-failed'
           if (work) {
+            homeStep(page.context(), 'await-feed')
             await expect(feed).toContainText(title)
+            homeStep(page.context(), 'feed-present')
             await expectPresented(feed.getByRole('button', { name: /开馆前的集合安排/ }))
-          } else {await expect(feed).toHaveCount(0)}
+          } else {
+            await expect(feed).toHaveCount(0)
+            homeStep(page.context(), 'feed-absent')
+          }
           if (scenario.seed === 'full') {await expectPresented(page.getByTestId('home-loops'))}
           if (name === 'work-failed') {await expectPresented(page.getByRole('button', { name: '重试' }))}
           if (!writing && !blank && name !== 'recent-failed' && scenario.seed !== 'empty') {

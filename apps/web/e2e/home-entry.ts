@@ -1,14 +1,18 @@
 import { expect } from '@playwright/test'
 import type { Locator, Page, Request } from '@playwright/test'
-
-type Read = 'workbench' | 'sessions' | 'projects' | 'settings'
+import { homeStep } from './home-project'
+import type { HomeRead, ReadStep } from './home-project'
 
 // Hold real responses, not the list stream. An initial unscoped read can be superseded by the requested project.
-export async function hold(page: Page, read: Read, project?: string, refresh?: () => Promise<void>) {
+export async function hold(page: Page, read: HomeRead, project?: string, refresh?: () => Promise<void>) {
   const ready = Promise.withResolvers<Request>()
   const replacement = Promise.withResolvers<void>()
   let first: Request | undefined
   const held = new Set<Request>()
+  const context = page.context()
+  let done = Promise.withResolvers<Request | undefined>()
+  let generation = 0
+  const note = (step: ReadStep) => homeStep(context, `${read}.${generation}.${step}`)
   const gate = Promise.withResolvers<boolean>()
   await page.route(url => url.pathname === `/api/${read}` && (read !== 'sessions' || url.searchParams.has('limit')), async route => {
     const request = route.request()
@@ -17,11 +21,16 @@ export async function hold(page: Page, read: Read, project?: string, refresh?: (
     if (scope !== (project ?? null)) {await gate.promise; return route.continue()}
     // A replacement can arrive before the first upstream read has made the gate ready.
     if (read === 'workbench') {
+      generation++
+      held.clear()
+      held.add(request)
+      note('held')
       first ??= request
       if (request !== first) {
-        held.add(request)
+        done.resolve(undefined)
+        done = Promise.withResolvers<Request | undefined>()
         replacement.resolve()
-        if (!(await gate.promise)) {return route.continue()}
+        if (!(await gate.promise)) {note('continue'); return route.continue()}
       }
     }
     const response = await route.fetch()
@@ -33,25 +42,54 @@ export async function hold(page: Page, read: Read, project?: string, refresh?: (
     }
     // A one-row counts refresh is not the rail page, even on an unscoped home.
     if (read !== 'sessions' || url.searchParams.get('limit') !== '1') {
-      held.add(request)
+      if (read !== 'workbench') {held.add(request)}
+      if (held.has(request)) {note('upstream-ok')}
       ready.resolve(request)
     }
     if (await gate.promise) {await route.abort('failed')}
-    else {await route.fulfill({ response })}
+    else {
+      if (held.has(request)) {note('fulfill')}
+      await route.fulfill({ response })
+    }
   })
+  // Latch each generation's browser terminal, even during the previous generation's paint.
+  const finish = (request: Request) => {
+    if (!held.has(request)) {return}
+    const failure = request.failure()?.errorText
+    if (failure === 'net::ERR_ABORTED') {note('aborted'); return}
+    note(!failure ? 'finished' : failure === 'net::ERR_FAILED' ? 'failed' : 'network-error')
+    done.resolve(request)
+  }
   return {
     ready: ready.promise,
-    async release(fail = false) {
+    async release(fail = false, afterDelivery?: () => Promise<void>) {
       await ready.promise
-      // A list event can cancel a held workbench and start a replacement on either side of release.
-      const done = fail
-        ? page.waitForEvent('requestfailed', req => held.has(req) && req.failure()?.errorText === 'net::ERR_FAILED')
-        : page.waitForEvent('requestfinished', req => held.has(req))
-      gate.resolve(fail)
-      const delivered = await done
-      if (!fail) {expect(delivered.existingResponse()?.ok()).toBe(true)}
-      await stage(page, `${read} ${fail ? 'failed' : 'delivered'}`)
-      return delivered
+      context.on('requestfinished', finish)
+      context.on('requestfailed', finish)
+      try {
+        note(fail ? 'reject' : 'release')
+        gate.resolve(fail)
+        for (;;) {
+          const delivered = await done.promise
+          if (!delivered) {continue}
+          if (fail) {expect(delivered.failure()).toMatchObject({ errorText: 'net::ERR_FAILED' })}
+          else {
+            expect(delivered.failure()).toBeNull()
+            expect(delivered.existingResponse()?.ok()).toBe(true)
+          }
+          if (afterDelivery) {
+            // Force a real replacement between the browser terminal and the gate's paint check.
+            await afterDelivery()
+            await expect.poll(() => held.has(delivered)).toBe(false)
+            afterDelivery = undefined
+          }
+          await stage(page, `${read} ${fail ? 'failed' : 'delivered'}`)
+          if (held.has(delivered)) {note('painted'); return delivered}
+        }
+      } finally {
+        context.off('requestfinished', finish)
+        context.off('requestfailed', finish)
+      }
     },
     cancel: () => gate.resolve(true),
   }
