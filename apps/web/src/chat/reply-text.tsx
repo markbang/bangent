@@ -1,11 +1,11 @@
 import { Button, focusRing, Icon, IconButton } from '@bangent/ui'
-import { border, color, motion, radius, space, type } from '@bangent/ui/tokens.stylex'
+import { border, breakpoint, color, motion, radius, size, space, type } from '@bangent/ui/tokens.stylex'
 import { create, props } from '@stylexjs/stylex'
 import { CatchBoundary, Link } from '@tanstack/react-router'
 import Markdown, { RuleType, parser } from 'markdown-to-jsx/react'
 import type { MarkdownToJSX } from 'markdown-to-jsx/react'
 import { Fragment, isValidElement, lazy, memo, Suspense, useContext, useEffect, useMemo, useRef, useState } from 'react'
-import type { PropsWithChildren, ReactNode } from 'react'
+import type { CSSProperties, PropsWithChildren, ReactNode } from 'react'
 import { useI18n } from '../i18n/locale'
 import { warn } from '../warn'
 import { diffFoldLimits, diffLineStats, foldDiffLines, isDiffBlock } from './diff-preview'
@@ -30,27 +30,82 @@ const styles = create({
     lineHeight: type.bodyLineHeight,
     overflowWrap: 'anywhere',
   },
-  paragraph: { margin: 0, maxWidth: '72ch', whiteSpace: 'pre-wrap' },
+  paragraph: { margin: 0, lineHeight: '1.73', whiteSpace: 'pre-wrap', textWrap: 'pretty' },
+  strong: { fontWeight: type.sectionWeight, color: color.ink },
+  highlight: {
+    paddingInline: '0.18em',
+    borderRadius: space.xs,
+    color: color.ink,
+    backgroundColor: `color-mix(in srgb, ${color.emberWash} 86%, ${color.ember})`,
+    fontWeight: type.controlWeight,
+    boxDecorationBreak: 'clone',
+  },
+  rule: {
+    marginBlock: space.sm,
+    marginInline: 0,
+    borderWidth: 0,
+    height: border.hairline,
+    backgroundColor: color.hairline,
+  },
+  footnotes: { color: color.ink2, fontSize: type.captionSize, lineHeight: type.captionLineHeight },
+  reference: {
+    color: color.iris,
+    fontSize: type.captionSize,
+    fontWeight: type.controlWeight,
+    lineHeight: 0,
+    content: { '::before': '"["', '::after': '"]"' },
+  },
   heading: {
     margin: 0,
-    paddingBlockStart: { default: space.sm, ':first-child': 0 },
+    paddingBlockStart: { default: space.md, ':first-child': 0 },
     fontSize: type.headingSize,
     lineHeight: type.headingLineHeight,
     fontWeight: type.headingWeight,
     letterSpacing: type.headingTracking,
     textWrap: 'balance',
   },
+  title: {
+    fontSize: { default: type.titleSize, [breakpoint.compact]: `calc((${type.titleSize} + ${type.sectionSize}) / 2)` },
+    fontWeight: type.sectionWeight,
+    lineHeight: type.titleLineHeight,
+  },
+  section: {
+    fontSize: type.sectionSize,
+    lineHeight: type.sectionLineHeight,
+    letterSpacing: type.sectionTracking,
+    fontWeight: type.sectionWeight,
+  },
   subheading: { margin: 0, fontSize: type.bodySize, fontWeight: type.headingWeight },
   list: {
     display: 'grid',
     gridTemplateColumns: 'minmax(0, 1fr)',
-    gap: space.xs,
+    gap: space.sm,
     margin: 0,
-    paddingInlineStart: '2ch',
+    paddingInlineStart: '1.75em',
     minWidth: 0,
+    listStyleType: 'disc',
+  },
+  ordered: { listStyleType: 'decimal', paddingInlineStart: 'max(1.75em, 3ch)', gap: space.md },
+  item: {
+    listStyleType: { default: 'inherit', ':has(> input[type="checkbox"]:first-child)': 'none' },
+    color: { default: 'inherit', '::marker': color.ink2 },
+    fontWeight: { default: 'inherit', '::marker': type.controlWeight },
+  },
+  task: {
+    marginBlock: 0,
+    marginInlineStart: '-1.75em',
+    marginInlineEnd: '0.45em',
+    width: '1em',
+    height: '1em',
+    fontSize: 'inherit',
+    verticalAlign: '-0.13em',
+    accentColor: color.iris,
+    pointerEvents: 'none',
   },
   code: {
     paddingInline: space.xs,
+    paddingBlock: '0.1em',
+    boxDecorationBreak: 'clone',
     borderRadius: space.xs,
     backgroundColor: color.surface2,
     fontFamily: type.monoFont,
@@ -67,20 +122,24 @@ const styles = create({
     borderStyle: 'solid',
     borderColor: color.hairline,
     borderRadius: radius.lg,
-    backgroundColor: color.surface,
+    backgroundColor: `color-mix(in srgb, ${color.surface2} 50%, ${color.surface})`,
     overflow: 'hidden',
   },
+  compactFrame: { flexDirection: 'row-reverse', alignItems: 'center' },
   codeHeader: {
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: space.sm,
     minWidth: 0,
-    paddingBlock: space.xs,
+    minHeight: size.control,
     paddingInlineStart: space.lg,
     paddingInlineEnd: space.xs,
-    backgroundColor: color.surface2,
+    borderBottomWidth: border.hairline,
+    borderBottomStyle: 'solid',
+    borderBottomColor: color.hairline,
   },
+  compactHeader: { paddingInlineStart: 0, borderBottomWidth: 0, flexShrink: 0 },
   codeMeta: {
     display: 'inline-flex',
     alignItems: 'baseline',
@@ -121,11 +180,12 @@ const styles = create({
     color: color.ink,
     fontFamily: type.monoFont,
     fontSize: type.monoSize,
-    lineHeight: type.terminalLineHeight,
+    lineHeight: '1.68',
   },
   blockCode: {
     fontFamily: 'inherit',
   },
+  diffCode: { display: 'block', width: 'max-content', minWidth: '100%' },
   diffBlock: { paddingInline: 0 },
   added: { color: color.ok },
   removed: { color: color.bad },
@@ -151,16 +211,40 @@ const styles = create({
     transform: 'rotate(180deg)',
   },
   quote: {
-    margin: 0,
+    display: 'grid',
+    gridTemplateColumns: 'minmax(0, 1fr)',
+    gap: space.sm,
+    marginInline: 0,
+    marginBlock: space.xs,
     paddingInlineStart: space.lg,
     borderInlineStartWidth: border.rule,
     borderInlineStartStyle: 'solid',
-    borderInlineStartColor: color.hairline,
+    borderInlineStartColor: `color-mix(in srgb, ${color.iris} 45%, ${color.surface})`,
     color: color.ink2,
   },
   link: { color: color.iris, textUnderlineOffset: '0.16em' },
   tableScroll: { minWidth: 0, maxWidth: '100%', overflowX: 'auto' },
-  cell: { paddingInlineEnd: space.lg, paddingBlock: space.xs, textAlign: 'start', verticalAlign: 'top', fontVariantNumeric: 'tabular-nums' },
+  table: { width: '100%', borderSpacing: 0 },
+  cell: {
+    paddingInline: { default: space.md, [breakpoint.compact]: space.sm },
+    paddingBlock: '0.625em',
+    borderBottomWidth: border.hairline,
+    borderBottomStyle: 'solid',
+    borderBottomColor: color.hairline,
+    textAlign: 'start',
+    verticalAlign: 'top',
+    fontVariantNumeric: 'tabular-nums',
+  },
+  header: {
+    backgroundColor: `color-mix(in srgb, ${color.surface2} 50%, ${color.surface})`,
+    color: color.ink2,
+    fontWeight: type.headingWeight,
+    borderStartStartRadius: { default: 0, ':first-child': radius.md },
+    borderStartEndRadius: { default: 0, ':last-child': radius.md },
+  },
+  center: { textAlign: 'center' },
+  right: { textAlign: 'right' },
+  left: { textAlign: 'left' },
   shortCell: { whiteSpace: 'nowrap' },
 })
 
@@ -171,9 +255,17 @@ function cellLength(content: unknown): number {
   return Infinity
 }
 
-function cellProps(children: ReactNode) {
-  return props(styles.cell, cellLength(children) <= 12 && styles.shortCell)
+type CellProps = PropsWithChildren<{ style?: CSSProperties }>
+
+function cellProps({ children, style }: CellProps, header = false) {
+  const align = style?.textAlign
+  return props(styles.cell, header && styles.header, cellLength(children) <= 12 && styles.shortCell,
+    align === 'center' && styles.center, align === 'right' && styles.right, align === 'left' && styles.left)
 }
+
+const SyntaxCode = lazy(() => import('./syntax-code').catch(() => ({
+  default: ({ code }: { code: string }) => code,
+})))
 
 function useCopyText(text: string) {
   const [copied, setCopied] = useState(false)
@@ -196,7 +288,8 @@ function useCopyText(text: string) {
   return { copied, copy }
 }
 
-function CodeBlock({ lang, code, range, source = false }: {
+function CodeBlock({ lang, code, range, source = false, streaming = false }: {
+  streaming?: boolean
   lang: string | undefined
   code: string
   range?: TextMatchOffset
@@ -244,7 +337,7 @@ function CodeBlock({ lang, code, range, source = false }: {
           />
         </div>
         <pre data-testid="diff-block-content" {...props(styles.block, styles.diffBlock)}>
-          <code {...props(styles.blockCode)}><DiffRows lines={diffData.fold.lines} range={range} /></code>
+          <code {...props(styles.blockCode, styles.diffCode)}><DiffRows lines={diffData.fold.lines} range={range} /></code>
         </pre>
         {diffData.fold.foldable ? (
           <div {...props(styles.foldBar)}>
@@ -267,14 +360,13 @@ function CodeBlock({ lang, code, range, source = false }: {
     )
   }
 
-  const highlightedCode = markRange(code, range)
+  const compact = !label && !code.includes('\n')
+  const highlight = label && !streaming && !range && !source && code.length > 0 && code.length <= 16_384
 
   return (
-    <div data-testid="code-block" data-language={label || undefined} {...props(styles.codeFrame)}>
-      <div {...props(styles.codeHeader)}>
-        <span {...props(styles.codeMeta)}>
-          {label ? <span {...props(styles.codeLang)}>{label}</span> : null}
-        </span>
+    <div data-testid="code-block" data-language={label || undefined} {...props(styles.codeFrame, compact && styles.compactFrame)}>
+      <div {...props(styles.codeHeader, compact && styles.compactHeader)}>
+        {!compact && <span {...props(styles.codeMeta)}><span {...props(styles.codeLang)}>{label}</span></span>}
         <IconButton
           data-testid="code-copy"
           active={copied}
@@ -284,7 +376,9 @@ function CodeBlock({ lang, code, range, source = false }: {
         />
       </div>
       <pre {...props(styles.block)}>
-        <code {...props(styles.blockCode)}>{code ? highlightedCode : ' '}</code>
+        <code {...props(styles.blockCode)}>{highlight
+          ? <Suspense fallback={code}><SyntaxCode code={code} language={label} /></Suspense>
+          : markRange(code || ' ', range)}</code>
       </pre>
     </div>
   )
@@ -321,26 +415,40 @@ const options: MarkdownToJSX.Options = {
   },
   overrides: {
     p: { props: props(styles.paragraph) },
-    h1: { component: 'h2', props: props(styles.heading) },
-    h2: { props: props(styles.heading) },
+    h1: { component: 'h2', props: props(styles.heading, styles.title) },
+    h2: { props: props(styles.heading, styles.section) },
     h3: { props: props(styles.heading) },
     h4: { props: props(styles.subheading) },
     h5: { props: props(styles.subheading) },
     h6: { props: props(styles.subheading) },
+    strong: { props: props(styles.strong) },
+    mark: { props: props(styles.highlight) },
+    hr: { props: props(styles.rule) },
+    sup: { props: props(styles.reference) },
+    footer: { props: props(styles.footnotes) },
     ul: { props: props(styles.list) },
-    ol: { props: props(styles.list) },
+    ol: { props: props(styles.list, styles.ordered) },
+    li: { props: props(styles.item) },
+    input: { props: { ...props(styles.task), tabIndex: -1 } },
     code: { props: props(styles.code) },
     blockquote: { props: props(styles.quote) },
     a: ReplyLink,
     // Opening saved replies must not make requests on the user's behalf.
     img: ({ alt, src }: { alt?: string; src?: string }) => <FileLink path={src ?? ''}>{alt || src}</FileLink>,
-    table: ({ children }: PropsWithChildren) => <div {...props(styles.tableScroll)}><table>{children}</table></div>,
-    th: ({ children }: PropsWithChildren) => <th {...cellProps(children)}>{children}</th>,
-    td: ({ children }: PropsWithChildren) => <td {...cellProps(children)}>{children}</td>,
+    table: ({ children }: PropsWithChildren) => <div {...props(styles.tableScroll)}><table {...props(styles.table)}>{children}</table></div>,
+    th: (cell: CellProps) => <th {...cellProps(cell, true)}>{cell.children}</th>,
+    td: (cell: CellProps) => <td {...cellProps(cell)}>{cell.children}</td>,
   },
 }
 
-const liveOptions = { ...options, optimizeForStreaming: true }
+const liveOptions: MarkdownToJSX.Options = {
+  ...options,
+  optimizeForStreaming: true,
+  renderRule(next, node, renderChildren, state) {
+    if (node.type === RuleType.codeBlock) {return <CodeBlock key={state.key} lang={node.lang} code={node.text} streaming />}
+    return options.renderRule?.(next, node, renderChildren, state)
+  },
+}
 
 const normalize = (text: string) => text.replaceAll(/\r\n?/g, '\n')
 

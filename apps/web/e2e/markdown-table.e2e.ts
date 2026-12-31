@@ -154,6 +154,32 @@ async function replay(page: Page, origin: string, file: string, name: string) {
   if (data.root.clientWidth === 390) {expect(data.rows.flat().some(cell => cell.lines > 1)).toBe(true)}
 }
 
+test('a formatted answer keeps table alignment, task markers and literal code on a phone', async ({ page, baseURL }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  const code = 'const label = "<button>复制</button>"'
+  const reply = [
+    '# 发布检查', '## 速度', '|项目|状态|耗时|\n|:---|:---:|---:|\n|首屏|正常|1.92 s|',
+    '- [x] 复测\n- 普通备注', '---', `\`\`\`ts\n${code}\n\`\`\``,
+  ].join('\n\n')
+  const table = await openReplies(page, baseURL!, [{ user: '检查结果？', reply }])
+  for (const role of ['columnheader', 'cell'] as const) {
+    await expect(table.getByRole(role).nth(1)).toHaveCSS('text-align', 'center')
+    await expect(table.getByRole(role).last()).toHaveCSS('text-align', 'right')
+  }
+  const answer = page.getByTestId('assistant-text')
+  await expect(answer.getByRole('checkbox')).toBeChecked()
+  await expect(answer.getByRole('listitem').first()).toHaveCSS('list-style-type', 'none')
+  await expect(answer.getByRole('listitem').last()).toHaveCSS('list-style-type', 'disc')
+  const rule = answer.getByRole('separator')
+  expect(await rule.evaluate(el => el.clientWidth)).toBe(await answer.evaluate(el => el.clientWidth))
+  const snippet = answer.locator('pre code')
+  const keyword = snippet.getByText('const', { exact: true })
+  await expect(keyword).toBeVisible()
+  await expect(keyword).not.toHaveCSS('color', await snippet.evaluate(el => getComputedStyle(el).color))
+  expect(await snippet.textContent()).toBe(code)
+  await expect(snippet.getByRole('button')).toHaveCount(0)
+})
+
 for (const touch of [true, false]) {
   const viewport = touch ? { width: 390, height: 844 } : { width: 1440, height: 900 }
   for (const colorScheme of ['light', 'dark'] as const) {

@@ -63,8 +63,8 @@ const styles = create({
     borderInlineStartWidth: border.rule,
     borderInlineStartColor: 'transparent',
   },
-  added: { color: color.ok, borderInlineStartColor: color.ok },
-  removed: { color: color.bad, borderInlineStartColor: color.bad },
+  added: { color: color.ok, borderInlineStartColor: color.ok, backgroundColor: color.okWash },
+  removed: { color: color.bad, borderInlineStartColor: color.bad, backgroundColor: color.badWash },
   meta: { color: color.ink3 },
   actions: {
     display: 'flex',
