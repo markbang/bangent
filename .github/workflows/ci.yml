@@ -56,7 +56,14 @@ jobs:
         with:
           bun-version: 1.5.0
       - run: bun install --frozen-lockfile
-      - run: bun run build
+      - run: docker build --tag bangent-node:local deploy/node
+      - run: bun test packages/node/test -t 'CLI and real Docker'
+        env:
+          BANGENT_TEST_DOCKER: '1'
+      - run: bun run --cwd packages/agent test:cloud
+      - run: bun run cloud:test
+        env:
+          BANGENT_TEST_DOCKER: '1'
 
   test:
     runs-on: ubuntu-24.04

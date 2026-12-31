@@ -1,14 +1,24 @@
-import type { FirstMemoryFrame, MemoryCheck, PromptAnswer } from '@bangent/protocol'
-import { memoryTitle } from './project-memory'
-import type { FirstMemory } from '../pi/first-memory'
-import type { ProjectMemory } from '../pi/project-memory'
-import type { ProjectBrief } from '../projects/project-brief'
+import type { FirstMemoryFrame, FirstMemoryResult, MemoryCheck, PromptAnswer } from '@bangent/protocol'
+
+type FirstMemory = {
+  started: boolean
+  take(): Promise<{ result: FirstMemoryResult; sources: Array<string>; expires: number; revision?: number }>
+}
+type ProjectBrief = {
+  owner: string; cwd: string
+  privateChat(id: string): boolean
+  privateChatTitle(id: string): string | undefined
+}
+type ProjectMemory = {
+  visibility(owner: string, project: string): AbortSignal
+  forget(owner: string, project: string, source: string | undefined, review: { revision: number; reader: string; started: number }): number | undefined
+}
 
 type Check = (page: string, proof: MemoryCheck) => boolean
 type Pending = { challenge: string; commit?: string; source?: string }
 
 /** Only the original page can finish a challenge. No receipt or content is addressable. */
-export function memoryResponses(memory: ProjectMemory | undefined, redact: (text: string) => string) {
+export function memoryResponses(memory: ProjectMemory | undefined, titleOf: (text: string) => string | undefined) {
   const checks = new Map<string, Check>()
   return {
     check(id: string, page: string, proof: MemoryCheck) {return checks.get(id)?.(page, proof)},
@@ -69,7 +79,7 @@ export function memoryResponses(memory: ProjectMemory | undefined, redact: (text
                 const title = source && project.privateChatTitle(source)
                 if (!source || title === undefined) {close(); return}
                 offered.set(item.source, source)
-                const safe = memoryTitle(title, redact)
+                const safe = titleOf(title)
                 if (safe) {item.title = safe}
               }
               value.canForget = true

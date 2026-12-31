@@ -1,3 +1,4 @@
+import { terms } from '@bangent/internal/memory-terms'
 import type { ExtensionContext } from '@earendil-works/pi-coding-agent'
 
 // 0.3.2 exports only its terminal extension. Keep its untyped engine boundary here;
@@ -60,21 +61,9 @@ export const maskMemory = createMemoryMasker()
 const hash = (value: string) => new Bun.CryptoHasher('sha256').update(value).digest('hex')
 export const memoryScope = (owner: string, cwd: string) => `workspace-${hash(JSON.stringify([owner, cwd])).slice(0, 24)}`
 const settings = { useMemories: true, generateMemories: true, timeoutMs: 60_000, maxOutputTokens: 3072, maxInputBytes: 96 * 1024 }
-const segmenter = new Intl.Segmenter('zh', { granularity: 'word' })
 
 function excerpt(record: Memory, text: string) {
   return { source: `/s/${encodeURIComponent(record.source.sessionId)}`, at: record.generatedAtMs, excerpt: text }
-}
-
-function terms(text: string) {
-  const words = new Set<string>()
-  const sample = text.slice(0, 1000)
-  for (const { segment, isWordLike } of segmenter.segment(sample)) {
-    if (isWordLike && segment.length >= 2 && segment.length <= 80 && /[\p{L}\p{N}]/u.test(segment)) {words.add(segment)}
-  }
-  // ICU can split Chinese names and compounds into individual characters.
-  for (const match of sample.matchAll(/(?=(\p{Script=Han}{2}))/gu)) {words.add(match[1])}
-  return [...words].sort((a, b) => b.length - a.length).slice(0, 8)
 }
 
 export type MemoryReview =

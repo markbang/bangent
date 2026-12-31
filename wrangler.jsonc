@@ -1,0 +1,24 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "bangent",
+  "main": "deploy/cloudflare/worker.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat", "fetch_redirect_error"],
+  "workers_dev": true,
+  "preview_urls": false,
+  "minify": true,
+  "assets": { "directory": "./apps/web/dist/client", "binding": "ASSETS" },
+  "durable_objects": {
+    "bindings": [
+      {"name": "COMPUTER", "class_name": "ComputerDO"},
+      {"name": "WORKSPACES", "class_name": "WorkspaceDO"},
+      {"name": "RUNTIMES", "class_name": "RuntimeDO"},
+      {"name": "RELAY", "class_name": "RelayDO"}
+    ]
+  },
+  "migrations": [
+    {"tag": "computer-v1", "new_sqlite_classes": ["ComputerDO", "WorkspaceDO", "RuntimeDO", "RelayDO"]}
+  ],
+  "r2_buckets": [{"binding": "OBJECTS", "bucket_name": "bangent-files"}],
+  "observability": {"enabled": false}
+}

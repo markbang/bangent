@@ -5,6 +5,10 @@
   "exports": {
     "./agent-link": "./src/agent-link.ts",
     "./database": "./src/db/database.ts",
+    "./memory-stream": "./src/memory-stream.ts",
+    "./memory-terms": "./src/memory-terms.ts",
+    "./ntfy": "./src/ntfy.ts",
+    "./usage-report": "./src/usage-report.ts",
     "./title": "./src/db/title.ts",
     "./http": "./src/http.ts",
     "./platform-access": "./src/platform-access.ts"
