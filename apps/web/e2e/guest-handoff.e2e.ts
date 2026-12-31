@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { e2eOwner } from './owner'
-import { loginOwner, ownerClient } from './owner-client'
+import { loginOwner, ownerClient, watchRetirement } from './owner-client'
 
 test.use({ storageState: { cookies: [], origins: [] } })
 
@@ -19,6 +19,8 @@ test('a new shared link is read-only immediately after confirmed sign-out, befor
   await sessions.rename(shared.id, 'Departure board')
   expect((await sessions.setShared(shared.id, true)).shared).toBe(true)
 
+  await old.screenshot({ path: test.info().outputPath('before-signout.png') })
+  const retired = await watchRetirement(old)
   await page.goto('/settings')
   let submissions = 0
   page.on('request', request => {
@@ -35,6 +37,7 @@ test('a new shared link is read-only immediately after confirmed sign-out, befor
     const revoked = page.waitForResponse('**/api/auth/logout/revoke')
     await page.getByTestId('sign-out').click()
     expect((await revoked).status()).toBe(200)
+    await retired()
     await page.waitForURL('/login', { waitUntil: 'commit' })
     await held.promise
     await expect(page.getByTestId('login-email')).toBeEditable()
@@ -47,6 +50,7 @@ test('a new shared link is read-only immediately after confirmed sign-out, befor
   await expect(page.getByText('ack: Boarding at gate five', { exact: true })).toBeVisible()
   await expect(workspace).toHaveCount(0)
   await expect(old.getByTestId('chat-page')).toHaveCount(0)
+  await page.screenshot({ path: test.info().outputPath('after-signout-guest.png') })
   await page.goto(`/s/${privateChat.id}`)
   await expect(page.getByRole('heading', { name: 'Session not shared' })).toBeVisible()
   await expect(page.getByText('Private itinerary')).toHaveCount(0)

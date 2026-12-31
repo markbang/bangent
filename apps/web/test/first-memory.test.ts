@@ -85,6 +85,20 @@ test('a clear erases an open result synchronously, also when opened before deliv
   expect(memory.snapshot()?.dialog).toEqual({ status: 'unavailable' })
 })
 
+test('a pause preserves the original row but a late memory proof cannot disclose its contents', async () => {
+  const { page, memory } = start()
+  page.update({ open: async () => result })
+  const row = memory.snapshot()
+  memory.pause()
+  expect(memory.snapshot()).toBe(row)
+  expect(page.signal.aborted).toBe(false)
+  const opening = memory.show()
+  memory.pause()
+  expect(page.signal.aborted).toBe(true)
+  await opening
+  expect(memory.snapshot()?.dialog).toEqual({ status: 'unavailable' })
+})
+
 test('navigation, visibility loss and local revocation abort before a pending check can resolve', async () => {
   for (const revoke of [
     (m: ReturnType<typeof createFirstMemory>) => m.navigate('/s/other'),

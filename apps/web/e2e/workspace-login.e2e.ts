@@ -1,7 +1,8 @@
+import { writeFile } from 'node:fs/promises'
 import { createClient } from '@bangent/sdk'
 import { expect, test } from '@playwright/test'
 import type { BrowserContext, Page, Route } from '@playwright/test'
-import { loginOwner, ownerClient, signInAgain } from './owner-client'
+import { loginOwner, ownerClient, signInAgain, watchRetirement } from './owner-client'
 
 test.use({ storageState: { cookies: [], origins: [] } })
 
@@ -17,6 +18,10 @@ async function draft(page: Page) {
   await page.goto('/?project=app')
   await editor(page).fill('@READ')
   await page.getByRole('option', { name: 'README.md', exact: true }).click()
+  await addDraft(page)
+}
+
+async function addDraft(page: Page) {
   await page.getByTestId('attach-input').setInputFiles({ name: 'original.png', mimeType: 'image/png', buffer: image })
   await editor(page).fill('Edited before leaving')
   await expect(reference(page)).toBeVisible()
@@ -66,8 +71,10 @@ test('a result at the reading edge waits for login confirmation but not a second
   await page.route('**/api/auth/me', async route => {await release.promise; await route.continue()})
   let result: string | undefined
   try {
+    const requested = page.waitForRequest('**/api/auth/me')
     await page.evaluate(() => window.dispatchEvent(new Event('focus')))
-    await expect(editor(page)).toBeHidden()
+    await requested
+    await expect(editor(page)).toBeVisible()
     await expect.poll(unread, { timeout: 15_000 }).toBeTruthy()
     result = await unread()
     await expect(row).toContainText('New reply')
@@ -86,7 +93,8 @@ async function restorePage(page: Page) {
     window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }))
     window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))
   })
-  await confirmed
+  expect((await confirmed).status()).toBe(200)
+  await expect(page.locator('body')).not.toHaveAttribute('data-workspace-paused', '')
   await expect(editor(page)).toBeVisible()
 }
 
@@ -173,55 +181,162 @@ test('an interrupted private defaults action does not continue after login confi
   await expect.poll(() => reads).toBe(1)
 })
 
-test('returning to the same tab keeps the frame, checks once and restores the original selection and attachments', async ({ page }) => {
-  await page.emulateMedia({ colorScheme: 'dark' })
-  await draft(page)
-  const writes = submissions(page)
-  const input = await editor(page).evaluateHandle((node: HTMLTextAreaElement) => {
-    node.focus()
-    node.setSelectionRange(2, 7, 'backward')
-    return node
+const shot = (page: Page, name: string) => page.screenshot({ path: test.info().outputPath(`${name}.png`) })
+
+async function observeReturn(page: Page) {
+  return editor(page).evaluateHandle((input: HTMLTextAreaElement) => {
+    const port = document.querySelector<HTMLElement>('[data-testid="transcript-scroll"]')!
+    const message = document.querySelector<HTMLElement>('[data-testid="assistant-text"]')!
+    const current = document.querySelector<HTMLElement>('aside [aria-current="page"]')!
+    const attachment = document.querySelector<HTMLElement>('[data-testid="attachment-name"]')!
+    const reference = document.querySelector<HTMLElement>('[aria-label="Remove reference to README.md"]')!
+    const nodes = { main: document.querySelector('main')!, aside: document.querySelector('aside')!, port, message, current, input, reference, attachment }
+    const snapshot = () => ({
+      title: document.title, text: message.innerText, row: current.innerText, file: attachment.innerText,
+      value: input.value, selection: [input.selectionStart, input.selectionEnd, input.selectionDirection],
+      focused: document.activeElement === input, top: port.scrollTop, inert: document.body.inert,
+      hidden: Object.entries(nodes).filter(([, node]) => !node.isConnected || !node.checkVisibility({ opacityProperty: true, visibilityProperty: true })).map(([name]) => name),
+    })
+    const initial = snapshot()
+    const expected = JSON.stringify(initial)
+    const stages: Array<string> = []
+    let firstChange: { stage: string; state: typeof initial } | undefined
+    let frames = 0
+    const sample = (stage: string) => {
+      const state = snapshot()
+      if (!firstChange && JSON.stringify(state) !== expected) {firstChange = { stage, state }}
+    }
+    const record = (stage: string) => {stages.push(stage); sample(stage)}
+    const observer = new MutationObserver(() => sample('mutation'))
+    observer.observe(document, { subtree: true, childList: true, characterData: true, attributes: true })
+    let frame: number
+    const tick = () => {frames++; sample('frame'); frame = requestAnimationFrame(tick)}
+    tick()
+    return {
+      leave() {
+        window.dispatchEvent(new Event('blur'))
+        record('blur')
+        for (const value of ['hidden', 'visible']) {
+          Object.defineProperty(document, 'visibilityState', { configurable: true, value })
+          Object.defineProperty(document, 'hidden', { configurable: true, value: value === 'hidden' })
+          document.dispatchEvent(new Event('visibilitychange'))
+          record(value)
+        }
+        Reflect.deleteProperty(document, 'visibilityState')
+        Reflect.deleteProperty(document, 'hidden')
+      },
+      focus() {window.dispatchEvent(new Event('focus')); record('focus')},
+      pending() {record('pending')},
+      finish() {
+        record('confirmed')
+        observer.disconnect()
+        cancelAnimationFrame(frame)
+        return { stages, frames, initial, firstChange }
+      },
+    }
   })
-  const surface = await page.locator('main').evaluate(node => getComputedStyle(node).backgroundColor)
+}
+
+test('returning to the same tab never conceals the transcript or disturbs the editor during verification', async ({ page }) => {
+  await page.emulateMedia({ colorScheme: 'dark' })
+  await page.goto('/?project=app')
+  await expect(page.getByTestId('model-button')).toHaveText('Fake 1 · fake')
+  await editor(page).fill('Packing list\n' + 'Check the exhibit labels.\n'.repeat(60))
+  await page.getByTestId('send-button').click()
+  await expect(page.getByTestId('assistant-text')).toContainText('ack: Packing list')
+  await expect(page.locator('aside [aria-current="page"]')).toContainText('Packing list')
+  await expect(page).toHaveTitle(/Packing list/)
+  await editor(page).fill('Check the gallery number.\n'.repeat(40))
+  await page.getByTestId('send-button').click()
+  await expect(page.getByTestId('assistant-text').last()).toContainText('ack: Check the gallery number.')
+  await page.getByRole('button', { name: 'Open files' }).click()
+  await page.getByRole('button', { name: 'README.md', exact: true }).click()
+  await page.getByRole('button', { name: 'Reference in message' }).click()
+  const saved = page.waitForResponse(response => response.url().endsWith('/draft') && response.request().postData()?.includes('Edited before leaving') === true)
+  await addDraft(page)
+  expect((await saved).ok()).toBe(true)
+  await editor(page).evaluate((node: HTMLTextAreaElement) => {node.focus(); node.setSelectionRange(2, 7, 'backward')})
+  const reply = page.getByTestId('assistant-text').first()
+  await reply.evaluate(node => node.scrollIntoView({ block: 'center' }))
+  await expect(page.getByTestId('jump-to-latest')).toBeVisible()
+  await expect(reply).toBeInViewport()
+  const top = await page.getByTestId('transcript-scroll').evaluate(node => node.scrollTop)
+  expect(top).toBeGreaterThan(0)
+  await shot(page, 'before')
+  const writes = submissions(page)
+  const observer = await observeReturn(page)
+  const pending = Promise.withResolvers<void>()
   const release = Promise.withResolvers<void>()
   let checks = 0
   await page.route('**/api/auth/me', async route => {
     checks++
+    const response = await route.fetch()
+    pending.resolve()
     await release.promise
-    await route.continue()
+    await route.fulfill({ response })
   })
+  const confirmed = page.waitForResponse('**/api/auth/me')
   try {
-    await page.evaluate(() => {
-      window.dispatchEvent(new Event('blur'))
-      for (const value of ['hidden', 'visible']) {
-        Object.defineProperty(document, 'visibilityState', { configurable: true, value })
-        Object.defineProperty(document, 'hidden', { configurable: true, value: value === 'hidden' })
-        document.dispatchEvent(new Event('visibilitychange'))
-      }
-      Reflect.deleteProperty(document, 'visibilityState')
-      Reflect.deleteProperty(document, 'hidden')
-    })
-    await expect.poll(() => checks).toBe(1)
-    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
-    await expect(page.getByTestId('workspace-frame')).toBeVisible()
-    await expect(page.getByTestId('workspace-frame')).toHaveText('bangent')
-    await expect(page.locator('main').locator('..')).toHaveCSS('visibility', 'visible')
-    await expect(page.locator('main').locator('..')).toHaveCSS('background-color', surface)
-    await expect(page).toHaveTitle('bangent')
-    await expect(page.locator('aside')).toBeHidden()
-    await expect(page.locator('main')).toBeHidden()
-    await expect(editor(page)).toBeHidden()
-    await expect(page.getByTestId('attachment-name')).toBeHidden()
+    await observer.evaluate(state => state.leave())
+    await pending.promise
+    await observer.evaluate(state => state.focus())
+    await shot(page, 'pending')
     await page.keyboard.press('Enter')
+    await observer.evaluate(state => state.pending())
   } finally {release.resolve()}
+  expect((await confirmed).status()).toBe(200)
+  await expect(page.locator('body')).not.toHaveAttribute('data-workspace-paused', '')
+  await shot(page, 'confirmed')
+  const report = await observer.evaluate(state => state.finish())
+  await writeFile(test.info().outputPath('continuity.json'), JSON.stringify(report, null, 2))
+  expect(report.initial).toMatchObject({ focused: true, top, hidden: [], selection: [2, 7, 'backward'], value: 'Edited before leaving', file: 'original.png' })
+  expect(report.stages).toEqual(['blur', 'hidden', 'visible', 'focus', 'pending', 'confirmed'])
+  expect(report.frames).toBeGreaterThan(1)
+  expect(report.firstChange).toBeUndefined()
   await expect(editor(page)).toBeFocused()
-  await expect(page.getByTestId('workspace-frame')).toBeHidden()
-  expect(await input.evaluate(node => [node.isConnected, node.selectionStart, node.selectionEnd, node.selectionDirection])).toEqual([true, 2, 7, 'backward'])
-  await expect(editor(page)).toHaveValue('Edited before leaving')
   await expect(reference(page)).toBeVisible()
   await expect(page.getByTestId('attachment-name')).toHaveText('original.png')
   expect(checks).toBe(1)
   expect(writes).toEqual([])
+})
+
+test('a restored history entry keeps its open palette through one background check', async ({ page }) => {
+  await draft(page)
+  await page.keyboard.press('Control+k')
+  const command = page.getByTestId('command-input')
+  await command.fill('private search')
+  const title = await page.title()
+  const release = Promise.withResolvers<void>()
+  let checks = 0
+  await page.route('**/api/auth/me', async route => {checks++; await release.promise; await route.continue()})
+  const confirmed = page.waitForResponse('**/api/auth/me')
+  const pending = page.waitForRequest('**/api/auth/me')
+  const stable = async () => {
+    await expect(page).toHaveTitle(title)
+    await expect(command).toBeFocused()
+    await expect(command).toHaveValue('private search')
+    await expect(editor(page)).toHaveValue('Edited before leaving')
+    await expect(page.getByTestId('attachment-name')).toBeVisible()
+  }
+  try {
+    await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })))
+    await stable()
+    await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })))
+    await pending
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await page.keyboard.press('Escape')
+    await stable()
+    await shot(page, 'palette-pending')
+  } finally {release.resolve()}
+  expect((await confirmed).status()).toBe(200)
+  await expect(page.locator('body')).not.toHaveAttribute('data-workspace-paused', '')
+  await stable()
+  expect(checks).toBe(1)
+  await page.keyboard.press('Escape')
+  await expect(command).toHaveValue('')
+  await page.keyboard.press('Escape')
+  await expect(command).toBeHidden()
+  await expect(reference(page)).toBeVisible()
 })
 
 async function setOnlineHint(page: Page, value: boolean) {
@@ -256,8 +371,10 @@ async function retryAtReadingPosition(page: Page, via: 'keyboard' | 'automatic')
   const retry = page.getByRole('button', { name: 'Retry', exact: true })
   await expect(retry).toBeFocused()
   await expect(page.getByText('Could not verify your sign-in.')).toBeVisible()
-  await expect(page.getByTestId('assistant-message')).toBeHidden()
-  await expect(editor(page)).toBeHidden()
+  await expect(page.getByTestId('assistant-message')).toBeVisible()
+  await expect(page).toHaveTitle(/Private reading position/)
+  await expect(editor(page)).toBeVisible()
+  await shot(page, 'failed-503')
   expect(checks).toBe(1)
   const confirmed = page.waitForResponse('**/api/auth/me')
   try {
@@ -268,11 +385,13 @@ async function retryAtReadingPosition(page: Page, via: 'keyboard' | 'automatic')
       await expect(page.locator('dialog:modal')).toBeVisible()
       await expect(retry).toBeFocused()
     }
-    await expect(editor(page)).toBeHidden()
+    await expect(editor(page)).toBeVisible()
+    await expect(page).toHaveTitle(/Private reading position/)
   } finally {release.resolve()}
   expect((await confirmed).status()).toBe(200)
   await expect(editor(page)).toBeFocused()
   await expect(retry).toBeHidden()
+  await shot(page, 'recovered-503')
   await expect(editor(page)).toHaveValue('Unsent reading notes')
   expect(await editor(page).evaluate((node: HTMLTextAreaElement) => [node.selectionStart, node.selectionEnd, node.selectionDirection])).toEqual([2, 7, 'backward'])
   expect(await port.evaluate(node => node.scrollTop)).toBe(top)
@@ -305,8 +424,8 @@ test('a reachable workspace opens, returns and retries by click and keyboard wit
     expect(await page.evaluate(() => {
       window.dispatchEvent(new Event('offline'))
       return document.body.inert
-    })).toBe(true)
-    await expect(editor(page)).toBeHidden()
+    })).toBe(false)
+    await expect(editor(page)).toBeVisible()
     await expect(retry).toBeFocused()
     const confirmed = page.waitForResponse('**/api/auth/me')
     if (via === 'click') {await retry.click()}
@@ -338,7 +457,7 @@ test('an offline hint suppresses an already queued automatic retry even before t
   await setOnlineHint(page, false)
   await page.clock.runFor(3000)
   await expect(retry).toBeFocused()
-  await expect(editor(page)).toBeHidden()
+  await expect(editor(page)).toBeVisible()
   expect(checks()).toBe(1)
 })
 
@@ -357,7 +476,7 @@ test('a disconnected browser attempts one manual check and stays locked without 
   await expect(retry).toBeFocused()
   await page.clock.runFor(6000)
   await expect(retry).toBeFocused()
-  await expect(editor(page)).toBeHidden()
+  await expect(editor(page)).toBeVisible()
   expect(checks()).toBe(1)
 })
 
@@ -371,7 +490,7 @@ for (const interruption of ['offline', 'timeout']) {
     const check = await pending.promise
     const response = await check.fetch()
     expect(response.status()).toBe(200)
-    await expect(editor(page)).toBeHidden()
+    await expect(editor(page)).toBeVisible()
     const aborted = page.waitForEvent('requestfailed', request => request === check.request())
     if (interruption === 'offline') {await page.evaluate(() => window.dispatchEvent(new Event('offline')))}
     else {await page.clock.runFor(10_000)}
@@ -380,7 +499,8 @@ for (const interruption of ['offline', 'timeout']) {
     await aborted
     await page.clock.runFor(3000)
     await expect(retry).toBeFocused()
-    await expect(editor(page)).toBeHidden()
+    await expect(editor(page)).toBeVisible()
+    await expect(page.locator('body')).toHaveAttribute('data-workspace-paused', '')
     expect(checks()).toBe(1)
   })
 }
@@ -394,9 +514,9 @@ test('a narrow offline tab offers a localized retry and verifies on reconnect', 
     Object.defineProperty(navigator, 'onLine', { configurable: true, value: false })
     window.dispatchEvent(new Event('offline'))
   })
-  await expect(page.getByTestId('workspace-frame')).toBeVisible()
   await expect(page.getByRole('button', { name: '重试' })).toBeFocused()
-  await expect(editor(page)).toBeHidden()
+  await expect(editor(page)).toBeVisible()
+  await shot(page, 'offline')
   const confirmed = page.waitForResponse('**/api/auth/me')
   await page.evaluate(() => {Reflect.deleteProperty(navigator, 'onLine'); window.dispatchEvent(new Event('online'))})
   expect((await confirmed).status()).toBe(200)
@@ -404,7 +524,7 @@ test('a narrow offline tab offers a localized retry and verifies on reconnect', 
   await expect(editor(page)).toHaveValue('私有草稿')
 })
 
-test('return and refocus with a failed or superseded check: nothing visible or sent until this login is confirmed', async ({ page }) => {
+test('return and refocus with a failed or superseded check: the draft stays visible but cannot be sent until confirmed', async ({ page }) => {
   await draft(page)
   const writes = submissions(page)
   const old = Promise.withResolvers<void>()
@@ -420,28 +540,30 @@ test('return and refocus with a failed or superseded check: nothing visible or s
     else {await current.promise; await route.continue()}
   })
   try {
-    const hidden = await page.evaluate(() => {
+    const title = await page.title()
+    const canceled = page.waitForEvent('requestfailed', request => request.url().endsWith('/api/auth/me'))
+    await page.evaluate(() => {
       window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }))
-      const concealed = document.body.innerText.trim() === '' && document.title === 'bangent'
       window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))
-      return concealed
     })
-    expect(hidden).toBe(true)
     await expect.poll(() => checks).toBe(1)
     await page.keyboard.press('Enter')
-    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
-    await expect(page).toHaveTitle(/Reconnecting/)
+    await page.evaluate(() => {window.dispatchEvent(new Event('blur')); window.dispatchEvent(new Event('focus'))})
+    await expect(page.getByText('Could not verify your sign-in.')).toBeVisible()
+    await expect(page).toHaveTitle(title)
     old.resolve()
+    await canceled
     await page.evaluate(() => window.dispatchEvent(new Event('offline')))
-    await expect(page.getByTestId('chat-page')).toBeHidden()
-    await expect(page.locator('aside')).toBeHidden()
-    await expect(page.getByTestId('attachment-name')).toBeHidden()
+    await expect(page.getByTestId('chat-page')).toBeVisible()
+    await expect(page.locator('aside')).toBeVisible()
+    await expect(page.getByTestId('attachment-name')).toBeVisible()
     await page.keyboard.press('Enter')
     await page.evaluate(() => window.dispatchEvent(new Event('online')))
     await expect.poll(() => checks).toBeGreaterThan(2)
-    await expect(editor(page)).toBeHidden()
+    await expect(editor(page)).toBeVisible()
     await page.keyboard.press('Enter')
   } finally {old.resolve(); current.resolve()}
+  await expect(page.locator('body')).not.toHaveAttribute('data-workspace-paused', '')
   await expect(editor(page)).toBeVisible()
   await expect(editor(page)).toHaveValue('Edited before leaving')
   await expect(reference(page)).toBeVisible()
@@ -497,9 +619,17 @@ test('another login with the same email discards the entire workspace, even an o
     const pending = page.waitForRequest('**/api/auth/me')
     await page.evaluate(() => window.dispatchEvent(new Event('focus')))
     await pending
+    await expect(page.getByTestId('command-input')).toBeFocused()
+    await expect(page.getByTestId('command-input')).toHaveValue('private search')
+    await expect(page.getByTestId('chat-page')).toBeVisible()
+    const retired = await watchRetirement(page)
+    await shot(page, 'before-replacement')
     await login(context, baseURL!)
+    await retired()
     await expect(page.getByTestId('command-palette')).toBeHidden()
     await expect(page.getByTestId('chat-page')).toBeHidden()
+    await expect(page.getByRole('button', { name: 'Sign in again' })).toBeVisible()
+    await shot(page, 'after-replacement')
     await page.keyboard.press('Tab')
     await page.keyboard.press('Enter')
   } finally {release.resolve()}
@@ -525,15 +655,25 @@ test('an expired session conceals the title, transcript and portal before leavin
   await page.keyboard.press('Control+k')
   await expect(page.getByTestId('command-palette')).toBeVisible()
   const release = Promise.withResolvers<void>()
+  const retired = await watchRetirement(page)
+  const pending = page.waitForRequest('**/api/auth/me')
+  const login = page.waitForRequest(request => request.isNavigationRequest() && new URL(request.url()).pathname === '/login')
   await page.route('**/api/auth/me', async (route) => {await release.promise; await route.fulfill({ status: 401 })})
   try {
     await page.evaluate(() => window.dispatchEvent(new Event('focus')))
-    await expect(page).toHaveTitle('bangent')
-    await expect(page.getByTestId('command-palette')).toBeHidden()
-    await expect(page.getByTestId('assistant-message')).toBeHidden()
+    await pending
+    await expect(page).toHaveTitle(/Private transcript/)
+    await expect(page.getByTestId('command-palette')).toBeVisible()
+    await expect(page.getByTestId('assistant-message')).toBeVisible()
+    await shot(page, 'awaiting-401')
   } finally {release.resolve()}
+  await retired()
+  await login
+  await expect(page.getByTestId('command-palette')).toBeHidden()
+  await expect(page.getByTestId('assistant-message')).toBeHidden()
   await expect(page.getByTestId('chat-page')).toHaveCount(0)
   await expect(page.getByRole('link', { name: 'Sign in' })).toBeVisible()
+  await shot(page, 'retired-401')
 })
 
 for (const pause of ['create', 'upload'] as const) {
@@ -555,7 +695,8 @@ for (const pause of ['create', 'upload'] as const) {
       await waiting.promise
       const confirmed = page.waitForResponse('**/api/auth/me')
       await page.evaluate(() => window.dispatchEvent(new Event('focus')))
-      await confirmed
+      expect((await confirmed).status()).toBe(200)
+      await expect(page.locator('body')).not.toHaveAttribute('data-workspace-paused', '')
       await expect(page.getByTestId('chat-page')).toBeVisible()
     } finally {release.resolve()}
     if (create) {

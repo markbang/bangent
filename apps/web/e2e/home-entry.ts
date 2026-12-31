@@ -4,8 +4,10 @@ import type { Locator, Page, Request } from '@playwright/test'
 type Read = 'workbench' | 'sessions' | 'projects' | 'settings'
 
 // Hold real responses, not the list stream. An initial unscoped read can be superseded by the requested project.
-export async function hold(page: Page, read: Read, project?: string) {
+export async function hold(page: Page, read: Read, project?: string, refresh?: () => Promise<void>) {
   const ready = Promise.withResolvers<Request>()
+  const replacement = Promise.withResolvers<void>()
+  let first: Request | undefined
   const held = new Set<Request>()
   const gate = Promise.withResolvers<boolean>()
   await page.route(url => url.pathname === `/api/${read}` && (read !== 'sessions' || url.searchParams.has('limit')), async route => {
@@ -13,13 +15,22 @@ export async function hold(page: Page, read: Read, project?: string) {
     const url = new URL(request.url())
     const scope = url.searchParams.get(read === 'workbench' ? 'project' : 'scope')
     if (scope !== (project ?? null)) {await gate.promise; return route.continue()}
-    // Keep replacements behind the same gate, but let Chromium own their network lifetime and cancellation.
-    if (read === 'workbench' && held.size) {
-      held.add(request)
-      if (!(await gate.promise)) {return route.continue()}
+    // A replacement can arrive before the first upstream read has made the gate ready.
+    if (read === 'workbench') {
+      first ??= request
+      if (request !== first) {
+        held.add(request)
+        replacement.resolve()
+        if (!(await gate.promise)) {return route.continue()}
+      }
     }
     const response = await route.fetch()
     expect(response.ok()).toBe(true)
+    if (refresh && request === first) {
+      await refresh()
+      await replacement.promise
+      await expect.poll(() => request.failure()).toMatchObject({ errorText: 'net::ERR_ABORTED' })
+    }
     // A one-row counts refresh is not the rail page, even on an unscoped home.
     if (read !== 'sessions' || url.searchParams.get('limit') !== '1') {
       held.add(request)
@@ -40,6 +51,7 @@ export async function hold(page: Page, read: Read, project?: string) {
       const delivered = await done
       if (!fail) {expect(delivered.existingResponse()?.ok()).toBe(true)}
       await stage(page, `${read} ${fail ? 'failed' : 'delivered'}`)
+      return delivered
     },
     cancel: () => gate.resolve(true),
   }

@@ -48,9 +48,11 @@ export function SubmissionsProvider({ children }: { children: ReactNode }) {
     const unsubscribe = watchWorkspaceVisits(router, path => memory.navigate(path))
     const events = new AbortController()
     const options = { signal: events.signal }
-    for (const name of ['popstate', 'pagehide', loginEnded]) {window.addEventListener(name, memory.leave, options)}
+    for (const name of ['popstate', loginEnded]) {window.addEventListener(name, memory.leave, options)}
+    window.addEventListener('pagehide', event => event.persisted ? memory.pause() : memory.leave(), options)
+    window.addEventListener('blur', () => memory.pause(), options)
     window.addEventListener('offline', memory.interrupted, options)
-    document.addEventListener('visibilitychange', () => document.hidden ? memory.leave() : memory.checkLogin(), options)
+    document.addEventListener('visibilitychange', () => document.hidden ? memory.pause() : memory.checkLogin(), options)
     window.addEventListener('focus', memory.checkLogin, options)
     window.cookieStore?.addEventListener('change', memory.checkLogin, options)
     return () => {

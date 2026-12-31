@@ -1,5 +1,5 @@
 import { RecoveryDialog } from '@bangent/ui/recovery'
-import { breakpoint, color, space, type } from '@bangent/ui/tokens.stylex'
+import { color, type } from '@bangent/ui/tokens.stylex'
 import { create, props } from '@stylexjs/stylex'
 import { createRootRoute, HeadContent, Outlet, Scripts, useLocation, useRouter, useRouterState } from '@tanstack/react-router'
 import { createIsomorphicFn } from '@tanstack/react-start'
@@ -14,7 +14,6 @@ import type { Viewer } from '../auth/auth-client'
 import { SignOutPage } from '../auth/auth-page'
 import { useSignOutState } from '../auth/sign-out'
 import { protectWorkspace } from '../auth/workspace'
-import { BrandMark } from '../brand-mark'
 import { page } from '../page-styles'
 import { defaultLocaleState, localeCookieName, LocaleProvider, resolveServerLocale, useI18n } from '../i18n/locale'
 import type { LocaleState } from '../i18n/locale'
@@ -77,7 +76,6 @@ function AuthGate() {
   const appearance = pathname === '/settings' || pathname === '/theme'
   if (viewer?.kind === 'guest' && appearance) {return null}
   return <>
-    {viewer?.kind === 'owner' ? <div data-testid="workspace-frame" {...props(styles.brand)}><BrandMark />bangent</div> : null}
     <RecoveryDialog ref={recovery} message={t('auth.checkConnection')} retryLabel={t('common.retry')}
       onRetry={() => window.dispatchEvent(new Event(loginRequired))} />
     {viewer || appearance ? <ViewerContext.Provider value={viewer}><Outlet /></ViewerContext.Provider> : null}
@@ -87,20 +85,6 @@ function AuthGate() {
 const styles = create({
   html: {
     backgroundColor: color.paper,
-  },
-  brand: {
-    position: 'fixed',
-    insetBlockStart: `calc(${space.xl} + env(safe-area-inset-top))`,
-    insetInlineStart: { default: `calc(${space.xl} + env(safe-area-inset-left))`, [breakpoint.stack]: `calc(${space.lg} + env(safe-area-inset-left))` },
-    display: { default: 'none', ':is([data-workspace-paused] *)': 'flex' },
-    visibility: 'visible',
-    alignItems: 'center',
-    gap: space.md,
-    fontSize: type.headingSize,
-    lineHeight: type.headingLineHeight,
-    letterSpacing: type.headingTracking,
-    fontWeight: type.headingWeight,
-    zIndex: 1,
   },
   body: {
     visibility: { default: null, ':is([inert])': 'hidden' },

@@ -30,7 +30,8 @@ test('a tab return checks once, without reusing a check from an earlier absence 
     expect(visit(`${back} pending release`)).toBe(`${back} pending 1 checks release`)
   }
   expect(visit('hidden visible hidden visible focus pending release')).toBe('hidden visible hidden canceled visible focus pending 2 checks release')
-  expect(visit('pagehide pageshow focus pending release')).toBe('pagehide pageshow focus canceled pending 2 checks release')
+  expect(visit('pagehide pageshow focus pending release')).toBe('pagehide pageshow focus pending 1 checks release')
+  expect(visit('pagehide pageshow blur focus pending release')).toBe('pagehide pageshow blur canceled focus pending 2 checks release')
 })
 
 test('login loss during reload retires the workspace without replacing the pending document', () => {

@@ -33,7 +33,7 @@ export function protectWorkspace(history: RouterHistory, show: (viewer: Viewer |
   let viewer: Viewer | undefined
   let check: AbortController | undefined
   let retry: ReturnType<typeof setTimeout> | undefined
-  let companion: 'visible' | 'focus' | undefined
+  let paused = true
   let focus: Element | null = null
   let previewFrame: number | undefined
   let away = false
@@ -58,19 +58,21 @@ export function protectWorkspace(history: RouterHistory, show: (viewer: Viewer |
     if (previewFrame !== undefined) {cancelAnimationFrame(previewFrame)}
     previewFrame = undefined
   }
+  // A foreground check revokes actions, not the last verified picture. Cold and retired
+  // documents must also conceal the entire page, including portals, synchronously.
   const lock = (keepRecovery = false) => {
+    paused = true
     clearTimeout(retry)
-    companion = undefined
     check?.abort()
+    check = undefined
     if (!keepRecovery && recovery?.open) {recovery.close()}
     lockWorkspace()
     stopPreview()
-    if (!document.body.inert) {
-      workspaceTitle = document.title
-      focus = document.activeElement
-    }
+    const keepView = viewer?.kind === 'owner' && !ended
+    document.body.toggleAttribute('data-workspace-paused', keepView)
+    if (keepView) {return}
+    if (!document.body.inert) {workspaceTitle = document.title}
     document.body.inert = true
-    document.body.toggleAttribute('data-workspace-paused', viewer?.kind === 'owner' && !away && !ended)
     document.title = 'bangent'
   }
   const end = () => {
@@ -96,11 +98,14 @@ export function protectWorkspace(history: RouterHistory, show: (viewer: Viewer |
   const reveal = (next: Viewer) => {
     if (recovery?.open) {recovery.close()}
     if (next.kind === 'owner') {unlockWorkspace()}
-    viewer = next
+    paused = false
     document.body.toggleAttribute('data-workspace-paused', false)
-    document.body.inert = false
-    document.title = workspaceTitle
-    show(next)
+    if (!viewer) {
+      viewer = next
+      document.body.inert = false
+      document.title = workspaceTitle
+    }
+    show(viewer)
     // Closing a modal while the body is inert can leave focus on its retry button until the next paint.
     const active = document.activeElement
     if (focus?.isConnected && (active === document.body || recovery?.contains(active)) && canFocus(focus)) {
@@ -110,28 +115,27 @@ export function protectWorkspace(history: RouterHistory, show: (viewer: Viewer |
     if (document.activeElement?.tagName === 'IFRAME' && previewFrame === undefined) {watchPreview()}
   }
   const interrupted = () => {
-    companion = undefined
     check?.abort()
-    document.title = `${reconnecting} · bangent`
-    if (recovery?.isConnected && !recovery.open) {recovery.showModal()}
+    if (!viewer) {document.title = `${reconnecting} · bangent`}
+    if (recovery?.isConnected && !recovery.open) {
+      focus = document.activeElement
+      recovery.showModal()
+    }
     if (navigator.onLine) {retry = setTimeout(() => void verify('timer'), 3000)}
   }
-  const verify = async (source?: 'visible' | 'focus' | 'timer') => {
+  const verify = async (source?: 'timer') => {
     // Even a queued timer needs an online hint. Foreground checks can reach a local server without it.
     if (ended || (source === 'timer' && !navigator.onLine)) {return}
     const shared = isSessionPage(window.location.pathname)
     const signOut = restoreSignOut(!viewer && shared && !('privateVisit' in history.location.state))
     if (signOut === 'blocked' || !sameDocumentLogin() || viewer?.kind === 'guest') {return}
-    // Only the other half of this foreground transition may join its live request.
-    if (source && companion === source && !document.hidden) {
-      companion = undefined
-      return
-    }
+    // pageshow, visibilitychange and focus can all report one return. A new absence
+    // always cancels the request before another return can join it.
+    if (check && !check.signal.aborted) {return}
     lock(source === 'timer')
     if (away || document.visibilityState === 'hidden') {return}
     const request = new AbortController()
     check = request
-    if (source === 'focus' || source === 'visible') {companion = source === 'visible' ? 'focus' : 'visible'}
     const current = () => !request.signal.aborted && sameDocumentLogin() && !document.hidden
     const deadline = setTimeout(() => {if (current()) {interrupted()}}, 10_000)
     try {
@@ -171,7 +175,7 @@ export function protectWorkspace(history: RouterHistory, show: (viewer: Viewer |
       if (current()) {interrupted()}
     } finally {
       clearTimeout(deadline)
-      if (check === request) {companion = undefined}
+      if (check === request) {check = undefined}
     }
   }
   const suspend = () => {if (viewer?.kind !== 'guest') {lock()}}
@@ -201,8 +205,8 @@ export function protectWorkspace(history: RouterHistory, show: (viewer: Viewer |
   // returning need not produce another event in this document. Never unlock from a frame.
   function watchPreview() {
     if (!document.hasFocus()) {
-      if (!document.body.inert) {suspend()}
-    } else if (document.body.inert) {
+      if (!paused) {suspend()}
+    } else if (paused) {
       resume()
       return
     } else if (document.activeElement?.tagName !== 'IFRAME') {
@@ -212,13 +216,13 @@ export function protectWorkspace(history: RouterHistory, show: (viewer: Viewer |
     previewFrame = requestAnimationFrame(watchPreview)
   }
   window.addEventListener('blur', () => {
-    if (!document.body.inert && document.hasFocus() && document.activeElement?.tagName === 'IFRAME') {
+    if (!paused && document.hasFocus() && document.activeElement?.tagName === 'IFRAME') {
       if (previewFrame === undefined) {watchPreview()}
     } else {suspend()}
   }, options)
   window.addEventListener('focus', () => {
-    if (previewFrame !== undefined && !document.body.inert && sameDocumentLogin()) {stopPreview(); return}
-    void verify('focus')
+    if (previewFrame !== undefined && !paused && sameDocumentLogin()) {stopPreview(); return}
+    resume()
   }, options)
   window.addEventListener('offline', () => {
     if (ended || viewer?.kind === 'guest') {return}
@@ -228,15 +232,15 @@ export function protectWorkspace(history: RouterHistory, show: (viewer: Viewer |
   window.addEventListener('online', resume, options)
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') {suspend()}
-    else {void verify('visible')}
+    else {resume()}
   }, options)
   window.cookieStore?.addEventListener('change', sameDocumentLogin, options)
   const guard = (event: Event) => {
     if (!ended && sameDocumentLogin()) {
-      if (!document.body.inert) {return}
+      if (!paused) {return}
       if (recovery?.open && event.composedPath().includes(recovery)) {
-        if (event.type === 'click' || event.type === 'pointerdown') {return}
-        if (event.type === 'keydown' && 'key' in event && (event.key === 'Tab' || event.key === 'Enter' || event.key === ' ')) {
+        if (event.type === 'click' || event.type === 'pointerdown' || event.type === 'pointerup') {return}
+        if ((event.type === 'keydown' || event.type === 'keyup') && 'key' in event && (event.key === 'Tab' || event.key === 'Enter' || event.key === ' ')) {
           event.stopImmediatePropagation()
           return
         }
@@ -245,7 +249,7 @@ export function protectWorkspace(history: RouterHistory, show: (viewer: Viewer |
     event.preventDefault()
     event.stopImmediatePropagation()
   }
-  for (const name of ['pointerdown', 'click', 'keydown', 'beforeinput', 'submit', 'paste', 'drop']) {
+  for (const name of ['pointerdown', 'pointerup', 'click', 'auxclick', 'contextmenu', 'keydown', 'keyup', 'beforeinput', 'submit', 'copy', 'cut', 'paste', 'dragstart', 'drop']) {
     window.addEventListener(name, guard, { ...options, capture: true })
   }
   if (hasLogin) {watchSignOut(events.signal)}

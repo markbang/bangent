@@ -148,6 +148,7 @@ const scenarios = [
   { name: 'work-only', seed: 'question', first: 'sessions' },
   { name: 'work-only-refresh', seed: 'question', first: 'sessions' },
   { name: 'empty', seed: 'empty', first: 'sessions' },
+  { name: 'empty-refresh', seed: 'empty', first: 'sessions' },
   { name: 'work-failed', seed: 'question', first: 'sessions' },
   { name: 'recent-failed', seed: 'question', first: 'workbench' },
   { name: 'draft', seed: 'question', first: 'workbench' },
@@ -166,7 +167,12 @@ for (const touch of [true, false]) {
         const blank = name === 'work-only' || name === 'work-only-refresh' ? await api.createProject({ name: exhibition }) : undefined
         const scope = blank ? undefined : project
         const home = new URL(scope ? `/?project=${encodeURIComponent(scope)}` : '/', baseURL).href
-        const reads = { workbench: await hold(page, 'workbench', scope), sessions: await hold(page, 'sessions', scope) }
+        // An event in another project refreshes this workbench without adding anything to it.
+        const interrupt = name === 'empty-refresh' ? async () => {
+          const other = await api.createProject({ name: exhibition })
+          await api.sessions.create({ project: other.id })
+        } : undefined
+        const reads = { workbench: await hold(page, 'workbench', scope, interrupt), sessions: await hold(page, 'sessions', scope) }
         const settings = name === 'controls' ? await hold(page, 'settings') : undefined
         const input = page.getByTestId('composer-input')
         const writing = name === 'draft' || name === 'controls'
@@ -214,7 +220,12 @@ for (const touch of [true, false]) {
             await tryControls(page, '核对周六')
             if (await page.getByTestId('home-feed').isVisible()) {await reviewWork(page)}
           }
-          await reads[first === 'sessions' ? 'workbench' : 'sessions'].release(name.endsWith('-failed'))
+          const delivered = await reads[first === 'sessions' ? 'workbench' : 'sessions'].release(name.endsWith('-failed'))
+          if (name === 'empty-refresh') {
+            // A fulfilled copy has no browser connection to the server.
+            const origin = new URL(home)
+            expect(await delivered.existingResponse()?.serverAddr()).toEqual({ ipAddress: origin.hostname, port: Number(origin.port) })
+          }
           const feed = page.getByTestId('home-feed')
           const recent = page.getByTestId('recent-sessions')
           const work = !!question && name !== 'work-failed'
@@ -224,7 +235,7 @@ for (const touch of [true, false]) {
           } else {await expect(feed).toHaveCount(0)}
           if (scenario.seed === 'full') {await expectPresented(page.getByTestId('home-loops'))}
           if (name === 'work-failed') {await expectPresented(page.getByRole('button', { name: '重试' }))}
-          if (!writing && !blank && name !== 'recent-failed' && name !== 'empty') {
+          if (!writing && !blank && name !== 'recent-failed' && scenario.seed !== 'empty') {
             await expect(recent).toContainText(title)
             await expectPresented(page.getByTestId('recent-session-row').last())
           } else {await expect(recent).toHaveCount(0)}
@@ -246,7 +257,9 @@ for (const touch of [true, false]) {
             await expect(page.getByTestId('send-button')).toBeEnabled()
           }
           if (name === 'draft') {await answerLast(page, touch)}
-          if (name === 'empty') {
+          if (scenario.seed === 'empty') {
+            await expect(page.getByRole('button', { name: '重试' })).toHaveCount(0)
+            await expect(page.getByTestId('home-loops')).toHaveCount(0)
             await stage(page, 'visit memory', 'tools')
             await visitMemory(page)
             await aimAtEditor(page)

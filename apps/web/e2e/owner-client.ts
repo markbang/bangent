@@ -1,5 +1,6 @@
+import { writeFile } from 'node:fs/promises'
 import { createClient, csrfCookie, csrfHeader } from '@bangent/sdk'
-import { expect } from '@playwright/test'
+import { expect, test } from '@playwright/test'
 import type { BrowserContext, Page } from '@playwright/test'
 import { e2eOwner } from './owner'
 
@@ -37,6 +38,26 @@ export async function ownerClient(context: BrowserContext, origin: string) {
     outgoing.set('cookie', cookie)
     return fetch(input, { ...init, headers: outgoing })
   } })
+}
+
+declare const recordRetirement: (state: unknown) => void
+
+/** Sample in the old document, before navigation or React cleanup can conceal a leak. */
+export async function watchRetirement(page: Page) {
+  const sample = Promise.withResolvers<unknown>()
+  await page.exposeFunction('recordRetirement', sample.resolve)
+  await page.evaluate(() => {
+    window.addEventListener('bangent:login-ended', () => {
+      const visible = Array.from(document.querySelectorAll('aside, main, [data-testid="command-palette"], [data-testid="assistant-message"], [data-testid="composer-input"]'))
+        .filter(node => node.checkVisibility({ visibilityProperty: true })).map(node => node.tagName)
+      recordRetirement({ title: document.title, inert: document.body.inert, hidden: getComputedStyle(document.body).visibility === 'hidden', visible })
+    }, { once: true })
+  })
+  return async () => {
+    const result = await sample.promise
+    expect(result).toEqual({ title: 'bangent', inert: true, hidden: true, visible: [] })
+    await writeFile(test.info().outputPath('retirement.json'), JSON.stringify(result))
+  }
 }
 
 export async function signInAgain(page: Page) {

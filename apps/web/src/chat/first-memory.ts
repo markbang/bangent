@@ -152,6 +152,11 @@ export function createFirstMemory() {
   }
   return {
     begin, leave, interrupted, checkLogin, show, changed, review, confirm,
+    pause() {
+      checkLogin()
+      // Keep the mounted row, not an outstanding private disclosure or mutation.
+      if (entry?.saving || entry?.dialog?.status === 'checking') {revoke()}
+    },
     cancel() {
       checkLogin()
       if (entry?.review && !entry.saving) {publish({ ...entry, restore: entry.review, review: undefined })}
