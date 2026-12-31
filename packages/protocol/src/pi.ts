@@ -26,6 +26,8 @@ export type SystemMessage = { role: 'system'; content: string | Array<TextConten
 export type UserMessage = { role: 'user'; content: string | Array<TextContent | ImageContent>; timestamp: number }
 export const foldedTranscript = 'application/vnd.bangent.folded+json'
 
+export const inlineEditLimit = 3
+
 /** One collapsed process and its half-open range in the original Pi transcript. */
 export type FoldedTrace = {
   epoch: string
@@ -38,6 +40,7 @@ export type FoldedTrace = {
   thoughtCount: number
   messageCount: number
   failures: number
+  edits?: { total: number; recent: Array<{ id: string; path: string }> }
   expired?: true
 }
 

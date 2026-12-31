@@ -1,4 +1,4 @@
-import { expiredProjectDefault, messageSpan, replyRuns, wantsInteractiveReply } from '@bangent/sdk'
+import { expiredProjectDefault, inlineEditLimit, messageSpan, replyRuns, wantsInteractiveReply } from '@bangent/sdk'
 import type { AgentMessage, AssistantMessage, CustomMessage, FoldedTrace, ImageContent, SessionView, TextContent, ToolCall, ToolResult, ToolResultMessage } from '@bangent/sdk'
 import { translator } from '../i18n/translate'
 import { openUIEnvelope } from './openui-envelope'
@@ -293,15 +293,20 @@ export function editReviewPath(step: ToolStep, sessionId?: string): string | und
 
 export type EditReview = { step: ToolStep; path: string; position: number }
 
-export function editReviews(items: ReadonlyArray<TraceItem>, sessionId?: string) {
+export function editReviews(items: ReadonlyArray<TraceItem>, sessionId?: string, folded?: FoldedTrace) {
+  const saved = sessionId ? folded?.edits : undefined
+  const offset = saved ? saved.total - saved.recent.length : 0
   const edits: Array<EditReview> = []
+  for (const { id, path } of saved?.recent ?? []) {
+    const step: ToolStep = { id, name: 'edit', args: { path }, status: 'done', outputDeferred: true }
+    edits.push({ step, path, position: offset + edits.length + 1 })
+  }
   for (const item of items) {
     if (item.kind !== 'tool') {continue}
     const path = editReviewPath(item.step, sessionId)
-    if (path) {edits.push({ step: item.step, path, position: edits.length + 1 })}
+    if (path) {edits.push({ step: item.step, path, position: offset + edits.length + 1 })}
   }
-  const limit = 3
-  return { earlier: edits.slice(0, -limit), recent: edits.slice(-limit), total: edits.length }
+  return { earlier: edits.slice(0, -inlineEditLimit), recent: edits.slice(-inlineEditLimit), total: offset + edits.length }
 }
 
 export function stepOutputText(step: ToolStep): string {

@@ -57,6 +57,22 @@ describe('one page of a transcript', () => {
     expect(usage.totalTokens).toBe(3)
   })
 
+  test('folded edits retain only the last three successful targets in call order, not result order or output', () => {
+    const batch = call('batch')
+    batch.content = Array.from({ length: 6 }, (_, index) => ({
+      type: 'toolCall', name: 'edit', id: String(index), arguments: { path: `dir/${index}`, edits: ['private input'] },
+    }))
+    const messages = [batch, ...['3', '4', '1', '0', '2'].map(id => ({
+      ...result(id), toolName: 'edit', isError: id === '3', details: { patch: 'private output' },
+    }))]
+    const view = createSessionView({ messages })
+    const page = foldedPage({ view, epoch: 'host', traceEpoch: 'revision', readPage: (v, start, end) => compactPage(v.messages, start, end) }, 'snapshot', messages.length)
+    expect(page.messages[0]).toMatchObject({ folded: { failures: 2, edits: {
+      total: 4, recent: ['1', '2', '4'].map(id => ({ id, path: `dir/${id}` })),
+    } } })
+    expect(JSON.stringify(page)).not.toContain('private')
+  })
+
   test('a running batch retains the calls needed by live events, not earlier work', () => {
     const messages = [user('question'), call('old'), result('old'), call('running')]
     const view = { ...createSessionView({ messages }), running: true }

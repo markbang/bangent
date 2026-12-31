@@ -457,8 +457,10 @@ export function ToolTrace({ items: initial, folded, sessionId, blockId, pending 
   const { t } = useI18n()
   const [open, setOpen] = useState(false)
   const [detail, setDetail] = useState<Array<TraceItem> | 'failed'>()
+  const [showEarlier, setShowEarlier] = useState(false)
+  const needsTrace = open || showEarlier
   useEffect(() => {
-    if (!open || !folded || !sessionId || detail) {return}
+    if (!needsTrace || !folded || !sessionId || detail) {return}
     const controller = new AbortController()
     const { signal } = controller
     void readTrace(sessionId, folded, signal, t).then(
@@ -466,7 +468,7 @@ export function ToolTrace({ items: initial, folded, sessionId, blockId, pending 
       () => {if (!signal.aborted) {setDetail('failed')}},
     )
     return () => controller.abort()
-  }, [open, folded, sessionId, detail, t])
+  }, [needsTrace, folded, sessionId, detail, t])
   const items = Array.isArray(detail) ? [...detail, ...initial] : initial
   const stats = traceStats(initial)
   if (folded) {
@@ -483,8 +485,14 @@ export function ToolTrace({ items: initial, folded, sessionId, blockId, pending 
   const singleThought = items.length === 1 && items[0]?.kind === 'thinking' ? items[0].step : null
   const singleMessage = items.length === 1 && items[0]?.kind === 'message' ? items[0].step : null
 
-  const { earlier, recent, total } = editReviews(search || folded ? [] : items, sessionId)
-  const [showEarlier, setShowEarlier] = useState(false)
+  const { earlier, recent, total } = editReviews(search ? [] : items, sessionId, search || Array.isArray(detail) ? undefined : folded)
+  const earlierCount = total - recent.length
+  const loading = detail === 'failed' ? (
+    <>
+      <p role="alert" {...props(styles.failed)}>{t('trace.detailsUnavailable')}</p>
+      <Button variant="quiet" onClick={() => setDetail(undefined)}>{t('common.retry')}</Button>
+    </>
+  ) : folded && !detail ? <Spinner pattern="pulse" label={t('common.loading')} /> : null
   const reviewRow = ({ step, path, position }: EditReview) => (
     <ToolStepRow key={`${sessionId ?? ''}:${step.id}`} step={step} sessionId={sessionId} reviewPath={path} reviewOrder={total > 1 ? `${position}/${total}` : undefined} />
   )
@@ -522,12 +530,7 @@ export function ToolTrace({ items: initial, folded, sessionId, blockId, pending 
         }
       >
         <div {...props(styles.rail)}>
-          {detail === 'failed' ? (
-            <>
-              <p role="alert" {...props(styles.failed)}>{t('trace.detailsUnavailable')}</p>
-              <Button variant="quiet" onClick={() => setDetail(undefined)}>{t('common.retry')}</Button>
-            </>
-          ) : folded && !detail ? <Spinner pattern="pulse" label={t('common.loading')} /> : singleThought ? (
+          {loading ?? (singleThought ? (
             <p data-testid="thinking-panel" {...props(styles.thoughtBody)}>
               {blockId !== undefined ? <HighlightedText text={singleThought.text} scopeId={blockId} slot={`thinking:${singleThought.id}`} /> : singleThought.text}
             </p>
@@ -547,10 +550,10 @@ export function ToolTrace({ items: initial, folded, sessionId, blockId, pending 
                 ),
               )}
             </ol>
-          )}
+          ))}
         </div>
       </Disclosure>
-      {!open && earlier.length > 0 ? (
+      {!open && earlierCount > 0 ? (
         <Disclosure
           inline
           open={showEarlier}
@@ -558,14 +561,14 @@ export function ToolTrace({ items: initial, folded, sessionId, blockId, pending 
           triggerTestId="earlier-edits"
           trigger={
             <span {...props(styles.row, styles.summary)}>
-              {t('trace.earlierEdits', { count: earlier.length })}
+              {t('trace.earlierEdits', { count: earlierCount })}
               <span aria-hidden {...props(styles.cell, styles.chevron, showEarlier && styles.chevronOpen)}>
                 <Icon name="chevron-down" tone="inherit" />
               </span>
             </span>
           }
         >
-          {showEarlier ? <ol {...props(styles.steps)}>{earlier.map(reviewRow)}</ol> : null}
+          {showEarlier ? loading ?? <ol {...props(styles.steps)}>{earlier.map(reviewRow)}</ol> : null}
         </Disclosure>
       ) : null}
       {!open && total > 0 ? <ol {...props(styles.steps)}>{recent.map(reviewRow)}</ol> : null}
