@@ -1,5 +1,6 @@
 import { build } from 'esbuild'
 import { Miniflare, convertV4MiniflareOptions } from 'miniflare'
+import { githubFixture } from './github.mjs'
 
 const bundle = await build({
   entryPoints: ['cloud/test/worker.ts'], bundle: true, platform: 'neutral', mainFields: ['module', 'main'],
@@ -47,6 +48,22 @@ async function restart() {
   const before = (await snapshot()).cursor.split(':')[0]
   await mf.setOptions(convertV4MiniflareOptions({ ...options, bindings: { ...options.bindings, NEW_ISOLATE: before } }))
   check((await snapshot()).cursor.split(':')[0] !== before, 'expected a new isolate')
+}
+async function nextAlarm(session, archive) {
+  await json(`${session}/purge`, {})
+  archive.saved.schedules[0].due = Date.now() - 1
+  await json(`${session}/restore`, archive)
+  await until(() => json(`${session}/backup`), data => data.saved.schedules[0].due > Date.now())
+  return notices(await json(session))
+}
+const notices = page => page.view.messages.filter(message => message.role === 'custom').map(message => message.content)
+async function watch(pr, action = 'ci_until_green') {
+  const session = `/api/sessions/pr-${pr}`
+  const args = { action, repo: 'demo/project', pr }
+  await json(`${session}/prompt`, { text: `tool:follow_up ${JSON.stringify(args)}` })
+  const page = await until(() => json(session), page => notices(page).length)
+  const items = (await json(`${session}/follow-ups`)).items
+  return { session, items, notice: notices(page)[0] }
 }
 try {
   check((await json('/catalog'))[0].id === 'fake', 'fake model catalog')
@@ -118,6 +135,8 @@ try {
   check((await settled()).view.currentAnswer.values[0].value === 4, 'edit')
   check((await send(`${path}/prompt`, { ...edit, requestId: 'old' })).status === 409, 'stale edit')
   check((await json(`${path}/prompt`, edit)).disposition === 'started', 'edit replay')
+  await run('follow_up', { action: 'ci_until_green', repo: 'demo/project', pr: 1, language: 'zh' }, '未配置 GitHub 访问权限，未启动跟踪。')
+  check(!(await json(`${path}/follow-ups`)).items.length, 'no watch without GitHub access')
   await run('follow_up', { action: 'digest', daily: '00:00', timeZone: 'UTC' }, 'daily')
   const [item] = (await json(`${path}/follow-ups`)).items
   check((await json(`${path}/follow-ups`, { action: 'pause', id: item.id, version: item.version })).items[0].paused, 'pause digest')
@@ -144,4 +163,30 @@ try {
   check((await json(`${legacy}/original-reply`, { originalReplyId })).text === 'withheld source', 'recover original')
   check((await mf.dispatchFetch(`https://test.invalid${legacy}/original-reply`, { method: 'POST', body: JSON.stringify({ originalReplyId }) })).status === 403, 'owner only')
   process.stdout.write('workerd: backup, purge and legacy migration OK\n')
+  const digest = '/api/sessions/digest'
+  const empty = await json(`${digest}/backup`)
+  empty.saved.schedules = [{ ...item, paused: false, due: Date.now() + 1200 }]
+  await json(`${digest}/restore`, empty)
+  await mf.setOptions(convertV4MiniflareOptions({ ...options, bindings: { ...options.bindings, GITHUB_TOKEN: 'fixture' }, outboundService: githubFixture }))
+  await until(() => json('/rail'), rail => rail.digest?.result)
+  const daily = notices(await json(digest))
+  check(daily.length === 1 && daily[0] === 'Project digest\nRelease review\nShipped. [redacted]', `private replies only: ${JSON.stringify(daily)}`)
+  check(!(await json(`${digest}/shared`)).messages.length, 'digest stays private')
+  const delivered = await json(`${digest}/backup`)
+  check((await nextAlarm(digest, delivered)).length === 1, 'no repeat or empty-day notice after restore')
+  process.stdout.write('workerd: cold alarm, private digest and resume cursor OK\n')
+  const passed = await watch(1)
+  check(!passed.items.length && passed.notice.includes('All required checks passed'), `optional failure: ${passed.notice}`)
+  const failed = await watch(2)
+  check(failed.items.length === 1 && failed.notice.includes('Still watching') && failed.notice.includes('• lint') && failed.notice.includes('• test') && !failed.notice.includes('optional'), `required checks: ${failed.notice}`)
+  check((await nextAlarm(failed.session, await json(`${failed.session}/backup`))).length === 1, 'notify once per failing head')
+  for (const pr of [3, 403]) {
+    const stopped = await watch(pr)
+    check(!stopped.items.length && stopped.notice.includes('Could not verify required checks. Watch stopped.'), `stop on incomplete or denied access: ${stopped.notice}`)
+  }
+  const none = await watch(5)
+  check(!none.items.length && none.notice.includes('no required checks. Watch stopped.'), `no required rules: ${none.notice}`)
+  const once = await watch(4, 'ci')
+  check(once.notice.includes('Not all checks passed'), 'skipped and neutral are not success')
+  process.stdout.write('workerd: required checks, GitHub read permissions and one-shot CI OK\n')
 } finally {await mf.dispose()}

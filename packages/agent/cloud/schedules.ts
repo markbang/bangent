@@ -1,21 +1,27 @@
 import { defineTool } from '@earendil-works/pi-durable'
-import { int, obj, opt, str } from '@earendil-works/pi-schema';
-import type { Static } from '@earendil-works/pi-schema';
+import { int, obj, opt, str } from '@earendil-works/pi-schema'
+import type { Static } from '@earendil-works/pi-schema'
 import type { FollowUp, FollowUpAction } from '@bangent/protocol'
+import { isPullRequest } from '../src/follow-ups/checks'
+import { noticeLine } from '../src/follow-ups/notice'
 import { firstDue, nextDaily } from '../src/follow-ups/time'
-import { ClientError } from './contracts';
-import type { Env, SessionContext } from './contracts';
+import { ClientError } from './contracts'
+import type { Env } from './contracts'
+import { check, required } from './github'
 
+const day = 86_400_000
+const poll = 120_000
 const parameters = obj({
   action: str(), id: opt(str()), language: opt(str()), text: opt(str()), delayMinutes: opt(int()), at: opt(str()),
   daily: opt(str()), timeZone: opt(str()), repo: opt(str()), pr: opt(int()),
 })
 type Input = Static<typeof parameters>
-type Watch = { repo: string; pr: number; expires: number }
-export type Schedule = { id: string; version: string; paused: boolean; due: number; zh: boolean } & (
-  { kind: 'digest'; daily: string; timeZone: string } | { kind: 'reminder'; text: string } | ({ kind: 'ci' | 'ci_until_green'; last?: string } & Watch)
-)
+type Digest = { kind: 'digest'; daily: string; timeZone: string; checked?: number }
+type Watch = { kind: 'ci' | 'ci_until_green'; repo: string; pr: number; expires: number; notified?: Array<string> }
+export type Schedule = { id: string; version: string; paused: boolean; due: number; zh: boolean } & (Digest | { kind: 'reminder'; text: string } | Watch)
 export type Schedules = { read(): Promise<Array<Schedule>>; change(input: Input): Promise<Schedule | undefined> }
+type Delivery = { message?: string; next?: Schedule }
+
 export function continuous(schedules: Array<Schedule>): Array<FollowUp> {
   return schedules.flatMap<FollowUp>(item => {
     const { id, version, paused } = item
@@ -33,21 +39,27 @@ export function changeSchedule(items: Array<Schedule>, input: Input | FollowUpAc
   const version = crypto.randomUUID()
   if (old && action === 'cancel') {items.splice(items.indexOf(old), 1); return}
   if (old && (action === 'pause' || action === 'resume') && (old.kind === 'digest' || old.kind === 'ci_until_green')) {
+    if (old.paused === (action === 'pause')) {throw new ClientError('stale-follow-up', 409)}
     old.version = version
     old.paused = action === 'pause'
-    if (!old.paused) {old.due = old.kind === 'digest' ? nextDaily(now, old.daily, old.timeZone) : now}
+    if (!old.paused) {
+      old.due = old.kind === 'digest' ? nextDaily(now, old.daily, old.timeZone) : now
+      if (old.kind === 'digest') {old.checked = now}
+    }
     return old
   }
   if ('version' in input || old && (old.kind !== 'digest' || action !== 'digest') || !old && items.length >= 32) {throw new ClientError('invalid-follow-up')}
-  const base = { id: id ?? crypto.randomUUID(), version, paused: false, zh: input.language === 'zh' }
+  const base = { id: id ?? crypto.randomUUID(), version, paused: old?.paused ?? false, zh: input.language === 'zh' }
   const { daily, text, delayMinutes, at, repo, pr, timeZone = zone } = input
   let schedule: Schedule
   if (action === 'digest' && daily && !items.some(item => item.kind === 'digest' && item !== old)) {
-    schedule = { ...base, kind: action, daily, timeZone, due: nextDaily(now, daily, timeZone) }
+    schedule = { ...old, ...base, kind: action, daily, timeZone, due: nextDaily(now, daily, timeZone) }
   } else if (action === 'reminder' && text?.trim() && text.length <= 500) {
     schedule = { ...base, kind: action, text, due: firstDue(now, { delayMinutes, at }) }
-  } else if ((action === 'ci' || action === 'ci_until_green') && env.GITHUB_TOKEN && repo && validRepo.test(repo) && pr && pr > 0) {
-    schedule = { ...base, kind: action, repo, pr, expires: now + 86_400_000, due: now }
+  } else if ((action === 'ci' || action === 'ci_until_green') && repo && pr && isPullRequest(repo, pr)) {
+    if (!env.GITHUB_TOKEN) {throw new ClientError(base.zh ? '未配置 GitHub 访问权限，未启动跟踪。' : 'GitHub access is not configured. Watch not started.')}
+    if (items.some(item => 'repo' in item && item.repo.toLowerCase() === repo.toLowerCase() && item.pr === pr)) {throw new ClientError('already-scheduled', 409)}
+    schedule = { ...base, kind: action, repo, pr, expires: now + day, due: now }
   } else {throw new ClientError('invalid-follow-up')}
   if (old) {items.splice(items.indexOf(old), 1)}
   items.push(schedule)
@@ -57,7 +69,7 @@ export function changeSchedule(items: Array<Schedule>, input: Input | FollowUpAc
 export function followUpTool(schedules: Schedules) {
   return defineTool({
     name: 'follow_up', parameters, executionMode: 'sequential',
-    description: 'On explicit request only: list, reminder (text and delayMinutes or at RFC3339), digest (daily HH:mm and IANA timeZone), ci or ci_until_green (repo, pr), pause/resume/cancel (id). Read-only CI checks expire after 24 h. List before changing a schedule. Set language zh or en.',
+    description: 'On explicit request only: list, reminder (text and delayMinutes or at RFC3339), digest (new replies from other private project chats, daily HH:mm and IANA timeZone), ci (one result) or ci_until_green (only when asked to keep watching required checks; repo, pr), pause/resume/cancel (id). Read-only CI checks expire after 24 h. List before changing a schedule. Set language zh or en.',
     async execute(input) {
       const value = input.action === 'list' ? { items: await schedules.read(), now: new Date().toISOString() } : await schedules.change(input)
       return { output: [{ type: 'text', text: JSON.stringify(value ?? { cancelled: true }) }] }
@@ -65,43 +77,76 @@ export function followUpTool(schedules: Schedules) {
   })
 }
 
-const validRepo = /^[a-z0-9-]+\/[\w.-]+$/i
-export async function github(env: Env, repo: string, path: string): Promise<Response> {
-  if (!env.GITHUB_TOKEN || !validRepo.test(repo) || repo.split('/').some(part => /^\.+$/.test(part)) ||
-      path && !/^(?:issues|pulls|commits|actions\/runs)(?:\/[\w-]+)*$/.test(path)) {throw new Error('Invalid GitHub resource')}
-  const response = await fetch(`https://api.github.com/repos/${repo}${path && `/${path}`}`, {
-    redirect: 'error', signal: AbortSignal.timeout(15_000),
-    headers: { 'User-Agent': 'bangent', Authorization: `Bearer ${env.GITHUB_TOKEN}`, Accept: 'application/vnd.github+json' },
-  })
-  if (!response.ok) {throw new Error(`GitHub HTTP ${response.status}`)}
-  return response
+function line(raw: string, limit: number) {
+  const safe = noticeLine(raw).replaceAll(/\bsk-[\w-]{12,}|(?:token|password|secret|api[_-]?key)["']\s*:\s*["']?\S+/gi, '[redacted]')
+  const chars = Array.from(safe.replaceAll(/\s+/g, ' '))
+  return chars.length > limit ? `${chars.slice(0, limit - 1).join('')}…` : chars.join('')
 }
 
-async function check(env: Env, item: Watch) {
-  const pr = await (await github(env, item.repo, `pulls/${item.pr}`)).json<{ head: { sha: string }; state: string }>()
-  if (pr.state === 'closed') {return 'closed'}
-  const [checks, status] = await Promise.all([
-    github(env, item.repo, `commits/${pr.head.sha}/check-runs`).then(response => response.json<{ check_runs: Array<{ conclusion: string | null }>; total_count: number }>()),
-    github(env, item.repo, `commits/${pr.head.sha}/status`).then(response => response.json<{ total_count: number; state: string }>()),
-  ])
-  if (checks.total_count > checks.check_runs.length || checks.check_runs.some(run => !run.conclusion) ||
-      status.total_count && status.state === 'pending' || !checks.total_count && !status.total_count) {return 'pending'}
-  return checks.check_runs.some(run => !['success', 'neutral', 'skipped'].includes(run.conclusion ?? '')) ||
-    status.total_count && status.state !== 'success' ? 'failed' : 'success'
+async function digest(env: Env, item: Schedule & Digest, sessionId: string, now: number): Promise<Delivery> {
+  const since = item.checked ?? now - day
+  const due = nextDaily(now, item.daily, item.timeZone)
+  const computer = env.COMPUTER.getByName('owner')
+  const replies = await computer.digest?.(sessionId, since).catch(() => undefined)
+  if (!replies) {return { next: { ...item, due: computer.digest ? Math.min(now + poll, due) : due, checked: since } }}
+  const seen = new Set<string>()
+  const lines = [item.zh ? '项目日报' : 'Project digest']
+  for (const { id, title, excerpt, at } of replies) {
+    if (id === sessionId || seen.has(id) || !Number.isFinite(at) || at <= since || at > now) {continue}
+    const text = line(excerpt, 240)
+    if (!text) {continue}
+    lines.push(line(title, 100) || (item.zh ? '未命名对话' : 'Untitled chat'), text)
+    seen.add(id)
+    if (seen.size === 3) {break}
+  }
+  return { next: { ...item, due, checked: now }, ...(seen.size && { message: lines.join('\n') }) }
 }
 
-export async function fire(env: Env, item: Schedule, info: SessionContext, now: number): Promise<{ message?: string; next?: Schedule }> {
+async function watch(env: Env, item: Schedule & Watch, now: number): Promise<Delivery> {
+  const { repo, pr, zh, expires } = item
+  const label = `CI · ${repo}#${pr} · `
+  const expired = { message: label + (zh ? '已到 24 小时上限，未确认检查通过。' : 'Watch expired after 24 hours without confirming success.') }
+  if (now >= expires) {return expired}
+  const next = { ...item, due: Math.min(now + poll, expires) }
+  if (item.kind === 'ci') {
+    const state = await check(env, repo, pr).catch(() => 'unavailable' as const)
+    if (Date.now() >= expires) {return expired}
+    if (state === 'pending') {return { next }}
+    const messages = {
+      unavailable: zh ? '无法读取检查，已停止跟踪。请检查 GitHub 权限。' : 'Could not read checks. Watch stopped. Check GitHub access.',
+      closed: zh ? 'PR 已关闭，已停止跟踪。' : 'PR closed. Watch stopped.',
+      failed: zh ? '有检查未通过。' : 'Not all checks passed.',
+      success: zh ? '检查通过。' : 'Checks passed.',
+    }
+    return { message: label + messages[state] }
+  }
+  const result = await required(env, repo, pr)
+  if (Date.now() >= expires) {return expired}
+  if (result === 'pending') {return { next }}
+  if (result === 'unavailable') {
+    return { message: label + (zh ? '无法核实必跑检查，已停止跟踪。请检查 GitHub 权限和检查规则。' : 'Could not verify required checks. Watch stopped. Check GitHub access and check rules.') }
+  }
+  const prefix = `${label}${result.head.slice(0, 12)} · `
+  if (result.state === 'failed') {
+    if (item.notified?.includes(result.head)) {return { next }}
+    next.notified = [...(item.notified ?? []), result.head]
+    const heading = prefix + (zh ? '有必跑检查未通过，继续跟踪。' : 'A required check did not pass. Still watching.')
+    const failures = result.failures.map(({ name, link }) => `• ${line(name, 100)}${link ? `\n${link}` : ''}`)
+    return { message: [heading, ...failures].join('\n'), next }
+  }
+  const messages = {
+    passed: zh ? '必跑检查全部通过。未执行合并。' : 'All required checks passed. No merge performed.',
+    closed: zh ? 'PR 已关闭，未确认必跑检查全部通过。已停止跟踪。' : 'PR closed before all required checks could be verified. Watch stopped.',
+    merged: zh ? 'PR 已合并，未确认必跑检查全部通过。已停止跟踪。' : 'PR merged before all required checks could be verified. Watch stopped.',
+    none: zh ? '目标分支未设置必跑检查，已停止跟踪。' : 'The target branch has no required checks. Watch stopped.',
+  }
+  return { message: prefix + messages[result.state] }
+}
+
+export async function fire(env: Env, item: Schedule, sessionId: string, now: number): Promise<Delivery> {
   if (item.kind === 'reminder') {return { message: `${item.zh ? '提醒' : 'Reminder'}: ${item.text}` }}
-  if (item.kind === 'digest') {
-    const memory = info.memory || (item.zh ? '暂无项目更新。' : 'No project updates.')
-    return { message: `${item.zh ? '项目摘要' : 'Project digest'}\n\n${memory.slice(0, 4000)}`, next: { ...item, due: nextDaily(now, item.daily, item.timeZone) } }
-  }
-  const state = now >= item.expires ? 'expired' : await check(env, item).catch(() => 'unavailable')
-  const again = state === 'pending' || state === 'unavailable' || state === 'failed' && item.kind === 'ci_until_green'
-  return {
-    ...(state !== 'pending' && state !== item.last && { message: `${item.repo} #${item.pr} CI: ${state}` }),
-    ...(again && { next: { ...item, due: Math.min(now + 120_000, item.expires), last: state } }),
-  }
+  if (item.kind === 'digest') {return digest(env, item, sessionId, now)}
+  return watch(env, item, now)
 }
 
 export async function notify(env: Env, sessionId: string, event: string, id: string) {
