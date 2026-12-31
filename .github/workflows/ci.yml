@@ -57,9 +57,12 @@ jobs:
           bun-version: 1.5.0
       - run: bun install --frozen-lockfile
       - run: docker build --tag bangent-node:local deploy/node
-      - run: bun test packages/node/test -t 'CLI and real Docker'
+      - name: Exercise node recovery on real Docker without skipped tests
         env:
           BANGENT_TEST_DOCKER: '1'
+        run: |
+          bun test packages/node/test --reporter=junit --reporter-outfile=nodes.xml
+          grep -q '<testsuites .* skipped="0"' nodes.xml
       - run: bun run --cwd packages/agent test:cloud
       - run: bun run cloud:test
         env:
